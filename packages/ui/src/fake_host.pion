@@ -123,6 +123,7 @@ fn fake_present_take() -> Option[hostapi::PresentSample] {
       worst_miss_ms: if s.worst_miss_ms > out.worst_miss_ms { s.worst_miss_ms } else { out.worst_miss_ms },
       top_hz: if s.top_hz > 0.0 { s.top_hz } else { out.top_hz },
       stages: out.stages.add(s.stages),
+      gpu: out.gpu.add(s.gpu),
     }
   }
   Some(out)

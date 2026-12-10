@@ -46,6 +46,7 @@ fn ps_sample(frames : Int, jank : Int, beats : Int, gpu_worst? : Double, miss? :
     worst_miss_ms: miss.unwrap_or(16.7),
     top_hz: 120.0,
     stages: hostapi::PresentStages::unknown(),
+    gpu: hostapi::GpuStages::unknown(),
   }
 }
 
@@ -195,6 +196,78 @@ test "present_stats: a host's stages summed into the window (unknown till said),
   t.dispose()
 }
 
+test "present_stats: the GPU's stages (Android's) summed over the window, in the JSON only where said" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  let g = fn(frames : Int, main : Double, blur : Double, passes : Int) -> hostapi::GpuStages {
+    {
+      ..hostapi::GpuStages::unknown(),
+      frames,
+      every: 4,
+      main_ms: main,
+      main_worst_ms: main / frames.to_double(),
+      capture_ms: 0.5,
+      capture_worst_ms: 0.5,
+      blur_ms: blur,
+      blur_worst_ms: blur,
+      adaptive_ms: 0.0,
+      adaptive_worst_ms: 0.0,
+      layer_ms: 0.0,
+      layer_worst_ms: 0.0,
+      other_ms: 0.0,
+      other_worst_ms: 0.0,
+      total_ms: main + blur + 0.5,
+      total_worst_ms: main + blur + 0.5,
+      passes,
+      passes_worst: passes,
+    }
+  }
+  t.push_present_sample({ ..ps_sample(8, 0, 0), gpu: g(2, 10.0, 3.0, 12) })
+  ps_step(t, tick)
+  t.push_present_sample({ ..ps_sample(4, 0, 0), gpu: g(1, 7.0, 1.0, 9) })
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[0].present_stats() {
+    Some(p) => {
+      ps_check(p.gpu.frames == 3 && p.gpu.every == 4, "frames summed, one in how many: \{p.gpu.frames}")
+      ps_check(p.gpu.main_ms == 17.0 && p.gpu.main_worst_ms == 7.0, "main summed, its most: \{p.gpu.main_ms}")
+      ps_check(p.gpu.blur_ms == 4.0 && p.gpu.passes == 21 && p.gpu.passes_worst == 12, "blur, passes")
+    }
+    None => ps_check(false, "Some")
+  }
+  match ps_json_present(said[0]) {
+    Some(codec::Json::Object(o)) =>
+    match o.get("gpu") {
+      Some(codec::Json::Object(j)) => {
+        ps_check(j.get("main_ms") == Some(codec::Json::number(17.0)), "json main_ms")
+        ps_check(j.get("passes_worst") == Some(codec::Json::number(12.0)), "json passes_worst")
+        ps_check(j.get("every") == Some(codec::Json::number(4.0)), "json every")
+        ps_check(o.get("stages") is None, "Apple's stages not said: none in the JSON")
+      }
+      _ => ps_check(false, "json gpu must be an object")
+    }
+    _ => ps_check(false, "json present must be an object")
+  }
+  // a window none said it for: unknown, not in the JSON
+  t.push_present_sample(ps_sample(2, 0, 0))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[1].present_stats() {
+    Some(p) => ps_check(p.gpu == hostapi::GpuStages::unknown(), "unknown, never 0")
+    None => ps_check(false, "Some")
+  }
+  match ps_json_present(said[1]) {
+    Some(codec::Json::Object(o)) => ps_check(o.get("gpu") is None, "no gpu in the JSON where none said it")
+    _ => ps_check(false, "json present must be an object")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
 test "present_stats: what settled while away is let go of, what settled before the seal is the window's own" {
   let tick = signals::signal(0)
   let t = ps_tree(tick)
@@ -324,6 +397,7 @@ test "present_stats: a host saying GPU times alone (paced frames, no frame's sho
     worst_miss_ms: 0.0,
     top_hz: 120.0,
     stages: hostapi::PresentStages::unknown(),
+    gpu: hostapi::GpuStages::unknown(),
   })
   ps_step(t, tick)
   journal_said_shown(t.fake.time + 1.0)

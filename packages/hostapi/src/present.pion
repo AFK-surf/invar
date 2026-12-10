@@ -7,9 +7,10 @@
 /// an interaction (a finger down, a motion going on), their jank, and those drawn at a rate below the display's top
 /// (an adaptive display dropped to 60 or 90 Hz mid-interaction); frames whose GPU completion is known, those whose
 /// work took over 8.3 ms and 16.7 ms from the drawing thread's start to the GPU's completion, the worst (ms), the worst
-/// miss (ms) and the display's top rate (Hz, 0 not said); and where the drawing side's time went (`stages`,
-/// PresentStages). Android's host says the first twelve (EGL_ANDROID_get_frame_timestamps), its stages unknown; Apple's
-/// says all of it (its drawables' presented handlers); others say none.
+/// miss (ms) and the display's top rate (Hz, 0 not said); where the drawing side's time went (`stages`,
+/// PresentStages); and where the GPU's went (`gpu`, GpuStages). Android's host says the first twelve
+/// (EGL_ANDROID_get_frame_timestamps) and the GPU's stages, its drawing side's stages unknown; Apple's says the first
+/// twelve and its stages, the GPU's unknown; others say none.
 
 #derive(Eq)
 pub struct PresentSample {
@@ -26,6 +27,7 @@ pub struct PresentSample {
   pub worst_miss_ms : Double
   pub top_hz : Double
   pub stages : PresentStages
+  pub gpu : GpuStages
 }
 
 ///|
@@ -137,9 +139,163 @@ pub fn PresentStages::add(self : PresentStages, b : PresentStages) -> PresentSta
 }
 
 ///|
+/// Where the GPU's time went with the frames timed since the host was last asked (gles_render.h gl_gpu_stages_*), by
+/// the render passes the drawing makes: the frames timed (one drawn in `every`); the ms of each stage summed over them
+/// and a frame's most: the surface's pass (main: the ground, the instances, the glass drawn), the copies of it glass is
+/// captured from (capture), the blur passes (blur), the adaptive states' (adaptive), blur and offscreen layers'
+/// (layer), any other (other), and from the frame's drawing ended to the surface's swap returned (swap: what of the
+/// surface's pass a tiler runs only as it is swapped; -1 where the host says nothing after the swap); the stages summed
+/// (total, to be read beside the frames' true GPU time, which also has what is no stage's: total / true GPU time near 1,
+/// the stages say where the time goes; well short, the rest is the driver's and the queue's; well over, the timer's
+/// attribution on that GPU is not to be trusted, the stages read as shares alone) and a frame's most; the render passes
+/// switched to (queries, the swap's not counted) and a frame's most; the pixels the
+/// surface's pass drew, summed over the frames timed (Mpx, worked out on the CPU from the instances' rects: glass's,
+/// liquid and frosted, and the rest's), for what a window's frames drew beside its main ms (a page of more glass, of
+/// more content). Pixels drawn are not time: a tiler's tiles, loads and stores and texture bandwidth bend how one
+/// becomes the other. Where a driver runs the surface's pass as main's query ends, swap is near 0 and main whole; where
+/// it runs it only at the swap, that work is in swap, main its commands alone. -1 where the host does not say (every
+/// host but Android's, and Android's without GL_EXT_disjoint_timer_query).
+
+#derive(Eq)
+pub struct GpuStages {
+  pub frames : Int
+  pub every : Int
+  pub main_ms : Double
+  pub main_worst_ms : Double
+  pub capture_ms : Double
+  pub capture_worst_ms : Double
+  pub blur_ms : Double
+  pub blur_worst_ms : Double
+  pub adaptive_ms : Double
+  pub adaptive_worst_ms : Double
+  pub layer_ms : Double
+  pub layer_worst_ms : Double
+  pub other_ms : Double
+  pub other_worst_ms : Double
+  pub swap_ms : Double
+  pub swap_worst_ms : Double
+  pub total_ms : Double
+  pub total_worst_ms : Double
+  pub passes : Int
+  pub passes_worst : Int
+  pub glass_mpx : Double
+  pub other_mpx : Double
+}
+
+///|
+/// GPU stages a host does not say: every field -1.
+pub fn GpuStages::unknown() -> GpuStages {
+  GpuStages::{
+    frames: -1,
+    every: -1,
+    main_ms: -1.0,
+    main_worst_ms: -1.0,
+    capture_ms: -1.0,
+    capture_worst_ms: -1.0,
+    blur_ms: -1.0,
+    blur_worst_ms: -1.0,
+    adaptive_ms: -1.0,
+    adaptive_worst_ms: -1.0,
+    layer_ms: -1.0,
+    layer_worst_ms: -1.0,
+    other_ms: -1.0,
+    other_worst_ms: -1.0,
+    swap_ms: -1.0,
+    swap_worst_ms: -1.0,
+    total_ms: -1.0,
+    total_worst_ms: -1.0,
+    passes: -1,
+    passes_worst: -1,
+    glass_mpx: -1.0,
+    other_mpx: -1.0,
+  }
+}
+
+///|
+/// Whether a host said any of it.
+pub fn GpuStages::known(self : GpuStages) -> Bool {
+  self.frames >= 0
+}
+
+///|
+fn stage_sum(a : Double, b : Double) -> Double {
+  if b < 0.0 {
+    a
+  } else if a < 0.0 {
+    b
+  } else {
+    a + b
+  }
+}
+
+///|
+/// Two spans as one: counts and ms summed, a frame's most the most, one in how many the later said; what neither said
+/// stays unknown.
+pub fn GpuStages::add(self : GpuStages, b : GpuStages) -> GpuStages {
+  GpuStages::{
+    frames: stage_count(self.frames, b.frames),
+    every: if b.every >= 0 { b.every } else { self.every },
+    main_ms: stage_sum(self.main_ms, b.main_ms),
+    main_worst_ms: stage_most(self.main_worst_ms, b.main_worst_ms),
+    capture_ms: stage_sum(self.capture_ms, b.capture_ms),
+    capture_worst_ms: stage_most(self.capture_worst_ms, b.capture_worst_ms),
+    blur_ms: stage_sum(self.blur_ms, b.blur_ms),
+    blur_worst_ms: stage_most(self.blur_worst_ms, b.blur_worst_ms),
+    adaptive_ms: stage_sum(self.adaptive_ms, b.adaptive_ms),
+    adaptive_worst_ms: stage_most(self.adaptive_worst_ms, b.adaptive_worst_ms),
+    layer_ms: stage_sum(self.layer_ms, b.layer_ms),
+    layer_worst_ms: stage_most(self.layer_worst_ms, b.layer_worst_ms),
+    other_ms: stage_sum(self.other_ms, b.other_ms),
+    other_worst_ms: stage_most(self.other_worst_ms, b.other_worst_ms),
+    swap_ms: stage_sum(self.swap_ms, b.swap_ms),
+    swap_worst_ms: stage_most(self.swap_worst_ms, b.swap_worst_ms),
+    total_ms: stage_sum(self.total_ms, b.total_ms),
+    total_worst_ms: stage_most(self.total_worst_ms, b.total_worst_ms),
+    passes: stage_count(self.passes, b.passes),
+    passes_worst: if b.passes_worst > self.passes_worst { b.passes_worst } else { self.passes_worst },
+    glass_mpx: stage_sum(self.glass_mpx, b.glass_mpx),
+    other_mpx: stage_sum(self.other_mpx, b.other_mpx),
+  }
+}
+
+///|
+/// The GPU stages of a host's doubles from `at` (GpuStages' order, 22 of them; unknown where `a` is shorter or they
+/// are -1).
+fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
+  if a.length() < at + 22 || a[at] < 0.0 {
+    return GpuStages::unknown()
+  }
+  GpuStages::{
+    frames: a[at].to_int(),
+    every: a[at + 1].to_int(),
+    main_ms: a[at + 2],
+    main_worst_ms: a[at + 3],
+    capture_ms: a[at + 4],
+    capture_worst_ms: a[at + 5],
+    blur_ms: a[at + 6],
+    blur_worst_ms: a[at + 7],
+    adaptive_ms: a[at + 8],
+    adaptive_worst_ms: a[at + 9],
+    layer_ms: a[at + 10],
+    layer_worst_ms: a[at + 11],
+    other_ms: a[at + 12],
+    other_worst_ms: a[at + 13],
+    swap_ms: a[at + 14],
+    swap_worst_ms: a[at + 15],
+    total_ms: a[at + 16],
+    total_worst_ms: a[at + 17],
+    passes: a[at + 18].to_int(),
+    passes_worst: a[at + 19].to_int(),
+    glass_mpx: a[at + 20],
+    other_mpx: a[at + 21],
+  }
+}
+
+///|
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
-/// sixteen (PresentStages' order). A host that fills the twelve alone (Android's) has its stages read as unknown.
-pub let present_sample_slots : Int = 28
+/// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order). A host that fills the twelve
+/// alone has its stages read as unknown, one that leaves the GPU's -1 (Apple's) its GPU stages.
+pub let present_sample_slots : Int = 50
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -152,7 +308,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
   if a.length() < present_sample_slots_least {
     return None
   }
-  let stages = if a.length() < present_sample_slots {
+  let stages = if a.length() < 28 {
     PresentStages::unknown()
   } else {
     PresentStages::{
@@ -188,6 +344,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     worst_miss_ms: a[10],
     top_hz: a[11],
     stages,
+    gpu: gpu_stages_of_slots(a, 28),
   })
 }
 

@@ -29,6 +29,10 @@
 #include "atlas_pages.h"
 #include <stdatomic.h>
 
+// Every framebuffer bound for drawing goes through gl_bind_fb (GPU time by stage, below): as glBindFramebuffer.
+static void gl_bind_fb(GLenum target, GLuint fb);
+static void gs_lost(void);
+
 // the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 60
 #include "glass_damage.h"
@@ -3565,7 +3569,7 @@ static int gl_atlas_pages(int colour, int n) {
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_was);
     GLuint fb = 0;
     glGenFramebuffers(1, &fb);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, fb);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, t);
     for (int i = 0; i < keep && copied; i++) {
@@ -3578,7 +3582,7 @@ static int gl_atlas_pages(int colour, int n) {
       }
       glCopyTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, 0, 0, side, side);
     }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_was);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)read_was);
     glDeleteFramebuffers(1, &fb);
   }
   GLenum copy_err = glGetError();
@@ -3608,6 +3612,7 @@ static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px)
 // ahead (ahead_reset), or loaded from the binary cache (gl_preload_cached_progs) (a new context has none of the old: the
 // host makes again what else it had in it).
 static void gl_setup(void) {
+  gs_lost();
   ahead_reset();
   gl_surface_told();
   vs_main = vs_main_ad = vs_main_glass = vs_post = 0;
@@ -3709,7 +3714,7 @@ static level level_tex(GLenum format, int w, int h) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   glGenFramebuffers(1, &l.fb);
-  glBindFramebuffer(GL_FRAMEBUFFER, l.fb);
+  gl_bind_fb(GL_FRAMEBUFFER, l.fb);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.t, 0);
   // Initialize newly allocated storage once with scissor off (avoiding glCheckFramebufferStatus here so
   // scroll_blur stays flush-free) so unwritten padding in bucketed textures starts cleanly zeroed.
@@ -3756,7 +3761,7 @@ static void ensure_levels(int w, int h) {
   for (int j = 0; j < 4; j++)
     lv[j] = level_tex(j == 0 ? GL_RGBA8 : GL_RGB10_A2, (lv_w + (1 << j) - 1) >> j, (lv_h + (1 << j) - 1) >> j);
   lv[4] = level_tex(GL_RGB10_A2, lv_w, lv_h);
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
 }
 
 static void ensure_lens_levels(int w, int h) {
@@ -3780,12 +3785,12 @@ static void ensure_lens_levels(int w, int h) {
   for (int j = 0; j < 3; j++)
     lens_lv[j] = level_tex(GL_RGBA8, (lens_w + (1 << j) - 1) >> j, (lens_h + (1 << j) - 1) >> j);
   lens_lv[3] = level_tex(GL_RGBA8, lens_w, lens_h);
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
 }
 
 static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
                          int scissored, int preserve_dst) {
-  glBindFramebuffer(GL_FRAMEBUFFER, dst->fb);
+  gl_bind_fb(GL_FRAMEBUFFER, dst->fb);
 #ifdef GL_ES_VERSION_3_0
   if (!preserve_dst) {
     // Only discard the whole color attachment when the pass overwrites the entire texture without scissor clipping:
@@ -4054,7 +4059,7 @@ static void ensure_canvas(void) {
   glBindTexture(GL_TEXTURE_2D, canvas_tex);
   glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
   glGenFramebuffers(1, &canvas_fb);
-  glBindFramebuffer(GL_FRAMEBUFFER, canvas_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, canvas_fb);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvas_tex, 0);
   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
     glDeleteFramebuffers(1, &canvas_fb);
@@ -4436,7 +4441,7 @@ static int band_lv_on, band_lv_x, band_lv_y, band_lv_w, band_lv_h;
 // moved as well), so what lands in the copy is, to the byte, what target_fb would hold there had all of it been drawn
 // into it first and the copy taken after.
 static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
-  glBindFramebuffer(GL_FRAMEBUFFER, lv[0].fb);
+  gl_bind_fb(GL_FRAMEBUFFER, lv[0].fb);
   glViewport(-m->px0, vy0 - m->pb0, fb_w, vhp);
   glEnable(GL_SCISSOR_TEST);
   glScissor(0, 0, m->w, m->h);
@@ -4575,8 +4580,8 @@ static int blur_into(const Grab *m, level *out) {
   const gl_chain_draw *chain = blur_chain && blur_chain->n > 0 ? blur_chain : NULL;
   level *blit_dst = raw_copy && !chain ? out : &lv[0];
   if (!out->fb || (!(raw_copy && !chain) && !lv[0].fb)) return 0;
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
 #ifdef GL_ES_VERSION_3_0
   int cleared = 0;
   // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
@@ -4605,8 +4610,8 @@ static int blur_into(const Grab *m, level *out) {
     chain_draw_into_lv0(m, chain);
     if (raw_copy) {
       // (no blur: the copy as it is into the slot, nothing drawn into the slot after it)
-      glBindFramebuffer(GL_READ_FRAMEBUFFER, lv[0].fb);
-      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, out->fb);
+      gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
+      gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
 #ifdef GL_ES_VERSION_3_0
       if (w >= out->w && h >= out->h) {
         const GLenum att = GL_COLOR_ATTACHMENT0;
@@ -4910,7 +4915,7 @@ static void ensure_ad_tex(void) {
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
       glGenFramebuffers(1, &ad_fb[i]);
-      glBindFramebuffer(GL_FRAMEBUFFER, ad_fb[i]);
+      gl_bind_fb(GL_FRAMEBUFFER, ad_fb[i]);
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ad_tex[i], 0);
     }
     ad_cur = 0;
@@ -4935,7 +4940,7 @@ static void ensure_ad_peak_tex(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glGenFramebuffers(1, &ad_peak_fb);
-    glBindFramebuffer(GL_FRAMEBUFFER, ad_peak_fb);
+    gl_bind_fb(GL_FRAMEBUFFER, ad_peak_fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ad_peak_tex, 0);
   }
 }
@@ -5226,7 +5231,7 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
       ensure_ad_peak_tex();
       glActiveTexture(GL_TEXTURE2);
       glBindTexture(GL_TEXTURE_2D, stand_tex);
-      glBindFramebuffer(GL_FRAMEBUFFER, ad_peak_fb);
+      gl_bind_fb(GL_FRAMEBUFFER, ad_peak_fb);
       glViewport(0, 0, MB_AD_PEAK_W, MB_ADAPTIVE_MAX);
       glEnable(GL_SCISSOR_TEST);
       glUseProgram(ad_peak_prog);
@@ -5257,7 +5262,7 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
       if (!ad_rb[idx].fence && ad_rb[idx].pbo) { slot = idx; break; }
     }
     if (slot >= 0) {
-      glBindFramebuffer(GL_READ_FRAMEBUFFER, ad_fb[cur]);
+      gl_bind_fb(GL_READ_FRAMEBUFFER, ad_fb[cur]);
       glPixelStorei(GL_PACK_ALIGNMENT, 1);
       glBindBuffer(GL_PIXEL_PACK_BUFFER, ad_rb[slot].pbo);
       glReadPixels(0, 0, MB_ADAPTIVE_MAX, 1, GL_RGBA, GL_UNSIGNED_BYTE, (void *)0);
@@ -5267,14 +5272,14 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
     }
   }
   ad_track_mask |= batch_mask;
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, ad_fb[cur]);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ad_fb[nxt]);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, ad_fb[cur]);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, ad_fb[nxt]);
   // Never discarded first (glInvalidateFramebuffer), whole though the copy is: the slots this pass does not draw keep
   // their state by the copy alone, and a tiler that copies outside the pass after it begins that pass, drawn a slot at
   // a time under the scissor, without loading what was discarded, so they read what its tiles last held (a light page:
   // light ink on light glass, a frame at a time). 16 texels: no load worth saving.
   glBlitFramebuffer(0, 0, MB_ADAPTIVE_MAX, 1, 0, 0, MB_ADAPTIVE_MAX, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  glBindFramebuffer(GL_FRAMEBUFFER, ad_fb[nxt]);
+  gl_bind_fb(GL_FRAMEBUFFER, ad_fb[nxt]);
   glViewport(0, 0, MB_ADAPTIVE_MAX, 1);
   glEnable(GL_SCISSOR_TEST);
   glUseProgram(ad_prog);
@@ -5306,7 +5311,7 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
 
 static void ad_rb_finish(uint64_t serial) {
   if (ad_rb_prev_copied && ad_rb_cur >= 0 && ad_track_mask && ad_fb[ad_cur] && ad_rb[ad_rb_cur].pbo) {
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, ad_fb[ad_cur]);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, ad_fb[ad_cur]);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, ad_rb[ad_rb_cur].pbo);
     glReadPixels(0, 0, MB_ADAPTIVE_MAX, 1, GL_RGBA, GL_UNSIGNED_BYTE, (void *)(uintptr_t)(MB_ADAPTIVE_MAX * 4));
@@ -5315,7 +5320,7 @@ static void ad_rb_finish(uint64_t serial) {
     ad_rb[ad_rb_cur].mask = ad_track_mask;
     ad_rb[ad_rb_cur].serial = serial;
     ad_rb_i = (ad_rb_cur + 1) % MB_AD_RB_N;
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
   }
   ad_rb_prev_copied = 0;
   ad_track_mask = 0;
@@ -5409,14 +5414,14 @@ static void ensure_veil_tex(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glGenFramebuffers(1, &veil_fb[i]);
-    glBindFramebuffer(GL_FRAMEBUFFER, veil_fb[i]);
+    gl_bind_fb(GL_FRAMEBUFFER, veil_fb[i]);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, veil_tex[i], 0);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
   }
   veil_cur = 0;
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
 }
 
 // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), the slots they no longer take let
@@ -5489,12 +5494,12 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
       if (!veil_prog) return 0;
       glDisable(GL_BLEND);
       glDisable(GL_SCISSOR_TEST);
-      glBindFramebuffer(GL_READ_FRAMEBUFFER, veil_fb[veil_cur]);
-      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, veil_fb[1 - veil_cur]);
+      gl_bind_fb(GL_READ_FRAMEBUFFER, veil_fb[veil_cur]);
+      gl_bind_fb(GL_DRAW_FRAMEBUFFER, veil_fb[1 - veil_cur]);
       // (never discarded first: the words this pass does not draw keep their state by the copy alone, as
       // ad_run_updates_batch's slots)
       glBlitFramebuffer(0, 0, MB_VEIL_MAX, 1, 0, 0, MB_VEIL_MAX, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-      glBindFramebuffer(GL_FRAMEBUFFER, veil_fb[1 - veil_cur]);
+      gl_bind_fb(GL_FRAMEBUFFER, veil_fb[1 - veil_cur]);
       glViewport(0, 0, MB_VEIL_MAX, 1);
       glEnable(GL_SCISSOR_TEST);
       glUseProgram(veil_prog);
@@ -5620,7 +5625,7 @@ static void shrink_levels(int w, int h) {
   for (int j = 0; j < 4; j++)
     lv[j] = level_tex(j == 0 ? GL_RGBA8 : GL_RGB10_A2, (lv_w + (1 << j) - 1) >> j, (lv_h + (1 << j) - 1) >> j);
   lv[4] = level_tex(GL_RGB10_A2, lv_w, lv_h);
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (!s->bt) continue;
@@ -8073,7 +8078,7 @@ static void main_bindings(void);
 
 // the main programs' state (after the passes)
 static void main_state(void) {
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   glViewport(0, vy0, fb_w, vhp);
   if (cut_on) {
     glEnable(GL_SCISSOR_TEST);
@@ -8235,7 +8240,7 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
   GLint prev_rfb = 0, prev_align = 4;
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_rfb);
   glGetIntegerv(GL_PACK_ALIGNMENT, &prev_align);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, L->fb);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, L->fb);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   gl_drain_errors();
 
@@ -8277,7 +8282,7 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
     }
   }
   glPixelStorei(GL_PACK_ALIGNMENT, prev_align > 0 ? prev_align : 4);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_rfb);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)prev_rfb);
   return ok ? (int32_t)need : 0;
 }
 
@@ -8358,13 +8363,13 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glGenFramebuffers(1, &L->fb);
-    glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+    gl_bind_fb(GL_FRAMEBUFFER, L->fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       glDeleteFramebuffers(1, &L->fb);
       glDeleteTextures(1, &L->tex);
       L->fb = L->tex = 0;
-      glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+      gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
       gl_drain_errors();
       return 0;
     }
@@ -8374,7 +8379,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   size_t need = gl_frame_floats(count);
   float *lf = (float *)malloc(need * sizeof(float));
   if (!lf) {
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+    gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
     return 0;
   }
   if (count > 0) {
@@ -8415,7 +8420,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_h = kh;
   cur_scale = ks;
   free(lf);
-  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   slots_invalidate_layer(id);
   canvas_ok = 0;
   return 1;
@@ -8633,7 +8638,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glGenFramebuffers(1, &L->fb);
-        glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+        gl_bind_fb(GL_FRAMEBUFFER, L->fb);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
         while ((e = glGetError()) != GL_NO_ERROR) {
           if (e == GL_OUT_OF_MEMORY) f16_saw_oom = 1;
@@ -8672,13 +8677,13 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
       glGenFramebuffers(1, &L->fb);
-      glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+      gl_bind_fb(GL_FRAMEBUFFER, L->fb);
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
       if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         glDeleteFramebuffers(1, &L->fb);
         glDeleteTextures(1, &L->tex);
         L->fb = L->tex = 0;
-        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+        gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
         gl_drain_errors();
         return 0;
       }
@@ -8705,7 +8710,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     }
   }
 
-  glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+  gl_bind_fb(GL_FRAMEBUFFER, L->fb);
   glViewport(0, 0, pw, ph);
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_BLEND);
@@ -8729,7 +8734,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   glUseProgram(0);
   glEnable(GL_BLEND);
   glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
-  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   prog_now = 0;
   prog_cur = NULL;
   slots_invalidate_layer(target_layer_id);
@@ -8808,7 +8813,404 @@ static int gl_parts_whole = 1;
 static int gl_parts_whole = 0;
 #endif
 
+
+// GPU time by stage (gl_gpu_stages_*): where a frame's GPU time goes, timed with GL_EXT_disjoint_timer_query by the
+// render passes the renderer makes anyway. On a tiler (Android's GPUs) the draws of one pass are binned and run tile by
+// tile, so no timing within a pass means anything (and a query begun in one may split it): each query here begins and
+// ends only where the frame binds another framebuffer to draw into, of another stage than the one before, and the
+// stage is what that framebuffer is: the surface or the canvas (main: the ground, the instances, glass drawn), lv[0]
+// (capture: the surface's copy for glass, resolved, and what a lookahead chain draws into it), the blur levels and the
+// slots' (blur), the adaptive states' (adaptive), the blur layers' and offscreen layers' (layer), any other (other); and
+// where the host has a place right after the surface's swap (gl_gpu_stages_swapped: Android's MBView.finishSwap), from
+// the frame's drawing ended to the swap returned (swap: what of the surface's pass a tiler runs only as it is swapped,
+// and the frame's last bookkeeping); without one that stage is unknown.
+// Queries follow one another, never nested; a frame is timed every `every` frames drawn (gl_present_kept), its results
+// taken as they come, frames later (never waited for: no glFinish), all of them let go where the GPU says its timer
+// was disjoint, and a frame that would need more than MB_GS_QUERIES of them is not timed at all. Off until the host
+// asks (gl_gpu_stages_enable); without the extension it never begins, and what it says is unknown, never 0.
+enum { MB_GS_MAIN, MB_GS_CAPTURE, MB_GS_BLUR, MB_GS_ADAPTIVE, MB_GS_LAYER, MB_GS_OTHER, MB_GS_SWAP, MB_GS_N };
+#define MB_GS_QUERIES 48
+#define MB_GS_RING 4
+#ifndef GL_TIME_ELAPSED_EXT
+#define GL_TIME_ELAPSED_EXT 0x88BF
+#endif
+#ifndef GL_GPU_DISJOINT_EXT
+#define GL_GPU_DISJOINT_EXT 0x8FBB
+#endif
+#ifndef GL_QUERY_RESULT_AVAILABLE_EXT
+#define GL_QUERY_RESULT_AVAILABLE_EXT 0x8867
+#endif
+#ifndef GL_QUERY_RESULT_EXT
+#define GL_QUERY_RESULT_EXT 0x8866
+#endif
+typedef void (*mb_gs_gen_fn)(GLsizei, GLuint *);
+typedef void (*mb_gs_del_fn)(GLsizei, const GLuint *);
+typedef void (*mb_gs_begin_fn)(GLenum, GLuint);
+typedef void (*mb_gs_end_fn)(GLenum);
+typedef void (*mb_gs_getuiv_fn)(GLuint, GLenum, GLuint *);
+typedef void (*mb_gs_getui64v_fn)(GLuint, GLenum, GLuint64 *);
+static struct {
+  // asked by the host (and every how many frames drawn, whether it says when the surface is swapped), its functions
+  // found in the context now, the queries made; the swap stage's query open (till gl_gpu_stages_swapped)
+  int on, every, ok, swap_hook, swap_open;
+  void *(*proc)(const char *);
+  mb_gs_gen_fn gen;
+  mb_gs_del_fn del;
+  mb_gs_begin_fn begin;
+  mb_gs_end_fn end;
+  mb_gs_getuiv_fn getuiv;
+  mb_gs_getui64v_fn getui64v;
+  // frames drawn since enabled; the frame being drawn timed, the stage whose query is open (-1 none), its ring slot
+  unsigned count;
+  int timing, cur, slot;
+  GLuint q[MB_GS_RING][MB_GS_QUERIES];
+  unsigned char stage[MB_GS_RING][MB_GS_QUERIES];
+  int n[MB_GS_RING];
+  // each slot: 0 free, 1 its results to take, 2 its queries in flight for a frame not counted (freed once done)
+  int pending[MB_GS_RING];
+  // GL calls of the timing in this context (gles_render_test bounds them)
+  long calls;
+  // the pixels the frame being timed draws into the surface's pass (gs_cover: glass, the rest; Mpx), and each ring
+  // slot's, taken with its results
+  double cover_g, cover_u, slot_g[MB_GS_RING], slot_u[MB_GS_RING];
+  // the CPU's time working them out, all told (ns, built with MB_GS_COVER_TIMED: gles_render_test's); drawing an
+  // instance's bands (draw_banded: counted once, as a whole, not again for each strip)
+  double cover_ns;
+  int banding;
+} gs;
+// what was timed since the host last took it (the drawing thread adds, the host's takes): frames, each stage's ms and
+// a frame's most, the frames' whole (the stages summed) and most, the queries (passes switched) and a frame's most
+static pthread_mutex_t gs_mu = PTHREAD_MUTEX_INITIALIZER;
+static double gs_ms[MB_GS_N], gs_worst[MB_GS_N], gs_total, gs_total_worst, gs_passes, gs_passes_worst;
+static int gs_frames;
+// and the pixels of the frames timed that the surface's pass drew (gs_cover, Mpx): glass's, the rest's; one frame in
+// how many is timed, as the host last said
+static double gs_cover_g, gs_cover_u;
+static int gs_every_said, gs_swap_said;
+
+// (the host, the drawing thread, its context current) time the frames' stages, one frame drawn in `every`, with the
+// extension's functions as `proc` finds them (eglGetProcAddress); 0 turns it off
+static void gl_gpu_stages_enable(int every, void *(*proc)(const char *)) {
+  gs.every = every > 0 ? every : 0;
+  gs.proc = proc;
+  pthread_mutex_lock(&gs_mu);
+  gs_every_said = gs.every;
+  pthread_mutex_unlock(&gs_mu);
+  __atomic_store_n(&gs.on, every > 0 && proc != NULL, __ATOMIC_RELEASE);
+}
+
+// (the host, as gl_gpu_stages_enable) whether it calls gl_gpu_stages_swapped right after each swap, its context current
+static void gl_gpu_stages_swap_said(int on) {
+  gs.swap_hook = on ? 1 : 0;
+  pthread_mutex_lock(&gs_mu);
+  gs_swap_said = gs.swap_hook;
+  pthread_mutex_unlock(&gs_mu);
+}
+
+// (the context gone or made anew: gl_setup) its queries and what was waiting forgotten, made again as needed
+static void gs_lost(void) {
+  // (a query open in a context gone is gone with it: never ended)
+  gs.swap_open = 0;
+  __atomic_store_n(&gs.ok, 0, __ATOMIC_RELEASE);
+  gs.timing = 0;
+  gs.cur = -1;
+  memset(gs.pending, 0, sizeof gs.pending);
+  memset(gs.n, 0, sizeof gs.n);
+}
+
+typedef void (*mb_gs_getqiv_fn)(GLenum, GLenum, GLint *);
+#ifndef GL_QUERY_COUNTER_BITS_EXT
+#define GL_QUERY_COUNTER_BITS_EXT 0x8864
+#endif
+
+// (the drawing thread) whether the context times: the extension there, its functions found, its timer with bits (a
+// driver whose timer has none would say 0 ms for everything: not timing, unknown), the queries made
+static int gs_ready(void) {
+  if (gs.ok) return gs.ok > 0;
+  __atomic_store_n(&gs.ok, -1, __ATOMIC_RELEASE);
+  const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+  if (!gs.proc || !ext || !strstr(ext, "GL_EXT_disjoint_timer_query")) return 0;
+  gs.gen = (mb_gs_gen_fn)gs.proc("glGenQueriesEXT");
+  gs.del = (mb_gs_del_fn)gs.proc("glDeleteQueriesEXT");
+  gs.begin = (mb_gs_begin_fn)gs.proc("glBeginQueryEXT");
+  gs.end = (mb_gs_end_fn)gs.proc("glEndQueryEXT");
+  gs.getuiv = (mb_gs_getuiv_fn)gs.proc("glGetQueryObjectuivEXT");
+  gs.getui64v = (mb_gs_getui64v_fn)gs.proc("glGetQueryObjectui64vEXT");
+  mb_gs_getqiv_fn getqiv = (mb_gs_getqiv_fn)gs.proc("glGetQueryivEXT");
+  if (!gs.gen || !gs.begin || !gs.end || !gs.getuiv || !gs.getui64v || !getqiv) return 0;
+  GLint bits = 0;
+  getqiv(GL_TIME_ELAPSED_EXT, GL_QUERY_COUNTER_BITS_EXT, &bits);
+  if (bits <= 0) return 0;
+  for (int r = 0; r < MB_GS_RING; r++) gs.gen(MB_GS_QUERIES, gs.q[r]);
+  gs.calls += MB_GS_RING;
+  GLint disjoint = 0;
+  glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);  // (cleared as it is read)
+  __atomic_store_n(&gs.ok, 1, __ATOMIC_RELEASE);
+  return 1;
+}
+
+// The stage of drawing into framebuffer `fb`.
+static int gs_stage_of(GLuint fb) {
+  // (what is drawn into apart from the surface first: a blur layer's frame is target_fb while its content is drawn)
+  if (lv[0].fb && fb == lv[0].fb) return MB_GS_CAPTURE;
+  for (int j = 1; j < 5; j++)
+    if (lv[j].fb && fb == lv[j].fb) return MB_GS_BLUR;
+  for (int j = 0; j < 4; j++)
+    if (lens_lv[j].fb && fb == lens_lv[j].fb) return MB_GS_BLUR;
+  for (int j = 0; j < MB_GLASS_SLOTS; j++)
+    if (slots[j].bfb && fb == slots[j].bfb) return MB_GS_BLUR;
+  if ((ad_fb[0] && fb == ad_fb[0]) || (ad_fb[1] && fb == ad_fb[1]) || (ad_peak_fb && fb == ad_peak_fb) ||
+      (veil_fb[0] && fb == veil_fb[0]) || (veil_fb[1] && fb == veil_fb[1]))
+    return MB_GS_ADAPTIVE;
+  for (int j = 0; j < MB_BLUR_LAYERS; j++)
+    if (bl_lv[j].fb && fb == bl_lv[j].fb) return MB_GS_LAYER;
+  for (int j = 0; j < 5; j++)
+    if (bl_py[j].fb && fb == bl_py[j].fb) return MB_GS_LAYER;
+  for (int j = 0; j < gl_layers_n; j++)
+    if (gl_layers[j].fb && fb == gl_layers[j].fb) return MB_GS_LAYER;
+  if (fb == target_fb || (canvas_fb && fb == canvas_fb)) return MB_GS_MAIN;
+  return MB_GS_OTHER;
+}
+
+// (drawing into the surface's pass, a frame being timed) the pixels an instance `b` can write there, worked out on the
+// CPU (no GL call): its rect (a shadow's with its blur round it), cut to its clip, to what of the surface the app draws
+// in and to the part drawn (cut), added to the glass's (`glass`) or the rest's. Corners, what a fragment discards, and
+// the strips a band draws in (draw_banded) not taken off: a stable over-count.
+static void gs_cover_inst(const float *b, int glass) {
+  if (!gs.timing || gs.banding || gs.cur != MB_GS_MAIN || !(cur_scale > 0.0)) return;
+#ifdef MB_GS_COVER_TIMED
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+#endif
+  int kind = (int)(b[5] + 0.5f);
+  if (kind != 12 && kind != 13 && kind != 14 && kind != 15) {
+    double s = cur_scale, wx0 = 0.0, wy0 = 0.0, wx1 = fb_w / s, wy1 = vhp / s;
+    if (cut_on) {
+      int top = vy0 + vhp;
+      wx0 = cut[0] / s;
+      wx1 = (cut[0] + cut[2]) / s;
+      wy0 = (top - (cut[1] + cut[3])) / s;
+      wy1 = (top - cut[1]) / s;
+    }
+    double x0 = b[0], y0 = b[1], x1 = (double)b[0] + b[2], y1 = (double)b[1] + b[3];
+    if (kind == 2) {
+      double e = fabs(b[4]) + fabs(b[7]) * 2.0 + 2.0;
+      x0 -= e; y0 -= e; x1 += e; y1 += e;
+    }
+    if (b[16] > x0) x0 = b[16];
+    if (b[17] > y0) y0 = b[17];
+    if (b[18] < x1) x1 = b[18];
+    if (b[19] < y1) y1 = b[19];
+    if (wx0 > x0) x0 = wx0;
+    if (wy0 > y0) y0 = wy0;
+    if (wx1 < x1) x1 = wx1;
+    if (wy1 < y1) y1 = wy1;
+    if (x1 > x0 && y1 > y0) {
+      double a = (x1 - x0) * (y1 - y0) * s * s / 1e6;
+      if (glass) gs.cover_g += a;
+      else gs.cover_u += a;
+    }
+  }
+#ifdef MB_GS_COVER_TIMED
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  gs.cover_ns += (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
+#endif
+}
+
+// (as gs_cover_inst) instances `first`..`first + n` of the frame kept, the frame's own alone (fbuf's first kept_count:
+// what a pass draws from past them, a blur layer's composite or the ground of a part, is in the instance buffer alone
+// and told by its caller, gs_cover_inst)
+static void gs_cover(int32_t first, int32_t n, int glass) {
+  if (!gs.timing || gs.banding || gs.cur != MB_GS_MAIN || !fbuf || n <= 0) return;
+  int32_t end = first + n < kept_count ? first + n : kept_count;
+  for (int32_t i = first; i < end; i++) gs_cover_inst(fbuf + (size_t)i * MB_INST, glass);
+}
+
+static void gl_bind_fb(GLenum target, GLuint fb) {
+  glBindFramebuffer(target, fb);
+  if (!gs.timing || target == GL_READ_FRAMEBUFFER) return;
+  int st = gs_stage_of(fb);
+  if (st == gs.cur) return;
+  int r = gs.slot;
+  if (gs.cur >= 0) {
+    gs.end(GL_TIME_ELAPSED_EXT);
+    gs.calls++;
+  }
+  if (gs.n[r] >= MB_GS_QUERIES) {
+    // (more passes than it has queries for: the frame not timed, its queries let be till the GPU is done with them,
+    // the next frame timed in another slot)
+    gs.timing = 0;
+    gs.cur = -1;
+    gs.pending[r] = 2;
+    gs.slot = (r + 1) % MB_GS_RING;
+    return;
+  }
+  gs.stage[r][gs.n[r]] = (unsigned char)st;
+  gs.begin(GL_TIME_ELAPSED_EXT, gs.q[r][gs.n[r]++]);
+  gs.calls++;
+  gs.cur = st;
+}
+
+// The results of the frames timed before taken where the GPU has them (never waited for), oldest first.
+static void gs_poll(void) {
+  if (!gs.on || gs.ok <= 0) return;
+  int any = 0;
+  for (int r = 0; r < MB_GS_RING; r++) any |= gs.pending[r];
+  if (any) {
+    GLint disjoint = 0;
+    glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+    gs.calls++;
+    if (disjoint) {
+      memset(gs.pending, 0, sizeof gs.pending);
+    } else {
+      for (int k = 0; k < MB_GS_RING; k++) {
+        int r = (gs.slot + k) % MB_GS_RING;  // (oldest first: the slot next written is the one written longest ago)
+        if (!gs.pending[r]) continue;
+        GLuint avail = 0;
+        gs.getuiv(gs.q[r][gs.n[r] - 1], GL_QUERY_RESULT_AVAILABLE_EXT, &avail);
+        gs.calls++;
+        if (!avail) break;
+        if (gs.pending[r] == 2) {
+          // (a frame not timed for its passes: its queries done with, the slot free)
+          gs.pending[r] = 0;
+          continue;
+        }
+        double ms[MB_GS_N] = {0}, whole = 0.0;
+        for (int i = 0; i < gs.n[r]; i++) {
+          GLuint64 ns = 0;
+          gs.getui64v(gs.q[r][i], GL_QUERY_RESULT_EXT, &ns);
+          gs.calls++;
+          ms[gs.stage[r][i]] += (double)ns / 1e6;
+          whole += (double)ns / 1e6;
+        }
+        // (the timer disjoint while they were read: these let go with the rest)
+        glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+        gs.calls++;
+        if (disjoint) {
+          memset(gs.pending, 0, sizeof gs.pending);
+          break;
+        }
+        pthread_mutex_lock(&gs_mu);
+        gs_cover_g += gs.slot_g[r];
+        gs_cover_u += gs.slot_u[r];
+        for (int st = 0; st < MB_GS_N; st++) {
+          gs_ms[st] += ms[st];
+          if (ms[st] > gs_worst[st]) gs_worst[st] = ms[st];
+        }
+        gs_total += whole;
+        if (whole > gs_total_worst) gs_total_worst = whole;
+        // (the passes: the queries but the swap's)
+        int passes = 0;
+        for (int i = 0; i < gs.n[r]; i++) passes += gs.stage[r][i] != MB_GS_SWAP;
+        gs_passes += passes;
+        if (passes > gs_passes_worst) gs_passes_worst = passes;
+        gs_frames++;
+        pthread_mutex_unlock(&gs_mu);
+        gs.pending[r] = 0;
+      }
+    }
+  }
+}
+
+// (as a frame is begun, gl_present_kept) what came of the frames timed before taken; this one timed if it is its turn
+// and a slot is free
+static void gs_frame_begin(void) {
+  if (!gs.on || !gs_ready()) return;
+  if (gs.swap_open) {
+    // (the frame before never told swapped: a pause, a surface gone; its swap query ended, the frame not counted, its
+    // queries let be till the GPU is done with them)
+    gs.end(GL_TIME_ELAPSED_EXT);
+    gs.calls++;
+    gs.swap_open = 0;
+    gs.pending[gs.slot] = 2;
+    gs.slot = (gs.slot + 1) % MB_GS_RING;
+  }
+  gs_poll();
+  gs.count++;
+  gs.timing = 0;
+  gs.cur = -1;
+  if (gs.count % (unsigned)gs.every != 0 || gs.pending[gs.slot]) return;
+  gs.n[gs.slot] = 0;
+  gs.cover_g = gs.cover_u = 0.0;
+  gs.timing = 1;
+}
+
+// (as the frame's GL work ends, gl_present_kept) its last stage's query ended; where the host says the swap, the swap
+// stage's begun (a tiler that runs the surface's pass only as it is swapped has that work there, not in main), else
+// its results to be taken
+static void gs_frame_end(void) {
+  if (!gs.timing) return;
+  if (gs.cur >= 0) {
+    gs.end(GL_TIME_ELAPSED_EXT);
+    gs.calls++;
+  }
+  gs.timing = 0;
+  gs.cur = -1;
+  if (gs.n[gs.slot] <= 0) return;
+  gs.slot_g[gs.slot] = gs.cover_g;
+  gs.slot_u[gs.slot] = gs.cover_u;
+  if (gs.swap_hook && gs.n[gs.slot] < MB_GS_QUERIES) {
+    // (what follows to the swap timed apart, ended as the host says the surface is swapped)
+    gs.stage[gs.slot][gs.n[gs.slot]] = MB_GS_SWAP;
+    gs.begin(GL_TIME_ELAPSED_EXT, gs.q[gs.slot][gs.n[gs.slot]++]);
+    gs.calls++;
+    gs.swap_open = 1;
+    return;
+  }
+  if (gs.swap_hook) {
+    // (no query left for the swap: the frame not counted, its stages short of a part; its queries let be till the GPU
+    // is done with them)
+    gs.pending[gs.slot] = 2;
+    gs.slot = (gs.slot + 1) % MB_GS_RING;
+    return;
+  }
+  gs.pending[gs.slot] = 1;
+  gs.slot = (gs.slot + 1) % MB_GS_RING;
+}
+
+// (the host, its drawing thread, right after the surface's swap returned, its context current) the frame timed's swap
+// stage ended, its results to be taken; nothing where no frame was timed
+static void gl_gpu_stages_swapped(void) {
+  if (!gs.swap_open) return;
+  gs.end(GL_TIME_ELAPSED_EXT);
+  gs.calls++;
+  gs.swap_open = 0;
+  gs.pending[gs.slot] = 1;
+  gs.slot = (gs.slot + 1) % MB_GS_RING;
+}
+
+// What was timed since last taken, put back to none (any thread): `out` (22): frames timed, one in how many, then each
+// stage's ms and a frame's most (main, capture, blur, adaptive, layer, other, swap: -1 where the host says no swap), the
+// stages summed and a frame's most, the
+// queries (passes switched) and a frame's most, the pixels the surface's pass drew of glass and of the rest (Mpx,
+// summed). Whether it times at all (0: unknown, `out` left alone).
+static int gl_gpu_stages_take(double *out) {
+  if (!__atomic_load_n(&gs.on, __ATOMIC_ACQUIRE) || __atomic_load_n(&gs.ok, __ATOMIC_ACQUIRE) <= 0) return 0;
+  pthread_mutex_lock(&gs_mu);
+  out[0] = gs_frames;
+  out[1] = gs_every_said;
+  for (int st = 0; st < MB_GS_N; st++) {
+    out[2 + st * 2] = gs_ms[st];
+    out[3 + st * 2] = gs_worst[st];
+  }
+  if (!gs_swap_said) out[2 + MB_GS_SWAP * 2] = out[3 + MB_GS_SWAP * 2] = -1.0;
+  out[16] = gs_total;
+  out[17] = gs_total_worst;
+  out[18] = gs_passes;
+  out[19] = gs_passes_worst;
+  out[20] = gs_cover_g;
+  out[21] = gs_cover_u;
+  gs_cover_g = gs_cover_u = 0.0;
+  memset(gs_ms, 0, sizeof gs_ms);
+  memset(gs_worst, 0, sizeof gs_worst);
+  gs_total = gs_total_worst = gs_passes = gs_passes_worst = 0.0;
+  gs_frames = 0;
+  pthread_mutex_unlock(&gs_mu);
+  return 1;
+}
+
 static void gl_present_kept(int32_t count, double r, double g, double b) {
+  gs_frame_begin();
   ad_poll_readbacks();
   glass_drawn = 0;
   ad_mode = 1;
@@ -8843,6 +9245,7 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   }
   if (dirty_whole) whole = 1;
   gl_present_drawn(count, r, g, b);
+  gs_frame_end();
   donor_plan_ready = 0;
   ad_rb_finish(ad_frame_serial);
   ad_finalize_frame(whole, ad_frame_serial);
@@ -8922,8 +9325,8 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
 // The canvas onto the surface (target_fb), whole.
 static void canvas_shown(void) {
   glDisable(GL_SCISSOR_TEST);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas_fb);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
 #ifdef GL_ES_VERSION_3_0
   // (the surface's own, fb_w x fb_h as it was told, written whole by the blit, unscissored: what it held let go first,
   // so a tiler does not load the surface into its tiles only to cover them; the whole attachment overwritten, #598's
@@ -8934,7 +9337,7 @@ static void canvas_shown(void) {
   }
 #endif
   glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
 }
 
 // The frame presented last, drawn again into a framebuffer of its own the surface's size (as on the surface: what the
@@ -8952,7 +9355,7 @@ static void draw_kept_read(void) {
     glBindTexture(GL_TEXTURE_2D, read_tex);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
     glGenFramebuffers(1, &read_fb);
-    glBindFramebuffer(GL_FRAMEBUFFER, read_fb);
+    gl_bind_fb(GL_FRAMEBUFFER, read_fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, read_tex, 0);
     read_w = fb_w;
     read_h = fb_h;
@@ -8961,7 +9364,7 @@ static void draw_kept_read(void) {
   if (ad_mode > 0) ad_mode = 0;
   draw_into(read_fb, 0);
   ad_mode = prev_ad_mode;
-  glBindFramebuffer(GL_FRAMEBUFFER, read_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, read_fb);
 }
 
 // Records sticky GL_OUT_OF_MEMORY; actual VRAM eviction is deferred to frame boundary (gl_finish_oom_trim)
@@ -9048,13 +9451,13 @@ static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moo
   draw_kept_read();
   size_t row = (size_t)w * 4;
   unsigned char *px = malloc(row * h);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fb);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, read_fb);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   // (GL's rows from the foot: the app's top is the surface's)
   glReadPixels(x, fb_h - y - h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
   for (int r = 0; r < h; r++) memcpy(out + row * r, px + row * (h - 1 - r), row);
   free(px);
-  glBindFramebuffer(GL_FRAMEBUFFER, was);
+  gl_bind_fb(GL_FRAMEBUFFER, was);
   return 1;
 }
 
@@ -9130,6 +9533,7 @@ static void draw_kept(void) {
 // encode_missing.
 // Instances first to first + n drawn (GLES has no base instance: the attributes start at the first).
 static void draw_run(int32_t first, int32_t n) {
+  gs_cover(first, n, 0);
   for (int i = 0; i < MB_INST / 4; i++)
     glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(first * MB_INST * 4 + i * 16));
   glDrawArraysInstanced(GL_TRIANGLES, 0, 6, n);
@@ -9158,6 +9562,9 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
     }
     if (i > s) draw_run(s, i - s);
     glEnable(GL_SCISSOR_TEST);
+    // (its pixels counted once, whole, not again for each strip: gs_cover)
+    gs_cover(i, 1, 0);
+    gs.banding = 1;
     for (int k = 0; k < n; k++) {
       if (k == 0 || st[k].flat != st[k - 1].flat) {
         glUseProgram(st[k].flat ? prog_flat : prog_now);
@@ -9179,6 +9586,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
       }
       draw_run(i, 1);
     }
+    gs.banding = 0;
     if (n > 0 && st[n - 1].flat) glUseProgram(prog_now);
     if (band_lv_on) glScissor(0, 0, band_lv_w, band_lv_h);
     else if (cut_on) glScissor(cut[0], cut[1], cut[2], cut[3]);
@@ -9191,7 +9599,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
 // A blur layer's pyramid level bound and cleared over (0, 0, w + 1, h + 1), left scissored to it (the caller's pass
 // written within it; it turns the scissor off after).
 static void bl_py_clear(const level *l, int w, int h) {
-  glBindFramebuffer(GL_FRAMEBUFFER, l->fb);
+  gl_bind_fb(GL_FRAMEBUFFER, l->fb);
   glEnable(GL_SCISSOR_TEST);
   glScissor(0, 0, w + 1 < l->w ? w + 1 : l->w, h + 1 < l->h ? h + 1 : l->h);
   glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -9215,7 +9623,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // canvas_fb and offscreen FBOs are already verified complete at creation time, the surface's own (0) once a surface
   // at its size (fb0_ok_w).
   if (fb == 0 ? (fb0_ok_w != fb_w || fb0_ok_h != fb_h) : (fb != canvas_fb && !(offscreen && fb == was))) {
-    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    gl_bind_fb(GL_FRAMEBUFFER, fb);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       encode_missing = 1;
       target_fb = was;
@@ -9366,7 +9774,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       }
     }
   }
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   glViewport(0, 0, fb_w, fb_h);
   if (!is_partial) {
     glDisable(GL_SCISSOR_TEST);
@@ -9480,7 +9888,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           target_fb = bl_lv[bdepth].fb;
           cut_on = 1;
           cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
-          glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+          gl_bind_fb(GL_FRAMEBUFFER, target_fb);
           glViewport(0, vy0, fb_w, vhp);
           glEnable(GL_SCISSOR_TEST);
           glScissor(px0, pb0, bw, bh);
@@ -9549,6 +9957,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glBindBuffer(GL_ARRAY_BUFFER, vbo);
           glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
                           MB_INST * sizeof(float), comp);
+          gs_cover_inst(comp, 0);
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
@@ -9558,8 +9967,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           // halved k times with LINEAR across its last texel: that column and row stay clear, as the whole level was),
           // scissored (#605): a tiler clears those tiles rather than all of a level sized to the largest layer yet.
           bl_py_clear(&bl_py[0], L.w, L.h);
-          glBindFramebuffer(GL_READ_FRAMEBUFFER, bl_lv[bdepth].fb);
-          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, bl_py[0].fb);
+          gl_bind_fb(GL_READ_FRAMEBUFFER, bl_lv[bdepth].fb);
+          gl_bind_fb(GL_DRAW_FRAMEBUFFER, bl_py[0].fb);
           glBlitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
           glDisable(GL_SCISSOR_TEST);
           float sc = (float)cur_scale;
@@ -9625,6 +10034,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glBindBuffer(GL_ARRAY_BUFFER, vbo);
           glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
                           MB_INST * sizeof(float), comp);
+          gs_cover_inst(comp, 0);
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
@@ -9752,7 +10162,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         ensure_lens_levels(pw, ph);
         GLuint prev_bd = bd_tex;
         // Pass 1: render children into lens_lv[0]
-        glBindFramebuffer(GL_FRAMEBUFFER, lens_lv[0].fb);
+        gl_bind_fb(GL_FRAMEBUFFER, lens_lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
         if (pw >= lens_lv[0].w && ph >= lens_lv[0].h) {
           const GLenum att = GL_COLOR_ATTACHMENT0;
@@ -9947,6 +10357,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           use_prog(grp);
           for (int i = 0; i < MB_INST / 4; i++)
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
+          // (a merged group drawn as one: its pieces' rects, what it covers)
+          gs_cover(start, end - start, 1);
           glDrawArraysInstanced(GL_TRIANGLES, 0, 6, merged_liquid ? 1 : end - start);
         }
         start = end;
@@ -10107,11 +10519,11 @@ static int gl_offscreen(double w, double h, double scale) {
     glBindTexture(GL_TEXTURE_2D, off_tex);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
     glGenFramebuffers(1, &off_fb);
-    glBindFramebuffer(GL_FRAMEBUFFER, off_fb);
+    gl_bind_fb(GL_FRAMEBUFFER, off_fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, off_tex, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       LOG("mbui-render: no framebuffer (%dx%d)", pw, ph);
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+      gl_bind_fb(GL_FRAMEBUFFER, 0);
       glDeleteFramebuffers(1, &off_fb);
       glDeleteTextures(1, &off_tex);
       off_fb = off_tex = 0;
@@ -10124,7 +10536,7 @@ static int gl_offscreen(double w, double h, double scale) {
     off_ph = ph;
   }
   target_fb = off_fb;
-  glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   return 1;
 }
 
@@ -10151,7 +10563,7 @@ static int gl_png(const char *path, GLuint fb) {
   if (fb_w <= 0 || fb_h <= 0) return 0;
   size_t row = (size_t)fb_w * 4;
   unsigned char *px = malloc(row * fb_h), *raw = malloc((row + 1) * fb_h);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, fb);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, px);
   // GL's rows are from the foot up
