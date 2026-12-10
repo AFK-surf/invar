@@ -13,8 +13,14 @@
 // not what the next frame drawn is to go by, and the renderer's canvas no longer holds the frame before the next (so
 // the next is drawn whole into it, whatever it says).
 //
+// A frame said to differ nowhere (told, no part), laid out as the one handed over before, with nothing waiting and the
+// surface showing the frame kept whole, is let go as it ends (fm_quiet, fm_drop_made): nothing drawn, nothing swapped,
+// the screen left showing what it shows (a spinner's frames between its steps, a caret's between its blinks: the
+// whole scene's glass drawn again for none of its pixels to change), as Apple's (same_as_shown), Windows' and the
+// web's (presentQuiet) hosts let theirs go.
+//
 // Plain C (pthreads), no GL but fm_keep, which is the renderer's (gles_render.h, included before this for it):
-// scripts/frame_mail_test.c tests the rest, scripts/gles_render_test.c fm_keep.
+// packages/host/tests/gles_render_test.c tests it.
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -44,6 +50,11 @@ static handed_frame fm_made, fm_pending;
 static said_parts fm_said_now;
 // a frame pending was let go undrawn: the next handed over is drawn whole
 static int fm_dropped;
+// how the last frame handed over was laid out and its ground (the app's thread)
+static double fm_last_w = -1.0, fm_last_h, fm_last_scale, fm_last_r, fm_last_g, fm_last_b;
+// the surface shows the frame the renderer keeps, all of it (the drawing thread's, read by the app's: fm_shown):
+// none yet, a surface made or sized anew, a frame taken only for a read back, or one drawn with a picture missing, not
+static int fm_shown_ok;
 
 #define MB_POOL 3
 static pthread_mutex_t fm_pool_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -151,9 +162,38 @@ static float *fm_present(size_t need, int32_t count, double r, double g, double 
   return fm_made.f;
 }
 
+// (the drawing thread) whether the surface now shows the frame kept, all of it (fm_shown_ok)
+static void fm_shown(int ok) { __atomic_store_n(&fm_shown_ok, ok ? 1 : 0, __ATOMIC_RELEASE); }
+
+// (the app's thread, under the lock, as a frame ends) whether the frame made shows nothing new, to be let go
+// (fm_drop_made) rather than handed over: said to differ nowhere, laid out at the size and on the ground of the one
+// handed over before, no frame waiting nor one let go undrawn since, the surface showing the frame kept whole, and
+// nothing easing (`settling`: adaptive glass still easing, every frame of it drawn).
+static int fm_quiet(int settling) {
+  if (!fm_made.has || fm_pending.has || fm_dropped || settling) return 0;
+  if (!fm_made.said.told || fm_made.said.whole || fm_made.said.n != 0) return 0;
+  if (fm_made.w != fm_last_w || fm_made.h != fm_last_h || fm_made.scale != fm_last_scale || fm_made.r != fm_last_r ||
+      fm_made.g != fm_last_g || fm_made.b != fm_last_b)
+    return 0;
+  return __atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE);
+}
+
+// (the app's thread, under the lock) the frame made let go, not handed over (fm_quiet): its buffer kept for the next
+static void fm_drop_made(void) {
+  fm_made.has = 0;
+  fm_made.count = 0;
+  fm_made.said = (said_parts){0};
+}
+
 // (the app's thread, under the lock, as a frame ends) the frame made handed over: whether there was one
 static int fm_publish(void) {
   if (!fm_made.has) return 0;
+  fm_last_w = fm_made.w;
+  fm_last_h = fm_made.h;
+  fm_last_scale = fm_made.scale;
+  fm_last_r = fm_made.r;
+  fm_last_g = fm_made.g;
+  fm_last_b = fm_made.b;
   if (fm_pending.has) {
     said_join(&fm_made.said, &fm_pending.said);
     if (fm_pending.w != fm_made.w || fm_pending.h != fm_made.h || fm_pending.scale != fm_made.scale)
@@ -195,6 +235,9 @@ static void fm_drop_pending(void) {
 // gl_present_kept, again by draw_kept), the buffer it held given back. `shown` 0: taken for a read back, never shown
 // (above).
 static void fm_keep(handed_frame *got, int shown) {
+  // (the surface shows it whole only once it is drawn so, android_host.c: till then no frame is let go as showing
+  // nothing new)
+  fm_shown(0);
   float *was = fbuf;
   size_t was_cap = fcap;
   fbuf = got->f;

@@ -426,6 +426,7 @@ static void checked_use_program(GLuint p) {
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)4 * 1024 * 1024)
 #endif
 #include "gles_render.h"
+#include "frame_mail.h"
 
 static int chain_on_lv0(void) {
   return blur_chain && blur_chain->n > 0 && lv[0].fb && current_draw_fb == lv[0].fb;
@@ -1135,6 +1136,113 @@ static int shift_variant_scene(float *a, double ox, double oy, int v, double W, 
   a[n * MB_INST + 54] = (float)(oy + 40.0);
   n++;
   return n;
+}
+
+// A frame the app's thread made, said to differ by `said` (x, y, w, h: w below 0 all of it; none: nothing said), laid
+// out at w x h points on ground (r, g, b) (Android's mb_host_present into frame_mail.h).
+static void fm_made_frame(const double *said, int n_said, double w, double h, double r, double g, double b) {
+  for (int i = 0; i < n_said; i++) fm_said(said[i * 4], said[i * 4 + 1], said[i * 4 + 2], said[i * 4 + 3]);
+  float *f = fm_present(MB_INST, 1, r, g, b, w, h, 3.0);
+  memset(f, 0, MB_INST * sizeof(float));
+}
+
+// frame_mail.h's frames that show nothing new (fm_quiet): let go only where told no part, as the one handed over
+// before, nothing waiting or let go undrawn, nothing easing, and the surface showing the frame kept whole (fm_shown,
+// set by the drawing thread once it is drawn so: android_host.c).
+static void frame_mail_quiet_test(void) {
+  int f0 = failed;
+  static const double nothing[4] = {0, 0, 0, 0}, part[4] = {10, 10, 20, 20}, all[4] = {0, 0, -1, -1};
+  handed_frame got;
+  fm_shown(0);
+  // the first frame: whole; drawn, the surface showing it
+  fm_made_frame(all, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  CHECK(fm_publish());
+  CHECK(fm_take(&got));
+  fm_keep(&got, 1);
+  CHECK(dirty_told && dirty_whole);
+  // (taken, not drawn yet: a frame showing nothing new of it is handed over, its drawing not known whole)
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_shown(1);
+  CHECK(fm_quiet(0));
+  // (adaptive glass easing: its frames drawn)
+  CHECK(!fm_quiet(1));
+  fm_drop_made();
+  CHECK(!fm_made.has && !fm_publish());
+  // what it said: a part, all of it, nothing said at all
+  fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  fm_made_frame(all, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  fm_made_frame(NULL, 0, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  // (presented twice in one frame: the second joined to the first's part)
+  fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  // laid out at another size or scale, on another ground
+  fm_made_frame(nothing, 1, 351, 600, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  fm_made_frame(nothing, 1, 351, 805, 0, 0, 0);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  fm_said(0, 0, 0, 0);
+  float *f = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
+  memset(f, 0, MB_INST * sizeof(float));
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  // a frame waiting: one showing nothing new of it handed over in its place (both drawn as one)
+  fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+  CHECK(fm_publish());
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  CHECK(fm_publish());
+  CHECK(fm_pending.said.told && fm_pending.said.n == 1);
+  CHECK(fm_take(&got));
+  fm_keep(&got, 1);
+  fm_shown(1);
+  // a frame let go undrawn (a GL context gone): the next drawn whole
+  fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+  CHECK(fm_publish());
+  fm_drop_pending();
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  CHECK(fm_publish());
+  CHECK(fm_pending.said.whole);
+  CHECK(fm_take(&got));
+  fm_keep(&got, 1);
+  fm_shown(1);
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(fm_quiet(0));
+  fm_drop_made();
+  // a frame taken only for a read back (glSync): not shown, nothing after it let go till one is drawn whole
+  fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+  CHECK(fm_publish());
+  CHECK(fm_take(&got));
+  fm_keep(&got, 0);
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  fm_drop_made();
+  // a picture missing in the frame drawn (fm_shown(0) by the host): the next drawn
+  fm_shown(0);
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(!fm_quiet(0));
+  CHECK(fm_publish());
+  CHECK(fm_take(&got));
+  fm_keep(&got, 1);
+  CHECK(!dirty_whole && dirty_told && dirty_n == 0);
+  fm_shown(1);
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  CHECK(fm_quiet(0));
+  fm_drop_made();
+  dirty_told = dirty_whole = dirty_n = 0;
+  if (failed == f0) printf("gles_render: frame_mail_quiet ok\n");
 }
 
 int main(void) {
@@ -6116,6 +6224,7 @@ int main(void) {
   // (in every frame above: the adaptive capsules' and the bare words' states and peaks never discarded,
   // sim_sticky_discard)
   CHECK(kept_state_discards == 0);
+  frame_mail_quiet_test();
   if (!failed) printf("gles_render_test: OK\n");
   return failed;
 }

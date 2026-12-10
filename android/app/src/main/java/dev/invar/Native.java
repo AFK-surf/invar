@@ -30,6 +30,14 @@ public final class Native {
     /** The frame the app made handed over (its thread, under MBView's lock): whether it made one. */
     static native boolean publish();
     /**
+     * Whether the frame the app made shows nothing new (its thread, under MBView's lock: frame_mail.h fm_quiet): said to
+     * differ nowhere, as the one handed over before, nothing waiting, the surface showing the frame kept whole, no
+     * adaptive glass easing.
+     */
+    static native boolean quiet();
+    /** The frame the app made let go, not handed over (its thread, under MBView's lock): nothing drawn, no swap. */
+    static native void dropMade();
+    /**
      * The frame handed over taken as the one kept (GL thread, under MBView's lock): to be drawn ({@code shown}), or only
      * read back (MBView.glSync: the next frame drawn whole); whether there was one.
      */

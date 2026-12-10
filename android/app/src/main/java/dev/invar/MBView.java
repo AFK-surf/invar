@@ -280,6 +280,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final FrameMail<MBText.Placed> mail = new FrameMail<>(new FrameMail.Frames<MBText.Placed>() {
         @Override public boolean publish() { return Native.publish(); }
 
+        @Override public boolean quiet() {
+            return Native.quiet() && !Latency.running() && !MBText.frameAsked() && Host.shotAt < 0;
+        }
+
+        @Override public void dropMade() { Native.dropMade(); }
+
         @Override public boolean take(boolean shown) { return Native.take(shown); }
 
         @Override public void dropPending() { Native.dropPending(); }
@@ -1061,7 +1067,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             // (jank: never for a frame made under the low-rate vote itself, its own; the GPU's time: the sleep of any
             // swap timed as paced left out, framePaced, as the GL's work is)
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
-                    mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following, swapEnd);
+                    mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following,
+                    t.afterQuiet, swapEnd);
         }
         swapDropped = mailDropped;
         swapCtx = mine;
