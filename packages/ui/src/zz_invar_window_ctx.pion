@@ -1274,6 +1274,7 @@ fn windows_reset_checked() -> Bool {
   }
   let restore0 = if was_secondary { window_slots.get(0) } else { None }
   windows_beside.clear()
+  windows_ever_beside.v = false
   window_slots.clear()
   window_live_gen.clear()
   window_closing_gen.clear()

@@ -1,0 +1,43 @@
+import "view"
+
+// Input the host hands for a window beside the first after it closed (still on its way to it as it closed, the host
+// telling it of that window): dropped, never taken for the first window's, even with no window beside it left.
+test "window late event: a key for the last window beside the first, closed, never reaches the first" {
+  let first_keys = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.on_key(fn(_k : view::Key) -> Bool {
+      first_keys.v += 1
+      true
+    }) |> ignore
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let panel = window_open_here("panel")
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  window_close_here(panel)
+  debug_assert(windows_open_here().length() == 0, "no window beside the first left")
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() { on_key(key_escape, 0) })
+  t.fake.window_at = back
+  debug_assert(first_keys.v == 0, "the closed window's key not the first's, got \{first_keys.v}")
+  // (the first window's own key, as the host says it is the first's: taken)
+  in_host_window(fn() { on_key(key_escape, 0) })
+  debug_assert(first_keys.v == 1, "the first window's own key taken, got \{first_keys.v}")
+  t.dispose()
+}
+
+// A run that never opens a window beside the first asks the host nothing for what it hands (the shortcut kept).
+test "window late event: a run of one window takes the host's input as the first window's" {
+  let keys = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.on_key(fn(_k : view::Key) -> Bool {
+      keys.v += 1
+      true
+    }) |> ignore
+  })
+  debug_assert(!windows_ever_beside.v, "no window beside the first ever")
+  in_host_window(fn() { on_key(key_escape, 0) })
+  debug_assert(keys.v == 1, "taken, got \{keys.v}")
+  t.dispose()
+}

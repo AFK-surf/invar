@@ -61,6 +61,7 @@ pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false) 
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
   windows_beside.set(wid, what)
+  windows_ever_beside.v = true
   window_state_opened(wid)
   wid
 }
@@ -83,6 +84,7 @@ pub fn embed_attach_texture(
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
   windows_beside.set(wid, what)
+  windows_ever_beside.v = true
   window_state_opened(wid)
   wid
 }

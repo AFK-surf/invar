@@ -3023,6 +3023,10 @@ let window_slots : collections::OrderedMap[Int, Array[() -> Unit]] = collections
 
 let windows_beside : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
+// Whether a window beside the first has been open in this run (window_slots.pion in_host_window): once one has, what
+// the host hands is always asked which window it is of, a window closed meanwhile no more taken for the first's.
+let windows_ever_beside : signals::Ref[Bool] = signals::ref_new(false)
+
 let window_trees : collections::OrderedMap[Int, view::Tree] = collections::ordered_map_new()
 
 let window_tree_maker : signals::Ref[Option[(Int, String) -> (view::View) -> Unit]] = signals::ref_new(None)
