@@ -172,8 +172,11 @@ static void checked_uniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloa
 }
 static int pass_cat(GLuint fb);
 static void sim_tiles_unloaded(void);
+// (the largest deviation a pass of mode 7 was drawn with: blur_fused)
+static float mode7_sg_max;
 static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   plain_draws++;
+  if (u4_last[0][2] == 7.0f && u4_last[0][3] > mode7_sg_max) mode7_sg_max = u4_last[0][3];
   sim_tiles_unloaded();
   if (pass_log) {
     printf("gles_render_test:     pass into %s %dx%d (%.0fk px) mode=%.0f sg=%.2f\n", pc_names[pass_cat(current_draw_fb)],
@@ -5768,6 +5771,255 @@ int main(void) {
     cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
     glass_forget(); canvas_lost();
     if (failed == f0) printf("gles_render: shift_adversarial ok\n");
+  }
+
+  // blur_fused: the passes modes 7 and 8 save (two halvings at once where the level between is read by nothing else:
+  // dual_scale's lv[2], a blur of k >= 2's lv[1]; a progressive level's Gaussian both ways in one pass, by bilinear pairs
+  // on a small level, as a 7 x 7 in 4 x 4 looks on a large one) drawing within a unit of what the passes before them do
+  // (their levels between stored at 10 bits, these not), each kind of capture over stripes of every colour, fewer
+  // passes each.
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    const double W = cur_w, H = cur_h;
+    float a[80 * MB_INST];
+    const char *names[5] = {"card k=3", "dual k=1", "progressive", "progressive whole", "progressive far"};
+    for (int v = 0; v < 5; v++) {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.96, 0.94, 0, W, H);
+      for (int i = 0; i < 60; i++) {
+        double y = i * 5.0, hue = i * 0.37;
+        rect_at(a + n++ * MB_INST, (i % 3) * 9.0, y, W - (i % 5) * 13.0, 2.5, 0, 0.5 + 0.5 * sin(hue),
+                0.5 + 0.5 * sin(hue + 2.1), 0.5 + 0.5 * sin(hue + 4.2), 0, W, H);
+      }
+      float *g = a + n * MB_INST;
+      if (v == 0) {
+        // (a card of dense glass, as a sheet's: blurred far, halved three times)
+        rect_at(g, 12, 80, W - 24, 90, 6, 0.992, 0.988, 0.992, -1, W, H);
+        g[4] = 26.0f; g[6] = 1.0f; g[7] = 14.0f; g[11] = 0.8f; g[21] = 20.0f;
+      } else if (v == 1) {
+        liquid_at(g, 20, 120, 90, 32, 16, -1, W, H, 0);
+      } else {
+        prog_top_at(g, 0, W, v == 2 ? 40 : v == 3 ? H : 60, -1, W, H);
+        // (blurred far: its last levels' deviation past what one pass takes, those in two passes as before)
+        if (v == 4) g[7] = 40.0f;
+      }
+      n++;
+      mode7_sg_max = 0.0f;
+      unsigned char *px[2];
+      int draws[2], blurs[2];
+      for (int off = 1; off >= 0; off--) {
+        glass_forget(); canvas_lost();
+        blur_fused_off = off;
+        int d0 = plain_draws, b0 = blurs_made;
+        gl_present(a, n, 1.0, 1.0, 1.0);
+        draws[off] = plain_draws - d0;
+        blurs[off] = blurs_made - b0;
+        px[off] = pixels_of_fb(target_fb);
+      }
+      blur_fused_off = 0;
+      int md = max_pixel_diff(px[0], px[1], (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(blurs[0] == 1 && blurs[1] == 1);
+      CHECK(md <= 1);
+      // (card: 1 pass fewer; dual: 1; progressive: a pass a level of k = 3 (3), the whole one's first level a 7 x 7;
+      // blurred far: fewer, never a pass of mode 7 past MB_BLUR_2D_SG)
+      int want = v == 0 ? 1 : v == 1 ? 1 : 3;
+      if (v == 4) CHECK(draws[1] - draws[0] >= 1 && draws[1] - draws[0] < 3);
+      else CHECK(draws[1] - draws[0] == want);
+      CHECK(mode7_sg_max <= MB_BLUR_2D_SG);
+      printf("gles_render: blur_fused %s max_diff=%d post passes %d -> %d\n", names[v], md, draws[1], draws[0]);
+      free(px[0]);
+      free(px[1]);
+    }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: blur_fused ok\n");
+  }
+
+  // shift_ground: glass in what scrolls (a card of dense glass) over a page's ground that does not: the ground one colour
+  // over all of the capture's, where it was and where it is, paints the same in both, so the card's capture is shown
+  // from the slot made a few pixels up, the rest moved with it; the same as drawn cold. Not where the ground is anything
+  // but that: rounded, a fraction short of opaque, cut short of the capture, fading, another colour (each a ground the
+  // slot's and this one's captures do not hold the same).
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    const double W = cur_w, H = cur_h;
+    enum { SG_NONE, SG_ROUND, SG_ALPHA, SG_CLIP, SG_FADE, SG_COLOUR, SG_N };
+    const char *names[SG_N] = {"plain", "rounded", "alpha", "clipped", "fading", "colour"};
+    float a[40 * MB_INST];
+    for (int v = 0; v < SG_N; v++) {
+      int hits = 0, blurs = 0, same = 1;
+      glass_forget(); canvas_lost();
+      for (int fi = 0; fi < 2; fi++) {
+        double dy = fi * -3.0;
+        int n = 0;
+        float *gr = a + n++ * MB_INST;
+        rect_at(gr, 0, 0, W, H, 0, 0.97, 0.96, 0.94, 0, W, H);
+        if (fi == 1) {
+          if (v == SG_ROUND) gr[4] = 2.0f;
+          if (v == SG_ALPHA) gr[11] = 0.99f;
+          if (v == SG_CLIP) gr[19] = 150.0f;
+          if (v == SG_FADE) { gr[52] = 100.0f; gr[53] = 40.0f; }
+          if (v == SG_COLOUR) gr[8] = 0.96f;
+        }
+        for (int i = 0; i < 30; i++)
+          rect_at(a + n++ * MB_INST, 6 + (i % 4) * 7.0, 60 + i * 6.0 + dy, 80 + (i % 3) * 20.0, 3, 0, 0.2 + 0.02 * i,
+                  0.3, 0.6 - 0.01 * i, 0, W, H);
+        float *g = a + n++ * MB_INST;
+        rect_at(g, 12, 100 + dy, W - 24, 60, 6, 0.992, 0.988, 0.992, -1, W, H);
+        g[4] = 26.0f; g[6] = 1.0f; g[7] = 14.0f; g[11] = 0.8f; g[21] = 20.0f;
+        int h0 = glass_shift_hits, b;
+        if (fi == 0) {
+          gl_present(a, n, 1.0, 1.0, 1.0);
+        } else {
+          same = same_as_cold(a, n, &b);
+          hits = glass_shift_hits - h0;
+          blurs = b;
+        }
+      }
+      if (v == SG_NONE) CHECK(hits == 1 && blurs == 0 && same);
+      else CHECK(hits == 0 && blurs == 1 && same);
+      if (failed != f0) fprintf(stderr, "gles_render_test: shift_ground %s hits=%d blurs=%d same=%d\n", names[v], hits, blurs, same);
+    }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: shift_ground ok\n");
+  }
+
+  // shift_ground_reach: the same ground, still over all the slot's capture where it was, but not over what glass under
+  // the card read past it then (that glass's own capture reaching off the ground, into the frame's clear): not shown
+  // from the slot, the frame as drawn cold.
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    const double W = cur_w, H = cur_h;
+    float a[40 * MB_INST];
+    int hits = 0, blurs = 0, same = 1;
+    glass_forget(); canvas_lost();
+    for (int fi = 0; fi < 2; fi++) {
+      double dy = fi * 20.0;
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 50, W, H - 50, 0, 0.30, 0.40, 0.90, 0, W, H);
+      for (int i = 0; i < 20; i++)
+        rect_at(a + n++ * MB_INST, 6 + (i % 4) * 7.0, 110 + i * 6.0 + dy, 80, 3, 0, 0.9, 0.8 - 0.02 * i, 0.2, 0, W, H);
+      // (dense glass first, its capture reaching 64 pt up: into the clear above the ground while it is at 100; the card's
+      // capture, 20 pt lower, on the ground)
+      float *e = a + n++ * MB_INST;
+      rect_at(e, 30, 100 + dy, 60, 30, 6, 0.992, 0.988, 0.992, -2, W, H);
+      e[4] = 15.0f; e[6] = 1.0f; e[7] = 14.0f; e[11] = 0.8f; e[21] = 20.0f;
+      float *g = a + n++ * MB_INST;
+      rect_at(g, 12, 120 + dy, W - 24, 60, 6, 0.992, 0.988, 0.992, -1, W, H);
+      g[4] = 26.0f; g[6] = 1.0f; g[7] = 14.0f; g[11] = 0.8f; g[21] = 20.0f;
+      int h0 = glass_shift_hits, b;
+      if (fi == 0) {
+        gl_present(a, n, 1.0, 0.0, 0.0);
+      } else {
+        b = blurs_made;
+        gl_present(a, n, 1.0, 0.0, 0.0);
+        hits = glass_shift_hits - h0;
+        blurs = blurs_made - b;
+        unsigned char *warm = pixels_of_fb(target_fb);
+        glass_forget(); canvas_lost();
+        gl_present(a, n, 1.0, 0.0, 0.0);
+        unsigned char *cold = pixels_of_fb(target_fb);
+        same = max_pixel_diff(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0;
+        free(warm);
+        free(cold);
+      }
+    }
+    CHECK(hits == 0 && blurs == 2 && same);
+    if (failed != f0) fprintf(stderr, "gles_render_test: shift_ground_reach hits=%d blurs=%d same=%d\n", hits, blurs, same);
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: shift_ground_reach ok\n");
+  }
+
+  // floor_reads: a floor after glass kept where nothing after it can read what that glass left (under_floor_ok,
+  // floor_reads_before): adaptive ink after glass drawn since the floor, away from the early glass's adaptive state,
+  // and adaptive glass away from it; not ink with no glass since the floor (the backdrop bound the early glass's), nor
+  // after glass since that binds nothing (cut to nothing, out of the window, in a blur layer), ink or adaptive glass
+  // where the early glass's adaptive state is (a merged group's anywhere in its bounds, its gap between capsules too;
+  // a merged group after the floor by its bounds' middle), bare words (their eased state), nor more early adaptive
+  // glass than can be listed.
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h;
+    const double W = 300.0, H = 600.0;
+    cur_w = W;
+    cur_h = H;
+    float a[48 * MB_INST];
+    enum { FR_APART, FR_NO_EARLY, FR_NO_GLASS_SINCE, FR_INK_AT_EARLY, FR_GLASS_AT_EARLY, FR_BARE_WORDS, FR_TOO_MANY,
+           FR_MERGED_GAP, FR_MERGED_MIDDLE, FR_SINCE_CUT, FR_SINCE_OUT, FR_SINCE_IN_LAYER, FR_TOO_MANY_AFTER, FR_N };
+    const char *names[FR_N] = {"apart", "no glass before", "no glass since", "ink at the early state",
+                               "glass at the early state", "bare words", "too many early states",
+                               "ink in a merged early group's gap", "merged glass whose middle is at the early state",
+                               "glass since cut to nothing", "glass since out of the window",
+                               "glass since in a blur layer", "too many adaptive states before and after"};
+    for (int v = 0; v < FR_N; v++) {
+      int n = 0;
+      if (v == FR_MERGED_GAP) {
+        // (two capsules merged, 60 pt apart: one state, the group's bounds, the gap between them in it)
+        for (int e = 0; e < 2; e++) {
+          float *g = a + n++ * MB_INST;
+          liquid_at(g, 10 + e * 100.0, 10, 40, 30, 15, -1, W, H, 0);
+          g[23] = 4.0f;
+        }
+      } else {
+        int early = v == FR_TOO_MANY ? MB_ADAPTIVE_MAX + 1 : (v == FR_NO_EARLY ? 0 : 1);
+        for (int e = 0; e < early; e++) liquid_at(a + n++ * MB_INST, 10 + e * 2.0, 10, 40, 30, 15, -1 - e, W, H, 0);
+        if (v == FR_NO_EARLY) rect_at(a + n++ * MB_INST, 10, 10, 40, 30, 0, 0.5, 0.5, 0.5, 0, W, H);
+      }
+      int32_t fl = n;
+      rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+      if (v == FR_SINCE_IN_LAYER) {
+        rect_at(a + n++ * MB_INST, 0, 380, W, 80, 14, 0, 0, 0, 0, W, H);
+      }
+      if (v == FR_MERGED_MIDDLE) {
+        // (two capsules merged either side of the early glass: their bounds' middle where its state is)
+        for (int e = 0; e < 2; e++) {
+          float *g = a + n++ * MB_INST;
+          liquid_at(g, e == 0 ? -40.0 : 90.0, 10, 30, 30, 15, -40, W, H, 0);
+          g[23] = 4.0f;
+        }
+      } else if (v != FR_NO_GLASS_SINCE) {
+        float *g = a + n++ * MB_INST;
+        liquid_at(g, v == FR_GLASS_AT_EARLY ? 11 : 150, v == FR_GLASS_AT_EARLY ? 10 : 400, 40, 30, 15, -40, W, H, 0);
+        if (v == FR_SINCE_CUT) { g[16] = g[17] = g[18] = g[19] = 0.0f; }
+        if (v == FR_SINCE_OUT) { g[1] = 700.0f; }
+      }
+      if (v == FR_SINCE_IN_LAYER) rect_at(a + n++ * MB_INST, 0, 380, W, 80, 15, 0, 0, 0, 0, W, H);
+      if (v == FR_TOO_MANY_AFTER)
+        for (int e = 0; e < MB_ADAPTIVE_MAX; e++) liquid_at(a + n++ * MB_INST, 150 + e * 0.5, 450, 40, 30, 15, -50 - e, W, H, 0);
+      float *ink = a + n++ * MB_INST;
+      rect_at(ink, 160, 405, 16, 16, 11, 0.1, 0.1, 0.12, 0, W, H);
+      ink[21] = v == FR_INK_AT_EARLY ? 30.0f : v == FR_MERGED_GAP ? 80.0f : 168.0f;
+      ink[22] = v == FR_INK_AT_EARLY || v == FR_MERGED_GAP ? 25.0f : 413.0f;
+      ink[23] = 18.0f;
+      if (v == FR_BARE_WORDS) {
+        ink[5] = 7.0f;
+        ink[23] = -(8.0f * 4096.0f + 8.0f);
+      }
+      int ok = under_floor_ok(a, fl, n, NULL);
+      int want = v == FR_APART || v == FR_NO_EARLY;
+      CHECK(ok == want);
+      if (ok != want) fprintf(stderr, "gles_render_test: floor_reads %s ok=%d\n", names[v], ok);
+    }
+    cur_w = saved_w;
+    cur_h = saved_h;
+    if (failed == f0) printf("gles_render: floor_reads ok\n");
   }
 
   // nav_exit_slide_profile: a chat leaving (351 x 805 pt; @3x in the long run, GLES_CHAT_PROFILE=1; @1x in CI): the root

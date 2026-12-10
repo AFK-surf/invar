@@ -2152,7 +2152,8 @@ static const char *PFS =
     "#define float4 vec4\n"
     MB_CORNER_SL
     "// The backdrop's passes: u_a.xy the source's texel, u_a.z 1 halving (dual Kawase's down), 2 a Gaussian along u_b.zw\n"
-    "// of deviation u_a.w (texels); u_b.xy the last texel's centre of what the source holds\n"
+    "// of deviation u_a.w (texels), 7 that Gaussian both ways at once, 8 two halvings at once; u_b.xy the last texel's\n"
+    "// centre of what the source holds\n"
     "uniform highp sampler2D u_src;\n"
     "uniform highp sampler2D u_lv1;\n"
     "uniform highp sampler2D u_lv2;\n"
@@ -2164,6 +2165,60 @@ static const char *PFS =
     "void main() {\n"
     "  vec2 ts = u_a.xy;\n"
     "  vec2 lo = ts * 0.5, hi = u_b.xy;\n"
+    "  if (u_a.z > 7.5) {\n"
+    "    // Two halvings at once, for a level a wide Gaussian follows: their kernel (8 texels each way, variance 3.75\n"
+    "    // texels) as 4 x 4 bilinear looks, the two nearest texels each way one look, the next two the other, the look\n"
+    "    // placed for the same variance\n"
+    "    vec2 c = floor(gl_FragCoord.xy) * 4.0 + 2.0;\n"
+    "    vec4 o4 = vec4(-3.0333333, -0.9545454, 0.9545454, 3.0333333);\n"
+    "    vec4 w4 = vec4(0.15625, 0.34375, 0.34375, 0.15625);\n"
+    "    vec4 acc = vec4(0.0);\n"
+    "    for (int iy = 0; iy < 4; iy++) {\n"
+    "      float uy = clamp((c.y + o4[iy]) * ts.y, lo.y, hi.y);\n"
+    "      vec4 row = texture(u_src, vec2(clamp((c.x + o4.x) * ts.x, lo.x, hi.x), uy)) * w4.x +\n"
+    "                 texture(u_src, vec2(clamp((c.x + o4.y) * ts.x, lo.x, hi.x), uy)) * w4.y +\n"
+    "                 texture(u_src, vec2(clamp((c.x + o4.z) * ts.x, lo.x, hi.x), uy)) * w4.z +\n"
+    "                 texture(u_src, vec2(clamp((c.x + o4.w) * ts.x, lo.x, hi.x), uy)) * w4.w;\n"
+    "      acc += row * w4[iy];\n"
+    "    }\n"
+    "    o = acc;\n"
+    "    return;\n"
+    "  }\n"
+    "  if (u_a.z > 6.5) {\n"
+    "    // A Gaussian both ways at once, its looks worked out by the host (blur_2d_looks): u_c[4].x of them each way at\n"
+    "    // offsets and weights u_c[0..3] ((offset, weight) pairs, the centre's first: mirrored but for it); u_c[4].y 1:\n"
+    "    // 4 looks each way at u_c[0] offsets, u_c[1] weights, none mirrored\n"
+    "    vec2 uv = gl_FragCoord.xy * ts;\n"
+    "    int m = int(u_c[4].x + 0.5);\n"
+    "    bool flat4 = u_c[4].y > 0.5;\n"
+    "    int taps = flat4 ? 4 : 2 * m - 1;\n"
+    "    vec4 acc = vec4(0.0);\n"
+    "    float wsum = 0.0;\n"
+    "    for (int b = 0; b < 13; b++) {\n"
+    "      if (b >= taps) break;\n"
+    "      int bi = flat4 ? b : (b + 1) / 2;\n"
+    "      vec4 pb = u_c[bi / 2];\n"
+    "      float oy = flat4 ? u_c[0][b] : ((bi & 1) == 0 ? pb.x : pb.z);\n"
+    "      float wy = flat4 ? u_c[1][b] : ((bi & 1) == 0 ? pb.y : pb.w);\n"
+    "      if (!flat4 && (b & 1) == 0 && b > 0) oy = -oy;\n"
+    "      vec4 row = vec4(0.0);\n"
+    "      float rs = 0.0;\n"
+    "      for (int a = 0; a < 13; a++) {\n"
+    "        if (a >= taps) break;\n"
+    "        int ai = flat4 ? a : (a + 1) / 2;\n"
+    "        vec4 pa = u_c[ai / 2];\n"
+    "        float ox = flat4 ? u_c[0][a] : ((ai & 1) == 0 ? pa.x : pa.z);\n"
+    "        float wx = flat4 ? u_c[1][a] : ((ai & 1) == 0 ? pa.y : pa.w);\n"
+    "        if (!flat4 && (a & 1) == 0 && a > 0) ox = -ox;\n"
+    "        row += texture(u_src, clamp(uv + vec2(ox, oy) * ts, lo, hi)) * wx;\n"
+    "        rs += wx;\n"
+    "      }\n"
+    "      acc += row / rs * wy;\n"
+    "      wsum += wy;\n"
+    "    }\n"
+    "    o = acc / wsum;\n"
+    "    return;\n"
+    "  }\n"
     "  if (u_a.z > 5.5) {\n"
     "    vec2 uv = gl_FragCoord.xy * ts;\n"
     "    vec2 dir = u_b.zw * ts;\n"
@@ -3766,6 +3821,43 @@ static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int 
   post_pass_ex(src, sw, sh, dst, w, h, mode, sg, dx, dy, 0, 0);
 }
 
+// src (sw x sh) halved twice into dst (w x h) in one pass (mode 8: the two halvings' kernel, 16 looks): for a level
+// nothing but the next halving reads (dual_scale's lv[2], a blur of k >= 2's lv[1]) under a Gaussian wide enough
+// (MB_X4_SG) that the kernel's shape past its variance does not show.
+#define MB_X4_SG 1.5f
+static void post_pass_x4(level *src, int sw, int sh, level *dst, int w, int h) {
+  post_pass(src, sw, sh, dst, w, h, 8, 0, 0, 0);
+}
+
+// The looks of a Gaussian of deviation sg (texels) both ways in one pass (mode 7) into u_c: up to 6 pairs of texels
+// each way (sg up to MB_BLUR_2D_SG) as bilinear looks, the centre first, else (`flat4`) a 7 x 7 as 4 x 4 looks, the
+// centre's weight split over the two nearest. Worked out here once a pass, not by each pixel.
+#define MB_BLUR_2D_SG 3.5f
+static void blur_2d_looks(float sg, int flat4) {
+  float c[20] = {0};
+  float k = -0.5f / (sg * sg);
+  if (flat4) {
+    float w1 = expf(k), w2 = expf(4.0f * k), w3 = expf(9.0f * k);
+    float W1 = 0.5f + w1, W2 = w2 + w3;
+    float o1 = w1 / W1, o2 = (2.0f * w2 + 3.0f * w3) / fmaxf(W2, 1e-6f);
+    float inv = 0.5f / (W1 + W2);
+    c[0] = -o2; c[1] = -o1; c[2] = o1; c[3] = o2;
+    c[4] = W2 * inv; c[5] = W1 * inv; c[6] = W1 * inv; c[7] = W2 * inv;
+    c[17] = 1.0f;
+  } else {
+    int n = (int)ceilf(sg * 3.0f), m = 1;
+    c[0] = 0.0f;
+    c[1] = 1.0f;
+    for (int i = 1; i <= n && m < 7; i += 2, m++) {
+      float w1 = expf((float)(i * i) * k), w2 = expf((float)((i + 1) * (i + 1)) * k);
+      c[m * 2] = ((float)i * w1 + (float)(i + 1) * w2) / (w1 + w2);
+      c[m * 2 + 1] = w1 + w2;
+    }
+    c[16] = (float)m;
+  }
+  glUniform4fv(pu_c, 5, c);
+}
+
 // The post program's other units (u_lv1..3) let go of the levels: a level still bound to an active sampler while a
 // later pass draws into it is a feedback loop (GL_INVALID_OPERATION on WebGL2 and strict GLES 3, the draw dropped).
 static void unbind_post_extra(void) {
@@ -4466,6 +4558,12 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
   glDisable(GL_SCISSOR_TEST);
 }
 
+// (a progressive level's Gaussian in one pass by bilinear pairs both ways up to this many texels; past it, as a 7 x 7 in
+// 4 x 4 looks up to this deviation: blur_into)
+#define MB_BLUR_2D_PX 32768
+#define MB_BLUR_7X7_SG 1.45f
+// (1: every level drawn and every Gaussian in two passes, as before modes 7 and 8: gles_render_test's, to compare)
+static int blur_fused_off;
 static int blur_into(const Grab *m, level *out) {
   blurs_made++;
   int w = m->w, h = m->h, k = m->k, contained = m->contained;
@@ -4534,13 +4632,17 @@ static int blur_into(const Grab *m, level *out) {
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
   if (m->dual_scale) {
-    for (int j = 1; j <= 3; j++) {
-      post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
-    }
+    post_pass(&lv[0], lw[0], lh[0], &lv[1], lw[1], lh[1], 1, 0, 0, 0);
     float wsp = (m->dual_wsp > 0.0f ? m->dual_wsp : 14.0f) * (float)cur_scale;
     float wsk = wsp / 8.0f;
     float wpre = 0.75f * (1.0f - 1.0f / 64.0f) / 3.0f + 1.0f / 6.0f;
     float wsg = sqrtf(fmaxf(wsk * wsk - wpre, 0.0f));
+    if (k == 1 && wsg >= MB_X4_SG && !blur_fused_off) {
+      // (lv[2] read by nothing but the halving into lv[3], under the wide blur: both at once)
+      post_pass_x4(&lv[1], lw[1], lh[1], &lv[3], lw[3], lh[3]);
+    } else {
+      for (int j = 2; j <= 3; j++) post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
+    }
     if (wsg > 0.3f) {
       post_pass(&lv[3], lw[3], lh[3], &lv[4], lw[3], lh[3], 6, wsg, 1, 0);
       post_pass(&lv[4], lw[3], lh[3], &lv[3], lw[3], lh[3], 6, wsg, 0, 1);
@@ -4571,14 +4673,27 @@ static int blur_into(const Grab *m, level *out) {
   if (m->progressive) {
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
-      post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
       float target_px = powf(fmaxf(m->sp, 1.0f), (float)j / (float)k);
       float have_var = prev_var + 0.75f * (float)(1 << (2 * j - 2));
       float need_var = fmaxf(target_px * target_px - have_var, 0.0f);
       float sg_j = sqrtf(need_var) / (float)(1 << j);
-      if (sg_j > 0.3f) {
-        post_pass(&lv[j], lw[j], lh[j], &lv[4], lw[j], lh[j], 2, sg_j, 1, 0);
-        post_pass(&lv[4], lw[j], lh[j], &lv[j], lw[j], lh[j], 2, sg_j, 0, 1);
+      // Each level halved, then its Gaussian. Halved into lv[4] and the Gaussian both ways at once into lv[j] (mode 7),
+      // 2 passes, not 3: by bilinear pairs on a small level up to MB_BLUR_2D_SG (as many looks as both passes'
+      // product, on few texels); on a large one as a 7 x 7 in 4 x 4 looks where its deviation leaves next to nothing
+      // past 3 texels (16 looks against the two passes' 14); else in two passes as before (the looks the pass saves
+      // would cost more).
+      int small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
+      int one_pass = !blur_fused_off && sg_j > 0.3f && (small ? sg_j <= MB_BLUR_2D_SG : sg_j <= MB_BLUR_7X7_SG);
+      if (one_pass) {
+        post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[4], lw[j], lh[j], 1, 0, 0, 0);
+        blur_2d_looks(sg_j, !small);
+        post_pass(&lv[4], lw[j], lh[j], &lv[j], lw[j], lh[j], 7, sg_j, 0, 0);
+      } else {
+        post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
+        if (sg_j > 0.3f) {
+          post_pass(&lv[j], lw[j], lh[j], &lv[4], lw[j], lh[j], 2, sg_j, 1, 0);
+          post_pass(&lv[4], lw[j], lh[j], &lv[j], lw[j], lh[j], 2, sg_j, 0, 1);
+        }
       }
       prev_var = fmaxf(have_var, target_px * target_px);
     }
@@ -4624,8 +4739,15 @@ static int blur_into(const Grab *m, level *out) {
       post_pass(k == 1 && contained ? &lv[4] : &lv[k - 1], lw[k - 1], lh[k - 1], out, lw[k], lh[k], 1, 0, 0, 0);
       return 1;
     }
-    for (int j = 1; j <= k; j++)
-      post_pass(j == 1 && contained ? &lv[4] : &lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
+    if (k >= 2 && !contained && (k >= 3 || m->sg >= MB_X4_SG) && !blur_fused_off) {
+      // (lv[1] read by nothing but the halving into lv[2], a halving more or a wide Gaussian after: both at once)
+      post_pass_x4(&lv[0], lw[0], lh[0], &lv[2], lw[2], lh[2]);
+      for (int j = 3; j <= k; j++)
+        post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
+    } else {
+      for (int j = 1; j <= k; j++)
+        post_pass(j == 1 && contained ? &lv[4] : &lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
+    }
     post_pass(&lv[k], lw[k], lh[k], &lv[4], lw[k], lh[k], 2, m->sg, 1, 0);
     post_pass(&lv[4], lw[k], lh[k], out, lw[k], lh[k], 2, m->sg, 0, 1);
   } else {
@@ -5695,17 +5817,126 @@ static int inst_inked(const float *b) {
   return k == 0 || k == 1 || k == 2 || k == 3 || k == 10 || k == 11;
 }
 
+// The bounds (points) of the merged liquid glass of capture id tid in [from, to) (its group's, m->gb's: each capsule
+// as far out as the merge reaches, 2 pt more round all), as ad_item_boxes and ad_sample take them.
+static void merged_bounds(const float *f, int32_t from, int32_t to, float tid, float out[4]) {
+  out[0] = out[1] = 1e9f;
+  out[2] = out[3] = -1e9f;
+  for (int32_t i = from; i < to; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    if (b[20] != tid || (int)(b[5] + 0.5f) != 6) continue;
+    float g = fmaxf(b[23], 0.0f) + 2.0f;
+    out[0] = fminf(out[0], fminf(b[0], b[0] + b[2]) - g);
+    out[1] = fminf(out[1], fminf(b[1], b[1] + b[3]) - g);
+    out[2] = fmaxf(out[2], fmaxf(b[0], b[0] + b[2]) + g);
+    out[3] = fmaxf(out[3], fmaxf(b[1], b[1] + b[3]) + g);
+  }
+}
+
+// The boxes (x0, y0, x1, y1, points) of the adaptive states liquid glass drawn before fl updates (ad_item_boxes': each
+// adaptive instance's own, a merged group's one, its bounds), at most max into out; how many, -1 more.
+static int floor_early_ad_boxes(const float *f, int32_t fl, float *out, int max) {
+  int n = 0;
+  float done[MB_ADAPTIVE_MAX];
+  int nd = 0;
+  for (int32_t i = 0; i < fl; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    if ((int)(b[5] + 0.5f) != 6 || b[20] >= 0.0f || b[14] >= -0.5f || (b[7] <= 0.1f && b[11] < 0.12f)) continue;
+    if (n >= max) return -1;
+    if (b[23] > 0.0f) {
+      int seen = 0;
+      for (int q = 0; q < nd; q++) seen |= done[q] == b[20];
+      if (seen) continue;
+      done[nd++] = b[20];
+      merged_bounds(f, 0, fl, b[20], out + n * 4);
+    } else {
+      out[n * 4 + 0] = fminf(b[0], b[0] + b[2]);
+      out[n * 4 + 1] = fminf(b[1], b[1] + b[3]);
+      out[n * 4 + 2] = fmaxf(b[0], b[0] + b[2]);
+      out[n * 4 + 3] = fmaxf(b[1], b[1] + b[3]);
+    }
+    n++;
+  }
+  return n;
+}
+
+// Whether glass b drawn after a floor binds its own capture for what is drawn after it (the backdrop bound, u_bd): it
+// shows, not cut to nothing, in the window, not inside a blur layer or a lens (`nested`), the frame not drawn in a part
+// (cut_on: glass outside the part not captured). Not sure: not.
+static int floor_glass_binds(const float *b, int nested) {
+  if (nested || cut_on || !(cur_w > 0.0) || !(cur_h > 0.0)) return 0;
+  float x0 = fmaxf(fminf(b[0], b[0] + b[2]), b[16]), y0 = fmaxf(fminf(b[1], b[1] + b[3]), b[17]);
+  float x1 = fminf(fmaxf(b[0], b[0] + b[2]), b[18]), y1 = fminf(fmaxf(b[1], b[1] + b[3]), b[19]);
+  if (b[32] != 0.0f || !(x1 > x0) || !(y1 > y0)) return 0;
+  return x1 > 0.0f && x0 < (float)cur_w && y1 > 0.0f && y0 < (float)cur_h;
+}
+
+// Whether instance i of f, drawn after a floor with glass before it, may read what that glass left: its adaptive
+// states (`early`, early_n: floor_early_ad_boxes'), or the backdrop bound (none bound since the floor: `glass_since` 0).
+// Ink (inst_inked) reads the backdrop bound and the state within 2 pt of where it samples (ad_sample_ink: slot 21, 22)
+// or whose box holds it; bare words their eased state too (u_veil, of what was behind them before: always); liquid
+// glass with adaptive tint the states round its middle (ad_sample: a merged group's, its bounds' middle, [fl, start)
+// its group's run).
+static int floor_reads_before(const float *f, int32_t fl, int32_t start, int32_t i, int glass_since,
+                              const float *early, int early_n) {
+  const float *b = f + (size_t)i * MB_INST;
+  int k = (int)(b[5] + 0.5f);
+  float x, y;
+  if (inst_inked(b)) {
+    if (k == 7 && b[23] < 0.0f) return 1;
+    if (!glass_since) return 1;
+    if ((k == 10 || k == 11) && b[23] < 0.0f) return 0;
+    x = b[21];
+    y = b[22];
+  } else if (k == 6 && b[20] < 0.0f && b[14] < -0.5f) {
+    if (b[23] > 0.0f) {
+      float gb[4];
+      merged_bounds(f, fl, start, b[20], gb);
+      x = (gb[0] + gb[2]) * 0.5f;
+      y = (gb[1] + gb[3]) * 0.5f;
+    } else {
+      x = b[0] + b[2] * 0.5f;
+      y = b[1] + b[3] * 0.5f;
+    }
+  } else {
+    return 0;
+  }
+  if (early_n < 0) return 1;
+  for (int q = 0; q < early_n; q++) {
+    const float *e = early + q * 4;
+    if (x >= e[0] - 2.5f && x <= e[2] + 2.5f && y >= e[1] - 2.5f && y <= e[3] + 2.5f) return 1;
+  }
+  return 0;
+}
+
 // Whether nothing in [fl, start) shows a capture made before fl: no glass of a capture id drawn before fl too (glass.pion
-// shares_capture), no bare words a donor drawn before fl serves, and no adaptive ink at all where glass is drawn before
-// fl (what it is inked by, the backdrop bound and the adaptive states, may be that glass's).
+// shares_capture), no bare words a donor drawn before fl serves, and, where glass is drawn before fl, nothing that may
+// read what it left (floor_reads_before: adaptive ink before any glass since the floor binds its own capture, ink or
+// adaptive glass where one of its adaptive states is, bare words' eased state), and no more adaptive states before and
+// after it than the frame keeps (MB_ADAPTIVE_MAX).
 static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *donor_of) {
   if (fl <= 0) return 1;
   int glass_before = 0;
   for (int32_t i = 0; i < fl && !glass_before; i++) glass_before = f[(size_t)i * MB_INST + 20] < 0.0f;
+  float early[MB_ADAPTIVE_MAX * 4];
+  int early_n = glass_before ? floor_early_ad_boxes(f, fl, early, MB_ADAPTIVE_MAX) : 0;
+  int glass_since = 0, in_blur = 0, later_ad = 0;
+  int32_t lens_end = -1;
   float tids[64];
   int nt = 0;
   for (int32_t i = fl; i < start; i++) {
-    if (glass_before && inst_inked(f + (size_t)i * MB_INST)) return 0;
+    const float *bi = f + (size_t)i * MB_INST;
+    int ki = (int)(bi[5] + 0.5f);
+    if (glass_before && floor_reads_before(f, fl, start, i, glass_since, early, early_n)) return 0;
+    // (adaptive states after the floor: with the early ones more than the frame keeps, one may take the other's slot)
+    if (glass_before && ki == 6 && bi[20] < 0.0f && bi[14] < -0.5f && !(bi[7] <= 0.1f && bi[11] < 0.12f) &&
+        (bi[23] <= 0.0f || i == fl || f[(size_t)(i - 1) * MB_INST + 20] != bi[20]) &&
+        ++later_ad + (early_n < 0 ? MB_ADAPTIVE_MAX : early_n) > MB_ADAPTIVE_MAX)
+      return 0;
+    if (ki == 14) in_blur++;
+    else if (ki == 15 && in_blur > 0) in_blur--;
+    else if (ki == 8 && i >= lens_end) lens_end = i + 1 + (int32_t)fmaxf(bi[12] + 0.5f, 0.0f);
+    else if (bi[20] < 0.0f && floor_glass_binds(bi, in_blur > 0 || i < lens_end)) glass_since = 1;
     float t = f[(size_t)i * MB_INST + 20];
     float dt = (donor_of && donor_of[i] < 0) ? (float)donor_of[i] : 0.0f;
     for (int q = 0; q < 2; q++) {
@@ -6326,6 +6557,20 @@ static int inst_shift_eq(const float *u, const float *s, float dx, float dy, con
   return 1;
 }
 
+// Whether u (an instance under a capture, its first) paints the whole of the box (points) one colour whatever was drawn
+// before it: a plain rect (is_simple_rect: no image, border, notch, turn, fade or rounded corner or clip corner within
+// its reach) of whole alpha whose rect and clip (and outer clip) hold all of it, as under_floor_of takes a floor.
+static int under_fills_box(const float *u, const float box[4]) {
+  float e = 0.002f / (float)cur_scale;
+  float x0 = box[0] + e, y0 = box[1] + e, x1 = box[2] - e, y1 = box[3] - e;
+  if (!(u[11] >= 1.0f) || !is_simple_rect(u, 0)) return 0;
+  if (u[0] > x0 || u[1] > y0 || u[0] + u[2] < x1 || u[1] + u[3] < y1) return 0;
+  if (u[16] > x0 || u[17] > y0 || u[18] < x1 || u[19] < y1) return 0;
+  if ((u[44] > 0.0f || u[45] > 0.0f || u[46] > 0.0f || u[47] > 0.0f) &&
+      (u[40] > x0 || u[41] > y0 || u[42] < x1 || u[43] < y1)) return 0;
+  return 1;
+}
+
 static float *shift_t;
 static size_t shift_t_cap;
 static int32_t *shift_pick;
@@ -6432,9 +6677,21 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
   if (!under_take(f, start, count, pieces, m, slack)) return NULL;
   const float *dep = under_dep;
   int32_t un = under_picked;
+  // (the first instance under it a ground of one colour over all of dep: the same, not moved, over all the slot's
+  // capture and all of dep where it was before (what the slot's capture depended on, moved back: what glass under it
+  // read past the capture), it paints the same in both, and is taken as it is (`still`), the rest moved)
+  int ground = un > 0 && under_fills_box(under_now, dep);
   for (int c = 0; c < cand_n; c++) {
     glass_slot *s = cands[c];
     float dx = cdx[c], dy = cdy[c];
+    int still = 0;
+    if (ground && s->picked > 0 && memcmp(s->under, under_now, MB_INST * sizeof(float)) == 0) {
+      const Grab *g = &s->grab;
+      float gbox[4] = {(float)g->px0 / sc, (float)(g->top - (g->pb0 + g->h)) / sc, (float)(g->px0 + g->w) / sc,
+                       (float)(g->top - g->pb0) / sc};
+      float sdep[4] = {dep[0] - dx, dep[1] - dy, dep[2] - dx, dep[3] - dy};
+      still = under_fills_box(s->under, gbox) && under_fills_box(s->under, sdep);
+    }
     shift_tid_map tm;
     tm.n = 0;
     if (!inst_shift_eq(a, s->ginst, dx, dy, dep, slack, &tm)) continue;
@@ -6464,10 +6721,12 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
     for (int32_t i = 0; i < tn; i++) {
       float *t = shift_t + (size_t)i * MB_INST;
       memcpy(t, s->under + (size_t)i * MB_INST, MB_INST * sizeof(float));
-      t[0] += dx; t[1] += dy;
-      t[16] += dx; t[17] += dy; t[18] += dx; t[19] += dy;
-      t[40] += dx; t[41] += dy; t[42] += dx; t[43] += dy;
-      if (t[32] != 0.0f) { t[33] += dx; t[34] += dy; }
+      if (!(still && i == 0)) {
+        t[0] += dx; t[1] += dy;
+        t[16] += dx; t[17] += dy; t[18] += dx; t[19] += dy;
+        t[40] += dx; t[41] += dy; t[42] += dx; t[43] += dy;
+        if (t[32] != 0.0f) { t[33] += dx; t[34] += dy; }
+      }
       shift_koff[i] = koff;
       if ((int)(t[5] + 0.5f) == 11) {
         int32_t sn = (int32_t)(t[13] + 0.5f);
@@ -6523,7 +6782,7 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
       int32_t i = shift_pick[j];
       const float *u = under_now + (size_t)j * MB_INST;
       const float *sv = s->under + (size_t)i * MB_INST;
-      if (!inst_shift_eq(u, sv, dx, dy, dep, slack, &tm)) { ok = 0; break; }
+      if (!(still && j == 0 && i == 0) && !inst_shift_eq(u, sv, dx, dy, dep, slack, &tm)) { ok = 0; break; }
       if ((int)(u[5] + 0.5f) == 11) {
         int32_t sn = (int32_t)(u[13] + 0.5f);
         if (sn > 0) {
