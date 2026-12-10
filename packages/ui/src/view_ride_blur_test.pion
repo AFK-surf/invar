@@ -10,27 +10,27 @@ test "a blur layer drawn last in a kept card closes before the card's clip and e
   let t = Tester::tree(fn(root) {
     root.box(fn(card) {
       card
-      .width(view::Live::Is(Some(200.0)))
-      .height(view::Live::Is(Some(80.0)))
-      .ground(view::Live::Is(0xFFFFFFFFL))
-      .edge(view::Live::Is((1.0, edge_color)))
-      .clips(view::Live::Is(true))
+      .width(200.0)
+      .height(80.0)
+      .ground(0xFFFFFFFFL)
+      .edge((1.0, edge_color))
+      .clips(true)
       card.box(fn(label) {
-        label.words(view::Live::Is("Brightness"))
+        label.words("Brightness")
       })
       card.box(fn(blurred) {
         blurred
-        .width(view::Live::Is(Some(40.0)))
-        .height(view::Live::Is(Some(20.0)))
-        .ground(view::Live::Is(0x00000040L))
-        .blur(view::Live::Is(3.0))
+        .width(40.0)
+        .height(20.0)
+        .ground(0x00000040L)
+        .blur(3.0)
       })
     })
     root.box(fn(after) {
       after
-      .width(view::Live::Is(Some(40.0)))
-      .height(view::Live::Is(Some(20.0)))
-      .ground(view::Live::By(fn() { outside.get() }))
+      .width(40.0)
+      .height(20.0)
+      .ground(fn() { outside.get() })
     })
   })
   t.draw()
@@ -56,7 +56,7 @@ test "a blur layer drawn last in a kept card closes before the card's clip and e
       k += 1
     }
     debug_assert(push >= 0 && pop > push, "frame \{frame}: expected the blurred node's layer (push \{push}, pop \{pop})")
-    debug_assert(edge < 0 || edge > pop, "frame \{frame}: the card's edge (instance \{edge}) must be drawn after the blur layer closes (pop \{pop}), not inside it")
+    debug_assert(edge >= 0 && edge > pop, "frame \{frame}: the card's edge (instance \{edge}) must be drawn after the blur layer closes (pop \{pop}), not inside it")
     debug_assert(sc.inst[pop * inst_size + 17] == sc.inst[push * inst_size + 17], "frame \{frame}: the blur layer must close under the card's clip it opened in")
     frame += 1
   }
