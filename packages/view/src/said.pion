@@ -180,6 +180,33 @@ pub fn SaidCurrent::to_string(self : SaidCurrent) -> String {
 }
 
 ///|
+/// What a control opens as it is pressed (ARIA's `aria-haspopup`): a menu, a list box, a tree, a grid or a dialog;
+/// `True` a menu, as ARIA reads it.
+
+#derive(Eq)
+pub enum SaidPopup {
+  Menu
+  Listbox
+  Tree
+  Grid
+  Dialog
+  True
+}
+///|
+/// By its name, as tests and the said tree's text write it: ARIA's value (`menu`, `listbox`, `tree`, `grid`, `dialog`,
+/// `true`).
+pub fn SaidPopup::to_string(self : SaidPopup) -> String {
+  match self {
+    SaidPopup::Menu => "menu"
+    SaidPopup::Listbox => "listbox"
+    SaidPopup::Tree => "tree"
+    SaidPopup::Grid => "grid"
+    SaidPopup::Dialog => "dialog"
+    SaidPopup::True => "true"
+  }
+}
+
+///|
 /// What can be done to a widget: pressed (a click, a tap), moved up or down a step (a slider), opened or closed,
 /// sent away (a dialog, a menu: Escape), given the keyboard's focus.
 
@@ -220,18 +247,20 @@ pub struct Said {
   pub active_descendant : Option[NodeId]
   pub role_description : String
   pub current : Option[SaidCurrent]
+  pub haspopup : Option[SaidPopup]
 }
 ///|
 /// A node of `role`, what else it says as given. `current` is not read out on iOS and Linux: a component saying it puts
-/// that meaning in `label` too.
-pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent) -> Said {
+/// that meaning in `label` too. `haspopup`: what it opens as it is pressed (a trigger's); Web and Windows say which, macOS
+/// says which as WebKit does, Linux and Android only that it opens one, iOS not at all.
+pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent, haspopup? : SaidPopup) -> Said {
   let label = match label { Some(v) => v, None => "" }
   let description = match description { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
   let actions = match actions { Some(v) => v, None => [] }
   let role_description = match role_description { Some(v) => v, None => "" }
 
-  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current }
+  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current, haspopup: haspopup }
 }
 
 ///|
@@ -387,6 +416,68 @@ pub struct SaidNode {
 /// What it says it is, as it changes (None: nothing): what is read out of it, nothing else of it done again for it.
 
 pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "") -> View {
+  guard self.live() is Some(n) else { return self }
+  match n.input.said_overs {
+    Some(overs) => {
+      n.input.said_source = Some(said)
+      self.says_bind(said_over_all(said, overs), loc)
+    }
+    Option::None => {
+      // (kept for a View::says_over told later; nothing else is done for a node no one adds to)
+      if n.input.owned || said is Live::By(_) || said.eval() is Some(_) {
+        n.input_mut().said_source = Some(said)
+      }
+      self.says_bind(said, loc)
+    }
+  }
+  self
+}
+
+///|
+/// Adds to what the node says: `f` takes what it says (`View::says`, before or after this, as often as it is told) and
+/// gives it back with more said, `expanded`, `controls`, `haspopup` of a trigger a control is made into. Meant to add,
+/// never to replace. Each `f` is run in the order told, on what the one before gave, and only while the node says
+/// something (none for `None`). What `f` reads is followed as the node's own words are: either changing says it again.
+/// Let go with the node: a node made again in its place starts with none.
+pub fn View::says_over(self : View, f : (Said) -> Said, loc~ : String = "") -> View {
+  guard self.live() is Some(n) else { return self }
+  let input = n.input_mut()
+  let overs = match input.said_overs {
+    Some(a) => a
+    Option::None => {
+      let a : Array[(Said) -> Said] = []
+      input.said_overs = Some(a)
+      a
+    }
+  }
+  overs.push(f)
+  let source = match input.said_source {
+    Some(src) => src
+    Option::None => Live::Is(Option::None)
+  }
+  self.says_bind(said_over_all(source, overs), loc)
+  self
+}
+
+///|
+/// What `source` says with each of `overs` run over it, in order: one reading, so what any of them reads is followed.
+fn said_over_all(source : Live[Option[Said]], overs : Array[(Said) -> Said]) -> Live[Option[Said]] {
+  Live::By(fn() {
+    match source.eval() {
+      Some(s) => {
+        let mut out = s
+        for f in overs {
+          out = f(out)
+        }
+        Some(out)
+      }
+      Option::None => Option::None
+    }
+  })
+}
+
+///|
+fn View::says_bind(self : View, said : Live[Option[Said]], loc : String) -> Unit {
   self.bind(loc=loc, .Says, said, Phase::Said, fn(s) {
     let n = self.tree.nodes[self.at]
     let was = n.input.said is Some(_)
@@ -395,7 +486,6 @@ pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "
       self.tree.kids_seek_invalidate()
     }
   })
-  self
 }
 
 ///|

@@ -1,0 +1,161 @@
+// `View::says_over`: what a control says, added to by its owner (a trigger's `expanded`, `controls`, `haspopup`), and
+// `Said::haspopup` told to the host in the a11y wire's field 22, a line without it as it was.
+
+import "signals"
+import "view"
+
+fn so_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("says_over_test: " + msg)
+  }
+}
+
+/// The line of the host's mirror that reads out `label` ("" none).
+fn so_line(t : Tester, label : String) -> String {
+  t.frame(ms=16.0)
+  for l in t.a11y_dump().split("\n") {
+    if l.contains("\"" + label + "\"") {
+      return l
+    }
+  }
+  ""
+}
+
+test "ui: says_over adds to what a node says, before or after says, and follows what both read" {
+  let open = signals::signal(false)
+  let name = signals::signal("More")
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    // told before `says`: it waits for what the node says
+    root.box(fn(b : view::View) -> Unit {
+      b.width(Some(80.0)).height(Some(30.0))
+      b.says_over(fn(s) { { ..s, expanded: Some(open.get()), haspopup: Some(view::SaidPopup::Menu) } })
+      b.says(fn() { Some(view::said(view::Role::Button, label=name.get())) })
+    })
+  }, w=200.0, h=100.0)
+  t.set_a11y(true)
+  let l1 = so_line(t, "More")
+  so_check(l1.contains(" collapsed") && l1.contains("haspopup=menu"), "added to: " + t.a11y_dump())
+  open.set(true)
+  so_check(so_line(t, "More").contains(" expanded"), "what the over reads followed: " + t.a11y_dump())
+  name.set("Options")
+  let l3 = so_line(t, "Options")
+  so_check(l3.contains(" expanded") && l3.contains("haspopup=menu"), "what the node reads followed, still added to: " + t.a11y_dump())
+  t.dispose()
+}
+
+test "ui: says_over over a constant says still follows the signals it reads" {
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(b : view::View) -> Unit {
+      b.width(Some(80.0)).height(Some(30.0))
+      b.says(Some(view::said(view::Role::Link, label="Docs")))
+      b.says_over(fn(s) { { ..s, expanded: Some(open.get()) } })
+    })
+  }, w=200.0, h=100.0)
+  t.set_a11y(true)
+  so_check(so_line(t, "Docs").contains(" collapsed"), "first: " + t.a11y_dump())
+  open.set(true)
+  so_check(so_line(t, "Docs").contains(" expanded"), "a constant's over followed: " + t.a11y_dump())
+  t.dispose()
+}
+
+test "ui: says_over keeps its order on a node that says again, and none runs while it says nothing" {
+  let which = signals::signal(0)
+  let runs = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(b : view::View) -> Unit {
+      b.width(Some(80.0)).height(Some(30.0))
+      b.says(Some(view::said(view::Role::Button, label="A")))
+      b.says_over(fn(s) { runs.v = runs.v + 1; { ..s, label: s.label + "1" } })
+      b.says_over(fn(s) { { ..s, label: s.label + "2" } })
+      // said again, from another source: the overs run on it, in the order told
+      b.says(fn() {
+        match which.get() {
+          0 => Some(view::said(view::Role::Button, label="B"))
+          _ => None
+        }
+      })
+    })
+  }, w=200.0, h=100.0)
+  t.set_a11y(true)
+  so_check(so_line(t, "B12") != "" && so_line(t, "A12") == "", "the new source, added to in order: " + t.a11y_dump())
+  let before = runs.v
+  which.set(1)
+  so_check(so_line(t, "B12") == "" && runs.v == before, "says nothing: no over run")
+  t.dispose()
+}
+
+test "ui: a node made again in a let-go node's place starts with no says_over" {
+  let first = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.pick(fn() { first.get() }, fn(p : view::View, on : Bool) {
+      p.box(fn(b : view::View) -> Unit {
+        b.width(Some(80.0)).height(Some(30.0))
+        if on {
+          b.says_over(fn(s) { { ..s, haspopup: Some(view::SaidPopup::Dialog) } })
+          b.says(Some(view::said(view::Role::Button, label="Open")))
+        } else {
+          b.says(Some(view::said(view::Role::Button, label="Plain")))
+        }
+      })
+    }, at_once=true)
+  }, w=200.0, h=100.0)
+  t.set_a11y(true)
+  so_check(so_line(t, "Open").contains("haspopup=dialog"), "added to: " + t.a11y_dump())
+  first.set(false)
+  t.frame(ms=16.0)
+  let l = so_line(t, "Plain")
+  so_check(l != "" && !l.contains("haspopup"), "the next node carries no over: " + t.a11y_dump())
+  t.dispose()
+}
+
+test "ui: a11y wire tells haspopup in field 22, after empty current, and a line without it is as it was" {
+  let pop : signals::Signal[Option[view::SaidPopup]] = signals::signal_by(Some(view::SaidPopup::Menu), same=fn(a, b) { a == b })
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(g : view::View) -> Unit {
+      g.width(Some(120.0)).height(Some(30.0))
+      g.says(fn() { Some(view::said(view::Role::Button, label="Actions", haspopup?=pop.get())) })
+    })
+  }, w=300.0, h=200.0)
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  let wire1 = t.a11y_update()
+  so_check(wire1.contains("\u{1F}\u{1F}\u{1F}\u{1F}\u{1F}\u{1F}menu\n"), "told after empty refs, clip, role description and current:\n" + wire1)
+  so_check(t.a11y_dump().contains("haspopup=menu"), "dump: " + t.a11y_dump())
+  pop.set(None)
+  t.frame(ms=16.0)
+  let wire2 = t.a11y_update()
+  so_check(wire2.contains("Actions") && !wire2.contains("menu") && !wire2.contains("\u{1F}\u{1F}\u{1F}\u{1F}\n"), "gone, the line ends at its kids:\n" + wire2)
+  t.dispose()
+}
+
+test "ui: a11y update with haspopup reads back as written" {
+  let node = A11yNode::{
+    id: 9,
+    role: "Button",
+    flags: "e",
+    x: 0.0,
+    y: 0.0,
+    w: 40.0,
+    h: 20.0,
+    label: "Menu",
+    value: "",
+    description: "",
+    range: Option::None,
+    actions: "a",
+    widget: 9,
+    kids: [],
+    controls: 12,
+    active_descendant: 0,
+    clip: Option::None,
+    role_description: "",
+    current: "",
+    haspopup: "menu",
+  }
+  let text = a11y_update_text(false, 9, [node])
+  so_check(text.contains("\u{1F}12\u{1F}\u{1F}\u{1F}\u{1F}\u{1F}menu\n"), "written: " + text)
+  match a11y_update_read(text) {
+    Some((_, _, told)) => so_check(told.length() == 1 && told[0] == node, "read back whole")
+    None => so_check(false, "update not read: " + text)
+  }
+}

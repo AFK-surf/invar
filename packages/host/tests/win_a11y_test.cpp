@@ -1282,6 +1282,51 @@ int main() {
     grid->Release();
   }
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current)\n");
+  // test 14: aria-haspopup as an ARIA property, beside aria-current, told as it comes, changes and goes
+  {
+    g_test_wid = 0;
+    auto line = [&sep](const std::wstring &cur, const std::wstring &pop) {
+      return L"N" + sep + L"70" + sep + L"Button" + sep + L"e" + sep + L"0" + sep + L"0" + sep + L"40" + sep + L"20" + sep +
+             L"More" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"700" + sep + sep + sep + sep + sep + sep + cur + sep + pop +
+             L"\n";
+    };
+    send_tree(L"T" + sep + L"1" + sep + L"0\n" + L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep +
+              L"100" + sep + L"50" + sep + sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"70\n" + line(L"", L"menu"));
+    IRawElementProviderSimple *btn = simple_of(70, 0);
+    if (!btn) return fail("test 14: the button's fragment");
+    VARIANT v;
+    VariantInit(&v);
+    if (FAILED(btn->GetPropertyValue(UIA_AriaPropertiesPropertyId, &v)) || v.vt != VT_BSTR ||
+        wcscmp(v.bstrVal, L"haspopup=menu") != 0)
+      return fail("test 14: haspopup as AriaProperties");
+    VariantClear(&v);
+    if (!slot_of(0).root) slot_of(0).root = new Root(0, slot_of(0).generation);
+    g_prop_events.clear();
+    g_test_listening = 1;
+    send_tree(L"T" + sep + L"0" + sep + L"0\n" + line(L"page", L"dialog"));
+    flush_deferred();
+    bool told = false;
+    for (const TestPropEvent &ev : g_prop_events)
+      if (ev.prop == UIA_AriaPropertiesPropertyId) told = true;
+    if (!told) return fail("test 14: a haspopup change raises AriaProperties changed");
+    if (FAILED(btn->GetPropertyValue(UIA_AriaPropertiesPropertyId, &v)) || v.vt != VT_BSTR ||
+        wcscmp(v.bstrVal, L"current=page;haspopup=dialog") != 0)
+      return fail("test 14: current and haspopup, `;` between them");
+    VariantClear(&v);
+    g_prop_events.clear();
+    send_tree(L"T" + sep + L"0" + sep + L"0\n" + line(L"", L""));
+    flush_deferred();
+    told = false;
+    for (const TestPropEvent &ev : g_prop_events)
+      if (ev.prop == UIA_AriaPropertiesPropertyId) told = true;
+    g_test_listening = 0;
+    if (!told) return fail("test 14: haspopup gone raises AriaProperties changed");
+    if (FAILED(btn->GetPropertyValue(UIA_AriaPropertiesPropertyId, &v)) || v.vt != VT_EMPTY)
+      return fail("test 14: none said, no AriaProperties");
+    VariantClear(&v);
+    btn->Release();
+  }
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current, haspopup)\n");
   return 0;
 }

@@ -42,6 +42,8 @@ final class A11y extends AccessibilityNodeProvider {
         // aria-roledescription ("" its role's, said through the extras TalkBack reads); aria-current ("" none:
         // said in the state description, "current page", as Android has no state of it)
         String roleDescription = "", current = "";
+        // aria-haspopup ("" none): said as one that opens a popup (setCanOpenPopup; Android does not say which)
+        String haspopup = "";
         final List<Integer> kids = new ArrayList<>();
     }
 
@@ -240,6 +242,7 @@ final class A11y extends AccessibilityNodeProvider {
                 if (f.length > 18 && !f[18].isEmpty()) n.activeDescendant = Integer.parseInt(f[18]);
                 if (f.length > 20) n.roleDescription = unescape(f[20]);
                 if (f.length > 21) n.current = f[21];
+                if (f.length > 22) n.haspopup = f[22];
                 Node was = nodes.get(n.id);
                 if (was != null) {
                     n.parent = was.parent;
@@ -485,6 +488,7 @@ final class A11y extends AccessibilityNodeProvider {
             if (!stateDesc.isEmpty()) info.setStateDescription(stateDesc);
         }
         if (!n.description.isEmpty() && Build.VERSION.SDK_INT >= 30) info.setTooltipText(n.description);
+        info.setCanOpenPopup(!n.haspopup.isEmpty());
         info.setCheckable(has(n.flags, 'c'));
         info.setChecked(has(n.flags, 'C'));
         info.setSelected(has(n.flags, 's'));

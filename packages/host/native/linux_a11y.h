@@ -14,6 +14,7 @@
 
 typedef struct {
   int nid, parent, widget, controls, active_descendant;
+  int has_popup;  // aria-haspopup said (GTK's HAS_POPUP is a yes or no, not which popup)
   char *role, *flags, *label, *value, *help, *actions;
   char *role_desc;  // aria-roledescription ("" its role's); aria-current is not kept: GTK has no state of it (a
                     // component saying current puts that in the node's label itself)
@@ -287,6 +288,8 @@ static void a11y_obj_said(A11yNode *n) {
   if (n->role_desc && *n->role_desc)
     gtk_accessible_update_property(a, GTK_ACCESSIBLE_PROPERTY_ROLE_DESCRIPTION, n->role_desc, -1);
   else gtk_accessible_reset_property(a, GTK_ACCESSIBLE_PROPERTY_ROLE_DESCRIPTION);
+  if (n->has_popup) gtk_accessible_update_property(a, GTK_ACCESSIBLE_PROPERTY_HAS_POPUP, TRUE, -1);
+  else gtk_accessible_reset_property(a, GTK_ACCESSIBLE_PROPERTY_HAS_POPUP);
   if (n->controls > 0 && n->controls != n->nid && a11y_node(n->controls)) {
     GObject *target = a11y_obj(n->controls);
     if (target)
@@ -475,6 +478,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     n->controls = flen > 17 && f[17][0] ? atoi(f[17]) : 0;
     n->active_descendant = flen > 18 && f[18][0] ? atoi(f[18]) : 0;
     n->role_desc = flen > 20 ? a11y_unescape(f[20]) : g_strdup("");
+    n->has_popup = flen > 22 && f[22][0];
     g_strfreev(f);
     A11yNode *o = a11y_node(n->nid);
     if (o) {

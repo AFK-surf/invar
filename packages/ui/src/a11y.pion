@@ -37,8 +37,9 @@ import "view"
 // asked of (0 none); `kids` the numbers of what it holds in their order, split by commas. Then, each only where it or
 // one after it is said (a line ends at its last said field): `controls` and `active_descendant` (the numbers of the
 // nodes it controls and whose focus it stands for; empty none), `clip` (the box what it scrolls shows: x,y,w,h), its
-// `role_description` (ARIA's `aria-roledescription`; empty: its role's own) and `current` (ARIA's `aria-current`:
-// `page`, `step`, `location`, `date`, `time` or `true`; empty none).
+// `role_description` (ARIA's `aria-roledescription`; empty: its role's own), `current` (ARIA's `aria-current`:
+// `page`, `step`, `location`, `date`, `time` or `true`; empty none) and `haspopup` (ARIA's `aria-haspopup`: `menu`,
+// `listbox`, `tree`, `grid`, `dialog` or `true`; empty none).
 //
 // A node is told whole whenever anything of it changed, what it holds too: the host keeps what it was told and replaces
 // it. One no longer in what any node told holds, nor in what this update's hold, is gone with all it holds
@@ -72,6 +73,7 @@ pub struct A11yNode {
   priv clip : Option[(Double, Double, Double, Double)]
   priv role_description : String
   priv current : String
+  priv haspopup : String
 }
 
 ///|
@@ -247,8 +249,9 @@ fn a11y_write_refs(
   clip : Option[(Double, Double, Double, Double)],
   role_description : String,
   current : String,
+  haspopup : String,
 ) -> Unit {
-  let named = role_description != "" || current != ""
+  let named = role_description != "" || current != "" || haspopup != ""
   if controls > 0 || active_descendant > 0 || clip is Some(_) || named {
     sb.write_char(a11y_sep_char)
     if controls > 0 {
@@ -274,12 +277,25 @@ fn a11y_write_refs(
     if named {
       sb.write_char(a11y_sep_char)
       sb.write_string(role_description)
-      // (a line ends at its last said field: `current` only where it is said)
-      if current != "" {
+      // (a line ends at its last said field: `current` and `haspopup` only where they or one after is said)
+      if current != "" || haspopup != "" {
         sb.write_char(a11y_sep_char)
         sb.write_string(current)
       }
+      if haspopup != "" {
+        sb.write_char(a11y_sep_char)
+        sb.write_string(haspopup)
+      }
     }
+  }
+}
+
+///|
+/// What a node opens (`Said::haspopup`) as the host is told it: ARIA's value, "" none.
+fn a11y_haspopup(c : Option[view::SaidPopup]) -> String {
+  match c {
+    Some(v) => v.to_string()
+    Option::None => ""
   }
 }
 
@@ -329,7 +345,7 @@ fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
     }
     a11y_write_int(sb, k)
   }
-  a11y_write_refs(sb, self.controls, self.active_descendant, self.clip, self.role_description, self.current)
+  a11y_write_refs(sb, self.controls, self.active_descendant, self.clip, self.role_description, self.current, self.haspopup)
 }
 
 ///|
@@ -395,6 +411,7 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       },
       role_description: if f.length() > 20 { f[20] } else { "" },
       current: if f.length() > 21 { f[21] } else { "" },
+      haspopup: if f.length() > 22 { f[22] } else { "" },
     })
   }
   Some((head[1] == "1", num(head[2]), told))
@@ -528,6 +545,7 @@ fn a11y_olds(old : Array[SemNode], ks : Array[Int], top : Int, named : Int, top_
       clip: Option::None,
       role_description: "",
       current: "",
+      haspopup: "",
     }
     num.set(k, n)
     place.set(k, (ax, ay))
@@ -572,21 +590,22 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     num[k] = n
     let (x, y, w, h) = s.rect
     let flags = a11y_flags(s.check, s.expanded, s.selected, s.pressed, s.disabled, s.modal)
-    let (ctrl_id, act_id, role_desc, current) = match (view_app.v, tree_said_ids.get(s.id)) {
+    let (ctrl_id, act_id, role_desc, current, haspopup) = match (view_app.v, tree_said_ids.get(s.id)) {
       (Some(vtree), Some(nid)) =>
-        match vtree.said_of(nid) {
-          Some(sd) => {
-            let om = self.old_modal_stack()
-            (
-              a11y_resolve_tree_ref(vtree, sd.controls, om),
-              a11y_resolve_tree_ref(vtree, sd.active_descendant, om),
-              a11y_clean(sd.role_description),
-              a11y_current(sd.current),
-            )
-          }
-          Option::None => (0, 0, "", "")
+      match vtree.said_of(nid) {
+        Some(sd) => {
+          let om = self.old_modal_stack()
+          (
+            a11y_resolve_tree_ref(vtree, sd.controls, om),
+            a11y_resolve_tree_ref(vtree, sd.active_descendant, om),
+            a11y_clean(sd.role_description),
+            a11y_current(sd.current),
+            a11y_haspopup(sd.haspopup),
+          )
         }
-      _ => (0, 0, "", "")
+        Option::None => (0, 0, "", "", "")
+      }
+      _ => (0, 0, "", "", "")
     }
     a11y_write_int(sb, n)
     sb.write_char(a11y_sep_char)
@@ -615,7 +634,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     a11y_write_range(sb, s.range)
     sb.write_char(a11y_sep_char)
     sb.write_string(a11y_actions(s.actions))
-    a11y_write_refs(sb, ctrl_id, act_id, Option::None, role_desc, current)
+    a11y_write_refs(sb, ctrl_id, act_id, Option::None, role_desc, current, haspopup)
     sb.write_char('\n')
   }
   sb.to_string()
@@ -841,6 +860,7 @@ fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
     clip: Option::None,
     role_description: "",
     current: "",
+    haspopup: "",
   }
   out.push(root)
   let ks = collections::arr_makei(old.length(), fn(k) { k })
@@ -987,6 +1007,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     clip: Option::None,
     role_description: "",
     current: "",
+    haspopup: "",
   }
   out.push(root)
   let put : Array[Bool] = if has_old { Array::make(old.length(), false) } else { [] }
@@ -1083,31 +1104,33 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           clip: vp_clip,
           role_description: a11y_clean(s.role_description),
           current: a11y_current(s.current),
+          haspopup: a11y_haspopup(s.haspopup),
         }
       }
       None => {
-      told.refs.remove(n)
-      A11yNode::{
-        id: n,
-        role: "ScrollArea",
-        flags: "v",
-        x: a11y_round(ax - holder_at.0),
-        y: a11y_round(ay - holder_at.1),
-        w: a11y_at(w),
-        h: a11y_at(h),
-        label: "",
-        value: "",
-        description: "",
-        range: Option::None,
-        actions: "",
-        widget: 0,
-        kids: kids,
-        controls: 0,
-        active_descendant: 0,
-        clip: vp_clip,
-        role_description: "",
-        current: "",
-      }
+        told.refs.remove(n)
+        A11yNode::{
+          id: n,
+          role: "ScrollArea",
+          flags: "v",
+          x: a11y_round(ax - holder_at.0),
+          y: a11y_round(ay - holder_at.1),
+          w: a11y_at(w),
+          h: a11y_at(h),
+          label: "",
+          value: "",
+          description: "",
+          range: Option::None,
+          actions: "",
+          widget: 0,
+          kids: kids,
+          controls: 0,
+          active_descendant: 0,
+          clip: vp_clip,
+          role_description: "",
+          current: "",
+          haspopup: "",
+        }
       }
     }
     out.push(node)
@@ -1460,7 +1483,7 @@ fn a11y_mirror_lines_put(sb_cap_1 : StringBuilder, self_cap_2 : A11yMirror, k : 
     a11y_write_range(sb_cap_1, n.range)
     sb_cap_1.write_char(a11y_sep_char)
     sb_cap_1.write_string(n.actions)
-    a11y_write_refs(sb_cap_1, n.controls, n.active_descendant, Option::None, n.role_description, n.current)
+    a11y_write_refs(sb_cap_1, n.controls, n.active_descendant, Option::None, n.role_description, n.current, n.haspopup)
     sb_cap_1.write_char('\n')
   }
   let next = if own && k != 0 { k } else { holder }
@@ -1501,6 +1524,9 @@ fn a11y_mirror_dump_put(sb_cap_2 : StringBuilder, self_cap_3 : A11yMirror, k : I
     }
     if n.current != "" {
       sb_cap_2.write_string(" current=\{n.current}")
+    }
+    if n.haspopup != "" {
+      sb_cap_2.write_string(" haspopup=\{n.haspopup}")
     }
     match n.range {
       Some((lo, v, hi)) => sb_cap_2.write_string(" range=\{lo.to_string()}..\{hi.to_string()}@\{v.to_string()}")

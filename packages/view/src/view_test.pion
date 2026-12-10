@@ -308,6 +308,7 @@ test "said accessibility tree and words_within" {
         active_descendant: None,
         role_description: "",
         current: None,
+        haspopup: None,
       })))
     })
   })

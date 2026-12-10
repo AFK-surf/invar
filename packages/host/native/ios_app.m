@@ -2751,8 +2751,9 @@ int32_t mb_host_keyboard(void) {
 @interface MBA11yNode : NSObject
 @property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
-// (aria-roledescription and aria-current are not kept: UIKit has no way to say a role's name of one's own, nor a
-// node's being the current one; a component saying current puts that in the node's label itself)
+// (aria-roledescription, aria-current and aria-haspopup are not kept: UIKit has no way to say a role's name of one's
+// own, nor a node's being the current one, nor that it opens a popup; a component saying current puts that in the
+// node's label itself)
 @property(nonatomic) CGRect rel;
 @property(nonatomic) BOOL range;
 @property(nonatomic) double low, at, high;
