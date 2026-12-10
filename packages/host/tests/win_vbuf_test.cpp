@@ -3005,6 +3005,73 @@ int main(void) {
       free(px_full);
     }
 
+    // 23c5. Frames held to what is in flight (win_flight.h), on a software adapter (one in flight): with the frame
+    //       before still drawing, a changed frame is neither encoded nor submitted, its dirty part kept and a beat's
+    //       wake asked; once the device has drawn it, the next frame (the UI's, unchanged) draws what was held, pixels
+    //       byte-exact against a full redraw of the same scene. A frame that must be presented is not held.
+    {
+      const int w25 = fb_w, h25 = fb_h;
+      float sc_q[2 * MB_INST];
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.35, 0.35, 0.40, 1.0, 0.0);  // rect A
+      fill_p0_rect(sc_q + 1 * MB_INST, 60.0, 60.0, 20.0, 20.0, 0.0, 0.15, 0.80, 0.25, 1.0, 0.0);  // rect B (static)
+      sc_res.persist_count = 0;
+      rw->present_drop_streak = 0;
+      rw->present_backoff_until_ms = 0.0;
+      rw->present_busy_in_flight = 0;
+      dirty_told = dirty_whole = dirty_n = 0;
+      int soft_was = render_software;
+      render_software = 1;
+      force_query_busy_count = 0;
+      // (what the cases before left in flight drawn first: marked always, held to only from here)
+      for (int i = 0; i < 5000 && win_flight_poll(rw) > 0; i++) Sleep(1);
+      CHECK(rw->flight_n == 0);
+      win_flight_gate = 1;
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(rw->flight_n == 1);
+      uint32_t sub_held = submit_total_calls;
+      // Held: rect A to bright red while the frame before is still drawing (its query says not yet).
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.95, 0.08, 0.08, 1.0, 0.0);
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      force_query_busy_count = 1;
+      test_last_wake_ms = -1.0;
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 0);
+      CHECK(submit_total_calls == sub_held);
+      CHECK(dirty_told == 1 && dirty_n == 1);
+      CHECK(test_last_wake_ms > 0.0);
+      CHECK(rw->flight_n == 1);
+      // The device done (its real query answers): the UI's next frame, nothing new (empty dirty), draws what was held.
+      for (int i = 0; i < 5000 && win_flight_poll(rw) > 0; i++) Sleep(1);
+      CHECK(rw->flight_n == 0);
+      mb_host_render_dirty(0.0, 0.0, 0.0, 0.0);
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(submit_total_calls == sub_held + 1);
+      uint8_t *px_held = read_offscreen_bgra(w25, h25);
+      CHECK(px_held != NULL);
+      // A must-present frame (a held window's first) is not held, whatever is in flight.
+      force_query_busy_count = 1;
+      CHECK(rw->flight_n == 1);
+      canvas_ok = 0;
+      rw->shown_ok = 0;
+      rw->swap_needs_full = 1;
+      dirty_told = dirty_whole = dirty_n = 0;
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 1) == 1);
+      CHECK(last_submit_parts == -1);
+      force_query_busy_count = 0;
+      // (that must-present frame was a full redraw of the same scene: the reference)
+      uint8_t *px_full = read_offscreen_bgra(w25, h25);
+      CHECK(px_full != NULL);
+      if (px_held && px_full) {
+        CHECK(memcmp(px_held, px_full, (size_t)w25 * (size_t)h25 * 4u) == 0);
+        const uint8_t *pA = px_held + (20 * w25 + 20) * 4;
+        CHECK(pA[2] > 220 && pA[1] < 40 && pA[0] < 40);
+      }
+      free(px_held);
+      free(px_full);
+      for (int i = 0; i < 5000 && win_flight_poll(rw) > 0; i++) Sleep(1);
+      win_flight_gate = 0;
+      render_software = soft_was;
+    }
+
     // 23c4. Bare adaptive text (kind == 7, a[23] < 0, a[6] = who > 0) rewritten by veil_assign() to -(slot + 1):
     //       unchanged retry after WAS_STILL_DRAWING must match via win_inst_same_with_veil() with 0 submits.
     {
