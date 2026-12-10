@@ -241,7 +241,8 @@ static void on_error(void *bus, void *msg, gpointer data) {
   GError *e = NULL;
   char *dbg = NULL;
   gs.gst_message_parse_error(msg, &e, &dbg);
-  vlog("view %d: cannot be played: %s (%s)", p->vid, e ? e->message : "?", dbg ? dbg : "");
+  // (its kind and code alone: GStreamer's words and debug lines may name the file or the address)
+  vlog("view %d: cannot be played: %s %d", p->vid, e ? g_quark_to_string(e->domain) : "?", e ? e->code : 0);
   // gsterror.h: missing a plugin or codec is a format the host cannot play; a demux failure may be a damaged file.
   int state = -1;
   if (e && ((e->domain == gs.gst_core_error_quark() && e->code == 12) ||
@@ -318,7 +319,7 @@ static void on_grab_error(void *bus, void *msg, gpointer data) {
   GError *e = NULL;
   char *dbg = NULL;
   gs.gst_message_parse_error(msg, &e, &dbg);
-  vlog("view %d: no frame grabbed: %s", p->vid, e ? e->message : "?");
+  vlog("view %d: no frame grabbed: %s %d", p->vid, e ? g_quark_to_string(e->domain) : "?", e ? e->code : 0);
   g_clear_error(&e);
   g_free(dbg);
   grab_end(p);
@@ -479,7 +480,8 @@ static void on_scan_error(void *bus, void *msg, gpointer data) {
   GError *e = NULL;
   char *dbg = NULL;
   gs.gst_message_parse_error(msg, &e, &dbg);
-  vlog("view %d: its frames' times not read: %s", p->vid, e ? e->message : "?");
+  vlog("view %d: its frames' times not read: %s %d", p->vid, e ? g_quark_to_string(e->domain) : "?",
+       e ? e->code : 0);
   g_clear_error(&e);
   g_free(dbg);
   scan_said(p, 1);

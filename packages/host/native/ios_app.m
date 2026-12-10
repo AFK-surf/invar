@@ -3337,13 +3337,16 @@ void mb_host_set_dark(int32_t dark) {
 // Notifications (notify.pion), as the Android host shows them: the system's (UNUserNotificationCenter), one
 // request per tag (a newer one with the same tag replaces it), what it opens in its userInfo, a tap bringing the app to
 // the front with that (the center's delegate, set as the app starts: a tap that launched it comes too); shown while the
-// app is in front as well (the app decides what to show). Each is also kept (one per tag) and said on the log (NOTICE
-// <tag>\t<title>\t<body>), and a scripted run taps one by its words (drive 6), which gives the app what it opens as a
-// tap would. Pushes are APNs': the token asked for as the app starts (an app signed without the aps-environment
-// entitlement gets none, and has no pushes), given to the app as `push_token`, `push_service` saying which of APNs'
-// servers knows it ("apns", "apns-sandbox": a development build's). The system shows a push itself, the app in front
-// or not; in front it shows nothing, as the app's own notices say it there (Android shows pushes only behind too), and
-// a tap opens what the push says (its url and seq, as Android's Push.java does).
+// app is in front as well (the app decides what to show). Each is also kept (one per tag) and said on the log: its tag
+// and how long its title and body are (NOTICE <tag>\ttitle=<n>\tbody=<n>, in UTF-16 code units), never its words,
+// which are the person's (say: the system's log, which keeps what it is told); a scripted or driven run (MBUI_SCRIPT,
+// MBUI_DRIVE, MBUI_DRIVE_B64) says them (NOTICE <tag>\t<title>\t<body>), as a scripted run taps one by its words
+// (drive 6), which gives the app what it opens as a tap would. Pushes are APNs': the token asked for as the app starts
+// (an app signed without the aps-environment entitlement gets none, and has no pushes), given to the app as
+// `push_token`, `push_service` saying which of APNs' servers knows it ("apns", "apns-sandbox": a development build's).
+// The system shows a push itself, the app in front or not; in front it shows nothing, as the app's own notices say it
+// there (Android shows pushes only behind too), and a tap opens what the push says (its url and seq, as Android's
+// Push.java does).
 static NSMutableArray<NSArray<NSString *> *> *notices;
 static NSString *notice_opened = @"";
 static NSString *push_token = @"";
@@ -3473,7 +3476,11 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   notice_drop(t);
   NSArray<NSString *> *n = @[ t, mb_ns_from_string(title), mb_ns_from_string(body), mb_ns_from_string(opens) ];
   [notices addObject:n];
-  say([NSString stringWithFormat:@"NOTICE %@\t%@\t%@", n[0], n[1], n[2]]);
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64"))
+    say([NSString stringWithFormat:@"NOTICE %@\t%@\t%@", n[0], n[1], n[2]]);
+  else
+    say([NSString stringWithFormat:@"NOTICE %@\ttitle=%lu\tbody=%lu", n[0], (unsigned long)n[1].length,
+                                   (unsigned long)n[2].length]);
   UNMutableNotificationContent *c = [UNMutableNotificationContent new];
   c.title = n[1];
   c.body = n[2];

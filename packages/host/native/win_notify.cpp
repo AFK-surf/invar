@@ -3,8 +3,11 @@
 // one per tag (a newer one with the same tag takes its place in the system's list too), tapped it brings the app to
 // the front with what it was shown with (its Activated, on a thread of the system's: what it opens kept for the app's
 // next frame, the window brought back on its own thread: WM_MB_TAPPED). A program without one keeps them only. Either
-// way each is kept (one per tag) and said on the log (NOTICE <tag>\t<title>\t<body>), and a scripted run taps one by
-// its words (mb_notice_drive: drive 6), which gives the app what it opens as a tap would, or looks for one (7).
+// way each is kept (one per tag) and said on the log: its tag and how long its title and body are (NOTICE <tag>\t
+// title=<n>\tbody=<n>, in UTF-16 code units), never its words, which are the person's (whoever started the program
+// keeps its stdout); a run someone stands for (win_app.c looked_at_run: scripted, driven…) says them (NOTICE <tag>\t
+// <title>\t<body>), as a scripted run taps one by its words (mb_notice_drive: drive 6), which gives the app what it
+// opens as a tap would, or looks for one (7).
 //
 // An app outside a package shows toasts under its AppUserModelID (the process's: win_life.h life_identity) once the
 // system knows that id's name and icon: HKCU\Software\Classes\AppUserModelId\<id> (DisplayName, IconUri), written on
@@ -359,7 +362,11 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   (void)channel;  // (one list per app: Windows has no channels of an app's)
   Notice n{wide(tag), wide(title), wide(body), wide(opens)};
   forget(n.tag);
-  fprintf(stdout, "NOTICE %s\t%s\t%s\n", utf8(n.tag).c_str(), utf8(n.title).c_str(), utf8(n.body).c_str());
+  if (mb_win_looked_at_run())
+    fprintf(stdout, "NOTICE %s\t%s\t%s\n", utf8(n.tag).c_str(), utf8(n.title).c_str(), utf8(n.body).c_str());
+  else
+    fprintf(stdout, "NOTICE %s\ttitle=%lu\tbody=%lu\n", utf8(n.tag).c_str(), (unsigned long)n.title.size(),
+            (unsigned long)n.body.size());
   fflush(stdout);
   if (has_app_id()) {
     mb_win_notify_start();

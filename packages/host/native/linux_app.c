@@ -2299,11 +2299,13 @@ void mb_host_wake_now(void) { mb_app_wake(); }
 double mb_host_display_hz(void);
 
 // Scripted, driven, benched, recorded, or shot-taking runs stay unpaced so every frame advances deterministically.
+// (MBUI_SCRIPT read here too, as win_app.c does: `script` is set only as the window runs, and the answer is kept from
+// the first time it is asked, which may be before.)
 static int looked_at_run(void) {
   static int cached = -1;
   if (cached >= 0) return cached;
-  cached = (script || shot_dir || getenv("MBUI_BENCH") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-            getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD"))
+  cached = (script || shot_dir || getenv("MBUI_SCRIPT") || getenv("MBUI_BENCH") || getenv("MBUI_DRIVE") ||
+            getenv("MBUI_DRIVE_B64") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD"))
                ? 1
                : 0;
   return cached;
@@ -2765,13 +2767,16 @@ static void on_reveal_bus(GObject *source, GAsyncResult *res, gpointer data) {
 // A file shown chosen in its folder in the desktop's file manager (@hostapi.reveal_file: 在文件夹中显示), or whether
 // that can be done here (go 0): it can. Asked asynchronously of the file manager over D-Bus
 // (org.freedesktop.FileManager1's ShowItems, which Nautilus, Dolphin, Nemo and others serve); where none answers, its
-// folder opened asynchronously as any folder is. Only a file that is there.
+// folder opened asynchronously as any folder is. Only a file that is there. A scripted run (mb_linux_scripted) says it
+// on the log alone (reveal-file: <path>); any other says how long its path is (reveal-file: path=<n>, UTF-8 bytes): a
+// file's name is the person's.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (!go) return 1;
   char *path = utf8(s);
   int ok = 0;
   if (path[0] && g_file_test(path, G_FILE_TEST_EXISTS)) {
-    fprintf(stdout, "reveal-file: %s\n", path);
+    if (mb_linux_scripted(g_getenv)) fprintf(stdout, "reveal-file: %s\n", path);
+    else fprintf(stdout, "reveal-file: path=%lu\n", (unsigned long)strlen(path));
     fflush(stdout);
     if (mb_linux_scripted(g_getenv)) {
       ok = 1;
@@ -3668,15 +3673,17 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
   const char *uri = uri_in ? uri_in : "";
   uint64_t limit = hold ? LINUX_PICK_FILE_MOST : LINUX_PICK_NONLOCAL_FALLBACK_MAX;
   if (known_size > limit) {
-    fprintf(stderr, "invar pick: skipping non-local file '%s' (%llu bytes exceeds %llu-byte limit)\n", name,
-            (unsigned long long)known_size, (unsigned long long)limit);
+    // (of a file the person chose, how long its name is: the name is theirs)
+    fprintf(stderr, "invar pick: skipping a non-local file (name of %lu) (%llu bytes exceeds %llu-byte limit)\n",
+            (unsigned long)strlen(name), (unsigned long long)known_size, (unsigned long long)limit);
     return;
   }
   uint8_t buf[65536];
   if (hold) {
     int fd = linux_held_open_unlinked_fd();
     if (fd < 0) {
-      fprintf(stderr, "invar pick: cannot open unlinked staging fd for '%s': %s\n", name, strerror(errno));
+      fprintf(stderr, "invar pick: cannot open unlinked staging fd for a file (name of %lu): %s\n",
+              (unsigned long)strlen(name), strerror(errno));
       return;
     }
     uint64_t total = 0;
@@ -3693,7 +3700,8 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
       }
       if (r == 0) break;
       if (total + (uint64_t)r > limit || !linux_held_try_reserve((uint64_t)r)) {
-        fprintf(stderr, "invar pick: non-local file '%s' exceeded staging budget\n", name);
+        fprintf(stderr, "invar pick: a non-local file (name of %lu) exceeded staging budget\n",
+                (unsigned long)strlen(name));
         ok = 0;
         break;
       }
@@ -3740,8 +3748,8 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
       }
       if (r == 0) break;
       if ((uint64_t)acc->len + (uint64_t)r > limit) {
-        fprintf(stderr, "invar pick: non-local file '%s' exceeded %llu-byte hold=false fallback limit\n", name,
-                (unsigned long long)limit);
+        fprintf(stderr, "invar pick: a non-local file (name of %lu) exceeded %llu-byte hold=false fallback limit\n",
+                (unsigned long)strlen(name), (unsigned long long)limit);
         ok = 0;
         break;
       }
@@ -3776,7 +3784,8 @@ static void linux_pick_stage_gfile_into(GFile *f, int hold, GCancellable *cancel
   if (!fi) {
     if (!cancellable || !g_cancellable_is_cancelled(cancellable)) {
       char *uri = g_file_get_uri(f);
-      fprintf(stderr, "invar pick: non-local file '%s' is unreadable\n", uri ? uri : "(unknown)");
+      fprintf(stderr, "invar pick: a non-local file (address of %lu) is unreadable\n",
+              (unsigned long)(uri ? strlen(uri) : 0));
       g_free(uri);
     }
     return;
@@ -3799,7 +3808,8 @@ static void linux_pick_stage_gfile_into(GFile *f, int hold, GCancellable *cancel
     g_input_stream_close(G_INPUT_STREAM(in), NULL, NULL);
     g_object_unref(in);
   } else if (!cancellable || !g_cancellable_is_cancelled(cancellable)) {
-    fprintf(stderr, "invar pick: cannot open non-local file '%s'\n", uri ? uri : (name ? name : "(unknown)"));
+    fprintf(stderr, "invar pick: cannot open a non-local file (address of %lu)\n",
+            (unsigned long)(uri ? strlen(uri) : 0));
   }
   g_free(uri);
   g_free(name);
@@ -3974,7 +3984,8 @@ static void pick_folder_done(GObject *src, GAsyncResult *res, gpointer data) {
         g_free(path);
       } else {
         char *uri = g_file_get_uri(f);
-        fprintf(stderr, "invar pick: non-local folder '%s' has no local path\n", uri ? uri : "(unknown)");
+        fprintf(stderr, "invar pick: a non-local folder (address of %lu) has no local path\n",
+                (unsigned long)(uri ? strlen(uri) : 0));
         g_free(uri);
       }
       k->state = k->names->len > 0 ? 1 : -1;

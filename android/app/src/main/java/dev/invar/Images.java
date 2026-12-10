@@ -231,7 +231,11 @@ final class Images {
                 }
             }
         } catch (Throwable e) {
-            Host.log("image " + r.src + ": " + e);
+            // (of its address the scheme and host, of a path how long it is: either may be the person's)
+            String src = r.src == null ? "" : r.src;
+            String said = Host.said(src);
+            Host.log("image " + ("-".equals(said) ? "at a path of " + src.length() : said) + ": "
+                    + e.getClass().getSimpleName());
             b = null;
         }
         if (Host.bench != 0 && b != null) {

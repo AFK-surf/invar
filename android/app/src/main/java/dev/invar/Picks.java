@@ -173,7 +173,7 @@ public final class Picks {
                     k.infos.add("");
                 }
             } catch (Exception e) {
-                Host.log("pick: " + p + ": " + e);
+                Host.log("pick: a file given (path of " + p.length() + "): " + e.getClass().getSimpleName());
             }
         }
         done(id, k, k.names.isEmpty() ? -1 : 1);
@@ -206,7 +206,7 @@ public final class Picks {
         try {
             a.startActivityForResult(i, REQUEST + id);
         } catch (ActivityNotFoundException | NullPointerException e) {
-            Host.log("pick: no picker for " + i.getAction() + ": " + e);
+            Host.log("pick: no picker for " + i.getAction() + ": " + e.getClass().getSimpleName());
             done(id, -1);
         }
     }
@@ -222,7 +222,7 @@ public final class Picks {
             return new Uri.Builder().scheme("content").authority(a.getPackageName() + ".shared")
                     .appendPath(Shares.CAMERA).appendPath(f.getName()).build();
         } catch (java.io.IOException e) {
-            Host.log("pick: " + e);
+            Host.log("pick: " + e.getClass().getSimpleName());
             return null;
         }
     }
@@ -307,7 +307,7 @@ public final class Picks {
                             k.infos.add("");
                         }
                     } catch (Exception e) {
-                        Host.log("pick: " + takenFile + ": " + e);
+                        Host.log("pick: " + takenFile.getName() + ": " + e.getClass().getSimpleName());
                         extraSkipped.put(takenFile.getName());
                     }
                 }
@@ -346,7 +346,7 @@ public final class Picks {
                             }
                         } catch (Exception e) {
                             dest.delete();
-                            Host.log("pick: " + pname + ": " + e);
+                            Host.log("pick: " + pname + ": " + e.getClass().getSimpleName());
                             extraSkipped.put(pname);
                         }
                     }
@@ -390,11 +390,11 @@ public final class Picks {
                     if (!c.isNull(1)) size = c.getLong(1);
                 }
             } catch (Exception e) {
-                Host.log("pick: " + e);
+                Host.log("pick: " + e.getClass().getSimpleName());
             }
             if (name == null || name.isEmpty()) name = "file";
             if (size > MAX) {
-                Host.log("pick: " + name + " is too big (" + size + " bytes)");
+                Host.log("pick: a file (name of " + name.length() + ") is too big (" + size + " bytes)");
                 skipped.put(name);
                 continue;
             }
@@ -428,7 +428,7 @@ public final class Picks {
                     }
                     long written = ShareStore.streamToFile(in, dest, MAX);
                     if (written < 0) {
-                        Host.log("pick: " + name + " exceeded 1 GiB");
+                        Host.log("pick: a file (name of " + name.length() + ") exceeded 1 GiB");
                         skipped.put(name);
                         continue;
                     }
@@ -441,7 +441,7 @@ public final class Picks {
                     }
                 } catch (Exception e) {
                     dest.delete();
-                    Host.log("pick: " + name + ": " + e);
+                    Host.log("pick: a file (name of " + name.length() + "): " + e.getClass().getSimpleName());
                     skipped.put(name);
                 }
                 continue;
@@ -455,7 +455,7 @@ public final class Picks {
                     }
                     ShareStore.SpillResult res = ShareStore.spillOrBuffer(in, stageDir, WHOLE, MAX);
                     if (res.tooLarge) {
-                        Host.log("pick: " + name + " exceeded 1 GiB");
+                        Host.log("pick: a file (name of " + name.length() + ") exceeded 1 GiB");
                         skipped.put(name);
                         continue;
                     }
@@ -475,7 +475,7 @@ public final class Picks {
                         }
                     }
                 } catch (Exception e) {
-                    Host.log("pick: " + name + ": " + e);
+                    Host.log("pick: a file (name of " + name.length() + "): " + e.getClass().getSimpleName());
                     skipped.put(name);
                 }
                 continue;
@@ -502,7 +502,7 @@ public final class Picks {
                     k.infos.add("0\t" + out.size() + "\t" + u);
                 }
             } catch (Exception e) {
-                Host.log("pick: " + name + ": " + e);
+                Host.log("pick: a file (name of " + name.length() + "): " + e.getClass().getSimpleName());
                 skipped.put(name);
             }
         }

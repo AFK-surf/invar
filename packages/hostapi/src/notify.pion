@@ -14,7 +14,8 @@
 // no pushes. Linux: the desktop's, through the app's GApplication (GNotification: linux_life.h) when the program is an
 // app (MBUI_APP_ID), else kept as a bare Mac executable's; no asking, no pushes. iOS: UNUserNotificationCenter
 // (ios_app.m), pushes APNs' (the token asked for as the app starts; the system shows them). A scripted run taps one by its words everywhere (@hostapi.drive 6, packages/ui/src/drive.pion
-// `notice`), as on Android.
+// `notice`), as on Android. What a host says on its log of one (`NOTICE <tag>…`) is its tag and how long its title and
+// body are, never its words, which are the person's; only a scripted or driven run's log has them.
 
 ///|
 /// Shows a notification in the app's `channel` (its name as the system's settings list it), replacing any with the

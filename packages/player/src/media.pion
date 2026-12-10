@@ -226,7 +226,8 @@ pub fn Media::open(self : Media, track : MediaTrack, start? : Double, play? : Bo
   self.started = false
   self.scrub = -1.0
   self.scrub_sent = -1.0
-  ui::log("player: open \{track.name} (\{track.mime}) from \{start.to_int()} ms")
+  // (how long its name is, not the name: a track is often the person's file)
+  ui::log("player: open a track (name of \{track.name.length()}, \{track.mime}) from \{start.to_int()} ms")
 }
 
 ///|
@@ -543,10 +544,10 @@ pub fn Media::take_ready(self : Media) -> Bool {
       Option::None => 0
     }
     let name = match self.track {
-      Some(t) => t.name
-      Option::None => ""
+      Some(t) => t.name.length()
+      Option::None => 0
     }
-    ui::log("player: \{name} ready, \{s.duration.to_int()} ms long, \{read} bytes read")
+    ui::log("player: a track (name of \{name}) ready, \{s.duration.to_int()} ms long, \{read} bytes read")
     if self.start_at > 0.0 && s.position < self.start_at - media_start_slack_ms {
       self.seek(self.start_at)
     }

@@ -18,6 +18,8 @@
 //   7. `MBUI_WINDOW=secondary` skips single-instance registration (`life_app == NULL`, reaches `main()`)
 //      without waking primary.
 //   8. Clean primary shutdown with zero leaked child processes.
+// Before any of them, in the orchestrator: a notification clicked fronts the app once, and one shown says its words on
+// stdout only in a run someone stands for (looked_at_run), else its tag and how long its title and body are.
 
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
@@ -87,6 +89,10 @@ static void (*outside_cb)(int32_t, int32_t, int32_t) = NULL;
 static uint64_t notice_front_seq = 0;
 enum { MB_OUTSIDE_NOTICE = 24 };
 
+// linux_app.c's: whether someone stands for the run (scripted, driven…); here as each case sets it
+static int g_looked_at = 0;
+static int looked_at_run(void) { return g_looked_at; }
+
 #include "linux_life.h"
 
 static int g_notice_cb_kind = 0;
@@ -119,6 +125,48 @@ static int test_notice_clicked_front_seq(void) {
   outside_cb = NULL;
   g_clear_pointer(&notice_opened, g_free);
   return 1;
+}
+
+// What mb_host_notice_show says on stdout for `title` and `body` ("" where it could not be read back).
+static void notice_said(const char *title, const char *body, char *out, size_t cap) {
+  out[0] = 0;
+  fflush(stdout);
+  FILE *f = tmpfile();
+  if (!f) return;
+  int saved = dup(fileno(stdout));
+  dup2(fileno(f), fileno(stdout));
+  // (this file's utf8 reads a moonbit_string_t as the C string it points at)
+  mb_host_notice_show((moonbit_string_t) "", (moonbit_string_t) "chat-7", (moonbit_string_t)title,
+                      (moonbit_string_t)body, (moonbit_string_t) "/o/chat-7");
+  fflush(stdout);
+  dup2(saved, fileno(stdout));
+  close(saved);
+  rewind(f);
+  size_t n = fread(out, 1, cap - 1, f);
+  out[n] = 0;
+  fclose(f);
+  notice_drop("chat-7");
+}
+
+// A notification's words are the person's: on the log only in a run someone stands for, else its tag and how long its
+// title and body are (UTF-8 bytes).
+static int test_notice_log_words(void) {
+  GtkApplication *saved_app = life_app;
+  life_app = NULL;  // (kept, not sent to the desktop)
+  char said[512];
+  g_looked_at = 0;
+  notice_said("Lunch at noon?", "Sam: the usual place, caf\xc3\xa9 by the river", said, sizeof said);
+  int ok = !strcmp(said, "NOTICE chat-7\ttitle=14\tbody=40\n") && !strstr(said, "Lunch") && !strstr(said, "river");
+  if (!ok) fprintf(stderr, "ERROR: a product run's notice said its words or not its lengths: %s", said);
+  g_looked_at = 1;
+  notice_said("Lunch at noon?", "Sam: the usual place, caf\xc3\xa9 by the river", said, sizeof said);
+  if (strcmp(said, "NOTICE chat-7\tLunch at noon?\tSam: the usual place, caf\xc3\xa9 by the river\n") != 0) {
+    fprintf(stderr, "ERROR: a scripted run's notice did not say its words as before: %s", said);
+    ok = 0;
+  }
+  g_looked_at = 0;
+  life_app = saved_app;
+  return ok;
 }
 
 static void on_test_activate(GApplication *a, gpointer data) {
@@ -582,5 +630,6 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (!test_notice_clicked_front_seq()) return 50;
+  if (!test_notice_log_words()) return 51;
   return run_orchestrator(argv[0]);
 }
