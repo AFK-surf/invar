@@ -7873,8 +7873,11 @@ fn view_buttons_lost() -> Unit {
     return
   }
   as_window(0, off)
+  // (an up told may close a window: one closed since is let be, never put in place again)
   for w in windows_open_here() {
-    as_window(w.0, off)
+    if windows_beside.contains(w.0) {
+      as_window(w.0, off)
+    }
   }
 }
 
