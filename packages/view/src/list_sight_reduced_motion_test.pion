@@ -41,7 +41,7 @@ fn lsr_list(keys : signals::Signal[Array[Int]], place : ListPlace[Int], clock : 
     },
     time=fn() { clock.v },
   )
-  t.motion_reduced = fn() { reduced.v }
+  t.by_host.motion_reduced = fn() { reduced.v }
   t
 }
 

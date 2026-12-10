@@ -203,3 +203,18 @@ pub use ordered_collections::double_min
 pub use ordered_collections::double_max
 pub use ordered_collections::double_clamp
 pub use ordered_collections::Show
+
+///|
+/// What `m` keeps by `k` let go of, nothing of it kept there: the map made anew without it, in the same order. An
+/// OrderedMap's own remove keeps what it removes till enough more is removed to compact it, and a small one for good:
+/// for a table whose values hold what must be given back once removed (a View, a tree, a closure holding one). Costs
+/// as many steps as the map holds. (A way round the map's own remove: gone once its remove lets go of what it removes.)
+pub fn[K, V] ordered_map_let_go(m : ordered_collections::OrderedMap[K, V], k : K) -> Unit {
+  guard m.contains(k) else { return }
+  m.remove(k)
+  let rest = m.to_array()
+  m.clear()
+  for e in rest {
+    m.set(e.0, e.1)
+  }
+}

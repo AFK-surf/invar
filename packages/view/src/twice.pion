@@ -17,14 +17,14 @@
 /// How soon (within ms) and how near (points, at most) the second of two presses is let go after the first, as `f`
 /// says as each is let go: what hosts the tree says by the hand that presses (a finger's sooner and less exact).
 pub fn Tree::twice_within(self : Tree, f : () -> (Double, Double)) -> Unit {
-  self.twice_feel = f
+  self.by_host.twice_feel = f
 }
 
 ///|
 /// A press of node `id` let go at `at` at (wx, wy) in the window: whether it is the second of two (none then the first
 /// of the next), else the first, kept for one to come.
 fn Tree::pressed_twice(self : Tree, id : NodeId, at : Double, wx : Double, wy : Double) -> Bool {
-  let (ms, slop) = (self.twice_feel)()
+  let (ms, slop) = (self.by_host.twice_feel)()
   match self.last_press {
     Some((was, t, x, y)) if was == id && at < t + ms && (wx - x).abs() <= slop && (wy - y).abs() <= slop => {
       self.last_press = Option::None
@@ -79,5 +79,5 @@ pub fn View::twice_forgot(self : View) -> Unit {
 /// how long what a press alone does waits where two do something else (a picture closed by a tap, zoomed by two).
 pub fn View::twice_ms(self : View) -> Double {
   guard self.alive() else { return double_press_ms }
-  (self.tree.twice_feel)().0
+  (self.tree.by_host.twice_feel)().0
 }

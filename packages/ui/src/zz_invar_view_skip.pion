@@ -90,6 +90,13 @@ fn view_skip_forget() -> Unit {
 }
 
 ///|
+/// The kept measures of tree `phys` let go, with its window (window_close_inner, window_gone): none kept for a tree
+/// gone.
+fn view_skip_let_go(phys : Int) -> Unit {
+  view_skip_kept.remove(phys)
+}
+
+///|
 /// As a paint of tree `phys` begins its walk: whether it may pass over what lies far past its clip (`allowed`, what
 /// the frame draws considered), the measures of another tree let go.
 fn view_skip_begin(phys : Int, paint_rev : Int, allowed : Bool) -> Unit {

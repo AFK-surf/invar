@@ -8,9 +8,9 @@ import "signals"
 // and clamp-cliff checks untouched.
 
 ///|
-/// Whether this node's tree currently has reduced motion enabled (untracked read of `tree.motion_reduced`).
+/// Whether this node's tree currently has reduced motion enabled (untracked read of `tree.by_host.motion_reduced`).
 pub fn View::is_motion_reduced(self : View) -> Bool {
-  signals::untracked(self.tree.motion_reduced)
+  signals::untracked(self.tree.by_host.motion_reduced)
 }
 
 ///|
