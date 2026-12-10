@@ -305,7 +305,8 @@ fn ComeStyle::new() -> ComeStyle {
 /// number (its points or percent: a field of its own for the width, height, padding and gaps, read in every layout; in
 /// `extra_dims` for the rest, all +0.0 while that is the shared no_extra_dims), set only with `set_<name>(Dim)` (the
 /// box sizing with `set_box_sizing`). Read them with `get_<name>()`, or `<name>_kind()` and `<name>_value()`.
-/// The native allocator fits at most 29 eight-byte fields plus its header in a 256-byte slab.
+/// Every field takes an eight-byte slot: 21 of them plus the 24-byte header fill a 192-byte slab, so what few styles
+/// say lives in a StyleMore shared until written, and yes-or-no options are flags of `dim_kinds`.
 pub struct Style {
   pub mut display : Display
   pub mut position : PositionType
