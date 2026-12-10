@@ -1025,6 +1025,221 @@ static void test_live_webview2_e2e(void) {
           m_lget2.find("\"cookies\":[]") != std::string::npos);
   }
 
+  // D3. Live unbridged site (`bridged:false`) with sandboxed opaque-origin `<iframe sandbox="allow-scripts" src="/document">`:
+  //     ICoreWebView2_22::AddWebResourceRequestedFilterWithRequestSourceKinds must intercept BOTH `/` and `/document`,
+  //     window.mbuiHost must be absent in top and subframe, WebMessageReceived must drop messages on unbridged sites,
+  //     and inline JS + button click + canvas draw inside the sandboxed subframe must work end-to-end.
+  {
+    HWND site_hwnd = win_cookie_create_hidden_hwnd();
+    CHECK(site_hwnd != NULL);
+    ComPtr<ICoreWebView2Controller> site_ctrl;
+    ComPtr<ICoreWebView2> site_web;
+    bool site_created = false;
+    CHECK(env != NULL && SUCCEEDED(env->CreateCoreWebView2Controller(
+        site_hwnd,
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [&site_ctrl, &site_web, &site_created](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
+              if (SUCCEEDED(r) && c) {
+                site_ctrl = c;
+                c->get_CoreWebView2(&site_web);
+              }
+              site_created = true;
+              return S_OK;
+            }).Get())));
+    ULONGLONG dl = GetTickCount64() + 15000;
+    while (!site_created && GetTickCount64() < dl) {
+      drain_calls_and_messages();
+      Sleep(10);
+    }
+    CHECK(site_created && site_ctrl != NULL && site_web != NULL);
+    if (site_ctrl && site_web) {
+      RECT rc = {0, 0, 400, 300};
+      site_ctrl->put_Bounds(rc);
+      site_ctrl->put_IsVisible(TRUE);
+      View *sv = new View();
+      sv->vid = 99902;
+      sv->kind = 3;
+      sv->unbridged = true;
+      sv->start = L"/";
+      sv->ctl = site_ctrl;
+      sv->web = site_web;
+      views[sv->vid] = sv;
+
+      // Wire the exact filter + handlers used by on_web_ready for an unbridged site (no AddScriptToExecuteOnDocumentCreated).
+      std::wstring filter = std::wstring(kSite) + L"/*";
+      ComPtr<ICoreWebView2_22> w22;
+      if (SUCCEEDED(site_web.As(&w22)) && w22) {
+        CHECK(SUCCEEDED(w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+            filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)));
+      } else {
+        CHECK(SUCCEEDED(site_web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)));
+      }
+      EventRegistrationToken req_tok = {}, msg_tok = {}, frame_tok = {};
+      bool saw_shell = false, saw_doc = false;
+      ComPtr<ICoreWebView2Frame2> sub_frame;
+      bool sub_loaded = false;
+      site_web->add_WebResourceRequested(
+          Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+              [sv, &saw_shell, &saw_doc](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
+                on_request(sv, a);
+                // Answer the queued request synchronously with the exact two-layer shell & sandboxed HTML game probe.
+                for (auto it = sv->reqs.begin(); it != sv->reqs.end(); ) {
+                  Req *q = it->second;
+                  it = sv->reqs.erase(it);
+                  // Parse path from the last sv->said request message
+                  bool is_doc = !sv->said.empty() && sv->said.back().find(L"\"path\":\"/document\"") != std::wstring::npos;
+                  if (is_doc) {
+                    saw_doc = true;
+                    static const char kDoc[] =
+                        "<!doctype html><html><body>"
+                        "<button id=\"start\">Start</button>"
+                        "<canvas id=\"c\" width=\"32\" height=\"32\"></canvas>"
+                        "<script>"
+                        "window.__r = { origin: window.origin, parentBlocked: (function(){ try { void window.parent.document; return false; } catch (e) { return true; } })(), bridge: typeof window.mbuiHost !== 'undefined', started: false, green: 0 };"
+                        "try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('leak'); } catch (e) {}"
+                        "document.getElementById('start').addEventListener('click', function() {"
+                        "  var ctx = document.getElementById('c').getContext('2d');"
+                        "  ctx.fillStyle = '#00ff00'; ctx.fillRect(0, 0, 32, 32);"
+                        "  window.__r.started = true;"
+                        "  window.__r.green = ctx.getImageData(16, 16, 1, 1).data[1];"
+                        "});"
+                        "</script></body></html>";
+                    q->headed = true;
+                    q->status = 200;
+                    q->headers =
+                        L"Content-Type: text/html; charset=utf-8\r\n"
+                        L"Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+                    q->data.assign(kDoc, kDoc + sizeof(kDoc) - 1);
+                  } else {
+                    saw_shell = true;
+                    static const char kShell[] =
+                        "<!doctype html><html><body style=\"margin:0\"><iframe sandbox=\"allow-scripts\" "
+                        "referrerpolicy=\"no-referrer\" src=\"/document\" style=\"width:100%;height:100%;border:0\"></iframe></body></html>";
+                    q->headed = true;
+                    q->status = 200;
+                    q->headers =
+                        L"Content-Type: text/html; charset=utf-8\r\n"
+                        L"Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+                    q->data.assign(kShell, kShell + sizeof(kShell) - 1);
+                  }
+                  finish(sv, q, L"");
+                }
+                return S_OK;
+              }).Get(),
+          &req_tok);
+      site_web->add_WebMessageReceived(
+          Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+              [sv](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
+                LPWSTR text = NULL;
+                bool got = sv && !sv->closed && sv->kind != 5 && !(sv->kind == 3 && sv->unbridged) &&
+                           SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
+                if (got) sv->said.push_back(L"{\"said\":\"UNEXPECTED\"}");
+                CoTaskMemFree(text);
+                return S_OK;
+              }).Get(),
+          &msg_tok);
+      ComPtr<ICoreWebView2_4> w4;
+      if (SUCCEEDED(site_web.As(&w4)) && w4) {
+        w4->add_FrameCreated(
+            Callback<ICoreWebView2FrameCreatedEventHandler>(
+                [&sub_frame, &sub_loaded](ICoreWebView2 *, ICoreWebView2FrameCreatedEventArgs *a) -> HRESULT {
+                  ComPtr<ICoreWebView2Frame> f;
+                  ComPtr<ICoreWebView2Frame2> f2;
+                  if (SUCCEEDED(a->get_Frame(&f)) && f && SUCCEEDED(f.As(&f2)) && f2) {
+                    sub_frame = f2;
+                    EventRegistrationToken nav_tok = {};
+                    f2->add_NavigationCompleted(
+                        Callback<ICoreWebView2FrameNavigationCompletedEventHandler>(
+                            [&sub_loaded](ICoreWebView2Frame *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+                              sub_loaded = true;
+                              return S_OK;
+                            }).Get(),
+                        &nav_tok);
+                  }
+                  return S_OK;
+                }).Get(),
+            &frame_tok);
+      }
+
+      std::wstring root_url = std::wstring(kSite) + L"/";
+      CHECK(SUCCEEDED(site_web->Navigate(root_url.c_str())));
+      dl = GetTickCount64() + 15000;
+      while (!(saw_shell && saw_doc && sub_loaded) && GetTickCount64() < dl) {
+        drain_calls_and_messages();
+        Sleep(10);
+      }
+      printf("  live unbridged site: saw_shell=%d saw_doc=%d sub_loaded=%d\n", saw_shell, saw_doc, sub_loaded);
+      CHECK(saw_shell && saw_doc && sub_loaded);
+
+      // Verify host-side view_tell(1) script is refused on unbridged site.
+      U16Arg bad_js("window.__injected=1");
+      mb_host_view_tell(sv->vid, 1, bad_js.ptr());
+      CHECK(sv->scripts.empty());
+
+      // Verify top frame has no mbuiHost.
+      std::string top_probe;
+      bool top_done = false;
+      site_web->ExecuteScript(
+          L"JSON.stringify({bridge: typeof window.mbuiHost !== 'undefined', injected: !!window.__injected})",
+          Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+              [&top_probe, &top_done](HRESULT, LPCWSTR res) -> HRESULT {
+                if (res) top_probe = utf8(res);
+                top_done = true;
+                return S_OK;
+              }).Get());
+      dl = GetTickCount64() + 5000;
+      while (!top_done && GetTickCount64() < dl) {
+        drain_calls_and_messages();
+        Sleep(10);
+      }
+      printf("  live unbridged top probe: %s\n", top_probe.c_str());
+      CHECK(top_done && top_probe.find("\\\"bridge\\\":false") != std::string::npos &&
+            top_probe.find("\\\"injected\\\":false") != std::string::npos);
+
+      // Click Start and inspect the sandboxed opaque-origin subframe directly.
+      if (sub_frame) {
+        std::string sub_probe;
+        bool sub_done = false;
+        sub_frame->ExecuteScript(
+            L"(function(){ document.getElementById('start').click(); return JSON.stringify(window.__r); })()",
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [&sub_probe, &sub_done](HRESULT, LPCWSTR res) -> HRESULT {
+                  if (res) sub_probe = utf8(res);
+                  sub_done = true;
+                  return S_OK;
+                }).Get());
+        dl = GetTickCount64() + 5000;
+        while (!sub_done && GetTickCount64() < dl) {
+          drain_calls_and_messages();
+          Sleep(10);
+        }
+        printf("  live unbridged subframe probe: %s\n", sub_probe.c_str());
+        CHECK(sub_done && sub_probe.find("\\\"origin\\\":\\\"null\\\"") != std::string::npos &&
+              sub_probe.find("\\\"parentBlocked\\\":true") != std::string::npos &&
+              sub_probe.find("\\\"bridge\\\":false") != std::string::npos &&
+              sub_probe.find("\\\"started\\\":true") != std::string::npos &&
+              sub_probe.find("\\\"green\\\":255") != std::string::npos);
+      }
+
+      // Verify zero leaked "said" messages arrived at the host.
+      bool saw_said = false;
+      for (const auto &m : sv->said)
+        if (m.find(L"\"said\"") != std::wstring::npos) saw_said = true;
+      CHECK(!saw_said);
+
+      views.erase(sv->vid);
+      sv->web.Reset();
+      sv->ctl.Reset();
+      delete sv;
+      site_web.Reset();
+      site_ctrl->Close();
+      site_ctrl.Reset();
+      DestroyWindow(site_hwnd);
+      drain_calls_and_messages();
+    }
+  }
+
   // E. Cleanup persistent test partition.
   mb_host_browser_drop_partition(ppu.ptr());
   for (int i = 0; i < 40; i++) {
@@ -1512,13 +1727,15 @@ class FakeDeferral : public ICoreWebView2Deferral {
 };
 
 static void test_site_media(void) {
-  // a site's settings, as every host reads them: `media_ask` true or false alone
+  // a site's settings, as every host reads them: `media_ask` / `bridged` true or false
   {
-    int ma = -1;
+    int ma = -1, br = -1;
     CHECK(mb_site_settings("{\"media_ask\":true}", &ma) && ma == 1);
     CHECK(mb_site_settings("{}", &ma) && ma == 0);
-    const char *bad[] = {"{\"media_ask\":1}", "{\"media_ask\":true,\"x\":1}", "[true]", "{bad", "", NULL};
-    for (int i = 0; bad[i]; i++) CHECK(!mb_site_settings(bad[i], &ma) && ma == 0);
+    CHECK(mb_site_settings_opts("{\"bridged\":false}", &ma, &br) && ma == 0 && br == 0);
+    CHECK(mb_site_settings_opts("{\"media_ask\":true,\"bridged\":false}", &ma, &br) && ma == 1 && br == 0);
+    const char *bad[] = {"{\"media_ask\":1}", "{\"bridged\":0}", "{\"media_ask\":true,\"x\":1}", "[true]", "{bad", "", NULL};
+    for (int i = 0; bad[i]; i++) CHECK(!mb_site_settings_opts(bad[i], &ma, &br) && ma == 0 && br == 1);
   }
   D3D_FEATURE_LEVEL fl;
   HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
@@ -1543,15 +1760,21 @@ static void test_site_media(void) {
     CHECK(mb_host_view_open(3, a.ptr()) == 0);
   }
   CHECK(views.size() == before);
-  U16Arg a_plain("/"), a_on("/call\n{\"media_ask\":true}"), a_page("<p>hi</p>");
+  U16Arg a_plain("/"), a_on("/call\n{\"media_ask\":true}"), a_ub("/\n{\"bridged\":false}"), a_page("<p>hi</p>");
   int plain = mb_host_view_open(3, a_plain.ptr());
   int on = mb_host_view_open(3, a_on.ptr());
+  int ub = mb_host_view_open(3, a_ub.ptr());
   int page = mb_host_view_open(2, a_page.ptr());
-  View *vp = find(plain), *vo = find(on), *vg = find(page);
-  CHECK(vp && vo && vg);
-  if (vp && vo && vg) {
-    CHECK(vp->kind == 3 && !vp->opts.media_ask && vp->start == L"/");
-    CHECK(vo->kind == 3 && vo->opts.media_ask && vo->start == L"/call");
+  View *vp = find(plain), *vo = find(on), *vu = find(ub), *vg = find(page);
+  CHECK(vp && vo && vu && vg);
+  if (vp && vo && vu && vg) {
+    CHECK(vp->kind == 3 && !vp->opts.media_ask && !vp->unbridged && vp->start == L"/");
+    CHECK(vo->kind == 3 && vo->opts.media_ask && !vo->unbridged && vo->start == L"/call");
+    CHECK(vu->kind == 3 && !vu->opts.media_ask && vu->unbridged && vu->start == L"/");
+    U16Arg sc("window.__nope=1");
+    mb_host_view_tell(ub, 1, sc.ptr());
+    CHECK(vu->scripts.empty());
+    mb_host_view_close(ub);
     CHECK(!vo->has_input && !vg->has_input);
     // its pending asks answered once (view_tell 10), a page's never taken as one
     FakeDeferral d1, d2, d3, dp;

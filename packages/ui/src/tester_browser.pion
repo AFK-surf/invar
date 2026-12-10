@@ -502,6 +502,15 @@ pub fn Tester::site_media_ask_enabled(self : Tester, id : Int) -> Bool {
 }
 
 ///|
+/// Whether site view `id` was opened with the host JS bridge enabled (`bridged`, default `true`), as its host was told.
+pub fn Tester::site_bridged(self : Tester, id : Int) -> Bool {
+  match self.fake.site_medias.get(id) {
+    Some(sm) => sm.bridged
+    Option::None => false
+  }
+}
+
+///|
 /// Pending media capture permission request ids awaiting `media_answer` on site view `id`.
 pub fn Tester::site_media_pending(self : Tester, id : Int) -> Array[Int] {
   match self.fake.site_medias.get(id) {

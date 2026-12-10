@@ -1707,9 +1707,17 @@ static void run_site_media_and_input(void) {
   int32_t plain = mb_host_view_open(3, u16(@"/"));
   int32_t off = mb_host_view_open(3, u16(@"/\n{\"media_ask\":false}"));
   int32_t on = mb_host_view_open(3, u16(@"/call\n{\"media_ask\":true}"));
-  CHECK(plain > 0 && off > 0 && on > 0);
-  MBNative *vp = views[@(plain)], *vf = views[@(off)], *vo = views[@(on)];
-  CHECK(!vp.mediaAsk && !vf.mediaAsk && vo.mediaAsk);
+  int32_t unbridged = mb_host_view_open(3, u16(@"/\n{\"bridged\":false}"));
+  CHECK(plain > 0 && off > 0 && on > 0 && unbridged > 0);
+  MBNative *vp = views[@(plain)], *vf = views[@(off)], *vo = views[@(on)], *vu = views[@(unbridged)];
+  CHECK(!vp.mediaAsk && !vf.mediaAsk && vo.mediaAsk && !vu.mediaAsk);
+  CHECK(!vp.unbridged && !vf.unbridged && !vo.unbridged && vu.unbridged);
+  CHECK(vp.web.configuration.userContentController.userScripts.count > 0);
+  CHECK(vu.web.configuration.userContentController.userScripts.count == 0);
+  mb_host_view_tell(unbridged, 1, u16(@"window.__nope=1"));
+  CHECK(vu.scripts.count == 0);
+  mb_host_view_close(unbridged);
+  CHECK(mb_host_view_open(3, u16(@"/\n{\"bridged\":0}")) == 0);
   CHECK(vp.web.UIDelegate == vp && vo.web.UIDelegate == vo);
   // (its start alone loaded, its settings never in its address)
   CHECK([vo.web.URL.path isEqualToString:@"/call"] || vo.web.URL == nil);

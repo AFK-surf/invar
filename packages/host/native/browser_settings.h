@@ -127,11 +127,12 @@ static inline int mb_browser_settings_opts(const char *json, char **partition, c
 }
 
 // A site's settings (@hostapi.view_open kind 3: what its `arg` holds past its start and a line break, ui's
-// NativeView::site: `{"media_ask":true}`), read as every host reads them: one JSON object and nothing after it, no
-// control character in it, `media_ask` (if there) true or false and no other field. 1 with it in `media_ask`, or 0
-// where refused (the view never opened).
-static inline int mb_site_settings(const char *json, int *media_ask) {
-  *media_ask = 0;
+// NativeView::site: `{"media_ask":true,"bridged":false}`), read as every host reads them: one JSON object and nothing
+// after it, no control character in it, `media_ask` (default 0) and `bridged` (default 1) true or false if there and
+// no other field. 1 with them in `media_ask`/`bridged`, or 0 where refused (the view never opened).
+static inline int mb_site_settings_opts(const char *json, int *media_ask, int *bridged) {
+  if (media_ask) *media_ask = 0;
+  if (bridged) *bridged = 1;
   if (!json || mb_text_has_control(json)) return 0;
   const char *p = json;
   jv o;
@@ -141,11 +142,22 @@ static inline int mb_site_settings(const char *json, int *media_ask) {
     ok = *p == 0;
   }
   for (int i = 0; ok && i < o.n; i++)
-    if (strcmp(o.keys[i], "media_ask") != 0) ok = 0;
-  if (ok) ok = mb_bs_flag(jget(&o, "media_ask"), media_ask);
-  if (!ok) *media_ask = 0;
+    if (strcmp(o.keys[i], "media_ask") != 0 && strcmp(o.keys[i], "bridged") != 0) ok = 0;
+  int ma = 0, br = 1;
+  if (ok) ok = mb_bs_flag(jget(&o, "media_ask"), &ma);
+  if (ok) {
+    const jv *bv = jget(&o, "bridged");
+    if (bv) ok = mb_bs_flag(bv, &br);
+  }
+  if (!ok) ma = 0, br = 1;
+  if (media_ask) *media_ask = ma;
+  if (bridged) *bridged = br;
   jv_free(&o);
   return ok;
+}
+
+static inline int mb_site_settings(const char *json, int *media_ask) {
+  return mb_site_settings_opts(json, media_ask, NULL);
 }
 
 // `json` read into `partition` and `zones` alone (mb_browser_settings_opts, its other fields checked all the same).

@@ -8705,7 +8705,7 @@ void main() {
   const preview = (name) => `${H.siteName || 'mbui'}-preview-${name}`;
   const fromFrame = (type) => type.startsWith(preview(''));
   const siteSay = (v, said) => { v.said.push(JSON.stringify(said)); H.requestFrame(); };
-  const siteSays = (v, words) => siteSay(v, { said: JSON.stringify(words) });
+  const siteSays = (v, words) => { if (v.bridged !== false) siteSay(v, { said: JSON.stringify(words) }); };
   const toBase64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(s); };
   const fromBase64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
   // What the frame's port says: a request of the site's page, one it gave up, its WebSockets. A socket is the app's as
@@ -8853,16 +8853,20 @@ void main() {
     // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
     // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
     if (kind !== 1 && kind !== 2 && !(kind === 3 && H.siteFrame)) return 0;
-    // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` true or false alone, read
-    // whole or refused as every host reads them; none asked of the app here: its frame, another origin's, is given no
-    // camera or microphone, every request denied by the browser itself)
+    // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` and `bridged` true or
+    // false, read whole or refused as every host reads them; none asked of the app here: its frame, another origin's,
+    // is given no camera or microphone, every request denied by the browser itself)
+    let siteBridged = true;
     if (kind === 3 && arg.indexOf('\n') >= 0) {
       const nl = arg.indexOf('\n');
       const rest = arg.slice(nl + 1);
       let o = null;
       try { o = /[\u0000-\u001f\u007f]/.test(rest) ? null : JSON.parse(rest); } catch (e) { o = null; }
       const ok = o !== null && typeof o === 'object' && !Array.isArray(o) &&
-        Object.keys(o).every((k) => k === 'media_ask') && (!('media_ask' in o) || typeof o.media_ask === 'boolean');
+        Object.keys(o).every((k) => k === 'media_ask' || k === 'bridged') &&
+        (!('media_ask' in o) || typeof o.media_ask === 'boolean') &&
+        (!('bridged' in o) || typeof o.bridged === 'boolean');
+      if (ok && o.bridged === false) siteBridged = false;
       arg = arg.slice(0, nl);
       if (!ok || /[\r\u0000]/.test(arg)) return 0;
     }
@@ -8935,6 +8939,7 @@ void main() {
       el.style.cssText = 'position:absolute;border:0;background:#fff;pointer-events:auto;transform-origin:0 0';
       const frame = new URL(H.siteFrame, location.href);
       v.origin = frame.origin;
+      v.bridged = siteBridged;
       v.nonce = crypto.randomUUID();
       v.said = [];
       v.bodies = new Map();

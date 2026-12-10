@@ -74,6 +74,7 @@ pub struct NativeView {
   priv mut told_zoom : Double
   priv mut told_page_scale : Double
   priv said : Option[(String) -> Unit]
+  priv bridged : Bool
   priv no_answer : String
   priv too_slow : String
   priv mut touch : Touch
@@ -244,13 +245,14 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
   let leave = match leave { Some(v) => v, None => fn(_, _) { } }
-  let said = match said { Some(v) => v, None => Option::None }
+  let bridged = match bridged { Some(v) => v, None => kind != 5 }
+  let said = if bridged { match said { Some(v) => v, None => Option::None } } else { Option::None }
   let no_answer = match no_answer { Some(v) => v, None => "" }
   let too_slow = match too_slow { Some(v) => v, None => "" }
   let open_tab = match open_tab { Some(v) => v, None => Option::None }
@@ -276,6 +278,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     id: if refused != "" { 0 } else { h_view_open(kind, arg) },
     kind: kind,
     said: said,
+    bridged: bridged,
     no_answer: no_answer,
     too_slow: too_slow,
     touch: Touch::All,
@@ -384,19 +387,38 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// a frame of another origin in it included. `media_gone` is told of the asks its host withdraws (a new page
 /// committed, its process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none
 /// (`page_error` says why).
-pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String) -> NativeView {
+/// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.mbuiHost`, its native
+/// message handler, or its audio hook in any frame, ignores `said`, and refuses `script` (for untrusted offline
+/// previews).
+pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
+  let bridged = match bridged { Some(v) => v, None => true }
 
   // (a start with a line break in it would be read by its host as settings past it: none opened, whatever was asked)
   let refused = if site_start_ok(start) { "" } else { "blocked: a site start with a line break or NUL in it" }
-  match media_ask {
-    Option::None => NativeView::make(3, start, Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow, refused=refused, path=start)
-    Some(_) => {
-      NativeView::make(3, start + "\n{\"media_ask\":true}", Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow, refused=refused, path=start, media_ask=media_ask, media_gone=media_gone)
-    }
+  let open_arg = match (media_ask, bridged) {
+    (Option::None, true) => start
+    (Some(_), true) => start + "\n{\"media_ask\":true}"
+    (Option::None, false) => start + "\n{\"bridged\":false}"
+    (Some(_), false) => start + "\n{\"media_ask\":true,\"bridged\":false}"
   }
+  NativeView::make(
+    3,
+    open_arg,
+    Option::None,
+    serve=Some(serve),
+    leave=fn(u, _) { leave(u) },
+    said=if bridged { said } else { Option::None },
+    no_answer=no_answer,
+    too_slow=too_slow,
+    refused=refused,
+    path=start,
+    media_ask=media_ask,
+    media_gone=media_gone,
+    bridged=bridged,
+  )
 }
 
 ///|
@@ -1243,8 +1265,8 @@ fn browser_refused(url : String) -> String {
 /// something to the app since it started (a script sent while a page loads waits for it), in the order sent. On a
 /// run's tape as `VIEWSCRIPT view length hash`, so that a run replayed that sends another parts there.
 pub fn NativeView::script(self : NativeView, js : String) -> Unit {
-  // (a browser's page is the open web's: nothing of the app's runs in it)
-  if self.kind == 5 {
+  // (a browser's page or an unbridged site: nothing of the app's runs in it)
+  if self.kind == 5 || !self.bridged {
     return
   }
   if self.id != 0 && !self.closed {
@@ -2409,7 +2431,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     }
     match e {
       // (a browser's page says nothing to the app: none of it heard)
-      .Object(m) if v.kind == 5 && m.contains("said") => continue
+      .Object(m) if (v.kind == 5 || !v.bridged) && m.contains("said") => continue
       .Object(m) if m.get("said") is Option::Some(String(words)) => {
         heard = true
         // (how long ago a person's own input reached the view, as its host saw it: set before `said` hears it, so that

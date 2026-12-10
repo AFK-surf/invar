@@ -608,6 +608,7 @@ void mb_views_forget(int wid) {
 // permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;
 @property(nonatomic) BOOL mediaAsk;
+@property(nonatomic) BOOL unbridged;
 @property(nonatomic) int32_t mediaAskSeq;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
 // a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key
@@ -1640,7 +1641,7 @@ static NSString *const kBrowserIconJS =
 }
 
 - (void)runScripts {
-  if (!self.there || !self.web || self.closed) return;
+  if (!self.there || !self.web || self.closed || self.unbridged) return;
   for (NSString *js in self.scripts) [self.web evaluateJavaScript:js completionHandler:nil];
   [self.scripts removeAllObjects];
 }
@@ -2170,12 +2171,13 @@ static MBNative *open_web(int32_t vid, NSString *html) {
 
 static BOOL browser_flag_ok(id x);
 
-// A site's settings past its start and a line break (ui's NativeView::site: `{"media_ask":true}`): one JSON object
-// whose `media_ask` (if there) is true or false and nothing else in it (browser_settings.h's mb_site_settings, the same
-// rule); NO where refused (the view not opened).
-static BOOL site_arg(NSString *arg, NSString **start, BOOL *mediaAsk) {
+// A site's settings past its start and a line break (ui's NativeView::site: `{"media_ask":true,"bridged":false}`): one
+// JSON object whose `media_ask` (default NO) and `bridged` (default YES), if there, are true or false and nothing else
+// in it (browser_settings.h's mb_site_settings_opts, the same rule); NO where refused (the view not opened).
+static BOOL site_arg(NSString *arg, NSString **start, BOOL *mediaAsk, BOOL *bridged) {
   *start = arg;
   *mediaAsk = NO;
+  *bridged = YES;
   NSRange nl = [arg rangeOfString:@"\n"];
   if (nl.location == NSNotFound) return YES;
   NSString *head = [arg substringToIndex:nl.location], *rest = [arg substringFromIndex:NSMaxRange(nl)];
@@ -2187,11 +2189,14 @@ static BOOL site_arg(NSString *arg, NSString **start, BOOL *mediaAsk) {
   id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
   if (![o isKindOfClass:NSDictionary.class]) return NO;
   for (id k in (NSDictionary *)o)
-    if (![k isEqual:@"media_ask"]) return NO;
+    if (![k isEqual:@"media_ask"] && ![k isEqual:@"bridged"]) return NO;
   id ma = o[@"media_ask"];
   if (!browser_flag_ok(ma)) return NO;
+  id br = o[@"bridged"];
+  if (!browser_flag_ok(br)) return NO;
   *start = head;
   *mediaAsk = [ma boolValue];
+  *bridged = br ? [br boolValue] : YES;
   return YES;
 }
 
@@ -2199,14 +2204,23 @@ static MBNative *open_site(int32_t vid, NSString *arg) {
   CFTimeInterval made_from = CACurrentMediaTime();
   NSString *start = nil;
   BOOL mediaAsk = NO;
-  if (!site_arg(arg, &start, &mediaAsk)) {
+  BOOL bridged = YES;
+  if (!site_arg(arg, &start, &mediaAsk, &bridged)) {
     vlog(@"view %d: site refused its settings", vid);
     return nil;
   }
   MBNative *v = [MBNative new];
   v.mediaAsk = mediaAsk;
+  v.unbridged = !bridged;
   v.mediaAsks = [NSMutableDictionary new];
-  WKWebViewConfiguration *c = page_config(v);
+  // (an unbridged site: nothing of the app's in its page: no message handler, no host script, no audio hook)
+  WKWebViewConfiguration *c = bridged ? page_config(v) : [WKWebViewConfiguration new];
+  if (!bridged) {
+    v.scripts = [NSMutableArray new];
+    v.said = [NSMutableArray new];
+    v.touchMode = @"all";
+    v.headWaitMs = 60000;
+  }
   v.reqs = [NSMutableDictionary new];
   v.scale = 1;
   v.handler = [MBSiteHandler new];
@@ -4191,7 +4205,7 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   if (!v || !is_page(v)) return;
   NSString *t = mb_ns_from_string(text);
   // (a browser's page runs nothing of the app's)
-  if (what == 1 && v.kind == 5) {
+  if (what == 1 && (v.kind == 5 || v.unbridged)) {
     vlog(@"view %d: browser refused a script", vid);
     return;
   }

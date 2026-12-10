@@ -70,10 +70,11 @@ final class BrowserSettings {
 
     /**
      * A site's settings (ui's NativeView::site: what a kind 3 view_open's arg holds past its start and a line break,
-     * `{"media_ask":true}`), read as browser_settings.h's mb_site_settings: no control character, strict JSON, one
-     * object whose `media_ask` (if there) is true or false and nothing else in it. 1 asked, 0 not, -1 refused.
+     * `{"media_ask":true,"bridged":false}`), read as browser_settings.h's mb_site_settings_opts: no control character,
+     * strict JSON, one object whose `media_ask` (default false) and `bridged` (default true), if there, are true or
+     * false and nothing else in it. Bit 0 = media_ask, bit 1 = unbridged (bridged == false); -1 where refused.
      */
-    static int siteMediaAsk(String json) {
+    static int siteSettings(String json) {
         if (json == null || hasControl(json)) return -1;
         Reader r = new Reader(json);
         Object v;
@@ -87,9 +88,18 @@ final class BrowserSettings {
         if (!(v instanceof java.util.Map)) return -1;
         java.util.Map<?, ?> o = (java.util.Map<?, ?>) v;
         for (Object k : o.keySet())
-            if (!"media_ask".equals(k)) return -1;
+            if (!"media_ask".equals(k) && !"bridged".equals(k)) return -1;
         if (o.containsKey("media_ask") && !(o.get("media_ask") instanceof Boolean)) return -1;
-        return Boolean.TRUE.equals(o.get("media_ask")) ? 1 : 0;
+        if (o.containsKey("bridged") && !(o.get("bridged") instanceof Boolean)) return -1;
+        int flags = 0;
+        if (Boolean.TRUE.equals(o.get("media_ask"))) flags |= 1;
+        if (Boolean.FALSE.equals(o.get("bridged"))) flags |= 2;
+        return flags;
+    }
+
+    static int siteMediaAsk(String json) {
+        int s = siteSettings(json);
+        return s < 0 ? -1 : (s & 1);
     }
 
     /** `json` read: its settings (empty zones left out), or null where it is refused. */
