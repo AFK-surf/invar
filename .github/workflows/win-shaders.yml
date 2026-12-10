@@ -53,13 +53,15 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
-      - name: Build Windows shader baker and native host tests (incremental, bounded parallel)
-        if: steps.bin-cache.outputs.cache-hit != 'true'
+      - name: Build changed Windows binaries, running the tests on cached programs beside them
+        id: build
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
+          BIN_CACHE_HIT: ${{ steps.bin-cache.outputs.cache-hit }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
           New-Item -ItemType Directory -Force -Path build_win_shaders/bin, build_win_shaders/obj, build_win_shaders/logs, build_win_shaders/stamps | Out-Null
           # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
           $targets = @(
@@ -99,10 +101,6 @@ jobs:
           )
 
           $root = (Get-Location).Path
-          $webviewRoot = [System.IO.Path]::GetFullPath((Join-Path $root 'packages\host\native\webview2'))
-          $clangVer = ((& clang --version 2>$null | Select-Object -First 1) -as [string])
-          if (-not $clangVer) { $clangVer = 'unknown' }
-          $compilerId = "$($env:ENV_FP)|$($env:VCToolsVersion)|$($env:WindowsSDKVersion)|$($env:VSCMD_ARG_TGT_ARCH)|$clangVer"
           $fileHashCache = @{}
           $includeRegex = [regex]'^\s*#\s*include\s*"([^"]+)"'
           function Get-FileSha256($fullPath) {
@@ -110,6 +108,39 @@ jobs:
               $fileHashCache[$fullPath] = (Get-FileHash -Algorithm SHA256 -Path $fullPath).Hash
             }
             return $fileHashCache[$fullPath]
+          }
+          # A file's resolved includes depend only on the file and the -I list: most targets share headers, so each
+          # (file, -I list) is read and resolved once (the per-target walk took ~11 s of the step).
+          $includeCache = @{}
+          function Get-ResolvedIncludes($cur, $incDirs) {
+            $key = "$cur|$($incDirs -join '|')"
+            if ($includeCache.ContainsKey($key)) { return $includeCache[$key] }
+            $list = [System.Collections.Generic.List[string]]::new()
+            $ok = $true
+            $curDir = [System.IO.Path]::GetDirectoryName($cur)
+            foreach ($line in [System.IO.File]::ReadLines($cur)) {
+              $m = $includeRegex.Match($line)
+              if (-not $m.Success) { continue }
+              $inc = $m.Groups[1].Value
+              $resolved = $null
+              $tryDirs = @($curDir) + $incDirs.ToArray()
+              foreach ($d in $tryDirs) {
+                $cand = [System.IO.Path]::GetFullPath((Join-Path $d $inc))
+                if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                  $resolved = $cand
+                  break
+                }
+              }
+              if ($null -ne $resolved) {
+                $list.Add($resolved)
+              } elseif ($inc -ne 'moonbit.h') {
+                $ok = $false
+                break
+              }
+            }
+            $res = [PSCustomObject]@{ Ok = $ok; List = $list }
+            $includeCache[$key] = $res
+            return $res
           }
           function Get-TargetFingerprint($t) {
             $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
@@ -130,26 +161,11 @@ jobs:
               $cur = $queue.Dequeue()
               # Hash fetched WebView2 SDK headers directly without recursing into their MIDL system-SDK includes (rpc.h, objidl.h, etc.).
               if ($cur.StartsWith($webviewRoot, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-              $curDir = [System.IO.Path]::GetDirectoryName($cur)
-              foreach ($line in [System.IO.File]::ReadLines($cur)) {
-                $m = $includeRegex.Match($line)
-                if (-not $m.Success) { continue }
-                $inc = $m.Groups[1].Value
-                $resolved = $null
-                $tryDirs = @($curDir) + $incDirs.ToArray()
-                foreach ($d in $tryDirs) {
-                  $cand = [System.IO.Path]::GetFullPath((Join-Path $d $inc))
-                  if (Test-Path -LiteralPath $cand -PathType Leaf) {
-                    $resolved = $cand
-                    break
-                  }
-                }
-                if ($null -ne $resolved) {
-                  if ($seen.Add($resolved)) { $queue.Enqueue($resolved) }
-                } elseif ($inc -ne 'moonbit.h') {
-                  # Fail closed on any unresolved repo-local header so we never serve a stale build.
-                  return $null
-                }
+              $incs = Get-ResolvedIncludes $cur $incDirs
+              # Fail closed on any unresolved repo-local header so we never serve a stale build.
+              if (-not $incs.Ok) { return $null }
+              foreach ($resolved in $incs.List) {
+                if ($seen.Add($resolved)) { $queue.Enqueue($resolved) }
               }
             }
             $sb = [System.Text.StringBuilder]::new()
@@ -169,87 +185,38 @@ jobs:
 
           $dirty = [System.Collections.Generic.List[object]]::new()
           $skipped = 0
-          foreach ($t in $targets) {
-            $fp = Get-TargetFingerprint $t
-            $stampPath = "build_win_shaders\stamps\$($t.Name).sha256"
-            $outReady = ($null -eq $t.Out) -or (Test-Path -LiteralPath $t.Out -PathType Leaf)
-            if ($null -ne $fp -and $outReady -and (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
-              $prev = (Get-Content -Raw -LiteralPath $stampPath).Trim()
-              if ($prev -eq $fp) {
-                $skipped++
-                continue
+          if ($env:BIN_CACHE_HIT -ne 'true') {
+            $fpSw = [System.Diagnostics.Stopwatch]::StartNew()
+            # Only the fingerprints need these (starting clang took seconds on a slow runner, on the exact-hit path too).
+            $webviewRoot = [System.IO.Path]::GetFullPath((Join-Path $root 'packages\host\native\webview2'))
+            $clangVer = ((& clang --version 2>$null | Select-Object -First 1) -as [string])
+            if (-not $clangVer) { $clangVer = 'unknown' }
+            $compilerId = "$($env:ENV_FP)|$($env:VCToolsVersion)|$($env:WindowsSDKVersion)|$($env:VSCMD_ARG_TGT_ARCH)|$clangVer"
+            foreach ($t in $targets) {
+              $fp = Get-TargetFingerprint $t
+              $stampPath = "build_win_shaders\stamps\$($t.Name).sha256"
+              $outReady = ($null -eq $t.Out) -or (Test-Path -LiteralPath $t.Out -PathType Leaf)
+              if ($null -ne $fp -and $outReady -and (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
+                $prev = (Get-Content -Raw -LiteralPath $stampPath).Trim()
+                if ($prev -eq $fp) {
+                  $skipped++
+                  continue
+                }
               }
+              $dirty.Add([PSCustomObject]@{ Target = $t; Fingerprint = $fp; StampPath = $stampPath })
             }
-            $dirty.Add([PSCustomObject]@{ Target = $t; Fingerprint = $fp; StampPath = $stampPath })
+            Write-Host "win-shaders incremental build: $($dirty.Count) to build, $skipped cached (total $($targets.Count))"
+            Write-Host "win-shaders fingerprints: $([Math]::Round($fpSw.Elapsed.TotalSeconds, 1))s"
+          } else {
+            Write-Host "win-shaders binaries: exact cache hit, nothing to build"
           }
-          Write-Host "win-shaders incremental build: $($dirty.Count) to build, $skipped cached (total $($targets.Count))"
 
-          $maxJobs = [Math]::Max(2, [Environment]::ProcessorCount)
-          $running = [System.Collections.Generic.List[object]]::new()
-          $completed = [System.Collections.Generic.List[object]]::new()
-          $nextIdx = 0
-          function Start-BuildItem($entry) {
-            $t = $entry.Target
-            New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
-            $outLog = "build_win_shaders\logs\$($t.Name).out.log"
-            $errLog = "build_win_shaders\logs\$($t.Name).err.log"
-            $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $p = Start-Process -FilePath $exe -ArgumentList $t.Args -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-            return [PSCustomObject]@{ Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw }
-          }
-          while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
-            while ($nextIdx -lt $dirty.Count -and $running.Count -lt $maxJobs) {
-              $running.Add((Start-BuildItem $dirty[$nextIdx]))
-              $nextIdx++
-            }
-            $exited = $false
-            for ($i = $running.Count - 1; $i -ge 0; $i--) {
-              if ($running[$i].Proc.HasExited) {
-                $running[$i].Sw.Stop()
-                $completed.Add($running[$i])
-                $running.RemoveAt($i)
-                $exited = $true
-              }
-            }
-            if (-not $exited -and $running.Count -gt 0) {
-              Start-Sleep -Milliseconds 50
-            }
-          }
-          $failed = $false
-          foreach ($item in $completed) {
-            $rc = $item.Proc.ExitCode
-            Write-Host "=== build $($item.Name) (exit $rc, $($item.Sw.ElapsedMilliseconds)ms) ==="
-            if (Test-Path $item.Out) { Get-Content $item.Out }
-            if (Test-Path $item.Err) { Get-Content $item.Err }
-            if ($rc -ne 0) {
-              $failed = $true
-            } elseif ($null -ne $item.Entry.Fingerprint) {
-              Set-Content -NoNewline -Encoding ascii -Path $item.Entry.StampPath -Value $item.Entry.Fingerprint
-            }
-          }
-          if ($failed) { exit 1 }
-
-      - name: Save compiled Windows test binaries cache
-        # main only: the key hashes this workflow and the Windows host sources, so PRs touching them saved a
-        # PR-scoped copy no other ref can restore. PRs restore main's binaries and rebuild only what changed.
-        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            build_win_shaders/bin
-            build_win_shaders/stamps
-          key: ${{ steps.bin-cache.outputs.cache-primary-key }}
-
-      - name: Run unit tests, Pass 1 fresh D3DCompile WARP smoke, and Pass 2 baked verification (parallel)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
           $root = (Get-Location).Path
           $binDir = "$root\build_win_shaders\bin"
           New-Item -ItemType Directory -Force -Path "$root\build_win_shaders\gen_cso", "$root\build_win_shaders\empty_verify" | Out-Null
 
+          # The tests' launcher and table, shared with the test step below (it dot-sources the same file).
+          Set-Content -Encoding utf8 -Path build_win_shaders\tests.ps1 -Value @'
           function Start-TestProc($spec) {
             $psi = [System.Diagnostics.ProcessStartInfo]::new()
             $psi.FileName = $spec.Exe
@@ -271,9 +238,12 @@ jobs:
             $p.StartInfo = $psi
             [void]$p.Start()
             return [PSCustomObject]@{
+              Kind = 'test'
               Name = $spec.Name
               Proc = $p
               Sw = $sw
+              Started = $stepSw.Elapsed.TotalSeconds
+              Ended = 0.0
               OutTask = $p.StandardOutput.ReadToEndAsync()
               ErrTask = $p.StandardError.ReadToEndAsync()
             }
@@ -323,19 +293,166 @@ jobs:
             @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
           )
+          '@
+          . .\build_win_shaders\tests.ps1
+
+          # The builds share the runner with the two longest tests whose programs are cached (now pass1_warp_smoke and
+          # win_views_cookie_test, ~50 s each): those two start with the builds and nothing else starts here, so they run
+          # side by side, as on a run with nothing to build, instead of one here and one in the test step. The builds
+          # mostly wait rather than compute (job 149370119456: win_ime_test 8.6 s of wall for 0.16 s of compiler CPU),
+          # so the two extra processes do not slow them. The step ends when all of them have; the cache is saved (next
+          # step) and the test step runs the rest.
+          function Start-BuildItem($entry) {
+            $t = $entry.Target
+            New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
+            $outLog = "build_win_shaders\logs\$($t.Name).out.log"
+            $errLog = "build_win_shaders\logs\$($t.Name).err.log"
+            $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $started = $stepSw.Elapsed.TotalSeconds
+            $p = Start-Process -FilePath $exe -ArgumentList $t.Args -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            $null = $p.Handle # keep the handle so ExitCode and TotalProcessorTime stay readable after exit
+            return [PSCustomObject]@{ Kind = 'build'; Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw; Started = $started; Ended = 0.0 }
+          }
+          $dirtyOut = @{}
+          $buildState = @{}
+          foreach ($e in $dirty) {
+            $buildState[$e.Target.Name] = 'queued'
+            if ($null -ne $e.Target.Out) {
+              $dirtyOut[[System.IO.Path]::GetFullPath((Join-Path $root $e.Target.Out)).ToLowerInvariant()] = $e.Target.Name
+            }
+          }
+          $running = [System.Collections.Generic.List[object]]::new()
+          $completed = [System.Collections.Generic.List[object]]::new()
+          $done = [System.Collections.Generic.List[object]]::new()
+          $nextIdx = 0
+          $early = @()
+          if ($dirty.Count -gt 0) {
+            # (specs are listed longest first; a long test whose program is being rebuilt waits for the test step)
+            $early = @($specs | Where-Object {
+              -not $dirtyOut.ContainsKey([System.IO.Path]::GetFullPath($_.Exe).ToLowerInvariant())
+            } | Select-Object -First 2)
+            foreach ($spec in $early) { $running.Add((Start-TestProc $spec)) }
+          }
+          # The two tests count against the cores: builds that compute do not crowd the tests that have time limits.
+          $maxBuilds = [Math]::Max(2, [Environment]::ProcessorCount - $early.Count)
+          while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
+            while ($nextIdx -lt $dirty.Count -and @($running | Where-Object { $_.Kind -eq 'build' }).Count -lt $maxBuilds) {
+              $buildState[$dirty[$nextIdx].Target.Name] = 'running'
+              $running.Add((Start-BuildItem $dirty[$nextIdx]))
+              $nextIdx++
+            }
+            $exited = $false
+            for ($i = $running.Count - 1; $i -ge 0; $i--) {
+              $r = $running[$i]
+              if ($r.Proc.HasExited) {
+                $r.Sw.Stop()
+                $r.Ended = $stepSw.Elapsed.TotalSeconds
+                if ($r.Kind -eq 'build') {
+                  $buildState[$r.Name] = if ($r.Proc.ExitCode -eq 0) { 'ok' } else { 'failed' }
+                  $completed.Add($r)
+                } else {
+                  $done.Add($r)
+                }
+                $running.RemoveAt($i)
+                $exited = $true
+              }
+            }
+            if (-not $exited -and $running.Count -gt 0) {
+              Start-Sleep -Milliseconds 25
+            }
+          }
+
+          $buildFailed = $false
+          foreach ($item in $completed) {
+            $rc = $item.Proc.ExitCode
+            $cpu = $(try { "$([int]$item.Proc.TotalProcessorTime.TotalMilliseconds)ms" } catch { 'n/a' })
+            # cpu is the compiler process's own (cl.exe compiles in-process; clang's -cc1 child is not counted).
+            Write-Host ("=== build {0} (exit {1}, {2}ms, cpu {3}, +{4:N1}s..+{5:N1}s) ===" -f $item.Name, $rc, $item.Sw.ElapsedMilliseconds, $cpu, $item.Started, $item.Ended)
+            if (Test-Path $item.Out) { Get-Content $item.Out }
+            if (Test-Path $item.Err) { Get-Content $item.Err }
+            if ($rc -ne 0) {
+              $buildFailed = $true
+            } elseif ($null -ne $item.Entry.Fingerprint) {
+              Set-Content -NoNewline -Encoding ascii -Path $item.Entry.StampPath -Value $item.Entry.Fingerprint
+            }
+          }
+          if ($env:BIN_CACHE_HIT -ne 'true' -and -not $buildFailed) {
+            "built=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+          # The tests run here are reported here; the test step does not run them again and counts their failures.
+          $earlyFailedNames = [System.Collections.Generic.List[string]]::new()
+          foreach ($r in $done) {
+            $out = $r.OutTask.GetAwaiter().GetResult()
+            $err = $r.ErrTask.GetAwaiter().GetResult()
+            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s, beside the builds) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
+            if ($out) { Write-Host $out.TrimEnd() }
+            if ($err) { Write-Host $err.TrimEnd() }
+            if ($r.Proc.ExitCode -ne 0) { $earlyFailedNames.Add($r.Name) }
+          }
+          $earlyFailed = $earlyFailedNames.Count
+          Set-Content -Encoding utf8 -Path build_win_shaders\tests-run-early.txt -Value (@($done | ForEach-Object { $_.Name }) -join "`n")
+          Set-Content -Encoding utf8 -Path build_win_shaders\tests-failed-early.txt -Value ($earlyFailedNames -join "`n")
+          Write-Host "win-shaders: $($completed.Count) built, $($done.Count) tests run beside the builds ($earlyFailed failed), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+          if ($buildFailed) {
+            foreach ($spec in $specs) {
+              $exeKey = [System.IO.Path]::GetFullPath($spec.Exe).ToLowerInvariant()
+              if ($dirtyOut.ContainsKey($exeKey) -and $buildState[$dirtyOut[$exeKey]] -eq 'failed') {
+                Write-Host "=== $($spec.Name) (not run: the build of its program failed) ==="
+              }
+            }
+            exit 1
+          }
+
+      - name: Save compiled Windows test binaries cache
+        # main only: the key hashes this workflow and the Windows host sources, so PRs touching them saved a
+        # PR-scoped copy no other ref can restore. PRs restore main's binaries and rebuild only what changed.
+        # Right after the builds, before the test step that could run out of time: saved on a cold main run cut off in
+        # its tests too, so the next run is warm. built is set once every build succeeded (whatever the tests beside
+        # them did): the cache holds programs, not test results, and every run tests them again.
+        if: always() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.build.outputs.built == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build_win_shaders/bin
+            build_win_shaders/stamps
+          key: ${{ steps.bin-cache.outputs.cache-primary-key }}
+
+      - name: Run the other unit tests, Pass 1 fresh D3DCompile WARP smoke and Pass 2 baked verification (parallel)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
+          $root = (Get-Location).Path
+          $binDir = "$root\build_win_shaders\bin"
+          New-Item -ItemType Directory -Force -Path "$root\build_win_shaders\gen_cso", "$root\build_win_shaders\empty_verify" | Out-Null
+          . .\build_win_shaders\tests.ps1
+          $early = @()
+          if (Test-Path build_win_shaders\tests-run-early.txt) {
+            $early = @(Get-Content build_win_shaders\tests-run-early.txt | Where-Object { $_ })
+          }
+          $earlyFailedNames = @()
+          if (Test-Path build_win_shaders\tests-failed-early.txt) {
+            $earlyFailedNames = @(Get-Content build_win_shaders\tests-failed-early.txt | Where-Object { $_ })
+          }
+          $earlyFailed = $earlyFailedNames.Count
+          $rest = @($specs | Where-Object { $early -notcontains $_.Name })
+          Write-Host "win-shaders: $($early.Count) tests ran beside the builds ($earlyFailed failed); running the other $($rest.Count)"
           $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
           $running = [System.Collections.Generic.List[object]]::new()
           $done = [System.Collections.Generic.List[object]]::new()
           $nextIdx = 0
-          while ($nextIdx -lt $specs.Count -or $running.Count -gt 0) {
-            while ($nextIdx -lt $specs.Count -and $running.Count -lt $maxProcs) {
-              $running.Add((Start-TestProc $specs[$nextIdx]))
+          while ($nextIdx -lt $rest.Count -or $running.Count -gt 0) {
+            while ($nextIdx -lt $rest.Count -and $running.Count -lt $maxProcs) {
+              $running.Add((Start-TestProc $rest[$nextIdx]))
               $nextIdx++
             }
             $exited = $false
             for ($i = $running.Count - 1; $i -ge 0; $i--) {
               if ($running[$i].Proc.HasExited) {
                 $running[$i].Sw.Stop()
+                $running[$i].Ended = $stepSw.Elapsed.TotalSeconds
                 $done.Add($running[$i])
                 $running.RemoveAt($i)
                 $exited = $true
@@ -345,14 +462,17 @@ jobs:
               Start-Sleep -Milliseconds 25
             }
           }
-          $failed = $false
+          $failed = $earlyFailed -gt 0
           foreach ($r in $done) {
             $out = $r.OutTask.GetAwaiter().GetResult()
             $err = $r.ErrTask.GetAwaiter().GetResult()
-            Write-Host "=== $($r.Name) (exit $($r.Proc.ExitCode), $($r.Sw.ElapsedMilliseconds)ms) ==="
+            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
             if ($out) { Write-Host $out.TrimEnd() }
             if ($err) { Write-Host $err.TrimEnd() }
             if ($r.Proc.ExitCode -ne 0) { $failed = $true }
+          }
+          if ($earlyFailed -gt 0) {
+            Write-Host "::error::Run beside the builds and failed (output in the build step's log): $($earlyFailedNames -join ', ')"
           }
           if ($failed) { exit 1 }
 

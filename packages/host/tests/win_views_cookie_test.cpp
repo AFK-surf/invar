@@ -793,8 +793,12 @@ static void test_live_webview2_e2e(void) {
   int32_t set1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, seed_u.ptr());
   CHECK(set1 > 0);
   std::string m_set1;
-  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 20000, m_set1);
-  printf("  live set1: %s\n", m_set1.c_str());
+  // The first op that starts a real WebView2 browser process: this wait covers the runtime's cold start, not the
+  // cookie write. 20 s was just past one CI run whose builds beside this test were slow (win-shaders job
+  // 149379002533); the cookie ops after it all finished within their own limits.
+  ULONGLONG t_set1 = GetTickCount64();
+  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 60000, m_set1);
+  printf("  live set1 (%llu ms): %s\n", GetTickCount64() - t_set1, m_set1.c_str());
   CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
         m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&
         m_set1.find("SECRET_HOST") == std::string::npos);
@@ -804,8 +808,9 @@ static void test_live_webview2_e2e(void) {
   int32_t get1 = mb_host_browser_get_cookies(ppu.ptr(), 1);
   CHECK(get1 > 0);
   std::string m_get1;
+  ULONGLONG t_get1 = GetTickCount64();
   bool got_get1 = wait_for_msg("\"id\":" + std::to_string(get1), 15000, m_get1);
-  printf("  live get1: %s\n", m_get1.c_str());
+  printf("  live get1 (%llu ms): %s\n", GetTickCount64() - t_get1, m_get1.c_str());
   CHECK(got_get1 && m_get1.find("\"ok\":true") != std::string::npos &&
         m_get1.find("SECRET_HOST") == std::string::npos && m_get1.find("\"value\"") == std::string::npos &&
         m_get1.find("\"hostOnly\":true") != std::string::npos &&
@@ -824,10 +829,13 @@ static void test_live_webview2_e2e(void) {
   int32_t r2 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
   CHECK(r1 > 0 && r2 > 0 && r1 != r2);
   std::string mr1, mr2;
+  ULONGLONG t_race = GetTickCount64();
   bool got_r1 = wait_for_msg("\"id\":" + std::to_string(r1), 20000, mr1);
+  ULONGLONG t_r1 = GetTickCount64() - t_race;
   bool got_r2 = wait_for_msg("\"id\":" + std::to_string(r2), 20000, mr2);
-  printf("  live race1: %s\n", mr1.c_str());
-  printf("  live race2: %s\n", mr2.c_str());
+  ULONGLONG t_r2 = GetTickCount64() - t_race;
+  printf("  live race1 (%llu ms): %s\n", t_r1, mr1.c_str());
+  printf("  live race2 (%llu ms): %s\n", t_r2, mr2.c_str());
   CHECK(got_r1 && mr1.find("\"ok\":true") != std::string::npos &&
         mr1.find("\"written\":1") != std::string::npos && mr1.find("\"skipped\":1") != std::string::npos);
   CHECK(got_r2 && mr2.find("\"ok\":true") != std::string::npos &&
@@ -836,6 +844,7 @@ static void test_live_webview2_e2e(void) {
   // C1.5. Serial back-to-back 0-tab persistent ops across 6 rounds (12 close -> BrowserProcessExited
   //       -> reopen cycles): every round's skip_existing=1 MUST skip both existing cookies and every
   //       immediate get MUST observe both "sess" and "pref" (zero transient empty-jar races).
+  ULONGLONG t_serial = GetTickCount64();
   for (int round = 0; round < 6; round++) {
     g_posted_system.clear();
     int32_t sreq = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
@@ -861,7 +870,7 @@ static void test_live_webview2_e2e(void) {
     CHECK(got_g && mg.find("\"ok\":true") != std::string::npos &&
           mg.find("\"sess\"") != std::string::npos && mg.find("\"pref\"") != std::string::npos);
   }
-  printf("  live serial 6x2 close-reopen cycles: ok\n");
+  printf("  live serial 6x2 close-reopen cycles (%llu ms): ok\n", GetTickCount64() - t_serial);
 
   // C2. Live WebView2 same-batch duplicate keys: [{theme=light}, {theme=dark}] -> written=2, failed=0.
   {
@@ -875,8 +884,9 @@ static void test_live_webview2_e2e(void) {
     int32_t dreq = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, dup_u.ptr());
     CHECK(dreq > 0);
     std::string m_dup;
+    ULONGLONG t_dup = GetTickCount64();
     bool got_dup = wait_for_msg("\"id\":" + std::to_string(dreq), 20000, m_dup);
-    printf("  live dup: %s\n", m_dup.c_str());
+    printf("  live dup (%llu ms): %s\n", GetTickCount64() - t_dup, m_dup.c_str());
     CHECK(got_dup && m_dup.find("\"ok\":true") != std::string::npos &&
           m_dup.find("\"written\":2") != std::string::npos && m_dup.find("\"failed\":0") != std::string::npos);
   }
@@ -894,8 +904,9 @@ static void test_live_webview2_e2e(void) {
   int32_t eset = mb_host_browser_set_cookies_async(epu.ptr(), 0, 0, eseed_u.ptr());
   CHECK(eset > 0);
   std::string m_eset;
+  ULONGLONG t_eset = GetTickCount64();
   bool got_eset = wait_for_msg("\"id\":" + std::to_string(eset), 20000, m_eset);
-  printf("  live eph set: %s\n", m_eset.c_str());
+  printf("  live eph set (%llu ms): %s\n", GetTickCount64() - t_eset, m_eset.c_str());
   CHECK(got_eset && m_eset.find("\"ok\":true") != std::string::npos &&
         m_eset.find("\"written\":1") != std::string::npos);
 
@@ -911,8 +922,9 @@ static void test_live_webview2_e2e(void) {
   g_posted_system.clear();
   int32_t eget = mb_host_browser_get_cookies(epu.ptr(), 0);
   std::string m_eget;
+  ULONGLONG t_eget = GetTickCount64();
   bool got_eget = wait_for_msg("\"id\":" + std::to_string(eget), 15000, m_eget);
-  printf("  live eph get: %s\n", m_eget.c_str());
+  printf("  live eph get (%llu ms): %s\n", GetTickCount64() - t_eget, m_eget.c_str());
   CHECK(got_eget && m_eget.find("\"ok\":true") != std::string::npos &&
         m_eget.find("\"ephtok\"") != std::string::npos && m_eget.find("\"sync_on_anchor\"") != std::string::npos &&
         m_eget.find("EPHSEC") == std::string::npos && m_eget.find("SYNCV1") == std::string::npos);
@@ -937,8 +949,9 @@ static void test_live_webview2_e2e(void) {
     g_posted_system.clear();
     int32_t sget = mb_host_browser_get_cookies(eps_u.ptr(), 0);
     std::string m_sget;
+    ULONGLONG t_sget = GetTickCount64();
     bool got_sget = wait_for_msg("\"id\":" + std::to_string(sget), 15000, m_sget);
-    printf("  live eph reopen-seed get: %s\n", m_sget.c_str());
+    printf("  live eph reopen-seed get (%llu ms): %s\n", GetTickCount64() - t_sget, m_sget.c_str());
     CHECK(got_sget && m_sget.find("\"ok\":true") != std::string::npos &&
           m_sget.find("\"reopen_only\"") != std::string::npos && m_sget.find("RS1") == std::string::npos);
     mb_host_browser_drop_partition(eps_u.ptr());
@@ -1012,8 +1025,9 @@ static void test_live_webview2_e2e(void) {
     g_posted_system.clear();
     int32_t lget = mb_host_browser_get_cookies(epu2.ptr(), 0);
     std::string m_lget;
+    ULONGLONG t_lget = GetTickCount64();
     bool got_lget = wait_for_msg("\"id\":" + std::to_string(lget), 15000, m_lget);
-    printf("  live eph-after-close get: %s\n", m_lget.c_str());
+    printf("  live eph-after-close get (%llu ms): %s\n", GetTickCount64() - t_lget, m_lget.c_str());
     CHECK(got_lget && m_lget.find("\"ok\":true") != std::string::npos &&
           m_lget.find("\"live_eph\"") != std::string::npos && m_lget.find("LIVEV1") == std::string::npos);
 
