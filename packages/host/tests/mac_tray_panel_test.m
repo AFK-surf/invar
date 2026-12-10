@@ -781,13 +781,28 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     // is uncovered (occlusion still 0): its link woken for a frame at once, and what it draws not given back by the
     // tell_state that follows, nor once its first frame is drawn (revealing cleared) within the grace; hidden by the app
     // then, given back at once; brought out and left covered past the grace, given back as it is over.
+    // Also verify tell_state() disarms stale linkAskedAt when a window becomes hidden/occluded so a >250ms
+    // occlusion/hide never falsely trips the wedged-display-link synchronous drawFrame watchdog on bring_back().
     {
+      // Secondary occluded while primary stays visible and state is unchanged on tell_state():
+      // tell_state() itself (not only mb_host_request_frame()) disarms only the occluded window's linkAskedAt.
       m5.mockCovered = YES;
+      tell_state();
+      v0.linkAskedAt = CACurrentMediaTime();
+      v5.linkAskedAt = CACurrentMediaTime() - 1.0;
+      tell_state();
+      CHECK(window_seen == 1);
+      CHECK(v5.linkAskedAt == 0);
+      CHECK(v0.linkAskedAt > 0);
+      // Primary becomes hidden/occluded after an earlier requestFrame armed linkAskedAt (>250ms ago):
+      // tell_state() must disarm linkAskedAt so bring_back() never falsely trips the wedged-link watchdog.
+      v0.linkAskedAt = CACurrentMediaTime() - 1.0;
       m0.mockVisible = NO;
       m0.mockCovered = YES;
       s0.revealing = NO;
       tell_state();
       CHECK(window_seen == 0);
+      CHECK(v0.linkAskedAt == 0);
       v0.link.paused = YES;
       v0.wantFrame = NO;
       trim_log_n = 0;
@@ -2666,7 +2681,7 @@ static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_app_sync_canvas_hover(0);
   CHECK(v0.hoverSyncPending == YES);
   mb_app_sync_canvas_hover(0);  // coalesced
-  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  pump_until(^BOOL { return !v0.hoverSyncPending; }, 2.0);
   CHECK(v0.hoverSyncPending == NO);
   CHECK(nav_ptr_leave_count == 7);
   CHECK(v0.canvasHovered == NO);
