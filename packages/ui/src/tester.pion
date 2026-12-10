@@ -518,6 +518,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     ime_text: "",
     ime_sel: (0, 0),
     ime_told: 0,
+    ime_owed: Map::new(),
     text_menu: (false, 0.0, 0.0, 0.0, 0.0, 0),
     text_menu_own: "",
     edit_can: -1,
@@ -1838,6 +1839,13 @@ pub fn Tester::tap_text(self : Tester, s : String) -> Unit {
     Some((x, y)) => self.tap(x, y)
     Option::None => halt::saying("no text \"\{s}\" on screen", loc="tester.pion:1852:13")
   }
+}
+
+///|
+/// Whether the host holds window `wid`'s input method as owed (hostapi::ime_owed: left unsaid from a moment that was
+/// not that window's own, till its next frame says it).
+pub fn Tester::ime_owed(self : Tester, wid : Int) -> Bool {
+  self.fake.ime_owed.get(wid).unwrap_or(false)
 }
 
 ///|

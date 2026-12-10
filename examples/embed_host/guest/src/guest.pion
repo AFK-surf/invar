@@ -19,6 +19,7 @@ let space_off_by_wid : Map[Int, Int] = Map::new()
 let btn_pressed_by_wid : Map[Int, Int] = Map::new()
 let btn_clicks_by_wid : Map[Int, Int] = Map::new()
 let btn_rect_by_wid : Map[Int, (Int, Int, Int, Int)] = Map::new()
+let pokes_by_wid : Map[Int, signals::Signal[Int]] = Map::new()
 let started : signals::Ref[Bool] = signals::ref_new(false)
 
 fn ensure_started() -> Unit {
@@ -41,6 +42,8 @@ fn ensure_started() -> Unit {
       btn_pressed_by_wid[wid] = 0
       btn_clicks_by_wid[wid] = 0
       btn_rect_by_wid[wid] = (0, 0, 0, 0)
+      let pokes = signals::signal(0)
+      pokes_by_wid[wid] = pokes
       let label_title = what
       fn(root : view::View) -> Unit {
         root.ground(fn() { lg::surface_in(root).canvas })
@@ -90,7 +93,7 @@ fn ensure_started() -> Unit {
             color_by=>{lg::surface_in(root).ink}
           />
           <ui::Text
-            text_by=>{"IME: \{f.text()}"}
+            text_by=>{"IME: \{f.text()} · \{pokes.get()}"}
             size={13.0}
             color_by=>{lg::surface_in(root).ink_secondary}
           />
@@ -155,6 +158,7 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   btn_pressed_by_wid.remove(wid)
   btn_clicks_by_wid.remove(wid)
   btn_rect_by_wid.remove(wid)
+  pokes_by_wid.remove(wid)
 }
 
 pub extern "C" fn guest_embed_view(wid : Int) -> Ptr {
@@ -174,6 +178,17 @@ pub extern "C" fn guest_embed_focus(wid : Int, on : Int) -> Unit {
   ui::in_window(wid, fn() -> Unit {
     match fields_by_wid.get(wid) {
       Some(f) => if on != 0 { f.focus() } else { f.let_go() }
+      None => ()
+    }
+  })
+}
+
+/// What surface `wid` shows changed from outside its frames and events, nothing of the keyboard's with it: a frame
+/// owed, no field given the focus or let go of.
+pub extern "C" fn guest_embed_poke(wid : Int) -> Unit {
+  ui::in_window(wid, fn() -> Unit {
+    match pokes_by_wid.get(wid) {
+      Some(p) => p.set(p.untracked() + 1)
       None => ()
     }
   })

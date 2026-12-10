@@ -20,6 +20,7 @@ typedef void *(*view_fn)(int wid);
 typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
+typedef void (*poke_fn)(int wid);
 
 static BOOL ax_tree_contains(id root, NSString *needle) {
   if (!root) return NO;
@@ -60,6 +61,26 @@ static BOOL pump_until(double max_ms, BOOL (^cond)(void)) {
   }
 }
 
+// `n` keys typed into `win`, each pressed and let go, through the window's own event dispatch; nothing turns the run
+// loop between them.
+static void type_keys(NSWindow *win, const char *chars, const unsigned short *codes, int n) {
+  for (int k = 0; k < n; k++) {
+    NSString *ch = [NSString stringWithFormat:@"%c", chars[k]];
+    for (int up = 0; up < 2; up++) {
+      [win sendEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:NSProcessInfo.processInfo.systemUptime
+                                  windowNumber:win.windowNumber
+                                       context:nil
+                                    characters:ch
+                   charactersIgnoringModifiers:ch
+                                     isARepeat:NO
+                                       keyCode:codes[k]]];
+    }
+  }
+}
+
 int main(int argc, const char **argv) {
   if (argc < 2) {
     fprintf(stderr, "Usage: %s <path/to/libembed_guest.dylib>\n", argv[0]);
@@ -93,9 +114,10 @@ int main(int argc, const char **argv) {
     frames_fn guest_space_on = (frames_fn)dlsym(lib, "guest_embed_space_on_count");
     frames_fn guest_space_off = (frames_fn)dlsym(lib, "guest_embed_space_off_count");
     focus_fn guest_focus = (focus_fn)dlsym(lib, "guest_embed_focus");
+    poke_fn guest_poke = (poke_fn)dlsym(lib, "guest_embed_poke");
     if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames ||
         !guest_has_ime || !guest_has_submitted || !guest_key_down || !guest_key_up ||
-        !guest_space_on || !guest_space_off || !guest_focus) {
+        !guest_space_on || !guest_space_off || !guest_focus || !guest_poke) {
       fprintf(stderr, "FAIL: missing guest_embed_* symbols\n");
       return 1;
     }
@@ -438,21 +460,7 @@ int main(int argc, const char **argv) {
           fprintf(stderr, "FAIL: Gate 4c — round %d: the frame asked for while hidden was not drawn once shown\n", round);
           return 1;
         }
-        for (int k = 0; k < 2; k++) {
-          NSString *ch = [NSString stringWithFormat:@"%c", want[round * 2 + k]];
-          for (int up = 0; up < 2; up++) {
-            [winC sendEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown
-                                             location:NSZeroPoint
-                                        modifierFlags:0
-                                            timestamp:NSProcessInfo.processInfo.systemUptime
-                                         windowNumber:winC.windowNumber
-                                              context:nil
-                                           characters:ch
-                          charactersIgnoringModifiers:ch
-                                            isARepeat:NO
-                                              keyCode:codes[round][k]]];
-          }
-        }
+        type_keys(winC, want + round * 2, codes[round], 2);
         if (!pump_until(2000.0, ^BOOL { return guest_has_ime(widC, want) != 0; })) {
           fprintf(stderr, "FAIL: Gate 4c — round %d: keys typed after the window was shown did not all reach the field (want \"%s\")\n",
                   round, want);
@@ -463,6 +471,67 @@ int main(int argc, const char **argv) {
       }
       guest_detach(widC);
       [winC close];
+    }
+
+    // Gate 4d: the keys that come before the frame owed has been drawn. As Gate 4c, but nothing turns the run loop
+    // between the field being given the focus from outside and the keys: the frame that tells the host of the field
+    // has not been drawn when they come. Each MUST still reach the field (the frame owed is drawn before the key is
+    // handled): once with the window shown after the focus was given, once with the window already shown.
+    {
+      NSWindow *winD = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 300, 500)
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      winD.releasedWhenClosed = NO;
+      int widD = guest_attach((__bridge void *)winD.contentView, "Early", 0);
+      NSView *viewD = widD > 0 ? (__bridge NSView *)guest_view(widD) : nil;
+      if (!viewD) {
+        fprintf(stderr, "FAIL: Gate 4d — attach into a hidden window failed (wid=%d)\n", widD);
+        return 1;
+      }
+      const unsigned short ab[2] = {0, 11}, cd[2] = {8, 2};
+      guest_focus(widD, 1);
+      [winD orderFront:nil];
+      [winD makeFirstResponder:viewD];
+      type_keys(winD, "ab", ab, 2);
+      if (!pump_until(2000.0, ^BOOL { return guest_has_ime(widD, "ab") != 0; })) {
+        fprintf(stderr, "FAIL: Gate 4d — keys typed as the window was shown, before its first frame, did not all reach the field (want \"ab\")\n");
+        return 1;
+      }
+      guest_focus(widD, 0);
+      if (!pump_until(2000.0, ^BOOL { return ![[viewD valueForKey:@"imeActive"] boolValue]; })) {
+        fprintf(stderr, "FAIL: Gate 4d — the field let go of from outside was never told the host\n");
+        return 1;
+      }
+      guest_focus(widD, 1);
+      type_keys(winD, "cd", cd, 2);
+      if (!pump_until(2000.0, ^BOOL { return guest_has_ime(widD, "abcd") != 0; })) {
+        fprintf(stderr, "FAIL: Gate 4d — keys typed right after the field was given the focus from outside did not all reach it (want \"abcd\")\n");
+        return 1;
+      }
+      // And the other way: a frame owed for something else (what the surface shows changed from outside, nothing of
+      // the keyboard's with it; a motion under way is the same) is the display's next as ever. A key that comes
+      // then MUST draw none of its own.
+      if (!pump_until(2000.0, ^BOOL { return ![[viewD valueForKey:@"wantFrame"] boolValue]; })) {
+        fprintf(stderr, "FAIL: Gate 4d — the surface never came to rest\n");
+        return 1;
+      }
+      guest_poke(widD);
+      int owedAt = guest_frames(widD);
+      if (![[viewD valueForKey:@"wantFrame"] boolValue]) {
+        fprintf(stderr, "FAIL: Gate 4d — a change handed over from outside asked for no frame\n");
+        return 1;
+      }
+      const unsigned short ef[2] = {14, 3};
+      type_keys(winD, "ef", ef, 2);
+      int drawnByKeys = guest_frames(widD) - owedAt;
+      if (drawnByKeys != 0 || !pump_until(2000.0, ^BOOL { return guest_has_ime(widD, "abcdef") != 0; })) {
+        fprintf(stderr, "FAIL: Gate 4d — keys with nothing of the input method owed drew %d frame(s) of their own (want 0, and \"abcdef\" typed)\n",
+                drawnByKeys);
+        return 1;
+      }
+      guest_detach(widD);
+      [winD close];
     }
 
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).

@@ -4644,6 +4644,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.perf_open = fn(a0) { self.perf_open(a0) }
   h.perf_size = fn() { self.perf_size() }
   h.set_ime = fn(a0, a1, a2, a3, a4, a5, a6, a7) { self.set_ime(a0, a1, a2, a3, a4, a5, a6, a7) }
+  h.ime_owed = Some(fn(wid : Int, owed : Bool) { self.ime_owed[wid] = owed })
   h.text_menu = fn(a0, a1, a2, a3, a4, a5) { self.text_menu(a0, a1, a2, a3, a4, a5) }
   h.text_menu_own = fn(a0) { self.text_menu_own(a0) }
   h.edit_can = fn(a0) { self.edit_can(a0) }

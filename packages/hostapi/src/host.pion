@@ -75,6 +75,7 @@ pub struct Host {
   pub mut frames_paced : Option[(Double) -> Unit]
   pub mut frame_hidden : Option[() -> Bool]
   pub mut frame_unpresented : Option[() -> Bool]
+  pub mut ime_owed : Option[(Int, Bool) -> Unit]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
@@ -424,6 +425,7 @@ pub fn Host::noop() -> Host {
     frames_paced: Option::None,
     frame_hidden: Option::None,
     frame_unpresented: Option::None,
+    ime_owed: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
     shape: fn(_, _, _, _, _) { 0 },
@@ -808,6 +810,14 @@ pub fn Host::frame_unpresented(self : Host) -> Bool {
   match self.frame_unpresented {
     Some(f) => f()
     Option::None => false
+  }
+}
+
+///|
+pub fn Host::ime_owed(self : Host, wid : Int, owed : Bool) -> Unit {
+  match self.ime_owed {
+    Some(f) => f(wid, owed)
+    Option::None => ()
   }
 }
 
@@ -1471,6 +1481,19 @@ pub fn frame_hidden() -> Bool {
 /// A host that presents every frame it builds says false.
 pub fn frame_unpresented() -> Bool {
   current.v.frame_unpresented()
+}
+
+///|
+/// Window `wid`'s input method owed (`owed`) or said (`!owed`), by the window's id, not as the window in place's.
+/// What set_ime tells is taken as the window in place's (window_current), so what changes of a window's from a moment
+/// that is not its own (a field given the focus or let go of by in_window from outside the window's frames and
+/// events: an embedder handing a surface what it shows) is left unsaid till that window's next frame says it. Owed
+/// meanwhile: what the host holds of whether a field of that window takes keys may be out of date. A host that sends
+/// a key one way or the other by it (a Mac's, Windows') draws the frame owed before it handles a key come to that
+/// window, so the key meets the window as the app left it; said again as that frame's set_ime has told it. A host
+/// with one window, or whose keys do not go by it (Linux, the web, a phone's), does nothing: none by default.
+pub fn ime_owed(wid : Int, owed : Bool) -> Unit {
+  current.v.ime_owed(wid, owed)
 }
 
 ///|

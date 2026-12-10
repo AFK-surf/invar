@@ -2128,8 +2128,18 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
   // surface what it shows, another window's handler) nothing is said and nothing kept as said, its window's next frame
   // says it. Said then, it went to another window's view, or to none, and this window's was never told)
   if !in_frame.v && hostapi::window_current() != window_now.now {
+    // (owed, said the host by this window's id: one that sends keys by whether a field takes them draws the frame
+    // owed before a key come to this window meanwhile, hostapi::ime_owed)
+    if !self.ime_owed {
+      self.ime_owed = true
+      hostapi::ime_owed(window_now.now, true)
+    }
     h_frame_owed()
     return
+  }
+  if self.ime_owed {
+    self.ime_owed = false
+    hostapi::ime_owed(window_now.now, false)
   }
   // (the focus where what is typed may go into it now: one a modal layer of the window's tree keeps from input, none's,
   // its input method put away while the layer is over it, its focus kept for it (Ctx::typing_allowed); while a sheet

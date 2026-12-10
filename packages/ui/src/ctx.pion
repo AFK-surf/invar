@@ -423,6 +423,9 @@ pub struct Ctx {
   mut segs : FixedArray[Double]
   mut nsegs : Int
   mut ime_sig : String
+  // (what the host is to be told of this window's input method left unsaid, the host's window in place another's:
+  // Ctx::sync_ime, hostapi::ime_owed)
+  mut ime_owed : Bool
   mut ime_action_told : Int
   mut ime_session_seq : Int
   mut ime_session_told : Int
@@ -675,6 +678,7 @@ fn Ctx::new() -> Ctx {
     segs: FixedArray::make(256, 0.0),
     nsegs: 0,
     ime_sig: "",
+    ime_owed: false,
     ime_action_told: 0,
     ime_session_seq: 0,
     ime_session_told: 0,
