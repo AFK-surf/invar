@@ -440,3 +440,115 @@ test "kit default return focus: an action, a key or a stroke code dispatches in 
     t.dispose()
   }
 }
+
+/// Nodes "A" and "B" that take a key (F1, 1000 + a char none types: `k_code`) with no focus needed: A passes it on, B
+/// opens the dialog; "Before" a button; "Default" a default button (Enter where nothing with the focus takes it) that
+/// opens the dialog.
+fn rf_keys(open : signals::Signal[Bool], a_takes : Bool, with_a : Bool, a_opens? : Bool, b_takes? : Bool) -> ui::Tester {
+  let a_opens = a_opens.unwrap_or(false)
+  let b_takes = b_takes.unwrap_or(true)
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    headless::button(root, fn() { "Before" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+    let b = headless::button(root, fn() { "B" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+    b.on_key(fn(k) {
+      if k.code == rf_k_code && b_takes {
+        open.set(true)
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+    if with_a {
+      let a = headless::button(root, fn() { "A" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+      a.on_key(fn(k) {
+        if k.code == rf_k_code && a_opens {
+          open.set(true)
+        }
+        k.code == rf_k_code && a_takes
+      }) |> ignore
+    }
+    root.show(fn() { open.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+  })
+}
+
+let rf_k_code : Int = 1000 + 0x2603
+
+test "kit default return focus: a key with no focus: back on the node that took it" {
+  // A asked first passes it on, B takes it and opens the dialog
+  let open = signals::signal(false)
+  let t = rf_keys(open, false, true)
+  t.key(rf_k_code)
+  rf_assert(open.get(), "B took the key and opened it")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "B", "the focus nowhere as it opened: back on B, which took the key: \{rf_focus(t)}")
+  t.dispose()
+  // B the only one taking it
+  let open2 = signals::signal(false)
+  let t2 = rf_keys(open2, false, false)
+  t2.key(rf_k_code)
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "B", "B alone: back on B: \{rf_focus(t2)}")
+  t2.dispose()
+  // the focus on Before as the key comes: back on Before, what had the focus as it opened
+  let open3 = signals::signal(false)
+  let t3 = rf_keys(open3, false, true)
+  t3.tab()
+  rf_assert(rf_focus(t3) == "Before", "the focus on Before")
+  t3.key(rf_k_code)
+  rf_close(t3)
+  rf_assert(rf_focus(t3) == "Before", "back on Before, which had the focus: \{rf_focus(t3)}")
+  t3.dispose()
+}
+
+test "kit default return focus: a handler that opens a layer but takes no key: nothing back to it" {
+  // A opens it in its handler and says it took no key, nothing else takes it: nothing back
+  let open = signals::signal(false)
+  let t = rf_keys(open, false, true, a_opens=true, b_takes=false)
+  t.key(rf_k_code)
+  rf_assert(open.get(), "A's handler opened it")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "<none>", "no node took the key: nothing back: \{rf_focus(t)}")
+  t.dispose()
+  // A opens it and takes no key, B takes it: back on B
+  let open2 = signals::signal(false)
+  let t2 = rf_keys(open2, false, true, a_opens=true)
+  t2.key(rf_k_code)
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "B", "B took the key: back on B: \{rf_focus(t2)}")
+  t2.dispose()
+}
+
+test "kit default return focus: a handler that makes a dialog at once and takes no key: nothing back to it" {
+  let opened = signals::signal(false)
+  let made = signals::ref_new(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    let a = headless::button(root, fn() { "A" }, fn(_) { () }, fn(n, _) { n.width(80.0).height(32.0) |> ignore })
+    a.on_key(fn(k) {
+      if k.code != ui::key_code_f1 || made.v {
+        return false
+      }
+      opened.set(true)
+      // (made in the handler, before it says it took no key)
+      root.show(fn() { opened.get() }, fn(slot) {
+        headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { opened.set(false) }, fn(panel, _) {
+          panel.width(200.0).height(100.0)
+          headless::button(panel, fn() { "Close" }, fn(_) { opened.set(false) }, fn(n, _) { n.width(80.0).height(32.0) |> ignore }) |> ignore
+          made.v = true
+        }) |> ignore
+      })
+      false
+    }) |> ignore
+  })
+  t.key(ui::key_code_f1)
+  rf_assert(made.v && opened.get(), "made in A's handler")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "<none>", "A took no key: nothing back to it: \{rf_focus(t)}")
+  t.dispose()
+}
