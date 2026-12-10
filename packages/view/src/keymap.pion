@@ -550,10 +550,14 @@ fn Tree::stroke_now(
           bd.when.holds(fn(name) { self.key_has(i, facts, name) }) else { continue }
         for f in self.action_at(i, bd.action) {
           guard self.nodes[i].live else { break }
+          // (asked as what the keys are dispatched to, kept so where it takes them: Tree::acted_on_now)
+          let was = self.acted_on
+          self.acted_on = Some(NodeId::{ at: i, gen: self.nodes[i].gen })
           if signals::untracked(fn() { f(ActionAt::{ action: bd.action, at: t, keys: keys, by: ActionBy::Keys }) }) {
             self.keys_end(KeysEnd::Done(bd.action))
             return true
           }
+          self.acted_on = was
         }
       }
     }
@@ -622,8 +626,12 @@ pub fn Tree::ask_action(self : Tree, action : String, at : Double, from? : Optio
     for i in self.action_nodes(from) {
       for f in self.action_at(i, action) {
         guard self.nodes[i].live && !took.v else { break }
+        let was = self.acted_on
+        self.acted_on = Some(NodeId::{ at: i, gen: self.nodes[i].gen })
         if signals::untracked(fn() { f(ActionAt::{ action: action, at: t, keys: [], by: ActionBy::Asked }) }) {
           took.v = true
+        } else {
+          self.acted_on = was
         }
       }
       if took.v {

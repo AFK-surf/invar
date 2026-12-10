@@ -1,0 +1,49 @@
+import "collections"
+
+// What an activation was dispatched to: a press's node (a pointer's, a finger's, View::press), the node with the focus
+// that Enter or Space pressed, the default Enter pressed, the node a screen reader activated, the node whose key
+// handler or action took a key. It is so from its dispatch to the end of the outermost event it is handled in, what
+// that event commits included (the structures a change of state it made mounts as its batch ends: a layer shown for an
+// `open` it set), and none outside one (Tree::event_said lets it go). A layer that gives the focus takes it as it
+// opens (View::layer_focus): what it gives the focus back to as it goes where nothing had the focus as it opened
+// (ui's layers' focus), a press of the pointer giving none.
+
+///|
+/// `f`, run as what an activation of node `id` does (its on_press, its key's): `id` what is acted on (Tree::acted_on_now)
+/// till the outermost event it is in ends; outside one, while `f` runs.
+fn Tree::acting(self : Tree, id : NodeId, f : () -> Unit) -> Unit {
+  let was = self.acted_on
+  self.acted_on = Some(id)
+  f()
+  if self.cause_at < 0.0 {
+    self.acted_on = was
+  }
+}
+
+///|
+/// The node the press, key or screen reader's activation being handled now was dispatched to (its on_press, its key
+/// handler or action ran for it), from its dispatch to the end of the outermost event it is in; None outside one, or
+/// where it is let go.
+pub fn Tree::acted_on_now(self : Tree) -> Option[NodeId] {
+  match self.acted_on {
+    Some(id) if self.alive_id(id) => Some(id)
+    _ => Option::None
+  }
+}
+
+///|
+/// Layer `layer` opening (View::layer_focus): the node acted on now kept as what opened it, where there is one outside
+/// the layer and not holding it (what opened it is no part of it, nor what it is in).
+fn Tree::acted_open(self : Tree, layer : NodeId) -> Unit {
+  match self.acted_on_now() {
+    Some(id) if !self.holds(layer, id) && !self.holds(id, layer) => self.layer_acted.set(layer, id)
+    _ => self.layer_acted.remove(layer)
+  }
+}
+
+///|
+/// The node acted on as layer `layer` opened (Tree::acted_on_now, kept by View::layer_focus), if any: what it gives the
+/// focus back to as it goes where nothing had the focus as it opened, said opener none (View::opened_by).
+pub fn Tree::acted_opener_of(self : Tree, layer : NodeId) -> Option[NodeId] {
+  collections::ordered_map_get_mapkey(self.layer_acted, layer)
+}

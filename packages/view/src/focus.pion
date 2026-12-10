@@ -440,7 +440,7 @@ pub fn Tree::press_focused_at(self : Tree, id : NodeId, at : Double) -> Bool {
     match self.nodes[id.at].input.on_press {
       Some(f) => {
         pressed.v = true
-        f()
+        self.acting(id, f)
       }
       Option::None => ()
     }
@@ -681,6 +681,7 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
       tree.modals_told()
     }
   }
+  tree.acted_open(layer)
   tree.focus_opened.push((layer, target))
   tree.modals_told()
   self.reacts(fn() { self.leaving() }, fn(leaving) {
@@ -688,11 +689,13 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
       went()
     } else if gone.v {
       gone.v = false
+      tree.acted_open(layer)
       tree.focus_opened.push((layer, target))
       tree.modals_told()
     }
   })
   self.owns(went)
+  self.owns(fn() { tree.layer_acted.remove(layer) })
   self
 }
 
