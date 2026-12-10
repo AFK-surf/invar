@@ -39,6 +39,9 @@ final class A11y extends AccessibilityNodeProvider {
         boolean range;
         double low, at, high;
         int controls, activeDescendant;
+        // aria-roledescription ("" its role's, said through the extras TalkBack reads); aria-current ("" none:
+        // said in the state description, "current page", as Android has no state of it)
+        String roleDescription = "", current = "";
         final List<Integer> kids = new ArrayList<>();
     }
 
@@ -235,6 +238,8 @@ final class A11y extends AccessibilityNodeProvider {
                 if (!f[16].isEmpty()) for (String k : f[16].split(",")) n.kids.add(Integer.parseInt(k));
                 if (f.length > 17 && !f[17].isEmpty()) n.controls = Integer.parseInt(f[17]);
                 if (f.length > 18 && !f[18].isEmpty()) n.activeDescendant = Integer.parseInt(f[18]);
+                if (f.length > 20) n.roleDescription = unescape(f[20]);
+                if (f.length > 21) n.current = f[21];
                 Node was = nodes.get(n.id);
                 if (was != null) {
                     n.parent = was.parent;
@@ -340,6 +345,22 @@ final class A11y extends AccessibilityNodeProvider {
         return s.indexOf(c) >= 0;
     }
 
+    /** aria-current's value as a state description says it ("" none). */
+    static String currentWords(String current) {
+        switch (current) {
+            case "":
+                return "";
+            case "page":
+            case "step":
+            case "location":
+            case "date":
+            case "time":
+                return "current " + current;
+            default:
+                return "current";
+        }
+    }
+
     /** Android's widget class for a role, what TalkBack names it by ("button", "checkbox", …). */
     private static String classOf(String role, String actions) {
         switch (role) {
@@ -347,6 +368,8 @@ final class A11y extends AccessibilityNodeProvider {
             case "Tab":
             case "MenuItem":
             case "Option":
+            case "TreeItem":
+            case "GridCell":
                 return "android.widget.Button";
             case "Checkbox":
             case "MenuItemCheckbox":
@@ -372,8 +395,10 @@ final class A11y extends AccessibilityNodeProvider {
             case "TabList":
                 return "android.widget.TabWidget";
             case "Table":
+            case "Grid":
                 return "android.widget.GridView";
             case "List":
+            case "Tree":
                 return "android.widget.ListView";
             case "Text":
             case "Heading":
@@ -439,7 +464,11 @@ final class A11y extends AccessibilityNodeProvider {
         } else if (!n.label.isEmpty()) {
             info.setContentDescription(n.label);
         }
-        if ((n.role.equals("Heading") || n.role.equals("ColumnHeader")) && Build.VERSION.SDK_INT >= 28) info.setHeading(true);
+        if ((n.role.equals("Heading") || n.role.equals("ColumnHeader") || n.role.equals("RowHeader"))
+                && Build.VERSION.SDK_INT >= 28) info.setHeading(true);
+        if (!n.roleDescription.isEmpty()) {
+            info.getExtras().putCharSequence("AccessibilityNodeInfo.roleDescription", n.roleDescription);
+        }
         if (n.role.equals("Alert")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
         else if (n.role.equals("Status")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -451,6 +480,8 @@ final class A11y extends AccessibilityNodeProvider {
                             : (stateDesc.equals(ad.label) ? stateDesc : stateDesc + ", " + ad.label);
                 }
             }
+            String cur = currentWords(n.current);
+            if (!cur.isEmpty()) stateDesc = stateDesc.isEmpty() ? cur : stateDesc + ", " + cur;
             if (!stateDesc.isEmpty()) info.setStateDescription(stateDesc);
         }
         if (!n.description.isEmpty() && Build.VERSION.SDK_INT >= 30) info.setTooltipText(n.description);

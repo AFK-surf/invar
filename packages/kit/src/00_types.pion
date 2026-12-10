@@ -287,5 +287,7 @@ fn make_said(
     actions: [],
     controls: None,
     active_descendant: None,
+    role_description: "",
+    current: None,
   })
 }

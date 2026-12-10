@@ -69,6 +69,7 @@ namespace {
 struct Node {
   int id = 0, parent = 0, widget = 0, controls = 0, active_descendant = 0;
   std::wstring role, flags, label, value, description, actions;
+  std::wstring role_description, current;  // aria-roledescription ("" its role's), aria-current ("" none)
   double x = 0, y = 0, w = 0, h = 0;
   bool has_clip = false;
   double clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
@@ -486,6 +487,9 @@ long control_type(const std::wstring &r) {
       {L"ColumnHeader", UIA_HeaderItemControlTypeId}, {L"Cell", UIA_DataItemControlTypeId},
       {L"List", UIA_ListControlTypeId},           {L"ListItem", UIA_ListItemControlTypeId},
       {L"Alert", UIA_GroupControlTypeId},         {L"Timer", UIA_TextControlTypeId},
+      {L"Tree", UIA_TreeControlTypeId},           {L"TreeItem", UIA_TreeItemControlTypeId},
+      {L"Grid", UIA_DataGridControlTypeId},       {L"GridCell", UIA_DataItemControlTypeId},
+      {L"RowHeader", UIA_HeaderItemControlTypeId},
   };
   auto it = types.find(r);
   return it == types.end() ? UIA_GroupControlTypeId : it->second;
@@ -562,7 +566,8 @@ class Item : public IRawElementProviderSimple,
       case UIA_TogglePatternId: return n->has(L'c');
       case UIA_ExpandCollapsePatternId: return n->has(L'e');
       case UIA_SelectionItemPatternId:
-        return n->role == L"Tab" || n->role == L"Option" || n->role == L"Radio" || n->role == L"MenuItemRadio";
+        return n->role == L"Tab" || n->role == L"Option" || n->role == L"Radio" || n->role == L"MenuItemRadio" ||
+               n->role == L"TreeItem" || n->role == L"GridCell";
       case UIA_ValuePatternId:
         return n->role == L"TextField" || n->role == L"Combobox" || (n->role == L"Meter" && !n->value.empty());
       case UIA_RangeValuePatternId: return n->range;
@@ -632,7 +637,12 @@ class Item : public IRawElementProviderSimple,
         else if (n->role == L"Alert") put_i4(v, Assertive);
         break;
       case UIA_LocalizedControlTypePropertyId:
-        if (n->role == L"Alert") put_bstr(v, L"alert");
+        if (!n->role_description.empty()) put_bstr(v, n->role_description);
+        else if (n->role == L"Alert") put_bstr(v, L"alert");
+        break;
+      case UIA_AriaPropertiesPropertyId:
+        // (aria-current: UIA has no property of its own; Narrator reads ARIA's)
+        if (!n->current.empty()) put_bstr(v, L"current=" + n->current);
         break;
       case UIA_LandmarkTypePropertyId:
         if (n->role == L"Navigation") put_i4(v, UIA_NavigationLandmarkTypeId);
@@ -1010,6 +1020,17 @@ void queue_offscreen(int wid, int id, bool was_b, bool now_b) {
   }
 }
 
+// The localized control type a reader says of a node, as a change tells it: its role description, else its role's own
+// (as GetPropertyValue answers it).
+static std::wstring localized_type(const Node &x) {
+  return !x.role_description.empty() ? x.role_description : x.role == L"Alert" ? L"alert" : L"";
+}
+
+// A node's ARIA properties as a change tells them: `current=<value>`, or none.
+static std::wstring aria_properties(const Node &x) {
+  return x.current.empty() ? L"" : L"current=" + x.current;
+}
+
 void reconcile_pending_props(int wid) {
   A11ySlot &slot = slot_of(wid);
   auto toggle = [](const Node &x) {
@@ -1033,6 +1054,8 @@ void reconcile_pending_props(int wid) {
         else p.now_i = d->has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
         break;
       case UIA_SelectionItemIsSelectedPropertyId: p.now_b = d->has(L's'); break;
+      case UIA_LocalizedControlTypePropertyId: p.now_s = localized_type(*d); break;
+      case UIA_AriaPropertiesPropertyId: p.now_s = aria_properties(*d); break;
       case UIA_RangeValueValuePropertyId:
         if (!d->range) keep = false;
         else p.now_d = d->at;
@@ -1215,6 +1238,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     }
     if (f.size() > 17 && !f[17].empty()) d.controls = (int)number(f[17]);
     if (f.size() > 18 && !f[18].empty()) d.active_descendant = (int)number(f[18]);
+    if (f.size() > 20) d.role_description = a11y_unescape(f[20]);
+    if (f.size() > 21) d.current = f[21];
     if (f.size() > 19 && !f[19].empty()) {
       double vals[4] = {0.0, 0.0, 0.0, 0.0};
       int vi = 0;
@@ -1379,6 +1404,18 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         PropNote p;
         p.id = d.id, p.prop = UIA_SelectionItemIsSelectedPropertyId, p.kind = PropNote::Bool;
         p.was_b = o.has(L's'), p.now_b = d.has(L's');
+        queue_prop(wid, std::move(p));
+      }
+      if (o.role_description != d.role_description) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_LocalizedControlTypePropertyId, p.kind = PropNote::Str;
+        p.was_s = localized_type(o), p.now_s = localized_type(d);
+        queue_prop(wid, std::move(p));
+      }
+      if (o.current != d.current) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_AriaPropertiesPropertyId, p.kind = PropNote::Str;
+        p.was_s = aria_properties(o), p.now_s = aria_properties(d);
         queue_prop(wid, std::move(p));
       }
       if (d.range && o.at != d.at) {

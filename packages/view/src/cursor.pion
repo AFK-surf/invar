@@ -106,7 +106,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
 /// the pressed shape (`Hand`), even when driven by drag/gesture rather than `on_press` (e.g. a slider).
 fn role_is_interactive(role : Role) -> Bool {
   match role {
-    Role::Button | Role::Link | Role::Checkbox | Role::Radio | Role::Switch | Role::Tab | Role::MenuItem | Role::MenuItemCheckbox | Role::MenuItemRadio | Role::Option | Role::Slider => true
+    Role::Button | Role::Link | Role::Checkbox | Role::Radio | Role::Switch | Role::Tab | Role::MenuItem | Role::MenuItemCheckbox | Role::MenuItemRadio | Role::Option | Role::TreeItem | Role::GridCell | Role::Slider => true
     _ => false
   }
 }

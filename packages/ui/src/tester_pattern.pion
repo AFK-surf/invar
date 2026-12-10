@@ -314,7 +314,7 @@ fn radio_selected_state(s : SemNode) -> Option[Bool] {
 ///|
 fn pattern_is_toolbar_control(s : SemNode) -> Bool {
   match s.role {
-    .Button | view::Role::Checkbox | view::Role::Switch | .Radio | view::Role::Combobox | view::Role::Slider | .TextField | view::Role::Link | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .Tab | .Option => true
+    .Button | view::Role::Checkbox | view::Role::Switch | .Radio | view::Role::Combobox | view::Role::Slider | .TextField | view::Role::Link | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .Tab | .Option | .TreeItem | .GridCell => true
     _ => pattern_can_focus(s) || !s.actions.is_empty()
   }
 }

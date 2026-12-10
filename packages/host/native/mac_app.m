@@ -6624,6 +6624,9 @@ int32_t mb_host_keyboard(void) { return 1; }
 @interface MBA11yNode : NSObject
 @property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
+// aria-roledescription ("" its role's); aria-current ("" none), said as WebKit and Chromium say it: the AXARIACurrent
+// attribute (exposed; not verified by a VoiceOver reading here)
+@property(nonatomic, copy) NSString *roleDescription, *current;
 @property(nonatomic) NSRect rel;
 @property(nonatomic) BOOL range;
 @property(nonatomic) double low, at, high;
@@ -6807,6 +6810,9 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
       @"Table" : NSAccessibilityTableRole, @"Row" : NSAccessibilityRowRole,
       @"ColumnHeader" : NSAccessibilityCellRole, @"Cell" : NSAccessibilityCellRole,
       @"List" : NSAccessibilityListRole, @"ListItem" : NSAccessibilityGroupRole,
+      @"Tree" : NSAccessibilityOutlineRole, @"TreeItem" : NSAccessibilityRowRole,
+      @"Grid" : NSAccessibilityTableRole, @"GridCell" : NSAccessibilityCellRole,
+      @"RowHeader" : NSAccessibilityCellRole,
     };
   return roles[n.role] ?: NSAccessibilityGroupRole;
 }
@@ -6819,7 +6825,14 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   if ([r isEqualToString:@"Tab"]) return NSAccessibilityTabButtonSubrole;
   if ([r isEqualToString:@"Dialog"] || [r isEqualToString:@"AlertDialog"]) return NSAccessibilityDialogSubrole;
   if ([r isEqualToString:@"Alert"]) return @"AXApplicationAlert";
+  if ([r isEqualToString:@"TreeItem"]) return NSAccessibilityOutlineRowSubrole;
   return nil;
+}
+- (NSString *)accessibilityRoleDescription {
+  A11Y_USE_WIN(self.wid);
+  MBA11yNode *n = self.node;
+  if (n.roleDescription.length) return n.roleDescription;
+  return NSAccessibilityRoleDescription(self.accessibilityRole, self.accessibilitySubrole);
 }
 - (NSString *)accessibilityLabel {
   A11Y_USE_WIN(self.wid);
@@ -6879,6 +6892,23 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   MBA11yNode *n = self.node;
   return n ? a11y_has(n.flags, 's') : NO;
 }
+// aria-current, as WebKit and Chromium tell it (AppKit has no property of it): the AXARIACurrent attribute, its ARIA
+// value ("page", "step", "location", "date", "time", "true"), listed where the node says one
+- (NSArray<NSAccessibilityAttributeName> *)accessibilityAttributeNames {
+  A11Y_USE_WIN(self.wid);
+  NSArray *names = [super accessibilityAttributeNames];
+  MBA11yNode *n = self.node;
+  if (n.current.length && ![names containsObject:@"AXARIACurrent"]) return [names arrayByAddingObject:@"AXARIACurrent"];
+  return names;
+}
+- (id)accessibilityAttributeValue:(NSAccessibilityAttributeName)attribute {
+  A11Y_USE_WIN(self.wid);
+  if ([attribute isEqualToString:@"AXARIACurrent"]) {
+    MBA11yNode *n = self.node;
+    return n.current.length ? n.current : nil;
+  }
+  return [super accessibilityAttributeValue:attribute];
+}
 - (BOOL)isAccessibilityExpanded {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
@@ -6916,13 +6946,15 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 - (NSArray *)accessibilityRows {
   A11Y_USE_WIN(self.wid);
-  return [self.node.role isEqualToString:@"Table"] ? [self a11y_kids_said:@"Row"] : nil;
+  NSString *r = self.node.role;
+  if ([r isEqualToString:@"Tree"]) return [self a11y_kids_said:@"TreeItem"];
+  return [r isEqualToString:@"Table"] || [r isEqualToString:@"Grid"] ? [self a11y_kids_said:@"Row"] : nil;
 }
 - (NSArray *)accessibilityColumnHeaderUIElements {
   A11Y_USE_WIN(self.wid);
   NSString *r = self.node.role;
   if ([r isEqualToString:@"Row"]) return [self a11y_kids_said:@"ColumnHeader"];
-  if (![r isEqualToString:@"Table"]) return nil;
+  if (![r isEqualToString:@"Table"] && ![r isEqualToString:@"Grid"]) return nil;
   NSMutableArray *out = [NSMutableArray array];
   for (MBA11yElement *row in [self a11y_kids_said:@"Row"]) [out addObjectsFromArray:[row a11y_kids_said:@"ColumnHeader"]];
   return out;
@@ -7109,6 +7141,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       for (NSString *k in [f[16] componentsSeparatedByString:@","]) [n.kids addObject:@(k.intValue)];
     n.controls = f.count > 17 ? f[17].intValue : 0;
     n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
+    n.roleDescription = f.count > 20 ? a11y_unescape(f[20]) : @"";
+    n.current = f.count > 21 ? f[21] : @"";
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
@@ -7117,7 +7151,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       if (![o.kids isEqualToArray:n.kids]) shape = YES;
       if (![o.label isEqualToString:n.label]) [titled addObject:n];
       if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
-          o.controls != n.controls || o.activeDescendant != n.activeDescendant)
+          o.controls != n.controls || o.activeDescendant != n.activeDescendant || ![o.current isEqualToString:n.current] ||
+          ![o.roleDescription isEqualToString:n.roleDescription])
         [valued addObject:n];
     } else {
       shape = YES;

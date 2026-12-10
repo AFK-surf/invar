@@ -1,0 +1,510 @@
+// The row model of a data table (TanStack Table's core rows, sorted, filtered and paginated rows, row selection):
+// which of the caller's rows show, in what order, on which page, and which are selected, apart from any view. Rows are
+// the caller's (`R`), each known by its key (`K`): selection is kept by key, so sorting, filtering and turning pages
+// never move it to another row. The sort is a stack of `GridSortEntry` (the first sorts first, the rest break its
+// ties; a column cycled by `toggle_sort` as a header press does); `compare` orders two rows by a column; ties keep the
+// rows' own order. Each of the sort, the selection and the page is the caller's where it gives a getter and a setter
+// for it (`sorts` / `on_sorts`, ...), else the model's own.
+
+///|
+/// How much of a page (or of all the rows shown) is selected: none, some, or all of it (a head checkbox's unchecked,
+/// mixed and checked). A page with no rows: none.
+
+#derive(Eq)
+pub enum TableChecked {
+  CheckedNone
+  CheckedSome
+  CheckedAll
+}
+
+///|
+/// A value read from the caller's getter where it gave one, else from the model's own signal; written to the caller's
+/// setter, or to that signal.
+struct TableHeld[T] {
+  own : signals::Signal[T]
+  get : Option[() -> T]
+  put : Option[(T) -> Unit]
+}
+
+fn TableHeld::new[T](initial : T, same : (T, T) -> Bool, get : Option[() -> T], put : Option[(T) -> Unit]) -> TableHeld[T] {
+  TableHeld::{ own: signals::signal_by(initial, same=same), get, put }
+}
+
+fn TableHeld::read[T](self : TableHeld[T]) -> T {
+  match self.get {
+    Some(f) => f()
+    None => self.own.get()
+  }
+}
+
+fn TableHeld::peek[T](self : TableHeld[T]) -> T {
+  match self.get {
+    Some(f) => signals::untracked(f)
+    None => self.own.untracked()
+  }
+}
+
+fn TableHeld::write[T](self : TableHeld[T], v : T) -> Unit {
+  match self.put {
+    Some(f) => f(v)
+    None => self.own.set(v)
+  }
+}
+
+///|
+/// A data table's rows as a table shows them (see the file's head).
+pub struct TableModel[R, K] {
+  priv rows : () -> Array[R]
+  priv key : (R) -> K
+  priv compare : (String, R, R) -> Int
+  priv filter : signals::Signal[Option[(R) -> Bool]]
+  priv sorts : TableHeld[Array[GridSortEntry]]
+  priv selected : TableHeld[Array[K]]
+  priv chosen : signals::Keyed[K]
+  priv page : TableHeld[Int]
+  priv page_size : signals::Signal[Int]
+  priv shown : signals::Computed[Array[R]]
+}
+
+/// A getter and a setter, both or neither.
+fn table_pair[T](g : Option[() -> T], s : Option[(T) -> Unit]) -> (Option[() -> T], Option[(T) -> Unit]) {
+  match (g, s) {
+    (Some(_), Some(_)) => (g, s)
+    _ => (None, None)
+  }
+}
+
+fn table_sorts_same(a : Array[GridSortEntry], b : Array[GridSortEntry]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn table_keys_same[K : Eq](a : Array[K], b : Array[K]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// `xs` (indexes) in `cmp`'s order, those `cmp` calls equal kept in the order they came.
+fn table_merge_sort(xs : Array[Int], cmp : (Int, Int) -> Int) -> Array[Int] {
+  if xs.length() <= 1 {
+    return xs
+  }
+  let mid = xs.length() / 2
+  let l : Array[Int] = []
+  let r : Array[Int] = []
+  for i in 0..<xs.length() {
+    if i < mid {
+      l.push(xs[i])
+    } else {
+      r.push(xs[i])
+    }
+  }
+  let a = table_merge_sort(l, cmp)
+  let b = table_merge_sort(r, cmp)
+  let out : Array[Int] = []
+  let mut i = 0
+  let mut j = 0
+  while i < a.length() || j < b.length() {
+    if j >= b.length() || (i < a.length() && cmp(a[i], b[j]) <= 0) {
+      out.push(a[i])
+      i = i + 1
+    } else {
+      out.push(b[j])
+      j = j + 1
+    }
+  }
+  out
+}
+
+///|
+/// A model of `rows` (followed), each known by `key`, `compare` ordering two rows by a column (`(column id, a, b)`:
+/// below 0 where `a` comes first ascending), shown where `filter` passes them (none: all), `page_size` to a page
+/// (at least 1). `sorts` / `on_sorts`, `selected` / `on_selected`, `page` / `on_page`: the sort stack, the selected
+/// keys and the page (from 0) held by the caller (both of a pair given; either alone is not used), else by the model.
+
+pub fn TableModel::new[R, K : Eq](
+  rows : () -> Array[R],
+  key : (R) -> K,
+  compare : (String, R, R) -> Int,
+  filter? : (R) -> Bool,
+  page_size~ : Int = 10,
+  sorts? : () -> Array[GridSortEntry],
+  on_sorts? : (Array[GridSortEntry]) -> Unit,
+  selected? : () -> Array[K],
+  on_selected? : (Array[K]) -> Unit,
+  page? : () -> Int,
+  on_page? : (Int) -> Unit,
+) -> TableModel[R, K] {
+  let (sg, ss) = table_pair(sorts, on_sorts)
+  let (kg, ks) = table_pair(selected, on_selected)
+  let (pg, ps) = table_pair(page, on_page)
+  let filter_sig : signals::Signal[Option[(R) -> Bool]] = signals::signal_by(filter, same=fn(_a, _b) { false })
+  let sorts_own : signals::Signal[Array[GridSortEntry]] = signals::signal_by([], same=table_sorts_same)
+  let shown = signals::computed_ref(fn(_was : Option[Array[R]]) -> Array[R] {
+    let all = rows()
+    let pass = filter_sig.get()
+    let idx : Array[Int] = []
+    for i in 0..<all.length() {
+      match pass {
+        Some(f) => if f(all[i]) { idx.push(i) }
+        None => idx.push(i)
+      }
+    }
+    let stack = match sg {
+      Some(g) => g()
+      None => sorts_own.get()
+    }
+    let order = if stack.length() == 0 {
+      idx
+    } else {
+      table_merge_sort(idx, fn(a : Int, b : Int) -> Int {
+        for s in stack {
+          let k = compare(s.col_id, all[a], all[b])
+          if k != 0 {
+            return match s.dir {
+              GridSortDir::Asc => k
+              GridSortDir::Desc => 0 - k
+            }
+          }
+        }
+        0
+      })
+    }
+    let out : Array[R] = []
+    for i in order {
+      out.push(all[i])
+    }
+    out
+  })
+  let chosen : signals::Keyed[K] = signals::keyed()
+  TableModel::{
+    rows,
+    key,
+    compare,
+    filter: filter_sig,
+    sorts: TableHeld::{ own: sorts_own, get: sg, put: ss },
+    selected: TableHeld::new([], table_keys_same, kg, ks),
+    chosen,
+    page: TableHeld::new(0, fn(a, b) { a == b }, pg, ps),
+    page_size: signals::signal(if page_size < 1 { 1 } else { page_size }),
+    shown,
+  }
+}
+
+// ── Sorting ───────────────────────────────────────────────────────────────────
+
+///|
+/// The sort stack now (followed): the first sorts first.
+pub fn TableModel::sorts[R, K](self : TableModel[R, K]) -> Array[GridSortEntry] {
+  self.sorts.read()
+}
+
+///|
+/// How column `col_id` is sorted now (followed): None where it is not.
+pub fn TableModel::sort_of[R, K](self : TableModel[R, K], col_id : String) -> Option[GridSortDir] {
+  for s in self.sorts.read() {
+    if s.col_id == col_id {
+      return Some(s.dir)
+    }
+  }
+  None
+}
+
+///|
+/// The sort stack set to `stack`; back to the first page.
+pub fn TableModel::set_sorts[R, K](self : TableModel[R, K], stack : Array[GridSortEntry]) -> Unit {
+  signals::batch(fn() {
+    self.sorts.write(stack)
+    self.page.write(0)
+  })
+}
+
+///|
+/// Column `col_id` cycled none, ascending, descending, none (`sort_stack_toggle`: with `multi`, the other columns kept
+/// as they sort); back to the first page. The stack it leaves.
+pub fn TableModel::toggle_sort[R, K](self : TableModel[R, K], col_id : String, multi~ : Bool = false) -> Array[GridSortEntry] {
+  let next = sort_stack_toggle(self.sorts.peek(), col_id, multi~)
+  self.set_sorts(next)
+  next
+}
+
+// ── Filtering ─────────────────────────────────────────────────────────────────
+
+///|
+/// Only the rows `pass` passes shown (None: all); back to the first page.
+pub fn TableModel::set_filter[R, K](self : TableModel[R, K], pass : Option[(R) -> Bool]) -> Unit {
+  signals::batch(fn() {
+    self.filter.set(pass)
+    self.page.write(0)
+  })
+}
+
+///|
+/// The rows shown, filtered and sorted, on every page (followed).
+pub fn TableModel::rows_shown[R, K](self : TableModel[R, K]) -> Array[R] {
+  self.shown.get()
+}
+
+///|
+/// How many rows are shown on all the pages (followed).
+pub fn TableModel::shown_count[R, K](self : TableModel[R, K]) -> Int {
+  self.shown.get().length()
+}
+
+// ── Pages ─────────────────────────────────────────────────────────────────────
+
+///|
+/// How many rows a page holds (followed).
+pub fn TableModel::page_size[R, K](self : TableModel[R, K]) -> Int {
+  self.page_size.get()
+}
+
+///|
+/// `n` rows a page (at least 1); back to the first page.
+pub fn TableModel::set_page_size[R, K](self : TableModel[R, K], n : Int) -> Unit {
+  signals::batch(fn() {
+    self.page_size.set(if n < 1 { 1 } else { n })
+    self.page.write(0)
+  })
+}
+
+///|
+/// How many pages the rows shown fill (followed): at least 1, an empty table's one page.
+pub fn TableModel::page_count[R, K](self : TableModel[R, K]) -> Int {
+  let n = self.shown.get().length()
+  let size = self.page_size.get()
+  if n == 0 { 1 } else { (n + size - 1) / size }
+}
+
+///|
+/// The page shown (from 0, followed): the one held, kept to the pages there are. The page held is where the person
+/// is: it is kept as the rows shrink (shown as the last page there is) and shown again as they come back, so a
+/// moment's reload with no rows, or a shorter list for a while, does not lose it; a filter, a sort or a page size
+/// sets it to the first page.
+pub fn TableModel::page[R, K](self : TableModel[R, K]) -> Int {
+  let p = self.page.read()
+  let last = self.page_count() - 1
+  if p < 0 { 0 } else if p > last { last } else { p }
+}
+
+///|
+/// Page `p` shown (kept to the pages there are).
+pub fn TableModel::set_page[R, K](self : TableModel[R, K], p : Int) -> Unit {
+  let last = signals::untracked(fn() { self.page_count() }) - 1
+  self.page.write(if p < 0 { 0 } else if p > last { last } else { p })
+}
+
+///|
+/// Whether there is a page before the one shown (followed).
+pub fn TableModel::can_prev[R, K](self : TableModel[R, K]) -> Bool {
+  self.page() > 0
+}
+
+///|
+/// Whether there is a page after the one shown (followed).
+pub fn TableModel::can_next[R, K](self : TableModel[R, K]) -> Bool {
+  self.page() < self.page_count() - 1
+}
+
+///|
+/// The page before shown, where there is one.
+pub fn TableModel::prev_page[R, K](self : TableModel[R, K]) -> Unit {
+  self.set_page(signals::untracked(fn() { self.page() }) - 1)
+}
+
+///|
+/// The page after shown, where there is one.
+pub fn TableModel::next_page[R, K](self : TableModel[R, K]) -> Unit {
+  self.set_page(signals::untracked(fn() { self.page() }) + 1)
+}
+
+///|
+/// The rows of the page shown, in order (followed).
+pub fn TableModel::page_rows[R, K](self : TableModel[R, K]) -> Array[R] {
+  let all = self.shown.get()
+  let size = self.page_size.get()
+  let from = self.page() * size
+  let until = if from + size > all.length() { all.length() } else { from + size }
+  let out : Array[R] = []
+  for i in from..<until {
+    out.push(all[i])
+  }
+  out
+}
+
+// ── Selection ─────────────────────────────────────────────────────────────────
+
+///|
+/// The keys selected now, in the order they were selected (followed).
+pub fn TableModel::selected[R, K : Eq](self : TableModel[R, K]) -> Array[K] {
+  self.selected.read()
+}
+
+///|
+/// How many keys are selected now (followed), shown or not.
+pub fn TableModel::selected_count[R, K : Eq](self : TableModel[R, K]) -> Int {
+  self.selected().length()
+}
+
+///|
+/// Whether the row of `key` is selected (followed: told only as that row's selection changes, where the selection is
+/// the model's own).
+pub fn TableModel::is_selected[R, K : Eq](self : TableModel[R, K], key : K) -> Bool {
+  match self.selected.get {
+    Some(g) => {
+      let ks = g()
+      for k in ks {
+        if k == key {
+          return true
+        }
+      }
+      false
+    }
+    None => self.chosen.has(key)
+  }
+}
+
+fn TableModel::put_selected[R, K : Eq](self : TableModel[R, K], ks : Array[K]) -> Unit {
+  signals::batch(fn() {
+    self.selected.write(ks)
+    if self.selected.get is None {
+      self.chosen.set(ks)
+    }
+  })
+}
+
+///|
+/// The row of `key` selected (`on`) or not.
+pub fn TableModel::set_selected[R, K : Eq](self : TableModel[R, K], key : K, on : Bool) -> Unit {
+  let cur = self.selected.peek()
+  let next : Array[K] = []
+  let mut had = false
+  for k in cur {
+    if k == key {
+      had = true
+      if on {
+        next.push(k)
+      }
+    } else {
+      next.push(k)
+    }
+  }
+  if on && !had {
+    next.push(key)
+  }
+  if had != on {
+    self.put_selected(next)
+  }
+}
+
+///|
+/// The row of `key` selected where it was not, and not where it was.
+pub fn TableModel::toggle_selected[R, K : Eq](self : TableModel[R, K], key : K) -> Unit {
+  let mut had = false
+  for k in self.selected.peek() {
+    if k == key {
+      had = true
+    }
+  }
+  self.set_selected(key, !had)
+}
+
+/// The keys of `rows` all selected (`on`) or none of them, the other keys kept.
+fn TableModel::set_rows_selected[R, K : Eq](self : TableModel[R, K], rows : Array[R], on : Bool) -> Unit {
+  let cur = self.selected.peek()
+  let keys : Array[K] = []
+  for r in rows {
+    keys.push((self.key)(r))
+  }
+  let has = fn(arr : Array[K], k : K) -> Bool {
+    for x in arr {
+      if x == k {
+        return true
+      }
+    }
+    false
+  }
+  let next : Array[K] = []
+  for k in cur {
+    if on || !has(keys, k) {
+      next.push(k)
+    }
+  }
+  if on {
+    for k in keys {
+      if !has(cur, k) {
+        next.push(k)
+      }
+    }
+  }
+  if !table_keys_same(cur, next) {
+    self.put_selected(next)
+  }
+}
+
+///|
+/// Every row of the page shown selected (`on`) or none of them (a head checkbox), the others' kept.
+pub fn TableModel::set_page_selected[R, K : Eq](self : TableModel[R, K], on : Bool) -> Unit {
+  self.set_rows_selected(signals::untracked(fn() { self.page_rows() }), on)
+}
+
+///|
+/// Every row shown, on every page, selected (`on`) or none of them; the rows filtered out kept as they are.
+pub fn TableModel::set_all_selected[R, K : Eq](self : TableModel[R, K], on : Bool) -> Unit {
+  self.set_rows_selected(signals::untracked(fn() { self.shown.get() }), on)
+}
+
+///|
+/// No row selected.
+pub fn TableModel::clear_selection[R, K : Eq](self : TableModel[R, K]) -> Unit {
+  if self.selected.peek().length() > 0 {
+    self.put_selected([])
+  }
+}
+
+fn TableModel::checked_of[R, K : Eq](self : TableModel[R, K], rows : Array[R]) -> TableChecked {
+  let ks = self.selected()
+  let mut on = 0
+  for r in rows {
+    let k = (self.key)(r)
+    for x in ks {
+      if x == k {
+        on = on + 1
+        break
+      }
+    }
+  }
+  if on == 0 {
+    TableChecked::CheckedNone
+  } else if on == rows.length() {
+    TableChecked::CheckedAll
+  } else {
+    TableChecked::CheckedSome
+  }
+}
+
+///|
+/// How much of the page shown is selected (followed): a head checkbox's state.
+pub fn TableModel::page_checked[R, K : Eq](self : TableModel[R, K]) -> TableChecked {
+  self.checked_of(self.page_rows())
+}
+
+///|
+/// How much of all the rows shown, on every page, is selected (followed).
+pub fn TableModel::all_checked[R, K : Eq](self : TableModel[R, K]) -> TableChecked {
+  self.checked_of(self.shown.get())
+}

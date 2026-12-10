@@ -1,0 +1,120 @@
+import "signals"
+
+// `Tree::track_order_of`: a reader of where a row is among its siblings is told whenever that changes: the rows
+// reordered, one added, one let go at once, one let go as its leaving ends, one parked and taken in elsewhere.
+
+fn order_track_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("order_track_test: " + msg)
+  }
+}
+
+/// Where `v` is among its parent's kids and how many they are, read as `track_order_of` follows it ("none" held by
+/// nothing).
+fn order_track_place(v : View) -> String {
+  v.tree.track_order_of(v.id())
+  match v.parent() {
+    Some(p) => {
+      let ks = p.kids()
+      let mut i = -1
+      for j, k in ks {
+        if k.id() == v.id() {
+          i = j
+        }
+      }
+      "\{i}/\{ks.length()}"
+    }
+    None => "none"
+  }
+}
+
+/// Rows of `rows` by their keys, each made at once (`leave` 0) or leaving over `leave` ms; the tree, its rows by key.
+fn order_track_tree(rows : signals::Signal[Array[Int]], now : signals::Ref[Double], leave : Double) -> (Tree, Map[Int, View]) {
+  let ns : Map[Int, View] = Map::new()
+  let t = Tree::new(fn(root : View) {
+    root.each(fn() { rows.get() }, fn(k : Int) { k }, fn(v : View, s : signals::Signal[Int]) {
+      v.height(10.0) |> ignore
+      ns[s.untracked()] = v
+    }, at_once=leave <= 0.0, leave=leave)
+  }, time=fn() { now.v })
+  t.frame(300.0, 200.0, now=now.v)
+  (t, ns)
+}
+
+test "order_track: a row's place is told as rows are reordered, added and let go at once" {
+  let rows = signals::signal([0, 1, 2])
+  let now = signals::ref_new(0.0)
+  let (t, ns) = order_track_tree(rows, now, 0.0)
+  let a = ns[0]
+  let place = t.root().memo(fn() { order_track_place(a) })
+  order_track_assert(place() == "0/3", "first of three: \{place()}")
+  rows.set([1, 2, 0])
+  t.frame(300.0, 200.0)
+  order_track_assert(place() == "2/3", "reordered last: \{place()}")
+  rows.set([2, 0])
+  t.frame(300.0, 200.0)
+  order_track_assert(place() == "1/2", "one before it let go: \{place()}")
+  rows.set([2, 0, 5])
+  t.frame(300.0, 200.0)
+  order_track_assert(place() == "1/3", "one added after it: \{place()}")
+  rows.set([0, 5])
+  t.frame(300.0, 200.0)
+  order_track_assert(place() == "0/2", "the first let go: \{place()}")
+  t.dispose()
+}
+
+test "order_track: a row's place is told as a sibling's leaving ends and it is let go" {
+  let rows = signals::signal([0, 1, 2])
+  let now = signals::ref_new(0.0)
+  let (t, ns) = order_track_tree(rows, now, 200.0)
+  let c = ns[2]
+  let place = t.root().memo(fn() { order_track_place(c) })
+  order_track_assert(place() == "2/3", "last of three: \{place()}")
+  rows.set([0, 2])
+  t.frame(300.0, 200.0)
+  // (row 1 is leaving: still held, drawn on its way out, read so)
+  order_track_assert(ns[1].leaving_now(), "row 1 leaving")
+  order_track_assert(place() == "2/3", "while row 1 leaves: \{place()}")
+  for _ in 0..<30 {
+    now.v = now.v + 16.0
+    t.frame(300.0, 200.0, now=now.v)
+  }
+  order_track_assert(place() == "1/2", "row 1 leaving ended, let go: \{place()} alive=\{ns[1].alive()} live=\{signals::untracked(fn() { order_track_place(c) })}")
+  t.dispose()
+}
+
+test "order_track: a row parked and taken in elsewhere is told in both slots" {
+  let t = Tree::new(fn(_ : View) { () }, time=fn() { 0.0 })
+  let a = t.root().slot("a")
+  let b = t.root().slot("b")
+  let first = a.box(fn(_ : View) { () })
+  let second = a.box(fn(_ : View) { () })
+  let place = t.root().memo(fn() { order_track_place(second) })
+  order_track_assert(place() == "1/2", "second of two: \{place()}")
+  let wake = a.park(first)
+  t.frame(300.0, 200.0)
+  order_track_assert(place() == "0/1", "the first parked: \{place()}")
+  b.take_in(first)
+  wake()
+  t.frame(300.0, 200.0)
+  order_track_assert(place() == "0/1", "the first taken in elsewhere: \{place()}")
+  t.dispose()
+}
+
+test "cursor: a node saying TreeItem or GridCell that takes presses shows the pressed shape" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    for role in [Role::TreeItem, Role::GridCell, Role::Group] {
+      root.box(fn(v : View) {
+        v.width(40.0).height(20.0).presses(true).says(Is(Some(said(role, label="x")))) |> ignore
+        ids.push(v.id())
+      })
+      |> ignore
+    }
+  }, time=fn() { 0.0 })
+  t.frame(300.0, 200.0, now=0.0)
+  order_track_assert(t.cursor_of(ids[0]) == t.pressed_shape(), "a tree item: the pressed shape")
+  order_track_assert(t.cursor_of(ids[1]) == t.pressed_shape(), "a grid cell: the pressed shape")
+  order_track_assert(t.cursor_of(ids[2]) == Cursor::Arrow, "a group with no press of its own: the arrow")
+  t.dispose()
+}

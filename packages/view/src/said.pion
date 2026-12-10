@@ -53,6 +53,11 @@ pub enum Role {
   Alert
   Timer
   Meter
+  Tree
+  TreeItem
+  Grid
+  GridCell
+  RowHeader
 }
 ///|
 /// By its name, as tests and the said tree's text write a node's role: what `derive(Show)` wrote.
@@ -103,6 +108,11 @@ pub fn Role::to_string(self : Role) -> String {
       Role::Alert => "Alert"
       Role::Timer => "Timer"
       Role::Meter => "Meter"
+      Role::Tree => "Tree"
+      Role::TreeItem => "TreeItem"
+      Role::Grid => "Grid"
+      Role::GridCell => "GridCell"
+      Role::RowHeader => "RowHeader"
     })
   }
   show_run()
@@ -111,9 +121,10 @@ pub fn Role::to_string(self : Role) -> String {
 
 ///|
 /// Whether one of this role that says no label of its own is called by what it holds (Tree::words_within): all but
-/// author-named roles (`Table`, `List`, `Meter`), which are named by their author alone (ARIA name-from-author).
+/// author-named roles (`Table`, `Grid`, `Tree`, `List`, `Meter`), which are named by their author alone (ARIA
+/// name-from-author).
 pub fn Role::named_by_held(self : Role) -> Bool {
-  self != Role::Table && self != Role::List && self != Role::Meter
+  self != Role::Table && self != Role::Grid && self != Role::Tree && self != Role::List && self != Role::Meter
 }
 
 ///|
@@ -141,6 +152,34 @@ pub fn Check::to_string(self : Check) -> String {
 }
 
 ///|
+/// Which one of a set it is the current of (ARIA's `aria-current`): the page a link leads to (a breadcrumb's last, a
+/// pagination's page, a menu's link to where one is), a step of a process, a place, a date (a calendar's today), a time,
+/// or just the current one.
+
+#derive(Eq)
+pub enum SaidCurrent {
+  Page
+  Step
+  Location
+  Date
+  Time
+  True
+}
+///|
+/// By its name, as tests and the said tree's text write it: ARIA's value (`page`, `step`, `location`, `date`, `time`,
+/// `true`).
+pub fn SaidCurrent::to_string(self : SaidCurrent) -> String {
+  match self {
+    SaidCurrent::Page => "page"
+    SaidCurrent::Step => "step"
+    SaidCurrent::Location => "location"
+    SaidCurrent::Date => "date"
+    SaidCurrent::Time => "time"
+    SaidCurrent::True => "true"
+  }
+}
+
+///|
 /// What can be done to a widget: pressed (a click, a tap), moved up or down a step (a slider), opened or closed,
 /// sent away (a dialog, a menu: Escape), given the keyboard's focus.
 
@@ -159,7 +198,11 @@ pub enum Action {
 /// What a node of the window's tree says it is (View::says): its role, its label (none: the words it holds), what
 /// describes it more, its value as words (and as a number in a range: a progress bar's, a slider's), its state, what can
 /// be done to it (Activate where it is pressed: its on_press,
-/// as a press there runs it). Whether it is disabled is what its presses say (View::presses), not said here.
+/// as a press there runs it), what it is called as a kind where its role's own name says too little (`role_description`,
+/// ARIA's `aria-roledescription`: "carousel", "slide"; "" its role's; not read out on iOS), and which current one of a
+/// set it is (`current`, ARIA's `aria-current`: never read as selected). `current` is not read out on iOS and Linux:
+/// a component saying it puts that meaning in the node's label itself too (a calendar's today: "Today, ...").
+/// Whether it is disabled is what its presses say (View::presses), not said here.
 
 #derive(Eq)
 pub struct Said {
@@ -175,16 +218,20 @@ pub struct Said {
   pub actions : Array[Action]
   pub controls : Option[NodeId]
   pub active_descendant : Option[NodeId]
+  pub role_description : String
+  pub current : Option[SaidCurrent]
 }
 ///|
-/// A node of `role`, what else it says as given.
-pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId) -> Said {
+/// A node of `role`, what else it says as given. `current` is not read out on iOS and Linux: a component saying it puts
+/// that meaning in `label` too.
+pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent) -> Said {
   let label = match label { Some(v) => v, None => "" }
   let description = match description { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
   let actions = match actions { Some(v) => v, None => [] }
+  let role_description = match role_description { Some(v) => v, None => "" }
 
-  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant }
+  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current }
 }
 
 ///|

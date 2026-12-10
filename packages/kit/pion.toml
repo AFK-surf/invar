@@ -16,6 +16,7 @@ motion = { path = "../motion" }
 [dev-dependencies]
 hostapi = { path = "../hostapi" }
 text = { path = "../text" }
+headless_core = { path = "../headless_core" }
 
 [render_thread]
 enabled = true

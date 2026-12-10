@@ -1194,6 +1194,94 @@ int main() {
     g_test_wid = 0;
   }
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export)\n");
+  // test 13: Tree / TreeItem / Grid roles, aria-roledescription as the localized control type, aria-current as an ARIA
+  // property
+  {
+    g_test_wid = 0;
+    send_tree(
+        L"T" + sep + L"1" + sep + L"0\n" +
+        L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"100" + sep + L"50" + sep +
+        sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"60,61\n" +
+        L"N" + sep + L"60" + sep + L"TreeItem" + sep + L"s" + sep + L"0" + sep + L"0" + sep + L"40" + sep + L"20" + sep +
+        L"src" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"600" + sep + sep + sep + sep + sep + L"folder" +
+        sep + L"page\n" +
+        L"N" + sep + L"61" + sep + L"Grid" + sep + sep + L"0" + sep + L"20" + sep + L"40" + sep + L"20" + sep +
+        L"December" + sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"\n");
+    IRawElementProviderSimple *item = simple_of(60, 0);
+    IRawElementProviderSimple *grid = simple_of(61, 0);
+    if (!item || !grid) return fail("test 13: tree item and grid fragments");
+    VARIANT v;
+    VariantInit(&v);
+    if (FAILED(item->GetPropertyValue(UIA_ControlTypePropertyId, &v)) || v.vt != VT_I4 || v.lVal != UIA_TreeItemControlTypeId)
+      return fail("test 13: TreeItem control type", v.lVal);
+    VariantClear(&v);
+    if (FAILED(grid->GetPropertyValue(UIA_ControlTypePropertyId, &v)) || v.vt != VT_I4 || v.lVal != UIA_DataGridControlTypeId)
+      return fail("test 13: Grid control type", v.lVal);
+    VariantClear(&v);
+    if (FAILED(item->GetPropertyValue(UIA_LocalizedControlTypePropertyId, &v)) || v.vt != VT_BSTR ||
+        std::wstring(v.bstrVal) != L"folder")
+      return fail("test 13: roledescription as LocalizedControlType");
+    VariantClear(&v);
+    if (FAILED(item->GetPropertyValue(UIA_AriaPropertiesPropertyId, &v)) || v.vt != VT_BSTR ||
+        std::wstring(v.bstrVal) != L"current=page")
+      return fail("test 13: current as AriaProperties");
+    VariantClear(&v);
+    if (FAILED(grid->GetPropertyValue(UIA_AriaPropertiesPropertyId, &v)) || v.vt != VT_EMPTY)
+      return fail("test 13: no current, no AriaProperties");
+    VariantClear(&v);
+    // an update changing only the role description and current tells both properties changed (to a window a reader
+    // has asked for: its root made, as mb_a11y_object makes it)
+    if (!slot_of(0).root) slot_of(0).root = new Root(0, slot_of(0).generation);
+    g_prop_events.clear();
+    g_test_listening = 1;
+    send_tree(
+        L"T" + sep + L"0" + sep + L"0\n" +
+        L"N" + sep + L"60" + sep + L"TreeItem" + sep + L"s" + sep + L"0" + sep + L"0" + sep + L"40" + sep + L"20" + sep +
+        L"src" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"600" + sep + sep + sep + sep + sep + L"package" +
+        sep + L"step\n");
+    flush_deferred();
+    bool told_type = false, told_aria = false;
+    for (const TestPropEvent &ev : g_prop_events) {
+      if (ev.prop == UIA_LocalizedControlTypePropertyId) told_type = true;
+      if (ev.prop == UIA_AriaPropertiesPropertyId) told_aria = true;
+    }
+    g_test_listening = 0;
+    if (!told_type) return fail("test 13: a role description change raises LocalizedControlType changed");
+    if (!told_aria) return fail("test 13: a current change raises AriaProperties changed");
+    // the same, told by an update whose flush waits and a whole resend coming before it: the full resend reconciles
+    // what waits, and keeps both notes
+    {
+      auto tree_with = [&sep](const std::wstring &desc, const std::wstring &cur, bool full) {
+        std::wstring head = L"T" + sep + (full ? L"1" : L"0") + sep + L"0\n";
+        std::wstring root = L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"100" + sep +
+                            L"50" + sep + sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"60,61\n";
+        std::wstring item = L"N" + sep + L"60" + sep + L"TreeItem" + sep + L"s" + sep + L"0" + sep + L"0" + sep + L"40" +
+                            sep + L"20" + sep + L"src" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"600" + sep +
+                            sep + sep + sep + sep + desc + sep + cur + L"\n";
+        std::wstring grid = L"N" + sep + L"61" + sep + L"Grid" + sep + sep + L"0" + sep + L"20" + sep + L"40" + sep +
+                            L"20" + sep + L"December" + sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"\n";
+        return full ? head + root + item + grid : head + item;
+      };
+      g_prop_events.clear();
+      g_test_listening = 1;
+      g_defer_flush = 1;
+      send_tree(tree_with(L"crate", L"date", false));
+      send_tree(tree_with(L"crate", L"date", true));
+      flush_deferred();
+      g_defer_flush = 0;
+      bool kept_type = false, kept_aria = false;
+      for (const TestPropEvent &ev : g_prop_events) {
+        if (ev.prop == UIA_LocalizedControlTypePropertyId) kept_type = true;
+        if (ev.prop == UIA_AriaPropertiesPropertyId) kept_aria = true;
+      }
+      g_test_listening = 0;
+      if (!kept_type) return fail("test 13: a full resend before the flush keeps the LocalizedControlType note");
+      if (!kept_aria) return fail("test 13: a full resend before the flush keeps the AriaProperties note");
+    }
+    item->Release();
+    grid->Release();
+  }
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current)\n");
   return 0;
 }

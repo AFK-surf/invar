@@ -107,7 +107,10 @@ pub fn TableRow::header(self : TableRow, parent : view::View, look : (view::View
 ///|
 /// A sortable column header cell of `self`'s table in `parent` (`parent` itself where `in_node`), announcing `label()`
 /// together with its current `sort()` direction in `ColumnHeader` semantics. `look` is given its node once as it is
-/// made; this headless layer draws and lays out nothing and knows no theme.
+/// made; this headless layer draws and lays out nothing and knows no theme. The header itself takes no press and no
+/// focus (WAI-ARIA's sortable table): what is pressed to sort is a button `look` makes in it (`headless::button`, its
+/// press cycling the sort, as `headless_core::TableModel::toggle_sort` does), reached by Tab and pressed by Enter, Space
+/// or a click, the header saying the direction that leaves.
 
 pub fn TableRow::sort_header(self : TableRow, parent : view::View, label : () -> String, sort : () -> Option[TableSortDir], look : (view::View) -> Unit, sort_label? : (TableSortDir) -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let sort_label = match sort_label { Some(v) => v, None => fn(d) {

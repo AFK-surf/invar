@@ -2,6 +2,7 @@
 // Table, mounted in `ui::Tester`.
 
 import "headless"
+import "headless_core"
 import "signals"
 import "ui"
 import "view"
@@ -71,7 +72,7 @@ test "kit_headless_tree_tap_selects_expands_descends_collapses_ascends_focus_bac
     }, disabled=fn() { off.get() })
 
   })
-  t.click(view::Role::Option, label="docs")
+  t.click(view::Role::TreeItem, label="docs")
   sm_assert(sel.get() == "docs", "tap docs selects it")
   t.tab()
   sm_assert(sm_focused_label(t) == "docs", "Tab on selected docs, got " + sm_focused_label(t))
@@ -103,7 +104,7 @@ test "kit_headless_tree_tap_selects_expands_descends_collapses_ascends_focus_bac
   off.set(true)
   t.draw()
   let m = picks.length()
-  t.click(view::Role::Option, label="docs")
+  t.click(view::Role::TreeItem, label="docs")
   t.key(ui::key_enter)
   sm_assert(picks.length() == m, "disabled tree takes no tap and no Enter")
 }
@@ -193,6 +194,58 @@ test "kit_headless_table_a_sort_header_is_said_with_its_direction_but_takes_no_p
   sm_assert(h.actions.length() == 0, "sort header offers no action (no press to sort)")
   t.tab()
   sm_assert(sm_focused_label(t) == "<none>", "sort header takes no focus, got " + sm_focused_label(t))
+}
+
+test "kit_headless_table_a_sort_header_holding_a_button_sorts_by_press_and_keys_and_says_its_direction" {
+  // (APG's sortable table: the column header says the direction, a button in it is what is pressed; the rows a
+  // TableModel's, sorted as the button cycles the column)
+  let off = signals::signal(false)
+  let data = [("b", "Pear"), ("a", "Apple"), ("c", "Quince")]
+  let m = headless_core::TableModel::new(fn() { data }, fn(r : (String, String)) { r.0 }, fn(_col, a : (String, String), b : (String, String)) {
+    if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 }
+  })
+  let dir = fn() -> Option[headless::TableSortDir] {
+    match m.sort_of("name") {
+      Some(headless_core::GridSortDir::Asc) => Some(headless::TableSortDir::Asc)
+      Some(headless_core::GridSortDir::Desc) => Some(headless::TableSortDir::Desc)
+      None => None
+    }
+  }
+  let first = fn() -> String {
+    let rows = m.rows_shown()
+    if rows.length() > 0 { rows[0].1 } else { "" }
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    headless::table(root, fn(v, tb) {
+      tb.row(v, fn(line, tr) {
+        line.row(true)
+        tr.sort_header(line, fn() { "Name" }, dir, fn(c) {
+          c.width(120.0).height(24.0)
+          headless::button(c, fn() { "Name" }, fn(_b) { m.toggle_sort("name") |> ignore }, fn(b, _hb) { b.width(100.0).height(24.0) }, disabled=fn() { off.get() }) |> ignore
+        })
+      })
+    }, label=fn() { "Fruit" })
+  })
+  sm_assert(t.get(view::Role::ColumnHeader, label="Name").actions.length() == 0, "the header itself is no button")
+  t.click(view::Role::Button, label="Name")
+  sm_assert(m.sort_of("name") == Some(headless_core::GridSortDir::Asc) && first() == "Apple", "a press sorts ascending")
+  t.draw()
+  sm_assert(t.query(view::Role::ColumnHeader, label="Name, ascending") is Some(_), "the header says ascending")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Name", "Tab reaches the button in the header, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  t.draw()
+  sm_assert(m.sort_of("name") == Some(headless_core::GridSortDir::Desc) && first() == "Quince", "Enter sorts descending")
+  sm_assert(t.query(view::Role::ColumnHeader, label="Name, descending") is Some(_), "the header says descending")
+  t.key(ui::key_space)
+  t.draw()
+  sm_assert(m.sort_of("name") is None && first() == "Pear", "Space: unsorted, the rows' own order")
+  sm_assert(t.query(view::Role::ColumnHeader, label="Name") is Some(_), "the header says no direction")
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Name")
+  sm_assert(m.sort_of("name") is None, "a disabled button does not sort")
 }
 
 test "kit_headless_combobox_with_a_field_typing_filters_enter_by_the_keymap_from_the_field_tap_on_an_option_k" {

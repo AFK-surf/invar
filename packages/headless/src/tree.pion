@@ -3,7 +3,7 @@ import "signals"
 import "view"
 
 // Hierarchical tree control (`Tree[K]`) and pure tri-state cascade check logic (`tree_checked_states`,
-// `toggle_tree_check`). Read out a `Listbox` of `Option` items with `expanded`, `selected`, optional `check`, and
+// `toggle_tree_check`). Read out a `Tree` of `TreeItem`s with `expanded`, `selected`, optional `check`, and
 // `description="level N"`. Reuses `RovingFocus`, `FocusRecovery` (recovering to the collapsing parent/ancestor when a
 // focused descendant unmounts), `Typeahead`, and `SelectionModel`. Nothing here is drawn or laid out.
 
@@ -458,7 +458,7 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
   let setup = fn(v : view::View) {
     look(v, tr)
     v
-    .says(.By(fn() { Some(view::said(.Listbox, label=label())) }))
+    .says(.By(fn() { Some(view::said(.Tree, label=label())) }))
     .on_key(fn(k) {
       if disabled() || !focus_in(v, false) {
         return false
@@ -656,7 +656,7 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
     .says(.By(fn() {
       let expanded : Option[Bool] = if has_children() { Some(exp()) } else { Option::None }
       let check_said = tree_check_to_said(chk())
-      Some(view::said(view::Role::Option, label=label(), description="level \{level}", selected=on(), expanded?=expanded, check?=check_said),)
+      Some(view::said(view::Role::TreeItem, label=label(), description="level \{level}", selected=on(), expanded?=expanded, check?=check_said),)
     }))
     .on_press(fn() {
       if off() {

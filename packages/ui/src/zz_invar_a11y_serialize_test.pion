@@ -170,6 +170,8 @@ test "a11y_serialize: a11y_update_text matches reference serializer byte-for-byt
     controls: 0,
     active_descendant: 0,
     clip: Option::None,
+    role_description: "",
+    current: "",
   })
   for i in 1..<21 {
     let has_range = i == 3
@@ -192,6 +194,8 @@ test "a11y_serialize: a11y_update_text matches reference serializer byte-for-byt
       controls: if has_refs { 536870920 } else { 0 },
       active_descendant: if has_refs { 536870921 } else { 0 },
       clip: Option::None,
+      role_description: "",
+      current: "",
     })
   }
   let got = a11y_update_text(true, 536870913, nodes)

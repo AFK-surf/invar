@@ -1,0 +1,205 @@
+// TableModel: sorting (one column, a stack, stable ties), filtering, pages, selection by key across sorts, filters and
+// pages, the head checkbox's three states, and the caller holding the sort, the selection and the page.
+
+fn tm_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("table_model_test: " + msg)
+  }
+}
+
+/// A person: (id, name, team, age).
+fn tm_people() -> Array[(String, String, String, Int)] {
+  [
+    ("p1", "Ada", "core", 36),
+    ("p2", "Bo", "web", 28),
+    ("p3", "Cy", "core", 28),
+    ("p4", "Di", "web", 41),
+    ("p5", "Ed", "core", 19),
+  ]
+}
+
+fn tm_compare(col : String, a : (String, String, String, Int), b : (String, String, String, Int)) -> Int {
+  let by_str = fn(x : String, y : String) -> Int { if x < y { -1 } else if x > y { 1 } else { 0 } }
+  match col {
+    "name" => by_str(a.1, b.1)
+    "team" => by_str(a.2, b.2)
+    "age" => if a.3 < b.3 { -1 } else if a.3 > b.3 { 1 } else { 0 }
+    _ => 0
+  }
+}
+
+fn tm_ids(rows : Array[(String, String, String, Int)]) -> String {
+  let sb = StringBuilder()
+  for i, r in rows {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(r.0)
+  }
+  sb.to_string()
+}
+
+fn tm_model(page_size~ : Int = 10) -> TableModel[(String, String, String, Int), String] {
+  let data = signals::signal(tm_people())
+  TableModel::new(fn() { data.get() }, fn(r) { r.0 }, tm_compare, page_size~)
+}
+
+test "table_model: a header press cycles ascending, descending, none; ties keep the rows' order" {
+  let m = tm_model()
+  tm_assert(tm_ids(m.rows_shown()) == "p1,p2,p3,p4,p5", "unsorted: the rows' order")
+  m.toggle_sort("age") |> ignore
+  tm_assert(m.sort_of("age") == Some(GridSortDir::Asc), "age ascending")
+  tm_assert(tm_ids(m.rows_shown()) == "p5,p2,p3,p1,p4", "by age, Bo before Cy as they came: \{tm_ids(m.rows_shown())}")
+  m.toggle_sort("age") |> ignore
+  tm_assert(m.sort_of("age") == Some(GridSortDir::Desc), "age descending")
+  tm_assert(tm_ids(m.rows_shown()) == "p4,p1,p2,p3,p5", "descending keeps ties in order: \{tm_ids(m.rows_shown())}")
+  m.toggle_sort("age") |> ignore
+  tm_assert(m.sort_of("age") is None && m.sorts().length() == 0, "third press: unsorted")
+  tm_assert(tm_ids(m.rows_shown()) == "p1,p2,p3,p4,p5", "back to the rows' order")
+  // (another column without multi: it alone)
+  m.toggle_sort("age") |> ignore
+  m.toggle_sort("name") |> ignore
+  tm_assert(m.sorts().length() == 1 && m.sort_of("name") == Some(GridSortDir::Asc), "name alone")
+}
+
+test "table_model: a sort stack breaks the first column's ties by the next" {
+  let m = tm_model()
+  m.toggle_sort("team") |> ignore
+  m.toggle_sort("age", multi=true) |> ignore
+  m.toggle_sort("age", multi=true) |> ignore
+  tm_assert(m.sorts().length() == 2 && m.sorts()[0].col_id == "team", "team first, then age")
+  tm_assert(tm_ids(m.rows_shown()) == "p1,p3,p5,p4,p2", "core by age down, then web by age down: \{tm_ids(m.rows_shown())}")
+}
+
+test "table_model: pages hold page_size rows; a filter, a sort or a page size goes back to the first page" {
+  let m = tm_model(page_size=2)
+  tm_assert(m.page_count() == 3 && m.page() == 0, "5 rows, 3 pages")
+  tm_assert(!m.can_prev() && m.can_next(), "first page")
+  m.next_page()
+  m.next_page()
+  tm_assert(m.page() == 2 && tm_ids(m.page_rows()) == "p5", "last page holds one")
+  tm_assert(m.can_prev() && !m.can_next(), "last page")
+  m.next_page()
+  tm_assert(m.page() == 2, "no page after the last")
+  m.set_page(-4)
+  tm_assert(m.page() == 0, "no page before the first")
+  m.set_page(2)
+  m.set_filter(Some(fn(r : (String, String, String, Int)) -> Bool { r.2 == "core" }))
+  tm_assert(m.page() == 0 && m.shown_count() == 3 && m.page_count() == 2, "filter: core's 3 rows from page 0")
+  tm_assert(tm_ids(m.page_rows()) == "p1,p3", "core's first page")
+  m.set_page(1)
+  m.toggle_sort("name") |> ignore
+  tm_assert(m.page() == 0, "a sort: back to the first page")
+  m.set_page(1)
+  m.set_page_size(5)
+  tm_assert(m.page() == 0 && m.page_count() == 1, "page size: back to the first page")
+  m.set_filter(Some(fn(_r : (String, String, String, Int)) -> Bool { false }))
+  tm_assert(m.page_count() == 1 && m.page_rows().length() == 0 && !m.can_next(), "nothing shown: one empty page")
+}
+
+test "table_model: selection is kept by key across sorts, filters and pages" {
+  let m = tm_model(page_size=2)
+  m.set_selected("p2", true)
+  m.toggle_sort("age") |> ignore
+  // (p5, p2 | p3, p1 | p4): p2 is now on the first page, second row
+  tm_assert(m.is_selected("p2") && !m.is_selected("p5"), "p2 still selected after the sort, not the row now at its place")
+  tm_assert(m.page_checked() == TableChecked::CheckedSome, "first page: some")
+  m.set_page_selected(true)
+  tm_assert(m.page_checked() == TableChecked::CheckedAll, "first page: all")
+  tm_assert(m.selected_count() == 2, "p5, p2")
+  m.next_page()
+  tm_assert(m.page_checked() == TableChecked::CheckedNone, "second page: none")
+  m.set_filter(Some(fn(r : (String, String, String, Int)) -> Bool { r.2 == "web" }))
+  tm_assert(m.is_selected("p5") && m.selected_count() == 2, "p5 filtered out, still selected")
+  m.set_all_selected(true)
+  tm_assert(m.all_checked() == TableChecked::CheckedAll && m.selected_count() == 3, "all web rows, p5 kept: \{m.selected_count()}")
+  m.set_all_selected(false)
+  tm_assert(m.selected() == ["p5"], "only the shown ones cleared")
+  m.toggle_selected("p5")
+  tm_assert(m.selected_count() == 0, "toggled off")
+  m.toggle_selected("p1")
+  m.set_page_selected(false)
+  m.set_filter(None)
+  tm_assert(m.is_selected("p1"), "p1 was filtered out of the page cleared")
+  m.clear_selection()
+  tm_assert(m.selected_count() == 0, "cleared")
+}
+
+test "table_model: a row's selection read is told only as that row's changes" {
+  let m = tm_model()
+  let reads = signals::ref_new(0)
+  let a_on = signals::computed(fn(_was : Option[Bool]) -> Bool {
+    reads.v = reads.v + 1
+    m.is_selected("p1")
+  })
+  let watch = signals::effect(fn() { a_on.get() |> ignore })
+  let start = reads.v
+  m.set_selected("p2", true)
+  tm_assert(reads.v == start, "another row selected: p1's read not run again")
+  m.set_selected("p1", true)
+  tm_assert(reads.v == start + 1 && a_on.get(), "p1 selected: told")
+  watch()
+}
+
+test "table_model: the caller holds the sort, the selection and the page" {
+  let sorts : signals::Signal[Array[GridSortEntry]] = signals::signal([])
+  let keys : signals::Signal[Array[String]] = signals::signal(["p4"])
+  let page = signals::signal(0)
+  let told = signals::ref_new(0)
+  let data = tm_people()
+  let m = TableModel::new(
+    fn() { data },
+    fn(r : (String, String, String, Int)) { r.0 },
+    tm_compare,
+    page_size=2,
+    sorts=fn() { sorts.get() },
+    on_sorts=fn(s) {
+      told.v = told.v + 1
+      sorts.set(s)
+    },
+    selected=fn() { keys.get() },
+    on_selected=fn(k) { keys.set(k) },
+    page=fn() { page.get() },
+    on_page=fn(p) { page.set(p) },
+  )
+  tm_assert(m.is_selected("p4") && m.selected_count() == 1, "the caller's selection read")
+  m.toggle_sort("name") |> ignore
+  tm_assert(told.v == 1 && sorts.get().length() == 1, "a header press told to the caller")
+  sorts.set([GridSortEntry::{ col_id: "age", dir: GridSortDir::Desc }])
+  tm_assert(tm_ids(m.rows_shown()) == "p4,p1,p2,p3,p5", "the caller's sort read: \{tm_ids(m.rows_shown())}")
+  m.set_selected("p1", true)
+  tm_assert(keys.get() == ["p4", "p1"], "selection written to the caller")
+  keys.set([])
+  tm_assert(!m.is_selected("p4"), "the caller cleared it")
+  m.next_page()
+  tm_assert(page.get() == 1 && m.page() == 1, "the page written to the caller")
+  page.set(9)
+  tm_assert(m.page() == 2, "the caller's page kept to the pages there are")
+  // (a getter without its setter: the model's own)
+  let lone = TableModel::new(fn() { data }, fn(r : (String, String, String, Int)) { r.0 }, tm_compare, page_size=2, page=fn() { 2 })
+  tm_assert(lone.page_count() == 3 && lone.page() == 0, "a getter alone is not used")
+  lone.next_page()
+  tm_assert(lone.page() == 1, "the model's own page turns")
+}
+
+test "table_model: page size kept to at least 1; an initial filter; an empty table's head checkbox unchecked" {
+  let data = tm_people()
+  let m = TableModel::new(fn() { data }, fn(r : (String, String, String, Int)) { r.0 }, tm_compare, page_size=0, filter=fn(r : (String, String, String, Int)) { r.2 == "web" })
+  tm_assert(m.page_size() == 1 && m.page_count() == 2, "page size 0 kept to 1; the initial filter shows web's 2 rows: \{m.page_count()}")
+  m.set_page_size(-3)
+  tm_assert(m.page_size() == 1, "set below 1: 1")
+  let none : Array[(String, String, String, Int)] = []
+  let e = TableModel::new(fn() { none }, fn(r : (String, String, String, Int)) { r.0 }, tm_compare)
+  tm_assert(e.page_checked() == TableChecked::CheckedNone && e.all_checked() == TableChecked::CheckedNone, "no rows: unchecked, not checked")
+}
+
+test "table_model: the page held is kept while the rows shrink and shown again as they come back" {
+  let data = signals::signal(tm_people())
+  let m = TableModel::new(fn() { data.get() }, fn(r : (String, String, String, Int)) { r.0 }, tm_compare, page_size=2)
+  m.set_page(2)
+  tm_assert(m.page() == 2, "the last page")
+  data.set([])
+  tm_assert(m.page() == 0 && m.page_count() == 1, "no rows for a moment: shown as the one page")
+  data.set(tm_people())
+  tm_assert(m.page() == 2, "the rows back: the page held again")
+}

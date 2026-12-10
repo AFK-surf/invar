@@ -93,6 +93,11 @@ export function a11yRoleSpec(role) {
     case "ListItem": return { tag: "div", role: "listitem" };
     case "Alert": return { tag: "div", role: "alert" };
     case "Timer": return { tag: "div", role: "timer" };
+    case "Tree": return { tag: "div", role: "tree" };
+    case "TreeItem": return { tag: "div", role: "treeitem" };
+    case "Grid": return { tag: "div", role: "grid" };
+    case "GridCell": return { tag: "div", role: "gridcell" };
+    case "RowHeader": return { tag: "div", role: "rowheader" };
     default: return { tag: "span", role: null };
   }
 }
@@ -461,6 +466,18 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
+    if (!last || last.roleDescription !== node.roleDescription) {
+      if (node.roleDescription) el.setAttribute("aria-roledescription", node.roleDescription);
+      else el.removeAttribute("aria-roledescription");
+      semanticChanged = true;
+    }
+
+    if (!last || last.current !== node.current) {
+      if (node.current) el.setAttribute("aria-current", node.current);
+      else el.removeAttribute("aria-current");
+      semanticChanged = true;
+    }
+
     if (!last || last.activeDescendant !== node.activeDescendant) {
       if (node.activeDescendant && node.activeDescendant !== "0") {
         el.setAttribute("aria-activedescendant", "invar-a11y-" + node.activeDescendant);
@@ -535,6 +552,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       flags,
       controls: node.controls,
       activeDescendant: node.activeDescendant,
+      roleDescription: node.roleDescription,
+      current: node.current,
       actions: node.actions,
       disabled,
       x: last ? last.x : node.x,
@@ -702,6 +721,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
           kids,
           controls: parts.length > 17 ? (parts[17] || "") : "",
           activeDescendant: parts.length > 18 ? (parts[18] || "") : "",
+          roleDescription: parts.length > 20 ? unescapeSemField(parts[20] || "") : "",
+          current: parts.length > 21 ? (parts[21] || "") : "",
         });
       }
     }

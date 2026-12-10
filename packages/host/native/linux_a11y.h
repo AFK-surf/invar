@@ -15,6 +15,8 @@
 typedef struct {
   int nid, parent, widget, controls, active_descendant;
   char *role, *flags, *label, *value, *help, *actions;
+  char *role_desc;  // aria-roledescription ("" its role's); aria-current is not kept: GTK has no state of it (a
+                    // component saying current puts that in the node's label itself)
   double x, y, w, h;
   int range;
   double low, at, high;
@@ -42,6 +44,7 @@ static gboolean a11y_has(const char *letters, char c) { return letters && strchr
 static void a11y_node_free(gpointer p) {
   A11yNode *n = p;
   g_free(n->role), g_free(n->flags), g_free(n->label), g_free(n->value), g_free(n->help), g_free(n->actions);
+  g_free(n->role_desc);
   g_array_free(n->kids, TRUE);
   if (n->obj) g_object_unref(n->obj);
   g_free(n);
@@ -120,6 +123,11 @@ static GtkAccessibleRole a11y_role(const char *r) {
       {"ListItem", GTK_ACCESSIBLE_ROLE_LIST_ITEM},
       {"Alert", GTK_ACCESSIBLE_ROLE_ALERT},
       {"Timer", GTK_ACCESSIBLE_ROLE_TIMER},
+      {"Tree", GTK_ACCESSIBLE_ROLE_TREE},
+      {"TreeItem", GTK_ACCESSIBLE_ROLE_TREE_ITEM},
+      {"Grid", GTK_ACCESSIBLE_ROLE_GRID},
+      {"GridCell", GTK_ACCESSIBLE_ROLE_GRID_CELL},
+      {"RowHeader", GTK_ACCESSIBLE_ROLE_ROW_HEADER},
   };
   for (gsize i = 0; i < G_N_ELEMENTS(roles); i++)
     if (strcmp(roles[i].name, r) == 0) return roles[i].role;
@@ -276,6 +284,9 @@ static void a11y_obj_said(A11yNode *n) {
   else gtk_accessible_reset_state(a, GTK_ACCESSIBLE_STATE_EXPANDED);
   if (a11y_has(n->flags, 's')) gtk_accessible_update_state(a, GTK_ACCESSIBLE_STATE_SELECTED, TRUE, -1);
   else gtk_accessible_reset_state(a, GTK_ACCESSIBLE_STATE_SELECTED);
+  if (n->role_desc && *n->role_desc)
+    gtk_accessible_update_property(a, GTK_ACCESSIBLE_PROPERTY_ROLE_DESCRIPTION, n->role_desc, -1);
+  else gtk_accessible_reset_property(a, GTK_ACCESSIBLE_PROPERTY_ROLE_DESCRIPTION);
   if (n->controls > 0 && n->controls != n->nid && a11y_node(n->controls)) {
     GObject *target = a11y_obj(n->controls);
     if (target)
@@ -463,6 +474,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     }
     n->controls = flen > 17 && f[17][0] ? atoi(f[17]) : 0;
     n->active_descendant = flen > 18 && f[18][0] ? atoi(f[18]) : 0;
+    n->role_desc = flen > 20 ? a11y_unescape(f[20]) : g_strdup("");
     g_strfreev(f);
     A11yNode *o = a11y_node(n->nid);
     if (o) {

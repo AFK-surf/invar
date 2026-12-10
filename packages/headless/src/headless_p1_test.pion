@@ -250,11 +250,11 @@ test "p1-02 Tree tri-state cascade checks, RTL expand/collapse, collapse focus r
   let ri = match root_item.v { Some(x) => x; None => panic("ri") }
 
   match said_of(t, tb.id()) {
-    Some(s) => assert(s.role == view::Role::Listbox, "tree container Role::Listbox")
+    Some(s) => assert(s.role == view::Role::Tree, "tree container Role::Tree")
     None => panic("missing tree said")
   }
   match said_of(t, ri.id()) {
-    Some(s) => assert(s.role == view::Role::Option && opt_bool_is(s.expanded, false), "tree item Role::Option collapsed")
+    Some(s) => assert(s.role == view::Role::TreeItem && opt_bool_is(s.expanded, false), "tree item Role::TreeItem collapsed")
     None => panic("missing item said")
   }
 
