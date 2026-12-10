@@ -722,9 +722,13 @@ static ULONG STDMETHODCALLTYPE dt_ref(IDropTarget *t) {
   return 1;
 }
 
+// Whether window `wid` is being closed (win_app.c op 3): nothing let go on it is the app's, the pointer over it none
+// said.
+static int drop_closing(int wid) { return wid >= 0 && wid < MB_WINS && win_slots[wid].closing; }
+
 static void dt_over(WinDropTarget *d, POINTL pt, DWORD *effect) {
-  *effect = d->has_files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-  if (!d->has_files) return;
+  *effect = d->has_files && !drop_closing(d->wid) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+  if (*effect == DROPEFFECT_NONE) return;
   double x, y;
   drop_at(d->wid, pt, &x, &y);
   char b[128];
@@ -754,7 +758,7 @@ static HRESULT STDMETHODCALLTYPE dt_move(IDropTarget *t, DWORD keys, POINTL pt, 
 
 static HRESULT STDMETHODCALLTYPE dt_leave(IDropTarget *t) {
   WinDropTarget *d = drop_of(t);
-  if (d->has_files) dt_left(d);
+  if (d->has_files && !drop_closing(d->wid)) dt_left(d);
   d->has_files = 0;
   return S_OK;
 }
@@ -763,6 +767,10 @@ static HRESULT STDMETHODCALLTYPE dt_drop(IDropTarget *t, IDataObject *data, DWOR
   (void)keys;
   WinDropTarget *d = drop_of(t);
   *effect = DROPEFFECT_NONE;
+  if (drop_closing(d->wid)) {
+    d->has_files = 0;
+    return S_OK;
+  }
   STGMEDIUM m;
   int pid = 0;
   WCHAR **paths = NULL;
