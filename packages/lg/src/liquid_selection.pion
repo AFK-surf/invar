@@ -711,12 +711,19 @@ pub fn liquid_badge_node(
         .radius(view::Live::Is(ctrl_badge_dot / 2.0))
         .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(d)).3 }))
       })
+      let _ = b.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::By(label), look=words_at(ctrl_type_badge, weight=weight_medium))
+        .ink(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(w)).2 }))
+      })
+    } else {
+      // (its words its own, centred in a line as tall as it: where a box of them in its row, lined up and lying in the
+      // middle, put them)
+      b
+      .words(view::Live::By(label), look=words_at(ctrl_type_badge, weight=weight_medium).with_line(ctrl_badge_h))
+      .words_centered(view::Live::Is(true))
+      .ink(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(b)).2 }))
     }
-    let _ = b.box(fn(w : view::View) -> Unit {
-      let _ = w
-      .words(view::Live::By(label), look=words_at(ctrl_type_badge, weight=weight_medium))
-      .ink(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(w)).2 }))
-    })
   })
 }
 
@@ -758,12 +765,11 @@ pub fn liquid_count_badge_node(
         .scale(view::Live::By(fn() { 1.0 + clamp(pop_way.shown(b), -0.04, 0.14) }))
         .resizes(across=true)
         .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=shown_text())) }))
-        let _ = b.box(fn(w : view::View) -> Unit {
-          let _ = w
-          .words(view::Live::By(shown_text), look=words_at(ctrl_type_count, weight=ctrl_weight_semibold))
-          .words_centered(view::Live::Is(true))
-          .ink(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(w)).2 }))
-        })
+        // (its words its own, centred in a line as tall as it: where a box of them in its row, in the middle, put them)
+        b
+        .words(view::Live::By(shown_text), look=words_at(ctrl_type_count, weight=ctrl_weight_semibold).with_line(ctrl_count_h))
+        .words_centered(view::Live::Is(true))
+        .ink(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(b)).2 }))
       },
       at_once=true,
     )
