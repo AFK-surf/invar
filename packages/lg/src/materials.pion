@@ -191,25 +191,36 @@ fn lg_thumb_lift_shadow(_press : Double) -> (Double, Double, Int64) {
   shadow_none
 }
 
-/// Slider thumb drop shadow (`press` in `0.0..1.0`), matched to iOS 27's UISlider: the white knob is told
-/// apart from a white grouped card by a soft ambient shadow (no stroke), and the held glass droplet casts a
-/// tighter shadow that sits lower, below the droplet only. The one shadow morphs between the two on the curve
-/// the solid knob fades on, so it never drops out or jumps while the thumb lifts or settles.
-fn lg_slider_thumb_shadow(press : Double, dark : Bool) -> (Double, Double, Int64) {
-  let q = lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
-  (
-    lerp(slider_thumb_shadow_blur, slider_held_shadow_blur, q),
-    lerp(slider_thumb_shadow_dy, slider_held_shadow_dy, q),
-    alpha(black, lerp(slider_thumb_shadow_alpha, slider_held_alpha(dark), q)),
-  )
+/// Resting Slider thumb drop shadow (`press` in `0.0..1.0`), matched to iOS 27's UISlider: the white knob is told
+/// apart from a white grouped card by a soft ambient shadow, not a stroke. It fades out on the curve the solid knob
+/// fades on while the held droplet's bezel-ring shadow (`lg_slider_held_ring`) fades in on the same curve, so one of
+/// them is always there and neither jumps.
+fn lg_slider_thumb_shadow(press : Double) -> (Double, Double, Int64) {
+  let k = 1.0 - lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  if k <= 0.0 {
+    shadow_none
+  } else {
+    (slider_thumb_shadow_blur, slider_thumb_shadow_dy, alpha(black, slider_thumb_shadow_alpha * k))
+  }
 }
 
-/// Held Slider droplet shadow strength: iOS 27 casts a much darker one over dark cards.
-fn slider_held_alpha(dark : Bool) -> Double {
-  if dark {
-    slider_held_shadow_alpha_dark
+/// Held Slider droplet shadow (`press` in `0.0..1.0`) as the edge (width, colour) of a blurred, lowered capsule:
+/// iOS 27's droplet darkens the card only under its refracting bezel ring, its middle lets light through.
+fn lg_slider_held_ring(press : Double, dark : Bool) -> (Double, Int64) {
+  let q = lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  if q <= 0.0 {
+    (0.0, clear)
   } else {
-    slider_held_shadow_alpha
+    (slider_held_ring_width, alpha(black, slider_held_ring_strength(dark) * q))
+  }
+}
+
+/// Held Slider droplet ring shadow strength: iOS 27 casts a much darker one over dark cards.
+fn slider_held_ring_strength(dark : Bool) -> Double {
+  if dark {
+    slider_held_ring_alpha_dark
+  } else {
+    slider_held_ring_alpha
   }
 }
 
