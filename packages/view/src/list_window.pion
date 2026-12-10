@@ -1623,11 +1623,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let k = ks[i]
         // (come by this change: not among them before (one moved among them still is, at where it was); its page asked
         // once, now, whether it comes. Not before it was first laid out: what it is made with is there at once)
-        // (owed only to what is told what it has in sight (ListPlace::on_sight): none told, nothing kept for it)
-        if laid_once && !place_at.sight_fns.is_empty() && !collections::ordered_map_contains_mapkey(laid_at, k) {
+        let came_new = laid_once && !collections::ordered_map_contains_mapkey(laid_at, k)
+        if came_new {
           came_unseen.v.set(k, true)
         }
-        if laid_once && !at_once && !collections::ordered_map_contains_mapkey(laid_at, k) && signals::untracked(fn() { comes(k) }) {
+        if came_new && !at_once && signals::untracked(fn() { comes(k) }) {
           if !flips {
             if gate && !quiet_answer {
               if curtain_ok && signals::untracked(fn() { (place_at.curtain)(k) }) {
