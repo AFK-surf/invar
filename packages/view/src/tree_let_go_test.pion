@@ -283,9 +283,15 @@ test "tree let go: one let go of from inside what it calls out to as it runs is 
         tlg_dispose_by(tr)
       }
     })
-    tree.follow_point(20.0, 20.0, fn(_) { ignore(tree.gone) })
+    let told_after = signals::ref_new(0)
+    tree.follow_point(20.0, 20.0, fn(_) {
+      if tree.gone {
+        told_after.v = told_after.v + 1
+      }
+    })
     stop()
     tlg_check(tree.gone, "let go of by what reads its pointer")
+    tlg_check(told_after.v == 0, "nothing told what follows it once it is let go (\{told_after.v})")
   })
   tlg_check(!observed.is_alive(), "let go of as its pointer came in: given back")
   // (a press it answers, what follows its pointer and what is told the pointer moved over it, each letting it go)
@@ -309,4 +315,23 @@ test "tree let go: one let go of from inside what it calls out to as it runs is 
     tree.frame(200.0, 200.0, now=16.0) |> ignore
   })
   tlg_check(!waited.is_alive(), "let go of at a moment it waited for: given back")
+}
+
+test "tree let go: one told late, after it is let go, by what outlives it keeps nothing of it" {
+  // (a way's end told by a scroll or a way that outlives the tree, a part asked into sight: after it is let go)
+  let ended = tlg_made(fn(root : View) { root.box(fn(v : View) { v.width(80.0).height(20.0) |> ignore }) |> ignore }, fn(
+    tree,
+  ) {
+    tree.dispose()
+    tree.hand_at_end(100.0)
+  })
+  tlg_check(!ended.is_alive(), "told a way's end late: given back")
+  let shown = tlg_made(fn(root : View) { root.box(fn(v : View) { v.width(80.0).height(20.0) |> ignore }) |> ignore }, fn(
+    tree,
+  ) {
+    let id = tree.root().id()
+    tree.dispose()
+    tree.show_in_sight(id, within=fn() { if tree.gone { None } else { None } })
+  })
+  tlg_check(!shown.is_alive(), "asked to show a part late: given back")
 }

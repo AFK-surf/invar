@@ -15941,6 +15941,8 @@ fn Tree::sizes_told(self : Tree) -> Bool {
 /// nothing, it being in sight by that. Once, at this cause (the focus come to it): nothing brings it back of itself
 /// after.
 pub fn Tree::show_in_sight(self : Tree, id : NodeId, within? : () -> Option[(Double, Double)], holds? : () -> Bool) -> Unit {
+  // (asked late of a tree let go of: nothing shown, nothing kept, what asks holding the tree)
+  guard !self.gone else { return }
   self.shows_due.push((id, within.unwrap_or(fn() { Option::None }), holds))
   self.marked()
 }
@@ -20775,6 +20777,8 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
     }
   }
   self.pointer_now(x, y)
+  // (let go of by what was told the pointer moved: nothing told, nothing followed after)
+  guard !self.gone else { return }
   // (the point followed now followed again, the pointer not moved, nothing a point hits changed since it was found
   // (`hits`), what it was over as it was found, its finding asked no View::takes (what one says may change with what
   // it reads) and nothing it read changed since (its watch neither marked nor queued nor stale), and none told it
@@ -21572,6 +21576,8 @@ fn Tree::hits_bump(self : Tree) -> Unit {
 /// out, a glide, a Way read as it goes): what is under it worked out again then, a moment of the timeline, once for each
 /// moment, whatever frames are drawn; where another said ends later, at that one instead (once all of it is at rest).
 pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
+  // (told late of a tree let go of, by what outlives it (a scroll, a way): nothing waited for, nothing kept)
+  guard !self.gone else { return }
   if !(at > self.logic) || !(at > self.hand_ends_done) || at == Double::from_bits(0x7ff0000000000000L) || collections::ordered_set_contains_mapkey(self.hand_ends, at) {
     return
   }

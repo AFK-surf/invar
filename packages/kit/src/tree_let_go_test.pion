@@ -239,3 +239,92 @@ test "tree let go: a window holding a bit of all is given back as it is let go, 
   outside.set(2)
   tlgu_check(outside.get() == 2, "the signal outside outlives the windows")
 }
+
+///|
+fn tlgx_button(root : view::View, label : String, f : () -> Unit) -> Unit {
+  root.box(fn(b : view::View) {
+    b.width(120.0).height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label=label)).on_press(f) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// Window `a` (0, the first, or one opened by `open_a`) whose button closes window `b` (opened by `open_b`) as it is
+/// pressed, `inside_b` done as `b` first; what sees `b`'s tree and `a`'s, whether `a`'s press ran to its end.
+fn tlgx_case(open_a : Option[() -> Int], open_b : () -> Int, close_b : (Int) -> Unit, inside_b : Bool) -> (Bool, Bool, Bool) {
+  let b_wid = signals::ref_new(-1)
+  let a_wid = signals::ref_new(0)
+  let ran = signals::ref_new(false)
+  let press = fn() {
+    if inside_b {
+      ui::as_window(b_wid.v, fn() { ignore(ui::view_tree()) })
+    }
+    close_b(b_wid.v)
+    ran.v = true
+  }
+  let page = fn(what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      if what == "a" {
+        tlgx_button(root, "Close B", press)
+      } else {
+        tlgu_page(root)
+      }
+    }
+  }
+  let first = fn(root : view::View) { if open_a is None { tlgx_button(root, "Close B", press) } else { tlgu_page(root) } }
+  let t = ui::Tester::tree(first, windows_beside=true)
+  ui::set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit { page(what) })
+  let next = signals::ref_new(100)
+  let h = hostapi::host()
+  h.embed_attach = Some(fn(_, _) {
+    next.v = next.v + 1
+    next.v
+  })
+  h.embed_detach = Some(fn(_) { () })
+  hostapi::set_host(h)
+  t.draw()
+  match open_a {
+    Some(f) => a_wid.v = f()
+    None => ()
+  }
+  b_wid.v = open_b()
+  t.draw()
+  t.draw()
+  let mut b_seen = Weak::empty() as Weak[Int]
+  ui::as_window(b_wid.v, fn() { b_seen = tlgu_mark() })
+  let mut a_seen = Weak::empty() as Weak[Int]
+  if a_wid.v == 0 {
+    a_seen = tlgu_mark()
+  } else {
+    ui::as_window(a_wid.v, fn() { a_seen = tlgu_mark() })
+  }
+  t.draw()
+  if a_wid.v == 0 {
+    t.click(view::Role::Button, label="Close B")
+  } else {
+    ui::as_window(a_wid.v, fn() { t.click(view::Role::Button, label="Close B") })
+  }
+  t.draw()
+  t.draw()
+  let out = (b_seen.is_alive(), a_seen.is_alive(), ran.v)
+  t.dispose()
+  out
+}
+
+test "tree let go: a window closed from another's press is given back, the other's press run to its end and its tree kept" {
+  // (closed or let go of as another window's press answers, that press still on its way: as a panel's key closes a
+  // surface beside it; after going into the closed one first, as such a press may)
+  let cases : Array[(String, Option[() -> Int], () -> Int, (Int) -> Unit, Bool)] = [
+    ("the first window closing one beside it", None, fn() { ui::window_open_here("b") }, fn(w) { ui::window_close_here(w) }, false),
+    ("an embedded surface letting go of another", Some(fn() { ui::embed_attach(ptr_null(), "a") }), fn() { ui::embed_attach(ptr_null(), "b") }, fn(w) { ui::embed_detach(w) }, false),
+    ("the first window letting go of an embedded surface", None, fn() { ui::embed_attach(ptr_null(), "b") }, fn(w) { ui::embed_detach(w) }, false),
+    ("the first window going into one beside it, then closing it", None, fn() { ui::window_open_here("b") }, fn(w) { ui::window_close_here(w) }, true),
+    ("an embedded surface going into another, then letting it go", Some(fn() { ui::embed_attach(ptr_null(), "a") }), fn() { ui::embed_attach(ptr_null(), "b") }, fn(w) { ui::embed_detach(w) }, true),
+  ]
+  for c in cases {
+    let (b_alive, a_alive, ran) = tlgx_case(c.1, c.2, c.3, c.4)
+    tlgu_check(!b_alive, c.0 + ": the closed one's tree given back")
+    tlgu_check(a_alive, c.0 + ": the pressed one's tree kept")
+    tlgu_check(ran, c.0 + ": its press run to its end")
+  }
+}
