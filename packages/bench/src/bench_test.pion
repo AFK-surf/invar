@@ -29,6 +29,16 @@ test "bench: tree_mount_1k and tree_update_10pct_1k and tree_swap_rows_1k" {
   debug_assert(m3.final_created == 1000, "keyed swap must not recreate rows, final=" + m3.final_created.to_string())
 }
 
+test "bench: tree_mount_sidebar" {
+  let m = bench_tree_mount_sidebar(warmup=0, iters=1)
+  debug_assert(m.checksum != 0L, "tree_mount_sidebar checksum non-zero")
+}
+
+test "bench: tree_block_at_once_500" {
+  let m = bench_tree_block_at_once_500(warmup=0, iters=1)
+  debug_assert(m.checksum != 0L, "tree_block_at_once_500 checksum non-zero")
+}
+
 test "bench: flex_deep_20x2k_resize and text and skia and svg" {
   let mf = bench_flex_deep_20x2k_resize(warmup=1, iters=2)
   debug_assert(mf.checksum != 0L, "flex checksum non-zero")

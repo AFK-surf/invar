@@ -1,4 +1,4 @@
-// Layer-1 Pure CPU Engine Microbenchmarks (12 named benchmarks across all 10 categories).
+// Layer-1 Pure CPU Engine Microbenchmarks (14 named benchmarks across all 10 categories).
 // Zero GPU dependencies; uses real CLOCK_MONOTONIC wall-clock and anti-DCE checksums.
 
 import "damage"
@@ -930,6 +930,12 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   }
   if want("tree_mount_10k") {
     out.push(bench_tree_mount("tree_mount_10k", 10000, warmup=1, iters=5))
+  }
+  if want("tree_mount_sidebar") {
+    out.push(bench_tree_mount_sidebar())
+  }
+  if want("tree_block_at_once_500") {
+    out.push(bench_tree_block_at_once_500())
   }
   if want("tree_update_10pct_1k") {
     out.push(bench_tree_update_10pct_1k())
