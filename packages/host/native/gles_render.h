@@ -2692,6 +2692,11 @@ static int fb_w, fb_h;
 static double cur_w, cur_h, cur_scale;
 // what is drawn into: the surface (0), or mbui-render's offscreen framebuffer (mb_render_init_offscreen)
 static GLuint target_fb;
+// The surface's own framebuffer (0) found complete at fb_w x fb_h: checked once a surface (glCheckFramebufferStatus is
+// a round trip to the driver, a stall frame after frame as a list scrolls), again as a host tells of a surface made,
+// changed or let go (gl_surface_told: Android's Native.surfaceCreated / resize / trim, Linux's mb_render_target).
+static int fb0_ok_w = -1, fb0_ok_h = -1;
+static void gl_surface_told(void) { fb0_ok_w = fb0_ok_h = -1; }
 
 static void glass_lost(void);
 static void canvas_lost(void);
@@ -3543,6 +3548,7 @@ static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px)
 // host makes again what else it had in it).
 static void gl_setup(void) {
   ahead_reset();
+  gl_surface_told();
   vs_main = vs_main_ad = vs_main_glass = vs_post = 0;
   memset(progs, 0, sizeof progs);
   prog_cur = NULL;
@@ -4234,12 +4240,26 @@ static int blur_into(const Grab *m, level *out) {
   glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
 #ifdef GL_ES_VERSION_3_0
+  int cleared = 0;
   if (w >= blit_dst->w && h >= blit_dst->h) {
     const GLenum att = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  } else {
+    // A capture is most often smaller than lv[0] (sized to the largest yet, 512 at least): the copy's own rectangle
+    // cleared first, scissored to it (#605: never the whole attachment before a partial write, #598), so a tiler
+    // begins it with LOAD_OP_CLEAR rather than loading what the level held; the blit, cut by the same scissor, writes
+    // all of it.
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, w, h);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    cleared = 1;
   }
 #endif
   glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#ifdef GL_ES_VERSION_3_0
+  if (cleared) glDisable(GL_SCISSOR_TEST);
+#endif
   if (raw_copy) return 1;
   ensure_post();
   glUseProgram(post);
@@ -4820,6 +4840,7 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
       prog_cur = NULL;
       glActiveTexture(GL_TEXTURE0);
       glUniform1i(adpu_bd, 0);
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
       for (int i = 0; i < n_upd; i++) {
         if (!items[i].bt || items[i].p.is_dark <= 0) continue;
         glBindTexture(GL_TEXTURE_2D, items[i].bt);
@@ -4827,6 +4848,9 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
         glUniform4fv(adpu_uvc, 1, items[i].uvc);
         glUniform4f(adpu_box, items[i].p.cx, items[i].p.cy, items[i].p.hx, items[i].p.hy);
         glScissor(0, items[i].p.sid, MB_AD_PEAK_W, 1);
+        // (the slot's row cleared before it is drawn whole: the pass begins with a clear, not a load of what it held;
+        // the other slots' rows, still read, kept)
+        glClear(GL_COLOR_BUFFER_BIT);
         glDrawArrays(GL_TRIANGLES, 0, 3);
       }
       glDisable(GL_SCISSOR_TEST);
@@ -4851,6 +4875,13 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
   ad_track_mask |= batch_mask;
   glBindFramebuffer(GL_READ_FRAMEBUFFER, ad_fb[cur]);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ad_fb[nxt]);
+#ifdef GL_ES_VERSION_3_0
+  {
+    // (the state copied whole, unscissored, over all of the other: nothing it held is loaded)
+    const GLenum att = GL_COLOR_ATTACHMENT0;
+    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  }
+#endif
   glBlitFramebuffer(0, 0, MB_ADAPTIVE_MAX, 1, 0, 0, MB_ADAPTIVE_MAX, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   glBindFramebuffer(GL_FRAMEBUFFER, ad_fb[nxt]);
   glViewport(0, 0, MB_ADAPTIVE_MAX, 1);
@@ -5069,6 +5100,13 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
       glDisable(GL_SCISSOR_TEST);
       glBindFramebuffer(GL_READ_FRAMEBUFFER, veil_fb[veil_cur]);
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, veil_fb[1 - veil_cur]);
+#ifdef GL_ES_VERSION_3_0
+      {
+        // (the states copied whole, unscissored, over all of the other: nothing it held is loaded)
+        const GLenum att = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+      }
+#endif
       glBlitFramebuffer(0, 0, MB_VEIL_MAX, 1, 0, 0, MB_VEIL_MAX, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
       glBindFramebuffer(GL_FRAMEBUFFER, veil_fb[1 - veil_cur]);
       glViewport(0, 0, MB_VEIL_MAX, 1);
@@ -7758,6 +7796,15 @@ static void canvas_shown(void) {
   glDisable(GL_SCISSOR_TEST);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas_fb);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb);
+#ifdef GL_ES_VERSION_3_0
+  // (the surface's own, fb_w x fb_h as it was told, written whole by the blit, unscissored: what it held let go first,
+  // so a tiler does not load the surface into its tiles only to cover them; the whole attachment overwritten, #598's
+  // partial write is not)
+  if (target_fb == 0) {
+    const GLenum att = GL_COLOR;
+    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  }
+#endif
   glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
 }
@@ -7829,6 +7876,7 @@ int mb_render_take_gpu_error(void) {
 // glass's textures and the read back's framebuffer. A frame after makes what it needs again as it draws.
 void mb_render_trim(void) {
   gl_oom_trim_pending = 0;
+  gl_surface_told();
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
@@ -7998,6 +8046,16 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
   if (end > s) draw_run(s, end - s);
 }
 
+// A blur layer's pyramid level bound and cleared over (0, 0, w + 1, h + 1), left scissored to it (the caller's pass
+// written within it; it turns the scissor off after).
+static void bl_py_clear(const level *l, int w, int h) {
+  glBindFramebuffer(GL_FRAMEBUFFER, l->fb);
+  glEnable(GL_SCISSOR_TEST);
+  glScissor(0, 0, w + 1 < l->w ? w + 1 : l->w, h + 1 < l->h ? h + 1 : l->h);
+  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+}
+
 // The frame kept drawn into `fb`: whole (rects NULL), or only within each of `n_rects` rectangles of the surface's
 // pixels (GL's way up, as `cut`) where `fb` holds the frame before, in one go: its glass sized and its adaptive passes
 // batched once (pre-scan), its instances uploaded once, then a pass a rectangle, each scissored to it, the instances
@@ -8012,13 +8070,18 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   encode_missing = 0;
   cut_on = 0;
   // Validate external/default targets once pre-pass (before any draws) instead of per-blur mid-pass in blur_into;
-  // canvas_fb and offscreen FBOs are already verified complete at creation time.
-  if (fb == 0 || (fb != canvas_fb && !(offscreen && fb == was))) {
+  // canvas_fb and offscreen FBOs are already verified complete at creation time, the surface's own (0) once a surface
+  // at its size (fb0_ok_w).
+  if (fb == 0 ? (fb0_ok_w != fb_w || fb0_ok_h != fb_h) : (fb != canvas_fb && !(offscreen && fb == was))) {
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       encode_missing = 1;
       target_fb = was;
       return;
+    }
+    if (fb == 0) {
+      fb0_ok_w = fb_w;
+      fb0_ok_h = fb_h;
     }
   }
   // the app drawn in the surface's top part, as tall as it was told (the soft keyboard over the rest)
@@ -8348,13 +8411,14 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glBindTexture(GL_TEXTURE_2D, stand_tex);
         } else if (ensure_blur_py(L.w, L.h)) {
           glDisable(GL_BLEND);
-          glDisable(GL_SCISSOR_TEST);
-          glBindFramebuffer(GL_FRAMEBUFFER, bl_py[0].fb);
-          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-          glClear(GL_COLOR_BUFFER_BIT);
+          // Each level cleared only where it is written and the texel past it (the layer drawn back samples a level
+          // halved k times with LINEAR across its last texel: that column and row stay clear, as the whole level was),
+          // scissored (#605): a tiler clears those tiles rather than all of a level sized to the largest layer yet.
+          bl_py_clear(&bl_py[0], L.w, L.h);
           glBindFramebuffer(GL_READ_FRAMEBUFFER, bl_lv[bdepth].fb);
           glBindFramebuffer(GL_DRAW_FRAMEBUFFER, bl_py[0].fb);
           glBlitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+          glDisable(GL_SCISSOR_TEST);
           float sc = (float)cur_scale;
           float sp = L.sigma * sc;
           int k = 0;
@@ -8374,20 +8438,17 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           // (its other units let go of what a run left bound there, which a level may be: a feedback loop)
           unbind_post_extra();
           for (int j = 1; j <= k; j++) {
-            glBindFramebuffer(GL_FRAMEBUFFER, bl_py[j].fb);
-            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            post_pass_ex(&bl_py[j - 1], lw[j - 1], lh[j - 1], &bl_py[j], lw[j], lh[j], 1, 0, 0, 0, 0, 1);
+            bl_py_clear(&bl_py[j], lw[j], lh[j]);
+            post_pass_ex(&bl_py[j - 1], lw[j - 1], lh[j - 1], &bl_py[j], lw[j], lh[j], 1, 0, 0, 0, 1, 1);
+            glDisable(GL_SCISSOR_TEST);
           }
           if (sg > 0.3f) {
-            glBindFramebuffer(GL_FRAMEBUFFER, bl_py[4].fb);
-            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            post_pass_ex(&bl_py[k], lw[k], lh[k], &bl_py[4], lw[k], lh[k], 2, sg, 1, 0, 0, 1);
-            glBindFramebuffer(GL_FRAMEBUFFER, bl_py[k].fb);
-            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            post_pass_ex(&bl_py[4], lw[k], lh[k], &bl_py[k], lw[k], lh[k], 2, sg, 0, 1, 0, 1);
+            bl_py_clear(&bl_py[4], lw[k], lh[k]);
+            post_pass_ex(&bl_py[k], lw[k], lh[k], &bl_py[4], lw[k], lh[k], 2, sg, 1, 0, 1, 1);
+            glDisable(GL_SCISSOR_TEST);
+            bl_py_clear(&bl_py[k], lw[k], lh[k]);
+            post_pass_ex(&bl_py[4], lw[k], lh[k], &bl_py[k], lw[k], lh[k], 2, sg, 0, 1, 1, 1);
+            glDisable(GL_SCISSOR_TEST);
           }
           target_fb = L.prev_fb;
           cut_on = L.prev_cut_on;
@@ -8506,7 +8567,31 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           int lx1 = (int)ceilf((ox + (float)pw / sc_f) * sx) + 2;
           int ly1 = (int)ceilf((oy + (float)ph / sc_f) * sy) + 2;
           int rx0 = cut[0], rx1 = cut[0] + cut[2], ry0 = top - (cut[1] + cut[3]), ry1 = top - cut[1];
-          if (lx1 <= rx0 || lx0 >= rx1 || ly1 <= ry0 || ly0 >= ry1) {
+          int can_cull = lx1 <= rx0 || lx0 >= rx1 || ly1 <= ry0 || ly0 >= ry1;
+          // (but not when adaptive ink or bare adaptive words after it, before the next glass, can reach the part: a
+          // lens drawn leaves its backdrop's map (gmap, guvc) set, which they read, as the frame drawn whole has them;
+          // past a blur layer, whose part differs, kept as well: apple_render.m's guard, #824)
+          int cut_changed = 0;
+          for (int32_t j = start + 1 + child_n; can_cull && j < pieces; j++) {
+            const float *jb = fbuf + (size_t)j * MB_INST;
+            int jk = (int)(jb[5] + 0.5f);
+            if ((int)jb[20] < 0) break;
+            if (jk == 8) {
+              int32_t cn = (int32_t)(jb[12] + 0.5f);
+              if (cn < 0) cn = 0;
+              if (j + 1 + cn > pieces) cn = pieces - j - 1;
+              j += cn;
+              continue;
+            }
+            if (jk == 14 || jk == 15) {
+              cut_changed = 1;
+              continue;
+            }
+            if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11) && jb[23] != 0.0f)) &&
+                (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
+              can_cull = 0;
+          }
+          if (can_cull) {
             start += 1 + child_n;
             continue;
           }
