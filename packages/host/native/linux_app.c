@@ -1165,6 +1165,8 @@ static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointe
   int pointer = t == GDK_BUTTON_PRESS || t == GDK_BUTTON_RELEASE || t == GDK_MOTION_NOTIFY;
   if (pointer && gdk_event_get_pointer_emulated(ev)) return TRUE;
   // (and its leaving: told, it would say the hand is a mouse, event_finger; let on to GTK as a leave always is)
+  // Likely Wayland's alone: on X11 a crossing event (XI2 Enter/Leave) carries no "made of a touch" flag, so GDK has
+  // none to say here and such a leave passes as a mouse's.
   if (t == GDK_LEAVE_NOTIFY && gdk_event_get_pointer_emulated(ev)) return FALSE;
   double x = 0, y = 0;
   switch (t) {
@@ -2316,6 +2318,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     // (the frame being built is put on no screen: one built while no window is shown, away_frame)
     case 11: return !presenting;
+    // (the app run again: @hostapi.relaunch, linux_update.h)
+    case 14: return relaunch();
     case 9:
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
@@ -2679,6 +2683,7 @@ int32_t mb_host_bench_mode(void) {
 }
 
 void mb_host_exit(int32_t code) {
+  life_quitting = 1;
   if (code == 0) update_on_quit();
   exit(code);
 }

@@ -1,25 +1,33 @@
-// The reference recipes hold the grammar they teach: light and dark, zero glass, scroll, corner and craft faults.
+// The reference recipes hold the grammar they teach: light and dark, a pointer and a finger, zero glass, scroll, corner
+// and craft faults.
 
 import "lg"
 import "signals"
 import "ui"
 import "view"
 
-fn recipe_case(make : (view::View) -> Unit, dark~ : Bool, w~ : Double = 900.0, h~ : Double = 700.0) -> ui::Tester {
+fn recipe_case(make : (view::View) -> Unit, dark~ : Bool, w~ : Double = 900.0, h~ : Double = 700.0, finger~ : Bool = false) -> ui::Tester {
   lg::set_dark(Some(dark))
-  let t = ui::Tester::tree(make, w~, h~, theme=lg::ui_theme, platform=0, dark~)
+  // (a desktop's pointer, or a finger on a phone: its presses' room 44pt, ui::room_least)
+  let t = if finger {
+    ui::Tester::tree(make, w~, h~, theme=lg::ui_theme, platform=1, pointing=ui::Pointing::Finger, native=ui::Pointing::Finger, dark~)
+  } else {
+    ui::Tester::tree(make, w~, h~, theme=lg::ui_theme, platform=0, dark~)
+  }
   t.run_shown(1500.0)
   t
 }
 
 fn recipe_gate(name : String, make : (view::View) -> Unit, overlay~ : Bool = false, w~ : Double = 900.0, h~ : Double = 700.0) -> Unit {
-  for dark in [false, true] {
-    let t = recipe_case(make, dark~, w~, h~)
-    let label = "\{name} dark=\{dark}"
-    let faults = t.corner_faults()
-    debug_assert(faults.length() == 0, "\{label}: \{faults.length()} corner faults: \{if faults.length() > 0 { faults[0] } else { "" }}")
-    lg::assert_apple_ui(t, label~, allow_large_overlay=overlay)
-    t.dispose()
+  for finger in [false, true] {
+    for dark in [false, true] {
+      let t = recipe_case(make, dark~, w~, h~, finger~)
+      let label = "\{name} dark=\{dark} finger=\{finger}"
+      let faults = t.corner_faults()
+      debug_assert(faults.length() == 0, "\{label}: \{faults.length()} corner faults: \{if faults.length() > 0 { faults[0] } else { "" }}")
+      lg::assert_apple_ui(t, label~, allow_large_overlay=overlay)
+      t.dispose()
+    }
   }
   lg::set_dark(None)
 }

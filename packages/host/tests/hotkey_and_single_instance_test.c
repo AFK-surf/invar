@@ -1,14 +1,16 @@
 // Cross-platform unit tests for packages/host/native/hotkey_parse.h (including US ANSI
 // punctuation & editing keys checked against native macOS Carbon / Win32 SDK constants)
-// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE), and
+// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE),
 // packages/host/native/data_root.h (Windows' app data folder: MBUI_DATA_DIR, the folders as they were before it, this
-// program's tag as win_views.cpp worked it out).
+// program's tag as win_views.cpp worked it out), and the foreground taken for what a hotkey asked
+// (packages/host/native/win_fg_take.h), and the keys MBUI_FG_TRACE may name (packages/host/native/win_key_trace.h).
 #include <stdio.h>
 #include <stdlib.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
 #endif
@@ -23,6 +25,8 @@
 #include "non_mod_keys.h"
 #include "data_root.h"
 #include <wchar.h>
+#include "win_fg_take.h"
+#include "win_key_trace.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -783,6 +787,93 @@ int main(void) {
       mb_program_tag(paths[i], wcslen(paths[i]), tag);
       CHECK(wcscmp(tag, tags[i]) == 0);
     }
+  }
+
+  // The foreground taken for what the user asked (win_fg_take.h): past the lock only right after a hotkey or a click
+  // on the notification area icon.
+  {
+    const double fired = 10000.0;
+    // Within the window: a refused plain try sends the input and tries again (in the callback, after a first frame).
+    CHECK(mb_win_fg_intent_recent(fired, fired));
+    CHECK(mb_win_fg_intent_recent(fired + 300.0, fired));
+    CHECK(mb_win_fg_intent_recent(fired + MB_WIN_FG_INTENT_GRACE_MS, fired));
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 16.0, fired), 0));
+    // Outside it (the app fronting itself as a message comes), before any hotkey, or with the clock gone back: no
+    // input, the plain try's answer stands (false).
+    CHECK(!mb_win_fg_intent_recent(fired + MB_WIN_FG_INTENT_GRACE_MS + 1.0, fired));
+    CHECK(!mb_win_fg_intent_recent(fired, -1.0));
+    CHECK(!mb_win_fg_intent_recent(fired - 1.0, fired));
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 60000.0, fired), 0));
+    CHECK(!mb_win_fg_took(0, 0));
+    // A plain try that took it (a RegisterHotKey hotkey, the app in front already) sends nothing, as before.
+    CHECK(!mb_win_fg_should_nudge(1, 1, 0));
+    // An earlier SendInput not returned: none more, the try answers as it stands.
+    CHECK(!mb_win_fg_should_nudge(0, 1, 1));
+    // One hotkey lets the host send the input at most once, and only until something takes the foreground:
+    // used up where the input was sent (taken, or refused as an elevated window in front refuses it) ...
+    CHECK(mb_win_fg_intent_after(fired, 1, 1) < 0.0);
+    CHECK(!mb_win_fg_intent_recent(fired + 300.0, mb_win_fg_intent_after(fired, 1, 1)));
+    CHECK(mb_win_fg_intent_after(fired, 1, 0) < 0.0);
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 50.0, mb_win_fg_intent_after(fired, 1, 0)), 0));
+    // ... and where the plain try took it (a RegisterHotKey chord, the app in front already): a call 1 s later from
+    // anything else (a message, the tray, the first window brought back) after the user has gone elsewhere sends
+    // nothing.
+    CHECK(mb_win_fg_intent_after(fired, 0, 1) < 0.0);
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 1000.0, mb_win_fg_intent_after(fired, 0, 1)), 0));
+    // Kept only where nothing was sent and nothing taken (no hotkey chance spent).
+    CHECK(mb_win_fg_intent_after(fired, 0, 0) == fired);
+    // The window in front before a panel, given the foreground back as it hides: kept only where the panel took it,
+    // so a refused panel never gives it to a window the user has since left.
+    {
+      int before_window = 0;
+      CHECK(mb_win_fg_restore_to(1, &before_window) == (void *)&before_window);
+      CHECK(mb_win_fg_restore_to(0, &before_window) == (void *)0);
+      CHECK(mb_win_fg_restore_to(1, (void *)0) == (void *)0);
+    }
+    // The notification area icon chosen by the user (a click, Space / Enter on it) notes the same act; hovering it,
+    // its balloon, its context menu opening, a mouse button's own message do not.
+    CHECK(mb_win_tray_event_is_intent(0x0400u) && mb_win_tray_event_is_intent(0x0401u));
+    CHECK(!mb_win_tray_event_is_intent(0x007Bu) && !mb_win_tray_event_is_intent(0x0406u));
+    CHECK(!mb_win_tray_event_is_intent(0x0402u) && !mb_win_tray_event_is_intent(0x0405u));
+    CHECK(!mb_win_tray_event_is_intent(0x0200u) && !mb_win_tray_event_is_intent(0x0201u) && !mb_win_tray_event_is_intent(0u));
+#ifdef _WIN32
+    CHECK(mb_win_tray_event_is_intent(NIN_SELECT) && mb_win_tray_event_is_intent(NIN_KEYSELECT));
+    CHECK(!mb_win_tray_event_is_intent(NIN_POPUPOPEN) && !mb_win_tray_event_is_intent(NIN_BALLOONSHOW));
+    CHECK(!mb_win_tray_event_is_intent(WM_CONTEXTMENU) && !mb_win_tray_event_is_intent(WM_LBUTTONUP));
+#endif
+    // A click on the icon after a hotkey's chance was spent: a fresh act, recent again, the same rules after it.
+    {
+      double at = mb_win_fg_intent_after(fired, 1, 1);
+      CHECK(!mb_win_fg_intent_recent(fired + 500.0, at));
+      at = fired + 500.0;  // (the icon chosen)
+      CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 520.0, at), 0));
+      CHECK(!mb_win_fg_intent_recent(fired + 500.0 + MB_WIN_FG_INTENT_GRACE_MS + 1.0, at));
+    }
+    // Taken: in front and with the keys, both read back; either alone is not.
+    CHECK(mb_win_fg_took(1, 1));
+    CHECK(!mb_win_fg_took(1, 0));
+    CHECK(!mb_win_fg_took(0, 1));
+  }
+
+  // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".
+  {
+    const unsigned named[] = {0x1B, 0x0D, 0x09, 0x08, 0x2E, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x21, 0x22,
+                              0x70, 0x7B, 0x87, 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C};
+    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++) CHECK(mb_win_trace_vk_named(named[i]));
+    // Letters, digits, Space, the number pad's digits and point, punctuation, an input method's VK_PROCESSKEY (229),
+    // a packet's VK_PACKET, F-keys past F24, anything unknown: not named.
+    const unsigned typed[] = {'A', 'Z', '0', '9', 0x20, 0x60, 0x69, 0x6E, 0x6A, 0xBA, 0xC0, 0xDE, 0xE5, 0xE7, 0x88,
+                              0x5D, 0x2D, 0x00, 0xFF};
+    for (size_t i = 0; i < sizeof typed / sizeof typed[0]; i++) CHECK(!mb_win_trace_vk_named(typed[i]));
+#ifdef _WIN32
+    CHECK(mb_win_trace_vk_named(VK_ESCAPE) && mb_win_trace_vk_named(VK_F24) && mb_win_trace_vk_named(VK_RWIN));
+    CHECK(!mb_win_trace_vk_named(VK_PROCESSKEY) && !mb_win_trace_vk_named(VK_NUMPAD5) && !mb_win_trace_vk_named(VK_DECIMAL));
+#endif
+    // The app's key codes of those keys (Escape 17 among them), and none of a character's or Ctrl+A/C/X's.
+    CHECK(mb_win_trace_code_named(17) && mb_win_trace_code_named(7) && mb_win_trace_code_named(1));
+    CHECK(mb_win_trace_code_named(42) && mb_win_trace_code_named(53) && mb_win_trace_code_named(15));
+    CHECK(!mb_win_trace_code_named(0) && !mb_win_trace_code_named(12) && !mb_win_trace_code_named(14));
+    CHECK(!mb_win_trace_code_named(54) && !mb_win_trace_code_named(1000 + 'a') && !mb_win_trace_code_named(1032));
   }
 
   if (failed) return 1;

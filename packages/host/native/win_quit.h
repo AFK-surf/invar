@@ -4,7 +4,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <wchar.h>
 
 typedef struct {
   int embed_mode;
@@ -54,6 +57,62 @@ static inline int mb_win_quit_run(volatile long *quitting_flag, int32_t code, co
   if (hooks->flush_stdio) hooks->flush_stdio();
   if (hooks->terminate_process) hooks->terminate_process(exit_code);
   return 1;
+}
+
+// Command line `cmd` with its argument number `drop` (as CommandLineToArgvW numbers them: 0 the program, which is never
+// dropped) left out, with the blanks before it, into `out` (`cap` characters, its terminator too); the rest of it as it
+// was, character for character (0 or past the last: all of it). Its length, or (size_t)-1 where `out` is too small.
+// Where an argument ends is as CommandLineToArgvW has it: the program's at the first blank, or its closing quote; each
+// one after at a blank outside quotes, a quote counted where an even number of backslashes is before it (none
+// included), and two quotes inside quotes one quote.
+static inline size_t mb_win_cmdline_drop(const wchar_t *cmd, int drop, wchar_t *out, size_t cap) {
+  size_t n = cmd ? wcslen(cmd) : 0, i = 0, from = n, to = n;
+  int k = 0;
+  if (n && cmd[0] == L'"') {
+    for (i = 1; i < n && cmd[i] != L'"'; i++) {
+    }
+    if (i < n) i++;
+  }
+  while (i < n && cmd[i] != L' ' && cmd[i] != L'\t') i++;
+  while (i < n) {
+    size_t blank = i;
+    while (i < n && (cmd[i] == L' ' || cmd[i] == L'\t')) i++;
+    if (i >= n) break;
+    int quoted = 0;
+    k++;
+    while (i < n) {
+      if (cmd[i] == L'\\') {
+        size_t b = 0;
+        while (i < n && cmd[i] == L'\\') b++, i++;
+        if (i < n && cmd[i] == L'"') {
+          if (b % 2 == 0) {
+            if (quoted && i + 1 < n && cmd[i + 1] == L'"') i++;
+            else quoted = !quoted;
+          }
+          i++;
+        }
+        continue;
+      }
+      if (cmd[i] == L'"') {
+        if (quoted && i + 1 < n && cmd[i + 1] == L'"') i++;
+        else quoted = !quoted;
+        i++;
+        continue;
+      }
+      if (!quoted && (cmd[i] == L' ' || cmd[i] == L'\t')) break;
+      i++;
+    }
+    if (k == drop) {
+      from = blank;
+      to = i;
+    }
+  }
+  size_t len = from + (n - to);
+  if (!out || len + 1 > cap) return (size_t)-1;
+  if (from) memcpy(out, cmd, from * sizeof(wchar_t));
+  if (n > to) memcpy(out + from, cmd + to, (n - to) * sizeof(wchar_t));
+  out[len] = 0;
+  return len;
 }
 
 #endif

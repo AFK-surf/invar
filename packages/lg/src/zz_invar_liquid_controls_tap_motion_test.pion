@@ -563,6 +563,10 @@ test "lg_slider_finger_takes_hold_only_on_its_thumb_like_ios" {
   )
   t.run_for(springs_out)
   let r = require_drawn(t, "Brightness", view::Role::Slider)
+  // (its frame stays the pointer's 36pt under a finger, though a finger's room is 44pt: the frame takes no press there,
+  // only the thumb's reach does, so it never reaches over what lies above or below it)
+  debug_assert(ui::room_least() == 44.0, "a finger's room on a phone is 44pt (\{ui::room_least()})")
+  debug_assert(r.h == ctrl_slider_frame_h, "the slider's frame stays \{ctrl_slider_frame_h}pt under a finger (\{r.h})")
   let cy = r.y + r.h / 2.0
   // (the thumb's middle at the value 50)
   let cx = r.x + slider_thumb_x_for(r.w, slider_thumb_w, 0.5, false) + slider_thumb_w / 2.0
@@ -630,7 +634,8 @@ test "lg_slider_finger_takes_hold_only_on_its_thumb_like_ios" {
   for dy in [-15.0, 15.0, -12.0, 12.0] {
     debug_assert(holds(0.0, dy), "a finger \{dy}pt above or below the thumb's middle must take hold")
   }
-  for dy in [-16.0, 16.0] {
+  // (nor the frame's own edges, beyond the reach)
+  for dy in [-16.0, 16.0, -17.5, 17.5] {
     debug_assert(!holds(0.0, dy), "a finger \{dy}pt above or below the thumb's middle must not take hold")
   }
   // 4. Once held it follows the finger, moved far off it upwards too.

@@ -76,6 +76,7 @@ pub struct Host {
   pub mut frame_hidden : Option[() -> Bool]
   pub mut frame_unpresented : Option[() -> Bool]
   pub mut ime_owed : Option[(Int, Bool) -> Unit]
+  pub mut relaunch : Option[() -> Bool]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
@@ -426,6 +427,7 @@ pub fn Host::noop() -> Host {
     frame_hidden: Option::None,
     frame_unpresented: Option::None,
     ime_owed: Option::None,
+    relaunch: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
     shape: fn(_, _, _, _, _) { 0 },
@@ -822,6 +824,14 @@ pub fn Host::ime_owed(self : Host, wid : Int, owed : Bool) -> Unit {
 }
 
 ///|
+pub fn Host::relaunch(self : Host) -> Bool {
+  match self.relaunch {
+    Some(f) => f()
+    Option::None => false
+  }
+}
+
+///|
 pub fn Host::words_spaced(self : Host) -> Int {
   match self.words_spaced {
     Some(f) => f()
@@ -1087,6 +1097,23 @@ pub fn window_act(what : Int) -> Unit {
 }
 
 ///|
+/// The app run again: this process quits as it does when it is quit (its windows, its icon, its logs as ever), and the
+/// same program starts once it has gone, with the same environment and command line but for the link it was started
+/// with (that link is not opened a second time). True where that is under way: this process quits after what the app
+/// is doing now (the handler or frame it asked in), and the new one runs none of the app's code and takes nothing of
+/// the app's until this one is gone: no two processes ever run the app's code at once. (On Windows the new process
+/// waits itself, before the app's main, so for that while (up to 5 s) the process table has two of the program: see
+/// DESKTOP.md.) False where it is not: nothing is done then, and the app goes on
+/// (a phone's or the web's, an app embedded in another program's, a window of the app's own opened beside the first
+/// (window_open: the first's to ask), one quitting or already asked, on Windows one whose window is not made yet, or
+/// the new process could not be started). An
+/// update already downloaded takes effect as it would at any quit: the program run again is the one that is there
+/// then.
+pub fn relaunch() -> Bool {
+  current.v.relaunch()
+}
+
+///|
 /// Whether the window is maximized now (Windows: what its maximize button brings back as it was). False where there
 /// is no such window.
 pub fn window_zoomed() -> Bool {
@@ -1150,7 +1177,8 @@ pub fn window_open_id(what : String) -> Int {
 
 ///|
 /// Window `wid` of this run (window_open_id) out of the Dock where it was minimized and to the front: whether it is
-/// still open.
+/// still open (Windows: whether it ended up the foreground window with the keys, the system's foreground lock past
+/// only within 2 s of a global hotkey or a click on the tray icon, DESKTOP.md).
 pub fn window_front_id(wid : Int) -> Bool {
   (current.v.window_front_id)(wid)
 }
@@ -3264,6 +3292,11 @@ pub fn set_auto_launch(enabled : Bool) -> Bool {
 /// double-tap token such as `"DoubleCmdOrCtrl"`, `"DoubleMeta"`, `"DoubleShift"`, `"DoubleControl"`,
 /// `"DoubleAlt"`) under `id`.
 /// Triggered hotkeys arrive as host posts on channel `"mbui.hotkey"` with `{"id":"<id>"}`.
+/// Call it on the app's thread (the one that calls `ui::run`) any time after `host::install()`, before the first
+/// window is made too (in `ui::run`'s first tree): a hotkey is the app's, not a window's. Windows returns `false` for a
+/// call from another thread once it can tell (the app's loop started, or the first hotkey set on another thread). Returns whether it is registered: `false` where
+/// the chord is taken by another program, the accelerator is not understood, or the host has none (Linux, iOS,
+/// Android, Web; macOS double-tap tokens without Input Monitoring / Accessibility permission).
 pub fn hotkey_set(id : String, accel : String) -> Bool {
   (current.v.hotkey_set)(id, accel)
 }

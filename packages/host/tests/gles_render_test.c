@@ -25,11 +25,13 @@
 
 #define MB_VIEWS_UNDER 1
 static GLuint test_under_white_tex;
+static GLuint test_pic_tex;
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
 static GLuint mb_layer_gl_tex(int id);
 static GLuint image_tex(int id) {
   if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
+  if (id == 1 && test_pic_tex) return test_pic_tex;
   if (id > MB_VIEW_TEX && id <= MB_LAYER_TEX && view_under(id)) {
     if (!test_under_white_tex) {
       static const uint8_t white[4] = {255, 255, 255, 255};
@@ -6541,10 +6543,230 @@ int main(void) {
     if (failed == f0) printf("gles_render: nav_exit_slide_profile ok (%.0f ms)\n", now_ms() - profile_t0);
   }
 
+  // glass_overlay_damage_parity: partial-frame vs cold-start whole-frame pixel parity on GLES3 (llvmpipe)
+  // across warm hit, cold cache, eviction-pressure mixed miss+hit, and shared frosted glass with middle image/lens/layer.
+  {
+    int f0 = failed;
+    double t0 = now_ms();
+    const double W = 320.0, H = 230.0, SC = 2.0;
+    const int PW = (int)(W * SC + 0.5), PH = (int)(H * SC + 0.5);
+    const size_t nbytes = (size_t)PW * (size_t)PH * 4u;
+    int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen, save_vhp = vhp, save_vy0 = vy0;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    GLuint own_tex = 0, own_fb = 0;
+    glGenTextures(1, &own_tex);
+    glBindTexture(GL_TEXTURE_2D, own_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, PW, PH);
+    glGenFramebuffers(1, &own_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    if (!test_pic_tex) {
+      static const uint8_t pic_px[4 * 4] = {
+        40, 180, 90, 255,  220, 110, 40, 255,
+        220, 110, 40, 255, 40, 180, 90, 255,
+      };
+      glGenTextures(1, &test_pic_tex);
+      glBindTexture(GL_TEXTURE_2D, test_pic_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic_px);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    }
+    fb_w = PW; fb_h = PH; cur_w = W; cur_h = H; cur_scale = SC;
+    vhp = PH; vy0 = 0; offscreen = 1; target_fb = own_fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+    current_draw_fb = own_fb;
+
+    // Build the 320x230 @2x scene matching the Metal overlay damage test.
+    float sc[48 * MB_INST];
+    int sn = 0;
+    rect_at(sc + sn * MB_INST, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0, W, H);
+    sn++;
+    for (int i = 0; i < 24; i++) {
+      double yy = 8.0 + i * 34.0;
+      if (yy > H + 40.0 || yy < -40.0) continue;
+      int me = (i % 3 == 0);
+      double bw = 90.0 + (i * 41) % (int)(W * 0.5);
+      float *d = sc + sn * MB_INST;
+      rect_at(d, me ? W - bw - 10.0 : 10.0, yy, bw, 26.0, 0,
+              me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0, W, H);
+      d[4] = d[36] = d[37] = d[38] = d[39] = 12.0f;
+      sn++;
+    }
+    // Progressive frosted band (-31)
+    float *band = sc + sn * MB_INST;
+    rect_at(band, 0, 158, W, 60, 5, 0.9, 0.9, 0.95, -31, W, H);
+    band[4] = band[36] = band[37] = band[38] = band[39] = 10.0f;
+    band[6] = 1.0f; band[7] = 5.0f; band[11] = 0.35f; band[15] = 1.0f;
+    band[22] = -1.0f; band[52] = 158.0f; band[53] = 60.0f;
+    sn++;
+    // Liquid glass capsule (-32)
+    float *cap = sc + sn * MB_INST;
+    rect_at(cap, 55, 145, 190, 40, 6, 1.0, 1.0, 1.0, -32, W, H);
+    cap[4] = cap[36] = cap[37] = cap[38] = cap[39] = 20.0f;
+    cap[6] = 1.0f; cap[7] = 3.0f; cap[11] = 0.404f; cap[14] = -1.0f; cap[15] = 1.0f; cap[21] = 4.0f;
+    sn++;
+    // Cursor drawn strictly above both glasses
+    float *cursor = sc + sn * MB_INST;
+    rect_at(cursor, 90, 154, 2, 18, 0, 0.06, 0.18, 0.92, 0, W, H);
+    sn++;
+
+    for (int mode = 0; mode < 3; mode++) {
+      glass_forget();
+      gl_adaptive_reset();
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(sc, sn, 0.96, 0.96, 0.96);
+      glFinish();
+      if (mode == 1) glass_forget();
+      if (mode == 2) {
+        // Force eviction pressure: earlier group (-31) misses while later group (-32) hits as the oldest slot.
+        for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+          if (slots[i].tid == -31) slots[i].valid = 0;
+          slots[i].used = slots[i].tid == -32 ? 0 : slots_clock + 1;
+        }
+      }
+      cursor[8] = 1.0f - cursor[8];
+      int b0 = blurs_made;
+      cut[0] = cut[1] = cut[2] = cut[3] = 0;
+      gl_dirty_add(88, 152, 6, 22);
+      gl_present(sc, sn, 0.96, 0.96, 0.96);
+      glFinish();
+      int blurred = blurs_made - b0;
+      int sc_w = cut[2], sc_h = cut[3];
+      unsigned char *part_px = pixels_of_fb(own_fb);
+
+      glass_forget();
+      gl_adaptive_reset();
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(sc, sn, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *cold_px = pixels_of_fb(own_fb);
+
+      int diff_px = 0;
+      for (int p = 0; p < PW * PH; p++) {
+        if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
+      }
+      printf("gles glass overlay %s: scissor %dx%d, blurs %d, pixels different %d/%d\n",
+             mode == 0 ? "hit" : mode == 1 ? "cold" : "mixed", sc_w, sc_h, blurred, diff_px, PW * PH);
+      CHECK(blurred == (mode == 0 ? 0 : mode == 1 ? 2 : 1));
+      CHECK(mode == 0 ? (sc_w == 14 && sc_h == 46) : sc_w == PW);
+      CHECK(diff_px == 0);
+      free(part_px);
+      free(cold_px);
+    }
+
+    // Shared frosted glass (-1) with middle kind-4 picture vs kind-8 lens vs kind-14/15 blur layer.
+    const int kinds[3] = {4, 8, 14};
+    for (int ki = 0; ki < 3; ki++) {
+      int k = kinds[ki];
+      float sh[48 * MB_INST];
+      int n = 0;
+      rect_at(sh + n * MB_INST, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0, W, H);
+      n++;
+      for (int i = 0; i < 24; i++) {
+        double yy = 8.0 + i * 34.0;
+        if (yy > H + 40.0 || yy < -40.0) continue;
+        int me = (i % 3 == 0);
+        double bw = 90.0 + (i * 41) % (int)(W * 0.5);
+        float *d = sh + n * MB_INST;
+        rect_at(d, me ? W - bw - 10.0 : 10.0, yy, bw, 26.0, 0,
+                me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0, W, H);
+        d[4] = d[36] = d[37] = d[38] = d[39] = 12.0f;
+        n++;
+      }
+      float *g1 = sh + n * MB_INST;
+      rect_at(g1, 55, 145, 190, 40, 5, 0.9, 0.9, 0.95, -1, W, H);
+      g1[4] = g1[36] = g1[37] = g1[38] = g1[39] = 10.0f;
+      g1[6] = 1.0f; g1[7] = 3.0f; g1[11] = 0.35f; g1[15] = 1.0f;
+      n++;
+      float *mid = sh + n * MB_INST;
+      rect_at(mid, 50, 50, 2, 2, k, 1.0, 1.0, 1.0, k == 4 ? 1 : 0, W, H);
+      if (k == 4) {
+        mid[12] = 0.0f; mid[13] = 0.0f; mid[14] = 1.0f; mid[15] = 1.0f;
+        n++;
+      } else if (k == 8) {
+        mid[12] = 1.0f;
+        n++;
+        rect_at(sh + n * MB_INST, 50, 50, 2, 2, 0, 1.0, 1.0, 1.0, 0, W, H);
+        n++;
+      } else {
+        mid[6] = 1.0f;
+        n++;
+        rect_at(sh + n * MB_INST, 50, 50, 2, 2, 15, 1.0, 1.0, 1.0, 0, W, H);
+        n++;
+      }
+      float *cur = sh + n * MB_INST;
+      rect_at(cur, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0, W, H);
+      n++;
+      float *g2 = sh + n * MB_INST;
+      rect_at(g2, 90, 155, 80, 20, 5, 0.9, 0.9, 0.95, -1, W, H);
+      g2[4] = g2[36] = g2[37] = g2[38] = g2[39] = 10.0f;
+      g2[6] = 1.0f; g2[7] = 3.0f; g2[11] = 0.35f; g2[15] = 1.0f;
+      n++;
+
+      glass_forget();
+      gl_adaptive_reset();
+      canvas_lost();
+      int b0 = blurs_made;
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(sh, n, 0.96, 0.96, 0.96);
+      glFinish();
+      int warm_blurs = blurs_made - b0;
+
+      cur[8] = 0.95f;
+      int b1 = blurs_made;
+      cut[0] = cut[1] = cut[2] = cut[3] = 0;
+      gl_dirty_add(88, 152, 6, 22);
+      gl_present(sh, n, 0.96, 0.96, 0.96);
+      glFinish();
+      int part_blurs = blurs_made - b1;
+      int sc_w = cut[2], sc_h = cut[3];
+      unsigned char *part_px = pixels_of_fb(own_fb);
+
+      glass_forget();
+      gl_adaptive_reset();
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(sh, n, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *cold_px = pixels_of_fb(own_fb);
+
+      int diff_px = 0;
+      for (int p = 0; p < PW * PH; p++) {
+        if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
+      }
+      printf("gles shared glass, kind %d: warm blurs %d, partial scissor %dx%d, new blurs %d, pixels different %d/%d\n",
+             k, warm_blurs, sc_w, sc_h, part_blurs, diff_px, PW * PH);
+      CHECK(warm_blurs == (k == 4 ? 1 : 2));
+      CHECK(part_blurs == (k == 4 ? 0 : 1));
+      CHECK(k == 4 ? (sc_w == 14 && sc_h == 46) : (sc_w == 210 && sc_h == 90));
+      CHECK(diff_px == 0);
+      free(part_px);
+      free(cold_px);
+    }
+
+    (void)nbytes;
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glass_free();
+    mb_render_trim();
+    glDeleteFramebuffers(1, &own_fb);
+    glDeleteTextures(1, &own_tex);
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc;
+    vhp = save_vhp; vy0 = save_vy0; target_fb = save_target; offscreen = save_off;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    current_draw_fb = test_fb;
+    if (failed == f0) printf("gles_render: glass_overlay_damage_parity ok (%.0f ms)\n", now_ms() - t0);
+  }
+
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);
   if (test_under_white_tex) glDeleteTextures(1, &test_under_white_tex);
+  if (test_pic_tex) glDeleteTextures(1, &test_pic_tex);
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglDestroyContext(dpy, ctx);
   eglTerminate(dpy);

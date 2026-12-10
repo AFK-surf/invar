@@ -737,14 +737,16 @@ static ULONGLONG put_away_at;  // GetTickCount64's as the window was closed (0: 
 static ULONGLONG asleep_at;    // as the PC went to sleep (0: awake)
 
 static int first_hidden_bare;  // a bare run's first hidden as it closed while another was open (put_away)
+static int win_brought_took;   // whether the last bring_back left the first window in front with the keys
 static void bring_back(void) {
+  win_brought_took = 0;
   if (!hwnd) return;
   if (put_away_at || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
     fprintf(stdout, "win: brought back\n");
     fflush(stdout);
   }
   ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(hwnd);
+  win_brought_took = win_take_foreground(hwnd);
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   tray_hidden = 0;
@@ -935,6 +937,35 @@ static void life_logs(void) {
 
 static int life_started;
 
+// Started by a run of the app's that is quitting to be run again (@hostapi.relaunch, relaunch below): MBUI_RELAUNCH_WAIT
+// its process, as a handle it handed this one alone (life_begin, first). Waited for before anything of the app's is taken (its
+// single-instance mutex, its tray icon, its hot keys, its files), so this run never finds it still holding them:
+// the handle is signalled once that process is gone and all it held let go. Up to 5 s: the one quitting ends itself
+// 2 s after it begins to (win_quit.h's failsafe), and its window's thread may take a moment to come to its quit; past
+// that this run goes on as any start does: a single-instance app's hands what it was started with to the one still
+// there and ends (life_single: never two running the app's code; the one there may be quitting), one that is not
+// single-instance runs beside it. While it waits this process is in the process table beside the one it waits for,
+// running none of the app's code (DESKTOP.md). The variable is anyone's to set: what it names is waited for only
+// where it is a process's handle, not this one's.
+static void relaunch_wait(void) {
+  WCHAR v[40];
+  DWORD n = GetEnvironmentVariableW(L"MBUI_RELAUNCH_WAIT", v, 40);
+  if (!n || n >= 40) return;
+  SetEnvironmentVariableW(L"MBUI_RELAUNCH_WAIT", NULL);
+  HANDLE h = (HANDLE)(uintptr_t)wcstoull(v, NULL, 16);
+  DWORD pid = h ? GetProcessId(h) : 0;
+  if (!pid || pid == GetCurrentProcessId()) {
+    fprintf(stdout, "win: relaunch: no process to wait for (%ls)\n", v);
+    fflush(stdout);
+    return;
+  }
+  DWORD w = WaitForSingleObject(h, 5000);
+  CloseHandle(h);
+  fprintf(stdout, "win: relaunch: the run before (%lu) %s\n", (unsigned long)pid,
+          w == WAIT_OBJECT_0 ? "gone" : "still there after 5 s: going on");
+  fflush(stdout);
+}
+
 static void life_ensure_started(void) {
   if (life_started) return;
   life_started = 1;
@@ -963,6 +994,10 @@ static void __cdecl life_begin(void) {
   // doing so under DllMain's loader lock can deadlock or fastfail, and must
   // never ExitProcess or overwrite the host's AppUserModelID.
   if (win_is_embedded_dll()) return;
+  // (before anything of the app's runs, deferred single-instance or not: its main's workers too would meet the run
+  // before still there. A C runtime initializer of the program's own, run by mainCRTStartup after the loader is done,
+  // not under its lock as a DLL's DllMain is (a DLL returned above): waiting here, up to 5 s, holds nothing else.)
+  relaunch_wait();
   life_console();
   if (!single_instance_deferred()) life_ensure_started();
 }
@@ -1289,6 +1324,135 @@ static void quit(void) {
   win_quit_clean(0);
 }
 
+// The app run again (@hostapi.relaunch: window op 14), on the window's thread. What it does as relaunch_argv.h's
+// mb_relaunch_plan says for this run (embedded or a DLL in another program, a window beside the first, quitting
+// (win_quitting_flag), asked already, an update's installer started to run the app again (update_runs_again), its
+// program's path had, its window there). The new process started now with this one's program, environment and command
+// line but for the link it was started with (started_with: that one alone, the first argument of the app's schemes,
+// left out; any other kept as it is), handed this process (its handle and its standard handles the only ones it
+// inherits, nothing else of this one's held past it) to wait for before it takes anything of the app's (relaunch_wait,
+// the handle's number in its environment block alone: this process's own environment never written, so nothing it
+// starts meanwhile takes it); then this one quits as an update's installer has it quit (WM_MB_QUIT: whatever its
+// windows' close does, put away to the tray or not). 1: under way (or the installer does it); 0: nothing done.
+static volatile LONG relaunch_asked;
+static int update_runs_again(void);  // win_update.h: an installer started to run the app again as this one quits
+static int relaunch(void) {
+  WCHAR exe[MAX_PATH * 2];
+  DWORD en = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+  int plan = mb_relaunch_plan(embed_mode || win_is_embedded_dll(), window_run(),
+                              InterlockedCompareExchange(&win_quitting_flag, 0, 0) != 0,
+                              InterlockedCompareExchange(&relaunch_asked, 0, 0) != 0, update_runs_again(),
+                              en && en < MAX_PATH * 2 && hwnd);
+  if (plan == MB_RELAUNCH_BY_UPDATE) InterlockedExchange(&relaunch_asked, 1);
+  if (plan != MB_RELAUNCH_SPAWN) return plan == MB_RELAUNCH_BY_UPDATE;
+  // (the link's place among the arguments, as started_with found it: the first of the app's schemes)
+  int drop = 0, argc = 0;
+  WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  for (int i = 1; argv && i < argc && !drop; i++)
+    if (app_link(argv[i])) drop = i;
+  if (argv) LocalFree(argv);
+  const WCHAR *line = GetCommandLineW();
+  size_t cap = wcslen(line) + 1;
+  WCHAR *cmd = (WCHAR *)malloc(cap * sizeof(WCHAR));
+  if (!cmd || mb_win_cmdline_drop(line, drop, cmd, cap) == (size_t)-1) {
+    free(cmd);
+    return 0;
+  }
+  HANDLE self = NULL;
+  if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &self,
+                       SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, TRUE, 0)) {
+    free(cmd);
+    return 0;
+  }
+  // (this one's environment, with the handle's number said in it for that process alone)
+  WCHAR *envs = GetEnvironmentStringsW();
+  size_t have = 0;
+  for (const WCHAR *e = envs; e && *e; e += wcslen(e) + 1) have += wcslen(e) + 1;
+  WCHAR *block = envs ? (WCHAR *)calloc(have + 64, sizeof(WCHAR)) : NULL;
+  if (block) {
+    WCHAR *at = block;
+    for (const WCHAR *e = envs; *e; e += wcslen(e) + 1) {
+      if (!_wcsnicmp(e, L"MBUI_RELAUNCH_WAIT=", 19)) continue;
+      size_t len = wcslen(e);
+      memcpy(at, e, (len + 1) * sizeof(WCHAR));
+      at += len + 1;
+    }
+    at += _snwprintf(at, 60, L"MBUI_RELAUNCH_WAIT=%llx", (unsigned long long)(uintptr_t)self) + 1;
+    *at = 0;
+  }
+  if (envs) FreeEnvironmentStringsW(envs);
+  // (and its standard handles where it has them, as the Mac's and Linux's new process has them: what it writes goes
+  // where this one's went; made inheritable for it alone, as they were again after)
+  HANDLE inherit[4] = {self, NULL, NULL, NULL}, std3[3];
+  DWORD was_flags[3] = {0, 0, 0};
+  int marked[3] = {0, 0, 0}, hn = 1;
+  std3[0] = GetStdHandle(STD_INPUT_HANDLE), std3[1] = GetStdHandle(STD_OUTPUT_HANDLE),
+  std3[2] = GetStdHandle(STD_ERROR_HANDLE);
+  for (int i = 0; i < 3; i++) {
+    HANDLE h = std3[i];
+    int seen = 0;
+    for (int j = 0; j < hn; j++) seen |= inherit[j] == h;
+    if (!h || h == INVALID_HANDLE_VALUE) {
+      std3[i] = NULL;
+      continue;
+    }
+    if (seen) continue;
+    if (GetHandleInformation(h, &was_flags[i]) && SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+      marked[i] = 1;
+      inherit[hn++] = h;
+    } else {
+      std3[i] = NULL;
+    }
+  }
+  SIZE_T an = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &an);
+  LPPROC_THREAD_ATTRIBUTE_LIST al = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(an);
+  int listed = block && al && InitializeProcThreadAttributeList(al, 1, 0, &an);
+  if (listed &&
+      !UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, hn * sizeof(HANDLE), NULL, NULL)) {
+    DeleteProcThreadAttributeList(al);
+    listed = 0;
+  }
+  BOOL ok = FALSE;
+  DWORD err = 0;
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  if (listed) {
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof si);
+    si.StartupInfo.cb = sizeof si;
+    si.lpAttributeList = al;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = std3[0];
+    si.StartupInfo.hStdOutput = std3[1];
+    si.StartupInfo.hStdError = std3[2];
+    ok = CreateProcessW(exe, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block,
+                        NULL, &si.StartupInfo, &pi);
+    err = ok ? 0 : GetLastError();
+    DeleteProcThreadAttributeList(al);
+  } else {
+    err = GetLastError();
+  }
+  for (int i = 0; i < 3; i++)
+    if (marked[i]) SetHandleInformation(std3[i], HANDLE_FLAG_INHERIT, was_flags[i] & HANDLE_FLAG_INHERIT);
+  free(al);
+  free(block);
+  CloseHandle(self);
+  free(cmd);
+  if (!ok) {
+    fprintf(stdout, "win: relaunch: not started (%lu)\n", (unsigned long)err);
+    fflush(stdout);
+    return 0;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  InterlockedExchange(&relaunch_asked, 1);
+  fprintf(stdout, "win: relaunch: %lu started, this one quits\n", (unsigned long)pi.dwProcessId);
+  fflush(stdout);
+  PostMessageW(hwnd, WM_MB_QUIT, 0, 0);
+  return 1;
+}
+
 // `in`'s words with {app} the app's name, as UTF-16
 static WCHAR *tray_words(const char *in) {
   int n = MultiByteToWideChar(CP_UTF8, 0, in, -1, NULL, 0);
@@ -1370,6 +1534,9 @@ static void tray_chose(int i) {
 
 // what the icon says: clicked (or chosen by the keyboard), the window back; its menu asked for, the app's
 static void tray_said(WPARAM wp, LPARAM lp) {
+  // (the icon chosen by the user: what it brings up may take the foreground for a moment, as a hotkey's, win_fg_take.h;
+  // whether the shell handed the right or not, the plain try first)
+  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_at = mb_now_ms();
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
@@ -1596,6 +1763,8 @@ static int win_hotkey_next_id = 0x4D00;
 static SRWLOCK win_dt_lock = SRWLOCK_INIT;
 static mb_dt_slot win_dt_slots[MB_WIN_HOTKEY_MAX];
 static mb_dt_win_tracker win_dt_tr;
+static HWND hk_hwnd;      // the app's hotkeys' window (hk_window)
+static DWORD win_loop_tid;  // the thread whose loop runs the app (mb_host_run, mb_embed_start): 0 till it starts
 static HWND win_dt_hwnd;
 static HANDLE win_dt_thread;
 static DWORD win_dt_thread_id;
@@ -1718,7 +1887,7 @@ static int win_dt_hooks_ensure(void) {
   if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   if (win_dt_thread) {
     AcquireSRWLockExclusive(&win_dt_lock);
-    win_dt_hwnd = hwnd;
+    win_dt_hwnd = hk_hwnd;
     ReleaseSRWLockExclusive(&win_dt_lock);
     return 1;
   }
@@ -1726,7 +1895,7 @@ static int win_dt_hooks_ensure(void) {
   if (!win_dt_ready_evt) return 0;
   win_dt_init_ok = 0;
   AcquireSRWLockExclusive(&win_dt_lock);
-  win_dt_hwnd = hwnd;
+  win_dt_hwnd = hk_hwnd;
   ReleaseSRWLockExclusive(&win_dt_lock);
   win_dt_thread = CreateThread(NULL, 0, win_dt_thread_proc, NULL, 0, &win_dt_thread_id);
   if (!win_dt_thread) {
@@ -1743,7 +1912,7 @@ static int win_dt_hooks_ensure(void) {
 static void hotkeys_clear_all(void) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used) {
-      if (hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hk_hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hk_hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
     }
@@ -1754,6 +1923,8 @@ static void hotkeys_clear_all(void) {
 static void hotkey_fired(int num_id) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].num_id == num_id && win_hotkeys[i].id) {
+      // (the user's own hotkey, either kind: what it brings up may take the foreground for a moment, win_fg_take.h)
+      win_intent_at = mb_now_ms();
       WCHAR w[256];
       int n = MultiByteToWideChar(CP_UTF8, 0, win_hotkeys[i].id, -1, w, 256);
       if (n <= 1) return;
@@ -1767,6 +1938,44 @@ static void hotkey_fired(int num_id) {
   }
 }
 
+// The window the hotkeys are the app's by (RegisterHotKey's, and the double-tap hook's WM_MB_DT_FIRE): a message-only
+// window of the thread that sets them, the one whose loop runs the app (ui::run builds its first tree there, before
+// the first window is made). The app's, not a window's: made as the first hotkey is set, before or after the first
+// window, kept for the run. Its messages come through every loop of the thread, a window being moved or sized too
+// (DispatchMessage of the system's own loops), never a thread message such a loop would drop. (hk_hwnd: above)
+static LRESULT CALLBACK hk_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_HOTKEY || msg == WM_MB_DT_FIRE) {
+    hotkey_fired((int)wp);
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+static void hotkeys_clear_all(void);
+// 0 where called on a thread whose messages nobody pumps, as far as can be told: once the app's loop has started, any
+// thread but its; once the window is made, any thread but its maker's (the hotkey would be registered and never come).
+// Before both, which thread will run the loop is not known yet: "on the app's thread" is the caller's to keep.
+static int hk_window(void) {
+  DWORD me = GetCurrentThreadId();
+  if (win_loop_tid && me != win_loop_tid) return 0;
+  if (hk_hwnd) return GetWindowThreadProcessId(hk_hwnd, NULL) == me;
+  WNDCLASSEXW wc;
+  memset(&wc, 0, sizeof wc);
+  wc.cbSize = sizeof wc;
+  wc.lpfnWndProc = hk_wndproc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"InvarHotkeys";
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
+  hk_hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+  if (!hk_hwnd) return 0;
+  // (an app's own run: cleared at exit as at its quit, win_quit_clean. Not in a DLL embedded in another program:
+  // there the CRT runs atexit under the loader lock, and win_dt_hooks_stop would wait out its 500 ms for a hook
+  // thread that needs that lock to end. There, as before this window, nothing of the host's clears them (an
+  // embedded run has no quit of its own, mb_win_quit_run): the app's hotkey_clear does, or the end of the process,
+  // which takes the hotkeys, this window and the hook thread with it)
+  if (!win_is_embedded_dll()) atexit(hotkeys_clear_all);
+  return 1;
+}
+
 static char *mb_win_utf8_from_mbt(moonbit_string_t s) {
   int n = Moonbit_array_length(s);
   int u = WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)s, n, NULL, 0, NULL, NULL);
@@ -1778,7 +1987,8 @@ static char *mb_win_utf8_from_mbt(moonbit_string_t s) {
 }
 
 int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
-  if (!hwnd) return 0;
+  // (any time on the app's thread, its first window made or not: hk_window)
+  if (!hk_window()) return 0;
   char *id_c = mb_win_utf8_from_mbt(id_s);
   char *accel_c = mb_win_utf8_from_mbt(accel_s);
   if (!id_c || !accel_c || !*id_c || !*accel_c) {
@@ -1813,7 +2023,7 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
       return 0;
     }
     if (existing >= 0) {
-      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hk_hwnd, win_hotkeys[slot].num_id);
       free(win_hotkeys[slot].id);
       memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
     }
@@ -1847,13 +2057,13 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
   }
   int num_id = win_hotkey_next_id++;
   if (win_hotkey_next_id >= 0xBFFF) win_hotkey_next_id = 0x4D00;
-  if (!RegisterHotKey(hwnd, num_id, mods, (UINT)vk)) {
+  if (!RegisterHotKey(hk_hwnd, num_id, mods, (UINT)vk)) {
     free(id_c);
     return 0;
   }
   int was_dt = (existing >= 0 && win_hotkeys[slot].is_double_tap);
   if (existing >= 0) {
-    if (!was_dt) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+    if (!was_dt) UnregisterHotKey(hk_hwnd, win_hotkeys[slot].num_id);
     free(win_hotkeys[slot].id);
     memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
   }
@@ -1881,7 +2091,7 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].id && strcmp(win_hotkeys[i].id, id_c) == 0) {
       was_dt = win_hotkeys[i].is_double_tap;
-      if (hwnd && !was_dt) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hk_hwnd && !was_dt) UnregisterHotKey(hk_hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
       if (was_dt) {
@@ -1906,7 +2116,6 @@ static void life_start(const WCHAR *title) {
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   tray_put();
   atexit(tray_gone);
-  atexit(hotkeys_clear_all);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
   network_look();
@@ -1956,11 +2165,6 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       return 1;
     case WM_MB_TRAY:
       tray_said(wp, lp);
-      *r = 0;
-      return 1;
-    case WM_HOTKEY:
-    case WM_MB_DT_FIRE:
-      hotkey_fired((int)wp);
       *r = 0;
       return 1;
     case WM_MB_NETWORK:

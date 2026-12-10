@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -35,6 +36,9 @@ static void mb_app_wake(void) { wake_calls++; }
 static void schedule(void) { schedule_calls++; }
 static void away_frame_soon(void) {}  // (linux_app.c: the frame built while no window is on the screen)
 static void quit(void) { quit_calls++; }
+static int app_link(const char *s) { return s && !strncmp(s, "myapp:", 6); }
+static int window_run(void) { return 0; }
+static int life_quitting = 0;  // (linux_life.h: quitting)
 
 static char *utf8(moonbit_string_t s) { return g_strdup(s ? (const char *)s : ""); }
 static moonbit_string_t mstr(const char *s) {
@@ -526,6 +530,59 @@ static void test_not_the_feeds_file(const char *tmp) {
   g_free(part), g_free(want), g_free(dir);
 }
 
+// The app run again (relaunch, relaunch_argv.h): its arguments without the link it was started with, and the shell's
+// words that start it once the run before is gone, its end not yet taken by its parent (a zombie) counted gone.
+static void test_relaunch_argv(void) {
+  char *argv[] = {"/app", "--x", "myapp://a", "--y", "myapp://a"};
+  const char *out[6];
+  assert(mb_relaunch_argv(argv, 5, 2, out) == 4);
+  assert(!strcmp(out[0], "/app") && !strcmp(out[1], "--x") && !strcmp(out[2], "--y") && !strcmp(out[3], "myapp://a"));
+  assert(out[4] == NULL);
+  assert(mb_relaunch_argv(argv, 5, 0, out) == 5 && !strcmp(out[2], "myapp://a"));
+  assert(mb_relaunch_argv(argv, 5, 9, out) == 5);
+  assert(mb_relaunch_argv(argv, 1, 0, out) == 1 && out[1] == NULL);
+  char tiny[16];
+  assert(!mb_relaunch_wait_script(tiny, sizeof tiny, 1, 100, 0));
+  // (a process that ends after 300 ms and is not reaped: what starts after it, with its arguments as they were)
+  char *sleeper[] = {"/bin/sleep", "0.3", NULL};
+  GPid pid = 0;
+  assert(g_spawn_async(NULL, sleeper, NULL, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, NULL));
+  char script[512];
+  assert(mb_relaunch_wait_script(script, sizeof script, (long)pid, 100, 0));
+  char *sh[] = {"/bin/sh", "-c", script, "/bin/echo", "a b", "c", NULL};
+  gint64 t0 = g_get_monotonic_time();
+  char *said = NULL;
+  int status = 0;
+  assert(g_spawn_sync(NULL, sh, NULL, G_SPAWN_DEFAULT, NULL, NULL, &said, NULL, &status, NULL));
+  double ms = (double)(g_get_monotonic_time() - t0) / 1000.0;
+  assert(said && !strcmp(said, "a b c\n"));
+  assert(ms >= 250.0 && ms < 3000.0);
+  g_spawn_close_pid(pid);
+  waitpid(pid, NULL, 0);
+  g_free(said);
+  // (none such: at once)
+  assert(mb_relaunch_wait_script(script, sizeof script, 999999999L, 100, 0));
+  t0 = g_get_monotonic_time();
+  assert(g_spawn_sync(NULL, sh, NULL, G_SPAWN_DEFAULT, NULL, NULL, &said, NULL, &status, NULL));
+  assert(said && !strcmp(said, "a b c\n"));
+  assert((g_get_monotonic_time() - t0) / 1000 < 1000);
+  g_free(said);
+  // (relaunch's own choices, the plan's facts as this host has them: none of them spawns here)
+  char *exe_was = own_exe;
+  own_exe = NULL;
+  assert(relaunch() == 0);  // (no program to run)
+  own_exe = exe_was;
+  life_quitting = 1;
+  assert(relaunch() == 0);  // (quitting already)
+  life_quitting = 0;
+  update_applying_now = 1;
+  assert(relaunch() == 1);  // (the slot updater runs it again)
+  assert(relaunch() == 0);  // (asked already: once)
+  update_applying_now = 0;
+  relaunch_asked = 0;
+  printf("relaunch: argv and wait ok (%.0f ms behind a 300 ms run)\n", ms);
+}
+
 int main(void) {
   char tmpl[] = "/tmp/invar_linux_updater_test_XXXXXX";
   char *tmp = mkdtemp(tmpl);
@@ -540,6 +597,7 @@ int main(void) {
   test_bad_build_and_health_commit(tmp);
   test_dlopen_libsoup(tmp);
   test_not_the_feeds_file(tmp);
+  test_relaunch_argv();
 
   char *rm_argv[] = {"rm", "-rf", tmp, NULL};
   g_spawn_sync(NULL, rm_argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);

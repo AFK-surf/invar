@@ -1,0 +1,66 @@
+// Style's order: what one of no box of its own holds (Display's Contents), at any depth and beside one taking no room
+// holding nothing, put in order among the rest.
+
+fn fo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("order_test: " + msg)
+  }
+}
+
+test "order: what one of no box of its own holds in another such is put in order among the rest" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = Node::new()
+  a.style.set_width(Dim::Pt(10.0))
+  let c1 = Node::new()
+  c1.style.display = Display::Contents
+  let c2 = Node::new()
+  c2.style.display = Display::Contents
+  let x = Node::new()
+  x.style.set_width(Dim::Pt(10.0))
+  x.style.set_order(-1)
+  c2.add(x)
+  c1.add(c2)
+  row.add(a)
+  row.add(c1)
+  compute(row, width=100.0, height=20.0)
+  fo_check(x.left == 0.0 && a.left == 10.0, "x (order -1, two deep) first: a \{a.left}, x \{x.left}")
+}
+
+test "order: what one of no box of its own holds beside one taking no room is put in order among the rest" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let g = Node::new()
+  g.style.set_gone_empty(true)
+  let a = Node::new()
+  a.style.set_width(Dim::Pt(10.0))
+  let c1 = Node::new()
+  c1.style.display = Display::Contents
+  let x = Node::new()
+  x.style.set_width(Dim::Pt(10.0))
+  x.style.set_order(-1)
+  c1.add(x)
+  row.add(g)
+  row.add(a)
+  row.add(c1)
+  compute(row, width=100.0, height=20.0)
+  fo_check(x.left == 0.0 && a.left == 10.0, "x (order -1) first: a \{a.left}, x \{x.left}")
+}
+
+test "order: once said, its order back to 0 lays it out as held" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = Node::new()
+  a.style.set_width(Dim::Pt(10.0))
+  let b = Node::new()
+  b.style.set_width(Dim::Pt(10.0))
+  row.add(a)
+  row.add(b)
+  b.style.set_order(-1)
+  compute(row, width=100.0, height=20.0)
+  fo_check(b.left == 0.0 && a.left == 10.0, "b (order -1) first: a \{a.left}, b \{b.left}")
+  b.style.set_order(0)
+  row.set_dirty(true)
+  compute(row, width=100.0, height=20.0)
+  fo_check(a.left == 0.0 && b.left == 10.0, "back to 0: as held: a \{a.left}, b \{b.left}")
+}

@@ -329,7 +329,7 @@ test "keyboard_back_shortcuts_and_navigation_region_semantics" {
     fn(root : view::View) {
       let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
         let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
-        let _ = page.words(view::Live::Is(entry.route), look=view::words_plain)
+        let _ = page.box(fn(w : view::View) { let _ = w.words(view::Live::Is(entry.route), look=view::words_plain) })
         if entry.key == "editor" {
           let _ = ui::field(page, fld, placeholder="Type", max_lines=1, label="EditorField")
         }
