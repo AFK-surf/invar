@@ -1,0 +1,141 @@
+/// A held liquid-glass droplet's shadow as iOS 27 casts it: only the refracting bezel ring darkens what is under it,
+/// lowered and blurred, so a light band hugs the droplet's foot, a dark arc sits below it and its middle lets light
+/// through. Drawn as the black edge of a clear, blurred capsule (no shader of its own), fitted per control to the
+/// native one.
+pub struct DropletRing {
+  /// The ring's width (pt), drawn inside the capsule's outline.
+  width : Double
+  /// Its blur sigma (pt).
+  blur : Double
+  /// How far below the droplet it lies (pt).
+  dy : Double
+  /// How far out of the droplet's outline the ring's capsule reaches (pt; negative: in).
+  spread : Double
+  /// Its black's strength over light and over dark ground.
+  alpha : Double
+  alpha_dark : Double
+}
+
+pub let slider_droplet_ring : DropletRing = DropletRing::{
+  width: slider_held_ring_width,
+  blur: slider_held_ring_blur,
+  dy: slider_held_ring_dy,
+  spread: slider_held_ring_spread,
+  alpha: slider_held_ring_alpha,
+  alpha_dark: slider_held_ring_alpha_dark,
+}
+
+pub let toggle_droplet_ring : DropletRing = DropletRing::{
+  width: toggle_held_ring_width,
+  blur: toggle_held_ring_blur,
+  dy: toggle_held_ring_dy,
+  spread: toggle_held_ring_spread,
+  alpha: toggle_held_ring_alpha,
+  alpha_dark: toggle_held_ring_alpha_dark,
+}
+
+pub let seg_droplet_ring : DropletRing = DropletRing::{
+  width: seg_held_ring_width,
+  blur: seg_held_ring_blur,
+  dy: seg_held_ring_dy,
+  spread: seg_held_ring_spread,
+  alpha: seg_held_ring_alpha,
+  alpha_dark: seg_held_ring_alpha_dark,
+}
+
+/// The ring's edge (width, colour) at `press` (`0.0..1.0`): it fades in on the curve the solid thumb fades out on.
+/// Judged by the colour as drawn: once its alpha byte rounds to 0 there is no edge, and no blur either.
+fn lg_droplet_ring_edge(ring : DropletRing, press : Double, dark : Bool) -> (Double, Int64) {
+  let q = lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  let c = alpha(black, (if dark { ring.alpha_dark } else { ring.alpha }) * q)
+  if (c & 0xFFL) == 0L {
+    (0.0, clear)
+  } else {
+    (ring.width, c)
+  }
+}
+
+/// Mount `ring` in `parent`, under the droplet glass mounted after it there: `shape` is the droplet's outline as its
+/// glass node draws it (a `box_w` × `box_h` box at `parent`'s origin, moved and grown by it), `press` how far it is
+/// held. Drawn only outside the droplet (its capsule cut out with `View::clip_out`, as a drop shadow cast outside its
+/// outline is), so the glass never looks through itself at its own shadow; blurred and faded as a whole. Its box rides
+/// with the droplet, so the blur layer covers the ring alone. `max_w`/`max_h`: the widest and tallest the droplet grows.
+fn lg_droplet_ring_node(
+  parent : view::View,
+  ring : DropletRing,
+  mounted : () -> Bool,
+  press : (view::View) -> Double,
+  shape : (view::View) -> view::GroundShape,
+  box_w : Double,
+  box_h : () -> Double,
+  max_w~ : () -> Double,
+  max_h~ : () -> Double,
+) -> Unit {
+  let reach = ring.dy + ring.spread.abs() + 4.0 * ring.blur
+  let room_w = fn() { max_w() + 2.0 * reach }
+  let room_h = fn() { max_h() + 2.0 * reach }
+  // (whether the ring is drawn at all: while it is not, nothing is cut out and no blur layer is opened, so the
+  // control's card is drawn as kept again once the droplet is down)
+  let drawn = fn(n : view::View) -> Bool { lg_droplet_ring_edge(ring, press(n), is_dark_in(n)).0 > 0.0 }
+  // (a box round the droplet, its middle the droplet's, cutting the droplet's capsule out of what it holds)
+  parent.show(
+    mounted,
+    fn(outer : view::View) -> Unit {
+      outer
+      .over(true)
+      .points(false)
+      .width(fn() { Some(room_w()) })
+      .height(fn() { Some(room_h()) })
+      .offset(fn() {
+        let s = shape(outer)
+        (s.dx + (box_w + s.dw) / 2.0 - room_w() / 2.0, s.dy + (box_h() + s.dh) / 2.0 - room_h() / 2.0)
+      })
+      // (any cut out takes the node and its holders out of the kept drawing (ride): only while the ring shows)
+      .clip_out(fn() {
+        if drawn(outer) {
+          let s = shape(outer)
+          let w = box_w + s.dw
+          let h = box_h() + s.dh
+          Some((room_w() / 2.0 - w / 2.0, room_h() / 2.0 - h / 2.0, w, h, h / 2.0))
+        } else {
+          None
+        }
+      })
+      outer.box(fn(holder : view::View) -> Unit {
+        holder
+        .over(true)
+        .points(false)
+        .width(fn() { Some(room_w()) })
+        .height(fn() { Some(room_h()) })
+        // (its strength as a whole, its ring drawn in plain black: one reader of how far it is held)
+        .alpha(fn() {
+          let (_, c) = lg_droplet_ring_edge(ring, press(holder), is_dark_in(holder))
+          (c & 0xFFL).to_double() / 255.0
+        })
+        // No blur layer while the ring is not drawn: an offscreen blur pass over nothing is pure cost.
+        .blur(fn() { if drawn(holder) { ring.blur } else { 0.0 } })
+        // (the ring: a point at the droplet's middle, its outline drawn out to the droplet's, lowered and grown, so its
+        // own box claims no room among the control's parts)
+        holder.box(fn(rs : view::View) -> Unit {
+          rs
+          .over(true)
+          .points(false)
+          .width(0.0)
+          .height(0.0)
+          .offset(fn() { (room_w() / 2.0, room_h() / 2.0) })
+          .ground(clear)
+          .edge((ring.width, black))
+          .ground_drawn(fn() {
+            let s = shape(rs)
+            let sp = ring.spread
+            let w = box_w + s.dw + 2.0 * sp
+            let h = box_h() + s.dh + 2.0 * sp
+            let r = h / 2.0
+            view::GroundShape::{ dx: -w / 2.0, dy: -h / 2.0 + ring.dy, dw: w, dh: h, corners: Some((r, r, r, r)) }
+          })
+        })
+      })
+    },
+    at_once=true,
+  )
+}

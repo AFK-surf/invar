@@ -285,6 +285,18 @@ pub fn liquid_toggle_node(
             lens_mounted.set(true)
           }
         })
+        // Held droplet shadow (iOS 27): its bezel ring's, under the droplet glass mounted next.
+        lg_droplet_ring_node(
+          thumb,
+          toggle_droplet_ring,
+          fn() { lens_mounted.get() },
+          fn(n : view::View) -> Double { lens(n) },
+          fn(n : view::View) -> view::GroundShape { thumb_shape(n, false) },
+          tw,
+          fn() { th },
+          max_w=fn() { tw * thumb_held_scale * 1.25 + 8.0 },
+          max_h=fn() { th * thumb_held_scale + 8.0 },
+        )
         thumb.show(
           fn() { lens_mounted.get() },
           fn(gl : view::View) -> Unit {
