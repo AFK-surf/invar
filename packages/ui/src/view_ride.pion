@@ -323,6 +323,14 @@ fn ride_let_go(id : view::NodeId) -> Unit {
 }
 
 ///|
+/// Every row kept let go, each with its group (ride_let_go), what the walks over them know left as it is.
+fn ride_let_go_kept() -> Unit {
+  for id in ride_kept.keys() {
+    ride_let_go(id)
+  }
+}
+
+///|
 /// All the rows kept let go (view_forget).
 fn ride_let_go_all() -> Unit {
   ride_walked.v = RideWalks::new()
