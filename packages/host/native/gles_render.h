@@ -9178,7 +9178,7 @@ static int gs_frames;
 // and the pixels of the frames timed that the surface's pass drew (gs_cover, Mpx): glass's, the rest's; one frame in
 // how many is timed, as the host last said
 static double gs_cover_g, gs_cover_u;
-static int gs_every_said;
+static int gs_every_said, gs_swap_said;
 
 // (the host, the drawing thread, its context current) time the frames' stages, one frame drawn in `every`, with the
 // extension's functions as `proc` finds them (eglGetProcAddress); 0 turns it off
@@ -9192,7 +9192,12 @@ static void gl_gpu_stages_enable(int every, void *(*proc)(const char *)) {
 }
 
 // (the host, as gl_gpu_stages_enable) whether it calls gl_gpu_stages_swapped right after each swap, its context current
-static void gl_gpu_stages_swap_said(int on) { gs.swap_hook = on ? 1 : 0; }
+static void gl_gpu_stages_swap_said(int on) {
+  gs.swap_hook = on ? 1 : 0;
+  pthread_mutex_lock(&gs_mu);
+  gs_swap_said = gs.swap_hook;
+  pthread_mutex_unlock(&gs_mu);
+}
 
 // (the context gone or made anew: gl_setup) its queries and what was waiting forgotten, made again as needed
 static void gs_lost(void) {
@@ -9445,8 +9450,10 @@ static void gs_frame_end(void) {
     return;
   }
   if (gs.swap_hook) {
-    // (no query left for the swap: the frame not counted, its stages short of a part)
-    gs.n[gs.slot] = 0;
+    // (no query left for the swap: the frame not counted, its stages short of a part; its queries let be till the GPU
+    // is done with them)
+    gs.pending[gs.slot] = 2;
+    gs.slot = (gs.slot + 1) % MB_GS_RING;
     return;
   }
   gs.pending[gs.slot] = 1;
@@ -9478,7 +9485,7 @@ static int gl_gpu_stages_take(double *out) {
     out[2 + st * 2] = gs_ms[st];
     out[3 + st * 2] = gs_worst[st];
   }
-  if (!gs.swap_hook) out[2 + MB_GS_SWAP * 2] = out[3 + MB_GS_SWAP * 2] = -1.0;
+  if (!gs_swap_said) out[2 + MB_GS_SWAP * 2] = out[3 + MB_GS_SWAP * 2] = -1.0;
   out[16] = gs_total;
   out[17] = gs_total_worst;
   out[18] = gs_passes;

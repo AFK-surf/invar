@@ -5781,6 +5781,18 @@ int main(void) {
       CHECK(!gs.timing && gs.cur == -1);
       gs_frame_end();
       CHECK(!gs.pending[gs.slot]);
+      // (every query taken with none left for the swap: that frame not counted, its slot let be till the GPU is done
+      // with it, the next frame in a slot of its own)
+      gl_gpu_stages_swap_said(1);
+      memset(gs.pending, 0, sizeof gs.pending);
+      int was = gs.slot;
+      gs_frame_begin();
+      CHECK(gs.timing);
+      gs.n[gs.slot] = MB_GS_QUERIES;
+      gs_frame_end();
+      CHECK(!gs.swap_open && gs.pending[was] == 2 && gs.slot == (was + 1) % MB_GS_RING);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gl_gpu_stages_swap_said(0);
       (void)keep_every;
       free(a);
     }

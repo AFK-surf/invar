@@ -340,6 +340,13 @@ test "p4 journal: the worst frame's CPU time, its longest part by its kind's nam
     }
     _ => p4_assert(false, "HangSummary::json must be Object")
   }
+  // an app's own part's name, said as it starts, as it is; one it did not say, "other"
+  worst_note_names(["core msgs decode", "core msgs apply"])
+  worst_note_names(["core msgs apply"])
+  p4_assert(frame_note_name("core msgs apply") == "core msgs apply", "said: as it is")
+  p4_assert(frame_note_name("core msgs flush") == "other", "not said: other")
+  p4_assert(frame_note_name("part src/x.pion:1") == "part", "a place: its kind")
+  p4_assert(frame_note_name("paint glyphs") == "paint glyphs", "invar's own")
   // a host that says no CPU time: -1, not 0; a frame with no part told: "" and 0
   journal_reset()
   hang_summary_told(Some(fn(s) { summaries.push(s) }))

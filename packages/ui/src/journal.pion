@@ -250,10 +250,26 @@ pub struct WorstFrameWhy {
 }
 
 ///|
-/// A part's name as a summary says it: the code's own names as they are, those that carry a place or a key ("part
-/// <where it was made>", "old <where>", "after <key>") by their kind alone, any other "other" (no name of what the app
-/// shows leaves in a summary).
+/// The names of an app's own parts (what it gives @hostapi.work_part or work_took: a core's messages decoded, applied
+/// to its signals, its effects run) a summary may say as they are (frame_note_name), beside invar's: each a constant of
+/// the app's code, never anything made of what it shows or of a key, a place or a person's words. Said again, nothing
+/// more (an app says them as it starts).
+pub fn worst_note_names(names : Array[String]) -> Unit {
+  for n in names {
+    if !worst_note_said.contains(n) {
+      worst_note_said.push(n)
+    }
+  }
+}
+
+///|
+/// A part's name as a summary says it: the code's own names as they are (invar's, and those the app said:
+/// worst_note_names), those that carry a place or a key ("part <where it was made>", "old <where>", "after <key>") by
+/// their kind alone, any other "other" (no name of what the app shows leaves in a summary).
 fn frame_note_name(what : String) -> String {
+  if worst_note_said.contains(what) {
+    return what
+  }
   match what {
     "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
     "present/host" | "present/shots" | "present/trim_images" => what
