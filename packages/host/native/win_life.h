@@ -2012,6 +2012,7 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_ACTIVATEAPP:
       // (this program in front: since the user's act, any other program in front later is their going, win_fg_take.h)
       if (wp) win_intent_been_front = 1;
+      else win_intent_lost_front();
       win_sync_resign_levels(wp != 0);
       PostMessageW(hwnd, WM_MB_STATE, 0, 0);
       return 0;

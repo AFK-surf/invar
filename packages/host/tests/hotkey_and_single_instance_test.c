@@ -852,15 +852,48 @@ int main(void) {
       CHECK(!mb_win_fg_user_left(self, self, 1, 1, self, 1));
       CHECK(!mb_win_fg_user_left(self, self, 1, 1, self, 3));
       CHECK(mb_win_fg_user_left(self, self, 1, 1, np, 7));
-      // None in front now (read as the foreground changes hands): no going, been in front or not.
+      // None in front now (read as the foreground changes hands): no going before this program has been in front; after,
+      // it has lost the foreground: their going (Escape gave it back, read in between).
       CHECK(!mb_win_fg_user_left(self, np, 7, 0, 0, 0));
-      CHECK(!mb_win_fg_user_left(self, np, 7, 1, 0, 0));
+      CHECK(mb_win_fg_user_left(self, np, 7, 1, 0, 0));
       // None in front as they acted (the desktop's): any other program's now, they went.
       CHECK(mb_win_fg_user_left(self, 0, 0, 0, np, 7));
       CHECK(!mb_win_fg_user_left(self, 0, 0, 0, 0, 0));
       // The window in front as they acted gone, its handle another program's window's since: told apart by its
       // process and thread, never by the handle (the compare takes none).
       CHECK(mb_win_fg_user_left(self, np, 7, 0, other, 7));
+      // Their going is for good, the caller voiding the act (win_take_foreground: win_intent_at -1): they went to another
+      // program before the panel had the keys, then came back to the one they acted in within the 5 s; a call then
+      // sends nothing, though the compare alone would say no going.
+      {
+        double at = fired;
+        int left = mb_win_fg_user_left(self, np, 7, 0, other, 9);
+        CHECK(left);
+        if (left) at = -1.0;
+        CHECK(!mb_win_fg_user_left(self, np, 7, 0, np, 7));
+        CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 2000.0, at), 0, 0));
+      }
+      // A click on the notification area icon from its overflow flyout: the act noted with the shell's window in front
+      // (Explorer's, shell = 400); the flyout closes and the foreground falls back to Notepad, which then stands for the
+      // window in front as they acted: no going, the input sent; another program after it, their going.
+      {
+        const unsigned long shell = 400;
+        unsigned long act = shell, act_tid = 11;
+        CHECK(mb_win_fg_act_from_shell(1, 0, self, shell, np));
+        if (mb_win_fg_act_from_shell(1, 0, self, shell, np)) act = np, act_tid = 7;
+        CHECK(!mb_win_fg_user_left(self, act, act_tid, 0, np, 7));
+        CHECK(mb_win_fg_should_nudge(0, 1, mb_win_fg_user_left(self, act, act_tid, 0, np, 7), 0));
+        CHECK(mb_win_fg_user_left(self, act, act_tid, 0, other, 9));
+        // ... noted again only from the shell's: not as the shell's window is still in front, nor this program's, nor
+        // none; not once this program has been in front; not where the act was noted with another's in front.
+        CHECK(!mb_win_fg_act_from_shell(1, 0, self, shell, shell));
+        CHECK(!mb_win_fg_act_from_shell(1, 0, self, shell, self));
+        CHECK(!mb_win_fg_act_from_shell(1, 0, self, shell, 0));
+        CHECK(!mb_win_fg_act_from_shell(1, 1, self, shell, np));
+        CHECK(!mb_win_fg_act_from_shell(0, 0, self, shell, np));
+        // (the shell's own window still in front: not their going, the act noted with it in front)
+        CHECK(!mb_win_fg_user_left(self, shell, 11, 0, shell, 11));
+      }
       // The probe's round 29 so: the first window brought back took the foreground (been in front), then the panel's
       // try finds this program in front: no going, and its plain try takes it.
       CHECK(!mb_win_fg_user_left(self, np, 7, 1, self, 1));

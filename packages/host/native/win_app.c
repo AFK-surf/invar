@@ -1032,10 +1032,19 @@ static void secret_off(int quitting);
 // tapped (WM_MB_TAPPED) nor the app started again (life_handed, which the second instance hands the right with
 // AllowSetForegroundWindow): another entry the user asks a window by is added here.
 static double win_intent_at = -1.0;
-// the process and thread of the window in front as the user acted, and whether this program has been in front since
+// the process and thread of the window in front as the user acted, whether that was the shell's (to be noted again
+// as the foreground falls back from it: mb_win_fg_act_from_shell), and whether this program has been in front since
 // (win_fg_take.h mb_win_fg_user_left; 0 none)
 static DWORD win_intent_fg_pid, win_intent_fg_tid;
-static int win_intent_been_front;
+static int win_intent_fg_shell, win_intent_been_front;
+
+// The shell's process (GetShellWindow's: Explorer, whose taskbar and notification area flyouts are its), 0 none.
+static DWORD win_shell_pid(void) {
+  HWND sh = GetShellWindow();
+  DWORD pid = 0;
+  if (sh) GetWindowThreadProcessId(sh, &pid);
+  return pid;
+}
 
 // The user's act noted (a hotkey, the icon chosen): when, and who was in front then.
 static void win_intent_note(void) {
@@ -1043,7 +1052,16 @@ static void win_intent_note(void) {
   HWND fg = GetForegroundWindow();
   win_intent_fg_pid = 0;
   win_intent_fg_tid = fg ? GetWindowThreadProcessId(fg, &win_intent_fg_pid) : 0;
+  DWORD shell = win_shell_pid();
+  win_intent_fg_shell = shell != 0 && win_intent_fg_pid == shell;
   win_intent_been_front = win_intent_fg_pid == GetCurrentProcessId();
+}
+
+// This program no longer in front (WM_ACTIVATEAPP false): where the user's act had brought it, their going; the act
+// void. Its windows' activation among themselves sends none (one thread's), so bringing the first window back, then
+// focusing a panel, keeps it.
+static void win_intent_lost_front(void) {
+  if (win_intent_been_front) win_intent_at = -1.0;
 }
 static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
 
@@ -1068,8 +1086,8 @@ static DWORD WINAPI win_nudge_proc(LPVOID arg) {
 }
 
 // One empty input sent, this process the last to receive input: waited for no longer than MB_WIN_FG_NUDGE_WAIT_MS.
-// 1 sent (its thread done), 0 started but not done in time (the hotkey's chance spent all the same, no second try on
-// it), -1 not started.
+// 1 sent (its thread done), 0 started but not done in time (this try refused; a later call within the act's window
+// may send it again), -1 not started.
 static int win_nudge(void) {
   if (InterlockedCompareExchange(&win_nudge_busy, 1, 0) != 0) return -1;
   HANDLE t = CreateThread(NULL, 0, win_nudge_proc, NULL, 0, NULL);
@@ -1101,8 +1119,20 @@ static int win_take_foreground(HWND h) {
   HWND now = GetForegroundWindow();
   if (now != h) {
     DWORD now_pid = 0, now_tid = now ? GetWindowThreadProcessId(now, &now_pid) : 0;
-    left = mb_win_fg_user_left(GetCurrentProcessId(), win_intent_fg_pid, win_intent_fg_tid, win_intent_been_front,
-                               now_pid, now_tid);
+    DWORD self = GetCurrentProcessId();
+    // (the act noted with the shell's flyout in front: the program the foreground fell back to stands for it, once)
+    if (recent &&
+        mb_win_fg_act_from_shell(win_intent_fg_shell, win_intent_been_front, self, win_shell_pid(), now_pid)) {
+      win_intent_fg_pid = now_pid;
+      win_intent_fg_tid = now_tid;
+      win_intent_fg_shell = 0;
+    }
+    left = mb_win_fg_user_left(self, win_intent_fg_pid, win_intent_fg_tid, win_intent_been_front, now_pid, now_tid);
+    // (their going is for good: the act void, never good again as they come back)
+    if (left) {
+      win_intent_at = -1.0;
+      recent = 0;
+    }
     SetForegroundWindow(h);
     plain = GetForegroundWindow() == h;
     if (mb_win_fg_should_nudge(plain, recent, left, win_nudge_busy != 0)) {
@@ -1761,8 +1791,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (h != hwnd) {
     switch (msg) {
       case WM_ACTIVATEAPP:
-        // (this program in front: since the user's act, any other program in front later is their going)
+        // (this program in front: since the user's act, any other program in front later is their going; leaving the
+        // front so is that going)
         if (wp) win_intent_been_front = 1;
+        else win_intent_lost_front();
         win_sync_resign_levels(wp != 0);
         if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
         break;

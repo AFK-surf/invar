@@ -24,7 +24,8 @@
 // How long the caller waits for SendInput, sent from a thread of its own (it has been seen not to return).
 #define MB_WIN_FG_NUDGE_WAIT_MS 100
 
-// Whether the user's act noted at `intent_ms` (-1: none since the last one used) is recent enough at `now_ms`.
+// Whether the user's act noted at `intent_ms` (-1: none, or void: the user gone elsewhere since) is recent enough at
+// `now_ms`.
 static inline int mb_win_fg_intent_recent(double now_ms, double intent_ms) {
   return intent_ms >= 0.0 && now_ms >= intent_ms && now_ms - intent_ms <= MB_WIN_FG_INTENT_GRACE_MS;
 }
@@ -37,11 +38,26 @@ static inline int mb_win_fg_intent_recent(double now_ms, double intent_ms) {
 // its time). None in front now (0, read as the foreground changes hands) and this program's own (`self_pid`) are no
 // going. Their act's window then spent: what the app does after it never takes the foreground back from where they
 // went.
+// Once seen, their going is for good: the caller voids the act (win_intent_at -1), so coming back to the program they
+// acted in after it never makes the act good again. This program in front since and none in front now (read as the
+// foreground changes hands away from it) is their going too: it had the foreground and has it no more.
 static inline int mb_win_fg_user_left(unsigned long self_pid, unsigned long act_pid, unsigned long act_tid,
                                       int been_front, unsigned long now_pid, unsigned long now_tid) {
-  if (now_pid == 0 || now_pid == self_pid) return 0;
+  if (now_pid == self_pid) return 0;
   if (been_front) return 1;
+  if (now_pid == 0) return 0;
   return !(now_pid == act_pid && now_tid == act_tid);
+}
+
+// Whether the window in front now is to stand for the one in front as the user acted (the act's noted again): the act
+// was noted with the shell's window in front (`act_was_shell`: a click on the notification area icon, its overflow
+// flyout the shell's window, in front for a moment and going as the click ends, the foreground falling back to the
+// program the user was in), this program not in front since, and the one in front now (`now_pid`) is neither the
+// shell's (`shell_pid`, GetShellWindow's process: Explorer's taskbar and flyouts are its) nor this program's, nor none.
+// Once noted again so, the rules above hold from it: that program still in front is no going, another is.
+static inline int mb_win_fg_act_from_shell(int act_was_shell, int been_front, unsigned long self_pid,
+                                           unsigned long shell_pid, unsigned long now_pid) {
+  return act_was_shell && !been_front && now_pid != 0 && now_pid != self_pid && now_pid != shell_pid;
 }
 
 // Whether to send the input and try again: the plain try failed, the user's act is recent, they have not gone to
