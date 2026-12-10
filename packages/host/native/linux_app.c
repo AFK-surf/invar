@@ -119,6 +119,10 @@ typedef struct WinSlot {
   double frame_x, frame_y, frame_req_w, frame_req_h;
   // mb_now_ms() of this window's next paced frame (-1: none)
   double paced_at;
+  // the system's own hover tip over its canvas (@hostapi.system_tip): its words (UTF-8, NULL none) and its box in the
+  // canvas's points (x, y, w, h), what GTK's query-tooltip is answered with (on_query_tip)
+  char *tip_text;
+  double tip_box[4];
 } WinSlot;
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .paced_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
@@ -1679,6 +1683,55 @@ static GdkGLContext *canvas_context(GtkGLArea *a, gpointer data) {
   if (c && GTK_WIDGET(a) == win_slots[0].area) context_kept = 1;
   return c ? g_object_ref(c) : NULL;
 }
+// The system's own hover tip (@hostapi.system_tip, HTML's `title`): GTK's tooltip of the window's canvas. GTK asks
+// as the pointer rests over it (query-tooltip, the canvas's has-tooltip on); answered with the words said and their
+// box as the tip's area (gtk_tooltip_set_tip_area: GTK takes the tip away as the pointer leaves it), or nothing (FALSE:
+// none shown). Its delay, place, look and going are GTK's own. Said anew, GTK asks again at once
+// (gtk_widget_trigger_tooltip_query): a box moved to or words changed under a still pointer shown as GTK shows any.
+// Checked shown over a real X11 window (linux_frame_sni_test); never run on Wayland here.
+static gboolean on_query_tip(GtkWidget *w, int x, int y, gboolean keyboard, GtkTooltip *tip, gpointer data) {
+  (void)w;
+  int k = GPOINTER_TO_INT(data);
+  if (keyboard || k < 0 || k >= MB_WINS || !win_slots[k].tip_text) return FALSE;
+  WinSlot *s = &win_slots[k];
+  // (asked for a point outside the box said: none there)
+  if (x < s->tip_box[0] || y < s->tip_box[1] || x >= s->tip_box[0] + s->tip_box[2] || y >= s->tip_box[1] + s->tip_box[3])
+    return FALSE;
+  gtk_tooltip_set_text(tip, s->tip_text);
+  GdkRectangle r = {(int)floor(s->tip_box[0]), (int)floor(s->tip_box[1]),
+                    (int)ceil(s->tip_box[0] + s->tip_box[2]) - (int)floor(s->tip_box[0]),
+                    (int)ceil(s->tip_box[1] + s->tip_box[3]) - (int)floor(s->tip_box[1])};
+  gtk_tooltip_set_tip_area(tip, &r);
+  return TRUE;
+}
+
+void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
+  WinSlot *s = ws;
+  int none = !text || len <= 0 || w <= 0 || h <= 0;
+  if (none && !s->tip_text) return;
+  if (!none && s->tip_text && strlen(s->tip_text) == (size_t)len && memcmp(s->tip_text, text, (size_t)len) == 0 &&
+      s->tip_box[0] == x && s->tip_box[1] == y && s->tip_box[2] == w && s->tip_box[3] == h)
+    return;
+  g_free(s->tip_text);
+  s->tip_text = none ? NULL : g_strndup(text, (gsize)len);
+  s->tip_box[0] = x, s->tip_box[1] = y, s->tip_box[2] = w, s->tip_box[3] = h;
+  if (s->area) gtk_widget_trigger_tooltip_query(s->area);
+}
+
+// (a test's: the words and box told the window's canvas tip, and the canvas made to answer GTK's asking for it)
+const char *mb_linux_test_tip(int32_t wid, double *box4) {
+  if (wid < 0 || wid >= MB_WINS) return NULL;
+  if (box4) memcpy(box4, win_slots[wid].tip_box, sizeof win_slots[wid].tip_box);
+  return win_slots[wid].tip_text;
+}
+void mb_linux_test_tip_canvas(int32_t wid, GtkWidget *area) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  win_slots[wid].area = area;
+  if (!area) return;
+  gtk_widget_set_has_tooltip(area, TRUE);
+  g_signal_connect(area, "query-tooltip", G_CALLBACK(on_query_tip), GINT_TO_POINTER(wid));
+}
+
 static void win_parts(void) {
   gpointer wid = GINT_TO_POINTER(win_active);
   // an inset window: its decorations GTK's own (its shadow and the edges it is resized by), a title bar of nothing,
@@ -1698,6 +1751,8 @@ static void win_parts(void) {
   gtk_gl_area_set_has_depth_buffer(GTK_GL_AREA(ws->area), FALSE);
   gtk_gl_area_set_has_stencil_buffer(GTK_GL_AREA(ws->area), FALSE);
   gtk_widget_set_focusable(ws->area, TRUE);
+  gtk_widget_set_has_tooltip(ws->area, TRUE);
+  g_signal_connect(ws->area, "query-tooltip", G_CALLBACK(on_query_tip), wid);
   gtk_widget_set_hexpand(ws->area, TRUE);
   gtk_widget_set_vexpand(ws->area, TRUE);
   if (ws->min_w > 0 || ws->min_h > 0)
@@ -1897,6 +1952,7 @@ static void win_closed(GtkWidget *w, gpointer data) {
   }
   mb_linux_wayland_layer_unregister_slot(wid);
   g_free(o->ime_words);
+  g_free(o->tip_text);
   if (o->im) g_object_unref(o->im);
   memset(o, 0, sizeof *o);
   o->scale = 1;

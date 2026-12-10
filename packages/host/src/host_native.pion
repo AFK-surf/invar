@@ -380,6 +380,7 @@ extern "C" fn c_window_open(what : Ptr, what_len : Int64) -> Int = "pion_host_wi
 extern "C" fn c_window_front(what : Ptr, what_len : Int64) -> Int = "pion_host_window_front"
 extern "C" fn c_windows(op : Int, wid : Int, what : Ptr, what_len : Int64) -> Int = "pion_host_windows"
 extern "C" fn c_set_cursor(kind : Int) -> Unit = "mb_host_set_cursor"
+extern "C" fn c_system_tip(text : Ptr, text_len : Int64, x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_host_system_tip"
 extern "C" fn c_set_badge(n : Int) -> Unit = "mb_host_set_badge"
 extern "C" fn c_menu_setup(json : Ptr, json_len : Int64) -> Unit = "pion_host_menu_setup"
 extern "C" fn c_tray_set_lines(top : Ptr, top_len : Int64, bottom : Ptr, bottom_len : Int64) -> Unit = "pion_host_tray_set_lines"
@@ -642,6 +643,9 @@ fn window_open(what : String) -> Bool { c_window_open(str_data_ptr(what), what.l
 fn window_front(what : String) -> Bool { c_window_front(str_data_ptr(what), what.length().to_int64()) != 0 }
 fn windows(op : Int, wid : Int, what : String) -> Int { c_windows(op, wid, str_data_ptr(what), what.length().to_int64()) }
 fn set_cursor(kind : Int) -> Unit { c_set_cursor(kind) }
+fn system_tip(text : String, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  c_system_tip(str_data_ptr(text), text.length().to_int64(), x, y, w, h)
+}
 fn set_badge(n : Int) -> Unit { c_set_badge(n) }
 fn menu_setup(json : String) -> Unit { c_menu_setup(str_data_ptr(json), json.length().to_int64()) }
 

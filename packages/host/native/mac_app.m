@@ -135,6 +135,7 @@ static NSView *the_box;
 // (mb_host_windows' 4). Closed by the person, the app is told (an outside event, MB_OUTSIDE_WINDOW) and the run goes
 // on. The first closed is put away (an app's bundle) or hidden while another is open (a bare run, which ends as the
 // last one seen closes): the windows beside it stay.
+@class MBTipOwner;
 @interface MBWinSlot : NSObject {
  @public
   MBNonModKeys physNonModKeys;
@@ -167,6 +168,10 @@ static NSView *the_box;
 @property(nonatomic) double buttonsDown, buttonsFrom, buttonsTo, buttonsT0, buttonsMs;
 @property(nonatomic, strong) id<MBDisplayLink> buttonsLink;
 @property(nonatomic) int cursorKind;
+// the system's own hover tip over its view (@hostapi.system_tip): AppKit's tool tip of the box said, its words those
+// its owner gives (MBTipOwner); 0 none
+@property(nonatomic) NSToolTipTag tipTag;
+@property(nonatomic, strong) MBTipOwner *tipOwner;
 @property(nonatomic) int backOn;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL borderless;
@@ -3248,6 +3253,54 @@ void mb_host_set_cursor(int32_t kind) {
   if (topWin && mac_point_on_canvas(slot.view, w.mouseLocationOutsideOfEventStream, NULL, NULL, NULL, NULL)) {
     [cursor_of(kind) set];
   }
+}
+
+// The system's own hover tip (@hostapi.system_tip, HTML's `title`): AppKit's tool tip of the window's view over the box
+// (x, y, w, h: the view's points, from its top left, the view flipped), its words given by its owner as AppKit asks;
+// "" none. Its delay, its place, its look and its going are AppKit's own; nothing here times or draws it. The box or
+// the words changed, the old tool tip is taken away and a new one added: AppKit, adding one under a pointer resting in
+// it, starts its own wait for it anew (so a tip moved from one box straight into the one beside it, or its words
+// changed under a still pointer, is shown as the system shows any new one). Only public API: removeToolTip: and
+// addToolTipRect:owner:userData:, the owner answering view:stringForToolTip:point:userData:. As AppKit does for any
+// app, no tip shows while the app is not the active one (allowsToolTipsWhenApplicationIsInactive is left as it is).
+// Checked by mac_tray_panel_test (20): what AppKit holds always; its showing where the session hands the view a real
+// moved mouse (the app not active there, the test's own window alone set to show tips while inactive), else skipped.
+@interface MBTipOwner : NSObject <NSViewToolTipOwner>
+@property(nonatomic, copy) NSString *text;
+@property(nonatomic) NSRect box;
+@end
+@implementation MBTipOwner
+- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+  (void)view, (void)tag, (void)point, (void)data;
+  return self.text ?: @"";
+}
+@end
+
+void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
+  MBWinSlot *slot = slot_now();
+  MBView *v = slot.view;
+  if (!slot || !v) return;
+  NSString *words = (text && len > 0) ? [[NSString alloc] initWithBytes:text length:(NSUInteger)len
+                                                                encoding:NSUTF8StringEncoding]
+                                      : @"";
+  if (!words) words = @"";
+  NSRect box = NSMakeRect(x, y, w > 0 ? w : 0, h > 0 ? h : 0);
+  MBTipOwner *owner = slot.tipOwner;
+  if (slot.tipTag && owner && [owner.text isEqualToString:words] && NSEqualRects(owner.box, box)) return;
+  if (slot.tipTag) {
+    [v removeToolTip:slot.tipTag];
+    slot.tipTag = 0;
+  }
+  if (!words.length || box.size.width <= 0 || box.size.height <= 0) {
+    slot.tipOwner = nil;
+    return;
+  }
+  // (a new owner each time: AppKit keeps none of the old tool tip's words to show for the new one)
+  owner = [MBTipOwner new];
+  owner.text = words;
+  owner.box = box;
+  slot.tipOwner = owner;
+  slot.tipTag = [v addToolTipRect:box owner:owner userData:NULL];
 }
 
 // ---- The app's life on the Mac, and what the system says of it ----

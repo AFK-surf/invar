@@ -12049,6 +12049,15 @@ void main() {
   const cursors = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize', 'grab', 'grabbing', 'crosshair', 'not-allowed', 'nwse-resize', 'nesw-resize'];
   // (the page's, which all that takes presses inherits)
   H.setCursor = (k) => { doc.body.style.cursor = cursors[k] || 'default'; };
+  // the system's own hover tip (@hostapi.system_tip, HTML's own `title`): the canvas's `title`, the browser's tip over
+  // it at the browser's delay, in its place and look; "" none, the attribute taken away. The box is the browser's: the
+  // whole canvas (its words changed as the pointer moves onto another node that says others)
+  H.setSystemTip = (t) => {
+    const cv = canvas || doc.querySelector('canvas');
+    if (!cv) return;
+    if (t) { if (cv.getAttribute('title') !== t) cv.setAttribute('title', t); }
+    else if (cv.hasAttribute('title')) cv.removeAttribute('title');
+  };
   H.clipboardSet = (s) => H.clipboardSetThen(s);
   // the same, answering whether the browser took them (@hostapi.clipboard_set_then): false with no Clipboard API (not a
   // secure context) or where the write is refused (the page not focused, no leave to write)

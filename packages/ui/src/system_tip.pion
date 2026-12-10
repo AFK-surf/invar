@@ -1,0 +1,118 @@
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+// The system's own hover tip (view's View::system_tip, HTML's `title`) told to the host where the mouse rests: the
+// words and the box of the node of the window's tree that says them under the pointer, told as they change (@hostapi
+// .system_tip), each window's apart, nothing drawn for it and no frame asked.
+
+///|
+/// What the host was last told of each window's system tip (by the window's id), none said yet: none.
+// kept across runs: let go of as a run begins (desk_reset) and as a window goes (window_gone)
+let tips_told : collections::OrderedMap[Int, (String, Double, Double, Double, Double)] = collections::ordered_map_new()
+
+///|
+/// The windows whose tree's tip was said anew while another window was in place (view_cursor_said), told as each is
+/// next drawn (view_tips_owed_tell).
+// kept across runs: let go of as a run begins (desk_reset) and as a window goes (window_gone)
+let tips_owed : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
+///|
+let tip_none : (String, Double, Double, Double, Double) = ("", 0.0, 0.0, 0.0, 0.0)
+
+///|
+/// The system tip under the pointer now (its words, the box in the window of the node that says them), none: "". A
+/// mouse's pointer alone (a finger, a pen told as a touch, rests on nothing), no press held, over the window's tree
+/// (not the old views, not the top row over them), and what the pointer is over there or holds it said one (view's
+/// Tree::system_tip_at: as what is let go there is found).
+fn view_tip_now() -> (String, Double, Double, Double, Double) {
+  guard view_app.v is Some(tree) else { return tip_none }
+  guard view_held.v is Option::None else { return tip_none }
+  guard view_point.v is Some((x, y)) else { return tip_none }
+  match view_shape_of.v {
+    .OfOld | .OfTopRow => return tip_none
+    _ => ()
+  }
+  signals::untracked(fn() {
+    guard pointing() is Pointing::Mouse else { return tip_none }
+    match tree.system_tip_at(x, y) {
+      Some(t) => t
+      Option::None => tip_none
+    }
+  })
+}
+
+///|
+/// The host told the window's system tip, where what it would be told changed (view_cursor_tell's moments: the pointer
+/// told where it is, what a still pointer is over changed, a press down or up, a node's tip said anew; the window's zoom
+/// changed): as the host is told it, in the window's points (h_tip_shown).
+fn view_tip_tell() -> Unit {
+  let now = h_tip_shown(view_tip_now())
+  let wid = current_window_id()
+  let was = match tips_told.get(wid) {
+    Some(t) => t
+    Option::None => tip_none
+  }
+  if now != was {
+    tips_told.set(wid, now)
+    h_system_tip(now)
+  }
+}
+
+///|
+/// A node's pointer's shape or tip said anew in the tree of window `wid` (Tree::on_cursor): shown at once where that
+/// window is the one in place; else its tip owed till it is next drawn (the window in place's is not its), a frame
+/// asked for it. The pointer's shape told as ever.
+fn view_cursor_said(wid : Int) -> Unit {
+  if window_now.now != wid {
+    tips_owed.set(wid, true)
+    h_frame_owed()
+  }
+  view_cursor_tell()
+}
+
+///|
+/// The tip owed the window in place (view_cursor_said), told as it is drawn.
+fn view_tips_owed_tell() -> Unit {
+  let wid = current_window_id()
+  if tips_owed.contains(wid) {
+    tips_owed.remove(wid)
+    view_tip_tell()
+  }
+}
+
+///|
+/// What is kept of the system tips told let go of: all of them as a run begins (`wid` < 0), one window's as it goes.
+fn tips_told_forget(wid : Int) -> Unit {
+  if wid < 0 {
+    tips_told.clear()
+    tips_owed.clear()
+  } else {
+    tips_told.remove(wid)
+    tips_owed.remove(wid)
+  }
+}
+
+///|
+fn FakeHost::system_tip(self : FakeHost, text : String, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  self.system_tips.set(self.window_at, (text, x, y, w, h))
+  self.system_tips_told = self.system_tips_told + 1
+}
+
+///|
+/// The system tip the host was last told for the window in place (Tester::in_window's; the first by default): its words
+/// and the box in the window they are for (x, y, width, height, points); None where it was told none or nothing yet
+/// (@hostapi.system_tip; Tester::cursor's kin).
+pub fn Tester::system_tip(self : Tester) -> Option[(String, Double, Double, Double, Double)] {
+  match self.fake.system_tips.get(self.fake.window_at) {
+    Some(t) if t.0.length() > 0 => Some(t)
+    _ => Option::None
+  }
+}
+
+///|
+/// How many times the host has been told a system tip, of any window (each change told once: @hostapi.system_tip).
+pub fn Tester::system_tips_told(self : Tester) -> Int {
+  self.fake.system_tips_told
+}

@@ -1,0 +1,116 @@
+import "signals"
+
+// The system's own hover tip over a node (View::system_tip), as HTML's `title` is: words the platform shows in its own
+// tip, at its own delay, where it puts it, gone as it says, nothing of it drawn by the tree. What hosts the tree finds
+// which one the pointer is over (Tree::system_tip_at) and tells the host (ui's view_tip_tell: hostapi::system_tip).
+
+///|
+/// The system's own tip shown as a mouse rests over it (HTML's `title`), as it changes: the platform's tip, its delay,
+/// its place and its going all the platform's, nothing of it drawn by the tree (not lg's or kit's tips, drawn by the
+/// app). None or "": none. Over what says none, the nearest that holds it and says one is the tip's (as HTML's
+/// `title`). A still pointer over it is shown the new words at that change (Tree::on_cursor), no frame asked for it.
+/// Said at `loc` (kept where the tree keeps that, as a property bound by View::bind is: source.pion).
+pub fn View::system_tip(self : View, into text : Live[Option[String]], loc~ : String = "") -> View {
+  guard self.live() is Some(n) else { return self }
+  match n.life.source {
+    Some(s) => s.said.set(Prop::SystemTip.ord(), (Prop::SystemTip, loc))
+    Option::None => ()
+  }
+  n.prop_stop(Prop::SystemTip.ord())
+  let set = fn(t : Option[String]) {
+    guard self.live() is Some(n) else { return }
+    let t = match t {
+      Some(w) if w.length() == 0 => Option::None
+      _ => t
+    }
+    if n.input.system_tip != t {
+      n.set_system_tip(t)
+      if t is Some(_) {
+        self.tree.tips_said = true
+      }
+      // (a still pointer over it shown the new words at once, what hosts the tree told (Tree::on_cursor: ui's
+      // view_cursor_tell, view_tip_tell): nothing drawn for it, no frame asked)
+      signals::untracked(self.tree.on_cursor)
+    }
+  }
+  match text {
+    Live::Is(v) => set(v)
+    Live::By(f) =>
+    self.owning(fn() {
+      let stop = self.tree.structured(f, fn(v) { self.owning(fn() { set(v) }) }, draws=false)
+      n.prop_set(Prop::SystemTip.ord(), stop)
+    })
+  }
+  self
+}
+
+///|
+/// The system tip node `id` says itself (View::system_tip), none where it says none or is gone.
+pub fn Tree::system_tip_of(self : Tree, id : NodeId) -> Option[String] {
+  guard self.alive_id(id) else { return Option::None }
+  self.nodes[id.at].input.system_tip
+}
+
+///|
+/// The system tip over (x, y) in the window as the tree is drawn now, with the box of the node that says it (in the
+/// window, points: x, y, width, height). What the pointer there is over is found as what is let go there is
+/// (Tree::drop_at): the topmost node drawn there (seen, within what bounds its input), whether or not it takes a
+/// press, or one there that takes a press or a drag, or says a tip, though it draws nothing of its own (a clear cover
+/// that takes a press is over what is under it); what takes no press of itself passed over (Tree::pressless_own_at);
+/// and, a tip being what is seen, a node where what holds it clips it away (Tree::draw_clip_bounds) passed over too.
+/// Its own tip, else the nearest holding it that says one (as HTML's `title`). None where nothing there says one,
+/// where what is there is under a modal layer it is not in (Tree::allows_at), or no node of the tree ever said one
+/// (nothing looked for: a tree with none walks nothing as the pointer moves; one with any, the nodes drawn, what bounds
+/// input passed over where the point is outside it).
+pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(String, Double, Double, Double, Double)] {
+  guard self.tips_said && x >= 0.0 && y >= 0.0 else { return Option::None }
+  // (the node found there, -1 none, -2 one shut under a modal layer)
+  let found : signals::Ref[Int] = signals::ref_new(-1)
+  self.each_drawn_nodes_in_order(
+    fn(_, _, node_at, cx, cy, a, s, _, _) {
+      let n0 = self.nodes[node_at]
+      let cid = n0.drawn_id()
+      let cw = n0.drawn_w()
+      let ch = n0.drawn_h()
+      if a <= 0.01 || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
+        return false
+      }
+      if !self.point_in_input_bounds(cid, x, y) {
+        return false
+      }
+      let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
+      if n.input.hold_only is Some(_) || self.pressless_own_at(cid.at) {
+        return false
+      }
+      if n.hosted ||
+      self.node_draws_at(node_at) ||
+      n.input.on_press is Some(_) ||
+      n.input.on_drag is Some(_) ||
+      n.input.system_tip is Some(_) {
+        let (bx0, by0, bx1, by1) = self.draw_clip_bounds(cid)
+        if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
+          return false
+        }
+        found.v = if self.allows_at(cid.at) { cid.at } else { -2 }
+      }
+      false
+    },
+    has_point=true,
+    px=x,
+    py=y,
+  )
+  let mut at = found.v
+  while at >= 0 && at < self.nodes.length() {
+    let n = self.nodes[at]
+    guard n.live else { return Option::None }
+    match n.input.system_tip {
+      Some(t) => {
+        let (bx, by, _, s) = self.projected(at)
+        return Some((t, bx, by, n.drawn_w() * s, n.drawn_h() * s))
+      }
+      Option::None => ()
+    }
+    at = n.parent
+  }
+  Option::None
+}

@@ -253,6 +253,8 @@ pub struct FakeHost {
   priv mut ime_kind : Int
   priv back_on_by_wid : Map[Int, Bool]
   priv mut cursor_id : Int
+  priv system_tips : Map[Int, (String, Double, Double, Double, Double)]
+  priv mut system_tips_told : Int
   priv mut non_clock_requested : Bool
   priv mut clock_frame_wanted : Bool
   priv mut last_shape_style : Int
@@ -1959,6 +1961,22 @@ fn h_pdf_close(doc : Int) -> Unit {
 /// The pointer's shape (desktop.pion Cursor's code).
 fn h_set_cursor(kind : Int) -> Unit {
   hostapi::set_cursor(kind)
+}
+
+///|
+/// The system tip as the host is told it (view_tip_tell): the box in the window's points, the tree's times the window's
+/// zoom (as h_window_snap's).
+fn h_tip_shown(t : (String, Double, Double, Double, Double)) -> (String, Double, Double, Double, Double) {
+  let z = window_zoom_drawn.v
+  let (text, x, y, w, h) = t
+  (text, x * z, y * z, w * z, h * z)
+}
+
+///|
+/// The system's own hover tip, as shown (h_tip_shown): @hostapi.system_tip.
+fn h_system_tip(t : (String, Double, Double, Double, Double)) -> Unit {
+  let (text, x, y, w, h) = t
+  hostapi::system_tip(text, x, y, w, h)
 }
 
 ///|

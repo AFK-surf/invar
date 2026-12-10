@@ -42,6 +42,7 @@ pub struct Host {
   pub mut window_current : () -> Int
   pub mut window_state_id : Option[(Int) -> Int]
   pub mut set_cursor : (Int) -> Unit
+  pub mut system_tip : Option[(String, Double, Double, Double, Double) -> Unit]
   pub mut set_badge : (Int) -> Unit
   pub mut menu_setup : (String) -> Unit
   pub mut tray_set_lines : (String, String) -> Unit
@@ -390,6 +391,7 @@ pub fn Host::noop() -> Host {
     window_close_id: fn(_) { () },
     window_current: fn() { 0 },
     set_cursor: fn(_) { () },
+    system_tip: Option::None,
     set_badge: fn(_) { () },
     menu_setup: fn(_) { () },
     tray_set_lines: fn(_, _) { () },
@@ -681,6 +683,15 @@ pub fn Host::noop() -> Host {
     set_win_text_tuning: fn(_) { () },
     local_font_info: fn() { "" },
     has_async_local_font_info: fn() { true },
+  }
+}
+
+///|
+/// The system's own hover tip (system_tip): nothing where the host has none.
+pub fn Host::system_tip(self : Host, text : String, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  match self.system_tip {
+    Some(f) => f(text, x, y, w, h)
+    Option::None => ()
   }
 }
 
@@ -1170,6 +1181,22 @@ pub fn window_set_title(wid : Int, title : String) -> Unit {
 /// corner, 10 from a top right or bottom left one. Nothing where there is no pointer.
 pub fn set_cursor(kind : Int) -> Unit {
   (current.v.set_cursor)(kind)
+}
+
+///|
+/// The system's own hover tip (HTML's `title`) for where the mouse is now, in the window the host deals with now (as
+/// set_cursor's): `text` shown by the platform's own tip as the mouse rests in the box (`x`, `y`, `w`, `h`: the
+/// window's points, from its top left) at the platform's own delay, placed and taken away as it does it; "" none
+/// (any shown taken away). Told only as it changes; no frame asked for it. macOS: AppKit's tool tip of the window's
+/// view (addToolTipRect:, its box and words said anew as they change); Windows: a tooltip control's tool over the
+/// box; Linux: the canvas's GTK tooltip (query-tooltip, its tip area the box); the web: the canvas's `title`; iOS and
+/// Android, which tell no mouse resting: nothing. Checked: Linux's shown over a real X11 window (host's
+/// linux_frame_sni_test); macOS's held by AppKit, and shown in a session that hands a real moved mouse to the window
+/// (mac_tray_panel_test; the app not the active one there, the test's own window alone set to show tips while
+/// inactive, the app's code never); Windows' held by the control (win_system_tip_test), its showing unchecked;
+/// the web's unchecked by a test.
+pub fn system_tip(text : String, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  current.v.system_tip(text, x, y, w, h)
 }
 
 ///|

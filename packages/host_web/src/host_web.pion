@@ -271,6 +271,7 @@ extern "C" fn mb_web_clipboard_secret_off() -> Unit = "mb_web_clipboard_secret_o
 extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
 extern "C" fn mb_web_exit(code : Int) -> Unit = "mb_web_exit"
 extern "C" fn mb_web_set_cursor(kind : Int) -> Unit = "mb_web_set_cursor"
+extern "C" fn mb_web_system_tip(text : Ptr, text_len : Int64) -> Unit = "mb_web_system_tip"
 extern "C" fn mb_web_env(name : Ptr, name_len : Int64) -> Ptr = "mb_web_env"
 extern "C" fn mb_web_system_dark() -> Int = "mb_web_system_dark"
 extern "C" fn mb_web_reduce_motion() -> Int = "mb_web_reduce_motion"
@@ -969,6 +970,10 @@ pub fn web_host() -> hostapi::Host {
   h.bench_mode = fn() -> Int { mb_web_bench_mode() }
   h.exit = fn(code : Int) -> Unit { mb_web_exit(code) }
   h.set_cursor = fn(kind : Int) -> Unit { mb_web_set_cursor(kind) }
+  // (the canvas's `title`: the browser's own tip over all of it, its box the browser's)
+  h.system_tip = Some(fn(text : String, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit {
+    mb_web_system_tip(str_data_ptr(text), text.length().to_int64())
+  })
   h.env = fn(name : String) -> String {
     take_c_str(mb_web_env(str_data_ptr(name), name.length().to_int64()))
   }

@@ -32,6 +32,7 @@
 #include "win_pointer_route.h"
 #include "display_capture_math.h"
 #include "non_mod_keys.h"
+#include "win_system_tip.h"
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -52,6 +53,7 @@
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -227,6 +229,8 @@ typedef struct WinSlot {
   int ext_visible;
   int ext_focused;
   uint64_t live_gen;
+  // the system's own hover tip over it (@hostapi.system_tip: win_system_tip.h)
+  MBWinTip tip;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0}};
@@ -276,6 +280,7 @@ static void win_bg_set(WinSlot *w, double r, double g, double b) {
 static uint64_t g_win_slot_gen = 1;
 static void win_slot_fresh(WinSlot *w) {
   win_bg_free(w);
+  mb_win_tip_free(&w->tip);
   memset(w, 0, sizeof *w);
   w->scale = 1;
   w->window_content_zoom = 1.0;
@@ -1981,6 +1986,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
       win_sync_scale(h);
+      mb_win_tip_rescale(&ws->tip, h, ws->scale);
       int k = win_of(h);
       if (badge_now_app > 0 && win_has_taskbar_button(k, h)) {
         badge_worker_started = 1;
@@ -4796,6 +4802,12 @@ void mb_host_set_cursor(int32_t kind) {
                        : NULL;
     SetCursor(page ? page : LoadCursor(NULL, cursor_name(kind)));
   }
+}
+
+// The system's own hover tip (@hostapi.system_tip): the window's tooltip control's tool over the box (win_system_tip.h).
+void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
+  if (!ws->h) return;
+  mb_win_tip_set(&ws->tip, ws->h, ws->scale > 0 ? ws->scale : 1.0, text, len, x, y, w, h);
 }
 
 // Windows' transparency effects (Settings > Personalization > Colors) turned off: glass drawn solid.

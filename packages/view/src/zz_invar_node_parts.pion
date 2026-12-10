@@ -542,6 +542,8 @@ struct NodeInput {
   mut input_cell : Option[signals::Signal[Bool]]
   mut focusable : Bool
   mut cursor : Option[Cursor]
+  // the system's own hover tip over it (View::system_tip)
+  mut system_tip : Option[String]
   mut as_ground : Bool
   mut beside : Option[Beside]
   mut beside_last : Option[(Double, Double, Double, Double)]
@@ -643,6 +645,7 @@ fn NodeInput::new() -> NodeInput {
     input_cell: Option::None,
     focusable: false,
     cursor: Option::None,
+    system_tip: Option::None,
     as_ground: false,
     beside: Option::None,
     beside_last: Option::None,
@@ -1378,6 +1381,15 @@ fn Node::set_cursor(self : Node, v : Option[Cursor]) -> Unit {
     self.input.cursor = v
   } else if v is Some(_) {
     self.input_mut().cursor = v
+  }
+}
+
+///|
+fn Node::set_system_tip(self : Node, v : Option[String]) -> Unit {
+  if self.input.owned {
+    self.input.system_tip = v
+  } else if v is Some(_) {
+    self.input_mut().system_tip = v
   }
 }
 

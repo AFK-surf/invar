@@ -1,0 +1,266 @@
+import "signals"
+import "view"
+
+// The system's own hover tip (View::system_tip) as the host is told it (@hostapi.system_tip, Tester::system_tip).
+
+///|
+fn tip_str(t : Tester) -> String {
+  match t.system_tip() {
+    Some((w, x, y, bw, bh)) => "\{w} @ \{x},\{y} \{bw}x\{bh}"
+    Option::None => "none"
+  }
+}
+
+///|
+/// A 300 × 200 window: a tipped square at (10, 10) 80 × 40 (its words `words`), a plain square at (10, 60) 80 × 40
+/// that takes presses, and a tipped box at (10, 110) 120 × 60 holding a button at (20, 120) 40 × 20 that says none.
+fn tip_tree(words : signals::Signal[Option[String]], shown : signals::Signal[Bool], pointing? : Pointing) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { shown.get() }, fn(v : view::View) {
+        v.over(true, edges=(Some(10.0), Some(10.0), Option::None, Option::None)).width(80.0).height(40.0).ground(0xFF3366FFL)
+        .system_tip(fn() { words.get() })
+        |> ignore
+      })
+      root.box(fn(v : view::View) {
+        v.over(true, edges=(Some(10.0), Some(60.0), Option::None, Option::None)).width(80.0).height(40.0).ground(0xFF999999L).says(Some(view::said(view::Role::Button, label="Plain"))).on_press(fn() { () }) |> ignore
+      })
+      root.box(fn(outer : view::View) {
+        outer.over(true, edges=(Some(10.0), Some(110.0), Option::None, Option::None)).width(120.0).height(60.0).system_tip(Some("Outer"))
+        |> ignore
+        outer.box(fn(b : view::View) {
+          b.over(true, edges=(Some(10.0), Some(10.0), Option::None, Option::None)).width(40.0).height(20.0).ground(0x00AA00FFL).says(Some(view::said(view::Role::Button, label="Inner"))).on_press(fn() { () }) |> ignore
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+    pointing?=pointing,
+  )
+  // (what a host alone does: no reference build after a frame to tell it for it)
+  t.check_looks(false)
+  t
+}
+
+///|
+test "system tip: the mouse over a tipped node tells its words and box; over one without, none" {
+  let words = signals::signal(Some("Alice"))
+  let t = tip_tree(words, signals::signal(true))
+  t.frame(ms=16.0)
+  debug_assert(t.system_tip() is Option::None, "nothing told before the pointer comes")
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tip() == Some(("Alice", 10.0, 10.0, 80.0, 40.0)), "tip over the square: \{tip_str(t)}")
+  t.move_to(30.0, 70.0)
+  debug_assert(t.system_tip() is Option::None, "none over the plain square: \{tip_str(t)}")
+  t.move_to(250.0, 20.0)
+  debug_assert(t.system_tip() is Option::None, "none over the ground")
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tip() == Some(("Alice", 10.0, 10.0, 80.0, 40.0)), "tip again")
+  t.dispose()
+}
+
+///|
+test "system tip: what says none takes the nearest holder's, box and all" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.frame(ms=16.0)
+  // (the button inside the tipped box, that says none)
+  t.move_to(30.0, 125.0)
+  debug_assert(t.system_tip() == Some(("Outer", 10.0, 110.0, 120.0, 60.0)), "holder's tip: \{tip_str(t)}")
+  // (the box itself, beside the button: the same, not told again)
+  let told = t.system_tips_told()
+  t.move_to(100.0, 160.0)
+  debug_assert(t.system_tip() == Some(("Outer", 10.0, 110.0, 120.0, 60.0)), "box's tip: \{tip_str(t)}")
+  debug_assert(t.system_tips_told() == told, "the same tip and box not told again")
+  t.dispose()
+}
+
+///|
+test "system tip: told once for the same words and box; moved within, not again" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.frame(ms=16.0)
+  t.move_to(30.0, 20.0)
+  let told = t.system_tips_told()
+  t.move_to(31.0, 21.0)
+  t.move_to(60.0, 40.0)
+  t.frame(ms=16.0)
+  debug_assert(t.system_tips_told() == told, "moved within: told \{t.system_tips_told()} vs \{told}")
+  // (out to none and back: none told once, the tip once)
+  t.move_to(250.0, 20.0)
+  t.move_to(260.0, 30.0)
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tips_told() == told + 2, "none once and the tip once: \{t.system_tips_told()} vs \{told}")
+  t.dispose()
+}
+
+///|
+test "system tip: a finger points at nothing: none down or moving" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true), pointing=Pointing::Finger)
+  t.frame(ms=16.0)
+  t.press_at(30.0, 20.0)
+  debug_assert(t.system_tip() is Option::None, "none under a finger down")
+  t.hold_move(40.0, 25.0)
+  debug_assert(t.system_tip() is Option::None, "none under a finger moving")
+  t.release(40.0, 25.0)
+  debug_assert(t.system_tip() is Option::None, "none after a finger lets go")
+  debug_assert(t.system_tips_told() == 0, "never told a tip")
+  t.dispose()
+}
+
+///|
+test "system tip: a touch screen's finger on a desktop tells none, the mouse after it the tip" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.frame(ms=16.0)
+  t.fake.event_finger = 1
+  t.press_at(30.0, 20.0)
+  t.hold_move(40.0, 25.0)
+  debug_assert(t.system_tip() is Option::None, "none under a touch screen's finger")
+  t.release(40.0, 25.0)
+  t.fake.event_finger = 0
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tip() == Some(("Alice", 10.0, 10.0, 80.0, 40.0)), "the mouse's again: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: none while a press is held, the tip again as it lets go" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.frame(ms=16.0)
+  t.move_to(30.0, 125.0)
+  debug_assert(t.system_tip() is Some(_), "tip before the press")
+  t.press_at(30.0, 125.0)
+  debug_assert(t.system_tip() is Option::None, "none while held: \{tip_str(t)}")
+  t.hold_move(32.0, 126.0)
+  debug_assert(t.system_tip() is Option::None, "none while held and moving")
+  t.release(32.0, 126.0)
+  debug_assert(t.system_tip() == Some(("Outer", 10.0, 110.0, 120.0, 60.0)), "again after: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: words said anew under a still pointer told anew; none or empty, none" {
+  let words = signals::signal(Some("Alice"))
+  let t = tip_tree(words, signals::signal(true))
+  t.frame(ms=16.0)
+  t.move_to(30.0, 20.0)
+  words.set(Some("Alice (away)"))
+  debug_assert(t.system_tip() == Some(("Alice (away)", 10.0, 10.0, 80.0, 40.0)), "new words: \{tip_str(t)}")
+  words.set(Some(""))
+  debug_assert(t.system_tip() is Option::None, "empty: none: \{tip_str(t)}")
+  words.set(Some("Bob"))
+  debug_assert(t.system_tip() == Some(("Bob", 10.0, 10.0, 80.0, 40.0)), "words again: \{tip_str(t)}")
+  words.set(Option::None)
+  debug_assert(t.system_tip() is Option::None, "None: none")
+  t.dispose()
+}
+
+///|
+test "system tip: the node let go of under a still pointer: none" {
+  let shown = signals::signal(true)
+  let t = tip_tree(signals::signal(Some("Alice")), shown)
+  t.frame(ms=16.0)
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tip() is Some(_), "tip before")
+  shown.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(t.system_tip() is Option::None, "none once it is gone: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: the pointer gone out of the window: none" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.frame(ms=16.0)
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tip() is Some(_), "tip before")
+  t.leave()
+  debug_assert(t.system_tip() is Option::None, "none after leaving: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: two windows told apart" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.set_windows_in_process(true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.over(true, edges=(Some(100.0), Some(50.0), Option::None, Option::None)).width(60.0).height(30.0).ground(0xFF3366FFL)
+        .system_tip(Some("Second"))
+        |> ignore
+      })
+    }
+  })
+  let wid = window_open_here("second")
+  debug_assert(wid > 0, "second window opens")
+  window_frame(wid, 300.0, 200.0, 2.0, 10.0)
+  t.frame(ms=16.0)
+  t.move_to(30.0, 20.0)
+  t.in_window(wid, fn() { t.move_to(110.0, 60.0) })
+  t.frame(ms=16.0)
+  debug_assert(t.system_tip() == Some(("Alice", 10.0, 10.0, 80.0, 40.0)), "first window's: \{tip_str(t)}")
+  t.in_window(wid, fn() {
+    debug_assert(t.system_tip() == Some(("Second", 100.0, 50.0, 60.0, 30.0)), "second window's: \{tip_str(t)}")
+  })
+  // (the second's pointer gone: the first's stays)
+  t.in_window(wid, fn() { t.leave() })
+  t.in_window(wid, fn() { debug_assert(t.system_tip() is Option::None, "second's none") })
+  debug_assert(t.system_tip() == Some(("Alice", 10.0, 10.0, 80.0, 40.0)), "first's kept: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: JSX Box's system_tip, as View::system_tip" {
+  let t = Tester::tree(fn(root : view::View) { Box(root, width=80.0, height=40.0, system_tip="From JSX") |> ignore }, w=300.0, h=200.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.move_to(20.0, 20.0)
+  debug_assert(t.system_tip() == Some(("From JSX", 0.0, 0.0, 80.0, 40.0)), "JSX tip: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: the box in the window's points where the window is zoomed" {
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  set_window_zoom(2.0)
+  t.frame(ms=16.0)
+  t.move_to(60.0, 40.0)
+  debug_assert(t.system_tip() == Some(("Alice", 20.0, 20.0, 160.0, 80.0)), "zoomed box: \{tip_str(t)}")
+  // (zoomed back, the pointer still: told anew in the window's points)
+  set_window_zoom(1.0)
+  t.frame(ms=16.0)
+  t.move_to(30.0, 20.0)
+  debug_assert(t.system_tip() == Some(("Alice", 10.0, 10.0, 80.0, 40.0)), "unzoomed box: \{tip_str(t)}")
+  t.dispose()
+}
+
+///|
+test "system tip: a window's tip said anew while another window is in place, told to that window as it is drawn" {
+  let second = signals::signal(Some("Win1-A"))
+  let t = tip_tree(signals::signal(Some("Alice")), signals::signal(true))
+  t.set_windows_in_process(true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.over(true, edges=(Some(100.0), Some(50.0), Option::None, Option::None)).width(60.0).height(30.0)
+        .ground(0x3366FFFFL)
+        .system_tip(fn() { second.get() })
+        |> ignore
+      })
+    }
+  })
+  let wid = window_open_here("second")
+  window_frame(wid, 300.0, 200.0, 2.0, 10.0)
+  t.frame(ms=16.0)
+  t.in_window(wid, fn() { t.move_to(110.0, 60.0) })
+  t.in_window(wid, fn() { debug_assert(t.system_tip() is Some(_), "second's tip: \{tip_str(t)}") })
+  // (said in the first window's moment: the second's host told as the second is drawn)
+  second.set(Some("Win1-B"))
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.in_window(wid, fn() {
+    debug_assert(t.system_tip() == Some(("Win1-B", 100.0, 50.0, 60.0, 30.0)), "second's new words: \{tip_str(t)}")
+  })
+  debug_assert(t.system_tip() is Option::None, "the first window told none of it: \{tip_str(t)}")
+  t.dispose()
+}

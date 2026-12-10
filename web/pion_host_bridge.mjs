@@ -2719,6 +2719,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
       state.lastCursor = kind | 0;
       if (H && H.setCursor) H.setCursor(kind | 0);
     },
+    mb_web_system_tip(textPtr, textLen) {
+      const H = host();
+      const t = rt.readUtf8(textPtr, textLen);
+      state.lastSystemTip = t;
+      if (H && H.setSystemTip) H.setSystemTip(t);
+    },
     mb_web_env(namePtr, nameLen) {
       const H = host();
       const name = rt.readUtf8(namePtr, nameLen);

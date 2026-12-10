@@ -402,6 +402,7 @@ fn desk_reset() -> Unit {
   desk.keys.clear()
   desk.shown = 0
   desk.old_shape = 0
+  tips_told_forget(-1)
   desk.pasting = None
   desk.stale_pasting.clear()
   orphaned_pasting.clear()

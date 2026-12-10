@@ -72,14 +72,14 @@ const fail = (msg) => { console.error(`FAIL: ${msg}`); cleanup(); process.exit(1
 const timer = setTimeout(() => fail(`timed out\n${stderr.slice(-800)}`), Number(process.env.SLIDER_HAND_TIMEOUT_MS || 60000));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// (the browser's DevTools port, then its page's socket)
+// (the browser's DevTools port, waited for as long as the whole run may take (the timer above: a browser slow to
+// start on a busy machine is no failure), then its page's socket)
 let port = 0;
-for (let i = 0; i < 200 && !port; i++) {
+while (!port) {
   const f = path.join(userDir, 'DevToolsActivePort');
-  if (fs.existsSync(f)) port = Number(fs.readFileSync(f, 'utf8').split('\n')[0]);
-  else await sleep(50);
+  if (fs.existsSync(f)) port = Number(fs.readFileSync(f, 'utf8').split('\n')[0]) || 0;
+  if (!port) await sleep(50);
 }
-if (!port) fail(`no DevTools port\n${stderr.slice(-800)}`);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
 const page = targets.find((t) => t.type === 'page');
 const ws = new WebSocket(page.webSocketDebuggerUrl);

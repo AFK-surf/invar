@@ -1,0 +1,138 @@
+import "signals"
+
+// Tree::system_tip_at: the system tip over a point as the tree is drawn (View::system_tip), as HTML's `title` finds
+// it: of what the pointer there is over (as Tree::drop_at finds it), its own, else its nearest holder's.
+
+///|
+fn tip_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("system_tip_test: " + msg, loc="system_tip_test.pion")
+  }
+}
+
+///|
+fn tip_at_str(tree : Tree, x : Double, y : Double) -> String {
+  match tree.system_tip_at(x, y) {
+    Some((w, bx, by, bw, bh)) => "\{w} @ \{bx},\{by} \{bw}x\{bh}"
+    Option::None => "none"
+  }
+}
+
+///|
+fn tip_put(v : View, x : Double, y : Double, w : Double, h : Double) -> View {
+  v.over(true, edges=(Some(x), Some(y), None, None)).width(w).height(h)
+}
+
+///|
+test "system tip: a node's own, its holder's under a drawn node that says none, none elsewhere" {
+  let words : signals::Signal[Option[String]] = signals::signal(Some("Alice"))
+  let calls = signals::ref_new(0)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) { tip_put(b, 10.0, 10.0, 80.0, 40.0).ground(0x3366FFFFL).system_tip(fn() { words.get() }) |> ignore })
+    root.box(fn(outer) {
+      tip_put(outer, 10.0, 60.0, 120.0, 60.0).system_tip(Some("Outer")) |> ignore
+      // (drawn, opaque, saying none: the holder's)
+      outer.box(fn(b) { tip_put(b, 10.0, 10.0, 40.0, 20.0).ground(0x00AA00FFL) |> ignore })
+    })
+    root.box(fn(b) { tip_put(b, 200.0, 10.0, 40.0, 40.0).ground(0x999999FFL) |> ignore })
+  })
+  tree.on_cursor(fn() { calls.v = calls.v + 1 })
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 30.0, 20.0) == "Alice @ 10,10 80x40", "own: " + tip_at_str(tree, 30.0, 20.0))
+  tip_check(tip_at_str(tree, 25.0, 75.0) == "Outer @ 10,60 120x60", "holder's: " + tip_at_str(tree, 25.0, 75.0))
+  // (Outer draws nothing, its tip found there all the same)
+  tip_check(tip_at_str(tree, 100.0, 110.0) == "Outer @ 10,60 120x60", "undrawn: " + tip_at_str(tree, 100.0, 110.0))
+  tip_check(tip_at_str(tree, 210.0, 20.0) == "none", "untipped: " + tip_at_str(tree, 210.0, 20.0))
+  tip_check(tip_at_str(tree, 280.0, 150.0) == "none", "ground: " + tip_at_str(tree, 280.0, 150.0))
+  tip_check(tip_at_str(tree, -1.0, -1.0) == "none", "no pointer")
+  // (words said anew: told at once, whoever hosts the tree)
+  let before = calls.v
+  words.set(Some("Bob"))
+  tip_check(calls.v == before + 1, "a change tells on_cursor once")
+  tip_check(tip_at_str(tree, 30.0, 20.0) == "Bob @ 10,10 80x40", "new words: " + tip_at_str(tree, 30.0, 20.0))
+  words.set(Some(""))
+  tip_check(tip_at_str(tree, 30.0, 20.0) == "none", "empty: " + tip_at_str(tree, 30.0, 20.0))
+  words.set(Option::None)
+  tip_check(calls.v == before + 2, "\"\" and None are the same none: told once")
+  tree.dispose()
+}
+
+///|
+test "system tip: no node ever said one, nothing looked for" {
+  let tree = Tree::new(fn(root) { root.box(fn(b) { b.width(80.0).height(40.0).ground(0x3366FFFFL) |> ignore }) })
+  tree.laid_out(300.0)
+  tip_check(!tree.tips_said, "no tip said")
+  tip_check(tree.system_tip_at(10.0, 10.0) is Option::None, "none")
+  tree.dispose()
+}
+
+///|
+test "system tip: the node gone, none over where it was" {
+  let shown = signals::signal(true)
+  let tree = Tree::new(fn(root) {
+    root.show(fn() { shown.get() }, fn(b) {
+      b.width(80.0).height(40.0).ground(0x3366FFFFL).system_tip(Some("Alice")) |> ignore
+    })
+  })
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 10.0, 10.0) == "Alice @ 0,0 80x40", "before: " + tip_at_str(tree, 10.0, 10.0))
+  shown.set(false)
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 10.0, 10.0) == "none", "after: " + tip_at_str(tree, 10.0, 10.0))
+  tree.dispose()
+}
+
+///|
+test "system tip: under a modal layer it is not in, none; in the layer, its own" {
+  let open = signals::signal(false)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) { tip_put(b, 10.0, 10.0, 80.0, 40.0).ground(0x3366FFFFL).system_tip(Some("Under")) |> ignore })
+    root.show(fn() { open.get() }, fn(layer) {
+      tip_put(layer, 150.0, 10.0, 100.0, 100.0).modal(true) |> ignore
+      layer.box(fn(b) { b.width(60.0).height(30.0).ground(0xFF7744FFL).system_tip(Some("In layer")) |> ignore })
+    })
+  })
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 30.0, 20.0) == "Under @ 10,10 80x40", "no layer: " + tip_at_str(tree, 30.0, 20.0))
+  open.set(true)
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 30.0, 20.0) == "none", "under the layer: " + tip_at_str(tree, 30.0, 20.0))
+  tip_check(tip_at_str(tree, 160.0, 20.0) == "In layer @ 150,10 60x30", "in it: " + tip_at_str(tree, 160.0, 20.0))
+  tree.dispose()
+}
+
+///|
+test "system tip: where what holds it clips it away or bounds its input, none" {
+  let tree = Tree::new(fn(root) {
+    root.box(fn(p) {
+      tip_put(p, 10.0, 10.0, 80.0, 40.0).clips(true) |> ignore
+      p.box(fn(b) { b.width(80.0).height(120.0).ground(0x3366FFFFL).system_tip(Some("Clipped")) |> ignore })
+    })
+    root.box(fn(p) {
+      tip_put(p, 150.0, 10.0, 80.0, 40.0).bounds_input(true) |> ignore
+      p.box(fn(b) { b.width(80.0).height(120.0).ground(0xFF7744FFL).system_tip(Some("Bounded")) |> ignore })
+    })
+  })
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 30.0, 30.0) == "Clipped @ 10,10 80x120", "seen part: " + tip_at_str(tree, 30.0, 30.0))
+  tip_check(tip_at_str(tree, 30.0, 80.0) == "none", "clipped away: " + tip_at_str(tree, 30.0, 80.0))
+  tip_check(tip_at_str(tree, 170.0, 30.0) == "Bounded @ 150,10 80x120", "within: " + tip_at_str(tree, 170.0, 30.0))
+  tip_check(tip_at_str(tree, 170.0, 80.0) == "none", "outside the bounds: " + tip_at_str(tree, 170.0, 80.0))
+  tree.dispose()
+}
+
+///|
+test "system tip: a clear cover taking presses over it hides it; one taking none does not" {
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) { tip_put(b, 10.0, 10.0, 80.0, 40.0).ground(0x3366FFFFL).system_tip(Some("Covered")) |> ignore })
+    root.box(fn(c) { tip_put(c, 0.0, 0.0, 120.0, 30.0).on_press(fn() { () }) |> ignore })
+    root.box(fn(b) { tip_put(b, 150.0, 10.0, 80.0, 40.0).ground(0xFF7744FFL).system_tip(Some("Open")) |> ignore })
+    // (clear, taking nothing: as were it not there)
+    root.box(fn(c) { tip_put(c, 140.0, 0.0, 120.0, 100.0) |> ignore })
+  })
+  tree.laid_out(300.0)
+  tip_check(tip_at_str(tree, 30.0, 20.0) == "none", "under a clear press-taker: " + tip_at_str(tree, 30.0, 20.0))
+  tip_check(tip_at_str(tree, 30.0, 40.0) == "Covered @ 10,10 80x40", "beside it: " + tip_at_str(tree, 30.0, 40.0))
+  tip_check(tip_at_str(tree, 170.0, 20.0) == "Open @ 150,10 80x40", "clear box: " + tip_at_str(tree, 170.0, 20.0))
+  tree.dispose()
+}
