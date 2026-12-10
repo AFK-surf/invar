@@ -156,6 +156,12 @@ pub fn NodeWay::value_at(self : NodeWay, t : Double) -> Double {
 }
 
 ///|
+/// How fast it goes at `t` (per second, its spec's own: the speed it set out at for a way said at `t`; 0 at rest).
+pub fn NodeWay::speed_at(self : NodeWay, t : Double) -> Double {
+  self.way.at(t).1
+}
+
+///|
 /// Whether it still goes at `t`.
 pub fn NodeWay::goes_at(self : NodeWay, t : Double) -> Bool {
   self.way.goes_at(t)

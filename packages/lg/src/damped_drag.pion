@@ -173,14 +173,16 @@ pub fn DampedDrag::jelly_stretch(self : DampedDrag, n : view::View, per_unit : D
 }
 
 /// How fast the jelly moves at `t` (per second), read at the cause's moment rather than the frame shown, so a kick
-/// carries on from where it truly is.
+/// carries on from where it truly is: its spring's own speed then, the speed it set out at for a way said at `t`.
 fn DampedDrag::jelly_speed_at(self : DampedDrag, t : Double) -> Double {
-  (self.jelly_w.value_at(t + 0.5) - self.jelly_w.value_at(t - 0.5)) * 1000.0
+  self.jelly_w.speed_at(t)
 }
 
 /// Aim the speed at `to` (per unit per second), kicking the jelly by how much the speed changed.
 fn DampedDrag::aim_speed(self : DampedDrag, n : view::View, to : Double) -> Unit {
-  if self.jelly_on.v {
+  // (only a finger holding the droplet drives its jelly: a value moved by keys or by its owner, or one still
+  // settling after the droplet went down, does not)
+  if self.jelly_on.v && self.pressing() {
     // (the jelly is driven by the finger's speed smoothed over `lg_jelly_smooth_ms`, not by each event's: a finger's
     // samples jitter, and their raw differences would make the droplet shiver; a stop drops it to 0 at once)
     let now = n.cause_at()
@@ -214,6 +216,7 @@ pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   self.last.v = None
   self.cancel_release()
   self.cancel_still()
+  self.cancel_jelly_still()
   self.press_gen.set(self.press_gen.untracked() + 1)
   self.speed_aim.v = 0.0
   self.jelly_at.v = -1.0
@@ -233,6 +236,17 @@ fn DampedDrag::cancel_release(self : DampedDrag) -> Unit {
   }
 }
 
+/// Call off the pending "the finger has stopped" moment of the jelly (DampedDrag::update_value).
+fn DampedDrag::cancel_jelly_still(self : DampedDrag) -> Unit {
+  match self.jelly_still.v {
+    Some(f) => {
+      self.jelly_still.v = None
+      f()
+    }
+    None => ()
+  }
+}
+
 fn DampedDrag::cancel_still(self : DampedDrag) -> Unit {
   match self.stilling.v {
     Some(f) => {
@@ -246,11 +260,14 @@ fn DampedDrag::cancel_still(self : DampedDrag) -> Unit {
 pub fn DampedDrag::drop_lens(self : DampedDrag) -> Unit {
   self.cancel_release()
   self.cancel_still()
+  self.cancel_jelly_still()
   self.press_w.put(0.0)
   self.scale_x.put(self.rest_scale)
   self.scale_y.put(self.rest_scale)
   self.speed_w.put(0.0)
+  self.last.v = None
   self.speed_aim.v = 0.0
+  self.jelly_at.v = -1.0
   self.jelly_w.put(0.0)
 }
 
@@ -292,6 +309,8 @@ pub fn DampedDrag::release(
 ) -> Unit {
   let n = self.at()
   self.cancel_release()
+  // (the finger is lifted: no "it has stopped" kick is due any more)
+  self.cancel_jelly_still()
   let now = n.cause_at()
   if !self.pressing() && self.press_w.value_at(now) <= 0.001 {
     return
@@ -323,6 +342,7 @@ pub fn DampedDrag::release(
       self.scale_x.put(self.rest_scale)
       self.scale_y.put(self.rest_scale)
       self.speed_w.put(0.0)
+      self.jelly_w.put(0.0)
     } else {
       self.cancel_still()
       self.stilling.v = Some(
@@ -335,6 +355,8 @@ pub fn DampedDrag::release(
             self.scale_x.put(self.rest_scale)
             self.scale_y.put(self.rest_scale)
             self.speed_w.put(0.0)
+            // (the droplet is down: what is left of its jelly need not run on, unseen)
+            self.jelly_w.put(0.0)
           }
         }),
       )
@@ -387,13 +409,10 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double) -> Unit {
   self.last.v = Some((to, now))
   self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)
   self.still_at_rest(n)
-  if self.jelly_on.v {
+  if self.jelly_on.v && self.pressing() {
     // (a finger that has not moved for a few frames has stopped: the jelly is told so then, as iOS 27's is, not
     // once the value's own spring comes to rest)
-    match self.jelly_still.v {
-      Some(f) => f()
-      None => ()
-    }
+    self.cancel_jelly_still()
     self.jelly_still.v = Some(
       n.at_moment(now + lg_jelly_still_ms, fn() -> Unit {
         self.jelly_still.v = None
@@ -427,6 +446,7 @@ pub fn DampedDrag::settle_to(
 ) -> Unit {
   let n = self.at()
   self.cancel_still()
+  self.cancel_jelly_still()
   self.last.v = None
   let to = clamp(v, self.lo, self.hi)
   self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)
@@ -448,6 +468,7 @@ pub fn DampedDrag::animate_to(
 pub fn DampedDrag::slide_to(self : DampedDrag, v : Double) -> Unit {
   let n = self.at()
   self.cancel_still()
+  self.cancel_jelly_still()
   self.last.v = None
   let to = clamp(v, self.lo, self.hi)
   self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)

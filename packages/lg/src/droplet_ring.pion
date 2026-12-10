@@ -74,57 +74,65 @@ fn lg_droplet_ring_node(
   let reach = ring.dy + ring.spread.abs() + 4.0 * ring.blur
   let room_w = fn() { max_w() + 2.0 * reach }
   let room_h = fn() { max_h() + 2.0 * reach }
+  // (whether the ring is drawn at all: while it is not, nothing is cut out and no blur layer is opened, so the
+  // control's card is drawn as kept again once the droplet is down)
+  let drawn = fn(n : view::View) -> Bool { lg_droplet_ring_edge(ring, press(n), is_dark_in(n)).0 > 0.0 }
   // (a box round the droplet, its middle the droplet's, cutting the droplet's capsule out of what it holds)
   parent.show(
     mounted,
     fn(outer : view::View) -> Unit {
       outer
-      .over(view::Live::Is(true))
-      .points(view::Live::Is(false))
-      .width(view::Live::By(fn() { Some(room_w()) }))
-      .height(view::Live::By(fn() { Some(room_h()) }))
-      .offset(view::Live::By(fn() {
+      .over(true)
+      .points(false)
+      .width(fn() { Some(room_w()) })
+      .height(fn() { Some(room_h()) })
+      .offset(fn() {
         let s = shape(outer)
         (s.dx + (box_w + s.dw) / 2.0 - room_w() / 2.0, s.dy + (box_h() + s.dh) / 2.0 - room_h() / 2.0)
-      }))
-      .clip_out(view::Live::By(fn() {
-        let s = shape(outer)
-        let w = box_w + s.dw
-        let h = box_h() + s.dh
-        Some((room_w() / 2.0 - w / 2.0, room_h() / 2.0 - h / 2.0, w, h, h / 2.0))
-      }))
+      })
+      // (any cut out takes the node and its holders out of the kept drawing (ride): only while the ring shows)
+      .clip_out(fn() {
+        if drawn(outer) {
+          let s = shape(outer)
+          let w = box_w + s.dw
+          let h = box_h() + s.dh
+          Some((room_w() / 2.0 - w / 2.0, room_h() / 2.0 - h / 2.0, w, h, h / 2.0))
+        } else {
+          None
+        }
+      })
       outer.box(fn(holder : view::View) -> Unit {
         holder
-        .over(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .width(view::Live::By(fn() { Some(room_w()) }))
-        .height(view::Live::By(fn() { Some(room_h()) }))
+        .over(true)
+        .points(false)
+        .width(fn() { Some(room_w()) })
+        .height(fn() { Some(room_h()) })
         // (its strength as a whole, its ring drawn in plain black: one reader of how far it is held)
-        .alpha(view::Live::By(fn() {
+        .alpha(fn() {
           let (_, c) = lg_droplet_ring_edge(ring, press(holder), is_dark_in(holder))
           (c & 0xFFL).to_double() / 255.0
-        }))
+        })
         // No blur layer while the ring is not drawn: an offscreen blur pass over nothing is pure cost.
-        .blur(view::Live::By(fn() { if lg_droplet_ring_edge(ring, press(holder), is_dark_in(holder)).0 > 0.0 { ring.blur } else { 0.0 } }))
+        .blur(fn() { if drawn(holder) { ring.blur } else { 0.0 } })
         // (the ring: a point at the droplet's middle, its outline drawn out to the droplet's, lowered and grown, so its
         // own box claims no room among the control's parts)
         holder.box(fn(rs : view::View) -> Unit {
           rs
-          .over(view::Live::Is(true))
-          .points(view::Live::Is(false))
-          .width(view::Live::Is(Some(0.0)))
-          .height(view::Live::Is(Some(0.0)))
-          .offset(view::Live::By(fn() { (room_w() / 2.0, room_h() / 2.0) }))
-          .ground(view::Live::Is(clear))
-          .edge(view::Live::Is((ring.width, black)))
-          .ground_drawn(view::Live::By(fn() {
+          .over(true)
+          .points(false)
+          .width(0.0)
+          .height(0.0)
+          .offset(fn() { (room_w() / 2.0, room_h() / 2.0) })
+          .ground(clear)
+          .edge((ring.width, black))
+          .ground_drawn(fn() {
             let s = shape(rs)
             let sp = ring.spread
             let w = box_w + s.dw + 2.0 * sp
             let h = box_h() + s.dh + 2.0 * sp
             let r = h / 2.0
             view::GroundShape::{ dx: -w / 2.0, dy: -h / 2.0 + ring.dy, dw: w, dh: h, corners: Some((r, r, r, r)) }
-          }))
+          })
         })
       })
     },

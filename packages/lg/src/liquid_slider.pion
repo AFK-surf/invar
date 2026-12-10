@@ -512,7 +512,7 @@ pub fn liquid_slider_node(
               fn(n : view::View) -> view::GroundShape { thumb_shape(n) },
               thumb_w_px,
               fn() { thumb_h_px },
-              max_w=fn() { thumb_w_px + 60.0 },
+              max_w=fn() { eff_tw() + 60.0 },
               max_h=fn() { thumb_h_px * slider_thumb_held_scale + 8.0 },
             )
             thumb.show(

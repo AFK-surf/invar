@@ -1253,7 +1253,8 @@ fn slider_rest_shadow_alpha(t : ui::Tester) -> Int {
 
 // The Slider's held bezel-ring shadow strength (its alpha byte as drawn, 0 when none).
 fn slider_ring_alpha(t : ui::Tester) -> Int {
-  let (a, _) = droplet_ring_alpha(t, slider_droplet_ring)
+  let (n, a, _) = droplet_ring_parts(t, slider_droplet_ring)
+  debug_assert(n <= 1, "slider must draw at most 1 bezel-ring shadow")
   a
 }
 
@@ -1305,41 +1306,55 @@ fn slider_held_rings(t : ui::Tester) -> Int {
   droplet_rings(t, slider_droplet_ring)
 }
 
-// The cuts of `ring`'s shadows that show (3 per ring, or 1 for a ring cut at its middle) (clear nodes edged in plain black at its width, faded by their holder) and
-// how strong they show (alpha byte), and how many blur layers at its blur are open.
-fn droplet_ring_cuts(t : ui::Tester, ring : DropletRing) -> (Int, Int, Int) {
-  let mut cuts = 0
+// `ring`'s shadows as drawn: how many show (its node, a point at its holder's middle edged in plain black at its
+// width, faded by that holder), the strongest one's alpha byte, and whether each blur layer opened at its blur is
+// a holder of one that shows. A holder is told by the ring node at its middle, so the Slider's and the Switch's rings
+// (the same blur, different widths) are never counted as each other's, and a blur over a hidden ring is caught.
+fn droplet_ring_parts(t : ui::Tester, ring : DropletRing) -> (Int, Int, Bool) {
+  let drawn = t.drawn()
+  let mut rings = 0
   let mut a = 0
-  let mut blurs = 0
-  for d in t.drawn() {
+  for d in drawn {
     if d.edge == (ring.width, black) && d.alpha > 0.0 {
-      cuts += 1
+      rings += 1
       a = dmax(a.to_double(), (d.alpha * 255.0).round()).to_int()
     }
-    if d.blur == ring.blur {
-      blurs += 1
+  }
+  let mut tied = true
+  for h in drawn {
+    if h.blur != ring.blur || h.w <= 0.0 {
+      continue
+    }
+    let cx = h.x + h.w / 2.0
+    let cy = h.y + h.h / 2.0
+    for r in drawn {
+      if r.w == 0.0 && r.h == 0.0 && (r.x - cx).abs() < 0.01 && (r.y - cy).abs() < 0.01 {
+        // (a held droplet's own ring shows: fine; another ring's, of another width: not this one's; a hidden one's
+        // (no edge or no strength) under an open blur: a blur over nothing)
+        if r.edge.0 == ring.width && r.edge.1 == black {
+          if !(r.alpha > 0.0) {
+            tied = false
+          }
+        } else if r.edge.0 == 0.0 || !(r.alpha > 0.0) {
+          tied = false
+        }
+      }
     }
   }
-  (cuts, a, blurs)
+  (rings, a, tied)
 }
 
 // How many bezel-ring shadows of `ring` show.
 fn droplet_rings(t : ui::Tester, ring : DropletRing) -> Int {
-  let (cuts, _, _) = droplet_ring_cuts(t, ring)
-  let per = ring_cuts_each(ring)
-  debug_assert(cuts % per == 0, "each ring shadow shows its \{per} cuts (\{cuts} cuts)")
-  cuts / per
+  let (n, _, _) = droplet_ring_parts(t, ring)
+  n
 }
 
-fn ring_cuts_each(_ring : DropletRing) -> Int {
-  1
-}
-
-// The strongest bezel-ring shadow of `ring` shown (alpha byte, 0 when none), and whether its blur layers are open
-// exactly while its cuts show (no blur over nothing).
+// The strongest bezel-ring shadow of `ring` shown (alpha byte, 0 when none), and whether no blur layer at its blur is
+// open over a ring that is not drawn.
 fn droplet_ring_alpha(t : ui::Tester, ring : DropletRing) -> (Int, Bool) {
-  let (cuts, a, blurs) = droplet_ring_cuts(t, ring)
-  (a, cuts == ring_cuts_each(ring) * blurs)
+  let (_, a, tied) = droplet_ring_parts(t, ring)
+  (a, tied)
 }
 
 test "lg_toggle_and_segmented_held_droplets_cast_their_bezel_ring_shadow_like_ios" {
@@ -1619,6 +1634,138 @@ test "lg_slider_droplet_jelly_stays_smooth_under_a_jittery_finger" {
   debug_assert(turns(ws) <= 4, "droplet width must not shiver under a jittery finger (\{turns(ws)} turns)")
   debug_assert(turns(hs) <= 4, "droplet height must not shiver under a jittery finger (\{turns(hs)} turns)")
   t.release(x0 - 150.0, cy)
+  t.run_for(springs_out)
+  t.assert_idle()
+  t.dispose()
+}
+
+// How many nodes the window drew as kept (ride) in each of `frames` frames, each a change outside the controls' card
+// (the cumulative paint work's `copied`, per frame).
+fn kept_per_frame(t : ui::Tester, poke : signals::Signal[Int], frames : Int) -> Int {
+  // (a few frames first: what holds others is kept once it has been gone through unchanged)
+  for _ in 0..<4 {
+    poke.set(poke.untracked() + 1)
+    t.frame()
+  }
+  let mut least = 1000000
+  for _ in 0..<frames {
+    let was = ui::view_paint_work_now().copied
+    poke.set(poke.untracked() + 1)
+    t.frame()
+    least = dmin(least.to_double(), (ui::view_paint_work_now().copied - was).to_double()).to_int()
+  }
+  least
+}
+
+test "lg_droplet_ring_cuts_out_only_while_drawn_so_a_touched_controls_card_is_kept_again" {
+  // A cut out (View::clip_out) takes its node and every holder out of the kept drawing: a Slider and a Switch let go
+  // must leave none behind, or their card is drawn anew each frame for good once touched.
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let v = signals::signal(50.0)
+    let on = signals::signal(true)
+    let poke = signals::signal(0)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        p.box(fn(b : view::View) -> Unit {
+          b.width(40.0).height(20.0).ground(fn() { if poke.get() % 2 == 0 { 0xFF0000FFL } else { 0x00FF00FFL } })
+        })
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          c.box(fn(b : view::View) -> Unit {
+            b.width(280.0)
+            liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" })
+          })
+          liquid_toggle_node(c, fn() { on.get() }, fn(x) { on.set(x) }, fn() { "SW" })
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    let kept0 = kept_per_frame(t, poke, 4)
+    debug_assert(kept0 > 0, "the untouched card is drawn as kept (dark=\{dark})")
+    debug_assert(view::clip_outs_kept().length() == 0, "resting controls cut nothing out (dark=\{dark})")
+    let names = ["Brightness", "SW"]
+    let roles = [view::Role::Slider, view::Role::Switch]
+    for k in 0..<2 {
+      let name = names[k]
+      let r = require_drawn(t, name, roles[k])
+      t.press_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+      t.run_for(500.0)
+      debug_assert(view::clip_outs_kept().length() == 1, "a held droplet cuts itself out of its ring (\{name}, dark=\{dark})")
+      t.release(r.x + r.w / 2.0, r.y + r.h / 2.0)
+      t.run_for(springs_out)
+      debug_assert(view::clip_outs_kept().length() == 0, "a droplet let go cuts nothing out once settled (\{name}, dark=\{dark})")
+    }
+    let kept1 = kept_per_frame(t, poke, 4)
+    debug_assert(kept1 >= kept0, "the touched controls' card is drawn as kept again (\{kept1} vs \{kept0} nodes a frame, dark=\{dark})")
+    t.dispose()
+  }
+}
+
+test "lg_slider_jelly_stops_with_the_droplet_and_is_never_kicked_once_it_is_gone" {
+  ui::set_glass_solid(None)
+  // 1. Let go mid-drag: no "it has stopped" kick is left due, and the jelly is still once the droplet is down.
+  let v = signals::signal(85.0)
+  let dd = DampedDrag::new(85.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(273.0)
+      liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" }, drag=dd)
+    })
+  })
+  t.run_for(springs_out)
+  let sr = require_drawn(t, "S", view::Role::Slider)
+  let cy = sr.y + sr.h / 2.0
+  let mut x = sr.x + 19.0 + (sr.w - 38.0) * 0.85
+  t.press_at(x, cy)
+  t.run_for(800.0)
+  for _ in 0..<10 {
+    x = x - 8.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+  }
+  t.release(x, cy)
+  debug_assert(dd.jelly_still.v is None, "letting go calls off the pending stop kick")
+  let down_end = dd.press_w.end()
+  t.run_for(springs_out)
+  debug_assert(!dd.jelly_w.goes_at(down_end) && dd.jelly_w.value_at(down_end) == 0.0, "the jelly is still once the droplet is down (\{dd.jelly_w.end()} vs \{down_end})")
+  t.assert_idle()
+  // 2. The droplet dropped mid-drag (reduced motion, solid glass): 50ms on, no stop kick deforms it.
+  t.press_at(x, cy)
+  t.run_for(800.0)
+  for _ in 0..<10 {
+    x = x + 8.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+  }
+  dd.drop_lens()
+  debug_assert(dd.jelly_still.v is None && dd.last.v is None, "dropping the droplet calls off its stop kick and forgets the finger")
+  // (the finger drags on a little, then stops: nothing it does reaches the jelly of a droplet no longer shown)
+  let mut ms = 0.0
+  while ms < 5.0 * a_frame + lg_jelly_still_ms + 100.0 {
+    if ms < 5.0 * a_frame {
+      x = x + 8.0
+      t.move_to(x, cy)
+    }
+    t.run_for(a_frame)
+    ms += a_frame
+    debug_assert(dd.jelly_w.target() == 0.0 && !dd.jelly_w.goes_at(dd.at().cause_at()), "a dropped droplet's jelly stays still (\{ms}ms)")
+  }
+  t.release(x, cy)
+  t.run_for(springs_out)
+  // 3. Two kicks said at one moment: the second carries on at the first's own speed (its spring's, not a difference
+  // halved by the way's start).
+  let n = dd.at()
+  let now = n.cause_at()
+  dd.jelly_w.go(n, 0.0, jelly_spring(), velocity=0.75)
+  debug_assert(dd.jelly_speed_at(now) == 0.75, "the jelly's speed at a kick's moment is the kick's (\{dd.jelly_speed_at(now)})")
+  dd.jelly_w.go(n, 0.0, jelly_spring(), velocity=dd.jelly_speed_at(now) + 0.25)
+  debug_assert(dd.jelly_speed_at(now) == 1.0, "a second kick at the same moment adds to the first (\{dd.jelly_speed_at(now)})")
+  dd.jelly_w.put(0.0)
+  // 4. A value moved by its owner (not a finger on the droplet) drives no jelly and leaves no stop kick due.
+  v.set(20.0)
+  t.run_for(a_frame)
+  debug_assert(dd.jelly_still.v is None && !dd.jelly_w.goes_at(dd.at().cause_at()), "a value set from outside drives no jelly")
   t.run_for(springs_out)
   t.assert_idle()
   t.dispose()
