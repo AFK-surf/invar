@@ -91,6 +91,12 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
   } while (0)
 #define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
+// (hostapi::relaunch's shell and its quit after it: counted, nothing started, nothing quit)
+static int relaunch_spawns, relaunch_quits;
+static char relaunch_spawned_sh[64];
+#define MB_MAC_RELAUNCH_SPAWN(argv) \
+  (relaunch_spawns++, snprintf(relaunch_spawned_sh, sizeof relaunch_spawned_sh, "%s", (argv)[0]), 0)
+#define MB_MAC_RELAUNCH_QUIT() (relaunch_quits++)
 
 static int said_retrying;
 #define UPDATE_SAID(phase) ([(phase) isEqualToString:@"retrying"] ? (void)__sync_fetch_and_add(&said_retrying, 1) : (void)0)
@@ -469,11 +475,14 @@ int main(void) {
     updater_terminate_calls = 0;
     updater_accept_should_reject = YES;
     update_applying_now = NO;
+    update_reopens = NO;
     update_phase = @"ready";
     update_staged = [NSURL fileURLWithPath:stagedApp];
     update_staged_build = 1207;
     updater_spawn_sem = dispatch_semaphore_create(0);
     mb_host_update_apply(mb_string_from_ns(@""));
+    // (its helper still checking it: not handed to the update yet, hostapi::relaunch's as it was)
+    CHECK(!update_reopens);
     CHECK(dispatch_semaphore_wait(updater_spawn_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
     updater_spawn_sem = nil;
     // Drain main queue until failure handler runs (bounded wait instead of a fixed 50ms window).
@@ -483,6 +492,21 @@ int main(void) {
     CHECK(updater_spawn_calls.count == 1);
     CHECK(updater_terminate_calls == 0);
     CHECK(!update_applying_now && [update_phase isEqualToString:@"failed"]);
+    // (the apply failed: hostapi::relaunch runs the app again itself, its shell started and this one quitting)
+    CHECK(!update_reopens);
+    {
+      BOOL saved_quitting = mac_quitting, saved_asked = relaunch_asked;
+      mac_quitting = NO;
+      relaunch_asked = NO;
+      relaunch_spawns = relaunch_quits = 0;
+      CHECK(mb_host_windows(14, 0, NULL) == 1);
+      CHECK(relaunch_spawns == 1 && !strcmp(relaunch_spawned_sh, "/bin/sh"));
+      for (int i = 0; i < 100 && relaunch_quits == 0; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      CHECK(relaunch_quits == 1);
+      CHECK(mb_host_windows(14, 0, NULL) == 0 && relaunch_spawns == 1);
+      mac_quitting = saved_quitting;
+      relaunch_asked = saved_asked;
+    }
 
     // Now helper accepts preflight -> app terminates and subsequent quit does NOT write pending-apply.json.
     [updater_spawn_calls removeAllObjects];
@@ -501,6 +525,8 @@ int main(void) {
     }
     CHECK(updater_spawn_calls.count == 1);
     CHECK(updater_terminate_calls == 1);
+    CHECK(update_reopens);  // (handed to its helper as this one quits: hostapi::relaunch leaves it to it)
+    update_reopens = NO;
     NSArray<NSString *> *applyArgs = updater_spawn_calls[0][@"args"];
     CHECK([applyArgs[0] isEqualToString:@"apply-mac"] && [applyArgs containsObject:@"--accept-file"]);
     [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification

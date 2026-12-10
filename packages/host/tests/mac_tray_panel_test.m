@@ -1227,6 +1227,68 @@ static void test_window_act(MBWinSlot *s0) {
   win_use(back);
 }
 
+// 9d. The app run again (hostapi::relaunch, window op 14): nothing done where it cannot be (embedded, asked once
+// already); its arguments without the link; the shell's words starting the program once the run before is gone, its
+// arguments as they were.
+static void test_relaunch(void) {
+  BOOL saved_embed = embed_mode, saved_asked = relaunch_asked, saved_quitting = mac_quitting,
+       saved_reopens = update_reopens;
+  embed_mode = YES;
+  CHECK(mb_host_windows(14, 0, NULL) == 0);
+  embed_mode = saved_embed;
+  relaunch_asked = YES;
+  CHECK(mb_host_windows(14, 0, NULL) == 0);
+  relaunch_asked = saved_asked;
+  // (quitting already: nothing; an update's helper reopening it: true, once)
+  mac_quitting = YES;
+  CHECK(mb_host_windows(14, 0, NULL) == 0);
+  mac_quitting = saved_quitting;
+  update_reopens = YES;
+  CHECK(mb_host_windows(14, 0, NULL) == 1);
+  CHECK(mb_host_windows(14, 0, NULL) == 0);
+  update_reopens = saved_reopens;
+  relaunch_asked = saved_asked;
+  // (its standard input closed: the shell still started, what is open of them alone handed on)
+  {
+    int in_was = dup(0);
+    close(0);
+    char *sh[] = {"/bin/sh", "-c", "exit 0", NULL};
+    int rc = mac_relaunch_spawn(sh);
+    dup2(in_was, 0);
+    close(in_was);
+    CHECK(rc == 0);
+  }
+
+  char *argv[] = {"/app", "--x", "myapp://a", "--y"};
+  const char *out[5];
+  CHECK(mb_relaunch_argv(argv, 4, 2, out) == 3);
+  CHECK(!strcmp(out[1], "--x") && !strcmp(out[2], "--y") && out[3] == NULL);
+  CHECK(mb_relaunch_argv(argv, 4, 0, out) == 4);
+  // (a process that ends after 300 ms and is not reaped yet: what starts after it, with its arguments as they were)
+  pid_t sleeper = 0;
+  char *sl[] = {"/bin/sleep", "0.3", NULL};
+  CHECK(posix_spawn(&sleeper, "/bin/sleep", NULL, NULL, sl, *_NSGetEnviron()) == 0);
+  char script[512];
+  CHECK(mb_relaunch_wait_script(script, sizeof script, (long)sleeper, 100, 0));
+  NSTask *t = [NSTask new];
+  t.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+  t.arguments = @[ @"-c", @(script), @"/bin/echo", @"a b", @"c" ];
+  NSPipe *p = [NSPipe pipe];
+  t.standardOutput = p;
+  double t0 = mb_now_ms();
+  CHECK([t launchAndReturnError:nil]);
+  NSData *said = [p.fileHandleForReading readDataToEndOfFile];
+  [t waitUntilExit];
+  double ms = mb_now_ms() - t0;
+  CHECK([[[NSString alloc] initWithData:said encoding:NSUTF8StringEncoding] isEqualToString:@"a b c\n"]);
+  CHECK(ms >= 250.0 && ms < 3000.0);
+  int st = 0;
+  waitpid(sleeper, &st, 0);
+  // (the bundle's: opened through LaunchServices, its arguments after --args)
+  CHECK(mb_relaunch_wait_script(script, sizeof script, 1, 100, 1));
+  CHECK(strstr(script, "exec /usr/bin/open \"$0\" --args \"$@\"") != NULL);
+}
+
 // 10. Non-embedded tray MBPanel AX tree stays isolated per wid, requests a frame when queried empty even after
 // primary window already set a11y_asked, routes actions with panel wid, and invalidates stale elements on close.
 static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
@@ -4515,6 +4577,7 @@ int main(int argc, char **argv) {
       test_away_frame(v0, s0);
       test_away_outside_wakes(v0, s0);
       test_window_act(s0);
+      test_relaunch();
       test_panel_a11y_isolation(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
       test_double_tap_hotkeys();

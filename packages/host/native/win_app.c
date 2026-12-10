@@ -36,6 +36,7 @@
 #include "non_mod_keys.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
+#include "relaunch_argv.h"  // the app run again (win_life.h relaunch)
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -3765,6 +3766,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return 0;
       win_slots[wid].ime_owed = op == 12;
       return 1;
+    // (the app run again: @hostapi.relaunch, win_life.h)
+    case 14:
+      return relaunch();
     default: return 0;
   }
 }
