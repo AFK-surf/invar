@@ -1145,10 +1145,10 @@ pub fn relaunch() -> Bool {
 
 ///|
 /// The app's first window and what draws it made ready before the app builds its first tree, out of sight (`title`
-/// its title), so that what the tree asks of the host as it is built (a native view opened, a window of its own, its
-/// icon's menu, a wake, a hotkey) is done then, as it is anywhere after: on Windows and Linux the first window, its
-/// views' surface and the system's toolkit (COM's apartment, GTK) exist only once made, and a call that needed them
-/// came to nothing before. `ui::run` says it first; an app that builds its tree itself (`set_view_app`, then `run`)
+/// its title), so that what the tree asks of the host as it is built (a window of its own, its icon's menu, a wake, a
+/// hotkey, a native view: taken at once, its web view made once the first frame is done) is done then, as it is
+/// anywhere after: on Windows and Linux the first window and the system's toolkit (COM's apartment, GTK) exist only once
+/// made, and a call that needed them came to nothing before. `ui::run` says it first; an app that builds its tree itself (`set_view_app`, then `run`)
 /// says it before, or `run` makes the window as it begins, as it always has. Shown as ever, by `run` (or
 /// `window_show` after `window_hold`): made, it is not seen. Once: again, nothing. True where the window is there to
 /// take the tree's calls, or the host needs none made ahead (Apple's, a phone's, the web's: their calls work without

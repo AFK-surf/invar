@@ -249,6 +249,10 @@ struct View {
   double r[4] = {0, 0, 0, 0};                // its corners (top left, then round it)
   ComPtr<IDCompositionRectangleClip> round;  // its content cut to its rect, rounded (a corner over 0)
   bool shown = false, placed = false;
+  // opened before the run's first frame was drawn (the app's first tree): its web view made only once that frame is
+  // done (mb_views_after_first_frame), so the window is shown and drawn first; what the app says to it meanwhile is
+  // kept as for one whose web view is still being made
+  bool make_after_frame = false;
   bool is_visible = true, suspended = false, suspending = false, muted = false;
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
   std::string html;    // a page's
@@ -2423,7 +2427,7 @@ static void make_env(void) {
             env = e;
             env_state = 2;
             for (auto &kv : views)
-              if (is_web(kv.second) && !kv.second->comp && !kv.second->failed)
+              if (is_web(kv.second) && !kv.second->comp && !kv.second->failed && !kv.second->make_after_frame)
                 make_web(kv.second);
             win_cookie_on_ephemeral_env(NULL);
             return S_OK;
@@ -2547,14 +2551,17 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     vlog("view: browser refused its first address");
     return 0;
   }
-  // (the first window's renderer made now where a tree being built opens a view before it shows: win_app.c
-  // win_render_first; before the window itself is made, none: said, as a runtime missing is not)
-  if (!mb_render_dcomp()) mb_app_render_first();
-  if (!mb_render_dcomp()) {
-    if (!mb_app_hwnd()) vlog("view: opened before the window is made: refused (hostapi::window_make first)");
+  // (before the window is made, none: said, as a runtime missing is not; before the run's first frame is drawn (the
+  // app's first tree), taken now and made once that frame is done: mb_views_after_first_frame)
+  if (!mb_app_hwnd()) {
+    vlog("view: opened before the window is made: refused (hostapi::window_make first)");
     return 0;
   }
-  if (!runtime_here()) return 0;
+  // (the runtime looked for then too: finding it takes a tenth of a second the first time, measured, which the first
+  // frame does not wait for; none then, the view fails, as one that could not be made)
+  bool later = !mb_app_first_frame_done();
+  if (!later && !mb_render_dcomp()) return 0;
+  if (!later && !runtime_here()) return 0;
   View *v = new (std::nothrow) View;
   if (!v) return 0;
   v->vid = ++next_vid;
@@ -2588,6 +2595,11 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     vlog("view %d: open site at a path of %lu", v->vid, (unsigned long)v->start.size());
   }
   views[v->vid] = v;
+  if (later) {
+    v->make_after_frame = true;
+    vlog("view %d: made once the first frame is drawn", v->vid);
+    return v->vid;
+  }
   // (its box and backing there at once: the hole the app paints for it shows the page's background colour from its
   // first frame, not the window's backdrop, while its web view is made and before its page draws)
   if (env_state >= 0) ensure_web_visuals(v);
@@ -4525,6 +4537,32 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
 
 extern "C" int mb_views_count(void) { return (int)views.size(); }
 
+// The run's first frame done (win_app.c draw_frame): the views its first tree opened made now, as any opened since is
+// at once (their box and backing, then their web view, its environment first where none is yet).
+extern "C" void mb_views_after_first_frame(void) {
+  std::vector<View *> due;
+  for (auto &kv : views)
+    if (kv.second && kv.second->make_after_frame && !kv.second->closed) due.push_back(kv.second);
+  for (View *v : due) {
+    v->make_after_frame = false;
+    if (!mb_render_dcomp()) {
+      fail(v, "no composition to show it in", E_FAIL);
+      continue;
+    }
+    if (!runtime_here()) {
+      fail(v, "no WebView2 runtime", E_FAIL);
+      continue;
+    }
+    if (env_state >= 0) ensure_web_visuals(v);
+    if (env_state == 2) make_web(v);
+    else if (env_state == 0) make_env();
+    else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
+    // (its place as last told: placed before it had a box)
+    if (v->placed) apply_place(v);
+  }
+  if (!due.empty()) mb_render_commit();
+}
+
 // whether the app draws something that takes a press over `v` at (x, y) (view_tell 4)
 static bool covered_at(View *v, double x, double y) {
   const std::vector<double> &r = v->covers;
@@ -4807,7 +4845,7 @@ extern "C" void mb_views_device_restored(void) {
     if (is_web(v)) {
       // (its box, backing (its colour drawn again) and content made again, as it opened; one that failed with no web
       // view, none to come, none)
-      if ((v->failed && !v->ctl) || !ensure_web_visuals(v)) continue;
+      if (v->make_after_frame || (v->failed && !v->ctl) || !ensure_web_visuals(v)) continue;
     } else {
       if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
         v->box.Reset();

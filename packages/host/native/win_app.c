@@ -344,7 +344,8 @@ static void win_put_back(int wid) {
 static int win_making = -1;
 // guard focus callbacks before renderer is ready
 static int render_ready;
-static int first_show = SW_SHOWDEFAULT;  // how the first window is shown (place_put_back's, win_make_first)
+static int first_show = SW_SHOWDEFAULT;
+static double first_w = 900, first_h = 720;  // the first window's client area as asked (points: win_make_first)  // how the first window is shown (place_put_back's, win_make_first)
 static int embed_mode;
 static HWND embed_msg_hwnd;
 static MbWinEmbedSched embed_sched;
@@ -555,6 +556,21 @@ static void frame_counted(void) {
   if (script) run_script_step(frames_drawn);
 }
 
+// The run's first frame done, the first window's (built, and presented where it is on the screen): the views the
+// app's first tree opened made now (win_views.cpp mb_views_after_first_frame), after the window is shown and drawn.
+static int first_frame_done;
+int mb_app_first_frame_done(void) { return first_frame_done || embed_mode; }
+static void after_first_frame(void) {
+  if (first_frame_done || win_active != 0) return;
+  first_frame_done = 1;
+  mb_views_after_first_frame();
+}
+
+static void after_first_frame_call(void *arg) {
+  (void)arg;
+  after_first_frame();
+}
+
 static void draw_frame(void) {
   int pw = 0, ph = 0;
   int visible = 0, iconic = 0;
@@ -599,6 +615,7 @@ static void draw_frame(void) {
     presenting = 0;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     presenting = 1;
+    after_first_frame();
     // Defer any motion/redraw asked by the offscreen frame until visible again so frames_round() does not spin DwmFlush.
     mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
     ws->deferred_frame = 1;
@@ -628,6 +645,7 @@ static void draw_frame(void) {
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
+  after_first_frame();
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
                       win_slots[orig_wid].live_gen == orig_gen &&
                       (orig_wid == 0 || win_slot_live(&win_slots[orig_wid])))
@@ -2498,10 +2516,10 @@ static void no_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { (void
 
 // The first window made, not shown (@hostapi.window_make, before the app builds its first tree; else mb_host_run): the
 // run's start (single instance, identity, logs where MBUI_SINGLE_INSTANCE=gui deferred them), COM's apartment, the
-// window's class and the window, at its size and where it was last left, out of sight. What a tree being built asks of
-// the host that needs the window (its views, window_open, its icon's menu, a wake) is so done as it asks. Its renderer
-// is made as it shows (mb_host_run), or sooner where a view asks for it (win_render_first): till then the renderer's
-// start thread (win_render.cpp warm_make) goes on beside the tree. 1: there (made now or before); 0: not here (an
+// window's class and the window, out of sight (put at its size and place as it shows: win_place_first). What a tree being built asks of
+// the host that needs the window (window_open, its icon's menu, a wake) is so done as it asks; a native view it opens
+// is taken at once and made once the first frame is drawn (win_views.cpp make_after_frame). Its renderer is made as it
+// shows (mb_host_run): till then the renderer's start thread (win_render.cpp warm_make) goes on beside the tree. 1: there (made now or before); 0: not here (an
 // embedded run's: the program that embeds it has the windows).
 static WCHAR *first_title;
 static int win_make_first(moonbit_string_t title) {
@@ -2515,6 +2533,7 @@ static int win_make_first(moonbit_string_t title) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // (OLE's, for the drop target: COM's single-threaded apartment with it)
   OleInitialize(NULL);
+  mb_start_mark("window: COM's apartment");
   taskbar_button_made = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
   WCHAR *cls = win_class;
@@ -2553,29 +2572,41 @@ static int win_make_first(moonbit_string_t title) {
   win_making = -1;
   allow_taskbar_button_msg(hwnd);
   win_slots[0].h = hwnd;
+  first_w = ww, first_h = wh;
+  mb_start_mark("window made");
+  return 1;
+}
+
+// The first window put as it is to be shown, once (mb_host_run, after the app's tree): its title bar's colours, its
+// client area at the monitor's scale, no input method, where it was last left, centred. Not in win_make_first: made
+// while the renderer's start thread (win_render.cpp warm_make) still loads the device, these took 75-130 ms more than
+// the 22-26 ms they take once it is done (measured on Windows, 2026-12): a long first tree has them done after it.
+static int first_placed;
+static void win_place_first(void) {
+  if (first_placed || !hwnd || embed_mode) return;
+  first_placed = 1;
   title_dark_of(hwnd);
   // that client area at the monitor's scale
   UINT dpi = GetDpiForWindow(hwnd);
   ws->scale = win_scale(hwnd);
-  RECT r = {0, 0, (LONG)lround(ww * ws->scale), (LONG)lround(wh * ws->scale)};
+  RECT r = {0, 0, (LONG)lround(first_w * ws->scale), (LONG)lround(first_h * ws->scale)};
   window_for_client(&r, dpi, setup_inset);
   // (SWP_FRAMECHANGED: its frame asked for again, an inset window's without the title bar: WM_NCCALCSIZE)
   SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
   ImmAssociateContextEx(hwnd, NULL, 0);  // no input method until an editor has focus
-  // (where it was last left, an app's: win_life.h place_put_back; how to show it, kept for mb_host_run)
+  // (where it was last left, an app's: win_life.h place_put_back; how to show it)
   first_show = place_put_back();
   // apply deferred window centering and hidden startup state
   if (window_center_pending) {
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
-  mb_start_mark("window made");
-  return 1;
+  mb_start_mark("window placed");
 }
 
-// The first window's renderer (D3D11, its swap chain, the composition its views are put in), made once: as it shows
-// (mb_host_run), or sooner where the tree being built opens a view (win_views.cpp: mb_app_render_first). 0: no window
-// yet, or none could be made.
+// The first window's renderer (D3D11, its swap chain, the composition its views are put in), made once, as it shows
+// (mb_host_run): the renderer's start thread (win_render.cpp warm_make) runs beside the app's first tree till then. 0:
+// no window yet, or none could be made.
 static int win_render_first(void) {
   if (render_ready) return 1;
   if (!hwnd || embed_mode) return 0;
@@ -2585,7 +2616,6 @@ static int win_render_first(void) {
   mb_start_mark("renderer made");
   return 1;
 }
-int mb_app_render_first(void) { return win_render_first(); }
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
                  mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
@@ -2598,11 +2628,15 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
   // (made already where the app said window_make before its tree; else here, as a run that did not)
   win_make_first(title);
+  win_place_first();
   win_render_first();
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
   if (!window_hidden) ShowWindow(hwnd, first_show);
   mb_start_mark(window_hidden || (window_held && !window_shown) ? "kept out of sight" : "shown");
+  // (a first window kept hidden from the start draws no frame till it is shown: the views its tree opened made as the
+  // loop begins instead)
+  if (window_hidden) mb_app_call(after_first_frame_call, NULL);
   life_start(first_title);
   auto_launch_heal();
   drop_start(0);

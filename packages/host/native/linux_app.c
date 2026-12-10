@@ -568,6 +568,21 @@ static gboolean linux_oom_retry_cb(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
+// The run's first frame done, the first window's: the views the app's first tree opened made then (linux_views.c
+// mb_views_after_first_frame), on the main loop after that frame, not inside GL's drawing of it.
+static int first_frame_done;
+int mb_app_first_frame_done(void) { return first_frame_done; }
+static gboolean after_first_frame_idle(gpointer data) {
+  (void)data;
+  mb_views_after_first_frame();
+  return G_SOURCE_REMOVE;
+}
+static void after_first_frame(void) {
+  if (first_frame_done || win_active != 0) return;
+  first_frame_done = 1;
+  g_idle_add(after_first_frame_idle, NULL);
+}
+
 static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   (void)c, (void)data;
   int app_wanted = ws->want_frame;
@@ -614,6 +629,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   mb_cb.frame(w, h, ws->scale, now);
   building--;
   building_for = prev_building;
+  after_first_frame();
   if (!building && away_owed) {
     away_owed = 0;
     away_frame_soon();
@@ -718,6 +734,7 @@ static gboolean away_frame(gpointer data) {
     mb_cb.frame(o->frame_w, o->frame_h, o->scale, building_for);
     building_for = prev_building;
     presenting = was_presenting;
+    after_first_frame();
     away_built = 1;
     building--;
   }
@@ -2061,6 +2078,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     gtk_window_present(GTK_WINDOW(ws->win));
   }
   mb_start_mark(window_shown && !window_hidden ? "shown" : "kept out of sight");
+  // (a first window kept hidden from the start draws no frame till it is shown: the views its tree opened made as the
+  // loop begins instead)
+  if (window_hidden) after_first_frame();
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();

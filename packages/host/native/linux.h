@@ -145,6 +145,9 @@ void mb_app_scroll(void *event);
 // ---- the native views (linux_views.c): widgets under the canvas ----
 // whether WebKitGTK is loaded (its GL in the process)
 int mb_views_webkit(void);
+// whether the run's first frame is done (linux_app.c), and the views opened before it made once it is
+int mb_app_first_frame_done(void);
+void mb_views_after_first_frame(void);
 // whether a press at (x, y), points in the canvas, is a view's (the canvas holds none there)
 int mb_views_pass_through(double x, double y);
 // each view placed again on the window's new scale
