@@ -71,7 +71,10 @@ pub fn register_reactive_context(capture : () -> (() -> (() -> Unit))) -> Unit {
   reset_reactive_context_cache()
 }
 
-fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
+/// Capture all currently registered reactive context hooks into a single `enter` closure.
+/// Callers deferring work (such as layout-time construction) can call `let leave = enter()`,
+/// execute the deferred work, and then call `leave()` unless `physical_equal(leave, reactive_context_noop_leave)`.
+pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
   let n = reactive_context_hooks.length()
   if n == 0 {
     return None
