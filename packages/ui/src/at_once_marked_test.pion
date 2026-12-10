@@ -26,8 +26,10 @@ fn at_once_rows(v : view::View, k : Int) -> Unit {
 ///|
 /// A button "Step" running `act`, a card `card` builds in, a box under it: 20 frames, the button pressed and released
 /// at one moment (`presses` times, 40 frames after each), 40 frames. The card's heights drawn on the first 8 frames
-/// after the last press; how many faults were found (where `judged` is false, each counted, none failing).
-fn at_once_case(act : () -> Unit, card : (view::View) -> Unit, above? : (view::View) -> Unit, judged? : Bool, in_transition? : Bool, presses? : Int, transitions_only? : Bool) -> (Array[Double], Int) {
+/// after the last press; how many faults were found (where `judged` is false, each counted, none failing). `bare`: the
+/// last press's `act` run outside any event instead (each write it makes told as it is made, as a live cause's are).
+fn at_once_case(act : () -> Unit, card : (view::View) -> Unit, above? : (view::View) -> Unit, judged? : Bool, in_transition? : Bool, presses? : Int, transitions_only? : Bool, bare? : Bool) -> (Array[Double], Int) {
+  let bare = bare.unwrap_or(false)
   let judged = judged.unwrap_or(true)
   let transitions_only = transitions_only.unwrap_or(true)
   let presses = presses.unwrap_or(1)
@@ -64,7 +66,11 @@ fn at_once_case(act : () -> Unit, card : (view::View) -> Unit, above? : (view::V
       t.frame()
     }
   }
-  t.click(view::Role::Button, label="Step")
+  if bare {
+    act()
+  } else {
+    t.click(view::Role::Button, label="Step")
+  }
   let hs : Array[Double] = []
   for i in 0..<40 {
     t.frame()
@@ -725,4 +731,297 @@ test "at_once: what is left out of its row, let go at once, forgives no step bes
     t.dispose()
     debug_assert(found > 0, "the step under the row is said")
   })
+}
+
+///|
+/// A row 300 wide holding a box 60 wide, what `item` shows at once (said `at_once` or not, along no row said), and a box
+/// 60 wide after it: pressed outside a transition, `shows` coming or going; the third box's left edge the frame after.
+fn at_once_row_case(shows : Bool, at_once : Bool) -> (Array[Double], Int) {
+  let on = signals::signal(!shows)
+  let lefts : Array[Double] = []
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(fn() {
+          on.set(shows)
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(r : view::View) {
+        r.row(true).width(300.0).height(40.0).ground(0xEEEEEEFFL) |> ignore
+        r.box(fn(a : view::View) { a.width(60.0).ground(0x00AA00FFL) |> ignore }) |> ignore
+        r.show(fn() { on.get() }, fn(v) { v.width(80.0).ground(0x0000AAFFL) |> ignore }, at_once=at_once)
+        r.box(fn(c : view::View) {
+          c.width(60.0).ground(0xAA0000FFL).says(view::said(view::Role::Group, label="Last")) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  for _ in 0..<20 {
+    t.frame()
+  }
+  t.click(view::Role::Button, label="Step")
+  for i in 0..<40 {
+    t.frame()
+    if i < 3 {
+      lefts.push(t.get(view::Role::Group, label="Last").rect.0)
+    }
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  t.dispose()
+  (lefts, found)
+}
+
+test "at_once: what comes or goes at once in a row it makes no way along is no jolt outside a transition" {
+  view::ways_at_checked(true)
+  // (it takes room in the row's flow, though its coming and going make no way along it: marked, the row's step none)
+  for each in [(true, true), (false, true), (true, false), (false, false)] {
+    let (shows, at_once) = each
+    let (lefts, _) = at_once_row_case(shows, at_once)
+    debug_assert((lefts[0] - lefts[0].round()).abs() < 0.01 && (lefts[0] - lefts[2]).abs() < 0.01, "left edge steady after the step (coming: \{shows}, at_once: \{at_once}): \{at_once_said(lefts)}")
+  }
+  view::ways_at_checked(false)
+}
+
+test "at_once: a pick switched at once to a branch laid out nowhere is no jolt outside a transition" {
+  view::ways_at_checked(true)
+  // (the one before gone at once, read at what held it; the one in its place laid out nowhere takes none of its room)
+  for at_once in [true, false] {
+    let n = signals::signal(1)
+    let (hs, _) = at_once_case(fn() { n.set(2) }, fn(c) {
+      at_once_rows(c, 1)
+      c.pick(fn() { n.get() }, fn(v, k) {
+        if k == 2 {
+          v.laid_nowhere(true) |> ignore
+        }
+        at_once_rows(v, 1)
+      }, at_once=at_once)
+    })
+    debug_assert(at_once_steps(hs, 105.0, 52.5), "pick to a branch laid out nowhere (at_once: \{at_once}): \{at_once_said(hs)}")
+  }
+  view::ways_at_checked(false)
+}
+
+test "at_once: a chip taken out of the middle of a row of them at once, in an answer, is no jolt" {
+  view::ways_at_checked(true)
+  // (a row of chips each said at once, the middle one taken out as a press answers: those after it in the row at their
+  // place the frame after, in one step, no way along the row said)
+  let items = signals::signal([1, 2, 3])
+  let lefts : Array[Double] = []
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Remove")).on_press(fn() {
+          items.set([1, 3])
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(r : view::View) {
+        r.row(true).width(300.0).height(40.0).gap(8.0).ground(0xEEEEEEFFL) |> ignore
+        r.each(fn() { items.get() }, fn(i) { i }, fn(c, k) {
+          c.width(76.0).ground(0x00AA00FFL).says(view::said(view::Role::Group, label="Chip \{k.untracked()}")) |> ignore
+        }, at_once=true)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  for _ in 0..<20 {
+    t.frame()
+  }
+  let was = t.get(view::Role::Group, label="Chip 3").rect.0
+  t.click(view::Role::Button, label="Remove")
+  for i in 0..<40 {
+    t.frame()
+    if i < 3 {
+      lefts.push(t.get(view::Role::Group, label="Chip 3").rect.0)
+    }
+  }
+  t.dispose()
+  debug_assert((was - lefts[0]).abs() > 1.0 && (lefts[0] - lefts[2]).abs() < 0.01, "the last chip in its place in one step: \{was} then \{at_once_said(lefts)}")
+  view::ways_at_checked(false)
+}
+
+///|
+/// The case `make` makes, its change told outside any event (each write told as it is made), outside a transition: the
+/// card from `from` tall to `to` in the frame after, no fault.
+fn at_once_bare(make : () -> (() -> Unit, (view::View) -> Unit), from : Double, to : Double, what : String) -> Unit {
+  let (act, card) = make()
+  let (hs, _) = at_once_case(act, card, bare=true)
+  debug_assert(at_once_steps(hs, from, to), "\{what}: \{to} tall in the frame after: \{at_once_said(hs)}")
+}
+
+///|
+/// Rows 52.5 tall an each said `at_once` makes in `v` of `items`.
+fn at_once_block_rows(v : view::View, items : signals::Signal[Array[Int]]) -> Unit {
+  v.each(fn() { items.get() }, fn(k : Int) { k }, fn(r : view::View, _k : signals::Signal[Int]) {
+    r.height(52.5).ground(0x0000AAFFL) |> ignore
+  }, at_once=true)
+}
+
+test "at_once: a block shown at once holding an each made empty, its items set after, is no jolt" {
+  view::ways_at_checked(true)
+  // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
+  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  at_once_bare(fn() {
+    let on = signals::signal(false)
+    let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+    (fn() {
+      on.set(true)
+      items.set([1, 2])
+    }, fn(c) { c.show(fn() { on.get() }, fn(block) { at_once_block_rows(block, items) }, at_once=true) })
+  }, 0.0, 105.0, "show holding an each filled after it")
+  view::ways_at_checked(false)
+}
+
+test "at_once: a block shown at once holding a show of nothing, set to show after, is no jolt" {
+  view::ways_at_checked(true)
+  // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
+  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  at_once_bare(fn() {
+    let on = signals::signal(false)
+    let inner = signals::signal(false)
+    (fn() {
+      on.set(true)
+      inner.set(true)
+    }, fn(c) {
+      c.show(fn() { on.get() }, fn(block) {
+        block.show(fn() { inner.get() }, fn(v) { at_once_rows(v, 1) }, at_once=true)
+      }, at_once=true)
+    })
+  }, 0.0, 52.5, "show holding a show set after it")
+  view::ways_at_checked(false)
+}
+
+test "at_once: a pick switched at once to a branch holding an each made empty, its items set after, is no jolt" {
+  view::ways_at_checked(true)
+  // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
+  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  at_once_bare(fn() {
+    let n = signals::signal(1)
+    let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+    (fn() {
+      n.set(2)
+      items.set([1, 2])
+    }, fn(c) {
+      c.pick(fn() { n.get() }, fn(v, k) {
+        if k == 2 {
+          at_once_block_rows(v, items)
+        }
+      }, at_once=true)
+    })
+  }, 0.0, 105.0, "pick to a branch holding an each filled after it")
+  view::ways_at_checked(false)
+}
+
+test "at_once: three deep at once, each set after the one holding it, is no jolt" {
+  view::ways_at_checked(true)
+  // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
+  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  at_once_bare(fn() {
+    let on = signals::signal(false)
+    let inner = signals::signal(false)
+    let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+    (fn() {
+      on.set(true)
+      inner.set(true)
+      items.set([1, 2, 3])
+    }, fn(c) {
+      c.show(fn() { on.get() }, fn(b1) {
+        b1.box(fn(b2 : view::View) {
+          b2.show(fn() { inner.get() }, fn(b3) { at_once_block_rows(b3, items) }, at_once=true)
+        })
+        |> ignore
+      }, at_once=true)
+    })
+  }, 0.0, 157.5, "three deep")
+  view::ways_at_checked(false)
+}
+
+test "at_once: a block made empty at once, filled a frame after, is no jolt" {
+  view::ways_at_checked(true)
+  // (laid out empty in the first change: what fills it in the next is marked where it is, the block laid out)
+  let step = signals::signal(0)
+  let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let (hs, _) = at_once_case(fn() {
+    step.set(step.get() + 1)
+    if step.get() == 2 {
+      items.set([1, 2])
+    }
+  }, fn(c) {
+    c.show(fn() { step.get() >= 1 }, fn(block) {
+      block.each(fn() { items.get() }, fn(k : Int) { k }, fn(r : view::View, _k : signals::Signal[Int]) {
+        r.height(52.5).ground(0x0000AAFFL) |> ignore
+      }, at_once=true)
+    }, at_once=true)
+  }, presses=2)
+  debug_assert(at_once_steps(hs, 0.0, 105.0), "filled a frame after: \{at_once_said(hs)}")
+  view::ways_at_checked(false)
+}
+
+///|
+/// A row (no `along_row`) of a box, what `kind` makes (0 a show, 1 an each, 2 an each_of: none said `at_once`) and a
+/// box "Last", in a tree where all moves (not `transitions_only`); a press taking what it made out as an answer. The
+/// left edge of "Last" on the first 3 frames after.
+fn at_once_row_answer_case(kind : Int) -> Array[Double] {
+  let on = signals::signal(true)
+  let lefts : Array[Double] = []
+  let t = Tester::tree(transitions_only=false, fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(fn() {
+          view::answering(fn() { on.set(false) })
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(r : view::View) {
+        r.row(true).width(300.0).height(40.0).ground(0xEEEEEEFFL) |> ignore
+        r.box(fn(a : view::View) { a.width(60.0).ground(0x00AA00FFL) |> ignore }) |> ignore
+        let made = fn(v : view::View) { v.width(80.0).ground(0x0000AAFFL) |> ignore }
+        if kind == 0 {
+          r.show(fn() { on.get() }, made)
+        } else if kind == 1 {
+          r.each(fn() { if on.get() { [1] } else { [] } }, fn(k : Int) { k }, fn(v : view::View, _k : signals::Signal[Int]) { made(v) })
+        } else {
+          r.each_of(fn() { if on.get() { [1] } else { [] } }, fn(v : view::View, _k : Int) { made(v) })
+        }
+        r.box(fn(c : view::View) {
+          c.width(60.0).ground(0xAA0000FFL).says(view::said(view::Role::Group, label="Last")) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  for _ in 0..<20 {
+    t.frame()
+  }
+  t.click(view::Role::Button, label="Step")
+  for i in 0..<40 {
+    t.frame()
+    if i < 3 {
+      lefts.push(t.get(view::Role::Group, label="Last").rect.0)
+    }
+  }
+  t.dispose()
+  lefts
+}
+
+test "at_once: a show taken out of a row as an answer, where all moves, is no jolt" {
+  let lefts = at_once_row_answer_case(0)
+  debug_assert((lefts[0] - lefts[2]).abs() < 0.01, "left edge steady after the step: \{at_once_said(lefts)}")
+}
+
+test "at_once: an each's item taken out of a row as an answer, where all moves, is no jolt" {
+  let lefts = at_once_row_answer_case(1)
+  debug_assert((lefts[0] - lefts[2]).abs() < 0.01, "left edge steady after the step: \{at_once_said(lefts)}")
+}
+
+test "at_once: an each_of's item taken out of a row as an answer, where all moves, is no jolt" {
+  let lefts = at_once_row_answer_case(2)
+  debug_assert((lefts[0] - lefts[2]).abs() < 0.01, "left edge steady after the step: \{at_once_said(lefts)}")
 }

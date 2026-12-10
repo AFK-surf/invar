@@ -11,6 +11,10 @@ import "signals"
 // a column with a way going is said as ever. A part marked as it is let go, put by or laid out nowhere (its going at
 // once) is gone by the frame that shows it: the box that held it, still there, is where its change was, and is read
 // for it, what that box holds looked at for a way as what was beside the part was (Tree::answered_on_way).
+// What is marked is what takes room as the change is made (Tree::room_now), its size not yet known as it comes: a part
+// made at once holding something yet laid out nothing tall is marked all the same, and its column forgiven that frame.
+// A part made in a block that is itself new in the change, its box never laid out, is marked at the block's top: what
+// takes new room in a box a frame showed (Tree::mark_top); in a tree never laid out at all, nothing is marked.
 
 ///|
 /// Whether what changes in node `at` now is there at once as an answer's is, marked so where it is (View::comes's
@@ -20,17 +24,49 @@ fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
 }
 
 ///|
-/// Whether node `at` takes room now in the flow that lays it out: made its way in or out along it (Tree::makes_way: not
-/// laid over the others, nor along a row it makes no way along, nor held by nothing), laid out somewhere (not under one
-/// laid out nowhere, View::laid_nowhere) and not left out of its row (Tree::out_at). What does not moves nothing beside
-/// it.
+/// Whether node `at` takes room now in the flow of the box that lays it out, down a column or along a row, whether or
+/// not its coming and going make a way there (Tree::makes_way, which asks that, is no part of it): not laid over the
+/// others (View::over), held in a box, in the tree, laid out somewhere (not under one laid out nowhere,
+/// View::laid_nowhere) and not left out of its row (Tree::out_at). What does not moves nothing beside it. One walk up to
+/// the root asks all that holds it (Tree::held_from_root, Tree::nowhere_at, Tree::out_at as one).
 fn Tree::room_now(self : Tree, at : Int) -> Bool {
-  at >= 0 &&
-  at < self.nodes.length() &&
-  self.nodes[at].live &&
-  self.makes_way(at) &&
-  !self.nowhere_at(at) &&
-  !self.out_at(at)
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
+  let n = self.nodes[at]
+  if !n.slot && n.flex.style.position == flex::PositionType::Absolute {
+    return false
+  }
+  let mut boxed = false
+  let mut p = at
+  while p > 0 {
+    let pn = self.nodes[p]
+    if pn.out || (!pn.slot && pn.flex.style.display == flex::DisplayNone) {
+      return false
+    }
+    p = pn.parent
+    if p >= 0 && !self.nodes[p].slot {
+      boxed = true
+    }
+  }
+  p == 0 && boxed && !self.nodes[0].out && self.nodes[0].flex.style.display != flex::DisplayNone
+}
+
+///|
+/// Where a mark for node `at` goes: `at` itself where the box holding it was laid out; held in a box never laid out (a
+/// branch made whole in the change being made), the top of that new block, the first box out from it never laid out
+/// whose own holder was (what takes new room in a column a frame showed: the step is there, whatever in the block is
+/// made, filled or switched in which order, in this change); in a tree never laid out at all (its first making), none
+/// (-1): no frame before shows anything of it to step from. The first making is told by the root alone, at once.
+fn Tree::mark_top(self : Tree, at : Int) -> Int {
+  if self.nodes[0].flex.laid_out_at() < 0 {
+    return -1
+  }
+  let mut q = at
+  let mut h = self.box_holder(q)
+  while h >= 0 && self.nodes[h].flex.laid_out_at() < 0 {
+    q = h
+    h = self.box_holder(q)
+  }
+  if h >= 0 { q } else { -1 }
 }
 
 ///|
@@ -41,19 +77,26 @@ fn Tree::room_now(self : Tree, at : Int) -> Bool {
 /// column). Asked as the change is made, before it is let go or put by and before anything else told in that change.
 fn Tree::answer_mark_quiet(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
-  if self.room_now(at) && self.answer_quiet(at) {
+  if self.answer_quiet(at) && self.room_now(at) {
     self.answer_mark(at)
   }
 }
 
 ///|
-/// Node `at` changed at once as an answer told it, at the moment of the change it is done in.
+/// Node `at` changed at once as an answer told it, at the moment of the change it is done in: marked where its mark goes
+/// (Tree::mark_top), once for that node at that moment (each row a new block holds marks its top, in turn).
 fn Tree::answer_mark(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
+  let at = self.mark_top(at)
+  guard at >= 0 else { return }
   let ats = self.answer_marks_at
   let times = self.answer_marks_time
   let gens = self.answer_marks_gen
   let helds = self.answer_marks_held
+  let last = ats.length() - 1
+  if last >= 0 && ats[last] == at && gens[last] == self.nodes[at].gen && times[last] == self.cause_now() {
+    return
+  }
   if ats.length() >= 4096 {
     // Keep the newest half when marks have not been consumed.
     for i in 0..<2048 {
