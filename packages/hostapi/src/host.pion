@@ -60,6 +60,7 @@ pub struct Host {
   pub mut request_frame_on : Option[() -> Unit]
   pub mut frames_paced : Option[(Double) -> Unit]
   pub mut frame_hidden : Option[() -> Bool]
+  pub mut frame_unpresented : Option[() -> Bool]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
@@ -393,6 +394,7 @@ pub fn Host::noop() -> Host {
     request_frame_on: Option::None,
     frames_paced: Option::None,
     frame_hidden: Option::None,
+    frame_unpresented: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
     shape: fn(_, _, _, _, _) { 0 },
@@ -705,6 +707,14 @@ pub fn Host::frames_paced(self : Host, hz : Double) -> Unit {
 ///|
 pub fn Host::frame_hidden(self : Host) -> Bool {
   match self.frame_hidden {
+    Some(f) => f()
+    Option::None => false
+  }
+}
+
+///|
+pub fn Host::frame_unpresented(self : Host) -> Bool {
+  match self.frame_unpresented {
     Some(f) => f()
     Option::None => false
   }
@@ -1177,6 +1187,15 @@ pub fn frames_paced(hz : Double) -> Unit {
 /// an off-screen frame while another window of the process is visible).
 pub fn frame_hidden() -> Bool {
   current.v.frame_hidden()
+}
+
+///|
+/// Whether the host puts nothing of the frame being built on the screen: it drops what `present` hands it, by the same
+/// test its present makes (Windows' window put away, minimized or locked; a Mac's window nobody can see but one held,
+/// revealing or embedded, whose frames are drawn). Not frame_hidden, which says what the journal counts a frame as.
+/// A host that presents every frame it builds says false.
+pub fn frame_unpresented() -> Bool {
+  current.v.frame_unpresented()
 }
 
 ///|
