@@ -19,6 +19,14 @@ static void pump_main_ms(double ms) {
   while (CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
 }
 
+// The main queue run until `cond` holds, for at most `ms`: whether it came to hold. For what a timer brings about,
+// waited for as long as a loaded machine may take to run it (never a fixed time it is assumed to fit in).
+static int pump_main_until(int (^cond)(void), double ms) {
+  double end = CACurrentMediaTime() + ms / 1000.0;
+  while (!cond() && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  return cond();
+}
+
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
@@ -563,10 +571,16 @@ int main(void) {
       CHECK(gpu_backoff_delay_ms(4) == 100);
       CHECK(gpu_backoff_delay_ms(10) == 100);
 
+      // The windows a failure opens made a minute long: the frame presented in one is presented in it however long
+      // the machine takes to get there (a 25ms one was missed on a loaded CI runner, and the frame drawn); the window
+      // then ends when the test says, not when a sleep is assumed to have outlasted it.
+      gpu_backoff_base_ms = 60000;
+      gpu_backoff_max_ms = 240000;
+      uint64_t fail_at_us = (uint64_t)(CACurrentMediaTime() * 1e6);
       gpu_record_failure(rw);
       CHECK(atomic_load(&rw->gpu_failed) == 1);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
-      CHECK(atomic_load(&rw->gpu_backoff_until_us) > 0);
+      CHECK(atomic_load(&rw->gpu_backoff_until_us) >= fail_at_us + 60000000ULL);
       os_unfair_lock_lock(&gpu_retry_mu);
       uint64_t due0 = gpu_retry_state[0].due_us;
       os_unfair_lock_unlock(&gpu_retry_mu);
@@ -582,7 +596,8 @@ int main(void) {
       CHECK(mb_host_frames_dropped() > drop_b);
       CHECK(canvas_ok == 0);
 
-      // Second consecutive failure escalates streak to 2 (50ms) and pushes retry deadline out past the new window.
+      // Second consecutive failure escalates streak to 2 (twice the base) and pushes retry deadline out past the new
+      // window.
       os_unfair_lock_lock(&gpu_retry_mu);
       uint64_t due1 = gpu_retry_state[0].due_us;
       os_unfair_lock_unlock(&gpu_retry_mu);
@@ -593,8 +608,9 @@ int main(void) {
       os_unfair_lock_unlock(&gpu_retry_mu);
       CHECK(due2 >= due1);
 
-      // After backoff expires, a successful Metal frame resets streak and backoff to 0.
-      usleep(60000);
+      // After backoff expires, a successful Metal frame resets streak and backoff to 0. (Expired here: its deadline
+      // put in the past, as the clock would have it once the window had gone by.)
+      atomic_store(&rw->gpu_backoff_until_us, 1);
       sc[4 * MB_INST + 8] = 0.53;
       mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
       present_drain();
@@ -719,8 +735,7 @@ int main(void) {
       present_drain();
       for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
       inflight_wait_frame_ms = sv_frame;
-      pump_main_ms(150);
-      CHECK(atomic_load(&gpu_retry_calls) > calls0);
+      CHECK(pump_main_until(^{ return atomic_load(&gpu_retry_calls) > calls0; }, 3000));
 
       // (B) Two consecutive failures 5ms apart: run 5 trials to verify zero lost-retry race.
       for (int trial = 0; trial < 5; trial++) {
@@ -731,7 +746,8 @@ int main(void) {
         pump_main_ms(5);
         gpu_record_failure(rw);
         double t0 = CACurrentMediaTime();
-        while (CACurrentMediaTime() - t0 < 0.4 && present_drawn == drawn0) {
+        // (as long as a loaded machine may take to run the retry: what it asserts is that one comes and draws)
+        while (CACurrentMediaTime() - t0 < 3.0 && present_drawn == drawn0) {
           CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
           int now_calls = atomic_load(&gpu_retry_calls);
           if (now_calls > handled) {
@@ -796,8 +812,7 @@ int main(void) {
       CHECK(inflight_drain_bounded(3, 3000) == 1);
       CHECK(canvas_ok == 1);
       CHECK(canvas_as_whole());
-      pump_main_ms(120);
-      CHECK(atomic_load(&gpu_retry_calls) > calls_oom);
+      CHECK(pump_main_until(^{ return atomic_load(&gpu_retry_calls) > calls_oom; }, 3000));
 
       // (B) read_of & read_texture NULL return zero-init *pw/*ph even when caller passes uninitialized sentinel values.
       int rw_out = 9999, rh_out = 9999;
@@ -970,7 +985,9 @@ int main(void) {
       int calls_before_exp = atomic_load(&gpu_retry_calls);
       gpu_mark_unhealthy();
       CHECK(mb_render_gpu_unhealthy() == 1);
-      pump_main_ms(320);  // past 120ms + 50ms grace
+      // (past 120ms + 50ms grace, however long a loaded machine takes to run its timer)
+      pump_main_until(^{ return mb_render_gpu_unhealthy() == 0 && atomic_load(&gpu_retry_calls) > calls_before_exp; },
+                      5000);
       CHECK(mb_render_gpu_unhealthy() == 0);
       CHECK(atomic_load(&gpu_retry_calls) > calls_before_exp);
 
@@ -1021,7 +1038,7 @@ int main(void) {
         }
         for (int k = 0; k < 3; k++) dispatch_semaphore_signal(inflight);
         inflight_wait_frame_ms = sv_wait_ms;
-        pump_main_ms(60);
+        pump_main_until(^{ return atomic_load(&gpu_retry_calls) > retry_before; }, 3000);
         CHECK(atomic_load(&present_dropped) >= dropped_before + 3);
         CHECK(atomic_load(&render_wins[0].drop_streak) >= 3);
         CHECK(atomic_load(&gpu_retry_calls) > retry_before);
