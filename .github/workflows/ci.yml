@@ -294,6 +294,8 @@ jobs:
             target/ios-host/glass_damage_test
             target/ios-host/hotkey_and_single_instance_test
             target/ios-host/mic_dsp_test
+            target/ios-host/midi_buf_test
+            target/ios-host/apple_midi_test
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
@@ -465,6 +467,8 @@ jobs:
             target/ios-host/glass_damage_test
             target/ios-host/hotkey_and_single_instance_test
             target/ios-host/mic_dsp_test
+            target/ios-host/midi_buf_test
+            target/ios-host/apple_midi_test
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
@@ -898,6 +902,8 @@ jobs:
             target/linux-host/glass_damage_test
             target/linux-host/hotkey_and_single_instance_test
             target/linux-host/mic_dsp_test
+            target/linux-host/midi_buf_test
+            target/linux-host/linux_midi_test
             target/linux-host/browser_settings_test
             target/linux-host/browser_settings_test_cpp
             target/linux-host/compat_int32_stride_test
@@ -1236,6 +1242,8 @@ jobs:
             target/linux-host/glass_damage_test
             target/linux-host/hotkey_and_single_instance_test
             target/linux-host/mic_dsp_test
+            target/linux-host/midi_buf_test
+            target/linux-host/linux_midi_test
             target/linux-host/browser_settings_test
             target/linux-host/browser_settings_test_cpp
             target/linux-host/compat_int32_stride_test

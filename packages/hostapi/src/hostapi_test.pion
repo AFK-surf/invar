@@ -837,6 +837,91 @@ test "tilt_hooks_validation_save_restore_and_reset" {
   set_host_ext(prev)
 }
 
+test "midi_hooks_validation_save_restore_and_reset" {
+  let prev = host_ext()
+  let buf = FixedArray::make(7, 0.0)
+  if outside_midi != 25 || midi_state_idle != 0 || midi_state_active != 1 || midi_state_unavailable != 2 || midi_state_error != 3 {
+    panic("MIDI outside kind and state codes are part of the host ABI")
+  }
+  if midi_start() || midi_inputs() != "[]" || midi_open("a") != 0 || midi_poll(buf, 7) != 0 {
+    panic("default noop MIDI hooks must return false / [] / 0")
+  }
+  midi_close(1)
+  midi_stop()
+  let starts = [0]
+  let stops = [0]
+  let opened : Array[String] = []
+  let closed : Array[Int] = []
+  set_midi_hooks(
+    fn() -> Bool {
+      starts[0] = starts[0] + 1
+      true
+    },
+    fn() -> Unit { stops[0] = stops[0] + 1 },
+    fn() -> String { "[{\"id\":\"a\",\"name\":\"Keys\"}]" },
+    fn(id : String) -> Int {
+      opened.push(id)
+      if id == "a" { 7 } else { 0 }
+    },
+    fn(handle : Int) -> Unit { closed.push(handle) },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 7 {
+        return 0
+      }
+      out[0] = midi_state_active.to_double()
+      out[1] = 3.0
+      out[2] = 0.0
+      out[3] = 1.0
+      out[4] = 7.0
+      out[5] = 0x03903C64.to_double()
+      out[6] = 12.5
+      7
+    },
+  )
+  if !midi_start() || starts[0] != 1 {
+    panic("midi_start must forward to hook")
+  }
+  if midi_inputs() != "[{\"id\":\"a\",\"name\":\"Keys\"}]" {
+    panic("midi_inputs must forward to hook")
+  }
+  if midi_open("") != 0 || opened.length() != 0 {
+    panic("midi_open must refuse an empty id without asking the host")
+  }
+  if midi_open("a") != 7 || midi_open("b") != 0 || opened.length() != 2 {
+    panic("midi_open must forward ids and handles")
+  }
+  midi_close(0)
+  midi_close(-3)
+  if closed.length() != 0 {
+    panic("midi_close must ignore handles <= 0")
+  }
+  midi_close(7)
+  if closed.length() != 1 || closed[0] != 7 {
+    panic("midi_close must forward to hook")
+  }
+  if midi_poll(buf, 3) != 0 || midi_poll(buf, 8) != 0 {
+    panic("midi_poll must reject max_len < 4 or > out.length()")
+  }
+  if midi_poll(buf, 7) != 7 || buf[0] != 1.0 || buf[1] != 3.0 || buf[3] != 1.0 || buf[4] != 7.0 || buf[5] != 59784292.0 || buf[6] != 12.5 {
+    panic("midi_poll must populate [state, seq, dropped, n, handle, packed, time]")
+  }
+  midi_stop()
+  if stops[0] != 1 {
+    panic("midi_stop must forward to hook")
+  }
+  save_midi_hooks()
+  set_host_ext(prev)
+  if midi_start() || midi_inputs() != "[]" || midi_open("a") != 0 || midi_poll(buf, 7) != 0 {
+    panic("set_host_ext must reset MIDI hooks")
+  }
+  restore_midi_hooks()
+  if !midi_start() || starts[0] != 2 || midi_open("a") != 7 {
+    panic("restore_midi_hooks must restore saved hooks")
+  }
+  restore_midi_hooks()
+  set_host_ext(prev)
+}
+
 test "clipboard_set_then: a host's own answer, else clipboard_set and true" {
   let put : Array[String] = []
   let told : Array[Bool] = []

@@ -1140,6 +1140,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   shader_clear_window(wid)
   mic_clear_window(wid)
   tilt_clear_window(wid)
+  midi_clear_window(wid)
   if tree_opt is Some(_) && !frame_running.v {
     runtime_trim()
   }

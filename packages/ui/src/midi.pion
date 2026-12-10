@@ -1,0 +1,796 @@
+// Cross-platform MIDI 1.0 input primitive, Web MIDI `navigator.requestMIDIAccess({ sysex: false })`
+// parity (`MidiAccess`, `MidiState`, `MidiDevice`, `MidiMessage`, `Tester::midi_*`).
+//
+// Backed by the six-host `hostapi::midi_start` / `midi_stop` / `midi_inputs` / `midi_open` /
+// `midi_close` / `midi_poll` hooks and the unified `outside_midi` (25) event channel:
+// - macOS / iOS: CoreMIDI (MIDI 1.0 protocol input ports, hot-plug notifications)
+// - Windows: WinMM `midiIn*` (device-interface notifications for hot-plug)
+// - Linux: ALSA sequencer, loaded at run time (System Announce port for hot-plug)
+// - Web: `navigator.requestMIDIAccess({ sysex: false })`
+// - Android: `MidiState::Unavailable`
+//
+// SysEx, undefined status bytes and malformed messages never reach `on_message`. Several
+// `MidiAccess` instances share one host session, and several opening one input share one host
+// handle (refcounted); inputs unplugged while open are closed automatically.
+
+import "hostapi"
+import "codec"
+import "collections"
+import "signals"
+import "view"
+
+/// Lifecycle state of a `MidiAccess`.
+pub enum MidiState {
+  Idle
+  Active
+  Unavailable
+  Error
+}
+
+/// Converts a raw `hostapi::midi_state_*` integer code into `MidiState`.
+pub fn MidiState::from_code(code : Int) -> MidiState {
+  if code == hostapi::midi_state_idle {
+    MidiState::Idle
+  } else if code == hostapi::midi_state_active {
+    MidiState::Active
+  } else if code == hostapi::midi_state_unavailable {
+    MidiState::Unavailable
+  } else {
+    MidiState::Error
+  }
+}
+
+/// Converts a `MidiState` to its raw `hostapi::midi_state_*` integer code.
+pub fn MidiState::to_code(self : MidiState) -> Int {
+  match self {
+    MidiState::Idle => hostapi::midi_state_idle
+    MidiState::Active => hostapi::midi_state_active
+    MidiState::Unavailable => hostapi::midi_state_unavailable
+    MidiState::Error => hostapi::midi_state_error
+  }
+}
+
+/// A MIDI input port: `id` is stable across re-plugging where the platform allows (pass it to
+/// `MidiAccess::open_input`), `name` is the name the system shows.
+#derive(Eq)
+pub struct MidiDevice {
+  pub id : String
+  pub name : String
+}
+
+/// One complete MIDI 1.0 message (1 to 3 bytes, never SysEx) from input `input`, received at
+/// `time` milliseconds on the host clock (`hostapi::now()`).
+pub struct MidiMessage {
+  pub input : String
+  pub data : Array[Int]
+  pub time : Double
+}
+
+/// Byte length of a complete MIDI 1.0 message starting with `status`, or `0` for bytes never
+/// delivered with `sysex: false` (SysEx `0xF0` / `0xF7`, undefined `0xF4` `0xF5` `0xF9` `0xFD`,
+/// data bytes): the table every host filters with.
+pub fn midi_message_length(status : Int) -> Int {
+  if status < 0x80 || status > 0xFF {
+    0
+  } else if status < 0xC0 {
+    3
+  } else if status < 0xE0 {
+    2
+  } else if status < 0xF0 {
+    3
+  } else if status == 0xF1 || status == 0xF3 {
+    2
+  } else if status == 0xF2 {
+    3
+  } else if status == 0xF6 || status == 0xF8 || status == 0xFA || status == 0xFB || status == 0xFC || status == 0xFE || status == 0xFF {
+    1
+  } else {
+    0
+  }
+}
+
+/// Whether `data` is exactly one complete MIDI 1.0 message deliverable with `sysex: false`.
+pub fn midi_message_valid(data : Array[Int]) -> Bool {
+  if data.length() == 0 || data.length() != midi_message_length(data[0]) {
+    return false
+  }
+  for i in 1..<data.length() {
+    if data[i] < 0 || data[i] >= 0x80 {
+      return false
+    }
+  }
+  true
+}
+
+fn midi_is_terminal_code(code : Int) -> Bool {
+  code == hostapi::midi_state_unavailable || code == hostapi::midi_state_error
+}
+
+fn midi_same_devices(a : Array[MidiDevice], b : Array[MidiDevice]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Parses a host device list `[{"id":"...","name":"..."}]`, skipping malformed entries and
+/// repeated ids.
+pub fn midi_parse_inputs(json : String) -> Array[MidiDevice] {
+  let out : Array[MidiDevice] = []
+  let arr = match codec::parse_json(json) {
+    Ok(codec::Json::Array(xs)) => xs
+    _ => return out
+  }
+  for e in arr {
+    match e {
+      codec::Json::Object(m) => {
+        let id = match m.get("id") { Some(codec::Json::String(s)) => s, _ => "" }
+        let name = match m.get("name") { Some(codec::Json::String(s)) => s, _ => "" }
+        if id.length() == 0 {
+          continue
+        }
+        let mut seen = false
+        for d in out {
+          if d.id == id {
+            seen = true
+          }
+        }
+        if !seen {
+          out.push(MidiDevice::{ id: id, name: if name.length() > 0 { name } else { "MIDI Input" } })
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+// An input opened through the host, shared by every `MidiAccess` that opened it.
+struct MidiShared {
+  handle : Int
+  mut refs : Int
+}
+
+/// Reactive MIDI input access (Web MIDI `MIDIAccess` with `sysex: false`).
+/// Several instances share one host session (refcounted); call `access.bind(v)` on the owning
+/// `View` (or `access.destroy()`) so it is released when the view goes. Windows closing and
+/// `Tester::dispose()` release every access they own.
+pub struct MidiAccess {
+  id : Int
+  wid : Int
+  mut running : Bool
+  mut destroyed : Bool
+  state_sig : signals::Signal[MidiState]
+  inputs_sig : signals::Signal[Array[MidiDevice]]
+  state_cbs : Array[(Array[MidiDevice]) -> Unit]
+  opened : collections::OrderedMap[String, (MidiMessage) -> Unit]
+}
+
+let midi_next_id : signals::Ref[Int] = signals::ref_new(1)
+let midi_accesses : collections::OrderedMap[Int, MidiAccess] = collections::ordered_map_new()
+let midi_hw_running : signals::Ref[Bool] = signals::ref_new(false)
+let midi_shared : collections::OrderedMap[String, MidiShared] = collections::ordered_map_new()
+let midi_shared_ids : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+let midi_devices : signals::Ref[Array[MidiDevice]] = signals::ref_new([])
+let midi_last_seq : signals::Ref[Int] = signals::ref_new(-1)
+let midi_poll_cap : Int = 128
+let midi_poll_buf : FixedArray[Double] = FixedArray::make(4 + 3 * 128, 0.0)
+
+fn midi_live_list(running_only : Bool) -> Array[MidiAccess] {
+  let out : Array[MidiAccess] = []
+  let it = collections::ordered_map_iter_lazy(midi_accesses)
+  while true {
+    match (it.next)() {
+      Some((_, a)) => {
+        if !a.destroyed && (!running_only || a.running) {
+          out.push(a)
+        }
+      }
+      None => break
+    }
+  }
+  out
+}
+
+// Lets go of one reference to input `id`; the host handle closes with the last.
+fn midi_release(id : String) -> Unit {
+  match midi_shared.get(id) {
+    Some(sh) => {
+      sh.refs = sh.refs - 1
+      if sh.refs <= 0 {
+        midi_shared.remove(id)
+        midi_shared_ids.remove(sh.handle)
+        hostapi::midi_close(sh.handle)
+      }
+    }
+    None => ()
+  }
+}
+
+fn midi_forget_host() -> Unit {
+  midi_shared.clear()
+  midi_shared_ids.clear()
+  midi_devices.v = []
+  midi_last_seq.v = -1
+}
+
+fn midi_stop_host() -> Unit {
+  if midi_hw_running.v {
+    midi_hw_running.v = false
+    hostapi::midi_stop()
+  }
+  midi_forget_host()
+}
+
+fn midi_set_state(a : MidiAccess, st : MidiState, inputs : Array[MidiDevice]) -> Unit {
+  signals::batch(fn() {
+    a.state_sig.set(st)
+    a.inputs_sig.set(inputs)
+  })
+}
+
+// Every running access loses its inputs and ends in state `code` (Unavailable / Error).
+fn midi_fail_all(code : Int) -> Unit {
+  let st = MidiState::from_code(code)
+  for a in midi_live_list(true) {
+    a.opened.clear()
+    a.running = false
+    midi_set_state(a, st, [])
+  }
+  midi_stop_host()
+}
+
+fn midi_tell_inputs(a : MidiAccess) -> Unit {
+  let devs = a.inputs_sig.get()
+  let cbs = a.state_cbs.copy()
+  for f in cbs {
+    if a.destroyed {
+      break
+    }
+    f(devs)
+  }
+}
+
+// Reads the host's list anew; inputs gone are closed for every access. Accesses whose inputs or
+// open set changed are told.
+fn midi_refresh_inputs() -> Unit {
+  let devs = midi_parse_inputs(hostapi::midi_inputs())
+  let changed = !midi_same_devices(devs, midi_devices.v)
+  midi_devices.v = devs
+  let gone : Array[String] = []
+  let it = collections::ordered_map_iter_lazy(midi_shared)
+  while true {
+    match (it.next)() {
+      Some((id, _)) => {
+        let mut present = false
+        for d in devs {
+          if d.id == id {
+            present = true
+          }
+        }
+        if !present {
+          gone.push(id)
+        }
+      }
+      None => break
+    }
+  }
+  let touched : Array[MidiAccess] = []
+  for a in midi_live_list(true) {
+    let mut lost = false
+    for id in gone {
+      if a.opened.contains(id) {
+        a.opened.remove(id)
+        lost = true
+      }
+    }
+    if changed || lost {
+      touched.push(a)
+    }
+  }
+  for id in gone {
+    match midi_shared.get(id) {
+      Some(sh) => {
+        midi_shared.remove(id)
+        midi_shared_ids.remove(sh.handle)
+        hostapi::midi_close(sh.handle)
+      }
+      None => ()
+    }
+  }
+  for a in touched {
+    a.inputs_sig.set(devs)
+  }
+  for a in touched {
+    midi_tell_inputs(a)
+  }
+}
+
+fn midi_dispatch(n : Int) -> Unit {
+  let count = midi_poll_buf[3].to_int()
+  let mut i = 0
+  while i < count && 4 + i * 3 + 2 < n {
+    let handle = midi_poll_buf[4 + i * 3].to_int()
+    let packed = midi_poll_buf[5 + i * 3].to_int()
+    let time = midi_poll_buf[6 + i * 3]
+    i = i + 1
+    let input = match midi_shared_ids.get(handle) { Some(s) => s, None => continue }
+    let len = (packed >> 24) & 0xFF
+    let data : Array[Int] = []
+    if len >= 1 {
+      data.push((packed >> 16) & 0xFF)
+    }
+    if len >= 2 {
+      data.push((packed >> 8) & 0xFF)
+    }
+    if len >= 3 {
+      data.push(packed & 0xFF)
+    }
+    if !midi_message_valid(data) {
+      continue
+    }
+    let msg = MidiMessage::{ input: input, data: data, time: time }
+    let targets : Array[(MidiMessage) -> Unit] = []
+    for a in midi_live_list(true) {
+      match a.opened.get(input) {
+        Some(f) => targets.push(f)
+        None => ()
+      }
+    }
+    for f in targets {
+      f(msg)
+    }
+  }
+}
+
+/// Dispatches a host `outside_midi` (25) notification: drains queued messages to the open inputs'
+/// callbacks, follows hot-plugging and state changes.
+pub fn midi_on_outside(state_code : Int, seq : Int) -> Unit {
+  if !midi_hw_running.v {
+    return
+  }
+  signals::batch(fn() {
+    signals::untracked(fn() { midi_drain_host(state_code, seq) })
+  })
+}
+
+fn midi_drain_host(state_code : Int, seq : Int) -> Unit {
+  let mut code = state_code
+  let mut inputs_seq = seq
+  while midi_hw_running.v {
+    let n = hostapi::midi_poll(midi_poll_buf, 4 + 3 * midi_poll_cap)
+    if n < 4 {
+      break
+    }
+    code = midi_poll_buf[0].to_int()
+    inputs_seq = midi_poll_buf[1].to_int()
+    midi_dispatch(n)
+    if midi_poll_buf[3].to_int() < midi_poll_cap {
+      break
+    }
+  }
+  if !midi_hw_running.v {
+    return
+  }
+  if midi_is_terminal_code(code) {
+    midi_fail_all(code)
+    return
+  }
+  if inputs_seq != midi_last_seq.v {
+    midi_last_seq.v = inputs_seq
+    midi_refresh_inputs()
+  }
+}
+
+/// Creates a new, idle MIDI input access.
+pub fn MidiAccess::new() -> MidiAccess {
+  let id = midi_next_id.v
+  midi_next_id.v = id + 1
+  let a = MidiAccess::{
+    id: id,
+    wid: current_window_id(),
+    running: false,
+    destroyed: false,
+    state_sig: signals::signal(MidiState::Idle),
+    inputs_sig: signals::signal([]),
+    state_cbs: [],
+    opened: collections::ordered_map_new(),
+  }
+  midi_accesses.set(id, a)
+  a
+}
+
+/// Starts MIDI input access (idempotent). Returns `true` when active; `false` when destroyed or
+/// when the platform offers no MIDI (`state()` then says `Unavailable` or `Error`).
+pub fn MidiAccess::start(self : MidiAccess) -> Bool {
+  if self.destroyed {
+    return false
+  }
+  if self.running {
+    return true
+  }
+  if !midi_hw_running.v {
+    if !hostapi::midi_start() {
+      let n = hostapi::midi_poll(midi_poll_buf, 4)
+      let code = if n >= 4 && midi_is_terminal_code(midi_poll_buf[0].to_int()) {
+        midi_poll_buf[0].to_int()
+      } else {
+        hostapi::midi_state_unavailable
+      }
+      midi_set_state(self, MidiState::from_code(code), [])
+      return false
+    }
+    midi_hw_running.v = true
+    let n = hostapi::midi_poll(midi_poll_buf, 4)
+    midi_last_seq.v = if n >= 4 { midi_poll_buf[1].to_int() } else { -1 }
+    midi_devices.v = midi_parse_inputs(hostapi::midi_inputs())
+  }
+  self.running = true
+  midi_set_state(self, MidiState::Active, midi_devices.v)
+  true
+}
+
+/// Stops this access (idempotent): its open inputs close; the host session ends with the last
+/// running access.
+pub fn MidiAccess::stop(self : MidiAccess) -> Unit {
+  if !self.running {
+    return
+  }
+  let ids : Array[String] = collections::ordered_map_keys_iter(self.opened).collect()
+  self.opened.clear()
+  for id in ids {
+    midi_release(id)
+  }
+  self.running = false
+  midi_set_state(self, MidiState::Idle, [])
+  if midi_live_list(true).length() == 0 {
+    midi_stop_host()
+  }
+}
+
+/// Binds this access's lifetime to `v`: when `v` unmounts, `self.destroy()` runs automatically.
+pub fn MidiAccess::bind(self : MidiAccess, v : view::View) -> Unit {
+  v.owns(fn() { self.destroy() })
+}
+
+/// Stops (if running) and unregisters this access (idempotent).
+pub fn MidiAccess::destroy(self : MidiAccess) -> Unit {
+  if self.destroyed {
+    return
+  }
+  self.stop()
+  self.destroyed = true
+  self.state_cbs.clear()
+  midi_accesses.remove(self.id)
+}
+
+/// Current reactive state.
+pub fn MidiAccess::state(self : MidiAccess) -> MidiState {
+  self.state_sig.get()
+}
+
+/// Whether this access is active (`state() == MidiState::Active`).
+pub fn MidiAccess::is_active(self : MidiAccess) -> Bool {
+  self.state_sig.get().to_code() == hostapi::midi_state_active
+}
+
+/// The inputs present now (reactive; follows hot-plugging while active, empty otherwise).
+pub fn MidiAccess::inputs(self : MidiAccess) -> Array[MidiDevice] {
+  self.inputs_sig.get()
+}
+
+/// Calls `f` with the inputs present each time they change while active (Web MIDI
+/// `onstatechange`), and when an open input is closed because it went away.
+pub fn MidiAccess::on_state_change(self : MidiAccess, f : (Array[MidiDevice]) -> Unit) -> Unit {
+  if !self.destroyed {
+    self.state_cbs.push(f)
+  }
+}
+
+/// Opens input `id` (from `inputs()`), delivering each message to `on_message` (opening it again
+/// replaces the callback). Returns `false` when not active or the host cannot open it.
+pub fn MidiAccess::open_input(self : MidiAccess, id : String, on_message : (MidiMessage) -> Unit) -> Bool {
+  if self.destroyed || !self.running || !midi_hw_running.v || id.length() == 0 {
+    return false
+  }
+  if self.opened.contains(id) {
+    self.opened.set(id, on_message)
+    return true
+  }
+  match midi_shared.get(id) {
+    Some(sh) => sh.refs = sh.refs + 1
+    None => {
+      let h = hostapi::midi_open(id)
+      if h <= 0 {
+        return false
+      }
+      midi_shared.set(id, MidiShared::{ handle: h, refs: 1 })
+      midi_shared_ids.set(h, id)
+    }
+  }
+  self.opened.set(id, on_message)
+  true
+}
+
+/// Closes input `id` for this access (idempotent).
+pub fn MidiAccess::close_input(self : MidiAccess, id : String) -> Unit {
+  if self.opened.contains(id) {
+    self.opened.remove(id)
+    midi_release(id)
+  }
+}
+
+/// Whether this access has input `id` open.
+pub fn MidiAccess::is_input_open(self : MidiAccess, id : String) -> Bool {
+  self.opened.contains(id)
+}
+
+/// Number of running `MidiAccess` instances.
+pub fn midi_active_count() -> Int {
+  midi_live_list(true).length()
+}
+
+/// Number of host input handles open now (shared by every access that opened the input).
+pub fn midi_open_handle_count() -> Int {
+  midi_shared.length()
+}
+
+/// Destroys every `MidiAccess` owned by secondary window `wid`.
+fn midi_clear_window(wid : Int) -> Unit {
+  for a in midi_live_list(false) {
+    if a.wid == wid {
+      a.destroy()
+    }
+  }
+}
+
+/// Stops and destroys every `MidiAccess` and resets the fake test MIDI backend.
+pub fn midi_clear_all() -> Unit {
+  for a in midi_live_list(false) {
+    a.opened.clear()
+    a.running = false
+    a.destroyed = true
+    a.state_cbs.clear()
+  }
+  midi_accesses.clear()
+  midi_stop_host()
+  fake_midi_reset()
+}
+
+// ---- Deterministic fake MIDI backend for `ui::Tester` ----
+
+struct FakeMidi {
+  mut installed : Bool
+  mut start_ok : Bool
+  mut fail_code : Int
+  mut state_code : Int
+  mut seq : Int
+  mut devices : Array[MidiDevice]
+  mut next_handle : Int
+  opens : collections::OrderedMap[Int, String]
+  queue : Array[(Int, Int, Double)]
+  mut start_calls : Int
+  mut stop_calls : Int
+  mut open_calls : Int
+  mut close_calls : Int
+}
+
+let fake_midi : FakeMidi = FakeMidi::{
+  installed: false,
+  start_ok: true,
+  fail_code: hostapi::midi_state_unavailable,
+  state_code: hostapi::midi_state_idle,
+  seq: 0,
+  devices: [],
+  next_handle: 1,
+  opens: collections::ordered_map_new(),
+  queue: [],
+  start_calls: 0,
+  stop_calls: 0,
+  open_calls: 0,
+  close_calls: 0,
+}
+
+fn fake_midi_reset() -> Unit {
+  fake_midi.installed = false
+  fake_midi.start_ok = true
+  fake_midi.fail_code = hostapi::midi_state_unavailable
+  fake_midi.state_code = hostapi::midi_state_idle
+  fake_midi.seq = 0
+  fake_midi.devices = []
+  fake_midi.next_handle = 1
+  fake_midi.opens.clear()
+  fake_midi.queue.clear()
+  fake_midi.start_calls = 0
+  fake_midi.stop_calls = 0
+  fake_midi.open_calls = 0
+  fake_midi.close_calls = 0
+}
+
+fn fake_midi_has_device(id : String) -> Bool {
+  for d in fake_midi.devices {
+    if d.id == id {
+      return true
+    }
+  }
+  false
+}
+
+fn fake_midi_inputs_json() -> String {
+  let xs : Array[codec::Json] = []
+  if fake_midi.state_code == hostapi::midi_state_active {
+    for d in fake_midi.devices {
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      m.set("id", codec::Json::string(d.id))
+      m.set("name", codec::Json::string(d.name))
+      xs.push(codec::Json::object(m))
+    }
+  }
+  codec::Json::array(xs).stringify()
+}
+
+fn fake_midi_drop_handle(h : Int) -> Unit {
+  fake_midi.opens.remove(h)
+  let kept : Array[(Int, Int, Double)] = []
+  for e in fake_midi.queue {
+    if e.0 != h {
+      kept.push(e)
+    }
+  }
+  fake_midi.queue.clear()
+  for e in kept {
+    fake_midi.queue.push(e)
+  }
+}
+
+fn fake_midi_install_hooks() -> Unit {
+  if fake_midi.installed {
+    return
+  }
+  fake_midi.installed = true
+  hostapi::set_midi_hooks(
+    fn() -> Bool {
+      fake_midi.start_calls = fake_midi.start_calls + 1
+      fake_midi.seq = fake_midi.seq + 1
+      if !fake_midi.start_ok {
+        fake_midi.state_code = fake_midi.fail_code
+        return false
+      }
+      fake_midi.state_code = hostapi::midi_state_active
+      true
+    },
+    fn() -> Unit {
+      fake_midi.stop_calls = fake_midi.stop_calls + 1
+      if fake_midi.state_code == hostapi::midi_state_active {
+        fake_midi.state_code = hostapi::midi_state_idle
+      }
+      fake_midi.opens.clear()
+      fake_midi.queue.clear()
+    },
+    fake_midi_inputs_json,
+    fn(id : String) -> Int {
+      fake_midi.open_calls = fake_midi.open_calls + 1
+      if fake_midi.state_code != hostapi::midi_state_active || !fake_midi_has_device(id) {
+        return 0
+      }
+      let h = fake_midi.next_handle
+      fake_midi.next_handle = h + 1
+      fake_midi.opens.set(h, id)
+      h
+    },
+    fn(h : Int) -> Unit {
+      fake_midi.close_calls = fake_midi.close_calls + 1
+      fake_midi_drop_handle(h)
+    },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 4 {
+        return 0
+      }
+      let room = (max_len - 4) / 3
+      let n = if fake_midi.queue.length() < room { fake_midi.queue.length() } else { room }
+      out[0] = fake_midi.state_code.to_double()
+      out[1] = fake_midi.seq.to_double()
+      out[2] = 0.0
+      out[3] = n.to_double()
+      for i in 0..<n {
+        let e = fake_midi.queue[i]
+        out[4 + i * 3] = e.0.to_double()
+        out[5 + i * 3] = e.1.to_double()
+        out[6 + i * 3] = e.2
+      }
+      let rest : Array[(Int, Int, Double)] = []
+      for i in n..<fake_midi.queue.length() {
+        rest.push(fake_midi.queue[i])
+      }
+      fake_midi.queue.clear()
+      for e in rest {
+        fake_midi.queue.push(e)
+      }
+      4 + n * 3
+    },
+  )
+}
+
+fn fake_midi_tell(self : Tester) -> Unit {
+  on_outside(hostapi::outside_midi, fake_midi.state_code, fake_midi.seq)
+  self.frame()
+}
+
+/// Enables a deterministic fake MIDI backend for this `Tester` run, so `MidiAccess::start()`
+/// becomes `MidiState::Active` without hardware.
+pub fn Tester::midi_enable(self : Tester) -> Unit {
+  let _ = self
+  fake_midi.start_ok = true
+  fake_midi_install_hooks()
+}
+
+/// Plugs in / unplugs fake MIDI inputs: the list becomes `devices` and the change goes through
+/// the real `outside_midi` (25) host path (open inputs no longer listed are closed), then a frame
+/// is drawn.
+pub fn Tester::midi_set_inputs(self : Tester, devices : Array[MidiDevice]) -> Unit {
+  fake_midi_install_hooks()
+  fake_midi.devices = devices.copy()
+  let gone : Array[Int] = []
+  let it = collections::ordered_map_iter_lazy(fake_midi.opens)
+  while true {
+    match (it.next)() {
+      Some((h, id)) => {
+        if !fake_midi_has_device(id) {
+          gone.push(h)
+        }
+      }
+      None => break
+    }
+  }
+  for h in gone {
+    fake_midi_drop_handle(h)
+  }
+  fake_midi.seq = fake_midi.seq + 1
+  fake_midi_tell(self)
+}
+
+/// Sends `data` from fake input `input_id` to every open host handle of it through the real
+/// `outside_midi` (25) host path, filtered exactly as native hosts filter (SysEx, undefined status
+/// bytes and malformed messages are dropped), then draws a frame.
+pub fn Tester::midi_push(self : Tester, input_id : String, data : Array[Int], time~ : Double = 0.0) -> Unit {
+  fake_midi_install_hooks()
+  if fake_midi.state_code == hostapi::midi_state_active && midi_message_valid(data) {
+    let len = data.length()
+    let b1 = if len > 1 { data[1] } else { 0 }
+    let b2 = if len > 2 { data[2] } else { 0 }
+    let packed = (len << 24) | (data[0] << 16) | (b1 << 8) | b2
+    let it = collections::ordered_map_iter_lazy(fake_midi.opens)
+    while true {
+      match (it.next)() {
+        Some((h, id)) => {
+          if id == input_id {
+            fake_midi.queue.push((h, packed, time))
+          }
+        }
+        None => break
+      }
+    }
+  }
+  fake_midi_tell(self)
+}
+
+/// Simulates a MIDI state change (`Unavailable` / `Error` end every running access; later
+/// `start()` calls fail with it) through the real `outside_midi` (25) host path, then draws a frame.
+pub fn Tester::midi_set_state(self : Tester, state : MidiState) -> Unit {
+  fake_midi_install_hooks()
+  let code = state.to_code()
+  fake_midi.state_code = code
+  if midi_is_terminal_code(code) {
+    fake_midi.start_ok = false
+    fake_midi.fail_code = code
+  } else {
+    fake_midi.start_ok = true
+  }
+  fake_midi.seq = fake_midi.seq + 1
+  fake_midi_tell(self)
+}

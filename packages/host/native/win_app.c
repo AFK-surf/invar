@@ -556,6 +556,7 @@ static void draw_frame(void) {
   device_tell(outside_cb);
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
+  mb_midi_tell(outside_cb);
   int away = mb_win_window_away(pw, ph, visible, iconic, win_render_suspended());
   if (away) {
     if (window_hidden) update_commit_health_once();

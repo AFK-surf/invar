@@ -505,6 +505,7 @@
   const OUTSIDE_TILT = 21; // Device orientation / tilt state or angle update, id = state, state = seq.
   const OUTSIDE_GPU_RESET = 22; // Offscreen GPU surfaces/contexts reset (e.g. WebGL contextRestored).
   const OUTSIDE_PDF = 23; // Async PDF document open settled (id = doc, state = 1 ready / -1 failed).
+  const OUTSIDE_MIDI = 25; // MIDI messages queued, inputs plugged in/out or MIDI state changed, id = state, state = inputs seq.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -7750,6 +7751,201 @@ void main() {
     out[3] = tiltRoll;
     out[4] = tiltYaw;
     return 5;
+  };
+
+  // ---- MIDI input (Web MIDI `navigator.requestMIDIAccess({ sysex: false })`) ----
+  // The same contract as the native hosts' midi_buf.h: a bounded queue of complete 1..3 byte
+  // messages (SysEx, undefined status bytes and malformed data dropped), drained by midiPoll as
+  // [state, inputs_seq, dropped, n, (handle, packed, time) * n], one coalesced OUTSIDE_MIDI notice.
+  const MIDI_CAP = 512;
+  let midiGen = 0;
+  let midiState = 0; // 0 IDLE, 1 ACTIVE, 2 UNAVAILABLE, 3 ERROR
+  let midiSeq = 0;
+  let midiDropped = 0;
+  let midiAccess = null;
+  let midiListJson = '[]';
+  let midiNextHandle = 0;
+  const midiHandles = new Map(); // handle -> { port, listener }
+  let midiQueue = []; // flat [handle, packed, time, ...]
+  let midiTellPending = false;
+
+  function midiMsgLen(s) {
+    if (s < 0x80 || s > 0xFF) return 0;
+    if (s < 0xC0) return 3;
+    if (s < 0xE0) return 2;
+    if (s < 0xF0) return 3;
+    if (s === 0xF1 || s === 0xF3) return 2;
+    if (s === 0xF2) return 3;
+    if (s === 0xF6 || s === 0xF8 || s === 0xFA || s === 0xFB || s === 0xFC || s === 0xFE || s === 0xFF) return 1;
+    return 0;
+  }
+
+  function midiTell() {
+    if (midiTellPending) return;
+    midiTellPending = true;
+    Promise.resolve().then(() => {
+      midiTellPending = false;
+      if (outside) outside(OUTSIDE_MIDI, midiState, midiSeq);
+      H.requestFrame();
+    });
+  }
+
+  function midiPorts() {
+    const out = [];
+    const inputs = midiAccess && midiAccess.inputs;
+    if (!inputs || typeof inputs.forEach !== 'function') return out;
+    inputs.forEach((port) => {
+      if (port && port.state !== 'disconnected' && port.id != null && String(port.id) !== '') out.push(port);
+    });
+    return out;
+  }
+
+  function midiListNow() {
+    return JSON.stringify(midiPorts().map((p) => ({ id: String(p.id), name: String(p.name || 'MIDI Input') })));
+  }
+
+  function midiTeardown() {
+    midiHandles.forEach((h) => {
+      try { h.port.removeEventListener('midimessage', h.listener); } catch (_) {}
+    });
+    const ports = new Set();
+    midiHandles.forEach((h) => ports.add(h.port));
+    ports.forEach((p) => {
+      try { const r = p.close && p.close(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
+    });
+    midiHandles.clear();
+    if (midiAccess) {
+      try { midiAccess.onstatechange = null; } catch (_) {}
+    }
+    midiAccess = null;
+    midiListJson = '[]';
+    midiQueue = [];
+    midiDropped = 0;
+  }
+
+  function midiOnMessage(handle, gen, ev) {
+    if (gen !== midiGen || midiState !== 1 || !midiHandles.has(handle)) return;
+    const d = ev && ev.data;
+    if (!d || d.length < 1 || d.length > 3) return;
+    const len = midiMsgLen(d[0]);
+    if (len === 0 || len !== d.length) return;
+    for (let i = 1; i < len; i++) if (d[i] >= 0x80) return;
+    if (midiQueue.length >= MIDI_CAP * 3) {
+      midiDropped++;
+      midiTell();
+      return;
+    }
+    const packed = len * 0x1000000 + d[0] * 0x10000 + (len > 1 ? d[1] : 0) * 0x100 + (len > 2 ? d[2] : 0);
+    const ts = ev && Number.isFinite(ev.timeStamp) && ev.timeStamp > 0 ? ev.timeStamp : H.now();
+    midiQueue.push(handle, packed, ts);
+    midiTell();
+  }
+
+  H.midiStart = () => {
+    if (midiState === 1) return 1;
+    midiGen++;
+    const gen = midiGen;
+    midiTeardown();
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const insecure = typeof window !== 'undefined' && window.isSecureContext === false;
+    if (insecure || !nav || typeof nav.requestMIDIAccess !== 'function') {
+      midiState = 2; // UNAVAILABLE
+      midiSeq++;
+      return 0;
+    }
+    let pending;
+    try {
+      pending = nav.requestMIDIAccess({ sysex: false });
+    } catch (_) {
+      midiState = 3; // ERROR
+      midiSeq++;
+      return 0;
+    }
+    // Active at once; the inputs arrive (or the request fails) with a later notice.
+    midiState = 1;
+    midiSeq++;
+    Promise.resolve(pending).then((acc) => {
+      if (gen !== midiGen) return;
+      midiAccess = acc;
+      try {
+        acc.onstatechange = () => {
+          if (gen !== midiGen || midiState !== 1) return;
+          const now = midiListNow();
+          if (now === midiListJson) return; // our own open/close, or outputs
+          midiListJson = now;
+          midiSeq++;
+          midiTell();
+        };
+      } catch (_) {}
+      midiListJson = midiListNow();
+      midiSeq++;
+      midiTell();
+    }, (err) => {
+      if (gen !== midiGen) return;
+      midiState = err && err.name === 'NotSupportedError' ? 2 : 3;
+      midiSeq++;
+      midiTell();
+    });
+    return 1;
+  };
+
+  H.midiStop = () => {
+    midiGen++;
+    midiTeardown();
+    midiState = 0; // IDLE
+    midiSeq++;
+  };
+
+  H.midiInputs = () => (midiState === 1 && midiAccess ? midiListNow() : '[]');
+
+  H.midiOpen = (id) => {
+    if (midiState !== 1 || !midiAccess) return 0;
+    const port = midiPorts().find((p) => String(p.id) === String(id));
+    if (!port) return 0;
+    midiNextHandle = midiNextHandle >= 0x7FFFFFFE ? 1 : midiNextHandle + 1;
+    const handle = midiNextHandle;
+    const gen = midiGen;
+    const listener = (ev) => midiOnMessage(handle, gen, ev);
+    try {
+      port.addEventListener('midimessage', listener);
+      const r = port.open && port.open();
+      if (r && r.catch) r.catch(() => {});
+    } catch (_) {
+      return 0;
+    }
+    midiHandles.set(handle, { port, listener });
+    return handle;
+  };
+
+  H.midiClose = (handle) => {
+    const h = midiHandles.get(handle);
+    if (!h) return;
+    midiHandles.delete(handle);
+    try { h.port.removeEventListener('midimessage', h.listener); } catch (_) {}
+    let shared = false;
+    midiHandles.forEach((o) => { if (o.port === h.port) shared = true; });
+    if (!shared) {
+      try { const r = h.port.close && h.port.close(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
+    }
+    const kept = [];
+    for (let i = 0; i < midiQueue.length; i += 3) {
+      if (midiQueue[i] !== handle) kept.push(midiQueue[i], midiQueue[i + 1], midiQueue[i + 2]);
+    }
+    midiQueue = kept;
+  };
+
+  H.midiPoll = (out, maxLen) => {
+    if (!out || maxLen < 4) return 0;
+    const room = Math.floor((maxLen - 4) / 3);
+    const n = Math.min(room, midiQueue.length / 3);
+    out[0] = midiState;
+    out[1] = midiSeq;
+    out[2] = midiDropped;
+    out[3] = n;
+    midiDropped = 0;
+    for (let i = 0; i < n * 3; i++) out[4 + i] = midiQueue[i];
+    midiQueue = midiQueue.slice(n * 3);
+    return 4 + n * 3;
   };
 
   function finishPresent() {

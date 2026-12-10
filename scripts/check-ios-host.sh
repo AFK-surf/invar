@@ -147,6 +147,14 @@ REQUIRED_SYMS=(
   _mb_host_tilt_start
   _mb_host_tilt_stop
   _mb_host_tilt_poll
+  _mb_host_midi_start
+  _mb_host_midi_stop
+  _mb_host_midi_inputs
+  _mb_host_midi_open
+  _mb_host_midi_close
+  _mb_host_midi_poll
+  _pion_host_midi_inputs
+  _pion_host_midi_open
   _mb_host_wake_now
   _mb_text_flush_ahead
   _mb_host_wake_now_ptr
@@ -298,6 +306,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/glass_damage_test" ] \
     && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
     && [ -x "$OUT_DIR/mic_dsp_test" ] \
+    && [ -x "$OUT_DIR/midi_buf_test" ] \
+    && [ -x "$OUT_DIR/apple_midi_test" ] \
     && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
     && [ -x "$OUT_DIR/ios_ime_test" ] \
     && [ -x "$OUT_DIR/apple_render_sleep_test" ] \
@@ -350,6 +360,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -o "$OUT_DIR/hotkey_and_single_instance_test"
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/mic_dsp_test.c \
         -lm -o "$OUT_DIR/mic_dsp_test"
+      cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/midi_buf_test.c \
+        -o "$OUT_DIR/midi_buf_test"
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
         -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
       cc -Wall -Wextra -Werror -O1 -Wl,-dead_strip \
@@ -360,6 +372,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     "$OUT_DIR/glass_damage_test"
     "$OUT_DIR/hotkey_and_single_instance_test"
     "$OUT_DIR/mic_dsp_test"
+    "$OUT_DIR/midi_buf_test"
     "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
@@ -501,6 +514,18 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/apple-share-pick.log" 2>&1 &
   PID_APPLE_SHARE_PICK=$!
 
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Wextra -Werror -Wno-unused-parameter -mmacosx-version-min=13.0 -fobjc-arc \
+        -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_midi_test.m \
+        -framework Foundation -framework CoreMIDI -framework QuartzCore \
+        -o "$OUT_DIR/apple_midi_test"
+    fi
+    "$OUT_DIR/apple_midi_test"
+  ) > "$TEST_LOG_DIR/apple-midi.log" 2>&1 &
+  PID_APPLE_MIDI=$!
+
   PID_MAC_SYNTAX=""
   : > "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$TESTS_REUSE" -ne 1 ]; then
@@ -555,13 +580,14 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
+  wait "$PID_APPLE_MIDI" || AN_FAIL=1
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then

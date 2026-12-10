@@ -87,6 +87,7 @@ pub fn Tester::end_run(self : Tester, restore : hostapi::Host) -> Unit {
       shader_clear_all()
       mic_clear_all()
       tilt_clear_all()
+      midi_clear_all()
       let mut had_faces = false
       for face in 1..<faces_given.length() {
         if faces_given[face] {
@@ -224,6 +225,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   shader_clear_all()
   mic_clear_all()
   tilt_clear_all()
+  midi_clear_all()
   views_told_text.clear()
   views_told_info.clear()
   sites_told_state.clear()
@@ -762,6 +764,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_mic_hooks()
     hostapi::save_layer_read_hook()
     hostapi::save_tilt_hooks()
+    hostapi::save_midi_hooks()
     hostapi::save_window_overlay_hooks()
     hostapi::save_desktop_system_hooks()
     hostapi::save_browser_cookie_hooks()

@@ -1664,6 +1664,35 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (out.length < 5) return 0;
       return H.tiltPoll(out, n) | 0;
     },
+    mb_web_midi_start() {
+      const H = host();
+      return H && H.midiStart ? (H.midiStart() ? 1 : 0) : 0;
+    },
+    mb_web_midi_stop() {
+      const H = host();
+      if (H && H.midiStop) H.midiStop();
+    },
+    mb_web_midi_inputs() {
+      const H = host();
+      return rt.mkCStr(H && H.midiInputs ? String(H.midiInputs() || "[]") : "[]");
+    },
+    mb_web_midi_open(idPtr, idLen) {
+      const H = host();
+      if (!H || !H.midiOpen || !(Number(idLen) > 0)) return 0;
+      return H.midiOpen(rt.readUtf8(idPtr, idLen)) | 0;
+    },
+    mb_web_midi_close(handle) {
+      const H = host();
+      if (H && H.midiClose) H.midiClose(handle | 0);
+    },
+    mb_web_midi_poll(outPtr, maxLen) {
+      const H = host();
+      const n = maxLen | 0;
+      if (!H || !H.midiPoll || n < 4) return 0;
+      const out = f64View(outPtr, n);
+      if (out.length < 4) return 0;
+      return H.midiPoll(out, n) | 0;
+    },
 
     // IME, text menu & clipboard
     mb_web_set_ime(active, x, y, w, h, textPtr, textLen, selStart, selEnd) {

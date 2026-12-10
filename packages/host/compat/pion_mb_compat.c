@@ -479,6 +479,14 @@ extern int32_t mb_host_tilt_start(void);
 extern void mb_host_tilt_stop(void);
 extern int32_t mb_host_tilt_poll(double *out, int32_t max_len);
 
+// MIDI 1.0 input, `sysex: false` (apple_midi.h, linux_midi.h, win_midi.h, android_host.c)
+extern int32_t mb_host_midi_start(void);
+extern void mb_host_midi_stop(void);
+extern char *mb_host_midi_inputs(void);
+extern int32_t mb_host_midi_open(const char *id);
+extern void mb_host_midi_close(int32_t handle);
+extern int32_t mb_host_midi_poll(double *out, int32_t max_len);
+
 static char *pion_dup_cstr(const char *s, int64_t len) {
   if (!s || len <= 0) {
     char *empty = (char *)malloc(1);
@@ -515,6 +523,21 @@ int32_t pion_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     for (int32_t i = 0; i < nt; i++) tids[i] = tex_ids[i];
   }
   return mb_host_shader_run(shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tids, nt, flags);
+}
+
+// The inputs as a malloc'd UTF-8 JSON array, handed to Pion (which frees it): never NULL.
+void *pion_host_midi_inputs(void) {
+  char *s = mb_host_midi_inputs();
+  if (!s) s = pion_dup_cstr("[]", 2);
+  return (void *)s;
+}
+
+int32_t pion_host_midi_open(const char *id, int64_t id_len) {
+  char *c_id = pion_dup_cstr(id, id_len);
+  if (!c_id) return 0;
+  int32_t h = (c_id[0] != '\0' && strlen(c_id) == (size_t)id_len) ? mb_host_midi_open(c_id) : 0;
+  free(c_id);
+  return h;
 }
 
 // ---- Offscreen & event loop helpers ----

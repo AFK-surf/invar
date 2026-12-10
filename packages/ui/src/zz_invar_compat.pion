@@ -1095,6 +1095,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
       hostapi::restore_mic_hooks()
       hostapi::restore_layer_read_hook()
       hostapi::restore_tilt_hooks()
+      hostapi::restore_midi_hooks()
       hostapi::restore_window_overlay_hooks()
       hostapi::restore_desktop_system_hooks()
       hostapi::restore_browser_cookie_hooks()

@@ -227,6 +227,12 @@ extern "C" fn c_mic_read_pcm(out : Ptr, max_len : Int) -> Int = "mb_host_mic_rea
 extern "C" fn c_tilt_start() -> Int = "mb_host_tilt_start"
 extern "C" fn c_tilt_stop() -> Unit = "mb_host_tilt_stop"
 extern "C" fn c_tilt_poll(out : Ptr, max_len : Int) -> Int = "mb_host_tilt_poll"
+extern "C" fn c_midi_start() -> Int = "mb_host_midi_start"
+extern "C" fn c_midi_stop() -> Unit = "mb_host_midi_stop"
+extern "C" fn c_midi_inputs() -> Ptr = "pion_host_midi_inputs"
+extern "C" fn c_midi_open(id : Ptr, id_len : Int64) -> Int = "pion_host_midi_open"
+extern "C" fn c_midi_close(handle : Int) -> Unit = "mb_host_midi_close"
+extern "C" fn c_midi_poll(out : Ptr, max_len : Int) -> Int = "mb_host_midi_poll"
 
 extern "C" fn c_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit = "mb_host_text_menu"
 extern "C" fn c_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "pion_host_text_menu_own"
@@ -968,6 +974,38 @@ pub fn tilt_poll(out : FixedArray[Double], max_len : Int) -> Int {
     return 0
   }
   c_tilt_poll(array_data_ptr(out), max_len)
+}
+
+pub fn midi_start() -> Bool {
+  c_midi_start() != 0
+}
+
+pub fn midi_stop() -> Unit {
+  c_midi_stop()
+}
+
+pub fn midi_inputs() -> String {
+  take_c_str(c_midi_inputs())
+}
+
+pub fn midi_open(id : String) -> Int {
+  if id.length() == 0 {
+    return 0
+  }
+  c_midi_open(str_data_ptr(id), id.length().to_int64())
+}
+
+pub fn midi_close(handle : Int) -> Unit {
+  if handle > 0 {
+    c_midi_close(handle)
+  }
+}
+
+pub fn midi_poll(out : FixedArray[Double], max_len : Int) -> Int {
+  if max_len < 4 || max_len > out.length() {
+    return 0
+  }
+  c_midi_poll(array_data_ptr(out), max_len)
 }
 
 fn set_ime(

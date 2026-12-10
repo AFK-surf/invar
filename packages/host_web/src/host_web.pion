@@ -241,6 +241,12 @@ extern "C" fn web_mic_read_pcm(out : Ptr, max_len : Int) -> Int = "mb_web_mic_re
 extern "C" fn web_tilt_start() -> Int = "mb_web_tilt_start"
 extern "C" fn web_tilt_stop() -> Unit = "mb_web_tilt_stop"
 extern "C" fn web_tilt_poll(out : Ptr, max_len : Int) -> Int = "mb_web_tilt_poll"
+extern "C" fn web_midi_start() -> Int = "mb_web_midi_start"
+extern "C" fn web_midi_stop() -> Unit = "mb_web_midi_stop"
+extern "C" fn web_midi_inputs() -> Ptr = "mb_web_midi_inputs"
+extern "C" fn web_midi_open(id : Ptr, id_len : Int64) -> Int = "mb_web_midi_open"
+extern "C" fn web_midi_close(handle : Int) -> Unit = "mb_web_midi_close"
+extern "C" fn web_midi_poll(out : Ptr, max_len : Int) -> Int = "mb_web_midi_poll"
 
 // IME, text menu & clipboard
 extern "C" fn mb_web_set_ime(
@@ -1186,6 +1192,28 @@ pub fn install() -> Unit {
         return 0
       }
       web_tilt_poll(array_data_ptr(out), max_len)
+    },
+  )
+  hostapi::set_midi_hooks(
+    fn() -> Bool { web_midi_start() != 0 },
+    fn() -> Unit { web_midi_stop() },
+    fn() -> String { take_c_str(web_midi_inputs()) },
+    fn(id : String) -> Int {
+      if id.length() == 0 {
+        return 0
+      }
+      web_midi_open(str_data_ptr(id), id.length().to_int64())
+    },
+    fn(handle : Int) -> Unit {
+      if handle > 0 {
+        web_midi_close(handle)
+      }
+    },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 4 || max_len > out.length() {
+        return 0
+      }
+      web_midi_poll(array_data_ptr(out), max_len)
     },
   )
   hostapi::set_http_host(web_http_host())
