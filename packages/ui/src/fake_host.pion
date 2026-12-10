@@ -2109,6 +2109,12 @@ struct FakeSiteMedia {
 /// true or false), opening no view.
 fn fake_site_settings(settings : String) -> Option[Bool] {
   guard settings != "" else { return Some(false) }
+  // (no control character in it, raw, as every host reads it)
+  for i in 0..<utf16::len(settings) {
+    if utf16::code_unit_at(settings, i).to_int() < 0x20 {
+      return None
+    }
+  }
   guard (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) is Some(.Object(m)) else { return None }
   for k in m.keys() {
     if k != "media_ask" {

@@ -1672,11 +1672,13 @@ static void run_native_view_backing(void) {
 
 // Site `v` asked for `type` capture from `protocol://host:port`: the decision WebKit had now (-1 none yet), its
 // handler kept in `*handler`'s place for a later one (decided writes to the int `*out`).
+static NSInteger site_media_port;  // (the next request's origin's port: 0 none)
 static void site_media_request(MBNative *v, NSString *protocol, NSString *host, BOOL main, WKMediaCaptureType type,
                                int *out) API_AVAILABLE(macos(12.0)) {
   MBFakeOrigin *o = [MBFakeOrigin new];
   o.protocol = protocol;
   o.host = host;
+  o.port = site_media_port;
   MBFakeFrame *f = [MBFakeFrame new];
   f.securityOrigin = o;
   f.mainFrame = main;
@@ -1726,6 +1728,10 @@ static void run_site_media_and_input(void) {
     site_media_request(vo, kSiteScheme, @"svc2", YES, WKMediaCaptureTypeMicrophone, &d);
     CHECK(d == 0);
     site_media_request(vo, @"mbui-other", @"svc", YES, WKMediaCaptureTypeMicrophone, &d);
+    CHECK(d == 0);
+    site_media_port = 8080;  // (its own scheme and host on a port: not its own origin)
+    site_media_request(vo, kSiteScheme, @"svc", YES, WKMediaCaptureTypeMicrophone, &d);
+    site_media_port = 0;
     CHECK(d == 0);
     CHECK(vo.said.count == 0 && vo.mediaAsks.count == 0);
     // its own: told as site://svc, pending till answered

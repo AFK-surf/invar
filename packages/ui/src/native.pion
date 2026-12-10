@@ -383,16 +383,17 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// of its own, host `svc`; Windows' and Android's intercepted host; Linux's scheme of its own) and denying any other,
 /// a frame of another origin in it included. `media_gone` is told of the asks its host withdraws (a new page
 /// committed, its process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none
-/// where `media_ask` is given (`page_error` says why).
+/// (`page_error` says why).
 pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
 
+  // (a start with a line break in it would be read by its host as settings past it: none opened, whatever was asked)
+  let refused = if site_start_ok(start) { "" } else { "blocked: a site start with a line break or NUL in it" }
   match media_ask {
-    Option::None => NativeView::make(3, start, Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow)
+    Option::None => NativeView::make(3, start, Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow, refused=refused, path=start)
     Some(_) => {
-      let refused = if site_start_ok(start) { "" } else { "blocked: a site start with a line break or NUL in it" }
       NativeView::make(3, start + "\n{\"media_ask\":true}", Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow, refused=refused, path=start, media_ask=media_ask, media_gone=media_gone)
     }
   }

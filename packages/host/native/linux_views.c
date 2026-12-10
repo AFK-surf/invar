@@ -155,6 +155,7 @@ static void (*wk_perm_deny)(void *);
 static void (*wk_perm_allow)(void *);
 static gboolean (*wk_um_audio)(void *);
 static gboolean (*wk_um_video)(void *);
+static gboolean (*wk_um_display)(void *);
 static const char *(*wk_settings_get_ua)(void *);
 static void (*wk_settings_set_ua)(void *, const char *);
 static void *(*wk_eval_finish)(void *, GAsyncResult *, GError **);
@@ -245,6 +246,7 @@ static int wk_here(void) {
   *(void **)&wk_perm_allow = dlsym(h, "webkit_permission_request_allow");
   *(void **)&wk_um_audio = dlsym(h, "webkit_user_media_permission_is_for_audio_device");
   *(void **)&wk_um_video = dlsym(h, "webkit_user_media_permission_is_for_video_device");
+  *(void **)&wk_um_display = dlsym(h, "webkit_user_media_permission_is_for_display_device");
   *(void **)&wk_settings_get_ua = dlsym(h, "webkit_settings_get_user_agent");
   *(void **)&wk_settings_set_ua = dlsym(h, "webkit_settings_set_user_agent");
   *(void **)&wk_eval_finish = dlsym(h, "webkit_web_view_evaluate_javascript_finish");
@@ -1361,8 +1363,10 @@ static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
   char *path = v && v->kind == 3 && v->web ? path_of(wk.webkit_web_view_get_uri(v->web)) : NULL;
   int own = path != NULL;
   g_free(path);
-  if (own && v->opts.media_ask && wk_perm_allow && wk_perm_deny && wk_um_audio && wk_um_video && v->n_media < 64 &&
-      v->media_seq < G_MAXINT) {
+  // (a screen's capture never asked of the app: getDisplayMedia's with audio says it is for an audio device too, so a
+  // display one is denied first, and where WebKitGTK cannot say whether it is one, every one)
+  if (own && v->opts.media_ask && wk_perm_allow && wk_perm_deny && wk_um_audio && wk_um_video && wk_um_display &&
+      !wk_um_display(req) && v->n_media < 64 && v->media_seq < G_MAXINT) {
     int audio = wk_um_audio(req) != 0, video = wk_um_video(req) != 0;
     if (audio || video) {
       int ask = ++v->media_seq;
@@ -2626,7 +2630,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 5 || kind == 3)
     for (int32_t i = 0; i < Moonbit_array_length(arg); i++)
       if (!arg[i]) {
-        vlog("view: browser refused its settings");
+        vlog("view: %s refused its settings", kind == 3 ? "site" : "browser");
         return 0;
       }
   // (a site's start, and its settings past a line break, ui's NativeView::site: `media_ask` alone, read whole or

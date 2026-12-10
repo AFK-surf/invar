@@ -1441,7 +1441,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   if (self.kind == 3) {
     // (a site's: its own scheme's own host alone, told as `site://svc`, never the platform's scheme; any other
     // origin, a frame of another site in it included, denied)
-    if (![scheme isEqualToString:kSiteScheme.lowercaseString] || ![host isEqualToString:@"svc"]) {
+    if (![scheme isEqualToString:kSiteScheme.lowercaseString] || ![host isEqualToString:@"svc"] || reqOrigin.port != 0) {
       decisionHandler(WKPermissionDecisionDeny);
       return;
     }

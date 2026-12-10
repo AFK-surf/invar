@@ -126,6 +126,14 @@ test "site media: a start with a line break or NUL opens none where media_ask is
   }
 }
 
+test "site media: a start with a line break opens none without media_ask either" {
+  for bad in ["/a\n{\"media_ask\":true}", "/a\rb", "/a\u{0}b"] {
+    let (t, v) = open_site_view(fn() { NativeView::site(bad, site_serve_none) })
+    debug_assert(v.id() == 0 && !v.here() && v.page_error() != "", "refused")
+    debug_assert(!views_any(t, "open "), "host never asked")
+  }
+}
+
 test "site media: a host refuses settings other than media_ask" {
   let t = Tester::tree(fn(_root : view::View) { () })
   t.frame()
@@ -133,6 +141,8 @@ test "site media: a host refuses settings other than media_ask" {
   debug_assert(h_view_open(3, "/\n{\"media_ask\":true,\"x\":1}") == 0, "unknown field")
   debug_assert(h_view_open(3, "/\n[true]") == 0, "not an object")
   debug_assert(h_view_open(3, "/\n{bad") == 0, "not JSON")
+  debug_assert(h_view_open(3, "/\n{\t\"media_ask\":true}") == 0, "a control character")
+  debug_assert(h_view_open(3, "/\n{\"media_ask\":true}\r") == 0, "a carriage return")
   let ok = h_view_open(3, "/\n{\"media_ask\":false}")
   debug_assert(ok > 0 && !t.site_media_ask_enabled(ok), "false: none asked")
   h_view_close(ok)
