@@ -207,6 +207,48 @@ pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Ans
 }
 
 ///|
+/// Whether node `q` is on a way of its own at `t` not yet at its end: its way in or out (View::comes), a move it is
+/// drawn by (View::moved_by), a way carrying it (View::carried_by), or a flight it is lifted on (shared.pion). One part
+/// of Tree::on_way_at, the same for every walk that meets it.
+fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
+  let n = self.nodes[q]
+  let come_e = n.flex.style.come_ends()
+  if come_e == come_e && come_e > t {
+    return true
+  }
+  match n.motion.moved_ends {
+    Some(ends) if ends(n.flex.width, n.flex.height) > t => return true
+    _ => ()
+  }
+  match self.carried_ends(q) {
+    Some(ends) if signals::untracked(ends) > t => return true
+    _ => ()
+  }
+  if n.motion.lift is Some(_) {
+    for f in self.flights {
+      if f.node.at == q && f.start + f.dur > t {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+/// What Tree::on_way_at looks at after node `q`, laid over what holds it (View::over): the box it is placed by, past
+/// the slots between, but no further than `within`; never pushed by what flows beside it or beside them.
+fn Tree::over_holder(self : Tree, q : Int, within : Int) -> Int {
+  let mut p = self.nodes[q].parent
+  while p >= 0 && p < self.nodes.length() && self.nodes[p].slot {
+    if p == within {
+      break
+    }
+    p = self.nodes[p].parent
+  }
+  p
+}
+
+///|
 /// Whether node `at` is on a way at `t` not yet at its end: its own way in or out, or a move it is drawn by (View::comes,
 /// View::moved_by), or one of what holds it, or a way in or out of what is beside it or beside what holds it, or of
 /// anything in those, in that column, carrying it along. What a step of it then is: one in the middle of a way, said as ever where an answer
@@ -223,38 +265,15 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
   while q >= 0 && q < self.nodes.length() && steps < 256 {
     steps = steps + 1
     let n = self.nodes[q]
-    let come_e = n.flex.style.come_ends()
-    if come_e == come_e && come_e > t {
+    if self.on_own_way(q, t) {
       return true
-    }
-    match n.motion.moved_ends {
-      Some(ends) if ends(n.flex.width, n.flex.height) > t => return true
-      _ => ()
-    }
-    match self.carried_ends(q) {
-      Some(ends) if signals::untracked(ends) > t => return true
-      _ => ()
-    }
-    if n.motion.lift is Some(_) {
-      for f in self.flights {
-        if f.node.at == q && f.start + f.dur > t {
-          return true
-        }
-      }
     }
     if q == within {
       return false
     }
     let mut p = n.parent
     if !n.slot && n.flex.style.position == flex::PositionType::Absolute {
-      // (laid over what holds it (View::over): placed by the box it is in, past the slots between, never pushed by what
-      // flows beside it or beside them; what moves that box carries it)
-      while p >= 0 && p < self.nodes.length() && self.nodes[p].slot {
-        if p == within {
-          break
-        }
-        p = self.nodes[p].parent
-      }
+      p = self.over_holder(q, within)
     } else if p >= 0 && p < self.nodes.length() {
       let pkids = self.nodes[p].kids()
       if pkids.length() > 1 {

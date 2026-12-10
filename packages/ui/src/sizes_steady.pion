@@ -536,6 +536,11 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // for where a page's list's scroll was put for what came out another height over what shows (Tree::scroll_corrected),
     // what shows held where it was by it: worked out from what holds it)
     let k = self.count
+    // (which of the window's tree's nodes each of the frame's is, looked up once for all that asks it below)
+    let fids : Array[view::NodeId] = Array::make(k, no_frame_id)
+    for i in 0..<k {
+      fids[i] = tree_frame_ids.get_or_default(i, no_frame_id)
+    }
     let ya = Array::make(k, 1.0)
     // (and how big it is drawn across and down, its holders' scales and its own (corner_scale_at for a node of the
     // window's tree, as the tree's walk worked it out; else its holder's by its look's); its drawn edges, left and top, in
@@ -634,7 +639,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         }
         Option::None => ()
       }
-      let fid = tree_frame_ids.get_or_default(i, no_frame_id)
+      let fid = fids[i]
       let has_fid = fid.at >= 0
       if has_fid {
         let ts = corner_scale_at.get(i).unwrap_or(1.0)
@@ -668,7 +673,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           Some(tr) => {
             let by = tr.scroll_off_by(fid)
             // (not the one node the column holds, laid out in it: what is in that is measured with the scroll taken out)
-            let moved = by >= 0 && tree_frame_ids.get_or_default(p, no_frame_id).at != by
+            let moved = by >= 0 && (if p >= 0 && p < k { fids[p].at } else { no_frame_id.at }) != by
             if moved {
               let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
               puts_now.set(by, at)
@@ -805,7 +810,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         if marked.length() > 0 {
           let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
           for i in 0..<k {
-            let id = tree_frame_ids.get_or_default(i, no_frame_id)
+            let id = fids[i]
             if id.at >= 0 && !of.contains(id.at) {
               of.set(id.at, i)
             }
@@ -851,14 +856,29 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           let tid = Array::make(k, -1)
           for i in order {
             let p = self.nodes[i].parent
-            let id = tree_frame_ids.get_or_default(i, no_frame_id)
+            let id = fids[i]
             tid[i] = if id.at >= 0 { id.at } else if p >= 0 && p < k { tid[p] } else { -1 }
           }
+          // (each column's nodes asked within it of one WaysAt: each node's walk worked out once, not once for each node
+          // under it, and a row of siblings counted once, not once for each of them)
+          let ways : collections::OrderedMap[Int, view::WaysAt] = collections::ordered_map_new()
           for i in 0..<k {
             // (judged within the column the answer changed: what moves that column whole, a page sliding in, is no step
             // in it)
-            let within = if answered_in[i] >= 0 && answered_in[i] < k { tid[answered_in[i]] } else { -1 }
-            if answered_in[i] >= 0 && !(tid[i] >= 0 && tr.on_way_at(tid[i], now, within=within)) {
+            if answered_in[i] < 0 {
+              continue
+            }
+            let within = if answered_in[i] < k { tid[answered_in[i]] } else { -1 }
+            let on = tid[i] >= 0 &&
+            (match ways.get(within) {
+              Some(w) => w.on_way(tid[i])
+              Option::None => {
+                let w = tr.ways_at(now, within=within)
+                ways.set(within, w)
+                w.on_way(tid[i])
+              }
+            })
+            if !on {
               put_now[i] = true
             }
           }
@@ -984,7 +1004,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       if count.get(ident).unwrap_or(0) != 1 || !n.draws_own() {
         continue
       }
-      let fid = tree_frame_ids.get_or_default(i, no_frame_id)
+      let fid = fids[i]
       let has_fid = fid.at >= 0
       let gy = ya[i] * ny + yb[i]
       let gh = ya[i] * nh
@@ -1044,7 +1064,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       left0 < self.width
       // A list band draws its ground across the rows it follows. The list's scroll correction keeps those rows in place.
       let row_top = if !words && has_fid && p >= 0 && p < k && self.nodes[p].tree_rows {
-        let holder = tree_frame_ids.get_or_default(p, no_frame_id)
+        let holder = fids[p]
         if holder.at >= 0 && (match tree { Some(tr) => tr.ground_follows_placed(fid, holder), Option::None => false }) {
           row_at[p]
         } else {
