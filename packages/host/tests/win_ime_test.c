@@ -47,6 +47,23 @@ int main(void) {
   check(mb_win_ime_caret_px(10, 10) == 1, "a line of no height still has a 1px caret");
   check(mb_win_ime_caret_px(10, 4) == 1, "an upside-down line still has a 1px caret");
 
+  // IMR_QUERYCHARPOSITION is answered only where the caret is known to be the character asked for: the first
+  // character (0), by the focused window with an active field, before anything is composed.
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 0, 0) == 1, "char 0 answered before a composition");
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 1, 0) == 0, "char 1 not answered before a composition");
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 2, 0) == 0, "char 2 not answered before a composition");
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 999, 0) == 0, "char 999 not answered before a composition");
+  // (a composition under way: none answered, the first character included: the caret is at the composition's
+  // cursor by then, not at its start)
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 0, 2) == 0, "char 0 not answered once 2 are composed");
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 1, 2) == 0, "char 1 not answered once 2 are composed");
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 2, 2) == 0, "char 2 not answered once 2 are composed");
+  check(mb_win_ime_answers_char_pos(1, h0, h0, 999, 2) == 0, "char 999 not answered once 2 are composed");
+  // (not the focused window, no focus at all, or no active field: never)
+  check(mb_win_ime_answers_char_pos(1, h1, h0, 0, 0) == 0, "background window does not answer char 0");
+  check(mb_win_ime_answers_char_pos(1, h0, NULL, 0, 0) == 0, "no window answers char 0 when focus is NULL");
+  check(mb_win_ime_answers_char_pos(0, h0, h0, 0, 0) == 0, "focused window without an active field does not answer");
+
   if (failures > 0) {
     fprintf(stderr, "win_ime_test: %d failure(s)\n", failures);
     return 1;

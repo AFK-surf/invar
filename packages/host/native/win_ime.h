@@ -25,6 +25,17 @@ static inline int mb_win_ime_caret_px(int top, int bottom) {
   return bottom > top ? bottom - top : 1;
 }
 
+// Whether IMR_QUERYCHARPOSITION for character `char_pos` of the composition is answered with the caret's line. Only
+// the focused window with an active field answers, and only for the first character (0) while nothing is composed
+// yet (`marked_len` 0): the caret stands where that character will. For any other character, or once a composition
+// is under way, the caret's rectangle the host holds is not known to be that character's (nor to have been laid out
+// since the composition last changed), so it is not answered: the input method then goes by the candidate form and
+// the system caret (ime_place).
+static inline int mb_win_ime_answers_char_pos(int ime_active, const void *slot_hwnd, const void *focused_hwnd,
+                                              unsigned long char_pos, int marked_len) {
+  return mb_win_ime_can_place(ime_active, slot_hwnd, focused_hwnd) && marked_len == 0 && char_pos == 0;
+}
+
 static inline int mb_win_ime_should_create_caret(int ime_active, int was_active, const void *slot_hwnd,
                                                  const void *focused_hwnd) {
   return ime_active != 0 && !was_active && mb_win_ime_is_focused(slot_hwnd, focused_hwnd);
