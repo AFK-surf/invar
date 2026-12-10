@@ -4142,13 +4142,15 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       px = mid.0
       py = mid.1
     } else {
-      px = x + drawn_mid_x * s
-      py = y + drawn_mid_y * s
+      px = drawn_about(x, drawn_mid_x, s)
+      py = drawn_about(y, drawn_mid_y, s)
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
+  // (a look by the clock of its own: what it drew tagged, carrying the point a turn about what it draws turns about
+  // just above, the one sum: cycle_look.pion's cycle_about)
   if self.ninst > i0 && !view_cycle_looks.is_empty() && view_cycle_looks.get(tree.phys_id()) is Some(nodes) &&
-  nodes.get(cid) is Some(Some(cy)) && cycle_tag(self.inst, i0, self.ninst, cy) {
+  nodes.get(cid) is Some(Some(cy)) && cycle_tag_about(self.inst, i0, self.ninst, cy, draws_any, drawn_about(x, drawn_mid_x, s), drawn_about(y, drawn_mid_y, s)) {
     ride_spoil()
     match list_riding.v {
       Some(l) => l.cycle_marks = true
@@ -4164,6 +4166,14 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   } else {
     no_view_rings
   }
+}
+
+///|
+/// Where the middle of what a node's block draws (`mid` from its corner, as the block was made) is in the window, the
+/// node drawn at `at`, `s` times as big: the point View::turn's `drawn` turns about and the one a look by the clock
+/// does (cycle_look.pion), worked out here alone so that the two are one number to the bit.
+fn drawn_about(at : Double, mid : Double, s : Double) -> Double {
+  at + mid * s
 }
 
 ///|

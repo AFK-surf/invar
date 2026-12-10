@@ -1898,6 +1898,12 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     let b = base + j * inst_size
     if !live_tags && cycle_tag_of(a, b) > 0 {
       a[b + 20] = 0.0f
+      // (the middle it carried for its look, let go with its tag: cycle_about)
+      if a[b + 32].to_bits() == cycle_about {
+        a[b + 32] = 0.0f
+        a[b + 33] = 0.0f
+        a[b + 34] = 0.0f
+      }
     }
     if a[b + 5] == 11.0f {
       a[b + 12] = a[b + 12] + seg0f

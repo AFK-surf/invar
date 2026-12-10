@@ -1,0 +1,117 @@
+// Offscreen GPU pixel test for a mark moved from View::cycle + View::turn to ui::cycle_look, on real Metal (macOS) /
+// GLES3 (Linux): spinner rings on a light ground, at places that are no whole pixel of a window drawn three times as
+// big, are the same picture turned either way, every byte of it. (Where cycle_look turned them about the middle of
+// their instances as kept, each a Float, a last place off the point View::turn turns about, a few of a ring's edge
+// pixels came out a shade off.)
+// With INVAR_CYCLE_PIVOT_SHOTS set to a directory, the pictures are also written there (for review).
+
+import "host"
+import "hostapi"
+import "paint"
+import "ui"
+import "view"
+
+let clp_w : Int = 420
+let clp_h : Int = 280
+let clp_scale : Int = 3
+
+fn clp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cycle_look_pivot_film_test: " + msg)
+  }
+}
+
+///|
+/// The page: 48 rings of line pieces with a quarter of each over it, as a spinner draws them, each at its own part of
+/// a pixel, turned by the clock about the middle of what it draws: by View::turn (`fast` false) or by ui::cycle_look.
+fn clp_page(fast : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.fill().ground(ui::rgba(250, 250, 252, 255))
+    for k in 0..<48 {
+      root.box(fn(mark : view::View) {
+        let size = 13.3 + 0.7 * (k % 5).to_double()
+        let r = size / 2.0
+        let x = 10.37 + 50.1617 * (k % 8).to_double() + 0.5 / 3.0 * (k / 8).to_double()
+        let y = 8.61 + 44.337 * (k / 8).to_double() + 0.5 / 3.0 * (k % 8).to_double()
+        mark.over(true).offset(fn() { (x, y) }).width(size).height(size).lines([
+          paint::line(paint::arc(r, r, r - 1.0, from=0.0, sweep=6.283185307179586), width=2.0, color=ui::rgba(204, 204, 204, 255)),
+          paint::line(paint::arc(r, r, r - 1.0, from=0.0, sweep=1.5707963267948966), width=2.0, color=ui::rgba(51, 102, 204, 255)),
+        ])
+        if fast {
+          ui::cycle_look(mark, 800.0, fn(p) { ui::look(rot=p * 6.283185307179586) }, held=false)
+        } else {
+          mark.turn(fn() { mark.cycle(800.0) * 6.283185307179586 }, drawn=true)
+        }
+      })
+    }
+  }
+}
+
+///|
+/// The page `at` ms on, as the renderer draws it: its pixels, rows from the top, RGBA.
+fn clp_render(tag : String, fast : Bool, at : Double) -> FixedArray[Byte] {
+  host::install()
+  let dir = hostapi::env("INVAR_CYCLE_PIVOT_SHOTS")
+  let png_path = if dir != "" { dir + "/" + tag + ".png" } else { "/tmp/invar_cycle_look_pivot_film_\{tag}_\{process_id()}.png" }
+  let ok = picture(clp_page(fast), path=png_path, w=clp_w.to_double(), h=clp_h.to_double(), scale=clp_scale.to_double(), at=at)
+  clp_check(ok, "film::picture must succeed for " + tag)
+  let img_id = hostapi::image_load(png_path, 4096)
+  clp_check(img_id > 0, "image_load must return a positive id for " + tag)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  if dir == "" {
+    let _ = remove_file(png_path)
+  }
+  clp_check(st == 1, "decoded PNG must be ready for " + tag)
+  clp_check(info[0] == (clp_w * clp_scale).to_double() && info[1] == (clp_h * clp_scale).to_double(), "the picture is \{info[0]} by \{info[1]} for " + tag)
+  let px = FixedArray::make(clp_w * clp_scale * clp_h * clp_scale * 4, 0 as Byte)
+  clp_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA for " + tag)
+  hostapi::image_free(img_id)
+  px
+}
+
+///|
+/// How many pixels of `a` and `b` differ in any byte, and the first that does.
+fn clp_diff(a : FixedArray[Byte], b : FixedArray[Byte]) -> (Int, String) {
+  let mut n = 0
+  let mut first = ""
+  let w = clp_w * clp_scale
+  for p in 0..<(a.length() / 4) {
+    let o = p * 4
+    if a[o] != b[o] || a[o + 1] != b[o + 1] || a[o + 2] != b[o + 2] || a[o + 3] != b[o + 3] {
+      if n == 0 {
+        first = "(\{p % w}, \{p / w}): (\{a[o].to_int()}, \{a[o + 1].to_int()}, \{a[o + 2].to_int()}, \{a[o + 3].to_int()}) against (\{b[o].to_int()}, \{b[o + 1].to_int()}, \{b[o + 2].to_int()}, \{b[o + 3].to_int()})"
+      }
+      n += 1
+    }
+  }
+  (n, first)
+}
+
+test "film: rings turned by ui::cycle_look are the picture View::turn draws, every byte" {
+  if !is_supported() {
+    return
+  }
+  let mut was : Option[FixedArray[Byte]] = None
+  for at in [137.0, 404.0, 583.0] {
+    let turn = clp_render("turn_\{at.to_int()}", false, at)
+    let fast = clp_render("cycle_look_\{at.to_int()}", true, at)
+    let (n, first) = clp_diff(turn, fast)
+    clp_check(n == 0, "\{at} ms on, \{n} of \{turn.length() / 4} pixels differ, the first at \{first}")
+    // (the rings are in the picture, and turning: not two blank pictures, nor two still ones)
+    match was {
+      Some(before) => {
+        let (moved, _) = clp_diff(before, fast)
+        clp_check(moved > 2000, "the rings turn between pictures: \{moved} pixels changed")
+      }
+      None => ()
+    }
+    was = Some(fast)
+  }
+}

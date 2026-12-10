@@ -311,6 +311,14 @@ let cycle_frame : collections::OrderedMap[Int, CycleLook] = collections::ordered
 
 let cycle_pass : signals::Ref[CyclePass] = signals::ref_new(CyclePass::{ last: 0 })
 
+///|
+/// The bits of the turn (slot 32) of a tagged instance carrying in 33, 34 the point its look turns about
+/// (cycle_look.pion): the least normal Float, a turn no eye tells from none. Said as a turn so that whatever moves an
+/// instance moves the point with it as it moves where a turned one turns about, by the same sums (list_move,
+/// transform_insts_raw, a recording's corner), and nothing new has to know of it. Let go as the frame's looks are
+/// applied (Ctx::cycle_looks), or with a tag of another paint (Ctx::draw_drawing): no host is handed it.
+let cycle_about : Int = 0x00800000
+
 /// Escape's key code, as hosts send it (Tester::key, view::Key's code).
 pub let key_escape : Int = 17
 

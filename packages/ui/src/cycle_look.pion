@@ -15,6 +15,11 @@ import "view"
 // opacity times the look's, scaled and turned about the middle of what the node drew (all its instances' rects
 // together, as it is drawn there), moved by the look's offset. Pictures, glass and native views in it are drawn as
 // they are.
+// That middle is worked out again from the instances where they are now, each a Float: a last place off the one
+// View::turn turns about (`drawn`: where the node is drawn and the middle of its block, worked out whole before it is
+// kept as a Float), enough to draw a ring's edge a shade off. So a tree's node tagged as its block is drawn has its
+// instances carry that point with the tag (cycle_about), moved with them by whatever moves them: its look turns about
+// it to the bit as View::turn does, wherever a list has scrolled it to since, a frame painted or of the looks alone.
 // A frame where nothing but these looks changed is of them alone: the last frame's instances, each look applied at its
 // time, nothing built, laid out or painted (frame_watch.pion).
 
@@ -64,6 +69,9 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
 ///|
 /// Animate the node's own rects, glyphs, shadows and vector marks about their combined
 /// bounds. The callback maps phase [0, 1) to opacity, rotation, scale and translation.
+/// Where those are all the node draws, the middle of the bounds is the point
+/// View::turn(drawn=true) turns about, to the bit: a mark moved from View::cycle and
+/// View::turn to this draws the same instances, scrolled in a list or not.
 /// Pictures, glass, child nodes and hit targets keep their own transforms. A resident
 /// mark steps every 100 ms; wake_from is the first changing millisecond of its period.
 /// A held mark stays at phase zero while motion is reduced. The phase mapping
@@ -134,9 +142,18 @@ fn cycle_takes(kind : Double) -> Bool {
 /// Instances `i0` to `i1` of `a`, what a node with cycle `cy` drew, tagged with a new tag (those tagged already, by a
 /// cycle look inside it, keep theirs).
 fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool {
+  cycle_tag_about(a, i0, i1, cy, false, 0.0, 0.0)
+}
+
+///|
+/// Instances `i0` to `i1` of `a` tagged as cycle_tag tags them, each not turned carrying (`px`, `py`) where `about`:
+/// the middle of what the node drew, as whole as its paint has it (cycle_about).
+fn cycle_tag_about(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook, about : Bool, px : Double, py : Double) -> Bool {
   let pass = cycle_pass.v
   pass.last += 1
   let tag = pass.last
+  let pxf = px.to_float()
+  let pyf = py.to_float()
   let mut used = false
   for q in i0..<i1 {
     let b = q * inst_size
@@ -144,6 +161,11 @@ fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool 
       used = true
       // Use the bits of a finite normal float, including for adjacent IDs above 2^24.
       a[b + 20] = -Float::from_bits(0x3f800000 + tag)
+      if about && a[b + 32] == 0.0f {
+        a[b + 32] = Float::from_bits(cycle_about)
+        a[b + 33] = pxf
+        a[b + 34] = pyf
+      }
     }
   }
   if used || cy.node is None {
@@ -195,6 +217,7 @@ fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
 
 // The pivot uses the unexpanded instance rectangles. Visibility also includes
 // the shader's overdraw and the clips delivered to the host, after scrolling.
+// (`about`: its instances carried their middle (cycle_about), now at (`px`, `py`).)
 struct CycleBounds {
   mut x0 : Double
   mut y0 : Double
@@ -205,6 +228,35 @@ struct CycleBounds {
   mut cy0 : Double
   mut cx1 : Double
   mut cy1 : Double
+  mut about : Bool
+  mut px : Double
+  mut py : Double
+}
+
+///|
+/// Whether the middle the tag's instances carried is their middle still: let go where it is not (something moved them
+/// and not it, or their node drew more than its block), the look then about the middle of where they are, as before
+/// they carried any.
+fn CycleBounds::about_kept(self : CycleBounds) -> Unit {
+  if self.about {
+    let mx = self.x0 + 0.5 * (self.x1 - self.x0)
+    let my = self.y0 + 0.5 * (self.y1 - self.y0)
+    self.about = (self.px - mx).abs() <= 1.0e-5 * dmax(1.0, dmax(self.x0.abs(), self.x1.abs())) &&
+    (self.py - my).abs() <= 1.0e-5 * dmax(1.0, dmax(self.y0.abs(), self.y1.abs()))
+  }
+}
+
+///|
+/// The point a look turns and scales about, `ox` across what the tag's instances cover (0.5: its middle, the one
+/// they carried where they carried one).
+fn CycleBounds::about_x(self : CycleBounds, ox : Double) -> Double {
+  if self.about { self.px + (ox - 0.5) * (self.x1 - self.x0) } else { self.x0 + ox * (self.x1 - self.x0) }
+}
+
+///|
+/// CycleBounds::about_x, `oy` down.
+fn CycleBounds::about_y(self : CycleBounds, oy : Double) -> Double {
+  if self.about { self.py + (oy - 0.5) * (self.y1 - self.y0) } else { self.y0 + oy * (self.y1 - self.y0) }
 }
 
 fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
@@ -264,10 +316,21 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     let bounds = match boxes.get(tag) {
       Some(bounds) => bounds
       None => {
-        let bounds = CycleBounds::{ x0, y0, x1, y1, pad: 0.0, cx0: self.width, cy0: self.height, cx1: 0.0, cy1: 0.0 }
+        let bounds = CycleBounds::{ x0, y0, x1, y1, pad: 0.0, cx0: self.width, cy0: self.height, cx1: 0.0, cy1: 0.0, about: false, px: 0.0, py: 0.0 }
         boxes.set(tag, bounds)
         bounds
       }
+    }
+    // (the middle it carries, its tag's: let go here, the instance not turned)
+    if a[b + 32].to_bits() == cycle_about {
+      if !bounds.about {
+        bounds.about = true
+        bounds.px = a[b + 33].to_double()
+        bounds.py = a[b + 34].to_double()
+      }
+      a[b + 32] = 0.0f
+      a[b + 33] = 0.0f
+      a[b + 34] = 0.0f
     }
     bounds.x0 = dmin(bounds.x0, x0)
     bounds.y0 = dmin(bounds.y0, y0)
@@ -305,6 +368,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
   }
   let looks : collections::OrderedMap[Int, Look] = collections::ordered_map_new()
   { let iter_1 = collections::ordered_map_iter_lazy(boxes); while true { match (iter_1.next)() { Some((tag, bounds)) => {
+    bounds.about_kept()
     match cycle_frame.get(tag) {
       Some(cy) => {
         let (f, next) = cy.at(self.clock)
@@ -341,7 +405,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     match looks.get(tag) {
       Some(l) => {
         let bounds = collections::opt_unwrap(boxes.get(tag))
-        look_inst(a, b, l, bounds.x0 + l.ox * (bounds.x1 - bounds.x0), bounds.y0 + l.oy * (bounds.y1 - bounds.y0))
+        look_inst(a, b, l, bounds.about_x(l.ox), bounds.about_y(l.oy))
       }
       Option::None => ()
     }
