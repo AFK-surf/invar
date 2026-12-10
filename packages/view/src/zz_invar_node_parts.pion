@@ -403,6 +403,73 @@ struct LookExtra {
   mut glyphs_said : Int
   mut ellipsis_past : Bool
   mut picture : Option[pixels::Vector]
+  // (what it takes from where it stands among what its holder lays out, or gives what it lays out: none where neither,
+  // one field for all of it, every other look as it was)
+  mut held : Option[LookHeld]
+}
+
+///|
+/// What a node's look takes from where it stands among what its holder lays out, or draws between what it lays out
+/// (View::between, View::joined): never written in place, made anew as any of it changes.
+#derive(Eq)
+struct LookHeld {
+  // (what what holds it says of its corners, as one of a joined group, View::joined: drawn in place of its own, `corners`
+  // these where it says them)
+  corners : Option[(Double, Double, Double, Double)]
+  // (its own corners, View::corners: what `corners` is where what holds it gives it none)
+  corners_said : Option[(Double, Double, Double, Double)]
+  // (the lines it draws between what it lays out, View::between: drawn after its own rects, `rects` the two of them)
+  between_rects : Array[paint::Rect]
+  // (its own rects, View::rects: `rects` less the lines it draws between what it lays out)
+  rects_said : Array[paint::Rect]
+  // (the start and end of the line before it, View::line_before_inset: none, its holder's)
+  between_inset : Option[(Double, Double)]
+  // (not one of its holder's joined group, though laid out in it: View::joined_member)
+  joined_out : Bool
+}
+
+///|
+let no_look_held : LookHeld = LookHeld::{ corners: Option::None, corners_said: Option::None, between_rects: [], rects_said: [], between_inset: Option::None, joined_out: false }
+
+///|
+/// What it holds of where it stands, its own corners and rects (as said) as they are where it held nothing yet.
+fn LookExtra::held_of(self : LookExtra) -> LookHeld {
+  match self.held {
+    Some(h) => h
+    Option::None => LookHeld::{ ..no_look_held, corners_said: self.corners, rects_said: self.rects }
+  }
+}
+
+///|
+fn LookExtra::held_corners(self : LookExtra) -> Option[(Double, Double, Double, Double)] {
+  match self.held {
+    Some(h) => h.corners
+    Option::None => Option::None
+  }
+}
+
+///|
+fn LookExtra::between_rects(self : LookExtra) -> Array[paint::Rect] {
+  match self.held {
+    Some(h) => h.between_rects
+    Option::None => no_look_held.between_rects
+  }
+}
+
+///|
+fn LookExtra::between_inset(self : LookExtra) -> Option[(Double, Double)] {
+  match self.held {
+    Some(h) => h.between_inset
+    Option::None => Option::None
+  }
+}
+
+///|
+fn LookExtra::joined_out(self : LookExtra) -> Bool {
+  match self.held {
+    Some(h) => h.joined_out
+    Option::None => false
+  }
 }
 
 // All untouched looks share this part. Identity only controls writes, so it does not enter structural Eq.
@@ -453,6 +520,7 @@ fn LookExtra::fresh() -> LookExtra {
     glyphs_said: 0,
     ellipsis_past: false,
     picture: Option::None,
+    held: Option::None,
   }
 }
 
@@ -2099,7 +2167,58 @@ fn Node::set_look_content_lens(self : Node, v : paint::ContentLens) -> Unit {
 fn Node::set_look_corners(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
     self.preserve_content()
-    self.look_mut().extra_mut().corners = v
+    let ext = self.look_mut().extra_mut()
+    // (where what holds it gives it corners: its own kept apart, drawn again as it gives none)
+    match ext.held {
+      Some(h) => {
+        ext.held = Some(LookHeld::{ ..h, corners_said: v })
+        if h.corners is Option::None {
+          ext.corners = v
+        }
+      }
+      Option::None => ext.corners = v
+    }
+  }
+}
+
+///|
+fn Node::set_look_held_corners(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.preserve_content()
+    let ext = self.look_mut().extra_mut()
+    let h = ext.held_of()
+    ext.held = Some(LookHeld::{ ..h, corners: v })
+    ext.corners = match v {
+      Some(_) => v
+      Option::None => h.corners_said
+    }
+  }
+}
+
+///|
+fn Node::set_look_between_rects(self : Node, v : Array[paint::Rect]) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+    self.preserve_content()
+    let ext = self.look_mut().extra_mut()
+    let h = ext.held_of()
+    ext.held = Some(LookHeld::{ ..h, between_rects: v })
+    ext.rects = if v.is_empty() { h.rects_said } else { rects_with(h.rects_said, v) }
+  }
+}
+
+///|
+fn Node::set_look_between_inset(self : Node, v : Option[(Double, Double)]) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    let ext = self.look_mut().extra_mut()
+    ext.held = Some(LookHeld::{ ..ext.held_of(), between_inset: v })
+  }
+}
+
+///|
+fn Node::set_look_joined_out(self : Node, v : Bool) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v {
+    let ext = self.look_mut().extra_mut()
+    ext.held = Some(LookHeld::{ ..ext.held_of(), joined_out: v })
   }
 }
 
@@ -2302,7 +2421,15 @@ fn Node::set_look_radius(self : Node, v : Double) -> Unit {
 fn Node::set_look_rects(self : Node, v : Array[paint::Rect]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
     self.preserve_content()
-    self.look_mut().extra_mut().rects = v
+    let ext = self.look_mut().extra_mut()
+    // (where it draws lines between what it lays out: its own kept apart, the lines after them)
+    match ext.held {
+      Some(h) => {
+        ext.held = Some(LookHeld::{ ..h, rects_said: v })
+        ext.rects = if h.between_rects.is_empty() { v } else { rects_with(v, h.between_rects) }
+      }
+      Option::None => ext.rects = v
+    }
   }
 }
 
@@ -2595,6 +2722,8 @@ let input_leaves_typing : Int64 = 1L << 37
 let input_over_all : Int64 = 1L << 38
 let input_over_scrim : Int64 = 1L << 39
 let input_scrim : Int64 = 1L << 40
+// (it draws between what it lays out or joins it: View::between, View::joined; told anew as it is laid out anew)
+let input_holder : Int64 = 1L << 41
 
 ///|
 fn NodeInput::bit(self : NodeInput, b : Int64) -> Bool {
@@ -2835,4 +2964,15 @@ fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
   self.glyphs_said = d.glyphs_said
   self.ellipsis_past = d.ellipsis_past
   self.picture = d.picture
+  self.held = d.held
+}
+
+///|
+/// `a` then `b`, one array.
+fn rects_with(a : Array[paint::Rect], b : Array[paint::Rect]) -> Array[paint::Rect] {
+  let out = a.copy()
+  for r in b {
+    out.push(r)
+  }
+  out
 }

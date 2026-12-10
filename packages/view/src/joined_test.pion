@@ -1,0 +1,656 @@
+// View::between and View::joined: lines a holder draws between what it lays out, and the corners it gives the first
+// and last of what it joins, worked out from where they are laid out; nothing they hold reads where it is.
+
+import "signals"
+
+fn jt_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("joined_test: " + msg)
+  }
+}
+
+/// The lines holder `v` draws between what it lays out: (x, y, w, h) each.
+fn jt_lines(tree : Tree, v : View) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for r in tree.nodes[v.at].look.extra_part.between_rects() {
+    out.push((r.x, r.y, r.w, r.h))
+  }
+  out
+}
+
+/// A column 200 wide, padded 8, 10 between, holding three boxes 20 tall (the middle one shown while `mid`, laid out
+/// nowhere while `nowhere`), its lines 1 thick, 4 in from either end.
+fn jt_column(mid : signals::Signal[Bool], nowhere : signals::Signal[Bool], kids : Array[View], holder : Array[View]) -> Tree {
+  Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.width(Some(200.0)).padding((8.0, 8.0, 8.0, 8.0)).gap(10.0).between(Some(between_line(0x112233FFL, width=1.0, inset=(4.0, 4.0)))) |> ignore
+        kids.push(c.box(fn(b : View) { b.height(Some(20.0)) |> ignore }))
+        c.show(fn() { mid.get() }, fn(b : View) {
+          b.height(Some(20.0)).laid_nowhere(fn() { nowhere.get() }) |> ignore
+          kids.push(b)
+        })
+        kids.push(c.box(fn(b : View) { b.height(Some(20.0)) |> ignore }))
+      }),
+    )
+  })
+}
+
+test "between: a line in the middle of each gap, across the holder's content less its inset" {
+  let mid = signals::signal(true)
+  let nowhere = signals::signal(false)
+  let kids : Array[View] = []
+  let holder : Array[View] = []
+  let tree = jt_column(mid, nowhere, kids, holder)
+  tree.frame(300.0, 300.0, now=0.0)
+  let l = jt_lines(tree, holder[0])
+  // (boxes at 8, 38, 68: gaps 28 … 38 and 58 … 68, their middles 33 and 63, a line 1 thick about them)
+  jt_check(l.length() == 2, "two lines between three: \{l.length()}")
+  jt_check(l[0] == (12.0, 32.5, 176.0, 1.0) && l[1] == (12.0, 62.5, 176.0, 1.0), "in each gap's middle, 8 + 4 in, 200 - 16 - 8 long")
+  // (drawn as its rects, the scene unfolded saying them)
+  let mut drawn_rects = -1
+  for d in tree.drawn() {
+    if d.id == holder[0].id() {
+      drawn_rects = d.rects.length()
+    }
+  }
+  jt_check(drawn_rects == 2, "the scene unfolded: the holder draws its two lines: \{drawn_rects}")
+  // (the middle one hidden, laid out nowhere, then taken away: one line, between the two left)
+  nowhere.set(true)
+  tree.frame(300.0, 300.0, now=16.0)
+  jt_check(jt_lines(tree, holder[0]) == [(12.0, 32.5, 176.0, 1.0)], "laid out nowhere: one line between the two left: \{jt_lines(tree, holder[0]).length()}")
+  nowhere.set(false)
+  mid.set(false)
+  tree.frame(300.0, 300.0, now=32.0)
+  jt_check(jt_lines(tree, holder[0]).length() == 1, "taken away: one line")
+  mid.set(true)
+  tree.frame(300.0, 300.0, now=48.0)
+  jt_check(jt_lines(tree, holder[0]).length() == 2, "shown again: two lines")
+  tree.dispose()
+}
+
+test "between: the line before a part where it says, the first's said of nothing" {
+  let tree_kids : Array[View] = []
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.width(Some(100.0)).gap(9.0).between(Some(between_line(0xFFL, width=1.0, inset=(2.0, 2.0)))) |> ignore
+        tree_kids.push(c.box(fn(b : View) { b.height(Some(10.0)).line_before_inset(Some((30.0, 0.0))) |> ignore }))
+        tree_kids.push(c.box(fn(b : View) { b.height(Some(10.0)).line_before_inset(Some((20.0, 5.0))) |> ignore }))
+        tree_kids.push(c.box(fn(b : View) { b.height(Some(10.0)) |> ignore }))
+      }),
+    )
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let l = jt_lines(tree, holder[0])
+  jt_check(l.length() == 2 && l[0] == (20.0, 14.0, 75.0, 1.0) && l[1] == (2.0, 33.0, 96.0, 1.0), "the line before the second as it says, before the third as its holder says")
+  tree.dispose()
+}
+
+test "between: a row that wraps, lines within each of its lines alone" {
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).width(Some(100.0)).gap(10.0).wraps(Some(6.0)).between(Some(between_line(0xFFL, width=2.0))) |> ignore
+        for _ in 0..<3 {
+          c.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }) |> ignore
+        }
+      }),
+    )
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  // (two on the first line, the third on the next: one line, between the first two, 2 wide about x 45, across that line
+  // alone: 0 … 20, not into the next)
+  let l = jt_lines(tree, holder[0])
+  jt_check(l == [(44.0, 0.0, 2.0, 20.0)], "one line, across the first line alone: \{l.length()}")
+  tree.dispose()
+}
+
+test "joined: the first and last given their outer corners, the rest square, one alone all four" {
+  for row in [true, false] {
+    let n = signals::signal(3)
+    let ink = signals::signal(0x102030FFL)
+    let kids : Array[View] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(c : View) {
+        c.row(row).joined(Some(joined_corners(8.0))) |> ignore
+        c.each(fn() { collections::arr_makei(n.get(), fn(i) { i }) }, fn(i) { i }, fn(b : View, _i) {
+          b.width(Some(30.0)).height(Some(20.0)).corners(Some((2.0, 2.0, 2.0, 2.0))).ground(fn() { ink.get() }) |> ignore
+          kids.push(b)
+        })
+      })
+      |> ignore
+    })
+    tree.frame(300.0, 300.0, now=0.0)
+    let first = if row { (8.0, 0.0, 0.0, 8.0) } else { (8.0, 8.0, 0.0, 0.0) }
+    let last = if row { (0.0, 8.0, 8.0, 0.0) } else { (0.0, 0.0, 8.0, 8.0) }
+    jt_check(kids[0].corners_drawn() == first && kids[1].corners_drawn() == (0.0, 0.0, 0.0, 0.0) && kids[2].corners_drawn() == last, "first, middle, last")
+    // (the scene as unfolded says the same, its look's content dropped or not)
+    let mut seen = 0
+    for d in tree.drawn() {
+      if d.id == kids[0].id() {
+        seen += 1
+        jt_check(d.corners == Some(first), "the scene unfolded: the first's corners as given it")
+      }
+    }
+    jt_check(seen == 1, "the first drawn once: \{seen}")
+    // (its ground changed, what it draws kept as it was and drawn anew: the corners given it still)
+    ink.set(0x405060FFL)
+    tree.frame(300.0, 300.0, now=8.0)
+    for d in tree.drawn() {
+      if d.id == kids[0].id() {
+        jt_check(d.corners == Some(first) && d.ground == 0x405060FFL, "drawn anew: the first's corners as given it")
+      }
+    }
+    // (down to one: all four round; its own corners never drawn while joined)
+    // (the rest gone, their way out over)
+    n.set(1)
+    tree.frame(300.0, 300.0, now=16.0)
+    tree.frame(300.0, 300.0, now=2000.0)
+    jt_check(kids[0].corners_drawn() == (8.0, 8.0, 8.0, 8.0), "one alone: all four")
+    tree.dispose()
+  }
+}
+
+test "joined: one not a member keeps its own corners, the group's last found among the rest; given none, its own again" {
+  let on = signals::signal(true)
+  let member = signals::signal(true)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.row(true).joined(fn() { if on.get() { Some(joined_corners(6.0)) } else { None } }) |> ignore
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).corners(Some((1.0, 1.0, 1.0, 1.0))) |> ignore }))
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).corners(Some((1.0, 1.0, 1.0, 1.0))) |> ignore }))
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).corners(Some((1.0, 1.0, 1.0, 1.0))).joined_member(fn() { member.get() }) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  jt_check(kids[2].corners_drawn() == (0.0, 6.0, 6.0, 0.0), "all members: the third is last")
+  member.set(false)
+  tree.frame(300.0, 300.0, now=16.0)
+  jt_check(kids[1].corners_drawn() == (0.0, 6.0, 6.0, 0.0) && kids[2].corners_drawn() == (1.0, 1.0, 1.0, 1.0), "the third no member: its own corners, the second last")
+  on.set(false)
+  tree.frame(300.0, 300.0, now=32.0)
+  jt_check(kids[0].corners_drawn() == (1.0, 1.0, 1.0, 1.0) && kids[1].corners_drawn() == (1.0, 1.0, 1.0, 1.0), "joined no more: each its own corners again")
+  jt_check(tree.holder_specs.is_empty(), "joined no more: no longer looked at each pass")
+  tree.dispose()
+}
+
+test "joined: a seam between each two joined, none past a part that is no member" {
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).gap(2.0).joined(Some(joined_corners(4.0, seam=(1.0, 0xFFL)))) |> ignore
+        c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+        c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+        c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).joined_member(false) |> ignore }) |> ignore
+      }),
+    )
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  jt_check(jt_lines(tree, holder[0]) == [(30.5, 0.0, 1.0, 20.0)], "one seam, between the two members: \{jt_lines(tree, holder[0]).length()}")
+  tree.dispose()
+}
+
+test "between: its own rects kept, drawn before the lines, and alone again when it draws none" {
+  let on = signals::signal(true)
+  let holder : Array[View] = []
+  let own = paint::rect(0.0, 0.0, 5.0, 5.0, color=0xFFL)
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.width(Some(100.0)).gap(4.0).rects([own]).between(fn() { if on.get() { Some(between_line(0xFFL)) } else { None } }) |> ignore
+        c.box(fn(b : View) { b.height(Some(10.0)) |> ignore }) |> ignore
+        c.box(fn(b : View) { b.height(Some(10.0)) |> ignore }) |> ignore
+      }),
+    )
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let drawn = fn() -> Array[paint::Rect] {
+    let mut out : Array[paint::Rect] = []
+    for d in tree.drawn() {
+      if d.id == holder[0].id() {
+        out = d.rects
+      }
+    }
+    out
+  }
+  jt_check(drawn().length() == 2 && drawn()[0] == own, "its own, then the line: \{drawn().length()}")
+  on.set(false)
+  tree.frame(300.0, 300.0, now=16.0)
+  jt_check(drawn() == [own], "its own alone")
+  // (drawing none and joining nothing: no longer looked at each pass)
+  jt_check(tree.holder_specs.is_empty(), "no longer looked at")
+  tree.dispose()
+}
+
+test "between: its own rects as they change, the lines kept after them" {
+  let own = signals::signal(paint::rect(0.0, 0.0, 5.0, 5.0, color=0xFFL))
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.width(Some(100.0)).gap(4.0).rects(fn() { [own.get()] }).between(Some(between_line(0xFFL))) |> ignore
+        c.box(fn(b : View) { b.height(Some(10.0)) |> ignore }) |> ignore
+        c.box(fn(b : View) { b.height(Some(10.0)) |> ignore }) |> ignore
+      }),
+    )
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let drawn = fn() -> Array[paint::Rect] {
+    let mut out : Array[paint::Rect] = []
+    for d in tree.drawn() {
+      if d.id == holder[0].id() {
+        out = d.rects
+      }
+    }
+    out
+  }
+  let line = drawn()[1]
+  let moved = paint::rect(20.0, 0.0, 5.0, 5.0, color=0xFFL)
+  own.set(moved)
+  tree.frame(300.0, 300.0, now=16.0)
+  jt_check(drawn() == [moved, line], "its own as it is now, then the line: \{drawn().length()}")
+  tree.dispose()
+}
+
+test "joined: first and last where they stand, View::order counted; said again after none, worked out again" {
+  let on = signals::signal(true)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.row(true).gap(4.0).joined(fn() { if on.get() { Some(joined_corners(5.0)) } else { None } }) |> ignore
+      // (held first, laid out last)
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).order(1) |> ignore }))
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  jt_check(kids[1].corners_drawn() == (5.0, 0.0, 0.0, 5.0) && kids[2].corners_drawn() == (0.0, 0.0, 0.0, 0.0) && kids[0].corners_drawn() == (0.0, 5.0, 5.0, 0.0), "the second stands first, the first last")
+  on.set(false)
+  tree.frame(300.0, 300.0, now=16.0)
+  jt_check(kids[1].corners_drawn() == (0.0, 0.0, 0.0, 0.0), "joined no more")
+  on.set(true)
+  tree.frame(300.0, 300.0, now=32.0)
+  jt_check(kids[1].corners_drawn() == (5.0, 0.0, 0.0, 5.0), "joined again")
+  tree.dispose()
+}
+
+test "joined: one on its way out one of them as long as its layout lays it out; the one before it the last as it is gone" {
+  let n = signals::signal(3)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.joined(Some(joined_corners(6.0))) |> ignore
+      c.each(fn() { collections::arr_makei(n.get(), fn(i) { i }) }, fn(i) { i }, leave=200.0, fn(b : View, _i) {
+        b.width(Some(30.0)).height(Some(20.0)).corners(Some((2.0, 2.0, 2.0, 2.0))).ground(0x102030FFL) |> ignore
+        kids.push(b)
+      })
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  n.set(2)
+  tree.frame(300.0, 300.0, now=16.0)
+  tree.frame(300.0, 300.0, now=100.0)
+  // (the third on its way out, laid out still: still the last, the second between)
+  jt_check(kids[1].corners_drawn() == (0.0, 0.0, 0.0, 0.0), "the second still between")
+  let mut seen = 0
+  for d in tree.drawn() {
+    if d.id == kids[2].id() {
+      seen += 1
+      jt_check(d.corners == Some((0.0, 0.0, 6.0, 6.0)), "leaving: the corners it was given: \{d.corners.unwrap_or((-1.0, -1.0, -1.0, -1.0)).0}")
+    }
+  }
+  jt_check(seen == 1, "the third drawn on its way out: \{seen}")
+  // (gone: the second the last)
+  tree.frame(300.0, 300.0, now=2000.0)
+  jt_check(kids[1].corners_drawn() == (0.0, 0.0, 6.0, 6.0), "gone: the second the last")
+  tree.dispose()
+}
+
+test "joined: drawn as a host draws it, its content kept between frames, round the corners given it" {
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.row(true).joined(Some(joined_corners(7.0))) |> ignore
+      for _ in 0..<2 {
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).corners(Some((3.0, 3.0, 3.0, 3.0))).ground(0x102030FFL) |> ignore }))
+      }
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  // (drawn twice as a host draws it: what it draws kept from the second on, Tree::each_drawn_paint_ord, Node::uncached_draw_content)
+  let corners_of_first = fn() -> Option[(Double, Double, Double, Double)] {
+    let mut out : Option[(Double, Double, Double, Double)] = None
+    tree.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
+      if c.id == kids[0].id() {
+        out = c.corners
+      }
+      // (none of what it holds passed over)
+      false
+    })
+    out
+  }
+  ignore(corners_of_first())
+  ignore(corners_of_first())
+  jt_check(tree.nodes[kids[0].at].content is Some(_), "its content kept")
+  jt_check(corners_of_first() == Some((7.0, 0.0, 0.0, 7.0)), "kept, round the corners given it")
+  tree.dispose()
+}
+
+fn jt_k(k : (Double, Double, Double, Double)) -> String {
+  "(\{k.0}, \{k.1}, \{k.2}, \{k.3})"
+}
+
+test "joined: a row lined up in its middle, its parts of other heights: first, middle, last as laid out, a line each" {
+  let kids : Array[View] = []
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).gap(10.0).lines_up(Some(Along::Middle)).between(Some(between_line(0xFFL, width=2.0))).joined(Some(joined_corners(6.0))) |> ignore
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(32.0)) |> ignore }))
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(32.0)) |> ignore }))
+      }),
+    )
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  jt_check(kids[0].corners_drawn() == (6.0, 0.0, 0.0, 6.0) && kids[1].corners_drawn() == (0.0, 0.0, 0.0, 0.0) && kids[2].corners_drawn() == (0.0, 6.0, 6.0, 0.0), "first, middle, last: \{jt_k(kids[1].corners_drawn())} \{jt_k(kids[2].corners_drawn())}")
+  // (the lines across the line they are on: 0 … 32, its tallest)
+  jt_check(jt_lines(tree, holder[0]) == [(34.0, 0.0, 2.0, 32.0), (74.0, 0.0, 2.0, 32.0)], "a line between each two, across the line: \{jt_lines(tree, holder[0]).length()}")
+  tree.dispose()
+}
+
+test "joined: a column lined up in its middle, its parts of other widths: first, middle, last as laid out, a line each" {
+  let kids : Array[View] = []
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.width(Some(200.0)).gap(10.0).lines_up(Some(Along::Middle)).between(Some(between_line(0xFFL, width=2.0))).joined(Some(joined_corners(6.0))) |> ignore
+        kids.push(c.box(fn(b : View) { b.width(Some(100.0)).height(Some(20.0)) |> ignore }))
+        kids.push(c.box(fn(b : View) { b.width(Some(60.0)).height(Some(20.0)) |> ignore }))
+        kids.push(c.box(fn(b : View) { b.width(Some(100.0)).height(Some(20.0)) |> ignore }))
+      }),
+    )
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  jt_check(kids[0].corners_drawn() == (6.0, 6.0, 0.0, 0.0) && kids[1].corners_drawn() == (0.0, 0.0, 0.0, 0.0) && kids[2].corners_drawn() == (0.0, 0.0, 6.0, 6.0), "first, middle, last")
+  // (across the widest: 50 … 150)
+  jt_check(jt_lines(tree, holder[0]) == [(50.0, 24.0, 100.0, 2.0), (50.0, 54.0, 100.0, 2.0)], "a line between each two, across the line: \{jt_lines(tree, holder[0]).length()}")
+  tree.dispose()
+}
+
+test "joined: a row that leaves out what it has not the room for: the last laid out its last, no line to what it left out" {
+  let kids : Array[View] = []
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).width(Some(70.0)).gap(4.0).fits(true).between(Some(between_line(0xFFL, width=2.0))).joined(Some(joined_corners(6.0))) |> ignore
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+        kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).drops(1) |> ignore }))
+      }),
+    )
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  jt_check(kids[2].left_out(), "the third left out")
+  jt_check(kids[1].corners_drawn() == (0.0, 6.0, 6.0, 0.0), "the second its last: \{jt_k(kids[1].corners_drawn())}")
+  jt_check(jt_lines(tree, holder[0]).length() == 1, "one line: \{jt_lines(tree, holder[0]).length()}")
+  tree.dispose()
+}
+
+test "joined: what a holder takes as laid out is its layout's, each one of it, no rule of its own" {
+  let mid = signals::signal(true)
+  let n = signals::signal(4)
+  let holder : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).width(Some(150.0)).gap(4.0).wraps(Some(4.0)).lines_up(Some(Along::Middle)).between(Some(between_line(0xFFL))).joined(Some(joined_corners(4.0))) |> ignore
+        // (laid out over the rest)
+        c.box(fn(b : View) { b.width(Some(10.0)).height(Some(10.0)).over(true) |> ignore }) |> ignore
+        // (of another order: laid out last)
+        c.box(fn(b : View) { b.width(Some(30.0)).height(Some(12.0)).order(1) |> ignore }) |> ignore
+        // (laid out nowhere)
+        c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).laid_nowhere(true) |> ignore }) |> ignore
+        // (in a show's slot)
+        c.show(fn() { mid.get() }, fn(b : View) { b.width(Some(30.0)).height(Some(16.0)) |> ignore })
+        // (an each's, one of them on its way out below)
+        c.each(fn() { collections::arr_makei(n.get(), fn(i) { i }) }, fn(i) { i }, leave=200.0, fn(b : View, _i) {
+          b.width(Some(30.0)).height(Some(20.0)) |> ignore
+        })
+      }),
+    )
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  n.set(3)
+  tree.frame(300.0, 300.0, now=16.0)
+  tree.frame(300.0, 300.0, now=60.0)
+  let at = holder[0].at
+  let members : Array[Int] = []
+  tree.flow_members(at, members)
+  let laid = tree.nodes[at].flex.laid_flow()
+  jt_check(members.length() == laid.length(), "as many as its layout laid out: \{members.length()} of \{laid.length()}")
+  for i, m in members {
+    jt_check(physical_equal(tree.nodes[m].flex, laid[i]), "the \{i}th its layout's \{i}th")
+  }
+  // (more than one line, the last of another order last)
+  let mut lines = 0
+  for f in laid {
+    lines = if f.line_laid() + 1 > lines { f.line_laid() + 1 } else { lines }
+  }
+  jt_check(lines > 1, "laid out on more than one line: \{lines}")
+  jt_check(physical_equal(laid[laid.length() - 1], tree.nodes[holder[0].at].flex.children[1]), "the one of another order last")
+  tree.dispose()
+}
+
+test "joined: joined no more while one is on its way out: it too its own corners again" {
+  let n = signals::signal(3)
+  let on = signals::signal(true)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.joined(fn() { if on.get() { Some(joined_corners(6.0)) } else { None } }) |> ignore
+      c.each(fn() { collections::arr_makei(n.get(), fn(i) { i }) }, fn(i) { i }, leave=400.0, fn(b : View, _i) {
+        b.width(Some(30.0)).height(Some(20.0)).corners(Some((2.0, 2.0, 2.0, 2.0))).ground(0x102030FFL) |> ignore
+        kids.push(b)
+      })
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  // (the third on its way out, then the group no more, then out of its layout still on its way)
+  n.set(2)
+  tree.frame(300.0, 300.0, now=16.0)
+  on.set(false)
+  tree.frame(300.0, 300.0, now=32.0)
+  tree.frame(300.0, 300.0, now=200.0)
+  for d in tree.drawn() {
+    if d.id == kids[2].id() {
+      jt_check(d.corners == Some((2.0, 2.0, 2.0, 2.0)), "on its way out: its own corners")
+    }
+  }
+  jt_check(kids[0].corners_drawn() == (2.0, 2.0, 2.0, 2.0) && kids[1].corners_drawn() == (2.0, 2.0, 2.0, 2.0), "the rest their own")
+  tree.dispose()
+}
+
+test "joined: its own corners changed while given others, drawn as given, its new own as it is given none" {
+  let on = signals::signal(true)
+  let own = signals::signal((1.0, 1.0, 1.0, 1.0))
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.row(true).joined(fn() { if on.get() { Some(joined_corners(6.0)) } else { None } }) |> ignore
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)).corners(fn() { Some(own.get()) }) |> ignore }))
+      kids.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  own.set((3.0, 3.0, 3.0, 3.0))
+  tree.frame(300.0, 300.0, now=16.0)
+  jt_check(kids[0].corners_drawn() == (6.0, 0.0, 0.0, 6.0), "given: as given, its own changed or not")
+  on.set(false)
+  tree.frame(300.0, 300.0, now=32.0)
+  jt_check(kids[0].corners_drawn() == (3.0, 3.0, 3.0, 3.0), "given none: its own as it is now")
+  tree.dispose()
+}
+
+test "between, joined: a holder told as it is laid out anew alone; laid out elsewhere, painted, nothing asked of it" {
+  let w = signals::signal(10.0)
+  let ink = signals::signal(0x000000FFL)
+  let part_w = signals::signal(30.0)
+  let line_ink = signals::signal(0x112233FFL)
+  let on = signals::signal(true)
+  let holder : Array[View] = []
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(o : View) { o.width(fn() { Some(w.get()) }).height(Some(4.0)).ground(fn() { ink.get() }) |> ignore }) |> ignore
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).gap(2.0).between(fn() { Some(between_line(line_ink.get())) }).joined(Some(joined_corners(6.0))) |> ignore
+        for _ in 0..<3 {
+          kids.push(c.box(fn(b : View) { b.width(fn() { Some(part_w.get()) }).height(Some(20.0)).joined_member(fn() { on.get() }) |> ignore }))
+        }
+      }),
+    )
+    // (another holder, nothing of it changing: never told again)
+    holder.push(
+      root.box(fn(c : View) {
+        c.row(true).gap(2.0).between(Some(between_line(0x112233FFL))) |> ignore
+        for _ in 0..<3 {
+          c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+        }
+      }),
+    )
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let told_of = fn(k : Int) -> Int {
+    match tree.holder_specs.get(holder[k].at) {
+      Some(s) => s.told
+      None => -1
+    }
+  }
+  let told = fn() -> Int { told_of(0) }
+  let worked = fn() -> Int {
+    match tree.holder_specs.get(holder[0].at) {
+      Some(s) => s.worked
+      None => -1
+    }
+  }
+  let t0 = told()
+  let other0 = told_of(1)
+  jt_check(t0 >= 1 && jt_lines(tree, holder[0]).length() == 2, "told as first laid out: \{t0}")
+  // (another box laid out anew, the column with it: the holder not, nor told)
+  w.set(20.0)
+  tree.frame(400.0, 300.0, now=16.0)
+  jt_check(told() == t0, "laid out elsewhere: not told: \{told()}")
+  // (another box painted anew: nothing laid out)
+  ink.set(0xFF0000FFL)
+  tree.frame(400.0, 300.0, now=32.0)
+  jt_check(told() == t0, "painted elsewhere: not told: \{told()}")
+  // (nothing changed at all)
+  tree.frame(400.0, 300.0, now=48.0)
+  jt_check(told() == t0, "nothing changed: not told: \{told()}")
+  // (the window wider: it laid out anew, wider, what it lays out where it was: told, nothing worked out anew)
+  let w0 = worked()
+  tree.frame(500.0, 300.0, now=56.0)
+  jt_check(told() == t0 + 1 && worked() == w0, "laid out anew, its parts where they were: told, not worked out: \{told()}, \{worked()}")
+  // (its parts wider: laid out anew, told, its lines where they are now)
+  part_w.set(40.0)
+  tree.frame(500.0, 300.0, now=64.0)
+  let l = jt_lines(tree, holder[0])
+  jt_check(told() == t0 + 2 && worked() == w0 + 1 && l.length() == 2 && l[0].0 == 40.5, "parts wider: told once, lines moved: \{told()}, \{l.length()}")
+  // (what it says changed: told, its lines in the new ink)
+  line_ink.set(0x445566FFL)
+  tree.frame(500.0, 300.0, now=80.0)
+  let inked = tree.nodes[holder[0].at].look.extra_part.between_rects()
+  jt_check(told() == t0 + 3 && worked() == w0 + 2 && inked.length() == 2 && inked[0].color == 0x445566FFL, "its line said anew: told: \{told()}")
+  // (what one of its parts says of itself changed: told, the corners given anew)
+  on.set(false)
+  tree.frame(500.0, 300.0, now=96.0)
+  jt_check(told() == t0 + 4 && worked() == w0 + 3, "a part joined no more: told: \{told()}")
+  jt_check(tree.nodes[kids[0].at].look.extra_part.held_corners() is None, "a part joined no more: its own corners again")
+  // (the other holder laid out anew as the window widened, told once, nothing of it changed)
+  jt_check(other0 >= 1 && told_of(1) == other0 + 1, "the other holder, nothing of it changed, told as the window widened alone: \{told_of(1)}")
+  tree.dispose()
+}
+
+test "joined: what a look takes from where it stands, written into the shared default by hand, put back as a layout begins" {
+  let w = signals::signal(40.0)
+  let told : Array[String] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(20.0)) |> ignore }) |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  on_shared_mended(fn(names) { told.push(names) })
+  default_look_extra.held = Some(LookHeld::{ ..no_look_held, joined_out: true })
+  w.set(80.0)
+  t.frame(400.0, 300.0, now=16.0)
+  jt_check(default_look_extra.held is None && default_look_extra == pristine_look_extra, "put back")
+  jt_check(told.length() == 1 && told[0] == "look extra", "told: " + told.join("|"))
+  shared_mends.v = 0
+  on_shared_mended(fn(_s) { () })
+  t.dispose()
+}
+
+test "between, joined: a holder let go, parked and retired or not, says nothing more: its spec gone, the tree asking no more" {
+  let plain_on = signals::signal(true)
+  let gone_on = signals::signal(true)
+  let parked_at : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    parked_at.push(root.box(fn(c : View) { c.between(Some(between_line(0xFFL))) |> ignore }))
+    root.show(fn() { plain_on.get() }, fn(_b : View) { () })
+    root.show(fn() { gone_on.get() }, fn(c : View) { c.joined(Some(joined_corners(4.0))) |> ignore })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  jt_check(t.holder_specs.length() == 2 && t.holders_any, "two holders")
+  let parked = parked_at[0]
+  t.root().park(parked)
+  parked.retire_parked()
+  jt_check(t.holder_specs.length() == 1 && !t.nodes[parked.at].input.bit(input_holder), "parked and retired: its spec gone")
+  t.drain_parked_garbage()
+  // (a node holding nothing let go: the other holder kept)
+  plain_on.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  jt_check(t.holder_specs.length() == 1 && t.holders_any, "a plain node let go: the other holder kept")
+  // (the last holder let go: the tree asks no more)
+  gone_on.set(false)
+  t.frame(200.0, 200.0, now=32.0)
+  jt_check(t.holder_specs.is_empty() && !t.holders_any, "the last holder let go: the tree asks no more")
+  t.dispose()
+}
+
+test "joined: turned from a row to a column, its parts' boxes as they were (none of any size), the corners given turned" {
+  let across = signals::signal(true)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.row(fn() { across.get() }).joined(Some(joined_corners(6.0))) |> ignore
+      for _ in 0..<2 {
+        kids.push(c.box(fn(b : View) { b.width(Some(0.0)).height(Some(0.0)) |> ignore }))
+      }
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let first = fn() { tree.nodes[kids[0].at].look.extra_part.held_corners() }
+  jt_check(first() == Some((6.0, 0.0, 0.0, 6.0)), "a row: the first's left corners")
+  across.set(false)
+  tree.frame(200.0, 200.0, now=16.0)
+  // (both still at 0, 0 of no size: what is laid out where it was, but the row a column now)
+  jt_check(tree.nodes[kids[0].at].flex.left == 0.0 && tree.nodes[kids[1].at].flex.left == 0.0, "of no size, where they were")
+  jt_check(first() == Some((6.0, 6.0, 0.0, 0.0)), "a column: the first's top corners")
+  tree.dispose()
+}
