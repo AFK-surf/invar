@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Compile all 12 iOS Metal native host sources against the iOS Simulator SDK (arm64),
 # archive them into libinvar_host_ios.a, and verify core exported symbols.
-#   --with-native-tests  also build (and run) the Apple native unit tests and the macOS 13.0 syntax pass
-#   --build-only         build everything above but run no test (CI builds and saves before its test step)
-#   --reuse-archive      reuse the archive and the test binaries already in $OUT_DIR (all of them, or none)
+#
+#   --with-native-tests  also build and run the Apple native unit tests (and a macOS 13.0 syntax pass)
+#   --build-only         build everything the options above name but run no test (CI builds and saves the
+#                        cache before its test step, which then runs them with --reuse-archive)
+#   --incremental        rebuild only the objects, tests and syntax checks whose inputs changed: each target
+#                        keeps a fingerprint (scripts/native-fingerprint.py: compiler and SDK versions, the
+#                        command line, every repository file it reads through quoted #include/#import) in
+#                        $OUT_DIR/stamps and is rebuilt when it differs or its output is missing
+#   --reuse-archive      trust every output already in $OUT_DIR without looking (the caller's own content hash
+#                        covers all native inputs); a missing one is still built
+# INVAR_IOS_CC_JOBS bounds the compiles and links this script runs at once (default: the CPU count).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,11 +19,13 @@ cd "$ROOT"
 
 REUSE_ARCHIVE=0
 WITH_NATIVE_TESTS=0
+INCREMENTAL=0
 BUILD_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --reuse-archive) REUSE_ARCHIVE=1 ;;
     --with-native-tests) WITH_NATIVE_TESTS=1 ;;
+    --incremental) INCREMENTAL=1 ;;
     --build-only) BUILD_ONLY=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
@@ -29,9 +39,12 @@ ARCH="${INVAR_IOS_ARCH:-arm64}"
 MIN_VER="${INVAR_IOS_MIN:-16.0}"
 OUT_DIR="${INVAR_IOS_OUT:-$ROOT/target/ios-host}"
 OBJ_DIR="$OUT_DIR/obj"
+STAMP_DIR="$OUT_DIR/stamps"
 LIB="$OUT_DIR/libinvar_host_ios.a"
 
-mkdir -p "$OBJ_DIR"
+mkdir -p "$OBJ_DIR" "$STAMP_DIR"
+# This run's per-target compile logs only (the summary counts REBUILD/FRESH lines in them).
+rm -rf "$OUT_DIR/cc-logs"
 
 if [ "$SDK" = "iphoneos" ]; then
   MIN_FLAG="-miphoneos-version-min=$MIN_VER"
@@ -56,76 +69,92 @@ COMMON_FLAGS=(
   -Ipackages/host/native
 )
 
+# One pool of compile/link slots for everything this script builds (iOS objects, test binaries, syntax
+# checks): the tests used to compile all at once whatever INVAR_IOS_CC_JOBS said.
+CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
+if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
+SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
+trap 'rm -rf "$SLOT_DIR"' EXIT
+cc_slot_acquire() {
+  local i
+  while :; do
+    i=1
+    while [ "$i" -le "$CC_JOBS" ]; do
+      if mkdir "$SLOT_DIR/s$i" 2>/dev/null; then
+        CC_SLOT="$i"
+        return 0
+      fi
+      i=$((i + 1))
+    done
+    sleep 0.05
+  done
+}
+cc_slot_release() { rmdir "$SLOT_DIR/s$CC_SLOT" 2>/dev/null || true; }
+
+# What the fingerprints take as the compiler: both clangs and both SDKs (system headers are not hashed).
+COMPILER_ID=""
+if [ "$INCREMENTAL" = "1" ]; then
+  COMPILER_ID="$("$IOS_CLANG" --version | head -n 1)|$(cc --version | head -n 1)|$SDK $IOS_SDK_VER|macosx $(xcrun --sdk macosx --show-sdk-version 2>/dev/null || echo unknown)"
+fi
+
+# build_one: scripts/native-build-one.sh (scripts/test-native-incremental.sh holds it to its rebuild rules).
+source scripts/native-build-one.sh
+
+C_SOURCES=(
+  "packages/hostapi/native/wake_bridge.c"
+  "packages/host/compat/pion_mb_compat.c"
+)
+
+OBJC_SOURCES=(
+  "packages/host/native/apple_render.m"
+  "packages/host/native/apple_text.m"
+  "packages/host/native/apple_image.m"
+  "packages/host/native/apple_listen.m"
+  "packages/host/native/apple_browser_login.m"
+  "packages/host/native/apple_passwords.m"
+  "packages/host/native/apple_views.m"
+  "packages/host/native/apple_stream.m"
+  "packages/host/native/apple_film.m"
+  "packages/host/native/ios_app.m"
+  "packages/host/native/ios_share.m"
+)
+
 if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
   OBJS_LABEL="cached archive"
 else
-  rm -f "$OBJ_DIR"/*.o "$LIB"
-
-  C_SOURCES=(
-    "packages/hostapi/native/wake_bridge.c"
-    "packages/host/compat/pion_mb_compat.c"
-  )
-
-  OBJC_SOURCES=(
-    "packages/host/native/apple_render.m"
-    "packages/host/native/apple_text.m"
-    "packages/host/native/apple_image.m"
-    "packages/host/native/apple_listen.m"
-    "packages/host/native/apple_browser_login.m"
-    "packages/host/native/apple_passwords.m"
-    "packages/host/native/apple_views.m"
-    "packages/host/native/apple_stream.m"
-    "packages/host/native/apple_film.m"
-    "packages/host/native/ios_app.m"
-    "packages/host/native/ios_share.m"
-  )
-
+  if [ "$INCREMENTAL" != "1" ]; then
+    rm -f "${OBJ_DIR:?}"/*.o "$LIB"
+  fi
   OBJS=()
   CC_PIDS=()
-  MAX_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
-  if [ "$MAX_JOBS" -lt 1 ]; then MAX_JOBS=1; fi
-
-  wait_ios_slot() {
-    while [ "${#CC_PIDS[@]}" -ge "$MAX_JOBS" ]; do
-      local first="${CC_PIDS[0]}"
-      CC_PIDS=("${CC_PIDS[@]:1}")
-      wait "$first" || CC_FAIL=1
-    done
-  }
-
+  CC_LOG_DIR="$OUT_DIR/cc-logs"
+  mkdir -p "$CC_LOG_DIR"
+  echo "==> iOS SDK: $SDK ($IOS_SDK_VER) (parallel -j$CC_JOBS)"
+  for src in "${C_SOURCES[@]}" "${OBJC_SOURCES[@]}"; do
+    case "$src" in
+      *.c) base="$(basename "$src" .c)"; lang_flags=(-Wall -Wextra -Wno-unused-parameter) ;;
+      *) base="$(basename "$src" .m)"; lang_flags=(-fobjc-arc) ;;
+    esac
+    obj="$OBJ_DIR/${base}.o"
+    build_one "ios-$base" "$obj" "$IOS_CLANG" "${COMMON_FLAGS[@]}" "${lang_flags[@]}" -c "$src" -o "$obj" \
+      > "$CC_LOG_DIR/ios-$base.log" 2>&1 &
+    CC_PIDS+=($!)
+    OBJS+=("$obj")
+  done
   CC_FAIL=0
-  echo "==> iOS SDK: $SDK ($IOS_SDK_VER) (parallel -j$MAX_JOBS)"
-  for src in "${C_SOURCES[@]}"; do
-    base="$(basename "$src" .c)"
-    obj="$OBJ_DIR/${base}.o"
-    echo "  CC   $src"
-    wait_ios_slot
-    "$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Wno-unused-parameter -c "$src" -o "$obj" &
-    CC_PIDS+=($!)
-    OBJS+=("$obj")
-  done
-
-  for src in "${OBJC_SOURCES[@]}"; do
-    base="$(basename "$src" .m)"
-    obj="$OBJ_DIR/${base}.o"
-    echo "  OBJC $src"
-    wait_ios_slot
-    "$IOS_CLANG" "${COMMON_FLAGS[@]}" -fobjc-arc -c "$src" -o "$obj" &
-    CC_PIDS+=($!)
-    OBJS+=("$obj")
-  done
-
   for pid in "${CC_PIDS[@]}"; do
     if ! wait "$pid"; then
       CC_FAIL=1
     fi
   done
+  cat "$CC_LOG_DIR"/ios-*.log
   if [ "$CC_FAIL" -ne 0 ]; then
     echo "ERROR: One or more iOS host compilations failed!" >&2
     exit 1
   fi
-
+  # The archive is made again from the objects on every run (well under a second).
+  rm -f "$LIB"
   echo "==> Archiving ${#OBJS[@]} objects into $LIB"
   "$IOS_AR" rcs "$LIB" "${OBJS[@]}"
   "$IOS_RANLIB" "$LIB"
@@ -311,82 +340,60 @@ run_t() {
 
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   TEST_LOG_DIR="$OUT_DIR/test-logs"
+  # (this run's logs only: one a renamed or removed test left would be counted in the summary)
+  rm -rf "$TEST_LOG_DIR"
   mkdir -p "$TEST_LOG_DIR"
-  # Note: --reuse-archive trusts the caller's content-hash invalidation (CI's NATIVE_HASH)
-  # for both libinvar_host_ios.a and these native test binaries; omit --reuse-archive locally to rebuild.
-  TESTS_REUSE=0
-  if [ "$REUSE_ARCHIVE" = "1" ] \
-    && [ -x "$OUT_DIR/apple_grab_nav_test" ] \
-    && [ -x "$OUT_DIR/apple_text_test" ] \
-    && [ -x "$OUT_DIR/raw_premul_test" ] \
-    && [ -x "$OUT_DIR/glass_damage_test" ] \
-    && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
-    && [ -x "$OUT_DIR/mic_dsp_test" ] \
-    && [ -x "$OUT_DIR/midi_buf_test" ] \
-    && [ -x "$OUT_DIR/present_settle_test" ] \
-    && [ -x "$OUT_DIR/apple_midi_test" ] \
-    && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
-    && [ -x "$OUT_DIR/ios_ime_test" ] \
-    && [ -x "$OUT_DIR/apple_render_sleep_test" ] \
-    && [ -x "$OUT_DIR/apple_render_atlas_test" ] \
-    && [ -x "$OUT_DIR/apple_render_veil_test" ] \
-    && [ -x "$OUT_DIR/apple_render_batch_test" ] \
-    && [ -x "$OUT_DIR/apple_views_test" ] \
-    && [ -x "$OUT_DIR/apple_stream_ack_test" ] \
-    && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
-    && [ -x "$OUT_DIR/bands_test" ] \
-    && [ -x "$OUT_DIR/mac_updater_test" ] \
-    && [ -x "$OUT_DIR/mac_tray_panel_test" ] \
-    && [ -x "$OUT_DIR/apple_share_pick_test" ]; then
-    TESTS_REUSE=1
-    echo "==> Running cached Apple native tests in parallel"
-  else
-    echo "==> Building & running Apple native tests in parallel"
-  fi
+  # --reuse-archive trusts the caller's content-hash invalidation (CI's NATIVE_HASH) for libinvar_host_ios.a
+  # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
+  echo "==> Building (-j$CC_JOBS) & running Apple native tests in parallel"
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_grab_nav_test "$OUT_DIR/apple_grab_nav_test" \
       cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
-        -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
-        -o "$OUT_DIR/apple_grab_nav_test"
-    fi
+      -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
+      -o "$OUT_DIR/apple_grab_nav_test"
     run_t "$OUT_DIR/apple_grab_nav_test"
   ) > "$TEST_LOG_DIR/grab-nav.log" 2>&1 &
   PID_GRAB=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_text_test "$OUT_DIR/apple_text_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
-        -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
-        -o "$OUT_DIR/apple_text_test"
-    fi
+      -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
+      -o "$OUT_DIR/apple_text_test"
     run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one raw_premul_test "$OUT_DIR/raw_premul_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
-        -lm -o "$OUT_DIR/raw_premul_test"
+      -lm -o "$OUT_DIR/raw_premul_test"
+    build_one glass_damage_test "$OUT_DIR/glass_damage_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/glass_damage_test.c \
-        -lm -o "$OUT_DIR/glass_damage_test"
+      -lm -o "$OUT_DIR/glass_damage_test"
+    build_one hotkey_and_single_instance_test "$OUT_DIR/hotkey_and_single_instance_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
-        -o "$OUT_DIR/hotkey_and_single_instance_test"
+      -o "$OUT_DIR/hotkey_and_single_instance_test"
+    build_one mic_dsp_test "$OUT_DIR/mic_dsp_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/mic_dsp_test.c \
-        -lm -o "$OUT_DIR/mic_dsp_test"
+      -lm -o "$OUT_DIR/mic_dsp_test"
+    build_one midi_buf_test "$OUT_DIR/midi_buf_test" \
       cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/midi_buf_test.c \
-        -o "$OUT_DIR/midi_buf_test"
+      -o "$OUT_DIR/midi_buf_test"
+    build_one present_settle_test "$OUT_DIR/present_settle_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c \
-        -lm -o "$OUT_DIR/present_settle_test"
+      -lm -o "$OUT_DIR/present_settle_test"
+    build_one compat_int32_stride_compat "$OUT_DIR/compat_int32_stride_compat.o" \
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
-        -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
+      -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
+    build_one compat_int32_stride_test "$OUT_DIR/compat_int32_stride_test" \
       cc -Wall -Wextra -Werror -O1 -Wl,-dead_strip \
-        packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
-        -o "$OUT_DIR/compat_int32_stride_test"
-    fi
+      packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
+      -o "$OUT_DIR/compat_int32_stride_test"
     run_t "$OUT_DIR/raw_premul_test"
     run_t "$OUT_DIR/glass_damage_test"
     run_t "$OUT_DIR/hotkey_and_single_instance_test"
@@ -399,78 +406,71 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one ios_ime_test "$OUT_DIR/ios_ime_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
-        -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
-    fi
+      -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
     run_t "$OUT_DIR/ios_ime_test"
   ) > "$TEST_LOG_DIR/ios-ime.log" 2>&1 &
   PID_IME=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_render_sleep_test "$OUT_DIR/apple_render_sleep_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
-        -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-        -o "$OUT_DIR/apple_render_sleep_test"
-    fi
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_sleep_test"
     run_t "$OUT_DIR/apple_render_sleep_test"
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_render_atlas_test "$OUT_DIR/apple_render_atlas_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
-        -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-        -o "$OUT_DIR/apple_render_atlas_test"
-    fi
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_atlas_test"
     run_t "$OUT_DIR/apple_render_atlas_test"
   ) > "$TEST_LOG_DIR/apple-render-atlas.log" 2>&1 &
   PID_ATLAS=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
-        -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-        -o "$OUT_DIR/apple_render_veil_test"
-    fi
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_veil_test"
     run_t "$OUT_DIR/apple_render_veil_test"
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
   PID_VEIL=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
-        -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-        -o "$OUT_DIR/apple_render_batch_test"
-    fi
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_batch_test"
     run_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_views_test "$OUT_DIR/apple_views_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
-        -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
-        -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
-        -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
-    fi
+      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
     run_t "$OUT_DIR/apple_views_test"
   ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
   PID_VIEWS=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_stream_ack_test "$OUT_DIR/apple_stream_ack_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_stream_ack_test.m \
-        -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
-        -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
-        -o "$OUT_DIR/apple_stream_ack_test"
-    fi
+      -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
+      -o "$OUT_DIR/apple_stream_ack_test"
     run_t "$OUT_DIR/apple_stream_ack_test"
   ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
   PID_STREAM_ACK=$!
@@ -480,80 +480,72 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     # Prove pure-UTF-8 public headers compile in strict C99 with zero moonbit.h on the include path.
     printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
       | cc -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one app_calls_post_utf8_test "$OUT_DIR/app_calls_post_utf8_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/compat -Ipackages/host/native \
-        packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test"
-    fi
+      packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test"
     run_t "$OUT_DIR/app_calls_post_utf8_test"
   ) > "$TEST_LOG_DIR/app-calls-post-utf8.log" 2>&1 &
   PID_APP_CALLS=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one bands_test "$OUT_DIR/bands_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/bands_test.c \
-        -lm -o "$OUT_DIR/bands_test"
-    fi
+      -lm -o "$OUT_DIR/bands_test"
     run_t "$OUT_DIR/bands_test"
   ) > "$TEST_LOG_DIR/bands.log" 2>&1 &
   PID_BANDS=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
-        packages/host/tests/mac_updater_test.m \
-        -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
-        -o "$OUT_DIR/mac_updater_test"
-    fi
+      packages/host/tests/mac_updater_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_updater_test"
     run_t "$OUT_DIR/mac_updater_test"
   ) > "$TEST_LOG_DIR/mac-updater.log" 2>&1 &
   PID_MAC_UPDATER=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
-        packages/host/tests/mac_tray_panel_test.m \
-        -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
-        -o "$OUT_DIR/mac_tray_panel_test"
-    fi
+      packages/host/tests/mac_tray_panel_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_tray_panel_test"
     run_t "$OUT_DIR/mac_tray_panel_test"
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_share_pick_test "$OUT_DIR/apple_share_pick_test" \
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/native \
-        packages/host/tests/apple_share_pick_test.m \
-        -framework Foundation \
-        -o "$OUT_DIR/apple_share_pick_test"
-    fi
+      packages/host/tests/apple_share_pick_test.m \
+      -framework Foundation \
+      -o "$OUT_DIR/apple_share_pick_test"
     run_t "$OUT_DIR/apple_share_pick_test"
   ) > "$TEST_LOG_DIR/apple-share-pick.log" 2>&1 &
   PID_APPLE_SHARE_PICK=$!
 
   (
     set -euo pipefail
-    if [ "$TESTS_REUSE" -ne 1 ]; then
+    build_one apple_midi_test "$OUT_DIR/apple_midi_test" \
       cc -Wall -Wextra -Werror -Wno-unused-parameter -mmacosx-version-min=13.0 -fobjc-arc \
-        -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_midi_test.m \
-        -framework Foundation -framework CoreMIDI -framework QuartzCore \
-        -o "$OUT_DIR/apple_midi_test"
-    fi
+      -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_midi_test.m \
+      -framework Foundation -framework CoreMIDI -framework QuartzCore \
+      -o "$OUT_DIR/apple_midi_test"
     run_t "$OUT_DIR/apple_midi_test"
   ) > "$TEST_LOG_DIR/apple-midi.log" 2>&1 &
   PID_APPLE_MIDI=$!
 
   PID_MAC_SYNTAX=""
   : > "$TEST_LOG_DIR/mac-syntax.log"
-  if [ "$TESTS_REUSE" -ne 1 ]; then
+  if [ "$REUSE_ARCHIVE" != "1" ]; then
     (
       set -euo pipefail
       # Verify every macOS Objective-C host source compiles cleanly against a macOS 13.0 deployment target.
-      SYN_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
-      if [ "$SYN_JOBS" -lt 1 ]; then SYN_JOBS=1; fi
       SYN_PIDS=()
       SYN_FAIL=0
       for mac_m in \
@@ -567,12 +559,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         packages/host/native/apple_stream.m \
         packages/host/native/apple_film.m \
         packages/host/native/mac_app.m; do
-        while [ "${#SYN_PIDS[@]}" -ge "$SYN_JOBS" ]; do
-          first="${SYN_PIDS[0]}"
-          SYN_PIDS=("${SYN_PIDS[@]:1}")
-          wait "$first" || SYN_FAIL=1
-        done
-        cc -fsyntax-only -mmacosx-version-min=13.0 -Wunguarded-availability-new -Werror=unguarded-availability-new \
+        build_one "mac-syntax-$(basename "$mac_m" .m)" - \
+          cc -fsyntax-only -mmacosx-version-min=13.0 -Wunguarded-availability-new -Werror=unguarded-availability-new \
           -fobjc-arc -Ipackages/host/compat -Ipackages/host/native "$mac_m" &
         SYN_PIDS+=($!)
       done
@@ -583,6 +571,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     ) > "$TEST_LOG_DIR/mac-syntax.log" 2>&1 &
     PID_MAC_SYNTAX=$!
   fi
+
 
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
@@ -608,6 +597,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
     "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+  BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
+  if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
+  echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \
+    "$(cat "${BUILD_LOGS[@]}" | grep -c '^  FRESH ' || true) fresh (incremental=$INCREMENTAL, reuse=$REUSE_ARCHIVE)"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then
