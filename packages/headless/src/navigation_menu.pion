@@ -1,0 +1,563 @@
+import "collections"
+import "signals"
+import "view"
+
+// The navigation menu: a site's top-level links and triggers in a row (a navigation landmark), each trigger opening a
+// content of links (WAI-ARIA's disclosure navigation; Radix's NavigationMenu, whose keys and focus are these). Which
+// content is open is its caller's (`open`, `set_open`): a trigger opens its content `open_delay_ms` after the pointer
+// came onto it, at once while another is open or just closed (`warmup_ms`), and the open one closes `close_delay_ms`
+// after the pointer left the triggers and the open content, or at once as a press goes down outside them (a
+// `HoverIntent`, hover_intent.pion); a press on a trigger opens or closes its content. Keys: every trigger and
+// top-level link a Tab stop of its own; any arrow along them, ← ↑ back and → ↓ on (← → swapped in RTL), Home End to
+// the ends, never round; the focus moving opens nothing. With a trigger's content open, ↓ on it (→ down a vertical
+// list, ← in RTL) goes in to the content's first link, and Tab goes from the trigger through the content's links on to
+// the item after it, Shift+Tab back the same way, where the app's keymap holds `navigation_menu_keys` (as it holds
+// `tooltip_keys`: Tab is the keymap's before any node's keys); a closed content's links are no Tab stops. In a content the arrows go
+// along its links the same way; Escape closes it, the focus back on its trigger; a link followed in it closes it, the
+// focus back on its trigger; the focus going out of the menu from it closes it. A trigger is read out a `Button`,
+// expanded while its content is open; a link a `Link`, the current page as such (`current`). Nothing here is drawn or
+// laid out: where the content goes, how it comes in (`direction`), a viewport round it and an indicator under the
+// trigger are the look's.
+
+///|
+/// What steps along a row of the menu's members (the list's, or a content's links) in the tree's order, the arrows as
+/// Radix's focus group takes them: ← ↑ back and → ↓ on (← → swapped in `rtl`), Home End to the ends, never round.
+struct NavRow {
+  priv mut items : Array[view::View]
+  priv made : signals::Signal[Int]
+}
+
+fn NavRow::new() -> NavRow {
+  NavRow::{ items: [], made: signals::signal(0) }
+}
+
+///|
+/// `v` a member while it lives; passed over while it takes no input (disabled).
+fn NavRow::add(self : NavRow, v : view::View) -> Unit {
+  self.items.push(v)
+  self.made.set(self.made.untracked() + 1)
+  v.owns(fn() {
+    collections::arr_retain(self.items, fn(e) { e.id() != v.id() })
+    self.made.set(self.made.untracked() + 1)
+  })
+}
+
+///|
+/// The members that take the focus now, in the tree's order (followed).
+fn NavRow::live(self : NavRow) -> Array[view::View] {
+  self.made.get() |> ignore
+  track_views_slot_order(self.items, fn(e) { e })
+  sort_views_by_tree_order(self.items, fn(e) { e })
+  collections::arr_filter(self.items, fn(e) { view_attached(e) && e.takes_input() })
+}
+
+///|
+/// Where the member holding the focus is among `live` (-1: none).
+fn nav_focused_at(live : Array[view::View]) -> Int {
+  for i in 0..<live.length() {
+    if live[i].has_focus_within() {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// The member key `code` takes the focus to from the focused one (None: not a key of the row, or nowhere to go).
+fn NavRow::step(self : NavRow, code : Int, rtl : Bool) -> Option[view::View] {
+  let live = signals::untracked(fn() { self.live() })
+  let n = live.length()
+  if n == 0 {
+    return Option::None
+  }
+  let at = nav_focused_at(live)
+  let back_key = if rtl { group_key_right } else { group_key_left }
+  let on_key = if rtl { group_key_left } else { group_key_right }
+  let to = if code == group_key_home {
+    0
+  } else if code == group_key_end {
+    n - 1
+  } else if code == back_key || code == group_key_up {
+    if at < 0 { n - 1 } else { at - 1 }
+  } else if code == on_key || code == group_key_down {
+    at + 1
+  } else {
+    return Option::None
+  }
+  if to < 0 || to >= n || to == at {
+    return Option::None
+  }
+  Some(live[to])
+}
+
+///|
+/// A trigger of a navigation menu as the menu keeps it while it lives: its node and its item.
+struct NavTrigger[K] {
+  node : view::View
+  key : K
+}
+
+///|
+/// A content as the menu keeps it while it is made: its node, its item and its links.
+struct NavContent[K] {
+  node : view::View
+  key : K
+  links : NavRow
+}
+
+///|
+/// A navigation menu handed to its look to make its list, triggers, links and contents by.
+pub struct NavigationMenu[K] {
+  priv node : view::View
+  priv open_ : () -> Option[K]
+  priv set_open : (Option[K]) -> Unit
+  priv off : () -> Bool
+  priv axis : GroupAxis
+  priv rtl : Bool
+  priv intent : HoverIntent[K]
+  priv row : NavRow
+  priv mut triggers : Array[NavTrigger[K]]
+  priv contents : signals::Ref[Array[NavContent[K]]]
+  priv contents_made : signals::Signal[Int]
+  priv dir : signals::Signal[Int]
+}
+
+///|
+/// The menu's own node (its navigation landmark).
+pub fn NavigationMenu::node[K](self : NavigationMenu[K]) -> view::View {
+  self.node
+}
+
+///|
+/// The item whose content is open now (followed).
+pub fn NavigationMenu::active[K](self : NavigationMenu[K]) -> Option[K] {
+  (self.open_)()
+}
+
+///|
+/// Whether the whole menu is disabled now (followed).
+pub fn NavigationMenu::disabled[K](self : NavigationMenu[K]) -> Bool {
+  (self.off)()
+}
+
+///|
+/// The key that goes into an open trigger's content: ↓, or down a vertical list → (← in RTL).
+fn NavigationMenu::into_key[K](self : NavigationMenu[K]) -> Int {
+  match self.axis {
+    GroupAxis::Vertical => if self.rtl { group_key_left } else { group_key_right }
+    _ => group_key_down
+  }
+}
+
+///|
+/// The trigger of item `key` standing now, if any.
+fn NavigationMenu::trigger_of[K : Eq](self : NavigationMenu[K], key : K) -> Option[view::View] {
+  for t in self.triggers {
+    if t.key == key && t.node.alive() {
+      return Some(t.node)
+    }
+  }
+  None
+}
+
+///|
+/// The item of trigger `node`, if it is one.
+fn NavigationMenu::key_of[K](self : NavigationMenu[K], node : view::View) -> Option[K] {
+  for t in self.triggers {
+    if t.node.id() == node.id() {
+      return Some(t.key)
+    }
+  }
+  None
+}
+
+///|
+/// The links of item `key`'s content made now that take the focus, in the tree's order (none while it is closed).
+fn NavigationMenu::content_links[K : Eq](self : NavigationMenu[K], key : K) -> Array[view::View] {
+  for c in self.contents.v {
+    if c.key == key && c.node.alive() {
+      return signals::untracked(fn() { c.links.live() })
+    }
+  }
+  []
+}
+
+///|
+/// Where item `key`'s trigger stands among the list's members now, counted from the list's start as it reads (from
+/// its end in RTL) (-1: none).
+fn NavigationMenu::place_of[K : Eq](self : NavigationMenu[K], key : K) -> Int {
+  match self.trigger_of(key) {
+    Some(n) => {
+      let live = self.row.live()
+      for i in 0..<live.length() {
+        if live[i].id() == n.id() {
+          return if self.rtl { live.length() - 1 - i } else { i }
+        }
+      }
+      -1
+    }
+    Option::None => -1
+  }
+}
+
+///|
+/// The list's members that take the focus now, and where the focused one is among them (-1: none).
+fn NavigationMenu::row_focus[K](self : NavigationMenu[K]) -> (Array[view::View], Int) {
+  let live = signals::untracked(fn() { self.row.live() })
+  (live, nav_focused_at(live))
+}
+
+///|
+/// The item of member `i` of `live` where it is a trigger whose content is open now.
+fn NavigationMenu::open_at[K : Eq](self : NavigationMenu[K], live : Array[view::View], i : Int) -> Option[K] {
+  if i < 0 || i >= live.length() {
+    return Option::None
+  }
+  match self.key_of(live[i]) {
+    Some(key) if signals::untracked(self.open_) == Some(key) => Some(key)
+    _ => Option::None
+  }
+}
+
+///|
+/// Item `key`'s content closed (by Escape, a link followed in it), the focus back on its trigger where it was in the
+/// content.
+fn NavigationMenu::close_content[K : Eq](self : NavigationMenu[K], key : K, from : view::View) -> Unit {
+  let had_focus = from.has_focus_within()
+  match self.trigger_of(key) {
+    Some(t) => {
+      self.intent.open_now(t, Option::None)
+      if had_focus {
+        t.ask_focus(visible=true) |> ignore
+      }
+    }
+    Option::None => (self.set_open)(Option::None)
+  }
+}
+
+///|
+/// A navigation menu in `parent` (a navigation landmark called `label`), the item whose content is open the one `open`
+/// says (none: none), `set_open` told the one to open (none: to close). `look` is given its node and the menu once as
+/// it is made: it makes the list (`NavigationMenu::list`), the triggers and links in it, and the contents. `orientation`
+/// the list's (`Horizontal` by default): it says which key goes into an open content; `rtl`; the hover's timing as
+/// `HoverIntent::new` takes it (200, 300, 150 ms by default: Radix's); `disabled`: no trigger opens anything, no link
+/// is followed. Its node.
+pub fn navigation_menu[K : Eq](
+  parent : view::View,
+  label : () -> String,
+  open : () -> Option[K],
+  set_open : (Option[K]) -> Unit,
+  look : (view::View, NavigationMenu[K]) -> Unit,
+  orientation? : GroupAxis,
+  rtl? : Bool,
+  open_delay_ms? : Double,
+  warmup_ms? : Double,
+  close_delay_ms? : Double,
+  disabled? : () -> Bool,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let axis = match orientation { Some(GroupAxis::Vertical) => GroupAxis::Vertical, _ => GroupAxis::Horizontal }
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v : view::View) {
+    let contents : signals::Ref[Array[NavContent[K]]] = signals::ref_new([])
+    let made = signals::signal(0)
+    let intent = HoverIntent::new(
+      open,
+      set_open,
+      open_delay_ms?=open_delay_ms,
+      warmup_ms?=warmup_ms,
+      close_delay_ms?=close_delay_ms,
+      // (the contents made now: followed as they come and go)
+      keeps=fn() {
+        if made.get() < 0 {
+          return []
+        }
+        collections::arr_map(contents.v, fn(c) { c.node })
+      },
+    )
+    let nm : NavigationMenu[K] = NavigationMenu::{
+      node: v,
+      open_: open,
+      set_open,
+      off: disabled,
+      axis,
+      rtl,
+      intent,
+      row: NavRow::new(),
+      triggers: [],
+      contents,
+      contents_made: made,
+      dir: signals::signal(0),
+    }
+    // Which way the open content came: from the item before it in the list as it reads (from the end: 1), after it
+    // (-1), or from none (0) (Radix's `data-motion`).
+    v.reacts(open, fn(now) {
+      let before = signals::untracked(fn() { nm.intent.glided_from_key() })
+      nm.dir.set(match (before, now) {
+        (Some(a), Some(b)) => {
+          let pa = signals::untracked(fn() { nm.place_of(a) })
+          let pb = signals::untracked(fn() { nm.place_of(b) })
+          if pa < 0 || pb < 0 || pa == pb { 0 } else if pb > pa { 1 } else { -1 }
+        }
+        _ => 0
+      })
+    })
+    look(v, nm)
+    v.says(.By(fn() { Some(view::said(.Navigation, label=label())) }))
+    intent.watch(v)
+    // The focus going out of the menu (from in it) closes what is open; the focus coming in from outside, or never
+    // in it (opened by the pointer), leaves it open.
+    v.reacts(fn() { v.focus_within() }, at_start=false, fn(within) {
+      if !within && signals::untracked(open) is Some(_) {
+        nm.intent.open_now(v, Option::None)
+      }
+    })
+    // Escape with the focus on a trigger whose content is open: closed.
+    v.on_focused_key(fn(k) {
+      if k.code != menu_key_escape || k.mods != 0 {
+        return false
+      }
+      match signals::untracked(open) {
+        Some(cur) =>
+        match nm.trigger_of(cur) {
+          Some(t) if t.has_focus_within() => {
+            nm.intent.open_now(t, Option::None)
+            true
+          }
+          _ => false
+        }
+        Option::None => false
+      }
+    })
+  })
+}
+
+///|
+/// The list in `parent`: the triggers and top-level links made in it by `look`, each a Tab stop of its own, the arrows
+/// and Home End along them; an open trigger's content in the Tab order after it. Its node.
+pub fn NavigationMenu::list[K : Eq](self : NavigationMenu[K], parent : view::View, look : (view::View) -> Unit, loc~ : String = "") -> view::View {
+  parent.box(loc=loc, fn(l : view::View) {
+    look(l)
+    // Tab and Shift+Tab through an open trigger's content (the keymap's `navigation_menu_keys`), as Radix's focus
+    // proxy puts it there: else left to Tab's own way.
+    l.on_action(navigation_menu_tab_on, fn(_) {
+      if (self.off)() || !focus_in(l, false) {
+        return false
+      }
+      let (live, at) = self.row_focus()
+      match self.open_at(live, at) {
+        Some(key) => {
+          let links = self.content_links(key)
+          if links.length() > 0 {
+            links[0].ask_focus(visible=true) |> ignore
+            return true
+          }
+          false
+        }
+        Option::None => false
+      }
+    })
+    l.on_action(navigation_menu_tab_back, fn(_) {
+      if (self.off)() || !focus_in(l, false) {
+        return false
+      }
+      let (live, at) = self.row_focus()
+      match self.open_at(live, at - 1) {
+        Some(key) => {
+          let links = self.content_links(key)
+          if links.length() > 0 {
+            links[links.length() - 1].ask_focus(visible=true) |> ignore
+            return true
+          }
+          false
+        }
+        Option::None => false
+      }
+    })
+    l.on_focused_key(fn(k) {
+      if (self.off)() {
+        return false
+      }
+      let (live, at) = self.row_focus()
+      if k.mods != 0 {
+        return false
+      }
+      // Into an open trigger's content.
+      if k.code == self.into_key() {
+        match self.open_at(live, at) {
+          Some(key) => {
+            let links = self.content_links(key)
+            if links.length() > 0 {
+              links[0].ask_focus(visible=true) |> ignore
+            }
+            return true
+          }
+          Option::None => ()
+        }
+      }
+      match self.row.step(k.code, self.rtl) {
+        Some(target) => {
+          target.ask_focus(visible=true) |> ignore
+          true
+        }
+        Option::None =>
+        k.code == group_key_left ||
+        k.code == group_key_right ||
+        k.code == group_key_up ||
+        k.code == group_key_down ||
+        k.code == group_key_home ||
+        k.code == group_key_end
+      }
+    })
+  })
+}
+
+///|
+/// The trigger of item `key` in `parent` (in the list), called `label`: a `Button`, expanded while its content is open;
+/// a press opens or closes its content, the pointer resting on it opens it (`HoverIntent`). `disabled` while it opens
+/// nothing. `look` is given its node and its disclosure once as it is made. Its node.
+pub fn NavigationMenu::trigger[K : Eq](self : NavigationMenu[K], parent : view::View, key : K, label : () -> String, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let off = fn() { (self.off)() || disabled() }
+  let is_open = fn() { (self.open_)() == Some(key) }
+  disclosure(parent, label, is_open, fn(v) {
+    self.intent.open_now(v, if signals::untracked(is_open) { Option::None } else { Some(key) })
+  }, fn(v, d) {
+    self.triggers.push(NavTrigger::{ node: v, key })
+    v.owns(fn() { collections::arr_retain(self.triggers, fn(t) { t.node.id() != v.id() }) })
+    self.row.add(v)
+    self.intent.trigger(v, key, disabled=off)
+    look(v, d)
+  }, disabled=off, made_for?=made_for, loc=loc)
+}
+
+///|
+/// A top-level link in `parent` (in the list), called `label`, `on_press` run as it is followed (a press, Enter);
+/// `current` while it is the page shown (read out so, as `headless::link` says it); `disabled` while it takes no press.
+/// A Tab stop of its own among the triggers. Its node.
+pub fn NavigationMenu::link[K](self : NavigationMenu[K], parent : view::View, label : () -> String, on_press : (view::View) -> Unit, look : (view::View, Link) -> Unit, current? : () -> Bool, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let off = fn() { (self.off)() || disabled() }
+  link(parent, label, on_press, fn(v, l) {
+    self.row.add(v)
+    look(v, l)
+  }, disabled=off, current=match current { Some(c) => c, None => fn() { false } }, made_for?=made_for, loc=loc)
+}
+
+///|
+/// The content of item `key` in `parent`, as its look and what it holds are given it.
+pub struct NavigationContent {
+  priv node : view::View
+  priv links : NavRow
+  priv dir : () -> Int
+  priv close : () -> Unit
+}
+
+///|
+/// The content's own node.
+pub fn NavigationContent::node(self : NavigationContent) -> view::View {
+  self.node
+}
+
+///|
+/// Which way it came in as it opened: 1 from the end (the item before it in the list as it reads was open), -1 from the
+/// start (one after it), 0 from none (Radix's `data-motion`). Whether it is on its way out is its node's
+/// (`View::leaving`).
+pub fn NavigationContent::direction(self : NavigationContent) -> Int {
+  (self.dir)()
+}
+
+///|
+/// A link in the content (`parent` in it), called `label`, `on_press` run as it is followed, the content closed then
+/// (the focus back on its trigger where it was in the content); `current` while it is the page shown; `disabled` while
+/// it takes no press. The arrows and Tab go along the content's links; it is no Tab stop of the page's own. Its node.
+pub fn NavigationContent::link(self : NavigationContent, parent : view::View, label : () -> String, on_press : (view::View) -> Unit, look : (view::View, Link) -> Unit, current? : () -> Bool, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let v = link(parent, label, fn(v) {
+    on_press(v)
+    (self.close)()
+  }, fn(v, l) {
+    self.links.add(v)
+    look(v, l)
+  }, disabled=disabled, current=match current { Some(c) => c, None => fn() { false } }, made_for?=made_for, loc=loc)
+  // (said after the link's own focusable: Tab goes through the content as the menu takes it there)
+  v.tab_stop(false) |> ignore
+  v
+}
+
+///|
+/// The content of item `key` in `parent`: made by `content` while it is open (`View::show`, over `leave` ms on its way
+/// out where given and the change is told as a cause's, `view::transition`: `set_open` may tell it so), let go as it
+/// closes; the pointer over it keeps it open (the hover's `keeps`). In it the arrows go along its links and Tab
+/// through them, on past the last to the item after its trigger, back past the first to its trigger; Escape closes it,
+/// the focus back on its trigger. `look` is given its node and the content once as it is made, before what it holds.
+/// Its node is `parent`'s `show`'s.
+pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::View, key : K, look : (view::View, NavigationContent) -> Unit, content : (view::View) -> Unit, leave? : Double) -> Unit {
+  let is_open = fn() { (self.open_)() == Some(key) }
+  let make = fn(c : view::View) {
+    let links = NavRow::new()
+    self.contents.v.push(NavContent::{ node: c, key, links })
+    self.contents_made.set(self.contents_made.untracked() + 1)
+    c.owns(fn() {
+      collections::arr_retain(self.contents.v, fn(e) { e.node.id() != c.id() })
+      self.contents_made.set(self.contents_made.untracked() + 1)
+    })
+    // Tab and Shift+Tab along its links, past the first back to its trigger, past the last on to the member after
+    // its trigger (the keymap's `navigation_menu_keys`).
+    let tab = fn(back : Bool) -> Bool {
+      if !c.has_focus_within() {
+        return false
+      }
+      let live = signals::untracked(fn() { links.live() })
+      let at = nav_focused_at(live)
+      let to = if back { at - 1 } else { at + 1 }
+      if at >= 0 && to >= 0 && to < live.length() {
+        live[to].ask_focus(visible=true) |> ignore
+        return true
+      }
+      match self.trigger_of(key) {
+        Some(t) =>
+        if back {
+          t.ask_focus(visible=true) |> ignore
+          true
+        } else {
+          let (row, _) = self.row_focus()
+          for i in 0..<row.length() {
+            if row[i].id() == t.id() && i + 1 < row.length() {
+              row[i + 1].ask_focus(visible=true) |> ignore
+              return true
+            }
+          }
+          false
+        }
+        Option::None => false
+      }
+    }
+    c.on_action(navigation_menu_tab_on, fn(_) { tab(false) })
+    c.on_action(navigation_menu_tab_back, fn(_) { tab(true) })
+    c.on_focused_key(fn(k) {
+      if k.mods != 0 {
+        return false
+      }
+      if k.code == menu_key_escape {
+        self.close_content(key, c)
+        return true
+      }
+      match links.step(k.code, self.rtl) {
+        Some(target) => {
+          target.ask_focus(visible=true) |> ignore
+          true
+        }
+        Option::None => false
+      }
+    })
+    look(c, NavigationContent::{ node: c, links, dir: fn() { self.dir.get() }, close: fn() { self.close_content(key, c) } })
+    content(c)
+  }
+  match leave {
+    Some(ms) => parent.show(is_open, make, leave=ms)
+    Option::None => parent.show(is_open, make)
+  }
+}

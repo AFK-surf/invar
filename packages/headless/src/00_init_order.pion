@@ -137,6 +137,15 @@ pub let tooltip_close : String = "tooltip.close"
 
 pub let tooltip_keys : Array[view::Binding] = [view::Binding::{ keys: [view::Stroke::{ code: 17, mods: 0 }], action: tooltip_close, when: .Always }]
 
+pub let navigation_menu_tab_on : String = "navigation_menu.tab_on"
+
+pub let navigation_menu_tab_back : String = "navigation_menu.tab_back"
+
+pub let navigation_menu_keys : Array[view::Binding] = [
+  view::Binding::{ keys: [view::Stroke::{ code: 18, mods: 0 }], action: navigation_menu_tab_on, when: .Always },
+  view::Binding::{ keys: [view::Stroke::{ code: 18, mods: 1 }], action: navigation_menu_tab_back, when: .Always },
+]
+
 pub let tooltip_delay_ms : Double = 700.0
 
 pub let tooltip_skip_ms : Double = 300.0

@@ -1,0 +1,704 @@
+// The main paths of `headless::navigation_menu` and `headless::HoverIntent`, mounted in `ui::Tester`: the hover's
+// timing (open after a rest, at once while warm, closed a while after the pointer left, kept open over the content),
+// the keys (the list's arrows, into and out of a content, Escape, every item a Tab stop, a vertical list and RTL), the
+// pointer (a press opens and closes, a press outside closes, a disabled trigger does nothing), what is read out, and a
+// trigger shown again (`ui::Show`) read where it stands.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn nm_same(a : Option[String], b : Option[String]) -> Bool {
+  a == b
+}
+
+/// A menu under test: which content is open, which way the open one came in, what was followed.
+struct NmMenu {
+  t : ui::Tester
+  open : signals::Signal[Option[String]]
+  dir : signals::Signal[Int]
+  pressed : Array[String]
+}
+
+/// A menu of two triggers (`Open a`, `Open b`, 80 by 30) and a top-level link (`Docs`) in a row (a column where
+/// `orientation` is vertical), each trigger's content (`Content a`: links `a one`, `a two`, 30 high each) under the
+/// list; `a` inside a `show` of `a_there` where given; `b` disabled while `b_off`; `Docs` the current page while
+/// `current`.
+fn nm_menu(orientation? : headless::GroupAxis, rtl? : Bool, b_off? : signals::Signal[Bool], a_there? : signals::Signal[Bool], current? : signals::Signal[Bool]) -> NmMenu {
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let dir = signals::signal(0)
+  let pressed : Array[String] = []
+  let vertical = orientation is Some(headless::GroupAxis::Vertical)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(600.0).height(400.0).keymap(view::Keymap::new(headless::navigation_menu_keys))
+    headless::navigation_menu(root, fn() { "Main" }, fn() { open.get() }, fn(k) { open.set(k) }, fn(v, nm) {
+      v.width(600.0).height(400.0)
+      nm.list(v, fn(l) {
+        l.row(!vertical).height(if vertical { 90.0 } else { 30.0 }).width(if vertical { 80.0 } else { 240.0 })
+        let trig = fn(p : view::View, key : String, off : () -> Bool) {
+          nm.trigger(p, key, fn() { "Open \{key}" }, fn(tv, _d) { tv.width(80.0).height(30.0) |> ignore }, disabled=off) |> ignore
+        }
+        match a_there {
+          Some(there) => l.show(fn() { there.get() }, fn(s) { trig(s, "a", fn() { false }) }, at_once=true) |> ignore
+          None => trig(l, "a", fn() { false })
+        }
+        trig(l, "b", fn() {
+          match b_off {
+            Some(o) => o.get()
+            None => false
+          }
+        })
+        nm.link(l, fn() { "Docs" }, fn(_) { pressed.push("Docs") }, fn(lv, _l) { lv.width(80.0).height(30.0) |> ignore }, current=fn() {
+          match current {
+            Some(c) => c.get()
+            None => false
+          }
+        }) |> ignore
+      }) |> ignore
+      v.box(fn(area : view::View) {
+        area.over_at((Some(0.0), Some(if vertical { 100.0 } else { 40.0 }), None, None)).width(200.0).height(90.0)
+        for key in ["a", "b"] {
+          let here : signals::Ref[Option[headless::NavigationContent]] = signals::ref_new(None)
+          nm.content(area, key, fn(c, nc) {
+            here.v = Some(nc)
+            c.width(200.0).height(90.0).says(Some(view::said(view::Role::Group, label="Content \{key}")))
+            c.reacts(fn() { nc.direction() }, fn(d) { dir.set(d) })
+          }, fn(c) {
+            match here.v {
+              Some(nc) => {
+                for w in ["one", "two"] {
+                  nc.link(c, fn() { "\{key} \{w}" }, fn(_) { pressed.push("\{key} \{w}") }, fn(lv, _l) { lv.width(200.0).height(30.0) |> ignore }) |> ignore
+                }
+              }
+              None => ()
+            }
+          })
+        }
+      })
+    }, orientation?=orientation, rtl?=rtl) |> ignore
+    // (a control after the menu: the focus going out to it)
+    root.box(fn(o : view::View) {
+      o.over_at((Some(300.0), Some(350.0), None, None)).width(60.0).height(30.0).focusable(true).presses(true).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Outside")))
+      |> ignore
+    })
+  })
+  NmMenu::{ t, open, dir, pressed }
+}
+
+fn nm_said(k : Option[String]) -> String {
+  match k {
+    Some(s) => s
+    None => "<none>"
+  }
+}
+
+fn nm_focus(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+fn nm_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("navigation menu: " + msg)
+  }
+}
+
+test "kit_headless_navigation_menu_hover_opens_after_a_rest_at_once_while_warm_closes_after_leaving_kept_over_its_content" {
+  let m = nm_menu()
+  let t = m.t
+  // cold: 200 ms on `Open a` (0..80, 0..30)
+  t.move_to(40.0, 15.0)
+  t.run_for(150.0)
+  nm_assert(m.open.get() is None, "not open 150 ms after the pointer came")
+  t.run_for(100.0)
+  nm_assert(m.open.get() == Some("a"), "open 200 ms after: \{nm_said(m.open.get())}")
+  // open: the next trigger at once
+  t.move_to(120.0, 15.0)
+  nm_assert(m.open.get() == Some("b"), "the next at once while one is open")
+  // over its content (under the list from y 40): kept open
+  t.move_to(50.0, 60.0)
+  t.run_for(400.0)
+  nm_assert(m.open.get() == Some("b"), "kept open over its content")
+  t.move_to(500.0, 300.0)
+  t.run_for(100.0)
+  t.move_to(50.0, 60.0)
+  t.run_for(300.0)
+  nm_assert(m.open.get() == Some("b"), "coming back onto its content called the close off")
+  // gone from both: closed 150 ms later, coming back calls that off
+  t.move_to(500.0, 300.0)
+  t.run_for(100.0)
+  nm_assert(m.open.get() == Some("b"), "still open 100 ms after leaving")
+  t.move_to(120.0, 15.0)
+  t.run_for(300.0)
+  nm_assert(m.open.get() == Some("b"), "coming back called the close off")
+  t.move_to(500.0, 300.0)
+  t.run_for(200.0)
+  nm_assert(m.open.get() is None, "closed 150 ms after leaving both")
+  // warm: within 300 ms of closing, a trigger opens at once
+  t.move_to(40.0, 15.0)
+  nm_assert(m.open.get() == Some("a"), "at once within 300 ms of one closing")
+  t.move_to(500.0, 300.0)
+  t.run_for(1000.0)
+  nm_assert(m.open.get() is None, "closed")
+  t.move_to(40.0, 15.0)
+  t.run_for(100.0)
+  nm_assert(m.open.get() is None, "cold again long after: not at once")
+  t.run_for(150.0)
+  nm_assert(m.open.get() == Some("a"), "open after its rest")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_press_opens_and_closes_a_press_outside_closes_a_disabled_trigger_does_nothing" {
+  let off = signals::signal(false)
+  let m = nm_menu(b_off=off)
+  let t = m.t
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  nm_assert(m.open.get() == Some("a"), "a press opens: \{nm_said(m.open.get())}")
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  nm_assert(m.open.get() is None, "a press again closes")
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  t.press_at(50.0, 115.0)
+  t.release(50.0, 115.0)
+  nm_assert(m.open.get() == Some("a"), "a press on its content's ground leaves it open")
+  t.press_at(500.0, 300.0)
+  nm_assert(m.open.get() is None, "a press going down outside closes at once")
+  t.release(500.0, 300.0)
+  t.run_for(1000.0)
+  t.press_at(120.0, 15.0)
+  t.release(120.0, 15.0)
+  nm_assert(m.open.get() == Some("b"), "b open")
+  off.set(true)
+  t.draw()
+  nm_assert(m.open.get() is None, "its trigger disabled while open: closed")
+  t.move_to(500.0, 300.0)
+  t.run_for(1000.0)
+  t.move_to(120.0, 15.0)
+  t.run_for(500.0)
+  nm_assert(m.open.get() is None, "a disabled trigger: the pointer resting opens nothing")
+  t.tab()
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "Docs", "the arrows pass a disabled trigger by: \{nm_focus(t)}")
+  t.press_at(120.0, 15.0)
+  t.release(120.0, 15.0)
+  nm_assert(m.open.get() is None, "a disabled trigger: a press opens nothing")
+  nm_assert(t.query(view::Role::Button, label="Open b", disabled=true) is Some(_), "read out disabled")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_keys_along_the_list_as_radix_takes_them_and_every_item_a_tab_stop" {
+  let m = nm_menu()
+  let t = m.t
+  // every item a Tab stop of its own
+  t.tab()
+  nm_assert(nm_focus(t) == "Open a", "Tab: \{nm_focus(t)}")
+  t.tab()
+  nm_assert(nm_focus(t) == "Open b", "Tab on: \{nm_focus(t)}")
+  t.tab()
+  nm_assert(nm_focus(t) == "Docs", "Tab on to the link: \{nm_focus(t)}")
+  // any arrow along them, never round: ← ↑ back, → ↓ on, Home End to the ends
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "Docs", "→ on the last: stays (never round): \{nm_focus(t)}")
+  t.key(ui::key_code_left)
+  nm_assert(nm_focus(t) == "Open b", "←: \{nm_focus(t)}")
+  t.key(ui::key_code_up)
+  nm_assert(nm_focus(t) == "Open a", "↑ back: \{nm_focus(t)}")
+  t.key(ui::key_code_up)
+  nm_assert(nm_focus(t) == "Open a", "↑ on the first: stays: \{nm_focus(t)}")
+  t.key(ui::key_code_down)
+  t.run_for(16.0)
+  nm_assert(nm_focus(t) == "Open b" && m.open.get() is None, "↓ on a closed trigger goes on, opening nothing: \{nm_focus(t)}")
+  t.key(ui::key_code_end)
+  nm_assert(nm_focus(t) == "Docs", "End: \{nm_focus(t)}")
+  t.key(ui::key_code_home)
+  nm_assert(nm_focus(t) == "Open a", "Home: \{nm_focus(t)}")
+  t.key(ui::key_code_right, mods=1)
+  nm_assert(nm_focus(t) == "Open a", "→ with a modifier held moves nothing: \{nm_focus(t)}")
+  // Enter opens; ↓ goes in to the first link; the arrows along the links, never round
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  nm_assert(m.open.get() == Some("a") && nm_focus(t) == "Open a", "Enter opens, the focus stays: \{nm_focus(t)}")
+  nm_assert(m.dir.get() == 0, "opened from none: from no side: \{m.dir.get()}")
+  t.key(ui::key_code_down, mods=1)
+  nm_assert(nm_focus(t) == "Open a", "↓ with a modifier held: \{nm_focus(t)}")
+  t.key(ui::key_code_down)
+  nm_assert(nm_focus(t) == "a one", "↓ on the open trigger goes in: \{nm_focus(t)}")
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "a two", "→ in the content: \{nm_focus(t)}")
+  t.key(ui::key_code_down)
+  nm_assert(nm_focus(t) == "a two", "↓ on the last link: stays: \{nm_focus(t)}")
+  t.key(ui::key_code_up, mods=1)
+  nm_assert(nm_focus(t) == "a two", "↑ with a modifier held: \{nm_focus(t)}")
+  t.key(ui::key_code_up)
+  t.key(ui::key_code_up)
+  nm_assert(nm_focus(t) == "a one", "↑ on the first link: stays there: \{nm_focus(t)}")
+  nm_assert(m.open.get() == Some("a"), "still open")
+  // Escape in the content closes it, the focus back on its trigger; Escape on the trigger closes it
+  t.key(ui::key_escape)
+  nm_assert(m.open.get() is None && nm_focus(t) == "Open a", "Escape in the content: \{nm_focus(t)}")
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  t.key(ui::key_escape)
+  nm_assert(m.open.get() is None && nm_focus(t) == "Open a", "Escape on the trigger: \{nm_focus(t)}")
+  // the focus moving along the list opens nothing, and leaves the open one open
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "Open b" && m.open.get() == Some("a"), "→ while a is open: the focus on b, a still open: \{nm_said(m.open.get())}")
+  // Enter on a link follows it
+  t.key(ui::key_code_end)
+  t.key(ui::key_code_enter)
+  nm_assert(m.pressed == ["Docs"], "Enter follows the link: \{m.pressed.join(",")}")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_tab_goes_through_an_open_content_after_its_trigger_and_leaving_the_menu_closes_it" {
+  let m = nm_menu()
+  let t = m.t
+  t.tab()
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  nm_assert(m.open.get() == Some("a"), "open")
+  // trigger → its content's links → the item after the trigger
+  t.tab()
+  nm_assert(nm_focus(t) == "a one", "Tab from the open trigger: its first link: \{nm_focus(t)}")
+  t.tab()
+  nm_assert(nm_focus(t) == "a two", "Tab: the next link: \{nm_focus(t)}")
+  t.tab()
+  nm_assert(nm_focus(t) == "Open b", "Tab past the last link: the item after its trigger: \{nm_focus(t)}")
+  nm_assert(m.open.get() == Some("a"), "the focus still in the menu: still open")
+  // and back the same way
+  t.tab(back=true)
+  nm_assert(nm_focus(t) == "a two", "Shift+Tab from the item after: the content's last link: \{nm_focus(t)}")
+  t.tab(back=true)
+  t.tab(back=true)
+  nm_assert(nm_focus(t) == "Open a", "Shift+Tab past the first link: its trigger: \{nm_focus(t)}")
+  // a link followed in the content closes it, the focus back on its trigger
+  t.tab()
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  nm_assert(m.pressed == ["a one"] && m.open.get() is None, "followed, closed: \{m.pressed.join(",")} \{nm_said(m.open.get())}")
+  nm_assert(nm_focus(t) == "Open a", "the focus back on its trigger: \{nm_focus(t)}")
+  // a closed content's links are no Tab stops
+  t.tab()
+  nm_assert(nm_focus(t) == "Open b", "closed: Tab goes on to the next item: \{nm_focus(t)}")
+  // an open content's links are no Tab stops but after their trigger: from the last item Tab goes out
+  t.key(ui::key_code_left)
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  t.key(ui::key_code_end)
+  t.tab()
+  nm_assert(nm_focus(t) == "Outside", "a open, Tab from Docs: out of the menu, not into a's links: \{nm_focus(t)}")
+  t.tab(back=true)
+  t.key(ui::key_code_home)
+  t.key(ui::key_code_right)
+  // the focus going out of the menu closes the open one
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  nm_assert(m.open.get() == Some("b"), "b open")
+  t.tab()
+  t.tab()
+  t.tab()
+  t.tab()
+  t.run_for(16.0)
+  nm_assert(nm_focus(t) == "Outside", "out of the menu: \{nm_focus(t)}")
+  nm_assert(m.open.get() is None, "the focus out of the menu: closed")
+  // opened by the pointer while the focus is outside: left open
+  t.move_to(40.0, 15.0)
+  t.run_for(250.0)
+  nm_assert(m.open.get() == Some("a"), "opened by the pointer with the focus outside: open")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_vertical_and_rtl_go_into_a_content_by_the_side_it_opens_to" {
+  let v = nm_menu(orientation=headless::GroupAxis::Vertical)
+  v.t.tab()
+  v.t.key(ui::key_code_down)
+  nm_assert(nm_focus(v.t) == "Open b" && v.open.get() is None, "vertical: ↓ moves along the list: \{nm_focus(v.t)}")
+  v.t.key(ui::key_code_right)
+  nm_assert(nm_focus(v.t) == "Docs" && v.open.get() is None, "vertical, closed: → moves along too: \{nm_focus(v.t)}")
+  v.t.key(ui::key_code_left)
+  v.t.key(ui::key_code_enter)
+  v.t.run_for(16.0)
+  v.t.key(ui::key_code_down)
+  nm_assert(nm_focus(v.t) == "Docs", "vertical, open: ↓ moves along, not in: \{nm_focus(v.t)}")
+  v.t.key(ui::key_code_up)
+  v.t.key(ui::key_code_right)
+  nm_assert(v.open.get() == Some("b") && nm_focus(v.t) == "b one", "vertical, open: → goes in: \{nm_focus(v.t)}")
+  v.t.dispose()
+  let r = nm_menu(rtl=true)
+  r.t.tab()
+  r.t.key(ui::key_code_left)
+  nm_assert(nm_focus(r.t) == "Open b", "RTL: ← moves on: \{nm_focus(r.t)}")
+  r.t.key(ui::key_code_right)
+  nm_assert(nm_focus(r.t) == "Open a", "RTL: → moves back: \{nm_focus(r.t)}")
+  r.t.key(ui::key_code_enter)
+  r.t.run_for(16.0)
+  r.t.key(ui::key_code_down)
+  r.t.key(ui::key_code_left)
+  nm_assert(nm_focus(r.t) == "a two", "RTL: ← on along the content's links: \{nm_focus(r.t)}")
+  r.t.key(ui::key_escape)
+  // reading right to left, b stands before a: b opened from a comes from the start
+  r.t.move_to(40.0, 15.0)
+  r.t.run_for(250.0)
+  r.t.move_to(120.0, 15.0)
+  nm_assert(r.open.get() == Some("b") && r.dir.get() == -1, "RTL: b after a in the tree, before it as read: from the start: \{r.dir.get()}")
+  r.t.dispose()
+  let rv = nm_menu(orientation=headless::GroupAxis::Vertical, rtl=true)
+  rv.t.tab()
+  rv.t.key(ui::key_code_enter)
+  rv.t.run_for(16.0)
+  rv.t.key(ui::key_code_left)
+  nm_assert(rv.open.get() == Some("a") && nm_focus(rv.t) == "a one", "vertical RTL, open: ← goes in: \{nm_focus(rv.t)}")
+  rv.t.dispose()
+}
+
+test "kit_headless_navigation_menu_read_out_a_landmark_expanded_triggers_the_current_page_and_no_closed_content" {
+  let cur = signals::signal(true)
+  let m = nm_menu(current=cur)
+  let t = m.t
+  nm_assert(t.query(view::Role::Navigation, label="Main") is Some(_), "a navigation landmark")
+  nm_assert(t.query(view::Role::Button, label="Open a", expanded=false) is Some(_), "a trigger read out collapsed")
+  nm_assert(t.query(view::Role::Group, label="Content a") is None, "a closed content is not there")
+  nm_assert(t.query(view::Role::Link, label="a one") is None, "nor its links")
+  match t.query(view::Role::Link, label="Docs") {
+    Some(s) => nm_assert(s.description != "", "the current page said: \{s.description}")
+    None => nm_assert(false, "the link read out")
+  }
+  cur.set(false)
+  t.draw()
+  match t.query(view::Role::Link, label="Docs") {
+    Some(s) => nm_assert(s.description == "", "no longer the current page: \{s.description}")
+    None => nm_assert(false, "the link read out")
+  }
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  nm_assert(t.query(view::Role::Button, label="Open a", expanded=true) is Some(_), "read out expanded while open")
+  nm_assert(t.query(view::Role::Link, label="a one") is Some(_), "its links read out")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_a_trigger_shown_again_is_read_where_it_stands" {
+  let there = signals::signal(true)
+  let m = nm_menu(a_there=there)
+  let t = m.t
+  there.set(false)
+  t.draw()
+  there.set(true)
+  t.draw()
+  // `a` made again after `b`: still first along the list, and the way a content comes in read from where they stand
+  t.tab()
+  nm_assert(nm_focus(t) == "Open a", "the first Tab stop: \{nm_focus(t)}")
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "Open b", "→ from a to b: \{nm_focus(t)}")
+  t.key(ui::key_code_home)
+  nm_assert(nm_focus(t) == "Open a", "Home on a: \{nm_focus(t)}")
+  t.press_at(120.0, 15.0)
+  t.release(120.0, 15.0)
+  nm_assert(m.open.get() == Some("b"), "b open")
+  t.move_to(40.0, 15.0)
+  nm_assert(m.open.get() == Some("a"), "a at once while b is open")
+  nm_assert(m.dir.get() == -1, "a, before b where it stands, came in from the start: \{m.dir.get()}")
+  // hidden while open: its content closes with it
+  there.set(false)
+  t.draw()
+  nm_assert(m.open.get() is None, "a let go while open: closed")
+  t.dispose()
+}
+
+test "kit_headless_hover_intent_a_kept_node_let_go_no_longer_holds_it_open_and_a_wait_goes_with_its_trigger" {
+  let shown : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let card_there = signals::signal(true)
+  let trig_there = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let kept : signals::Ref[Array[view::View]] = signals::ref_new([])
+    let made = signals::signal(0)
+    let g = headless::HoverIntent::new(fn() { shown.get() }, fn(k) { shown.set(k) }, keeps=fn() {
+      if made.get() < 0 {
+        return []
+      }
+      kept.v
+    })
+    root.show(fn() { trig_there.get() }, fn(s) {
+      s.box(fn(b) {
+        b.width(80.0).height(30.0)
+        g.trigger(b, "x")
+      })
+    }, at_once=true) |> ignore
+    root.show(fn() { card_there.get() }, fn(s) {
+      s.box(fn(c) {
+        c.over_at((Some(200.0), Some(200.0), None, None)).width(100.0).height(100.0)
+        kept.v = [c]
+        made.set(made.untracked() + 1)
+      })
+    }, at_once=true) |> ignore
+    g.watch(root)
+  })
+  t.move_to(40.0, 15.0)
+  t.run_for(250.0)
+  nm_assert(shown.get() == Some("x"), "open")
+  t.move_to(250.0, 250.0)
+  t.run_for(400.0)
+  nm_assert(shown.get() == Some("x"), "the pointer over the kept node holds it open")
+  card_there.set(false)
+  t.draw()
+  t.run_for(200.0)
+  nm_assert(shown.get() is None, "the kept node let go: closed 150 ms after")
+  // a wait for the open goes with its trigger
+  t.move_to(500.0, 500.0)
+  t.run_for(1000.0)
+  t.move_to(40.0, 15.0)
+  t.run_for(100.0)
+  trig_there.set(false)
+  t.draw()
+  t.run_for(400.0)
+  nm_assert(shown.get() is None, "the trigger let go while its wait ran: nothing opens")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_leaving_again_waits_its_whole_delay_and_a_disabled_trigger_opens_nothing_while_warm" {
+  let off = signals::signal(true)
+  let m = nm_menu(b_off=off)
+  let t = m.t
+  t.move_to(40.0, 15.0)
+  t.run_for(250.0)
+  nm_assert(m.open.get() == Some("a"), "open")
+  // out, back 100 ms later, out again 40 ms after: the close waits 150 ms from the second leaving, not the first
+  t.move_to(500.0, 300.0)
+  t.run_for(100.0)
+  t.move_to(40.0, 15.0)
+  t.run_for(40.0)
+  t.move_to(500.0, 300.0)
+  t.run_for(100.0)
+  nm_assert(m.open.get() == Some("a"), "the first leaving's close called off: still open 100 ms after the second")
+  t.run_for(100.0)
+  nm_assert(m.open.get() is None, "closed 150 ms after the second leaving")
+  // warm (one open): a disabled trigger the pointer comes onto opens nothing
+  t.move_to(40.0, 15.0)
+  t.run_for(250.0)
+  t.move_to(120.0, 15.0)
+  nm_assert(m.open.get() == Some("a"), "a disabled trigger while one is open: \{nm_said(m.open.get())}")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_its_timing_disabled_leave_and_the_contents_links" {
+  let menu_off = signals::signal(false)
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let pressed : Array[String] = []
+  let active : signals::Ref[() -> Option[String]] = signals::ref_new(fn() { None })
+  let made : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(600.0).height(400.0)
+    // (each change told as a cause's, as a page whose contents come and go in their own time tells them)
+    headless::navigation_menu(root, fn() { "Main" }, fn() { open.get() }, fn(k) { view::transition(fn() { open.set(k) }) }, fn(v, nm) {
+      active.v = fn() { if nm.disabled() { Some("off") } else { nm.active() } }
+      v.width(600.0).height(400.0)
+      nm.list(v, fn(l) {
+        l.row(true).height(30.0).width(160.0)
+        nm.trigger(l, "a", fn() { "Open a" }, fn(tv, _d) { tv.width(80.0).height(30.0) |> ignore }) |> ignore
+        nm.link(l, fn() { "Docs" }, fn(_) { pressed.push("Docs") }, fn(lv, _l) { lv.width(80.0).height(30.0) |> ignore }) |> ignore
+      }) |> ignore
+      v.box(fn(area : view::View) {
+        area.over_at((Some(0.0), Some(40.0), None, None)).width(200.0).height(90.0)
+        let here : signals::Ref[Option[headless::NavigationContent]] = signals::ref_new(None)
+        nm.content(area, "a", fn(c, nc) {
+          here.v = Some(nc)
+          made.v = Some(nc.node())
+          c.width(200.0).height(90.0).says(Some(view::said(view::Role::Group, label="Content a")))
+        }, fn(c) {
+          match here.v {
+            Some(nc) => {
+              nc.link(c, fn() { "a one" }, fn(_) { pressed.push("a one") }, fn(lv, _l) { lv.width(200.0).height(30.0) |> ignore }, current=fn() { true }) |> ignore
+              nc.link(c, fn() { "a off" }, fn(_) { pressed.push("a off") }, fn(lv, _l) { lv.width(200.0).height(30.0) |> ignore }, disabled=fn() { true }) |> ignore
+              nc.link(c, fn() { "a three" }, fn(_) { pressed.push("a three") }, fn(lv, _l) { lv.width(200.0).height(30.0) |> ignore }) |> ignore
+            }
+            None => ()
+          }
+        }, leave=150.0)
+      })
+    }, open_delay_ms=50.0, warmup_ms=100.0, close_delay_ms=0.0, disabled=fn() { menu_off.get() }) |> ignore
+  })
+  // the timing handed on
+  t.move_to(40.0, 15.0)
+  t.run_for(40.0)
+  nm_assert(open.get() is None, "not open 40 ms after (open_delay_ms 50)")
+  t.run_for(20.0)
+  nm_assert(open.get() == Some("a") && (active.v)() == Some("a"), "open 50 ms after; active() reads it")
+  // the content's links: the current one said so, a disabled one skipped by ↓, Enter follows
+  match t.query(view::Role::Link, label="a one") {
+    Some(s) => nm_assert(s.description != "", "the content's current link said so")
+    None => nm_assert(false, "a one read out")
+  }
+  nm_assert(t.query(view::Role::Link, label="a off", disabled=true) is Some(_), "a disabled link read out disabled")
+  t.tab()
+  t.key(ui::key_code_down)
+  t.run_for(16.0)
+  nm_assert(nm_focus(t) == "a one", "in: \{nm_focus(t)}")
+  t.key(ui::key_code_down)
+  nm_assert(nm_focus(t) == "a three", "↓ skips the disabled link: \{nm_focus(t)}")
+  t.key(ui::key_code_enter)
+  nm_assert(pressed == ["a three"], "Enter follows: \{pressed.join(",")}")
+  // close_delay_ms 0: closed as the pointer leaves; leave 150: the content on its way out for a while, then gone
+  t.key(ui::key_escape)
+  t.move_to(500.0, 300.0)
+  t.run_for(16.0)
+  t.move_to(40.0, 15.0)
+  t.run_for(60.0)
+  nm_assert(open.get() == Some("a"), "open again")
+  t.move_to(500.0, 300.0)
+  nm_assert(open.get() is None, "close_delay_ms 0: closed as the pointer left")
+  t.run_for(50.0)
+  let on_its_way = fn() {
+    match made.v {
+      Some(c) => c.alive() && c.leaving()
+      None => false
+    }
+  }
+  nm_assert(on_its_way(), "still on its way out 50 ms after (leave 150)")
+  t.run_for(200.0)
+  nm_assert(match made.v { Some(c) => !c.alive(), None => false }, "gone once its way out is over")
+  // warmup_ms 100: at once 80 ms after closing, not 150 ms after
+  t.move_to(40.0, 15.0)
+  t.run_for(60.0)
+  t.move_to(500.0, 300.0)
+  t.run_for(80.0)
+  t.move_to(40.0, 15.0)
+  nm_assert(open.get() == Some("a"), "at once 80 ms after closing (warm)")
+  t.move_to(500.0, 300.0)
+  t.run_for(150.0)
+  t.move_to(40.0, 15.0)
+  nm_assert(open.get() is None, "not at once 150 ms after closing (warmup_ms 100)")
+  t.move_to(500.0, 300.0)
+  t.run_for(500.0)
+  // the whole menu disabled: no hover, press, key or link
+  menu_off.set(true)
+  t.draw()
+  nm_assert((active.v)() == Some("off"), "disabled() reads it")
+  t.move_to(40.0, 15.0)
+  t.run_for(300.0)
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  nm_assert(open.get() is None, "a disabled menu opens nothing")
+  t.press_at(120.0, 15.0)
+  t.release(120.0, 15.0)
+  nm_assert(pressed == ["a three"], "a disabled menu's link is not followed: \{pressed.join(",")}")
+  nm_assert(t.query(view::Role::Button, label="Open a", disabled=true) is Some(_), "its trigger read out disabled")
+  t.dispose()
+}
+
+test "kit_headless_hover_intent_its_own_timing_no_close_outside_within_and_where_it_glided_from" {
+  let shown : signals::Signal[Option[Int]] = signals::signal_by(None, same=fn(a : Option[Int], b : Option[Int]) -> Bool { a == b })
+  let glided : signals::Ref[() -> Option[(view::NodeId, Double)]] = signals::ref_new(fn() { None })
+  let glided_key : signals::Ref[() -> Option[Int]] = signals::ref_new(fn() { None })
+  let ids : Array[view::NodeId] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(480.0).height(400.0)
+    let g = headless::HoverIntent::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=50.0, close_delay_ms=300.0, close_on_outside=false)
+    glided.v = fn() { g.glided_from() }
+    glided_key.v = fn() { g.glided_from_key() }
+    root.box(fn(row) {
+      row.row(true)
+      // 1, 2: the node itself; 3: what it holds, a press of its own (`within`); 4: the same, not `within`; 5: what it
+      // holds, nothing that takes a press (`within`); 6: disabled
+      for i in [1, 2, 3, 4, 5, 6] {
+        row.box(fn(b) {
+          b.width(80.0).height(30.0)
+          ids.push(b.id())
+          if i == 3 || i == 4 {
+            b.box(fn(inner) { inner.width(80.0).height(30.0).presses(true).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Inner \{i}"))) |> ignore }) |> ignore
+          } else if i == 5 {
+            b.box(fn(inner) { inner.width(80.0).height(30.0) |> ignore }) |> ignore
+          }
+          g.trigger(b, i, within=i == 3 || i == 5, disabled=fn() { i == 6 })
+        })
+      }
+    })
+    g.watch(root)
+  })
+  t.move_to(40.0, 15.0)
+  t.run_for(40.0)
+  nm_assert(shown.get() is None, "not 40 ms after")
+  t.run_for(20.0)
+  nm_assert(shown.get() == Some(1), "50 ms after")
+  nm_assert((glided.v)() is None && (glided_key.v)() is None, "opened cold: glided from none")
+  t.move_to(120.0, 15.0)
+  nm_assert(shown.get() == Some(2), "the next at once")
+  match (glided.v)() {
+    Some((id, _)) => nm_assert(id == ids[0], "glided from the first trigger")
+    None => nm_assert(false, "glided from none")
+  }
+  nm_assert((glided_key.v)() == Some(1), "glided from item 1")
+  t.move_to(390.0, 390.0)
+  t.run_for(1500.0)
+  t.move_to(40.0, 15.0)
+  t.run_for(100.0)
+  nm_assert(shown.get() == Some(1) && (glided.v)() is None && (glided_key.v)() is None, "opened cold again: glided from none")
+  // no close on a press outside
+  t.press_at(390.0, 390.0)
+  t.release(390.0, 390.0)
+  nm_assert(shown.get() == Some(1), "close_on_outside false: a press outside leaves it open")
+  t.run_for(1000.0)
+  nm_assert(shown.get() is None, "closed close_delay_ms after the pointer left")
+  // `within`: over what the trigger holds
+  t.move_to(200.0, 15.0)
+  t.run_for(100.0)
+  nm_assert(shown.get() == Some(3), "within: over what it holds opens it")
+  t.move_to(390.0, 390.0)
+  t.run_for(1500.0)
+  t.move_to(280.0, 15.0)
+  t.run_for(100.0)
+  nm_assert(shown.get() is None, "not within: over what it holds opens nothing")
+  t.move_to(360.0, 15.0)
+  t.run_for(100.0)
+  nm_assert(shown.get() == Some(5), "within: over what it holds, taking no press of its own, opens it")
+  // warm (5 open): a disabled trigger opens nothing
+  t.move_to(440.0, 15.0)
+  nm_assert(shown.get() == Some(5), "a disabled trigger while one is open: \{shown.get().unwrap_or(-1)}")
+  t.move_to(470.0, 390.0)
+  t.run_for(1500.0)
+  // gone and back to the same trigger while warm: glided from none
+  t.move_to(40.0, 15.0)
+  t.run_for(100.0)
+  t.move_to(40.0, 100.0)
+  t.run_for(10.0)
+  t.move_to(40.0, 15.0)
+  nm_assert(shown.get() == Some(1) && (glided_key.v)() is None, "back on the same trigger: glided from none, not from itself")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_an_arrow_at_the_end_of_the_list_is_the_lists_and_goes_no_further" {
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let outer_keys : Array[Int] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(300.0)
+    // (what holds the menu takes the arrows it is given: none of them reach it from the list, its end or not)
+    root.box(fn(page : view::View) {
+      page.on_focused_key(fn(k) {
+        outer_keys.push(k.code)
+        true
+      }) |> ignore
+      headless::navigation_menu(page, fn() { "Main" }, fn() { open.get() }, fn(k) { open.set(k) }, fn(v, nm) {
+        nm.list(v, fn(l) {
+          l.row(true).height(30.0).width(160.0)
+          nm.trigger(l, "a", fn() { "Open a" }, fn(tv, _d) { tv.width(80.0).height(30.0) |> ignore }) |> ignore
+          nm.link(l, fn() { "Docs" }, fn(_) { () }, fn(lv, _l) { lv.width(80.0).height(30.0) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.tab()
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "Docs", "on Docs")
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_right)
+  t.key(ui::key_code_end)
+  nm_assert(nm_focus(t) == "Docs", "on the last: stays")
+  nm_assert(outer_keys.length() == 0, "the arrows at the end are the list's: none reach what holds it: \{outer_keys.length()}")
+  t.dispose()
+}

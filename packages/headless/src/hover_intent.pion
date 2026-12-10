@@ -1,0 +1,280 @@
+import "collections"
+import "signals"
+import "view"
+
+// Hover intent over a group of triggers that share one open item: the one its caller keeps (`shown`) and is told to
+// change (`show`), as a combobox's active option is (headless.pion, State). An item opens `open_delay_ms` after the
+// pointer came onto its trigger, at once where the group is warm (an item is open, or one closed no more than
+// `warmup_ms` before: the pointer going on from one trigger to the next); it closes `close_delay_ms` after the pointer
+// left every trigger and every node it `keeps` (an item's content, a layer it opens: the pointer coming back calls
+// that off), and at once as a press goes down outside them (`close_on_outside`). A press or a key opens or closes an
+// item at once (`open_now`). Nothing here is drawn, laid out or read out.
+//
+// How it stands to the two that time hovers already. `TooltipGroup` (tooltip.pion) is this with `close_delay_ms` 0 (the
+// tip closes as the pointer leaves its trigger), nothing kept and no closing on a press outside; it also closes on a
+// press, by Escape (`tooltip_close`), opens at once for the keyboard's focus, and has `repeats` and `touch_hold`, none of
+// which are here. `HoverCard` (popover.pion) is this over one trigger, with no warm-up, `close_delay_ms` and `keeps`
+// alike; it also stays open while `held` or while the focus is in it, and yields to `yields_to`, none of which are
+// here. Their timings could be had from this; moving them onto it is a change of their own, not made here.
+
+///|
+/// A group of triggers sharing one open item, warm for a while after one closed: made once by its caller and given
+/// each trigger (`HoverIntent::trigger`) and what it keeps the item open over (`keeps`); `watch` on the node that holds
+/// them all, once.
+pub struct HoverIntent[K] {
+  priv shown : () -> Option[K]
+  priv show : (Option[K]) -> Unit
+  priv open_delay_ms : Double
+  priv warmup_ms : Double
+  priv close_delay_ms : Double
+  priv close_on_outside : Bool
+  priv keeps_ : () -> Array[view::View]
+  priv mut triggers : Array[view::View]
+  priv hovers : signals::Signal[Int]
+  // (the wait for an item to open, by the trigger it is for; the wait for the open one to close)
+  priv opening : signals::Ref[(Option[view::NodeId], () -> Unit)]
+  priv closing : signals::Ref[() -> Unit]
+  priv closed_at : signals::Ref[Option[Double]]
+  priv last : signals::Ref[Option[(view::NodeId, K)]]
+  priv glided : signals::Ref[Option[(view::NodeId, Double, K)]]
+}
+
+///|
+/// A group whose open item is the one `shown` says (none: none), `show` told the one to open (none: to close); an item
+/// opening `open_delay_ms` after the pointer came onto its trigger (default 200), at once within `warmup_ms` of one
+/// closing or while one is open (default 300); closing `close_delay_ms` after the pointer left every trigger and
+/// `keeps()` (default 150; 0 at once), and at once as a press goes down outside them where `close_on_outside`
+/// (default true).
+pub fn HoverIntent::new[K](shown : () -> Option[K], show : (Option[K]) -> Unit, open_delay_ms? : Double, warmup_ms? : Double, close_delay_ms? : Double, close_on_outside? : Bool, keeps? : () -> Array[view::View]) -> HoverIntent[K] {
+  HoverIntent::{
+    shown,
+    show,
+    open_delay_ms: open_delay_ms.unwrap_or(200.0),
+    warmup_ms: warmup_ms.unwrap_or(300.0),
+    close_delay_ms: close_delay_ms.unwrap_or(150.0),
+    close_on_outside: close_on_outside.unwrap_or(true),
+    keeps_: match keeps { Some(v) => v, None => fn() { [] } },
+    triggers: [],
+    hovers: signals::signal(0),
+    opening: signals::ref_new((Option::None, fn() { })),
+    closing: signals::ref_new(fn() { }),
+    closed_at: signals::ref_new(Option::None),
+    last: signals::ref_new(Option::None),
+    glided: signals::ref_new(Option::None),
+  }
+}
+
+///|
+/// What was waited for called off: an item's opening and the open one's closing.
+fn HoverIntent::call_off[K](self : HoverIntent[K]) -> Unit {
+  self.call_off_opening(Option::None)
+  self.call_off_closing()
+}
+
+///|
+/// The wait for an item to open called off: the one for trigger `node`'s alone where given.
+fn HoverIntent::call_off_opening[K](self : HoverIntent[K], node : Option[view::NodeId]) -> Unit {
+  let (for_, stop) = self.opening.v
+  match node {
+    Some(id) if for_ != Some(id) => ()
+    _ => {
+      stop()
+      self.opening.v = (Option::None, fn() { })
+    }
+  }
+}
+
+///|
+/// The wait for the open item to close called off.
+fn HoverIntent::call_off_closing[K](self : HoverIntent[K]) -> Unit {
+  (self.closing.v)()
+  self.closing.v = fn() { }
+}
+
+///|
+/// Whether it is warm at `now`: an item open, or one closed no more than `warmup_ms` before.
+fn HoverIntent::warm[K](self : HoverIntent[K], now : Double) -> Bool {
+  if signals::untracked(self.shown) is Some(_) {
+    return true
+  }
+  match self.closed_at.v {
+    Some(t) => now - t <= self.warmup_ms
+    Option::None => false
+  }
+}
+
+///|
+/// Item `key` of trigger `node` opened at `now` (`show` told where it changes): from the trigger whose item was open
+/// before where that is another (`glided_from`).
+fn HoverIntent::open[K : Eq](self : HoverIntent[K], node : view::View, key : K, now : Double) -> Unit {
+  let id = node.id()
+  self.glided.v = match (self.last.v, signals::untracked(self.shown)) {
+    (Some((from, k)), Some(_)) if from != id => Some((from, now, k))
+    (Some((from, k)), Option::None) if from != id && self.warm(now) => Some((from, now, k))
+    _ => Option::None
+  }
+  self.last.v = Some((id, key))
+  if signals::untracked(self.shown) != Some(key) {
+    (self.show)(Some(key))
+  }
+}
+
+///|
+/// Closed at `now` (`show` told where one is open), the group warm from then for `warmup_ms`.
+fn HoverIntent::close[K](self : HoverIntent[K], now : Double) -> Unit {
+  if signals::untracked(self.shown) is Some(_) {
+    self.closed_at.v = Some(now)
+    (self.show)(Option::None)
+  }
+}
+
+///|
+/// Opened at once to `key` (a press, a key; none: closed), from trigger `node`, what was waited for called off.
+pub fn HoverIntent::open_now[K : Eq](self : HoverIntent[K], node : view::View, key : Option[K]) -> Unit {
+  self.call_off()
+  match key {
+    Some(k) => self.open(node, k, node.cause_at())
+    Option::None => self.close(node.cause_at())
+  }
+}
+
+///|
+/// Where the item open now came from: the trigger whose item was open before it and the moment it opened, where it
+/// opened from that one (an item open, or the group warm) and that trigger is another; none where it opened cold, came
+/// back to the same trigger, or none is open. As `TooltipGroup::glided_from` says it. Followed as `shown` is.
+pub fn HoverIntent::glided_from[K](self : HoverIntent[K]) -> Option[(view::NodeId, Double)] {
+  match (self.shown)() {
+    Some(_) =>
+    match self.glided.v {
+      Some((id, at, _)) => Some((id, at))
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The item the open one came from (`glided_from`'s trigger's), by its key.
+pub fn HoverIntent::glided_from_key[K](self : HoverIntent[K]) -> Option[K] {
+  match (self.shown)() {
+    Some(_) =>
+    match self.glided.v {
+      Some((_, _, k)) => Some(k)
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Whether the pointer is over a trigger or over what the group keeps now. Followed.
+fn HoverIntent::hovered[K](self : HoverIntent[K]) -> Bool {
+  if self.hovers.get() > 0 {
+    return true
+  }
+  // (a kept node that takes no press of its own is pointed at all the same, as a trigger is: View::pointed beside
+  // View::pointed_in)
+  collections::arr_any((self.keeps_)(), fn(k) { k.alive() && (k.pointed() || k.pointed_in()) })
+}
+
+///|
+/// `node` the trigger of item `key`: the pointer coming onto it (`View::pointed`; `within`: `View::pointed_in`, onto it
+/// or what it holds) opens the item after `open_delay_ms`, at once where the group is warm; leaving it before calls
+/// that off. `disabled` while it opens nothing. Let go with the node (its item closed then where it is open).
+pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, key : K, disabled? : () -> Bool, within? : Bool) -> Unit {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let within = within.unwrap_or(false)
+  self.triggers.push(node)
+  let over = signals::ref_new(false)
+  // (as `TooltipGroup::trigger` reads it: the node itself, or with `within` it or what it holds, it made a target of its
+  // own for that)
+  if within {
+    node.points(view::Live::Is(true)) |> ignore
+  }
+  let hover_sig = fn() { if within { node.pointed_in() } else { node.pointed() } }
+  node.reacts(hover_sig, at_start=false, fn(on) {
+    if on != over.v {
+      over.v = on
+      self.hovers.set(self.hovers.untracked() + (if on { 1 } else { -1 }))
+    }
+    if !on {
+      // (gone before its item opened: that wait called off, another trigger's left as it is)
+      self.call_off_opening(Some(node.id()))
+    } else if !disabled() && signals::untracked(fn() { node.takes_input() }) {
+      let now = node.cause_at()
+      self.call_off_opening(Option::None)
+      if self.warm(now) {
+        self.call_off_closing()
+        self.open(node, key, now)
+      } else {
+        let stop = node.at_moment(now + self.open_delay_ms, fn() {
+          self.opening.v = (Option::None, fn() { })
+          if !disabled() {
+            self.open(node, key, now + self.open_delay_ms)
+          }
+        })
+        self.opening.v = (Some(node.id()), stop)
+      }
+    }
+  })
+  node.reacts(disabled, at_start=false, fn(off) {
+    if off && signals::untracked(self.shown) == Some(key) {
+      self.close(node.cause_at())
+    }
+  })
+  node.owns(fn() {
+    collections::arr_retain(self.triggers, fn(t) { t.id() != node.id() })
+    // (a wait for its item to open goes with it: `View::at_moment`'s is the node's)
+    if over.v {
+      self.hovers.set(self.hovers.untracked() - 1)
+    }
+    if self.last.v is Some((id, _)) && id == node.id() {
+      self.last.v = Option::None
+    }
+    if signals::untracked(self.shown) == Some(key) {
+      self.call_off()
+      self.close(node.cause_at())
+    }
+  })
+}
+
+///|
+/// `host` (what holds the triggers and what is kept) follows the group: the pointer gone from every trigger and every
+/// kept node closes the item `close_delay_ms` later (coming back calls that off), and a press going down outside them
+/// closes it at once (`close_on_outside`). Once, on one node; let go with it.
+pub fn HoverIntent::watch[K](self : HoverIntent[K], host : view::View) -> Unit {
+  host.reacts(fn() { self.hovered() }, at_start=false, fn(on) {
+    if on {
+      self.call_off_closing()
+    } else if signals::untracked(self.shown) is Some(_) {
+      let now = host.cause_at()
+      self.call_off_closing()
+      if self.close_delay_ms <= 0.0 {
+        self.close(now)
+      } else {
+        self.closing.v = host.at_moment(now + self.close_delay_ms, fn() {
+          self.closing.v = fn() { }
+          // (the pointer coming back called this off)
+          self.close(now + self.close_delay_ms)
+        })
+      }
+    }
+  })
+  if self.close_on_outside {
+    window_downs_while(host, fn() { (self.shown)() is Some(_) }, fn(x, y) {
+      for t in self.triggers {
+        if press_hits_keep(t, x, y) {
+          return
+        }
+      }
+      for k in signals::untracked(self.keeps_) {
+        if k.alive() && press_hits_keep(k, x, y) {
+          return
+        }
+      }
+      self.call_off()
+      self.close(host.cause_at())
+    })
+  }
+  host.owns(fn() { self.call_off() })
+}
