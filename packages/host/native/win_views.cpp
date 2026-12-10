@@ -221,7 +221,152 @@ static std::vector<std::pair<std::wstring, std::wstring>> jpairs(const std::wstr
 // ---------------------------------------------------------------------------
 
 // One request of a site's page: what it asked, its deferral until the app answers it whole.
+// EXPERIMENT (streamed site answers on WebView2): the answer's body handed to WebView2 as an IStream at once, fed as the
+// app's chunks come; every call WebView2 makes on it logged (SITESTREAM lines: ms, thread, sizes) to learn whether it
+// hands what is there to the page before the stream ends, on which thread it reads, and what it does on a page's cancel.
+static DWORD site_ui_tid;
+static double site_ms(void) {
+  static LARGE_INTEGER f, t0;
+  LARGE_INTEGER now;
+  if (!f.QuadPart) {
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+  }
+  QueryPerformanceCounter(&now);
+  return (double)(now.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+}
+static void vlog_stdout(const char *fmt, ...);  // (stdout alone: called from WebView2's threads too)
+class SiteStream : public IStream {
+ public:
+  SiteStream(int vid, int rid) : vid_(vid), rid_(rid) {
+    InitializeSRWLock(&lock_);
+    InitializeConditionVariable(&cv_);
+  }
+  // the app's side (UI thread)
+  void push(const uint8_t *p, size_t n) {
+    AcquireSRWLockExclusive(&lock_);
+    buf_.insert(buf_.end(), p, p + n);
+    pushed_ += n;
+    size_t have = buf_.size();
+    ReleaseSRWLockExclusive(&lock_);
+    WakeAllConditionVariable(&cv_);
+    vlog_stdout("SITESTREAM %.1f chunk vid=%d req=%d tid=%lu n=%zu queued=%zu pushed=%llu", site_ms(), vid_, rid_,
+         GetCurrentThreadId(), n, have, (unsigned long long)pushed_);
+  }
+  void finish(bool broken, const char *why) {
+    AcquireSRWLockExclusive(&lock_);
+    ended_ = true;
+    broken_ = broken;
+    size_t have = buf_.size();
+    ReleaseSRWLockExclusive(&lock_);
+    WakeAllConditionVariable(&cv_);
+    vlog_stdout("SITESTREAM %.1f end vid=%d req=%d tid=%lu broken=%d queued=%zu why=%s", site_ms(), vid_, rid_,
+         GetCurrentThreadId(), broken ? 1 : 0, have, why ? why : "");
+  }
+  // IUnknown
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+    if (!out) return E_POINTER;
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(IStream) || iid == __uuidof(ISequentialStream)) {
+      *out = static_cast<IStream *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    LONG r = InterlockedDecrement(&refs_);
+    if (r == 0) {
+      vlog_stdout("SITESTREAM %.1f released vid=%d req=%d tid=%lu reads=%ld given=%llu pushed=%llu", site_ms(), vid_, rid_,
+           GetCurrentThreadId(), reads_, (unsigned long long)given_, (unsigned long long)pushed_);
+      delete this;
+    }
+    return (ULONG)r;
+  }
+  // ISequentialStream
+  HRESULT STDMETHODCALLTYPE Read(void *pv, ULONG cb, ULONG *got) override {
+    LONG k = InterlockedIncrement(&reads_);
+    DWORD tid = GetCurrentThreadId();
+    bool ui = tid == site_ui_tid;
+    double t = site_ms();
+    AcquireSRWLockExclusive(&lock_);
+    size_t had = buf_.size();
+    // (off the UI thread: waits for what the app sends, or its end; on it: never, what is there or E_PENDING)
+    while (!ui && buf_.empty() && !ended_) {
+      if (!SleepConditionVariableSRW(&cv_, &lock_, 2000, 0)) {
+        double w = site_ms() - t;
+        ReleaseSRWLockExclusive(&lock_);
+        vlog_stdout("SITESTREAM %.1f read-waiting vid=%d req=%d k=%ld tid=%lu waited_ms=%.0f", site_ms(), vid_, rid_, k, tid,
+             w);
+        AcquireSRWLockExclusive(&lock_);
+      }
+    }
+    size_t n = buf_.size() < cb ? buf_.size() : (size_t)cb;
+    if (n) {
+      std::copy(buf_.begin(), buf_.begin() + n, (uint8_t *)pv);
+      buf_.erase(buf_.begin(), buf_.begin() + n);
+      given_ += n;
+    }
+    bool ended = ended_, broken = broken_;
+    size_t left = buf_.size();
+    ReleaseSRWLockExclusive(&lock_);
+    if (got) *got = (ULONG)n;
+    HRESULT hr = n ? S_OK : broken ? E_FAIL : ended ? S_FALSE : E_PENDING;
+    vlog_stdout("SITESTREAM %.1f read vid=%d req=%d k=%ld tid=%lu ui=%d cb=%lu had=%zu gave=%zu left=%zu waited_ms=%.1f hr=%s",
+         site_ms(), vid_, rid_, k, tid, ui ? 1 : 0, cb, had, n, left, site_ms() - t,
+         hr == S_OK ? "S_OK" : hr == S_FALSE ? "S_FALSE" : hr == E_FAIL ? "E_FAIL" : "E_PENDING");
+    return hr;
+  }
+  HRESULT STDMETHODCALLTYPE Write(const void *, ULONG, ULONG *) override { return note("Write", STG_E_ACCESSDENIED); }
+  // IStream
+  HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER d, DWORD origin, ULARGE_INTEGER *pos) override {
+    vlog_stdout("SITESTREAM %.1f seek vid=%d req=%d tid=%lu move=%lld origin=%lu", site_ms(), vid_, rid_, GetCurrentThreadId(),
+         (long long)d.QuadPart, origin);
+    if (d.QuadPart == 0 && origin == STREAM_SEEK_CUR) {
+      if (pos) pos->QuadPart = given_;
+      return S_OK;
+    }
+    return STG_E_INVALIDFUNCTION;
+  }
+  HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return note("SetSize", E_NOTIMPL); }
+  HRESULT STDMETHODCALLTYPE CopyTo(IStream *, ULARGE_INTEGER, ULARGE_INTEGER *, ULARGE_INTEGER *) override {
+    return note("CopyTo", E_NOTIMPL);
+  }
+  HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return note("Commit", E_NOTIMPL); }
+  HRESULT STDMETHODCALLTYPE Revert() override { return note("Revert", E_NOTIMPL); }
+  HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override {
+    return note("LockRegion", E_NOTIMPL);
+  }
+  HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override {
+    return note("UnlockRegion", E_NOTIMPL);
+  }
+  HRESULT STDMETHODCALLTYPE Stat(STATSTG *st, DWORD) override {
+    vlog_stdout("SITESTREAM %.1f stat vid=%d req=%d tid=%lu", site_ms(), vid_, rid_, GetCurrentThreadId());
+    if (!st) return E_POINTER;
+    memset(st, 0, sizeof *st);
+    st->type = STGTY_STREAM;
+    return S_OK;  // (its size not known: 0)
+  }
+  HRESULT STDMETHODCALLTYPE Clone(IStream **) override { return note("Clone", E_NOTIMPL); }
+
+ private:
+  ~SiteStream() {}
+  HRESULT note(const char *what, HRESULT hr) {
+    vlog_stdout("SITESTREAM %.1f call %s vid=%d req=%d tid=%lu", site_ms(), what, vid_, rid_, GetCurrentThreadId());
+    return hr;
+  }
+  int vid_, rid_;
+  volatile LONG refs_ = 1, reads_ = 0;
+  SRWLOCK lock_;
+  CONDITION_VARIABLE cv_;
+  std::deque<uint8_t> buf_;
+  bool ended_ = false, broken_ = false;
+  unsigned long long pushed_ = 0, given_ = 0;
+};
+
 struct Req {
+  SiteStream *pipe = NULL;  // EXPERIMENT: the answer streamed (mb_host_view_site_head on)
   int rid;
   ComPtr<ICoreWebView2WebResourceRequestedEventArgs> args;
   ComPtr<ICoreWebView2Deferral> deferral;
@@ -1083,6 +1228,7 @@ static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args
   }
   q->rid = ++v->next_req;
   q->args = args;
+  site_ui_tid = GetCurrentThreadId();
   args->GetDeferral(&q->deferral);
   ComPtr<IStream> body;
   if (SUCCEEDED(rq->get_Content(&body)) && body) {
@@ -2629,6 +2775,10 @@ extern "C" void mb_host_view_close(int32_t vid) {
   v->grab_gen++;
   for (auto &kv : v->reqs) {
     if (kv.second->deferral) kv.second->deferral->Complete();
+    if (kv.second->pipe) {
+      kv.second->pipe->finish(true, "view closed");
+      kv.second->pipe->Release();
+    }
     delete kv.second;
   }
   v->reqs.clear();
@@ -4428,12 +4578,33 @@ extern "C" void mb_host_view_site_head(int32_t vid, int32_t req, int32_t status,
     if (!q->headers.empty()) q->headers += L"\r\n";
     q->headers += h.first + L": " + h.second;
   }
+  // EXPERIMENT: answered now, its body the stream the chunks feed
+  if (!env) return;
+  SiteStream *st = new (std::nothrow) SiteStream(vid, req);
+  if (!st) return;
+  ComPtr<ICoreWebView2WebResourceResponse> r;
+  HRESULT hr = env->CreateWebResourceResponse(st, q->status, reason(q->status), q->headers.c_str(), &r);
+  if (SUCCEEDED(hr)) hr = q->args->put_Response(r.Get());
+  vlog_stdout("SITESTREAM %.1f respond vid=%d req=%d tid=%lu status=%d hr=0x%08lx", site_ms(), vid, req, GetCurrentThreadId(),
+       q->status, (unsigned long)hr);
+  if (FAILED(hr)) {
+    st->Release();
+    return;
+  }
+  q->pipe = st;
+  if (q->deferral) q->deferral->Complete();
+  q->deferral.Reset();
+  vlog_stdout("SITESTREAM %.1f deferral-complete vid=%d req=%d", site_ms(), vid, req);
 }
 
 extern "C" void mb_host_view_site_chunk(int32_t vid, int32_t req, moonbit_bytes_t data) {
   Req *q = req_of(vid, req);
   if (!q || !q->headed) return;
   int32_t n = Moonbit_array_length(data);
+  if (q->pipe) {
+    q->pipe->push(data, (size_t)n);
+    return;
+  }
   q->data.insert(q->data.end(), data, data + n);
 }
 
@@ -4442,7 +4613,14 @@ extern "C" void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t
   Req *q = req_of(vid, req);
   if (!v || !q) return;
   v->reqs.erase(req);
-  finish(v, q, wstr(error));
+  if (q->pipe) {
+    std::wstring e = wstr(error);
+    q->pipe->finish(!e.empty(), e.empty() ? "end" : utf8(e.c_str()).c_str());
+    q->pipe->Release();
+    delete q;
+  } else {
+    finish(v, q, wstr(error));
+  }
   if (v->reqs.empty()) maybe_suspend(v);
 }
 
