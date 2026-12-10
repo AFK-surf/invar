@@ -57,6 +57,7 @@ struct GlassPaint {
   mut run_start : Int
   mut run_len : Int
   mut solid : Bool
+  mut edge_solid : Bool
   mut material : GlassMaterial
   mut contrast : Bool
   mut forced : Int
@@ -134,12 +135,14 @@ fn reset_glass() -> Unit {
   glass_paint.run_start = -1
   glass_paint.run_len = 0
   glass_paint.solid = false
+  glass_paint.edge_solid = false
   glass_paint.material = Liquid
   glass_paint.contrast = false
   // preserve explicit set_glass_solid() override across Tester::tree reset_globals()
   glass_paint.forced = glass_forced_said.v.untracked()
   signals::untracked(fn() { glass_light_angle_said.v.set(0.0) })
   signals::untracked(fn() { glass_material_said.v.set(Liquid) })
+  signals::untracked(fn() { glass_edge_blurs_said.set(false) })
   glass_paint.in_group = 0
   glass_paint.ink_r = 0.0
   glass_paint.ink_bare = false
@@ -156,6 +159,47 @@ pub fn set_glass_material(material : GlassMaterial) -> Unit {
 /// The window's glass material, followed (set_glass_material).
 pub fn glass_material() -> GlassMaterial {
   glass_material_said.v.get()
+}
+
+///|
+/// Whether progressive scroll edges (`Glass::frosted(progressive=true)`, `glass::liquid_scroll_edge_node`) stay
+/// blurred where only the window's material (Solid, or frost at its end) makes glass solid: a look drawn flat that
+/// keeps the system's soft scroll edge. Glass made solid by the app (set_glass_solid) or by the system (reduce
+/// transparency, the device slowed for its heat) keeps its scroll edges solid as well.
+pub fn set_glass_edge_blurs(on : Bool) -> Unit {
+  glass_edge_blurs_said.set(on)
+}
+
+///|
+/// Whether a progressive scroll edge is drawn solid in this frame, followed (Ctx::glass_solid, less what
+/// set_glass_edge_blurs keeps blurred): what lays out the band a solid edge needs reads it.
+pub fn glass_edge_solid() -> Bool {
+  g().glass_edge_solid()
+}
+
+///|
+/// Whether glass `gl` is drawn solid in the frame being painted: a progressive scroll edge as glass_edge_solid says
+/// (blurred on in a window drawn flat that keeps it), any other as Ctx::glass_solid.
+fn glass_drawn_solid(gl : Option[paint::Glass]) -> Bool {
+  match gl {
+    Some(g) if !g.liquid && g.progressive => glass_paint.edge_solid
+    _ => glass_paint.solid
+  }
+}
+
+///|
+fn Ctx::glass_edge_solid(self : Ctx) -> Bool {
+  ignore(self)
+  let f = glass_forced_said.v.get()
+  if f >= 0 {
+    f == 1
+  } else if glass_solid_said.now() {
+    true
+  } else if glass_material_said.v.get() == Solid || glass_frost_said.v.get() >= 0.995 {
+    !glass_edge_blurs_said.get()
+  } else {
+    false
+  }
 }
 
 ///|
@@ -222,6 +266,7 @@ fn Ctx::glass_frame(self : Ctx) -> Unit {
   glass_paint.material = glass_material_said.v.get()
   glass_paint.contrast = more_contrast()
   glass_paint.solid = self.glass_solid()
+  glass_paint.edge_solid = self.glass_edge_solid()
 }
 
 ///|
@@ -743,7 +788,7 @@ fn Ctx::paint_glass(self : Ctx, n : Node, gl : paint::Glass, alpha : Double) -> 
     }
     return
   }
-  if glass_paint.solid || gl.ground_only {
+  if glass_drawn_solid(Some(gl)) || gl.ground_only {
     if n.shadow > 0.0 {
       self.paint_shadow(n, alpha, false)
     }

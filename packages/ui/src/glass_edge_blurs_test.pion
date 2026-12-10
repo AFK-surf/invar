@@ -1,0 +1,67 @@
+import "paint"
+import "signals"
+import "view"
+
+///|
+/// The glass instances (kind 5 frosted, kind 6 liquid) a 400x300 tree with one progressive scroll edge and one plain
+/// frosted panel draws with the window as `set` makes it, as (progressive's, panel's).
+fn edge_blur_kinds(set : () -> Unit) -> (Int, Int) {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+        let _ = page.box(fn(edge : view::View) {
+          let _ = edge
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(400.0)))
+          .height(view::Live::Is(Some(60.0)))
+          .glass(view::Live::Is(Some(paint::Glass::frosted(blur=8.5, tint=0xFFFFFFF5L, solid=0xFFFFFFFFL, progressive=true))))
+        })
+        let _ = page.box(fn(panel : view::View) {
+          let _ = panel
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((100.0, 150.0)))
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .glass(view::Live::Is(Some(paint::Glass::frosted(blur=8.5, tint=0xFFFFFFF5L, solid=0xFFFFFFFFL))))
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  set()
+  t.draw()
+  let mut edge = 0
+  let mut panel = 0
+  for a in t.drawn_instances() {
+    if a.length() > 5 && (a[5] == 5.0 || a[5] == 6.0) {
+      if a[1] < 100.0 { edge += 1 } else { panel += 1 }
+    }
+  }
+  (edge, panel)
+}
+
+test "a window drawn solid keeps its progressive scroll edges blurred only where set_glass_edge_blurs says, and only for its material" {
+  // (the material alone: every glass solid, edges too)
+  let solid_only = edge_blur_kinds(fn() { set_glass_material(GlassMaterial::Solid) })
+  if solid_only != (0, 0) { panic("Solid material: glass drawn \{solid_only.0}, \{solid_only.1}") }
+  if !signals::untracked(fn() { glass_edge_solid() }) { panic("Solid material: edges not solid") }
+  // (kept: the edge blurred, the panel still solid)
+  let (edge, panel) = edge_blur_kinds(fn() {
+    set_glass_material(GlassMaterial::Solid)
+    set_glass_edge_blurs(true)
+  })
+  if !(edge > 0 && panel == 0) { panic("edge blurs kept: edge \{edge}, panel \{panel}") }
+  if signals::untracked(fn() { glass_edge_solid() }) { panic("edge blurs kept: edges solid") }
+  // (solid asked by the app (or the system) wins over it)
+  let forced = edge_blur_kinds(fn() {
+    set_glass_material(GlassMaterial::Solid)
+    set_glass_edge_blurs(true)
+    set_glass_solid(Some(true))
+  })
+  set_glass_solid(None)
+  set_glass_edge_blurs(false)
+  set_glass_material(GlassMaterial::Liquid)
+  if forced != (0, 0) { panic("forced solid: glass drawn \{forced.0}, \{forced.1}") }
+}
