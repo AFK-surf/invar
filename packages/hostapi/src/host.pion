@@ -1490,8 +1490,10 @@ pub fn frame_unpresented() -> Bool {
 /// events: an embedder handing a surface what it shows) is left unsaid till that window's next frame says it. Owed
 /// meanwhile: what the host holds of whether a field of that window takes keys may be out of date. A host that sends
 /// a key one way or the other by it (a Mac's, Windows') draws the frame owed before it handles a key come to that
-/// window, so the key meets the window as the app left it; said again as that frame's set_ime has told it. A host
-/// with one window, or whose keys do not go by it (Linux, the web, a phone's), does nothing: none by default.
+/// window, so the key meets the window as the app left it; said again as that frame's set_ime has told it. (On
+/// Windows that key has already passed the system's input method by, which takes a window's keys only once set_ime
+/// has said a field takes them: it comes as its own letter, once, and a composition begins with the key after it.)
+/// A host with one window, or whose keys do not go by it (Linux, the web, a phone's), does nothing: none by default.
 pub fn ime_owed(wid : Int, owed : Bool) -> Unit {
   current.v.ime_owed(wid, owed)
 }

@@ -125,6 +125,9 @@ typedef struct WinSlot {
   // the input method: a field taking it, its caret (x, y, w, h in points, from set_ime), what is composed, a key's
   // first half
   int ime_active;
+  // what the app's input method is to be told of this window waits for the window's next frame (window ops 12, 13:
+  // @hostapi.ime_owed): ime_active may be out of date till then (frame_before_key)
+  int ime_owed;
   int key_catching;
   // Physical VK -> exact framework key code dispatched to mb_cb.key on key-down (paired for MB_OUTSIDE_KEY_UP).
   struct {
@@ -1092,6 +1095,23 @@ static void paste_key(int mods) {
     win_emit_key(1000 + 'v', mods);
   } else {
     paste();
+  }
+}
+
+// A key meets the host as the app's last frame left it (a Mac's frameBeforeKey, mac_app.m). What a window was handed
+// from outside its own frames and events (an embedder giving a surface what it shows: a field given the focus) the
+// host learns with that window's next frame (ime_active: ui's sync_ime), so a key that came before it was sent on as
+// the app's own key and its WM_CHAR dropped (key_down, char_in). The app says when that is so (ime_owed), and only
+// then is the frame owed drawn before the key, as an embedded child's resize draws its own (WM_SIZE); a frame owed
+// for anything else is the next beat's as ever.
+static void frame_before_key(void) {
+  if (!ws->ime_owed || !ws->want_frame || !render_ready || building_for >= 0.0 || win_slot_away(ws)) return;
+  if (embed_mode && !mb_win_embed_tick_enter(&embed_sched)) return;
+  ws->last_begin = -1.0;
+  draw_frame();
+  if (embed_mode) {
+    mb_win_embed_tick_leave(&embed_sched);
+    embed_sync_timer(0);
   }
 }
 
@@ -2140,6 +2160,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
+      frame_before_key();
       if (!win_key_event_is_modifier(h, wp, lp)) {
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
         (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
@@ -2212,7 +2233,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
       }
       break;
-    case WM_CHAR: char_in((WCHAR)wp); return 0;
+    case WM_CHAR:
+      frame_before_key();
+      char_in((WCHAR)wp);
+      return 0;
     case WM_SETFOCUS:
       if (render_ready) mb_cb.key(0, mods_now());
       catch_keys_focus(1);
@@ -3579,6 +3603,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (whether what the frame under way presents is dropped, mb_host_present: built while its window is away)
     case 11:
       return !presenting;
+    // (window `wid`'s input method owed, 12, or said, 13: @hostapi.ime_owed, frame_before_key)
+    case 12:
+    case 13:
+      if (wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return 0;
+      win_slots[wid].ime_owed = op == 12;
+      return 1;
     default: return 0;
   }
 }

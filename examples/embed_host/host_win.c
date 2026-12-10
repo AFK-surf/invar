@@ -20,6 +20,8 @@ typedef void (*detach_fn)(int wid);
 typedef void *(*view_fn)(int wid);
 typedef int (*frames_fn)(int wid);
 typedef int (*has_str_fn)(int wid, const char *expected);
+typedef void (*focus_fn)(int wid, int on);
+typedef void (*poke_fn)(int wid);
 
 static int g_quit_seen = 0;
 
@@ -36,6 +38,16 @@ static void pump_ms(DWORD ms) {
       DispatchMessageW(&m);
     }
     Sleep(5);
+  }
+}
+
+// Each letter of `chars` typed into `child`: its key down, its character, its key up, sent; no message pumped between.
+static void type_keys(HWND child, const char *chars) {
+  for (int i = 0; chars[i]; i++) {
+    WPARAM vk = (WPARAM)(chars[i] - 'a' + 'A');
+    SendMessageW(child, WM_KEYDOWN, vk, 0);
+    SendMessageW(child, WM_CHAR, (WPARAM)chars[i], 0);
+    SendMessageW(child, WM_KEYUP, vk, 0);
   }
 }
 
@@ -67,7 +79,9 @@ int main(int argc, const char **argv) {
   frames_fn guest_btn_clicks = (frames_fn)GetProcAddress(lib, "guest_embed_btn_clicks");
   frames_fn guest_btn_cx = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_x");
   frames_fn guest_btn_cy = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_y");
-  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy) {
+  focus_fn guest_focus = (focus_fn)GetProcAddress(lib, "guest_embed_focus");
+  poke_fn guest_poke = (poke_fn)GetProcAddress(lib, "guest_embed_poke");
+  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
   }
@@ -189,6 +203,54 @@ int main(int argc, const char **argv) {
   if (GetCapture() == childB) {
     fprintf(stderr, "FAIL: Gate 6 M-up did not release capture after both buttons released\n");
     return 1;
+  }
+
+  // Gate 7: keys that come before the frame a surface's input method waits for (host.m's Gate 4d). A surface in a
+  // host window not shown yet is given the focus from outside its frames, the window is shown, and two keys are sent
+  // with no message pumped between: both MUST reach the field (the frame owed is drawn before the key is handled).
+  // The same with the window already shown. Then what the surface shows is changed from outside with nothing of the
+  // keyboard's in it: the keys that follow MUST draw no frame of their own.
+  {
+    HWND winC = CreateWindowExW(0, wc.lpszClassName, L"Host C", WS_OVERLAPPEDWINDOW, 800, 80, 320, 520, NULL, NULL,
+                                wc.hInstance, NULL);
+    int widC = winC ? guest_attach((void *)winC, "WinEarly", 0) : -1;
+    HWND childC = widC > 0 ? (HWND)guest_view(widC) : NULL;
+    if (!childC) {
+      fprintf(stderr, "FAIL: Gate 7 attach into a hidden host window failed (wid=%d)\n", widC);
+      return 1;
+    }
+    pump_ms(60);
+    guest_focus(widC, 1);
+    ShowWindow(winC, SW_SHOWNOACTIVATE);
+    type_keys(childC, "ab");
+    pump_ms(200);
+    if (!guest_has_ime(widC, "ab")) {
+      fprintf(stderr, "FAIL: Gate 7 keys typed as the window was shown, before its first frame, did not all reach the field (want \"ab\")\n");
+      return 1;
+    }
+    guest_focus(widC, 0);
+    pump_ms(200);
+    guest_focus(widC, 1);
+    type_keys(childC, "cd");
+    pump_ms(200);
+    if (!guest_has_ime(widC, "abcd")) {
+      fprintf(stderr, "FAIL: Gate 7 keys typed right after the field was given the focus from outside did not all reach it (want \"abcd\")\n");
+      return 1;
+    }
+    pump_ms(300);
+    guest_poke(widC);
+    int owedAt = guest_frames(widC);
+    type_keys(childC, "ef");
+    int drawnByKeys = guest_frames(widC) - owedAt;
+    pump_ms(200);
+    if (drawnByKeys != 0 || !guest_has_ime(widC, "abcdef")) {
+      fprintf(stderr, "FAIL: Gate 7 keys with nothing of the input method owed drew %d frame(s) of their own (want 0, and \"abcdef\" typed)\n",
+              drawnByKeys);
+      return 1;
+    }
+    guest_detach(widC);
+    DestroyWindow(winC);
+    pump_ms(60);
   }
 
   // 50 attach/detach cycles (including real NULL parent -> SetParent -> ShowWindow path).
