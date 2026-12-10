@@ -40,6 +40,13 @@ int main(void) {
   check(mb_win_ime_can_cancel_composition(h1, h0) == 0, "background window must not cancel focused window composition");
   check(mb_win_ime_can_cancel_composition(h0, NULL) == 0, "no window cancels HIMC when focus is NULL");
 
+  // The system caret is as tall as the caret's line in pixels (re-made when a taller field takes the input method),
+  // never of no height.
+  check(mb_win_ime_caret_px(197, 233) == 36, "caret as tall as a 36px line");
+  check(mb_win_ime_caret_px(204, 223) == 19, "caret as tall as a 19px line");
+  check(mb_win_ime_caret_px(10, 10) == 1, "a line of no height still has a 1px caret");
+  check(mb_win_ime_caret_px(10, 4) == 1, "an upside-down line still has a 1px caret");
+
   if (failures > 0) {
     fprintf(stderr, "win_ime_test: %d failure(s)\n", failures);
     return 1;
