@@ -1362,8 +1362,10 @@ pub fn clock_at_wall(ms : Double) -> Double {
 
 ///|
 /// What the pointer's event being delivered came from, where one machine has both: 1 a finger on the screen, 0 a
-/// mouse, a trackpad or a pen (Windows: a touch screen beside a mouse); -1 where the host does not say (its system's
-/// hand: Android's and iOS's fingers, a Mac's pointer).
+/// mouse, a trackpad or a pen (Windows: a touch screen beside a mouse, said by each event; a browser and Linux: 0,
+/// their fingers coming as touches, kinds 10-14); -1 where the host does not say (its system's hand: Android's and
+/// iOS's fingers, a Mac's pointer). A program that plays another system (@ui.set_platform) keeps that system's hand
+/// whatever this says.
 pub fn event_finger() -> Int {
   (current.v.event_finger)()
 }

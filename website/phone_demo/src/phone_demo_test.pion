@@ -183,3 +183,77 @@ test "phone_demo_settings_section_headers_share_one_inset" {
   t.dispose()
   lg::set_dark(None)
 }
+
+test "phone_demo_sliders_drag_by_the_thumb_under_a_finger" {
+  // Under a finger (iOS) a slider takes hold only on its thumb: a tap on its track leaves it, its thumb drags it.
+  lg::set_dark(Some(false))
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_app(root)
+    },
+    w=402.0,
+    h=874.0,
+    theme=lg::ui_theme,
+    platform=1,
+    pointing=ui::Pointing::Finger,
+    native=ui::Pointing::Finger,
+  )
+  t.run_shown(500.0)
+  // (the Brightness row's value as its label says it, e.g. "74%")
+  let shown = fn() -> String {
+    let mut s = ""
+    for d in t.drawn() {
+      if d.words.ends_with("%") && s == "" {
+        s = d.words
+      }
+    }
+    s
+  }
+  let r = match t.drawn_by_name("Brightness", role=view::Role::Slider) {
+    Some(d) => d
+    None => panic("phone_demo: missing Brightness slider")
+  }
+  let cy = r.y + r.h / 2.0
+  debug_assert(shown() == "74%", "the Brightness row starts at 74% (\{shown()})")
+  // (the glass the page shows at rest: its bars')
+  let glass0 = t.drawn_glass().length()
+  // 1. A tap on the track, far from the thumb: nothing moves, nothing lifts.
+  t.tap(r.x + r.w * 0.05, cy)
+  for _ in 0..<6 {
+    t.run_shown(16.6666666667)
+    debug_assert(t.drawn_glass().length() == glass0, "a finger's tap on the track must not lift the thumb")
+  }
+  t.run_shown(400.0)
+  debug_assert(shown() == "74%", "a finger's tap on the track must not move it (\{shown()})")
+  // 2. The thumb (its middle at 74%: a 38pt thumb, its middle 9.5pt in from either end at the ends) dragged 40pt left.
+  let x0 = r.x + 9.5 + (r.w - 19.0) * 0.74
+  t.press_at(x0, cy)
+  t.run_shown(200.0)
+  let mut x = x0
+  for _ in 0..<8 {
+    x = x - 5.0
+    t.move_to(x, cy)
+    t.run_shown(16.6666666667)
+  }
+  debug_assert(t.drawn_glass().length() > glass0, "a finger on its thumb must lift it")
+  t.release(x, cy)
+  t.run_shown(800.0)
+  // (40pt of a 323pt travel: about 12 of 100)
+  debug_assert(shown() == "62%", "a finger on its thumb must drag it 40pt (\{shown()})")
+  // 3. The Volume slider on the Controls tab: its thumb drags it too.
+  t.tap_by_name("Controls")
+  t.run_shown(800.0)
+  let rv = match t.drawn_by_name("Volume", role=view::Role::Slider) {
+    Some(d) => d
+    None => panic("phone_demo: missing Volume slider")
+  }
+  let vy = rv.y + rv.h / 2.0
+  let g1 = t.drawn_glass().length()
+  t.press_at(rv.x + 9.5 + (rv.w - 19.0) * 0.62, vy)
+  t.run_shown(200.0)
+  t.move_to(rv.x + 9.5 + (rv.w - 19.0) * 0.62 - 20.0, vy)
+  t.run_shown(100.0)
+  debug_assert(t.drawn_glass().length() > g1, "a finger on the Volume thumb must lift it")
+  t.release(rv.x + 9.5 + (rv.w - 19.0) * 0.62 - 20.0, vy)
+  t.run_shown(800.0)
+}

@@ -21,14 +21,14 @@ fn lg_box_fill_red(t : ui::Tester, r : view::Drawn, side : Double) -> Double {
   let mut found = -1.0
   for inst in t.drawn_instances() {
     if inst.length() > 15 &&
-      inst[5] == 0.0 &&
-      (inst[2] - side).abs() < 4.5 &&
-      (inst[3] - side).abs() < 4.5 &&
-      inst[0] >= r.x - 4.0 &&
-      inst[0] <= r.x + side + 6.0 &&
-      inst[1] >= r.y - 4.0 &&
-      inst[1] <= r.y + r.h + 4.0 &&
-      inst[11] > 0.5 {
+    inst[5] == 0.0 &&
+    (inst[2] - side).abs() < 4.5 &&
+    (inst[3] - side).abs() < 4.5 &&
+    inst[0] >= r.x - 4.0 &&
+    inst[0] <= r.x + side + 6.0 &&
+    inst[1] >= r.y - 4.0 &&
+    inst[1] <= r.y + r.h + 4.0 &&
+    inst[11] > 0.5 {
       found = inst[8]
       break
     }
@@ -180,24 +180,28 @@ test "lg_toggle_mouse_tap_lifts_lens_jelly_and_respects_finger_only_lens" {
   set_dark(None)
 }
 
-test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
+test "lg_slider_mouse_track_click_jumps_lifts_the_droplet_without_stretch_and_drags_on_like_macos" {
+  // macOS 27 NSSlider, clicked with the mouse on its track: the knob lifts into its glass droplet, glides to the click
+  // as it is (no stretch) and follows the pointer on while the button is held; clicked on the knob, it does not jump.
   set_dark(Some(false))
   ui::set_glass_solid(None)
   ui::set_reduced_motion(Some(false))
 
   let level = signals::signal(15.0)
   let t = lg_case(fn(p : view::View) -> Unit {
-    let _ = p.box(fn(slot : view::View) -> Unit {
-      slot.width(view::Live::Is(Some(260.0)))
-      let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Output" })
+    p.box(fn(slot : view::View) -> Unit {
+      slot.width(260.0)
+      liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Output" })
     })
   })
   let r = require_drawn(t, "Output", view::Role::Slider)
   let cy = r.y + r.h / 2.0
   debug_assert(t.drawn_glass().length() == 0, "resting lg slider must emit 0 glass")
+  let held_w = slider_thumb_w * slider_thumb_held_scale
 
+  // 1. A click on the track: the value jumps there at once, the droplet lifts and glides there unstretched.
   t.tap(r.x + r.w * 0.85, cy)
-  debug_assert(level.get() > 75.0, "desktop mouse track tap must update slider value")
+  debug_assert(level.get() > 75.0, "a mouse click on the track must jump the value there")
   let mut saw_lens = false
   let mut peak_w = 0.0
   let mut i = 0
@@ -212,12 +216,37 @@ test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
     }
     i += 1
   }
-  debug_assert(saw_lens, "desktop mouse track tap on lg slider must lift clear droplet_role=1 lens")
-  debug_assert(peak_w > 58.5, "lg slider track tap launch jelly must stretch past 58pt via soft cap")
+  debug_assert(saw_lens, "a mouse click on the track must lift the clear droplet_role=1 lens, as macOS 27's knob")
+  debug_assert(peak_w <= held_w + 0.5, "the droplet glides to a click unstretched, as macOS 27's (\{peak_w} vs \{held_w})")
   t.run_for(ui::move_most_ms - 200.0)
-  debug_assert(t.drawn_glass().length() == 0, "lg slider track tap must settle back to 0 glass within move_most_ms")
+  debug_assert(t.drawn_glass().length() == 0, "lg slider track click must settle back to 0 glass within move_most_ms")
   t.assert_idle()
-  assert_apple_ui(t, label="lg_slider_mouse_tap_settled")
+  assert_apple_ui(t, label="lg_slider_mouse_click_settled")
+
+  // 2. Pressed on the track and dragged: it jumps to the press and follows the pointer on.
+  t.press_at(r.x + r.w * 0.3, cy)
+  t.run_for(200.0)
+  debug_assert((level.get() - 30.0).abs() < 3.0, "a mouse press on the track must jump to it (\{level.get()})")
+  let mut x = r.x + r.w * 0.3
+  for _ in 0..<10 {
+    x = x + r.w * 0.03
+    t.move_to(x, cy)
+    t.run_for(16.6666666667)
+  }
+  debug_assert((level.get() - 60.0).abs() < 3.0, "after jumping, the pointer drags it on (\{level.get()})")
+  t.release(x, cy)
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+
+  // 3. Pressed on the knob, just inside its edge: no jump.
+  let before = level.get()
+  let tx = r.x + slider_thumb_x_for(r.w, slider_thumb_w, before / 100.0, false)
+  t.press_at(tx + 2.0, cy)
+  t.run_for(200.0)
+  debug_assert((level.get() - before).abs() < 0.01, "a mouse press on the knob must not jump (\{level.get()} vs \{before})")
+  t.release(tx + 2.0, cy)
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
 
   // Mid-flight reverse track tap settles cleanly within move_most_ms
   t.tap(r.x + r.w * 0.15, cy)
@@ -240,9 +269,9 @@ test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
   // finger_only_lens=true suppresses mouse track tap lens while still updating value
   let level2 = signals::signal(15.0)
   let t2 = lg_case(fn(p : view::View) -> Unit {
-    let _ = p.box(fn(slot : view::View) -> Unit {
-      slot.width(view::Live::Is(Some(260.0)))
-      let _ = liquid_slider_node(
+    p.box(fn(slot : view::View) -> Unit {
+      slot.width(260.0)
+      liquid_slider_node(
         slot,
         fn() { level2.get() },
         fn(v : Double) -> Unit { level2.set(v) },
@@ -511,6 +540,293 @@ test "lg_tap_lens_120fps_width_trajectory_c1_smooth" {
   t3.assert_idle()
   t3.dispose()
 
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_finger_takes_hold_only_on_its_thumb_like_ios" {
+  // iOS 27 UISlider under a finger (measured on the iPhone 18 Pro simulator): a touch on its track does nothing, held
+  // and slid along it does nothing, slid from it onto the thumb does nothing; the thumb takes hold within 4pt either
+  // side of it and the slider's 31pt height, and once held it follows the finger wherever it goes.
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Brightness" }, drag=dd)
+      })
+    },
+    finger=true,
+  )
+  t.run_for(springs_out)
+  let r = require_drawn(t, "Brightness", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  // (the thumb's middle at the value 50)
+  let cx = r.x + slider_thumb_x_for(r.w, slider_thumb_w, 0.5, false) + slider_thumb_w / 2.0
+  let reset = fn() {
+    level.set(50.0)
+    t.run_for(springs_out)
+  }
+  // (nothing a touch does shows: no lens, the value as it was, nobody holding it)
+  let untouched = fn(what : String) {
+    debug_assert(level.get() == 50.0, "\{what}: the value must not move (\{level.get()})")
+    debug_assert(t.drawn_glass().length() == 0 && !dd.pressing(), "\{what}: the thumb must not lift")
+  }
+  // 1. A tap on the track, either side of the thumb.
+  for frac in [0.9, 0.1, 0.75] {
+    t.tap(r.x + r.w * frac, cy)
+    for _ in 0..<6 {
+      t.run_for(16.6666666667)
+      untouched("tap on the track at \{frac}")
+    }
+  }
+  // 2. Held on the track, then slid along it (and across the thumb).
+  let froms = [110.0, -110.0, -60.0, 110.0]
+  let bys = [-60.0, 60.0, 100.0, -165.0]
+  for k in 0..<4 {
+    let from = froms[k]
+    let by = bys[k]
+    t.press_at(cx + from, cy)
+    t.run_for(300.0)
+    let mut x = cx + from
+    for _ in 0..<10 {
+      x = x + by / 10.0
+      t.move_to(x, cy)
+      t.run_for(16.6666666667)
+      untouched("held on the track at \{from} and slid by \{by}")
+    }
+    t.release(x, cy)
+    t.run_for(springs_out)
+    untouched("let go after sliding along the track from \{from}")
+  }
+  // 3. Its reach: within 4pt either side of the thumb and 15.5pt up or down of its middle it takes hold.
+  let holds = fn(dx : Double, dy : Double) -> Bool {
+    reset()
+    t.press_at(cx + dx, cy + dy)
+    t.run_for(300.0)
+    // (held or not, going down beside the thumb moves nothing: a held thumb holds where it is)
+    debug_assert(level.get() == 50.0, "a finger going down \{dx}, \{dy}pt from the thumb's middle must not move it (\{level.get()})")
+    let dir = if dx < 0.0 { -1.0 } else { 1.0 }
+    let mut x = cx + dx
+    for _ in 0..<10 {
+      x = x + dir * 4.0
+      t.move_to(x, cy + dy)
+      t.run_for(16.6666666667)
+    }
+    let moved = level.get() != 50.0
+    t.release(x, cy + dy)
+    t.run_for(springs_out)
+    moved
+  }
+  for dx in [0.0, 15.0, 22.0, -15.0, -22.0] {
+    debug_assert(holds(dx, 0.0), "a finger \{dx}pt from the thumb's middle must take hold")
+  }
+  for dx in [24.0, 26.0, 34.0, -24.0, -26.0, -34.0] {
+    debug_assert(!holds(dx, 0.0), "a finger \{dx}pt from the thumb's middle must not take hold")
+  }
+  for dy in [-15.0, 15.0, -12.0, 12.0] {
+    debug_assert(holds(0.0, dy), "a finger \{dy}pt above or below the thumb's middle must take hold")
+  }
+  for dy in [-16.0, 16.0] {
+    debug_assert(!holds(0.0, dy), "a finger \{dy}pt above or below the thumb's middle must not take hold")
+  }
+  // 4. Once held it follows the finger, moved far off it upwards too.
+  reset()
+  t.press_at(cx, cy)
+  t.run_for(300.0)
+  t.move_to(cx + 10.0, cy - 40.0)
+  t.run_for(16.6666666667)
+  t.move_to(cx + 50.0, cy - 80.0)
+  t.run_for(100.0)
+  debug_assert(level.get() > 60.0 && dd.pressing(), "a held thumb follows the finger moved off it (\{level.get()})")
+  t.release(cx + 50.0, cy - 80.0)
+  t.run_for(springs_out)
+  t.assert_idle()
+  assert_apple_ui(t, label="lg_slider_finger_settled")
+  t.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_finger_off_the_thumb_leaves_the_press_to_the_list_and_the_focus_where_it_was" {
+  // A finger going down on a Slider's track off its thumb is not the slider's: in a list it scrolls the list, as on iOS
+  // 27, and it does not take the focus.
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.height(520.0)
+      ui::scroll_box(p, fn(col : view::View) -> Unit {
+        col.gap(16.0)
+        col.box(fn(top : view::View) -> Unit {
+          top.width(200.0).height(40.0).words("Top")
+        })
+        col.box(fn(slot : view::View) -> Unit {
+          slot.width(274.0)
+          liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "In a list" })
+        })
+        col.box(fn(filler : view::View) -> Unit {
+          filler.width(200.0).height(2000.0)
+        })
+      }) |> ignore
+    },
+    finger=true,
+  )
+  t.run_for(springs_out)
+  // (where the list's first row, the words "Top", is drawn)
+  let top_y = fn() -> Double {
+    let mut y = -1.0
+    for d in t.drawn() {
+      if d.words == "Top" {
+        y = d.y
+      }
+    }
+    y
+  }
+  let top0 = top_y()
+  let r = require_drawn(t, "In a list", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  // 1. Down on the track near its right end (the thumb is at the middle), then up the page: the list scrolls.
+  let x = r.x + r.w * 0.95
+  t.press_at(x, cy)
+  t.run_for(16.6666666667)
+  let mut y = cy
+  for _ in 0..<12 {
+    y = y - 12.0
+    t.move_to(x, y)
+    t.run_for(16.6666666667)
+  }
+  t.release(x, y)
+  t.run_for(springs_out)
+  let top1 = top_y()
+  debug_assert(top1 < top0 - 60.0, "a finger going up from a slider's track must scroll its list (Top \{top0} -> \{top1})")
+  debug_assert(level.get() == 50.0, "scrolling over a slider's track must not move it (\{level.get()})")
+  t.dispose()
+  // 2. Focus: a slider held by its thumb takes it; a tap on another's track off its thumb does not take it.
+  let a = signals::signal(50.0)
+  let b = signals::signal(50.0)
+  let t2 = lg_case(
+    fn(p : view::View) -> Unit {
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { a.get() }, fn(v : Double) -> Unit { a.set(v) }, fn() { "Slider A" })
+      })
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { b.get() }, fn(v : Double) -> Unit { b.set(v) }, fn() { "Slider B" })
+      })
+    },
+    finger=true,
+  )
+  t2.run_for(springs_out)
+  let ra = require_drawn(t2, "Slider A", view::Role::Slider)
+  let rb = require_drawn(t2, "Slider B", view::Role::Slider)
+  let ax = ra.x + slider_thumb_x_for(ra.w, slider_thumb_w, 0.5, false) + slider_thumb_w / 2.0
+  t2.tap(ax, ra.y + ra.h / 2.0)
+  t2.run_for(springs_out)
+  let focused = fn() -> String {
+    match t2.focused() {
+      Some(n) => n.label
+      None => ""
+    }
+  }
+  debug_assert(focused() == "Slider A", "a finger on Slider A's thumb takes the focus (\{focused()})")
+  t2.tap(rb.x + rb.w * 0.95, rb.y + rb.h / 2.0)
+  t2.run_for(springs_out)
+  // (the tap is the page's, as one on its empty ground: B never takes the focus)
+  debug_assert(focused() != "Slider B", "a finger's tap on Slider B's track off its thumb must not focus B (\{focused()})")
+  debug_assert(b.get() == 50.0, "and must not move Slider B (\{b.get()})")
+  t2.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_answers_each_press_by_the_hand_the_host_says_it_came_from" {
+  // On a machine with a touch screen and a mouse (a browser, Linux, Windows) the host says what each pointer's event came
+  // from: after a finger, a mouse's click on the track jumps there and drags on (macOS 27); after a mouse, a finger's on
+  // the track does nothing (iOS 27).
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Either hand" })
+      })
+    },
+  )
+  t.run_for(springs_out)
+  let r = require_drawn(t, "Either hand", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  // 1. A finger on the track: nothing.
+  t.host_says_finger(Some(true))
+  t.tap(r.x + r.w * 0.1, cy)
+  t.run_for(springs_out)
+  debug_assert(ui::pointing() == ui::Pointing::Finger, "the host said a finger")
+  debug_assert(level.get() == 50.0, "a finger's tap on the track must not move it (\{level.get()})")
+  // 2. Then the mouse on the track: it jumps there and drags on.
+  t.host_says_finger(Some(false))
+  t.press_at(r.x + r.w * 0.85, cy)
+  t.run_for(200.0)
+  debug_assert(ui::pointing() == ui::Pointing::Mouse, "the host said a mouse")
+  debug_assert(level.get() > 75.0, "after a finger, a mouse's press on the track must jump there (\{level.get()})")
+  let mut x = r.x + r.w * 0.85
+  for _ in 0..<10 {
+    x = x - r.w * 0.03
+    t.move_to(x, cy)
+    t.run_for(16.6666666667)
+  }
+  debug_assert(level.get() < 65.0, "and drag on (\{level.get()})")
+  t.release(x, cy)
+  t.run_for(springs_out)
+  // 3. Then a finger on the track again: nothing.
+  let before = level.get()
+  t.host_says_finger(Some(true))
+  t.tap(r.x + r.w * 0.95, cy)
+  t.run_for(springs_out)
+  debug_assert(level.get() == before, "after a mouse, a finger's tap on the track must not move it (\{level.get()} vs \{before})")
+  t.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_in_a_program_playing_a_phone_keeps_a_finger_whatever_the_host_says" {
+  // Who says the hand, first to last: the program (set_pointing), the system it plays (set_platform), its host's events.
+  // A program playing iOS on a machine whose host says every pointer's event is a mouse's keeps a finger: a click on the
+  // slider's track does nothing, until the program itself says a mouse.
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(slot : view::View) -> Unit {
+      slot.width(274.0)
+      liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Played" })
+    })
+  })
+  ui::set_platform(Some(1))
+  t.host_says_finger(Some(false))
+  t.run_for(springs_out)
+  let r = require_drawn(t, "Played", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  debug_assert(ui::pointing() == ui::Pointing::Finger, "a program playing iOS has a finger before any event")
+  t.tap(r.x + r.w * 0.9, cy)
+  t.run_for(springs_out)
+  debug_assert(ui::pointing() == ui::Pointing::Finger, "the host's mouse does not take a program playing iOS off its finger")
+  debug_assert(level.get() == 50.0, "so a click on the track does nothing (\{level.get()})")
+  // The program says a mouse itself: the track answers as macOS's.
+  ui::set_pointing(Some(ui::Pointing::Mouse))
+  t.tap(r.x + r.w * 0.9, cy)
+  t.run_for(springs_out)
+  debug_assert(ui::pointing() == ui::Pointing::Mouse, "set_pointing says the hand over the system played")
+  debug_assert(level.get() > 80.0, "a mouse's click on the track jumps there (\{level.get()})")
+  ui::set_pointing(None)
+  ui::set_platform(None)
+  t.dispose()
   ui::set_reduced_motion(None)
   set_dark(None)
 }

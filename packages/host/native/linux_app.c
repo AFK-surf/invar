@@ -1048,6 +1048,8 @@ static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointe
   // a pointer the system made of a touch: the touch is had already
   int pointer = t == GDK_BUTTON_PRESS || t == GDK_BUTTON_RELEASE || t == GDK_MOTION_NOTIFY;
   if (pointer && gdk_event_get_pointer_emulated(ev)) return TRUE;
+  // (and its leaving: told, it would say the hand is a mouse, event_finger; let on to GTK as a leave always is)
+  if (t == GDK_LEAVE_NOTIFY && gdk_event_get_pointer_emulated(ev)) return FALSE;
   double x = 0, y = 0;
   switch (t) {
     case GDK_BUTTON_PRESS: {
@@ -2097,8 +2099,10 @@ int32_t mb_host_utc_offset_min(double at_ms) {
 
 double mb_host_event_time(void) { return -1; }
 
-// What a pointer's event came from (@hostapi.event_finger): not said (GTK hands touches as the pointer's here).
-int32_t mb_host_event_finger(void) { return -1; }
+// What a pointer's event came from (@hostapi.event_finger): a touch screen's fingers come as touches (kinds 10-14,
+// on_event_here), the pointer GTK makes of a touch dropped there, so every pointer's event is a mouse's, a
+// touchpad's or a pen's.
+int32_t mb_host_event_finger(void) { return 0; }
 
 // (how late the frame before reached the screen: not told here)
 double mb_host_frame_late(void) { return 0; }

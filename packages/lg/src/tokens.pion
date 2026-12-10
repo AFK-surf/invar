@@ -247,6 +247,11 @@ pub let thumb_held_scale : Double = 1.60
 pub let slider_track_h : Double = 6.0
 pub let slider_thumb_w : Double = 38.0
 pub let slider_thumb_h : Double = 24.0
+/// How far either side of the Slider's thumb a finger still takes hold of it, and half the height it takes hold in
+/// (iOS 27 UISlider, measured: 23pt from the middle of its 38pt thumb holds, 25pt does not; 15pt above or below its
+/// middle holds, 16pt does not). A finger elsewhere on the track does nothing.
+pub let slider_touch_reach : Double = 4.0
+pub let slider_touch_half_h : Double = 15.5
 /// Resting Slider thumb drop shadow (blur sigma, y offset, black alpha), fitted to iOS 27 UISlider.
 pub let slider_thumb_shadow_blur : Double = 5.2
 pub let slider_thumb_shadow_dy : Double = 1.0

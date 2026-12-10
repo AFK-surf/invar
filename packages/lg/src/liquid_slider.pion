@@ -30,23 +30,10 @@ fn slider_travel_at(w : Double, half : Double, progress : Double) -> Double {
 /// Magnetic lean fraction toward the finger while dragging between discrete stops.
 let slider_stops_lean : Double = 0.25
 
-/// Launch a span-proportional C1-safe horizontal jelly impulse for slider track taps from rest.
-fn lg_launch_slider_track_jelly(dd : DampedDrag, prev_target : Double, to : Double, span : Double) -> Unit {
-  if span <= 0.0 || ui::reduced_motion() {
-    return
-  }
-  let delta_frac = (to - prev_target) / span
-  if delta_frac.abs() > 0.05 {
-    let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
-    let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
-    dd.launch_jelly(dir * 48.0 * mag)
-  }
-}
-
 /// A slider of `least`..`most`. The thumb follows the hand itself, by how far the hand has gone since it took hold
 /// (so past an end and back it meets the hand again where it left), whatever the caller does with what it is told.
 /// `change` hears the value as it goes (each `step` it reaches, `step` 0: every move); `committed` hears it once the hand
-/// lets go, or at once for a tap on the track or a key's step: what must not happen on every move (a device written to)
+/// lets go, or at once for a pointer's click on the track or a key's step: what must not happen on every move (a device written to)
 /// goes there. While held, a `value` coming back from the caller does not move the thumb.
 /// Supports discrete `stops`, adaptive `thumb_label`, and floating `value_bubble` while pressed.
 pub fn liquid_slider_node(
@@ -196,27 +183,48 @@ pub fn liquid_slider_node(
       committed(s)
     }
   }
+  // (the thumb's width on a track `w` wide: a labelled thumb grows to its label)
+  let thumb_w_on = fn(w : Double) -> Double {
+    match thumb_label {
+      Some(lbl_fn) =>
+      dmin(w, dmax(thumb_w_px, ui::measure_text_width(lbl_fn(signals::untracked(value)), ctrl_type_label, weight=weight_medium) + 20.0))
+      None => thumb_w_px
+    }
+  }
+  // (where the thumb is at the value `v`, from its left, on a track `w` wide)
+  let thumb_x_on = fn(w : Double, v : Double) -> Double {
+    slider_thumb_x_for(w, thumb_w_on(w), if span <= 0.0 { 0.0 } else { (v - least) / span }, has_label)
+  }
+  // A finger takes hold only on the thumb, as iOS 27's UISlider: within `slider_touch_reach` either side of it and the
+  // slider's own 31pt height (or the thumb's, if taller). Anywhere else under a finger the slider takes nothing, so the
+  // press goes to what holds it (a list scrolls) and nothing takes the focus; sliding it onto the thumb later does not
+  // take hold either. The pointer takes hold anywhere along it, as macOS 27's NSSlider: off the thumb it jumps there and
+  // drags on. (x0, y0, x1, y1) in the slider's own terms, `w` by `h`, the thumb at `v`.
+  let finger_reach = fn(w : Double, h : Double, v : Double) -> (Double, Double, Double, Double) {
+    let tx = thumb_x_on(w, v)
+    let half = dmax(thumb_h_px / 2.0, slider_touch_half_h)
+    (tx - slider_touch_reach, h / 2.0 - half, tx + thumb_w_on(w) + slider_touch_reach, h / 2.0 + half)
+  }
   let hand = fn(d : view::Drag) -> Unit {
     if disabled() || d.w <= 0.0 {
       return
     }
     match d.kind {
       Down => {
-        let cur_tw = match thumb_label {
-          Some(lbl_fn) =>
-          dmin(
-            d.w,
-            dmax(
-              thumb_w_px,
-              ui::measure_text_width(lbl_fn(signals::untracked(value)), ctrl_type_label, weight=weight_medium) + 20.0,
-            ),
-          )
-          None => thumb_w_px
-        }
+        let cur_tw = thumb_w_on(d.w)
         let prev_target = dd.target()
-        let tx = slider_thumb_x_for(d.w, cur_tw, (prev_target - least) / span, has_label)
-        let hit_thumb = d.x >= tx && d.x <= tx + cur_tw
-        let was_lifted = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
+        let tx = thumb_x_on(d.w, prev_target)
+        // (a finger off the thumb's reach never gets here, View::takes below; one inside it holds the thumb as it is,
+        // its value not moved by where in the reach it went down)
+        let finger = ui::pointing() == ui::Pointing::Finger
+        if finger {
+          let (x0, y0, x1, y1) = finger_reach(d.w, d.h, prev_target)
+          if d.x < x0 || d.x > x1 || d.y < y0 || d.y > y1 {
+            on_thumb.v = false
+            return
+          }
+        }
+        let hit_thumb = finger || (d.x >= tx && d.x <= tx + cur_tw)
         on_thumb.v = true
         last_x.v = d.wx
         told.v = if has_stops { value_of_stop(stop_index_of(signals::untracked(value))) } else { snapped(prev_target) }
@@ -236,20 +244,14 @@ pub fn liquid_slider_node(
               dd.slide_to(leaned)
             } else {
               dd.update_value(leaned)
-              if !was_lifted {
-                lg_launch_slider_track_jelly(dd, prev_target, leaned, span)
-              }
             }
             let sn = value_of_stop(nearest)
             told.v = sn
             change(sn)
           }
         } else if !hit_thumb {
-          let to = clamp(least + span * (d.x / d.w), least, most)
-          follow(to)
-          if !no_lens_now() && !was_lifted {
-            lg_launch_slider_track_jelly(dd, prev_target, to, span)
-          }
+          // (the lifted droplet glides there as it is, no stretch: macOS 27's)
+          follow(clamp(least + span * (d.x / d.w), least, most))
         }
         start_x.v = d.wx
         start_v.v = dd.target()
@@ -330,6 +332,15 @@ pub fn liquid_slider_node(
       if hit_out > 0.0 {
         let _ = s.margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
       }
+      // (what of it a press is taken in: under a finger the thumb's reach alone, the rest passed to what holds it; under
+      // the pointer all of it)
+      s.takes(fn(w : Double, h : Double, _at : Double) -> Array[(Double, Double, Double, Double)] {
+        if ui::pointing() == ui::Pointing::Finger {
+          if disabled() { [] } else { [finger_reach(w, h, dd.target())] }
+        } else {
+          [(0.0, 0.0, w, h)]
+        }
+      })
       s.reacts(at_start=false, value, fn(v : Double) -> Unit { if !on_thumb.v && dd.target() != v { dd.update_value(v) } })
       let _ = s.box(fn(visual : view::View) -> Unit {
         visual.width_share(view::Live::Is(1.0)).height(view::Live::Is(Some(thumb_h_px)))

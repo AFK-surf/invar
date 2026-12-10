@@ -1066,7 +1066,9 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
-            sh website/run_e2e.sh "$PIONC"
+            # (its browser step drives the web check's lg_web.wasm, waited for, not a second build of its own)
+            INVAR_E2E_LG_WEB_WASM="$CI_JSON_DIR/lg_web.wasm" INVAR_E2E_WAIT_FILE="$CI_JSON_DIR/web_check.ready" \
+              sh website/run_e2e.sh "$PIONC"
           ) > "${{ runner.temp }}/ci-logs/site-e2e.log" 2>&1 &
           PID_SITE_E2E=$!; track_pid "$PID_SITE_E2E"
 

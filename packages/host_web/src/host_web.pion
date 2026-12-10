@@ -520,7 +520,18 @@ pub fn web_host() -> hostapi::Host {
   h.platform = fn() -> Int { 4 }
   h.keys_platform = fn() -> Int { mb_web_keys_platform() }
   h.native_pointing = fn() -> Int { mb_web_native_pointing() }
-  h.pointing = fn() -> Int { mb_web_native_pointing() }
+  // (the hand before any event says, as @hostapi.pointing has it: 1 a finger, 0 a mouse, -1 not said; the browser's
+  // `pointer` media query answers 1 coarse, 2 fine, 0 neither)
+  h.pointing = fn() -> Int {
+    match mb_web_native_pointing() {
+      1 => 1
+      2 => 0
+      _ => -1
+    }
+  }
+  // (what a pointer's event came from: a browser hands a touch screen's fingers as kinds 10-14 (host.js, by
+  // pointerType), so every event that asks, kinds 0-3 and the rest of the pointer's, is a mouse's or a pen's)
+  h.event_finger = fn() -> Int { 0 }
   h.keyboard = fn() -> Int { -1 }
   h.rows_on_pixels = fn() -> Bool { false }
   h.wheel_kept = fn(kept : Bool) -> Unit { mb_web_wheel_kept(if kept { 1 } else { 0 }) }
