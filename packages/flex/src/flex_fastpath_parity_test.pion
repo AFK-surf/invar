@@ -168,21 +168,21 @@ test "flex_fastpath: packed Pool.flags Align bits preserve all alignments, Stret
   c_stretch.style.grow = 2.0
   c_stretch.style.set_basis(Dim::Pt(20.0))
   c_stretch.style.set_max_height(Dim::Pt(50.0))
-  c_stretch.style.set_stretch_past_max(true)
+  c_stretch.style.stretch_past_max = true
 
   let c_base = Node::new()
   c_base.style.align_self = Align::Baseline
-  c_base.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  c_base.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_told_base.v = 28.0
     (30.0, 40.0)
-  }))
+  })
 
   let c_flc = Node::new()
   c_flc.style.align_self = Align::FirstLineCenter
-  c_flc.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  c_flc.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_told_mid.v = 10.0
     (30.0, 20.0)
-  }))
+  })
 
   row.add(c_clamp)
   row.add(c_end)
@@ -296,12 +296,12 @@ test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutati
   top.style.set_height(Dim::Pt(20.0))
 
   let mid = Node::new()
-  mid.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  mid.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     let cm = mid.style.come_mut()
     cm.come_k = 0.5
     cm.come_fill = true
     (100.0, 40.0)
-  }))
+  })
 
   let bot = Node::new()
   bot.style.set_height(Dim::Pt(20.0))
@@ -354,7 +354,7 @@ test "flex_fastpath: empty-leaf bounded min/max preserves bit-exact (c - p) + p 
   let expected_ch = 242.46 - 47.051 + 47.051
   compute(root, round=false)
   f95_check(
-    child.cache_used() == 8 && child.cache[7].to_bits() == expected_ch.to_bits(),
+    child.cache_used == 8 && child.cache[7].to_bits() == expected_ch.to_bits(),
     "empty-leaf fast path cache[7] must match size_with_box bit-for-bit (got=\{child.cache[7]}, expected=\{expected_ch})",
   )
 }

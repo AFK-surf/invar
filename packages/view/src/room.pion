@@ -49,8 +49,8 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       signals::capture_reactive_context(),
     )
     let held = x.box(loc=loc, fn(_) { })
-    n.flex.set_room(true)
-    n.flex.set_measure(Some(fn(w, wm, h, hm) {
+    n.flex.room = true
+    n.flex.measure = Some(fn(w, wm, h, hm) {
       if wm is .Undefined || !held.alive() {
         return (0.0, 0.0)
       }
@@ -94,7 +94,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         room.measure(w)
       })
       (if changed { 1.0 } else { 0.0 }, 0.0)
-    }))
+    })
     tree.soft_min_applied(x.at)
   })
 }
@@ -353,9 +353,9 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
     let mut i = at
     while i != self.rooming {
       let n = self.nodes[i]
-      n.flex.set_dirty(true)
+      n.flex.dirty = true
       n.flex.cache_gen = -1
-      n.flex.set_pre_gen(-1)
+      n.flex.pre_gen = -1
       i = n.parent
     }
     self.ox_invalidate()

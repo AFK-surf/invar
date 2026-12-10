@@ -49,7 +49,7 @@ test "reused parent coming back skips independently leaving children" {
   t.tell_leaving(owner.at)
   t.left_at_set(t.nodes[b.at], 0.0)
   t.tell_back_reused(owner.at)
-  debug_assert(calls == [1] && !t.nodes[a.at].bit(node_leave_told) && t.nodes[b.at].bit(node_leave_told), "nested leaving state changed")
+  debug_assert(calls == [1] && !t.nodes[a.at].leave_told && t.nodes[b.at].leave_told, "nested leaving state changed")
   t.left_at_set(t.nodes[b.at], -1.0)
   t.tell_back(owner.at)
   debug_assert(calls == [1, 2], "independent child must still come back once")

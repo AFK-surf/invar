@@ -196,7 +196,7 @@ fn Tree::order_node_said(self : Tree, at : Int, gens : Array[Int]) -> String {
   let n = self.nodes[at]
   let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen })
   let g = if at < gens.length() { gens[at].to_string() } else { "none" }
-  "slot \{n.slot}, live \{n.live}, held by \{n.parent}, left out \{n.bit(node_out)}, leaving \{n.left_at >= 0.0}, held from the root \{self.held_from_root(at)}, made at \{made}\{if part != "" { " in " + part } else { "" }}, its making \{n.gen} (the order's \{g})"
+  "slot \{n.slot}, live \{n.live}, held by \{n.parent}, left out \{n.out}, leaving \{n.left_at >= 0.0}, held from the root \{self.held_from_root(at)}, made at \{made}\{if part != "" { " in " + part } else { "" }}, its making \{n.gen} (the order's \{g})"
 }
 
 ///|
@@ -205,7 +205,7 @@ fn Tree::order_node_said(self : Tree, at : Int, gens : Array[Int]) -> String {
 fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    guard n.live && !n.slot && !n.bit(node_boxes_due) else { continue }
+    guard n.live && !n.slot && !n.boxes_due else { continue }
     let whole : Array[flex::Node] = []
     for k in n.kids() {
       self.boxes(k, whole)
@@ -247,8 +247,8 @@ fn Tree::input_why(self : Tree, at : Int) -> String {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.left_at >= 0.0 || n.bit(node_inert) || n.bit(node_out) || n.input.bones != 0L {
-      return "node \{i} holding it (leaving \{n.left_at >= 0.0}, said to take none \{n.bit(node_inert)}, left out \{n.bit(node_out)}, in its bones \{n.input.bones != 0L})"
+    if n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L {
+      return "node \{i} holding it (leaving \{n.left_at >= 0.0}, said to take none \{n.inert}, left out \{n.out}, in its bones \{n.input.bones != 0L})"
     }
     i = n.parent
   }

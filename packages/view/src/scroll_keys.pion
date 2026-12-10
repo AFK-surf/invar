@@ -76,7 +76,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
       n.input.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.bit(input_top_row) ||
-      (n.bit(node_hosted) && signals::untracked(fn() { (self.by_host.old_there)(cid, px, py) })) {
+      (n.hosted && signals::untracked(fn() { (self.by_host.old_there)(cid, px, py) })) {
         found.v = Some(cid.at)
       }
     }

@@ -82,7 +82,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
       if n.input.hold_only is Some(_) || self.pressless_own_at(cid.at) {
         return false
       }
-      if n.bit(node_hosted) ||
+      if n.hosted ||
       self.node_draws_at(node_at) ||
       n.input.on_press is Some(_) ||
       n.input.on_drag is Some(_) ||

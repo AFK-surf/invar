@@ -526,7 +526,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
   let root = nodes[at]
   guard root.live && root.gen == id.gen else { return false }
   let node_has = fn(n : Node) -> Bool {
-    if !n.live || n.bit(node_out) {
+    if !n.live || n.out {
       return false
     }
     let ext = n.look.extra_part
@@ -556,7 +556,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
       if node_has(n) {
         return true
       }
-      if n.live && !n.bit(node_out) {
+      if n.live && !n.out {
         for k in n.kids() {
           stack.push(k)
         }
@@ -1153,7 +1153,7 @@ pub fn Tree::bones_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::press_or_drag_of(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  if n.bit(node_hosted) || (n.input.bit(input_points) && n.input.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
+  if n.hosted || (n.input.bit(input_points) && n.input.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
     return false
   }
   n.input.on_press.is_some() || (n.input.on_drag.is_some() && n.input.claims.is_none()) || n.input.hold_only.is_some()
@@ -1166,12 +1166,12 @@ pub fn Tree::steps_do(self : Tree, id : NodeId) -> Bool {
 
 fn Tree::first_focusable_walk(self : Tree, at : Int, takes : Option[(Said) -> Bool]) -> Option[NodeId] {
   let n = self.nodes[at]
-  if !n.live || n.left_at >= 0.0 || n.bit(node_inert) || n.bit(node_out) || n.input.bit(input_behind) || n.input.bones != 0L {
+  if !n.live || n.left_at >= 0.0 || n.inert || n.out || n.input.bit(input_behind) || n.input.bones != 0L {
     return None
   }
   for c in self.kids_in_order(at) {
     let cn = self.nodes[c]
-    if !cn.live || cn.left_at >= 0.0 || cn.bit(node_inert) || cn.bit(node_out) || cn.input.bit(input_behind) || cn.input.bones != 0L {
+    if !cn.live || cn.left_at >= 0.0 || cn.inert || cn.out || cn.input.bit(input_behind) || cn.input.bones != 0L {
       continue
     }
     let cid = NodeId::{ at: c, gen: cn.gen }
@@ -1853,7 +1853,7 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   }
   let n = self.nodes[at]
   if !n.live || n.gen != gen || !n.content_ready() || n.draw_flag(content_cached | content_focused | content_clips_self) ||
-  !n.kids().is_empty() || n.bit(node_hosted) || n.look.clips() ||
+  !n.kids().is_empty() || n.hosted || n.look.clips() ||
   (!clip_outs.is_empty() && self.paint_map_has(at, paint_map_clip_out)) {
     return false
   }
@@ -2089,7 +2089,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.clips_way = (df >> content_clips_way_shift) & 3
       p.radius = l.radius
       p.ground = blend_ground(l.ground, l.ground_over)
-      p.hosted = n.bit(node_hosted)
+      p.hosted = n.hosted
       p.has_image = !physical_equal(l.image_part, no_look_image) && l.image_part.image is Some(_)
       p.edge_w = l.edge.0
       p.edge_color = l.edge.1
@@ -2300,7 +2300,7 @@ pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> B
         !ext.shapes.is_empty() ||
         !ext.lines.is_empty()
       )) ||
-      n.bit(node_hosted) ||
+      n.hosted ||
       has_overlay
     }
   }

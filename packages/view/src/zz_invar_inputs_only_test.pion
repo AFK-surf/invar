@@ -19,7 +19,7 @@ fn targets_whole(t : Tree) -> Array[Target] {
             found.push(Target::Dragged(c.id))
           } else if n.input.on_press is Some(_) {
             found.push(Target::Pressed(c.id))
-          } else if n.bit(node_hosted) {
+          } else if n.hosted {
             found.push(Target::Hosted(c.id))
           } else if n.input.bit(input_top_row) {
             found.push(Target::TopRow(c.id))

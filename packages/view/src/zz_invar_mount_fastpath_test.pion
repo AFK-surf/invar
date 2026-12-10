@@ -128,8 +128,8 @@ test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife la
   let b = nodes_out[1]
   let na = t.nodes[a.at]
   let nb = t.nodes[b.at]
-  debug_assert(na.flex.measure() is None && na.flex.measure_ctx() is Some(_) && na.flex.measure_tag() == a.at, "a uses shared measure_ctx")
-  debug_assert(nb.flex.measure() is None && nb.flex.measure_ctx() is Some(_) && nb.flex.measure_tag() == b.at, "b uses shared measure_ctx")
+  debug_assert(na.flex.measure is None && na.flex.measure_ctx is Some(_) && na.flex.measure_tag == a.at, "a uses shared measure_ctx")
+  debug_assert(nb.flex.measure is None && nb.flex.measure_ctx is Some(_) && nb.flex.measure_tag == b.at, "b uses shared measure_ctx")
   debug_assert(nb.flex.width == 48.0 && nb.flex.height == 16.0, "shared measure_ctx measured b accurately")
   debug_assert(no_life_callbacks.is_empty(), "shared empty NodeLife sentinel must stay empty")
 

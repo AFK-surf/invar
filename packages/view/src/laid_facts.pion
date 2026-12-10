@@ -65,7 +65,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
   Some(LaidFacts::{
     row: (match st.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }),
     reverse: (match st.direction { .RowReverse | .ColumnReverse => true, _ => false }),
-    wraps: !(st.wrap() is .NoWrap),
+    wraps: !(st.wrap is .NoWrap),
     spread: st.justify is .SpaceBetween,
     pad: (st.padding_left_value(), st.padding_top_value(), st.padding_right_value(), st.padding_bottom_value()),
     margin: (st.margin_left_value(), st.margin_top_value(), st.margin_right_value(), st.margin_bottom_value()),
@@ -92,7 +92,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     } else {
       1
     },
-    drop: st.drop(),
+    drop: st.drop,
     shorter: n.motion.shorter,
   })
 }

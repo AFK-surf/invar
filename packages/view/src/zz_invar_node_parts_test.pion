@@ -470,7 +470,7 @@ test "each_drawn_placed_fault matches each_drawn_scaled + placed_against_laid on
   })
   t.frame(300.0, 200.0, now=0.0)
   // Inject both fault classes: unplaced node (ids[1]) and width mismatch > 0.5pt (ids[2]).
-  t.nodes[ids[1].at].set_bit(node_placed, false)
+  t.nodes[ids[1].at].placed = false
   t.nodes[ids[2].at].lw = t.nodes[ids[2].at].flex.width + 3.25
   let fast_out : Array[(NodeId, Bool, Double, Double, Double, Double)] = []
   t.each_drawn_placed_fault(fn(id, placed, pw, ph, lw, lh) {

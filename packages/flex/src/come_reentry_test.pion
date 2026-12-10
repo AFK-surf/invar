@@ -44,9 +44,9 @@ test "come_reentry: come_across and come_foot with NaN measure do not infinite-r
       c.style.come_mut().come_at = 0.0
       c.style.come_mut().come_across = across
       c.style.come_mut().come_foot = foot
-      c.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+      c.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
         (0.0 / 0.0, 0.0 / 0.0)
-      }))
+      })
       root.add(c)
       compute(root, width=120.0, height=80.0, round=false)
       debug_assert(c.style.come_style.come_k == c.style.come_style.come_k, "come_k stays finite")

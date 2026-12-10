@@ -21,7 +21,7 @@ pub struct SeenPlace {
 /// Where it is seen in the window now (SeenPlace), as it was last laid out and as what scrolls it is now: None where it
 /// is let go of, held by none from the root (put by), placed by no layout, of no size, or wholly outside the window.
 pub fn View::seen_place(self : View) -> Option[SeenPlace] {
-  guard self.live() is Some(n) && n.bit(node_placed) && self.tree.attached(self.at) && self.tree.held_from_root(self.at) else {
+  guard self.live() is Some(n) && n.placed && self.tree.attached(self.at) && self.tree.held_from_root(self.at) else {
     return Option::None
   }
   let (x, y, w, h) = self.rect()

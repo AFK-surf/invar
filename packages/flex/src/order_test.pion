@@ -60,7 +60,7 @@ test "order: once said, its order back to 0 lays it out as held" {
   compute(row, width=100.0, height=20.0)
   fo_check(b.left == 0.0 && a.left == 10.0, "b (order -1) first: a \{a.left}, b \{b.left}")
   b.style.set_order(0)
-  row.set_dirty(true)
+  row.dirty = true
   compute(row, width=100.0, height=20.0)
   fo_check(a.left == 0.0 && b.left == 10.0, "back to 0: as held: a \{a.left}, b \{b.left}")
 }

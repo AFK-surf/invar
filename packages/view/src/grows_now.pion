@@ -104,7 +104,7 @@ fn Tree::laid_with_comes_at(self : Tree, target : flex::Node, coming : Array[(In
     m.flex.style.come_mut().come_now = if back { was } else { t }
     let mut j = k
     while j >= 0 && self.nodes[j].live {
-      self.nodes[j].flex.set_dirty(true)
+      self.nodes[j].flex.dirty = true
       j = self.nodes[j].parent
     }
   }
@@ -141,7 +141,7 @@ fn Tree::coming_under(self : Tree, k : Int, coming : Array[(Int, Double)]) -> Un
   let m = self.nodes[k]
   guard m.live else { return }
   let st = m.flex.style
-  if m.bit(node_coming) && st.come_now() == st.come_now() {
+  if m.coming && st.come_now() == st.come_now() {
     coming.push((k, st.come_now()))
   }
   for c in m.kids() {

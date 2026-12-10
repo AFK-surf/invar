@@ -676,7 +676,7 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
       return true
     }
     let s = self.nodes[k]
-    if !s.live || s.bit(node_out) {
+    if !s.live || s.out {
       continue
     }
     if s.slot {
@@ -689,9 +689,9 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
     if st.position is flex::Absolute || st.display is flex::DisplayNone {
       continue
     }
-    let w_known = s.bit(node_placed) || st.width_kind() == flex::LEN_PT
+    let w_known = s.placed || st.width_kind() == flex::LEN_PT
     if w_known {
-      let w = if s.bit(node_placed) { s.lw } else { st.width_value() }
+      let w = if s.placed { s.lw } else { st.width_value() }
       if est_row_count.v > 0 {
         est_row_acc.v = est_row_acc.v + gap_col
       }
@@ -750,7 +750,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     return aux.ox_unplaced_val[at]
   }
   let n = self.nodes[at]
-  if n.bit(node_placed) {
+  if n.placed {
     let mut self_x = n.lx
     let mut cacheable = true
     if n.scroll_off is Some(_) {

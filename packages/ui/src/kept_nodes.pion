@@ -398,7 +398,7 @@ fn row_nodes_unlinked(rn : RowNodes) -> Unit {
 /// out again, it is told both again.
 fn Node::unlinked(self : Node) -> Unit {
   if !physical_equal(self.fl, no_ui_flex) {
-    self.fl.set_measure(Option::None)
+    self.fl.measure = Option::None
     self.fl.children_cut(0)
   }
 }
