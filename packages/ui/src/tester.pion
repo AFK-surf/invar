@@ -2983,7 +2983,7 @@ pub fn Tester::set_frames_dropped(self : Tester, n : Int) -> Unit {
 /// Simulate a host that tells its frames' classes apart (@hostapi.present_classes, version 1): which classes it measures
 /// and estimates (hostapi present_cap_* bits) and each cumulative count (-1: not known); `version` 0 a host that tells
 /// none apart.
-pub fn Tester::set_present_classes(self : Tester, version : Int, measured : Int, estimated? : Int, replaced? : Int, busy? : Int, resource_failed? : Int, device_lost? : Int) -> Unit {
+pub fn Tester::set_present_classes(self : Tester, version : Int, measured : Int, estimated? : Int, replaced? : Int, busy? : Int, resource_failed? : Int, device_lost? : Int, late? : Int) -> Unit {
   ignore(self)
   if version == 0 {
     fake_present.v = None
@@ -2998,6 +2998,7 @@ pub fn Tester::set_present_classes(self : Tester, version : Int, measured : Int,
   a[hostapi::present_at_busy] = busy.unwrap_or(-1).to_double()
   a[hostapi::present_at_resource_failed] = resource_failed.unwrap_or(-1).to_double()
   a[hostapi::present_at_device_lost] = device_lost.unwrap_or(-1).to_double()
+  a[hostapi::present_at_late] = late.unwrap_or(-1).to_double()
   fake_present.v = Some(a)
   hostapi::present_classes_by(Some(fn(out : FixedArray[Double]) -> Int {
     match fake_present.v {

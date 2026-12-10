@@ -89,8 +89,9 @@ pub fn present_classes(out : FixedArray[Double]) -> Int {
 /// an interaction (a finger down, a motion going on), their jank, and those drawn at a rate below the display's top
 /// (an adaptive display dropped to 60 or 90 Hz mid-interaction); frames whose GPU completion is known, those whose
 /// work took over 8.3 ms and 16.7 ms from the drawing thread's start to the GPU's completion, the worst (ms), the worst
-/// miss (ms) and the display's top rate (Hz, 0 not said). Android's host says it (EGL_ANDROID_get_frame_timestamps);
-/// others say none.
+/// miss (ms) and the display's top rate (Hz, 0 not said); and where the drawing side's time went (`stages`,
+/// PresentStages). Android's host says the first twelve (EGL_ANDROID_get_frame_timestamps), its stages unknown; Apple's
+/// says all of it (its drawables' presented handlers); others say none.
 
 #derive(Eq)
 pub struct PresentSample {
@@ -106,17 +107,154 @@ pub struct PresentSample {
   pub true_gpu_worst_ms : Double
   pub worst_miss_ms : Double
   pub top_hz : Double
+  pub stages : PresentStages
 }
 
 ///|
-/// The fields a host fills (mb_host_present_sample), in PresentSample's order.
-pub let present_sample_slots : Int = 12
+/// Where the drawing side's time went with the frames it drew since the host was last asked, each a count of frames or
+/// a time in ms, -1 where the host does not say (Android's): the frames timed; of the wait from a frame handed over to
+/// its drawing begun (queue: behind another window's, or the one before), for a buffer of the frames in flight (ring:
+/// the GPU's all held), for a drawable from the display's swapchain (drawable), the rest of the drawing (encode: the
+/// instances put in, encoded, committed) and the whole drawing (job), the frames that took longer than the display's
+/// frame and the longest; the display link's frame, the shortest and the longest (ms: the rate the display really ran
+/// at, not its top); the frames whose tick was a timer standing in for the display's link (macOS 13); the windows of the
+/// run and the screens there are (as last said).
+
+#derive(Eq)
+pub struct PresentStages {
+  pub frames : Int
+  pub queue_over : Int
+  pub queue_worst_ms : Double
+  pub ring_over : Int
+  pub ring_worst_ms : Double
+  pub drawable_over : Int
+  pub drawable_worst_ms : Double
+  pub encode_over : Int
+  pub encode_worst_ms : Double
+  pub job_over : Int
+  pub job_worst_ms : Double
+  pub link_min_ms : Double
+  pub link_max_ms : Double
+  pub fallback_frames : Int
+  pub windows : Int
+  pub screens : Int
+}
 
 ///|
-/// A PresentSample of the host's `present_sample_slots` doubles (`a`, in its order; None where `a` is short).
+/// Stages a host does not say: every field -1.
+pub fn PresentStages::unknown() -> PresentStages {
+  PresentStages::{
+    frames: -1,
+    queue_over: -1,
+    queue_worst_ms: -1.0,
+    ring_over: -1,
+    ring_worst_ms: -1.0,
+    drawable_over: -1,
+    drawable_worst_ms: -1.0,
+    encode_over: -1,
+    encode_worst_ms: -1.0,
+    job_over: -1,
+    job_worst_ms: -1.0,
+    link_min_ms: -1.0,
+    link_max_ms: -1.0,
+    fallback_frames: -1,
+    windows: -1,
+    screens: -1,
+  }
+}
+
+///|
+/// Whether a host said any of it.
+pub fn PresentStages::known(self : PresentStages) -> Bool {
+  self.frames >= 0 || self.windows >= 0 || self.screens >= 0
+}
+
+///|
+fn stage_count(a : Int, b : Int) -> Int {
+  if b < 0 {
+    a
+  } else if a < 0 {
+    b
+  } else {
+    a + b
+  }
+}
+
+///|
+fn stage_most(a : Double, b : Double) -> Double {
+  if b > a {
+    b
+  } else {
+    a
+  }
+}
+
+///|
+/// Two spans of stages as one: counts summed, worsts the most, the link's shortest frame the least said (above 0) and
+/// its longest the most, the windows and screens the later said; what neither said stays unknown.
+pub fn PresentStages::add(self : PresentStages, b : PresentStages) -> PresentStages {
+  let least = if b.link_min_ms > 0.0 && (self.link_min_ms <= 0.0 || b.link_min_ms < self.link_min_ms) {
+    b.link_min_ms
+  } else {
+    self.link_min_ms
+  }
+  PresentStages::{
+    frames: stage_count(self.frames, b.frames),
+    queue_over: stage_count(self.queue_over, b.queue_over),
+    queue_worst_ms: stage_most(self.queue_worst_ms, b.queue_worst_ms),
+    ring_over: stage_count(self.ring_over, b.ring_over),
+    ring_worst_ms: stage_most(self.ring_worst_ms, b.ring_worst_ms),
+    drawable_over: stage_count(self.drawable_over, b.drawable_over),
+    drawable_worst_ms: stage_most(self.drawable_worst_ms, b.drawable_worst_ms),
+    encode_over: stage_count(self.encode_over, b.encode_over),
+    encode_worst_ms: stage_most(self.encode_worst_ms, b.encode_worst_ms),
+    job_over: stage_count(self.job_over, b.job_over),
+    job_worst_ms: stage_most(self.job_worst_ms, b.job_worst_ms),
+    link_min_ms: least,
+    link_max_ms: stage_most(self.link_max_ms, b.link_max_ms),
+    fallback_frames: stage_count(self.fallback_frames, b.fallback_frames),
+    windows: if b.windows >= 0 { b.windows } else { self.windows },
+    screens: if b.screens >= 0 { b.screens } else { self.screens },
+  }
+}
+
+///|
+/// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
+/// sixteen (PresentStages' order). A host that fills the twelve alone (Android's) has its stages read as unknown.
+pub let present_sample_slots : Int = 28
+
+///|
+/// The slots a host must fill at least (the twelve before the stages).
+pub let present_sample_slots_least : Int = 12
+
+///|
+/// A PresentSample of the host's doubles (`a`, in its order; None where it is shorter than the twelve, its stages
+/// unknown where it has only those, or where they are -1).
 pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] {
-  if a.length() < present_sample_slots {
+  if a.length() < present_sample_slots_least {
     return None
+  }
+  let stages = if a.length() < present_sample_slots {
+    PresentStages::unknown()
+  } else {
+    PresentStages::{
+      frames: a[12].to_int(),
+      queue_over: a[13].to_int(),
+      queue_worst_ms: a[14],
+      ring_over: a[15].to_int(),
+      ring_worst_ms: a[16],
+      drawable_over: a[17].to_int(),
+      drawable_worst_ms: a[18],
+      encode_over: a[19].to_int(),
+      encode_worst_ms: a[20],
+      job_over: a[21].to_int(),
+      job_worst_ms: a[22],
+      link_min_ms: a[23],
+      link_max_ms: a[24],
+      fallback_frames: a[25].to_int(),
+      windows: a[26].to_int(),
+      screens: a[27].to_int(),
+    }
   }
   Some(PresentSample::{
     present_frames: a[0].to_int(),
@@ -131,6 +269,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     true_gpu_worst_ms: a[9],
     worst_miss_ms: a[10],
     top_hz: a[11],
+    stages,
   })
 }
 

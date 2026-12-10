@@ -52,7 +52,11 @@ fn fm_run_drops(classes : Int) -> (Int, GpuFrames, WindowDigest) {
   t.set_frames_dropped(base)
   journal_reset()
   let gpu : Array[GpuFrames] = []
-  hang_summary_told(Some(fn(s) { gpu.push(s.gpu) }))
+  let sums : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) {
+    gpu.push(s.gpu)
+    sums.push(s)
+  }))
   let digests : Array[WindowDigest] = []
   window_digests_told(Some(fn(d) { digests.push(d) }))
   window_sampling(0.5, salt=7UL) |> ignore
@@ -79,6 +83,11 @@ fn fm_run_drops(classes : Int) -> (Int, GpuFrames, WindowDigest) {
   let late = fm_late_hangs()
   journal_said_shown(t.fake.time + 1.0)
   fm_check(gpu.length() == 1 && digests.length() == 1, "one summary and one digest said")
+  // the summary carries the classes as its window's digest says them (HangSummary::present_digest: reports read it)
+  match sums[0].present_digest() {
+    Some(pd) => fm_check(pd == digests[0].present, "summary's classes == digest's: \{pd.replaced} \{pd.busy} vs \{digests[0].present.replaced} \{digests[0].present.busy}")
+    None => fm_check(false, "a summary just said is kept: Some")
+  }
   t.set_present_classes(0, 0)
   t.dispose()
   (late, gpu[0], digests[0])
@@ -451,4 +460,75 @@ test "frame_meter present: a harm before the first frame after a reset is counte
   fm_check(d.length() == 1 && d[0].present.busy == 1 && d[0].present.late_by_classes == 1, "busy after the reset counted: \{d[0].present.busy}")
   t.set_present_classes(0, 0)
   t.dispose()
+}
+
+///|
+/// An Apple host's run (apple_render.m): 6 frames each one more replaced in the slot; `shown` its display says when
+/// frames were shown (a display faster than 60 Hz, where presented handlers are attached: `late` measured, the screen's
+/// jank in its present samples), else not (60 Hz: no handler, `late` unknown, stages alone in its samples). Its late
+/// hangs, its summary's `late`, and its window's digest.
+fn fm_run_apple(shown : Bool) -> (Int, HangSummary, WindowDigest) {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  let base = 10
+  t.set_frames_dropped(base)
+  journal_reset()
+  let sums : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { sums.push(s) }))
+  let digests : Array[WindowDigest] = []
+  window_digests_told(Some(fn(d) { digests.push(d) }))
+  let three = hostapi::present_cap_replaced | hostapi::present_cap_busy | hostapi::present_cap_resource_failed
+  let measured = if shown { three | hostapi::present_cap_late } else { three }
+  t.set_present_classes(1, measured, replaced=base, busy=0, resource_failed=0, late=if shown { 0 } else { -1 })
+  fm_step(t, tick)
+  for i in 1..=6 {
+    t.set_frames_dropped(base + i)
+    t.set_present_classes(1, measured, replaced=base + i, busy=0, resource_failed=0, late=if shown { i } else { -1 })
+    let stages = hostapi::PresentStages::{ ..hostapi::PresentStages::unknown(), frames: 1, windows: 1, screens: 1 }
+    t.push_present_sample(hostapi::PresentSample::{
+      present_frames: if shown { 2 } else { 0 },
+      present_jank: if shown { 1 } else { 0 },
+      present_missed_beats: if shown { 1 } else { 0 },
+      active_frames: 0,
+      active_jank: 0,
+      active_low_hz: 0,
+      true_gpu_frames: if shown { 2 } else { 0 },
+      true_gpu_over_8: 0,
+      true_gpu_over_16: 0,
+      true_gpu_worst_ms: if shown { 4.0 } else { 0.0 },
+      worst_miss_ms: if shown { 8.3 } else { 0.0 },
+      top_hz: if shown { 120.0 } else { 0.0 },
+      stages,
+    })
+    fm_step(t, tick)
+  }
+  let late = fm_late_hangs()
+  journal_said_shown(t.fake.time + 1.0)
+  fm_check(sums.length() == 1 && digests.length() == 1, "one summary and one digest said")
+  hang_summary_told(None)
+  window_digests_told(None)
+  t.set_present_classes(0, 0)
+  t.dispose()
+  (late, sums[0], digests[0])
+}
+
+test "frame_meter present: Apple's `late` measured once its display said a showing changes no LateFrame, only the digest's screen counts; 60 Hz unchanged" {
+  // above 60 Hz: the screen's jank is the digest's late frames; the summary's `late` and the classes' rule are the
+  // replaced frames' as before (none late), whatever the `late` slot says
+  let (late_hi, sum_hi, d_hi) = fm_run_apple(true)
+  fm_check(late_hi == 0 && sum_hi.late == 0, "replaced frames make no LateFrame, late slot or not: \{late_hi} \{sum_hi.late}")
+  fm_check(d_hi.present.late_by_classes == 0 && d_hi.present.late_by_legacy_rule == 6, "classes' rule 0, old rule 6: \{d_hi.present.late_by_classes} \{d_hi.present.late_by_legacy_rule}")
+  fm_check(d_hi.present.late_frames == 6 && d_hi.present.missed_vsync == 6, "the screen's jank the digest's late frames: \{d_hi.present.late_frames}")
+  fm_check((d_hi.present.measured & hostapi::present_cap_late) != 0, "late measured")
+  // 60 Hz: no showing said, the digest's screen counts unknown (-1), everything else the same
+  let (late_60, sum_60, d_60) = fm_run_apple(false)
+  fm_check(late_60 == 0 && sum_60.late == 0, "60 Hz: no LateFrame: \{late_60} \{sum_60.late}")
+  fm_check(d_60.present.late_by_classes == 0 && d_60.present.late_by_legacy_rule == 6, "60 Hz: rules as before")
+  fm_check(d_60.present.late_frames == -1 && d_60.present.missed_vsync == -1, "60 Hz: the screen's lateness unknown, never 0: \{d_60.present.late_frames}")
+  fm_check((d_60.present.measured & hostapi::present_cap_late) == 0, "60 Hz: late not measured")
+  match sum_60.present_stats() {
+    Some(p) => fm_check(p.frames == 0 && p.stages.frames == 6, "60 Hz: stages said, no frame's showing: \{p.stages.frames}")
+    None => fm_check(false, "60 Hz: stages said: Some")
+  }
 }

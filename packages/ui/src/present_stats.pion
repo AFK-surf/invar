@@ -25,6 +25,7 @@ pub struct PresentStats {
   pub true_gpu_worst_ms : Double
   pub worst_miss_ms : Double
   pub top_hz : Double
+  pub stages : hostapi::PresentStages
 }
 
 ///|
@@ -34,6 +35,10 @@ let present_win_acc : FixedArray[Double] = FixedArray::make(12, 0.0)
 
 ///|
 let present_said : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// The window's stages (hostapi::PresentStages, summed as PresentStages::add sums them: unknown till a host says any).
+let present_win_stages : signals::Ref[hostapi::PresentStages] = signals::ref_new(hostapi::PresentStages::unknown())
 
 ///|
 /// Whether the host ever said a frame's showing (a present frame settled): what a window's digest says of frames late
@@ -90,6 +95,7 @@ fn present_win_add(s : hostapi::PresentSample) -> Unit {
   if s.top_hz > 0.0 {
     a[11] = s.top_hz
   }
+  present_win_stages.v = present_win_stages.v.add(s.stages)
 }
 
 ///|
@@ -114,8 +120,10 @@ fn present_window_take() -> Option[PresentStats] {
     true_gpu_worst_ms: a[9],
     worst_miss_ms: a[10],
     top_hz: a[11],
+    stages: present_win_stages.v,
   }
   a.fill(0.0)
+  present_win_stages.v = hostapi::PresentStages::unknown()
   Some(s)
 }
 
@@ -123,16 +131,17 @@ fn present_window_take() -> Option[PresentStats] {
 /// All of it put back as a run begins (journal_reset): what the host holds now let go of, from the run before.
 fn present_window_reset() -> Unit {
   present_win_acc.fill(0.0)
+  present_win_stages.v = hostapi::PresentStages::unknown()
   present_said.v = false
   present_display_said.v = false
   hostapi::present_sample() |> ignore
 }
 
 ///|
-/// The stats as JSON (HangSummary::json's `present`).
+/// The stats as JSON (HangSummary::json's `present`), `stages` among them only where the host said any.
 pub fn PresentStats::json(self : PresentStats) -> codec::Json {
   let n = fn(i : Int) { codec::Json::number(i.to_double()) }
-  codec::Json::object(collections::ordered_map_from_array([
+  let o = collections::ordered_map_from_array([
     ("frames", n(self.frames)),
     ("jank", n(self.jank)),
     ("missed_beats", n(self.missed_beats)),
@@ -145,5 +154,36 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
     ("true_gpu_worst_ms", codec::Json::number(journal_ms(self.true_gpu_worst_ms))),
     ("worst_miss_ms", codec::Json::number(journal_ms(self.worst_miss_ms))),
     ("top_hz", codec::Json::number(self.top_hz.round())),
+  ])
+  // (the stages only where the host said them: a host that does not (Android's, Linux's, Windows', the web's) has the
+  // same `present` as before them, to the byte)
+  if self.stages.known() {
+    o.set("stages", present_stages_json(self.stages))
+  }
+  codec::Json::object(o)
+}
+
+///|
+/// The stages as JSON (PresentStats::json's `stages`): each field by its name, -1 where the host does not say.
+pub fn present_stages_json(self : hostapi::PresentStages) -> codec::Json {
+  let n = fn(i : Int) { codec::Json::number(i.to_double()) }
+  let ms = fn(d : Double) { codec::Json::number(if d < 0.0 { -1.0 } else { journal_ms(d) }) }
+  codec::Json::object(collections::ordered_map_from_array([
+    ("frames", n(self.frames)),
+    ("queue_over", n(self.queue_over)),
+    ("queue_worst_ms", ms(self.queue_worst_ms)),
+    ("ring_over", n(self.ring_over)),
+    ("ring_worst_ms", ms(self.ring_worst_ms)),
+    ("drawable_over", n(self.drawable_over)),
+    ("drawable_worst_ms", ms(self.drawable_worst_ms)),
+    ("encode_over", n(self.encode_over)),
+    ("encode_worst_ms", ms(self.encode_worst_ms)),
+    ("job_over", n(self.job_over)),
+    ("job_worst_ms", ms(self.job_worst_ms)),
+    ("link_min_ms", ms(self.link_min_ms)),
+    ("link_max_ms", ms(self.link_max_ms)),
+    ("fallback_frames", n(self.fallback_frames)),
+    ("windows", n(self.windows)),
+    ("screens", n(self.screens)),
   ]))
 }

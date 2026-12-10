@@ -319,6 +319,9 @@ static double drawn_for;
   return [super hitTest:p withEvent:e];
 }
 
+// (the run's windows and screens said to the renderer: @hostapi.present_sample)
+static int windows_said;
+
 - (void)tick:(CADisplayLink *)l {
   if (app_in_background()) {
     l.paused = YES;
@@ -360,6 +363,15 @@ static double drawn_for;
   // the frame before on the screen since the display's last refresh (the link's timestamp): past the time it was drawn
   // for, it was late by as much (a frame that took longer than the display's frame to build)
   frame_late = mb_frame_late_from_target(last_target, l.timestamp * 1000.0);
+  // how this frame is made, for what the screen does with it (apple_render.m, present_settle.h): the link's frame, the
+  // display's top rate, whether the frame before asked for this one (last_target kept), paced on purpose; one window,
+  // one screen
+  mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
+                         (double)self.window.windowScene.screen.maximumFramesPerSecond, last_target >= 0, paced_hz > 0, 0);
+  if (!windows_said) {
+    windows_said = 1;
+    mb_render_said_windows(1, 1);
+  }
   [self drawFor:l.targetTimestamp * 1000.0];
   last_target = mb_frame_late_next(self.wantFrame, l.targetTimestamp * 1000.0);
   last_settle_ms = -1;
