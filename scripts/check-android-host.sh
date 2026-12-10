@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, NoticesQueueTest, ThemePrefsTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, NoticesQueueTest, ThemePrefsTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -74,6 +74,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/ImeRequest.java \
     android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
+    android/app/src/main/java/dev/invar/PresentTracker.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
@@ -97,6 +98,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/WebFileChooser.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
+    android/pacer/PresentTrackerTest.java \
     android/ime/ImeRequestTest.java \
     android/ime/ImeSessionTest.java \
     android/mail/FrameMailTest.java \
@@ -122,6 +124,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/shares/ShareStoreTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.PresentTrackerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeSessionTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameMailTest
@@ -255,6 +258,8 @@ if [ -n "$NDK_CC" ]; then
     mb_host_a11y_tree
     mb_host_app_scheme
     mb_host_display_hz
+    mb_host_present_sample
+    mb_host_present_classes
     mb_host_recent
     mb_host_web_auth
     mb_host_web_auth_take_pending
@@ -285,6 +290,7 @@ if [ -n "$NDK_CC" ]; then
     Java_dev_invar_Native_micPcm
     Java_dev_invar_Native_micState
     Java_dev_invar_MBView_glDrawn
+    Java_dev_invar_MBView_glPresentDelta
     Java_dev_invar_NativeViews_part
     Java_dev_invar_NativeViews_texture
     Java_dev_invar_Streams_avcLengthSize

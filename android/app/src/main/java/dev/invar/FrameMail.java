@@ -71,8 +71,34 @@ final class FrameMail<G> {
         int lat = -1;
         /** Whether this frame was handed over under an active low-rate paced vote. */
         boolean paced;
+        /** How the app's frame taken was made (PresentTracker's), null for the frame kept drawn again or none said. */
+        Motion motion;
         /** Done once it is drawn: what the frames it took the place of on the screen no longer use. */
         final ArrayList<Runnable> retire = new ArrayList<>();
+    }
+
+    /**
+     * How the app's thread made a frame, for what the screen then does with it (PresentTracker): part of an interaction
+     * ({@code active}: what it said moves on, the hand moving what it holds, a finger down), asking for the next vsync
+     * ({@code askedNext}), drawn at the vsync after the frame before's ({@code following}), made under the low-rate
+     * vote itself ({@code paced}: the vote now, not the one it is leaving; Taken.paced is wider, for the GL's timing),
+     * its continuity, and the display's frame (ns) and top rate as it was made.
+     */
+    static final class Motion {
+        final boolean active, askedNext, following, paced;
+        final long continuityGen, periodNs;
+        final float topRate;
+
+        Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
+               float topRate) {
+            this.active = active;
+            this.askedNext = askedNext;
+            this.following = following;
+            this.paced = paced;
+            this.continuityGen = continuityGen;
+            this.periodNs = periodNs;
+            this.topRate = topRate;
+        }
     }
 
     private static final class Task {
@@ -101,6 +127,7 @@ final class FrameMail<G> {
     private String pendingRef;
     private int pendingLat = -1;
     private boolean pendingPaced;
+    private Motion pendingMotion;
     // the frame kept owed a drawing, when it is shown then, the picture asked of it, its frame of a latency run
     private boolean redrawOwed;
     private long redrawShows;
@@ -141,6 +168,14 @@ final class FrameMail<G> {
      * {@code pacedBefore || pacedNow} to cover the single-frame asynchronous transition entering or leaving 20 Hz.
      */
     synchronized boolean handOver(long shows, List<G> placed, boolean paced) {
+        return handOver(shows, placed, paced, null);
+    }
+
+    /**
+     * As {@link #handOver(long, List, boolean)}, with how it was made ({@code motion}, null none said): the frame's own,
+     * never what the one whose place it took said (like {@code shows}).
+     */
+    synchronized boolean handOver(long shows, List<G> placed, boolean paced, Motion motion) {
         if (appGen != contextGen) {
             // (made before the app's thread was told of the GL context now: its glyphs are in an atlas gone)
             if (f.publish()) f.dropPending();
@@ -163,6 +198,7 @@ final class FrameMail<G> {
         pendingShows = shows;
         pendingLat = lat;
         pendingPaced = paced;
+        pendingMotion = motion;
         pendingGlyphs.addAll(placed);
         placed.clear();
         String ref = f.frameName();
@@ -238,6 +274,7 @@ final class FrameMail<G> {
             pendingGlyphs = new ArrayList<>();
         }
         pendingPaced = false;
+        pendingMotion = null;
         redrawOwed = false;
         redrawPaced = false;
         return ++contextGen;
@@ -286,6 +323,8 @@ final class FrameMail<G> {
             pendingLat = -1;
             t.paced = pendingPaced;
             pendingPaced = false;
+            t.motion = pendingMotion;
+            pendingMotion = null;
             redrawPaced = false;
         }
         t.redraw = redrawOwed;
@@ -334,6 +373,8 @@ final class FrameMail<G> {
         redrawShows = pendingShows;
         redrawPaced = pendingPaced;
         pendingPaced = false;
+        // (drawn again as the frame kept: no swap of its own to follow on the screen)
+        pendingMotion = null;
         if (pendingRef != null) redrawRef = pendingRef;
         pendingRef = null;
         owedRetire.addAll(pendingRetire);

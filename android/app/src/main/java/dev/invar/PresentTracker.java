@@ -1,0 +1,282 @@
+package dev.invar;
+
+/**
+ * What the screen did with the frames the GL thread swapped (GL thread only, no lock): each app frame drawn is kept
+ * here by the id of the swap that presents it (EGL_ANDROID_get_frame_timestamps' next frame id, Native.latencyFrame)
+ * until the system says when its GPU work completed and when the display showed it (Native.latencyTimes), then
+ * settled once, oldest first: a frame the display never showed (-1), shown past what it owed, or shown with refreshes
+ * gone stale since the frame before in a motion going on, is jank, counted with the refreshes it missed; how long its
+ * GPU work took from the GL thread's start is counted apart. Its state alone, no Android: android/pacer/
+ * PresentTrackerTest.java runs it on a plain JVM (scripts/check-android-host.sh, step 1).
+ *
+ * <p>The refreshes a frame missed (mirrors packages/ui present_ledger.pion's ShowBook: each refresh settled once):
+ * <ul>
+ *   <li>Chained to the frame shown before it (the same continuity, that one asking for the next vsync or this one
+ *   drawn at the vsync after that one's: a motion going on): the refreshes between the two that showed nothing new,
+ *   {@code round(gap / period) - 1} where the gap passed 1.5 periods (under 2 s: longer is a rest). A pipeline whose every frame lands a refresh past
+ *   its expected time while the screen changes every refresh misses none: its lateness is latency, never jank.
+ *   <li>Unchained (the first frame of a motion, after a rest or a frame never shown): how far past its expected
+ *   presentation time ({@code shows}) it landed, {@code round(late / period)} where it passed half a period.
+ * </ul>
+ * Never jank: a frame paced on purpose (made under the 20 Hz low-rate vote: its slowness asked for; the first made as
+ * the vote ends, a display still ramping up from it, is counted as any), one whose times never came
+ * (still pending after 500 ms, its id no longer kept, more than 16 in flight: retired silently, the chain broken so
+ * the next is not blamed for it), a device that never says when a frame was shown (-1 before any frame shown since
+ * the surface began counts nothing), and anything across a reset (pause, a surface gone or made).
+ */
+final class PresentTracker {
+    /** When the system says a frame's GPU work completed and when the display showed it (Native.latencyTimes). */
+    interface Times {
+        /**
+         * Fills {@code out} with frame {@code id}'s rendering complete, composition latch, first composition start
+         * and display present (ns, CLOCK_MONOTONIC; -1 never, -2 not yet): 1, else 0 (its id no longer kept, no EGL).
+         */
+        int read(long id, long[] out);
+    }
+
+    static final int SLOTS = 16;
+    /** EGL_TIMESTAMP_PENDING_ANDROID, EGL_TIMESTAMP_INVALID_ANDROID. */
+    static final long PENDING = -2L, INVALID = -1L;
+    /** A frame still pending this long after its swap is let go uncounted. */
+    static final long RETIRE_NS = 500_000_000L;
+    static final long GPU_OVER_8_NS = 8_333_333L, GPU_OVER_16_NS = 16_666_667L;
+    static final long GPU_MOST_NS = 60_000_000_000L;
+    /** Gaps this long or longer are a rest, not a motion's stale refreshes. */
+    static final long GAP_MOST_NS = 2_000_000_000L;
+    /** The fields of {@link #take}: counts, then the worst GPU time and miss (ms), then the display's top rate (Hz). */
+    static final int FIELDS = 12;
+
+    // the frames in flight, a ring oldest first (head, count)
+    private final long[] id = new long[SLOTS];
+    private final long[] drawStart = new long[SLOTS];
+    private final long[] drawEnd = new long[SLOTS];
+    private final long[] cpuDelta = new long[SLOTS];
+    private final long[] shows = new long[SLOTS];
+    private final long[] period = new long[SLOTS];
+    private final float[] topRate = new float[SLOTS];
+    private final long[] gen = new long[SLOTS];
+    private final long[] submitted = new long[SLOTS];
+    private final boolean[] paced = new boolean[SLOTS];
+    private final boolean[] gpuPaced = new boolean[SLOTS];
+    private final boolean[] active = new boolean[SLOTS];
+    private final boolean[] askedNext = new boolean[SLOTS];
+    private final boolean[] following = new boolean[SLOTS];
+    private int head, count;
+    private final long[] t = new long[4];
+
+    // the frame shown last (0: none, or the chain broken), its continuity, whether it asked for the next vsync; whether
+    // the display has said it showed any frame since the surface began counting
+    private long prevPresentNs;
+    private long prevGen;
+    private boolean prevAskedNext;
+    private boolean sawPresent;
+
+    // what settled since take last read
+    private int presentFrames, presentJank, presentMissedBeats, activeFrames, activeJank, activeLowHz;
+    private int trueGpuFrames, trueGpuOver8, trueGpuOver16;
+    private double trueGpuWorstMs, worstMissMs, topHz;
+    private boolean changed;
+
+    /**
+     * App frame {@code frameId} swapped (GL thread, right before its swap; a negative id, the extension missing, keeps
+     * nothing): its GL thread work from {@code drawStartNs} to {@code drawEndNs} with {@code cpuDeltaNs} of the
+     * thread's CPU in it (-1 not known), the time it is to be shown ({@code showsNs}, 0 none said), the display's
+     * frame and top rate as it was made, its continuity, whether it was paced on purpose ({@code isPaced}: made under
+     * the low-rate vote itself, never jank), whether its swap may sleep for a slow display ({@code isGpuPaced}: the
+     * vote, its exit, or a display still ramping up from it; its GPU time then left the sleep out), part of an
+     * interaction ({@code active}), whether it asked for the next vsync ({@code askedNext}) and was drawn at the vsync
+     * after the frame before's ({@code following}).
+     */
+    void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
+                float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
+                boolean isAskedNext, boolean isFollowing, long submittedNs) {
+        if (frameId < 0) return;
+        int i;
+        if (count > 0 && id[slot(count - 1)] == frameId) {
+            // (no swap since the last kept: the same frame drawn again, the newest said of it)
+            i = slot(count - 1);
+        } else {
+            if (count == SLOTS) {
+                // (its times never read: let go uncounted, the next not blamed for it)
+                head = (head + 1) % SLOTS;
+                count--;
+                prevPresentNs = 0L;
+            }
+            i = slot(count);
+            count++;
+        }
+        id[i] = frameId;
+        drawStart[i] = drawStartNs;
+        drawEnd[i] = drawEndNs;
+        cpuDelta[i] = cpuDeltaNs;
+        shows[i] = showsNs;
+        period[i] = framePeriodNs;
+        topRate[i] = top;
+        gen[i] = continuityGen;
+        paced[i] = isPaced;
+        gpuPaced[i] = isGpuPaced;
+        active[i] = isActive;
+        askedNext[i] = isAskedNext;
+        following[i] = isFollowing;
+        submitted[i] = submittedNs;
+    }
+
+    /**
+     * What the system says of the frames in flight now (GL thread, its EGL surface current; never blocks): those whose
+     * display present is said settled, oldest first, up to the first still pending. Whether anything settled counts.
+     */
+    boolean poll(Times times, long nowNs) {
+        while (count > 0) {
+            int i = head;
+            if (times.read(id[i], t) == 0) {
+                retire(true);
+                continue;
+            }
+            long present = t[3];
+            if (present == PENDING) {
+                if (nowNs - submitted[i] <= RETIRE_NS) break;
+                gpu(i, t[0]);
+                retire(true);
+                continue;
+            }
+            gpu(i, t[0]);
+            settle(i, present);
+            retire(false);
+        }
+        return changed;
+    }
+
+    /** Whether frames are in flight, their times not said yet. */
+    int inFlight() {
+        return count;
+    }
+
+    /**
+     * A continuity broken (a pause, the surface gone or made anew): the frames in flight let go uncounted, nothing
+     * after chained to what came before.
+     */
+    void reset() {
+        head = 0;
+        count = 0;
+        prevPresentNs = 0L;
+        prevAskedNext = false;
+        sawPresent = false;
+    }
+
+    /**
+     * What settled since the last read into {@code out} ({@link #FIELDS} long): present frames, jank, missed beats,
+     * active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU
+     * time (ms), the worst miss (ms), the display's top rate (Hz, 0 not known); then put back to none. Whether
+     * anything settled.
+     */
+    boolean take(double[] out) {
+        if (!changed) return false;
+        out[0] = presentFrames;
+        out[1] = presentJank;
+        out[2] = presentMissedBeats;
+        out[3] = activeFrames;
+        out[4] = activeJank;
+        out[5] = activeLowHz;
+        out[6] = trueGpuFrames;
+        out[7] = trueGpuOver8;
+        out[8] = trueGpuOver16;
+        out[9] = trueGpuWorstMs;
+        out[10] = worstMissMs;
+        out[11] = topHz;
+        presentFrames = presentJank = presentMissedBeats = activeFrames = activeJank = activeLowHz = 0;
+        trueGpuFrames = trueGpuOver8 = trueGpuOver16 = 0;
+        trueGpuWorstMs = worstMissMs = topHz = 0;
+        changed = false;
+        return true;
+    }
+
+    private int slot(int k) {
+        return (head + k) % SLOTS;
+    }
+
+    private void retire(boolean silently) {
+        head = (head + 1) % SLOTS;
+        count--;
+        if (silently) prevPresentNs = 0L;
+    }
+
+    /**
+     * The GPU's time for frame {@code i}, from the GL thread's start to its rendering complete: paced, from where its
+     * CPU work could have begun (the lazy dequeueBuffer's sleep for a slow vote left out), its GL work kept.
+     */
+    private void gpu(int i, long renderingComplete) {
+        if (renderingComplete <= 0) return;
+        long start = drawStart[i];
+        if (gpuPaced[i] && cpuDelta[i] >= 0) start = Math.max(drawStart[i], drawEnd[i] - cpuDelta[i]);
+        long ns = renderingComplete - start;
+        if (ns < 0 || ns > GPU_MOST_NS) return;
+        trueGpuFrames++;
+        if (ns > GPU_OVER_8_NS) trueGpuOver8++;
+        if (ns > GPU_OVER_16_NS) trueGpuOver16++;
+        double ms = ns / 1e6;
+        if (ms > trueGpuWorstMs) trueGpuWorstMs = ms;
+        topRate(i);
+        changed = true;
+    }
+
+    /** The display's top rate as frame {@code i} was made, said with what it counted (never alone). */
+    private void topRate(int i) {
+        if (topRate[i] > 0) topHz = topRate[i];
+    }
+
+    private void settle(int i, long present) {
+        if (present > 0) sawPresent = true;
+        if (paced[i]) {
+            // (slow on purpose: nothing it does is jank, and nothing after is chained to it)
+            prevPresentNs = 0L;
+            return;
+        }
+        if (present <= 0) {
+            // never shown (-1), counted only where this display says when it shows frames at all
+            prevPresentNs = 0L;
+            if (present != INVALID || !sawPresent) return;
+            presentFrames++;
+            presentJank++;
+            presentMissedBeats++;
+            if (active[i]) {
+                activeFrames++;
+                activeJank++;
+            }
+            topRate(i);
+            changed = true;
+            return;
+        }
+        long p = period[i];
+        presentFrames++;
+        if (active[i]) {
+            activeFrames++;
+            if (topRate[i] > 0 && p > (long) (1.25e9 / topRate[i])) activeLowHz++;
+        }
+        long missed = 0;
+        double missMs = 0;
+        // (a gap of 2 s or more is a rest: the frame after it owes what its own shows says, as a motion's first)
+        boolean chained = prevPresentNs > 0 && gen[i] == prevGen && p > 0 && (prevAskedNext || following[i])
+                && present - prevPresentNs < GAP_MOST_NS;
+        if (chained) {
+            long gap = present - prevPresentNs;
+            if (gap > p * 3L / 2L) {
+                missed = Math.max(1L, Math.round((double) gap / p) - 1L);
+                missMs = (gap - p) / 1e6;
+            }
+        } else if (shows[i] > 0 && p > 0 && present > shows[i] + p / 2) {
+            missed = Math.max(1L, Math.round((double) (present - shows[i]) / p));
+            missMs = (present - shows[i]) / 1e6;
+        }
+        if (missed > 0) {
+            presentJank++;
+            presentMissedBeats += (int) Math.min(missed, Integer.MAX_VALUE);
+            if (missMs > worstMissMs) worstMissMs = missMs;
+            if (active[i]) activeJank++;
+        }
+        prevPresentNs = present;
+        prevGen = gen[i];
+        prevAskedNext = askedNext[i];
+        topRate(i);
+        changed = true;
+    }
+}

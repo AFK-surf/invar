@@ -3006,6 +3006,14 @@ pub fn Tester::set_present_classes(self : Tester, version : Int, measured : Int,
 }
 
 ///|
+/// Simulate what the host's screen settled of the frames since the app last asked (@hostapi.present_sample: Android's
+/// EGL_ANDROID_get_frame_timestamps), added to what it holds till the next frame (or a summary sealed) takes it.
+pub fn Tester::push_present_sample(self : Tester, s : hostapi::PresentSample) -> Unit {
+  ignore(self)
+  fake_present_samples.v.push(s)
+}
+
+///|
 /// Simulate window `wid`'s own display refresh rate (Hz; @hostapi.display_hz as that window's frames read it).
 pub fn Tester::set_window_hz(self : Tester, wid : Int, hz : Double) -> Unit {
   ignore(self)

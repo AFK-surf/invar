@@ -128,6 +128,7 @@ pub struct Host {
   pub mut gpu_timing_flags : () -> Int
   pub mut frames_dropped : () -> Int
   pub mut gpu_sample : Option[() -> (Double, Int, Int)]
+  pub mut present_sample : Option[() -> Option[PresentSample]]
   pub mut cpu_ms : () -> Double
   pub mut thread_cpu_ms : () -> Double
   pub mut display_hz : () -> Double
@@ -472,6 +473,7 @@ pub fn Host::noop() -> Host {
     gpu_timing_flags: fn() { 2 },
     frames_dropped: fn() { 0 },
     gpu_sample: None,
+    present_sample: None,
     cpu_ms: fn() { -1.0 },
     thread_cpu_ms: fn() { -1.0 },
     display_hz: fn() { 0.0 },
