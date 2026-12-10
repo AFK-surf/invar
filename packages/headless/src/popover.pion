@@ -6,8 +6,9 @@ import "view"
 // A popover (`Popover`): opened and closed by its trigger, a disclosure (disclosure.pion: a button read out expanded while
 // it is open, pressed by the pointer, Enter or Space, a screen reader's Activate); its content (`Popover::content`) read
 // out a `Dialog` called by its label (not modal: what is beside it stays the hand's). As it opens the focus goes to the
-// first of what the content holds that takes it (its own ground where none does), and as it goes back to the trigger
-// (View::opened_by). Escape with the focus in it, on its trigger or nowhere (`close_on_escape`), and a press that goes
+// first of what the content holds that takes it (its own ground where none does), and as it goes back to what had it as
+// it opened, or, where nothing had (the pointer's press gives none), to the trigger that opened it (view's
+// Tree::acted_on_now: the layers' default). Escape with the focus in it, on its trigger or nowhere (`close_on_escape`), and a press that goes
 // down anywhere in the window but on the content or on its trigger (`close_on_outside`) close it. From the cause that
 // closes it, at once, it takes no press and is not read out, however long its look's way out takes.
 //
@@ -106,9 +107,6 @@ pub fn Popover::content(self : Popover, parent : view::View, label : () -> Strin
     let (stack, entry) = overlay_join(v, fn(_) { self.close() }, fn() { !(self.now)() }, self.esc, self.outside, self.opener.v)
     look(v)
     v.focus_opens_first() |> ignore
-    if self.opener.v is Some(o) {
-      v.opened_by(.ByNode(o.id())) |> ignore
-    }
     if held_back_goes_on {
       v.held_back_goes_on() |> ignore
     }
@@ -386,10 +384,6 @@ pub fn HoverCard::card(self : HoverCard, parent : view::View, label : () -> Stri
     look(v)
     self.shown.set(Some(v))
     v.owns(fn() { if same_node(self.shown.untracked(), Some(v)) { self.shown.set(Option::None) } }) |> ignore
-    match self.opener.untracked() {
-      Some(o) => v.opened_by(.ByNode(o.id())) |> ignore
-      Option::None => ()
-    }
     v
     .says(.By(fn() { Some(view::said(.Group, label=label())) }))
     .hides(.By(fn() { !(self.now)() }))

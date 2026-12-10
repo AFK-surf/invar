@@ -16,9 +16,13 @@ import "view"
 // begins to go, never held under the tail of its leaving.
 //
 // The focus: as it opens, to the first of what it holds that takes it (`first_takes`: the first that says what that
-// holds; its own ground where none does: View::focus_opens_first), and as it goes, back to what had it as it opened, or
-// to `return_focus` where that is given and can take it then (View::opened_by): the framework's layer focus, done once
-// the change that opened or closed it is committed whole.
+// holds; its own ground where none does: View::focus_opens_first), and as it goes, back to `return_focus` where that is
+// given and can take it then (View::opened_by), else to what had it as it opened, else (nothing had it: the pointer's
+// press gives none) to what the activation that opened it was dispatched to, where that is no part of it and can take
+// the focus then (view's Tree::acted_on_now: a trigger pressed, whichever; a button whose press opened it as a side
+// effect too, as WAI-ARIA's dialog pattern and HTML's <dialog> give it back, where Radix gives it to the Dialog's own
+// Trigger alone, dialog.tsx 344-347): the framework's layer focus, done once the change that opened or closed it is
+// committed whole.
 //
 // What closes it: Escape (`close_on_escape`, the focus in it or nowhere) and the system's back (the same), and a press
 // that goes down anywhere in the window outside it and what it holds (`close_on_outside`; a modal one's scrim, drawn by
@@ -89,7 +93,8 @@ fn window_downs_while(v : view::View, on : () -> Bool, f : (Double, Double) -> U
 /// says so; `on_close` told as Escape or back (`close_on_escape`) or a press outside it (`close_on_outside`) would
 /// close it. `modal`: what it does not hold takes no input while it is open. `first_takes`: what of what it holds the
 /// focus goes to as it opens (the first that says what this holds; by default the first that takes the focus);
-/// `return_focus`: what the focus goes back to as it goes (by default what had it as it opened). `look` is run once as
+/// `return_focus`: what the focus goes back to as it goes (by default what had it as it opened, else what the activation
+/// that opened it was dispatched to). `look` is run once as
 /// it is made, given its node and what it reads of it: all that is drawn of it and where it goes (a layer of its own,
 /// over all; its scrim beside it). Its node is made at `loc` (`made_for` where a library's part over it was asked
 /// for), as the button's is. Its caller makes it while it shows (View::show). The node.

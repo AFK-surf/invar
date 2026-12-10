@@ -11110,17 +11110,23 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   let mut had_in = layer_focus_holding(t, had)
   for o in opened {
     let (layer, to) = o
+    // (what opened it: as said (View::opened_by); where none is and nothing had the focus as it opened (a press of the
+    // pointer gives none), what the activation that opened it was dispatched to (Tree::acted_opener_of))
+    let opener = match t.opener_of(layer) {
+      Some(o) => Some(o)
+      Option::None if had == 0 => collections::opt_map(t.acted_opener_of(layer), fn(n) { view::Opener::ByNode(n) })
+      Option::None => Option::None
+    }
     match arr_search_by(layer_focus_open, fn(l) { l.layer == layer }) {
       Some(i) => {
         layer_focus_open[i].back = had
         layer_focus_open[i].back_in = had_in
         layer_focus_open[i].fresh = true
         layer_focus_open[i].first = t.opens_first(layer)
-        layer_focus_open[i].opener = t.opener_of(layer)
-        layer_focus_open[i].opener_in = layer_opener_in(t, layer_focus_open[i].opener)
+        layer_focus_open[i].opener = opener
+        layer_focus_open[i].opener_in = layer_opener_in(t, opener)
       }
       Option::None => {
-        let opener = t.opener_of(layer)
         layer_focus_open.push(LayerFocus::{
           layer: layer,
           back: had,
