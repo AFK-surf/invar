@@ -236,6 +236,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
     run_start: -1,
     run_len: 0,
     solid: false,
+    edge_solid: false,
     material: GlassMaterial::Liquid,
     contrast: false,
     forced: -1,
@@ -543,6 +544,7 @@ fn GlassPaint::window_put(self : GlassPaint, o : GlassPaint) -> Unit {
   self.run_start = o.run_start
   self.run_len = o.run_len
   self.solid = o.solid
+  self.edge_solid = o.edge_solid
   self.material = o.material
   self.contrast = o.contrast
   self.forced = o.forced
