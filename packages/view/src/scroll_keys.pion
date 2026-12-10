@@ -50,7 +50,7 @@ fn Tree::scroll_keys_here(self : Tree, at : Int) -> Bool {
     _ => ()
   }
   // (an old view's list under the pointer: its, ui's Ctx::list_key)
-  if signals::untracked(fn() { (self.old_scroll_here)() }) {
+  if signals::untracked(fn() { (self.by_host.old_scroll_here)() }) {
     return false
   }
   self.scroll_under_pointer() == Some(at)
@@ -76,7 +76,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
       n.input.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.bit(input_top_row) ||
-      (n.bit(node_hosted) && signals::untracked(fn() { (self.old_there)(cid, px, py) })) {
+      (n.bit(node_hosted) && signals::untracked(fn() { (self.by_host.old_there)(cid, px, py) })) {
         found.v = Some(cid.at)
       }
     }
@@ -175,9 +175,9 @@ fn View::scroll_keys(self : View, s : Scroll) -> Unit {
 /// What says an old view's list is under the pointer (ui's: its frame's lists, as Ctx::list_key finds them), asked as
 /// a column's key comes with the focus in none of the tree's columns: then the key is that list's.
 pub fn Tree::on_old_scroll(self : Tree, f : () -> Bool, there? : (NodeId, Double, Double) -> Bool) -> Unit {
-  self.old_scroll_here = f
+  self.by_host.old_scroll_here = f
   match there {
-    Some(t) => self.old_there = t
+    Some(t) => self.by_host.old_there = t
     Option::None => ()
   }
 }

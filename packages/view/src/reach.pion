@@ -78,13 +78,13 @@ struct Near {
 /// room_least: by the native input; a finger's 44, a keyboard and mouse's 36); none said, none: each pressed only
 /// where it is drawn (a tree no host draws, its input not known).
 pub fn Tree::press_least(self : Tree, f : () -> Double) -> Unit {
-  self.press_least = f
+  self.by_host.press_least = f
 }
 
 ///|
 /// The least room a press has as of now (Tree::press_least), nothing followed.
 fn Tree::least_now(self : Tree) -> Double {
-  signals::untracked(self.press_least)
+  signals::untracked(self.by_host.press_least)
 }
 
 ///|
@@ -396,7 +396,7 @@ fn Tree::reached(self : Tree, top : Target, top_order : Int, top_box : (Double, 
   let (cut, on) = match top {
     Target::Nothing => (window, false)
     Target::Hosted(id) => {
-      if covered <= top_order && (self.hosts_at)(id, x, y) is Some(_) {
+      if covered <= top_order && (self.by_host.hosts_at)(id, x, y) is Some(_) {
         return top
       }
       (window, false)

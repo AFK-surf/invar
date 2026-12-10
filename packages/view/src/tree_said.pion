@@ -1,0 +1,76 @@
+///|
+/// What a tree's host says to it as it hosts it, or makes it (Tree::new's measures): how it measures words, and what it
+/// asks of the host and tells it (Tree::on_due, Tree::hosts_at, ...). Each holds what the host holds, the tree it hosts
+/// as a rule, so the tree holds itself through them: one place, put back whole as the tree is let go (Tree::dispose), the
+/// tree held by nothing of its own after. What a host says anew of a tree is said here, its value before any is said in
+/// TreeSaid::none, nowhere else.
+struct TreeSaid {
+  mut held_under_of : Option[() -> Int]
+  mut hold_in_off : () -> Unit
+  mut on_through : (Target, Double, Double, Double, Handed) -> Unit
+  mut hosts_at : (NodeId, Double, Double) -> Option[Int]
+  mut retarget : (Target, Array[Target], Double, Double) -> Target
+  mut glides : (Int, () -> Option[Double]) -> Unit
+  mut glides_gone : (Int) -> Unit
+  mut moves : (String, String, (Double) -> Double) -> Unit
+  mut offset_moved : (NodeId) -> Unit
+  mut list_feel : () -> (ListFeel, Double)
+  mut drags_scroll : () -> Bool
+  mut motion_reduced : () -> Bool
+  mut press_least : () -> Double
+  mut twice_feel : () -> (Double, Double)
+  mut old_scroll_here : () -> Bool
+  mut old_there : (NodeId, Double, Double) -> Bool
+  mut on_focus_lost : (NodeId) -> Unit
+  mut on_outs : () -> Unit
+  mut on_focus_asked : Option[(NodeId, Bool) -> Unit]
+  mut on_layers_focus : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit
+  mut hand : (Double) -> Unit
+  mut on_due : () -> Unit
+  mut on_cursor : () -> Unit
+  mut on_modals : () -> Unit
+  mut measure : (String, WordsLook, Double, Double) -> (Double, Double)
+  mut measure_runs : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
+  mut measure_shorter : (String, Array[String], WordsLook, Double, Double) -> Double
+  mut measure_kept : (String, WordsLook, Double, Double) -> (Double, Double)
+  mut measure_runs_kept : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
+  mut measure_runs_least : (Array[text::Run], WordsLook, RunsLook, Double) -> Double
+}
+
+///|
+/// What a tree is said before its host says anything, and after it is let go: nothing asked, nothing told, words
+/// measured as the tree measures them alone.
+fn TreeSaid::none() -> TreeSaid {
+  TreeSaid::{
+    held_under_of: Option::None,
+    hold_in_off: fn() { },
+    on_through: fn(_, _, _, _, _) { },
+    hosts_at: fn(_, _, _) { Option::None },
+    retarget: fn(t, _, _, _) { t },
+    glides: fn(_, _) { },
+    glides_gone: fn(_) { },
+    moves: fn(_, _, _) { },
+    offset_moved: fn(_) { },
+    list_feel: fn() { (ListFeel::Desktop, 1.0) },
+    drags_scroll: fn() { true },
+    motion_reduced: fn() { false },
+    press_least: fn() { 0.0 },
+    twice_feel: fn() { (double_press_ms, double_press_slop) },
+    old_scroll_here: fn() { false },
+    old_there: fn(_, _, _) { true },
+    on_focus_lost: fn(_) { },
+    on_outs: fn() { },
+    on_focus_asked: Option::None,
+    on_layers_focus: fn(_, _) { },
+    hand: fn(_) { },
+    on_due: fn() { },
+    on_cursor: fn() { },
+    on_modals: fn() { },
+    measure: words_measure,
+    measure_runs: runs_measure,
+    measure_shorter: fn(words, shorter, look, room, scale) { shorter_w_by(words_measure, words, shorter, look, room, scale) },
+    measure_kept: words_measure,
+    measure_runs_kept: runs_measure,
+    measure_runs_least: runs_least_measure,
+  }
+}

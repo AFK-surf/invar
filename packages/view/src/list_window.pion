@@ -1032,7 +1032,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let k = was[was.length() - 1]
       if signals::untracked(fn() { s.seen.get() is Some(_) && s.at_foot() && leaves_room(k) }) && !ks.contains(k) {
         // (one come in its place, or motion reduced: gone at once, its room left)
-        if came_at_foot() || signals::untracked(self.tree.motion_reduced) {
+        if came_at_foot() || signals::untracked(self.tree.by_host.motion_reduced) {
           if !flips {
             gone_quiet.set(k, false)
           }
@@ -1618,7 +1618,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !flips &&
       gate &&
       !quiet_answer &&
-      !signals::untracked(self.tree.motion_reduced)
+      !signals::untracked(self.tree.by_host.motion_reduced)
       for i in p..<ks.length() {
         let k = ks[i]
         // (come by this change: not among them before (one moved among them still is, at where it was); its page asked
@@ -1636,7 +1636,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 came_by_data.v.set(k, true)
               }
             }
-          } else if !quiet_answer && !signals::untracked(self.tree.motion_reduced) {
+          } else if !quiet_answer && !signals::untracked(self.tree.by_host.motion_reduced) {
             // (none with motion reduced: no way is set out for it, there at once)
             flip_came.set(k, true)
           }
@@ -1714,7 +1714,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       p < was.length() &&
       p < ks.length() &&
       !quiet_answer &&
-      !signals::untracked(self.tree.motion_reduced) {
+      !signals::untracked(self.tree.by_host.motion_reduced) {
         let was_index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
         for j in p..<was.length() {
           was_index.set(was[j], j)
@@ -3560,9 +3560,42 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           Option::None => p.bring(k, glide=glide)
         }
       }
-      // (span_of kept past the list as sight_of is: what reads where the reader left it as the page is let go reads both
-      // as they were last counted)
+      // (sight_of, span_of and tall_of kept past the list: what reads where the reader left it as the page is let go
+      // reads them as they were last counted. Kept as copies of that, numbers alone: the place outlives the list, held by
+      // what made it, and its own (each reading the list's count, which holds the place and the list's View) would hold
+      // the list and its tree for as long, the place and they holding each other)
       self.owns(fn() {
+        // (counted as it goes, the list and its scroll still there: where it is then, whatever was read of it before.
+        // What that read let go of with the list: read after the list's own readers went, its count stays in the graph,
+        // holding it)
+        let sight_last = (p.sight_of)()
+        let all_last = counted(laid.untracked())
+        let at_last = laid_at.copy()
+        laid.dispose()
+        p.sight_of = fn() { sight_last }
+        p.span_of = fn(a, b, measured) {
+          let all = all_last
+          match (collections::ordered_map_get_mapkey(at_last, a), collections::ordered_map_get_mapkey(at_last, b)) {
+            (Some(i), Some(j)) if i < all.length() && j < all.length() => {
+              if measured {
+                for q in (if i < j { i } else { j })..<(if i < j { j } else { i }) {
+                  if !all.known(q) {
+                    return Option::None
+                  }
+                }
+              }
+              Some(all.top(j) - all.top(i))
+            }
+            _ => Option::None
+          }
+        }
+        p.tall_of = fn(a) {
+          let all = all_last
+          match collections::ordered_map_get_mapkey(at_last, a) {
+            Some(i) if i < all.length() => Some(all.h(i))
+            _ => Option::None
+          }
+        }
         p.laid_again = fn() { }
         p.glide = fn(_) { false }
         p.bring_section = fn(_, _) { }
@@ -6594,7 +6627,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         // (what came at its end takes the room as it is measured: in the set-out, before where each rests is read)
         flip_takes.v = flip_tail_added(base_was, ks)
       }
-      guard !signals::untracked(self.tree.motion_reduced) else {
+      guard !signals::untracked(self.tree.by_host.motion_reduced) else {
         steady_left.v = flip_steady_left(base_was, ks)
         // (nothing set out: none of them on a way, none kept as coming by one)
         flip_came_at_once()
@@ -7728,7 +7761,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if ok &&
     coming &&
     signals::untracked(fn() { comes_whole(k) && s.at_foot() && follows() }) &&
-    !signals::untracked(self.tree.motion_reduced) {
+    !signals::untracked(self.tree.by_host.motion_reduced) {
       let alive = collections::arr_filter(whole_rows, fn(r) { r.alive() && r.at != row.at })
       whole_rows.clear()
       whole_rows.extend(alive)
@@ -7741,7 +7774,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if ok && coming {
       let row_at = row.at
       self.tree.carried_rows.set(row_at, fn(way) {
-        if signals::untracked(fn() { s.at_foot() && follows() }) && !signals::untracked(self.tree.motion_reduced) {
+        if signals::untracked(fn() { s.at_foot() && follows() }) && !signals::untracked(self.tree.by_host.motion_reduced) {
           let alive = collections::arr_filter(whole_rows, fn(r) { r.alive() && r.at != row.at })
           whole_rows.clear()
           whole_rows.extend(alive)

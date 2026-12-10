@@ -288,6 +288,12 @@ pub fn WorkMeter::timed_by(self : WorkMeter, clock : Option[() -> Double]) -> Un
 }
 
 ///|
+/// Let go of with its tree (Tree::dispose): timed by no clock (a host's, which may hold the tree).
+fn WorkMeter::let_go(self : WorkMeter) -> Unit {
+  self.clock = Option::None
+}
+
+///|
 /// Whether it is timed by a clock.
 pub fn WorkMeter::is_timed(self : WorkMeter) -> Bool {
   self.clock is Some(_)
