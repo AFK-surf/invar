@@ -31,9 +31,16 @@
 
 static size_t g_test_buf_len = 0;
 static ID3D11ShaderResourceView *g_test_pic_srv = NULL;
+static ID3D11ShaderResourceView *g_test_stream_srv = NULL;
+static int32_t g_test_stream_backdrop = 0;
 
 extern "C" {
 int mb_render_init_offscreen(double w, double h, double scale);
+int invar_win_offscreen_resize(double w, double h, double scale);
+int invar_win_offscreen_read_rgba(uint8_t *out, int max_bytes);
+int invar_win_last_part_rect(int *w_out, int *h_out);
+void invar_win_glass_force_mixed_pressure(int miss_tid, int hit_tid);
+void invar_win_reset_canvas_kept(void);
 int invar_win_glass_blurs(void);
 void invar_win_glass_forget(void);
 void mb_host_render_dirty(double x, double y, double w, double h);
@@ -67,9 +74,9 @@ void mb_stream_device_lost(void) {}
 void mb_stream_device_restored(void) {}
 void mb_views_device_lost(void) {}
 void mb_views_device_restored(void) {}
-void *mb_stream_srv(int id) { (void)id; return NULL; }
+void *mb_stream_srv(int id) { return id == 1 ? g_test_stream_srv : NULL; }
 uint64_t mb_stream_frame_seq(int id) { (void)id; return 0; }
-int32_t mb_stream_is_backdrop_only(int32_t id) { (void)id; return 0; }
+int32_t mb_stream_is_backdrop_only(int32_t id) { return id == 1 ? g_test_stream_backdrop : 0; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
 int mb_views_count(void) { return 0; }
@@ -959,7 +966,7 @@ static int run_v8_v9_2d_roi(void) {
   return ok;
 }
 
-static int run_warp_smoke(void) {
+static int run_warp_smoke(int pass) {
   float inst[16 * INST_SIZE];
   int ok = 1;
   int r = 0, g = 0, b = 0;
@@ -2319,6 +2326,211 @@ static int run_warp_smoke(void) {
     mb_host_layer_destroy(902);
     ok &= v17_ok;
   }
+
+  // V18-GlassOverlayDamage: partial-frame vs cold-start whole-frame pixel parity on D3D11 WARP
+  // across warm hit, cold cache, eviction-pressure mixed miss+hit, and shared frosted glass with
+  // middle kind-4 picture, kind-8 lens, kind-14/15 blur layer, capture-only backdrop stream, and kind-9 hole.
+  // Run once on pass=2 with the tightest atlas (1024) to exercise baked shaders + max atlas_flush pressure within +3s.
+  if (pass == 2 && mb_atlas_size == 1024) {
+    int v18_ok = 1;
+    const double W = 320.0, H = 230.0, SC = 2.0;
+    const int PW = 640, PH = 460;
+    const int NBYTES = PW * PH * 4;
+    LARGE_INTEGER freq = {}, t0 = {}, t1 = {};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+
+    uint8_t *part_px = (uint8_t *)malloc((size_t)NBYTES);
+    uint8_t *cold_px = (uint8_t *)malloc((size_t)NBYTES);
+    if (!part_px || !cold_px || !invar_win_offscreen_resize(W, H, SC)) {
+      v18_ok = 0;
+    } else {
+      auto add_sc = [&](float *buf, int *n, double x, double y, double w, double h, int kind,
+                        double r, double g, double b, double tid) -> float * {
+        float *o = buf + (size_t)(*n) * INST_SIZE;
+        memset(o, 0, sizeof(float) * INST_SIZE);
+        o[0] = (float)x; o[1] = (float)y; o[2] = (float)w; o[3] = (float)h;
+        o[5] = (float)kind;
+        o[8] = (float)r; o[9] = (float)g; o[10] = (float)b; o[11] = 1.0f;
+        o[18] = (float)W; o[19] = (float)H;
+        o[20] = (float)tid;
+        (*n)++;
+        return o;
+      };
+      auto build_page = [&](float *buf, int *n) {
+        add_sc(buf, n, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0);
+        for (int i = 0; i < 24; i++) {
+          double yy = 8.0 + i * 34.0;
+          if (yy > H + 40.0 || yy < -40.0) continue;
+          int me = (i % 3 == 0);
+          double bw = 90.0 + (i * 41) % (int)(W * 0.5);
+          float *d = add_sc(buf, n, me ? W - bw - 10.0 : 10.0, yy, bw, 26.0, 0,
+                            me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0);
+          d[4] = d[36] = d[37] = d[38] = d[39] = 12.0f;
+        }
+      };
+
+      // 1-3: Warm hit, cold cache, and eviction-pressure mixed miss+hit
+      float sc[48 * INST_SIZE];
+      int sn = 0;
+      build_page(sc, &sn);
+      float *band = add_sc(sc, &sn, 0, 158, W, 60, 5, 0.9, 0.9, 0.95, -31);
+      band[4] = band[36] = band[37] = band[38] = band[39] = 10.0f;
+      band[6] = 1.0f; band[7] = 5.0f; band[11] = 0.35f; band[15] = 1.0f;
+      band[22] = -1.0f; band[52] = 158.0f; band[53] = 60.0f;
+      float *cap = add_sc(sc, &sn, 55, 145, 190, 40, 6, 1.0, 1.0, 1.0, -32);
+      cap[4] = cap[36] = cap[37] = cap[38] = cap[39] = 20.0f;
+      cap[6] = 1.0f; cap[7] = 3.0f; cap[11] = 0.404f; cap[14] = -1.0f; cap[15] = 1.0f; cap[21] = 4.0f;
+      float *cursor = add_sc(sc, &sn, 90, 154, 2, 18, 0, 0.06, 0.18, 0.92, 0);
+
+      for (int mode = 0; mode < 3; mode++) {
+        invar_win_glass_forget();
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(sc, sn, 0.96, 0.96, 0.96);
+        if (mode == 1) invar_win_glass_forget();
+        if (mode == 2) invar_win_glass_force_mixed_pressure(-31, -32);
+
+        cursor[8] = 1.0f - cursor[8];
+        int b0 = invar_win_glass_blurs();
+        mb_host_render_dirty(88, 152, 6, 22);
+        mb_render_present(sc, sn, 0.96, 0.96, 0.96);
+        int blurred = invar_win_glass_blurs() - b0;
+        int sc_w = 0, sc_h = 0;
+        int np = invar_win_last_part_rect(&sc_w, &sc_h);
+        int r1 = invar_win_offscreen_read_rgba(part_px, NBYTES);
+
+        invar_win_glass_forget();
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(sc, sn, 0.96, 0.96, 0.96);
+        int r2 = invar_win_offscreen_read_rgba(cold_px, NBYTES);
+
+        int diff_px = 0;
+        if (r1 && r2) {
+          for (int p = 0; p < PW * PH; p++) {
+            if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
+          }
+        }
+        int m_ok = r1 && r2 && np == 1 && blurred == (mode == 0 ? 0 : mode == 1 ? 2 : 1) &&
+                   (mode == 0 ? (sc_w == 14 && sc_h == 46) : sc_w == PW) && diff_px == 0;
+        printf("  [%s] V18-GlassOverlay-%s: np=%d scissor=%dx%d blurs=%d diff=%d/%d\n",
+               m_ok ? "PASS" : "FAIL", mode == 0 ? "hit" : mode == 1 ? "cold" : "mixed",
+               np, sc_w, sc_h, blurred, diff_px, PW * PH);
+        v18_ok &= m_ok;
+      }
+
+      // 4: Shared frosted glass (-1) with middle picture (kind 4), lens (kind 8), blur layer (kind 14/15),
+      //    ready capture-only backdrop stream (kind 4, MB_STREAM_TEX+1), and kind-9 hole (MB_STREAM_TEX+1).
+      ID3D11Device *dev_ptr = (ID3D11Device *)mb_render_device();
+      ID3D11Texture2D *pic_tex = NULL;
+      ID3D11ShaderResourceView *pic_srv = NULL;
+      if (dev_ptr) {
+        static const uint8_t pic_data[16] = {
+          40, 180, 90, 255,  220, 110, 40, 255,
+          220, 110, 40, 255, 40, 180, 90, 255,
+        };
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 2; td.Height = 2; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init = { pic_data, 8, 0 };
+        if (SUCCEEDED(dev_ptr->CreateTexture2D(&td, &init, &pic_tex)) && pic_tex) {
+          D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+          sd.Format = td.Format; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+          sd.Texture2D.MipLevels = 1;
+          dev_ptr->CreateShaderResourceView(pic_tex, &sd, &pic_srv);
+        }
+      }
+      if (!pic_srv) {
+        v18_ok = 0;
+      } else {
+        g_test_pic_srv = pic_srv;
+        g_test_stream_srv = pic_srv;
+        // case 0: kind 4 pic, 1: kind 8 lens, 2: kind 14/15 layer, 3: kind 4 backdrop stream, 4: kind 9 hole stream
+        const char *names[5] = { "pic", "lens", "layer", "backdrop-stream", "hole-stream" };
+        for (int ci = 0; ci < 5; ci++) {
+          g_test_stream_backdrop = (ci >= 3) ? 1 : 0;
+          float sh[48 * INST_SIZE];
+          int n = 0;
+          build_page(sh, &n);
+          float *g1 = add_sc(sh, &n, 55, 145, 190, 40, 5, 0.9, 0.9, 0.95, -1);
+          g1[4] = g1[36] = g1[37] = g1[38] = g1[39] = 10.0f;
+          g1[6] = 1.0f; g1[7] = 3.0f; g1[11] = 0.35f; g1[15] = 1.0f;
+          if (ci == 0) {
+            float *m = add_sc(sh, &n, 50, 50, 2, 2, 4, 1, 1, 1, 1);
+            m[12] = 0.0f; m[13] = 0.0f; m[14] = 1.0f; m[15] = 1.0f;
+          } else if (ci == 1) {
+            float *m = add_sc(sh, &n, 50, 50, 2, 2, 8, 1, 1, 1, 0);
+            m[12] = 1.0f;
+            add_sc(sh, &n, 50, 50, 2, 2, 0, 1, 1, 1, 0);
+          } else if (ci == 2) {
+            float *m = add_sc(sh, &n, 50, 50, 2, 2, 14, 1, 1, 1, 0);
+            m[6] = 1.0f;
+            add_sc(sh, &n, 50, 50, 2, 2, 15, 1, 1, 1, 0);
+          } else if (ci == 3) {
+            float *m = add_sc(sh, &n, 90, 155, 80, 20, 4, 1, 1, 1, (double)(4194304 + 1));
+            m[12] = 0.0f; m[13] = 0.0f; m[14] = 1.0f; m[15] = 1.0f;
+          } else {
+            add_sc(sh, &n, 50, 50, 2, 2, 9, 0, 0, 0, (double)(4194304 + 1));
+          }
+          float *cur = add_sc(sh, &n, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0);
+          float *g2 = add_sc(sh, &n, 90, 155, 80, 20, 5, 0.9, 0.9, 0.95, -1);
+          g2[4] = g2[36] = g2[37] = g2[38] = g2[39] = 10.0f;
+          g2[6] = 1.0f; g2[7] = 3.0f; g2[11] = 0.35f; g2[15] = 1.0f;
+
+          invar_win_glass_forget();
+          invar_win_reset_canvas_kept();
+          int b0 = invar_win_glass_blurs();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(sh, n, 0.96, 0.96, 0.96);
+          int warm_blurs = invar_win_glass_blurs() - b0;
+
+          cur[8] = 0.95f;
+          int b1 = invar_win_glass_blurs();
+          mb_host_render_dirty(88, 152, 6, 22);
+          mb_render_present(sh, n, 0.96, 0.96, 0.96);
+          int part_blurs = invar_win_glass_blurs() - b1;
+          int sc_w = 0, sc_h = 0;
+          int np = invar_win_last_part_rect(&sc_w, &sc_h);
+          int r1 = invar_win_offscreen_read_rgba(part_px, NBYTES);
+
+          invar_win_glass_forget();
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(sh, n, 0.96, 0.96, 0.96);
+          int r2 = invar_win_offscreen_read_rgba(cold_px, NBYTES);
+
+          int diff_px = 0;
+          if (r1 && r2) {
+            for (int p = 0; p < PW * PH; p++) {
+              if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
+            }
+          }
+          int resets = (ci == 1 || ci == 2 || ci == 3);
+          int c_ok = r1 && r2 && np == 1 && warm_blurs == (resets ? 2 : 1) &&
+                     part_blurs == (resets ? 1 : 0) &&
+                     (resets ? (sc_w == 210 && sc_h == 90) : (sc_w == 14 && sc_h == 46)) &&
+                     diff_px == 0;
+          printf("  [%s] V18-SharedGlass-%s: warm=%d part=%d scissor=%dx%d diff=%d/%d\n",
+                 c_ok ? "PASS" : "FAIL", names[ci], warm_blurs, part_blurs, sc_w, sc_h, diff_px, PW * PH);
+          v18_ok &= c_ok;
+        }
+        g_test_stream_backdrop = 0;
+        g_test_stream_srv = NULL;
+        g_test_pic_srv = NULL;
+        pic_srv->Release();
+      }
+      if (pic_tex) pic_tex->Release();
+      invar_win_offscreen_resize(160.0, 120.0, 2.0);
+    }
+    free(part_px);
+    free(cold_px);
+    QueryPerformanceCounter(&t1);
+    double ms = freq.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart : 0.0;
+    printf("  [%s] V18-GlassOverlayDamage total: %.1f ms\n", v18_ok ? "PASS" : "FAIL", ms);
+    ok &= v18_ok;
+  }
   return ok;
 }
 
@@ -2363,7 +2575,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (!run_warp_smoke()) {
+  if (!run_warp_smoke(pass)) {
     fprintf(stderr, "FAIL: WARP numerical smoke tests failed\n");
     ok = 0;
   }

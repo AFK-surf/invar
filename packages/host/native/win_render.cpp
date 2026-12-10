@@ -8065,6 +8065,9 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 // the parts in `cuts`.
 static uint32_t submit_total_calls = 0;
 static int last_submit_parts = -1;
+#ifdef MB_NO_MOONBIT_H
+static D3D11_RECT last_submit_part0;
+#endif
 
 // Per-window non-blocking D3D11 event query lazily created only after DXGI_ERROR_WAS_STILL_DRAWING to avoid
 // piling additional submit()/CopyResource frames onto an already-saturated GPU/WARP queue.
@@ -8330,12 +8333,9 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   damage_pins.mask = 0;
   if (dirty_told && !dirty_whole && dirty_n) atlas_flush();
   double key[7] = {(double)fb_w, (double)fb_h, vscale, last_bg[0], last_bg[1], last_bg[2], (double)rw->clear};
-  // Keep D3D11 on the conservative capture-expansion path until WARP partial-vs-cold pixel parity tests land.
-  (void)adaptive_damage;
-  (void)&damage_capture;
   if (dirty_told && !dirty_whole && *kept && dirty_n &&
       !mb_glass_damage_plan(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
-                              active_donor_of(), NULL, key, is_host_backdrop))
+                              active_donor_of(), adaptive_damage ? NULL : damage_capture, key, is_host_backdrop))
     dirty_whole = 1;
   D3D11_RECT parts[MB_PARTS];
   int np = take_parts(fb_w, fb_h, *kept, parts);
@@ -8349,6 +8349,10 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   if (np != 0) pictures_missing = missing;
   *kept = 1;
   last_submit_parts = np;
+#ifdef MB_NO_MOONBIT_H
+  if (np > 0) last_submit_part0 = parts[0];
+  else memset(&last_submit_part0, 0, sizeof last_submit_part0);
+#endif
   if (parts_out) *parts_out = np;
   if (cuts) for (int i = 0; i < np; i++) cuts[i] = parts[i];
   if (chain) {
@@ -10077,6 +10081,97 @@ extern "C" int mb_render_snapshot_drawn(const wchar_t *path) {
   staging->Release();
   return ok;
 }
+
+#ifdef MB_NO_MOONBIT_H
+extern "C" int invar_win_offscreen_resize(double w, double h, double scale) {
+  if (!dev || !ctx || !is_offscreen_mode) return 0;
+  vw = w;
+  vh = h;
+  vscale = scale;
+  fb_w = (int)floor(w * scale + 0.5);
+  fb_h = (int)floor(h * scale + 0.5);
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = (UINT)fb_w;
+  td.Height = (UINT)fb_h;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  if (off_target) {
+    off_target->Release();
+    off_target = NULL;
+  }
+  if (rtv) {
+    rtv->Release();
+    rtv = NULL;
+  }
+  if (FAILED(dev->CreateTexture2D(&td, NULL, &off_target)) || !off_target) return 0;
+  if (FAILED(dev->CreateRenderTargetView(off_target, NULL, &rtv)) || !rtv) {
+    off_target->Release();
+    off_target = NULL;
+    return 0;
+  }
+  canvas_ok = 0;
+  off_ok = 0;
+  glass_free();
+  blur_layers_release();
+  mb_text_set_scale(scale);
+  if (rw) ad_forget(rw);
+  return 1;
+}
+
+extern "C" int invar_win_offscreen_read_rgba(uint8_t *out, int max_bytes) {
+  if (!dev || !ctx || !off_target || !out) return 0;
+  D3D11_TEXTURE2D_DESC td = {};
+  off_target->GetDesc(&td);
+  size_t need = (size_t)td.Width * (size_t)td.Height * 4u;
+  if ((size_t)max_bytes < need) return 0;
+  td.Usage = D3D11_USAGE_STAGING;
+  td.BindFlags = 0;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *staging = NULL;
+  if (FAILED(dev->CreateTexture2D(&td, NULL, &staging)) || !staging) return 0;
+  ctx->CopyResource(staging, off_target);
+  int ok = 0;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+    for (UINT r = 0; r < td.Height; r++) {
+      const uint8_t *s = (const uint8_t *)m.pData + (size_t)r * m.RowPitch;
+      uint8_t *d = out + (size_t)r * td.Width * 4u;
+      for (UINT k = 0; k < td.Width; k++, s += 4, d += 4) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = s[3];
+      }
+    }
+    ctx->Unmap(staging, 0);
+    ok = 1;
+  }
+  staging->Release();
+  return ok;
+}
+
+extern "C" int invar_win_last_part_rect(int *w_out, int *h_out) {
+  if (w_out) *w_out = last_submit_parts > 0 ? (int)(last_submit_part0.right - last_submit_part0.left) : 0;
+  if (h_out) *h_out = last_submit_parts > 0 ? (int)(last_submit_part0.bottom - last_submit_part0.top) : 0;
+  return last_submit_parts;
+}
+
+extern "C" void invar_win_glass_force_mixed_pressure(int miss_tid, int hit_tid) {
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    if (gslots[i].tid == miss_tid) gslots[i].valid = 0;
+    gslots[i].used = gslots[i].tid == hit_tid ? 0u : (gslots_clock + 1u);
+  }
+}
+
+extern "C" void invar_win_reset_canvas_kept(void) {
+  canvas_ok = 0;
+  off_ok = 0;
+  if (rw) ad_forget(rw);
+}
+#endif
 
 // What the screen shows of the window's client area (the desktop's composition: the canvas over the native views),
 // as a PNG: a check of what the snapshot above puts together itself.
