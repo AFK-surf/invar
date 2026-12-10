@@ -591,3 +591,145 @@ test "p4 list_window: round-robin hydration hydrates stationary sibling while an
     "stationary sibling must hydrate under continuous sibling activity: still=\{still} jump=\{jump} scroll=\{scroll}",
   )
 }
+
+///|
+/// The list `keys_sig` gives, 300 by 200, following its foot, its rows 40 tall but those from `tall_from` on (`tall`),
+/// counted at `est` till measured; settled at its foot with no budget.
+fn p4_foot_list(keys_sig : signals::Signal[Array[Int]], sc : Scroll, place : ListPlace[Int], now_ms : signals::Ref[Double], tall_from : Int, tall : Double, est : Double) -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        let h = if k >= tall_from { tall } else { 40.0 }
+        v.height(Is(Some(h))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("row-" + k.to_string()))
+      },
+      est=est,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  place.to_end(glide=false)
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=16.0) |> ignore
+  tree.end_frame_budget()
+  tree
+}
+
+///|
+test "p4 list_window: a row come at the foot of a settled list that follows it is made in the frame it comes, the budget spent or not: what shows over it never further up than where it rests" {
+  // (a chat's list as its message is delivered: the core's message takes the frame's budget, then the row comes. Left
+  // for the next frame the row was counted at `est` (90) where it is 52 tall: what was read 38 too far up for a frame,
+  // then down again)
+  for spent in [false, true] {
+    let initial : Array[Int] = []
+    for i in 0..<12 {
+      initial.push(i)
+    }
+    let keys_sig = signals::signal_by(initial, same=p4_arr_eq)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let now_ms = signals::ref_new(0.0)
+    let tree = p4_foot_list(keys_sig, sc, place, now_ms, 12, 52.0, 90.0)
+    p4_assert(sc.at_foot(), "must start at foot")
+    let before_y = match p4_row_screen_y(tree, "row-11") {
+      Some(y) => y
+      None => {
+        p4_assert(false, "row-11 must be drawn at rest")
+        0.0
+      }
+    }
+    let rest_y = before_y - 52.0
+    let next_keys : Array[Int] = []
+    for i in 0..<13 {
+      next_keys.push(i)
+    }
+    let mut f = 0
+    while f < 6 {
+      f = f + 1
+      let fs = now_ms.v
+      tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+      if f == 1 {
+        if spent {
+          // (the message that brings it: a unit of the frame's work, past its deadline)
+          tree.note_frame_work_done()
+          now_ms.v = now_ms.v + 5.0
+        }
+        keys_sig.set(next_keys)
+      }
+      tree.frame(300.0, 200.0, now=16.0 + f.to_double() * 16.0) |> ignore
+      tree.end_frame_budget()
+      match p4_row_screen_y(tree, "row-11") {
+        Some(y) =>
+          p4_assert(
+            y >= rest_y - 0.5 && y <= before_y + 0.5,
+            "spent=\{spent}, frame \{f}: row-11 at \{y}, at rest \{rest_y} (was \{before_y}): off its place by what est is out",
+          )
+        None => p4_assert(false, "spent=\{spent}, frame \{f}: row-11 not drawn")
+      }
+      p4_assert(p4_row_screen_y(tree, "row-12") is Some(_), "spent=\{spent}, frame \{f}: the row come at the foot not made")
+    }
+    p4_assert(!tree.has_deferred_fills(), "spent=\{spent}: nothing left for a later frame")
+    match p4_row_screen_y(tree, "row-11") {
+      Some(y) => p4_assert((y - rest_y).abs() <= 1.0, "spent=\{spent}: row-11 rests at \{y}, not \{rest_y}")
+      None => p4_assert(false, "spent=\{spent}: row-11 not drawn at rest")
+    }
+    p4_assert(sc.at_foot(), "spent=\{spent}: at its foot still")
+    tree.dispose()
+  }
+}
+
+///|
+test "p4 list_window: a list still being made keeps to the budget: rows at its foot wait their frames" {
+  // (opened at its foot under a spent budget: not all of what shows made in the first frame, as before)
+  let initial : Array[Int] = []
+  for i in 0..<25 {
+    initial.push(i)
+  }
+  let keys_sig = signals::signal_by(initial, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_total = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        made_total.v = made_total.v + 1
+        now_ms.v = now_ms.v + 5.0
+        v.height(Is(Some(40.0))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("row-" + k.to_string()))
+      },
+      est=90.0,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  place.to_end(glide=false)
+  let f1 = now_ms.v
+  tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  let after_first = made_total.v
+  p4_assert(tree.has_deferred_fills(), "the first frame must leave rows for the next")
+  let mut frames = 1
+  while tree.has_deferred_fills() && frames < 20 {
+    frames = frames + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 200.0, now=frames.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+  }
+  p4_assert(!tree.has_deferred_fills(), "must converge")
+  p4_assert(frames >= 3, "made over several frames, not all at once after the first (frames=\{frames}, first=\{after_first}, all=\{made_total.v})")
+  tree.dispose()
+}
