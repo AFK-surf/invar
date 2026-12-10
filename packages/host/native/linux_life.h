@@ -579,6 +579,7 @@ static const char tray_xml[] =
     "  <method name='Scroll'><arg type='i' direction='in'/><arg type='s' direction='in'/></method>"
     "  <method name='ProvideXdgActivationToken'><arg type='s' direction='in'/></method>"
     "  <signal name='NewTitle'/>"
+    "  <signal name='NewToolTip'/>"
     " </interface>"
     " <interface name='com.canonical.dbusmenu'>"
     "  <property name='Version' type='u' access='read'/>"
@@ -626,6 +627,9 @@ static struct {
 } tray_items[TRAY_MOST];
 static int tray_n;
 static int tray_left_event;
+// the icon's hover tip words (`"tooltip"` of the "role": "tray" menu; none: the app's name, tray_hide.h
+// mb_tray_tip_words)
+static char tray_tip_said[256];
 
 // one of the menu's items chosen
 static void tray_chose(int i) {
@@ -792,8 +796,9 @@ static GVariant *tray_get(GDBusConnection *c, const char *sender, const char *pa
   if (!strcmp(name, "WindowId")) return g_variant_new_int32(0);
   if (!strcmp(name, "ItemIsMenu")) return g_variant_new_boolean(FALSE);
   if (!strcmp(name, "Menu")) return g_variant_new_object_path("/MenuBar");
-  // ToolTip: no icon of its own, the app's name
-  return g_variant_new("(s@a(iiay)ss)", "", g_variant_new_array(G_VARIANT_TYPE("(iiay)"), NULL, 0), app_name(), "");
+  // ToolTip: no icon of its own, the app's words where it gives them, else its name
+  return g_variant_new("(s@a(iiay)ss)", "", g_variant_new_array(G_VARIANT_TYPE("(iiay)"), NULL, 0),
+                       mb_tray_tip_words(tray_tip_said, app_name()), "");
 }
 
 static const GDBusInterfaceVTable tray_vtable = {tray_call, tray_get, NULL, {0}};
@@ -871,6 +876,16 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
     tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
+    // (the icon's hover tip: the app's words where it gives them; the host showing it told it changed)
+    // ({app} the app's name, cut at a character's end where too long: the words compared as they are kept)
+    char tip[sizeof tray_tip_said];
+    mb_tray_tip_put_words(tip, sizeof tip, jtext(m, "tooltip"), app_name());
+    if (strcmp(tray_tip_said, tip) != 0) {
+      memcpy(tray_tip_said, tip, sizeof tip);
+      if (tray_bus && tray_name)
+        g_dbus_connection_emit_signal(tray_bus, NULL, "/StatusNotifierItem", "org.kde.StatusNotifierItem",
+                                      "NewToolTip", NULL, NULL);
+    }
     const jv *items = jget(m, "items");
     if (!items || items->kind != 'a') break;
     for (int k = 0; k < tray_n; k++) g_free(tray_items[k].title), g_free(tray_items[k].action);

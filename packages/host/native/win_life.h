@@ -495,10 +495,13 @@ static int win_state_bits_slot(const WinSlot *s) {
   }
   return win_state_bits(s->h);
 }
+static void tray_tip_sync(void);
 static void tell_state(void) {
   int susp = win_render_suspended();
   for (int k = 0; k < MB_WINS; k++)
     if (win_slots[k].h) mb_views_window_visible(k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
+  // (a window shown or hidden, opened or closed: the icon's hover tip held off while one is its menu)
+  tray_tip_sync();
   if (!state_cb || !hwnd) return;
   // (shown: any window of the run's, the first put away and another open among them; in front: any of them, a window
   // beside the first among them; each as win_state_bits has it, as op 8 tells it, and which of them is shown or in
@@ -1145,6 +1148,11 @@ static LRESULT life_handed(const COPYDATASTRUCT *cd) {
 // ---- the notification area's icon, and its menu ----
 
 static NOTIFYICONDATAW tray;
+// The icon's hover tip: the app's words (`"tooltip"` of its "role": "tray" menu, "" none: the app's name), whether its
+// native menu is up now, and whether the tip is held off as the icon was last told (-1 not told yet).
+static WCHAR tray_tip_said[128];
+static int tray_menu_tracking;
+static int tray_tip_held_told = -1;
 static UINT taskbar_created;  // Explorer started again: the icon is put there again
 static const WCHAR *window_title = L"";
 
@@ -1183,6 +1191,29 @@ static HICON own_icon(int size) {
   return i ? i : LoadIcon(NULL, IDI_APPLICATION);
 }
 
+// Whether a window of the app's is shown now as the icon's menu (its role "tray_menu"; seen as tell_state judges it:
+// tray_hide.h mb_tray_menu_window_shown).
+static int tray_menu_shown(void) {
+  for (int k = 1; k < MB_WINS; k++) {
+    const WinSlot *s = &win_slots[k];
+    if (!s->h || strcmp(s->role, "tray_menu") != 0) continue;
+    if (mb_tray_menu_window_shown(1, s->closing, s->hidden_by_app, IsWindowVisible(s->h) != 0, IsIconic(s->h) != 0))
+      return 1;
+  }
+  return 0;
+}
+
+// The tip's words and whether the system shows it, as `held` has it: held, NIF_SHOWTIP off (NOTIFYICON_VERSION_4 then
+// shows no standard tip) and the words emptied (one up already has none to show and goes); else the app's words (or
+// its name) shown as the pointer rests on the icon.
+static void tray_tip_put(int held) {
+  WCHAR name[128];
+  lstrcpynW(name, app_name(window_title), 128);
+  const WCHAR *words = tray_tip_said[0] ? tray_tip_said : name;
+  lstrcpynW(tray.szTip, held ? L"" : words, (int)(sizeof tray.szTip / sizeof tray.szTip[0]));
+  tray.uFlags = (tray.uFlags & ~(UINT)NIF_SHOWTIP) | NIF_TIP | (held ? 0 : NIF_SHOWTIP);
+}
+
 static void tray_put_ex(int force) {
   if ((!force && !*app_id()) || window_run() || !hwnd) return;
   memset(&tray, 0, sizeof tray);
@@ -1193,7 +1224,9 @@ static void tray_put_ex(int force) {
   tray.uCallbackMessage = WM_MB_TRAY;
   UINT dpi = GetDpiForWindow(hwnd);
   tray.hIcon = own_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi ? dpi : 96));
-  lstrcpynW(tray.szTip, app_name(window_title), (int)(sizeof tray.szTip / sizeof tray.szTip[0]));
+  int held = mb_tray_tip_held(tray_menu_tracking, tray_menu_shown());
+  tray_tip_put(held);
+  tray_tip_held_told = held;
   tray_on = Shell_NotifyIconW(NIM_ADD, &tray);
   if (tray_on) {
     tray.uVersion = NOTIFYICON_VERSION_4;
@@ -1202,6 +1235,43 @@ static void tray_put_ex(int force) {
 }
 
 static void tray_put(void) { tray_put_ex(0); }
+
+// The app's tip words (`said`, UTF-8) kept as the icon is to show them: each {app} the app's name, cut at a
+// character's end where longer than szTip holds (tray_hide.h mb_tray_tip_put_words; a pair of UTF-16 halves never cut).
+// 1 where they changed.
+static int tray_tip_take(const char *said) {
+  char name[256], words[512];
+  if (!WideCharToMultiByte(CP_UTF8, 0, app_name(window_title), -1, name, (int)sizeof name, NULL, NULL)) name[0] = 0;
+  mb_tray_tip_put_words(words, sizeof words, said, name);
+  WCHAR w[128] = {0};
+  int n = MultiByteToWideChar(CP_UTF8, 0, words, -1, NULL, 0);
+  WCHAR *all = n > 0 ? (WCHAR *)calloc((size_t)n, sizeof(WCHAR)) : NULL;
+  if (all && MultiByteToWideChar(CP_UTF8, 0, words, -1, all, n)) {
+    size_t len = wcslen(all);
+    if (len > 127) {
+      len = 127;
+      if (IS_HIGH_SURROGATE(all[len - 1])) len--;
+    }
+    memcpy(w, all, len * sizeof(WCHAR));
+    w[len] = 0;
+  }
+  free(all);
+  if (!wcscmp(w, tray_tip_said)) return 0;
+  memcpy(tray_tip_said, w, sizeof w);
+  return 1;
+}
+
+// The icon's hover tip as it is to be now (tray_tip_put), told the icon where that changed (`force`: told again, its
+// words changed).
+static void tray_tip_sync_ex(int force) {
+  if (!tray_on) return;
+  int held = mb_tray_tip_held(tray_menu_tracking, tray_menu_shown());
+  if (!force && held == tray_tip_held_told) return;
+  tray_tip_put(held);
+  // (as told only where the icon took it: one that failed is tried again as the state is next looked at)
+  tray_tip_held_told = Shell_NotifyIconW(NIM_MODIFY, &tray) ? held : -1;
+}
+static void tray_tip_sync(void) { tray_tip_sync_ex(0); }
 
 // Whether the first window can go to the icon in the notification area: the icon is there (put again once where it
 // went, Explorer's restart missed), in the run of the app's own (not a window run of its own).
@@ -1326,7 +1396,11 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
     tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
+    // (the icon's hover tip: the app's words where it gives them, {app} its name, else its name, as macOS's; taken
+    // before the icon is put, and told it only where they changed)
+    int tip_changed = tray_tip_take(jtext(m, "tooltip"));
     if (tray_left_event && !tray_on) tray_put_ex(1);
+    else tray_tip_sync_ex(tip_changed);
     const jv *items = jget(m, "items");
     if (!items || items->kind != 'a') break;
     for (int k = 0; k < tray_n; k++) free(tray_items[k].title), free(tray_items[k].action);
@@ -1422,16 +1496,22 @@ static void tray_said(WPARAM wp, LPARAM lp) {
       }
       break;
     case WM_CONTEXTMENU: {
-      if (tray_n == 0) return;
+      // (one up already: the menu's own loop took another right click on the icon, nothing more)
+      if (tray_n == 0 || tray_menu_tracking) return;
       HMENU m = CreatePopupMenu();
       for (int i = 0; i < tray_n; i++) {
         if (tray_items[i].separator) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         else AppendMenuW(m, MF_STRING, (UINT_PTR)(i + 1), tray_items[i].title ? tray_items[i].title : L"");
       }
-      // (the window in front first, or the menu stays when clicked away from: TrackPopupMenu's own remarks)
+      // (the window in front first, or the menu stays when clicked away from: TrackPopupMenu's own remarks; the icon's
+      // hover tip held off while it is up, or it covers the menu's items)
       SetForegroundWindow(hwnd);
+      tray_menu_tracking = 1;
+      tray_tip_sync();
       int chose = (int)TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
                                         GET_X_LPARAM(wp), GET_Y_LPARAM(wp), hwnd, NULL);
+      tray_menu_tracking = 0;
+      tray_tip_sync();
       PostMessageW(hwnd, WM_NULL, 0, 0);
       DestroyMenu(m);
       if (chose > 0) tray_chose(chose - 1);
