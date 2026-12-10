@@ -1,0 +1,149 @@
+// lg's badge and count badge with their words on themselves against a box of words in them (as they were): the same
+// glyphs where they were, the same drawing, instance for instance, and one node fewer.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// liquid_badge_node as it was: its words a box in it.
+fn badge_two_nodes(
+  parent : view::View,
+  label : () -> String,
+  tone~ : LiquidTone = LiquidTone::Neutral,
+  dot~ : Bool = false,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(b : view::View) -> Unit {
+    b
+    .row(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .height(view::Live::Is(Some(ctrl_badge_h)))
+    .shrink(view::Live::Is(0.0))
+    .padding(view::Live::Is((ctrl_badge_px, 0.0, ctrl_badge_px, 0.0)))
+    .gap(view::Live::Is(ctrl_badge_gap))
+    .radius(view::Live::Is(ctrl_badge_r))
+    .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(b)).0 }))
+    .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=label())) }))
+    if dot {
+      let _ = b.box(fn(d : view::View) -> Unit {
+        let _ = d
+        .width(view::Live::Is(Some(ctrl_badge_dot)))
+        .height(view::Live::Is(Some(ctrl_badge_dot)))
+        .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(ctrl_badge_dot / 2.0))
+        .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(d)).3 }))
+      })
+    }
+    let _ = b.box(fn(w : view::View) -> Unit {
+      let _ = w
+      .words(view::Live::By(label), look=words_at(ctrl_type_badge, weight=weight_medium))
+      .ink(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(w)).2 }))
+    })
+  })
+}
+
+///|
+/// liquid_count_badge_node as it was: its words a box in it.
+fn count_badge_two_nodes(
+  parent : view::View,
+  count : () -> Int,
+  max_count~ : Int = 99,
+  tone~ : LiquidTone = LiquidTone::Danger,
+  loc~ : String = "",
+) -> view::View {
+  let shown_text = fn() -> String {
+    let c = count()
+    if c > max_count { "\{max_count}+" } else { "\{c}" }
+  }
+  parent.box(loc=loc, fn(host : view::View) -> Unit {
+    host.show(
+      fn() { count() > 0 },
+      fn(b : view::View) -> Unit {
+        let prev_c = signals::ref_new(signals::untracked(count))
+        let pop_way = motion::NodeWay::new(0.0)
+        b.reacts(at_start=false, count, fn(c : Int) -> Unit {
+          let was = prev_c.v
+          prev_c.v = c
+          if c > 0 && c > was {
+            pop_way.go(b, 0.0, motion::tactile_bounce, velocity=3.0)
+          }
+        })
+        b
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .min_width(view::Live::Is(Some(ctrl_count_h)))
+        .height(view::Live::Is(Some(ctrl_count_h)))
+        .shrink(view::Live::Is(0.0))
+        .padding(view::Live::Is((ctrl_count_px, 0.0, ctrl_count_px, 0.0)))
+        .radius(view::Live::Is(ctrl_count_r))
+        .ground(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(b)).1 }))
+        .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
+        .scale(view::Live::By(fn() { 1.0 + clamp(pop_way.shown(b), -0.04, 0.14) }))
+        .resizes(across=true)
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=shown_text())) }))
+        let _ = b.box(fn(w : view::View) -> Unit {
+          let _ = w
+          .words(view::Live::By(shown_text), look=words_at(ctrl_type_count, weight=ctrl_weight_semibold))
+          .words_centered(view::Live::Is(true))
+          .ink(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(w)).2 }))
+        })
+      },
+      at_once=true,
+    )
+  })
+}
+
+fn badge_drawn(make : (view::View) -> Unit, row? : Bool) -> (Array[(Double, Double, Double, Double)], Array[Array[Double]], Int, String) {
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.padding(view::Live::Is((10.0, 10.0, 10.0, 10.0))).gap(view::Live::Is(8.0)).row(view::Live::Is(row.unwrap_or(false)))
+    make(root)
+  }, transitions_only=false)
+  t.run_shown(600.0)
+  let n = match ui::view_tree() { Some(tr) => tr.alive(); None => -1 }
+  let glyphs = t.glyphs_shown()
+  // what a screen reader is told: its role, name and order
+  let told = t.semantics_dump()
+  let drawn : Array[Array[Double]] = []
+  for d in t.drawn_instances() {
+    if d[2] > 0.0 && d[3] > 0.0 {
+      drawn.push(d)
+    }
+  }
+  debug_assert(t.words_beside_faults().length() == 0, "no words beside what a node holds")
+  t.dispose()
+  (glyphs, drawn, n, told)
+}
+
+fn same_drawn(what : String, a : (Array[(Double, Double, Double, Double)], Array[Array[Double]], Int, String), b : (Array[(Double, Double, Double, Double)], Array[Array[Double]], Int, String), fewer : Int) -> Unit {
+  debug_assert(a.0.length() > 0 && a.0.length() == b.0.length(), what + ": as many glyphs")
+  for i in 0..<a.0.length() {
+    let (p, q) = (a.0[i], b.0[i])
+    debug_assert(p == q, what + ": glyph \{i} where it was: \{p.0},\{p.1},\{p.2},\{p.3} vs \{q.0},\{q.1},\{q.2},\{q.3}")
+  }
+  debug_assert(a.1.length() == b.1.length(), what + ": as many instances \{a.1.length()} vs \{b.1.length()}")
+  for i in 0..<a.1.length() {
+    debug_assert(a.1[i] == b.1[i], what + ": instance \{i} the same")
+  }
+  debug_assert(a.3 == b.3 && a.3 != "", what + ": a screen reader told the same: " + a.3 + " vs " + b.3)
+  debug_assert(b.2 == a.2 - fewer, what + ": \{fewer} node fewer (\{a.2} vs \{b.2})")
+}
+
+test "lg badges: words on the badge itself draw what a box of them drew" {
+  for tone in [LiquidTone::Neutral, LiquidTone::Danger] {
+    // in a row, as wide as their words
+    same_drawn("badge in a row", badge_drawn(row=true, fn(r) { badge_two_nodes(r, fn() { "Paid" }, tone=tone) |> ignore }), badge_drawn(row=true, fn(r) { liquid_badge_node(r, fn() { "Paid" }, tone=tone) |> ignore }), 1)
+    same_drawn("count in a row", badge_drawn(row=true, fn(r) { count_badge_two_nodes(r, fn() { 7 }, tone=tone) |> ignore }), badge_drawn(row=true, fn(r) { liquid_count_badge_node(r, fn() { 7 }, tone=tone) |> ignore }), 1)
+    // in a column, stretched across it
+    for label in ["New", "Paid", "Q", "Overdue 12"] {
+      same_drawn("badge " + label, badge_drawn(fn(r) { badge_two_nodes(r, fn() { label }, tone=tone) |> ignore }), badge_drawn(fn(r) { liquid_badge_node(r, fn() { label }, tone=tone) |> ignore }), 1)
+      same_drawn("dot badge " + label, badge_drawn(fn(r) { badge_two_nodes(r, fn() { label }, tone=tone, dot=true) |> ignore }), badge_drawn(fn(r) { liquid_badge_node(r, fn() { label }, tone=tone, dot=true) |> ignore }), 0)
+    }
+    for c in [1, 7, 42, 99, 120] {
+      same_drawn("count \{c}", badge_drawn(fn(r) { count_badge_two_nodes(r, fn() { c }, tone=tone) |> ignore }), badge_drawn(fn(r) { liquid_count_badge_node(r, fn() { c }, tone=tone) |> ignore }), 1)
+    }
+  }
+}
