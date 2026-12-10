@@ -1372,6 +1372,9 @@ static void tray_chose(int i) {
 
 // what the icon says: clicked (or chosen by the keyboard), the window back; its menu asked for, the app's
 static void tray_said(WPARAM wp, LPARAM lp) {
+  // (the icon chosen by the user: what it brings up may take the foreground for a moment, as a hotkey's, win_fg_take.h;
+  // whether the shell handed the right or not, the plain try first)
+  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_at = mb_now_ms();
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
@@ -1759,7 +1762,7 @@ static void hotkey_fired(int num_id) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].num_id == num_id && win_hotkeys[i].id) {
       // (the user's own hotkey, either kind: what it brings up may take the foreground for a moment, win_fg_take.h)
-      win_hotkey_at = mb_now_ms();
+      win_intent_at = mb_now_ms();
       WCHAR w[256];
       int n = MultiByteToWideChar(CP_UTF8, 0, win_hotkeys[i].id, -1, w, 256);
       if (n <= 1) return;
