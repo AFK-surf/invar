@@ -29,4 +29,6 @@ flags = [
   "-Wl,/EXPORT:guest_embed_btn_clicks",
   "-Wl,/EXPORT:guest_embed_btn_center_x",
   "-Wl,/EXPORT:guest_embed_btn_center_y",
+  "-Wl,/EXPORT:guest_embed_focus",
+  "-Wl,/EXPORT:guest_embed_poke",
 ]
