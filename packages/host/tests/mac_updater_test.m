@@ -92,7 +92,62 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
 #define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
 
+static int said_retrying;
+#define UPDATE_SAID(phase) ([(phase) isEqualToString:@"retrying"] ? (void)__sync_fetch_and_add(&said_retrying, 1) : (void)0)
+
 #import "../native/mac_app.m"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+
+// A server on 127.0.0.1 answering each request in turn with one of `answers`, each request's head kept.
+typedef struct {
+  int listen_fd, count;
+  const char *answers[4];
+  char asked[4][2048];
+} scripted_server;
+
+static void *scripted_serve(void *arg) {
+  scripted_server *t = arg;
+  for (int i = 0; i < t->count; i++) {
+    int c = accept(t->listen_fd, NULL, NULL);
+    if (c < 0) break;
+    size_t got = 0;
+    while (got + 1 < sizeof t->asked[i]) {
+      ssize_t n = recv(c, t->asked[i] + got, sizeof t->asked[i] - 1 - got, 0);
+      if (n <= 0) break;
+      got += (size_t)n;
+      t->asked[i][got] = 0;
+      if (strstr(t->asked[i], "\r\n\r\n")) break;
+    }
+    const char *a = t->answers[i];
+    size_t off = 0, len = strlen(a);
+    while (off < len) {
+      ssize_t n = send(c, a + off, len - off, 0);
+      if (n <= 0) break;
+      off += (size_t)n;
+    }
+    close(c);
+  }
+  close(t->listen_fd);
+  return NULL;
+}
+
+static NSURL *scripted_start(scripted_server *t, pthread_t *th) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  bind(fd, (struct sockaddr *)&a, sizeof a);
+  listen(fd, 8);
+  socklen_t len = sizeof a;
+  getsockname(fd, (struct sockaddr *)&a, &len);
+  t->listen_fd = fd;
+  pthread_create(th, NULL, scripted_serve, t);
+  return [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%u/releases/app-0.1.7-arm64-mac.zip", ntohs(a.sin_port)]];
+}
 
 // Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
@@ -601,6 +656,48 @@ int main(void) {
     pid_t hungPid = (pid_t)[pidStr intValue];
     if (hungPid > 0) {
       CHECK(kill(hungPid, 0) != 0 && errno == ESRCH);
+    }
+
+    // 13. FB-138: a data center kept the first of two builds put under one name and answered it (longer) against a feed
+    // naming the second's size and SHA-256. Bytes that are not the feed's are asked once more whole, past caches, then
+    // given up as "mismatch": never "retrying", never six downloads of the whole file.
+    {
+      NSString *dl = [tmpRoot stringByAppendingPathComponent:@"download"];
+      CHECK([fm createDirectoryAtPath:dl withIntermediateDirectories:YES attributes:nil error:NULL]);
+      NSString *name = @"app-0.1.7-arm64-mac.zip";
+      NSString *probe = [dl stringByAppendingPathComponent:@"probe"];
+      CHECK([@"0123456789abcdef" writeToFile:probe atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+      NSString *want = update_sha256(probe);
+      [fm removeItemAtPath:probe error:NULL];
+
+      // a cache's longer copy, then the origin's own bytes, asked whole again with no-cache: taken
+      scripted_server t1 = {.count = 2,
+                            .answers = {"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789abcdefXXXX",
+                                        "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"}};
+      pthread_t th1;
+      NSURL *u1 = scripted_start(&t1, &th1);
+      NSString *why = nil;
+      said_retrying = 0;
+      NSString *zip = update_get(dl, u1, want, 16, name, &why);
+      pthread_join(th1, NULL);
+      CHECK(zip != nil);
+      CHECK(said_retrying == 0);
+      CHECK(strcasestr(t1.asked[1], "cache-control: no-cache") != NULL && strcasestr(t1.asked[1], "range:") == NULL);
+      [fm removeItemAtPath:zip error:NULL];
+
+      // the right size, other bytes, twice: "mismatch" after one more ask, nothing kept
+      scripted_server t2 = {.count = 2,
+                            .answers = {"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nfedcba9876543210",
+                                        "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nfedcba9876543210"}};
+      pthread_t th2;
+      NSURL *u2 = scripted_start(&t2, &th2);
+      why = nil;
+      said_retrying = 0;
+      CHECK(update_get(dl, u2, want, 16, name, &why) == nil);
+      pthread_join(th2, NULL);
+      CHECK(said_retrying == 0);
+      CHECK([why isEqualToString:@"mismatch"]);
+      CHECK(![fm fileExistsAtPath:[[dl stringByAppendingPathComponent:name] stringByAppendingString:@".part"]]);
     }
 
     fake_app_ver = 0;
