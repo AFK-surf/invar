@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Compile all 12 iOS Metal native host sources against the iOS Simulator SDK (arm64),
 # archive them into libinvar_host_ios.a, and verify core exported symbols.
+#   --with-native-tests  also build (and run) the Apple native unit tests and the macOS 13.0 syntax pass
+#   --build-only         build everything above but run no test (CI builds and saves before its test step)
+#   --reuse-archive      reuse the archive and the test binaries already in $OUT_DIR (all of them, or none)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,10 +11,12 @@ cd "$ROOT"
 
 REUSE_ARCHIVE=0
 WITH_NATIVE_TESTS=0
+BUILD_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --reuse-archive) REUSE_ARCHIVE=1 ;;
     --with-native-tests) WITH_NATIVE_TESTS=1 ;;
+    --build-only) BUILD_ONLY=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
@@ -295,6 +300,15 @@ print(f"  OK   iOS film_bridge.o exports all {len(want_film)} pion_film_* symbol
 PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 
+# Runs one test program, or nothing under --build-only.
+run_t() {
+  if [ "$BUILD_ONLY" = "1" ]; then
+    echo "  BUILT  $(basename "$1") (not run: --build-only)"
+    return 0
+  fi
+  "$@"
+}
+
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   TEST_LOG_DIR="$OUT_DIR/test-logs"
   mkdir -p "$TEST_LOG_DIR"
@@ -337,7 +351,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
         -o "$OUT_DIR/apple_grab_nav_test"
     fi
-    "$OUT_DIR/apple_grab_nav_test"
+    run_t "$OUT_DIR/apple_grab_nav_test"
   ) > "$TEST_LOG_DIR/grab-nav.log" 2>&1 &
   PID_GRAB=$!
 
@@ -348,7 +362,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
         -o "$OUT_DIR/apple_text_test"
     fi
-    "$OUT_DIR/apple_text_test"
+    run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
 
@@ -373,13 +387,13 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
         -o "$OUT_DIR/compat_int32_stride_test"
     fi
-    "$OUT_DIR/raw_premul_test"
-    "$OUT_DIR/glass_damage_test"
-    "$OUT_DIR/hotkey_and_single_instance_test"
-    "$OUT_DIR/mic_dsp_test"
-    "$OUT_DIR/midi_buf_test"
-    "$OUT_DIR/present_settle_test"
-    "$OUT_DIR/compat_int32_stride_test"
+    run_t "$OUT_DIR/raw_premul_test"
+    run_t "$OUT_DIR/glass_damage_test"
+    run_t "$OUT_DIR/hotkey_and_single_instance_test"
+    run_t "$OUT_DIR/mic_dsp_test"
+    run_t "$OUT_DIR/midi_buf_test"
+    run_t "$OUT_DIR/present_settle_test"
+    run_t "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
 
@@ -389,7 +403,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
         -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
     fi
-    "$OUT_DIR/ios_ime_test"
+    run_t "$OUT_DIR/ios_ime_test"
   ) > "$TEST_LOG_DIR/ios-ime.log" 2>&1 &
   PID_IME=$!
 
@@ -400,7 +414,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_sleep_test"
     fi
-    "$OUT_DIR/apple_render_sleep_test"
+    run_t "$OUT_DIR/apple_render_sleep_test"
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
 
@@ -411,7 +425,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_atlas_test"
     fi
-    "$OUT_DIR/apple_render_atlas_test"
+    run_t "$OUT_DIR/apple_render_atlas_test"
   ) > "$TEST_LOG_DIR/apple-render-atlas.log" 2>&1 &
   PID_ATLAS=$!
 
@@ -422,7 +436,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_veil_test"
     fi
-    "$OUT_DIR/apple_render_veil_test"
+    run_t "$OUT_DIR/apple_render_veil_test"
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
   PID_VEIL=$!
 
@@ -433,7 +447,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_batch_test"
     fi
-    "$OUT_DIR/apple_render_batch_test"
+    run_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
 
@@ -445,7 +459,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
         -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
     fi
-    "$OUT_DIR/apple_views_test"
+    run_t "$OUT_DIR/apple_views_test"
   ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
   PID_VIEWS=$!
 
@@ -457,7 +471,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
         -o "$OUT_DIR/apple_stream_ack_test"
     fi
-    "$OUT_DIR/apple_stream_ack_test"
+    run_t "$OUT_DIR/apple_stream_ack_test"
   ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
   PID_STREAM_ACK=$!
 
@@ -470,7 +484,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/compat -Ipackages/host/native \
         packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test"
     fi
-    "$OUT_DIR/app_calls_post_utf8_test"
+    run_t "$OUT_DIR/app_calls_post_utf8_test"
   ) > "$TEST_LOG_DIR/app-calls-post-utf8.log" 2>&1 &
   PID_APP_CALLS=$!
 
@@ -480,7 +494,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/bands_test.c \
         -lm -o "$OUT_DIR/bands_test"
     fi
-    "$OUT_DIR/bands_test"
+    run_t "$OUT_DIR/bands_test"
   ) > "$TEST_LOG_DIR/bands.log" 2>&1 &
   PID_BANDS=$!
 
@@ -492,7 +506,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
         -o "$OUT_DIR/mac_updater_test"
     fi
-    "$OUT_DIR/mac_updater_test"
+    run_t "$OUT_DIR/mac_updater_test"
   ) > "$TEST_LOG_DIR/mac-updater.log" 2>&1 &
   PID_MAC_UPDATER=$!
 
@@ -504,7 +518,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
         -o "$OUT_DIR/mac_tray_panel_test"
     fi
-    "$OUT_DIR/mac_tray_panel_test"
+    run_t "$OUT_DIR/mac_tray_panel_test"
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
 
@@ -516,7 +530,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation \
         -o "$OUT_DIR/apple_share_pick_test"
     fi
-    "$OUT_DIR/apple_share_pick_test"
+    run_t "$OUT_DIR/apple_share_pick_test"
   ) > "$TEST_LOG_DIR/apple-share-pick.log" 2>&1 &
   PID_APPLE_SHARE_PICK=$!
 
@@ -528,7 +542,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -framework Foundation -framework CoreMIDI -framework QuartzCore \
         -o "$OUT_DIR/apple_midi_test"
     fi
-    "$OUT_DIR/apple_midi_test"
+    run_t "$OUT_DIR/apple_midi_test"
   ) > "$TEST_LOG_DIR/apple-midi.log" 2>&1 &
   PID_APPLE_MIDI=$!
 
