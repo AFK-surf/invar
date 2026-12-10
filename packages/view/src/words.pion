@@ -650,7 +650,7 @@ pub fn View::runs_set_now(self : View) -> (Array[text::Run], WordsLook, RunsLook
 /// Whether its words' lines each stand in the middle of its width as it is said now (View::words_centered).
 pub fn View::words_centered_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  n.look.words_center
+  n.look.words_center()
 }
 
 ///|
@@ -908,7 +908,7 @@ pub fn View::words_breaks(self : View, into on : Live[Bool], loc~ : String = "")
 /// Whether its words keep their line breaks as it is said now (View::words_breaks).
 pub fn View::words_breaks_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  n.look.words_breaks
+  n.look.words_breaks()
 }
 
 ///|
@@ -972,7 +972,7 @@ pub fn Tree::measuring_origin_known(self : Tree) -> Bool {
 /// A last-resort ellipsis is intended without changing the words' layout sizing (as Ctx::text's allow_ellipsis).
 
 pub fn View::allow_ellipsis(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(v) { self.tree.nodes[self.at].input_mut().allow_ellipsis = v })
+  self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(v) { self.tree.nodes[self.at].input_mut().set_bit(input_allow_ellipsis, v) })
   self
 }
 
@@ -983,7 +983,7 @@ pub fn View::allow_ellipsis(self : View, into on : Live[Bool], loc~ : String = "
 /// tail ellipsis) whenever runs_marks, non-empty runs_picked, or any linked run is present so offsets stay aligned.
 
 pub fn View::cut_middle(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].input_mut().cut_middle = v })
+  self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].input_mut().set_bit(input_cut_middle, v) })
   self
 }
 
@@ -1017,7 +1017,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
     let max_said = n.motion.max_w_said is Some(Some(_)) || n.motion.max_w_within
     // (giving way or growing along its row: the words' own say alone)
     let along = in_row && ((match n.motion.shrink_said { Some(s) => s > 0.0; Option::None => false }) || style.grow > 0.0)
-    if (own && (n.input.allow_ellipsis || along || style.width_kind() == flex::LEN_PCT)) || n.input.cut || max_said {
+    if (own && (n.input.bit(input_allow_ellipsis) || along || style.width_kind() == flex::LEN_PCT)) || n.input.bit(input_cut) || max_said {
       return true
     }
     if style.width_kind() == flex::LEN_PT {
@@ -1029,7 +1029,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
 }
 
 fn View::apply_shrink(self : View, s : Double) -> Unit {
-  if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.cut = false }
+  if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.set_bit(input_cut, false) }
   self.tree.nodes[self.at].motion_mut().shrink_said = Some(s)
   self.tree.give_way_applied(self.at)
   // (no longer held to its column's width as cut short: Tree::capped_applied)
@@ -1101,7 +1101,7 @@ pub fn View::cuts(self : View, into on : Live[Bool], loc~ : String = "") -> View
 /// measured anew (Tree::words_again) and as its words are said (View::words).
 fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  if !n.live || !n.input.cut {
+  if !n.live || !n.input.bit(input_cut) {
     return
   }
   // (what lays it out: what holds it, past any slot, which lays what it holds out in its own place)
@@ -1204,11 +1204,11 @@ pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bo
     n.set_line_gap(lines)
     match lines {
       Some(g) => {
-        st.wrap = if reverse { .WrapReverse } else { .Wrap }
+        st.set_wrap(if reverse { .WrapReverse } else { .Wrap })
         st.set_gap_row(.Pt(g))
       }
       Option::None => {
-        st.wrap = .NoWrap
+        st.set_wrap(.NoWrap)
         // (one line: its gap's, the same both ways)
         st.set_gap_row(st.get_gap_col())
       }
@@ -1264,7 +1264,7 @@ pub fn View::min_height_share(self : View, into share : Live[Option[Double]], lo
 /// open worked out from the other (a picture laid out as wide as it is given, as tall as it is drawn then). Layout's.
 
 pub fn View::aspect(self : View, into wide_for_tall : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Aspect, wide_for_tall, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.aspect = a })
+  self.bind(loc=loc, .Aspect, wide_for_tall, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.set_aspect(a) })
   self
 }
 
@@ -1292,7 +1292,7 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
         at = self.tree.nodes[at].parent
       }
       if at >= 0 {
-        self.tree.nodes[at].flex.holds_gone = true
+        self.tree.nodes[at].flex.set_holds_gone(true)
       }
     }
   })
@@ -1337,6 +1337,38 @@ pub fn View::fills_across(self : View, into on : Live[Bool], loc~ : String = "")
   self.bind(loc=loc, .FillsAcross, on, .Layout, fn(on) {
     self.tree.nodes[self.at].flex.style.align_self = if on { flex::Align::Stretch } else { .Auto }
   })
+  self
+}
+
+///|
+/// Where it lines up across what holds it, whatever that lines up what it holds by (View::lines_up), as it changes:
+/// at its start, in its middle or at its end there, as big across as what it holds comes to, never stretched (flex's
+/// align-self: flex-start, center, flex-end; CSS's w-fit in a column); None, as what holds it lines it up. Its start
+/// and end are those View::lines_up says: one said of each lands in the same place (a view's layout has no direction of
+/// its own: right to left, Start is still the left of a column, as it is for View::lines_up). It and
+/// View::fills_across say the same thing of it, so the last of them said stands. Layout's.
+pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
+  self.bind(loc=loc, .FillsAcross, along, .Layout, fn(a) {
+    self.tree.nodes[self.at].flex.style.align_self = match a {
+      Option::None => flex::Align::Auto
+      Some(Along::Start) => .FlexStart
+      Some(Along::Middle) => .Center
+      Some(Along::End) => .FlexEnd
+    }
+  })
+  self
+}
+
+///|
+/// Where it is laid out among what its holder lays out, as it changes (CSS's flex `order`, `order-first` /
+/// `order-last`): those of a lower order first, those of the same in the order they are held in; 0 as made. Its
+/// holder's layout alone, a row's, a column's or one that wraps: it is still drawn, found, read out and gone to by Tab
+/// in the order it is held in, where it was made. Unlike CSS's, it does not change which is drawn over which where
+/// they overlap: that stays the order they are held in. Its cost: once any node of the run is said to be of an order
+/// other than 0, every layout after that reads, in every holder, the order of each of what it holds (a pass over them
+/// each time it lays them out); till then, none. Layout's.
+pub fn View::order(self : View, into order : Live[Int], loc~ : String = "") -> View {
+  self.bind(loc=loc, .Order, order, .Layout, fn(o) { self.tree.nodes[self.at].flex.style.set_order(o) })
   self
 }
 
@@ -1404,11 +1436,11 @@ pub fn View::points(self : View, into on : Live[Bool]) -> View {
   n.prop_stop(Prop::Points.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    if !n.input.points_said {
-      n.input_mut().points_said = true
+    if !n.input.bit(input_points_said) {
+      n.input_mut().set_bit(input_points_said, true)
       self.tree.hits_bump()
     }
-    if n.input.points != on {
+    if n.input.bit(input_points) != on {
       n.set_points(on)
       self.tree.inputs_own_said(self.at)
       self.tree.hits_bump()
@@ -1439,7 +1471,7 @@ pub fn Tree::takes_points(self : Tree, id : NodeId) -> Bool {
   let mut i = id.at
   while i >= 0 {
     let m = self.nodes[i]
-    if m.input.points_said && !m.input.points {
+    if m.input.bit(input_points_said) && !m.input.bit(input_points) {
       return false
     }
     i = m.parent

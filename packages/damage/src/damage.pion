@@ -553,14 +553,18 @@ pub fn Damage::moved(
   light_angle == self.light_angle else {
     return None
   }
-  let units : Array[Int] = []
+  let changed : Array[(Int, Int, Int)] = []
+  let prev = self.prev
   for k in moved {
     let u = self.head_unit(k)
     guard u >= 0 && u < self.n && kind_at(inst, k) == 13 else { return None }
     // (one that stands for as many as before, as units_of kept it: else what was in its room, or is now, is of the
     // frame)
     guard inst[k * inst_size + 14] == self.prev[u * inst_size + 14] else { return None }
-    units.push(u)
+    let diff = same_pair_diff(prev, u, inst, k)
+    if diff >= 0 || !self.group_same(prev, u) {
+      changed.push((k, u, diff))
+    }
   }
   // (a group of another header set or let go since: compared whole)
   if self.stale.length() > 0 {
@@ -570,7 +574,6 @@ pub fn Damage::moved(
       }
     }
   }
-  let prev = self.prev
   if !self.kept_read {
     if self.kept_seg < 0 {
       self.kept_seg = pieces_from(prev, self.n)
@@ -605,12 +608,13 @@ pub fn Damage::moved(
   window.x1 = w
   window.y1 = h
   let parts : Array[Rect] = []
+  let orders : Array[Int] = []
   let most_area = whole_share * w * h
   for kr in known_arr {
     let (x0, y0, x1, y1) = kr
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    let _ = add_part(parts, p)
+    let _ = add_part(parts, p, orders=orders)
   }
   let was = dmg_was
   let now = dmg_now
@@ -618,12 +622,15 @@ pub fn Damage::moved(
   now.clear()
   // (the layers of the moved headers' groups where they were)
   let layers_were : Array[Rect] = []
-  for i, k in moved {
-    let u = units[i]
-    let diff = same_pair_diff(prev, u, inst, k)
-    if diff < 0 && self.group_same(prev, u) {
-      continue
-    }
+  let old_changed : Array[GlassBox] = []
+  for header in changed {
+    self.group_glass(prev, header.1, old_changed, true)
+  }
+  if !old_changed.is_empty() {
+    self.old_captures(prev, self.kept_seg, old_changed, layers_were)
+  }
+  for header in changed {
+    let (k, u, diff) = header
     if self.step_known {
       self.pair_step_from(prev, u, inst, k, diff)
     }
@@ -640,10 +647,10 @@ pub fn Damage::moved(
     now.cut_to(window)
     if !was.empty() && !now.empty() && was.near(now) {
       was.add(now.x0, now.y0, now.x1, now.y1)
-      let _ = add_part(parts, was)
+      let _ = add_part(parts, was, orders=orders, order=u)
     } else {
-      let _ = add_part(parts, was)
-      let _ = add_part(parts, now)
+      let _ = add_part(parts, was, orders=orders, order=u)
+      let _ = add_part(parts, now, orders=orders, order=u)
     }
   }
   self.stale_clear()
@@ -659,7 +666,8 @@ pub fn Damage::moved(
   for p in self.heads_at {
     self.group_glass(prev, p.1, glass, false)
   }
-  let groups = glass_rects(glass)
+  let spans : Array[(Int, Int)] = []
+  let groups = glass_rects(glass, spans=spans)
   for br in self.kept_layers {
     groups.push(br)
   }
@@ -669,23 +677,7 @@ pub fn Damage::moved(
   for br in layers_were {
     groups.push(br)
   }
-  let mut grew = true
-  while grew {
-    grew = false
-    for gr in groups {
-      for p in parts {
-        if p.meets(gr) && !p.holds(gr.within(window)) {
-          let g = gr.within(window)
-          p.add(g.x0, g.y0, g.x1, g.y1)
-          grew = true
-        }
-      }
-      if grew {
-        settle(parts)
-        break
-      }
-    }
-  }
+  self.close_captures(parts, orders, groups, spans, window)
   if parts_area(parts) > most_area {
     self.why = 5
     self.step_known = false
@@ -919,9 +911,9 @@ fn Damage::pair_step_from(
   // Chunk 8 (slots 8..15)
   if first_diff <= 8 {
     if a[oa + 8] != b[ob + 8] ||
-      a[oa + 9] != b[ob + 9] ||
-      a[oa + 10] != b[ob + 10] ||
-      a[oa + 11] != b[ob + 11] {
+    a[oa + 9] != b[ob + 9] ||
+    a[oa + 10] != b[ob + 10] ||
+    a[oa + 11] != b[ob + 11] {
       any = true
       for j in 8..<12 {
         let u = a[oa + j].to_double()
@@ -932,9 +924,9 @@ fn Damage::pair_step_from(
       }
     }
     if a[oa + 12] != b[ob + 12] ||
-      a[oa + 13] != b[ob + 13] ||
-      a[oa + 14] != b[ob + 14] ||
-      a[oa + 15] != b[ob + 15] {
+    a[oa + 13] != b[ob + 13] ||
+    a[oa + 14] != b[ob + 14] ||
+    a[oa + 15] != b[ob + 15] {
       any = true
       if kind == 0 {
         for j in 12..<16 {
@@ -973,9 +965,9 @@ fn Damage::pair_step_from(
   // Chunk 16 (slots 16..23)
   if first_diff <= 16 {
     if a[oa + 16] != b[ob + 16] ||
-      a[oa + 17] != b[ob + 17] ||
-      a[oa + 18] != b[ob + 18] ||
-      a[oa + 19] != b[ob + 19] {
+    a[oa + 17] != b[ob + 17] ||
+    a[oa + 18] != b[ob + 18] ||
+    a[oa + 19] != b[ob + 19] {
       any = true
       for j in 16..<20 {
         let u = a[oa + j].to_double()
@@ -990,9 +982,9 @@ fn Damage::pair_step_from(
       }
     }
     if a[oa + 20] != b[ob + 20] ||
-      a[oa + 21] != b[ob + 21] ||
-      a[oa + 22] != b[ob + 22] ||
-      a[oa + 23] != b[ob + 23] {
+    a[oa + 21] != b[ob + 21] ||
+    a[oa + 22] != b[ob + 22] ||
+    a[oa + 23] != b[ob + 23] {
       if a[oa + 20] != b[ob + 20] {
         self.step_known = false
         return
@@ -1034,13 +1026,13 @@ fn Damage::pair_step_from(
   // Chunk 24 (slots 24..31)
   if first_diff <= 24 {
     if a[oa + 24] != b[ob + 24] ||
-      a[oa + 25] != b[ob + 25] ||
-      a[oa + 26] != b[ob + 26] ||
-      a[oa + 27] != b[ob + 27] ||
-      a[oa + 28] != b[ob + 28] ||
-      a[oa + 29] != b[ob + 29] ||
-      a[oa + 30] != b[ob + 30] ||
-      a[oa + 31] != b[ob + 31] {
+    a[oa + 25] != b[ob + 25] ||
+    a[oa + 26] != b[ob + 26] ||
+    a[oa + 27] != b[ob + 27] ||
+    a[oa + 28] != b[ob + 28] ||
+    a[oa + 29] != b[ob + 29] ||
+    a[oa + 30] != b[ob + 30] ||
+    a[oa + 31] != b[ob + 31] {
       any = true
       for j in 24..<28 {
         let u = a[oa + j].to_double()
@@ -1081,12 +1073,12 @@ fn Damage::pair_step_from(
         turn = (b32 - a32).abs()
       }
       if a[oa + 33] != b[ob + 33] ||
-        a[oa + 34] != b[ob + 34] ||
-        a[oa + 35] != b[ob + 35] ||
-        a[oa + 36] != b[ob + 36] ||
-        a[oa + 37] != b[ob + 37] ||
-        a[oa + 38] != b[ob + 38] ||
-        a[oa + 39] != b[ob + 39] {
+      a[oa + 34] != b[ob + 34] ||
+      a[oa + 35] != b[ob + 35] ||
+      a[oa + 36] != b[ob + 36] ||
+      a[oa + 37] != b[ob + 37] ||
+      a[oa + 38] != b[ob + 38] ||
+      a[oa + 39] != b[ob + 39] {
         if a[oa + 35] != b[ob + 35] {
           self.step_known = false
           return
@@ -1112,13 +1104,13 @@ fn Damage::pair_step_from(
   // Chunk 40 (slots 40..47): all length/place (0).
   if first_diff <= 40 {
     if a[oa + 40] != b[ob + 40] ||
-      a[oa + 41] != b[ob + 41] ||
-      a[oa + 42] != b[ob + 42] ||
-      a[oa + 43] != b[ob + 43] ||
-      a[oa + 44] != b[ob + 44] ||
-      a[oa + 45] != b[ob + 45] ||
-      a[oa + 46] != b[ob + 46] ||
-      a[oa + 47] != b[ob + 47] {
+    a[oa + 41] != b[ob + 41] ||
+    a[oa + 42] != b[ob + 42] ||
+    a[oa + 43] != b[ob + 43] ||
+    a[oa + 44] != b[ob + 44] ||
+    a[oa + 45] != b[ob + 45] ||
+    a[oa + 46] != b[ob + 46] ||
+    a[oa + 47] != b[ob + 47] {
       any = true
       for j in 40..<48 {
         let u = a[oa + j].to_double()
@@ -1136,13 +1128,13 @@ fn Damage::pair_step_from(
   // Chunk 48 (slots 48..55): 48..51 are ink (1), 52..55 are length/place (0).
   if first_diff <= 48 {
     if a[oa + 48] != b[ob + 48] ||
-      a[oa + 49] != b[ob + 49] ||
-      a[oa + 50] != b[ob + 50] ||
-      a[oa + 51] != b[ob + 51] ||
-      a[oa + 52] != b[ob + 52] ||
-      a[oa + 53] != b[ob + 53] ||
-      a[oa + 54] != b[ob + 54] ||
-      a[oa + 55] != b[ob + 55] {
+    a[oa + 49] != b[ob + 49] ||
+    a[oa + 50] != b[ob + 50] ||
+    a[oa + 51] != b[ob + 51] ||
+    a[oa + 52] != b[ob + 52] ||
+    a[oa + 53] != b[ob + 53] ||
+    a[oa + 54] != b[ob + 54] ||
+    a[oa + 55] != b[ob + 55] {
       any = true
       for j in 48..<52 {
         let u = a[oa + j].to_double()
@@ -1166,9 +1158,9 @@ fn Damage::pair_step_from(
   }
   // Chunk 56 (slots 56..59): all length/place (0).
   if a[oa + 56] != b[ob + 56] ||
-    a[oa + 57] != b[ob + 57] ||
-    a[oa + 58] != b[ob + 58] ||
-    a[oa + 59] != b[ob + 59] {
+  a[oa + 57] != b[ob + 57] ||
+  a[oa + 58] != b[ob + 58] ||
+  a[oa + 59] != b[ob + 59] {
     any = true
     for j in 56..<60 {
       let u = a[oa + j].to_double()
@@ -1249,9 +1241,9 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
     let b2 = b[ib + 2]
     let b3 = b[ib + 3]
     let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-      (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-      (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-      (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
+    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
+    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
+    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
     let sum = a0 + a1 + (a2 + a3)
     if x != 0 || sum != sum {
       if a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3 {
@@ -1293,9 +1285,9 @@ fn quad_differs(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int
   let b2 = b[ib + 2]
   let b3 = b[ib + 3]
   let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
+  (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
+  (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
+  (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
   let sum = a0 + a1 + (a2 + a3)
   (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3)
 }
@@ -1316,12 +1308,12 @@ fn same_pieces(
   let first_grp = first / 6
   let last_grp = (first + n - 1) / 6
   if first < 0 ||
-    seg_a < 0 ||
-    seg_b < 0 ||
-    seg_a + last_grp >= count_a ||
-    seg_b + last_grp >= count_b ||
-    (seg_a + last_grp + 1) * inst_size > a.length() ||
-    (seg_b + last_grp + 1) * inst_size > b.length() {
+  seg_a < 0 ||
+  seg_b < 0 ||
+  seg_a + last_grp >= count_a ||
+  seg_b + last_grp >= count_b ||
+  (seg_a + last_grp + 1) * inst_size > a.length() ||
+  (seg_b + last_grp + 1) * inst_size > b.length() {
     return false
   }
   let mut base_a = (seg_a + first_grp) * inst_size
@@ -1348,9 +1340,9 @@ fn same_pieces(
     let oa = base_a + slot_off
     let ob = base_b + slot_off
     if a[oa] != b[ob] ||
-      a[oa + 1] != b[ob + 1] ||
-      a[oa + 2] != b[ob + 2] ||
-      a[oa + 3] != b[ob + 3] {
+    a[oa + 1] != b[ob + 1] ||
+    a[oa + 2] != b[ob + 2] ||
+    a[oa + 3] != b[ob + 3] {
       return false
     }
     rem = rem + 1
@@ -1873,12 +1865,13 @@ fn Damage::changed(
   window.x1 = w
   window.y1 = h
   let parts : Array[Rect] = []
+  let orders : Array[Int] = []
   let most_area = whole_share * w * h
   for r in known {
     let (x0, y0, x1, y1) = r
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    if add_part(parts, p) && parts_area(parts) > most_area {
+    if add_part(parts, p, orders=orders) && parts_area(parts) > most_area {
       self.why = 5
       self.step_known = false
       return [(0.0, 0.0, -1.0, -1.0)]
@@ -1900,7 +1893,18 @@ fn Damage::changed(
   let now = dmg_now
   was.clear()
   now.clear()
+  // An edit between unequal-length lists is above their unchanged prefix in both frames.
+  let mut common_prefix = 0
+  let old_changed : Array[GlassBox] = []
   let changed = fn(k_old : Int, k : Int, diff : Int) -> Unit {
+    let order = if seg == seg_old { k } else { common_prefix }
+    if k_old >= 0 {
+      if kind_at(prev, k_old) == 13 {
+        self.group_glass(prev, k_old, old_changed, true)
+      } else {
+        glass_put(old_changed, prev, k_old)
+      }
+    }
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push(
         "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_double().to_string() +
@@ -1933,10 +1937,10 @@ fn Damage::changed(
     }
     let grew = if !was.empty() && !now.empty() && was.near(now) {
       was.add(now.x0, now.y0, now.x1, now.y1)
-      add_part(parts, was)
+      add_part(parts, was, orders=orders, order=order)
     } else {
-      let a = add_part(parts, was)
-      add_part(parts, now) || a
+      let a = add_part(parts, was, orders=orders, order=order)
+      add_part(parts, now, orders=orders, order=order) || a
     }
     if grew && parts_area(parts) > most_area {
       whole[0] = true
@@ -2040,6 +2044,7 @@ fn Damage::changed(
     self.unit_diff(prev, head, inst, head, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
       head += 1
     }
+    common_prefix = head
     let mut tail = 0
     while tail < least - head &&
     self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
@@ -2166,7 +2171,7 @@ fn Damage::changed(
       lit.push(gr)
     }
     for gr in lit {
-      if add_part(parts, gr.within(window)) && parts_area(parts) > most_area {
+      if add_part(parts, gr.within(window), orders=orders) && parts_area(parts) > most_area {
         whole[0] = true
         break
       }
@@ -2187,7 +2192,7 @@ fn Damage::changed(
   let need_head_layer_now = if flags_known { any_head_now && has_any_groups } else { has_any_groups }
   let need_layer_old = if flags_known { any_layer_old } else { true }
   let need_head_layer_old = if flags_known { any_head_old && has_any_old_groups } else { has_any_old_groups }
-  if need_glass_now || need_layer_now || need_head_layer_now || need_layer_old || need_head_layer_old {
+  if !old_changed.is_empty() || need_glass_now || need_layer_now || need_head_layer_now || need_layer_old || need_head_layer_old {
     let glass : Array[GlassBox] = []
     let blur_now : Array[Rect] = []
     let head_ks_now : Array[Int] = []
@@ -2222,7 +2227,11 @@ fn Damage::changed(
         }
       }
     }
-    let groups = glass_rects(glass)
+    let spans : Array[(Int, Int)] = []
+    let groups = glass_rects(glass, spans=spans)
+    if !old_changed.is_empty() {
+      self.old_captures(prev, seg_old, old_changed, groups)
+    }
     for br in blur_now {
       groups.push(br)
     }
@@ -2259,29 +2268,7 @@ fn Damage::changed(
       }
     }
     if groups.length() > 0 {
-      let mut grew = true
-      while grew {
-        grew = false
-        for gr in groups {
-          for p in parts {
-            if p.meets(gr) && !p.holds(gr.within(window)) {
-              if self.telling {
-                self.seen.push(
-                  "glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
-                  " to " + gr.x1.to_string() + "," + gr.y1.to_string(),
-                )
-              }
-              let g = gr.within(window)
-              p.add(g.x0, g.y0, g.x1, g.y1)
-              grew = true
-            }
-          }
-          if grew {
-            settle(parts)
-            break
-          }
-        }
-      }
+      self.close_captures(parts, orders, groups, spans, window)
       if parts_area(parts) > most_area {
         self.why = 5
         self.step_known = false
@@ -2296,6 +2283,38 @@ fn Damage::changed(
   res
 }
 
+// A capture shared by several shapes can change the pixels of its first member.
+// Carry that earliest draw order through the closure and through rectangle merges.
+fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int], groups : Array[Rect], spans : Array[(Int, Int)], window : Rect) -> Unit {
+  let mut grew = true
+  while grew {
+    grew = false
+    for gi, gr in groups {
+      for pi, p in parts {
+        if !p.meets(gr) || (gi < spans.length() && orders[pi] > spans[gi].1) { continue }
+        let first = if gi < spans.length() { spans[gi].0 } else { 0 }
+        if orders[pi] > first {
+          orders[pi] = first
+          grew = true
+        }
+        let g = gr.within(window)
+        if !p.holds(g) {
+          if self.telling {
+            self.seen.push("glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
+              " to " + gr.x1.to_string() + "," + gr.y1.to_string())
+          }
+          p.add(g.x0, g.y0, g.x1, g.y1)
+          grew = true
+        }
+      }
+      if grew {
+        settle(parts, orders=orders)
+        break
+      }
+    }
+  }
+}
+
 fn parts_area(parts : Array[Rect]) -> Double {
   let mut area = 0.0
   for p in parts {
@@ -2304,35 +2323,41 @@ fn parts_area(parts : Array[Rect]) -> Double {
   area
 }
 
-fn add_part(parts : Array[Rect], r : Rect) -> Bool {
+fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
   if r.empty() {
     return false
   }
-  for p in parts {
+  for i, p in parts {
     if p.holds(r) {
+      if i < orders.length() && order < orders[i] { orders[i] = order }
       return false
     }
   }
+  orders.push(order)
   parts.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-  settle(parts)
+  settle(parts, orders=orders)
   true
 }
 
-fn settle(parts : Array[Rect]) -> Unit {
-  merge_near(parts)
+fn settle(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
+  merge_near(parts, orders=orders)
   if parts.length() > most_parts {
-    fewer(parts)
-    merge_near(parts)
+    fewer(parts, orders=orders)
+    merge_near(parts, orders=orders)
   }
 }
 
-fn merge_near(parts : Array[Rect]) -> Unit {
+fn merge_near(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
   let mut merged = true
   while merged {
     merged = false
     for i in 0..<parts.length() {
       for j in (i + 1)..<parts.length() {
         if parts[i].near(parts[j]) {
+          if j < orders.length() {
+            if orders[j] < orders[i] { orders[i] = orders[j] }
+            let _ = orders.remove(j)
+          }
           let b = remove_rect_at(parts, j)
           parts[i].add(b.x0, b.y0, b.x1, b.y1)
           merged = true
@@ -2346,7 +2371,7 @@ fn merge_near(parts : Array[Rect]) -> Unit {
   }
 }
 
-fn fewer(parts : Array[Rect]) -> Unit {
+fn fewer(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
   while parts.length() > most_parts {
     let mut bi = 0
     let mut bj = 1
@@ -2364,6 +2389,10 @@ fn fewer(parts : Array[Rect]) -> Unit {
         }
       }
     }
+    if bj < orders.length() {
+      if orders[bj] < orders[bi] { orders[bi] = orders[bj] }
+      let _ = orders.remove(bj)
+    }
     let b = remove_rect_at(parts, bj)
     parts[bi].add(b.x0, b.y0, b.x1, b.y1)
   }
@@ -2373,12 +2402,14 @@ fn fewer(parts : Array[Rect]) -> Unit {
 struct GlassBox {
   id : Double
   box : Rect
+  mut first : Int
+  mut last : Int
   mut margin : Double
 }
 
 fn GlassBox::copy(self : GlassBox) -> GlassBox {
   let b = self.box
-  GlassBox::{ id: self.id, box: Rect::{ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }, margin: self.margin }
+  GlassBox::{ id: self.id, box: Rect::{ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }, first: self.first, last: self.last, margin: self.margin }
 }
 
 /// The one of `out` of capture `id`, put there where none is.
@@ -2388,7 +2419,7 @@ fn glass_of(out : Array[GlassBox], id : Double) -> GlassBox {
       return g
     }
   }
-  let g = GlassBox::{ id, box: Rect::none(), margin: 0.0 }
+  let g = GlassBox::{ id, box: Rect::none(), first: 2147483647, last: -1, margin: 0.0 }
   out.push(g)
   g
 }
@@ -2400,21 +2431,42 @@ fn glass_put(out : Array[GlassBox], a : FixedArray[Float], k : Int, cut~ : Bool 
     return
   }
   let g = glass_of(out, id)
+  if k < g.first { g.first = k }
+  if k > g.last { g.last = k }
   glass_box(a, k, g.box, cut=cut)
   g.margin = dmax(g.margin, glass_margin(a, k))
 }
 
 /// What each capture copies.
-fn glass_rects(glass : Array[GlassBox]) -> Array[Rect] {
+fn glass_rects(glass : Array[GlassBox], spans~ : Array[(Int, Int)] = []) -> Array[Rect] {
   let out : Array[Rect] = []
   for g in glass {
     let b = g.box
     let m = g.margin
     if !b.empty() {
+      spans.push((g.first, g.last))
       out.push(Rect::{ x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m })
     }
   }
   out
+}
+
+// A former member can be far from another shape sharing its capture. Restore
+// their old union when that member changes or disappears.
+fn Damage::old_captures(self : Damage, prev : FixedArray[Float], seg : Int, changed : Array[GlassBox], out : Array[Rect]) -> Unit {
+  let old : Array[GlassBox] = []
+  for k in 0..<seg {
+    glass_put(old, prev, k)
+    self.group_glass(prev, k, old, true)
+  }
+  for g in old {
+    for c in changed {
+      if c.id == g.id {
+        for r in glass_rects([g]) { out.push(r) }
+        break
+      }
+    }
+  }
 }
 
 /// What each capture of glass in the frame's first `seg` units copies, its headers' groups' glass with its own.

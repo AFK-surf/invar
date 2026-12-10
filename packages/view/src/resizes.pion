@@ -45,8 +45,8 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   // (as tall/wide as last actually placed on screen (n.lh / n.lw), avoiding mid-flush Tree::measured_now() temporary
   // layout pollution before sibling structural updates; unplaced nodes fall back to n.flex.height / n.flex.width)
   let from = if across {
-    if n.placed { n.lw } else { n.flex.width }
-  } else if n.placed {
+    if n.bit(node_placed) { n.lw } else { n.flex.width }
+  } else if n.bit(node_placed) {
     n.lh
   } else {
     n.flex.height
@@ -69,7 +69,7 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   // come out as tall as it was, from rest, nothing of it goes)
   signals::after_flush(fn() {
     signals::after_flush(fn() {
-      guard self.live() is Some(m) && m.coming && st.come_at() == at else { return }
+      guard self.live() is Some(m) && m.bit(node_coming) && st.come_at() == at else { return }
       if st.come_v() == 0.0 && st.come_goal() == st.come_goal() && (st.come_goal() - st.come_from()).abs() < 1.0e-9 {
         (m.motion.come_off)()
         come_done(tree, self, m)
@@ -196,7 +196,7 @@ fn Tree::placed_told(self : Tree, at : Int) -> Unit {
 pub fn Tree::holds_to_foot(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  n.coming && n.flex.style.come_foot()
+  n.bit(node_coming) && n.flex.style.come_foot()
 }
 
 ///|
@@ -257,7 +257,7 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
 /// from as it lets go of a way its height is on (a composer's ground held as tall as it was, going on as fast).
 pub fn View::height_going_now(self : View) -> (Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0) }
-  match (n.coming, flex::come_state(n.flex.style, self.tree.cause_now())) {
+  match (n.bit(node_coming), flex::come_state(n.flex.style, self.tree.cause_now())) {
     (true, Some((tall, speed))) => (tall, speed)
     _ => (n.lh, 0.0)
   }
@@ -277,7 +277,7 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
     }
   }
   said.get()
-  if !m.coming {
+  if !m.bit(node_coming) {
     return 1.0
   }
   let st = m.flex.style

@@ -263,12 +263,14 @@ pub fn liquid_drawer_node(
                       })
                     })
                     let _ = headless::button(hdr, fn() { "Close" }, fn(_e) -> Unit { dr.close() }, loc=loc, fn(btn_v : view::View, btn : headless::Button) -> Unit {
+                      let hit = ctrl_hit_least()
+                      let out = -(hit - ovl_close_btn_size) / 2.0
                       btn_v
-                      .width(view::Live::Is(Some(36.0)))
-                      .height(view::Live::Is(Some(36.0)))
-                      .margin(view::Live::Is((-(36.0 - ovl_close_btn_size) / 2.0, -(36.0 - ovl_close_btn_size) / 2.0, -(36.0 - ovl_close_btn_size) / 2.0, -(36.0 - ovl_close_btn_size) / 2.0)))
+                      .width(view::Live::Is(Some(hit)))
+                      .height(view::Live::Is(Some(hit)))
+                      .margin(view::Live::Is((out, out, out, out)))
                       .shrink(view::Live::Is(0.0))
-                      .radius(view::Live::Is(18.0))
+                      .radius(view::Live::Is(hit / 2.0))
                       .lines_up(view::Live::Is(Some(view::Along::Middle)))
                       .lies_along(view::Live::Is(view::Lies::Middle))
                       let hover_t = motion::hover_fade(btn_v, fn() { btn.hovered() })

@@ -98,8 +98,8 @@ fn transition_marks_left() -> Bool {
 /// This node and all it holds move only for a cause said (`transition`): what changes there outside one is at once.
 pub fn View::transitions_only(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  if !n.input.transitions_only {
-    n.input_mut().transitions_only = true
+  if !n.input.bit(input_transitions_only) {
+    n.input_mut().set_bit(input_transitions_only, true)
     self.tree.transitions_only_set += 1
   }
   self
@@ -114,7 +114,7 @@ pub fn View::transitions_root(self : View) -> View {
   let mut i = self.at
   let mut steps = 0
   while i >= 0 && i < self.tree.nodes.length() && steps < 256 {
-    if self.tree.nodes[i].input.transitions_only {
+    if self.tree.nodes[i].input.bit(input_transitions_only) {
       return self.tree.handle(i)
     }
     if self.tree.nodes[i].parent < 0 {
@@ -140,7 +140,7 @@ fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
   let mut i = at
   let mut steps = 0
   while i >= 0 && i < self.nodes.length() && steps < 256 {
-    if self.nodes[i].input.transitions_only {
+    if self.nodes[i].input.bit(input_transitions_only) {
       return true
     }
     i = self.nodes[i].parent
@@ -164,7 +164,7 @@ fn Tree::transition_within(self : Tree, at : Int, s : Int) -> Bool {
       return true
     }
     let n = nodes[i]
-    if n.input.transitions_only {
+    if n.input.bit(input_transitions_only) {
       return false
     }
     i = n.parent

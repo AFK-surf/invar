@@ -43,7 +43,7 @@ pub fn View::shows_words_now(self : View, said : String) -> Bool {
 /// Whether node `at`, or what it holds that is laid out, shows `said` as its words (View::shows_words_now).
 fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
   let n = self.nodes[at]
-  if !n.live || n.out || n.flex.style.display == flex::DisplayNone {
+  if !n.live || n.bit(node_out) || n.flex.style.display == flex::DisplayNone {
     return false
   }
   if n.look.words == said {
@@ -62,7 +62,7 @@ fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
 /// (View::words_cut_now).
 fn Tree::words_cut_in(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  if !n.live || n.out || n.flex.style.display == flex::DisplayNone {
+  if !n.live || n.bit(node_out) || n.flex.style.display == flex::DisplayNone {
     return false
   }
   if self.words_cut_at(at) {

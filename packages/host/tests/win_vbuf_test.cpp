@@ -139,6 +139,7 @@ const wchar_t *mb_win_env(const wchar_t *name) {
   return dst;
 }
 const wchar_t *mb_win_app_id(void) { return L""; }
+const wchar_t *mb_win_data_said(void) { return L""; }
 static int test_request_frame_calls = 0;
 static int test_wake_after_calls = 0;
 static double test_last_wake_ms = -1.0;
@@ -1401,7 +1402,12 @@ static void test_stream_hole_glass_blur(void) {
   // through the glass. Outside the glass the sibling and the canvas both survive.
   test_stream_hooks[0] = {0, 1, split_rb_srv, 1ULL};
   test_stream_hook_n = 1;
+  CHECK(!is_host_backdrop(4, MB_STREAM_TEX + 1));
+  test_backdrop_sid = 2; // no ready frame
+  CHECK(!is_host_backdrop(4, MB_STREAM_TEX + 2));
   test_backdrop_sid = 1;
+  CHECK(is_host_backdrop(4, MB_STREAM_TEX + 1));
+  CHECK(!is_host_backdrop(9, MB_STREAM_TEX + 1));
   float capture_only[3 * MB_INST];
   fill_p0_rect(capture_only, 30, 30, 38, 90, 0, 0, 1, 0, 1, 0);
   float *pic = capture_only + MB_INST;

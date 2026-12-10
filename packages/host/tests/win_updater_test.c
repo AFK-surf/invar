@@ -14,6 +14,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <knownfolders.h>
 #include <objbase.h>
 #include <winver.h>
 #include <assert.h>
@@ -56,6 +58,17 @@ static const WCHAR *app_env(const WCHAR *key) {
   return v ? v : own_env_get(key);
 }
 static int window_run(void) { return test_is_child_window; }
+// the app's data folder as win_life.h's data_root finds it without MBUI_DATA_DIR (the test's id changes as it runs)
+static const WCHAR *data_root(void) {
+  static WCHAR root[MAX_PATH * 2];
+  root[0] = 0;
+  PWSTR local = NULL;
+  if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local)) && local)
+    _snwprintf(root, MAX_PATH * 2, L"%ls\\%ls", local, test_app_id);
+  root[MAX_PATH * 2 - 1] = 0;
+  CoTaskMemFree(local);
+  return root;
+}
 static void mb_app_wake(void) { test_wake_calls++; }
 static size_t json_put(char *b, size_t o, size_t cap, const WCHAR *s, int n) {
   for (int i = 0; i < n && o + 1 < cap; i++) b[o++] = (char)(s[i] < 128 ? s[i] : '?');

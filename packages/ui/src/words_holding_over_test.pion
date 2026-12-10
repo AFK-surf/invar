@@ -1,0 +1,135 @@
+// A node laid out by its words that holds something laid over it (a line under a link, a caret): its words still say
+// how big it is, and what it holds is laid out over that (flex's measured_holds).
+
+fn who_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("words_holding_over_test: " + msg, loc="words_holding_over_test.pion")
+  }
+}
+
+fn who_words_w(t : Tester, words : String) -> Double {
+  for d in t.drawn() {
+    if d.words == words {
+      return d.w
+    }
+  }
+  -1.0
+}
+
+test "words: a node keeps the width of its words once something shows over it" {
+  let on = signals::signal(false)
+  let link : Array[view::View] = []
+  let line : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.row(true).center().shrink(0.0).height(Some(20.0)).padding((9.0, 0.0, 9.0, 0.0))
+      link.push(
+        v.box(fn(w : view::View) {
+          w.words(fn() -> String { "Link" }, look=view::WordsLook::of(12.0, weight=500, line=16.0, wrap=false)).shrink(0.0)
+          w.show(fn() -> Bool { on.get() }, fn(l : view::View) {
+            l.over(true).points(false).height(Some(1.0)).ground(0x000000FFL)
+            line.push(l)
+          })
+        }),
+      )
+    })
+  })
+  let w0 = who_words_w(t, "Link")
+  let (_, _, lw0, lh0) = link[0].rect()
+  who_check(w0 > 0.0 && lw0 > 0.0 && lh0 > 0.0, "the link is laid out by its words before anything shows over it: words \{w0}, node \{lw0} x \{lh0}")
+  on.set(true)
+  t.frame(ms=16.0)
+  let w1 = who_words_w(t, "Link")
+  let (lx, ly, lw1, lh1) = link[0].rect()
+  who_check(w1 == w0, "its words keep their width once a line shows over it: \{w0} then \{w1}")
+  who_check(lw1 == lw0 && lh1 == lh0, "the link keeps its size once a line shows over it: \{lw0} x \{lh0} then \{lw1} x \{lh1}")
+  // (the line is laid over it, across all of it: View::over)
+  let (ux, uy, uw, uh) = line[0].rect()
+  who_check(ux == lx && uy == ly && uw == lw1 && uh == 1.0, "the line lies over the link, as wide as it: line \{ux},\{uy} \{uw} x \{uh}, link \{lx},\{ly} \{lw1}")
+  on.set(false)
+  t.frame(ms=16.0)
+  let (_, _, lw2, _) = link[0].rect()
+  who_check(lw2 == lw0, "the link keeps its size once the line is gone: \{lw0} then \{lw2}")
+  t.dispose()
+}
+
+test "words: a row lines a node holding something over it up by its words' baseline, as one holding nothing" {
+  let on = signals::signal(true)
+  let held : Array[view::View] = []
+  let bare : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).lines_up_baseline(true)
+      bare.push(r.box(fn(w : view::View) { w.words("Big", look=view::WordsLook::of(24.0, line=30.0, wrap=false)).shrink(0.0) |> ignore }))
+      held.push(
+        r.box(fn(w : view::View) {
+          w.words("small", look=view::WordsLook::of(12.0, line=16.0, wrap=false)).shrink(0.0)
+          w.show(fn() -> Bool { on.get() }, fn(l : view::View) { l.over(true).points(false).height(Some(1.0)).ground(0x000000FFL) |> ignore })
+        }),
+      )
+    })
+  })
+  let (_, y_on, _, h_on) = held[0].rect()
+  on.set(false)
+  t.frame(ms=16.0)
+  let (_, y_off, _, h_off) = held[0].rect()
+  who_check(h_on > 0.0 && y_on == y_off && h_on == h_off, "the small words stand on the big ones' baseline whether a line lies over them or not: \{y_on} (\{h_on}) then \{y_off} (\{h_off})")
+  who_check(bare[0].rect().3 > 0.0, "the big words are laid out")
+  t.dispose()
+}
+
+test "words: a test is told of words beside something in their node's flow, which and how to mend it" {
+  let card : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Start))
+    card.push(
+      root.box(fn(c : view::View) {
+        c.row(true).words("Card title")
+        c.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+      }),
+    )
+    // (words with only a line over them: no fault)
+    root.box(fn(l : view::View) {
+      l.words("Link")
+      l.box(fn(u : view::View) { u.over(true).height(Some(1.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  let faults = t.words_beside_faults()
+  who_check(faults.length() == 1, "one node's words beside what it holds: \{faults.length()}")
+  who_check(faults[0].contains("\"Card title\"") && faults[0].contains("box of their own") && faults[0].contains("View::over"), "the fault says which words and how to mend it: \{faults[0]}")
+  // (not held: laid out by what it holds, as a box is, nothing stopped)
+  let (_, _, cw, ch) = card[0].rect()
+  who_check(cw == 30.0 && ch == 20.0, "laid out by what it holds alone: \{cw} x \{ch}")
+  who_check(t.hold_words_beside_said() is Option::None, "not held, nothing said at a frame's end")
+  words_beside_hold.v = true
+  match t.hold_words_beside_said() {
+    Some(msg) => who_check(msg.contains("\"Card title\""), "held, a frame's end says it: \{msg}")
+    Option::None => who_check(false, "held, a frame's end says nothing")
+  }
+  words_beside_hold.v = false
+  t.dispose()
+}
+
+test "words: Tester::tree holds each frame to no words beside something in their flow unless told not to" {
+  let t = Tester::tree(fn(root : view::View) { root.words("Alone") |> ignore })
+  who_check(words_beside_hold.v, "held by default")
+  t.dispose()
+  let u = Tester::tree(fn(root : view::View) { root.words("Alone") |> ignore }, words_beside_held=false)
+  who_check(!words_beside_hold.v, "not held where told not to be")
+  u.dispose()
+}
+
+test "words: a node measured from what it shows, not words, is told of as such beside something in its flow" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(m : view::View) {
+      m.row(true).measured(1, fn(_, _) { (40.0, 20.0) })
+      m.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  let faults = t.words_beside_faults()
+  who_check(faults.length() == 1, "one measured node beside what it holds: \{faults.length()}")
+  who_check(faults[0].contains("View::measured") && !faults[0].contains("words \"\""), "told of as a node measured from what it shows, no empty words: \{faults[0]}")
+  t.dispose()
+}

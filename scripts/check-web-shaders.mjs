@@ -2622,6 +2622,47 @@ function buildHtmlPage(programs) {
             glErrors: errs,
           });
         }
+        // The solid red picture and a red rect paint identical pixels between shared frosted panes.
+        // Giving the second pane a fresh capture must expose red from the intervening draw.
+        {
+          const red = new Float64Array(INST);
+          setRect(red, 0, 0, 0, 8, 8, 1, 0, 0, 1);
+          const ready = H.layerRender(31, 8, 8, 1, red, 1);
+          const cw = hostCanvas.width, ch = hostCanvas.height;
+          const scale = (typeof H.scale === 'function' && H.scale() > 0) ? H.scale() : (window.devicePixelRatio || 1);
+          const w = cw / scale, h = ch / scale;
+          const frame = new Float64Array(3 * INST);
+          for (const i of [0, 2]) {
+            const size = i === 0 ? 0.8 : 0.4;
+            setRect(frame, i, w * (1 - size) / 2, h * (1 - size) / 2, w * size, h * size, 0.1, 0.1, 0.12, 0.1);
+            frame.set([5, 1, 2], i * INST + 5);
+            frame[i * INST + 20] = -31;
+          }
+          // Warm kind=5 (frosted glass) synchronously so parallel shader compilation does not defer H.present.
+          const warm = H.layerRender(32, cw, ch, scale, frame, 1);
+          H.layerDestroy(32);
+          const draw = () => {
+            H.renderDirty(0, 0, -1, -1);
+            H.present(frame, 3, 0.9, 0.9, 0.9);
+            const pixels = new Uint8Array(cw * ch * 4);
+            hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+            hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+            return pixels;
+          };
+          setRect(frame, 1, w * 0.375, h * 0.375, w / 4, h / 4, 1, 0, 0, 1);
+          const reference = draw();
+          setLayerImage(frame, 1, w * 0.375, h * 0.375, w / 4, h / 4, 31, 0, 0, 1, 1);
+          const shared = draw();
+          frame[2 * INST + 20] = -32;
+          const fresh = draw();
+          H.layerDestroy(31);
+          const errs = drainHostErr();
+          const ok = ready === 1 && warm === 1 && errs.length === 0 && shared.every((v, i) => v === reference[i]) &&
+            fresh.some((v, i) => v !== reference[i]);
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:shared_frosted_picture', ok, glErrors: errs });
+        }
+
         // Check 6: real web/host.js kind == 4 template alpha-mask tint (pad.z = -1.0) & multiply tint (pad.z = 0.0).
         {
           const maskInst = new Float64Array(2 * INST);
@@ -2861,7 +2902,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 8,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 9,
       passed,
       total: programs.length,
       drawPassed,

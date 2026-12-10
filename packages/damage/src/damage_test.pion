@@ -730,9 +730,94 @@ test "damage: progressive scroll-edge blur uses zero blur margin and stays isola
 
   // Frame 3: change something under the progressive blur (x=100, y=15) -> expands to cover the progressive blur.
   let frame2 = make_floats(3 * 60, f0)
-  frame1.blit_to(frame2, len=2 * 60, src_offset=0, dst_offset=0)
-  frame2[120 + 0] = 100.0; frame2[120 + 1] = 15.0; frame2[120 + 2] = 20.0; frame2[120 + 3] = 10.0
-  frame2[120 + 5] = 0.0; frame2[120 + 11] = 1.0; frame2[120 + 18] = 296.0; frame2[120 + 19] = 866.0
+  frame1.blit_to(frame2, len=2 * 60, src_offset=0, dst_offset=60)
+  frame2[0] = 100.0; frame2[1] = 15.0; frame2[2] = 20.0; frame2[3] = 10.0
+  frame2[5] = 0.0; frame2[11] = 1.0; frame2[18] = 296.0; frame2[19] = 866.0
   let p2 = d.next(frame2, 3, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
   check(p2.length() == 1 && p2[0].0 <= 46.0 && p2[0].0 + p2[0].2 >= 296.0, "damage inside progressive blur must expand to full blur box")
+}
+
+test "damage: only changes below a backdrop expand to its capture" {
+  let a = mk_frame([
+    (150.0, 230.0, 2.0, 18.0, 0),
+    (0.0, 210.0, 400.0, 70.0, 5),
+    (150.0, 230.0, 2.0, 18.0, 0),
+    (100.0, 225.0, 160.0, 28.0, 6),
+    (150.0, 230.0, 2.0, 18.0, 0),
+    (185.0, 236.0, 10.0, 10.0, 0),
+  ])
+  a[60 + 20] = -1.0
+  a[60 + 22] = -1.0
+  a[60 + 7] = 6.0
+  a[180 + 20] = -2.0
+  a[180 + 7] = 3.0
+  for k in [4, 5, 2, 0] {
+    let b = copy_frame(a)
+    b[k * 60 + 8] = 0.25
+    let got = next_frame(seen_frame(a), b)
+    let want = if k == 4 { (148.0, 228.0, 6.0, 22.0) } else if k == 5 { (183.0, 234.0, 14.0, 14.0) } else if k == 2 {
+      (87.0, 212.0, 186.0, 54.0)
+    } else {
+      (0.0, 206.0, 400.0, 78.0)
+    }
+    debug_assert(rects_eq(got, [want]), "z-order " + k.to_string() + " got " + got[0].2.to_string() + "x" + got[0].3.to_string())
+  }
+  let rotating = copy_frame(a)
+  rotating[300 + 32] = 0.3
+  rotating[300 + 33] = 190.0
+  rotating[300 + 34] = 241.0
+  let icon = next_frame(seen_frame(a), rotating)
+  debug_assert(icon.length() == 1 && icon[0].2 >= 14.0 && icon[0].2 < 24.0 && icon[0].3 < 24.0, "rotated icon reach")
+  let mixed = copy_frame(a)
+  mixed[8] = 0.25
+  mixed[240 + 8] = 0.25
+  debug_assert(rects_eq(next_frame(seen_frame(a), mixed), [(0.0, 206.0, 400.0, 78.0)]), "merged above and below")
+  let short = make_floats(4 * 60, f0)
+  a.blit_to(short, len=4 * 60, src_offset=0, dst_offset=0)
+  let d = seen_frame(short)
+  let inserted = next_frame(d, a)
+  debug_assert(rects_eq(inserted, [(148.0, 228.0, 6.0, 22.0), (183.0, 234.0, 14.0, 14.0)]), "insert overlays")
+  debug_assert(rects_eq(next_frame(d, short), inserted), "remove overlays")
+
+}
+
+test "damage: moved resized and removed captures keep the previous shared extent" {
+  let a = mk_frame([(40.0, 50.0, 20.0, 20.0, 6), (180.0, 50.0, 20.0, 20.0, 6)])
+  a[20] = -1.0
+  a[80] = -1.0
+  let b = copy_frame(a)
+  b[60] = 210.0
+  b[62] = 30.0
+  b[67] = 4.0
+  let moved = next_frame(seen_frame(a), b)
+  debug_assert(gd_holds(moved, 24.0, 34.0, 256.0, 86.0), "new shared capture with blur")
+  let c = make_floats(60, f0)
+  a.blit_to(c, len=60, src_offset=0, dst_offset=0)
+  let removed = next_frame(seen_frame(a), c)
+  debug_assert(gd_holds(removed, 36.0, 46.0, 204.0, 74.0), "former shared capture")
+}
+
+test "moved skips an unchanged glass header below a moving overlay" {
+  let d = Damage::new()
+  let full = Damage::new()
+  let glass = mk_frame([(15.0, 80.0, 200.0, 50.0, 5)])
+  glass[20] = -1.0
+  let dot = mk_frame([(100.0, 95.0, 2.0, 10.0, 0)])
+  let scene = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (0.0, 0.0, 0.0, 0.0, 13), (0.0, 0.0, 0.0, 0.0, 13)])
+  for i in [1, 2] {
+    scene[i * 60 + 12] = i.to_float()
+    scene[i * 60 + 14] = 1.0f
+  }
+  for obj in [d, full] {
+    obj.group_set(1, glass, 1)
+    obj.group_set(2, dot, 1)
+    ignore(obj.next(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true))
+  }
+  scene[2 * 60 + 1] = 1.0f
+  let want = full.next(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  debug_assert(want.length() == 1 && want[0].2 == 6.0 && want[0].3 == 15.0, "only the overlay moved")
+  match d.moved(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1, 2]) {
+    Some(got) => debug_assert(got == want, "all moved damage coordinates match next")
+    None => panic("unexpected fallback")
+  }
 }

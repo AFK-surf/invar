@@ -112,9 +112,12 @@ std::wstring xml_escaped(const std::wstring &s) {
   return o;
 }
 
-// the program's own icon's largest picture (its group 1's entries: PNGs, the Windows packaging script), as a file
-// beside the app's data the system can read: its path, "" none
+// the program's own icon's largest picture (its group 1's entries: PNGs, the Windows packaging script), as a file in
+// the app's data folder (win_life.h data_root) the system can read: its path, "" none. Written again, and the system
+// told of it again (register_id), as each run's notifications first get ready: a run with another data folder points
+// the system at the file in it.
 std::wstring own_icon_file(const std::wstring &id) {
+  (void)id;
   HMODULE m = GetModuleHandleW(NULL);
   HRSRC g = FindResourceW(m, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(14));  // RT_GROUP_ICON
   const BYTE *dir = g ? (const BYTE *)LockResource(LoadResource(m, g)) : NULL;
@@ -130,10 +133,9 @@ std::wstring own_icon_file(const std::wstring &id) {
   const BYTE *png = r ? (const BYTE *)LockResource(LoadResource(m, r)) : NULL;
   DWORD n = r ? SizeofResource(m, r) : 0;
   if (!png || n < 8 || memcmp(png, "\x89PNG", 4) != 0) return L"";
-  PWSTR local = NULL;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, NULL, &local))) return L"";
-  std::wstring dirpath = std::wstring(local) + L"\\" + id;
-  CoTaskMemFree(local);
+  const wchar_t *root = mb_win_data_root();
+  if (!root || !*root) return L"";
+  std::wstring dirpath = root;
   SHCreateDirectoryExW(NULL, dirpath.c_str(), NULL);
   std::wstring path = dirpath + L"\\notice-icon.png";
   HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

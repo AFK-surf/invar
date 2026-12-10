@@ -4991,6 +4991,7 @@ static int donor_plan_ok;
 static int donor_force_off;
 static int donor_occ_scans;
 static uint32_t donor_slot_mask;
+static MBGlassDamagePins damage_pins;
 // (the slots of captures made ahead of where the frame is drawn (encode's lookahead) or found kept for glass further on,
 // kept till the frame is drawn to them: no capture made between takes them)
 static uint32_t lookahead_slot_mask;
@@ -5248,7 +5249,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
     int victim = -1;
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
       if (j == keep_idx || !slot_bt[j]) continue;
-      if ((donor_slot_mask | lookahead_slot_mask) & (1u << j)) continue;
+      if ((damage_pins.mask | donor_slot_mask | lookahead_slot_mask) & (1u << j)) continue;
       if (!allow_frame_slots && slots[j].used > frame_clock) continue;
       if (victim < 0 || (!slots[j].valid && slots[victim].valid) ||
           (slots[j].valid == slots[victim].valid && slots[j].used < slots[victim].used)) {
@@ -5307,7 +5308,7 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   size_t b_area = (size_t)bw * (size_t)bh;
   int full_size = (bw >= Lw && bh >= Lh);
   int level_size = full_size || (L_area <= 2 * b_area && glass_tex_bytes(L) <= MB_GLASS_CACHE_MAX_BYTES);
-  pinned |= donor_slot_mask;
+  pinned |= damage_pins.mask | donor_slot_mask;
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
   int t_same = -1, t_same_any = -1, same_tid_cnt = 0;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
@@ -5356,7 +5357,7 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   if (i < 0) {
     // (every slot pinned: unreachable under the lookahead's pin cap, MB_GLASS_SLOTS - MB_MAX_DONORS - 1; a donor's kept)
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
-      if (donor_slot_mask & (1u << j)) continue;
+      if ((damage_pins.mask | donor_slot_mask) & (1u << j)) continue;
       if (i < 0 || slots[j].used < slots[i].used) i = j;
     }
     if (i < 0) i = 0;
@@ -5789,7 +5790,7 @@ static void grab_gu(const Grab *m, id<MTLTexture> t, GU *g) {
 }
 
 typedef struct {
-  int tid;
+  int32_t start;
   int slot;
   uint64_t gen;
   Grab grab;
@@ -5830,16 +5831,16 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
     const MBGlassGroup *gg = &groups[gj];
     if (!gg->has_grab) continue;
     if (la_n >= MB_LOOKAHEAD_MAX || *la_hits_n >= MB_GLASS_GROUPS_MAX ||
-        popcount32(donor_slot_mask | lookahead_slot_mask | between) >= MB_GLASS_SLOTS - MB_MAX_DONORS - 1)
+        popcount32(damage_pins.mask | donor_slot_mask | lookahead_slot_mask | between) >= MB_GLASS_SLOTS - MB_MAX_DONORS - 1)
       break;
     float sc_g = (float)at_scale;
     float box[4] = {(float)gg->gm.px0 / sc_g, (float)gg->gm.py0 / sc_g,
                     (float)(gg->gm.px0 + gg->gm.w) / sc_g, (float)(gg->gm.py0 + gg->gm.h) / sc_g};
-    // (a blur kept for it found before the pass (pre_hits, matched by its tid as when reached): shown as
+    // (a blur kept for it found before the pass (pre_hits, matched by its draw index): shown as
     // kept, its adaptive state eased then; its words' eased now)
     int ph = -1;
     for (int h = 0; h < pre_hits_n; h++)
-      if (pre_hits[h].tid == gg->tid) { ph = h; break; }
+      if (pre_hits[h].start == gg->start) { ph = h; break; }
     if (ph >= 0) {
       int hs = pre_hits[ph].slot;
       if (slots[hs].valid && slot_bt[hs] && slots[hs].gen == pre_hits[ph].gen) {
@@ -6047,7 +6048,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
                 int sl = slot_same(&gm, key);
                 if (sl >= 0 && slot_bt[sl]) {
                   if (pre_hits_n < 16) {
-                    pre_hits[pre_hits_n].tid = stid;
+                    pre_hits[pre_hits_n].start = s0;
                     pre_hits[pre_hits_n].slot = sl;
                     pre_hits[pre_hits_n].gen = slots[sl].gen;
                     pre_hits[pre_hits_n].grab = gm;
@@ -6182,6 +6183,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     while (start < count) {
     int tid = (int)f[start * MB_INST + 20];
     int kind = (int)(f[start * MB_INST + 5] + 0.5f), hole = kind == 9;
+    if (mb_glass_binding_boundary(kind)) bound = 0;
     if (kind == 14) {
       if (bdepth >= MB_BLUR_LAYERS) {
         bover++;
@@ -6214,7 +6216,6 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         encode_degraded = 1;
         bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
         enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
-        bound = 0;
         start++;
         continue;
       }
@@ -6224,7 +6225,6 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       sc_on = 1;
       sc = (MTLScissorRect){(NSUInteger)px0, (NSUInteger)py0, (NSUInteger)bw, (NSUInteger)bh};
       enc = begin_pass(cb, cur_target, p, buf, 1, 0, 0, 0, 0);
-      bound = 0;
       start++;
       continue;
     }
@@ -6289,7 +6289,6 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         if (orig_part) sc = *orig_part;
       }
       enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
-      bound = 0;
       float comp[MB_INST];
       memcpy(comp, f + (size_t)start * MB_INST, sizeof comp);
       comp[0] = (float)L.px0 / sc_f;
@@ -6434,7 +6433,6 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       if (!lv[0]) {
         encode_degraded = 1;
         enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
-        bound = 0;
         start++;
         continue;
       }
@@ -6505,7 +6503,6 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
       [enc setRenderPipelineState:kind_pipe(p, 8)];
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:start];
-      bound = 0;
       start += 1 + child_n;
       continue;
     }
@@ -6536,7 +6533,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         int known = 0, slot = -1, pre_outside = 0;
         if (cur_target == target) {
           for (int h = 0; h < pre_hits_n; h++) {
-            if (pre_hits[h].tid == tid) {
+            if (pre_hits[h].start == start) {
               if (!grab_in_part(&pre_hits[h].grab)) {
                 pre_outside = 1;
                 shows = 0;
@@ -6572,8 +6569,13 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           // (a capture outside the part drawn: neither copied nor drawn, the blur kept as it was. One that meets it is
           // in it whole: the app's part takes in all a capture it reaches copies, @damage)
           shows = shows && grab_in_part(&m);
-          known = shows && cur_target == target && under_take(f, start, count, seg_base, &m, tw, th);
-          slot = known ? slot_same(&m, key) : -1;
+          if (shows && cur_target == target) {
+            slot = mb_damage_slot(&damage_pins, start);
+            if (slot < 0) {
+              known = under_take(f, start, count, seg_base, &m, tw, th);
+              slot = known ? slot_same(&m, key) : -1;
+            }
+          }
         }
         AdPending ad_pend[MB_ADAPTIVE_MAX];
         int ad_n_upd = 0;
@@ -6757,6 +6759,21 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   encode_rects(cb, target, p, buf, count, r, g, b, alpha, part, part ? 1 : -1, ad_dt, ad_serial);
 }
 
+static int damage_capture(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces,
+                            const double *key, double *bounds) {
+  Grab m;
+  int tw = (int)key[0], th = (int)key[1];
+  if (!grab_of_with_donors(&m, f, start, end, count, tw, th, active_donor_of())) return 0;
+  if (bounds) {
+    bounds[0] = m.px0 / at_scale; bounds[1] = m.py0 / at_scale;
+    bounds[2] = (m.px0 + m.w) / at_scale; bounds[3] = (m.py0 + m.h) / at_scale;
+    return 1;
+  }
+  if (!under_take(f, start, count, pieces, &m, tw, th)) return 0;
+  int slot = slot_same(&m, key);
+  return slot >= 0 && slot_bt[slot] && mb_damage_pin(&damage_pins, start, slot, MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
+}
+
 // The frame in `buf` drawn into `target`, only its parts said to differ (`d`, take_parts) where it holds the frame
 // before (`kept`), all in one pass (encode_rects), else whole: how many parts (-1 whole, 0 none).
 static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuffer> buf, int32_t count, double r,
@@ -6770,9 +6787,11 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
                      (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
                      (float)at_scale);
   donor_plan_ready = 1;
-  if (expanded.glass_closure && expanded.told && !expanded.whole && kept && !pictures_missing &&
-      !mb_glass_damage_expand(fb, count, expanded.r, &expanded.n, target.width / at_scale, target.height / at_scale,
-                              at_scale, active_donor_of())) {
+  double key[7] = {target.width, target.height, at_scale, r, g, b, alpha};
+  damage_pins.mask = 0;
+  if (expanded.told && !expanded.whole && kept && !pictures_missing &&
+      !mb_glass_damage_plan(fb, count, expanded.r, &expanded.n, target.width / at_scale, target.height / at_scale,
+                              at_scale, active_donor_of(), expanded.glass_closure ? NULL : damage_capture, key, NULL)) {
     expanded.whole = 1;
   }
   MTLScissorRect parts[MB_PARTS];
@@ -6783,6 +6802,7 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
     pictures_missing = encode_missing;
     draw_parts_degraded = encode_degraded;
   }
+  damage_pins.mask = 0;
   donor_plan_ready = 0;
   return n;
 }
@@ -6892,17 +6912,73 @@ static int partial_checking(void) {
 }
 
 static uint8_t *read_texture(id<MTLTexture> src, int *pw, int *ph);
-static uint8_t *read_last(int *pw, int *ph);
+#ifdef MB_RENDER_TEST_HOOKS
+static int partial_check_failures;
+static long partial_check_bytes;
+#endif
 
-static void check_part(id<MTLCommandBuffer> cb, int parts, MBRenderWin *win) {
+// A full pass with the same inputs and adaptive state, but its own empty blur
+// slots. Each slot owns both its comparison buffer and its writable texture.
+static id<MTLTexture> check_reference(MBRenderWin *win, MBFrame *frame, id<MTLBuffer> buf) {
+  id<MTLTexture> target = level_tex(win->cv.pixelFormat, (int)win->cv.width, (int)win->cv.height);
+  id<MTLCommandBuffer> cb = [queue commandBuffer];
+  if (!target || !cb) return nil;
+
+  GlassSlot saved[MB_GLASS_SLOTS];
+  id<MTLTexture> textures[MB_GLASS_SLOTS];
+  memcpy(saved, slots, sizeof saved);
+  memset(slots, 0, sizeof slots);
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    textures[i] = slot_bt[i];
+    slot_bt[i] = nil;
+  }
+  unsigned clock = slots_clock;
+  uint64_t gen = slots_gen;
+  int kept = kept_ok, blurred = blurs_made, ahead = lookahead_made;
+  int missing = encode_missing, degraded = encode_degraded;
+  uint32_t mask = win->ad_cur_mask;
+  GU uniforms = gu;
+  id<MTLTexture> glass = gtex;
+  MTLScissorRect cut = sc;
+
+  // draw_parts already resolved the donors for this exact instance buffer.
+  donor_plan_ready = 1;
+  at_win = win;
+  const double clear[3] = {0, 0, 0};
+  const double *bg = frame->clear ? clear : frame->bg;
+  encode(cb, target, mpipe, buf, frame->count, bg[0], bg[1], bg[2], frame->clear ? 0 : 1, NULL, -1, 0);
+  [cb commit];
+  [cb waitUntilCompleted];
+  at_win = NULL;
+  donor_plan_ready = 0;
+  win->ad_cur_mask = mask;
+  gu = uniforms;
+  gtex = glass;
+  sc = cut;
+  encode_missing = missing;
+  encode_degraded = degraded;
+  kept_ok = kept;
+  blurs_made = blurred;
+  lookahead_made = ahead;
+  slots_clock = clock;
+  slots_gen = gen;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    free(slots[i].under);
+    slot_bt[i] = textures[i];
+  }
+  memcpy(slots, saved, sizeof saved);
+  return cb.status == MTLCommandBufferStatusCompleted ? target : nil;
+}
+
+static void check_part(id<MTLCommandBuffer> cb, int parts, MBRenderWin *win, MBFrame *frame, id<MTLBuffer> buf) {
   if (!partial_checking()) return;
   [cb waitUntilCompleted];
   int w, h, fw, fh;
   uint8_t *drawn = read_texture(win->cv, &w, &h);
-  uint8_t *whole = read_last(&fw, &fh);
+  uint8_t *whole = read_texture(check_reference(win, frame, buf), &fw, &fh);
   long apart = 0;
   int most = 0, ax = -1, ay = -1;
-  if (fw == w && fh == h) {
+  if (drawn && whole && fw == w && fh == h) {
     for (long i = 0; i < (long)w * h * 4; i++) {
       int d = abs((int)drawn[i] - (int)whole[i]);
       if (d) {
@@ -6913,7 +6989,12 @@ static void check_part(id<MTLCommandBuffer> cb, int parts, MBRenderWin *win) {
     }
   }
   partial_frames++;
-  if (apart || fw != w || fh != h || partial_frames % 120 == 1)
+  int differs = !drawn || !whole || apart || fw != w || fh != h;
+#ifdef MB_RENDER_TEST_HOOKS
+  partial_check_failures += differs;
+  partial_check_bytes = apart;
+#endif
+  if (differs || partial_frames % 120 == 1)
     fprintf(stderr, "PARTIAL check %d: %d parts of %dx%d: %ld bytes apart (at most %d, first at %d,%d)\n",
             partial_frames, parts, w, h, apart, most, ax, ay);
   free(drawn);
@@ -7631,8 +7712,6 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (drawable) [pcb presentDrawable:drawable];
     [pcb commit];
   }
-  at_texs = nil;
-  at_through_n = 0;
   glass_idle_tick(fr->glass);
   present_drawn++;
   double p4 = CACurrentMediaTime();
@@ -7661,7 +7740,9 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       (p4 - p0) * 1000.0,
   };
   mb_ps_acc_stages(&ps_acc, ms, period_s * 1000.0, fr->period_s * 1000.0, fr->fallback);
-  if (check && checked > 0) check_part(cb, checked, w);
+  if (check && checked > 0) check_part(cb, checked, w, fr, buf);
+  at_texs = nil;
+  at_through_n = 0;
   return drawable != nil;
 }
 

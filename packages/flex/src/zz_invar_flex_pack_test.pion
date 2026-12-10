@@ -419,16 +419,16 @@ test "pack: Node's layout generations and marks two to a word: new, laid out, le
   debug_assert(!n.left_out(), "on line 0")
   debug_assert((n.gens & LO32).to_int() == -1 && (n.gens >> 32).to_int() == -1, "laid_gen and skip_gen -1")
   debug_assert((n.marks & LO32).to_int() == -1 && (n.marks >> 32).to_int() == 0, "hidden_gen -1, line 0")
-  debug_assert(n.cache_used == 0, "no cached sizes")
+  debug_assert(n.cache_used() == 0, "no cached sizes")
   let root = Node::new()
   root.style.direction = FlexDirection::Row
-  root.style.fits = true
+  root.style.set_fits(true)
   let kids : Array[Node] = []
   for _ in 0..<4 {
     let c = Node::new()
     c.style.set_width(Dim::Pt(40.0))
     c.style.set_height(Dim::Pt(10.0))
-    c.style.drop = 1
+    c.style.set_drop(1)
     root.add(c)
     kids.push(c)
   }

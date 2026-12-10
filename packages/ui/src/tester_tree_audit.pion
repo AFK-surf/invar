@@ -1,4 +1,5 @@
 import "halt"
+import "flex"
 import "collections"
 import "utf16"
 import "signals"
@@ -352,6 +353,44 @@ fn Tester::hold_effect_in_view_said(self : Tester) -> Option[String] {
 fn Tester::hold_effect_in_view(self : Tester) -> Unit {
   match self.hold_effect_in_view_said() {
     Some(msg) => halt::saying(msg, loc="tester_tree_audit.pion:346:18")
+    Option::None => ()
+  }
+}
+
+///|
+/// The nodes laid out by their words that hold a node beside them in their flow, their words laid out as nothing
+/// (view's Tree::words_beside_faults): which, and how to mend it. Each frame Tester::tree draws is held to none
+/// (`words_beside_held`).
+pub fn Tester::words_beside_faults(self : Tester) -> Array[String] {
+  self.reads_own()
+  guard view_tree() is Some(tree) else { return [] }
+  tree.words_beside_faults()
+}
+
+///|
+fn Tester::hold_words_beside_said(self : Tester) -> Option[String] {
+  if !words_beside_hold.v {
+    return Option::None
+  }
+  // (looked at again only once something was laid out since: a node held or let go, words set, what it holds put over
+  // it or back are all laid out again before they are drawn; none such, none found since the last look)
+  let computes = flex::computes()
+  if computes == words_beside_looked.v {
+    return Option::None
+  }
+  words_beside_looked.v = computes
+  let faults = self.words_beside_faults()
+  if faults.is_empty() {
+    Option::None
+  } else {
+    Some("words laid out as nothing on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" + faults.join("\n"))
+  }
+}
+
+///|
+fn Tester::hold_words_beside(self : Tester) -> Unit {
+  match self.hold_words_beside_said() {
+    Some(msg) => halt::saying(msg, loc="tester_tree_audit.pion: hold_words_beside")
     Option::None => ()
   }
 }

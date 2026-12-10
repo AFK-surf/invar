@@ -418,7 +418,7 @@ jobs:
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           progress "start pipelined checks (macos-arm64)"
 
-          # Platform-independent Web/Node/Android checks run in linux-web-android and Pion/CLI/audit
+          # Platform-independent Web/Node/Android and wasm32 checks run in linux-web-android and the other Pion/CLI/audit
           # checks run once on linux-x86_64; macos-arm64 keeps all Apple/Metal-specific gates (ANGLE Metal WebGL
           # shaders, Metal invar shot, scaffolded jsx-app [link.macos] test, Apple/iOS native,
           # workspace tests, MT stress, examples/jsx_app).
@@ -983,67 +983,7 @@ jobs:
           # Pin bootstrap linking to system ld so background apt installing lld cannot race Stage 1/2
           # and drift pionc2 bytes / PION_ID across runs (linux-ci still auto-selects ld.lld).
           PION_NO_FAST_LD: "1"
-        run: |
-          set -euo pipefail
-          mkdir -p "${{ runner.temp }}/ci-logs"
-          SECONDS=0
-          OUT_DIR="$PWD/.pion/out"
-          COMPILER_DIR="$PWD/.pion/compiler"
-          TMP_DIR="$(mktemp -d)"
-          trap 'rc=$?; rm -rf "$TMP_DIR"; echo "bootstrap ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
-          mkdir -p "$OUT_DIR"
-          export PION_QBE="$OUT_DIR/qbe"
-          export PION_RT_LIB="$OUT_DIR/libpionrt.a"
-          PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
-
-          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ] && [ -f "$OUT_DIR/libpionrt_simd.a" ]; then
-            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a + libpionrt_simd.a; unpacking seed ==="
-            chmod +x "$PION_QBE"
-            gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
-          else
-            echo "=== [1/3] Build QBE + libpionrt.a + libpionrt_cli.a + unpack seed (parallel) ==="
-            (
-              set -euo pipefail
-              sh .pion/scripts/build-qbe.sh "$PION_QBE"
-            ) &
-            PID_QBE=$!
-            (
-              set -euo pipefail
-              sh .pion/scripts/build-runtime.sh --out-dir "$OUT_DIR" --cli
-            ) &
-            PID_RT=$!
-            (
-              set -euo pipefail
-              gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
-            ) &
-            PID_SEED=$!
-            PREP_FAIL=0
-            wait "$PID_QBE" || PREP_FAIL=1
-            wait "$PID_RT" || PREP_FAIL=1
-            wait "$PID_SEED" || PREP_FAIL=1
-            if [ "$PREP_FAIL" -ne 0 ]; then
-              exit "$PREP_FAIL"
-            fi
-          fi
-
-          echo "=== [2/3] Stage 0 -> Stage 1: Seed -> pionc0 -> pionc1 (amd64_sysv --obj) ==="
-          "$PION_QBE" -t amd64_sysv --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
-          cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
-          mkdir -p "$TMP_DIR/cas_s1"
-          # Omit --emit-ssa/--emit-asm so pionc uses parallel per-package QBE --obj;
-          # dev Stage 2 == Stage 3 fixed-point is already proven by upstream pion push CI on PION_SHA.
-          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
-            -o "$OUT_DIR/pionc1" \
-            "$COMPILER_DIR/src/core" \
-            "$COMPILER_DIR/src/cli"
-
-          echo "=== [3/3] Stage 2: pionc1 -> pionc2 ==="
-          mkdir -p "$TMP_DIR/cas_s2"
-          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
-            -o "$OUT_DIR/pionc2" \
-            "$COMPILER_DIR/src/core" \
-            "$COMPILER_DIR/src/cli"
-          "$OUT_DIR/pionc2" --version
+        run: bash scripts/ci-bootstrap-pion-linux.sh "${{ steps.qbe-rt-cache.outputs.cache-hit }}"
 
       - name: Save QBE & runtime cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
@@ -1309,7 +1249,7 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/audit.ready" "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.json" "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/ws_check.ready" "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.json" "$CI_JSON_DIR/ws_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/audit.ready" "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.json" "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/ws_check.ready" "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.json" "$CI_JSON_DIR/ws_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           progress "start pipelined checks (linux-x86_64)"
 
@@ -1364,24 +1304,6 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
           PID_REACTIVE=$!; track_pid "$PID_REACTIVE"
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready.tmp" && mv -f "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.ready"; } || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-check (${SECONDS}s, rc=$rc)"' EXIT
-            # Keep web-check above nice +5 background work so lg_web Wasm build is not starved past cli-e2e step 8.
-            nice -n 2 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
-            mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
-          ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
-          PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
-            # (its browser step drives the web check's lg_web.wasm, waited for, not a second build of its own)
-            INVAR_E2E_LG_WEB_WASM="$CI_JSON_DIR/lg_web.wasm" INVAR_E2E_WAIT_FILE="$CI_JSON_DIR/web_check.ready" \
-              sh website/run_e2e.sh "$PIONC"
-          ) > "${{ runner.temp }}/ci-logs/site-e2e.log" 2>&1 &
-          PID_SITE_E2E=$!; track_pid "$PID_SITE_E2E"
-
           FAIL=0
           APT_STAGE_OK=1
           while [ ! -f "${{ runner.temp }}/apt.rc" ]; do
@@ -1406,7 +1328,7 @@ jobs:
             fi
           fi
 
-          # Launch apt-dependent heavy work immediately instead of waiting on web-java / reactive-audit / web-check.
+          # Launch apt-dependent heavy work immediately instead of waiting on reactive-audit.
           PID_DOCTOR=""
           PID_WS_TEST=""
           PID_HOST=""
@@ -1438,10 +1360,11 @@ jobs:
           fi
 
           # Launch CLI E2E at nice +5 immediately after apt ready instead of blocking on audit-json:
-          # step 3 waits on audit.ready, step 5b waits on ws_check.ready, step 8 waits on web_check.ready,
-          # and workspace native steps wait on native_cas.ready. Skip duplicate scaffolded jsx-app native
-          # test here (covered on macos-arm64 --only-macos-native; Linux still runs new/no-overwrite/
-          # check --fmt/audit/fail-propagation + workspace examples/jsx_app & host tests).
+          # step 3 waits on audit.ready, step 5b waits on ws_check.ready, and workspace native steps wait on
+          # native_cas.ready. The wasm32 steps (7, 8, 8b, 8c) run in linux-web-android (--skip-web here).
+          # Skip duplicate scaffolded jsx-app native test here (covered on macos-arm64 --only-macos-native;
+          # Linux still runs new/no-overwrite/check --fmt/audit/fail-propagation + workspace examples/jsx_app
+          # & host tests).
           PID_CLI=""
           if [ "$APT_STAGE_OK" -eq 1 ]; then
             [ -n "$PID_WS_TEST" ] || touch "$CI_JSON_DIR/native_cas.ready"
@@ -1454,12 +1377,9 @@ jobs:
               INVAR_CLI_WAIT_WS_CHECK_FILE="$CI_JSON_DIR/ws_check.ready" \
               INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
               INVAR_CLI_TEST_SKIP_JSX_TEST=1 \
-              INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
-              INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
-              INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
-                nice -n 5 bash scripts/test-invar-cli.sh
+                nice -n 5 bash scripts/test-invar-cli.sh --skip-web
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!; track_pid "$PID_CLI"
           fi
@@ -1507,20 +1427,6 @@ jobs:
             FAIL=1
           }
 
-          wait "$PID_WEB_CHECK" || {
-            echo "::error::Web check (lg_web) failed"
-            if [ -s "$CI_JSON_DIR/web_check.json.tmp" ]; then
-              echo "=== web_check.json ==="
-              cat "$CI_JSON_DIR/web_check.json.tmp"
-            elif [ -s "$CI_JSON_DIR/web_check.json" ]; then
-              echo "=== web_check.json ==="
-              cat "$CI_JSON_DIR/web_check.json"
-            fi
-            FAIL=1
-          }
-          wait "$PID_SITE_E2E" || { echo "::error::Official website E2E failed"; cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true; FAIL=1; }
-          echo "=== Official website E2E ==="
-          cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
@@ -1552,8 +1458,6 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/reactive-audit.log"
           echo "=== damage/parity (debug + --release) ==="
           cat "${{ runner.temp }}/ci-logs/damage-parity-rel.log"
-          echo "=== Web check (lg_web) ==="
-          cat "${{ runner.temp }}/ci-logs/web-check.log"
           echo "=== MT stress ==="
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
           if [ -f "${{ runner.temp }}/ci-logs/linux-host.log" ]; then
@@ -1582,6 +1486,8 @@ jobs:
         continue-on-error: true
         env:
           PION_CAS_TRIM_MAX_MB: 800
+          # This job builds no wasm32 (linux-web-android does): drop the wasm32 SSA an older run left in its CAS.
+          PION_CAS_TRIM_DROP_SSA: "1"
         run: python3 scripts/ci-trim-cas.py
 
       - name: Save pion cstub cache
@@ -1702,6 +1608,14 @@ jobs:
   linux-web-android:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
+    env:
+      PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_LINUX }}
+      PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_LINUX }}
+      # CI only reported the brotli -q 11 size of the 4.5-6 MB web builds (gzip -9 stays): 10-20 s of CPU per build.
+      INVAR_WEB_BROTLI: "0"
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1723,14 +1637,199 @@ jobs:
           path: ${{ runner.temp }}/android-compile-jars
           key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
 
-      - name: Run WebGL2 shader, JS bridge, pure-JDK & Android static checks (parallel)
+      - name: Check that every wasm32 check runs in exactly one job
+        run: python3 scripts/ci-check-placement.py --self-test
+
+      # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) run here, beside the Node/Java/Android
+      # ones, and not in linux-x86_64. The toolchain comes from the cache linux-x86_64 saves under the same key;
+      # on a miss (a PION_SHA bump) this job bootstraps it too (about 16 s on a runner), without saving.
+      - name: Download prebuilt pion toolchain (optional)
+        if: env.PION_RELEASE_URL != ''
+        run: |
+          if [ -z "$PION_RELEASE_SHA256" ]; then
+            echo "PION_RELEASE_SHA256_LINUX must be set when PION_RELEASE_URL_LINUX is configured" >&2
+            exit 1
+          fi
+          mkdir -p .pion/release
+          curl -fsSL "$PION_RELEASE_URL" -o .pion/release/pion.tar.gz
+          echo "${PION_RELEASE_SHA256}  .pion/release/pion.tar.gz" | sha256sum -c -
+          tar -xzf .pion/release/pion.tar.gz -C .pion/release
+          rm -f .pion/release/pion.tar.gz
+
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+        if: env.PION_RELEASE_URL == ''
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
+
+      - name: Checkout pion
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AFK-surf/pion
+          ref: ${{ env.PION_SHA }}
+          path: .pion
+          persist-credentials: false
+
+      - name: Compute pion tree & QBE/runtime cache keys
+        id: qbe-rt-fp
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
+          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+            | sha256sum | awk '{print $1}')
+          echo "key=pion-qbe-rt-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+            | sha256sum | awk '{print $1}')
+          echo "pion_tree_key=pion-tree-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
+        id: pion-tree-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
+
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
+        id: qbe-rt-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
+
+      - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
+        id: linux-boot
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        env:
+          # Pin bootstrap linking to system ld so background apt installing lld cannot race Stage 1/2
+          # and drift pionc2 bytes / PION_ID across runs (linux-ci still auto-selects ld.lld).
+          PION_NO_FAST_LD: "1"
+        run: bash scripts/ci-bootstrap-pion-linux.sh "${{ steps.qbe-rt-cache.outputs.cache-hit }}"
+
+      - name: Configure pion toolchain env
+        id: pion-env
+        env:
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'website/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion', 'website/**/*.pion') }}
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
+            SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
+          else
+            SEARCH_ROOT="$GITHUB_WORKSPACE/.pion"
+          fi
+          PIONC_BIN=""
+          for cand in "$SEARCH_ROOT/out/pionc2" "$SEARCH_ROOT/out/pionc" "$SEARCH_ROOT/bin/pionc2" "$SEARCH_ROOT/bin/pionc"; do
+            if [ -f "$cand" ]; then PIONC_BIN="$cand"; break; fi
+          done
+          [ -n "$PIONC_BIN" ] || PIONC_BIN="$(find "$SEARCH_ROOT" -type f \( -name pionc2 -o -name pionc \) | head -n 1)"
+          QBE_BIN="$SEARCH_ROOT/out/qbe"
+          [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
+          RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
+          [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
+          WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
+          [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
+          test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
+          test -n "$QBE_BIN" && chmod +x "$QBE_BIN"
+          if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
+            PION_ID="${PION_RELEASE_SHA256}"
+          else
+            # Same toolchain identity as linux-x86_64's CAS key: the toolchain artifact bytes.
+            PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
+          fi
+          mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
+          echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
+          echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
+          echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
+          echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
+          if [ -n "$SIMD_LIB" ]; then
+            echo "PION_RT_SIMD_LIB=$SIMD_LIB" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$WASM_RT" ]; then
+            echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
+          fi
+          echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
+          echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
+          echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
+          echo "CI_JSON_DIR=${{ runner.temp }}/ci-json" >> "$GITHUB_ENV"
+          # This job's own CAS: the wasm32 builds plus the website's native tests (cc builds their C stubs).
+          CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          CAS_PREFIX="pion-cas-v6-linux-web-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
+          echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pion CAS cache (wasm32 + website)
+        id: cas-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-
+            ${{ steps.pion-env.outputs.cas_base }}
+            ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Run wasm32 web check, website E2E, CLI web steps, WebGL2 shader, JS bridge, pure-JDK & Android static checks (parallel)
         run: |
           set -euo pipefail
           exec 3>&1
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          rm -f "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp"
           progress "start parallel checks (linux-web-android)"
+
+          # The lg_web web check comes first: the website's browser step and CLI steps 8 and 8b wait for its
+          # lg_web.wasm (web_check.ready), so it is the longest chain of the job when the CAS is cold.
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready.tmp" && mv -f "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.ready"; } || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-check (${SECONDS}s, rc=$rc)"' EXIT
+            python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
+            mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
+          ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
+          PID_WEB_CHECK=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
+            # (its browser step drives the web check's lg_web.wasm, waited for, not a second build of its own)
+            INVAR_E2E_LG_WEB_WASM="$CI_JSON_DIR/lg_web.wasm" INVAR_E2E_WAIT_FILE="$CI_JSON_DIR/web_check.ready" \
+              nice -n 2 sh website/run_e2e.sh "$PIONC"
+          ) > "${{ runner.temp }}/ci-logs/site-e2e.log" 2>&1 &
+          PID_SITE_E2E=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "cli-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-web (${SECONDS}s, rc=$rc)"' EXIT
+            INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
+            INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+            INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
+            INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-web" \
+              nice -n 2 bash scripts/test-invar-cli.sh --only-web
+          ) > "${{ runner.temp }}/ci-logs/cli-web.log" 2>&1 &
+          PID_CLI_WEB=$!
 
           (
             set -euo pipefail
@@ -1848,6 +1947,26 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/android-static.log"
           echo "=== Web & Java checks ==="
           cat "${{ runner.temp }}/ci-logs/web-java.log"
+
+          wait "$PID_WEB_CHECK" || {
+            echo "::error::Web check (lg_web) failed"
+            if [ -s "$CI_JSON_DIR/web_check.json.tmp" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json.tmp"
+            elif [ -s "$CI_JSON_DIR/web_check.json" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json"
+            fi
+            FAIL=1
+          }
+          echo "=== Web check (lg_web) ==="
+          cat "${{ runner.temp }}/ci-logs/web-check.log"
+          wait "$PID_SITE_E2E" || { echo "::error::Official website E2E failed"; FAIL=1; }
+          echo "=== Official website E2E ==="
+          cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true
+          wait "$PID_CLI_WEB" || { echo "::error::invar CLI E2E web steps failed"; FAIL=1; }
+          echo "=== invar CLI E2E (web steps 7, 8, 8b, 8c) ==="
+          cat "${{ runner.temp }}/ci-logs/cli-web.log" || true
           exec 3>&-
           exit "$FAIL"
 
@@ -1857,6 +1976,47 @@ jobs:
         with:
           path: ${{ runner.temp }}/android-compile-jars
           key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
+
+      - name: Trim pion CAS (pionc LRU)
+        # One run's wasm32 SSA, wasm binaries and the website's native test binaries come to about 180-250 MB.
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_MAX_MB: 400
+        run: python3 scripts/ci-trim-cas.py
+
+      - name: Check pion CAS cache save budget
+        id: cas-save-budget
+        # As in linux-x86_64: only main saves, never past 160 s, and not when this run restored its own key.
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$ELAPSED" -le 160 ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allow=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 160s best-effort budget inside 180s cap)"
+          fi
+
+      - name: Save pion CAS cache
+        id: cas-save
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        # Pull requests only list (dry run). Best effort, about a second, stopping 6s before the 180s cap.
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success')) }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 pion-cas-v6-linux-web-
 
       - name: Timing report
         if: always()
@@ -1869,4 +2029,7 @@ jobs:
           echo "Job linux-web-android duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::linux-web-android took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+          fi
+          if [ "$ELAPSED" -ge 165 ]; then
+            echo "::warning title=CI near 180s hard timeout::linux-web-android script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
           fi

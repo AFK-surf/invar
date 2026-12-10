@@ -430,8 +430,8 @@ fn Tree::comes_flow_prepare_aux(self : Tree) -> PerfAux {
 fn Tree::come_set_out_prepare(self : Tree, now : Double) -> (PerfAux, Int) {
   let aux = self.perf_aux()
   let structural_dirty = aux.come_set_out_rev != aux.comes_rev ||
-    aux.come_set_out_places_rev != self.places_rev ||
-    aux.come_set_out_draws_any_rev != self.draws_any_rev
+  aux.come_set_out_places_rev != self.places_rev ||
+  aux.come_set_out_draws_any_rev != self.draws_any_rev
   let time_dirty = if structural_dirty {
     true
   } else if now == aux.come_set_out_time {
@@ -665,7 +665,7 @@ fn Tree::paint_map_clear(self : Tree, at : Int, bit : Int) -> Unit {
 fn Tree::paint_map_has(self : Tree, at : Int, bit : Int) -> Bool {
   match self.perf_aux_opt() {
     Some(aux) if at >= 0 && at < aux.paint_map_bits.length() =>
-      (aux.paint_map_bits[at] & bit) != 0
+    (aux.paint_map_bits[at] & bit) != 0
     _ => false
   }
 }
@@ -677,7 +677,7 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
       return true
     }
     let s = self.nodes[k]
-    if !s.live || s.out {
+    if !s.live || s.bit(node_out) {
       continue
     }
     if s.slot {
@@ -690,9 +690,9 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
     if st.position is flex::Absolute || st.display is flex::DisplayNone {
       continue
     }
-    let w_known = s.placed || st.width_kind() == flex::LEN_PT
+    let w_known = s.bit(node_placed) || st.width_kind() == flex::LEN_PT
     if w_known {
-      let w = if s.placed { s.lw } else { st.width_value() }
+      let w = if s.bit(node_placed) { s.lw } else { st.width_value() }
       if est_row_count.v > 0 {
         est_row_acc.v = est_row_acc.v + gap_col
       }
@@ -751,7 +751,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     return aux.ox_unplaced_val[at]
   }
   let n = self.nodes[at]
-  if n.placed {
+  if n.bit(node_placed) {
     let mut self_x = n.lx
     let mut cacheable = true
     if n.scroll_off is Some(_) {
@@ -933,15 +933,15 @@ fn Tree::node_paint_flags_fast(
       flags = flags | PAINT_GROWN_CUT
     }
   } else if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
-    look.extra_part.ground_drawn.dx != 0.0 ||
-    look.extra_part.ground_drawn.dy != 0.0 ||
-    look.extra_part.ground_drawn.dw != 0.0 ||
-    look.extra_part.ground_drawn.dh != 0.0 ||
-    look.extra_part.ground_drawn.corners is Some(_) ||
-    n.motion.overlay_ground_drawn is Some(_) ||
-    n.motion.overlay_ground_drawn_fn is Some(_) ||
-    n.motion.flip_across.1 != 0.0 ||
-    n.motion.flip_round is Some(_) {
+  look.extra_part.ground_drawn.dx != 0.0 ||
+  look.extra_part.ground_drawn.dy != 0.0 ||
+  look.extra_part.ground_drawn.dw != 0.0 ||
+  look.extra_part.ground_drawn.dh != 0.0 ||
+  look.extra_part.ground_drawn.corners is Some(_) ||
+  n.motion.overlay_ground_drawn is Some(_) ||
+  n.motion.overlay_ground_drawn_fn is Some(_) ||
+  n.motion.flip_across.1 != 0.0 ||
+  n.motion.flip_round is Some(_) {
     flags = flags | PAINT_GROUND_DRAWN
   }
   let has_lift = flying && n.motion.lift is Some(_)
@@ -952,10 +952,10 @@ fn Tree::node_paint_flags_fast(
     flags = flags | PAINT_LENS
   }
   if look.extra_part.cut_soft ||
-    look.extra_part.fades.0 > 0.0 ||
-    look.extra_part.fades.1 > 0.0 ||
-    look.extra_part.fades.2 > 0.0 ||
-    look.extra_part.fades.3 > 0.0 {
+  look.extra_part.fades.0 > 0.0 ||
+  look.extra_part.fades.1 > 0.0 ||
+  look.extra_part.fades.2 > 0.0 ||
+  look.extra_part.fades.3 > 0.0 {
     flags = flags | PAINT_FADES_OR_SOFT
   }
   if look.extra_part.stretch != 0.0 {
@@ -964,7 +964,7 @@ fn Tree::node_paint_flags_fast(
   if look.extra_part.group_alpha < 1.0 {
     flags = flags | PAINT_GROUP_ALPHA
   }
-  if n.input.over_scrim {
+  if n.input.bit(input_over_scrim) {
     flags = flags | PAINT_OVER_SCRIM
   }
   let mut is_sec_slot = false
@@ -986,7 +986,7 @@ fn Tree::node_paint_flags_fast(
   // Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
-      if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
+      if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
     } else if holder_at < paint_bits_len && (paint_bits[holder_at] & paint_map_scroll_held) != 0 {
@@ -1000,7 +1000,7 @@ fn Tree::node_paint_flags_fast(
   }
   let mut p = n.parent
   if p == 0 {
-    if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
+    if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
       flags = flags | PAINT_ROOT_STACK
     }
   } else if p > 0 {
@@ -1015,7 +1015,7 @@ fn Tree::node_paint_flags_fast(
         pn = nodes[p]
       }
       if p == 0 {
-        if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
+        if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
       } else if p > 0 && p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {

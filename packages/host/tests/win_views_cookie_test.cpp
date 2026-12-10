@@ -34,6 +34,27 @@ int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
 int32_t mb_host_mods_held(void) { return 0; }
 void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
+// (the app's data folder as the host finds it without MBUI_DATA_DIR: win_life.h data_root)
+const wchar_t *mb_win_data_said(void) { return L""; }
+const wchar_t *mb_win_data_root(void) {
+  static wchar_t root[MAX_PATH * 2];
+  if (!root[0]) {
+    PWSTR local = NULL;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, NULL, &local)) && local)
+      mb_data_root_default(local, mb_win_app_id(), L"", root, MAX_PATH * 2);
+    CoTaskMemFree(local);
+  }
+  return root;
+}
+const wchar_t *mb_win_program_tag(void) {
+  static wchar_t tag[9];
+  if (!tag[0]) {
+    wchar_t path[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
+    if (n > 0 && n < MAX_PATH * 2) mb_program_tag(path, n, tag);
+  }
+  return tag;
+}
 int mb_app_call(void (*fn)(void *), void *arg) {
   g_calls.push_back(PendingAppCall{fn, arg});
   return 1;

@@ -1,0 +1,313 @@
+import "signals"
+
+// WaysAt answers as Tree::on_way_at does, rule by rule (ways_at.pion): each test checks every answer against the walk
+// as it is given (ways_at_checked) and says what it must be.
+
+///|
+fn wa_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("ways_at_test: " + msg)
+  }
+}
+
+///|
+/// `f` with each WaysAt answer checked against Tree::on_way_at as it is given (ways_at_checked), off again after.
+fn wa_checked(f : () -> Unit) -> Unit {
+  ways_at_checked(true)
+  f()
+  ways_at_checked(false)
+}
+
+///|
+/// Node `at` coming, its way over at `ends`.
+fn wa_coming(tree : Tree, at : Int, ends : Double) -> Unit {
+  tree.nodes[at].flex.style.come_mut().come_ends = ends
+  tree.comes_invalidate()
+}
+
+test "ways_at: a sibling on its way counts, the node itself not, nor what it holds" {
+  wa_checked(fn() {
+    let a = signals::ref_new(-1)
+    let a_kid = signals::ref_new(-1)
+    let b = signals::ref_new(-1)
+    let c = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(v : View) {
+        a.v = v.at
+        v.box(fn(k : View) {
+          a_kid.v = k.at
+          k.height(20.0) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(v : View) {
+        b.v = v.at
+        v.height(20.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(v : View) {
+        c.v = v.at
+        v.height(20.0) |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    // (what a holds on its way: a's row's count has a in it; a's own answer takes it out, b's and c's do not)
+    wa_coming(tree, a_kid.v, 250.0)
+    let w = tree.ways_at(100.0)
+    wa_check(!w.on_way(a.v), "a: only what it holds is on its way, no sibling of its")
+    wa_check(w.on_way(b.v), "b: its sibling a holds one")
+    wa_check(w.on_way(c.v), "c: its sibling a holds one")
+    wa_check(w.on_way(a_kid.v), "what a holds: its own way")
+    // (over by then: none)
+    let w2 = tree.ways_at(300.0)
+    wa_check(!w2.on_way(b.v), "b past the way's end")
+    tree.dispose()
+  })
+}
+
+test "ways_at: what holds a node carries its answer up the column" {
+  wa_checked(fn() {
+    let deep = signals::ref_new(-1)
+    let side = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.box(fn(q : View) {
+          q.box(fn(r : View) {
+            deep.v = r.at
+            r.height(10.0) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(s : View) {
+        side.v = s.at
+        s.height(10.0) |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    wa_check(!tree.ways_at(100.0).on_way(deep.v), "nothing on its way")
+    wa_coming(tree, side.v, 250.0)
+    // (asked anew of the tree as it is now: the outermost's sibling on its way, carried down to the deepest)
+    wa_check(tree.ways_at(100.0).on_way(deep.v), "the deepest: a sibling of what holds what holds it is on its way")
+    tree.dispose()
+  })
+}
+
+test "ways_at: what lies over what holds it looks past the slots to the box, at no sibling" {
+  wa_checked(fn() {
+    let over = signals::ref_new(-1)
+    let flowing = signals::ref_new(-1)
+    let holder_side = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(h : View) {
+        h.show(fn() { true }, fn(o : View) {
+          over.v = o.at
+          o.over(true).height(10.0) |> ignore
+        })
+        h.box(fn(f : View) {
+          flowing.v = f.at
+          f.height(10.0) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(s : View) {
+        holder_side.v = s.at
+        s.height(10.0) |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    // (what flows beside it in its box on its way: never pushes what lies over)
+    wa_coming(tree, flowing.v, 250.0)
+    let w = tree.ways_at(100.0)
+    wa_check(!w.on_way(over.v), "over: what flows beside it is no way of its")
+    // (the box it is placed by carried by its own sibling: carries it)
+    wa_coming(tree, holder_side.v, 250.0)
+    let w2 = tree.ways_at(100.0)
+    wa_check(w2.on_way(over.v), "over: carried by what moves the box it is placed by")
+    tree.dispose()
+  })
+}
+
+test "ways_at: within, the column is looked at up to it and no further" {
+  wa_checked(fn() {
+    let col = signals::ref_new(-1)
+    let node = signals::ref_new(-1)
+    let outside = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(c : View) {
+        col.v = c.at
+        c.box(fn(n : View) {
+          node.v = n.at
+          n.height(10.0) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(o : View) {
+        outside.v = o.at
+        o.height(10.0) |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    wa_coming(tree, outside.v, 250.0)
+    wa_check(!tree.ways_at(100.0, within=col.v).on_way(node.v), "within its column: a way beside the column is none")
+    wa_check(tree.ways_at(100.0).on_way(node.v), "within none: the way beside the column carries it")
+    // (the column itself on its way: its own way the last that counts)
+    wa_coming(tree, col.v, 250.0)
+    wa_check(tree.ways_at(100.0, within=col.v).on_way(node.v), "the column's own way counts")
+    tree.dispose()
+  })
+}
+
+test "ways_at: a walk decided past its 256th step is none, as Tree::on_way_at's" {
+  wa_checked(fn() {
+    let chain : Array[Int] = []
+    let side = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      let nest : signals::Ref[(View) -> Unit] = signals::ref_new(fn(_) { () })
+      nest.v = fn(v : View) {
+        chain.push(v.at)
+        if chain.length() < 300 {
+          v.box(fn(k : View) { (nest.v)(k) }) |> ignore
+        }
+      }
+      root.box(fn(top : View) { (nest.v)(top) }) |> ignore
+      root.box(fn(s : View) {
+        side.v = s.at
+        s.height(10.0) |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    wa_coming(tree, side.v, 250.0)
+    let w = tree.ways_at(100.0)
+    // (the top's sibling on its way: decided at the top, the 1st step of its walk; at depth d, the (d + 1)th)
+    wa_check(w.on_way(chain[0]), "the top: its sibling on its way")
+    wa_check(w.on_way(chain[255]), "255 under the top: decided at the 256th step")
+    wa_check(!w.on_way(chain[256]), "256 under the top: decided past the 256th step, none")
+    wa_check(!w.on_way(chain[299]), "the deepest: none")
+    tree.dispose()
+  })
+}
+
+test "ways_at: one asked of a tree that changed since gives what it worked out then, asked anew what it is now" {
+  // (its answers are of the tree as it was as each was first worked out: nothing promised of them once the tree or
+  // what its ways read changes; asked anew, the walk's)
+  wa_checked(fn() {
+    let ends = signals::signal(-1.0)
+    let a = signals::ref_new(-1)
+    let b = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(v : View) {
+        a.v = v.at
+        v.height(10.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(v : View) {
+        b.v = v.at
+        v.height(10.0) |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    tree.handle(a.v).carried_by(fn() { ends.get() })
+    let w = tree.ways_at(100.0)
+    wa_check(!w.on_way(a.v), "a: nothing carries it yet")
+    ends.set(250.0)
+    // (what the way carrying it reads changed: the one asked before is not asked again here; one asked anew is the walk's)
+    wa_check(tree.ways_at(100.0).on_way(a.v), "asked anew: carried till 250")
+    tree.dispose()
+  })
+}
+
+test "ways_at: a ring of holders decides nothing, as Tree::on_way_at's walk round it" {
+  wa_checked(fn() {
+    let a = signals::ref_new(-1)
+    let b = signals::ref_new(-1)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(v : View) {
+        a.v = v.at
+        v.box(fn(k : View) {
+          b.v = k.at
+          k.height(10.0) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    // (a tree gone wrong: each holding the other; the walk goes round it to its 256th step, none)
+    let was = tree.nodes[a.v].parent
+    tree.nodes[a.v].parent = b.v
+    let w = tree.ways_at(100.0)
+    wa_check(!w.on_way(b.v), "b in a ring: none")
+    wa_check(!w.on_way(a.v), "a in a ring: none")
+    tree.nodes[a.v].parent = was
+    tree.dispose()
+  })
+}
+
+test "ways_at: a wide column, none, the node itself or many on their way, carried and moved ones among them" {
+  wa_checked(fn() {
+    let rows : Array[Int] = []
+    let kids : Array[Int] = []
+    let tree = Tree::new(fn(root : View) {
+      for _ in 0..<400 {
+        root.box(fn(v : View) {
+          rows.push(v.at)
+          v.box(fn(k : View) {
+            kids.push(k.at)
+            k.height(2.0) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      }
+    })
+    tree.frame(200.0, 2000.0, now=0.0)
+    let all_rows = fn(t : Double) -> Int {
+      let w = tree.ways_at(t)
+      let mut on = 0
+      for i in 0..<rows.length() {
+        if w.on_way(rows[i]) {
+          on = on + 1
+        }
+        w.on_way(kids[i]) |> ignore
+      }
+      on
+    }
+    wa_check(all_rows(100.0) == 0, "none on its way: none")
+    // (one row on its way: every other row has a sibling on its way, it none but its own way)
+    wa_coming(tree, rows[7], 250.0)
+    wa_check(all_rows(100.0) == 400, "one on its way: it by its own way, the rest by it")
+    wa_coming(tree, rows[7], -1.0)
+    // (one row holding one on its way: every other row by it, that row none)
+    wa_coming(tree, kids[9], 250.0)
+    wa_check(all_rows(100.0) == 399, "one holding a way: all but it")
+    // (many)
+    for i in 0..<20 {
+      wa_coming(tree, rows[i * 19], 250.0)
+    }
+    wa_check(all_rows(100.0) == 400, "many on their way: all")
+    for i in 0..<20 {
+      wa_coming(tree, rows[i * 19], -1.0)
+    }
+    wa_coming(tree, kids[9], -1.0)
+    // (a row carried by a way, and one drawn by a move: those and what they hold on a way, the rest not)
+    tree.handle(rows[3]).carried_by(fn() { 250.0 })
+    tree.nodes[rows[5]].motion_mut().moved_ends = Some(fn(_, _) { 250.0 })
+    let w = tree.ways_at(100.0)
+    wa_check(w.on_way(rows[3]) && w.on_way(kids[3]), "carried: it and what it holds")
+    wa_check(w.on_way(rows[5]) && w.on_way(kids[5]), "moved: it and what it holds")
+    wa_check(!w.on_way(rows[4]) && !w.on_way(kids[4]), "beside them: none (their own ways are no flow of the column)")
+    tree.dispose()
+  })
+}

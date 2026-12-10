@@ -214,7 +214,7 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
   lazy_owner_check(recycled_scope.gen != old_scope.gen, "recycled slot must have a newer generation")
   scope_stop(old_scope)
   lazy_owner_check(
-    g.nodes[recycled_scope.id].alive && g.nodes[recycled_scope.id].gen == recycled_scope.gen,
+    g.nodes[recycled_scope.id].bit(slot_alive) && g.nodes[recycled_scope.id].gen == recycled_scope.gen,
     "stale scope_stop must not stop recycled_scope",
   )
   pop_owner(s2)
@@ -239,7 +239,7 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
     Some(en) => {
       scope_stop(en)
       lazy_owner_check(
-        g.nodes[en.id].alive && g.nodes[en.id].gen == en.gen,
+        g.nodes[en.id].bit(slot_alive) && g.nodes[en.id].gen == en.gen,
         "scope_stop must be a no-op on non-scope effect node",
       )
       lazy_owner_check(eff_cleanups[0] == 0, "scope_stop must not prematurely dispose effect")

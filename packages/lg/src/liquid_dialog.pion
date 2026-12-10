@@ -95,11 +95,7 @@ pub fn liquid_dialog_shell_node(
 }
 
 /// Alert geometry: an overlay's 28pt card, 32pt capsule buttons (r=16pt) 12pt in -> 12 + 16 = 28pt exact concentric.
-/// 36pt hit target: the button reaches 3pt past the capsule above and below (zero visual shift).
-let dialog_button_hit_h : Double = 36.0
-/// (`button_h`, 32, as a literal: a global read across files at init is not ordered)
-let dialog_button_hit_out : Double = (dialog_button_hit_h - 32.0) / 2.0
-
+/// Hit target `ctrl_hit_least()` tall: the button reaches past the capsule above and below (zero visual shift).
 fn dialog_button(
   parent : view::View,
   label : () -> String,
@@ -112,12 +108,15 @@ fn dialog_button(
     let btn_r = button_h / 2.0
     let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
     let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-    // 36pt hit area around the 32pt visual capsule: -2pt vertical margins keep layout height and the 12 + 16 = 28 concentric edge.
+    // `ctrl_hit_least()` hit area around the 32pt visual capsule: negative vertical margins keep layout height and the
+    // 12 + 16 = 28 concentric edge.
+    let hit_h = dmax(button_h, ctrl_hit_least())
+    let hit_out = (hit_h - button_h) / 2.0
     b
     .grow(view::Live::Is(1.0))
     .row(view::Live::Is(true))
-    .height(view::Live::Is(Some(dialog_button_hit_h)))
-    .margin(view::Live::Is((0.0, -dialog_button_hit_out, 0.0, -dialog_button_hit_out)))
+    .height(view::Live::Is(Some(hit_h)))
+    .margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = b.box(fn(pill : view::View) -> Unit {

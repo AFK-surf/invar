@@ -180,7 +180,7 @@ pub fn Tree::seen_bounds(self : Tree, id : NodeId) -> (Double, Double, Double, D
   let mut i = self.nodes[id.at].parent
   while i >= 0 {
     let n = self.nodes[i]
-    if n.look.clips {
+    if n.look.clips() {
       let (x, y, sc) = self.placed(i, drawn=true)
       let (x1, y1) = (x + n.flex.width * sc, y + n.flex.height * sc)
       b = (dmax(b.0, x), dmax(b.1, y), dmin(b.2, x1), dmin(b.3, y1))
@@ -217,7 +217,7 @@ pub fn View::shown_nowhere(self : View) -> Bool {
 fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_1 : Double, at : Int) -> Unit {
   let v = self_cap.tree.handle(at)
   let n = self_cap.tree.nodes[at]
-  if !n.live || n.out || n.look.alpha <= 0.0 {
+  if !n.live || n.bit(node_out) || n.look.alpha <= 0.0 {
     return
   }
   match but_cap {

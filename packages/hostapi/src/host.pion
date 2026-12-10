@@ -1150,7 +1150,8 @@ pub fn window_open_id(what : String) -> Int {
 
 ///|
 /// Window `wid` of this run (window_open_id) out of the Dock where it was minimized and to the front: whether it is
-/// still open.
+/// still open (Windows: whether it ended up the foreground window with the keys, the system's foreground lock past
+/// only within 2 s of a global hotkey or a click on the tray icon, DESKTOP.md).
 pub fn window_front_id(wid : Int) -> Bool {
   (current.v.window_front_id)(wid)
 }
@@ -3264,6 +3265,11 @@ pub fn set_auto_launch(enabled : Bool) -> Bool {
 /// double-tap token such as `"DoubleCmdOrCtrl"`, `"DoubleMeta"`, `"DoubleShift"`, `"DoubleControl"`,
 /// `"DoubleAlt"`) under `id`.
 /// Triggered hotkeys arrive as host posts on channel `"mbui.hotkey"` with `{"id":"<id>"}`.
+/// Call it on the app's thread (the one that calls `ui::run`) any time after `host::install()`, before the first
+/// window is made too (in `ui::run`'s first tree): a hotkey is the app's, not a window's. Windows returns `false` for a
+/// call from another thread once it can tell (the app's loop started, or the first hotkey set on another thread). Returns whether it is registered: `false` where
+/// the chord is taken by another program, the accelerator is not understood, or the host has none (Linux, iOS,
+/// Android, Web; macOS double-tap tokens without Input Monitoring / Accessibility permission).
 pub fn hotkey_set(id : String, accel : String) -> Bool {
   (current.v.hotkey_set)(id, accel)
 }

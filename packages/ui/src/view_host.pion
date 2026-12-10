@@ -2494,6 +2494,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (as the cull: none under what moves instances after they are drawn (stretched, scattered, in perspective), nor
   // under a reveal on its way; a fade, blur or scrim over what emits nothing changes nothing)
   let skip_block = rm_cull_block | rm_unveiling
+  let cycle_nodes = view_cycle_looks.get(tree_phys_id)
   // a measured skip can bypass Content only when the visitor has no draw scopes to close.
   // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
@@ -2523,7 +2524,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
         view_skip_close_to_at(tree, at, gen)
-        if (has_unsteady && unsteady(view::NodeId::{ at, gen })) ||
+        if (cycle_nodes is Some(nodes) && nodes.get_at(at, gen) is Some(Some(_))) ||
+        (has_unsteady && unsteady(view::NodeId::{ at, gen })) ||
         (has_scrolled && view_skip_holds_scrolled_at(tree, at, gen, scrolled)) {
           return false
         }
@@ -2687,12 +2689,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut s = s_in
     let mut ux = ux_in
     let mut uy = uy_in
+    let cycle_mark = cycle_nodes is Some(nodes) && nodes.get_at(cat, cgen) is Some(Some(_))
     // viewport subtree skip (zz_invar_view_skip.pion): passed over whole where all it holds would be
     // culled, as measured the last time it was gone through and unchanged since; else measured as it is gone through.
     if view_skip_active.v {
       view_skip_close_to_at(tree, cat, cgen)
       let sk = clip_top()
-      let node_unsteady = has_unsteady && unsteady(cid)
+      let node_unsteady = cycle_mark || (has_unsteady && unsteady(cid))
       if !node_unsteady &&
       grouping.v is Option::None &&
       ridings.is_empty() &&
@@ -3255,7 +3258,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           Option::None => ()
         }
       }
-    } else if view_cull_enabled.v &&
+    } else if view_cull_enabled.v && !cycle_mark &&
     // when adding effects before this cull, keep skip_at eligibility in sync.
     // cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
     view_box_outside_clip_at(p, x, y, s, k) &&
@@ -4143,6 +4146,14 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       py = y + drawn_mid_y * s
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
+  }
+  if self.ninst > i0 && !view_cycle_looks.is_empty() && view_cycle_looks.get(tree.phys_id()) is Some(nodes) &&
+  nodes.get(cid) is Some(Some(cy)) && cycle_tag(self.inst, i0, self.ninst, cy) {
+    ride_spoil()
+    match list_riding.v {
+      Some(l) => l.cycle_marks = true
+      None => ()
+    }
   }
   ride_note_cycling(tree, cid)
   if block_hit {

@@ -1,6 +1,7 @@
 // The app's log files on Windows: what it says on stderr and its log (a window's program started from the Start menu
 // has neither anywhere to go: win_life.h life_console) and its performance record (@hostapi.perf_state, as iOS's:
-// ios_app.m) kept in %LOCALAPPDATA%\<its id>\logs: log-<day>-<n>.log and perf-<day>-<n>.log, each to 5 MB, the 3 newest
+// ios_app.m) kept in <the app's data folder>\logs (win_life.h data_root: %LOCALAPPDATA%\<its id> unless MBUI_DATA_DIR
+// says another): log-<day>-<n>.log and perf-<day>-<n>.log, each to 5 MB, the 3 newest
 // of each kept (log_files.h says what a line may hold, and the names). Nothing leaves the device. Included by win_app.c,
 // and by scripts/win_logs_test.c, which runs it on Windows.
 //

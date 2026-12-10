@@ -1,6 +1,5 @@
 import "collections"
 
-
 // Style of a flex node, with Yoga's defaults (column, stretch, no shrink),
 // which is also what React Native and the UI framework use.
 
@@ -194,6 +193,7 @@ struct ExtraDims {
   mut inset_top_v : Double
   mut inset_right_v : Double
   mut inset_bottom_v : Double
+  mut order : Int
 }
 
 ///|
@@ -219,6 +219,7 @@ fn ExtraDims::new() -> ExtraDims {
     inset_top_v: 0.0,
     inset_right_v: 0.0,
     inset_bottom_v: 0.0,
+    order: 0,
   }
 }
 
@@ -244,6 +245,7 @@ fn ExtraDims::zero(self : ExtraDims) -> Unit {
   self.inset_top_v = 0.0
   self.inset_right_v = 0.0
   self.inset_bottom_v = 0.0
+  self.order = 0
 }
 
 ///|
@@ -306,29 +308,24 @@ fn ComeStyle::new() -> ComeStyle {
 /// number (its points or percent: a field of its own for the width, height, padding and gaps, read in every layout; in
 /// `extra_dims` for the rest, all +0.0 while that is the shared no_extra_dims), set only with `set_<name>(Dim)` (the
 /// box sizing with `set_box_sizing`). Read them with `get_<name>()`, or `<name>_kind()` and `<name>_value()`.
-/// The native allocator fits at most 29 eight-byte fields plus its header in a 256-byte slab.
+/// Every field takes an eight-byte slot: 21 of them plus the 24-byte header fill a 192-byte slab, so what few styles
+/// say lives in a StyleMore shared until written, and yes-or-no options are flags of `dim_kinds`.
 pub struct Style {
   pub mut display : Display
   pub mut position : PositionType
   pub mut direction : FlexDirection
-  pub mut wrap : FlexWrap
   pub mut justify : Align
   pub mut align_items : Align
   pub mut align_self : Align
-  pub mut align_content : Align
   pub mut grow : Double
   pub mut shrink : Double
-  pub mut aspect : Double
-  pub mut overflow : Overflow
-  pub mut drop : Int
-  pub mut fits : Bool
-  pub mut one_of : Bool
-  pub mut fit_need : Double
-  pub mut soft_min : Double
-  pub mut stretch_past_max : Bool
   priv mut dim_kinds : Int64
   priv mut extra_dims : ExtraDims
   priv mut come_style : ComeStyle
+  // (what few nodes say: their wrap, aspect, overflow, drop and fit, shared with every style that says none of it until it
+  // is written, StyleMore; and fits, one_of, stretch_past_max are flags of dim_kinds: a field each took a word)
+  priv mut more : StyleMore
+  priv mut soft_min_v : Double
   priv mut width_v : Double
   priv mut height_v : Double
   priv mut padding_left_v : Double
@@ -340,29 +337,151 @@ pub struct Style {
 }
 
 ///|
+/// What few styles say (Style's `more`): made as one is first written (Style::more_mut), read as its defaults
+/// (no_style_more, never written) until then.
+struct StyleMore {
+  mut wrap : FlexWrap
+  mut aspect : Double
+  mut overflow : Overflow
+  mut drop : Int
+  mut fit_need : Double
+  mut align_content : Align
+}
+
+///|
+fn StyleMore::new() -> StyleMore {
+  StyleMore::{ wrap: FlexWrap::NoWrap, aspect: 0.0, overflow: Overflow::Visible, drop: 0, fit_need: 0.0 / 0.0, align_content: Align::FlexStart }
+}
+
+///|
+fn Style::more_mut(self : Style) -> StyleMore {
+  if physical_equal(self.more, no_style_more) {
+    self.more = StyleMore::new()
+  }
+  self.more
+}
+
+///|
+/// Whether its children wrap onto more lines (FlexWrap::NoWrap unless said).
+pub fn Style::wrap(self : Style) -> FlexWrap {
+  self.more.wrap
+}
+
+///|
+pub fn Style::set_wrap(self : Style, v : FlexWrap) -> Unit {
+  if v != self.more.wrap { self.more_mut().wrap = v }
+}
+
+///|
+/// Its width over its height (0: none said).
+pub fn Style::aspect(self : Style) -> Double {
+  self.more.aspect
+}
+
+///|
+pub fn Style::set_aspect(self : Style, v : Double) -> Unit {
+  if v != self.more.aspect { self.more_mut().aspect = v }
+}
+
+///|
+pub fn Style::overflow(self : Style) -> Overflow {
+  self.more.overflow
+}
+
+///|
+pub fn Style::set_overflow(self : Style, v : Overflow) -> Unit {
+  if v != self.more.overflow { self.more_mut().overflow = v }
+}
+
+///|
+/// Its rank among what is left out when there is no room for all (0: never).
+pub fn Style::drop(self : Style) -> Int {
+  self.more.drop
+}
+
+///|
+pub fn Style::set_drop(self : Style, v : Int) -> Unit {
+  if v != self.more.drop { self.more_mut().drop = v }
+}
+
+///|
+pub fn Style::fit_need(self : Style) -> Double {
+  self.more.fit_need
+}
+
+///|
+pub fn Style::set_fit_need(self : Style, v : Double) -> Unit {
+  let o = self.more.fit_need
+  if !(v == o || (v != v && o != o)) { self.more_mut().fit_need = v }
+}
+
+///|
+pub fn Style::soft_min(self : Style) -> Double {
+  self.soft_min_v
+}
+
+///|
+pub fn Style::set_soft_min(self : Style, v : Double) -> Unit {
+  self.soft_min_v = v
+}
+
+///|
+/// How its lines share the room across when they wrap (Align::FlexStart unless said).
+pub fn Style::align_content(self : Style) -> Align {
+  self.more.align_content
+}
+
+///|
+pub fn Style::set_align_content(self : Style, v : Align) -> Unit {
+  if v != self.more.align_content { self.more_mut().align_content = v }
+}
+
+///|
+pub fn Style::fits(self : Style) -> Bool {
+  self.flag(STYLE_FITS)
+}
+
+///|
+pub fn Style::set_fits(self : Style, v : Bool) -> Unit {
+  self.set_flag(STYLE_FITS, v)
+}
+
+///|
+pub fn Style::one_of(self : Style) -> Bool {
+  self.flag(STYLE_ONE_OF)
+}
+
+///|
+pub fn Style::set_one_of(self : Style, v : Bool) -> Unit {
+  self.set_flag(STYLE_ONE_OF, v)
+}
+
+///|
+pub fn Style::stretch_past_max(self : Style) -> Bool {
+  self.flag(STYLE_STRETCH_PAST_MAX)
+}
+
+///|
+pub fn Style::set_stretch_past_max(self : Style, v : Bool) -> Unit {
+  self.set_flag(STYLE_STRETCH_PAST_MAX, v)
+}
+
+///|
 pub fn Style::new() -> Style {
   Style::{
     display: Display::Flex,
     position: PositionType::Relative,
     direction: FlexDirection::Column,
-    wrap: FlexWrap::NoWrap,
     justify: Align::FlexStart,
     align_items: Align::Stretch,
     align_self: Align::Auto,
-    align_content: Align::FlexStart,
     grow: 0.0,
     shrink: 0.0,
-    aspect: 0.0,
-    overflow: Overflow::Visible,
-    drop: 0,
-    fits: false,
-    one_of: false,
-    fit_need: 0.0 / 0.0,
-    soft_min: 0.0 / 0.0,
-    stretch_past_max: false,
     dim_kinds: DIM_KINDS_DEFAULT,
     extra_dims: no_extra_dims,
     come_style: no_come_style,
+    more: no_style_more,
+    soft_min_v: 0.0 / 0.0,
     width_v: 0.0,
     height_v: 0.0,
     padding_left_v: 0.0,
@@ -380,21 +499,13 @@ pub fn Style::reset(self : Style) -> Unit {
   self.display = Display::Flex
   self.position = PositionType::Relative
   self.direction = FlexDirection::Column
-  self.wrap = FlexWrap::NoWrap
   self.justify = Align::FlexStart
   self.align_items = Align::Stretch
   self.align_self = Align::Auto
-  self.align_content = Align::FlexStart
   self.grow = 0.0
   self.shrink = 0.0
-  self.aspect = 0.0
-  self.overflow = Overflow::Visible
-  self.drop = 0
-  self.fits = false
-  self.one_of = false
-  self.fit_need = 0.0 / 0.0
-  self.soft_min = 0.0 / 0.0
-  self.stretch_past_max = false
+  self.more = no_style_more
+  self.soft_min_v = 0.0 / 0.0
   self.dim_kinds = DIM_KINDS_DEFAULT
   self.come_style = no_come_style
   // (its cold lengths kept as they were made, written over with zeros: none made again for a node reused)
@@ -586,6 +697,26 @@ pub fn Style::content_share(self : Style) -> Double {
 pub fn Style::set_content_share(self : Style, v : Double) -> Unit {
   if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.content_share.to_bits() {
     self.extra().content_share = v
+  }
+}
+
+///|
+/// Where it is laid out among what its holder lays out (CSS's flex `order`): those of a lower order first, those of the
+/// same in the order they are held in; 0 by default. Its holder's layout alone: what it holds is drawn, found, read out
+/// and gone to by Tab in the order it is held in. Until any node of the run is said to be of an order other than 0, no
+/// holder reads what it holds for their orders; from then on every holder does, each time it lays them out.
+pub fn Style::order(self : Style) -> Int {
+  self.extra_dims.order
+}
+
+///|
+pub fn Style::set_order(self : Style, v : Int) -> Unit {
+  if v != 0 {
+    // (the one place a node's order is said other than 0: from now on every holder puts what it holds in order)
+    order_said.v = true
+  }
+  if !physical_equal(self.extra_dims, no_extra_dims) || v != no_extra_dims.order {
+    self.extra().order = v
   }
 }
 
@@ -1351,20 +1482,13 @@ pub fn Style::set_padding(self : Style, d : Dim) -> Unit {
 ///|
 pub struct Node {
   pub style : Style
-  pub children : Array[Node]
-  pub mut measure : Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
-  pub mut measure_ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
-  pub mut measure_tag : Int
+  pub mut children : Array[Node]
   pub mut left : Double
   pub mut top : Double
   pub mut width : Double
   pub mut height : Double
-  pub mut pre_gen : Int
   pub mut cache : FixedArray[Double]
   pub mut cache_gen : Int
-  pub mut dirty : Bool
-  pub mut p_ok : Bool
-  pub mut room : Bool
   pub mut p_kw : Double
   pub mut p_kh : Double
   pub mut p_cbw : Double
@@ -1372,7 +1496,6 @@ pub struct Node {
   pub mut p_w : Double
   pub mut p_h : Double
   pub mut pre : Array[Double]
-  pub mut holds_gone : Bool
   pub mut first_baseline : Double
   pub mut first_line_mid : Double
   // Each word stores two Ints. gens contains the generation in which
@@ -1380,8 +1503,12 @@ pub struct Node {
   // in which it was hidden and its line in the parent (-1 if left out).
   priv mut gens : Int64
   priv mut marks : Int64
-  priv mut cache_used : Int
-  priv mut laid_grid : Double
+  // dirty, p_ok, room and holds_gone (node_dirty and the others) in its low bits, cache_used from bit 8, pre_gen from bit
+  // 32 (Node::dirty and the others): a field of its own each took a word
+  priv mut bits : Int64
+  // its measure and the grid its last layout was laid on, made for it as one is first said (no_node_measure until then:
+  // what only the words and a root have)
+  priv mut mp : NodeMeasure
 }
 
 ///|
@@ -1390,68 +1517,205 @@ pub struct Node {
 // moved to 00_init_order.pion: no_pre
 
 ///|
+/// What a node keeps of its measure (Node's `mp`): only the words measure, only a root keeps a grid.
+struct NodeMeasure {
+  mut measure : Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+  mut measure_ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+  mut measure_tag : Int
+  mut laid_grid : Double
+}
+
+///|
+fn NodeMeasure::new() -> NodeMeasure {
+  NodeMeasure::{ measure: Option::None, measure_ctx: Option::None, measure_tag: -1, laid_grid: undef }
+}
+
+///|
+fn Node::mp_mut(self : Node) -> NodeMeasure {
+  if physical_equal(self.mp, no_node_measure) {
+    self.mp = NodeMeasure::new()
+  }
+  self.mp
+}
+
+///|
+pub fn Node::measure(self : Node) -> Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)] {
+  self.mp.measure
+}
+
+///|
+pub fn Node::set_measure(self : Node, v : Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]) -> Unit {
+  if v is Some(_) || self.mp.measure is Some(_) {
+    self.mp_mut().measure = v
+  }
+}
+
+///|
+pub fn Node::measure_ctx(self : Node) -> Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)] {
+  self.mp.measure_ctx
+}
+
+///|
+pub fn Node::set_measure_ctx(self : Node, v : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]) -> Unit {
+  if v is Some(_) || self.mp.measure_ctx is Some(_) {
+    self.mp_mut().measure_ctx = v
+  }
+}
+
+///|
+pub fn Node::measure_tag(self : Node) -> Int {
+  self.mp.measure_tag
+}
+
+///|
+pub fn Node::set_measure_tag(self : Node, v : Int) -> Unit {
+  if v != self.mp.measure_tag {
+    self.mp_mut().measure_tag = v
+  }
+}
+
+///|
+fn Node::laid_grid(self : Node) -> Double {
+  self.mp.laid_grid
+}
+
+///|
+fn Node::set_laid_grid(self : Node, v : Double) -> Unit {
+  let o = self.mp.laid_grid
+  if !(v == o || (v != v && o != o)) {
+    self.mp_mut().laid_grid = v
+  }
+}
+
+///|
+fn Node::flag(self : Node, b : Int64) -> Bool {
+  (self.bits & b) != 0L
+}
+
+///|
+fn Node::set_flag(self : Node, b : Int64, v : Bool) -> Unit {
+  self.bits = if v { self.bits | b } else { self.bits & b.lnot() }
+}
+
+///|
+/// Whether it is to be laid out again.
+pub fn Node::dirty(self : Node) -> Bool {
+  self.flag(node_dirty)
+}
+
+///|
+pub fn Node::set_dirty(self : Node, v : Bool) -> Unit {
+  self.set_flag(node_dirty, v)
+}
+
+///|
+pub fn Node::p_ok(self : Node) -> Bool {
+  self.flag(node_p_ok)
+}
+
+///|
+pub fn Node::set_p_ok(self : Node, v : Bool) -> Unit {
+  self.set_flag(node_p_ok, v)
+}
+
+///|
+/// Whether its measure answers what room it is offered (Node::measure_ctx's, a view's room).
+pub fn Node::room(self : Node) -> Bool {
+  self.flag(node_room)
+}
+
+///|
+pub fn Node::set_room(self : Node, v : Bool) -> Unit {
+  self.set_flag(node_room, v)
+}
+
+///|
+/// Whether it holds one gone empty (Style::gone_empty).
+pub fn Node::holds_gone(self : Node) -> Bool {
+  self.flag(node_holds_gone)
+}
+
+///|
+pub fn Node::set_holds_gone(self : Node, v : Bool) -> Unit {
+  self.set_flag(node_holds_gone, v)
+}
+
+///|
+/// The generation its kept measure of what it holds is of (-1: none: `pre`).
+pub fn Node::pre_gen(self : Node) -> Int {
+  (self.bits >> 32).to_int()
+}
+
+///|
+pub fn Node::set_pre_gen(self : Node, v : Int) -> Unit {
+  self.bits = (self.bits & 0xFFFFFFFFL) | (v.to_int64() << 32)
+}
+
+///|
+fn Node::cache_used(self : Node) -> Int {
+  ((self.bits >> 8) & 0xFFL).to_int()
+}
+
+///|
+fn Node::set_cache_used(self : Node, v : Int) -> Unit {
+  self.bits = (self.bits & (0xFFL << 8).lnot()) | ((v.to_int64() & 0xFFL) << 8)
+}
+
+///|
 pub fn Node::new() -> Node {
   Node::{
     style: Style::new(),
-    children: [],
-    holds_gone: false,
-    measure: Option::None,
-    measure_ctx: Option::None,
-    measure_tag: -1,
+    children: no_children,
     left: 0.0,
     top: 0.0,
     width: 0.0,
     height: 0.0,
     cache: no_cache,
     cache_gen: -1,
-    dirty: true,
-    p_ok: false,
-    room: false,
     p_kw: 0.0,
     p_kh: 0.0,
     p_cbw: 0.0,
     p_cbh: 0.0,
     p_w: 0.0,
     p_h: 0.0,
-    pre_gen: -1,
     pre: no_pre,
     first_baseline: undef,
     first_line_mid: undef,
     gens: -1L,
     marks: LO32,
-    cache_used: 0,
-    laid_grid: undef,
+    bits: node_bits_new,
+    mp: no_node_measure,
   }
 }
 
 ///|
 /// Whether this node has a content or room measure hook (`measure` or shared `measure_ctx`).
 pub fn Node::has_measure(self : Node) -> Bool {
-  self.measure is Some(_) || self.measure_ctx is Some(_)
+  self.measure() is Some(_) || self.measure_ctx() is Some(_)
 }
 
 ///|
 /// Clear both `measure` and shared `measure_ctx` hooks on this node.
 pub fn Node::clear_measure(self : Node) -> Unit {
-  if self.measure is Some(_) {
-    self.measure = Option::None
+  if self.measure() is Some(_) {
+    self.set_measure(Option::None)
   }
-  if self.measure_ctx is Some(_) {
-    self.measure_ctx = Option::None
-    self.measure_tag = -1
+  if self.measure_ctx() is Some(_) {
+    self.set_measure_ctx(Option::None)
+    self.set_measure_tag(-1)
   }
 }
 
 ///|
 /// Invoke whichever measure hook (`measure` or `measure_ctx`) is installed on this node.
 pub fn Node::call_measure(self : Node, w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
-  match self.measure {
+  match self.measure() {
     Some(m) => m(w, wm, h, hm)
     Option::None =>
-      match self.measure_ctx {
-        Some(m) => m(self.measure_tag, w, wm, h, hm)
-        Option::None => (0.0, 0.0)
-      }
+    match self.measure_ctx() {
+      Some(m) => m(self.measure_tag(), w, wm, h, hm)
+      Option::None => (0.0, 0.0)
+    }
   }
 }
 
@@ -1508,9 +1772,38 @@ pub fn Node::child_taken_out(self : Node, i : Int) -> Unit {
 }
 
 ///|
+/// Whether what every node shares until it writes its own (what a leaf holds, what a style says of what few say) is as
+/// it was made: nothing wrote into it (a check of a test's, Tree::dispose).
+pub fn shared_empties_untouched() -> Bool {
+  no_children.length() == 0 &&
+  no_style_more.wrap == FlexWrap::NoWrap &&
+  no_style_more.aspect == 0.0 &&
+  no_style_more.overflow == Overflow::Visible &&
+  no_style_more.drop == 0 &&
+  no_style_more.fit_need != no_style_more.fit_need &&
+  no_style_more.align_content == Align::FlexStart &&
+  no_node_measure.measure is None &&
+  no_node_measure.measure_ctx is None &&
+  no_node_measure.measure_tag == -1 &&
+  no_node_measure.laid_grid != no_node_measure.laid_grid
+}
+
+///|
+/// What it holds, to be written: its own array, made as it is first asked for (a leaf holds the shared empty one).
+pub fn Node::children_mut(self : Node) -> Array[Node] {
+  if physical_equal(self.children, no_children) {
+    let a : Array[Node] = []
+    self.children = a
+    a
+  } else {
+    self.children
+  }
+}
+
+///|
 pub fn Node::add(self : Node, child : Node) -> Unit {
-  self.children.push(child)
+  self.children_mut().push(child)
   if child.style.gone_empty() {
-    self.holds_gone = true
+    self.set_holds_gone(true)
   }
 }

@@ -407,7 +407,7 @@ pub fn liquid_icon_button_node(
     None => ctrl_button_size_px(size)
   }
   let r = side_px / 2.0
-  let hit_side = dmax(side_px, 36.0)
+  let hit_side = dmax(side_px, ctrl_hit_least())
   let hit_out = (hit_side - side_px) / 2.0
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
     let ih = match highlight {

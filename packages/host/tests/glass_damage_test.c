@@ -40,6 +40,36 @@ static void bare_words(float *a, float cx, float cy, float hw, float hh) {
   a[23] = -(hw * 4096.0f + hh);
 }
 
+static MBGlassDamagePins pins;
+static int pin_first(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces, const double *key, double *box) {
+  if (box) {
+    const float *a = f + start * MB_INST;
+    box[0] = a[0]; box[1] = a[1]; box[2] = a[0] + a[2]; box[3] = a[1] + a[3];
+    return 1;
+  }
+  (void)end; (void)count; (void)pieces; (void)key;
+  return start == 0 && mb_damage_pin(&pins, start, 3, 1);
+}
+
+// A host can designate a ready image as input for the next capture.
+static int hosted_backdrop(int kind, int tid) {
+  return kind == 4 && tid == 2;
+}
+
+static void test_shared_capture(int kind, int tid, int reset) {
+  float f[3 * MB_INST];
+  inst(f, 55, 145, 190, 40, 5, -1);
+  inst(f + MB_INST, 50, 50, 2, 2, kind, tid);
+  inst(f + 2 * MB_INST, 90, 155, 80, 20, 5, -1);
+  double dirty[1][4] = {{88, 152, 6, 22}};
+  int n = 1;
+  pins.mask = 0;
+  CHECK(mb_glass_damage_plan(f, 3, dirty, &n, 320, 230, 2, NULL, pin_first, NULL, hosted_backdrop));
+  CHECK(n == 1 && mb_damage_slot(&pins, 0) == 3);
+  CHECK(dirty[0][0] == 88 && dirty[0][1] == 152);
+  CHECK(dirty[0][2] == (reset ? 83 : 6) && dirty[0][3] == (reset ? 24 : 22));
+}
+
 int main(void) {
   // 1) the box packed in slot 23 as -(hw * 4096 + hh), each at least 1
   {
@@ -134,6 +164,27 @@ int main(void) {
     CHECK(mb_glass_damage_expand(f, 1, r3, &rn3, 1470.0, 866.0, 2.0, NULL));
     CHECK(rn3 == 1 && r3[0][0] == 303.0 && r3[0][2] == 719.0);
   }
+  // An upper miss grows over a lower hit and into a third miss. The lower
+  // slot stays reserved through every iteration and cannot be reassigned.
+  {
+    float f[3 * MB_INST];
+    inst(f, 0, 20, 200, 40, 5, -1);
+    inst(f + MB_INST, 100, 20, 40, 40, 5, -2);
+    inst(f + 2 * MB_INST, 136, 20, 40, 40, 5, -3);
+    double dirty[1][4] = {{110, 30, 2, 2}};
+    int n = 1;
+    CHECK(mb_glass_damage_plan(f, 3, dirty, &n, 300, 100, 1, NULL, pin_first, NULL, NULL));
+    CHECK(n == 1 && dirty[0][0] == 98 && dirty[0][2] == 80);
+    CHECK(mb_damage_slot(&pins, 0) == 3 && mb_damage_slot(&pins, 1) == -1);
+    CHECK(!mb_damage_pin(&pins, 1, 3, 1) && !mb_damage_pin(&pins, 2, 4, 1));
+    CHECK(mb_damage_pin(&pins, 0, 3, 1));
+  }
+  test_shared_capture(4, 1, 0);
+  test_shared_capture(9, 2, 0);
+  test_shared_capture(4, 2, 1);
+  test_shared_capture(8, 0, 1);
+  test_shared_capture(14, 0, 1);
+  test_shared_capture(15, 0, 1);
   if (!failed) printf("glass_damage_test: OK\n");
   return failed;
 }

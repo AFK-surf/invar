@@ -149,9 +149,9 @@ fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
     if kind == 0 {
       let s23 = inst[o + 23].to_double()
       let grow = if s23 < -0.5 &&
-        s23 > -2.5 &&
-        inst[o + 21] == f0 &&
-        inst[o + 22] == f0 {
+      s23 > -2.5 &&
+      inst[o + 21] == f0 &&
+      inst[o + 22] == f0 {
         reach_pad + 8.0
       } else {
         reach_pad
@@ -349,6 +349,8 @@ fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Arra
           }
           let b = one.glass
           let into = glass_of(out, b.id)
+          if k < into.first { into.first = k }
+          if k > into.last { into.last = k }
           into.box.add(b.box.x0 + at.dx, b.box.y0 + at.dy, b.box.x1 + at.dx, b.box.y1 + at.dy)
           into.margin = dmax(into.margin, b.margin)
         }

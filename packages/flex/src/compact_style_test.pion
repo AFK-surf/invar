@@ -1,28 +1,20 @@
-// A full struct literal gives the compiler a 29-field size guard: adding a
+// A full struct literal gives the compiler a 21-field size guard: adding a
 // field without updating the size budget fails to type-check this test.
-test "compact style stays within the 29-field native slab budget" {
+test "compact style stays within the 21-field native slab budget" {
   let s = Style::{
     display: Display::Flex,
     position: PositionType::Relative,
     direction: FlexDirection::Column,
-    wrap: FlexWrap::NoWrap,
     justify: Align::FlexStart,
     align_items: Align::Stretch,
     align_self: Align::Auto,
-    align_content: Align::FlexStart,
     grow: 0.0,
     shrink: 0.0,
-    aspect: 0.0,
-    overflow: Overflow::Visible,
-    drop: 0,
-    fits: false,
-    one_of: false,
-    fit_need: undef,
-    soft_min: undef,
-    stretch_past_max: false,
     dim_kinds: DIM_KINDS_DEFAULT,
     extra_dims: no_extra_dims,
     come_style: no_come_style,
+    more: no_style_more,
+    soft_min_v: undef,
     width_v: 0.0,
     height_v: 0.0,
     padding_left_v: 0.0,
@@ -32,7 +24,7 @@ test "compact style stays within the 29-field native slab budget" {
     gap_row_v: 0.0,
     gap_col_v: 0.0,
   }
-  debug_assert(physical_equal(s.come_style, no_come_style), "256 bytes: 29 eight-byte slots plus a 24-byte header")
+  debug_assert(physical_equal(s.come_style, no_come_style), "192 bytes: 21 eight-byte slots plus a 24-byte header")
 }
 
 fn shared_defaults_untouched(s : Style) -> Unit {
@@ -141,4 +133,81 @@ test "compact style uses the same animation sample for layout and motion queries
   compute(root, round=false)
   debug_assert(item.height == 40.0 && item.top == 42.0, "recycled item lays out at its full size")
   shared_defaults_untouched(item.style)
+}
+
+test "compact style: rare options shared until written, isolated after, put back by reset" {
+  let a = Style::new()
+  let b = Style::new()
+  a.set_wrap(FlexWrap::NoWrap)
+  a.set_aspect(0.0)
+  a.set_overflow(Overflow::Visible)
+  a.set_drop(0)
+  a.set_fit_need(undef)
+  a.set_align_content(Align::FlexStart)
+  debug_assert(physical_equal(a.more, no_style_more), "default writes make no StyleMore")
+  a.set_wrap(FlexWrap::Wrap)
+  a.set_aspect(1.5)
+  a.set_overflow(Overflow::Scroll)
+  a.set_drop(2)
+  a.set_fit_need(40.0)
+  a.set_align_content(Align::Center)
+  debug_assert(!physical_equal(a.more, no_style_more), "a non-default write makes its own")
+  debug_assert(a.wrap() == FlexWrap::Wrap && a.aspect() == 1.5 && a.overflow() == Overflow::Scroll && a.drop() == 2 && a.fit_need() == 40.0 && a.align_content() == Align::Center, "writes read back")
+  debug_assert(physical_equal(b.more, no_style_more) && b.wrap() == FlexWrap::NoWrap && b.aspect() == 0.0 && b.overflow() == Overflow::Visible && b.drop() == 0 && b.fit_need().is_nan() && b.align_content() == Align::FlexStart, "another style keeps the defaults")
+  let c = Style::new()
+  c.set_drop(5)
+  debug_assert(!physical_equal(a.more, c.more) && a.drop() == 2 && c.drop() == 5, "two own parts are apart")
+  a.set_fits(true)
+  a.set_one_of(true)
+  a.set_stretch_past_max(true)
+  debug_assert(a.fits() && a.one_of() && a.stretch_past_max(), "flags read back")
+  a.set_one_of(false)
+  debug_assert(a.fits() && !a.one_of() && a.stretch_past_max(), "clearing one flag leaves the others")
+  a.set_width(Dim::Pt(10.0))
+  debug_assert(a.fits() && a.stretch_past_max() && a.width_kind() == LEN_PT, "flags coexist with dimension kinds")
+  debug_assert(!b.fits() && !b.one_of() && !b.stretch_past_max(), "flags are a style's own")
+  a.set_soft_min(3.0)
+  debug_assert(a.soft_min() == 3.0 && b.soft_min().is_nan(), "soft_min is a style's own")
+  a.reset()
+  debug_assert(physical_equal(a.more, no_style_more) && !a.fits() && !a.stretch_past_max() && a.soft_min().is_nan(), "reset puts every rare option back")
+  debug_assert(shared_empties_untouched(), "shared defaults untouched")
+}
+
+test "flex node: measure part shared until said, children shared while none, bits apart" {
+  let a = Node::new()
+  let b = Node::new()
+  a.set_measure(None)
+  a.set_measure_ctx(None)
+  a.set_measure_tag(-1)
+  a.set_laid_grid(undef)
+  debug_assert(physical_equal(a.mp, no_node_measure), "default writes make no NodeMeasure")
+  a.set_measure_tag(7)
+  debug_assert(!physical_equal(a.mp, no_node_measure) && a.measure_tag() == 7 && b.measure_tag() == -1, "a tag said makes its own part")
+  a.set_laid_grid(0.5)
+  debug_assert(a.laid_grid() == 0.5 && b.laid_grid().is_nan(), "laid grid is a node's own")
+  debug_assert(physical_equal(a.children, no_children) && physical_equal(b.children, no_children), "leaves share the empty children")
+  let k = Node::new()
+  a.add(k)
+  debug_assert(a.children.length() == 1 && !physical_equal(a.children, no_children), "the first child makes its own array")
+  debug_assert(b.children.length() == 0 && no_children.length() == 0, "the shared one stays empty")
+  let c = Node::new()
+  c.children_mut().push(Node::new())
+  debug_assert(!physical_equal(a.children, c.children) && a.children.length() == 1 && c.children.length() == 1, "own arrays are apart")
+  // bits: dirty/p_ok/room/holds_gone low, cache_used from 8, pre_gen from 32
+  let n = Node::new()
+  debug_assert(n.dirty() && !n.p_ok() && !n.room() && !n.holds_gone() && n.cache_used() == 0 && n.pre_gen() == -1, "new node's bits")
+  n.set_pre_gen(123456789)
+  n.set_cache_used(128)
+  debug_assert(n.pre_gen() == 123456789 && n.cache_used() == 128 && n.dirty() && !n.p_ok() && !n.room() && !n.holds_gone(), "pre_gen and cache_used leave the flags")
+  n.set_dirty(false)
+  n.set_p_ok(true)
+  n.set_room(true)
+  n.set_holds_gone(true)
+  debug_assert(n.pre_gen() == 123456789 && n.cache_used() == 128 && !n.dirty() && n.p_ok() && n.room() && n.holds_gone(), "flags leave pre_gen and cache_used")
+  n.set_pre_gen(-1)
+  n.set_cache_used(0)
+  debug_assert(n.pre_gen() == -1 && n.cache_used() == 0 && n.p_ok() && n.room() && n.holds_gone() && !n.dirty(), "writing back the defaults leaves the flags")
+  n.set_pre_gen(2147483647)
+  debug_assert(n.pre_gen() == 2147483647 && n.cache_used() == 0, "the largest generation fits")
+  debug_assert(shared_empties_untouched(), "shared defaults untouched")
 }

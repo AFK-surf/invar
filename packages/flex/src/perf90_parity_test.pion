@@ -158,24 +158,24 @@ test "perf90: grows_in_unknown with explicit flex-basis vs auto basis and flow_c
   grow_child.style.grow = 1.0
   grow_child.style.shrink = 1.0
   grow_child.style.set_basis(Dim::Pt(0.0))
-  grow_child.measure = Some(fn(w, wm, _h, _hm) {
+  grow_child.set_measure(Some(fn(w, wm, _h, _hm) {
     let used = match wm {
       MeasureMode::Undefined => 240.0
       _ => if w < 240.0 { w } else { 240.0 }
     }
     (used, 20.0)
-  })
+  }))
 
   let contents = Node::new()
   contents.style.display = Display::Contents
   let fixed = Node::new()
   fixed.style.set_width(Dim::Pt(60.0))
   fixed.style.set_height(Dim::Pt(20.0))
-  contents.children.push(fixed)
+  contents.add(fixed)
 
-  root.children.push(hidden)
-  root.children.push(grow_child)
-  root.children.push(contents)
+  root.add(hidden)
+  root.add(grow_child)
+  root.add(contents)
 
   compute(root, width=undef, height=undef, round=false)
   f90_eq_d(root.width, 180.0, "root.width pass 1")
@@ -302,13 +302,13 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       let root = Node::new()
       root.style.direction = FlexDirection::Row
       let leaf = Node::new()
-      leaf.room = room
+      leaf.set_room(room)
       leaf.style.set_min_held(true)
       let st = leaf.style
-      leaf.measure = Some(fn(_, _, _, _) {
+      leaf.set_measure(Some(fn(_, _, _, _) {
         st.set_basis(Dim::Pt(80.0))
         (if room { 1.0 } else { 10.0 }, 10.0)
-      })
+      }))
       root.add(leaf)
       compute(root, width=200.0, height=60.0, reuse=reuse, round=false)
       f90_eq_d(leaf.width, 80.0, "callback mutated basis room=" + room.to_string() + " reuse=" + reuse.to_string())
@@ -318,7 +318,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
   // P2 regression: cold compute followed by reuse=true preserves exact 8-slot basis cache tolerance.
   let root = Node::new()
   root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::Wrap
+  root.style.set_wrap(FlexWrap::Wrap)
   let leaf = Node::new()
   leaf.style.set_height(Dim::Pt(10.0))
   leaf.style.set_padding_left(Dim::Pct(50.0))
@@ -332,7 +332,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
   f90_eq_d(leaf.width, 50.0, "cold pct leaf width")
   f90_eq_d(sibling.top, 0.0, "cold frame fits on line 1")
 
-  root.dirty = true
+  root.set_dirty(true)
   compute(root, width=99.9999999995, height=50.0, round=false, reuse=true)
   f90_eq_d(leaf.width, 50.0, "reused pct leaf width from cached basis")
   f90_eq_d(sibling.top, 10.0, "reused wrap sibling top matches cached basis")
@@ -343,21 +343,21 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
     for reuse in [false, true] {
       let r = Node::new()
       r.style.direction = FlexDirection::Row
-      r.style.wrap = FlexWrap::Wrap
+      r.style.set_wrap(FlexWrap::Wrap)
       r.style.set_wrap_least(true)
       let item = Node::new()
       item.style.direction = FlexDirection::Row
       item.style.set_min_held(fits)
-      item.style.fits = fits
-      item.style.one_of = fits
+      item.style.set_fits(fits)
+      item.style.set_one_of(fits)
       item.style.shrink = if fits { 0.0 } else { 1.0 }
       let grand = Node::new()
       grand.style.shrink = 0.0
-      grand.measure = Some(fn(_, _, _, _) {
+      grand.set_measure(Some(fn(_, _, _, _) {
         item.children_cut(0)
         item.style.set_padding_left(Dim::Pt(80.0))
         (10.0, 10.0)
-      })
+      }))
       item.add(grand)
       r.add(item)
       let peer = Node::new()
@@ -368,7 +368,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       let tag = "collapse fits=" + fits.to_string() + " reuse=" + reuse.to_string()
       f90_eq_d(item.width, 80.0, tag + " item.width")
       f90_eq_d(peer.left, 80.0, tag + " peer.left")
-      f90_check(item.cache_used >= 8, tag + " cache populated")
+      f90_check(item.cache_used() >= 8, tag + " cache populated")
       f90_eq_d(item.cache[6], 80.0, tag + " cache_w")
     }
   }
@@ -411,12 +411,12 @@ test "perf90: layout_flex empty-leaf basis/perform shortcuts match reuse=true an
     let l4 = Node::new()
     l4.style.set_width(Dim::Pt(30.0))
     l4.style.set_height(Dim::Pt(20.0))
-    l4.style.soft_min = 45.0
+    l4.style.set_soft_min(45.0)
     l4.style.set_min_width(Dim::Pt(60.0))
     row.add(l4)
 
     let l5 = Node::new()
-    l5.style.aspect = 2.0
+    l5.style.set_aspect(2.0)
     l5.style.set_height(Dim::Pt(15.0))
     row.add(l5)
 

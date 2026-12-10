@@ -115,17 +115,18 @@ pub struct Drawing {
   mut w : Double
   mut h : Double
   mut frame : Int
+  priv mut cycle_pass : Option[CyclePass]
 }
 
 ///|
 pub fn Drawing::new() -> Drawing {
-  Drawing::{ insts: [], segs: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1 }
+  Drawing::{ insts: [], segs: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1, cycle_pass: None }
 }
 
 ///|
 /// A copy of it, kept as it is now.
 pub fn Drawing::copy(self : Drawing) -> Drawing {
-  Drawing::{ insts: self.insts.copy(), segs: self.segs.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame }
+  Drawing::{ insts: self.insts.copy(), segs: self.segs.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame, cycle_pass: self.cycle_pass }
 }
 
 ///|
@@ -1236,6 +1237,7 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       d.w = w
       d.h = h
       d.frame = self.frame_no
+      d.cycle_pass = Some(cycle_pass.v)
     }
     _ => ()
   }
@@ -1777,7 +1779,7 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
     let mut write = 0
     for i in 0..<list_heads.length() {
       let h = list_heads[i]
-      let hn = h.head[14].to_double().to_int()
+      let hn = if h.loose is None { h.head[14].to_double().to_int() } else { 1 }
       let hend = if hn > 1 { h.at + hn } else { h.at + 1 }
       if hend <= from {
         if write != i {
@@ -1891,8 +1893,12 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   let nxf = n.x.to_float()
   let nyf = n.y.to_float()
   let alphaf = look.alpha.to_float()
+  let live_tags = d.cycle_pass is Some(pass) && physical_equal(pass, cycle_pass.v)
   for j in 0..<count {
     let b = base + j * inst_size
+    if !live_tags && cycle_tag_of(a, b) > 0 {
+      a[b + 20] = 0.0f
+    }
     if a[b + 5] == 11.0f {
       a[b + 12] = a[b + 12] + seg0f
     }

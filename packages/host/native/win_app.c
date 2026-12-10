@@ -26,6 +26,8 @@
 #include "frame_pace.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
+#include "win_fg_take.h"
+#include "win_key_trace.h"
 #include "win_backdrop.h"
 #include "win_embed_sched.h"
 #include "win_ime.h"
@@ -1021,6 +1023,89 @@ static int win_app_active = -1;
 static void win_sync_resign_levels(int active);
 static void secret_off(int quitting);
 
+// ---- the foreground taken for what the user asked for (a hotkey, the tray icon: win_intent_at, win_fg_take.h) ----
+
+// mb_now_ms as the user last asked for a window of ours in a way that may not count as our input (win_fg_take.h), -1
+// once used. Noted by: a global hotkey of either kind (hotkey_fired: WM_HOTKEY, the double-tap hook's WM_MB_DT_FIRE),
+// a click or Space / Enter on the notification area icon (tray_said: NIN_SELECT, NIN_KEYSELECT). Not by a toast
+// tapped (WM_MB_TAPPED) nor the app started again (life_handed, which the second instance hands the right with
+// AllowSetForegroundWindow): another entry the user asks a window by is added here.
+static double win_intent_at = -1.0;
+static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
+
+// MBUI_FG_TRACE=1: one stderr line per try (booleans only), for a probe on a real machine
+static int win_fg_trace(void) {
+  static int t = -1;
+  if (t < 0) {
+    const char *e = getenv("MBUI_FG_TRACE");
+    t = e && *e && *e != '0';
+  }
+  return t;
+}
+
+static DWORD WINAPI win_nudge_proc(LPVOID arg) {
+  (void)arg;
+  INPUT in;
+  memset(&in, 0, sizeof in);
+  in.type = INPUT_MOUSE;  // (no move, no button: the cursor stays, no app sees a key)
+  SendInput(1, &in, sizeof in);
+  InterlockedExchange(&win_nudge_busy, 0);
+  return 0;
+}
+
+// One empty input sent, this process the last to receive input: waited for no longer than MB_WIN_FG_NUDGE_WAIT_MS.
+// 1 sent (its thread done), 0 started but not done in time (the hotkey's chance spent all the same, no second try on
+// it), -1 not started.
+static int win_nudge(void) {
+  if (InterlockedCompareExchange(&win_nudge_busy, 1, 0) != 0) return -1;
+  HANDLE t = CreateThread(NULL, 0, win_nudge_proc, NULL, 0, NULL);
+  if (!t) {
+    InterlockedExchange(&win_nudge_busy, 0);
+    return -1;
+  }
+  int done = WaitForSingleObject(t, MB_WIN_FG_NUDGE_WAIT_MS) == WAIT_OBJECT_0;
+  CloseHandle(t);
+  return done ? 1 : 0;
+}
+
+// The keys' focus of the thread in front (GetGUIThreadInfo: a web view's child of another process seen too): in `h`
+// (itself or a child of it) 1, none at all -1, elsewhere 0.
+static int win_focus_in(HWND h) {
+  GUITHREADINFO gi;
+  memset(&gi, 0, sizeof gi);
+  gi.cbSize = sizeof gi;
+  if (!GetGUIThreadInfo(0, &gi) || !gi.hwndFocus) return -1;
+  return gi.hwndFocus == h || IsChild(h, gi.hwndFocus);
+}
+
+// Top-level window `h` of this thread made the foreground window with the keys: 1 where it is (read back), 0 where
+// the system refused. Past the foreground lock only right after the user asked (win_intent_at, win_fg_take.h).
+static int win_take_foreground(HWND h) {
+  if (!h) return 0;
+  int plain = -1, nudged = -1;
+  int recent = mb_win_fg_intent_recent(mb_now_ms(), win_intent_at);
+  if (GetForegroundWindow() != h) {
+    SetForegroundWindow(h);
+    plain = GetForegroundWindow() == h;
+    if (mb_win_fg_should_nudge(plain, recent, win_nudge_busy != 0)) {
+      nudged = win_nudge();
+      if (nudged == 1) SetForegroundWindow(h);
+    }
+  }
+  int fg = GetForegroundWindow() == h;
+  // (in front with no focus anywhere: the window itself takes the keys; a focus already in it, a web view's, kept)
+  if (fg && win_focus_in(h) < 0) SetFocus(h);
+  int focus = win_focus_in(h) == 1;
+  int took = mb_win_fg_took(fg, focus);
+  win_intent_at = mb_win_fg_intent_after(win_intent_at, nudged >= 0, took);
+  if (win_fg_trace()) {
+    fprintf(stderr, "mbui-fg intent=%d plain=%c nudge=%c fg=%d focus=%d\n", recent,
+            plain < 0 ? '-' : '0' + plain, nudged < 0 ? '-' : '0' + nudged, fg, focus);
+    fflush(stderr);
+  }
+  return took;
+}
+
 #include "win_life.h"
 // the app keeping itself current: a newer build's installer downloaded, checked, run
 #include "win_update.h"
@@ -1094,6 +1179,13 @@ static void win_held_release_all(void) {
 
 static void win_emit_key(int32_t code, int32_t mods) {
   if (ws->cur_down_active && code != 0) win_held_record(ws->cur_down_vk, code);
+  // (MBUI_FG_TRACE: the key handed to the app, as which window's; named only from a short list of keys that type
+  // nothing, win_key_trace.h: what the person types stays out of the log)
+  if (win_fg_trace()) {
+    if (mb_win_trace_code_named(code)) fprintf(stderr, "mbui-fg key_to_app wid=%d code=%d\n", win_active, (int)code);
+    else fprintf(stderr, "mbui-fg key_to_app wid=%d code=char\n", win_active);
+    fflush(stderr);
+  }
   mb_cb.key(code, mods);
 }
 
@@ -2172,6 +2264,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
+      // (MBUI_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
+      // that type nothing, win_key_trace.h; any other only as a key that came, no scan code ever: what the person
+      // types, an input method's keys too, stays out of the log)
+      if (win_fg_trace()) {
+        if (mb_win_trace_vk_named((unsigned)wp)) fprintf(stderr, "mbui-fg keydown wid=%d vk=%u\n", win_active, (unsigned)wp);
+        else fprintf(stderr, "mbui-fg keydown wid=%d vk=char\n", win_active);
+        fflush(stderr);
+      }
       frame_before_key();
       if (!win_key_event_is_modifier(h, wp, lp)) {
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
@@ -2388,6 +2488,10 @@ static void run_script_step(int step) {
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
                  mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
+  win_loop_tid = GetCurrentThreadId();
+  // (hotkeys set on another thread before this loop began: their window's messages pumped by none, so never fired)
+  if (hk_hwnd && GetWindowThreadProcessId(hk_hwnd, NULL) != win_loop_tid)
+    fprintf(stderr, "win: hotkeys were set on a thread other than the app's: they will not fire\n");
   script = getenv("MBUI_SCRIPT");
   shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
@@ -2637,6 +2741,7 @@ static DWORD g_embed_ui_tid = 0;
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                     mb_key_fn key, mb_text_fn text) {
   g_embed_ui_tid = GetCurrentThreadId();
+  win_loop_tid = g_embed_ui_tid;
   if (embed_mode && embed_msg_hwnd) {
     mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
     return;
@@ -3192,15 +3297,14 @@ static const RECT *role_kept(const char *role) {
   return NULL;
 }
 
-static void win_capture_external_fg(WinSlot *s) {
-  if (!s || !s->h) return;
+// The window of another process in front now, before `s` takes the foreground (NULL: none, or one of ours).
+static HWND win_external_fg(const WinSlot *s) {
+  if (!s || !s->h) return NULL;
   HWND fg = GetForegroundWindow();
-  if (!fg || fg == s->h) return;
+  if (!fg || fg == s->h) return NULL;
   DWORD fg_pid = 0;
   GetWindowThreadProcessId(fg, &fg_pid);
-  if (fg_pid != 0 && fg_pid != GetCurrentProcessId()) {
-    s->restore_fg = fg;
-  }
+  return (fg_pid != 0 && fg_pid != GetCurrentProcessId()) ? fg : NULL;
 }
 
 static void win_restore_external_fg(WinSlot *s) {
@@ -3211,6 +3315,42 @@ static void win_restore_external_fg(WinSlot *s) {
   if (GetForegroundWindow() == s->h && IsWindow(prev) && IsWindowVisible(prev) && !IsIconic(prev)) {
     SetForegroundWindow(prev);
   }
+}
+
+static int win_is_app_active(void);
+static void win_apply_slot_level(WinSlot *s);
+
+// Whether panel `s` is one whose level waits for win_front_panel: it steps down on resign, above normal, the app not
+// active. win_apply_slot_level would put it under the window in front before it is given the foreground; its callers
+// leave that to win_front_panel, which knows whether it took it.
+static int win_level_waits(const WinSlot *s) {
+  return s->panel && s->step_down_on_resign && s->desired_level > 0 && !win_is_app_active();
+}
+
+// Floating panel `s` shown and given the keys (window_focus_no_activate, an activating panel made visible): whether it
+// took them (win_take_foreground). `keep_fg`: the external window in front before it kept, given the foreground back as
+// the panel hides (window_focus_no_activate's), only where it took it (mb_win_fg_restore_to).
+static int win_front_panel(WinSlot *s, int keep_fg) {
+  HWND h = s->h;
+  int waits = win_level_waits(s);
+  HWND before = keep_fg ? win_external_fg(s) : NULL;
+  ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
+  int took = win_take_foreground(h);
+  if (keep_fg) s->restore_fg = (HWND)mb_win_fg_restore_to(took, before ? before : s->restore_fg);
+  if (waits) {
+    // taken: the app active, its own level (WM_ACTIVATEAPP did it already). Refused: above every normal window,
+    // the one in front included, but not topmost, so the window the user goes to next comes over it as any would.
+    // HWND_NOTOPMOST takes off a topmost it may still have (made WS_EX_TOPMOST, HWND_TOP alone keeps that) and does
+    // nothing to one already stepped down (win_open's win_apply_slot_level put it under the window in front):
+    // HWND_TOP then brings that one up.
+    if (took) {
+      win_apply_slot_level(s);
+    } else {
+      SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+  }
+  return took;
 }
 
 static void win_closed(int wid) {
@@ -3532,17 +3672,21 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 0: return !window_run();
     case 1: return win_open(what);
     case 2:
+      // (1: in front with the keys; 0: closed, or the system kept the window in front where it was, win_take_foreground)
       if (wid == 0) {
         if (!hwnd) return 0;
         notice_front_seq++;
         bring_back();
-        return 1;
+        return win_brought_took || embed_mode;
       }
       if (!h) return 0;
       notice_front_seq++;
       if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
-      SetForegroundWindow(h);
-      return 1;
+      if ((GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) {
+        SetForegroundWindow(h);
+        return 1;
+      }
+      return win_take_foreground(h);
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
       if (h) {
@@ -3554,17 +3698,17 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (!h) return 0;
       WinSlot *s = &win_slots[wid];
       s->hidden_by_app = 0;
-      if (s->desired_level > 0 || s->step_down_on_resign || s->panel) win_apply_slot_level(s);
+      if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !win_level_waits(s)) win_apply_slot_level(s);
+      // (a panel: 1 only where it took the keys, win_front_panel; another window is raised without them)
+      int took = 1;
       if (s->panel) {
-        win_capture_external_fg(s);
-        ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
-        SetForegroundWindow(h);
+        took = win_front_panel(s, 1);
       } else {
         SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
       }
       s->want_frame = 1;
       tell_state();
-      return 1;
+      return took;
     }
     case 10: {
       if (!h || (GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) return 0;
@@ -3887,13 +4031,14 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     return;
   }
   s->hidden_by_app = 0;
-  if (s->desired_level > 0 || s->step_down_on_resign || s->panel) win_apply_slot_level(s);
+  // (an activating panel's level waiting for win_front_panel, as op 9's)
+  int waits = !s->no_activate && win_level_waits(s);
+  if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !waits) win_apply_slot_level(s);
   if (s->panel || s->no_activate) {
     if (s->no_activate) {
       ShowWindow(s->h, SW_SHOWNOACTIVATE);
     } else {
-      ShowWindow(s->h, SW_SHOW);
-      SetForegroundWindow(s->h);
+      win_front_panel(s, 0);
     }
   } else {
     ShowWindow(s->h, IsIconic(s->h) ? SW_RESTORE : SW_SHOW);
@@ -4012,6 +4157,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
                            &orig_ws->held, &win0_reveal, &orig_ws->submitted_this, &orig_ws->presented_this,
                            &orig_ws->present_retries, &orig_ws->want_frame, &orig_ws->paced_at,
                            &orig_ws->paced_margin);
+  // (a held window's frame that lets it be uncloaked: whether the compositor took it, or it was occluded)
+  if (must_present && presented && win_fg_trace()) {
+    fprintf(stderr, "mbui-fg reveal wid=%d composed=%d\n", orig_wid, mb_render_last_presented(orig_wid));
+    fflush(stderr);
+  }
 }
 
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,

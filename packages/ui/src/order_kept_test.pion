@@ -1,0 +1,59 @@
+// View::order lays a node out elsewhere among what its holder lays out; Tab and what is read out still go by the order
+// it is held in.
+
+fn okt_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("order_kept_test: " + msg, loc="order_kept_test.pion")
+  }
+}
+
+test "order: Tab and what is read out go by the order held in, not where it is laid out" {
+  let names = ["One", "Two", "Three"]
+  let boxes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).gap(8.0)
+      // (laid out Three, Two, One: each of a lower order than the one before it)
+      for i in 0..<names.length() {
+        let name = names[i]
+        boxes.push(
+          r.box(fn(b : view::View) {
+            b
+            .width(Some(60.0))
+            .height(Some(30.0))
+            .order(names.length() - i)
+            .presses(true)
+            .focusable(true)
+            .says(Some(view::said(view::Role::Button, label=name)))
+            .on_press(fn() { () })
+            |> ignore
+          }),
+        )
+      }
+    })
+    |> ignore
+  })
+  let x = fn(i : Int) { boxes[i].rect().0 }
+  okt_check(x(2) < x(1) && x(1) < x(0), "laid out Three, Two, One: One \{x(0)}, Two \{x(1)}, Three \{x(2)}")
+  // (read out as held)
+  let read : Array[String] = []
+  for s in t.semantics() {
+    if s.role == view::Role::Button {
+      read.push(s.label)
+    }
+  }
+  okt_check(read.join(",") == "One,Two,Three", "read out as held: \{read.join(",")}")
+  // (Tab as held)
+  let tabbed : Array[String] = []
+  for _ in 0..<3 {
+    t.tab()
+    tabbed.push(
+      match t.focused() {
+        Some(s) => s.label
+        Option::None => "none"
+      },
+    )
+  }
+  okt_check(tabbed.join(",") == "One,Two,Three", "Tab as held: \{tabbed.join(",")}")
+  t.dispose()
+}

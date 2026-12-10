@@ -137,6 +137,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   the_ctx.v.let_go()
   the_ctx.v = Ctx::new()
   looks_reset()
+  view_cycle_looks.clear()
   pace_none()
   notices_reset()
   hand_reset()
@@ -311,6 +312,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   unnamed_press_hold.v = false
   scroll_each_hold_limit.v = 0
   effect_in_view_hold.v = false
+  words_beside_hold.v = false
+  words_beside_looked.v = -1
   if left.length() > 0 {
     halt::saying("state kept from an earlier test: " + left.join(", "), loc="tester.pion:293:5")
   }
@@ -444,14 +447,16 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
     }
     Option::None => (Option::None, fn(root) { old(root, view, loc="tester.pion:437:31").grow(.Is(1.0)) |> ignore })
   }
-  tester_make(around, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc=loc)
+  tester_make(around, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, words_beside_held=false, loc=loc)
 }
 
 ///|
 /// A tester showing the window's tree `tree` alone, made once, no old frame built round it (as run_tree runs it), its
 /// nodes drawn in `theme` (set_tree_theme) from the first of them made: the rest as Tester::new's.
+/// `words_beside_held` (true by default): every frame it draws is held to no node laid out by its words holding a
+/// node beside them in its flow (Tester::words_beside_faults), the test stopped saying which and how to mend it.
 
-pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, loc~ : String = "") -> Tester {
+pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, words_beside_held? : Bool, loc~ : String = "") -> Tester {
   let w = w.unwrap_or(390.0)
   let h = h.unwrap_or(844.0)
   let dark = dark.unwrap_or(false)
@@ -480,6 +485,7 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
   let unnamed_press_held = unnamed_press_held.unwrap_or(true)
   let scroll_each_limit = scroll_each_limit.unwrap_or(50)
   let effect_in_view_held = effect_in_view_held.unwrap_or(true)
+  let words_beside_held = words_beside_held.unwrap_or(true)
 
   let made = if transitions_only {
     fn(root : view::View) {
@@ -489,13 +495,13 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
   } else {
     tree
   }
-  tester_make(Option::None, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=fanout_limit, unseen_press_held=unseen_press_held, untracked_read_held=untracked_read_held, unnamed_press_held=unnamed_press_held, scroll_each_limit=scroll_each_limit, effect_in_view_held=effect_in_view_held, keep_glyph_atlas?=keep_glyph_atlas, loc=loc)
+  tester_make(Option::None, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=fanout_limit, unseen_press_held=unseen_press_held, untracked_read_held=untracked_read_held, unnamed_press_held=unnamed_press_held, scroll_each_limit=scroll_each_limit, effect_in_view_held=effect_in_view_held, keep_glyph_atlas?=keep_glyph_atlas, words_beside_held=words_beside_held, loc=loc)
 }
 
 ///|
 /// The Tester of Tester::new and Tester::tree: the window's tree `tree`, the old frame `around` it where there is one
 /// (set_view_app's), drawn in `theme`.
-fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, loc~ : String = "") -> Tester {
+fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, words_beside_held~ : Bool, loc~ : String = "") -> Tester {
   host_settings_given.v = ""
   fake_dues.clear()
   frames_by_clock_on.v = false
@@ -887,6 +893,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   unnamed_press_hold.v = unnamed_press_held
   scroll_each_hold_limit.v = scroll_each_limit
   effect_in_view_hold.v = effect_in_view_held
+  words_beside_hold.v = words_beside_held
   // a host's run replayed: its first frame where the host drew it (its first DRAWHASH), the display's frames from
   // there; else the display's first frame after `time`. Replay runs bypass frame budgeting from Frame 0.
   replay_mode.v = run is Some(_)
@@ -1545,6 +1552,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   self.hold_unnamed_press()
   self.hold_scroll_each()
   self.hold_effect_in_view()
+  self.hold_words_beside()
   // (where the focus a key moved along comes to rest, once what moved as it did is at rest: tester_focus_off.pion)
   self.focus_off_at_rest()
   // (what it drew was placed by the layout it drew by: tester_placed.pion)

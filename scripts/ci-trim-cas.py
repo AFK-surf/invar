@@ -85,6 +85,16 @@ def main() -> int:
 
     pionc = os.environ.get("PIONC", "")
     cap_mb = os.environ.get("PION_CAS_TRIM_MAX_MB", "")
+    # A job that builds no wasm32 drops `ssa/` (wasm32's CAS artefacts, which native builds never write), so the
+    # ones an older run of it left are not restored and saved again every run.
+    drop_ssa = "skipped"
+    if os.environ.get("PION_CAS_TRIM_DROP_SSA") == "1" and pionc and index_path.is_file():
+        ssa_before = dir_bytes(cas_dir / "ssa")
+        p = subprocess.run([pionc, "cache", "pack-ci", "--drop-ssa", "--json"], capture_output=True, text=True,
+                           timeout=45, env=dict(os.environ))
+        drop_ssa = f"rc={p.returncode} ssa/ {mb(ssa_before)} -> {mb(dir_bytes(cas_dir / 'ssa'))}"
+        if p.returncode != 0:
+            drop_ssa += f" {(p.stdout + p.stderr).strip()[-300:]}"
     prune = "skipped"
     if not index_path.is_file():
         prune = "skipped (no index.tsv)"
@@ -111,6 +121,7 @@ def main() -> int:
     after = index_stats(index_path)
     print(f"trim-cas: on disk {mb(before_disk)} -> {mb(after_disk)} (-{mb(before_disk - after_disk)}), "
           f"stage leftovers removed={removed_stage}, {time.monotonic() - t0:.1f}s")
+    print(f"trim-cas: drop ssa {drop_ssa}")
     print(f"trim-cas: cache prune {prune}")
     print(f"{'kind':<14}{'rows before':>12}{'before':>12}{'rows after':>12}{'after':>12}")
     for kind in sorted(set(before) | set(after)):

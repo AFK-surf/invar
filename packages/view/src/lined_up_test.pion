@@ -1,0 +1,130 @@
+// View::lined_up: where one node lines up across what holds it, whatever that lines up what it holds by
+// (View::lines_up), never stretched; None as what holds it says.
+
+import "signals"
+
+fn lu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("lined_up_test: " + msg)
+  }
+}
+
+fn lu_name(a : Option[Along]) -> String {
+  match a {
+    Option::None => "None"
+    Some(Along::Start) => "Start"
+    Some(Along::Middle) => "Middle"
+    Some(Along::End) => "End"
+  }
+}
+
+let lu_aligns : Array[Option[Along]] = [Option::None, Some(Along::Start), Some(Along::Middle), Some(Along::End)]
+
+/// Where a node holding a 40 × 10 box, lined up `own` (None: not said), comes across a 200 × 100 column (a row where
+/// `row`) that lines up what it holds by `holder`: its start across and its size across.
+fn lu_place(row : Bool, holder : Option[Along], own : Option[Option[Along]]) -> (Double, Double) {
+  let held : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.row(row).width(Some(200.0)).height(Some(100.0)).lines_up(holder)
+      held.v = Some(
+        c.box(fn(k : View) {
+          if own is Some(a) {
+            k.lined_up(a) |> ignore
+          }
+          k.box(fn(inner : View) { inner.width(Some(40.0)).height(Some(10.0)) |> ignore }) |> ignore
+        }),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let (x, y, w, h) = match held.v {
+    Some(v) => v.rect()
+    Option::None => (-1.0, -1.0, -1.0, -1.0)
+  }
+  tree.dispose()
+  if row {
+    (y, h)
+  } else {
+    (x, w)
+  }
+}
+
+/// Where a node `size` across lines up `a` in a room `room` across: its start and its size across (None: stretched
+/// across all of the room).
+fn lu_want(a : Option[Along], room : Double, size : Double) -> (Double, Double) {
+  match a {
+    Option::None => (0.0, room)
+    Some(Along::Start) => (0.0, size)
+    Some(Along::Middle) => ((room - size) / 2.0, size)
+    Some(Along::End) => (room - size, size)
+  }
+}
+
+test "lined_up: each own line up over each its holder lines up by, down a column and along a row" {
+  for row in [false, true] {
+    // (across a column its 200 of width, the node 40; across a row its 100 of height, the node 10)
+    let room = if row { 100.0 } else { 200.0 }
+    let size = if row { 10.0 } else { 40.0 }
+    for holder in lu_aligns {
+      for own in lu_aligns {
+        let (at, across) = lu_place(row, holder, Some(own))
+        let (want_at, want_across) = lu_want(if own is Option::None { holder } else { own }, room, size)
+        lu_check(at == want_at && across == want_across, "row=\{row} lines_up \{lu_name(holder)} lined_up \{lu_name(own)}: at \{at} across \{across}, want at \{want_at} across \{want_across}")
+      }
+    }
+  }
+}
+
+test "lined_up: not said lines up as its holder says, and one said lands where its holder's same lines_up puts it" {
+  for row in [false, true] {
+    for holder in lu_aligns {
+      lu_check(lu_place(row, holder, Option::None) == lu_place(row, holder, Some(Option::None)), "row=\{row} lines_up \{lu_name(holder)}: lined_up None is as not said")
+    }
+    for a in [Some(Along::Start), Some(Along::Middle), Some(Along::End)] {
+      // (in a holder stretching what it holds, its own line up says what the holder's would)
+      lu_check(lu_place(row, Option::None, Some(a)) == lu_place(row, a, Option::None), "row=\{row} lined_up \{lu_name(a)} in a stretching holder lands where lines_up \{lu_name(a)} puts it")
+    }
+  }
+}
+
+test "lined_up: as it changes, and the last of it and fills_across said stands" {
+  let own : signals::Signal[Option[Along]] = signals::signal(Some(Along::End))
+  let held : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      c.width(Some(200.0)).height(Some(100.0)).lines_up(Some(Along::Start))
+      held.v = Some(
+        c.box(fn(k : View) {
+          k.lined_up(fn() { own.get() })
+          k.box(fn(inner : View) { inner.width(Some(40.0)).height(Some(10.0)) |> ignore }) |> ignore
+        }),
+      )
+    })
+    |> ignore
+  })
+  let v = match held.v {
+    Some(v) => v
+    Option::None => panic("lined_up_test: nothing held")
+  }
+  tree.frame(300.0, 300.0, now=0.0)
+  lu_check(v.rect().0 == 160.0 && v.rect().2 == 40.0, "End: at its holder's end, 40 across")
+  own.set(Some(Along::Middle))
+  tree.frame(300.0, 300.0, now=16.0)
+  lu_check(v.rect().0 == 80.0 && v.rect().2 == 40.0, "Middle, as it changed: in its holder's middle")
+  own.set(Option::None)
+  tree.frame(300.0, 300.0, now=32.0)
+  lu_check(v.rect().0 == 0.0 && v.rect().2 == 40.0, "None, as it changed: as its holder lines it up (Start)")
+  // (fills_across said after it: stretched)
+  v.fills_across(true) |> ignore
+  tree.frame(300.0, 300.0, now=48.0)
+  lu_check(v.rect().0 == 0.0 && v.rect().2 == 200.0, "fills_across said last stands: stretched across")
+  own.set(Some(Along::End))
+  tree.frame(300.0, 300.0, now=64.0)
+  lu_check(v.rect().2 == 200.0, "the lined_up said before it is no longer followed")
+  v.lined_up(Some(Along::Middle)) |> ignore
+  tree.frame(300.0, 300.0, now=80.0)
+  lu_check(v.rect().0 == 80.0 && v.rect().2 == 40.0, "lined_up said last stands: in the middle, 40 across")
+  tree.dispose()
+}

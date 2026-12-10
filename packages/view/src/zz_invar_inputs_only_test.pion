@@ -19,9 +19,9 @@ fn targets_whole(t : Tree) -> Array[Target] {
             found.push(Target::Dragged(c.id))
           } else if n.input.on_press is Some(_) {
             found.push(Target::Pressed(c.id))
-          } else if n.hosted {
+          } else if n.bit(node_hosted) {
             found.push(Target::Hosted(c.id))
-          } else if n.input.top_row {
+          } else if n.input.bit(input_top_row) {
             found.push(Target::TopRow(c.id))
           }
         }
@@ -59,7 +59,7 @@ fn assert_targets_eq(a : Array[Target], b : Array[Target], label : String) -> Un
 
 fn count_inputs_in(t : Tree, at : Int) -> Int {
   let n = t.nodes[at]
-  let mut c = if n.input.inputs_own { 1 } else { 0 }
+  let mut c = if n.input.bit(input_inputs_own) { 1 } else { 0 }
   for k in n.kids() {
     c = c + count_inputs_in(t, k)
   }
@@ -298,11 +298,11 @@ test "shared to_stays detaching an input node from a leaving parent keeps inputs
           o.over(Is(true))
           let _ = o.box(fn(b : View) {
             let _ = b
-              .offset(Is((50.0, 200.0)))
-              .width(Is(Some(120.0)))
-              .height(Is(Some(120.0)))
-              .on_press(fn() { () })
-              .shared(By(fn() { open.get() }), flight)
+            .offset(Is((50.0, 200.0)))
+            .width(Is(Some(120.0)))
+            .height(Is(Some(120.0)))
+            .on_press(fn() { () })
+            .shared(By(fn() { open.get() }), flight)
           })
         }, leave=120.0)
       })

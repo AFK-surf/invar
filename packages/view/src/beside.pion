@@ -501,7 +501,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     let n = self.nodes[at]
     n.set_beside_unplaced(unplaced)
     let out = n.flex.left_out() || unplaced
-    if out != n.out {
+    if out != n.bit(node_out) {
       // counted (zz_invar_hit_hot.pion)
       self.out_set(n, out)
       self.outs_changed = true
@@ -554,7 +554,7 @@ fn Tree::beside_widened(self : Tree, at : Int, w : Double) -> Unit {
   }
   self.beside_widths.set(at, w)
   n.flex.style.set_width(.Pt(w))
-  n.flex.dirty = true
+  n.flex.set_dirty(true)
   // (laid out over the rest in what holds it, as the layout of all of it lays it out there: Tree::laid_over_alone)
   guard n.parent >= 0 else { return }
   let gen = self.laid_over_alone(at, n.parent)
@@ -585,7 +585,7 @@ fn Tree::besides_widened_now(self : Tree) -> Unit {
     }
     self.beside_widths.set(at, w)
     n.flex.style.set_width(.Pt(w))
-    n.flex.dirty = true
+    n.flex.set_dirty(true)
     let gen = self.laid_over_alone(at, n.parent)
     self.alone_laid.push((at, gen))
     self.sizes_due = true
@@ -994,7 +994,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     true
   }
   let stay = fn(hides : Bool) {
-    if while_seen && (n.input.beside_unplaced || !self_cap.leaving_at(at)) {
+    if while_seen && (n.input.bit(input_beside_unplaced) || !self_cap.leaving_at(at)) {
       return unseen()
     }
     match n.input.beside_last {

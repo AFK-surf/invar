@@ -22,6 +22,12 @@ let placing_grid : collections::Cell[Double] = collections::cell(0.0)
 
 let absolute_seen : collections::Cell[Bool] = collections::cell(false)
 
+///|
+/// Whether any node of the run has been said to be of an order other than 0 (Style::set_order): till then no holder reads
+/// what it holds for their orders as it lays them out (in_order). Never cleared: once said, every layout after reads
+/// them (one whose order goes back to 0 is put back by the sort itself, those of order 0 as they came).
+let order_said : collections::Cell[Bool] = collections::cell(false)
+
 let performing_now : collections::Cell[Bool] = collections::cell(false)
 
 let generation : collections::Cell[Int] = collections::cell(0)
@@ -166,6 +172,28 @@ let no_pre : Array[Double] = []
 // that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
 let no_cache : FixedArray[Double] = []
 
+///|
+/// What a node holds while it holds nothing (never written: Node::add and Node::children_mut give one its own first),
+/// so a leaf makes no array.
+let no_children : Array[Node] = []
+
+///|
+/// What a style says of what few say, when it says none of it (Style::more_mut gives one its own first).
+let no_style_more : StyleMore = StyleMore::new()
+
+///|
+/// A node's measure when it says none (Node::mp_mut gives one its own first).
+let no_node_measure : NodeMeasure = NodeMeasure::new()
+
+///|
+// Node's `bits`
+let node_dirty : Int64 = 1L
+let node_p_ok : Int64 = 2L
+let node_room : Int64 = 4L
+let node_holds_gone : Int64 = 8L
+// (dirty, cache_used 0, pre_gen -1)
+let node_bits_new : Int64 = 1L | (-1L << 32)
+
 // Where each length's kind sits in a Style's `dim_kinds`: two bits apiece (LEN_AUTO 0, LEN_PT 1, LEN_PCT 2,
 // LEN_WITHIN 3), the slot's number times two up from bit 0, the four sides of the margin, padding, border and inset
 // each four slots in a row.
@@ -207,15 +235,18 @@ let STYLE_STRUCTURAL : Int64 = 1L << 54
 let STYLE_BOX_SIZING : Int64 = 1L << 55
 let STYLE_NO_GAP : Int64 = 1L << 56
 let STYLE_NO_GAP_BEFORE : Int64 = 1L << 57
+let STYLE_FITS : Int64 = 1L << 58
+let STYLE_ONE_OF : Int64 = 1L << 59
+let STYLE_STRETCH_PAST_MAX : Int64 = 1L << 60
 let STYLE_GAP_FLAGS : Int64 = STYLE_NO_GAP | STYLE_NO_GAP_BEFORE
 
 // Two-bit dimensions from min-width through border-bottom, plus high bits of
 // width and height (clear iff Auto or Pt), plus STYLE_BOX_SIZING (clear iff BorderBox).
 let BOX_SIMPLE_MASK : Int64 =
-  ((1L << (2 * (DIM_BORDER_BOTTOM + 1))) - (1L << (2 * DIM_MIN_WIDTH))) |
-  (2L << (2 * DIM_WIDTH)) |
-  (2L << (2 * DIM_HEIGHT)) |
-  STYLE_BOX_SIZING
+((1L << (2 * (DIM_BORDER_BOTTOM + 1))) - (1L << (2 * DIM_MIN_WIDTH))) |
+(2L << (2 * DIM_WIDTH)) |
+(2L << (2 * DIM_HEIGHT)) |
+STYLE_BOX_SIZING
 let BOX_SIMPLE_DEFAULT : Int64 = DIM_KINDS_DEFAULT & BOX_SIMPLE_MASK
 let MARGIN_KIND_MASK : Int64 = 0xFFL << (2 * DIM_MARGIN_LEFT)
 let MARGIN_KIND_PT_ALL : Int64 = 0x55L << (2 * DIM_MARGIN_LEFT)

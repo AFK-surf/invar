@@ -33,6 +33,7 @@
 #include "mini_json.h"  // the menu the app gives (menu_setup)
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
+#include "data_root.h"
 #include "win_stack.h"
 
 #pragma comment(lib, "dwmapi.lib")
@@ -129,6 +130,175 @@ static const WCHAR *app_name(const WCHAR *title) {
 const wchar_t *mb_win_app_id(void) { return app_id(); }
 const wchar_t *mb_win_app_name(void) { return app_name(L""); }
 const wchar_t *mb_win_env(const wchar_t *name) { return app_env(name); }
+
+// ---- the folder the app's data is kept in (data_root.h) ----
+// One folder for all the host keeps (its logs, shaders, updates and updater state, notification icon, browsers'
+// partitions, and with MBUI_DATA_DIR its pages' WebView2 data), found once, by whichever thread asks first (the
+// renderer's warm start may, before the window's): so before any of them is written, as nothing is written before
+// life_logs but by what asks it first. MBUI_DATA_DIR where the program says a folder that can be used (data_said),
+// else as before. What was kept where it was before is never read, moved or deleted from there.
+
+// This program's path and its tag (data_root.h's mb_program_tag): "" where its path cannot be had.
+static WCHAR *program_path;
+static DWORD program_path_n;
+static WCHAR program_tag[9];
+static INIT_ONCE program_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK program_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
+  (void)once;
+  (void)arg;
+  (void)ctx_out;
+  // (its whole path, however long: the buffer doubled while the path fills it)
+  DWORD cap = MAX_PATH;
+  for (;;) {
+    WCHAR *p = (WCHAR *)malloc((size_t)cap * sizeof(WCHAR));
+    if (!p) return TRUE;
+    DWORD n = GetModuleFileNameW(NULL, p, cap);
+    if (n == 0) {
+      free(p);
+      return TRUE;
+    }
+    if (n < cap) {
+      program_path = p;
+      program_path_n = n;
+      mb_program_tag(p, n, program_tag);
+      return TRUE;
+    }
+    free(p);
+    if (cap >= 32768) return TRUE;
+    cap *= 2;
+  }
+}
+const wchar_t *mb_win_program_tag(void) {
+  InitOnceExecuteOnce(&program_once, program_find, NULL, NULL);
+  return program_tag;
+}
+
+// MBUI_DATA_DIR's folder where the program says one that can be used ("" none), what became of it (data_root.h's
+// MB_DATA_ROOT_*), and whether it lies in the program's own folder. Asks nothing of the shell (no shell32 loaded for
+// it: win_render.cpp's shaders ask it as the renderer warms up).
+static WCHAR data_said_dir[MB_DATA_ROOT_MOST + 1];
+static int data_said_why = MB_DATA_ROOT_NOT_SAID;
+static int data_said_inside;
+static INIT_ONCE data_said_once = INIT_ONCE_STATIC_INIT;
+
+// the folder `dir` made, with any of its parents not there (CreateDirectoryW's alone): 1 where it is a folder now
+static int data_make_dirs(const WCHAR *dir) {
+  WCHAR p[MB_DATA_ROOT_MOST + 1];
+  size_t n = wcslen(dir);
+  if (n > MB_DATA_ROOT_MOST) return 0;
+  memcpy(p, dir, (n + 1) * sizeof(WCHAR));
+  // each folder down to it in turn (a drive's root and a share's own refused: they are there or are not)
+  for (size_t i = 1; i <= n; i++) {
+    if (i < n && !mb_data_root_sep(p[i])) continue;
+    WCHAR c = p[i];
+    p[i] = 0;
+    CreateDirectoryW(p, NULL);
+    p[i] = c;
+  }
+  DWORD a = GetFileAttributesW(dir);
+  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL CALLBACK data_said_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
+  (void)once;
+  (void)arg;
+  (void)ctx_out;
+  const WCHAR *said = app_env(L"MBUI_DATA_DIR");
+  if (!said || !*said) return TRUE;
+  WCHAR x[MAX_PATH * 2];
+  DWORD n = ExpandEnvironmentStringsW(said, x, MAX_PATH * 2);
+  if (n > MAX_PATH * 2) {
+    data_said_why = MB_DATA_ROOT_TOO_LONG;
+    return TRUE;
+  }
+  data_said_why = mb_data_root_said(n ? x : said, n != 0, data_said_dir, MB_DATA_ROOT_MOST + 1);
+  if (data_said_why != MB_DATA_ROOT_USED) return TRUE;
+  if (!data_make_dirs(data_said_dir)) {
+    data_said_why = MB_DATA_ROOT_NOT_MADE;
+    data_said_dir[0] = 0;
+    return TRUE;
+  }
+  // (in the program's own folder, or the one it was installed in where it runs from an updater's slot in it: kept,
+  // and said on the log, as it goes as the program is uninstalled)
+  InitOnceExecuteOnce(&program_once, program_find, NULL, NULL);
+  if (program_path) {
+    WCHAR *dir = (WCHAR *)malloc(((size_t)program_path_n + 1) * sizeof(WCHAR) * 2);
+    if (dir) {
+      WCHAR *installed = dir + program_path_n + 1;
+      memcpy(dir, program_path, ((size_t)program_path_n + 1) * sizeof(WCHAR));
+      WCHAR *end = dir + program_path_n;
+      while (end > dir && !mb_data_root_sep(end[-1])) end--;
+      if (end > dir) end--;
+      *end = 0;
+      data_said_inside = mb_data_root_inside(data_said_dir, dir) ||
+                         (mb_install_root_of(dir, installed, (size_t)program_path_n + 1) &&
+                          mb_data_root_inside(data_said_dir, installed));
+      free(dir);
+    }
+  }
+  return TRUE;
+}
+static const WCHAR *data_said(void) {
+  InitOnceExecuteOnce(&data_said_once, data_said_find, NULL, NULL);
+  return data_said_dir;
+}
+const wchar_t *mb_win_data_said(void) { return data_said(); }
+
+// The folder the app's data is kept in ("" none): MBUI_DATA_DIR's, else %LOCALAPPDATA% asked of the shell
+// (SHGetKnownFolderPath) and <the app's id>, or invar-<this program's tag> for a program that is no app, as the host's
+// folders were made before it could be said. Two of them are not found here without MBUI_DATA_DIR, and stay as they
+// were: win_render.cpp's shaders (%LOCALAPPDATA% read of the environment, which keeps shell32 off the renderer's warm
+// start: measured, see there) and win_views.cpp's pages' WebView2 data (the temporary folder). Leave them so: without
+// MBUI_DATA_DIR nothing is where it was not before.
+static WCHAR data_root_dir[MAX_PATH * 2];
+static INIT_ONCE data_root_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK data_root_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
+  (void)once;
+  (void)arg;
+  (void)ctx_out;
+  const WCHAR *said = data_said();
+  if (*said) {
+    wcscpy(data_root_dir, said);
+    return TRUE;
+  }
+  const WCHAR *id = app_id();
+  const WCHAR *tag = *id ? L"" : mb_win_program_tag();
+  if (!*id && !*tag) return TRUE;
+  PWSTR local = NULL;
+  if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local)) && local)
+    mb_data_root_default(local, id, tag, data_root_dir, MAX_PATH * 2);
+  CoTaskMemFree(local);
+  return TRUE;
+}
+static const WCHAR *data_root(void) {
+  InitOnceExecuteOnce(&data_root_once, data_root_find, NULL, NULL);
+  return data_root_dir;
+}
+const wchar_t *mb_win_data_root(void) { return data_root(); }
+
+// What the log says of MBUI_DATA_DIR where it is not used as it was said, or lies in the program's own folder (NULL:
+// nothing to say), a sentence for each: never its path, which has the person's name in it.
+static const char *data_said_note(void) {
+  data_said();
+  switch (data_said_why) {
+    case MB_DATA_ROOT_NOT_EXPANDED:
+      return "data: MBUI_DATA_DIR not used (a %NAME% in it the environment has none of): the default folder instead";
+    case MB_DATA_ROOT_NOT_ABSOLUTE:
+      return "data: MBUI_DATA_DIR not used (not an absolute path): the default folder instead";
+    case MB_DATA_ROOT_NOT_PLAIN:
+      return "data: MBUI_DATA_DIR not used (a . or .. or a name ending in a dot or a space in it, a separator twice, "
+             "a colon past the drive's, or a \\\\.\\ or \\\\?\\ path): the default folder instead";
+    case MB_DATA_ROOT_TOO_LONG:
+      return "data: MBUI_DATA_DIR not used (longer than 160 characters): the default folder instead";
+    case MB_DATA_ROOT_NOT_MADE:
+      return "data: MBUI_DATA_DIR not used (its folder could not be made): the default folder instead";
+    default:
+      return data_said_inside
+                 ? "data: MBUI_DATA_DIR is in the program's own folder or the one it is installed in: uninstalling "
+                   "it deletes the app's data"
+                 : NULL;
+  }
+}
 
 // a window of the app's own (@hostapi.window_open): MBUI_WINDOW said by whoever started it, never the program's own
 static int window_run(void) {
@@ -567,14 +737,16 @@ static ULONGLONG put_away_at;  // GetTickCount64's as the window was closed (0: 
 static ULONGLONG asleep_at;    // as the PC went to sleep (0: awake)
 
 static int first_hidden_bare;  // a bare run's first hidden as it closed while another was open (put_away)
+static int win_brought_took;   // whether the last bring_back left the first window in front with the keys
 static void bring_back(void) {
+  win_brought_took = 0;
   if (!hwnd) return;
   if (put_away_at || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
     fprintf(stdout, "win: brought back\n");
     fflush(stdout);
   }
   ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(hwnd);
+  win_brought_took = win_take_foreground(hwnd);
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   tray_hidden = 0;
@@ -745,16 +917,22 @@ static void life_logs_tick(void) {
   }
 }
 
-// %LOCALAPPDATA%\<the app's id>\logs, for a program that is an app (a demo has none, and keeps nothing).
+// <the app's data folder>\logs (data_root: %LOCALAPPDATA%\<the app's id> unless MBUI_DATA_DIR says another), for a
+// program that is an app (a demo has none, and keeps nothing); what became of MBUI_DATA_DIR said first, in it too.
 static void life_logs(void) {
+  const char *note = data_said_note();
+  if (note) {
+    fprintf(stdout, "%s\n", note);
+    fflush(stdout);
+  }
   if (!*app_id()) return;
-  PWSTR local = NULL;
-  if (FAILED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local))) return;
+  const WCHAR *root = data_root();
+  if (!*root) return;
   WCHAR dir[MAX_PATH * 2];
-  _snwprintf(dir, MAX_PATH * 2, L"%ls\\%ls\\logs", local, app_id());
+  _snwprintf(dir, MAX_PATH * 2, L"%ls\\logs", root);
   dir[MAX_PATH * 2 - 1] = 0;
-  CoTaskMemFree(local);
   logs_begin(dir, life_logs_tick, life_perf_written);
+  if (note) logs_line(LOGS_LOG, note, strlen(note));
 }
 
 static int life_started;
@@ -1194,6 +1372,9 @@ static void tray_chose(int i) {
 
 // what the icon says: clicked (or chosen by the keyboard), the window back; its menu asked for, the app's
 static void tray_said(WPARAM wp, LPARAM lp) {
+  // (the icon chosen by the user: what it brings up may take the foreground for a moment, as a hotkey's, win_fg_take.h;
+  // whether the shell handed the right or not, the plain try first)
+  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_at = mb_now_ms();
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
@@ -1420,6 +1601,8 @@ static int win_hotkey_next_id = 0x4D00;
 static SRWLOCK win_dt_lock = SRWLOCK_INIT;
 static mb_dt_slot win_dt_slots[MB_WIN_HOTKEY_MAX];
 static mb_dt_win_tracker win_dt_tr;
+static HWND hk_hwnd;      // the app's hotkeys' window (hk_window)
+static DWORD win_loop_tid;  // the thread whose loop runs the app (mb_host_run, mb_embed_start): 0 till it starts
 static HWND win_dt_hwnd;
 static HANDLE win_dt_thread;
 static DWORD win_dt_thread_id;
@@ -1542,7 +1725,7 @@ static int win_dt_hooks_ensure(void) {
   if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   if (win_dt_thread) {
     AcquireSRWLockExclusive(&win_dt_lock);
-    win_dt_hwnd = hwnd;
+    win_dt_hwnd = hk_hwnd;
     ReleaseSRWLockExclusive(&win_dt_lock);
     return 1;
   }
@@ -1550,7 +1733,7 @@ static int win_dt_hooks_ensure(void) {
   if (!win_dt_ready_evt) return 0;
   win_dt_init_ok = 0;
   AcquireSRWLockExclusive(&win_dt_lock);
-  win_dt_hwnd = hwnd;
+  win_dt_hwnd = hk_hwnd;
   ReleaseSRWLockExclusive(&win_dt_lock);
   win_dt_thread = CreateThread(NULL, 0, win_dt_thread_proc, NULL, 0, &win_dt_thread_id);
   if (!win_dt_thread) {
@@ -1567,7 +1750,7 @@ static int win_dt_hooks_ensure(void) {
 static void hotkeys_clear_all(void) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used) {
-      if (hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hk_hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hk_hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
     }
@@ -1578,6 +1761,8 @@ static void hotkeys_clear_all(void) {
 static void hotkey_fired(int num_id) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].num_id == num_id && win_hotkeys[i].id) {
+      // (the user's own hotkey, either kind: what it brings up may take the foreground for a moment, win_fg_take.h)
+      win_intent_at = mb_now_ms();
       WCHAR w[256];
       int n = MultiByteToWideChar(CP_UTF8, 0, win_hotkeys[i].id, -1, w, 256);
       if (n <= 1) return;
@@ -1591,6 +1776,44 @@ static void hotkey_fired(int num_id) {
   }
 }
 
+// The window the hotkeys are the app's by (RegisterHotKey's, and the double-tap hook's WM_MB_DT_FIRE): a message-only
+// window of the thread that sets them, the one whose loop runs the app (ui::run builds its first tree there, before
+// the first window is made). The app's, not a window's: made as the first hotkey is set, before or after the first
+// window, kept for the run. Its messages come through every loop of the thread, a window being moved or sized too
+// (DispatchMessage of the system's own loops), never a thread message such a loop would drop. (hk_hwnd: above)
+static LRESULT CALLBACK hk_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_HOTKEY || msg == WM_MB_DT_FIRE) {
+    hotkey_fired((int)wp);
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+static void hotkeys_clear_all(void);
+// 0 where called on a thread whose messages nobody pumps, as far as can be told: once the app's loop has started, any
+// thread but its; once the window is made, any thread but its maker's (the hotkey would be registered and never come).
+// Before both, which thread will run the loop is not known yet: "on the app's thread" is the caller's to keep.
+static int hk_window(void) {
+  DWORD me = GetCurrentThreadId();
+  if (win_loop_tid && me != win_loop_tid) return 0;
+  if (hk_hwnd) return GetWindowThreadProcessId(hk_hwnd, NULL) == me;
+  WNDCLASSEXW wc;
+  memset(&wc, 0, sizeof wc);
+  wc.cbSize = sizeof wc;
+  wc.lpfnWndProc = hk_wndproc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"InvarHotkeys";
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
+  hk_hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+  if (!hk_hwnd) return 0;
+  // (an app's own run: cleared at exit as at its quit, win_quit_clean. Not in a DLL embedded in another program:
+  // there the CRT runs atexit under the loader lock, and win_dt_hooks_stop would wait out its 500 ms for a hook
+  // thread that needs that lock to end. There, as before this window, nothing of the host's clears them (an
+  // embedded run has no quit of its own, mb_win_quit_run): the app's hotkey_clear does, or the end of the process,
+  // which takes the hotkeys, this window and the hook thread with it)
+  if (!win_is_embedded_dll()) atexit(hotkeys_clear_all);
+  return 1;
+}
+
 static char *mb_win_utf8_from_mbt(moonbit_string_t s) {
   int n = Moonbit_array_length(s);
   int u = WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)s, n, NULL, 0, NULL, NULL);
@@ -1602,7 +1825,8 @@ static char *mb_win_utf8_from_mbt(moonbit_string_t s) {
 }
 
 int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
-  if (!hwnd) return 0;
+  // (any time on the app's thread, its first window made or not: hk_window)
+  if (!hk_window()) return 0;
   char *id_c = mb_win_utf8_from_mbt(id_s);
   char *accel_c = mb_win_utf8_from_mbt(accel_s);
   if (!id_c || !accel_c || !*id_c || !*accel_c) {
@@ -1637,7 +1861,7 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
       return 0;
     }
     if (existing >= 0) {
-      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hk_hwnd, win_hotkeys[slot].num_id);
       free(win_hotkeys[slot].id);
       memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
     }
@@ -1671,13 +1895,13 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
   }
   int num_id = win_hotkey_next_id++;
   if (win_hotkey_next_id >= 0xBFFF) win_hotkey_next_id = 0x4D00;
-  if (!RegisterHotKey(hwnd, num_id, mods, (UINT)vk)) {
+  if (!RegisterHotKey(hk_hwnd, num_id, mods, (UINT)vk)) {
     free(id_c);
     return 0;
   }
   int was_dt = (existing >= 0 && win_hotkeys[slot].is_double_tap);
   if (existing >= 0) {
-    if (!was_dt) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+    if (!was_dt) UnregisterHotKey(hk_hwnd, win_hotkeys[slot].num_id);
     free(win_hotkeys[slot].id);
     memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
   }
@@ -1705,7 +1929,7 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].id && strcmp(win_hotkeys[i].id, id_c) == 0) {
       was_dt = win_hotkeys[i].is_double_tap;
-      if (hwnd && !was_dt) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hk_hwnd && !was_dt) UnregisterHotKey(hk_hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
       if (was_dt) {
@@ -1730,7 +1954,6 @@ static void life_start(const WCHAR *title) {
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   tray_put();
   atexit(tray_gone);
-  atexit(hotkeys_clear_all);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
   network_look();
@@ -1780,11 +2003,6 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       return 1;
     case WM_MB_TRAY:
       tray_said(wp, lp);
-      *r = 0;
-      return 1;
-    case WM_HOTKEY:
-    case WM_MB_DT_FIRE:
-      hotkey_fired((int)wp);
       *r = 0;
       return 1;
     case WM_MB_NETWORK:

@@ -5,6 +5,13 @@
 #   bash scripts/test-invar-cli.sh                              # full suite
 #   bash scripts/test-invar-cli.sh --only-ws-test-json <path>   # only validate a saved `invar test --json`
 #   bash scripts/test-invar-cli.sh --only-macos-native          # only macOS-native CLI tests (scaffolds equal their templates + Metal invar shot)
+#   bash scripts/test-invar-cli.sh --only-web                   # only the wasm32 steps (7, 8, 8b, 8c)
+#   bash scripts/test-invar-cli.sh --skip-web                   # every step but the wasm32 ones
+#   bash scripts/test-invar-cli.sh [mode] --plan                # print the steps that mode runs, run nothing
+#
+# --only-web and --skip-web split the suite by what it builds, for CI jobs that each own one side;
+# scripts/ci-check-placement.py reads --plan for every invocation in the workflows and fails unless
+# each wasm32 step runs in exactly one job.
 #
 # INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 skips the workspace `invar test --json` validation in step 5b so a
 # caller can run the suite alongside its own workspace test run and validate that run's JSON afterwards
@@ -76,6 +83,9 @@ print('OK: workspace test (%d packages, %d passed, %d ms)' % (len(d['packages'])
 }
 
 ONLY_MACOS_NATIVE=0
+# all | web (steps 7, 8, 8b, 8c: the ones that build wasm32) | rest (every other step)
+CLI_PART=all
+PLAN=0
 if [ "${1:-}" = "--only-ws-test-json" ]; then
   if [ "$#" -ne 2 ] || [ ! -f "$2" ]; then
     echo "usage: $0 --only-ws-test-json <existing ws_test.json>" >&2
@@ -83,15 +93,35 @@ if [ "${1:-}" = "--only-ws-test-json" ]; then
   fi
   check_ws_test_json "$(cat -- "$2")"
   exit 0
-elif [ "${1:-}" = "--only-macos-native" ]; then
-  if [ "$#" -ne 1 ]; then
-    echo "usage: $0 --only-macos-native" >&2
-    exit 2
-  fi
-  ONLY_MACOS_NATIVE=1
-elif [ "$#" -ne 0 ]; then
-  echo "usage: $0 [--only-ws-test-json <path> | --only-macos-native]" >&2
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --only-macos-native) ONLY_MACOS_NATIVE=1 ;;
+    --only-web) [ "$CLI_PART" = all ] || { echo "$0: --only-web and --skip-web exclude each other" >&2; exit 2; }; CLI_PART=web ;;
+    --skip-web) [ "$CLI_PART" = all ] || { echo "$0: --only-web and --skip-web exclude each other" >&2; exit 2; }; CLI_PART=rest ;;
+    --plan) PLAN=1 ;;
+    *)
+      echo "usage: $0 [--only-ws-test-json <path> | --only-macos-native | --only-web | --skip-web] [--plan]" >&2
+      exit 2
+      ;;
+  esac
+done
+if [ "$ONLY_MACOS_NATIVE" -eq 1 ] && [ "$CLI_PART" != all ]; then
+  echo "$0: --only-macos-native takes neither --only-web nor --skip-web" >&2
   exit 2
+fi
+# Whether this run takes the web part (steps 7-8c) or the rest: the one switch the groups below are gated on,
+# and what --plan reports.
+cli_runs() {
+  [ "$ONLY_MACOS_NATIVE" -eq 0 ] && { [ "$CLI_PART" = all ] || [ "$CLI_PART" = "$1" ]; }
+}
+if [ "$PLAN" -eq 1 ]; then
+  STEPS=()
+  if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then STEPS+=(6-macos 11); fi
+  if cli_runs rest; then STEPS+=(1 2 3 4 5 5b 6 9 10 11 12 13); fi
+  if cli_runs web; then STEPS+=(7 8 8b 8c); fi
+  echo "${STEPS[*]}"
+  exit 0
 fi
 
 if [ -n "${INVAR_CLI_TEST_TMP_DIR:-}" ]; then
@@ -341,6 +371,8 @@ fi
 #   9,10,12: diff + install.sh + compare
 #   11:   invar shot (--list, unknown preset, ios27-parity-light, prebuilt-bin)
 #   13:   invar docs (topics/symbols/search) + invar shot --all against a mock shot binary (no GPU, no pionc)
+PID_STEP1_5B=""; PID_STEP6=""; PID_STEP7_8B=""; PID_STEP8C=""; PID_STEP11=""; PID_STEP13=""; PID_STEP9_10_12=""
+if cli_runs rest; then
 (
 set -euo pipefail
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step1-5b ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
@@ -847,7 +879,10 @@ cat "$TMP/log_step6_chk.txt" "$TMP/log_step6_tst.txt" "$TMP/log_step6_aud.txt" "
 exit "$S6_PAR_FAIL"
 ) > "$TMP/log_step6.txt" 2>&1 &
 PID_STEP6=$!
+fi
 
+# The web part: everything here builds wasm32 (--only-web runs it alone, --skip-web leaves it out).
+if cli_runs web; then
 (
 set -euo pipefail
 WEB_DIR="$TMP/my_web_app"
@@ -861,13 +896,15 @@ LG_WASM_OUT="$TMP/lg_web_step8.wasm"
   "$INVAR" new --template web-app --json "$WEB_DIR" >/dev/null
   WEB_BLD="$(nice -n 10 "$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
   assert_py "
-import json, os, sys
+import json, os, shutil, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'web-app build failed: {d}'
 assert d['raw_bytes'] > 0 and d['gzip_bytes'] > 0
 assert d['imports_missing'] == [], f'missing imports: {d}'
 if os.environ.get('INVAR_WEB_BROTLI') == '0':
-    assert d['brotli_bytes'] is None and d.get('brotli_skipped') == 'INVAR_WEB_BROTLI=0', f'brotli not skipped: {d}'
+    # (a runner without the brotli tool has nothing to skip: the build reports no size and no skip reason)
+    want_skip = 'INVAR_WEB_BROTLI=0' if shutil.which('brotli') else None
+    assert d['brotli_bytes'] is None and d.get('brotli_skipped') == want_skip, f'brotli not skipped: {d}'
 assert os.path.isfile(os.path.join(d['out_dir'], 'index.html'))
 for lf in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'LICENSES/Apache-2.0.txt', 'LICENSES/OFL-1.1.txt', 'LICENSES/Unicode-3.0.txt'):
     assert os.path.isfile(os.path.join(d['out_dir'], lf)), f'missing license file in web dist: {lf}'
@@ -1558,7 +1595,9 @@ print("OK: web build --opt (single wasm-opt, fallback, status) & optional esbuil
 PY
 ) > "$TMP/log_step8c.txt" 2>&1 &
 PID_STEP8C=$!
+fi
 
+if cli_runs rest; then
 (
 set -euo pipefail
 wait_native_cas
@@ -2130,20 +2169,23 @@ fi
 echo "OK: invar compare rejects empty --roi-file []"
 ) > "$TMP/log_step9_10_12.txt" 2>&1 &
 PID_STEP9_10_12=$!
+fi
 
 CLI_PAR_FAIL=0
-wait "$PID_STEP1_5B" || CLI_PAR_FAIL=1
-wait "$PID_STEP6" || CLI_PAR_FAIL=1
-wait "$PID_STEP7_8B" || CLI_PAR_FAIL=1
-wait "$PID_STEP8C" || CLI_PAR_FAIL=1
-wait "$PID_STEP9_10_12" || CLI_PAR_FAIL=1
-wait "$PID_STEP11" || CLI_PAR_FAIL=1
-wait "$PID_STEP13" || CLI_PAR_FAIL=1
+for pid in "$PID_STEP1_5B" "$PID_STEP6" "$PID_STEP7_8B" "$PID_STEP8C" "$PID_STEP9_10_12" "$PID_STEP11" "$PID_STEP13"; do
+  [ -z "$pid" ] || wait "$pid" || CLI_PAR_FAIL=1
+done
 
-cat "$TMP/log_step1_5b.txt" "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step8c.txt" "$TMP/log_step9_10_12.txt" "$TMP/log_step11.txt" "$TMP/log_step13.txt"
+for log in step1_5b step6 step7_8b step8c step9_10_12 step11 step13; do
+  [ ! -f "$TMP/log_$log.txt" ] || cat "$TMP/log_$log.txt"
+done
 if [ "$CLI_PAR_FAIL" -ne 0 ]; then
   echo "FAIL: one or more invar CLI E2E test groups failed" >&2
   exit 1
 fi
 
-echo "=== ALL 13 INVAR CLI E2E TESTS PASSED! ==="
+case "$CLI_PART" in
+  all) echo "=== ALL 13 INVAR CLI E2E TESTS PASSED! ===" ;;
+  web) echo "=== INVAR CLI E2E WEB STEPS (7, 8, 8b, 8c) PASSED! ===" ;;
+  rest) echo "=== INVAR CLI E2E STEPS BUT THE WEB ONES (7, 8, 8b, 8c) PASSED! ===" ;;
+esac

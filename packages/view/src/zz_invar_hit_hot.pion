@@ -15,7 +15,7 @@ import "signals"
 ///|
 /// How many of the marks Tree::pressless_own_at looks for besides `bones` node `n` carries of its own (0 to 3).
 fn Node::pressless_marks(self : Node) -> Int {
-  (if self.left_at >= 0.0 { 1 } else { 0 }) + (if self.inert { 1 } else { 0 }) + (if self.out { 1 } else { 0 })
+  (if self.left_at >= 0.0 { 1 } else { 0 }) + (if self.bit(node_inert) { 1 } else { 0 }) + (if self.bit(node_out) { 1 } else { 0 })
 }
 
 ///|
@@ -39,8 +39,8 @@ fn Tree::left_at_set(self : Tree, n : Node, v : Double) -> Unit {
 ///|
 /// Node `n`'s `inert` (said to take no press, View::presses), counted.
 fn Tree::inert_set(self : Tree, n : Node, v : Bool) -> Unit {
-  let was = n.inert
-  n.inert = v
+  let was = n.bit(node_inert)
+  n.set_bit(node_inert, v)
   if n.live && was != v {
     self.pressless_marks_add(if was { -1 } else { 1 })
   }
@@ -49,8 +49,8 @@ fn Tree::inert_set(self : Tree, n : Node, v : Bool) -> Unit {
 ///|
 /// Node `n`'s `out` (left out of its row, laid out nowhere), counted.
 fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
-  let was = n.out
-  n.out = v
+  let was = n.bit(node_out)
+  n.set_bit(node_out, v)
   if n.live && was != v {
     self.pressless_marks_add(if was { -1 } else { 1 })
   }
@@ -110,8 +110,8 @@ fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
 fn Node::hot_marks_reborn(self : Node) -> Unit {
   guard !self.live else { return }
   self.left_at = -1.0
-  self.inert = false
-  self.out = false
+  self.set_bit(node_inert, false)
+  self.set_bit(node_out, false)
   if self.input.owned { self.input.drawn_clear = Option::None }
 }
 

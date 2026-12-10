@@ -1,0 +1,189 @@
+import "flex"
+import "halt"
+import "signals"
+
+// Tree::on_way_at asked of every node of a column judging one frame (ui's sizes_steady.pion: each node of a column an
+// answer changed at once), each walk up the column looking along every row of siblings it passes: as many nodes as a
+// list's rows, times as many siblings, at every frame. Asked so of one tree at one moment within one column, each
+// node's answer is the one of what it walks up to, unless its own way, the column's edge or a sibling on its way
+// decides it first: worked out once a node, a row of siblings counted once (WaysAt). Its answer is Tree::on_way_at's,
+// to the step (a walk decided past its 256th step is none).
+
+///|
+/// Tree::on_way_at of one tree at moment `t` within node `within` (-1: none), each node's answer worked out once and
+/// kept: for one judge of one frame asking it of many nodes of a tree that does not change while it asks. Its answers
+/// are the tree's as it was, and what its ways read (a way carrying a node, a move it is drawn by, a flight), as each was
+/// first worked out: once any of that changes, they need not be Tree::on_way_at's; ask Tree::ways_at anew.
+pub struct WaysAt {
+  tree : Tree
+  t : Double
+  within : Int
+  // (each node's answer and in how many steps it was decided: 0 not yet; 1 none; 2 on a way)
+  known : Array[Int]
+  steps : Array[Int]
+  // (each node holding a row of siblings: how many of them are on their way or hold one (Tree::comes_end_flow), -1 not
+  // counted yet; and of each node, the holder whose row counted it so)
+  flowing : Array[Int]
+  counted_in : Array[Int]
+}
+
+///|
+/// Tree::on_way_at of this tree as it is now at `t` within `within`, for many nodes of it while it is so (WaysAt).
+pub fn Tree::ways_at(self : Tree, t : Double, within? : Int) -> WaysAt {
+  WaysAt::{
+    tree: self,
+    t,
+    within: within.unwrap_or(-1),
+    known: [],
+    steps: [],
+    flowing: [],
+    counted_in: [],
+  }
+}
+
+///|
+// kept across runs: off but where a test turns it on (ways_at_checked)
+let ways_checked : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// Each answer of WaysAt checked against Tree::on_way_at as it is given, a difference stopping the program: for tests.
+pub fn ways_at_checked(on : Bool) -> Unit {
+  ways_checked.v = on
+}
+
+///|
+/// Whether node `at` is on a way at the moment, as Tree::on_way_at says it within the column this was asked for.
+pub fn WaysAt::on_way(self : WaysAt, at : Int) -> Bool {
+  let tree = self.tree
+  let out = self.decide(at)
+  if ways_checked.v {
+    let by_walk = tree.on_way_at(at, self.t, within=self.within)
+    if by_walk != out {
+      halt::saying("WaysAt: node \{at} at \{self.t} within \{self.within}: \{out}, Tree::on_way_at \{by_walk}")
+    }
+  }
+  out
+}
+
+///|
+/// Node `at`'s answer: on a way where decided so within 256 steps (Tree::on_way_at's walk), none else.
+fn WaysAt::decide(self : WaysAt, at : Int) -> Bool {
+  let n = self.tree.nodes.length()
+  guard at >= 0 && at < n else { return false }
+  if self.known.length() < n {
+    for _ in self.known.length()..<n {
+      self.known.push(0)
+      self.steps.push(0)
+    }
+  }
+  // (up what holds it to the first whose answer is known or decided at it, then each below that one more step; a walk
+  // longer than the tree has nodes goes round in a ring of holders deciding nothing, as Tree::on_way_at's would till
+  // its 256th step: none, for each node of it)
+  let chain : Array[Int] = []
+  let mut q = at
+  let mut last = 0
+  let mut last_steps = 0
+  while true {
+    if q < 0 || q >= n {
+      last = 1
+      last_steps = 0
+      break
+    }
+    if self.known[q] != 0 {
+      last = self.known[q]
+      last_steps = self.steps[q]
+      break
+    }
+    match self.here(q) {
+      Some(on) => {
+        self.known[q] = if on { 2 } else { 1 }
+        self.steps[q] = 1
+        last = self.known[q]
+        last_steps = 1
+        break
+      }
+      Option::None => {
+        chain.push(q)
+        if chain.length() > n {
+          last = 1
+          last_steps = 0
+          break
+        }
+        q = self.next(q)
+      }
+    }
+  }
+  let mut i = chain.length() - 1
+  while i >= 0 {
+    let c = chain[i]
+    last_steps = last_steps + 1
+    self.known[c] = last
+    self.steps[c] = last_steps
+    i = i - 1
+  }
+  self.known[at] == 2 && self.steps[at] <= 256
+}
+
+///|
+/// What Tree::on_way_at's walk decides at node `q` itself: on a way (its own, or a sibling's in the row it flows in),
+/// none (the column's edge), or nothing yet (what holds it decides).
+fn WaysAt::here(self : WaysAt, q : Int) -> Option[Bool] {
+  let tree = self.tree
+  if tree.on_own_way(q, self.t) {
+    return Some(true)
+  }
+  if q == self.within {
+    return Some(false)
+  }
+  let nq = tree.nodes[q]
+  if !nq.slot && nq.flex.style.position == flex::PositionType::Absolute {
+    return Option::None
+  }
+  let p = nq.parent
+  if p >= 0 && p < tree.nodes.length() && tree.nodes[p].kids().length() > 1 && self.siblings_flowing(p, q) {
+    return Some(true)
+  }
+  Option::None
+}
+
+///|
+/// What Tree::on_way_at's walk goes on to after node `q`.
+fn WaysAt::next(self : WaysAt, q : Int) -> Int {
+  let tree = self.tree
+  let nq = tree.nodes[q]
+  if !nq.slot && nq.flex.style.position == flex::PositionType::Absolute {
+    tree.over_holder(q, self.within)
+  } else {
+    nq.parent
+  }
+}
+
+///|
+/// Whether a node other than `q` of `p`'s row is on its way or holds one at the moment (Tree::comes_end_flow): `p`'s
+/// row counted once, `q` taken out where it was counted in it.
+fn WaysAt::siblings_flowing(self : WaysAt, p : Int, q : Int) -> Bool {
+  let tree = self.tree
+  let n = tree.nodes.length()
+  if self.flowing.length() < n {
+    for _ in self.flowing.length()..<n {
+      self.flowing.push(-1)
+      self.counted_in.push(-1)
+    }
+  }
+  if self.flowing[p] < 0 {
+    let aux = tree.comes_flow_prepare_aux()
+    let ep = aux.comes_flow_epoch
+    let mut count = 0
+    for k in tree.nodes[p].kids() {
+      if k >= 0 && k < n {
+        if tree.comes_end_flow_cached(aux, ep, k) > self.t {
+          count = count + 1
+          self.counted_in[k] = p
+        }
+      }
+    }
+    self.flowing[p] = count
+  }
+  let own = if q >= 0 && q < n && self.counted_in[q] == p { 1 } else { 0 }
+  self.flowing[p] - own > 0
+}

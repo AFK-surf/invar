@@ -55,6 +55,7 @@ const wchar_t *mb_win_env(const wchar_t *name) {
 }
 
 const wchar_t *mb_win_app_id(void) { return L""; }
+const wchar_t *mb_win_data_said(void) { return L""; }
 void *mb_image_srv(int id) { return id == 1 ? g_test_pic_srv : NULL; }
 uint64_t mb_image_generation(void) { return 0; }
 uint64_t mb_image_free_generation(void) { return 0; }

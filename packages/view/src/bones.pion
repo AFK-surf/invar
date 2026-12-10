@@ -99,12 +99,12 @@ fn Tree::bone_as_at(self : Tree, at : Int) -> Int {
   // (in one that is drawn whole, in its bones itself: one said whole out of them is drawn as ever, and holds it so)
   let mut i = self.nodes[at].parent
   while i >= 0 {
-    if self.nodes[i].input.bone_whole && self.bones_of_at(i) != 0L {
+    if self.nodes[i].input.bit(input_bone_whole) && self.bones_of_at(i) != 0L {
       return 2
     }
     i = self.nodes[i].parent
   }
-  if self.nodes[at].input.bone_whole {
+  if self.nodes[at].input.bit(input_bone_whole) {
     1
   } else {
     0

@@ -330,8 +330,8 @@ pub fn liquid_stepper_node(
           })
           // `ctrl_stepper_btn_w` (38pt) naturally meets the 36pt desktop width room with zero horizontal
           // negative margin, eliminating any center-line overlap between `-` and `+`. Only vertical hit
-          // room expands (`out_y = 4pt` around `inner_h = 28pt` -> 2pt outside the 32pt capsule).
-          let hit_h = dmax(inner_h, ctrl_hit_least)
+          // room expands (`out_y = 4pt` around `inner_h = 28pt` with a pointer, 8pt under a finger).
+          let hit_h = dmax(inner_h, ctrl_hit_least())
           let out_y = (hit_h - inner_h) / 2.0
           b
           .width(view::Live::Is(Some(ctrl_stepper_btn_w)))
@@ -478,14 +478,15 @@ pub fn liquid_chip_node(
         c.reacts(at_start=false, selected, fn(on : Bool) -> Unit {
           sel_way.go(c, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
         })
-        // The press target is `ctrl_hit_least` tall (36pt desktop room) and lays out at the chip's own height
-        // (`30pt`, `3pt` vertical margin each way); the capsule is the face inside it.
-        let hit_out = (ctrl_hit_least - ctrl_chip_h) / 2.0
+        // The press target is `ctrl_hit_least()` tall (36pt with a pointer, 44pt under a finger) and lays out at the
+        // chip's own height (negative vertical margins); the capsule is the face inside it.
+        let hit_h = ctrl_hit_least()
+        let hit_out = (hit_h - ctrl_chip_h) / 2.0
         c
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .min_width(view::Live::Is(Some(ctrl_hit_least)))
-        .height(view::Live::Is(Some(ctrl_hit_least)))
+        .min_width(view::Live::Is(Some(ctrl_chip_min_w)))
+        .height(view::Live::Is(Some(hit_h)))
         .margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
         .shrink(view::Live::Is(0.0))
         .scale(view::Live::By(fn() {
@@ -499,7 +500,7 @@ pub fn liquid_chip_node(
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
-          .min_width(view::Live::Is(Some(ctrl_hit_least)))
+          .min_width(view::Live::Is(Some(ctrl_chip_min_w)))
           .height(view::Live::Is(Some(ctrl_chip_h)))
           .shrink(view::Live::Is(0.0))
           .padding(view::Live::Is((ctrl_chip_px, 0.0, ctrl_chip_px, 0.0)))
@@ -550,7 +551,8 @@ pub fn liquid_chip_node(
     }
     Some(rm) => {
       let inner_r = ctrl_chip_r - ctrl_chip_pad_rm
-      let rm_hit_out_y = (ctrl_hit_least - ctrl_chip_rm_size) / 2.0
+      let rm_hit_h = ctrl_hit_least()
+      let rm_hit_out_y = (rm_hit_h - ctrl_chip_rm_size) / 2.0
       parent.box(loc=loc, fn(cap : view::View) -> Unit {
         let sel_way = motion::NodeWay::new(if signals::untracked(selected) { 1.0 } else { 0.0 })
         cap.reacts(at_start=false, selected, fn(on : Bool) -> Unit {
@@ -582,8 +584,8 @@ pub fn liquid_chip_node(
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
-          .min_width(view::Live::Is(Some(ctrl_hit_least)))
-          .height(view::Live::Is(Some(ctrl_hit_least)))
+          .min_width(view::Live::Is(Some(ctrl_chip_min_w)))
+          .height(view::Live::Is(Some(rm_hit_h)))
           .margin(view::Live::Is((0.0, -rm_hit_out_y, 0.0, -rm_hit_out_y)))
           .shrink(view::Live::Is(0.0))
           let _ = m.box(fn(face : view::View) -> Unit {
@@ -628,12 +630,12 @@ pub fn liquid_chip_node(
         let _ = headless::button(loc=loc, cap, remove_label, fn(_e) -> Unit { rm() }, disabled=disabled, fn(rb : view::View, btn : headless::Button) -> Unit {
           let hover_t = motion::hover_fade(rb, fn() { !btn.disabled() && btn.hovered() })
           let press_t = motion::hover_fade(rb, fn() { !btn.disabled() && btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-          // 36x36 hit target with 0pt left overhang (zero overlap with main label) and 6pt right overhang
-          // past the capsule edge so adjacent chips spaced >= 8pt apart never collide.
+          // 36pt wide hit target (`ctrl_hit_least()` tall) with 0pt left overhang (zero overlap with main label) and
+          // 6pt right overhang past the capsule edge so adjacent chips spaced >= 8pt apart never collide.
           rb
           .row(view::Live::Is(true))
-          .width(view::Live::Is(Some(ctrl_hit_least)))
-          .height(view::Live::Is(Some(ctrl_hit_least)))
+          .width(view::Live::Is(Some(ctrl_chip_min_w)))
+          .height(view::Live::Is(Some(rm_hit_h)))
           .margin(view::Live::Is((0.0, -rm_hit_out_y, -10.0, -rm_hit_out_y)))
           .padding(view::Live::Is((4.0, 0.0, 0.0, 0.0)))
           .shrink(view::Live::Is(0.0))

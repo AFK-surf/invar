@@ -323,7 +323,7 @@ pub fn liquid_slider_node(
     fn(s : view::View, sl : headless::Slider) -> Unit {
       dd.attach(s)
       dd.use_jelly()
-      let hit_h = dmax(thumb_h_px, 36.0)
+      let hit_h = dmax(thumb_h_px, ctrl_slider_frame_h)
       let hit_out = (hit_h - thumb_h_px) / 2.0
       s
       .height(view::Live::Is(Some(hit_h)))

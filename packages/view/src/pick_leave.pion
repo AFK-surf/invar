@@ -48,7 +48,7 @@ fn leave_held_progress(p : View, at : Double) -> Double {
   guard p.live() is Some(m) else { return 1.0 }
   // (in a block of a page's list said `flips`: by how far the way that change set out has gone, where its block is
   // drawn: to that way's end alone, never set out again by a later change's)
-  if !m.coming {
+  if !m.bit(node_coming) {
     return match p.tree.flip_gone_of(p.at) {
       Some(gone) => gone(p, at)
       Option::None => 1.0
@@ -97,7 +97,7 @@ fn leave_held_progress(p : View, at : Double) -> Double {
 /// on its way, Tree::come_group_settle; one turned back) draws on from where it was. Measured nowhere yet, by how far
 /// its way has gone (leave_held_progress), `going` from all of it.
 fn show_held_share(v : View, going : Bool, at : Double) -> Double {
-  if v.live() is Some(m) && m.coming {
+  if v.live() is Some(m) && m.bit(node_coming) {
     let st = m.flex.style
     let whole = st.come_whole()
     let ends = st.come_ends()
@@ -134,7 +134,7 @@ fn Tree::pick_held(self : Tree, p : View) -> Bool {
 /// as a key on its way is: as big as how far that way has gone, about its start and top, none at half or less, never
 /// cut (the file's head). Its alpha and scale are this way's while it goes (at rest whole again).
 fn held_on_way(v : View, going : Bool) -> Unit {
-  guard v.live() is Some(n) && n.coming else { return }
+  guard v.live() is Some(n) && n.bit(node_coming) else { return }
   let tree = v.tree
   let at = tree.cause_now()
   n.motion_mut().come_uncut = true
@@ -312,7 +312,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           }
           leaving_faders.clear()
           gone_by.v = -1.0 / 0.0
-          if p.live() is Some(m) && m.coming {
+          if p.live() is Some(m) && m.bit(node_coming) {
             (m.motion.come_off)()
             // (its way over now, not at the end it had: come_done waits for that end otherwise)
             m.flex.style.come_mut().come_ends = tree.cause_now()
@@ -444,7 +444,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         let rests_nowhere = fn(ends : Double) {
           guard now.none else { return }
           p.at_moment(ends, fn() {
-            guard changes.v == change && p.live() is Some(n) && !n.coming else { return }
+            guard changes.v == change && p.live() is Some(n) && !n.bit(node_coming) else { return }
             n.flex.style.display = flex::Display::DisplayNone
             tree.layout_marked_at(p.at)
           })
@@ -471,7 +471,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         if way {
           signals::after_flush(fn() {
             tree.pick_waits.remove(p.at)
-            guard p.live() is Some(m) && m.coming && now.fader.alive() else { return }
+            guard p.live() is Some(m) && m.bit(node_coming) && now.fader.alive() else { return }
             let st = m.flex.style
             guard st.come_at() == at else { return }
             tree.measured_now()
@@ -497,14 +497,14 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
               p.at_moment(waits, fn() {
                 guard changes.v == change &&
                 p.live() is Some(n) &&
-                n.coming &&
+                n.bit(node_coming) &&
                 n.flex.style.come_at() == held_at else {
                   return
                 }
                 slot.comes(p, tree.along_now(p.at, waits), to, stays=now.none)
                 // (its end, its group's where it is in one: known once the change is made)
                 signals::after_flush(fn() {
-                  if p.live() is Some(n) && n.coming {
+                  if p.live() is Some(n) && n.bit(node_coming) {
                     rests_nowhere(dmax(n.flex.style.come_ends(), waits))
                   }
                 })
