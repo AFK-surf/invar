@@ -899,6 +899,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (!paused && !imageUploads.isEmpty()) scheduleImageUploadNextVsync();
             return;
         }
+        // (right after the swap, the context current: a frame timed by stage has its swap stage ended, gles_render.h)
+        Native.gpuStagesSwapped();
         long s1 = System.nanoTime();
         long cpu1 = android.os.Debug.threadCpuTimeNanos();
         // Attribute frames overwritten during eglSwapBuffers() to this swap rather than spilling them onto the next frame.

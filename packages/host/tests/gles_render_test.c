@@ -120,8 +120,16 @@ static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data
   epoxy_glBufferData(target, size, data, usage);
 }
 
+// (each glBindFramebuffer as it was called, target and framebuffer, while bind_log_on: gpu_stages)
+static int bind_log_on, bind_log_n;
+static unsigned bind_log[8192][2];
 static void checked_bind_fb(GLenum target, GLuint fb) {
   fb_binds++;
+  if (bind_log_on && bind_log_n < 8192) {
+    bind_log[bind_log_n][0] = target;
+    bind_log[bind_log_n][1] = fb;
+    bind_log_n++;
+  }
   if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) {
     if (fb != current_draw_fb) pass_open(fb);
     if (tracked_target_fb && current_draw_fb == tracked_target_fb && fb != tracked_target_fb) {
@@ -427,8 +435,31 @@ static void checked_use_program(GLuint p) {
 #ifndef MB_GLASS_CACHE_MAX_BYTES
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)4 * 1024 * 1024)
 #endif
+// (the CPU's time counting the pixels of a frame timed by stage, said: gpu_stages)
+#define MB_GS_COVER_TIMED 1
 #include "gles_render.h"
 #include "frame_mail.h"
+
+static void *test_gs_proc(const char *name) { return (void *)eglGetProcAddress(name); }
+// (a driver whose timer has no bits: glGetQueryivEXT says 0)
+static void test_gs_no_bits(GLenum target, GLenum pname, GLint *v) {
+  (void)target, (void)pname;
+  *v = 0;
+}
+static void *test_gs_proc_no_bits(const char *name) {
+  if (!strcmp(name, "glGetQueryivEXT")) return (void *)test_gs_no_bits;
+  return (void *)eglGetProcAddress(name);
+}
+// (the GPU's answers, said by the test: which queries are done, each 1 ms)
+static GLuint test_gs_done_q;
+static void test_gs_avail(GLuint q, GLenum pname, GLuint *v) {
+  (void)pname;
+  *v = q == test_gs_done_q;
+}
+static void test_gs_result(GLuint q, GLenum pname, GLuint64 *v) {
+  (void)q, (void)pname;
+  *v = 1000000;
+}
 
 static int chain_on_lv0(void) {
   return blur_chain && blur_chain->n > 0 && lv[0].fb && current_draw_fb == lv[0].fb;
@@ -5521,6 +5552,280 @@ int main(void) {
   // clear); `frames_hash` hashes each target's frames, so two builds compare to the byte. Locked: framebuffer 0 never
   // checked for completeness frame after frame (the surface's own: told as it is made or resized), the canvas shown
   // onto it without loading it, every capture into lv[0] and every dark glass's peak row begun without a load.
+  // gpu_stages (gl_gpu_stages_*): timing a frame's GPU work by stage changes nothing it draws nor any framebuffer bound
+  // (the same glBindFramebuffer calls, in the same order, timed or not: no pass split for it), each stage what its
+  // framebuffer is, a bounded number of GL calls a frame; a frame needing more queries than it has is not timed.
+  {
+    int f0 = failed;
+    int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    const int PW = (int)CHAT_W, PH = (int)CHAT_H, FRAMES = 6;
+    GLuint own_tex = 0, own_fb = 0;
+    glGenTextures(1, &own_tex);
+    glBindTexture(GL_TEXTURE_2D, own_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, PW, PH);
+    glGenFramebuffers(1, &own_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
+    static float sc[CHAT_MAX * MB_INST];
+    size_t bytes = (size_t)PW * PH * 4;
+    unsigned char *px[2] = {malloc(bytes * FRAMES), malloc(bytes * FRAMES)};
+    static unsigned binds[2][8192][2];
+    int nbinds[2] = {0, 0};
+    long calls_per_timed = 0;
+    for (int timed = 0; timed < 2; timed++) {
+      offscreen = 0;
+      fb_w = PW;
+      fb_h = PH;
+      cur_w = CHAT_W;
+      cur_h = CHAT_H;
+      cur_scale = 1.0;
+      target_fb = own_fb;
+      glass_free();
+      gl_adaptive_reset();
+      mb_render_trim();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_gpu_stages_enable(timed ? 1 : 0, timed ? test_gs_proc : NULL);
+      double dropped[22];
+      gl_gpu_stages_take(dropped);
+      bind_log_n = 0;
+      bind_log_on = 1;
+      for (int fi = 0; fi < FRAMES; fi++) {
+        // (the chat scrolled with its spoiler's blur layer: every stage but other drawn into)
+        int n = chat_scene(sc, 12.0 * fi, 1, 1);
+        gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+        long c0 = gs.calls;
+        gl_present(sc, n, 0.0, 0.0, 0.0);
+        if (timed && fi == FRAMES - 1) calls_per_timed = gs.calls - c0;
+        glFinish();
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, own_fb);
+        glReadPixels(0, 0, PW, PH, GL_RGBA, GL_UNSIGNED_BYTE, px[timed] + bytes * fi);
+      }
+      bind_log_on = 0;
+      nbinds[timed] = bind_log_n;
+      memcpy(binds[timed], bind_log, sizeof bind_log[0] * (size_t)bind_log_n);
+    }
+    CHECK(gs.ok == 1);  // (llvmpipe has GL_EXT_disjoint_timer_query)
+    CHECK(memcmp(px[0], px[1], bytes * FRAMES) == 0);
+    CHECK(nbinds[0] == nbinds[1] && nbinds[0] > 0);
+    CHECK(nbinds[0] == nbinds[1] && memcmp(binds[0], binds[1], sizeof binds[0][0] * (size_t)nbinds[0]) == 0);
+    // (the results come frames later: one more frame takes them)
+    int n = chat_scene(sc, 0.0, 1, 1);
+    gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+    glFinish();
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    double st[22];
+    CHECK(gl_gpu_stages_take(st) == 1);
+    // (no host's swap said here: that stage unknown, not in the sum)
+    CHECK(st[2 + MB_GS_SWAP * 2] == -1.0 && st[3 + MB_GS_SWAP * 2] == -1.0);
+    double sum = 0.0;
+    for (int k = 0; k < MB_GS_SWAP; k++) sum += st[2 + k * 2];
+    printf("gles_render: gpu_stages frames=%.0f every=%.0f main=%.2f capture=%.2f blur=%.2f adaptive=%.2f layer=%.2f other=%.2f "
+           "total=%.2f ms, passes=%.0f (most %.0f), GL calls on the last timed frame=%ld\n",
+           st[0], st[1], st[2], st[4], st[6], st[8], st[10], st[12], st[16], st[18], st[19], calls_per_timed);
+    printf("gles_render: gpu_stages pixels of the surface's pass: glass %.3f Mpx, the rest %.3f Mpx a frame; their CPU "
+           "time %.1f us a frame timed\n", st[20] / st[0], st[21] / st[0], gs.cover_ns / 1e3 / (FRAMES + 1));
+    // (the pixels the surface's pass drew, summed: glass some, the rest more, each no more a frame than the surface's
+    // pixels a few times over)
+    CHECK(st[20] > 0.0 && st[21] > st[20] && st[20] / st[0] < (double)PW * PH / 1e6);
+    CHECK(st[21] / st[0] < 8.0 * PW * PH / 1e6);
+    CHECK(st[0] >= FRAMES - MB_GS_RING && st[1] == 1.0);
+    CHECK(st[2] > 0.0 && st[4] > 0.0 && st[6] > 0.0 && st[10] > 0.0);
+    CHECK(fabs(sum - st[16]) < 1e-6 && st[17] > 0.0);
+    CHECK(st[18] >= st[0] * 4 && st[19] >= 4 && st[19] <= MB_GS_QUERIES);
+    // (a begin and an end a pass switched to, an availability and a result read for each later: bounded)
+    CHECK(calls_per_timed > 0 && calls_per_timed <= 4 * st[19] + MB_GS_RING + 2);
+    // (taken: none since)
+    CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 0.0);
+    // a host that says the swap (Android's MBView.finishSwap): what follows the frame's drawing to it a stage of its
+    // own, in the sum; one never told swapped (a pause, a surface gone) ended as the next frame begins, not counted,
+    // no query begun while another is open (no GL error)
+    {
+      gl_gpu_stages_enable(1, test_gs_proc);
+      gl_gpu_stages_swap_said(1);
+      // (what earlier frames left to take, taken first)
+      glFinish();
+      gs_poll();
+      gl_gpu_stages_take(st);
+      while (glGetError() != GL_NO_ERROR) {
+      }
+      for (int fi = 0; fi < 3; fi++) {
+        int m = chat_scene(sc, 12.0 * fi, 1, 1);
+        gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+        gl_present(sc, m, 0.0, 0.0, 0.0);
+        CHECK(gs.swap_open);
+        gl_gpu_stages_swapped();
+        CHECK(!gs.swap_open);
+      }
+      glFinish();
+      gs_poll();
+      CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 3.0);
+      double with_swap = 0.0;
+      for (int k = 0; k < MB_GS_N; k++) with_swap += st[2 + k * 2];
+      CHECK(st[2 + MB_GS_SWAP * 2] >= 0.0 && fabs(with_swap - st[16]) < 1e-6);
+      CHECK(st[19] <= MB_GS_QUERIES - 1);  // (the passes: the swap's query not one)
+      // (the frame before never told swapped)
+      int m = chat_scene(sc, 0.0, 1, 1);
+      gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+      gl_present(sc, m, 0.0, 0.0, 0.0);
+      CHECK(gs.swap_open);
+      m = chat_scene(sc, 12.0, 1, 1);
+      gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+      gl_present(sc, m, 0.0, 0.0, 0.0);
+      gl_gpu_stages_swapped();
+      glFinish();
+      gs_poll();
+      CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 1.0);
+      CHECK(glGetError() == GL_NO_ERROR);
+      // (the context made anew with a swap's query open: let go of, never ended)
+      gl_present(sc, m, 0.0, 0.0, 0.0);
+      CHECK(gs.swap_open);
+      mb_gs_end_fn end_was = gs.end;
+      gs_lost();
+      CHECK(!gs.swap_open);
+      gl_gpu_stages_swapped();
+      // (this context is not really gone: the query it left open ended by hand, as a context made anew has none)
+      end_was(GL_TIME_ELAPSED_EXT);
+      CHECK(glGetError() == GL_NO_ERROR);
+      gl_gpu_stages_swap_said(0);
+      gl_gpu_stages_enable(1, test_gs_proc);
+      CHECK(gs_ready());
+    }
+    // a blur layer's composite counted as itself, never as what the instance buffer held past the frame before; what is
+    // drawn inside the layer in its stage (layer), not the surface's, its pixels none of the surface's
+    {
+      glFinish();
+      gs_poll();
+      gl_gpu_stages_take(st);
+      // (a frame before whose fifth instance, past the next frame's three, covers the whole surface)
+      float big[6 * MB_INST];
+      for (int k = 0; k < 6; k++) rect_at(big + k * MB_INST, 0, 0, CHAT_W, CHAT_H, 0, 0.2, 0.2, 0.2, 0, CHAT_W, CHAT_H);
+      gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+      gl_present(big, 6, 0.0, 0.0, 0.0);
+      glFinish();
+      gs_poll();
+      gl_gpu_stages_take(st);
+      double surface_px[2], layer_ms[2];
+      for (int child = 1; child >= 0; child--) {
+        float small[3 * MB_INST];
+        int k = 0;
+        rect_at(small + k++ * MB_INST, 10, 10, 20, 20, 14, 0, 0, 0, 0, CHAT_W, CHAT_H);
+        small[7] = 3.0f;
+        if (child) rect_at(small + k++ * MB_INST, 12, 12, 10, 10, 0, 0.9, 0.5, 0.1, 0, CHAT_W, CHAT_H);
+        rect_at(small + k++ * MB_INST, 10, 10, 20, 20, 15, 0, 0, 0, 0, CHAT_W, CHAT_H);
+        gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+        gl_present(small, k, 0.0, 0.0, 0.0);
+        glFinish();
+        gs_poll();
+        CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 1.0);
+        surface_px[child] = st[21] * 1e6;
+        layer_ms[child] = st[10];
+        CHECK(st[20] == 0.0);
+      }
+      printf("gles_render: gpu_stages a blur layer: layer %.3f ms, the surface's pixels %.0f (its child drawn in it) "
+             "%.0f (none)\n", layer_ms[1], surface_px[1], surface_px[0]);
+      // (the surface's pass: the layer's composite alone, its 20 x 20 and its blur's reach, the same with the child
+      // drawn inside the layer or not; never the frame before's whole surface)
+      CHECK(layer_ms[1] > 0.0 && layer_ms[0] > 0.0);
+      CHECK(surface_px[1] >= 400.0 && surface_px[1] <= 3000.0);
+      CHECK(fabs(surface_px[1] - surface_px[0]) < 0.5);
+    }
+    // the results taken oldest first: the ring full, only the oldest done, it is taken (and the others left)
+    {
+      glFinish();
+      gs_poll();
+      gl_gpu_stages_take(st);
+      mb_gs_getuiv_fn was_avail = gs.getuiv;
+      mb_gs_getui64v_fn was_result = gs.getui64v;
+      gs.getuiv = test_gs_avail;
+      gs.getui64v = test_gs_result;
+      gs.slot = 2;
+      for (int r = 0; r < MB_GS_RING; r++) {
+        gs.pending[r] = 1;
+        gs.n[r] = 1;
+        gs.stage[r][0] = MB_GS_MAIN;
+        gs.slot_g[r] = gs.slot_u[r] = 0.0;
+      }
+      test_gs_done_q = gs.q[2][0];
+      gs_poll();
+      CHECK(gs.pending[2] == 0 && gs.pending[3] == 1 && gs.pending[0] == 1 && gs.pending[1] == 1);
+      CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 1.0 && fabs(st[2] - 1.0) < 1e-9);
+      // (a slot of a frame not counted: freed once done, nothing taken of it)
+      gs.pending[3] = 2;
+      test_gs_done_q = gs.q[3][0];
+      gs_poll();
+      CHECK(gs.pending[3] == 0 && gl_gpu_stages_take(st) == 1 && st[0] == 0.0);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gs.getuiv = was_avail;
+      gs.getui64v = was_result;
+    }
+    // a driver whose timer has no bits: not timing, its reading unknown (never 0 ms)
+    {
+      gl_gpu_stages_enable(1, test_gs_proc_no_bits);
+      gs_lost();
+      gs_frame_begin();
+      CHECK(gs.ok == -1 && !gs.timing && gl_gpu_stages_take(st) == 0);
+      gl_gpu_stages_enable(1, test_gs_proc);
+      gs_lost();
+      CHECK(gs_ready());
+    }
+    // more passes than its queries: that frame not timed, drawn the same
+    {
+      int keep_every = gs.every;
+      unsigned char *a = malloc(bytes);
+      gl_gpu_stages_enable(1, test_gs_proc);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gs_frame_begin();
+      CHECK(gs.timing);
+      gs.n[gs.slot] = MB_GS_QUERIES;  // (as if every query were taken already)
+      for (int k = 0; k < 3; k++) gl_bind_fb(GL_FRAMEBUFFER, k == 1 ? lv[0].fb : own_fb);
+      CHECK(!gs.timing && gs.cur == -1);
+      gs_frame_end();
+      CHECK(!gs.pending[gs.slot]);
+      // (every query taken with none left for the swap: that frame not counted, its slot let be till the GPU is done
+      // with it, the next frame in a slot of its own)
+      gl_gpu_stages_swap_said(1);
+      memset(gs.pending, 0, sizeof gs.pending);
+      int was = gs.slot;
+      gs_frame_begin();
+      CHECK(gs.timing);
+      gs.n[gs.slot] = MB_GS_QUERIES;
+      gs_frame_end();
+      CHECK(!gs.swap_open && gs.pending[was] == 2 && gs.slot == (was + 1) % MB_GS_RING);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gl_gpu_stages_swap_said(0);
+      (void)keep_every;
+      free(a);
+    }
+    // one frame in `every` timed (Android's 16: two in 32), the rest not touched
+    {
+      gl_gpu_stages_enable(16, test_gs_proc);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gs.count = 0;
+      int timed = 0;
+      long c0 = gs.calls;
+      for (int k = 0; k < 32; k++) {
+        gs_frame_begin();
+        timed += gs.timing;
+        gs_frame_end();
+      }
+      CHECK(timed == 2 && gs.calls == c0);
+    }
+    CHECK(glGetError() == GL_NO_ERROR);
+    gl_gpu_stages_enable(0, NULL);
+    glass_free();
+    mb_render_trim();
+    glDeleteFramebuffers(1, &own_fb);
+    glDeleteTextures(1, &own_tex);
+    free(px[0]);
+    free(px[1]);
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
+    offscreen = save_off;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    if (failed == f0) printf("gles_render: gpu_stages ok\n");
+  }
+
   // GLES_CHAT_PROFILE=1: the long run (@3x, light and dark, 24 frames scrolled and 12 still).
   {
     int f0 = failed;

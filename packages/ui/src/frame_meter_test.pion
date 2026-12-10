@@ -500,6 +500,7 @@ fn fm_run_apple(shown : Bool) -> (Int, HangSummary, WindowDigest) {
       worst_miss_ms: if shown { 8.3 } else { 0.0 },
       top_hz: if shown { 120.0 } else { 0.0 },
       stages,
+      gpu: hostapi::GpuStages::unknown(),
     })
     fm_step(t, tick)
   }
