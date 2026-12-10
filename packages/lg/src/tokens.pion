@@ -247,10 +247,14 @@ pub let thumb_held_scale : Double = 1.60
 pub let slider_track_h : Double = 6.0
 pub let slider_thumb_w : Double = 38.0
 pub let slider_thumb_h : Double = 24.0
-/// Resting Slider thumb drop shadow (blur sigma, y offset, black alpha), matched to iOS 27 UISlider.
-pub let slider_thumb_shadow_blur : Double = 5.0
+/// Slider thumb drop shadow at rest and held (blur sigma, y offset, black alpha), fitted to iOS 27 UISlider.
+pub let slider_thumb_shadow_blur : Double = 5.2
 pub let slider_thumb_shadow_dy : Double = 1.0
-pub let slider_thumb_shadow_alpha : Double = 0.13
+pub let slider_thumb_shadow_alpha : Double = 0.14
+pub let slider_held_shadow_blur : Double = 2.0
+pub let slider_held_shadow_dy : Double = 10.0
+pub let slider_held_shadow_alpha : Double = 0.068
+pub let slider_held_shadow_alpha_dark : Double = 0.175
 pub let slider_thumb_held_scale : Double = 38.0 / 24.0
 
 /// LiquidBottomTabs: 60 high on phone, 4 in, its lens 52 high (30 - 4 = 26 concentric).

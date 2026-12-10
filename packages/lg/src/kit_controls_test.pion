@@ -1093,7 +1093,8 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     debug_assert(shadow_insts == 2, "drawlist must contain Regular bar shadow + lifted Tab lens grounding shadow (dark=\{dark}, got \{shadow_insts})")
     t_tab.dispose()
 
-    // 2. Pressed Toggle, Slider, Segmented, and liquid_lens_overlay_node emit 0 outer shadows.
+    // 2. Pressed Toggle, Segmented and liquid_lens_overlay_node emit 0 outer shadows; the pressed Slider casts only its
+    //    held-droplet shadow (iOS 27 UISlider), from the thumb node under its shadow-free droplet glass.
     let sw_on = signals::signal(true)
     let sw_dd = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
     let sl_v = signals::signal(50.0)
@@ -1124,8 +1125,8 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     sl_dd.press()
     seg_dd.press()
     t_ctrl.run_shown(springs_out)
-    // Every pressed droplet glass node (Roles 1..4) must carry shadow_none; only Segmented's
-    // resting Regular glass track may emit 1 outer shadow.
+    // Every pressed droplet glass node (Roles 1..4) must carry shadow_none; besides the Slider's held-droplet shadow,
+    // only Segmented's resting Regular glass track may emit 1 outer shadow.
     let mut droplets_seen = 0
     for d in t_ctrl.drawn() {
       match d.glass {
@@ -1146,6 +1147,13 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
       }
     }
     debug_assert(droplets_seen == 4, "expected 4 pressed droplet lenses (Switch/Slider/Segmented/overlay), got \{droplets_seen}")
+    let mut slider_held_shadows = 0
+    for d in t_ctrl.drawn() {
+      if d.shadow == (slider_held_shadow_blur, slider_held_shadow_dy, alpha(black, slider_held_alpha(dark))) {
+        slider_held_shadows += 1
+      }
+    }
+    debug_assert(slider_held_shadows == 1, "pressed Slider must cast exactly 1 held-droplet shadow (dark=\{dark}, got \{slider_held_shadows})")
     let sc_c = t_ctrl.scene()
     let mut ctrl_shadows = 0
     let mut kc = 0
@@ -1156,7 +1164,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
       }
       kc += 1
     }
-    debug_assert(ctrl_shadows == 1, "only Segmented Regular track should emit 1 outer shadow; all 4 pressed droplets emit 0 (dark=\{dark}, got \{ctrl_shadows})")
+    debug_assert(ctrl_shadows == 2, "only Segmented Regular track + Slider held droplet should emit outer shadows; Switch, Segmented and overlay droplets emit 0 (dark=\{dark}, got \{ctrl_shadows})")
     t_ctrl.dispose()
 
     // 3. liquid_collapsible_tabs_node pressed state: pressed Tab lens (slot 7 == -64.0) emits shadow_none
@@ -1230,86 +1238,106 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
   }
 }
 
-// Largest resting-thumb shadow alpha (0..255) the Slider draws: the only drawn shadow with the thumb's blur.
-fn slider_thumb_shadow_alpha_now(t : ui::Tester) -> Int {
-  let mut best = 0
+// The Slider thumb's drop shadow, if any: the only black shadow whose blur and offset lie on the rest -> held path.
+fn slider_thumb_shadow_now(t : ui::Tester) -> Option[(Double, Double, Int64)] {
+  let mut found : Option[(Double, Double, Int64)] = None
   for d in t.drawn() {
-    if (d.shadow.0 - slider_thumb_shadow_blur).abs() < 1.0e-9 && (d.shadow.1 - slider_thumb_shadow_dy).abs() < 1.0e-9 {
-      let a = (d.shadow.2 & 0xFFL).to_int()
-      if a > best {
-        best = a
-      }
+    let (b, dy, c) = d.shadow
+    if (c & 0xFFL) > 0L && (c >> 8) == 0L && b >= slider_held_shadow_blur - 1.0e-9 && b <= slider_thumb_shadow_blur + 1.0e-9 &&
+    dy >= slider_thumb_shadow_dy - 1.0e-9 && dy <= slider_held_shadow_dy + 1.0e-9 {
+      debug_assert(found is None, "slider must draw exactly 1 thumb shadow")
+      found = Some(d.shadow)
     }
   }
-  best
+  found
 }
 
-test "lg_slider_rest_shadow_separates_white_knob_on_white_card_and_fades_into_shadow_free_droplet" {
+// True when shadow colour `now` is no farther from `target`'s alpha than `last` was (one-way morph).
+fn alpha_toward(last : Int64, now : Int64, target : Int64) -> Bool {
+  let t = (target & 0xFFL).to_int()
+  ((now & 0xFFL).to_int() - t).abs() <= ((last & 0xFFL).to_int() - t).abs()
+}
+
+fn slider_shadow_tuple(blur : Double, dy : Double, a : Double) -> (Double, Double, Int64) {
+  (blur, dy, alpha(black, a))
+}
+
+test "lg_slider_thumb_shadow_rest_to_held_matches_ios_and_never_drops_out" {
   ui::set_glass_solid(None)
+  let rest = slider_shadow_tuple(slider_thumb_shadow_blur, slider_thumb_shadow_dy, slider_thumb_shadow_alpha)
+  let max_step_dy = (slider_held_shadow_dy - slider_thumb_shadow_dy) / 2.0
+  let max_step_blur = (slider_thumb_shadow_blur - slider_held_shadow_blur) / 2.0
   for dark in [false, true] {
+    let held = slider_shadow_tuple(slider_held_shadow_blur, slider_held_shadow_dy, slider_held_alpha(dark))
     let v = signals::signal(50.0)
     let t = lg_case(
       fn(p : view::View) -> Unit {
-        let _ = surface_section_node(p, fn(c : view::View) -> Unit {
-          let _ = c.box(fn(b : view::View) -> Unit {
-            b.width(view::Live::Is(Some(280.0)))
-            let _ = liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" })
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          c.box(fn(b : view::View) -> Unit {
+            b.width(280.0)
+            liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" })
           })
         })
       },
       dark=dark,
     )
     t.run_for(springs_out)
-    // 1. At rest the white knob carries exactly one soft drop shadow (iOS 27 UISlider), black, same in light and dark.
-    let full = (alpha(black, slider_thumb_shadow_alpha) & 0xFFL).to_int()
-    let mut rest_n = 0
+    // 1. Rest: the white knob has no stroke and exactly one soft shadow (iOS 27 UISlider), same in light and dark.
+    debug_assert(slider_thumb_shadow_now(t) == Some(rest), "resting slider thumb must draw the rest shadow (dark=\{dark})")
+    debug_assert(t.drawn_glass().length() == 0, "resting slider must emit 0 glass (dark=\{dark})")
     for d in t.drawn() {
-      if d.shadow == (slider_thumb_shadow_blur, slider_thumb_shadow_dy, alpha(black, slider_thumb_shadow_alpha)) {
-        rest_n += 1
+      if d.ground == white && (d.w - slider_thumb_w).abs() < 0.5 && (d.h - slider_thumb_h).abs() < 0.5 {
+        debug_assert(d.edge.0 == 0.0, "resting white slider knob must have no stroke (dark=\{dark})")
       }
     }
-    debug_assert(rest_n == 1, "resting slider thumb must draw 1 drop shadow (dark=\{dark}, got \{rest_n})")
-    debug_assert(t.drawn_glass().length() == 0, "resting slider must emit 0 glass (dark=\{dark})")
     assert_apple_ui(t, label="slider rest shadow (dark=\{dark})")
-    // 2. Press and hold: the shadow fades out frame by frame (no jump) and the held droplet is shadow-free.
+    // 2. Press and hold: the shadow morphs monotonically into the held droplet's shadow, present on every frame.
     let sr = require_drawn(t, "Brightness", view::Role::Slider)
     let cx = sr.x + sr.w / 2.0
     let cy = sr.y + sr.h / 2.0
     t.press_at(cx, cy)
-    let mut last = full
+    let mut last = rest
     let mut i = 0
     while i < 60 {
       t.run_for(a_frame)
-      let a = slider_thumb_shadow_alpha_now(t)
-      debug_assert(a <= last, "slider shadow must only fade while lifting (dark=\{dark}, frame \{i}: \{last} -> \{a})")
-      debug_assert(last - a <= full / 2, "slider shadow must fade over several frames, not jump (dark=\{dark}, frame \{i}: \{last} -> \{a})")
-      last = a
+      match slider_thumb_shadow_now(t) {
+        Some(s) => {
+          debug_assert(s.1 >= last.1 && s.0 <= last.0 && alpha_toward(last.2, s.2, held.2), "slider shadow must move one way while lifting (dark=\{dark}, frame \{i})")
+          debug_assert(s.1 - last.1 <= max_step_dy && last.0 - s.0 <= max_step_blur, "slider shadow must not jump while lifting (dark=\{dark}, frame \{i})")
+          last = s
+        }
+        None => debug_assert(false, "slider shadow must never drop out while lifting (dark=\{dark}, frame \{i})")
+      }
       i += 1
     }
-    debug_assert(last == 0, "held slider droplet must be shadow-free (dark=\{dark}, alpha \{last})")
+    debug_assert(last == held, "held slider droplet must cast the held shadow (dark=\{dark})")
     debug_assert(t.drawn_glass().length() == 1, "held slider must mount 1 lens glass (dark=\{dark})")
     for d in t.drawn() {
       match d.glass {
         Some(g) =>
         if g.droplet_role == 1 {
-          debug_assert((d.shadow.2 & 0xFFL) == 0L, "held slider droplet must emit shadow_none (dark=\{dark})")
+          debug_assert(d.shadow == shadow_none, "the droplet glass itself stays shadow-free; its parent casts the shadow (dark=\{dark})")
         }
         None => ()
       }
     }
-    // 3. Release: the shadow comes back without a jump and settles at its resting strength.
+    // 3. Release: back to the rest shadow the same way, never dropping out or jumping.
     t.release(cx, cy)
-    last = 0
     i = 0
     while i < 60 {
       t.run_for(a_frame)
-      let a = slider_thumb_shadow_alpha_now(t)
-      debug_assert(a - last <= full / 2, "slider shadow must return over several frames, not jump (dark=\{dark}, frame \{i}: \{last} -> \{a})")
-      last = a
+      match slider_thumb_shadow_now(t) {
+        Some(s) => {
+          debug_assert(s.1 <= last.1 && s.0 >= last.0 && alpha_toward(last.2, s.2, rest.2), "slider shadow must move one way while settling (dark=\{dark}, frame \{i})")
+          debug_assert(last.1 - s.1 <= max_step_dy && s.0 - last.0 <= max_step_blur, "slider shadow must not jump while settling (dark=\{dark}, frame \{i})")
+          last = s
+        }
+        None => debug_assert(false, "slider shadow must never drop out while settling (dark=\{dark}, frame \{i})")
+      }
       i += 1
     }
     t.run_for(springs_out)
-    debug_assert(slider_thumb_shadow_alpha_now(t) == full, "settled slider thumb must regain its resting shadow (dark=\{dark})")
+    debug_assert(slider_thumb_shadow_now(t) == Some(rest), "settled slider thumb must regain its rest shadow (dark=\{dark})")
     t.dispose()
   }
 }
