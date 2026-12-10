@@ -6816,6 +6816,288 @@ int main(void) {
     if (failed == f0) printf("gles_render: glass_overlay_damage_parity ok (%.0f ms)\n", now_ms() - t0);
   }
 
+  // 14) Rounded-viewport & sticky-transition MB_GROUP_HEAD pixel parity on GLES3 (llvmpipe):
+  //     (a) rounded viewport scrolling list, (b) dual nested rounded clips (outer viewport + inner rounded avatar/card),
+  //     (c) rigid sticky group -> same-frame flat fallback across the sticky boundary.
+  {
+    double t0 = now_ms();
+    int f0 = failed;
+    const double W = 200.0, H = 160.0, SC = 2.0;
+    const int PW = 400, PH = 320;
+    const size_t nbytes = (size_t)PW * (size_t)PH * 4;
+    GLuint own_tex = 0, own_fb = 0;
+    glGenTextures(1, &own_tex);
+    glBindTexture(GL_TEXTURE_2D, own_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PW, PH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &own_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+    int save_fb_w = fb_w, save_fb_h = fb_h, save_vhp = vhp, save_vy0 = vy0, save_off = offscreen;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    fb_w = PW; fb_h = PH; cur_w = W; cur_h = H; cur_scale = SC;
+    vhp = PH; vy0 = 0; target_fb = own_fb; offscreen = 1;
+
+    // Scene 1: rounded viewport clip on MB_GROUP_HEAD vs independent flat rounded-clipped rows.
+    {
+      float mem[4 * MB_INST];
+      double mv[4] = {0, 0, 0, 0};
+      const double cols[4][3] = {{0.85, 0.25, 0.20}, {0.20, 0.65, 0.30}, {0.20, 0.45, 0.90}, {0.85, 0.60, 0.15}};
+      for (int i = 0; i < 4; i++) {
+        rect_at(mem + i * MB_INST, 10.0, 10.0 + i * 42.0, 180.0, 34.0, 0, cols[i][0], cols[i][1], cols[i][2], 0, 1e9, 1e9);
+        mem[i * MB_INST + 16] = -1e9f;
+        mem[i * MB_INST + 17] = -1e9f;
+      }
+      mb_host_group_set(9201, mem, mv, 4);
+      const double dys[3] = {0.0, -8.0, -23.5};
+      int max_diff = 0, total_diff = 0, corner_clear_ok = 1, body_drawn_ok = 1;
+      for (int di = 0; di < 3; di++) {
+        double dy = dys[di];
+        float grp[4 * MB_INST];
+        memset(grp, 0, sizeof grp);
+        grp[0] = 0.0f; grp[1] = (float)dy; grp[5] = 13.0f;
+        grp[12] = 9201.0f; grp[13] = 0.0f; grp[14] = 4.0f; grp[15] = 0.0f;
+        grp[16] = 10.0f; grp[17] = 10.0f; grp[18] = 190.0f; grp[19] = 150.0f;
+        for (int j = 0; j < 4; j++) { grp[24 + j] = 26.0f; grp[28 + j] = 0.6f; }
+        canvas_lost();
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(grp, 4, 0.96, 0.96, 0.96);
+        glFinish();
+        unsigned char *px_grp = pixels_of_fb(own_fb);
+
+        float flat[4 * MB_INST];
+        for (int i = 0; i < 4; i++) {
+          float *f = flat + i * MB_INST;
+          rect_at(f, 10.0, 10.0 + i * 42.0 + dy, 180.0, 34.0, 0, cols[i][0], cols[i][1], cols[i][2], 0, 190.0, 150.0);
+          f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+          for (int j = 0; j < 4; j++) { f[24 + j] = 26.0f; f[28 + j] = 0.6f; }
+        }
+        canvas_lost();
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(flat, 4, 0.96, 0.96, 0.96);
+        glFinish();
+        unsigned char *px_ref = pixels_of_fb(own_fb);
+
+        int diff_px = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_grp + 4 * p, px_ref + 4 * p, 4) != 0) diff_px++;
+        }
+        if (diff_px > max_diff) max_diff = diff_px;
+        total_diff += diff_px;
+        // Top-left pixel (11,11) at 2x -> (22,22) lies outside r=26 rounded corner (must be clear ~245);
+        // interior pixel (100,20) at 2x -> (200,40) lies inside row 0 or 1.
+        int y_tl = PH - 1 - 22;
+        const unsigned char *tl = px_grp + (y_tl * PW + 22) * 4;
+        if (tl[0] < 240 || tl[1] < 240 || tl[2] < 240) corner_clear_ok = 0;
+        int non_bg = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          const unsigned char *q = px_grp + 4 * p;
+          if (abs((int)q[0] - 245) > 5 || abs((int)q[1] - 245) > 5 || abs((int)q[2] - 245) > 5) non_bg++;
+        }
+        if (non_bg < 5000) body_drawn_ok = 0;
+        free(px_grp);
+        free(px_ref);
+      }
+      mb_host_group_drop(9201);
+      printf("gles group_clip rounded_viewport: total_diff=%d max_diff=%d/%d corner_clear=%d drawn=%d\n",
+             total_diff, max_diff, PW * PH, corner_clear_ok, body_drawn_ok);
+      CHECK(total_diff == 0 && corner_clear_ok && body_drawn_ok);
+    }
+
+    // Scene 2: dual nested rounded clips (outer rounded viewport on MB_GROUP_HEAD + inner rounded avatar/card).
+    {
+      float mem[2 * MB_INST];
+      double mv[2] = {15.0, 15.0}; // bits 0..3: inner clip rect [16..19] moves with group
+      rect_at(mem + 0 * MB_INST, 12.0, 22.0, 44.0, 44.0, 0, 0.90, 0.30, 0.25, 0, 56.0, 66.0);
+      mem[16] = 12.0f; mem[17] = 22.0f; mem[18] = 56.0f; mem[19] = 66.0f;
+      for (int j = 0; j < 4; j++) { mem[24 + j] = 14.0f; mem[28 + j] = 0.5f; }
+      rect_at(mem + 1 * MB_INST, 10.0, 80.0, 180.0, 60.0, 0, 0.18, 0.55, 0.85, 0, 190.0, 140.0);
+      mem[MB_INST + 16] = 10.0f; mem[MB_INST + 17] = 80.0f; mem[MB_INST + 18] = 190.0f; mem[MB_INST + 19] = 140.0f;
+      for (int j = 0; j < 4; j++) { mem[MB_INST + 24 + j] = 12.0f; mem[MB_INST + 28 + j] = 0.0f; }
+      mb_host_group_set(9202, mem, mv, 2);
+
+      const double dys[3] = {0.0, -10.0, -24.0};
+      int total_diff = 0, outer_clipped_avatar = 0;
+      for (int di = 0; di < 3; di++) {
+        double dy = dys[di];
+        float grp[2 * MB_INST];
+        memset(grp, 0, sizeof grp);
+        grp[0] = 0.0f; grp[1] = (float)dy; grp[5] = 13.0f;
+        grp[12] = 9202.0f; grp[13] = 0.0f; grp[14] = 2.0f; grp[15] = 0.0f;
+        grp[16] = 10.0f; grp[17] = 10.0f; grp[18] = 190.0f; grp[19] = 150.0f;
+        for (int j = 0; j < 4; j++) { grp[24 + j] = 24.0f; grp[28 + j] = 0.6f; }
+        canvas_lost();
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(grp, 2, 0.96, 0.96, 0.96);
+        glFinish();
+        unsigned char *px_grp = pixels_of_fb(own_fb);
+
+        // Independent outer-to-inner 2-slot reference (without calling mb_group_round_cut).
+        float flat[2 * MB_INST];
+        // Item 0: avatar [12, 22+dy, 56, 66+dy], r=14, s=0.5 inside outer [10, 10, 190, 150], r=24, s=0.6.
+        {
+          float *f = flat + 0 * MB_INST;
+          double y0 = 22.0 + dy, y1 = 66.0 + dy;
+          double cy0 = y0 < 10.0 ? 10.0 : y0;
+          double cy1 = y1 > 150.0 ? 150.0 : y1;
+          rect_at(f, 12.0, y0, 44.0, 44.0, 0, 0.90, 0.30, 0.25, 0, 56.0, cy1);
+          f[16] = 12.0f; f[17] = (float)cy0; f[18] = 56.0f; f[19] = (float)cy1;
+          // Top corners keep r=14 only if top edge wasn't clamped to y=10; bottom corners keep r=14.
+          f[24] = (y0 >= 10.0) ? 14.0f : 0.0f; f[28] = (y0 >= 10.0) ? 0.5f : 0.0f;
+          f[25] = (y0 >= 10.0) ? 14.0f : 0.0f; f[29] = (y0 >= 10.0) ? 0.5f : 0.0f;
+          f[26] = 14.0f; f[30] = 0.5f;
+          f[27] = 14.0f; f[31] = 0.5f;
+          // At dy=-10 and dy=-24, avatar top-left (12, cy0) lies inside outer viewport top-left corner reach (24*1.15=27.6).
+          if (cy0 - 10.0 < 24.0 * 1.15) {
+            f[40] = 10.0f; f[41] = 10.0f; f[42] = 190.0f; f[43] = 150.0f;
+            for (int j = 0; j < 4; j++) { f[44 + j] = 24.0f; f[48 + j] = 0.6f; }
+          }
+        }
+        // Item 1: card [10, 80+dy, 190, 140+dy], r=12, s=0 inside outer [10, 10, 190, 150], r=24, s=0.6.
+        {
+          float *f = flat + 1 * MB_INST;
+          double y0 = 80.0 + dy, y1 = 140.0 + dy;
+          rect_at(f, 10.0, y0, 180.0, 60.0, 0, 0.18, 0.55, 0.85, 0, 190.0, y1);
+          f[16] = 10.0f; f[17] = (float)y0; f[18] = 190.0f; f[19] = (float)y1;
+          for (int j = 0; j < 4; j++) { f[24 + j] = 12.0f; f[28 + j] = 0.0f; }
+          // At dy=0, y1=140 is within 27.6 of y=150, so outer viewport bottom corners clip the card's bottom corners.
+          if (150.0 - y1 < 24.0 * 1.15) {
+            f[40] = 10.0f; f[41] = 10.0f; f[42] = 190.0f; f[43] = 150.0f;
+            for (int j = 0; j < 4; j++) { f[44 + j] = 24.0f; f[48 + j] = 0.6f; }
+          }
+        }
+        canvas_lost();
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(flat, 2, 0.96, 0.96, 0.96);
+        glFinish();
+        unsigned char *px_ref = pixels_of_fb(own_fb);
+
+        int diff_px = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_grp + 4 * p, px_ref + 4 * p, 4) != 0) diff_px++;
+        }
+        total_diff += diff_px;
+
+        // Anti-vacuous check at dy=-10: removing outer slot [40..51] must visibly differ!
+        if (di == 1) {
+          memset(flat + 40, 0, 12 * sizeof(float));
+          canvas_lost();
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(flat, 2, 0.96, 0.96, 0.96);
+          glFinish();
+          unsigned char *px_no_outer = pixels_of_fb(own_fb);
+          for (int p = 0; p < PW * PH; p++) {
+            if (memcmp(px_grp + 4 * p, px_no_outer + 4 * p, 4) != 0) outer_clipped_avatar++;
+          }
+          free(px_no_outer);
+        }
+        free(px_grp);
+        free(px_ref);
+      }
+      mb_host_group_drop(9202);
+      printf("gles group_clip nested_dual_rounded: total_diff=%d/%d outer_clip_px=%d\n",
+             total_diff, PW * PH, outer_clipped_avatar);
+      CHECK(total_diff == 0 && outer_clipped_avatar > 0);
+    }
+
+    // Scene 3: sticky descendant crossing boundary (rigid group frame -> same-frame flat fallback).
+    {
+      float mem[3 * MB_INST];
+      double mv[3] = {0, 0, 0};
+      rect_at(mem + 0 * MB_INST, 18.0, 20.0, 40.0, 24.0, 0, 0.15, 0.75, 0.35, 0, 1e9, 1e9);
+      mem[16] = -1e9f; mem[17] = -1e9f;
+      rect_at(mem + 1 * MB_INST, 66.0, 20.0, 116.0, 100.0, 0, 0.90, 0.50, 0.15, 0, 1e9, 1e9);
+      mem[MB_INST + 16] = -1e9f; mem[MB_INST + 17] = -1e9f;
+      rect_at(mem + 2 * MB_INST, 18.0, 128.0, 164.0, 36.0, 0, 0.25, 0.45, 0.88, 0, 1e9, 1e9);
+      mem[2 * MB_INST + 16] = -1e9f; mem[2 * MB_INST + 17] = -1e9f;
+      mb_host_group_set(9203, mem, mv, 3);
+
+      // Frame A (rigid range dy=-4, badge at y=16 >= sticky top 14): grouped vs flat reference.
+      float grp_a[3 * MB_INST];
+      memset(grp_a, 0, sizeof grp_a);
+      grp_a[0] = 0.0f; grp_a[1] = -4.0f; grp_a[5] = 13.0f;
+      grp_a[12] = 9203.0f; grp_a[13] = 0.0f; grp_a[14] = 3.0f;
+      grp_a[16] = 10.0f; grp_a[17] = 10.0f; grp_a[18] = 190.0f; grp_a[19] = 150.0f;
+      for (int j = 0; j < 4; j++) grp_a[24 + j] = 20.0f;
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(grp_a, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_a_grp = pixels_of_fb(own_fb);
+
+      // Frame B (crossed sticky boundary dy=-24, badge clamped at y=14): immediate flat fallback after Frame A.
+      float flat_b[3 * MB_INST];
+      rect_at(flat_b + 0 * MB_INST, 18.0, 14.0, 40.0, 24.0, 0, 0.15, 0.75, 0.35, 0, 190.0, 150.0);
+      rect_at(flat_b + 1 * MB_INST, 66.0, -4.0, 116.0, 100.0, 0, 0.90, 0.50, 0.15, 0, 190.0, 150.0);
+      rect_at(flat_b + 2 * MB_INST, 18.0, 104.0, 164.0, 36.0, 0, 0.25, 0.45, 0.88, 0, 190.0, 150.0);
+      for (int i = 0; i < 3; i++) {
+        float *f = flat_b + i * MB_INST;
+        f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+        for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
+      }
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(flat_b, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_b_trans = pixels_of_fb(own_fb);
+
+      // Independent cold references for Frame A and Frame B, plus stale un-clamped grouped Frame B.
+      float flat_a[3 * MB_INST];
+      rect_at(flat_a + 0 * MB_INST, 18.0, 16.0, 40.0, 24.0, 0, 0.15, 0.75, 0.35, 0, 190.0, 150.0);
+      rect_at(flat_a + 1 * MB_INST, 66.0, 16.0, 116.0, 100.0, 0, 0.90, 0.50, 0.15, 0, 190.0, 150.0);
+      rect_at(flat_a + 2 * MB_INST, 18.0, 124.0, 164.0, 36.0, 0, 0.25, 0.45, 0.88, 0, 190.0, 150.0);
+      for (int i = 0; i < 3; i++) {
+        float *f = flat_a + i * MB_INST;
+        f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+        for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
+      }
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(flat_a, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_a_ref = pixels_of_fb(own_fb);
+
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(flat_b, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_b_cold = pixels_of_fb(own_fb);
+
+      grp_a[1] = -24.0f;
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(grp_a, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_b_stale = pixels_of_fb(own_fb);
+
+      int diff_a = 0, diff_b = 0, stale_diff = 0;
+      for (int p = 0; p < PW * PH; p++) {
+        if (memcmp(px_a_grp + 4 * p, px_a_ref + 4 * p, 4) != 0) diff_a++;
+        if (memcmp(px_b_trans + 4 * p, px_b_cold + 4 * p, 4) != 0) diff_b++;
+        if (memcmp(px_b_trans + 4 * p, px_b_stale + 4 * p, 4) != 0) stale_diff++;
+      }
+      free(px_a_grp); free(px_a_ref); free(px_b_trans); free(px_b_cold); free(px_b_stale);
+      mb_host_group_drop(9203);
+      printf("gles group_clip sticky_boundary: rigid_diff=%d/%d fallback_diff=%d/%d stale_diff=%d\n",
+             diff_a, PW * PH, diff_b, PW * PH, stale_diff);
+      CHECK(diff_a == 0 && diff_b == 0 && stale_diff > 0);
+    }
+
+    (void)nbytes;
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glDeleteFramebuffers(1, &own_fb);
+    glDeleteTextures(1, &own_tex);
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc;
+    vhp = save_vhp; vy0 = save_vy0; target_fb = save_target; offscreen = save_off;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    current_draw_fb = test_fb;
+    if (failed == f0) printf("gles_render: group_rounded_clip_parity ok (%.0f ms)\n", now_ms() - t0);
+  }
+
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);

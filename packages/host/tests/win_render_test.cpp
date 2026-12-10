@@ -44,6 +44,8 @@ void invar_win_reset_canvas_kept(void);
 int invar_win_glass_blurs(void);
 void invar_win_glass_forget(void);
 void mb_host_render_dirty(double x, double y, double w, double h);
+void mb_host_group_set(int32_t id, const float *inst, const double *moves, int32_t n);
+void mb_host_group_drop(int32_t id);
 void invar_win_shader_stats(int *baked_hits, int *disk_hits, int *runtime_compiles);
 void invar_win_shader_stats_reset(void);
 
@@ -2531,6 +2533,259 @@ static int run_warp_smoke(int pass) {
     double ms = freq.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart : 0.0;
     printf("  [%s] V18-GlassOverlayDamage total: %.1f ms\n", v18_ok ? "PASS" : "FAIL", ms);
     ok &= v18_ok;
+  }
+
+  // V19-GroupRoundedClip: D3D11 WARP pixel parity for rounded-viewport MB_GROUP_HEAD expansion
+  // (groups.h / group_clip.h) across rounded viewport scroll, dual nested rounded clips, and
+  // rigid-sticky -> same-frame flat fallback transition. Run once on pass=2 atlas=1024.
+  if (pass == 2 && mb_atlas_size == 1024) {
+    int v19_ok = 1;
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    const int PW = 400, PH = 320;
+    const int NBYTES = PW * PH * 4;
+    uint8_t *px_a = (uint8_t *)malloc((size_t)NBYTES);
+    uint8_t *px_b = (uint8_t *)malloc((size_t)NBYTES);
+    uint8_t *px_c = (uint8_t *)malloc((size_t)NBYTES);
+    auto v19_rect = [](float *d, float x, float y, float w, float h, float r, float g, float b, float cw, float ch) {
+      memset(d, 0, INST_SIZE * sizeof(float));
+      d[0] = x; d[1] = y; d[2] = w; d[3] = h;
+      d[5] = 0.0f;
+      d[8] = r; d[9] = g; d[10] = b; d[11] = 1.0f;
+      d[18] = cw; d[19] = ch;
+    };
+    if (!px_a || !px_b || !px_c || !invar_win_offscreen_resize(200.0, 160.0, 2.0)) {
+      printf("  [FAIL] V19-GroupRoundedClip: offscreen resize failed\n");
+      v19_ok = 0;
+    } else {
+      // Scene 1: rounded viewport scroll (MB_GROUP_HEAD vs independent flat rounded-clipped rows).
+      {
+        float mem[4 * INST_SIZE];
+        double mv[4] = {0, 0, 0, 0};
+        const float cols[4][3] = {{0.85f, 0.25f, 0.20f}, {0.20f, 0.65f, 0.30f}, {0.20f, 0.45f, 0.90f}, {0.85f, 0.60f, 0.15f}};
+        for (int i = 0; i < 4; i++) {
+          v19_rect(mem + i * INST_SIZE, 10.0f, 10.0f + i * 42.0f, 180.0f, 34.0f, cols[i][0], cols[i][1], cols[i][2], 1e9f, 1e9f);
+          mem[i * INST_SIZE + 16] = -1e9f;
+          mem[i * INST_SIZE + 17] = -1e9f;
+        }
+        mb_host_group_set(9201, mem, mv, 4);
+        const float dys[3] = {0.0f, -8.0f, -23.5f};
+        int total_diff = 0, corner_clear_ok = 1, drawn_ok = 1, rd_ok = 1;
+        for (int di = 0; di < 3; di++) {
+          float dy = dys[di];
+          float grp[4 * INST_SIZE];
+          memset(grp, 0, sizeof grp);
+          grp[0] = 0.0f; grp[1] = dy; grp[5] = 13.0f;
+          grp[12] = 9201.0f; grp[13] = 0.0f; grp[14] = 4.0f;
+          grp[16] = 10.0f; grp[17] = 10.0f; grp[18] = 190.0f; grp[19] = 150.0f;
+          for (int j = 0; j < 4; j++) { grp[24 + j] = 26.0f; grp[28 + j] = 0.6f; }
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(grp, 4, 0.96, 0.96, 0.96);
+          rd_ok &= invar_win_offscreen_read_rgba(px_a, NBYTES);
+
+          float flat[4 * INST_SIZE];
+          for (int i = 0; i < 4; i++) {
+            float *f = flat + i * INST_SIZE;
+            v19_rect(f, 10.0f, 10.0f + i * 42.0f + dy, 180.0f, 34.0f, cols[i][0], cols[i][1], cols[i][2], 190.0f, 150.0f);
+            f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+            for (int j = 0; j < 4; j++) { f[24 + j] = 26.0f; f[28 + j] = 0.6f; }
+          }
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(flat, 4, 0.96, 0.96, 0.96);
+          rd_ok &= invar_win_offscreen_read_rgba(px_b, NBYTES);
+
+          for (int p = 0; p < PW * PH; p++) {
+            if (memcmp(px_a + 4 * p, px_b + 4 * p, 4) != 0) total_diff++;
+          }
+          const uint8_t *tl = px_a + (22 * PW + 22) * 4;
+          if (tl[0] < 240 || tl[1] < 240 || tl[2] < 240) corner_clear_ok = 0;
+          int non_bg = 0;
+          for (int p = 0; p < PW * PH; p++) {
+            const uint8_t *q = px_a + 4 * p;
+            if (abs((int)q[0] - 245) > 5 || abs((int)q[1] - 245) > 5 || abs((int)q[2] - 245) > 5) non_bg++;
+          }
+          if (non_bg < 5000) drawn_ok = 0;
+        }
+        mb_host_group_drop(9201);
+        int s1_ok = rd_ok && total_diff == 0 && corner_clear_ok && drawn_ok;
+        printf("  [%s] V19-GroupClip-rounded: total_diff=%d/%d corner_clear=%d drawn=%d\n",
+               s1_ok ? "PASS" : "FAIL", total_diff, PW * PH, corner_clear_ok, drawn_ok);
+        v19_ok &= s1_ok;
+      }
+
+      // Scene 2: dual nested rounded clips (outer rounded viewport on MB_GROUP_HEAD + inner rounded avatar/card).
+      {
+        float mem[2 * INST_SIZE];
+        double mv[2] = {15.0, 15.0};
+        v19_rect(mem + 0 * INST_SIZE, 12.0f, 22.0f, 44.0f, 44.0f, 0.90f, 0.30f, 0.25f, 56.0f, 66.0f);
+        mem[16] = 12.0f; mem[17] = 22.0f; mem[18] = 56.0f; mem[19] = 66.0f;
+        for (int j = 0; j < 4; j++) { mem[24 + j] = 14.0f; mem[28 + j] = 0.5f; }
+        v19_rect(mem + 1 * INST_SIZE, 10.0f, 80.0f, 180.0f, 60.0f, 0.18f, 0.55f, 0.85f, 190.0f, 140.0f);
+        mem[INST_SIZE + 16] = 10.0f; mem[INST_SIZE + 17] = 80.0f; mem[INST_SIZE + 18] = 190.0f; mem[INST_SIZE + 19] = 140.0f;
+        for (int j = 0; j < 4; j++) { mem[INST_SIZE + 24 + j] = 12.0f; mem[INST_SIZE + 28 + j] = 0.0f; }
+        mb_host_group_set(9202, mem, mv, 2);
+
+        const float dys[3] = {0.0f, -10.0f, -24.0f};
+        int total_diff = 0, outer_clip_px = 0, rd_ok = 1;
+        for (int di = 0; di < 3; di++) {
+          float dy = dys[di];
+          float grp[2 * INST_SIZE];
+          memset(grp, 0, sizeof grp);
+          grp[0] = 0.0f; grp[1] = dy; grp[5] = 13.0f;
+          grp[12] = 9202.0f; grp[13] = 0.0f; grp[14] = 2.0f;
+          grp[16] = 10.0f; grp[17] = 10.0f; grp[18] = 190.0f; grp[19] = 150.0f;
+          for (int j = 0; j < 4; j++) { grp[24 + j] = 24.0f; grp[28 + j] = 0.6f; }
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(grp, 2, 0.96, 0.96, 0.96);
+          rd_ok &= invar_win_offscreen_read_rgba(px_a, NBYTES);
+
+          float flat[2 * INST_SIZE];
+          {
+            float *f = flat + 0 * INST_SIZE;
+            float y0 = 22.0f + dy, y1 = 66.0f + dy;
+            float cy0 = y0 < 10.0f ? 10.0f : y0;
+            float cy1 = y1 > 150.0f ? 150.0f : y1;
+            v19_rect(f, 12.0f, y0, 44.0f, 44.0f, 0.90f, 0.30f, 0.25f, 56.0f, cy1);
+            f[16] = 12.0f; f[17] = cy0; f[18] = 56.0f; f[19] = cy1;
+            f[24] = (y0 >= 10.0f) ? 14.0f : 0.0f; f[28] = (y0 >= 10.0f) ? 0.5f : 0.0f;
+            f[25] = (y0 >= 10.0f) ? 14.0f : 0.0f; f[29] = (y0 >= 10.0f) ? 0.5f : 0.0f;
+            f[26] = 14.0f; f[30] = 0.5f;
+            f[27] = 14.0f; f[31] = 0.5f;
+            if (cy0 - 10.0f < 24.0f * 1.15f) {
+              f[40] = 10.0f; f[41] = 10.0f; f[42] = 190.0f; f[43] = 150.0f;
+              for (int j = 0; j < 4; j++) { f[44 + j] = 24.0f; f[48 + j] = 0.6f; }
+            }
+          }
+          {
+            float *f = flat + 1 * INST_SIZE;
+            float y0 = 80.0f + dy, y1 = 140.0f + dy;
+            v19_rect(f, 10.0f, y0, 180.0f, 60.0f, 0.18f, 0.55f, 0.85f, 190.0f, y1);
+            f[16] = 10.0f; f[17] = y0; f[18] = 190.0f; f[19] = y1;
+            for (int j = 0; j < 4; j++) { f[24 + j] = 12.0f; f[28 + j] = 0.0f; }
+            if (150.0f - y1 < 24.0f * 1.15f) {
+              f[40] = 10.0f; f[41] = 10.0f; f[42] = 190.0f; f[43] = 150.0f;
+              for (int j = 0; j < 4; j++) { f[44 + j] = 24.0f; f[48 + j] = 0.6f; }
+            }
+          }
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(flat, 2, 0.96, 0.96, 0.96);
+          rd_ok &= invar_win_offscreen_read_rgba(px_b, NBYTES);
+
+          for (int p = 0; p < PW * PH; p++) {
+            if (memcmp(px_a + 4 * p, px_b + 4 * p, 4) != 0) total_diff++;
+          }
+          if (di == 1) {
+            memset(flat + 40, 0, 12 * sizeof(float));
+            invar_win_reset_canvas_kept();
+            mb_host_render_dirty(0, 0, -1, -1);
+            mb_render_present(flat, 2, 0.96, 0.96, 0.96);
+            rd_ok &= invar_win_offscreen_read_rgba(px_c, NBYTES);
+            for (int p = 0; p < PW * PH; p++) {
+              if (memcmp(px_a + 4 * p, px_c + 4 * p, 4) != 0) outer_clip_px++;
+            }
+          }
+        }
+        mb_host_group_drop(9202);
+        int s2_ok = rd_ok && total_diff == 0 && outer_clip_px > 0;
+        printf("  [%s] V19-GroupClip-nested: total_diff=%d/%d outer_clip_px=%d\n",
+               s2_ok ? "PASS" : "FAIL", total_diff, PW * PH, outer_clip_px);
+        v19_ok &= s2_ok;
+      }
+
+      // Scene 3: sticky descendant crossing boundary (rigid group -> same-frame flat fallback).
+      {
+        float mem[3 * INST_SIZE];
+        double mv[3] = {0, 0, 0};
+        v19_rect(mem + 0 * INST_SIZE, 18.0f, 20.0f, 40.0f, 24.0f, 0.15f, 0.75f, 0.35f, 1e9f, 1e9f);
+        mem[16] = -1e9f; mem[17] = -1e9f;
+        v19_rect(mem + 1 * INST_SIZE, 66.0f, 20.0f, 116.0f, 100.0f, 0.90f, 0.50f, 0.15f, 1e9f, 1e9f);
+        mem[INST_SIZE + 16] = -1e9f; mem[INST_SIZE + 17] = -1e9f;
+        v19_rect(mem + 2 * INST_SIZE, 18.0f, 128.0f, 164.0f, 36.0f, 0.25f, 0.45f, 0.88f, 1e9f, 1e9f);
+        mem[2 * INST_SIZE + 16] = -1e9f; mem[2 * INST_SIZE + 17] = -1e9f;
+        mb_host_group_set(9203, mem, mv, 3);
+
+        int rd_ok = 1;
+        float grp_a[3 * INST_SIZE];
+        memset(grp_a, 0, sizeof grp_a);
+        grp_a[0] = 0.0f; grp_a[1] = -4.0f; grp_a[5] = 13.0f;
+        grp_a[12] = 9203.0f; grp_a[13] = 0.0f; grp_a[14] = 3.0f;
+        grp_a[16] = 10.0f; grp_a[17] = 10.0f; grp_a[18] = 190.0f; grp_a[19] = 150.0f;
+        for (int j = 0; j < 4; j++) grp_a[24 + j] = 20.0f;
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(grp_a, 3, 0.96, 0.96, 0.96);
+        rd_ok &= invar_win_offscreen_read_rgba(px_a, NBYTES);
+
+        float flat_b[3 * INST_SIZE];
+        v19_rect(flat_b + 0 * INST_SIZE, 18.0f, 14.0f, 40.0f, 24.0f, 0.15f, 0.75f, 0.35f, 190.0f, 150.0f);
+        v19_rect(flat_b + 1 * INST_SIZE, 66.0f, -4.0f, 116.0f, 100.0f, 0.90f, 0.50f, 0.15f, 190.0f, 150.0f);
+        v19_rect(flat_b + 2 * INST_SIZE, 18.0f, 104.0f, 164.0f, 36.0f, 0.25f, 0.45f, 0.88f, 190.0f, 150.0f);
+        for (int i = 0; i < 3; i++) {
+          float *f = flat_b + i * INST_SIZE;
+          f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+          for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
+        }
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(flat_b, 3, 0.96, 0.96, 0.96);
+        rd_ok &= invar_win_offscreen_read_rgba(px_b, NBYTES);
+
+        float flat_a[3 * INST_SIZE];
+        v19_rect(flat_a + 0 * INST_SIZE, 18.0f, 16.0f, 40.0f, 24.0f, 0.15f, 0.75f, 0.35f, 190.0f, 150.0f);
+        v19_rect(flat_a + 1 * INST_SIZE, 66.0f, 16.0f, 116.0f, 100.0f, 0.90f, 0.50f, 0.15f, 190.0f, 150.0f);
+        v19_rect(flat_a + 2 * INST_SIZE, 18.0f, 124.0f, 164.0f, 36.0f, 0.25f, 0.45f, 0.88f, 190.0f, 150.0f);
+        for (int i = 0; i < 3; i++) {
+          float *f = flat_a + i * INST_SIZE;
+          f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+          for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
+        }
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(flat_a, 3, 0.96, 0.96, 0.96);
+        rd_ok &= invar_win_offscreen_read_rgba(px_c, NBYTES);
+        int diff_a = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_a + 4 * p, px_c + 4 * p, 4) != 0) diff_a++;
+        }
+
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(flat_b, 3, 0.96, 0.96, 0.96);
+        rd_ok &= invar_win_offscreen_read_rgba(px_c, NBYTES);
+        int diff_b = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_b + 4 * p, px_c + 4 * p, 4) != 0) diff_b++;
+        }
+
+        grp_a[1] = -24.0f;
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(grp_a, 3, 0.96, 0.96, 0.96);
+        rd_ok &= invar_win_offscreen_read_rgba(px_c, NBYTES);
+        int stale_diff = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_b + 4 * p, px_c + 4 * p, 4) != 0) stale_diff++;
+        }
+        mb_host_group_drop(9203);
+        int s3_ok = rd_ok && diff_a == 0 && diff_b == 0 && stale_diff > 0;
+        printf("  [%s] V19-GroupClip-sticky: rigid_diff=%d/%d fallback_diff=%d/%d stale_diff=%d\n",
+               s3_ok ? "PASS" : "FAIL", diff_a, PW * PH, diff_b, PW * PH, stale_diff);
+        v19_ok &= s3_ok;
+      }
+
+      invar_win_offscreen_resize(160.0, 120.0, 2.0);
+    }
+    free(px_a);
+    free(px_b);
+    free(px_c);
+    QueryPerformanceCounter(&t1);
+    double ms = freq.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart : 0.0;
+    printf("  [%s] V19-GroupRoundedClip total: %.1f ms\n", v19_ok ? "PASS" : "FAIL", ms);
+    ok &= v19_ok;
   }
   return ok;
 }
