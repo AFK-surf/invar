@@ -2873,6 +2873,8 @@ let list_riding : signals::Ref[Option[ListRiding]] = signals::ref_new(None)
 
 let list_riding_moving_gif : signals::Ref[Bool] = signals::ref_new(false)
 
+// (each row's own group in ride_groups: put and taken out only by ride_keep, ride_let_go, ride_let_go_kept and
+// ride_let_go_all, which let the group go with it)
 let ride_kept : ByNode[RideKept] = ByNode::new()
 
 let ride_walked : signals::Ref[RideWalks] = signals::ref_new(RideWalks::new())
