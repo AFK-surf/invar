@@ -1060,6 +1060,7 @@ let glass_paint : GlassPaint = GlassPaint::{
   run_start: -1,
   run_len: 0,
   solid: false,
+  edge_solid: false,
   material: GlassMaterial::Liquid,
   contrast: false,
   forced: -1,
@@ -1070,6 +1071,8 @@ let glass_paint : GlassPaint = GlassPaint::{
   ink_bare: false,
   ink_line: false,
 }
+
+let glass_edge_blurs_said : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 let glass_forced_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(-1, same=fn(a, b) { a == b }))
 
