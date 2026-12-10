@@ -580,7 +580,7 @@ pub struct ListRows[T] {
 
 ///|
 fn str_key_hash(k : String) -> Int {
-  let mut h = 2166136261
+  let mut h = 0x811C9DC5
   for i in 0..<k.length() {
     h = (h ^ k[i].to_int()) * 16777619
   }
