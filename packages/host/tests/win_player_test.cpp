@@ -380,6 +380,7 @@ int main(void) {
       pump_ui(v, &mp4, (double)mp4.size(), 512);
       Sleep(5);
     }
+    if (!v->ready && !v->failed) win_player_tell_stages(v, "not ready after 15 s");
     CHECK(v->ready == 1 && !v->failed);
     CHECK(v->dur >= 900.0 && v->dur <= 1100.0);
     CHECK(v->vw == 64 && v->vh == 48);

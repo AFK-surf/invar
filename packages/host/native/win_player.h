@@ -1104,6 +1104,8 @@ struct WinPlayer {
   ComPtr<IMFMediaEngine> engine;
   ComPtr<IMFMediaEngineEx> engine_ex;
   bool engine_started = false;
+  // When each stage of opening was reached (GetTickCount64), told with "player ready": a slow open names its stage.
+  ULONGLONG t_init = 0, t_start = 0, t_mf = 0, t_engine = 0, t_audio = 0, t_source = 0;
   bool use_dxgi = false;
   bool muted_headless = false;
   bool retried_muted = false;
@@ -1182,6 +1184,18 @@ static void tell(View *v, int state);
 static void fail(View *v, const char *why, HRESULT hr);
 
 static int win_player_next_gen = 0;
+
+// Says how long after win_player_init each stage of opening was reached (0: not reached in this engine's start), so
+// an open that is slow, or never ends, names the stage it waits in. `what`: where it is told (ready, failed, ...).
+static void win_player_tell_stages(View *v, const char *what) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->t_init) return;
+  ULONGLONG now = GetTickCount64();
+  auto at = [&](ULONGLONG t) -> unsigned long long { return t ? (unsigned long long)(t - p->t_init) : 0ull; };
+  vlog("view %d: player open stages (%s): engine start +%llu, Media Foundation +%llu, engine +%llu, audio device +%llu, "
+       "source set +%llu, now +%llu ms",
+       v->vid, what, at(p->t_start), at(p->t_mf), at(p->t_engine), at(p->t_audio), at(p->t_source), at(now));
+}
 
 inline void WinMediaCache::notify_ui_cb(void *arg) {
   WinMediaCache *c = (WinMediaCache *)arg;
@@ -1537,12 +1551,16 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
       p->stream.Reset();
     }
   }
+  p->t_start = GetTickCount64();
   if (!win_player_ensure_mf()) {
+    win_player_tell_stages(v, "failed");
     fail(v, "Media Foundation could not be started", E_FAIL);
     return;
   }
+  p->t_mf = GetTickCount64();
   ComPtr<IMFMediaEngineClassFactory> factory;
   if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+    win_player_tell_stages(v, "failed");
     fail(v, "Media Foundation Media Engine unavailable", E_FAIL);
     return;
   }
@@ -1573,11 +1591,14 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     hr = make_engine(false);
   }
   if (FAILED(hr) || !p->engine || FAILED(p->engine.As(&p->engine_ex)) || !p->engine_ex) {
+    win_player_tell_stages(v, "failed");
     fail(v, "Media Foundation Media Engine could not be created", hr);
     return;
   }
 
+  p->t_engine = GetTickCount64();
   p->muted_headless = force_muted || !win_player_has_audio_device();
+  p->t_audio = GetTickCount64();
   p->engine->SetVolume(p->volume);
   p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
   p->engine->SetDefaultPlaybackRate(p->rate);
@@ -1591,7 +1612,9 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
   // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
   hr = p->engine_ex->SetSourceFromByteStream(p->stream.Get(), bstr);
   SysFreeString(bstr);
+  p->t_source = GetTickCount64();
   if (FAILED(hr)) {
+    win_player_tell_stages(v, "failed");
     fail(v, "Media Foundation could not load media stream", hr);
     return;
   }
@@ -1623,6 +1646,7 @@ static void win_player_on_mf_event_ui(void *arg) {
           v->loaded = true;
           v->loading = false;
           vlog("view %d: player ready (%.0f ms, %dx%d)", v->vid, v->dur, v->vw, v->vh);
+          win_player_tell_stages(v, "ready");
           tell(v, 1);
           if (p->has_pending_seek) {
             p->has_pending_seek = false;
@@ -1709,6 +1733,7 @@ static void win_player_on_mf_event_ui(void *arg) {
       }
       if (!v->failed) {
         v->player_failure = (err_code == MF_MEDIA_ENGINE_ERR_DECODE || err_code == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED) ? -4 : -1;
+        win_player_tell_stages(v, "failed");
         fail(v, "the player cannot play it", ext_hr != S_OK ? ext_hr : E_FAIL);
       }
       win_player_update_timer();
@@ -1799,6 +1824,7 @@ static bool win_player_init(View *v, const std::wstring &mime) {
   v->mime = mime;
   v->touch = "through";
   WinPlayer *p = new WinPlayer();
+  p->t_init = GetTickCount64();
   p->vid = v->vid;
   p->cache = new WinMediaCache(v->vid);
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
