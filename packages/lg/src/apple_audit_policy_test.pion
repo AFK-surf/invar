@@ -8,19 +8,10 @@ test "lg apple_audit_policy holds concentric corners that the style-agnostic ui_
   let p = apple_audit_policy()
   // A card (r=16, pad=8) holding a rounded box (r=14) not concentric with it.
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(card : view::View) {
-      card
-      .width(.Is(Some(200.0)))
-      .height(.Is(Some(120.0)))
-      .pad(.Is(8.0))
-      .radius(.Is(16.0))
-      .ground(.Is(ui::rgba(30, 30, 36, 255)))
-      let _ = card.box(fn(inner : view::View) {
-        let _ = inner
-        .width(.Is(Some(120.0)))
-        .height(.Is(Some(48.0)))
-        .radius(.Is(14.0))
-        .ground(.Is(ui::rgba(60, 64, 76, 255)))
+    root.box(fn(card : view::View) {
+      card.width(200.0).height(120.0).pad(8.0).radius(16.0).ground(ui::rgba(30, 30, 36, 255))
+      card.box(fn(inner : view::View) {
+        inner.width(120.0).height(48.0).radius(14.0).ground(ui::rgba(60, 64, 76, 255))
       })
     })
   })

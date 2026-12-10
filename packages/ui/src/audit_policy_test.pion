@@ -131,19 +131,10 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
 // A card (r=16, pad=8) holding a rounded box (r=14) that is not concentric with it (r <= 16 - 8 + 1.5).
 fn ap_off_concentric_tree() -> Tester {
   Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(card : view::View) {
-      card
-      .width(.Is(Some(200.0)))
-      .height(.Is(Some(120.0)))
-      .pad(.Is(8.0))
-      .radius(.Is(16.0))
-      .ground(.Is(rgba(30, 30, 36, 255)))
-      let _ = card.box(fn(inner : view::View) {
-        let _ = inner
-        .width(.Is(Some(120.0)))
-        .height(.Is(Some(48.0)))
-        .radius(.Is(14.0))
-        .ground(.Is(rgba(60, 64, 76, 255)))
+    root.box(fn(card : view::View) {
+      card.width(200.0).height(120.0).pad(8.0).radius(16.0).ground(rgba(30, 30, 36, 255))
+      card.box(fn(inner : view::View) {
+        inner.width(120.0).height(48.0).radius(14.0).ground(rgba(60, 64, 76, 255))
       })
     })
   })
