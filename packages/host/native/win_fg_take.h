@@ -15,8 +15,11 @@
 // How long after the user's act the host may send that input: the app's callback runs within a frame or two of it,
 // a panel opened there may draw its first frame (a cold swap chain, shaders) before it is focused, and the app may
 // focus a beat later (300 ms in the probe); a key the user presses meanwhile hands the right to the app in front
-// anyway, so a longer window buys nothing.
-#define MB_WIN_FG_INTENT_GRACE_MS 2000.0
+// anyway. 5 s, not 2: a slow frame before the app's callback delays all of it, 2.5 s measured once (a Windows runner's
+// software renderer, a cold first frame: the panel asked after 2 s and was refused). The cost known and taken: the
+// user who, waiting, goes to another program within the 5 s may have the app take the foreground back from it, once,
+// as what they asked for arrives late.
+#define MB_WIN_FG_INTENT_GRACE_MS 5000.0
 // How long the caller waits for SendInput, sent from a thread of its own (it has been seen not to return).
 #define MB_WIN_FG_NUDGE_WAIT_MS 100
 
