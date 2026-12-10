@@ -46,7 +46,6 @@ test "liquid_sheet_surface_decorate solid_panel toggles between liquid sheet gla
             got_glass = c.glass
             got_edge = c.edge
           }
-          false
         })
       None => panic("missing view_tree")
     }

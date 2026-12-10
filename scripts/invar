@@ -894,11 +894,21 @@ def _map_file_to_pkg_spec(file_path, pkg_dir_pairs):
     return None
 
 
-def _filter_stderr_for_pkg(err_text, pdir_real, spec):
-    """Extract stderr lines belonging to one package; fall back to stderr tail if unmatched."""
+_STDERR_NOISE_RE = re.compile(r"^mbui:\s+program\s+\S+\s+made on the GL thread\b")
+_STDERR_DIAG_RE = re.compile(
+    r"(?:^|\b)(?:panic|assertion|assert|fatal|abort(?:ed)?|sig(?:segv|abrt|bus|fpe|ill|kill|term|trap)"
+    r"|segmentation\s+fault|bus\s+error|illegal\s+instruction|killed|error\[|error:|could not|cannot|failed)(?:\b|$)",
+    re.IGNORECASE,
+)
+
+
+def _filter_stderr_for_pkg(err_text, pdir_real, spec, pname="", fail_names=None):
+    """Extract stderr lines relevant to a failing package without letting unrelated shader/info
+    logs drown out panic, assertion, or signal diagnostics."""
     raw = (err_text or "").strip()
     if not raw:
         return ""
+    lines = raw.splitlines()
     needles = [pdir_real + os.sep]
     if os.sep != "/":
         needles.append(pdir_real.replace(os.sep, "/") + "/")
@@ -911,10 +921,30 @@ def _filter_stderr_for_pkg(err_text, pdir_real, spec):
         pass
     if spec:
         needles.append("/" + spec + "/")
-    matched = [ln for ln in raw.splitlines() if any(nd in ln for nd in needles)]
-    if matched:
-        return "\n".join(matched).strip()[-1200:]
-    return raw[-1200:]
+    if pname:
+        needles.append(pname + "::")
+    for fn in (fail_names or ()):
+        if isinstance(fn, str) and fn:
+            needles.append(fn)
+
+    pkg_lines = []
+    diag_lines = []
+    for idx, ln in enumerate(lines):
+        if any(nd in ln for nd in needles):
+            pkg_lines.append((idx, ln))
+            continue
+        if "passed in isolation" in ln and ln.lstrip().startswith("warning:"):
+            continue
+        if _STDERR_DIAG_RE.search(ln):
+            diag_lines.append((idx, ln))
+
+    combined = sorted(pkg_lines + diag_lines, key=lambda pair: pair[0])
+    if combined:
+        return "\n".join(ln for _, ln in combined).strip()[-4000:]
+    non_noise = [ln for ln in lines if not _STDERR_NOISE_RE.match(ln.strip())]
+    if non_noise:
+        return "\n".join(non_noise).strip()[-4000:]
+    return raw[-4000:]
 
 
 def _run_pkg_fmt_check(pionc_path, env, pdir):
@@ -1238,7 +1268,9 @@ def cmd_test(args):
                     err_msg = ""
                     if failed > 0:
                         err_msg = "failed tests: " + ", ".join(rec["fail_names"])
-                        pkg_stderr = _filter_stderr_for_pkg(err, spec_to_dir[spec], spec)
+                        pkg_stderr = _filter_stderr_for_pkg(
+                            err, spec_to_dir[spec], spec, pname=pname, fail_names=rec["fail_names"]
+                        )
                         if pkg_stderr:
                             err_msg = err_msg + "\n" + pkg_stderr
                     total_passed += passed
@@ -1267,7 +1299,13 @@ def cmd_test(args):
                     err_msg = ""
                     if failed > 0:
                         err_msg = "failed tests: " + ", ".join(rec["fail_names"])
-                        pkg_stderr = _filter_stderr_for_pkg(err, os.path.join(INVAR_ROOT, "packages", pname), pname)
+                        pkg_stderr = _filter_stderr_for_pkg(
+                            err,
+                            os.path.join(INVAR_ROOT, "packages", pname),
+                            pname,
+                            pname=pname,
+                            fail_names=rec["fail_names"],
+                        )
                         if pkg_stderr:
                             err_msg = err_msg + "\n" + pkg_stderr
                     results.append({
@@ -1280,6 +1318,14 @@ def cmd_test(args):
                     })
                 if not ws_ok:
                     all_ok = False
+                    if args.json and err:
+                        non_noise = [
+                            ln for ln in err.splitlines()
+                            if not _STDERR_NOISE_RE.match(ln.strip())
+                        ]
+                        diag_out = "\n".join(non_noise).strip()[-8000:]
+                        if diag_out:
+                            print(diag_out, file=sys.stderr)
 
                 if not args.json:
                     for r in results:
@@ -3945,7 +3991,57 @@ def _web_dist_state_path(norm_key):
     return os.path.join(WEB_DIST_STATE_DIR, f"{digest}.json")
 
 
+def _web_dist_state_migrate_legacy():
+    """One-shot migration of legacy single-file state into per-dir files, then immediate removal
+    so a deleted-and-recreated dir can never resurrect stale legacy records."""
+    if not os.path.isfile(WEB_DIST_STATE):
+        return
+    try:
+        with open(WEB_DIST_STATE, "r", encoding="utf-8") as f:
+            legacy = json.load(f)
+    except (OSError, ValueError):
+        try:
+            os.unlink(WEB_DIST_STATE)
+        except OSError:
+            pass
+        return
+    if isinstance(legacy, dict):
+        os.makedirs(WEB_DIST_STATE_DIR, exist_ok=True)
+        for d, files in legacy.items():
+            if not isinstance(d, str) or not d or not isinstance(files, dict) or not os.path.isdir(d):
+                continue
+            real_d = os.path.realpath(d)
+            norm_d = os.path.normcase(real_d)
+            dst = _web_dist_state_path(norm_d)
+            if os.path.exists(dst):
+                continue
+            dst_name = os.path.basename(dst)
+            fd, tmp = tempfile.mkstemp(prefix=f".{dst_name}.", dir=WEB_DIST_STATE_DIR)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump({"dir": real_d, "files": files}, f, indent=2, sort_keys=True)
+                try:
+                    os.link(tmp, dst)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    if not os.path.exists(dst):
+                        os.replace(tmp, dst)
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    try:
+        os.unlink(WEB_DIST_STATE)
+    except OSError:
+        pass
+
+
 def _web_dist_state_load_for(key, norm_key):
+    _web_dist_state_migrate_legacy()
     path = _web_dist_state_path(norm_key)
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -3955,20 +4051,6 @@ def _web_dist_state_load_for(key, norm_key):
             files = data.get("files")
             if isinstance(rec_dir, str) and os.path.normcase(rec_dir) == norm_key and isinstance(files, dict):
                 return files
-        return {}
-    except (OSError, ValueError):
-        pass
-    # One-time fallback to the legacy single-file state if present.
-    try:
-        with open(WEB_DIST_STATE, "r", encoding="utf-8") as f:
-            legacy = json.load(f)
-        if isinstance(legacy, dict):
-            prev = legacy.get(key)
-            if isinstance(prev, dict):
-                return prev
-            for d, files in legacy.items():
-                if isinstance(d, str) and os.path.normcase(d) == norm_key and isinstance(files, dict):
-                    return files
     except (OSError, ValueError):
         pass
     return {}
@@ -3979,10 +4061,20 @@ def _web_dist_state_prune(keep_name):
         names = os.listdir(WEB_DIST_STATE_DIR)
     except OSError:
         return
+    now = time.time()
     for name in names:
-        if name == keep_name or name.startswith(".") or not name.endswith(".json"):
+        if name == keep_name:
             continue
         p = os.path.join(WEB_DIST_STATE_DIR, name)
+        if name.startswith("."):
+            try:
+                if now - os.path.getmtime(p) > 3600:
+                    os.unlink(p)
+            except OSError:
+                pass
+            continue
+        if not name.endswith(".json"):
+            continue
         try:
             with open(p, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -3994,21 +4086,6 @@ def _web_dist_state_prune(keep_name):
                 os.unlink(p)
             except OSError:
                 pass
-    if os.path.isfile(WEB_DIST_STATE):
-        try:
-            with open(WEB_DIST_STATE, "r", encoding="utf-8") as f:
-                legacy = json.load(f)
-            if isinstance(legacy, dict):
-                all_migrated = True
-                for d in legacy:
-                    if isinstance(d, str) and d and os.path.isdir(d):
-                        if not os.path.isfile(_web_dist_state_path(os.path.normcase(os.path.realpath(d)))):
-                            all_migrated = False
-                            break
-                if all_migrated:
-                    os.unlink(WEB_DIST_STATE)
-        except (OSError, ValueError):
-            pass
 
 
 def _file_sha256(path):

@@ -1093,9 +1093,10 @@ print('OK: a rewritten _headers is kept; untouched stale files are removed')
   for p in "${CONC_PIDS[@]}"; do
     wait "$p"
   done
-  # Isolated unit test for legacy single-file migration and deleted-dir pruning.
+  # Isolated unit test for one-shot legacy migration (no resurrection after delete+recreate),
+  # deleted-dir/stale-tmp pruning, and _filter_stderr_for_pkg preserving panics behind GL noise.
   assert_py "
-import hashlib, importlib.machinery, importlib.util, json, os, shutil, sys, tempfile
+import hashlib, importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, time
 invar_path = sys.argv[1]
 loader = importlib.machinery.SourceFileLoader('invar_cli_mod', invar_path)
 spec = importlib.util.spec_from_loader('invar_cli_mod', loader)
@@ -1122,15 +1123,37 @@ with tempfile.TemporaryDirectory() as td:
     removed = mod._web_dist_reconcile(d1, ['new.wasm'])
     assert removed == ['old.wasm'], f'expected legacy old.wasm removed, got {removed}'
     assert not os.path.exists(old_f)
-    assert os.path.isfile(mod.WEB_DIST_STATE), 'legacy kept until d2 also migrates'
-    mod._web_dist_reconcile(d2, ['app.wasm'])
-    assert not os.path.exists(mod.WEB_DIST_STATE), 'legacy removed once all existing dirs migrated'
+    assert not os.path.exists(mod.WEB_DIST_STATE), 'legacy removed immediately on one-shot migration'
     d2_state = mod._web_dist_state_path(os.path.normcase(os.path.realpath(d2)))
-    assert os.path.isfile(d2_state), 'per-dir state file created for d2'
-    shutil.rmtree(d2)
-    mod._web_dist_reconcile(d1, ['new.wasm'])
-    assert not os.path.exists(d2_state), 'state file for deleted dir d2 pruned'
-print('OK: concurrent per-dir web dist state, legacy migration, and deleted-dir pruning')
+    assert os.path.isfile(d2_state), 'd2 migrated immediately during one-shot migration'
+    # Delete d1, prune its state via d2 build, then recreate d1 with same old bytes: must NOT resurrect legacy record
+    shutil.rmtree(d1)
+    mod._web_dist_reconcile(d2, ['app.wasm'])
+    d1_state = mod._web_dist_state_path(os.path.normcase(os.path.realpath(d1)))
+    assert not os.path.exists(d1_state), 'state file for deleted dir d1 pruned'
+    os.makedirs(d1)
+    open(old_f, 'wb').write(b'old-bytes')
+    open(new_f, 'wb').write(b'new-bytes')
+    removed_after = mod._web_dist_reconcile(d1, ['new.wasm'])
+    assert removed_after == [], f'recreated dir must not resurrect legacy record, got {removed_after}'
+    assert os.path.isfile(old_f), 'caller file in recreated dir preserved'
+    # Stale orphaned temp file (>1h old) is pruned; fresh temp file is kept
+    stale_tmp = os.path.join(mod.WEB_DIST_STATE_DIR, '.orphaned.json.tmp1')
+    fresh_tmp = os.path.join(mod.WEB_DIST_STATE_DIR, '.active.json.tmp2')
+    open(stale_tmp, 'w').write('{}'); open(fresh_tmp, 'w').write('{}')
+    old_ts = time.time() - 7200
+    os.utime(stale_tmp, (old_ts, old_ts))
+    mod._web_dist_reconcile(d2, ['app.wasm'])
+    assert not os.path.exists(stale_tmp), 'stale >1h temp file must be pruned'
+    assert os.path.isfile(fresh_tmp), 'fresh in-flight temp file must not be pruned'
+    # _filter_stderr_for_pkg preserves an early panic buried behind >4 KB of GL shader noise & ui warnings
+    noise = '\n'.join([f'mbui: program ui_{i} made on the GL thread in 12.3 ms' for i in range(120)])
+    warn = 'warning: test ui::foo failed in shared batch after 4 prior test(s) but passed in isolation (+6ms)'
+    fake_err = 'panic: droplet_ring_clip_film_test: decoded PNG failed\n' + noise + '\n' + warn
+    filtered = mod._filter_stderr_for_pkg(fake_err, '/repo/packages/lg_shots', 'lg_shots', pname='lg_shots', fail_names=['film: droplet'])
+    assert 'panic: droplet_ring_clip_film_test: decoded PNG failed' in filtered, f'panic lost: {filtered}'
+    assert 'passed in isolation' not in filtered, f'unrelated isolation warning leaked: {filtered}'
+print('OK: concurrent per-dir web dist state, one-shot legacy migration, stale tmp pruning, and stderr panic filter')
 " "$INVAR"
 )
 ) > "$TMP/log_step7_8b.txt" 2>&1 &
