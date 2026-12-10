@@ -495,6 +495,8 @@ pub fn liquid_slider_node(
                 .width(view::Live::By(fn() { Some(w() + 2.0 * reach) }))
                 .height(view::Live::Is(Some(reach + thumb_h_px)))
                 .offset(view::Live::Is((-reach, thumb_h_px / 2.0)))
+                // The ring's own box rides with the thumb, so its blur layer covers the ring, not the track up to it.
+                let ring_x = fn(n : view::View) -> Double { slider_thumb_x_for(w(), eff_tw(), dd.progress(n), has_label) }
                 clip.box(fn(rs : view::View) -> Unit {
                   rs
                   .over(true)
@@ -502,16 +504,16 @@ pub fn liquid_slider_node(
                   .width(view::Live::Is(Some(thumb_w_px)))
                   .height(view::Live::Is(Some(thumb_h_px)))
                   .radius(view::Live::Is(thumb_h_px / 2.0))
-                  .offset(view::Live::Is((reach, -thumb_h_px / 2.0)))
+                  .offset(view::Live::By(fn() { (reach + ring_x(rs), -thumb_h_px / 2.0) }))
                   .ground(view::Live::Is(clear))
                   .edge(view::Live::By(fn() { lg_slider_held_ring(lens(rs), is_dark_in(rs)) }))
                   // No blur layer while the ring is not drawn (an empty blurred node is never built the same twice).
-                  .blur(view::Live::By(fn() { if lg_slider_held_ring(lens(rs), false).0 > 0.0 { slider_held_ring_blur } else { 0.0 } }))
+                  .blur(view::Live::By(fn() { if lg_slider_held_ring(lens(rs), is_dark_in(rs)).0 > 0.0 { slider_held_ring_blur } else { 0.0 } }))
                   .ground_drawn(view::Live::By(fn() {
                     let g = thumb_shape(rs)
                     let sp = slider_held_ring_spread
                     let r = (thumb_h_px + g.dh) / 2.0 + sp
-                    view::GroundShape::{ dx: g.dx - sp, dy: g.dy - sp + slider_held_ring_dy, dw: g.dw + 2.0 * sp, dh: g.dh + 2.0 * sp, corners: Some((r, r, r, r)) }
+                    view::GroundShape::{ dx: g.dx - ring_x(rs) - sp, dy: g.dy - sp + slider_held_ring_dy, dw: g.dw + 2.0 * sp, dh: g.dh + 2.0 * sp, corners: Some((r, r, r, r)) }
                   }))
                 })
               },

@@ -208,10 +208,12 @@ fn lg_slider_thumb_shadow(press : Double) -> (Double, Double, Int64) {
 /// iOS 27's droplet darkens the card only under its refracting bezel ring, its middle lets light through.
 fn lg_slider_held_ring(press : Double, dark : Bool) -> (Double, Int64) {
   let q = lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
-  if q <= 0.0 {
+  let c = alpha(black, slider_held_ring_strength(dark) * q)
+  // Judge by the colour as drawn: once its alpha byte rounds to 0 the edge is not drawn at all.
+  if (c & 0xFFL) == 0L {
     (0.0, clear)
   } else {
-    (slider_held_ring_width, alpha(black, slider_held_ring_strength(dark) * q))
+    (slider_held_ring_width, c)
   }
 }
 

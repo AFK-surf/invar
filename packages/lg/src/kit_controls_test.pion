@@ -1249,14 +1249,64 @@ fn slider_rest_shadow_alpha(t : ui::Tester) -> Int {
 
 // The Slider's held bezel-ring shadow strength (alpha byte of its black edge, 0 when none drawn).
 fn slider_ring_alpha(t : ui::Tester) -> Int {
+  let mut n = 0
   let mut a = 0
   for d in t.drawn() {
     let (w, c) = d.edge
     if w == slider_held_ring_width && d.blur == slider_held_ring_blur && (c >> 8) == 0L && (c & 0xFFL) > 0L {
+      n += 1
       a = (c & 0xFFL).to_int()
     }
   }
+  debug_assert(n <= 1, "slider must draw at most 1 bezel-ring shadow")
   a
+}
+
+test "lg_slider_held_ring_blurs_only_while_its_edge_is_drawn" {
+  // Across every press, the ring's edge and its blur are on together: an edge whose alpha byte rounds to 0 is not
+  // drawn, and a blurred node that draws nothing must not open a blur layer.
+  for dark in [false, true] {
+    let mut faint = 0
+    let mut i = 0
+    while i <= 1000 {
+      let press = i.to_double() / 1000.0
+      let (w, c) = lg_slider_held_ring(press, dark)
+      let shown = (c & 0xFFL) != 0L
+      debug_assert(shown == (w > 0.0), "ring width must be 0 exactly when its alpha byte is 0 (dark=\{dark}, press=\{press})")
+      if !shown && press > 0.15 {
+        faint += 1
+      }
+      i += 1
+    }
+    debug_assert(faint > 0, "expected a faint press range past 0.15 whose ring rounds to alpha 0 (dark=\{dark})")
+  }
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let v = signals::signal(50.0)
+    let dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        p.box(fn(b : view::View) -> Unit {
+          b.width(280.0)
+          liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" }, drag=dd)
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    dd.press()
+    let mut frames = 0
+    while frames < 40 {
+      t.run_for(a_frame)
+      for d in t.drawn() {
+        if d.edge.0 == slider_held_ring_width || (d.blur > 0.0 && d.ground == clear && d.edge.0 == 0.0) {
+          debug_assert((d.blur > 0.0) == ((d.edge.1 & 0xFFL) != 0L), "ring blur must be on exactly while its edge is drawn (dark=\{dark}, frame \{frames})")
+        }
+      }
+      frames += 1
+    }
+    t.dispose()
+  }
 }
 
 fn slider_held_rings(t : ui::Tester) -> Int {
