@@ -469,6 +469,8 @@ static const char *FS =
     "uniform float u_scale;\n"
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
+    "// where the pixels drawn into sit in the surface's (0 but for glass composed off it: the lookahead chain)\n"
+    "uniform vec2 u_fc;\n"
     "// the glyphs' atlases: arrays of square pages (atlas_pages.h)\n"
     "uniform highp sampler2DArray u_atlas;\n"
     "uniform highp sampler2DArray u_catlas;\n"
@@ -2062,7 +2064,7 @@ static const char *FS =
     "}\n"
     "// cut to its clip: a rect's, hard; a rounded one's, covered as edges are\n"
     "void main() {\n"
-    "  vec2 at_p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale + u_origin;\n"
+    "  vec2 at_p = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) / u_scale + u_origin;\n"
     "  vec2 p = at_p, cp = at_p;\n"
     "  float rl = dot(v_rot.xy, v_rot.xy);\n"
     "  if (rl > 0.5) {\n"
@@ -2655,7 +2657,7 @@ static int image_mips(int id) {
 
 typedef struct {
   GLuint p;
-  GLint vp, origin, scale, top, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, ad_cur, img_mips;
+  GLint vp, origin, scale, top, fc, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, ad_cur, img_mips;
   unsigned gen;
   uint32_t ad_cur_sent;
 } kprog;
@@ -3195,6 +3197,7 @@ static kprog make_prog_impl(int slot, int cache_only) {
   k.origin = glGetUniformLocation(k.p, "u_origin");
   k.scale = glGetUniformLocation(k.p, "u_scale");
   k.top = glGetUniformLocation(k.p, "u_top");
+  k.fc = glGetUniformLocation(k.p, "u_fc");
   k.map = glGetUniformLocation(k.p, "u_map");
   k.uvc = glGetUniformLocation(k.p, "u_uvc");
   k.gb = glGetUniformLocation(k.p, "u_gb");
@@ -3620,6 +3623,8 @@ static int lv_w, lv_h;
 static level lens_lv[4];
 static int lens_w, lens_h, cur_lens_ph;
 static float cur_ox, cur_oy, cur_vpw, cur_vph;
+// (u_fc: the surface's pixel a level's (0, 0) is, while glass is drawn into lv[0] off the surface: lookahead_chain)
+static float cur_fcx, cur_fcy;
 static int lv_shrink_frames, lv_win_max_w, lv_win_max_h;
 static int lv_frame_max_w, lv_frame_max_h;
 static int levels_rebuilt, lens_levels_rebuilt;
@@ -4242,6 +4247,77 @@ static level *grab_blurred(const Grab *m) {
 // (how many: packages/host/tests/gles_render_test.c, a blur shown again as kept is none)
 static int blurs_made;
 
+// Glass drawn over a capture's copy in lv[0] before it is blurred (the lookahead chain, in capture below): groups of
+// glass whose own captures are made this frame (their runs [start, end), each the grab it shows and its blur, in bt, bw
+// x bh), in the frame's order.
+#define MB_CHAIN_MAX 8
+typedef struct {
+  int n;
+  int32_t start[MB_CHAIN_MAX], end[MB_CHAIN_MAX];
+  Grab grab[MB_CHAIN_MAX];
+  GLuint bt[MB_CHAIN_MAX];
+  int bw[MB_CHAIN_MAX], bh[MB_CHAIN_MAX];
+} gl_chain_draw;
+// (the next blur_into's, set around slot_blur by capture; NULL: the copy is target_fb's alone)
+static const gl_chain_draw *blur_chain;
+static void use_prog(int group);
+static void draw_run(int32_t first, int32_t n);
+static void main_bindings(void);
+static void ad_fill_uniforms(void);
+
+// The chain's glass drawn into lv[0], which holds grab m's copy of target_fb (lv[0]'s (0, 0) the surface's (m->px0,
+// m->pb0)): each group as the frame draws it into target_fb (its capture shown, its program, its instances, the
+// adaptive state as it is then), at the very pixel positions (the viewport moved by whole pixels, u_fc taking each
+// fragment back to the surface's pixel), so what lands in the copy is, to the byte, what target_fb would hold there
+// had the glass been drawn into it first and the copy taken after.
+static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
+  glBindFramebuffer(GL_FRAMEBUFFER, lv[0].fb);
+  glViewport(-m->px0, vy0 - m->pb0, fb_w, vhp);
+  glEnable(GL_SCISSOR_TEST);
+  glScissor(0, 0, m->w, m->h);
+  main_bindings();
+  // (no level on a 2D unit the programs sample: u_img's, unit 1)
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, stand_tex);
+  GLuint was_bd = bd_tex;
+  float was_map[4], was_uvc[4], was_gb[4], was_shape[32], was_rad[32];
+  memcpy(was_map, gmap, sizeof gmap);
+  memcpy(was_uvc, guvc, sizeof guvc);
+  memcpy(was_gb, ggb, sizeof ggb);
+  memcpy(was_shape, gshape, sizeof gshape);
+  memcpy(was_rad, grad, sizeof grad);
+  int was_n = gn;
+  float was_through = gthrough;
+  cur_fcx = (float)m->px0;
+  cur_fcy = (float)m->pb0;
+  ad_fill_uniforms();
+  for (int i = 0; i < c->n; i++) {
+    const float *a = fbuf + (size_t)c->start[i] * MB_INST;
+    int kind = (int)(a[5] + 0.5f);
+    int merged_liquid = kind == 6 && a[23] > 0.0f;
+    show_blur(&c->grab[i], c->bt[i], c->bw[i], c->bh[i]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
+    prog_gen++;
+    use_prog(prog_group_of(kind, a[23]));
+    draw_run(c->start[i], merged_liquid ? 1 : c->end[i] - c->start[i]);
+  }
+  cur_fcx = cur_fcy = 0.0f;
+  bd_tex = was_bd;
+  memcpy(gmap, was_map, sizeof gmap);
+  memcpy(guvc, was_uvc, sizeof guvc);
+  memcpy(ggb, was_gb, sizeof ggb);
+  memcpy(gshape, was_shape, sizeof gshape);
+  memcpy(grad, was_rad, sizeof grad);
+  gn = was_n;
+  gthrough = was_through;
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
+  prog_gen++;
+  glDisable(GL_BLEND);
+  glDisable(GL_SCISSOR_TEST);
+}
+
 static int blur_into(const Grab *m, level *out) {
   blurs_made++;
   int w = m->w, h = m->h, k = m->k, contained = m->contained;
@@ -4250,13 +4326,17 @@ static int blur_into(const Grab *m, level *out) {
   // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
   glDisable(GL_SCISSOR_TEST);
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
-  level *blit_dst = raw_copy ? out : &lv[0];
-  if (!out->fb || (!raw_copy && !lv[0].fb)) return 0;
+  const gl_chain_draw *chain = blur_chain && blur_chain->n > 0 ? blur_chain : NULL;
+  level *blit_dst = raw_copy && !chain ? out : &lv[0];
+  if (!out->fb || (!(raw_copy && !chain) && !lv[0].fb)) return 0;
   glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
 #ifdef GL_ES_VERSION_3_0
   int cleared = 0;
-  if (w >= blit_dst->w && h >= blit_dst->h) {
+  // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
+  // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back)
+  if (chain) {
+  } else if (w >= blit_dst->w && h >= blit_dst->h) {
     const GLenum att = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
   } else {
@@ -4275,6 +4355,28 @@ static int blur_into(const Grab *m, level *out) {
 #ifdef GL_ES_VERSION_3_0
   if (cleared) glDisable(GL_SCISSOR_TEST);
 #endif
+  if (chain) {
+    chain_draw_into_lv0(m, chain);
+    if (raw_copy) {
+      // (no blur: the copy as it is into the slot, nothing drawn into the slot after it)
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, lv[0].fb);
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, out->fb);
+#ifdef GL_ES_VERSION_3_0
+      if (w >= out->w && h >= out->h) {
+        const GLenum att = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+      } else {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, w, h);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
+#endif
+      glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+      glDisable(GL_SCISSOR_TEST);
+      return 1;
+    }
+  }
   if (raw_copy) return 1;
   ensure_post();
   glUseProgram(post);
@@ -6907,6 +7009,64 @@ static int region_untouched_in_range(const float *f, int32_t from, int32_t to, i
   return 1;
 }
 
+// Glass whose capture is made this frame (its blur and, for liquid glass, its adaptive state's update done), as a
+// lookahead chain draws it off target_fb (capture, below).
+typedef struct {
+  int tid;
+  int32_t start, end;
+  glass_slot *slot;
+  Grab grab;
+} gl_chain_src;
+// (captures a lookahead made off target_fb, the glass drawn under them composed into lv[0]: chat_scroll_profile;
+// lookahead_chain_off: never, the way before, for tests to compare)
+static int lookahead_chained;
+static int lookahead_chain_off;
+
+// Whether [start, end) is glass of one program: all frosted (kind 5), or all liquid (6), all merged or none.
+static int run_all_glass(const float *f, int32_t start, int32_t end) {
+  if (end <= start) return 0;
+  const float *a = f + (size_t)start * MB_INST;
+  int k0 = (int)(a[5] + 0.5f);
+  if (k0 != 5 && k0 != 6) return 0;
+  for (int32_t j = start + 1; j < end; j++) {
+    const float *b = f + (size_t)j * MB_INST;
+    if ((int)(b[5] + 0.5f) != k0 || (b[23] > 0.0f) != (a[23] > 0.0f)) return 0;
+  }
+  return 1;
+}
+
+// What a capture of `box` (points) needs drawn over target_fb as it is at `from` for it to be what target_fb holds at
+// `to`: the groups of `src` (glass whose captures are made) of [from, to) that can write a pixel inside box, their
+// indices into src written into `which` in order; -1 when any other instance can (or a lens or a blur layer is there),
+// or more than `max` groups do.
+static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, const float box[4],
+                      const gl_chain_src *src, int src_n, int *which, int max) {
+  int n = 0;
+  int32_t seg = from;  // (the run since the last of src's groups: all of it untouched, checked as one)
+  for (int32_t j = from; j < to; j++) {
+    const float *b = f + (size_t)j * MB_INST;
+    int kind = (int)(b[5] + 0.5f);
+    if (kind == 8 || kind == 14 || kind == 15) return -1;
+    if (b[20] >= 0.0f) continue;
+    int w = -1;
+    for (int si = 0; si < src_n; si++) {
+      if ((int)b[20] == src[si].tid && j == src[si].start && src[si].end <= to) {
+        w = si;
+        break;
+      }
+    }
+    if (w < 0) continue;
+    if (j > seg && !region_untouched_in_range(f, seg, j, count, box)) return -1;
+    seg = src[w].end;
+    j = seg - 1;
+    if (region_untouched_in_range(f, src[w].start, src[w].end, count, box)) continue;
+    if (n >= max) return -1;
+    which[n++] = w;
+  }
+  if (to > seg && !region_untouched_in_range(f, seg, to, count, box)) return -1;
+  return n;
+}
+
 // What the run [start, end) of glass sees (`pieces`: where the frame's shapes' pieces start, `r`, `g`, `b` the ground it
 // was cleared to), blurred anew or as a slot keeps it; 0 when none of it shows. On a cache miss that resolves target_fb,
 // also lookahead-captures subsequent spatially-independent glass groups in the same offscreen phase (batching their
@@ -7035,6 +7195,23 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
           int ad_barrier = 0;
           int la_added = 0;
           float sc = (float)cur_scale;
+          // Lookahead chain: a later group's capture that glass drawn since reaches (a scroll edge's progressive blur
+          // under the bar's capsules, a capsule floating over the composer) is made here too, off target_fb: its copy
+          // taken now, that glass (whose captures are made: this one's, the lookahead's, its adaptive update done)
+          // drawn over it in lv[0], then blurred, so the frame goes back to target_fb once rather than once more for
+          // each such capture (a full-screen load and store each on a tiler). (Liquid glass so drawn reads its own
+          // adaptive slot, made before: one a later capture updates after is another's, unless two glasses share a
+          // centre within 2 pt.)
+          gl_chain_src chain_src[MB_GLASS_GROUPS_MAX];
+          int chain_src_n = 0;
+          if (s->bt && run_all_glass(f, start, end)) {
+            chain_src[chain_src_n].tid = tid;
+            chain_src[chain_src_n].start = start;
+            chain_src[chain_src_n].end = end;
+            chain_src[chain_src_n].slot = s;
+            chain_src[chain_src_n].grab = m;
+            chain_src_n++;
+          }
           for (int gj = g_idx + 1; gj < groups_n; gj++) {
             const gl_glass_group *gg = &groups[gj];
             if (!gg->has_grab || (cut_on && !grab_in_cut(&gg->gm))) continue;
@@ -7047,6 +7224,21 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
                 if (la_hits[h].tid == gg->tid && la_hits[h].start == gg->start) {
                   already = 1;
                   if (gg->skind == 6 && !la_hits[h].ad_done) ad_barrier = 1;
+                  // (glass an earlier lookahead captured, its blur still there, its adaptive update done: drawn in a
+                  // chain too)
+                  glass_slot *hs = la_hits[h].slot;
+                  if (la_hits[h].ad_done && hs && hs->bt && hs->gen == la_hits[h].gen &&
+                      chain_src_n < MB_GLASS_GROUPS_MAX && run_all_glass(f, gg->start, gg->end)) {
+                    int hi = (int)(hs - slots);
+                    if (hi >= 0 && hi < MB_GLASS_SLOTS && ((lookahead_slot_mask | donor_slot_mask) & (1u << hi))) {
+                      chain_src[chain_src_n].tid = gg->tid;
+                      chain_src[chain_src_n].start = gg->start;
+                      chain_src[chain_src_n].end = gg->end;
+                      chain_src[chain_src_n].slot = hs;
+                      chain_src[chain_src_n].grab = la_hits[h].grab;
+                      chain_src_n++;
+                    }
+                  }
                   break;
                 }
               }
@@ -7056,9 +7248,27 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
                 mb_popcount32(donor_slot_mask | lookahead_slot_mask) >= MB_GLASS_SLOTS - MB_MAX_DONORS - 1) break;
             float box[4] = {(float)gg->gm.px0 / sc, (float)(gg->gm.top - (gg->gm.pb0 + gg->gm.h)) / sc,
                             (float)(gg->gm.px0 + gg->gm.w) / sc, (float)(gg->gm.top - gg->gm.pb0) / sc};
+            gl_chain_draw chain;
+            chain.n = 0;
             if (!region_untouched_in_range(f, start, gg->start, count, box)) {
-              if (gg->skind == 6) ad_barrier = 1;
-              continue;
+              int cw[MB_CHAIN_MAX];
+              int cn = !lookahead_chain_off && !cut_on && chain_src_n > 0
+                           ? chain_plan(f, start, gg->start, count, box, chain_src, chain_src_n, cw, MB_CHAIN_MAX)
+                           : -1;
+              if (cn <= 0) {
+                if (gg->skind == 6) ad_barrier = 1;
+                continue;
+              }
+              for (int ci = 0; ci < cn; ci++) {
+                const gl_chain_src *cs = &chain_src[cw[ci]];
+                chain.start[ci] = cs->start;
+                chain.end[ci] = cs->end;
+                chain.grab[ci] = cs->grab;
+                chain.bt[ci] = cs->slot->bt;
+                chain.bw[ci] = cs->slot->bw;
+                chain.bh[ci] = cs->slot->bh;
+              }
+              chain.n = cn;
             }
             uint64_t mg = gg->pre_missed ? pre_slots_gen : 0ull;
             Grab gshow;
@@ -7069,7 +7279,19 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             if (!sj) {
               sj_rebl = 1;
               int blur_okj = 0;
+              // (liquid glass drawn in the chain reads its adaptive state: the updates gathered so far, its own among
+              // them, made first; each slot's row is its own, so the batch split is the same as one)
+              int chain_liquid = 0;
+              for (int ci = 0; ci < chain.n; ci++)
+                if ((int)(f[(size_t)chain.start[ci] * MB_INST + 5] + 0.5f) == 6) chain_liquid = 1;
+              if (chain_liquid && la_ad_n > 0) {
+                ad_run_updates_batch(la_ad_batch, la_ad_n, ad_cur_dt);
+                la_ad_n = 0;
+              }
+              blur_chain = chain.n > 0 ? &chain : NULL;
               sj = slot_blur(&gg->gm, frame_clock, gg->tid, &blur_okj);
+              blur_chain = NULL;
+              if (chain.n > 0) lookahead_chained++;
               if (!blur_okj) encode_missing = 1;
               int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm, 0.0f) : 0;
               if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key, f + (size_t)gg->start * MB_INST);
@@ -7150,6 +7372,14 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             lh->veil_done = sj_veil_done;
             lh->reblurred = sj_rebl;
             la_added++;
+            if (sj_ad_done && sj->bt && chain_src_n < MB_GLASS_GROUPS_MAX && run_all_glass(f, gg->start, gg->end)) {
+              chain_src[chain_src_n].tid = gg->tid;
+              chain_src[chain_src_n].start = gg->start;
+              chain_src[chain_src_n].end = gg->end;
+              chain_src[chain_src_n].slot = sj;
+              chain_src[chain_src_n].grab = lh->grab;
+              chain_src_n++;
+            }
           }
           // Release temporary pin on s0 (keep any pins that were already set + new lookahead pins).
           lookahead_slot_mask = (lookahead_slot_mask & ~s0_bit) | ((prev_la_mask | new_la_pins) & s0_bit);
@@ -7220,6 +7450,7 @@ static void use_prog(int group) {
   if (k->origin >= 0) glUniform2f(k->origin, cur_ox, cur_oy);
   if (k->scale >= 0) glUniform1f(k->scale, (float)cur_scale);
   if (k->top >= 0) glUniform1f(k->top, cur_lens_ph > 0 ? (float)cur_lens_ph : (float)(vy0 + vhp));
+  if (k->fc >= 0) glUniform2f(k->fc, cur_fcx, cur_fcy);
   if (k->map >= 0) glUniform4fv(k->map, 1, gmap);
   if (k->uvc >= 0) glUniform4fv(k->uvc, 1, guvc);
   if (k->gb >= 0) glUniform4fv(k->gb, 1, ggb);
@@ -7239,6 +7470,8 @@ static void use_prog(int group) {
   }
 }
 
+static void main_bindings(void);
+
 // the main programs' state (after the passes)
 static void main_state(void) {
   glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
@@ -7249,6 +7482,11 @@ static void main_state(void) {
   } else {
     glDisable(GL_SCISSOR_TEST);
   }
+  main_bindings();
+}
+
+// what the main programs draw with, whichever framebuffer they draw into: blending, the instances, the textures
+static void main_bindings(void) {
   glEnable(GL_BLEND);
   glBindVertexArray(vao);
   glBindBuffer(GL_ARRAY_BUFFER, vbo);

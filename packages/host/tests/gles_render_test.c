@@ -307,8 +307,12 @@ static void sim_tiles_unloaded(void) {
   epoxy_glClearColor(was[0], was[1], was[2], was[3]);
   if (scissored) epoxy_glEnable(GL_SCISSOR_TEST);
 }
+// (lv[0] discarded or cleared while a lookahead chain's capture is copied into it and drawn over: never)
+static int chain_lv0_discards;
+static int chain_on_lv0(void);
 static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
   fb_invalidates++;
+  if (chain_on_lv0()) chain_lv0_discards++;
   if (glIsEnabled(GL_SCISSOR_TEST)) fb_invalidates_while_scissored++;
   pass_first(PO_DISCARD);
   GLint fb = 0;
@@ -331,6 +335,7 @@ static int fb_scratch_clears_unscissored;
 static int fb_scratch_clear_max_w;
 static int fb_scratch_clear_max_h;
 static void checked_clear(GLbitfield mask) {
+  if (chain_on_lv0()) chain_lv0_discards++;
   pass_first(glIsEnabled(GL_SCISSOR_TEST) ? PO_CLEAR_PART : PO_CLEAR_FULL);
   // (sim_sticky_discard: a clear of a part begins the pass as a draw does; one of all of it leaves nothing to load)
   if (glIsEnabled(GL_SCISSOR_TEST)) sim_tiles_unloaded();
@@ -418,6 +423,10 @@ static void checked_use_program(GLuint p) {
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)4 * 1024 * 1024)
 #endif
 #include "gles_render.h"
+
+static int chain_on_lv0(void) {
+  return blur_chain && blur_chain->n > 0 && lv[0].fb && current_draw_fb == lv[0].fb;
+}
 
 int mb_atlas_pages_said;
 
@@ -534,12 +543,12 @@ static void liquid_at(float *d, double x, double y, double w, double h, double r
 
 // A phone's chat scrolled (351 x 805 pt @3x, 1053 x 2415 px): 250 bubbles and lines of text, a progressive blur at
 // the top and the foot the full width, two liquid glass capsules at the top, a liquid glass composer at the foot and a
-// jump-to-the-foot capsule floating above it; one message an image under a blur layer (kinds 14, 15: a spoiler).
-// `scroll`: how far the messages have moved up (pt). Returns the count.
+// jump-to-the-foot capsule floating above it; one message an image under a blur layer (kinds 14, 15: a spoiler), where
+// `spoiler`. `scroll`: how far the messages have moved up (pt). Returns the count.
 #define CHAT_W 351.0
 #define CHAT_H 805.0
 #define CHAT_MAX 320
-static int chat_scene(float *sc, double scroll, int dark) {
+static int chat_scene(float *sc, double scroll, int dark, int spoiler) {
   int n = 0;
   const double W = CHAT_W, H = CHAT_H;
   const double bg = dark ? 0.0 : 1.0;
@@ -561,7 +570,7 @@ static int chat_scene(float *sc, double scroll, int dark) {
       rect_at(t, bx + 14.0, y + 10.0 + l * 12.5, lw, 9.0, 0, ink, ink, ink, 0, W, H);
       t[4] = 2.0;
     }
-    if (m == 7) {
+    if (m == 7 && spoiler) {
       float *bl = sc + n++ * MB_INST;
       rect_at(bl, bx + 14.0, y + 8.0, 140.0, 48.0, 14, 0, 0, 0, 0, W, H);
       bl[7] = 6.0;
@@ -606,8 +615,59 @@ static int chat_scene(float *sc, double scroll, int dark) {
   return n;
 }
 
+// A page's bars over its scroll edges (150 x 300 pt), for the lookahead chain: rows of content moved up by `scroll`; a
+// progressive blur the full width at the top, a liquid capsule (adaptive, its icon on it) reaching past the blur's
+// edge, and a frosted panel beside it; a progressive blur at the foot, a liquid capsule on it, and a composer (merged
+// liquid, two instances) right under that capsule (its capture reaching the capsule). `words`: bare words drawn between
+// the top blur and its capsule, in the capsule's capture (no chain: what is not glass cannot be drawn off target_fb).
+static void chain_progressive_at(float *d, double y, double h, int top, double tid, int dark) {
+  rect_at(d, 0, y, 150, h, 5, dark ? 0.0 : 0.96, dark ? 0.0 : 0.96, dark ? 0.0 : 0.97, tid, 150.0, 300.0);
+  d[6] = 1.0;
+  d[7] = 8.5;
+  d[11] = 0.0;
+  d[15] = 1.0;
+  d[22] = -1.0;
+  if (top) {
+    d[54] = y + h;
+    d[55] = h * 0.6;
+  } else {
+    d[52] = y;
+    d[53] = h * 0.6;
+  }
+}
+
+static int chain_scene(float *sc, double scroll, int dark, int words) {
+  int n = 0;
+  for (int i = 0; i < 14; i++) {
+    double y = 6.0 + i * 26.0 - scroll;
+    rect_at(sc + n++ * MB_INST, 6 + (i % 3) * 8, y, 120 - (i % 4) * 10, 20, 0, 0.2 + 0.05 * (i % 5),
+            0.45 + 0.04 * (i % 7), 0.85 - 0.05 * (i % 6), 0, 150.0, 300.0);
+    sc[(n - 1) * MB_INST + 4] = 6.0;
+    rect_at(sc + n++ * MB_INST, 14 + (i % 3) * 8, y + 7, 70, 6, 0, dark ? 0.95 : 0.05, dark ? 0.95 : 0.05,
+            dark ? 0.95 : 0.05, 0, 150.0, 300.0);
+  }
+  chain_progressive_at(sc + n++ * MB_INST, 0, 50, 1, -20, dark);
+  double ink = dark ? 0.9 : 0.1;
+  if (words) rect_at(sc + n++ * MB_INST, 20, 52, 60, 8, 0, ink, ink, ink, 0, 150.0, 300.0);
+  liquid_at(sc + n++ * MB_INST, 10, 34, 52, 30, 15, -21, 150.0, 300.0, dark);
+  rect_at(sc + n++ * MB_INST, 28, 42, 14, 14, 0, ink, ink, ink, 0, 150.0, 300.0);
+  float *fr = sc + n++ * MB_INST;
+  rect_at(fr, 92, 10, 50, 30, 5, dark ? 0.1 : 0.98, dark ? 0.1 : 0.98, dark ? 0.12 : 0.98, -22, 150.0, 300.0);
+  fr[4] = 10.0;
+  fr[6] = 1.6;
+  fr[7] = 6.0;
+  fr[11] = 0.35;
+  chain_progressive_at(sc + n++ * MB_INST, 236, 64, 0, -23, dark);
+  liquid_at(sc + n++ * MB_INST, 55, 214, 40, 30, 15, -24, 150.0, 300.0, dark);
+  liquid_at(sc + n++ * MB_INST, 8, 254, 96, 36, 18, -25, 150.0, 300.0, dark);
+  sc[(n - 1) * MB_INST + 23] = 6.0;
+  liquid_at(sc + n++ * MB_INST, 108, 254, 36, 36, 18, -25, 150.0, 300.0, dark);
+  sc[(n - 1) * MB_INST + 23] = 6.0;
+  return n;
+}
+
 typedef struct {
-  int frames, fb_binds, fb_blits, resolves, blurs, batched, status_checks, invalidates, draws, programs;
+  int frames, fb_binds, fb_blits, resolves, blurs, batched, chained, status_checks, invalidates, draws, programs;
   int ops[PC_N][PO_N];
   double px[PC_N];
   int post_draws[PC_N];
@@ -622,6 +682,7 @@ static void chat_stats_begin(GLuint target) {
   instanced_draws = 0;
   use_program_calls = 0;
   lookahead_batched = 0;
+  lookahead_chained = 0;
   memset(pass_ops, 0, sizeof pass_ops);
   memset(pass_px, 0, sizeof pass_px);
   memset(pass_post_draws, 0, sizeof pass_post_draws);
@@ -637,6 +698,7 @@ static void chat_stats_end(chat_stats *st, int frames, int blurs0, double ms) {
   st->resolves = target_fb_resolves;
   st->blurs = blurs_made - blurs0;
   st->batched = lookahead_batched;
+  st->chained = lookahead_chained;
   st->status_checks = fb_status_checks;
   st->invalidates = fb_invalidates;
   st->draws = plain_draws + instanced_draws;
@@ -647,13 +709,20 @@ static void chat_stats_end(chat_stats *st, int frames, int blurs0, double ms) {
   st->ms = ms;
 }
 
-static void chat_stats_print(const char *label, const chat_stats *st) {
+static void chat_stats_print(const char *label, const chat_stats *st, double target_mb) {
   double f = st->frames > 0 ? (double)st->frames : 1.0;
+  int target_passes = 0;
+  for (int o = 0; o < PO_N; o++) target_passes += st->ops[PC_TARGET][o];
   printf("gles_render_test: chat_profile %s frames=%d per-frame: fb_binds=%.1f fb_blits=%.1f target_fb_resolves=%.1f "
-         "blurs_made=%.1f lookahead_batched=%.1f glCheckFramebufferStatus=%.1f invalidates=%.1f draws=%.1f "
-         "glUseProgram=%.1f ms=%.2f\n",
+         "blurs_made=%.1f lookahead_batched=%.1f lookahead_chained=%.1f glCheckFramebufferStatus=%.1f invalidates=%.1f "
+         "draws=%.1f glUseProgram=%.1f ms=%.2f\n",
          label, st->frames, st->fb_binds / f, st->fb_blits / f, st->resolves / f, st->blurs / f, st->batched / f,
-         st->status_checks / f, st->invalidates / f, st->draws / f, st->programs / f, st->ms / f);
+         st->chained / f, st->status_checks / f, st->invalidates / f, st->draws / f, st->programs / f, st->ms / f);
+  // (what a tiler moves of the target whole a frame: each pass after the first loads it, each pass stores it)
+  printf("gles_render_test: chat_profile %s per-frame: target passes=%.1f loads=%.1f full-screen traffic=%.1f MB "
+         "(%.2f MB each)\n",
+         label, target_passes / f, st->ops[PC_TARGET][PO_LOAD] / f,
+         (target_passes + st->ops[PC_TARGET][PO_LOAD]) / f * target_mb, target_mb);
   for (int c = 0; c < PC_N; c++) {
     int tot = 0;
     for (int o = 0; o < PO_N; o++) tot += st->ops[c][o];
@@ -708,7 +777,7 @@ static int nav_page(float *sc, int n, int home, double ox, double cx0, double cx
               t == 0 ? 1.0 : 0.52, 0, W, H);
   } else {
     static float msg[CHAT_MAX * MB_INST];
-    int mn = chat_scene(msg, 0.0, dark);
+    int mn = chat_scene(msg, 0.0, dark, 1);
     for (int i = 0; i < mn; i++) {
       d = sc + n++ * MB_INST;
       memcpy(d, msg + (size_t)i * MB_INST, MB_INST * sizeof(float));
@@ -1112,10 +1181,11 @@ int main(void) {
     int ref_binds = fb_binds;
     unsigned char *px_ref = pixels_of_fb(test_fb);
 
-    // Optimized render with lookahead enabled
+    // Optimized render with lookahead enabled (its chain off: what an untouched region alone batches)
     glass_forget();
     gl_adaptive_reset();
     lookahead_force_off = 0;
+    lookahead_chain_off = 1;
     lookahead_batched = 0;
     reset_counters(test_fb);
     gl_present(scene, n, 0.95, 0.95, 0.96);
@@ -1134,6 +1204,23 @@ int main(void) {
     printf("gles_render_test: 5-glass scene max_diff=%d resolves=%d->%d blits=%d->%d fb_binds=%d->%d vbo_bytes=%zu (full=%zu)\n",
            md, ref_resolves, opt_resolves, ref_blits, opt_blits, ref_binds, opt_binds, vbo_upload_bytes,
            (size_t)n * MB_INST * sizeof(float));
+    // The chain on: the composer over the bottom scrim and the top bar over the top scrim captured off target_fb too,
+    // the scrims drawn under them in lv[0]: target_fb resolved once, the frame the same to the byte.
+    glass_forget();
+    gl_adaptive_reset();
+    lookahead_chain_off = 0;
+    lookahead_batched = 0;
+    lookahead_chained = 0;
+    reset_counters(test_fb);
+    gl_present(scene, n, 0.95, 0.95, 0.96);
+    int chain_resolves = target_fb_resolves;
+    unsigned char *px_chain = pixels_of_fb(test_fb);
+    CHECK(memcmp(px_ref, px_chain, px_bytes) == 0);
+    CHECK(lookahead_chained == 2 && lookahead_batched == 4);
+    CHECK(chain_resolves == 1);
+    printf("gles_render_test: 5-glass scene chained=%d resolves=%d->%d\n", lookahead_chained, opt_resolves,
+           chain_resolves);
+    free(px_chain);
     free(px_ref);
     free(px_opt);
 
@@ -1213,7 +1300,8 @@ int main(void) {
     free(h_opt);
   }
 
-  // 4a) Intervening merged-liquid group (kind == 6, merge > 0) spanning across a later glass rect MUST block lookahead.
+  // 4a) Intervening merged-liquid group (kind == 6, merge > 0) spanning across a later glass rect MUST block lookahead
+  //     by region (its chain off); with the chain, it is drawn under the later capture in lv[0], the same to the byte.
   {
     float merged[12 * MB_INST];
     int mn = 0;
@@ -1252,11 +1340,22 @@ int main(void) {
     glass_forget();
     gl_adaptive_reset();
     lookahead_force_off = 0;
+    lookahead_chain_off = 1;
     lookahead_batched = 0;
     gl_present(merged, mn, 0.2, 0.2, 0.25);
     unsigned char *m_opt = pixels_of_fb(test_fb);
     CHECK(memcmp(m_ref, m_opt, px_bytes) == 0);
     CHECK(lookahead_batched == 0);
+    glass_forget();
+    gl_adaptive_reset();
+    lookahead_chain_off = 0;
+    lookahead_batched = 0;
+    lookahead_chained = 0;
+    gl_present(merged, mn, 0.2, 0.2, 0.25);
+    unsigned char *m_chain = pixels_of_fb(test_fb);
+    CHECK(memcmp(m_ref, m_chain, px_bytes) == 0);
+    CHECK(lookahead_batched == 1 && lookahead_chained == 1);
+    free(m_chain);
     free(m_ref);
     free(m_opt);
   }
@@ -1355,6 +1454,112 @@ int main(void) {
     CHECK(lookahead_batched == 0);
     free(r_ref);
     free(r_opt);
+  }
+
+  // 4e) The lookahead chain (capture, gles_render.h): glass whose captures frosted or liquid glass drawn since reaches
+  //     (a capsule over a scroll edge's progressive blur, reaching past its edge; a composer under a capsule over the
+  //     foot's blur) captured off target_fb, that glass drawn under them in lv[0]: target_fb resolved once a frame,
+  //     every frame (light and dark, scrolled, adaptive state carried frame to frame) the same to the byte as drawn
+  //     with no lookahead at all; bare words between a blur and its capsule keep that capsule out of the chain (still
+  //     the same frames); a part drawn again (cut) never chains, and is as fresh; no feedback loop, no GL error.
+  {
+    enum { CH_FRAMES = 4 };
+    static float csc[64 * MB_INST];
+    for (int words = 0; words < 2; words++) {
+      for (int dark = 0; dark < 2; dark++) {
+        unsigned char *ref[CH_FRAMES];
+        int ref_resolves = 0;
+        for (int pass = 0; pass < 4; pass++) {
+          // (0: no lookahead, the frames kept; 1: the chain off; 2: on; 3: on, on a tiler whose discards outlast a
+          // copy: sim_sticky_discard)
+          glass_forget();
+          gl_adaptive_reset();
+          lookahead_force_off = pass == 0;
+          lookahead_chain_off = pass == 1;
+          sim_sticky_discard = pass == 3;
+          sim_discarded_n = 0;
+          lookahead_chained = 0;
+          int resolves = 0, same = 1;
+          for (int fi = 0; fi < CH_FRAMES; fi++) {
+            int cn = chain_scene(csc, fi * 7.5, dark, words);
+            reset_counters(test_fb);
+            gl_present(csc, cn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+            resolves += target_fb_resolves;
+            unsigned char *px = pixels_of_fb(test_fb);
+            if (pass == 0) {
+              ref[fi] = px;
+            } else {
+              same &= memcmp(ref[fi], px, px_bytes) == 0;
+              free(px);
+            }
+          }
+          sim_sticky_discard = 0;
+          sim_discarded_n = 0;
+          if (pass == 0) ref_resolves = resolves;
+          CHECK(same);
+          if (pass >= 2) {
+            // (no words: the top capsule and the frosted panel over the top blur, the foot's capsule over the foot's
+            // blur, the composer over that capsule and blur, a capture each a frame, target_fb resolved once; the
+            // words between: the top capsule left out, and the adaptive updates after it kept in order (ad_barrier),
+            // the composer too: the foot's capsule alone)
+            CHECK(lookahead_chained == CH_FRAMES * (words ? 1 : 4));
+            CHECK(words ? resolves < ref_resolves : resolves == CH_FRAMES);
+            printf("gles_render_test: lookahead_chain words=%d dark=%d sticky_discard=%d resolves=%d->%d chained=%d\n",
+                   words, dark, pass == 3, ref_resolves, resolves, lookahead_chained);
+          } else if (pass == 1) {
+            CHECK(lookahead_chained == 0);
+          }
+        }
+        // a part drawn again: the top capsule's icon and the composer's middle (cut: no chain), as fresh
+        lookahead_chained = 0;
+        int cn = chain_scene(csc, (CH_FRAMES - 1) * 7.5, dark, words);
+        csc[(cn - 6) * MB_INST + 8] = 0.6f;
+        gl_dirty_add(28, 42, 14, 14);
+        gl_dirty_add(40, 262, 40, 20);
+        gl_present(csc, cn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        CHECK(lookahead_chained == 0);
+        CHECK(surface_as_fresh(test_fb));
+        for (int fi = 0; fi < CH_FRAMES; fi++) free(ref[fi]);
+      }
+    }
+    // A capture as large as lv[0] (a frosted sheet over the whole window, over the top blur): its copy fills the
+    // level, still nothing discarded before it (a tiler carries a discard across the blit into the pass the chain
+    // draws in), the frame the same to the byte.
+    {
+      // (the page's rows, the top blur, then the sheet: nothing but the blur between)
+      int sn = 0;
+      for (int i = 0; i < 10; i++)
+        rect_at(csc + sn++ * MB_INST, 8, 4 + i * 30.0, 130 - (i % 3) * 20, 22, 0, 0.2 + 0.07 * (i % 4), 0.5,
+                0.85 - 0.06 * (i % 5), 0, 150.0, 300.0);
+      chain_progressive_at(csc + sn++ * MB_INST, 0, 50, 1, -20, 0);
+      float *sh = csc + (size_t)sn++ * MB_INST;
+      rect_at(sh, 0, 0, 150, 300, 5, 0.98, 0.98, 0.98, -30, 150.0, 300.0);
+      sh[6] = 1.4;
+      sh[7] = 10.0;
+      sh[11] = 0.3;
+      sh[15] = 1.0;
+      unsigned char *px[3];
+      for (int pass = 0; pass < 3; pass++) {
+        glass_forget();
+        gl_adaptive_reset();
+        lookahead_force_off = pass == 0;
+        sim_sticky_discard = pass == 2;
+        sim_discarded_n = 0;
+        lookahead_chained = 0;
+        gl_present(csc, sn, 0.97, 0.97, 0.98);
+        px[pass] = pixels_of_fb(test_fb);
+      }
+      sim_sticky_discard = 0;
+      sim_discarded_n = 0;
+      CHECK(memcmp(px[0], px[1], px_bytes) == 0 && memcmp(px[0], px[2], px_bytes) == 0);
+      CHECK(lookahead_chained == 1 && lv[0].w == fb_w && lv[0].h == fb_h);
+      for (int i = 0; i < 3; i++) free(px[i]);
+    }
+    CHECK(chain_lv0_discards == 0);
+    lookahead_force_off = 0;
+    lookahead_chain_off = 0;
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
   }
 
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
@@ -4890,9 +5095,15 @@ int main(void) {
       unsigned char **kept = calloc((size_t)FRAMES, sizeof *kept);
       uLongf *kept_n = calloc((size_t)FRAMES, sizeof *kept_n);
       unsigned char *was = malloc(bytes);
+      // (GLES_CHAIN_OFF=1: the lookahead chain off, the frames as they were drawn before it, to compare)
+      lookahead_chain_off = getenv("GLES_CHAIN_OFF") != NULL;
+      const double target_mb = (double)PW * PH * 4 / 1e6;
+      // (with the spoiler, a blur layer, and without: a chat or a home page scrolled with nothing but its bars' glass)
+      for (int spoiler = 1; spoiler >= 0; spoiler--)
       // (light and dark in the long run; dark alone in CI: it draws all light does, and the dark glass's peak pass)
       for (int dark = long_run ? 0 : 1; dark < 2; dark++) {
-        const char *lab = dark ? "dark" : "light";
+        char lab[32];
+        snprintf(lab, sizeof lab, "%s%s", dark ? "dark" : "light", spoiler ? "" : " no-spoiler");
         int diff_frames = 0, diff_max = 0;
         long diff_bytes = 0;
         // [0]: a framebuffer of its own (frames kept), [1]: framebuffer 0 (the surface: compared with them)
@@ -4915,7 +5126,7 @@ int main(void) {
           int b0 = 0;
           double ms = 0.0, scroll = 0.0;
           for (int fi = 0; fi < FRAMES; fi++) {
-            int n = chat_scene(sc, scroll, dark);
+            int n = chat_scene(sc, scroll, dark, spoiler);
             if (fi >= WARM + SCROLL) {
               // still: a line of text, the composer's placeholder and the jump icon changed
               float v = (float)(0.2 + 0.05 * (fi % 4));
@@ -4981,9 +5192,9 @@ int main(void) {
           CHECK(surface_as_fresh(fb));
           char l[64];
           snprintf(l, sizeof l, "%s scroll %s", lab, t == 0 ? "fbo" : "fb0");
-          chat_stats_print(l, &st_scroll);
+          chat_stats_print(l, &st_scroll, target_mb);
           snprintf(l, sizeof l, "%s 3-rect %s", lab, t == 0 ? "fbo" : "fb0");
-          chat_stats_print(l, &st_parts);
+          chat_stats_print(l, &st_parts, target_mb);
           printf("gles_render_test: chat_profile %s %s frames=%d frames_hash=%016llx\n", lab, t == 0 ? "fbo" : "fb0",
                  FRAMES, (unsigned long long)frames_hash);
           if (t == 1) {
@@ -4992,8 +5203,17 @@ int main(void) {
             CHECK(st_scroll.status_checks == 0 && st_parts.status_checks <= 1);  // (1: the canvas made, once)
             CHECK(st_parts.ops[PC_TARGET][PO_LOAD] == 0 && st_parts.ops[PC_TARGET][PO_DISCARD] == PARTS);
           }
-          // every capture into lv[0] begun without a load (cleared within the capture first: #605's way)
-          CHECK(st_scroll.ops[PC_LV0][PO_LOAD] == 0 && st_parts.ops[PC_LV0][PO_LOAD] == 0);
+          // The lookahead chain: the bars' capsules over the scroll edges' blurs and the composer under the jump
+          // capsule captured off target_fb (4 a frame), so a frame scrolled draws target_fb in 2 passes (its one
+          // load, after the captures), 3 with the spoiler's blur layer (its own resolve), where it took 5 and 6.
+          if (!lookahead_chain_off) {
+            CHECK(st_scroll.chained == SCROLL * 4);
+            CHECK(st_scroll.ops[PC_TARGET][PO_LOAD] == SCROLL * (spoiler ? 2 : 1));
+          }
+          // every capture into lv[0] begun without a load (cleared within the capture first: #605's way), but a
+          // chain's: its copy blitted in with nothing discarded or cleared first, the glass then drawn over it
+          CHECK(st_scroll.ops[PC_LV0][PO_LOAD] == st_scroll.chained &&
+                st_parts.ops[PC_LV0][PO_LOAD] == st_parts.chained);
           CHECK(st_scroll.ops[PC_AD_PEAK][PO_LOAD] == 0 && st_parts.ops[PC_AD_PEAK][PO_LOAD] == 0);
         }
         // The same frames on framebuffer 0 as in a framebuffer of its own: llvmpipe draws a pbuffer (B8G8R8A8) and an
@@ -5002,6 +5222,7 @@ int main(void) {
                diff_frames, diff_bytes, diff_max);
         CHECK(diff_max <= 1 && diff_bytes <= (long)(bytes / 1000));
       }
+      lookahead_chain_off = 0;
       free(was);
       free(kept_n);
       free(kept);
@@ -5257,13 +5478,18 @@ int main(void) {
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     size_t bytes = (size_t)PW * PH * 4;
     unsigned char *anew[NAV_FRAMES], *anew_px[NAV_FRAMES];
-    nav_stats off, off_px, tex, tex_px, any;
+    nav_stats off, off_px, tex, tex_px, any, off_nc;
     nav_exit_run(own_fb, PW, PH, SC, -1, 0.0, anew, NULL, &off, "off");
+    // (the lookahead chain off: the same frames to the byte, more target resolves)
+    lookahead_chain_off = 1;
+    nav_exit_run(own_fb, PW, PH, SC, -1, 0.0, NULL, anew, &off_nc, "off_no_chain");
+    lookahead_chain_off = 0;
     nav_exit_run(own_fb, PW, PH, SC, MB_SHIFT_TEXELS, 0.0, NULL, anew, &tex, "texels");
     nav_exit_run(own_fb, PW, PH, SC, MB_SHIFT_ANY, 0.0, NULL, anew, &any, "any");
     nav_exit_run(own_fb, PW, PH, SC, -1, SC, anew_px, NULL, &off_px, "px_off");
     nav_exit_run(own_fb, PW, PH, SC, MB_SHIFT_TEXELS, SC, NULL, anew_px, &tex_px, "px_texels");
     nav_stats_print("shift_off", &off, bytes);
+    nav_stats_print("shift_off no_chain", &off_nc, bytes);
     nav_stats_print("shift_texels", &tex, bytes);
     nav_diff_print("shift_texels", &tex, bytes);
     nav_stats_print("shift_any", &any, bytes);
@@ -5284,7 +5510,11 @@ int main(void) {
     // any move (the default): more kept (the root page's too), fewer target resolves; at rest again on whole pixels the
     // root page shown from nothing a fraction of a pixel off, the frame as blurred anew to the byte
     CHECK(any.hits > tex_px.hits && any.blurs + any.hits == off.blurs);
-    CHECK(any.blurs * 2 < off.blurs && any.resolves < off.resolves);
+    // (target resolves: fewer than with neither the moves nor the lookahead chain; with the chain, blurring anew resolves
+    // once a page, whereas a capture shown moved on the main path still updates its bare words' and adaptive state
+    // there (veil, ad), a resolve of its own: to be batched into the pre-pass)
+    CHECK(off_nc.all_bytes == 0 && off.resolves < off_nc.resolves);
+    CHECK(any.blurs * 2 < off.blurs && any.resolves < off_nc.resolves);
     CHECK(any.end_hits == 0 && !any.end_diff && !tex.end_diff && !tex_px.end_diff);
     for (int fi = 0; fi < NAV_FRAMES; fi++) {
       free(anew[fi]);
