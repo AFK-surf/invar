@@ -943,6 +943,11 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
       c.sync_ime()
     }
   }
+  // (what was left unsaid from outside this window's moments and proved nothing to say, the focus given and let go
+  // of again: said as nothing owed, Ctx::sync_ime)
+  if c.ime_owed {
+    c.sync_ime()
+  }
   probe_msgs_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0

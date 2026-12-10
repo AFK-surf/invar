@@ -31,6 +31,7 @@ pub struct FakeHost {
   priv mut ime_sel : (Int, Int)
   priv mut ime_rect : (Double, Double, Double, Double)
   priv mut ime_told : Int
+  priv mut ime_owed : Map[Int, Bool]
   priv mut text_menu : (Bool, Double, Double, Double, Double, Int)
   priv mut text_menu_own : String
   priv mut edit_can : Int

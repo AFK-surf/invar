@@ -101,6 +101,9 @@ static int go_back(void);
 @property(nonatomic) BOOL hoverSyncPending;
 // an embedded surface's: its window's `visible` is observed (viewWillMoveToWindow:)
 @property(nonatomic) BOOL watchesWindow;
+// what the app's input method is to be told of this window waits for the window's next frame (window ops 12, 13:
+// @hostapi.ime_owed): imeActive may be out of date till then (frameBeforeKey)
+@property(nonatomic) BOOL imeOwed;
 @end
 
 // The view of the window drawn or handing input now (win_use: the first's between them), and its box below.
@@ -908,14 +911,20 @@ static void apply_link_rate(MBView *v) {
 // and what the app had done meanwhile (a field given the focus: the input method told at a frame's end) reached the
 // host only with the frame the first input asked for, that input lost to it. The window's `visible` is watched while
 // the surface is in it, and a frame asked for as the window is shown (as a window of ours is, uncovered).
+static void *const window_visible_watched = (void *)&window_visible_watched;
+
 - (void)viewWillMoveToWindow:(NSWindow *)w {
   [super viewWillMoveToWindow:w];
-  if (self.watchesWindow) [self.window removeObserver:self forKeyPath:@"visible"];
+  if (self.watchesWindow) [self.window removeObserver:self forKeyPath:@"visible" context:window_visible_watched];
   self.watchesWindow = w && embed_mode && win_slots[@(self.wid)].embedded;
-  if (self.watchesWindow) [w addObserver:self forKeyPath:@"visible" options:0 context:NULL];
+  if (self.watchesWindow) [w addObserver:self forKeyPath:@"visible" options:0 context:window_visible_watched];
 }
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)o change:(NSDictionary *)change context:(void *)ctx {
+  if (ctx != window_visible_watched) {
+    [super observeValueForKeyPath:path ofObject:o change:change context:ctx];
+    return;
+  }
   if (o == self.window && self.window.visible) [self requestFrame];
 }
 
@@ -1645,6 +1654,7 @@ static NSCursor *cursor_of(int kind) {
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
   if (e.type != NSEventTypeKeyDown || !(e.modifierFlags & NSEventModifierFlagCommand) || self.window.firstResponder != self)
     return [super performKeyEquivalent:e];
+  [self frameBeforeKey];
   NSEventModifierFlags m = e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
                                               NSEventModifierFlagOption | NSEventModifierFlagCommand);
   NSString *c = e.charactersIgnoringModifiers.lowercaseString;
@@ -1760,7 +1770,22 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   return 0;
 }
 
+// A key meets the host as the app's last frame left it. What a window was handed from outside its own frames and
+// events (an embedder giving a surface what it shows: a field given the focus) the host learns with that window's
+// next frame (whether a field takes keys: ui's sync_ime, which says nothing of a window that is not the one in
+// place), so a key that came before that frame was sent on as the app's own key and lost to the field: the first
+// typed into a window just shown. The app says when that is so (imeOwed: @hostapi.ime_owed), and only then is the
+// frame owed drawn before the key, as a resize draws its own (drawWithWindow); a frame owed for anything else, a
+// motion under way, is the display's next as ever, no key drawing one.
+- (void)frameBeforeKey {
+  if (!self.imeOwed || !self.wantFrame || in_app_frame || settle || record_dir || !view_window_shown(self)) return;
+  frame_late = 0;
+  self.lastTick = -1.0;
+  [self drawFrame];
+}
+
 - (void)keyDown:(NSEvent *)e {
+  [self frameBeforeKey];
   MB_WITH_SELF_WID({
     BOOL prevActive = cur_key_down_active;
     unsigned short prevKc = cur_key_down_kc;
@@ -3823,6 +3848,14 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       MBWinSlot *slot = win_slots[@(win_active)];
       MBView *v = slot ? slot.view : (win_active == 0 ? the_view : nil);
       return view_window_shown(v) ? 0 : 1;
+    }
+    // (window `wid`'s input method owed, 12, or said, 13: @hostapi.ime_owed, frameBeforeKey)
+    case 12:
+    case 13: {
+      MBWinSlot *slot = win_slots[@(wid)];
+      MBView *v = slot ? slot.view : (wid == 0 ? the_view : nil);
+      v.imeOwed = op == 12;
+      return v ? 1 : 0;
     }
     default: return 0;
   }
