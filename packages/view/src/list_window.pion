@@ -2051,7 +2051,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
       }
-      if !flips && laid_once && !at_once && (!gate || quiet_answer) && keys_diff && !self.tree.nowhere_at(self.at) {
+      // (its keys there and gone at once, told where only a transition moves it outside one or as an answer: marked so,
+      // transition.pion, an `at_once` list's as any other's)
+      if !flips && laid_once && (!gate || quiet_answer) && keys_diff && !self.tree.nowhere_at(self.at) {
         self.tree.answer_mark(self.at)
       }
       // (one come at its foot by this change, seen, at its foot: the stretch from the last key there before that stays held

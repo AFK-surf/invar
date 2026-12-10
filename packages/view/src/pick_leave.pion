@@ -453,6 +453,11 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (to one that made nothing: closing to nothing and staying there, its padding and gap with it, as a pick's)
         let to = if now.none { 0.0 } else { 1.0 }
         let way = !at_once && tree.makes_way(p.at) && slot.comes(p, from, to, stays=now.none)
+        // (said at once, no way made: its place marked as View::comes marks one, where an answer told it or only a
+        // transition moves it outside one (Tree::answer_mark_quiet); as it is now, before it may be laid out nowhere)
+        if at_once {
+          tree.answer_mark_quiet(p.at)
+        }
         // (it may wait for what fades: of no way said with it in its column, noted till the change is made
         // (Tree::come_group_settle))
         if way && waits > at {

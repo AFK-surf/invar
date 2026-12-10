@@ -3,11 +3,48 @@ import "collections"
 import "signals"
 
 // What an answer changed at once (answering.pion), marked where it changed: a structure's part made or let go as an
-// answer told it (View::comes, at once), a property set again by a binding whose read an answer wrote (Tree::queued's
-// `answered`). What judges how what moves goes from frame to frame (ui's sizes_steady.pion) reads them for the frame
+// answer told it, or outside a transition where only one moves it (transition.pion) (View::comes, at once; and what a
+// structure makes or lets go with no way, said `at_once` or not: Tree::answer_mark_quiet), a property set again by a
+// binding whose read an answer wrote (Tree::queued's `answered`). What judges how what moves goes from frame to frame (ui's sizes_steady.pion) reads them for the frame
 // that shows them: a step there, in the column of what was marked, while nothing in that column was on its way, is the
 // answer's change done at once, as it must be done, with no jolt. A step in
-// a column with a way going is said as ever.
+// a column with a way going is said as ever. A part marked as it is let go, put by or laid out nowhere (its going at
+// once) is gone by the frame that shows it: the box that held it, still there, is where its change was, and is read
+// for it, what that box holds looked at for a way as what was beside the part was (Tree::answered_on_way).
+
+///|
+/// Whether what changes in node `at` now is there at once as an answer's is, marked so where it is (View::comes's
+/// quiet): an answer told it, or it is where only a transition moves it and none holds it (transition.pion).
+fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
+  answered.v || self.answer_holds(at) || !self.transition_gate(at)
+}
+
+///|
+/// Whether node `at` takes room now in the flow that lays it out: made its way in or out along it (Tree::makes_way: not
+/// laid over the others, nor along a row it makes no way along, nor held by nothing), laid out somewhere (not under one
+/// laid out nowhere, View::laid_nowhere) and not left out of its row (Tree::out_at). What does not moves nothing beside
+/// it.
+fn Tree::room_now(self : Tree, at : Int) -> Bool {
+  at >= 0 &&
+  at < self.nodes.length() &&
+  self.nodes[at].live &&
+  self.makes_way(at) &&
+  !self.nowhere_at(at) &&
+  !self.out_at(at)
+}
+
+///|
+/// Node `at` made, let go, put by or taken in again at once by a structure's change that makes no way for it (one said
+/// `at_once`, a show's or an each's with `leave`, a part put by taken in again), as View::comes marks one: where the
+/// change is an answer's or outside a transition where only one moves it (Tree::answer_quiet), and it takes room in the
+/// flow that lays it out now (Tree::room_now: what does not moves nothing beside it; marked, it would forgive its whole
+/// column). Asked as the change is made, before it is let go or put by and before anything else told in that change.
+fn Tree::answer_mark_quiet(self : Tree, at : Int) -> Unit {
+  guard at >= 0 && at < self.nodes.length() else { return }
+  if self.room_now(at) && self.answer_quiet(at) {
+    self.answer_mark(at)
+  }
+}
 
 ///|
 /// Node `at` changed at once as an answer told it, at the moment of the change it is done in.
@@ -15,17 +52,98 @@ fn Tree::answer_mark(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
   let ats = self.answer_marks_at
   let times = self.answer_marks_time
+  let gens = self.answer_marks_gen
+  let helds = self.answer_marks_held
   if ats.length() >= 4096 {
     // Keep the newest half when marks have not been consumed.
     for i in 0..<2048 {
       ats[i] = ats[i + 2048]
       times[i] = times[i + 2048]
+      gens[i] = gens[i + 2048]
+      helds[i] = helds[i + 2048]
     }
     ats.truncate(2048)
     times.truncate(2048)
+    gens.truncate(2048)
+    helds.truncate(2048)
   }
+  // (and the box holding it, where it takes room in that box's flow now (Tree::room_now): where its change was once it
+  // is let go. What lies over the others there, or is laid out nowhere, moved nothing of that box's; gone, its mark is
+  // read nowhere)
+  let h = if self.room_now(at) { self.box_holder(at) } else { -1 }
   ats.push(at)
   times.push(self.cause_now())
+  gens.push(self.nodes[at].gen)
+  helds.push(if h >= 0 { NodeId::{ at: h, gen: self.nodes[h].gen } } else { NodeId::{ at: -1, gen: 0 } })
+}
+
+///|
+/// A node an answer changed at once, as Tree::answered_in reads it: `at`, where it is read; `held`, read at the box that
+/// held what was marked, that one let go of, put by or laid out nowhere since (Tree::answer_marked_now), what it holds
+/// beside it looked at as what was beside that one (Tree::answered_on_way).
+pub val struct Answered {
+  pub at : Int
+  pub held : Bool
+}
+
+///|
+/// Whether node `at` of the making `gen` is where a mark is read: still that one, in the tree, laid out somewhere.
+fn Tree::answer_markable(self : Tree, at : Int, gen : Int) -> Bool {
+  at >= 0 &&
+  at < self.nodes.length() &&
+  self.nodes[at].live &&
+  self.nodes[at].gen == gen &&
+  self.held_from_root(at) &&
+  !self.nowhere_at(at)
+}
+
+///|
+/// Where mark `i` (Tree::answer_mark) is read now: the node marked, while it is the one marked, in the tree and laid out
+/// somewhere; once that is let go, put by (View::park, held by nothing) or laid out nowhere (its place gone empty, a
+/// pick's to what shows nothing), the box that held it, while that is so (none, neither).
+fn Tree::answer_marked_now(self : Tree, i : Int) -> Option[Answered] {
+  let at = self.answer_marks_at[i]
+  if self.answer_markable(at, self.answer_marks_gen[i]) {
+    return Some(Answered::{ at, held: false })
+  }
+  let h = self.answer_marks_held[i]
+  if self.answer_markable(h.at, h.gen) {
+    Some(Answered::{ at: h.at, held: true })
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// `a` put among `out`, each node once: read at a box that held what was marked as well as marked itself, as held (what
+/// it holds looked at too).
+fn answered_put(out : Array[Answered], a : Answered) -> Unit {
+  for i, o in out {
+    if o.at == a.at {
+      if a.held && !o.held {
+        out[i] = a
+      }
+      return
+    }
+  }
+  out.push(a)
+}
+
+///|
+/// Whether what was marked, read at `a`, is on a way at `t` (Tree::on_way_at, `within` as there): read at a box that held
+/// it, a way in or out of anything that box holds too, as that was beside what was marked. Read so, it forgives no more
+/// than the node marked would have.
+pub fn Tree::answered_on_way(self : Tree, a : Answered, t : Double, within? : Int) -> Bool {
+  if self.on_way_at(a.at, t, within=within.unwrap_or(-1)) {
+    return true
+  }
+  guard a.held && a.at >= 0 && a.at < self.nodes.length() else { return false }
+  for k in self.nodes[a.at].kids() {
+    if k >= 0 && k < self.nodes.length() && self.comes_end_flow(k) > t {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -33,12 +151,14 @@ fn Tree::answer_mark(self : Tree, at : Int) -> Unit {
 /// tree, none let go of: for a judge of the frame that reads them beside the one that takes them (ui's rows_steady.pion
 /// reads them, its sizes_steady.pion then takes them with Tree::answered_between: taken by the first, the second found
 /// none and an answer's first value done at once was said a jolt).
-pub fn Tree::answered_in(self : Tree, from : Double, to : Double) -> Array[Int] {
-  let out : Array[Int] = []
-  for i, at in self.answer_marks_at {
+pub fn Tree::answered_in(self : Tree, from : Double, to : Double) -> Array[Answered] {
+  let out : Array[Answered] = []
+  for i in 0..<self.answer_marks_at.length() {
     let time = self.answer_marks_time[i]
-    if time >= from && time <= to && at < self.nodes.length() && self.nodes[at].live && !out.contains(at) {
-      out.push(at)
+    guard time >= from && time <= to else { continue }
+    match self.answer_marked_now(i) {
+      Some(a) => answered_put(out, a)
+      Option::None => ()
     }
   }
   out
@@ -48,23 +168,32 @@ pub fn Tree::answered_in(self : Tree, from : Double, to : Double) -> Array[Int] 
 /// The nodes an answer changed at once at a moment from `from` to `to` (Tree::answer_mark), each once, still in the
 /// tree; each read so let go of, and those before `from` (a frame judged at `from` read what was marked by then: what is
 /// left marked at `from` was told after it, between frames at that one moment).
-pub fn Tree::answered_between(self : Tree, from : Double, to : Double) -> Array[Int] {
-  let out : Array[Int] = []
+pub fn Tree::answered_between(self : Tree, from : Double, to : Double) -> Array[Answered] {
+  let out : Array[Answered] = []
   let ats = self.answer_marks_at
   let times = self.answer_marks_time
+  let gens = self.answer_marks_gen
+  let helds = self.answer_marks_held
   let mut keep = 0
-  for i, at in ats {
+  for i in 0..<ats.length() {
     let time = times[i]
     if time > to {
-      ats[keep] = at
+      ats[keep] = ats[i]
       times[keep] = time
+      gens[keep] = gens[i]
+      helds[keep] = helds[i]
       keep += 1
-    } else if time >= from && at < self.nodes.length() && self.nodes[at].live && !out.contains(at) {
-      out.push(at)
+    } else if time >= from {
+      match self.answer_marked_now(i) {
+        Some(a) => answered_put(out, a)
+        Option::None => ()
+      }
     }
   }
   ats.truncate(keep)
   times.truncate(keep)
+  gens.truncate(keep)
+  helds.truncate(keep)
   out
 }
 
@@ -73,7 +202,7 @@ pub fn Tree::answered_between(self : Tree, from : Double, to : Double) -> Array[
 /// Tree::answered_between finds them but none let go of: for a judge that reads them on a frame before the one that
 /// takes them (ui's rows_steady.pion, whose page's lists are judged on the frame ahead of sizes_steady.pion, which takes
 /// them: read so there, they were gone for it, and each answer's step at once was said a jolt).
-pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Int] {
+pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Answered] {
   self.answered_in(from, to)
 }
 

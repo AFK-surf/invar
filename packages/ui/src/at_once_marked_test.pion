@@ -1,0 +1,666 @@
+import "signals"
+import "view"
+
+// A structure's change said `at_once` (View::switch_by, pick's, show's, each's, a page's list's `at_once`) is there in
+// the frame it is told in. Told outside a transition where only a transition moves it, it is marked as an answer's
+// change is (transition.pion, answer_marked.pion), what is under it in its column stepping with it no jolt
+// (sizes_steady.pion), as when it says nothing; told in one, `at_once` is no cause of a mark, its step said as ever. One
+// told beside a way still going in that column is judged as ever.
+
+///|
+/// `k` rows 52.5 tall, opaque.
+fn at_once_rows(v : view::View, k : Int) -> Unit {
+  for _ in 0..<k {
+    v.box(fn(r : view::View) { r.height(52.5).ground(0x00AA00FFL) |> ignore }) |> ignore
+  }
+}
+
+///|
+/// A button "Step" running `act`, a card `card` builds in, a box under it: 20 frames, the button pressed and released
+/// at one moment (`presses` times, 40 frames after each), 40 frames. The card's heights drawn on the first 8 frames
+/// after the last press; how many faults were found (where `judged` is false, each counted, none failing).
+fn at_once_case(act : () -> Unit, card : (view::View) -> Unit, above? : (view::View) -> Unit, judged? : Bool, in_transition? : Bool, presses? : Int, transitions_only? : Bool) -> (Array[Double], Int) {
+  let judged = judged.unwrap_or(true)
+  let transitions_only = transitions_only.unwrap_or(true)
+  let presses = presses.unwrap_or(1)
+  let in_transition = in_transition.unwrap_or(false)
+  let act = if in_transition { fn() { view::transition(act) } } else { act }
+  let t = Tester::tree(transitions_only=transitions_only, fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(act) |> ignore
+      })
+      |> ignore
+      match above {
+        Some(f) => f(root)
+        Option::None => ()
+      }
+      root.box(fn(c : view::View) {
+        c.ground(0xEEEEEEFFL).says(view::said(view::Role::Group, label="Card")) |> ignore
+        card(c)
+      })
+      |> ignore
+      root.box(fn(s : view::View) { s.height(40.0).ground(0xCC2244FFL) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  if !judged {
+    t.motion = MotionJudged::Count
+  }
+  for _ in 0..<20 {
+    t.frame()
+  }
+  for _ in 1..<presses {
+    t.click(view::Role::Button, label="Step")
+    for _ in 0..<40 {
+      t.frame()
+    }
+  }
+  t.click(view::Role::Button, label="Step")
+  let hs : Array[Double] = []
+  for i in 0..<40 {
+    t.frame()
+    if i < 8 {
+      hs.push(t.get(view::Role::Group, label="Card").rect.3)
+    }
+  }
+  let found = sizes_steady.found.length()
+  t.dispose()
+  (hs, found)
+}
+
+///|
+/// The case `make` makes (what the press does, what the card holds), its press told outside a transition and in one,
+/// in a part that moves only for a cause said (transition.pion): the card from `from` tall to `to` in the frame after
+/// either way, there at once. Outside one, marked as an answer's change is, no fault; in one, no mark (`at_once` is no
+/// cause of one), the step said as ever.
+fn at_once_both(make : () -> (() -> Unit, (view::View) -> Unit), from : Double, to : Double, what : String, presses? : Int) -> Unit {
+  let presses = presses.unwrap_or(1)
+  for in_transition in [false, true] {
+    let (act, card) = make()
+    let (hs, found) = at_once_case(act, card, judged=!in_transition, in_transition=in_transition, presses=presses)
+    debug_assert(at_once_steps(hs, from, to), "\{what} (in a transition: \{in_transition}): \{to} tall in the frame after: \{at_once_said(hs)}")
+    if in_transition {
+      debug_assert(found > 0, "\{what} in a transition: its step said")
+    }
+  }
+}
+
+///|
+fn at_once_steps(hs : Array[Double], from : Double, to : Double) -> Bool {
+  hs.length() > 0 && (hs[0] - to).abs() < 0.01 && (from - to).abs() > 1.0
+}
+
+test "at_once: switch_by adding a row: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let n = signals::signal(1)
+    (fn() { n.set(n.get() + 1) }, fn(c : view::View) {
+      c.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) })
+    })
+  }, 52.5, 105.0, "switch_by")
+}
+
+test "at_once: switch_by taking a row away: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let n = signals::signal(2)
+    (fn() { n.set(n.get() - 1) }, fn(c : view::View) {
+      c.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) })
+    })
+  }, 105.0, 52.5, "switch_by")
+}
+
+test "at_once: pick at_once: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let n = signals::signal(1)
+    (fn() { n.set(n.get() + 2) }, fn(c : view::View) {
+      c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, at_once=true)
+    })
+  }, 52.5, 157.5, "pick at_once")
+}
+
+test "at_once: show at_once coming: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let on = signals::signal(false)
+    (fn() { on.set(true) }, fn(c : view::View) {
+      at_once_rows(c, 1)
+      c.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) }, at_once=true)
+    })
+  }, 52.5, 105.0, "show at_once")
+}
+
+test "at_once: show at_once going: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let on = signals::signal(true)
+    (fn() { on.set(false) }, fn(c : view::View) {
+      at_once_rows(c, 1)
+      c.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) }, at_once=true)
+    })
+  }, 105.0, 52.5, "show at_once")
+}
+
+test "at_once: each at_once adding an item: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let items = signals::signal([1])
+    (fn() { items.set([1, 2]) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, at_once=true)
+    })
+  }, 52.5, 105.0, "each at_once")
+}
+
+test "at_once: each at_once taking an item away: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let items = signals::signal([1, 2])
+    (fn() { items.set([2]) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, at_once=true)
+    })
+  }, 105.0, 52.5, "each at_once")
+}
+
+test "at_once: each_of at_once adding and taking away: marked outside a transition, said in one" {
+  let a = [1]
+  let b = [2]
+  at_once_both(fn() {
+    let items : signals::Signal[Array[Array[Int]]] = signals::signal([a])
+    (fn() { items.set([a, b]) }, fn(c : view::View) {
+      c.each_of(fn() { items.get() }, fn(v, _) { at_once_rows(v, 1) }, at_once=true)
+    })
+  }, 52.5, 105.0, "each_of at_once")
+  at_once_both(fn() {
+    let items : signals::Signal[Array[Array[Int]]] = signals::signal([a, b])
+    (fn() { items.set([b]) }, fn(c : view::View) {
+      c.each_of(fn() { items.get() }, fn(v, _) { at_once_rows(v, 1) }, at_once=true)
+    })
+  }, 105.0, 52.5, "each_of at_once")
+}
+
+test "at_once: switch_by keeps taking back a kept branch: marked outside a transition, said in one" {
+  // (3 → 1, the three put by → back to 3: the branch put by taken in again)
+  at_once_both(fn() {
+    let n = signals::signal(3)
+    (fn() { n.set(if n.get() == 1 { 3 } else { 1 }) }, fn(c : view::View) {
+      c.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, keeps=true)
+    })
+  }, 52.5, 157.5, "switch_by keeps", presses=2)
+}
+
+test "at_once: a step beside a way still going in its column is said" {
+  // (in the same press a show above the card makes its way in: the card's step at once is in the middle of that way,
+  // Tree::on_way_at, said as ever)
+  let n = signals::signal(1)
+  let on = signals::signal(false)
+  let (_, found) = at_once_case(fn() {
+    view::transition(fn() {
+      on.set(true)
+      n.set(n.get() + 1)
+    })
+  }, fn(c) { c.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }) }, above=fn(root) {
+    root.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) })
+  }, judged=false)
+  debug_assert(found > 0, "the card's step while what is above it makes its way is said")
+}
+
+test "at_once: a pick without at_once in a press makes its way" {
+  let n = signals::signal(1)
+  let (hs, found) = at_once_case(fn() { view::transition(fn() { n.set(n.get() + 1) }) }, fn(c) {
+    c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) })
+  })
+  debug_assert(found == 0, "no fault")
+  debug_assert(hs[0] > 52.5 + 0.5 && hs[0] < 105.0 - 0.5, "on its way the frame after the press: \{at_once_said(hs)}")
+  debug_assert((hs[hs.length() - 1] - 105.0).abs() < 0.01 || hs[hs.length() - 1] > hs[0], "going on its way: \{at_once_said(hs)}")
+}
+
+///|
+fn at_once_said(hs : Array[Double]) -> String {
+  let out : Array[String] = []
+  for h in hs {
+    out.push(h.to_string())
+  }
+  out.join(", ")
+}
+
+test "at_once: a show going outside a transition is no jolt" {
+  // (where only a transition moves it, told outside one: gone at once and marked, its mark read at the box that held it)
+  let on = signals::signal(true)
+  let (hs, _) = at_once_case(fn() { on.set(false) }, fn(c) {
+    at_once_rows(c, 1)
+    c.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) })
+  })
+  debug_assert(at_once_steps(hs, 105.0, 52.5), "show outside a transition: gone in the frame after: \{at_once_said(hs)}")
+}
+
+test "at_once: each at_once taking back a kept row: marked outside a transition, said in one" {
+  // ([1, 2] → [1], 2 put by → [1, 2]: the row put by taken in again)
+  at_once_both(fn() {
+    let items = signals::signal([1, 2])
+    (fn() { items.set(if items.get().length() == 2 { [1] } else { [1, 2] }) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, at_once=true, keeps=fn() { [2] })
+    })
+  }, 52.5, 105.0, "each at_once keeps", presses=2)
+}
+
+test "at_once: pick at_once with leave: marked outside a transition, said in one" {
+  // (what it showed fades out over its place, out of the flow; its place as big as what it shows now at once)
+  at_once_both(fn() {
+    let n = signals::signal(1)
+    (fn() { n.set(n.get() + 1) }, fn(c : view::View) {
+      c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, at_once=true, leave=200.0)
+    })
+  }, 52.5, 105.0, "pick at_once with leave")
+}
+
+test "at_once: show and each at_once popping out of the flow: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let on = signals::signal(true)
+    (fn() { on.set(false) }, fn(c : view::View) {
+      at_once_rows(c, 1)
+      c.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) }, at_once=true, pop_leave=true, leave=200.0)
+    })
+  }, 105.0, 52.5, "show at_once pop_leave")
+  at_once_both(fn() {
+    let items = signals::signal([1, 2])
+    (fn() { items.set([2]) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, at_once=true, pop_leave=true, leave=200.0)
+    })
+  }, 105.0, 52.5, "each at_once pop_leave")
+}
+
+test "at_once: pick with leave to what shows nothing: marked outside a transition, said in one" {
+  // (its place laid out nowhere in the same change: the mark read at the box that holds it)
+  at_once_both(fn() {
+    let n = signals::signal(1)
+    (fn() { n.set(0) }, fn(c : view::View) {
+      at_once_rows(c, 1)
+      c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, at_once=true, leave=200.0)
+    })
+  }, 105.0, 52.5, "pick at_once leave to nothing")
+  // (said not at once, told outside a transition: at once all the same)
+  let n = signals::signal(1)
+  let (hs, _) = at_once_case(fn() { n.set(0) }, fn(c) {
+    at_once_rows(c, 1)
+    c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, leave=200.0)
+  })
+  debug_assert(at_once_steps(hs, 105.0, 52.5), "pick leave to nothing outside a transition: \{at_once_said(hs)}")
+}
+
+///|
+/// A page's list whose first row's box holds a show making its way, told in a transition, and one said at once, told
+/// outside one two frames on while that way goes (coming, `shows`, or going): how many faults were found.
+fn at_once_list_way(shows : Bool) -> Int {
+  let way_on = signals::signal(false)
+  let step_on = signals::signal(!shows)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(w=320.0, h=480.0, fn(root : view::View) {
+    root.scrolls_window(scroll, fn() { [0, 1, 2, 3, 4, 5] }, fn(v : view::View, id : Int) {
+      v.box(fn(rb : view::View) {
+        rb.ground(0xEEEEEEFFL) |> ignore
+        at_once_rows(rb, 1)
+        if id == 0 {
+          rb.show(fn() { way_on.get() }, fn(w) { at_once_rows(w, 1) })
+          rb.show(fn() { step_on.get() }, fn(s) { at_once_rows(s, 1) }, at_once=true)
+        }
+      })
+      |> ignore
+    }, est=52.5)
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  // (a way set out for a cause, then, while it goes, the step told outside a transition: at once and marked)
+  view::transition(fn() { way_on.set(true) })
+  t.frame()
+  t.frame()
+  step_on.set(shows)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = rows_steady.found.length() + sizes_steady.found.length()
+  t.dispose()
+  found
+}
+
+test "at_once: a step at once beside a way in a list's row is said, coming or going" {
+  debug_assert(at_once_list_way(true) > 0, "coming at once beside a way: said")
+  debug_assert(at_once_list_way(false) > 0, "going at once beside a way: said")
+}
+
+test "at_once: a step at once beside a way in a box is said, coming or going" {
+  for shows in [true, false] {
+    let way_on = signals::signal(false)
+    let step_on = signals::signal(!shows)
+    let t = Tester::tree(fn(window : view::View) {
+      window.box(fn(page : view::View) {
+        page.box(fn(c : view::View) {
+          c.ground(0xEEEEEEFFL) |> ignore
+          at_once_rows(c, 1)
+          c.show(fn() { way_on.get() }, fn(w) { at_once_rows(w, 1) })
+          c.show(fn() { step_on.get() }, fn(s) { at_once_rows(s, 1) }, at_once=true)
+        })
+        |> ignore
+        page.box(fn(u : view::View) { u.height(40.0).ground(0xCC2244FFL) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    t.motion = MotionJudged::Count
+    for _ in 0..<20 {
+      t.frame()
+    }
+    // (a way set out for a cause, then, while it goes, the step told outside a transition: at once and marked)
+    view::transition(fn() { way_on.set(true) })
+    t.frame()
+    t.frame()
+    step_on.set(shows)
+    for _ in 0..<40 {
+      t.frame()
+    }
+    let found = sizes_steady.found.length()
+    t.dispose()
+    debug_assert(found > 0, "at once beside a way in the same box (coming: \{shows}): said")
+  }
+}
+
+test "at_once: a list said at_once in a column sized by it: marked outside a transition, said in one" {
+  at_once_both(fn() {
+    let keys = signals::signal([0])
+    let scroll = view::Scroll::list()
+    (fn() { keys.set([0, 1]) }, fn(c : view::View) {
+      c.scrolls_window(scroll, fn() { keys.get() }, fn(v : view::View, _ : Int) { at_once_rows(v, 1) }, est=52.5, at_once=true)
+      |> ignore
+    })
+  }, 52.5, 105.0, "scrolls_window at_once")
+  at_once_both(fn() {
+    let keys = signals::signal([0])
+    let scroll = view::Scroll::list()
+    (fn() { keys.set([0, 1]) }, fn(c : view::View) {
+      c.scrolls_window(scroll, fn() { keys.get() }, fn(v : view::View, _ : Int) { at_once_rows(v, 1) }, est=52.5, at_once=true, flips=true)
+      |> ignore
+    })
+  }, 52.5, 105.0, "scrolls_window at_once flips")
+}
+
+///|
+/// The case `make` makes, its press told outside a transition (where only one moves it: at once, whatever it says):
+/// the card from `from` tall to `to` in the frame after the last of `presses`, with no fault.
+fn at_once_outside(make : () -> (() -> Unit, (view::View) -> Unit), from : Double, to : Double, what : String, presses? : Int) -> Unit {
+  let (act, card) = make()
+  let (hs, _) = at_once_case(act, card, presses=presses.unwrap_or(1))
+  debug_assert(at_once_steps(hs, from, to), "\{what} outside a transition: \{to} tall in the frame after: \{at_once_said(hs)}")
+}
+
+test "at_once: what comes or is taken back at once outside a transition, said or not, is no jolt" {
+  // (show with leave: there at once, no way of its own)
+  at_once_outside(fn() {
+    let on = signals::signal(false)
+    (fn() { on.set(true) }, fn(c : view::View) {
+      at_once_rows(c, 1)
+      c.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) }, leave=200.0)
+    })
+  }, 52.5, 105.0, "show leave coming")
+  // (each and each_of with leave: their rows there at once)
+  at_once_outside(fn() {
+    let items = signals::signal([1])
+    (fn() { items.set([1, 2]) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, leave=200.0)
+    })
+  }, 52.5, 105.0, "each leave adding")
+  let a = [1]
+  let b = [2]
+  at_once_outside(fn() {
+    let items : signals::Signal[Array[Array[Int]]] = signals::signal([a])
+    (fn() { items.set([a, b]) }, fn(c : view::View) {
+      c.each_of(fn() { items.get() }, fn(v, _) { at_once_rows(v, 1) }, leave=200.0)
+    })
+  }, 52.5, 105.0, "each_of leave adding")
+  // (a pick's branch put by, taken in again, no way)
+  at_once_outside(fn() {
+    let n = signals::signal(3)
+    (fn() { n.set(if n.get() == 1 { 3 } else { 1 }) }, fn(c : view::View) {
+      c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, keeps=true)
+    })
+  }, 52.5, 157.5, "pick keeps", presses=2)
+  // (an each's row put by and taken in again, no way)
+  at_once_outside(fn() {
+    let items = signals::signal([1, 2])
+    (fn() { items.set([1]) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, keeps=fn() { [2] })
+    })
+  }, 105.0, 52.5, "each keeps putting by")
+  at_once_outside(fn() {
+    let items = signals::signal([1, 2])
+    (fn() { items.set(if items.get().length() == 2 { [1] } else { [1, 2] }) }, fn(c : view::View) {
+      c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, keeps=fn() { [2] })
+    })
+  }, 52.5, 105.0, "each keeps taking back", presses=2)
+}
+
+test "at_once: what scrolls is the column of what it holds, coming or going" {
+  // (a change at once in what scrolls is forgiven in it; what scrolls sized by what it holds stepping with it is outside
+  // that column and said, whether what changed is still there (coming) or read at what scrolls (going))
+  for each in [(true, false), (false, false), (true, true), (false, true)] {
+    let (shows, in_transition) = each
+    let on = signals::signal(!shows)
+    let (_, found) = at_once_case(fn() { on.set(shows) }, fn(c) {
+      c.box(fn(sc : view::View) {
+        sc.scrolls(view::Scroll::new(), fn(inner : view::View) {
+          at_once_rows(inner, 1)
+          inner.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) }, at_once=true)
+        })
+        |> ignore
+      })
+      |> ignore
+    }, judged=false, in_transition=in_transition)
+    debug_assert(found > 0, "what scrolls stepping (coming: \{shows}, in a transition: \{in_transition}): said")
+  }
+}
+
+test "at_once: what an answer makes or lets go at once is no jolt, said at_once or not" {
+  // (where everything moves for a change, an answer's change at once all the same, marked: answering.pion)
+  let cases : Array[(() -> (() -> Unit, (view::View) -> Unit), Double, Double, String)] = [
+    (fn() {
+      let on = signals::signal(true)
+      (fn() { view::answering(fn() { on.set(false) }) }, fn(c : view::View) {
+        at_once_rows(c, 1)
+        c.show(fn() { on.get() }, fn(v) { at_once_rows(v, 1) }, at_once=true)
+      })
+    }, 105.0, 52.5, "show at_once going"),
+    (fn() {
+      let n = signals::signal(1)
+      (fn() { view::answering(fn() { n.set(2) }) }, fn(c : view::View) {
+        c.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) })
+      })
+    }, 52.5, 105.0, "switch_by adding"),
+    (fn() {
+      let items = signals::signal([1, 2])
+      (fn() { view::answering(fn() { items.set([2]) }) }, fn(c : view::View) {
+        c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, at_once=true)
+      })
+    }, 105.0, 52.5, "each at_once taking away"),
+    (fn() {
+      let a = [1]
+      let b = [2]
+      let items : signals::Signal[Array[Array[Int]]] = signals::signal([a, b])
+      (fn() { view::answering(fn() { items.set([b]) }) }, fn(c : view::View) {
+        c.each_of(fn() { items.get() }, fn(v, _) { at_once_rows(v, 1) }, at_once=true)
+      })
+    }, 105.0, 52.5, "each_of at_once taking away"),
+  ]
+  for c in cases {
+    let (make, from, to, what) = c
+    let (act, card) = make()
+    let (hs, _) = at_once_case(act, card, transitions_only=false)
+    debug_assert(at_once_steps(hs, from, to), "\{what} as an answer: \{to} tall in the frame after: \{at_once_said(hs)}")
+  }
+}
+
+test "at_once: what lies over the others, shown or let go at once, leaves no mark" {
+  // (laid over what holds it (View::over): nothing beside it moved, nothing of its column to forgive)
+  let on = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c : view::View) {
+      c.height(120.0).ground(0xEEEEEEFFL) |> ignore
+      at_once_rows(c, 1)
+      c.show(fn() { on.get() }, fn(v : view::View) {
+        v.over(true).width(8.0).height(16.0).ground(0x222222FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.motion_unjudged(true)
+  for _ in 0..<5 {
+    t.frame()
+  }
+  let from = t.fake.time
+  for _ in 0..<6 {
+    on.set(!on.get())
+    t.run_for(500.0)
+  }
+  let marks = match view_tree() {
+    Some(tr) => tr.answered_seen(from, 1.0e18).length()
+    Option::None => -1
+  }
+  t.dispose()
+  debug_assert(marks == 0, "no marks: \{marks}")
+}
+
+///|
+/// The card `card` builds in, under a button "Step" running `act`: pressed outside a transition, then in one, 40 frames
+/// after each; how many faults each press brought (each counted, none failing).
+fn at_once_per_press(act : () -> Unit, card : (view::View) -> Unit, transitions_only? : Bool) -> (Int, Int) {
+  let in_transition = signals::ref_new(false)
+  let t = Tester::tree(transitions_only=transitions_only.unwrap_or(true), fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(fn() {
+          if in_transition.v {
+            view::transition(act)
+          } else {
+            act()
+          }
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(c : view::View) {
+        c.ground(0xEEEEEEFFL) |> ignore
+        card(c)
+      })
+      |> ignore
+      root.box(fn(s : view::View) { s.height(40.0).ground(0xCC2244FFL) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  t.click(view::Role::Button, label="Step")
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let first = sizes_steady.found.length()
+  in_transition.v = true
+  t.click(view::Role::Button, label="Step")
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let second = sizes_steady.found.length() - first
+  t.dispose()
+  (first, second)
+}
+
+test "at_once: a kept branch or row put by outside a transition and taken back in one is said" {
+  // (put by at once outside a transition: marked; taken back in one with no way: said, the mark asked as it is taken
+  // in, before what tells it again as an answer)
+  let n = signals::signal(3)
+  let (f1, f2) = at_once_per_press(fn() { n.set(if n.get() == 1 { 3 } else { 1 }) }, fn(c) {
+    c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, keeps=true)
+  })
+  debug_assert(f1 == 0 && f2 > 0, "pick keeps: put by \{f1}, taken back in a transition \{f2}")
+  let m = signals::signal(3)
+  let (g1, g2) = at_once_per_press(fn() { m.set(if m.get() == 1 { 3 } else { 1 }) }, fn(c) {
+    c.switch_by(fn() { m.get() }, fn(v, k) { at_once_rows(v, k) }, keeps=true)
+  })
+  debug_assert(g1 == 0 && g2 > 0, "switch_by keeps: put by \{g1}, taken back in a transition \{g2}")
+  let items = signals::signal([1, 2])
+  let (h1, h2) = at_once_per_press(fn() { items.set(if items.get().length() == 2 { [1] } else { [1, 2] }) }, fn(c) {
+    c.each(fn() { items.get() }, fn(i) { i }, fn(v, _) { at_once_rows(v, 1) }, at_once=true, keeps=fn() { [2] })
+  })
+  debug_assert(h1 == 0 && h2 > 0, "each keeps: put by \{h1}, taken back in a transition \{h2}")
+}
+
+test "at_once: what is laid out nowhere, coming or going, forgives no step beside it" {
+  // (made or let go outside a transition, at once, but taking no room (View::laid_nowhere): no mark, nor any read at
+  // what holds it; a step beside it told in a transition at that moment is said, said `at_once` or not)
+  for each in [(false, false), (true, false), (false, true), (true, true)] {
+    let (at_once, going) = each
+    let on = signals::signal(going)
+    let tall = signals::signal(40.0)
+    let t = Tester::tree(fn(window : view::View) {
+      window.box(fn(root : view::View) {
+        root.box(fn(c : view::View) {
+          c.ground(0xEEEEEEFFL) |> ignore
+          at_once_rows(c, 1)
+          c.show(fn() { on.get() }, fn(v) {
+            v.laid_nowhere(true).height(52.5).ground(0x00AA00FFL) |> ignore
+          }, at_once=at_once)
+          c.box(fn(o : view::View) { o.height(fn() { Some(tall.get()) }).ground(0x2266AAFFL) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    t.motion = MotionJudged::Count
+    for _ in 0..<20 {
+      t.frame()
+    }
+    on.set(!going)
+    view::transition(fn() { tall.set(92.5) })
+    for _ in 0..<40 {
+      t.frame()
+    }
+    let found = sizes_steady.found.length()
+    t.dispose()
+    debug_assert(found > 0, "the step beside what is laid out nowhere (at_once: \{at_once}, going: \{going}) is said")
+  }
+}
+
+test "at_once: a pick with leave said at once, changed as an answer where all moves, is no jolt" {
+  let n = signals::signal(1)
+  let (hs, _) = at_once_case(fn() { view::answering(fn() { n.set(2) }) }, fn(c) {
+    c.pick(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }, at_once=true, leave=200.0)
+  }, transitions_only=false)
+  debug_assert(at_once_steps(hs, 52.5, 105.0), "pick at_once leave as an answer: \{at_once_said(hs)}")
+}
+
+test "at_once: what is left out of its row, let go at once, forgives no step beside it" {
+  // (left out of a row without the room for it (View::drops): it takes none; let go outside a transition, no mark read
+  // at the row; a step under the row told in a transition at that moment is said)
+  let on = signals::signal(true)
+  let tall = signals::signal(40.0)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(r : view::View) {
+        r.row(true).fits(true).width(120.0).height(30.0).ground(0xEEEEEEFFL) |> ignore
+        r.box(fn(a : view::View) { a.width(100.0).height(30.0).ground(0x00AA00FFL) |> ignore }) |> ignore
+        r.show(fn() { on.get() }, fn(v) {
+          v.drops(1).width(60.0).height(30.0).ground(0x0000AAFFL) |> ignore
+        }, along_row=true)
+      })
+      |> ignore
+      root.box(fn(o : view::View) { o.height(fn() { Some(tall.get()) }).ground(0x2266AAFFL) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  on.set(false)
+  view::transition(fn() { tall.set(92.5) })
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = sizes_steady.found.length()
+  t.dispose()
+  debug_assert(found > 0, "the step under the row is said")
+}
