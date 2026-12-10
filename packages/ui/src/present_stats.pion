@@ -26,6 +26,7 @@ pub struct PresentStats {
   pub worst_miss_ms : Double
   pub top_hz : Double
   pub stages : hostapi::PresentStages
+  pub gpu : hostapi::GpuStages
 }
 
 ///|
@@ -39,6 +40,10 @@ let present_said : signals::Ref[Bool] = signals::ref_new(false)
 ///|
 /// The window's stages (hostapi::PresentStages, summed as PresentStages::add sums them: unknown till a host says any).
 let present_win_stages : signals::Ref[hostapi::PresentStages] = signals::ref_new(hostapi::PresentStages::unknown())
+
+///|
+/// The window's GPU stages (hostapi::GpuStages, summed as GpuStages::add sums them: unknown till a host says any).
+let present_win_gpu : signals::Ref[hostapi::GpuStages] = signals::ref_new(hostapi::GpuStages::unknown())
 
 ///|
 /// Whether the host ever said a frame's showing (a present frame settled): what a window's digest says of frames late
@@ -96,6 +101,7 @@ fn present_win_add(s : hostapi::PresentSample) -> Unit {
     a[11] = s.top_hz
   }
   present_win_stages.v = present_win_stages.v.add(s.stages)
+  present_win_gpu.v = present_win_gpu.v.add(s.gpu)
 }
 
 ///|
@@ -121,9 +127,11 @@ fn present_window_take() -> Option[PresentStats] {
     worst_miss_ms: a[10],
     top_hz: a[11],
     stages: present_win_stages.v,
+    gpu: present_win_gpu.v,
   }
   a.fill(0.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
+  present_win_gpu.v = hostapi::GpuStages::unknown()
   Some(s)
 }
 
@@ -132,13 +140,14 @@ fn present_window_take() -> Option[PresentStats] {
 fn present_window_reset() -> Unit {
   present_win_acc.fill(0.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
+  present_win_gpu.v = hostapi::GpuStages::unknown()
   present_said.v = false
   present_display_said.v = false
   hostapi::present_sample() |> ignore
 }
 
 ///|
-/// The stats as JSON (HangSummary::json's `present`), `stages` among them only where the host said any.
+/// The stats as JSON (HangSummary::json's `present`), `stages` and `gpu` among them only where the host said any.
 pub fn PresentStats::json(self : PresentStats) -> codec::Json {
   let n = fn(i : Int) { codec::Json::number(i.to_double()) }
   let o = collections::ordered_map_from_array([
@@ -160,7 +169,40 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
   if self.stages.known() {
     o.set("stages", present_stages_json(self.stages))
   }
+  // (the GPU's stages likewise: Android's with GL_EXT_disjoint_timer_query alone)
+  if self.gpu.known() {
+    o.set("gpu", present_gpu_json(self.gpu))
+  }
   codec::Json::object(o)
+}
+
+///|
+/// The GPU's stages as JSON (PresentStats::json's `gpu`): each field by its name, -1 where the host does not say.
+pub fn present_gpu_json(self : hostapi::GpuStages) -> codec::Json {
+  let n = fn(i : Int) { codec::Json::number(i.to_double()) }
+  let ms = fn(d : Double) { codec::Json::number(if d < 0.0 { -1.0 } else { journal_ms(d) }) }
+  codec::Json::object(collections::ordered_map_from_array([
+    ("frames", n(self.frames)),
+    ("every", n(self.every)),
+    ("main_ms", ms(self.main_ms)),
+    ("main_worst_ms", ms(self.main_worst_ms)),
+    ("capture_ms", ms(self.capture_ms)),
+    ("capture_worst_ms", ms(self.capture_worst_ms)),
+    ("blur_ms", ms(self.blur_ms)),
+    ("blur_worst_ms", ms(self.blur_worst_ms)),
+    ("adaptive_ms", ms(self.adaptive_ms)),
+    ("adaptive_worst_ms", ms(self.adaptive_worst_ms)),
+    ("layer_ms", ms(self.layer_ms)),
+    ("layer_worst_ms", ms(self.layer_worst_ms)),
+    ("other_ms", ms(self.other_ms)),
+    ("other_worst_ms", ms(self.other_worst_ms)),
+    ("total_ms", ms(self.total_ms)),
+    ("total_worst_ms", ms(self.total_worst_ms)),
+    ("passes", n(self.passes)),
+    ("passes_worst", n(self.passes_worst)),
+    ("glass_mpx", ms(self.glass_mpx)),
+    ("other_mpx", ms(self.other_mpx)),
+  ]))
 }
 
 ///|

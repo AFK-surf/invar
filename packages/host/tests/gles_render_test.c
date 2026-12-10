@@ -118,8 +118,16 @@ static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data
   epoxy_glBufferData(target, size, data, usage);
 }
 
+// (each glBindFramebuffer as it was called, target and framebuffer, while bind_log_on: gpu_stages)
+static int bind_log_on, bind_log_n;
+static unsigned bind_log[8192][2];
 static void checked_bind_fb(GLenum target, GLuint fb) {
   fb_binds++;
+  if (bind_log_on && bind_log_n < 8192) {
+    bind_log[bind_log_n][0] = target;
+    bind_log[bind_log_n][1] = fb;
+    bind_log_n++;
+  }
   if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) {
     if (fb != current_draw_fb) pass_open(fb);
     if (tracked_target_fb && current_draw_fb == tracked_target_fb && fb != tracked_target_fb) {
@@ -427,6 +435,8 @@ static void checked_use_program(GLuint p) {
 #endif
 #include "gles_render.h"
 #include "frame_mail.h"
+
+static void *test_gs_proc(const char *name) { return (void *)eglGetProcAddress(name); }
 
 static int chain_on_lv0(void) {
   return blur_chain && blur_chain->n > 0 && lv[0].fb && current_draw_fb == lv[0].fb;
@@ -5519,6 +5529,121 @@ int main(void) {
   // clear); `frames_hash` hashes each target's frames, so two builds compare to the byte. Locked: framebuffer 0 never
   // checked for completeness frame after frame (the surface's own: told as it is made or resized), the canvas shown
   // onto it without loading it, every capture into lv[0] and every dark glass's peak row begun without a load.
+  // gpu_stages (gl_gpu_stages_*): timing a frame's GPU work by stage changes nothing it draws nor any framebuffer bound
+  // (the same glBindFramebuffer calls, in the same order, timed or not: no pass split for it), each stage what its
+  // framebuffer is, a bounded number of GL calls a frame; a frame needing more queries than it has is not timed.
+  {
+    int f0 = failed;
+    int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    const int PW = (int)CHAT_W, PH = (int)CHAT_H, FRAMES = 6;
+    GLuint own_tex = 0, own_fb = 0;
+    glGenTextures(1, &own_tex);
+    glBindTexture(GL_TEXTURE_2D, own_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, PW, PH);
+    glGenFramebuffers(1, &own_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
+    static float sc[CHAT_MAX * MB_INST];
+    size_t bytes = (size_t)PW * PH * 4;
+    unsigned char *px[2] = {malloc(bytes * FRAMES), malloc(bytes * FRAMES)};
+    static unsigned binds[2][8192][2];
+    int nbinds[2] = {0, 0};
+    long calls_per_timed = 0;
+    for (int timed = 0; timed < 2; timed++) {
+      offscreen = 0;
+      fb_w = PW;
+      fb_h = PH;
+      cur_w = CHAT_W;
+      cur_h = CHAT_H;
+      cur_scale = 1.0;
+      target_fb = own_fb;
+      glass_free();
+      gl_adaptive_reset();
+      mb_render_trim();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_gpu_stages_enable(timed ? 1 : 0, timed ? test_gs_proc : NULL);
+      double dropped[20];
+      gl_gpu_stages_take(dropped);
+      bind_log_n = 0;
+      bind_log_on = 1;
+      for (int fi = 0; fi < FRAMES; fi++) {
+        // (the chat scrolled with its spoiler's blur layer: every stage but other drawn into)
+        int n = chat_scene(sc, 12.0 * fi, 1, 1);
+        gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+        long c0 = gs.calls;
+        gl_present(sc, n, 0.0, 0.0, 0.0);
+        if (timed && fi == FRAMES - 1) calls_per_timed = gs.calls - c0;
+        glFinish();
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, own_fb);
+        glReadPixels(0, 0, PW, PH, GL_RGBA, GL_UNSIGNED_BYTE, px[timed] + bytes * fi);
+      }
+      bind_log_on = 0;
+      nbinds[timed] = bind_log_n;
+      memcpy(binds[timed], bind_log, sizeof bind_log[0] * (size_t)bind_log_n);
+    }
+    CHECK(gs.ok == 1);  // (llvmpipe has GL_EXT_disjoint_timer_query)
+    CHECK(memcmp(px[0], px[1], bytes * FRAMES) == 0);
+    CHECK(nbinds[0] == nbinds[1] && nbinds[0] > 0);
+    CHECK(nbinds[0] == nbinds[1] && memcmp(binds[0], binds[1], sizeof binds[0][0] * (size_t)nbinds[0]) == 0);
+    // (the results come frames later: one more frame takes them)
+    int n = chat_scene(sc, 0.0, 1, 1);
+    gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+    glFinish();
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    double st[20];
+    double cover_ns0 = gs.cover_ns;
+    (void)cover_ns0;
+    CHECK(gl_gpu_stages_take(st) == 1);
+    double sum = 0.0;
+    for (int k = 0; k < MB_GS_N; k++) sum += st[2 + k * 2];
+    printf("gles_render: gpu_stages frames=%.0f every=%.0f main=%.2f capture=%.2f blur=%.2f adaptive=%.2f layer=%.2f other=%.2f "
+           "total=%.2f ms, passes=%.0f (most %.0f), GL calls on the last timed frame=%ld\n",
+           st[0], st[1], st[2], st[4], st[6], st[8], st[10], st[12], st[14], st[16], st[17], calls_per_timed);
+    printf("gles_render: gpu_stages pixels of the surface's pass: glass %.3f Mpx, the rest %.3f Mpx a frame; their CPU "
+           "time %.1f us a frame timed\n", st[18] / st[0], st[19] / st[0], gs.cover_ns / 1e3 / (FRAMES + 1));
+    // (the pixels the surface's pass drew, summed: glass some, the rest more, each no more a frame than the surface's
+    // pixels a few times over)
+    CHECK(st[18] > 0.0 && st[19] > st[18] && st[18] / st[0] < (double)PW * PH / 1e6);
+    CHECK(st[19] / st[0] < 8.0 * PW * PH / 1e6);
+    CHECK(st[0] >= FRAMES - MB_GS_RING && st[1] == 1.0);
+    CHECK(st[2] > 0.0 && st[4] > 0.0 && st[6] > 0.0 && st[10] > 0.0);
+    CHECK(fabs(sum - st[14]) < 1e-6 && st[15] > 0.0);
+    CHECK(st[16] >= st[0] * 4 && st[17] >= 4 && st[17] <= MB_GS_QUERIES);
+    // (a begin and an end a pass switched to, an availability and a result read for each later: bounded)
+    CHECK(calls_per_timed > 0 && calls_per_timed <= 4 * st[17] + MB_GS_RING + 2);
+    // (taken: none since)
+    CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 0.0);
+    // more passes than its queries: that frame not timed, drawn the same
+    {
+      int keep_every = gs.every;
+      unsigned char *a = malloc(bytes);
+      gl_gpu_stages_enable(1, test_gs_proc);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gs_frame_begin();
+      CHECK(gs.timing);
+      gs.n[gs.slot] = MB_GS_QUERIES;  // (as if every query were taken already)
+      for (int k = 0; k < 3; k++) gl_bind_fb(GL_FRAMEBUFFER, k == 1 ? lv[0].fb : own_fb);
+      CHECK(!gs.timing && gs.cur == -1);
+      gs_frame_end();
+      CHECK(!gs.pending[gs.slot]);
+      (void)keep_every;
+      free(a);
+    }
+    gl_gpu_stages_enable(0, NULL);
+    glass_free();
+    mb_render_trim();
+    glDeleteFramebuffers(1, &own_fb);
+    glDeleteTextures(1, &own_tex);
+    free(px[0]);
+    free(px[1]);
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
+    offscreen = save_off;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    if (failed == f0) printf("gles_render: gpu_stages ok\n");
+  }
+
   // GLES_CHAT_PROFILE=1: the long run (@3x, light and dark, 24 frames scrolled and 12 still).
   {
     int f0 = failed;
