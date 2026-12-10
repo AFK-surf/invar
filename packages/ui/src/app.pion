@@ -333,12 +333,27 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   probe_arrive_msgs_ms.v = 0.0
   frame_budget_begin(tw)
   view_frame(w, h, scale, t)
+  // (a frame the host puts nothing of on the screen (hostapi::frame_unpresented: a window put away, minimized, covered),
+  // once the window has presented one and no shot reads it back: built and laid out, what the app does as frames go
+  // done, nothing painted, no glyph drawn or put in the atlas the windows share (drawn at a scale that may not be its
+  // own: a host's text scale is the last shown window's), nothing handed to the host. What it owes is painted whole
+  // by its next presented frame: what only a paint reads was not read since, and the host's picture is still the one it
+  // presented last, what the next is compared with)
+  frame_unseen.v = presented_once.v && c.shots.is_empty() && hostapi::frame_unpresented()
+  if !frame_unseen.v && unseen_owed.v {
+    unseen_owed.v = false
+    if paint_said.v == "" {
+      paint_said.v = "frames before it were built, not presented"
+    }
+  }
   // what the window's tree shaped as it was laid out handed to the host to draw ahead now, while the old views are
   // built and the frame painted, not after all of it (text.pion glyphs_ahead: when the work is done, not what is drawn)
-  glyphs_ahead()
+  if !frame_unseen.v {
+    glyphs_ahead()
+  }
   let mut t0 = frame_drawn(c, w, h, scale, t)
   match image_wait_hook.v {
-    Some(make_wait_batch) if has_unsettled_pending_images() => {
+    Some(make_wait_batch) if !frame_unseen.v && has_unsettled_pending_images() => {
       let wait_batch = make_wait_batch()
       let mut settled_rounds = 0
       while settled_rounds < 4 && has_unsettled_pending_images() {
@@ -412,15 +427,22 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   !tree_clock &&
   !tree_gliding(c.clock) &&
   (c.cycling || (tree_cycle && app_visible()))
-  hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
+  if frame_unseen.v {
+    // (nothing handed to the host; the groups let go of as it was built, told: what the host and what compares frames
+    // hold of them goes now, not when the window is shown)
+    ride_groups_told()
+  } else {
+    hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
+    presented_once.v = true
+  }
   if perf_touch_at.v >= 0.0 {
     perf_touch_submitted(work_now())
   }
   // what the shots being taken drew read back (shot.pion)
   hostapi::work_part(fn() { "present/shots" }, fn() { c.shots_after_present(t) })
   log_drawn(w, h, scale, t)
-  // (a frame of the looks alone drew no picture of its own: none is let go for it)
-  if !looks_drawn.v {
+  // (a frame of the looks alone drew no picture of its own: none is let go for it; nor one painting nothing)
+  if !looks_drawn.v && !frame_unseen.v {
     hostapi::work_part(fn() { "present/trim_images" }, fn() { c.trim_images() })
   }
   let t4 = work_now()
@@ -453,8 +475,10 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let mut afters_passes = frame_afters_run_passes(0)
   drawn_frame_afters_run()
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
-  // what a page in the hand moved is: a11y.pion)
-  c.a11y_after_paint()
+  // what a page in the hand moved is: a11y.pion): as its paint left them, none for a frame not painted
+  if !frame_unseen.v {
+    c.a11y_after_paint()
+  }
   // a scripted run's steps due now (drive.pion), where a device's input comes: the frame presented and all of its own
   // work done (the old frame's modal layer told the window's tree, view_frame_end: what takes input as a step's input
   // meets it is as this frame left it, as for the next input). What a step gives the app asks for the frames after it
@@ -576,6 +600,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   in_frame.v = false
   frame_moment.v = -1.0
   frame_built.v = false
+  frame_unseen.v = false
   drain_pending_shot_dones()
 }
 
@@ -905,9 +930,18 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   let t2 = work_now()
   // painted under a watch of its own: what only its paint reads (a look worked out as it is painted) paints the next
   // frame again, nothing built (frame_watch.pion)
-  match paint_watch.v {
-    Some(p) => p.read(fn() { frame_paint(c, root) })
-    Option::None => frame_paint(c, root)
+  if frame_unseen.v {
+    // (built and laid out, not painted: on_frame_body). What the build made for the frames after it, the layers it
+    // opened and what takes the focus, is said as a painted build's is (frame_paint's, `!alone`): the frame that paints
+    // what is owed paints alone, its build this one's
+    c.layers_frame_end()
+    c.focus_frame_end()
+    unseen_owed.v = true
+  } else {
+    match paint_watch.v {
+      Some(p) => p.read(fn() { frame_paint(c, root) })
+      Option::None => frame_paint(c, root)
+    }
   }
   // the runtime's fibers as the frame ends: what is ready runs at the next frame, a timer's wakes it (fx.pion)
   fx_frame_end(c)

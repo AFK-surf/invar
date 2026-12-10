@@ -3746,6 +3746,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       NSWindow *w = slot ? slot.win : (wid == 0 ? the_view.window : nil);
       return w ? 8 | window_state_bits(w) : 0;
     }
+    // (whether what the frame under way presents is dropped: mb_host_present's own test, its exemptions with it)
+    case 11: {
+      MBWinSlot *slot = win_slots[@(win_active)];
+      MBView *v = slot ? slot.view : (win_active == 0 ? the_view : nil);
+      return view_window_shown(v) ? 0 : 1;
+    }
     default: return 0;
   }
 }

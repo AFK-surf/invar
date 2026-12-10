@@ -99,6 +99,7 @@ pub fn native_host() -> hostapi::Host {
   h.request_frame_on = Some(fn() -> Unit { if windows(6, 0, "") == 0 { request_frame() } })
   h.frames_paced = Some(frames_paced)
   h.frame_hidden = Some(fn() -> Bool { windows(7, 0, "") != 0 })
+  h.frame_unpresented = Some(fn() -> Bool { windows(11, 0, "") != 0 })
   h.wake_after = wake_after
   h.font_metrics = font_metrics
   h.shape = shape
