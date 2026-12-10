@@ -402,6 +402,7 @@ pub fn install() -> Unit {
     window_move_to_cursor_screen,
   )
   hostapi::set_desktop_system_hooks(set_dock_visible, permission_status, permission_request, permission_open_settings)
+  hostapi::set_hide_to_tray_hook(set_hide_to_tray)
   hostapi::set_browser_cookie_hooks(browser_set_cookies)
   hostapi::set_browser_cookie_async_hooks(browser_get_cookies, browser_set_cookies_async)
   hostapi::set_display_capture_hook(display_capture)

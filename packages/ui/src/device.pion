@@ -87,6 +87,13 @@ pub fn set_dock_visible(visible : Bool) -> Unit {
 }
 
 ///|
+/// Minimize / put away the first window to the tray icon instead of the Dock / taskbar
+/// (@hostapi.set_hide_to_tray). Only while a tray icon is shown; no-op on mobile and Web.
+pub fn set_hide_to_tray(enabled : Bool) -> Unit {
+  hostapi::set_hide_to_tray(enabled)
+}
+
+///|
 /// Re-exports of `hostapi::SystemPermission` and `hostapi::PermissionStatus`.
 pub use hostapi::SystemPermission
 

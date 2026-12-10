@@ -32,6 +32,7 @@
 #include <signal.h>
 #include "mini_json.h"  // the menu the app gives (menu_setup)
 #include "linux_frame_math.h"
+#include "tray_hide.h"  // hide to tray (@hostapi.set_hide_to_tray)
 #include "single_instance_env.h"
 
 static GtkApplication *life_app;  // the app's, registered as the program started (NULL: the program is none)
@@ -126,8 +127,16 @@ static double asleep_at = -1;    // as the computer went to sleep (-1: awake)
 static int tray_on;              // the desktop shows the app's icon (its watcher took it)
 
 static int first_hidden_bare;  // the first hidden as it closed while another was open, no icon to put it away to
+// hidden by the app (mb_host_window_hide; linux_app.c's own, said there first): shown again as it is brought back
+static int window_hidden;
+// what is on its way to hide the first again, called off as it is brought back (linux_app.c first_hides_called_off)
+static void (*life_before_bring_back)(void);
+// the first hidden to the icon as it was minimized (@hostapi.set_hide_to_tray, linux_app.c linux_minimize_to_tray):
+// brought back should the icon go (on_watcher_gone)
+static int tray_hidden;
 static void bring_back(void) {
   if (!win_slots[0].win) return;
+  if (life_before_bring_back) life_before_bring_back();
   if (put_away_at >= 0) {
     fprintf(stdout, "linux: brought back\n");
     fflush(stdout);
@@ -139,6 +148,8 @@ static void bring_back(void) {
   }
   gtk_widget_set_visible(win_slots[0].win, TRUE);
   gtk_window_present(GTK_WINDOW(win_slots[0].win));
+  window_hidden = 0;
+  tray_hidden = 0;
   if (put_away_at >= 0) {
     say_shown(put_away_at);
     put_away_at = -1;
@@ -154,6 +165,10 @@ static void bring_back(void) {
 // (said further down, with what the windows beside this one are: a run of its own beside it)
 static int window_run(void);
 
+// Whether the first window can be hidden to the app's icon (@hostapi.set_hide_to_tray): the program is an app, the
+// desktop shows its icon, in the run of the app's own.
+static int linux_can_hide_to_tray(void) { return life_app && tray_on && !window_run(); }
+
 // the window closed: put away where the program is an app and the desktop shows its icon; else the program ends. The
 // windows beside it stay as they are: the first's canvas goes with its window as it is hidden, their context (the
 // run's one, linux_app.c canvas_context) kept by them, and the first's made on it again as it is brought back. With
@@ -163,8 +178,9 @@ static int put_away(void) {
   if (window_run()) return 0;
   if (!life_app || !tray_on) {
     int beside = 0;
+    // (a window beside it on the screen: not a tray panel hidden till its icon is clicked)
     for (int k = 1; k < MB_WINS; k++)
-      if (win_slots[k].win) beside = 1;
+      if (win_slots[k].win && gtk_widget_get_visible(win_slots[k].win)) beside = 1;
     if (!beside) return 0;
     fprintf(stdout, "linux: closed, hidden while a window beside it is open\n");
     fflush(stdout);
@@ -822,7 +838,7 @@ static void on_watcher_gone(GDBusConnection *c, const char *name, gpointer data)
   tray_on = 0;
   fprintf(stdout, "linux: no apps' icons on the desktop now\n");
   fflush(stdout);
-  if (put_away_at >= 0) bring_back();
+  if (mb_tray_lost_restores(0, put_away_at >= 0 || tray_hidden, 0)) bring_back();
 }
 
 static void tray_start(void) {

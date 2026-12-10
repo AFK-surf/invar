@@ -47,6 +47,7 @@
 #define WS_EX_NOREDIRECTIONBITMAP MB_WIN_EX_NOREDIRECTIONBITMAP
 #endif
 #include "term.h"
+#include "tray_hide.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
@@ -461,6 +462,11 @@ static void update_commit_health_once(void);
 static void update_mark_powering_off(void);
 static void update_on_quit(void);
 static int window_hidden = 0;
+// Hide to tray (@hostapi.set_hide_to_tray): the first window minimized goes to the icon in the notification area,
+// off the taskbar (win_life.h win_minimize_to_tray); only while that icon is there (win_can_hide_to_tray).
+static int hide_to_tray_enabled = 0;
+static int tray_hidden = 0;  // the first hidden to the icon: brought back where it can be reached should the icon go
+static int win_can_hide_to_tray(void);
 
 // While the window is not shown (minimized, put away to the notification area: win_life.h), the app goes on as what
 // comes from outside asks (a message posted: the core's words, the system's say; an outside wait done: mb_app_wake; a
@@ -694,7 +700,13 @@ void mb_host_window_hide(void) {
   window_hidden = 1;
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (hwnd) {
-    ShowWindow(hwnd, SW_HIDE);
+    // (hiding to the tray with no icon there to come back by: minimized instead, never out of reach)
+    int how = hide_to_tray_enabled ? mb_tray_hide_on_hide(1, win_can_hide_to_tray(), IsWindowVisible(hwnd) != 0)
+                                   : MB_TRAY_HIDE_PLAIN;
+    if (how == MB_TRAY_HIDE_TO_TRAY) tray_hidden = 1;
+    // (minimized, not hidden: on the taskbar, mb_host_window_show restores it as an iconic window)
+    if (how == MB_TRAY_HIDE_MINIMIZE) window_hidden = 0;
+    ShowWindow(hwnd, how == MB_TRAY_HIDE_MINIMIZE ? SW_MINIMIZE : SW_HIDE);
     tell_state();
   }
 }
@@ -708,7 +720,7 @@ void mb_host_window_show(void) {
   }
   int was_hidden = window_hidden;
   window_hidden = 0;
-  if (hwnd && (was_hidden || !IsWindowVisible(hwnd))) {
+  if (hwnd && (was_hidden || !IsWindowVisible(hwnd) || IsIconic(hwnd))) {
     if (window_held && !window_shown) {
       window_to_show = 0;
       window_shown = 1;
@@ -4798,6 +4810,7 @@ void mb_host_window_drag(void) {
 // closed as its close button closes it (put away to the notification area: win_life.h).
 void mb_host_window_act(int32_t what) {
   if (!ws->h) return;
+  if (what == 1 && win_active == 0 && win_minimize_to_tray()) return;
   if (what == 1) ShowWindow(ws->h, SW_MINIMIZE);
   else if (what == 2) ShowWindow(ws->h, IsZoomed(ws->h) ? SW_RESTORE : SW_MAXIMIZE);
   else if (what == 3) PostMessageW(ws->h, WM_CLOSE, 0, 0);

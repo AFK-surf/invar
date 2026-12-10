@@ -1183,6 +1183,25 @@ test "desktop system hooks: set_dock_visible, SystemPermission/PermissionStatus,
   set_host_ext(prev)
 }
 
+test "desktop system hooks: set_hide_to_tray forwards, resets with set_host_ext, save/restore" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  set_hide_to_tray(true)
+  let tray_calls : Array[Bool] = []
+  set_hide_to_tray_hook(fn(v : Bool) -> Unit { tray_calls.push(v) })
+  set_hide_to_tray(true)
+  set_hide_to_tray(false)
+  debug_assert(tray_calls.length() == 2 && tray_calls[0] && !tray_calls[1], "hide_to_tray calls forwarded")
+  save_desktop_system_hooks()
+  set_host_ext(HostExt::noop())
+  set_hide_to_tray(true)
+  debug_assert(tray_calls.length() == 2, "reset clears hide_to_tray hook")
+  restore_desktop_system_hooks()
+  set_hide_to_tray(true)
+  debug_assert(tray_calls.length() == 3 && tray_calls[2], "restored hide_to_tray hook works")
+  set_host_ext(prev)
+}
+
 test "browser_set_cookies: validation, serialization, normalization, and save/restore" {
   let prev = host_ext()
   set_host_ext(HostExt::noop())

@@ -3649,6 +3649,7 @@ int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
   return 0;
 }
 void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
+void mb_host_set_hide_to_tray(int32_t enabled) { (void)enabled; }
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   (void)target;
   if (kind != 0 && kind != 1) return 0;

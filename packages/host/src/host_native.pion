@@ -359,6 +359,7 @@ extern "C" fn c_screen_work_area_at_cursor(out : Ptr) -> Int = "mb_host_screen_w
 extern "C" fn c_screen_full_bounds_at_cursor(out : Ptr) -> Int = "mb_host_screen_full_bounds_at_cursor"
 extern "C" fn c_display_capture_at_cursor(layer_id : Int, max_dim : Int) -> Int = "mb_host_display_capture_at_cursor"
 extern "C" fn c_set_dock_visible(visible : Int) -> Unit = "mb_host_set_dock_visible"
+extern "C" fn c_set_hide_to_tray(enabled : Int) -> Unit = "mb_host_set_hide_to_tray"
 extern "C" fn c_permission_status(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_status"
 extern "C" fn c_permission_request(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_request"
 extern "C" fn c_permission_open_settings(kind : Int) -> Int = "mb_host_permission_open_settings"
@@ -1471,6 +1472,10 @@ fn hotkey_clear(id : String) -> Unit { c_hotkey_clear(str_data_ptr(id), id.lengt
 
 fn set_dock_visible(visible : Bool) -> Unit {
   c_set_dock_visible(if visible { 1 } else { 0 })
+}
+
+fn set_hide_to_tray(enabled : Bool) -> Unit {
+  c_set_hide_to_tray(if enabled { 1 } else { 0 })
 }
 
 fn permission_status(kind : Int, target : String) -> Int {

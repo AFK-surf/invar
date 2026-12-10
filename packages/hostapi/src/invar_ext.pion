@@ -137,6 +137,7 @@ struct DesktopSystemHooks {
   mut permission_status : (Int, String) -> Int
   mut permission_request : (Int, String) -> Bool
   mut permission_open_settings : (Int) -> Bool
+  mut set_hide_to_tray : (Bool) -> Unit
 }
 
 struct BrowserCookieHooks {
@@ -563,6 +564,7 @@ fn desktop_system_hooks_noop() -> DesktopSystemHooks {
     permission_status: fn(_kind : Int, _target : String) -> Int { 0 },
     permission_request: fn(_kind : Int, _target : String) -> Bool { false },
     permission_open_settings: fn(_kind : Int) -> Bool { false },
+    set_hide_to_tray: fn(_enabled : Bool) -> Unit { () },
   }
 }
 
@@ -581,6 +583,11 @@ pub fn set_desktop_system_hooks(
   desktop_system_hooks.permission_open_settings = permission_open_settings
 }
 
+/// Installs the desktop hide-to-tray policy hook (`set_hide_to_tray`) alongside `set_desktop_system_hooks`.
+pub fn set_hide_to_tray_hook(set_hide_to_tray : (Bool) -> Unit) -> Unit {
+  desktop_system_hooks.set_hide_to_tray = set_hide_to_tray
+}
+
 /// Resets desktop OS presence and permission hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_desktop_system_hooks() -> Unit {
   let d = desktop_system_hooks_noop()
@@ -588,6 +595,7 @@ pub fn reset_desktop_system_hooks() -> Unit {
   desktop_system_hooks.permission_status = d.permission_status
   desktop_system_hooks.permission_request = d.permission_request
   desktop_system_hooks.permission_open_settings = d.permission_open_settings
+  desktop_system_hooks.set_hide_to_tray = d.set_hide_to_tray
 }
 
 let saved_desktop_system_hooks : DesktopSystemHooks = desktop_system_hooks_noop()
@@ -599,6 +607,7 @@ pub fn save_desktop_system_hooks() -> Unit {
   saved_desktop_system_hooks.permission_status = desktop_system_hooks.permission_status
   saved_desktop_system_hooks.permission_request = desktop_system_hooks.permission_request
   saved_desktop_system_hooks.permission_open_settings = desktop_system_hooks.permission_open_settings
+  saved_desktop_system_hooks.set_hide_to_tray = desktop_system_hooks.set_hide_to_tray
   has_saved_desktop_system_hooks[0] = true
 }
 
@@ -610,6 +619,7 @@ pub fn restore_desktop_system_hooks() -> Unit {
     desktop_system_hooks.permission_status = saved_desktop_system_hooks.permission_status
     desktop_system_hooks.permission_request = saved_desktop_system_hooks.permission_request
     desktop_system_hooks.permission_open_settings = saved_desktop_system_hooks.permission_open_settings
+    desktop_system_hooks.set_hide_to_tray = saved_desktop_system_hooks.set_hide_to_tray
   }
 }
 
@@ -1552,6 +1562,19 @@ pub fn window_move_to_cursor_screen(wid : Int) -> Bool {
 /// No-op in macOS embedded host mode, latency runs, and on Windows / Linux / iOS / Android / Web.
 pub fn set_dock_visible(visible : Bool) -> Unit {
   (desktop_system_hooks.set_dock_visible)(visible)
+}
+
+/// Whether the first window goes to the tray icon instead of the Dock / taskbar as it is minimized
+/// or put away (`true`), or minimizes and closes as before (`false`, the default). Only while the app
+/// shows a tray icon (`menu_setup` with `"role": "tray"`): with none, minimize stays a plain minimize
+/// and a window never disappears without a way back. On macOS the app also leaves the Dock
+/// (`NSApplicationActivationPolicyAccessory`) while its window is out of sight (after a full-screen
+/// window has left its Space), and comes back to the Dock as the window is brought back; on Windows
+/// the window leaves the taskbar; on Linux (with an SNI tray watcher) it is hidden. Takes effect at
+/// once, also on a window already minimized or hidden. Must be called on the main/render thread.
+/// No-op in macOS embedded host mode, latency runs, and on iOS / Android / Web.
+pub fn set_hide_to_tray(enabled : Bool) -> Unit {
+  (desktop_system_hooks.set_hide_to_tray)(enabled)
 }
 
 /// OS privacy permission category queried or requested via `permission_status*` / `permission_request*`.
