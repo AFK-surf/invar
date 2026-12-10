@@ -1,0 +1,114 @@
+// Per-node pointer selection and Cmd-hover highlight colour override (`View::runs_picked_ink`).
+
+///|
+fn rpi_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("runs_picked_ink_test: " + what)
+  }
+}
+
+///|
+fn rpi_has_rect(t : Tester, color : Int64) -> Bool {
+  for r in t.drawn_rects() {
+    if r.4 == color {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "runs_picked_ink overrides drag selection and Cmd-hover highlight colours without relayout" {
+  let override_sig : signals::Signal[Int64] = signals::signal(0xFFFFFF4DL)
+  let primary_id : Array[Option[view::NodeId]] = [Option::None]
+  let normal_id : Array[Option[view::NodeId]] = [Option::None]
+  let t = Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, tree=fn(root) {
+    words_picked(root)
+    words_cmd_pick(root, fn() { true }, fn() { 0x3B7CFFFFL }, fn(_, _) { })
+    root.padding((20.0, 20.0, 20.0, 20.0)).gap(16.0)
+    root.box(fn(b1) {
+      picked_of(b1, "m1")
+      b1.ground(0x205BFFFFL).padding((12.0, 10.0, 12.0, 10.0))
+      b1.box(fn(w) {
+        w
+        .words_runs([text::span("Hello primary bubble world.")])
+        .words_look(view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: true })
+        .ink(0xFFFFFFFFL)
+        .runs_picked_ink(override_sig)
+        primary_id[0] = Some(w.id())
+      })
+    })
+    root.box(fn(b2) {
+      picked_of(b2, "m2")
+      b2.ground(0x18191BFFL).padding((12.0, 10.0, 12.0, 10.0))
+      b2.box(fn(w) {
+        w
+        .words_runs([text::span("Hello normal surface world.")])
+        .words_look(view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: true })
+        .ink(0xF6F6F7FFL)
+        normal_id[0] = Some(w.id())
+      })
+    })
+  })
+  t.draw()
+
+  let tree = match view_app.v {
+    Some(tr) => tr
+    Option::None => panic("runs_picked_ink_test: no tree")
+  }
+  let p_box = match primary_id[0] {
+    Some(id) =>
+    match tree.drawn_of(id) {
+      Some(d) => d
+      Option::None => panic("runs_picked_ink_test: primary not drawn")
+    }
+    Option::None => panic("runs_picked_ink_test: missing primary id")
+  }
+  let n_box = match normal_id[0] {
+    Some(id) =>
+    match tree.drawn_of(id) {
+      Some(d) => d
+      Option::None => panic("runs_picked_ink_test: normal not drawn")
+    }
+    Option::None => panic("runs_picked_ink_test: missing normal id")
+  }
+
+  // 1. Cmd-hover over primary bubble uses runs_picked_ink (0xFFFFFF3DL fill + 0xFFFFFFE6L underline)
+  t.hold_mods(mod_cmd)
+  t.move_to(p_box.x + 20.0, p_box.y + p_box.h / 2.0)
+  t.draw()
+  rpi_must(rpi_has_rect(t, 0xFFFFFF3DL), "Cmd-hover fill uses runs_picked_ink alpha")
+  rpi_must(rpi_has_rect(t, 0xFFFFFFE6L), "Cmd-hover underline uses runs_picked_ink RGB")
+  rpi_must(!rpi_has_rect(t, 0x3B7CFF26L), "Cmd-hover on primary must not use blue accent fill")
+
+  // 2. Cmd-hover over normal sibling still uses scope accent (0x3B7CFF26L + 0x3B7CFFE6L)
+  t.move_to(n_box.x + 20.0, n_box.y + n_box.h / 2.0)
+  t.draw()
+  rpi_must(rpi_has_rect(t, 0x3B7CFF26L), "Cmd-hover on normal uses scope accent fill")
+  rpi_must(rpi_has_rect(t, 0x3B7CFFE6L), "Cmd-hover on normal uses scope accent underline")
+  t.hold_mods(0)
+
+  // 3. Pointer drag selection inside primary bubble uses runs_picked_ink instead of desk.sel_color
+  let py = p_box.y + p_box.h / 2.0
+  t.drag(p_box.x + 2.0, py, p_box.x + 90.0, py)
+  t.draw()
+  rpi_must(rpi_has_rect(t, 0xFFFFFF4DL), "drag selection uses runs_picked_ink")
+  rpi_must(!rpi_has_rect(t, desk.sel_color), "drag selection on primary must not use desk.sel_color")
+
+  // 4. Holding Cmd with active selection on primary bubble draws white underline (0xFFFFFFE6L)
+  t.move_to(n_box.x + 300.0, n_box.y + 100.0)
+  t.hold_mods(mod_cmd)
+  t.draw()
+  rpi_must(rpi_has_rect(t, 0xFFFFFFE6L), "Cmd-held selection underline uses runs_picked_ink RGB")
+  t.hold_mods(0)
+
+  // 5. Clearing runs_picked_ink reactively falls back to desk.sel_color with zero relayout
+  t.tree_frames_from_now()
+  override_sig.set(0L)
+  t.draw()
+  let frames = t.tree_frames()
+  rpi_must(frames.length() == 1, "frame recorded")
+  rpi_must(frames[0].laid == 0, "runs_picked_ink update must be paint-only (laid == 0)")
+  rpi_must(rpi_has_rect(t, desk.sel_color), "0L runs_picked_ink falls back to desk.sel_color")
+  rpi_must(!rpi_has_rect(t, 0xFFFFFF4DL), "old override colour cleared")
+}

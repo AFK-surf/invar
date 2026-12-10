@@ -5179,10 +5179,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           // (what of it is picked with the pointer, under all of it: View::runs_picked, as an old view's paragraph's)
           let (pa, pb) = c.runs_picked
           if pa < pb {
+            let sel_c = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { desk.sel_color }
             for rect in lay.rects(pa, pb) {
               // (each line where it is drawn: in its middle where it stands so)
               let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { cw } else { -1.0 })
-              self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, desk.sel_color, 0.0, 0L, 1.0)
+              self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, sel_c, 0.0, 0L, 1.0)
             }
           }
           // (Cmd-hover quick-pick highlight + underline: words_cmd_pick)

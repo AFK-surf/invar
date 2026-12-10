@@ -151,6 +151,7 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     runs_look: n.look.extra_part.runs_look,
     runs_pressed: n.look.extra_part.runs_pressed,
     runs_picked: n.look.extra_part.runs_picked,
+    runs_picked_ink: n.look.extra_part.runs_picked_ink,
     runs_marks: n.look.extra_part.runs_marks,
     shadow: n.look.extra_part.shadow,
     halo: n.look.extra_part.halo,
@@ -353,6 +354,7 @@ struct LookExtra {
   mut runs_look : RunsLook
   mut runs_pressed : Int
   mut runs_picked : (Int, Int)
+  mut runs_picked_ink : Int64
   mut runs_marks : Array[RunsMark]
   mut shadow : (Double, Double, Int64)
   mut halo : (Double, Int64)
@@ -404,6 +406,7 @@ fn LookExtra::fresh() -> LookExtra {
     runs_look: runs_plain,
     runs_pressed: -1,
     runs_picked: (0, 0),
+    runs_picked_ink: 0L,
     runs_marks: [],
     shadow: (0.0, 0.0, 0L),
     halo: (0.0, 0L),
@@ -2363,6 +2366,14 @@ fn Node::set_look_runs_picked(self : Node, v : (Int, Int)) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked {
     self.preserve_content()
     self.look_mut().extra_mut().runs_picked = v
+  }
+}
+
+///|
+fn Node::set_look_runs_picked_ink(self : Node, v : Int64) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked_ink {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs_picked_ink = v
   }
 }
 
