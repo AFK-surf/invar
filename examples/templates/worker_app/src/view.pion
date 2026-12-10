@@ -1,0 +1,40 @@
+import "lg"
+import "signals"
+import "ui"
+import "view"
+
+pub enum Cmd {
+  Ping
+}
+
+pub enum Ev {
+  Pong(String)
+}
+
+pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
+  let status = signals::signal("Idle")
+  worker.bind(fn(ev : Ev) -> Unit {
+    match ev {
+      Ev::Pong(msg) => status.set(msg)
+    }
+  })
+  root.pad_all(16.0).gap_px(12.0)
+  ui::scroll_box(root, fn(body : view::View) -> Unit {
+    lg::liquid_panel_node(
+      body,
+      fn(p : view::View) -> Unit {
+        p.box(fn(w : view::View) -> Unit {
+          w.words(status, look=lg::words_at(15.0))
+        })
+        lg::liquid_button_node(
+          p,
+          fn() { "Ping Worker" },
+          fn() { worker.send(Cmd::Ping) },
+          flat=true,
+        )
+      },
+      gap=10.0,
+      label=fn() { "Worker" },
+    )
+  })
+}

@@ -777,6 +777,25 @@ static void test_live_webview2_e2e(void) {
   wprintf(L"win_views_cookie_test: live WebView2 runtime %ls\n", ver);
   CoTaskMemFree(ver);
 
+  // Warm-up, not part of any check: the first op that starts a real WebView2 browser process pays for the runtime's
+  // cold start (8.4 s in one CI run, over 20 s in another while builds ran beside it). One throwaway write on a
+  // partition of its own starts and closes that process first, so the timed ops below measure the cookie work. Its
+  // wait only guards against a hang; whatever it returns, the partition is dropped and the test goes on.
+  {
+    std::string wpart = "win-e2e-warm-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg wpu(wpart);
+    U16Arg wseed("[{\"i\":0,\"name\":\"warm\",\"value\":\"1\",\"domain\":\"example.com\",\"path\":\"/\"}]");
+    g_posted_system.clear();
+    int32_t wreq = mb_host_browser_set_cookies_async(wpu.ptr(), 1, 0, wseed.ptr());
+    std::string m_warm;
+    ULONGLONG t_warm = GetTickCount64();
+    bool got_warm = wreq > 0 && wait_for_msg("\"id\":" + std::to_string(wreq), 120000, m_warm);
+    printf("  live warm-up (%llu ms, %s): %s\n", GetTickCount64() - t_warm, got_warm ? "answered" : "no answer",
+           m_warm.c_str());
+    mb_host_browser_drop_partition(wpu.ptr());
+    drain_calls_and_messages();
+  }
+
   std::string ppart = "win-e2e-persist-" + std::to_string((unsigned)GetCurrentProcessId());
   U16Arg ppu(ppart);
   long long exp_30d = (long long)win_cookie_now_unix_sec() + 30LL * 86400LL;
@@ -793,11 +812,8 @@ static void test_live_webview2_e2e(void) {
   int32_t set1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, seed_u.ptr());
   CHECK(set1 > 0);
   std::string m_set1;
-  // The first op that starts a real WebView2 browser process: this wait covers the runtime's cold start, not the
-  // cookie write. 20 s was just past one CI run whose builds beside this test were slow (win-shaders job
-  // 149379002533); the cookie ops after it all finished within their own limits.
   ULONGLONG t_set1 = GetTickCount64();
-  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 60000, m_set1);
+  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 20000, m_set1);
   printf("  live set1 (%llu ms): %s\n", GetTickCount64() - t_set1, m_set1.c_str());
   CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
         m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&

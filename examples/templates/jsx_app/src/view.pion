@@ -1,0 +1,55 @@
+// Render-thread view built with Pion-JSX + Apple scroll-under PageShell (zero blocking IO, zero World).
+import "lg"
+import "signals"
+import "ui"
+import "view"
+
+pub enum Cmd {
+  Refresh
+}
+
+pub enum Ev {
+  Refreshed(String)
+}
+
+pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
+  let status = signals::signal("Ready")
+  let count = signals::signal(0)
+  worker.bind(fn(ev : Ev) -> Unit {
+    match ev {
+      Ev::Refreshed(msg) => {
+        count.set(count.get() + 1)
+        status.set(msg)
+      }
+    }
+  })
+  <lg::PageShell
+    in={root}
+    title="Invar App"
+    subtitle_by=>{ status.get() }
+    trailing={fn(tr : view::View) -> Unit {
+      <lg::BarPillGroup in={tr} height={36.0} label="Toolbar">
+        <lg::Button flat ghost height={32.0} pad_x={8.5} label="Refresh" on_press=>{ worker.send(Cmd::Refresh) }>
+          <lg::Icon kind={.Refresh} size={15.0} />
+        </lg::Button>
+        <lg::Button flat ghost height={32.0} pad_x={8.5} label="Settings" on_press=>{ () }>
+          <lg::Icon kind={.Settings} size={15.0} />
+        </lg::Button>
+      </lg::BarPillGroup>
+    }}
+  >
+    <ui::Col pad={16.0} gap={12.0}>
+      <lg::SurfaceCard pad={12.0} gap={10.0} label="Status">
+        <ui::Row gap={8.0} align={.Middle}>
+          <lg::Icon kind={.Sparkles} size={16.0} color_by=>{ lg::surface().accent } />
+          <ui::Text text="Apple Two-Layer Surface" size={15.0} weight={600} color_by=>{ lg::surface().ink } />
+          <lg::Badge label_by=>{ status.get() } tone={.Success} dot />
+        </ui::Row>
+        <ui::Text text_by=>{ "Refreshes: \{count.get()}" } size={13.5} color_by=>{ lg::surface().ink_secondary } />
+        <ui::Row gap={8.0} align={.Middle}>
+          <lg::Button label="Refresh Now" prominent on_press=>{ worker.send(Cmd::Refresh) } />
+        </ui::Row>
+      </lg::SurfaceCard>
+    </ui::Col>
+  </lg::PageShell>
+}
