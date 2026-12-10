@@ -305,6 +305,7 @@ jobs:
             target/ios-host/hotkey_and_single_instance_test
             target/ios-host/mic_dsp_test
             target/ios-host/midi_buf_test
+            target/ios-host/present_settle_test
             target/ios-host/apple_midi_test
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
@@ -478,6 +479,7 @@ jobs:
             target/ios-host/hotkey_and_single_instance_test
             target/ios-host/mic_dsp_test
             target/ios-host/midi_buf_test
+            target/ios-host/present_settle_test
             target/ios-host/apple_midi_test
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test

@@ -244,6 +244,7 @@ struct SummaryExtra {
   gpu_by_page : Array[(String, Int, Int, Int, Int, Double, Int)]
   worst_frame : Option[WorstFrame]
   present : Option[PresentStats]
+  digest : PresentDigest
 }
 
 ///|
@@ -1085,13 +1086,17 @@ fn journal_said_shown(at : Double) -> Unit {
   let bands = fn(kind : Int) { collections::arr_makei(n, fn(i) { journal_bands[kind * n + i] }) }
   let gpu_by_page = gpu_by_page_take()
   let late_n = late_band_ms.length() + 1
+  let gpu = gpu_frames_take()
+  let present = present_window_take()
   let extra : SummaryExtra = SummaryExtra::{
     late_counts: collections::arr_makei(late_n, fn(i) { journal_late_bands[i] }),
     late_worst: journal_extra_ms[0],
     mem_peak_mb: journal_extra_ms[1],
     gpu_by_page: gpu_by_page,
     worst_frame: journal_worst_frame.v,
-    present: present_window_take(),
+    present,
+    // (what the drawing side did with the frames by class, as the window's digest will say it: frame_meter.pion)
+    digest: present_digest_now(present, gpu.dropped),
   }
   let summary = HangSummary::{
     shown_ms: if since < 0.0 { 0.0 } else { at - since },
@@ -1105,7 +1110,7 @@ fn journal_said_shown(at : Double) -> Unit {
     moved: bands(2),
     moved_laid: bands(3),
     by_page: shown_by_page(),
-    gpu: gpu_frames_take(),
+    gpu,
   }
   if summary_extras.v.length() >= hangs_kept_most {
     collections::arr_remove(summary_extras.v, 0) |> ignore
@@ -1346,6 +1351,17 @@ pub fn HangSummary::present_stats(self : HangSummary) -> Option[PresentStats] {
 }
 
 ///|
+/// What the drawing side did with the window's frames by class (frame_meter.pion's PresentDigest, as the window's digest
+/// says it: replaced, busy, resource failed, device lost, -1 where the host does not tell; the frames late by the
+/// classes' rule and the old one), None where the summary is not one of the recent kept.
+pub fn HangSummary::present_digest(self : HangSummary) -> Option[PresentDigest] {
+  match summary_extra_of(self) {
+    Some(e) => Some(e.digest)
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The window's frames late to the screen by the app's own reckoning (@hostapi.frame_late: the vsyncs passed past the
 /// one after the frame before), all of `late_to_screen`'s bands summed, and the worst (ms): (0, 0) where none, or the
 /// summary is not one of the recent kept.
@@ -1397,7 +1413,7 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
       }
       match e.present {
-        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 => o.set("present", p.json())
+        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 || p.stages.known() => o.set("present", p.json())
         _ => ()
       }
       match e.worst_frame {

@@ -568,6 +568,41 @@ pub fn window_sampled(abnormal : Bool, draw : Double, rate : Double) -> (Bool, D
 }
 
 ///|
+/// What the drawing side did with the window's frames by class as it is now (the window's digest's `present`, and the
+/// summary's own: HangSummary::present_digest): `ps` the screen's account of them (present_stats.pion), `dropped` the
+/// frames never drawn by the old count.
+fn present_digest_now(ps : Option[PresentStats], dropped : Int) -> PresentDigest {
+  // (the frames shown late and the refreshes missed, as the screen said them: -1 till the host said any frame's showing)
+  let ps = if present_display_known() { ps } else { None }
+  let known = fn(cap : Int, n : Int) { if (present_win[7] & cap) != 0 || (present_win[8] & cap) != 0 { n } else { -1 } }
+  let periods : Array[(Int, Double)] = []
+  for e in fw_periods.to_array() {
+    periods.push((e.0, journal_ms(e.1)))
+  }
+  PresentDigest::{
+    version: present_win[6],
+    measured: present_win[7],
+    estimated: present_win[8],
+    replaced: known(hostapi::present_cap_replaced, present_win[0]),
+    busy: known(hostapi::present_cap_busy, present_win[1]),
+    resource_failed: known(hostapi::present_cap_resource_failed, present_win[2]),
+    device_lost: known(hostapi::present_cap_device_lost, present_win[3]),
+    late_frames: match ps {
+      Some(p) => p.jank
+      None => -1
+    },
+    missed_vsync: match ps {
+      Some(p) => p.missed_beats
+      None => -1
+    },
+    legacy_dropped: dropped,
+    late_by_legacy_rule: present_win[4],
+    late_by_classes: present_win[5],
+    periods,
+  }
+}
+
+///|
 /// The summary `s` just sealed (journal_said_shown): its window's digest made, kept, told, and its counts begun again.
 fn window_said(s : HangSummary) -> Unit {
   window_serial.v = window_serial.v + 1
@@ -600,35 +635,7 @@ fn window_said(s : HangSummary) -> Unit {
     let (_, page, wid, period, rebuilt) = fw_worst_at.v
     Some(WorstScene::{ page, window_id: wid, period_ms: period, rebuilt, parts: named_ms(fw_worst_ms), counts: named(fw_worst_counts, fw_worst_tree) })
   }
-  // (the frames shown late and the refreshes missed, as the screen said them: present_stats.pion; -1 till the host
-  // said any frame's showing)
-  let ps = if present_display_known() { s.present_stats() } else { None }
-  let known = fn(cap : Int, n : Int) { if (present_win[7] & cap) != 0 || (present_win[8] & cap) != 0 { n } else { -1 } }
-  let periods : Array[(Int, Double)] = []
-  for e in fw_periods.to_array() {
-    periods.push((e.0, journal_ms(e.1)))
-  }
-  let present = PresentDigest::{
-    version: present_win[6],
-    measured: present_win[7],
-    estimated: present_win[8],
-    replaced: known(hostapi::present_cap_replaced, present_win[0]),
-    busy: known(hostapi::present_cap_busy, present_win[1]),
-    resource_failed: known(hostapi::present_cap_resource_failed, present_win[2]),
-    device_lost: known(hostapi::present_cap_device_lost, present_win[3]),
-    late_frames: match ps {
-      Some(p) => p.jank
-      None => -1
-    },
-    missed_vsync: match ps {
-      Some(p) => p.missed_beats
-      None => -1
-    },
-    legacy_dropped: s.gpu.dropped,
-    late_by_legacy_rule: present_win[4],
-    late_by_classes: present_win[5],
-    periods,
-  }
+  let present = present_digest_now(s.present_stats(), s.gpu.dropped)
   let d = WindowDigest::{
     version: window_digest_version,
     serial,

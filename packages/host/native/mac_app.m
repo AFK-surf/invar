@@ -438,6 +438,17 @@ static void rebind_all_links(void);
 static void trim_all_renders(void);
 static void clear_stale_sleep_if_active(NSWindow *w);
 static void screen_changed(NSWindow *w);
+// The run's windows and the screens there are, as last said to the renderer (@hostapi.present_sample): the screens
+// counted again only as they change (screen_changed), not each frame.
+static int screens_known = -1, windows_said = -1, screens_said = -1;
+static void said_windows(void) {
+  if (screens_known < 0) screens_known = (int)NSScreen.screens.count;
+  int windows = win_slots.count > 0 ? (int)win_slots.count : 1;
+  if (windows == windows_said && screens_known == screens_said) return;
+  windows_said = windows;
+  screens_said = screens_known;
+  mb_render_said_windows(windows, screens_known);
+}
 static BOOL system_powering_off;
 static double system_powering_off_at;
 static BOOL update_startup_check(void);
@@ -1280,6 +1291,13 @@ static void pump(void) {
   // one was late by as much (it took longer than the display's frame to build); a settled or recorded run's never is
   double begins = mb_now_ms(), period = (l.targetTimestamp - l.timestamp) * 1000.0;
   frame_late = mb_frame_late_from_begin(self.lastTick, begins, period, settle || record_dir != NULL);
+  // how this frame is made, for what the screen does with it (apple_render.m, present_settle.h): the link's frame, the
+  // display's top rate, whether the frame before asked for this one (lastTick kept), paced on purpose, and whether the
+  // tick is a timer standing in for the display's link (macOS 13)
+  NSScreen *on = self.window.screen ?: NSScreen.mainScreen;
+  mb_render_frame_motion(self.wid, l.targetTimestamp - l.timestamp, on ? (double)on.maximumFramesPerSecond : 0,
+                         self.lastTick >= 0, paced_hz > 0, [(id)l isKindOfClass:MBFallbackDisplayLink.class]);
+  said_windows();
   [self drawFrame];
   self.lastTick = mb_frame_late_next(self.wantFrame, begins);
   self.lastSettleMs = -1.0;
@@ -4015,6 +4033,7 @@ static void clear_stale_sleep_if_active(NSWindow *w) {
 }
 
 static void screen_changed(NSWindow *w) {
+  screens_known = -1;
   if (displays_off()) {
     clear_stale_sleep_if_active(w);
     return;

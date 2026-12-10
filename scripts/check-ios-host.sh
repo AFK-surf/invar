@@ -309,6 +309,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
     && [ -x "$OUT_DIR/mic_dsp_test" ] \
     && [ -x "$OUT_DIR/midi_buf_test" ] \
+    && [ -x "$OUT_DIR/present_settle_test" ] \
     && [ -x "$OUT_DIR/apple_midi_test" ] \
     && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
     && [ -x "$OUT_DIR/ios_ime_test" ] \
@@ -364,6 +365,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -lm -o "$OUT_DIR/mic_dsp_test"
       cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/midi_buf_test.c \
         -o "$OUT_DIR/midi_buf_test"
+      cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c \
+        -lm -o "$OUT_DIR/present_settle_test"
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
         -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
       cc -Wall -Wextra -Werror -O1 -Wl,-dead_strip \
@@ -375,6 +378,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     "$OUT_DIR/hotkey_and_single_instance_test"
     "$OUT_DIR/mic_dsp_test"
     "$OUT_DIR/midi_buf_test"
+    "$OUT_DIR/present_settle_test"
     "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
