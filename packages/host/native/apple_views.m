@@ -308,6 +308,23 @@ static BOOL pwrite_all(int fd, const uint8_t *buf, size_t len, off_t off) {
 }
 - (NSView *)hitTest:(NSPoint)p { return nil; }  // a picture takes no input: the app's gestures over it
 @end
+
+// A web view's backing (kinds 2, 3, 5): a plain layer of its page's background colour under its web view in its box,
+// what shows in the hole the app paints for it till its page draws, as it resizes and as it goes from page to page
+// (its web process's layers not there yet), never the window's backdrop under it. Takes no input.
+@interface MBBackingView : MBFlipView
+@end
+@implementation MBBackingView
+- (instancetype)initWithFrame:(NSRect)f {
+  self = [super initWithFrame:f];
+  self.wantsLayer = YES;
+  // (its layer's colour set by sync_bg_view, never drawn by the view)
+  self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
+  return self;
+}
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+@end
+static PView *new_bg_view(void) { return [[MBBackingView alloc] initWithFrame:NSZeroRect]; }
 static PView *new_box(void) {
   MBFlipView *v = [[MBFlipView alloc] initWithFrame:NSZeroRect];
   v.wantsLayer = YES;
@@ -326,6 +343,14 @@ static CGColorRef black_color(void) { return NSColor.blackColor.CGColor; }
 @end
 @implementation MBStreamView
 @end
+// A web view's backing (kinds 2, 3, 5): as the Mac's MBBackingView, taking no touch.
+static PView *new_bg_view(void) {
+  UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
+  v.userInteractionEnabled = NO;
+  v.backgroundColor = nil;
+  v.hidden = YES;
+  return v;
+}
 static PView *new_box(void) {
   UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
   v.clipsToBounds = YES;
@@ -490,6 +515,8 @@ void mb_views_forget(int wid) {
 @property(nonatomic) int wid;                 // window id holding this view's box (-1 if detached)
 @property(nonatomic, strong) PView *box;      // clips: at the clip rect
 @property(nonatomic, strong) PView *content;  // in it: at the view's rect
+@property(nonatomic, strong) PView *bg;       // in it under its content, at the same rect: a web view's backing
+@property(nonatomic, assign) uint32_t bgRgba;  // its backing's colour (0xRRGGBBAA; alpha 0: none shown)
 @property(nonatomic) double x, y, w, h, cx0, cy0, cx1, cy1;
 @property(nonatomic) double r0, r1, r2, r3;  // its corners (top left, then round it)
 @property(nonatomic) BOOL shown, placed, failed, closed;
@@ -2047,6 +2074,7 @@ static MBNative *open_web(int32_t vid, NSString *html) {
 #endif
   v.web = wv;
   v.content = wv;
+  v.bgRgba = 0xFFFFFFFFu;  // (white, as its web view's)
   v.htmlLen = (int)[html lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
   [wv loadHTMLString:html baseURL:nil];
   vlog(@"view %d: open web page (%d bytes)", vid, v.htmlLen);
@@ -2147,6 +2175,7 @@ static MBNative *open_site(int32_t vid, NSString *start) {
 #endif
   v.web = wv;
   v.content = wv;
+  v.bgRgba = 0xFFFFFFFFu;  // (white, as its web view's)
   NSString *s = start.length ? start : @"/";
   [wv loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, s]]]];
   vlog(@"view %d: open site at %@ (%.0f ms)", vid, s, (CACurrentMediaTime() - made_from) * 1000);
@@ -3092,9 +3121,38 @@ static NSArray<NSString *> *browser_watched(void) {
 }
 
 
+// A web view's backing in its colour (bgRgba): shown where that has any alpha, else hidden (the app's canvas under it).
+static void sync_bg_view(MBNative *v) {
+  if (!v.bg) return;
+  uint32_t rgba = v.bgRgba;
+  CGFloat r = (rgba >> 24 & 255) / 255.0, g = (rgba >> 16 & 255) / 255.0, b = (rgba >> 8 & 255) / 255.0,
+          a = (rgba & 255) / 255.0;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+#if TARGET_OS_OSX
+  if ((rgba & 255) == 0) {
+    v.bg.layer.backgroundColor = NULL;
+    v.bg.hidden = YES;
+  } else {
+    v.bg.layer.backgroundColor = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a].CGColor;
+    v.bg.hidden = NO;
+  }
+#else
+  if ((rgba & 255) == 0) {
+    v.bg.backgroundColor = nil;
+    v.bg.hidden = YES;
+  } else {
+    v.bg.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:a];
+    v.bg.hidden = NO;
+  }
+#endif
+  [CATransaction commit];
+}
+
 // A browser's background (0xRRGGBBAA): what its web view shows before and around its page (its under-page area; on
-// iOS its own and its scroll view's too), white where it was given none.
+// iOS its own and its scroll view's too), white where it was given none; its backing (sync_bg_view) the same.
 static void browser_set_background(MBNative *v, uint32_t rgba) {
+  v.bgRgba = rgba;
   CGFloat r = (rgba >> 24 & 255) / 255.0, g = (rgba >> 16 & 255) / 255.0, b = (rgba >> 8 & 255) / 255.0,
           a = (rgba & 255) / 255.0;
 #if TARGET_OS_OSX
@@ -3106,6 +3164,7 @@ static void browser_set_background(MBNative *v, uint32_t rgba) {
   v.web.scrollView.backgroundColor = c;
   if (@available(iOS 15.0, *)) v.web.underPageBackgroundColor = c;
 #endif
+  sync_bg_view(v);
 }
 
 static MBNative *open_browser(int32_t vid, NSString *arg) {
@@ -3315,7 +3374,13 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   v.wid = -1;
   v.z = ++next_z;
   v.box = new_box();
+  // (a web view's backing first, under its web view: its page's colour in its hole from its first frame)
+  if (is_page(v)) {
+    v.bg = new_bg_view();
+    [v.box addSubview:v.bg];
+  }
   [v.box addSubview:v.content];
+  sync_bg_view(v);
   v.box.hidden = YES;
   if (is_page(v)) {
     sync_page_media(v);
@@ -3531,6 +3596,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   }
   v.box.frame = CGRectMake(cx0, cy0, fmax(0, cx1 - cx0), fmax(0, cy1 - cy0));
   v.content.frame = CGRectMake(x - cx0, y - cy0, fmax(0, w), fmax(0, h));
+  if (v.bg) v.bg.frame = v.content.frame;
   if (v.scrubLayer) [v scrubLayout];
   // (a stream's pointer on its layer where it points on it now)
   if (v.kind == 4) mb_stream_layout(v.streamSid, fmax(0, w), fmax(0, h));
@@ -3540,6 +3606,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
     v.content.wantsLayer = YES;
 #endif
     round_layer(v.content, r0, r1, r2, r3);
+    if (v.bg) round_layer(v.bg, r0, r1, r2, r3);
   }
   v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
   [CATransaction commit];
@@ -3641,6 +3708,7 @@ void mb_host_view_close(int32_t vid) {
   [v.box removeFromSuperview];
   v.web = nil;
   v.content = nil;
+  v.bg = nil;
 }
 
 void mb_host_view_control(int32_t vid, int32_t op, double value) {

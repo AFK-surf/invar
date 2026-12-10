@@ -28,6 +28,7 @@
 #include <objbase.h>
 #include <shlwapi.h>
 #include <shlobj.h>
+#include <d3d11.h>
 #include <dcomp.h>
 #include <wincodec.h>
 #include <wrl.h>
@@ -288,6 +289,16 @@ struct View {
   ComPtr<ICoreWebView2> web;
   ComPtr<IDCompositionVisual> box;      // clips: at the clip rect
   ComPtr<IDCompositionVisual> content;  // in it: at the view's rect, the web view's root
+  // a web view's (kinds 2, 3, 5) backing, in its box under its content from the view's open on: a holder at the view's
+  // rect (cut as its content is, its corners round), in it a visual of one pixel of the page's background colour
+  // stretched to the rect (none where that colour is transparent): what shows in the hole the app paints for it till
+  // its page draws, as it resizes and as it goes from page to page, never the window's backdrop under it
+  ComPtr<IDCompositionVisual> bg_holder;
+  ComPtr<IDCompositionVisual> bg_vis;
+  ComPtr<IDCompositionSurface> bg_surf;
+  ComPtr<IDCompositionScaleTransform> bg_scale;
+  unsigned long bg_drawn = 0;  // the colour (0xRRGGBBFF) in bg_surf
+  bool bg_has_surf = false;    // bg_surf drawn and bg_vis's content
   // a site's
   std::deque<std::wstring> said;
   std::map<int, Req *> reqs;
@@ -585,12 +596,20 @@ static void tell(View *v, int state) {
   stood(v);
 }
 
+static void release_web_visuals(View *v);
+
 static void fail(View *v, const char *why, HRESULT hr) {
   // (a browser's: why, said in its state, its load over: not a page left loading)
   if (v->kind == 5 && !v->closed) {
     if (v->error.empty()) v->error.assign(why, why + strlen(why));
     v->loading = false;
     mb_host_request_frame();
+  }
+  // (a web view with no web view made, and none to come: its backing let go of. One whose page alone failed keeps it,
+  // its web view there for the next page)
+  if (!v->ctl && is_web(v) && !v->closed && v->box) {
+    release_web_visuals(v);
+    mb_render_commit();
   }
   if ((v->kind != 1 && v->loaded) || v->closed || v->failed) return;
   v->failed = true;
@@ -615,6 +634,110 @@ static void stack(View *v) {
   }
   under->RemoveVisual(v->box.Get());
   under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
+}
+
+// The colour a web view's page shows before it draws (0xRRGGBBFF), as its web view's default background is set (made,
+// set_web_background: WebView2's takes an alpha of none or all): a browser's the app's where it gave one, else white;
+// 0 where that is transparent (a browser asked for none: the app's canvas under it shows).
+static unsigned long web_bg_rgba(const View *v) {
+  unsigned long raw = (v->kind == 5 && v->opts.has_bg) ? v->opts.bg : 0xFFFFFFFFul;
+  if ((raw & 255ul) == 0) return 0ul;
+  return (raw & 0xFFFFFF00ul) | 0xFFul;
+}
+
+// Its backing's pixel drawn in the colour its page shows before it draws (none where that is transparent): whether
+// anything changed (for a commit).
+static bool sync_web_bg_visual(View *v) {
+  if (!v || !v->bg_vis) return false;
+  unsigned long eff = web_bg_rgba(v);
+  if (eff == 0ul) {
+    if (!v->bg_has_surf && !v->bg_surf) return false;
+    v->bg_vis->SetContent(NULL);
+    v->bg_surf.Reset();
+    v->bg_has_surf = false;
+    v->bg_drawn = 0;
+    return true;
+  }
+  if (v->bg_has_surf && v->bg_drawn == eff) return false;
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+  if (!dc || !ctx) return false;
+  if (!v->bg_surf &&
+      FAILED(dc->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &v->bg_surf))) {
+    v->bg_surf.Reset();
+    return false;
+  }
+  // (its pixel where BeginDraw says: a surface may be a part of a larger one, at an offset in it)
+  POINT off = {0, 0};
+  ComPtr<ID3D11Texture2D> tex;
+  HRESULT hr = v->bg_surf->BeginDraw(NULL, IID_PPV_ARGS(&tex), &off);
+  if (SUCCEEDED(hr)) {
+    D3D11_BOX box = {(UINT)off.x, (UINT)off.y, 0, (UINT)off.x + 1, (UINT)off.y + 1, 1};
+    uint32_t r = (uint32_t)(eff >> 24 & 255ul), g = (uint32_t)(eff >> 16 & 255ul), b = (uint32_t)(eff >> 8 & 255ul);
+    uint32_t bgra = (0xFFu << 24) | (r << 16) | (g << 8) | b;
+    ctx->UpdateSubresource(tex.Get(), 0, &box, &bgra, 4, 4);
+    tex.Reset();  // (the texture let go of before EndDraw)
+    hr = v->bg_surf->EndDraw();
+  }
+  if (FAILED(hr)) {
+    // (none shown rather than a pixel half drawn: tried again as it is next placed)
+    bool had = v->bg_has_surf;
+    v->bg_vis->SetContent(NULL);
+    v->bg_surf.Reset();
+    v->bg_has_surf = false;
+    v->bg_drawn = 0;
+    return had;
+  }
+  v->bg_vis->SetContent(v->bg_surf.Get());
+  v->bg_has_surf = true;
+  v->bg_drawn = eff;
+  return true;
+}
+
+// A web view's visuals let go of: its box off its window's, its backing and content with it.
+static void release_web_visuals(View *v) {
+  if (v->wid >= 0 && v->box) {
+    IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+    if (under) under->RemoveVisual(v->box.Get());
+  }
+  v->round.Reset();
+  v->bg_scale.Reset();
+  v->bg_surf.Reset();
+  v->bg_vis.Reset();
+  v->bg_holder.Reset();
+  v->content.Reset();
+  v->box.Reset();
+  v->bg_has_surf = false;
+  v->bg_drawn = 0;
+}
+
+// A web view's visuals (kinds 2, 3, 5), made as it opens, before its web view is: its box among its window's views
+// (hidden by an empty clip till placed), in it its backing and over that its content, where its web view goes once
+// made. Made once: those there kept (their clip as placed), the backing's colour brought up to date. Whether they are
+// there.
+static bool ensure_web_visuals(View *v) {
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  IDCompositionVisual *under = v->wid >= 0 ? (IDCompositionVisual *)mb_render_views_visual_of(v->wid) : NULL;
+  if (!dc || !under) return false;
+  if (v->box && v->content) {
+    sync_web_bg_visual(v);
+    return true;
+  }
+  if (v->box || v->content) release_web_visuals(v);
+  if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->bg_holder)) ||
+      FAILED(dc->CreateVisual(&v->bg_vis)) || FAILED(dc->CreateVisual(&v->content))) {
+    release_web_visuals(v);
+    return false;
+  }
+  // (one pixel stretched: its edges sharp, no blend with what is round it)
+  v->bg_vis->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+  v->bg_holder->AddVisual(v->bg_vis.Get(), FALSE, NULL);
+  v->box->AddVisual(v->bg_holder.Get(), FALSE, NULL);
+  v->box->AddVisual(v->content.Get(), TRUE, v->bg_holder.Get());  // (its content over its backing)
+  v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
+  stack(v);  // over the views opened (or raised) before it, under those raised since
+  sync_web_bg_visual(v);
+  return true;
 }
 
 // How the views are stacked, the lowest first (VIEWSTACK: scripts/host_contract.sh HOST views compares it with the
@@ -743,9 +866,10 @@ static void apply_visibility(View *v) {
   maybe_suspend(v);
 }
 
-// Placed as it was last told: its box at the clip, the web view at its rect within it, hidden by an empty clip.
+// Placed as it was last told: its box at the clip, the web view (and its backing) at its rect within it, hidden by an
+// empty clip. A web view's backing placed before its web view is made, committed with the frame that cuts its hole.
 static void apply_place(View *v) {
-  if (!v->box || (!v->ctl && v->kind != 4 && v->kind != 1)) return;
+  if (!v->box || (!v->ctl && !v->bg_holder && v->kind != 4 && v->kind != 1)) return;
   // (a window's scale is its own: a view in another than the one in place is placed as it is taken there)
   if (v->wid != mb_app_wid()) return;
   double s = scale_now();
@@ -765,6 +889,22 @@ static void apply_place(View *v) {
   v->content->SetOffsetY((float)(py0 - by));
   RECT r = {0, 0, (LONG)pw, (LONG)ph};
   if (v->ctl) v->ctl->put_Bounds(r);
+  // its backing at the same rect: its pixel (drawn again where the device had no context as it opened) stretched to it
+  // (the clip on the holder, the scale on the pixel's visual under it: a clip is cut in its own visual's space)
+  if (v->bg_holder && v->bg_vis) {
+    sync_web_bg_visual(v);
+    v->bg_holder->SetOffsetX((float)(px0 - bx));
+    v->bg_holder->SetOffsetY((float)(py0 - by));
+    IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+    if (!v->bg_scale && dc && SUCCEEDED(dc->CreateScaleTransform(&v->bg_scale)) && v->bg_scale)
+      v->bg_vis->SetTransform(v->bg_scale.Get());
+    if (v->bg_scale) {
+      v->bg_scale->SetCenterX(0.0f);
+      v->bg_scale->SetCenterY(0.0f);
+      v->bg_scale->SetScaleX((float)pw);
+      v->bg_scale->SetScaleY((float)ph);
+    }
+  }
   // its corners round (as the hole the app paints for it): its content's visual cut to its rect, rounded
   if (v->r[0] > 0 || v->r[1] > 0 || v->r[2] > 0 || v->r[3] > 0) {
     IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
@@ -785,9 +925,11 @@ static void apply_place(View *v) {
       v->round->SetBottomLeftRadiusX(r3);
       v->round->SetBottomLeftRadiusY(r3);
       v->content->SetClip(v->round.Get());
+      if (v->bg_holder) v->bg_holder->SetClip(v->round.Get());
     }
   } else if (v->round) {
     v->content->SetClip((IDCompositionClip *)NULL);
+    if (v->bg_holder) v->bg_holder->SetClip((IDCompositionClip *)NULL);
     v->round.Reset();
   }
   apply_visibility(v);
@@ -1176,17 +1318,19 @@ static void set_web_background(View *v, unsigned long rgba);
 static void win_cookie_finish_drain_partition(const std::string &partition);
 
 static void made(View *v, ICoreWebView2CompositionController *cc) {
-  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
   v->comp = cc;
-  if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web)) || !dc ||
-      !under || FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
+  // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
+  if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web)) ||
+      !ensure_web_visuals(v)) {
+    if (v->ctl) v->ctl->Close();
+    v->ctl.Reset();
+    v->comp.Reset();
+    v->web.Reset();
+    release_web_visuals(v);
+    mb_render_commit();
     fail(v, "its web view could not be made", E_FAIL);
     return;
   }
-  v->box->AddVisual(v->content.Get(), FALSE, NULL);
-  stack(v);  // over the views opened (or raised) before it, under those raised since
-  v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
   cc->put_RootVisualTarget(v->content.Get());
   // (made with the first window as its own: its window the one it is in, if another)
   if (v->wid > 0) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_of(v->wid));
@@ -1361,14 +1505,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 .Get(),
             &v->dl_tok))) {
       // (let go of before anything loads in it: no controller, no web view left for any path to navigate)
-      IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
-      if (under && v->box) under->RemoveVisual(v->box.Get());
       if (v->ctl) v->ctl->Close();
       v->ctl.Reset();
       v->comp.Reset();
       v->web.Reset();
-      v->content.Reset();
-      v->box.Reset();
+      release_web_visuals(v);
       mb_render_commit();
       fail(v, "its web view could not keep downloads from being written", E_NOINTERFACE);
       return;
@@ -1439,14 +1580,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
         if (SUCCEEDED(v->web.As(&w4))) w4->remove_DownloadStarting(v->dl_tok);
         v->dl_watched = false;
       }
-      IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
-      if (under && v->box) under->RemoveVisual(v->box.Get());
       if (v->ctl) v->ctl->Close();
       v->ctl.Reset();
       v->comp.Reset();
       v->web.Reset();
-      v->content.Reset();
-      v->box.Reset();
+      release_web_visuals(v);
       mb_render_commit();
       fail(v, "its web view could not guard site media permissions", phr);
       return;
@@ -2283,6 +2421,9 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     vlog("view %d: open site at %s", v->vid, utf8(v->start.c_str()).c_str());
   }
   views[v->vid] = v;
+  // (its box and backing there at once: the hole the app paints for it shows the page's background colour from its
+  // first frame, not the window's backdrop, while its web view is made and before its page draws)
+  if (env_state >= 0) ensure_web_visuals(v);
   if (env_state == 2) make_web(v);
   else if (env_state == 0) make_env();
   else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
@@ -3984,6 +4125,8 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     if (v->kind == 5 && digits && c <= 0xFFFFFFFFull) {
       v->opts.has_bg = 1, v->opts.bg = (unsigned long)c;
       set_web_background(v, (unsigned long)c);
+      // (its backing too, its web view made or not)
+      if (sync_web_bg_visual(v)) mb_render_commit();
     }
     return;
   }
@@ -4454,6 +4597,12 @@ extern "C" void mb_views_device_lost(void) {
       if (under) under->RemoveVisual(v->box.Get());
     }
     v->round.Reset();
+    v->bg_scale.Reset();
+    v->bg_surf.Reset();
+    v->bg_vis.Reset();
+    v->bg_holder.Reset();
+    v->bg_has_surf = false;
+    v->bg_drawn = 0;
     v->content.Reset();
     v->box.Reset();
   }
@@ -4469,14 +4618,20 @@ extern "C" void mb_views_device_restored(void) {
     if (!v || v->closed || v->wid < 0) continue;
     IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
     if (!under) continue;
-    if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
-      v->box.Reset();
-      v->content.Reset();
-      continue;
+    if (is_web(v)) {
+      // (its box, backing (its colour drawn again) and content made again, as it opened; one that failed with no web
+      // view, none to come, none)
+      if ((v->failed && !v->ctl) || !ensure_web_visuals(v)) continue;
+    } else {
+      if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
+        v->box.Reset();
+        v->content.Reset();
+        continue;
+      }
+      v->box->AddVisual(v->content.Get(), FALSE, NULL);
+      v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
+      stack(v);
     }
-    v->box->AddVisual(v->content.Get(), FALSE, NULL);
-    v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
-    stack(v);
     if (v->comp) v->comp->put_RootVisualTarget(v->content.Get());
     if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, v->content.Get());
     if (v->kind == 1 && v->player) win_player_device_restored(v);
