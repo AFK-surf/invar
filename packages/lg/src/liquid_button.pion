@@ -62,7 +62,7 @@ pub fn liquid_button_node(
     Some(v) => v
     None => pad_x
   }
-  let hit_h = dmax(height, 36.0)
+  let hit_h = dmax(height, ctrl_hit_least())
   let hit_out = (hit_h - height) / 2.0
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
     let hl = match light {

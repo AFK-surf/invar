@@ -61,9 +61,20 @@ let ctrl_stepper_val_min_w : Double = 26.0
 let ctrl_stepper_icon_size : Double = 12.0
 let ctrl_chip_h : Double = 32.0
 
-/// The least press target of a control on a desktop (ui::room_least's mouse rule): what is drawn smaller takes presses
-/// this far round it.
-let ctrl_hit_least : Double = 36.0
+/// The least press target of a control, as `ui::room_least` has it for the native input (a finger's 44 on a phone, a
+/// keyboard and mouse's 36): what is drawn smaller takes presses this far round it, laid out at its own size (negative
+/// margins), so only where a press lands moves, not what is drawn.
+fn ctrl_hit_least() -> Double {
+  ui::room_least()
+}
+
+/// A slider's frame, 36pt tall whatever the input: the pointer's press area (a keyboard and mouse's room). Under a
+/// finger the frame takes no press at all, only the thumb's reach does (`View::takes`, `slider_touch_reach`), so the
+/// frame stays out of the way of what lies above and below it.
+let ctrl_slider_frame_h : Double = 36.0
+
+/// The least width a chip's face is drawn at (36pt), whatever the input: its press room grows only up and down.
+let ctrl_chip_min_w : Double = 36.0
 let ctrl_chip_r : Double = 16.0
 let ctrl_chip_px : Double = 12.0
 let ctrl_chip_pad_rm : Double = 5.0

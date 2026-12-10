@@ -21,6 +21,36 @@ test "phone_demo_passes_apple_ui_gates_light_and_dark" {
   }
 }
 
+test "phone_demo_passes_apple_ui_gates_under_a_finger" {
+  // On a phone (iOS, a finger's 44pt room: ui::room_least) every tab's controls have room to be pressed in and none
+  // reaches over another: Settings, Controls, Messages and a chat pushed from it, light and dark.
+  for dark in [false, true] {
+    lg::set_dark(Some(dark))
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        build_app(root)
+      },
+      w=402.0,
+      h=874.0,
+      theme=lg::ui_theme,
+      platform=1,
+      pointing=ui::Pointing::Finger,
+      native=ui::Pointing::Finger,
+    )
+    t.run_shown(500.0)
+    debug_assert(ui::room_least() == 44.0, "a finger's room on a phone is 44pt (\{ui::room_least()})")
+    for step in ["Settings", "Controls", "Messages", "Lin Chen"] {
+      if step != "Settings" {
+        t.tap_by_name(step)
+        t.run_shown(900.0)
+      }
+      lg::assert_apple_ui(t, label="phone_demo_finger \{step} dark=\{dark}")
+    }
+    t.dispose()
+  }
+  lg::set_dark(None)
+}
+
 test "phone_demo_live_site_theme_message_syncs_without_remount" {
   lg::set_dark(Some(false))
   let t = ui::Tester::tree(

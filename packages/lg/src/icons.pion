@@ -139,7 +139,8 @@ pub fn icon_node(
 }
 
 /// Floating single-layer Liquid Glass back navigation island (`36×36` circular `<` island when
-/// `label == ""`, or `< Label` capsule island when a label is provided; guaranteed >= 36pt hit area).
+/// `label == ""`, or `< Label` capsule island when a label is provided; guaranteed >= `ui::room_least()` hit area:
+/// 36pt with a pointer, 44pt under a finger).
 pub fn liquid_back_button_node(
   parent : view::View,
   press : () -> Unit,
@@ -147,7 +148,7 @@ pub fn liquid_back_button_node(
   height~ : Double = 36.0,
   loc~ : String = "",
 ) -> view::View {
-  let hit_h = dmax(height, 36.0)
+  let hit_h = dmax(height, ctrl_hit_least())
   let hit_out = (hit_h - height) / 2.0
   let r = height / 2.0
   headless::button(

@@ -25,8 +25,8 @@ pub fn liquid_toggle_node(
   let th = dmax(4.0, height - 2.0 * pad)
   let tw = if width == toggle_w { thumb_w } else { width * thumb_w / toggle_w }
   let drag_dist = dmax(1.0, width - 2.0 * pad - tw)
-  let hit_w = dmax(width, 36.0)
-  let hit_h = dmax(height, 36.0)
+  let hit_w = dmax(width, ctrl_hit_least())
+  let hit_h = dmax(height, ctrl_hit_least())
   let hit_x = (hit_w - width) / 2.0
   let hit_y = (hit_h - height) / 2.0
   let trail_extra = card_trailing_extra_in(parent, height)

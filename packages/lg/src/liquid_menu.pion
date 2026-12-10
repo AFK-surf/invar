@@ -896,7 +896,7 @@ pub fn liquid_select_node(
       .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, ovl_muted_ink(is_dark_in(chev))) }))
     })
   }
-  let hit_h = dmax(ovl_select_h, ctrl_hit_least)
+  let hit_h = dmax(ovl_select_h, ctrl_hit_least())
   let hit_out = (hit_h - ovl_select_h) / 2.0
   let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let trigger = pop.trigger(

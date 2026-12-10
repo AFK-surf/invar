@@ -768,8 +768,8 @@ fn build_app(root : view::View) -> Unit {
                   )
 
                   <lg::SurfaceSection in={settings_col} header="DISPLAY & OPTICS" footer="Press and drag any switch, slider or segment to lift the clear refractive lens." pad={14.0}>
-                    <ui::Col gap={14.0}>
-                      <ui::Row align={.Middle} gap={10.0}>
+                    <ui::Col>
+                      <ui::Row align={.Middle} gap={10.0} height={44.0}>
                         <ui::Text text="Appearance" size={14.5} color_by=>{ lg::surface().ink } />
                         <ui::Spacer />
                         <lg::Segmented
@@ -782,17 +782,17 @@ fn build_app(root : view::View) -> Unit {
                           }}
                         />
                       </ui::Row>
-                      <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Row align={.Middle} gap={10.0} height={44.0}>
                         <ui::Text text="True Tone" size={14.5} color_by=>{ lg::surface().ink } />
                         <ui::Spacer />
                         <lg::Toggle label="True Tone" on_by=>{ true_tone.get() } on_change={fn(v : Bool) { true_tone.set(v) }} />
                       </ui::Row>
-                      <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Row align={.Middle} gap={10.0} height={44.0}>
                         <ui::Text text="iCloud Sync" size={14.5} color_by=>{ lg::surface().ink } />
                         <ui::Spacer />
                         <lg::Toggle label="iCloud Sync" on_by=>{ icloud.get() } on_change={fn(v : Bool) { icloud.set(v) }} />
                       </ui::Row>
-                      <ui::Col gap={6.0}>
+                      <ui::Col gap={6.0} pad_y={8.0}>
                         <ui::Row align={.Middle}>
                           <ui::Text text="Brightness" size={14.5} color_by=>{ lg::surface().ink } />
                           <ui::Spacer />
@@ -800,13 +800,14 @@ fn build_app(root : view::View) -> Unit {
                         </ui::Row>
                         <lg::Slider label="Brightness" value_by=>{ brightness.get() } on_change={fn(v : Double) { brightness.set(v) }} min={0.0} max={100.0} />
                       </ui::Col>
-                      <ui::Col gap={6.0}>
-                        <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Col>
+                        <ui::Row align={.Middle} gap={10.0} height={44.0}>
                           <ui::Text text="Text Size" size={14.5} color_by=>{ lg::surface().ink } />
                           <ui::Spacer />
                           <lg::Stepper label="Text Size" value_by=>{ text_sz.get() } on_change={fn(v : Int) { text_sz.set(v) }} min={12} max={20} />
                         </ui::Row>
                         <ui::Col
+                          pad_y={4.0}
                           children={fn(pv : view::View) -> Unit {
                             let _ = pv.pick(fn() { text_sz.get() }, fn(tw : view::View, sz : Int) -> Unit {
                               let _ = tw
@@ -822,6 +823,7 @@ fn build_app(root : view::View) -> Unit {
                       <ui::Row
                         align={.Middle}
                         gap={10.0}
+                        height={44.0}
                         children={fn(srow : view::View) -> Unit {
                           <ui::Text in={srow} text="Auto-Lock" size={14.5} color_by=>{ lg::surface().ink } />
                           <ui::Spacer in={srow} />
