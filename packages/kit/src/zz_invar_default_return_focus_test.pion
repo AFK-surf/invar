@@ -552,3 +552,49 @@ test "kit default return focus: a handler that makes a dialog at once and takes 
   rf_assert(rf_focus(t) == "<none>", "A took no key: nothing back to it: \{rf_focus(t)}")
   t.dispose()
 }
+
+// (Enter presses a default only in a modal layer where it is the one default: view/src/default_press.pion 51)
+fn rf_check_default_key(held : Bool) -> Unit {
+  let open = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let passive : Array[view::View] = []
+  let hits = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(layer) {
+      layer.width(400.0).height(300.0).modal(true)
+      passive.push(layer.box(fn(n) {
+        n.width(90.0).height(30.0).focusable(true, keys=0)
+        .says(Some(view::said(view::Role::Group, label="Before"))) |> ignore
+      }))
+      buttons.push(headless::button(layer, fn() { "Default" }, fn(_) {
+        hits.v = hits.v + 1
+        open.set(true)
+      }, fn(b, _) { b.width(90.0).height(30.0) |> ignore }, default_on=fn() { true }))
+      layer.show(fn() { open.get() }, fn(slot) {
+        headless::dialog(slot, fn() { "Inner" }, fn() { open.get() }, fn() { open.set(false) }, fn(d, _) {
+          d.width(200.0).height(100.0)
+          headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+        }) |> ignore
+      })
+    }) |> ignore
+  })
+  t.frame()
+  let b = buttons[0]
+  if held { t.tab() }
+  let initial = match t.focused() { Some(n) => n.label, None => "" }
+  debug_assert(initial == (if held { "Before" } else { "" }), "initial [" + initial + "]")
+  let from = if held { Some(passive[0].id()) } else { None }
+  debug_assert(b.tree.default_of(from) == Some(b.id()), "Default is the unique eligible default")
+  t.key(ui::key_enter)
+  t.frame()
+  debug_assert(hits.v == 1 && open.get() && t.query(view::Role::Dialog, label="Inner") is Some(_), "one actual Enter opened Inner")
+  t.key(ui::key_escape)
+  t.run_for(300.0)
+  debug_assert(!open.get() && t.query(view::Role::Dialog, label="Inner") is None, "inner closed")
+  let final_focus = match t.focused() { Some(n) => n.label, None => "" }
+  debug_assert(final_focus == (if held { "Before" } else { "Default" }), "wrong return")
+  t.dispose()
+}
+
+test "kit default return focus: Enter on the default button with no focus: back on it" { rf_check_default_key(false) }
+test "kit default return focus: Enter on the default button, the focus on what takes no Enter: back on that" { rf_check_default_key(true) }
