@@ -6,7 +6,8 @@
 // - The Content Layer uses a single full-height `ui::scroll_box` (100% height) over a clean solid
 //   Apple canvas (`surface().canvas` or `surface().grouped_bg`) with automatic top/bottom content
 //   insets so scrolled content passes directly underneath floating Liquid Glass top/bottom islands,
-//   producing authentic optical refraction and soft progressive scroll-edge blur (`UIScrollEdgeEffect.soft`).
+//   producing authentic optical refraction; a soft progressive scroll-edge blur (`UIScrollEdgeEffect.soft`)
+//   is added only behind bare bar text.
 
 import "headless"
 import "motion"
@@ -21,8 +22,9 @@ import "view"
 /// - Scroll-edge blur only where bare text sits over content: a full-height `smoothstep` progressive blur
 ///   (`liquid_scroll_edge_node`, `UIScrollEdgeEffect.soft`) is mounted at the top only when the bar shows a
 ///   bare center `title` / `subtitle` (override with `top_edge_blur`), and at the bottom only when
-///   `bottom_edge_blur=true`. Bars made only of self-contained glass islands (back button, channel pill,
-///   `BarPillGroup`, `ComposerBar`, `BottomTabs`) get no veil, so crisp content refracts straight through them.
+///   `bottom_edge_blur=true` (`safe_bottom + bottom_height + 8` tall, with or without a `bottom` slot).
+///   Bars made only of self-contained glass islands (back button, channel pill, `BarPillGroup`,
+///   `ComposerBar`, `BottomTabs`) get no veil, so crisp content refracts straight through them.
 ///   Zero solid top-bar backdrop and zero full-width hairline divider either way.
 /// - Floating transparent navigation overlay (`leading`, optional center `title`/`subtitle`, `trailing`)
 ///   and optional floating `bottom` slot (e.g. `composer_bar_node` or `liquid_bottom_tabs_node`).
@@ -176,8 +178,10 @@ pub fn page_shell_node(
       loc=loc,
     )
     let bottom_pad = 12.0
-    if has_bottom && bottom_edge_blur {
-      let bot_edge_h = fn(_v : view::View) -> Double { bottom_height + 8.0 }
+    // Bottom scroll-edge fade only on request (`bottom_edge_blur=true`), with or without a `bottom`
+    // slot: a bar made of glass islands, or no bar at all, keeps the content crisp to the screen edge.
+    if bottom_edge_blur {
+      let bot_edge_h = fn(_v : view::View) -> Double { safe_bottom + bottom_height + 8.0 }
       let _ = liquid_scroll_edge_node(
         shell,
         bot_edge_h,
@@ -318,19 +322,7 @@ pub fn page_shell_node(
           b_fn(bot_overlay)
         })
       }
-      None =>
-      if bottom_inset.unwrap_or(0.0) > 0.0 && safe_bottom > 0.0 {
-        let bot_h = safe_bottom + 78.0
-        let _ = liquid_scroll_edge_node(
-          shell,
-          fn(_v : view::View) -> Double { bot_h },
-          fn(_v : view::View) -> Double { 40.0 },
-          side=ScrollEdgeSide::Bottom,
-          bg=canvas_bg,
-          shield=false,
-          loc=loc,
-        )
-      }
+      None => ()
     }
   })
 }

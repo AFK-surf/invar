@@ -600,6 +600,50 @@ test "lg_page_shell_no_bare_text_no_scroll_edge_blur" {
   set_dark(None)
 }
 
+test "lg_page_shell_reserving_room_for_a_page_hung_bar_lays_no_bottom_blur" {
+  // A phone page with a safe area that hangs its own bottom bar (no `bottom` slot, only `bottom_inset`): no
+  // bottom scroll-edge band unless asked for with `bottom_edge_blur=true`, then `safe_bottom + bottom_height + 8`.
+  set_dark(Some(false))
+  for opt_in in [false, true] {
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit {
+        let _ = page_shell_node(
+          root,
+          fn(c : view::View) -> Unit {
+            let mut i = 0
+            while i < 30 {
+              let _ = c.box(fn(r : view::View) -> Unit {
+                let _ = r.height(view::Live::Is(Some(44.0))).words(view::Live::Is("Row \{i}"), look=words_at(14.0))
+              })
+              i += 1
+            }
+          },
+          grouped=true,
+          safe_top=54.0,
+          safe_bottom=18.0,
+          bottom_inset=92.0,
+          bottom_edge_blur=opt_in,
+        )
+      },
+      w=402.0,
+      h=874.0,
+      theme=ui_theme,
+    )
+    t.frame()
+    let bands = ps_progressive_bands(t)
+    if opt_in {
+      debug_assert(bands.length() == 1, "opted in: one bottom band, got \{bands.length()}")
+      if bands.length() == 1 {
+        debug_assert((bands[0].1 - 792.0).abs() < 0.01 && (bands[0].3 - 82.0).abs() < 0.01, "opted in: band 792+82, got \{bands[0].1}+\{bands[0].3}")
+      }
+    } else {
+      debug_assert(bands.length() == 0, "no bottom slot, no opt-in: no scroll-edge band, got \{bands.length()}")
+    }
+    t.dispose()
+  }
+  set_dark(None)
+}
+
 fn ps_join(xs : Array[String]) -> String {
   let mut out = ""
   for x in xs {

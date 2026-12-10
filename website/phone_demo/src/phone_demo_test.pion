@@ -51,6 +51,37 @@ test "phone_demo_passes_apple_ui_gates_under_a_finger" {
   lg::set_dark(None)
 }
 
+test "phone_demo_lays_no_scroll_edge_blur_under_its_bottom_bars" {
+  // Every page hangs its own glass bar (the tab dock, the composer) over a PageShell that only reserves room
+  // for it (`safe_bottom` + `bottom_inset`): the content stays crisp under and below the bar, so no progressive
+  // scroll-edge band reaches the screen's bottom edge on Settings, Controls, Messages or a pushed chat.
+  for dark in [false, true] {
+    lg::set_dark(Some(dark))
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        build_app(root)
+      },
+      w=402.0,
+      h=874.0,
+      theme=lg::ui_theme,
+    )
+    t.run_shown(500.0)
+    for step in ["Settings", "Controls", "Messages", "Lin Chen"] {
+      if step != "Settings" {
+        t.tap_by_name(step)
+        t.run_shown(900.0)
+      }
+      for g in t.drawn_glass() {
+        if g.4 == 5 {
+          debug_assert(g.1 + g.3 < 874.0 - 1.0, "\{step} dark=\{dark}: a scroll-edge blur band reaches the bottom edge (y=\{g.1} h=\{g.3})")
+        }
+      }
+    }
+    t.dispose()
+  }
+  lg::set_dark(None)
+}
+
 test "phone_demo_live_site_theme_message_syncs_without_remount" {
   lg::set_dark(Some(false))
   let t = ui::Tester::tree(
