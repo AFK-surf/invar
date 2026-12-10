@@ -1,0 +1,310 @@
+import "signals"
+import "collections"
+
+// View::list_uniform: rows of one height laid out by their numbers alone (list_uniform.pion).
+
+fn lu_row_key(words : String) -> Int {
+  guard words.length() > 3 && words.code_unit_at(0) == 'r'.to_int() && words.code_unit_at(1) == 'o'.to_int() && words.code_unit_at(2) == 'w'.to_int() else {
+    return -1
+  }
+  let mut k = 0
+  for i in 3..<words.length() {
+    let c = words.code_unit_at(i)
+    guard c >= '0'.to_int() && c <= '9'.to_int() else { return -1 }
+    k = k * 10 + (c - '0'.to_int())
+  }
+  k
+}
+
+// (rows drawn within `vh` of the window's top, top to bottom: (number, y, h))
+fn lu_rows(tree : Tree, vh? : Double) -> Array[(Int, Double, Double)] {
+  let vh = vh.unwrap_or(1.0e18)
+  let out : Array[(Int, Double, Double)] = []
+  for d in tree.drawn() {
+    let k = lu_row_key(d.words)
+    if k >= 0 && d.h > 0.001 && d.y + d.h > 0.0 && d.y < vh {
+      out.push((k, d.y, d.h))
+    }
+  }
+  collections::arr_sort_by(out, fn(p, q) { if p.1 < q.1 { -1 } else if p.1 > q.1 { 1 } else { 0 } })
+  out
+}
+
+fn lu_close(got : Double, want : Double, msg : String) -> Unit {
+  debug_assert((got - want).abs() <= 0.05, "\{msg}: got=\{got}, want=\{want}")
+}
+
+// (the list's rows' nodes in the order their holder has them, each with its number: Tree's rows_named)
+fn lu_slots(tree : Tree, list : NodeId) -> Array[(Int, Int)] {
+  let by_at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let mut holder = -1
+  tree.rows_named.each(fn(at, r) {
+    guard r.0 == list && tree.nodes[at].live && tree.nodes[at].parent >= 0 else { return }
+    by_at.set(at, (r.2)())
+    holder = tree.nodes[at].parent
+  })
+  let out : Array[(Int, Int)] = []
+  guard holder >= 0 else { return out }
+  for k in tree.nodes[holder].kids() {
+    match collections::ordered_map_get_mapkey(by_at, k) {
+      Some(i) => out.push((k, i))
+      Option::None => debug_assert(false, "a node in the rows' holder that is no row: \{k}")
+    }
+  }
+  debug_assert(out.length() == by_at.length(), "every row named is held: \{out.length()} of \{by_at.length()}")
+  out
+}
+
+fn lu_ascending(slots : Array[(Int, Int)], msg : String) -> Unit {
+  for j in 1..<slots.length() {
+    debug_assert(slots[j].1 == slots[j - 1].1 + 1, "\{msg}: rows in order, \{slots[j - 1].1} then \{slots[j].1}")
+  }
+}
+
+fn lu_list(tree : Tree) -> NodeId {
+  let seen = tree.lists_seen()
+  debug_assert(seen.length() == 1, "one list seen, got \{seen.length()}")
+  seen[0].list
+}
+
+test "list_uniform: a million rows mount, jump, go to the end and back with only what shows made" {
+  let n = signals::signal(1_000_000)
+  let data : signals::Signal[Array[Int]] = signals::signal([])
+  let made = signals::ref_new(0)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+      p.list_uniform(fn() { n.get() }, 44.0, fn(v : View, i : () -> Int) {
+        made.v = made.v + 1
+        v.words(Live::By(fn() {
+          let d = data.get()
+          let k = i()
+          if k < d.length() { "row\{d[k]}" } else { "row\{k}" }
+        })) |> ignore
+      }, scroll=sc) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 440.0, now=0.0)
+  let rows = lu_rows(t, vh=440.0)
+  debug_assert(rows.length() == 10 && rows[0].0 == 0 && rows[9].0 == 9, "first screen: rows 0..9, got \{rows.length()}")
+  for j in 0..<rows.length() {
+    lu_close(rows[j].1, j.to_double() * 44.0, "row \{j} top")
+    lu_close(rows[j].2, 44.0, "row \{j} height")
+  }
+  // (10 in sight and 4 under them; nothing for the rest)
+  debug_assert(made.v == 14, "made 14 rows at first, got \{made.v}")
+  lu_close(sc.most(), 1_000_000.0 * 44.0 - 440.0, "how far it can go")
+  let list = lu_list(t)
+  debug_assert(t.lists_seen()[0].count == 1_000_000, "a million rows counted")
+  // (a jump to the middle: the rows taken again, none made but those over what showed)
+  sc.put(500_000.0 * 44.0)
+  t.frame(300.0, 440.0, now=16.0)
+  let mid = lu_rows(t, vh=440.0)
+  debug_assert(mid.length() == 10 && mid[0].0 == 500_000 && mid[9].0 == 500_009, "middle: rows 500000..500009")
+  debug_assert(made.v <= 40, "made after the jump: \{made.v}")
+  lu_ascending(lu_slots(t, list), "middle")
+  // (its end)
+  t.list_to_end(list)
+  t.frame(300.0, 440.0, now=32.0)
+  let end = lu_rows(t, vh=440.0)
+  debug_assert(end.length() == 10 && end[9].0 == 999_999, "end: last row 999999")
+  lu_close(end[9].1 + end[9].2, 440.0, "last row's foot at the window's foot")
+  lu_close(sc.at(t), sc.most(), "at its foot")
+  // (brought to a row)
+  t.list_bring(list, 123_456)
+  t.frame(300.0, 440.0, now=48.0)
+  let br = lu_rows(t, vh=440.0)
+  debug_assert(br[0].0 == 123_456, "brought to row 123456, got \{br[0].0}")
+  lu_close(br[0].1, 0.0, "brought to its top")
+  lu_ascending(lu_slots(t, list), "brought")
+  // (back to the top)
+  sc.put(0.0)
+  t.frame(300.0, 440.0, now=64.0)
+  debug_assert(lu_rows(t, vh=440.0)[0].0 == 0, "back at row 0")
+  debug_assert(made.v <= 40, "made over it all: \{made.v}")
+  let slots_made = lu_slots(t, list).length()
+  debug_assert(slots_made <= 2 * 4 + 11, "rows held: \{slots_made}")
+  // (its data sorted in place: what shows told, nothing made)
+  let d : Array[Int] = []
+  for k in 0..<1_000_000 {
+    d.push(999_999 - k)
+  }
+  let was_made = made.v
+  data.set(d)
+  t.frame(300.0, 440.0, now=80.0)
+  let sorted = lu_rows(t, vh=440.0)
+  debug_assert(sorted[0].0 == 999_999 && sorted[9].0 == 999_990, "sorted rows shown: \{sorted[0].0}")
+  debug_assert(made.v == was_made, "sorting made no row")
+  t.dispose()
+}
+
+test "list_uniform: count shrinking puts it within reach and leaves no row behind" {
+  let n = signals::signal(1_000_000)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+      p.list_uniform(fn() { n.get() }, 44.0, fn(v : View, i : () -> Int) {
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 440.0, now=0.0)
+  let list = lu_list(t)
+  sc.put(900_000.0 * 44.0)
+  t.frame(300.0, 440.0, now=16.0)
+  debug_assert(lu_rows(t, vh=440.0)[0].0 == 900_000, "at row 900000")
+  n.set(5)
+  t.frame(300.0, 440.0, now=32.0)
+  let five = lu_rows(t)
+  debug_assert(five.length() == 5 && five[0].0 == 0 && five[4].0 == 4, "5 rows shown, got \{five.length()}")
+  lu_close(five[0].1, 0.0, "row 0 at the top")
+  lu_close(sc.at(t), 0.0, "put back within reach")
+  lu_close(sc.most(), 0.0, "nothing to scroll")
+  debug_assert(lu_slots(t, list).length() == 5, "5 rows held")
+  debug_assert(t.lists_seen()[0].count == 5, "5 counted")
+  n.set(0)
+  t.frame(300.0, 440.0, now=48.0)
+  debug_assert(lu_rows(t).length() == 0, "none shown")
+  debug_assert(lu_slots(t, list).length() == 0, "none held")
+  n.set(100)
+  t.frame(300.0, 440.0, now=64.0)
+  let back = lu_rows(t, vh=440.0)
+  debug_assert(back.length() == 10 && back[0].0 == 0, "100 rows: first screen again")
+  lu_close(sc.most(), 100.0 * 44.0 - 440.0, "how far 100 rows go")
+  sc.put(1.0e9)
+  t.frame(300.0, 440.0, now=80.0)
+  let foot = lu_rows(t, vh=440.0)
+  debug_assert(foot[foot.length() - 1].0 == 99, "the last of 100 at its foot")
+  lu_ascending(lu_slots(t, list), "100 at the foot")
+  t.dispose()
+}
+
+test "list_uniform: rows that stay keep their node, one that leaves is given to the one that comes" {
+  let binds = signals::ref_new(0)
+  let made = signals::ref_new(0)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(400.0)))
+      p.list_uniform(fn() { 1000 }, 40.0, fn(v : View, i : () -> Int) {
+        made.v = made.v + 1
+        v.reacts(fn() { i() }, fn(_) { binds.v = binds.v + 1 }, at_start=false)
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc, overscan=0) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 400.0, now=0.0)
+  let list = lu_list(t)
+  let before = lu_slots(t, list)
+  debug_assert(before.length() == 10 && made.v == 10, "10 rows, none over (overscan 0): \{before.length()}")
+  // (a row down: rows 1..9 keep their nodes; row 0's node shows row 10)
+  sc.put(40.0)
+  t.frame(300.0, 400.0, now=16.0)
+  let after = lu_slots(t, list)
+  debug_assert(after.length() == 10, "10 rows still")
+  lu_ascending(after, "a row down")
+  debug_assert(after[0].1 == 1 && after[9].1 == 10, "rows 1..10")
+  for j in 0..<9 {
+    debug_assert(after[j].0 == before[j + 1].0, "row \{after[j].1} kept its node")
+  }
+  debug_assert(after[9].0 == before[0].0, "row 0's node now shows row 10")
+  debug_assert(binds.v == 1, "one row told another number, got \{binds.v}")
+  debug_assert(made.v == 10, "none made")
+  // (and back up)
+  sc.put(0.0)
+  t.frame(300.0, 400.0, now=32.0)
+  let back = lu_slots(t, list)
+  lu_ascending(back, "a row up")
+  for j in 0..<10 {
+    debug_assert(back[j].0 == before[j].0, "row \{j} back in its first node")
+  }
+  debug_assert(binds.v == 2, "one more told, got \{binds.v}")
+  // (half a row: row 10 meets what shows, made from none put by)
+  sc.put(20.0)
+  t.frame(300.0, 400.0, now=48.0)
+  let half = lu_slots(t, list)
+  debug_assert(half.length() == 11 && half[10].1 == 10, "rows 0..10 at half a row")
+  lu_ascending(half, "half a row")
+  // (the rows a test reads, in their order)
+  let seen = t.lists_seen()[0]
+  for j in 1..<seen.rows.length() {
+    debug_assert(seen.rows[j].0 > seen.rows[j - 1].0, "lists_seen in order")
+    debug_assert((seen.rows[j].2).1 > (seen.rows[j - 1].2).1, "lists_seen top to bottom")
+  }
+  debug_assert(seen.sight == (0, 10), "in sight 0..10")
+  // (a screen down and back: the rows that left put by and taken again, as few made as ever)
+  sc.put(4000.0)
+  t.frame(300.0, 400.0, now=64.0)
+  sc.put(0.0)
+  t.frame(300.0, 400.0, now=80.0)
+  debug_assert(made.v <= 11, "made over it all \{made.v}")
+  t.dispose()
+}
+
+test "list_uniform: gap, head and foot laid out exactly, by what changes" {
+  let rh = signals::signal(30.0)
+  let g = signals::signal(6.0)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.list_uniform(fn() { 40 }, 999.0, fn(v : View, i : () -> Int) {
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc, row_height_by=fn() { rh.get() }, gap_by=fn() { g.get() }, head=fn(h : View) {
+        h.height(Is(Some(50.0))).words(Is("HEAD")) |> ignore
+      }, foot=fn(f : View) {
+        f.height(Is(Some(24.0))).words(Is("FOOT")) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  let rows = lu_rows(t, vh=200.0)
+  lu_close(rows[0].1, 50.0, "row 0 flush under the head")
+  lu_close(rows[1].1, 86.0, "row 1 a gap under row 0")
+  lu_close(rows[0].2, 30.0, "row height")
+  // (head 50 + 40×30 + 39×6 + foot 24 = 1508)
+  lu_close(sc.most(), 1508.0 - 200.0, "how far, head, gaps and foot counted")
+  sc.put(1.0e9)
+  t.frame(300.0, 200.0, now=16.0)
+  let foot = lu_rows(t, vh=200.0)
+  let last = foot[foot.length() - 1]
+  debug_assert(last.0 == 39, "row 39 last")
+  lu_close(last.1 + last.2, 200.0 - 24.0, "the last row's foot meets the foot's top")
+  let mut foot_y = -1.0
+  for d in t.drawn() {
+    if d.words == "FOOT" {
+      foot_y = d.y
+    }
+  }
+  lu_close(foot_y, 176.0, "the foot at the end")
+  // (what changes: rows taller and no gap)
+  rh.set(20.0)
+  g.set(-3.0)
+  t.frame(300.0, 200.0, now=32.0)
+  lu_close(sc.most(), 50.0 + 800.0 + 24.0 - 200.0, "how far, rows 20 and no gap")
+  sc.put(0.0)
+  t.frame(300.0, 200.0, now=48.0)
+  let r2 = lu_rows(t, vh=200.0)
+  lu_close(r2[1].1 - r2[0].1, 20.0, "stride 20, no gap")
+  t.dispose()
+}
+
+test "list_uniform: a row height NaN or none is 1, overscan under 0 is 0, a constant gap" {
+  let sc = Scroll::list()
+  let made = signals::ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(10.0)))
+      p.list_uniform(fn() { 100 }, 0.0 / 0.0, fn(v : View, i : () -> Int) {
+        made.v = made.v + 1
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc, overscan=-3, gap=1.0) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 10.0, now=0.0)
+  lu_close(sc.most(), 100.0 + 99.0 - 10.0, "rows 1 tall, a gap of 1")
+  debug_assert(made.v == 5, "rows 0..4 meet 10 points, none over: \{made.v}")
+  t.dispose()
+}

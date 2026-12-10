@@ -1465,6 +1465,11 @@ static void test_desktop_dock_and_permissions(void) {
   int saved_pending = dock_visible_pending;
   BOOL saved_started = host_run_started;
   NSApplicationActivationPolicy saved_policy = NSApp.activationPolicy;
+  // (what asks for a frame before the Automation probes below are sent: put back once they have all answered)
+  BOOL saved_outside_asked = outside_frame_asked;
+  BOOL saved_want = the_view.wantFrame;
+  NSMutableDictionary<NSNumber *, NSNumber *> *saved_slot_want = [NSMutableDictionary new];
+  for (NSNumber *k in win_slots) saved_slot_want[k] = @(win_slots[k].view.wantFrame);
 
   // 1a. Before mb_host_run() starts (host_run_started == NO), set_dock_visible only records pending
   //     and MUST NOT mutate an embedding host's NSApp.activationPolicy.
@@ -1551,6 +1556,23 @@ static void test_desktop_dock_and_permissions(void) {
     free(saved_script_copy);
   } else {
     unsetenv("MBUI_SCRIPT");
+  }
+
+  // 4. The Automation probes step 2 sent answer on the main queue (mac_auto_perm_refresh_async): every one of them
+  //    answered here, its `permission_changed` post taken and the frame it asked for let go, so none lands in a later
+  //    test (a frame asked for waking a display link that test expects to have paused itself). Their posts' own wake
+  //    (mb_post_wake, queued on the main queue behind each answer) run too.
+  pump_until(^BOOL {
+    return mac_auto_perm_inflight.count == 0 && atomic_load_explicit(&post_woken, memory_order_acquire) == 0;
+  }, 5.0);
+  CHECK(mac_auto_perm_inflight.count == 0);
+  CHECK(atomic_load_explicit(&post_woken, memory_order_acquire) == 0);
+  (void)drain_system_posts();
+  outside_frame_asked = saved_outside_asked;
+  the_view.wantFrame = saved_want;
+  for (NSNumber *k in win_slots) {
+    NSNumber *was = saved_slot_want[k];
+    if (was) win_slots[k].view.wantFrame = was.boolValue;
   }
 }
 

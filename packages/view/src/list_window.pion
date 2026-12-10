@@ -723,6 +723,8 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
   let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
   let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
+  // (no `reorders` said: none of its keys reorders, so no move among them is worked out at all)
+  let has_reorders = reorders is Some(_)
   let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
   let at_once = at_once.unwrap_or(false)
   let flips = flips.unwrap_or(false)
@@ -757,7 +759,7 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
     _ => fn(v, i) { make(v, k(i)) }
-  }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
+  }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
     (true, Some(rs)) => Some(fn(i) { rs(k(i), sl.slice_of(i)) })
     _ => collections::opt_map(reused, fn(f) { fn(i) { f(k(i)) } })
   }, make_reused?=match (sliced, make_reused_slice, make_reused) {
@@ -835,6 +837,8 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
   let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
   let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
   let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
+  // (no `reorders` said: none of its keys reorders, so no move among them is worked out at all)
+  let has_reorders = reorders is Some(_)
   let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
   let at_once = at_once.unwrap_or(false)
   let flips = flips.unwrap_or(false)
@@ -855,7 +859,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
-    }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
+    }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
       let key = k(i)
       if reuses(key) {
         Some(shape(key))
@@ -883,7 +887,8 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
 /// Minimal virtualized recycled list entry point: thin generic shell over `View::scrolls_reused` that creates a
 /// `Scroll::list()` when `scroll` is omitted and applies `View::fill()` by default (`fill=true`) so the list fills
 /// remaining flex room without overflowing its parent. Optional `gap` / `gap_by` sets vertical spacing between adjacent
-/// item blocks (zero before the first item and zero after the last).
+/// item blocks (zero before the first item and zero after the last). Rows all of one height: View::list_uniform, which
+/// keeps nothing for a row out of sight.
 pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, gap? : Double, gap_by? : () -> Double, shape? : (K) -> Int, bar? : ScrollBar, bar_by_hand? : Bool, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], keep_alive? : () -> Array[K], loc~ : String = "") -> View {
   let est = est.unwrap_or(44.0)
   let gap = gap.unwrap_or(0.0)
@@ -905,7 +910,7 @@ pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self 
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), keep_alive? : () -> Array[Int]) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), keep_alive? : () -> Array[Int]) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
 
   guard self.live() is Some(_) else { return self }
@@ -1618,7 +1623,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let k = ks[i]
         // (come by this change: not among them before (one moved among them still is, at where it was); its page asked
         // once, now, whether it comes. Not before it was first laid out: what it is made with is there at once)
-        if laid_once && !collections::ordered_map_contains_mapkey(laid_at, k) {
+        // (owed only to what is told what it has in sight (ListPlace::on_sight): none told, nothing kept for it)
+        if laid_once && !place_at.sight_fns.is_empty() && !collections::ordered_map_contains_mapkey(laid_at, k) {
           came_unseen.v.set(k, true)
         }
         if laid_once && !at_once && !collections::ordered_map_contains_mapkey(laid_at, k) && signals::untracked(fn() { comes(k) }) {
@@ -1701,7 +1707,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if moved_now.v.length() > 0 {
         moved_now.v = collections::ordered_map_new()
       }
-      if laid_once &&
+      if has_reorders &&
+      laid_once &&
       !at_once &&
       gate &&
       p < was.length() &&

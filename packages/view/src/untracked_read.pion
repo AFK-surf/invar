@@ -300,7 +300,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
         }
       }
       out.push("[UNVIRTUALIZED_SCROLL_EACH] View::each inside non-virtualized View::scrolls\{place} renders \{rows} live items (> \{limit}). " +
-        "Fix: use View::list_reused or View::scrolls_reused for large scrollable lists.")
+        "Fix: use View::list_uniform (rows of one height), View::list_reused or View::scrolls_reused for large scrollable lists.")
     }
   }
   for k in n.kids() {
@@ -310,7 +310,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
 
 ///|
 /// Non-virtualized `View::scrolls` containers whose descendant `View::each` renders more than `limit` live items.
-/// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`) are excluded.
+/// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`, `View::list_uniform`) are excluded.
 pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
   let limit = limit.unwrap_or(50)
 
