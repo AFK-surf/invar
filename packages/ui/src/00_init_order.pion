@@ -294,9 +294,13 @@ let in_frame : signals::Ref[Bool] = signals::ref_new(false)
 
 pub let same_moment_ms : Double = 1.0e-6
 
+// Node slots can coincide in different windows or in an offscreen picture tree.
+let view_cycle_looks : collections::OrderedMap[Int, ByNode[Option[CycleLook]]] = collections::ordered_map_new()
+
+///|
 let cycle_frame : collections::OrderedMap[Int, CycleLook] = collections::ordered_map_new()
 
-let cycle_tagged : signals::Ref[Int] = signals::ref_new(0)
+let cycle_pass : signals::Ref[CyclePass] = signals::ref_new(CyclePass::{ last: 0 })
 
 pub let key_escape : Int = 17
 

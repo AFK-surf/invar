@@ -1,4 +1,5 @@
 import "collections"
+import "view"
 
 // A look by the clock (Ctx::cycle_look): what a mark that never ends while it is shown changes as its cycle goes on (a
 // spinner's turn, the spokes' step, a waiting dot's breath, a beat), worked out where the frame's drawing ends, not
@@ -24,6 +25,9 @@ struct CycleLook {
   period : Double
   resident : Bool
   held : Bool
+  same_box : Bool
+  node : Option[view::View]
+  wake_from : Double
   look : (Double) -> Look
   loc : String
 }
@@ -34,9 +38,10 @@ struct CycleLook {
 // moved to 00_init_order.pion: cycle_frame
 
 ///|
-/// The last tag given (they are not given again: a recording keeps its own).
-// kept across runs: only counts on, a tag being any number not given before
-// moved to 00_init_order.pion: cycle_tagged
+/// Recordings keep this identity, without keeping the callbacks alive.
+struct CyclePass {
+  mut last : Int
+}
 
 ///|
 /// Node `i` drawn with what `look` gives where a cycle of `period` ms is (0 to 1, as Ctx::cycle reads it; `resident`:
@@ -53,42 +58,105 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
     return
   }
   self.tick_said(true, period, loc, node=i)
-  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc })
+  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, node: None, wake_from: 0.0 })
+}
+
+///|
+/// Animate the node's own rects, glyphs, shadows and vector marks about their combined
+/// bounds. The callback maps phase [0, 1) to opacity, rotation, scale and translation.
+/// Pictures, glass, child nodes and hit targets keep their own transforms. A resident
+/// mark steps every 100 ms; wake_from is the first changing millisecond of its period.
+/// A held mark stays at phase zero while motion is reduced. The phase mapping
+/// must be pure: a clipped resident mark may check other steps before sleeping.
+/// Set same_box when every phase has the same painted bounds (for example,
+/// opacity alone). The mark then sleeps outside the current clip at any rate.
+/// Re-registering replaces the previous decoration; a recycled row can clear it.
+pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool = false, held~ : Bool = true, same_box~ : Bool = false, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
+  guard node.alive() else { return }
+  if period <= 0.0 {
+    cycle_look_clear(node)
+    return
+  }
+  let id = node.id()
+  let tree = node.tree
+  let tid = node.tree_id()
+  let nodes = match view_cycle_looks.get(tid) {
+    Some(nodes) => nodes
+    None => {
+      let nodes = ByNode::new()
+      view_cycle_looks.set(tid, nodes)
+      nodes
+    }
+  }
+  if !nodes.contains(id) {
+    node.owns(fn() {
+      nodes.remove(id)
+      if nodes.is_empty() {
+        view_cycle_looks.remove(tid)
+      }
+    })
+  }
+  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, node: Some(node), wake_from }))
+  tree.repaint_node(id)
+}
+
+///|
+/// Remove the registered decoration, restoring the node's own drawing.
+pub fn cycle_look_clear(node : view::View) -> Unit {
+  guard node.alive() else { return }
+  let id = node.id()
+  match view_cycle_looks.get(node.tree_id()) {
+    Some(nodes) if nodes.get(id) is Some(Some(_)) => {
+      nodes.put(id, None)
+      node.tree.repaint_node(id)
+    }
+    _ => ()
+  }
 }
 
 ///|
 /// As each frame's paint begins: no cycle drawn yet.
 fn cycle_looks_begin() -> Unit {
-  cycle_frame.clear()
+  if cycle_pass.v.last != 0 {
+    cycle_pass.v = CyclePass::{ last: 0 }
+    cycle_frame.clear()
+  }
 }
 
 ///|
 /// Whether an instance of `kind` takes a tag: what it is drawn of is its rect, its colour and its corners (no picture,
 /// glass or native view, whose slot 20 is theirs).
 fn cycle_takes(kind : Double) -> Bool {
-  kind == 0.0 || kind == 1.0 || kind == 2.0 || kind == 3.0 || kind == 10.0 || kind == 11.0
+  kind == 0.0 || kind == 1.0 || kind == 2.0 || kind == 3.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 16.0
 }
 
 ///|
 /// Instances `i0` to `i1` of `a`, what a node with cycle `cy` drew, tagged with a new tag (those tagged already, by a
 /// cycle look inside it, keep theirs).
-fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Unit {
-  cycle_tagged.v = cycle_tagged.v + 1
-  let tag = cycle_tagged.v
-  cycle_frame.set(tag, cy)
+fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool {
+  let pass = cycle_pass.v
+  pass.last += 1
+  let tag = pass.last
+  let mut used = false
   for q in i0..<i1 {
     let b = q * inst_size
     if cycle_takes(a[b + 5].to_double()) && a[b + 20] == 0.0f {
-      a[b + 20] = (-tag).to_float()
+      used = true
+      // Use the bits of a finite normal float, including for adjacent IDs above 2^24.
+      a[b + 20] = -Float::from_bits(0x3f800000 + tag)
     }
   }
+  if used || cy.node is None {
+    cycle_frame.set(tag, cy)
+  }
+  used
 }
 
 ///|
 /// The tag instance `b` of `a` has (0: none).
 fn cycle_tag_of(a : FixedArray[Float], b : Int) -> Int {
   if a[b + 20] < 0.0f && cycle_takes(a[b + 5].to_double()) {
-    (-a[b + 20].to_double()).to_int()
+    (-a[b + 20]).to_bits() - 0x3f800000
   } else {
     0
   }
@@ -102,26 +170,88 @@ fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
   if inst_owners.on || (self.held && reduced_motion()) {
     return (0.0, Double::from_bits(0x7ff0000000000000L))
   }
+  match self.node {
+    Some(node) if !node.cycle_visible() || !app_visible() => return (0.0, Double::from_bits(0x7ff0000000000000L))
+    _ => ()
+  }
   if self.resident {
     let step = (now / cycle_step_ms).floor()
-    let p = step * cycle_step_ms / self.period
-    (p - p.floor(), (step + 1.0) * cycle_step_ms)
+    let sampled = step * cycle_step_ms
+    let p = sampled / self.period
+    let start = p.floor() * self.period
+    let next_step = (step + 1.0) * cycle_step_ms
+    let next = if self.period > cycle_step_ms && self.wake_from > 0.0 && self.wake_from < self.period && sampled - start < self.wake_from {
+      let wake = ((start + self.wake_from) / cycle_step_ms).ceil() * cycle_step_ms
+      if wake <= sampled { next_step } else { wake }
+    } else {
+      next_step
+    }
+    (if self.node is Some(_) { (sampled % self.period) / self.period } else { p - p.floor() }, next)
   } else {
     let p = now / self.period
     (p - p.floor(), -1.0)
   }
 }
 
+// The pivot uses the unexpanded instance rectangles. Visibility also includes
+// the shader's overdraw and the clips delivered to the host, after scrolling.
+struct CycleBounds {
+  mut x0 : Double
+  mut y0 : Double
+  mut x1 : Double
+  mut y1 : Double
+  mut pad : Double
+  mut cx0 : Double
+  mut cy0 : Double
+  mut cx1 : Double
+  mut cy1 : Double
+}
+
+fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
+  if self.cx1 <= self.cx0 || self.cy1 <= self.cy0 { return false }
+  let px = self.x0 + l.ox * (self.x1 - self.x0)
+  let py = self.y0 + l.oy * (self.y1 - self.y0)
+  let x = px + l.dx
+  let y = py + l.dy
+  let pad = self.pad * dmax(1.0, dmax(l.sx.abs(), l.sy.abs()))
+  let ax = (self.x0 - px) * l.sx
+  let bx = (self.x1 - px) * l.sx
+  let ay = (self.y0 - py) * l.sy
+  let by = (self.y1 - py) * l.sy
+  if l.rot != 0.0 {
+    let w = dmax(ax.abs(), bx.abs()) + pad
+    let h = dmax(ay.abs(), by.abs()) + pad
+    let r = (w * w + h * h).sqrt()
+    return !(x + r <= self.cx0 || x - r >= self.cx1 || y + r <= self.cy0 || y - r >= self.cy1)
+  }
+  !(x + dmax(ax, bx) + pad <= self.cx0 || x + dmin(ax, bx) - pad >= self.cx1 ||
+    y + dmax(ay, by) + pad <= self.cy0 || y + dmin(ay, by) - pad >= self.cy1)
+}
+
+// An unconstrained callback can bring a mark back on a later step. A short
+// resident period has few enough distinct phases to check them all.
+fn CycleLook::can_enter(self : CycleLook, bounds : CycleBounds, current : Look) -> Bool {
+  if self.node is None || bounds.meets(current) { return true }
+  if self.same_box { return false }
+  if !self.resident { return true }
+  let steps = self.period / cycle_step_ms
+  if steps < 1.0 || steps > 64.0 || steps != steps.floor() { return true }
+  for i in 0..<steps.to_int() {
+    if bounds.meets((self.look)(i.to_double() / steps)) { return true }
+  }
+  false
+}
+
 ///|
 /// The frame's paint over: each tagged instance drawn with the look its cycle gives now, its tag let go; the frame
 /// its cycle draws next asked for (a step's, or the next frame), said as a cycle.
 fn Ctx::cycle_looks(self : Ctx) -> Unit {
-  if cycle_tagged.v == 0 {
+  if cycle_pass.v.last == 0 {
     return
   }
   let a = self.inst
   // what each tag's instances cover, together (x0 y0 x1 y1)
-  let boxes : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
+  let boxes : collections::OrderedMap[Int, CycleBounds] = collections::ordered_map_new()
   let mut q = 0
   while q < self.ninst {
     let b = q * inst_size
@@ -131,22 +261,60 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
       continue
     }
     let (x0, y0, x1, y1) = (a[b].to_double(), a[b + 1].to_double(), a[b].to_double() + a[b + 2].to_double(), a[b + 1].to_double() + a[b + 3].to_double())
-    match boxes.get(tag) {
-      Some((u0, v0, u1, v1)) => boxes.set(tag, (dmin(u0, x0), dmin(v0, y0), dmax(u1, x1), dmax(v1, y1)))
-      Option::None => boxes.set(tag, (x0, y0, x1, y1))
+    let bounds = match boxes.get(tag) {
+      Some(bounds) => bounds
+      None => {
+        let bounds = CycleBounds::{ x0, y0, x1, y1, pad: 0.0, cx0: self.width, cy0: self.height, cx1: 0.0, cy1: 0.0 }
+        boxes.set(tag, bounds)
+        bounds
+      }
     }
+    bounds.x0 = dmin(bounds.x0, x0)
+    bounds.y0 = dmin(bounds.y0, y0)
+    bounds.x1 = dmax(bounds.x1, x1)
+    bounds.y1 = dmax(bounds.y1, y1)
+    let kind = a[b + 5]
+    let mut pad = if kind == 2.0f { 3.0 * a[b + 7].to_double().abs() + 2.0 }
+      else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
+      else if kind == 16.0f { 1.0 }
+      else { 0.0 } // Line and shape instances already include the stroke.
+    let angle = a[b + 32].to_double()
+    if angle != 0.0 {
+      let px = a[b + 33].to_double()
+      let py = a[b + 34].to_double()
+      let rx = dmax((x0 - px).abs(), (x1 - px).abs()) + pad
+      let ry = dmax((y0 - py).abs(), (y1 - py).abs()) + pad
+      // Each padded corner moves by a chord, at most the arc length or the
+      // diameter. Keep this reach separate from the unturned animation pivot.
+      pad += dmin(angle.abs(), 2.0) * (rx * rx + ry * ry).sqrt()
+    }
+    bounds.pad = dmax(bounds.pad, pad)
+    // A rounded clip has an antialiased fringe beyond its nominal rectangle.
+    let fringe = if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f { 1.0 } else { 0.0 }
+    // A local clip turns with its instance. Only screen-space clips can
+    // narrow the viewport in these coordinates.
+    let clip = (angle == 0.0 || a[b + 35] > 0.5f) &&
+      (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
+    bounds.cx0 = dmin(bounds.cx0, if clip { dmax(0.0, a[b + 16].to_double() - fringe) } else { 0.0 })
+    bounds.cy0 = dmin(bounds.cy0, if clip { dmax(0.0, a[b + 17].to_double() - fringe) } else { 0.0 })
+    bounds.cx1 = dmax(bounds.cx1, if clip { dmin(self.width, a[b + 18].to_double() + fringe) } else { self.width })
+    bounds.cy1 = dmax(bounds.cy1, if clip { dmin(self.height, a[b + 19].to_double() + fringe) } else { self.height })
   }
   if boxes.is_empty() {
     return
   }
   let looks : collections::OrderedMap[Int, Look] = collections::ordered_map_new()
-  { let iter_1 = collections::ordered_map_iter_lazy(boxes); while true { match (iter_1.next)() { Some((tag, _)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(boxes); while true { match (iter_1.next)() { Some((tag, bounds)) => {
     match cycle_frame.get(tag) {
       Some(cy) => {
         let (f, next) = cy.at(self.clock)
-        looks.set(tag, (cy.look)(f))
+        let l = (cy.look)(f)
+        looks.set(tag, l)
         if !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == cy.loc.to_string() }) {
           self.cycles.push((cy.period, cy.loc))
+        }
+        if next != Double::from_bits(0x7ff0000000000000L) && !cy.can_enter(bounds, l) {
+          continue
         }
         if next < 0.0 {
           self.cycling = true
@@ -172,8 +340,8 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     a[b + 20] = 0.0f
     match looks.get(tag) {
       Some(l) => {
-        let (x0, y0, x1, y1) = collections::opt_unwrap(boxes.get(tag))
-        look_inst(a, b, l, x0 + l.ox * (x1 - x0), y0 + l.oy * (y1 - y0))
+        let bounds = collections::opt_unwrap(boxes.get(tag))
+        look_inst(a, b, l, bounds.x0 + l.ox * (bounds.x1 - bounds.x0), bounds.y0 + l.oy * (bounds.y1 - bounds.y0))
       }
       Option::None => ()
     }
@@ -207,25 +375,29 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
     a[b + 2] = (a[b + 2].to_double() * l.sx).to_float()
     a[b + 3] = (a[b + 3].to_double() * l.sy).to_float()
     a[b + 4] = (a[b + 4].to_double() * sm).to_float()
-    for j in 36..<40 {
-      a[b + j] = (a[b + j].to_double() * sm).to_float()
+    // Kind 10 stores a normalized Bezier control point in the corner slots.
+    if kind != 10.0 {
+      for j in 36..<40 {
+        a[b + j] = (a[b + j].to_double() * sm).to_float()
+      }
     }
-    a[b + 6] = (a[b + 6].to_double() * sm).to_float()
-    a[b + 7] = (a[b + 7].to_double() * sm).to_float()
+    // These slots carry glyph sampling parameters or the kind-10 line/curve flag.
+    if kind != 1.0 && kind != 3.0 && kind != 7.0 && kind != 10.0 && kind != 16.0 {
+      a[b + 6] = (a[b + 6].to_double() * sm).to_float()
+      a[b + 7] = (a[b + 7].to_double() * sm).to_float()
+    }
     // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
     if kind == 2.0 && a[b + 12].to_double() < -0.5 {
       a[b + 13] = (a[b + 13].to_double() * l.sx).to_float()
       a[b + 14] = (a[b + 14].to_double() * l.sy).to_float()
       a[b + 15] = (a[b + 15].to_double() * sm).to_float()
     }
-    // a rect's notch (scene.pion); preserve solid bubble-tail marker
-    if kind == 0.0 {
-      let is_solid_tail = a[b + 21] == 0.0f && a[b + 22] == 0.0f && a[b + 23].to_double() < -0.5 && a[b + 23].to_double() > -2.5
+    // A positive notch scales with its rect. Negative values identify either
+    // a bubble tail or backdrop sampling coordinates owned by the host.
+    if kind == 0.0 && a[b + 23] >= 0.0f {
       a[b + 21] = (a[b + 21].to_double() * sm).to_float()
       a[b + 22] = (a[b + 22].to_double() * sm).to_float()
-      if !is_solid_tail {
-        a[b + 23] = (a[b + 23].to_double() * sm).to_float()
-      }
+      a[b + 23] = (a[b + 23].to_double() * sm).to_float()
     }
   }
   if l.rot != 0.0 {

@@ -114,17 +114,18 @@ pub struct Drawing {
   mut w : Double
   mut h : Double
   mut frame : Int
+  priv mut cycle_pass : Option[CyclePass]
 }
 
 ///|
 pub fn Drawing::new() -> Drawing {
-  Drawing::{ insts: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1 }
+  Drawing::{ insts: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1, cycle_pass: None }
 }
 
 ///|
 /// A copy of it, kept as it is now.
 pub fn Drawing::copy(self : Drawing) -> Drawing {
-  Drawing::{ insts: self.insts.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame }
+  Drawing::{ insts: self.insts.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame, cycle_pass: self.cycle_pass }
 }
 
 ///|
@@ -1215,6 +1216,7 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       d.w = w
       d.h = h
       d.frame = self.frame_no
+      d.cycle_pass = Some(cycle_pass.v)
     }
     _ => ()
   }
@@ -1717,7 +1719,65 @@ fn Ctx::raise_tops(self : Ctx) -> Unit {
 ///|
 /// Instances in `ranges` (in order, apart) moved after all the rest painted so far, the rest closed up in its order.
 fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
-  self.flat_from(ranges[0].0)
+  if ranges.is_empty() {
+    return
+  }
+  let from = ranges[0].0
+  self.flat_from(from)
+  // For each `ListHead` with span `[h.at, hend)`:
+  // - Disjoint prefix (`hend <= from`): untouched.
+  // - Overlapping any raised range: flattened above and broken apart; drop from `list_heads`
+  //   and register its scroll offset in `offsets_flat` (plus wake any active glide) so later
+  //   host clock ticks still repaint it at its scrolled offset.
+  // - Disjoint trailing (`h.at >= from`, no overlap with any raised range): flattened above
+  //   and shifted intact as a contiguous block by `shift`; relocate `h.at` so `list_looks`
+  //   re-stamps its intact `kind 13` header at the exact shifted index.
+  if !list_heads.is_empty() {
+    let mut write = 0
+    for i in 0..<list_heads.length() {
+      let h = list_heads[i]
+      let hn = if h.loose is None { h.head[14].to_double().to_int() } else { 1 }
+      let hend = if hn > 1 { h.at + hn } else { h.at + 1 }
+      if hend <= from {
+        if write != i {
+          list_heads[write] = h
+        }
+        write += 1
+      } else {
+        let mut overlaps = false
+        let mut shift = 0
+        for r in ranges {
+          if !(hend <= r.0 || h.at >= r.1) {
+            overlaps = true
+            break
+          }
+          if r.1 <= h.at {
+            shift += r.1 - r.0
+          }
+        }
+        if overlaps {
+          match view_app.v {
+            Some(tree) => {
+              let by = tree.scroll_off_by(h.id)
+              offsets_flat.push(by)
+              match tree.glide_end_of(by) {
+                Some(end) => self.now_before(end, loc="draw.pion:raise_ranges") |> ignore
+                Option::None => ()
+              }
+            }
+            Option::None => ()
+          }
+        } else {
+          h.at = h.at - shift
+          if write != i {
+            list_heads[write] = h
+          }
+          write += 1
+        }
+      }
+    }
+    list_heads.truncate(write)
+  }
   let a = self.inst
   let raised : Array[Float] = []
   for r in ranges {
@@ -1787,8 +1847,12 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   let nxf = n.x.to_float()
   let nyf = n.y.to_float()
   let alphaf = look.alpha.to_float()
+  let live_tags = d.cycle_pass is Some(pass) && physical_equal(pass, cycle_pass.v)
   for j in 0..<count {
     let b = base + j * inst_size
+    if !live_tags && cycle_tag_of(a, b) > 0 {
+      a[b + 20] = 0.0f
+    }
     a[b] = a[b] + nxf
     a[b + 1] = a[b + 1] + nyf
     inst_fade_moved(a, b, 0.0, 1.0, n.y)

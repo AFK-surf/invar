@@ -136,6 +136,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   the_ctx.v.let_go()
   the_ctx.v = Ctx::new()
   looks_reset()
+  view_cycle_looks.clear()
   pace_none()
   notices_reset()
   hand_reset()
