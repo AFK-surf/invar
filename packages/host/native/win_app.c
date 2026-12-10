@@ -2650,6 +2650,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
         win_slots[k].want_frame = 1;
       }
     }
+    // (what closed windows drew with let go of once the device is done with it: win_render.cpp mb_render_reap)
+    mb_render_reap();
     // (each window's that wants one, then the display waited for: win_render.cpp mb_render_pace)
     if (frames_round()) continue;
     // drain pending posted callbacks before sleeping
