@@ -3350,7 +3350,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
-      if !glass_paint.solid && has_glass {
+      if has_glass && !glass_drawn_solid_at(tree, node_at, true) {
         match view_blocks.get_at(cat, cgen) {
           Option::Some(b) if b.glass_layer > 0 && b.glass_at >= 0 => {
             ride_spoil()
@@ -3968,7 +3968,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   if draws_any {
     let has_picture = p.has_picture
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.split_strokes == split_strokes && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
+      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.split_strokes == split_strokes && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
         block_hit = true
         b
       }
@@ -4766,6 +4766,17 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 }
 
 ///|
+/// Whether node `at`'s glass (`has_glass`) is drawn solid in the frame being painted (glass_drawn_solid): its content
+/// read only in a frame whose progressive scroll edges are drawn otherwise than its other glass.
+fn glass_drawn_solid_at(tree : view::Tree, at : Int, has_glass : Bool) -> Bool {
+  if !has_glass || glass_paint.solid == glass_paint.edge_solid {
+    glass_paint.solid
+  } else {
+    glass_drawn_solid(tree.paint_content_at(at).glass)
+  }
+}
+
+///|
 /// Node `p`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured. When `content` is `None`, the caller
@@ -4839,7 +4850,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   inst_owners.tree_painting_gen = cid.gen
   // (its glass under its ground, its capture told as it is composed (Ctx::view_blit); its solid ground where glass is
   // drawn solid)
-  let solid = glass_paint.solid
+  let solid = glass_drawn_solid_at(tree, p.at, p.has_glass)
   let glass_material = glass_paint.material
   let glass_contrast = glass_paint.contrast
   let mut glass_at = -1
