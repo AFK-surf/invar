@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@a20749c6b6 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@57380b7aa9 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 5;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -609,8 +609,26 @@ export function createPionRuntime(opts = {}) {
     while (b > a && ws(u8[ps + 8 + b - 1])) b--;
     return pion_str_slice(s, BigInt(a), BigInt(b));
   }
+  // `split("")`: one part per UTF-8 scalar; a byte that does not start a
+  // well-formed scalar is a 1-byte part (byte-for-byte like Native/pure-Wasm).
+  function splitScalars(s) {
+    const p = pNum(s); sync(); const len = p ? Number(g64(p)) : 0, cuts = [];
+    for (let i = 0, n; i < len; i += n) {
+      const q = p + 8 + i, c = u8[q]; n = 1;
+      if (((c - 0xC2) >>> 0) < 0x33) {
+        const w = 2 + (c >= 0xE0) + (c >= 0xF0); let k = 1, cp = c & (0x7F >> w);
+        for (; k < w && k < len - i && (u8[q + k] & 0xC0) === 0x80; k++) cp = (cp << 6) | (u8[q + k] & 0x3F);
+        if (k === w && cp >>> (5 * w - 4) !== 0 && ((cp - 0xD800) >>> 0) >= 0x800 && cp <= 0x10FFFF) n = w;
+      }
+      cuts.push(i, i + n);
+    }
+    const arr = pion_arr_new(BigInt(cuts.length >> 1), 1);
+    for (let j = 0; j < cuts.length; j += 2) pion_arr_push_owned(arr, pion_str_slice(s, BigInt(cuts[j]), BigInt(cuts[j + 1])));
+    return arr;
+  }
   function pion_str_split(s, sep) {
-    const str = readStr(s), sp = readStr(sep), ps = sp.length ? str.split(sp) : [str];
+    const pp = pNum(sep); sync(); if (!pp || g64(pp) === 0n) return splitScalars(s);
+    const str = readStr(s), sp = readStr(sep), ps = str.split(sp);
     const arr = pion_arr_new(BigInt(ps.length), 1);
     for (let i = 0; i < ps.length; i++) pion_arr_push_owned(arr, mkStr(ps[i]));
     return arr;
