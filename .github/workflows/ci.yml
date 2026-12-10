@@ -19,6 +19,9 @@ jobs:
   macos-arm64:
     runs-on: macos-15
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
     env:
       PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_MACOS }}
       PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_MACOS }}
@@ -495,6 +498,7 @@ jobs:
         run: python3 scripts/ci-trim-cas.py
 
       - name: Save pion cstub cache
+        id: cstub-save
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -526,6 +530,7 @@ jobs:
           fi
 
       - name: Save pion CAS cache
+        id: cas-save
         if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
@@ -533,6 +538,26 @@ jobs:
         with:
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
+        # of the repo's 10 GB Actions cache and evicted the pion-v6 toolchain and apt caches. Keep the newest 2 per
+        # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
+        # toolchain, apt and native-host caches are left alone. Pull requests only list (dry run) so the script runs
+        # on this runner OS on every PR. Best effort, about a second, stopping 10s before the 180s cap.
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success'))) }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
+          CSTUB_SAVE: ${{ steps.cstub-save.outcome }}
+          CAS_SAVE: ${{ steps.cas-save.outcome }}
+        run: |
+          PREFIXES=()
+          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-macos-arm64-); fi
+          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-macos-arm64-); fi
+          bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 "${PREFIXES[@]}"
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
@@ -565,6 +590,9 @@ jobs:
   linux-x86_64:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
     env:
       PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_LINUX }}
       PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_LINUX }}
@@ -1276,6 +1304,7 @@ jobs:
         run: python3 scripts/ci-trim-cas.py
 
       - name: Save pion cstub cache
+        id: cstub-save
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -1300,6 +1329,7 @@ jobs:
           fi
 
       - name: Save Mesa shader cache
+        id: mesa-save
         if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.mesa-cache-after.outputs.save == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -1327,6 +1357,7 @@ jobs:
           fi
 
       - name: Save pion CAS cache
+        id: cas-save
         if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
@@ -1334,6 +1365,30 @@ jobs:
         with:
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
+        # of the repo's 10 GB Actions cache and evicted the pion-v6 toolchain and apt caches. Keep the newest 2 per
+        # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
+        # toolchain, apt and native-host caches are left alone. Pull requests only list (dry run) so the script runs
+        # on this runner OS on every PR. Best effort, about a second, stopping 6s before the 180s cap.
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success' || steps.mesa-save.outcome == 'success'))) }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
+          CSTUB_SAVE: ${{ steps.cstub-save.outcome }}
+          CAS_SAVE: ${{ steps.cas-save.outcome }}
+          MESA_SAVE: ${{ steps.mesa-save.outcome }}
+          MESA_PREFIX: ${{ steps.pion-env.outputs.mesa_shader_prefix }}
+        run: |
+          PREFIXES=()
+          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-linux-x86_64-); fi
+          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-linux-x86_64-); fi
+          # Per CPU fingerprint: other runner SKUs' Mesa caches are not stale copies of this one.
+          if [ -n "$MESA_PREFIX" ] && { [ "$PRUNE_DRY_RUN" = 1 ] || [ "$MESA_SAVE" = success ]; }; then PREFIXES+=("${MESA_PREFIX}-"); fi
+          bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 "${PREFIXES[@]}"
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep

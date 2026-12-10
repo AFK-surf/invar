@@ -228,7 +228,9 @@ jobs:
           if ($failed) { exit 1 }
 
       - name: Save compiled Windows test binaries cache
-        if: steps.bin-cache.outputs.cache-hit != 'true'
+        # main only: the key hashes this workflow and the Windows host sources, so PRs touching them saved a
+        # PR-scoped copy no other ref can restore. PRs restore main's binaries and rebuild only what changed.
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -442,6 +444,9 @@ jobs:
   win-embed-smoke:
     runs-on: windows-2022
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
     env:
       PION_SHA: 57380b7aa9941b9bb5cea5be3c528956d79dab79
     steps:
@@ -494,7 +499,8 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          cache: true
+          # No package cache: it would be saved per PR ref (pion#606); this step only runs on a PION_SHA bump.
+          cache: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-python
@@ -585,12 +591,26 @@ jobs:
           findstr /C:"\"noWmQuit\":true" build_win_embed\smoke.out >nul || exit /b 1
 
       - name: Save Windows Pion CAS cache
+        id: embed-cas-save
         if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.embed-cas.outputs.cache-primary-key }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        # Each main save above lands under a fresh key and nothing deleted the old ones, which helped fill the repo's
+        # 10 GB Actions cache. Keep the newest 2 (restores read the newest). Pull requests only list (dry run) so the
+        # script runs under Git Bash on every PR. Best effort, about a second, stopping 10s before the 180s cap.
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.embed-cas-save.outcome == 'success')) }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 invar-win-embed-cas-v2-
 
       - name: Check 60s duration target
         if: always()
