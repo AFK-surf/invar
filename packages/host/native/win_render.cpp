@@ -8576,20 +8576,27 @@ static double present_slow_call_ms;
 
 static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
 
-int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
-  LARGE_INTEGER t0, t1, f;
+// A present that held the thread past MB_WIN_SLOW_SAY_MS said on the log (stderr, as the renderer's other lines: the
+// log file takes it, a GUI program's stdout going nowhere): which window's, what kind (`what`: a frame's, an adaptive
+// step's), how long in all, and its call to the swap chain apart from the rest.
+static void present_slow_say(const char *what, int wid, LARGE_INTEGER t0) {
+  LARGE_INTEGER t1, f;
   QueryPerformanceFrequency(&f);
-  QueryPerformanceCounter(&t0);
-  present_slow_call_ms = 0.0;
-  int ok = render_present_opts(inst, count, r, g, b, must_present);
   QueryPerformanceCounter(&t1);
   double total = f.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart : 0.0;
-  // (a present that held the thread past MB_WIN_SLOW_SAY_MS said: its call to the swap chain apart from the rest)
-  if (total >= MB_WIN_SLOW_SAY_MS) {
-    fprintf(stdout, "win: present slow ms=%.0f call=%.0f other=%.0f\n", total, present_slow_call_ms,
-            total - present_slow_call_ms);
-    fflush(stdout);
-  }
+  if (total < MB_WIN_SLOW_SAY_MS) return;
+  fprintf(stderr, "win: present slow wid=%d what=%s ms=%.0f call=%.0f other=%.0f\n", wid, what, total,
+          present_slow_call_ms, total - present_slow_call_ms);
+  fflush(stderr);
+}
+
+int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  present_slow_call_ms = 0.0;
+  int wid = (int)(rw - render_wins);
+  int ok = render_present_opts(inst, count, r, g, b, must_present);
+  present_slow_say("frame", wid, t0);
   return ok;
 }
 
@@ -9048,7 +9055,19 @@ int mb_render_adaptive_settling(int wid) {
   return (w->ad_settling || win_stream_glass_dirty_bits(w) != 0) ? 1 : 0;
 }
 
+static int render_adaptive_step(int wid);
+
+// An adaptive step presents on its own (not through mb_render_present_opts): timed and said the same way.
 int mb_render_adaptive_step(int wid) {
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  present_slow_call_ms = 0.0;
+  int res = render_adaptive_step(wid);
+  present_slow_say("adaptive", wid, t0);
+  return res;
+}
+
+static int render_adaptive_step(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   RenderWin *back = rw;
   rw = &render_wins[wid];
@@ -9201,11 +9220,18 @@ int mb_render_adaptive_step(int wid) {
     pp.pDirtyRects = dr;
   }
   int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
+  LARGE_INTEGER step_call_t0, step_call_t1, step_freq;
+  QueryPerformanceFrequency(&step_freq);
+  QueryPerformanceCounter(&step_call_t0);
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
     win_sleep_short_ms(2);
   }
+  QueryPerformanceCounter(&step_call_t1);
+  present_slow_call_ms = step_freq.QuadPart > 0 ? (double)(step_call_t1.QuadPart - step_call_t0.QuadPart) * 1000.0 /
+                                                      (double)step_freq.QuadPart
+                                                : 0.0;
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
