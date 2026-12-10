@@ -618,8 +618,8 @@ static int chat_scene(float *sc, double scroll, int dark, int spoiler) {
 // A page's bars over its scroll edges (150 x 300 pt), for the lookahead chain: rows of content moved up by `scroll`; a
 // progressive blur the full width at the top, a liquid capsule (adaptive, its icon on it) reaching past the blur's
 // edge, and a frosted panel beside it; a progressive blur at the foot, a liquid capsule on it, and a composer (merged
-// liquid, two instances) right under that capsule (its capture reaching the capsule). `words`: bare words drawn between
-// the top blur and its capsule, in the capsule's capture (no chain: what is not glass cannot be drawn off target_fb).
+// liquid, two instances) right under that capsule (its capture reaching the capsule). `words`: words drawn between the
+// top blur and its capsule, in the capsule's capture (drawn in its chain too).
 static void chain_progressive_at(float *d, double y, double h, int top, double tid, int dark) {
   rect_at(d, 0, y, 150, h, 5, dark ? 0.0 : 0.96, dark ? 0.0 : 0.96, dark ? 0.0 : 0.97, tid, 150.0, 300.0);
   d[6] = 1.0;
@@ -663,6 +663,112 @@ static int chain_scene(float *sc, double scroll, int dark, int words) {
   sc[(n - 1) * MB_INST + 23] = 6.0;
   liquid_at(sc + n++ * MB_INST, 108, 254, 36, 36, 18, -25, 150.0, 300.0, dark);
   sc[(n - 1) * MB_INST + 23] = 6.0;
+  return n;
+}
+
+// A page's bars over its scroll edges (150 x 300 pt) with what a real page draws between its glass, for the lookahead
+// chain of other instances: the rows moved up by `scroll`; at the top a progressive blur, a capsule (liquid, adaptive)
+// with its shadow under it (kind 2), an icon inked by what is behind it (slot 23 below 0: ad_sample_ink) and a mark
+// turned 30 degrees, then a second capsule whose capture reaches all of them; at the foot a progressive blur, a
+// jump-to-the-foot capsule with its shadow and inked arrow, and a composer (merged liquid) under it, its text on it.
+// `variant`, what keeps the second capsule's capture out of the chain (the same frames): 1 a later adaptive capsule
+// whose state the icon's ink can read, 2 an image with no texture yet, 3 bare adaptive words, 4 a lens, 5 a blur
+// layer, 6 more runs than a chain holds (gl_batch_split_kinds on); 0 none; 7 none, more of the first capsule's
+// capture (a second capsule of its id) after its icon, drawn in the chain with it. A sheet under the second capsule,
+// large and opaque, drawn in strips (draw_banded) in the chain.
+static int plain_chain_scene(float *sc, double scroll, int dark, int variant) {
+  int n = 0;
+  const double W = 150.0, H = 300.0;
+  for (int i = 0; i < 14; i++) {
+    double y = 6.0 + i * 26.0 - scroll;
+    rect_at(sc + n++ * MB_INST, 6 + (i % 3) * 8, y, 120 - (i % 4) * 10, 20, 0, 0.2 + 0.05 * (i % 5),
+            0.45 + 0.04 * (i % 7), 0.85 - 0.05 * (i % 6), 0, W, H);
+    sc[(n - 1) * MB_INST + 4] = 6.0;
+    rect_at(sc + n++ * MB_INST, 14 + (i % 3) * 8, y + 7, 70, 6, 0, dark ? 0.95 : 0.05, dark ? 0.95 : 0.05,
+            dark ? 0.95 : 0.05, 0, W, H);
+  }
+  double ink = dark ? 0.9 : 0.1;
+  chain_progressive_at(sc + n++ * MB_INST, 0, 50, 1, -20, dark);
+  // the first capsule's shadow, the capsule, its inked icon, a plain mark, one turned
+  float *sh = sc + n++ * MB_INST;
+  rect_at(sh, 10, 36, 52, 30, 2, 0, 0, 0, 0, W, H);
+  sh[4] = 15.0;
+  sh[7] = 4.0;
+  sh[11] = 0.18;
+  sh[12] = 1.0;
+  sh[13] = 2.0;
+  liquid_at(sc + n++ * MB_INST, 10, 34, 52, 30, 15, -21, W, H, dark);
+  float *ic = sc + n++ * MB_INST;
+  rect_at(ic, 28, 42, 14, 14, 0, ink, ink, ink, 0, W, H);
+  ic[4] = 3.0;
+  ic[21] = 36.0;
+  ic[22] = 49.0;
+  ic[23] = -14.0;
+  rect_at(sc + n++ * MB_INST, 46, 46, 8, 6, 0, ink, ink, ink, 0, W, H);
+  float *tu = sc + n++ * MB_INST;
+  rect_at(tu, 58, 40, 10, 10, 0, 0.9, 0.3, 0.2, 0, W, H);
+  tu[32] = 0.8660254f;
+  tu[33] = 0.5f;
+  tu[34] = 63.0f;
+  tu[35] = 45.0f;
+  float *sheet = sc + n++ * MB_INST;
+  rect_at(sheet, 0, 64, 150, 170, 0, dark ? 0.12 : 0.93, dark ? 0.12 : 0.93, dark ? 0.13 : 0.94, 0, W, H);
+  sheet[4] = 10.0;
+  if (variant == 7) liquid_at(sc + n++ * MB_INST, 44, 40, 16, 16, 8, -21, W, H, dark);
+  if (variant == 2) rect_at(sc + n++ * MB_INST, 50, 54, 12, 12, 4, 1, 1, 1, 7, W, H);
+  if (variant == 3) {
+    float *bw = sc + n++ * MB_INST;
+    rect_at(bw, 44, 56, 20, 8, 7, ink, ink, ink, 0, W, H);
+    bw[21] = 54.0;
+    bw[22] = 60.0;
+    bw[23] = -3.0;
+  }
+  if (variant == 4) {
+    float *ln = sc + n++ * MB_INST;
+    rect_at(ln, 40, 50, 24, 16, 8, 1, 1, 1, 0, W, H);
+    ln[4] = 8.0;
+    ln[7] = 2.0;
+    ln[11] = 1.0;
+    ln[12] = 1.0;
+    rect_at(sc + n++ * MB_INST, 44, 54, 12, 8, 0, 0.9, 0.5, 0.1, 0, W, H);
+  }
+  if (variant == 5) {
+    float *bl = sc + n++ * MB_INST;
+    rect_at(bl, 44, 52, 20, 12, 14, 0, 0, 0, 0, W, H);
+    bl[7] = 3.0;
+    rect_at(sc + n++ * MB_INST, 46, 54, 14, 8, 0, 0.9, 0.5, 0.1, 0, W, H);
+    rect_at(sc + n++ * MB_INST, 44, 52, 20, 12, 15, 0, 0, 0, 0, W, H);
+  }
+  if (variant == 6) {
+    for (int i = 0; i < 100; i++) {
+      float *d = sc + n++ * MB_INST;
+      rect_at(d, 40 + (i % 10) * 2.0, 50 + (i / 10) * 1.5, 1.5, 1.2, (i % 2) ? 2 : 0, 0.3, 0.6, 0.9, 0, W, H);
+      d[11] = 0.5;
+    }
+  }
+  liquid_at(sc + n++ * MB_INST, 66, 30, 40, 30, 15, -22, W, H, dark);
+  if (variant == 1) liquid_at(sc + n++ * MB_INST, 22, 40, 28, 18, 9, -26, W, H, dark);
+  // the foot: blur, the jump capsule's shadow, it, its inked arrow, the composer and its text
+  chain_progressive_at(sc + n++ * MB_INST, 236, 64, 0, -23, dark);
+  sh = sc + n++ * MB_INST;
+  rect_at(sh, 55, 216, 40, 30, 2, 0, 0, 0, 0, W, H);
+  sh[4] = 15.0;
+  sh[7] = 3.0;
+  sh[11] = 0.15;
+  sh[12] = 1.0;
+  sh[13] = 2.0;
+  liquid_at(sc + n++ * MB_INST, 55, 214, 40, 30, 15, -24, W, H, dark);
+  ic = sc + n++ * MB_INST;
+  rect_at(ic, 70, 223, 10, 12, 0, ink, ink, ink, 0, W, H);
+  ic[4] = 2.0;
+  ic[21] = 75.0;
+  ic[22] = 229.0;
+  ic[23] = -10.0;
+  liquid_at(sc + n++ * MB_INST, 8, 254, 96, 36, 18, -25, W, H, dark);
+  sc[(n - 1) * MB_INST + 23] = 6.0;
+  liquid_at(sc + n++ * MB_INST, 108, 254, 36, 36, 18, -25, W, H, dark);
+  sc[(n - 1) * MB_INST + 23] = 6.0;
+  rect_at(sc + n++ * MB_INST, 20, 266, 60, 10, 0, 0.55, 0.55, 0.58, 0, W, H);
   return n;
 }
 
@@ -1460,8 +1566,8 @@ int main(void) {
   //     (a capsule over a scroll edge's progressive blur, reaching past its edge; a composer under a capsule over the
   //     foot's blur) captured off target_fb, that glass drawn under them in lv[0]: target_fb resolved once a frame,
   //     every frame (light and dark, scrolled, adaptive state carried frame to frame) the same to the byte as drawn
-  //     with no lookahead at all; bare words between a blur and its capsule keep that capsule out of the chain (still
-  //     the same frames); a part drawn again (cut) never chains, and is as fresh; no feedback loop, no GL error.
+  //     with no lookahead at all; words between a blur and its capsule drawn in the chain too (the same frames); a
+  //     part drawn again (cut) never chains, and is as fresh; no feedback loop, no GL error.
   {
     enum { CH_FRAMES = 4 };
     static float csc[64 * MB_INST];
@@ -1498,12 +1604,11 @@ int main(void) {
           if (pass == 0) ref_resolves = resolves;
           CHECK(same);
           if (pass >= 2) {
-            // (no words: the top capsule and the frosted panel over the top blur, the foot's capsule over the foot's
-            // blur, the composer over that capsule and blur, a capture each a frame, target_fb resolved once; the
-            // words between: the top capsule left out, and the adaptive updates after it kept in order (ad_barrier),
-            // the composer too: the foot's capsule alone)
-            CHECK(lookahead_chained == CH_FRAMES * (words ? 1 : 4));
-            CHECK(words ? resolves < ref_resolves : resolves == CH_FRAMES);
+            // (the top capsule and the frosted panel over the top blur, the words between drawn with it, the foot's
+            // capsule over the foot's blur, the composer over that capsule and blur, a capture each a frame,
+            // target_fb resolved once)
+            CHECK(lookahead_chained == CH_FRAMES * 4);
+            CHECK(resolves == CH_FRAMES);
             printf("gles_render_test: lookahead_chain words=%d dark=%d sticky_discard=%d resolves=%d->%d chained=%d\n",
                    words, dark, pass == 3, ref_resolves, resolves, lookahead_chained);
           } else if (pass == 1) {
@@ -1560,6 +1665,222 @@ int main(void) {
     lookahead_chain_off = 0;
     CHECK(feedback_loops == 0);
     CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // 4f) The lookahead chain with what is not glass (chain_plan's runs): a capsule's shadow, its inked icon, a mark, one
+  //     turned, a jump capsule's shadow and arrow, words on a composer, drawn into lv[0] with the glass between as the
+  //     frame draws them, so the captures that reach them are made off target_fb too: target_fb resolved once a frame,
+  //     every frame (light and dark, scrolled, adaptive state carried on) the same to the byte as with no lookahead,
+  //     on a tiler whose discards outlast a copy too; and each of what keeps a capture out of the chain (a later
+  //     adaptive state the ink can read, an image with no texture yet, bare adaptive words, a lens, a blur layer, more
+  //     runs than a chain holds) leaves it out, the frames still the same.
+  {
+    enum { PC_FRAMES = 3 };
+    static float psc[256 * MB_INST];
+    int chained_whole = 0;
+    for (int variant = 0; variant <= 7; variant++) {
+      // (dark too where the chain is drawn; what keeps a capture out is the same in either)
+      for (int dark = 0; dark < (variant == 0 || variant == 7 ? 2 : 1); dark++) {
+        unsigned char *ref[PC_FRAMES];
+        gl_batch_split_kinds = variant == 6;
+        for (int pass = 0; pass < 3; pass++) {
+          // (0: no lookahead; 1: the chain on; 2: on, on a tiler whose discards outlast a copy)
+          glass_forget();
+          gl_adaptive_reset();
+          lookahead_force_off = pass == 0;
+          lookahead_chain_off = 0;
+          sim_sticky_discard = pass == 2;
+          sim_discarded_n = 0;
+          lookahead_chained = 0;
+          lookahead_chain_runs = 0;
+          lookahead_chain_more = 0;
+          lookahead_chain_bands = 0;
+          int resolves = 0, same = 1;
+          for (int fi = 0; fi < PC_FRAMES; fi++) {
+            int pn = plain_chain_scene(psc, fi * 5.5, dark, variant);
+            reset_counters(test_fb);
+            gl_present(psc, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+            resolves += target_fb_resolves;
+            unsigned char *px = pixels_of_fb(test_fb);
+            if (pass == 0) {
+              ref[fi] = px;
+            } else {
+              same &= memcmp(ref[fi], px, px_bytes) == 0;
+              free(px);
+            }
+          }
+          sim_sticky_discard = 0;
+          sim_discarded_n = 0;
+          CHECK(same);
+          if (pass == 1 && variant == 0) {
+            // (the second capsule's capture and the composer's, their shadows, icons, marks, sheet (in strips) and
+            // words drawn under them in lv[0]: target_fb resolved once a frame)
+            chained_whole = lookahead_chained;
+            CHECK(lookahead_chain_runs >= PC_FRAMES * 4);
+            CHECK(lookahead_chain_bands >= PC_FRAMES);
+            CHECK(resolves == PC_FRAMES);
+          } else if (pass == 1 && variant == 7) {
+            // (the first capsule's id again after its icon: drawn in the chain with its capture)
+            CHECK(lookahead_chained == chained_whole && lookahead_chain_more >= PC_FRAMES);
+            CHECK(resolves == PC_FRAMES);
+          } else if (pass == 1) {
+            // (the second capsule's capture left out)
+            CHECK(lookahead_chained < chained_whole);
+          }
+          if (pass == 1)
+            printf("gles_render_test: plain_chain variant=%d dark=%d chained=%d runs=%d more=%d bands=%d resolves=%d\n",
+                   variant, dark, lookahead_chained, lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands,
+                   resolves);
+        }
+        for (int fi = 0; fi < PC_FRAMES; fi++) free(ref[fi]);
+      }
+    }
+    gl_batch_split_kinds = 0;
+    lookahead_force_off = 0;
+    CHECK(chain_lv0_discards == 0);
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // 4g) Glass none of whose capture shows (a tab bar moved below the window, its capture's margin alone reaching in:
+  //     a capture of the window's foot row blurred for nothing) neither captured nor drawn: no blur, the frame the
+  //     same to the byte as without it; but captured where anything reading its capture shows: adaptive ink in the
+  //     window after it, its merged group's other capsule in the window, its rim reaching in.
+  {
+    static float usc[64 * MB_INST];
+    for (int variant = 0; variant < 4; variant++) {
+      unsigned char *px[2];
+      int blurs[2];
+      for (int with = 0; with < 2; with++) {
+        int un = 0;
+        for (int i = 0; i < 10; i++)
+          rect_at(usc + un++ * MB_INST, 8, 4 + i * 30.0, 130 - (i % 3) * 20, 22, 0, 0.2 + 0.07 * (i % 4), 0.5,
+                  0.85 - 0.06 * (i % 5), 0, 150.0, 300.0);
+        if (with) {
+          // (the tab bar: blur 20, its capture's margin over 60 pt, at y 300 + 12 + `variant` 3's 9 less)
+          float *tb = usc + un++ * MB_INST;
+          liquid_at(tb, 10, variant == 3 ? 303 : 312, 130, 40, 20, -50, 150.0, 300.0, 0);
+          tb[7] = 20.0;
+          if (variant == 2) {
+            tb[23] = 6.0;
+            liquid_at(usc + un++ * MB_INST, 60, 270, 30, 24, 12, -50, 150.0, 300.0, 0);
+            usc[(un - 1) * MB_INST + 23] = 6.0;
+          }
+          if (variant == 1) {
+            float *ic = usc + un++ * MB_INST;
+            rect_at(ic, 70, 280, 10, 10, 0, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+            ic[21] = 75.0;
+            ic[22] = 285.0;
+            ic[23] = -10.0;
+          }
+        } else if (variant == 1) {
+          float *ic = usc + un++ * MB_INST;
+          rect_at(ic, 70, 280, 10, 10, 0, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+          ic[21] = 75.0;
+          ic[22] = 285.0;
+          ic[23] = -10.0;
+        }
+        glass_forget();
+        gl_adaptive_reset();
+        int b0 = blurs_made;
+        gl_present(usc, un, 0.97, 0.97, 0.98);
+        blurs[with] = blurs_made - b0;
+        px[with] = pixels_of_fb(test_fb);
+      }
+      if (variant == 0) {
+        CHECK(blurs[1] == 0);
+        CHECK(memcmp(px[0], px[1], px_bytes) == 0);
+      } else {
+        CHECK(blurs[1] == 1);
+      }
+      printf("gles_render_test: unseen_glass variant=%d blurs=%d\n", variant, blurs[1]);
+      free(px[0]);
+      free(px[1]);
+    }
+  }
+
+  // 4h) A frame told in parts drawn whole straight onto the surface (gl_parts_whole, a tiler's): no canvas pass, no
+  //     copy of it onto the surface, one pass of the surface a frame, its glass shown from the slots as kept (no
+  //     capture made anew outside the parts), every frame the same to the byte as its parts drawn onto the canvas.
+  {
+    static float wsc[256 * MB_INST];
+    int saved_off = offscreen;
+    offscreen = 0;
+    unsigned char *ref[4];
+    for (int whole = 0; whole < 2; whole++) {
+      gl_parts_whole = whole;
+      glass_forget();
+      gl_adaptive_reset();
+      canvas_ok = 0;
+      int canvas_passes = 0, target_passes = 0, blurs = 0, same = 1;
+      for (int fi = 0; fi < 4; fi++) {
+        int wn = plain_chain_scene(wsc, 0.0, 0, 0);
+        // (a caret blinking in the composer's words: the frames after the first told in that part alone)
+        float *caret = wsc + wn++ * MB_INST;
+        rect_at(caret, 82, 266, 2, 10, 0, fi % 2 ? 0.0 : 0.2, 0.4, 1.0, 0, 150.0, 300.0);
+        if (fi > 0) gl_dirty_add(80, 264, 6, 14);
+        chat_stats_begin(test_fb);
+        // (each pass counted as the framebuffer it draws into is bound: the surface's first too)
+        current_draw_fb = (GLuint)-1;
+        int b0 = blurs_made;
+        gl_present(wsc, wn, 0.97, 0.97, 0.98);
+        chat_stats st;
+        chat_stats_end(&st, 1, b0, 0.0);
+        if (fi > 0) {
+          for (int o = 0; o < PO_N; o++) {
+            canvas_passes += st.ops[PC_CANVAS][o];
+            target_passes += st.ops[PC_TARGET][o];
+          }
+          blurs += st.blurs;
+        }
+        unsigned char *px = pixels_of_fb(test_fb);
+        if (!whole) {
+          ref[fi] = px;
+        } else {
+          same &= memcmp(ref[fi], px, px_bytes) == 0;
+          free(px);
+        }
+      }
+      CHECK(same);
+      if (whole) {
+        CHECK(canvas_passes == 0 && target_passes == 3 && canvas_ok == 0);
+      } else {
+        CHECK(canvas_passes >= 3 && canvas_ok == 1);
+      }
+      printf("gles_render_test: parts_whole=%d canvas_passes=%d target_passes=%d blurs=%d\n", whole, canvas_passes,
+             target_passes, blurs);
+    }
+    for (int fi = 0; fi < 4; fi++) free(ref[fi]);
+    // A capsule still settling (its adaptive state new: eased over frames) gone in a frame told in parts: that frame
+    // drawn whole lets go of its state, as a frame told whole does, so nothing is left settling (else the settling
+    // frames, gl_adaptive_step, would come again a frame for ever)
+    {
+      gl_parts_whole = 1;
+      glass_forget();
+      gl_adaptive_reset();
+      canvas_ok = 0;
+      float cap[3 * MB_INST];
+      rect_at(cap, 0, 0, 150, 300, 0, 0.2, 0.3, 0.6, 0, 150.0, 300.0);
+      rect_at(cap + MB_INST, 10, 100, 130, 40, 0, 0.95, 0.9, 0.2, 0, 150.0, 300.0);
+      liquid_at(cap + 2 * MB_INST, 30, 104, 60, 30, 15, -60, 150.0, 300.0, 0);
+      gl_present(cap, 3, 0.97, 0.97, 0.98);
+      // (what is behind it changed: its state eases there over frames)
+      rect_at(cap + MB_INST, 10, 100, 130, 40, 0, 0.1, 0.1, 0.12, 0, 150.0, 300.0);
+      gl_present(cap, 3, 0.97, 0.97, 0.98);
+      int was_settling = gl_adaptive_settling();
+      int active = 0;
+      for (int i = 0; i < MB_ADAPTIVE_MAX; i++) active += ad_slots[i].active;
+      gl_dirty_add(20, 96, 80, 40);
+      gl_present(cap, 2, 0.97, 0.97, 0.98);
+      int left = 0;
+      for (int i = 0; i < MB_ADAPTIVE_MAX; i++) left += ad_slots[i].active;
+      CHECK(was_settling && active == 1);
+      CHECK(left == 0 && !gl_adaptive_settling());
+      printf("gles_render_test: parts_whole settling=%d active=%d -> active=%d settling=%d\n", was_settling, active,
+             left, gl_adaptive_settling());
+    }
+    gl_parts_whole = 0;
+    offscreen = saved_off;
   }
 
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
