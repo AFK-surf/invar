@@ -435,7 +435,14 @@ pub fn liquid_slider_node(
               // (the droplet's jelly, as iOS 27's: stretched as the finger speeds up, squashed past round once it
               // stops, its area kept: DampedDrag::jelly_stretch)
               let travel = dmax(1.0, w() - 2.0 * (if has_label { cur_tw / 2.0 } else { cur_tw / 4.0 }))
-              let js = if no_lens() { 0.0 } else { clamp(dd.jelly_stretch(n, travel), -lg_jelly_max, lg_jelly_max) * vel_scale }
+              let raw_js = if no_lens() { 0.0 } else { clamp(dd.jelly_stretch(n, travel), -lg_jelly_max, lg_jelly_max) * vel_scale }
+              // (a stretch eases off as it grows, as iOS 27's does at a fling; the squash after a stop does not)
+              let js = if raw_js > 0.0 {
+                let e = (2.0 * raw_js / lg_jelly_stretch_soft).exp()
+                lg_jelly_stretch_soft * (e - 1.0) / (e + 1.0)
+              } else {
+                raw_js
+              }
               let vel_sx = js.exp()
               let vel_sy = (-js).exp()
               let base_grow_x = dmin(cur_tw * (58.0 / 38.0 - 1.0), 20.0) * lp

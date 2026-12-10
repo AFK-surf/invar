@@ -18,7 +18,7 @@ fn speed_spring(threshold : Double) -> motion::Spec {
 /// damping ratio 0.5) kicked by every change of the finger's speed, so the droplet stretches as the finger speeds
 /// up, flattens back while it keeps its speed, and squashes past round (narrower, taller) once it stops, then settles.
 fn jelly_spring() -> motion::Spec {
-  motion::spring(ratio=lg_jelly_ratio, stiffness=lg_jelly_omega * lg_jelly_omega, threshold=0.00002)
+  motion::spring(ratio=lg_jelly_ratio, stiffness=lg_jelly_omega * lg_jelly_omega, threshold=0.000001)
 }
 
 let lg_lens_alpha_floor : Double = 0.05
@@ -60,6 +60,7 @@ pub struct DampedDrag {
   jelly_w : motion::NodeWay
   jelly_on : signals::Ref[Bool]
   speed_aim : signals::Ref[Double]
+  jelly_at : signals::Ref[Double]
   jelly_still : signals::Ref[Option[() -> Unit]]
 }
 
@@ -91,6 +92,7 @@ pub fn DampedDrag::new(
     jelly_w: motion::NodeWay::new(0.0),
     jelly_on: ui::ref_new(false),
     speed_aim: ui::ref_new(0.0),
+    jelly_at: ui::ref_new(-1.0),
     jelly_still: ui::ref_new(None),
   }
 }
@@ -163,16 +165,32 @@ pub fn DampedDrag::jelly_stretch(self : DampedDrag, n : view::View, per_unit : D
   self.jelly_w.shown(n) * per_unit
 }
 
+/// How fast the jelly moves at `t` (per second), read at the cause's moment rather than the frame shown, so a kick
+/// carries on from where it truly is.
+fn DampedDrag::jelly_speed_at(self : DampedDrag, t : Double) -> Double {
+  (self.jelly_w.value_at(t + 0.5) - self.jelly_w.value_at(t - 0.5)) * 1000.0
+}
+
 /// Aim the speed at `to` (per unit per second), kicking the jelly by how much the speed changed.
 fn DampedDrag::aim_speed(self : DampedDrag, n : view::View, to : Double) -> Unit {
   if self.jelly_on.v {
-    let kick = lg_jelly_gain * (to.abs() - self.speed_aim.v.abs())
+    // (the jelly is driven by the finger's speed smoothed over `lg_jelly_smooth_ms`, not by each event's: a finger's
+    // samples jitter, and their raw differences would make the droplet shiver; a stop drops it to 0 at once)
+    let now = n.cause_at()
+    let was = self.speed_aim.v
+    let smooth = if to == 0.0 {
+      0.0
+    } else {
+      let dt = if self.jelly_at.v < 0.0 { 1000.0 / 60.0 } else { dmax(0.0, now - self.jelly_at.v) }
+      was + (1.0 - (-dt / lg_jelly_smooth_ms).exp()) * (to.abs() - was)
+    }
+    self.jelly_at.v = now
+    self.speed_aim.v = smooth
+    let kick = lg_jelly_gain * (smooth - was)
     if kick != 0.0 {
-      let (_, jv) = self.jelly_w.motion(n)
-      self.jelly_w.go(n, 0.0, jelly_spring(), velocity=jv + kick)
+      self.jelly_w.go(n, 0.0, jelly_spring(), velocity=self.jelly_speed_at(now) + kick)
     }
   }
-  self.speed_aim.v = to
   self.speed_w.go(n, to, speed_spring(self.threshold))
 }
 
@@ -183,6 +201,7 @@ pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   self.cancel_still()
   self.press_gen.set(self.press_gen.untracked() + 1)
   self.speed_aim.v = 0.0
+  self.jelly_at.v = -1.0
   self.speed_w.go(n, 0.0, speed_spring(self.threshold))
   self.press_w.go(n, 1.0, motion::backdrop_press_spring)
   self.scale_x.go(n, self.held_scale, motion::backdrop_scale_x_spring)
@@ -227,8 +246,7 @@ pub fn DampedDrag::launch_jelly(self : DampedDrag, velocity : Double) -> Unit {
     if self.jelly_on.v {
       // (a launch is a burst of speed: its peak, a critically damped spring's from `velocity`, kicks the jelly)
       let peak = velocity.abs() / (2.718281828459045 * 300.0.sqrt())
-      let (_, jv) = self.jelly_w.motion(n)
-      self.jelly_w.go(n, 0.0, jelly_spring(), velocity=jv + lg_jelly_gain * peak)
+      self.jelly_w.go(n, 0.0, jelly_spring(), velocity=self.jelly_speed_at(n.cause_at()) + lg_jelly_gain * peak)
     }
   }
 }
@@ -267,8 +285,7 @@ pub fn DampedDrag::release(
   let down = fn() -> Unit {
     if self.jelly_on.v {
       // (the droplet going down, its jelly dies down with it: critically damped, well within a motion's budget)
-      let (_, jv) = self.jelly_w.motion(n)
-      self.jelly_w.go(n, 0.0, motion::spring(ratio=1.0, stiffness=900.0, threshold=0.00002), velocity=jv)
+      self.jelly_w.go(n, 0.0, motion::spring(ratio=1.0, stiffness=900.0, threshold=0.00002), velocity=self.jelly_speed_at(n.cause_at()))
     }
     self.press_w.go(n, 0.0, motion::backdrop_press_spring)
     self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring)

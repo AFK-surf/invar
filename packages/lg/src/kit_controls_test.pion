@@ -1251,18 +1251,9 @@ fn slider_rest_shadow_alpha(t : ui::Tester) -> Int {
   a
 }
 
-// The Slider's held bezel-ring shadow strength (alpha byte of its black edge, 0 when none drawn).
+// The Slider's held bezel-ring shadow strength (its alpha byte as drawn, 0 when none).
 fn slider_ring_alpha(t : ui::Tester) -> Int {
-  let mut n = 0
-  let mut a = 0
-  for d in t.drawn() {
-    let (w, c) = d.edge
-    if w == slider_held_ring_width && (c >> 8) == 0L && (c & 0xFFL) > 0L {
-      n += 1
-      a = (c & 0xFFL).to_int()
-    }
-  }
-  debug_assert(n <= 1, "slider must draw at most 1 bezel-ring shadow")
+  let (a, _) = droplet_ring_alpha(t, slider_droplet_ring)
   a
 }
 
@@ -1314,35 +1305,45 @@ fn slider_held_rings(t : ui::Tester) -> Int {
   droplet_rings(t, slider_droplet_ring)
 }
 
-// How many bezel-ring shadows of `ring` are drawn (a clear node edged in black at its width).
-fn droplet_rings(t : ui::Tester, ring : DropletRing) -> Int {
-  let mut n = 0
-  for d in t.drawn() {
-    let (w, c) = d.edge
-    if w == ring.width && (c >> 8) == 0L && (c & 0xFFL) > 0L {
-      n += 1
-    }
-  }
-  n
-}
-
-// The strongest bezel-ring shadow of `ring` drawn (alpha byte, 0 when none), and whether the blur layers at its blur
-// are open exactly as many as its rings are drawn (no blur over nothing).
-fn droplet_ring_alpha(t : ui::Tester, ring : DropletRing) -> (Int, Bool) {
+// The cuts of `ring`'s shadows that show (3 per ring, or 1 for a ring cut at its middle) (clear nodes edged in plain black at its width, faded by their holder) and
+// how strong they show (alpha byte), and how many blur layers at its blur are open.
+fn droplet_ring_cuts(t : ui::Tester, ring : DropletRing) -> (Int, Int, Int) {
+  let mut cuts = 0
   let mut a = 0
-  let mut rings = 0
   let mut blurs = 0
   for d in t.drawn() {
-    let (w, c) = d.edge
-    if w == ring.width && (c >> 8) == 0L && (c & 0xFFL) > 0L {
-      a = dmax(a.to_double(), (c & 0xFFL).to_int().to_double()).to_int()
-      rings += 1
+    if d.edge == (ring.width, black) && d.alpha > 0.0 {
+      cuts += 1
+      a = dmax(a.to_double(), (d.alpha * 255.0).round()).to_int()
     }
     if d.blur == ring.blur {
       blurs += 1
     }
   }
-  (a, rings == blurs)
+  (cuts, a, blurs)
+}
+
+// How many bezel-ring shadows of `ring` show.
+fn droplet_rings(t : ui::Tester, ring : DropletRing) -> Int {
+  let (cuts, _, _) = droplet_ring_cuts(t, ring)
+  let per = ring_cuts_each(ring)
+  debug_assert(cuts % per == 0, "each ring shadow shows its \{per} cuts (\{cuts} cuts)")
+  cuts / per
+}
+
+fn ring_cuts_each(ring : DropletRing) -> Int {
+  if ring.cut > 0.0 {
+    3
+  } else {
+    1
+  }
+}
+
+// The strongest bezel-ring shadow of `ring` shown (alpha byte, 0 when none), and whether its blur layers are open
+// exactly while its cuts show (no blur over nothing).
+fn droplet_ring_alpha(t : ui::Tester, ring : DropletRing) -> (Int, Bool) {
+  let (cuts, a, blurs) = droplet_ring_cuts(t, ring)
+  (a, cuts == ring_cuts_each(ring) * blurs)
 }
 
 test "lg_toggle_and_segmented_held_droplets_cast_their_bezel_ring_shadow_like_ios" {
@@ -1566,6 +1567,62 @@ test "lg_slider_droplet_jelly_stretches_while_speeding_squashes_after_stopping_a
   let gr = t.drawn_glass()
   debug_assert(max_right <= gr[0].0 + gr[0].2 + 0.5, "the rebound at the track's end stays within the resting droplet (\{max_right} vs \{gr[0].0 + gr[0].2})")
   t.release(x, cy)
+  t.run_for(springs_out)
+  t.assert_idle()
+  t.dispose()
+}
+
+test "lg_slider_droplet_jelly_stays_smooth_under_a_jittery_finger" {
+  ui::set_glass_solid(None)
+  let v = signals::signal(85.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(273.0)
+      liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" })
+    })
+  })
+  t.run_for(springs_out)
+  let sr = require_drawn(t, "S", view::Role::Slider)
+  let cy = sr.y + sr.h / 2.0
+  let x0 = sr.x + 19.0 + (sr.w - 38.0) * 0.85
+  t.press_at(x0, cy)
+  t.run_for(800.0)
+  // ~300pt/s to the left for 0.5s, each sample off by up to ±0.5pt, then held still.
+  let ws : Array[Double] = []
+  let hs : Array[Double] = []
+  let mut i = 0
+  while i < 30 + 50 {
+    if i < 30 {
+      let jitter = ((i * 7919) % 11 - 5).to_double() / 10.0
+      t.move_to(x0 - 5.0 * (i + 1).to_double() + jitter, cy)
+    }
+    t.run_for(a_frame)
+    let g = t.drawn_glass()
+    ws.push(g[0].2)
+    hs.push(g[0].3)
+    i += 1
+  }
+  // Its width and height swing smoothly: stretch, ease back, squash past round, settle (a few turns at most), never
+  // a frame-to-frame sawtooth.
+  let turns = fn(xs : Array[Double]) -> Int {
+    let mut n = 0
+    let mut last = 0.0
+    let mut k = 1
+    while k < xs.length() {
+      let d = xs[k] - xs[k - 1]
+      if d.abs() > 0.05 {
+        if last != 0.0 && (d > 0.0) != (last > 0.0) {
+          n += 1
+        }
+        last = d
+      }
+      k += 1
+    }
+    n
+  }
+  debug_assert(turns(ws) <= 4, "droplet width must not shiver under a jittery finger (\{turns(ws)} turns)")
+  debug_assert(turns(hs) <= 4, "droplet height must not shiver under a jittery finger (\{turns(hs)} turns)")
+  t.release(x0 - 150.0, cy)
   t.run_for(springs_out)
   t.assert_idle()
   t.dispose()

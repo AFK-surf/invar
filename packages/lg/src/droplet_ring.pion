@@ -14,6 +14,9 @@ pub struct DropletRing {
   /// Its black's strength over light and over dark ground.
   alpha : Double
   alpha_dark : Double
+  /// How far below the droplet's middle (a share of its tallest height) the ring starts to show under it; beside its
+  /// ends it shows from the middle down, outside it. 0: from the middle, all across.
+  cut : Double
 }
 
 pub let slider_droplet_ring : DropletRing = DropletRing::{
@@ -23,6 +26,7 @@ pub let slider_droplet_ring : DropletRing = DropletRing::{
   spread: slider_held_ring_spread,
   alpha: slider_held_ring_alpha,
   alpha_dark: slider_held_ring_alpha_dark,
+  cut: slider_held_ring_cut,
 }
 
 pub let toggle_droplet_ring : DropletRing = DropletRing::{
@@ -32,6 +36,7 @@ pub let toggle_droplet_ring : DropletRing = DropletRing::{
   spread: toggle_held_ring_spread,
   alpha: toggle_held_ring_alpha,
   alpha_dark: toggle_held_ring_alpha_dark,
+  cut: toggle_held_ring_cut,
 }
 
 pub let seg_droplet_ring : DropletRing = DropletRing::{
@@ -41,6 +46,7 @@ pub let seg_droplet_ring : DropletRing = DropletRing::{
   spread: seg_held_ring_spread,
   alpha: seg_held_ring_alpha,
   alpha_dark: seg_held_ring_alpha_dark,
+  cut: seg_held_ring_cut,
 }
 
 /// The ring's edge (width, colour) at `press` (`0.0..1.0`): it fades in on the curve the solid thumb fades out on.
@@ -57,10 +63,11 @@ fn lg_droplet_ring_edge(ring : DropletRing, press : Double, dark : Bool) -> (Dou
 
 /// Mount `ring` in `parent`, under the droplet glass mounted after it there: `shape` is the droplet's outline as its
 /// glass node draws it (a `box_w` × `box_h` box at `parent`'s origin, moved and grown by it), `press` how far it is
-/// held. The ring is cut off above the droplet's middle, so the glass never looks through its middle at its own
-/// shadow, and blurred after it is cut, so the cut fades out rather than showing through the glass as a line; its box
-/// rides with the droplet, so the blur layer covers the ring alone. `max_w`/`max_h`: the widest and tallest the
-/// droplet grows (the cut's room).
+/// held. The ring is drawn only where the glass does not look through it at its own shadow: under the droplet's lower
+/// part (from `ring.cut` of its tallest height below its middle) and beside its ends below its middle,
+/// outside it. It is blurred after it is cut, so the cuts fade rather than show, and faded as a whole by its holder.
+/// Its box rides with the droplet, so the blur layer covers the ring alone. `max_w`/`max_h`: the widest and tallest
+/// the droplet grows (the cuts' room).
 fn lg_droplet_ring_node(
   parent : view::View,
   ring : DropletRing,
@@ -75,6 +82,8 @@ fn lg_droplet_ring_node(
   let reach = ring.dy + ring.spread.abs() + 4.0 * ring.blur
   let room_w = fn() { max_w() + 2.0 * reach }
   let room_h = fn() { max_h() / 2.0 + reach }
+  // (how far below the droplet's middle the ring starts to show under it)
+  let cut = fn() { max_h() * ring.cut }
   parent.show(
     mounted,
     fn(holder : view::View) -> Unit {
@@ -83,39 +92,61 @@ fn lg_droplet_ring_node(
       .points(view::Live::Is(false))
       .width(view::Live::By(fn() { Some(room_w()) }))
       .height(view::Live::By(fn() { Some(room_h()) }))
+      // (its top at the droplet's middle, its middle under the droplet's)
       .offset(view::Live::By(fn() {
         let s = shape(holder)
-        (s.dx + (box_w + s.dw) / 2.0 - max_w() / 2.0 - reach, s.dy + (box_h() + s.dh) / 2.0)
+        (s.dx + (box_w + s.dw) / 2.0 - room_w() / 2.0, s.dy + (box_h() + s.dh) / 2.0)
+      }))
+      // (its strength as a whole, its cuts drawn in plain black: one reader of how far it is held, not one each)
+      .alpha(view::Live::By(fn() {
+        let (_, c) = lg_droplet_ring_edge(ring, press(holder), is_dark_in(holder))
+        (c & 0xFFL).to_double() / 255.0
       }))
       // No blur layer while the ring is not drawn: an offscreen blur pass over nothing is pure cost.
       .blur(view::Live::By(fn() { if lg_droplet_ring_edge(ring, press(holder), is_dark_in(holder)).0 > 0.0 { ring.blur } else { 0.0 } }))
-      holder.box(fn(clip : view::View) -> Unit {
-        clip
-        .over(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .clips(view::Live::Is(true))
-        .width(view::Live::By(fn() { Some(room_w()) }))
-        .height(view::Live::By(fn() { Some(room_h()) }))
-        clip.box(fn(rs : view::View) -> Unit {
-          rs
+      // One cut of the ring: a clip `tall` high whose top-left sits at `at(shape)` in the holder, holding the ring
+      // where the droplet is (its node at the holder's middle, its outline moved back by where the clip went).
+      let part = fn(at : (view::GroundShape) -> (Double, Double), tall : () -> Double) -> Unit {
+        holder.box(fn(clip : view::View) -> Unit {
+          clip
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
-          .width(view::Live::Is(Some(box_w)))
-          .height(view::Live::By(fn() { Some(box_h()) }))
-          .offset(view::Live::By(fn() {
-            let s = shape(rs)
-            (max_w() / 2.0 + reach - (box_w + s.dw) / 2.0, -(box_h() + s.dh) / 2.0)
-          }))
-          .ground(view::Live::Is(clear))
-          .edge(view::Live::By(fn() { lg_droplet_ring_edge(ring, press(rs), is_dark_in(rs)) }))
-          .ground_drawn(view::Live::By(fn() {
-            let s = shape(rs)
-            let sp = ring.spread
-            let r = (box_h() + s.dh) / 2.0 + sp
-            view::GroundShape::{ dx: -sp, dy: ring.dy - sp, dw: s.dw + 2.0 * sp, dh: s.dh + 2.0 * sp, corners: Some((r, r, r, r)) }
-          }))
+          .clips(view::Live::Is(true))
+          .width(view::Live::By(fn() { Some(room_w()) }))
+          .height(view::Live::By(fn() { Some(tall()) }))
+          .offset(view::Live::By(fn() { at(shape(clip)) }))
+          clip.box(fn(rs : view::View) -> Unit {
+            rs
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .width(view::Live::Is(Some(box_w)))
+            .height(view::Live::By(fn() { Some(box_h()) }))
+            .offset(view::Live::By(fn() { (room_w() / 2.0 - box_w / 2.0, -box_h() / 2.0) }))
+            .ground(view::Live::Is(clear))
+            .edge(view::Live::Is((ring.width, black)))
+            .ground_drawn(view::Live::By(fn() {
+              let s = shape(rs)
+              let (cx, cy) = at(s)
+              let sp = ring.spread
+              let r = (box_h() + s.dh) / 2.0 + sp
+              view::GroundShape::{
+                dx: -s.dw / 2.0 - sp - cx,
+                dy: -s.dh / 2.0 + ring.dy - sp - cy,
+                dw: s.dw + 2.0 * sp,
+                dh: s.dh + 2.0 * sp,
+                corners: Some((r, r, r, r)),
+              }
+            }))
+          })
         })
-      })
+      }
+      // (under its lower quarter; beside its left end and its right end, below its middle, outside it)
+      let half = fn(s : view::GroundShape) -> Double { (box_w + s.dw) / 2.0 }
+      part(fn(_s) { (0.0, cut()) }, fn() { room_h() - cut() })
+      if ring.cut > 0.0 {
+        part(fn(s) { (-room_w() / 2.0 - half(s), 0.0) }, cut)
+        part(fn(s) { (room_w() / 2.0 + half(s), 0.0) }, cut)
+      }
     },
     at_once=true,
   )

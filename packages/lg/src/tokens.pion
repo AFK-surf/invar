@@ -257,32 +257,42 @@ pub let slider_held_ring_width : Double = 6.5
 pub let slider_held_ring_blur : Double = 2.5
 pub let slider_held_ring_dy : Double = 8.1
 pub let slider_held_ring_spread : Double = 0.8
-pub let slider_held_ring_alpha : Double = 0.093
+pub let slider_held_ring_alpha : Double = 0.096
 pub let slider_held_ring_alpha_dark : Double = 0.217
+/// Slider: its ring shows from the droplet's middle (no track under its ends to look through at it).
+pub let slider_held_ring_cut : Double = 0.0
 /// Held Toggle droplet bezel-ring shadow, fitted to iOS 27 UISwitch (same model as the Slider's).
 pub let toggle_held_ring_width : Double = 6.3
 pub let toggle_held_ring_blur : Double = 2.5
-pub let toggle_held_ring_dy : Double = 7.8
+pub let toggle_held_ring_dy : Double = 7.4
 pub let toggle_held_ring_spread : Double = 0.6
-pub let toggle_held_ring_alpha : Double = 0.093
+pub let toggle_held_ring_alpha : Double = 0.105
 pub let toggle_held_ring_alpha_dark : Double = 0.235
+/// Switch: its ring shows under its lower part only, beside its ends outside it (the green track under its ends would
+/// show the ring through the glass as a smudge).
+pub let toggle_held_ring_cut : Double = 0.125
 /// Held Segmented lens bezel-ring shadow, fitted to iOS 27 UISegmentedControl (a narrower, softer ring, faint on dark).
 pub let seg_held_ring_width : Double = 3.6
 pub let seg_held_ring_blur : Double = 3.0
-pub let seg_held_ring_dy : Double = 7.9
+pub let seg_held_ring_dy : Double = 7.5
 pub let seg_held_ring_spread : Double = -0.5
 pub let seg_held_ring_alpha : Double = 0.108
 pub let seg_held_ring_alpha_dark : Double = 0.096
+pub let seg_held_ring_cut : Double = 0.125
 pub let slider_thumb_held_scale : Double = 38.0 / 24.0
 /// Held droplet jelly (DampedDrag::use_jelly), fitted to iOS 27 UISlider drags at 90-700pt/s: stretch per pt/s of
 /// speed change, the oscillator's omega (1/s) and damping ratio, and the most it stretches or squashes (log scale).
-pub let lg_jelly_per_pt_s : Double = 0.00004
+pub let lg_jelly_per_pt_s : Double = 0.0000675
 pub let lg_jelly_omega : Double = 10.0
 pub let lg_jelly_ratio : Double = 0.5
 pub let lg_jelly_gain : Double = lg_jelly_per_pt_s * lg_jelly_omega * lg_jelly_omega
 pub let lg_jelly_max : Double = 0.25
+/// How far a stretch goes before it eases off (log scale; tanh knee).
+pub let lg_jelly_stretch_soft : Double = 0.2
 /// How long a held finger may not move before the jelly takes it as stopped (ms).
 pub let lg_jelly_still_ms : Double = 50.0
+/// The time constant the finger's speed is smoothed over before it drives the jelly (ms).
+pub let lg_jelly_smooth_ms : Double = 130.0
 
 /// LiquidBottomTabs: 60 high on phone, 4 in, its lens 52 high (30 - 4 = 26 concentric).
 pub let tabs_h : Double = 60.0
