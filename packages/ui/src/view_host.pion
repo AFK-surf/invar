@@ -2550,6 +2550,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
     // before anything round it is closed)
     while riding_now() is Some(r) && !tree.holds_in_order(r.id, cid) {
+      // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
+      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in)
+      if (rare_open.v & rm_nested_effects) != 0 {
+        close_nested_effects(fn(sid) { tree.holds_in_order(r.id, sid) })
+      }
       while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
         clipping_out.truncate(clipping_out.length() - 1)
         pop_clip_out()
@@ -3789,6 +3794,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
   while riding_now() is Some(r) {
+    if (rare_open.v & rm_nested_effects) != 0 {
+      close_nested_effects(fn(sid) { tree.holds_in_order(r.id, sid) })
+    }
     while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
       clipping_out.truncate(clipping_out.length() - 1)
       pop_clip_out()
