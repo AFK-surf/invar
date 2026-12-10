@@ -135,6 +135,9 @@ typedef struct WinSlot {
   uint16_t cur_down_vk;
   int cur_down_active;
   double caret[4];
+  // how tall the system caret this window made is now, in pixels (0: it has none): ime_place makes it again as tall
+  // as the caret's line where that changed
+  int caret_px;
   int marked_len;
   WCHAR high_surrogate;
   // the kind of field it is (mb_host_ime_action: @hostapi.ime_action_*), and whether the system's input method is
@@ -867,6 +870,12 @@ static void ime_place(void) {
   if (!mb_win_ime_can_place(ws->ime_active, ws->h, GetFocus())) return;
   int x = (int)lround(ws->caret[0] * ws->scale), y = (int)lround(ws->caret[1] * ws->scale);
   int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale);
+  // The system caret as tall as the caret's line is now (CreateCaret takes the place of the one the thread has): it
+  // was only ever as tall as the line of the field that first took the input method, and an input method that places
+  // its candidates by the caret's rectangle before the composition's first update (Microsoft Pinyin) put them over
+  // the words of a field with a taller line.
+  int ch = mb_win_ime_caret_px(y, b);
+  if (ch != ws->caret_px && CreateCaret(ws->h, NULL, 1, ch)) ws->caret_px = ch;
   SetCaretPos(x, y);  // some input methods follow the system caret
   HIMC imc = ImmGetContext(ws->h);
   if (!imc) return;
@@ -875,6 +884,24 @@ static void ime_place(void) {
   CANDIDATEFORM cand = {0, CFS_EXCLUDE, {x, b}, {x, y, x + 1, b}};
   ImmSetCandidateWindow(imc, &cand);
   ImmReleaseContext(ws->h, imc);
+}
+
+// Where the caret's line is on the screen and how tall it is, as an input method asks (WM_IME_REQUEST's
+// IMR_QUERYCHARPOSITION: Microsoft's input methods place their candidates by this where it is answered, through
+// TSF's bridge to IMM32): the rectangle ime_place gives the system caret and the forms, in screen pixels.
+static int ime_char_position(HWND h, IMECHARPOSITION *cp) {
+  if (!cp || cp->dwSize < sizeof(IMECHARPOSITION)) return 0;
+  if (!mb_win_ime_can_place(ws->ime_active, ws->h, GetFocus())) return 0;
+  POINT p = {(LONG)lround(ws->caret[0] * ws->scale), (LONG)lround(ws->caret[1] * ws->scale)};
+  int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale);
+  RECT doc;
+  if (!GetClientRect(h, &doc)) return 0;
+  cp->cLineHeight = (UINT)mb_win_ime_caret_px((int)p.y, b);
+  ClientToScreen(h, &p);
+  MapWindowPoints(h, NULL, (POINT *)&doc, 2);
+  cp->pt = p;
+  cp->rcDocument = doc;
+  return 1;
 }
 
 static void ime_compose(const WCHAR *s, int n, int cursor) {
@@ -2183,10 +2210,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (render_ready) mb_cb.key(0, mods_now());
       catch_keys_focus(1);
       ime_sync();
-      if (ws->ime_active) {
-        CreateCaret(h, NULL, 1, (int)lround(ws->caret[3] * ws->scale));
-        ime_place();
-      }
+      ws->caret_px = 0;  // (whatever caret the thread had was another window's: ime_place makes this one's)
+      if (ws->ime_active) ime_place();
       return 0;
     case WM_KILLFOCUS:
       // (the pointer it held let go of, seen again)
@@ -2198,10 +2223,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         win_held_release_all();
         mb_cb.key(0, 0);
       }
-      catch_keys_focus(0); DestroyCaret(); return 0;
+      catch_keys_focus(0); DestroyCaret(); ws->caret_px = 0; return 0;
     case WM_IME_SETCONTEXT:
       // we draw the composition ourselves; the system draws the candidates
       lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
+      break;
+    case WM_IME_REQUEST:
+      if (wp == IMR_QUERYCHARPOSITION && ime_char_position(h, (IMECHARPOSITION *)lp)) return 1;
       break;
     case WM_IME_STARTCOMPOSITION: ime_place(); return 0;
     case WM_IME_COMPOSITION: ime_composition(lp); return 0;
@@ -3947,10 +3975,10 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
   ws->caret[2] = w;
   ws->caret[3] = h;
   HWND focused = GetFocus();
-  if (mb_win_ime_should_create_caret(ws->ime_active, was, ws->h, focused)) {
-    CreateCaret(ws->h, NULL, 1, (int)lround(h * ws->scale));
-  } else if (mb_win_ime_should_destroy_caret(ws->ime_active, was, ws->h, focused)) {
+  // (the caret made, and made again as tall as the line is now, where it is placed: ime_place)
+  if (mb_win_ime_should_destroy_caret(ws->ime_active, was, ws->h, focused)) {
     DestroyCaret();
+    ws->caret_px = 0;
   }
   // (the input method given or taken by the field's kind too: mb_host_ime_action, said just before this)
   ime_sync();
