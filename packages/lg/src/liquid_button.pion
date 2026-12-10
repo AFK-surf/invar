@@ -32,6 +32,13 @@ fn stretched(w : Double, h : Double, dx : Double, dy : Double, sx : Double, sy :
   view::GroundShape::{ dx: dx - dw / 2.0, dy: dy - dh / 2.0, dw, dh, corners: Some((r, r, r, r)) }
 }
 
+/// Liquid Glass capsule button, or a solid Content Layer control when flat (`flat=true`, or inside a content
+/// surface). Flat only:
+/// - `ghost`: no fill or edge at rest, a row wash on hover / press (glass bars, toolbars).
+/// - `secondary`: the secondary action beside a prominent one (a desktop push button): an opaque raised paper fill
+///   (`card` in light, `card_secondary` in dark: one step above a card either way) and a `0.5pt` `separator_strong`
+///   border, the hover / press washes over it (ignored with `prominent`, `ghost` or a `tint`).
+/// - `radius`: a rounded rectangle of this corner (at most `height / 2`) instead of the capsule.
 pub fn liquid_button_node(
   parent : view::View,
   label : () -> String,
@@ -51,6 +58,8 @@ pub fn liquid_button_node(
   active~ : () -> Bool = fn() { false },
   ghost~ : Bool = false,
   neutral_active~ : Bool = false,
+  secondary~ : Bool = false,
+  radius? : Double,
   loc~ : String = "",
 ) -> view::View {
   let is_flat = is_flat_in(parent, flat)
@@ -58,6 +67,7 @@ pub fn liquid_button_node(
     Some(h) => h
     None => if is_flat { button_h } else { 36.0 }
   }
+  let is_secondary = is_flat && secondary && !prominent && !ghost && tint == clear
   let eff_px = match px {
     Some(v) => v
     None => pad_x
@@ -71,7 +81,10 @@ pub fn liquid_button_node(
     }
     hl.attach(b)
     let press_way = motion::NodeWay::new(0.0)
-    let r = height / 2.0
+    let r = match radius {
+      Some(v) if is_flat => clamp(v, 0.0, height / 2.0)
+      _ => height / 2.0
+    }
     let label_sz = if height <= 32.0 { 13.0 } else if height <= 36.0 { 15.0 } else { 16.0 }
     let is_neutral_active = fn() -> Bool { neutral_active && !prominent && tint == clear && active() }
     let neutral_active_bg = fn(d : Bool) -> Int64 { if d { 0xFFFFFF22L } else { 0x00000016L } }
@@ -189,6 +202,9 @@ pub fn liquid_button_node(
               neutral_active_bg(d)
             } else if surface != clear {
               surface
+            } else if is_secondary {
+              let s = surface_in(pill)
+              if d { s.card_secondary } else { s.card }
             } else {
               ctrl_flat_fill(d)
             }
@@ -200,6 +216,8 @@ pub fn liquid_button_node(
           let d = is_dark_in(pill)
           if prominent || eff_tint(d) != clear {
             (0.0, clear)
+          } else if is_secondary {
+            (hairline_w, surface_in(pill).separator_strong)
           } else {
             ctrl_flat_edge(d)
           }

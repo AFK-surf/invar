@@ -26,6 +26,11 @@ import "view"
 ///   Zero solid top-bar backdrop and zero full-width hairline divider either way.
 /// - Floating transparent navigation overlay (`leading`, optional center `title`/`subtitle`, `trailing`)
 ///   and optional floating `bottom` slot (e.g. `composer_bar_node` or `liquid_bottom_tabs_node`).
+/// - `scrollable=false` swaps the scroll viewport for a non-scrolling full-height bounded container (same top/bottom
+///   insets, `.fill()` throughout) so `body` can lay out its own independent scrollers (e.g. a master/detail
+///   workbench whose columns are each a `.fill()` `ui::scroll_box`) at exactly the height left under the bars, with no
+///   outer scroll and no `window_h - magic` height. `scroll` and `large_title`'s collapsing are then unused: the
+///   bar title stays shown.
 pub fn page_shell_node(
   parent : view::View,
   body : (view::View) -> Unit,
@@ -48,8 +53,11 @@ pub fn page_shell_node(
   safe_bottom~ : Double = 0.0,
   large_title~ : Bool = false,
   moves_window~ : Bool = false,
+  scrollable~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
+  // Nothing scrolls without the scroll viewport, so a large title has nothing to collapse on: the bar title shows.
+  let large_title = large_title && scrollable
   let has_leading = match leading {
     Some(_) => true
     None => false
@@ -103,39 +111,50 @@ pub fn page_shell_node(
     .clips(view::Live::Is(true))
     .ground(view::Live::By(canvas_bg))
 
-    // Layer 1: Full-height (100%) scroll viewport so content glides beneath floating glass chrome.
-    let _ = ui::scroll_box(
-      shell,
-      fn(content : view::View) -> Unit {
-        content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
-        // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
-        let _ = content.box(fn(inner : view::View) -> Unit {
-          inner
-          .width_share(view::Live::Is(1.0))
-          .lends(surface_context_lent, SurfaceContext::Content)
-          if large_title {
-            inner.show(
-              fn() { title() != "" },
-              fn(lt_wrap : view::View) -> Unit {
-                lt_wrap
-                .padding(view::Live::Is((18.0, 0.0, 18.0, 2.0)))
-                .alpha(view::Live::By(fn() { 1.0 - collapse_p() }))
-                let _ = lt_wrap.box(fn(lt_txt : view::View) -> Unit {
-                  let _ = lt_txt
-                  .words(view::Live::By(title), look=words_at(34.0, weight=700, lines=1))
-                  .ink(view::Live::By(fn() { surface_in(lt_txt).ink }))
-                })
-              },
-              at_once=true,
-            )
-          }
+    // Layer 1: Full-height (100%) scroll viewport so content glides beneath floating glass chrome; with
+    // `scrollable=false`, a full-height bounded box whose inner `.fill()` box hands `body` the exact height left.
+    if scrollable {
+      let _ = ui::scroll_box(
+        shell,
+        fn(content : view::View) -> Unit {
+          content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+          // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
+          let _ = content.box(fn(inner : view::View) -> Unit {
+            inner
+            .width_share(view::Live::Is(1.0))
+            .lends(surface_context_lent, SurfaceContext::Content)
+            if large_title {
+              inner.show(
+                fn() { title() != "" },
+                fn(lt_wrap : view::View) -> Unit {
+                  lt_wrap
+                  .padding(view::Live::Is((18.0, 0.0, 18.0, 2.0)))
+                  .alpha(view::Live::By(fn() { 1.0 - collapse_p() }))
+                  let _ = lt_wrap.box(fn(lt_txt : view::View) -> Unit {
+                    let _ = lt_txt
+                    .words(view::Live::By(title), look=words_at(34.0, weight=700, lines=1))
+                    .ink(view::Live::By(fn() { surface_in(lt_txt).ink }))
+                  })
+                },
+                at_once=true,
+              )
+            }
+            body(inner)
+          })
+        },
+        scroll=eff_scroll,
+        fill=true,
+        loc=loc,
+      )
+    } else {
+      shell.box(loc=loc, fn(content : view::View) -> Unit {
+        content.fill().padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+        content.box(fn(inner : view::View) -> Unit {
+          inner.fill().lends(surface_context_lent, SurfaceContext::Content)
           body(inner)
         })
-      },
-      scroll=eff_scroll,
-      fill=true,
-      loc=loc,
-    )
+      })
+    }
 
     // Layer 2: Soft progressive scroll-edge blur veils (`UIScrollEdgeEffect.soft`), zero hard hairlines.
     // No bare text over content, no blur: glass-island-only bars let content refract through them crisply.

@@ -1770,3 +1770,142 @@ test "lg_slider_jelly_stops_with_the_droplet_and_is_never_kicked_once_it_is_gone
   t.assert_idle()
   t.dispose()
 }
+
+fn kit_ground_of(t : ui::Tester, id : view::NodeId) -> Int64 {
+  for d in t.drawn() {
+    if d.id == id {
+      return d.ground
+    }
+  }
+  debug_assert(false, "expected the drawn node again")
+  clear
+}
+
+fn kit_words_ink(t : ui::Tester, words : String) -> Int64 {
+  for d in t.drawn() {
+    if d.words == words {
+      return d.ink
+    }
+  }
+  debug_assert(false, "expected drawn words \{words}")
+  clear
+}
+
+test "lg_flat_secondary_button_with_radius_in_a_card_light_and_dark" {
+  ui::set_glass_solid(None)
+  let modes = [false, true]
+  for dark in modes {
+    let tag = if dark { "dark" } else { "light" }
+    let clicks = ui::ref_new(0)
+    let off = signals::signal(false)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        surface_card_node(
+          p,
+          fn(c : view::View) -> Unit {
+            c.box(fn(r : view::View) -> Unit {
+              r.row(true).gap(12.0).lines_up(Some(view::Along::Middle))
+              Button(
+                r,
+                label="Cancel",
+                on_press=fn() -> Unit { clicks.v = clicks.v + 1 },
+                flat=true,
+                secondary=true,
+                radius=7.0,
+                height=28.0,
+                disabled_by=fn() { off.get() },
+              )
+              |> ignore
+              Button(r, label="Save", flat=true, prominent=true, radius=7.0, height=28.0) |> ignore
+              Button(r, label="More", flat=true, height=28.0) |> ignore
+            })
+            |> ignore
+          },
+          radius=12.0,
+          pad=14.0,
+          pad_y=16.0,
+        )
+        |> ignore
+      },
+      dark=dark,
+    )
+    t.run_shown(springs_out)
+    let s = surface_for(dark)
+    let btn = require_drawn(t, "Cancel", view::Role::Button)
+    let pill = require_button_pill(t, btn)
+    debug_assert((btn.h - 36.0).abs() < 0.01, "\{tag}: a 28pt button keeps a 36pt hit height, got \{btn.h}")
+    debug_assert((pill.h - 28.0).abs() < 0.01, "\{tag}: the pill must be 28pt tall, got \{pill.h}")
+    debug_assert((pill.radius - 7.0).abs() < 0.01, "\{tag}: radius=7 must give a 7pt rounded rectangle, got \{pill.radius}")
+    let rest = pill.ground
+    let raised = if dark { s.card_secondary } else { s.card }
+    debug_assert(rest == raised, "\{tag}: secondary rests on the raised paper fill")
+    debug_assert((pill.edge.0 - hairline_w).abs() < 0.001 && pill.edge.1 == s.separator_strong, "\{tag}: secondary draws a 0.5pt separator_strong border")
+    let ink = kit_words_ink(t, "Cancel")
+    let cr = ui::contrast_ratio(ink, over(s.card, rest))
+    debug_assert(cr >= 4.5, "\{tag}: secondary label contrast must reach 4.5:1, got \{cr}")
+    // The other flat buttons keep their own looks: the prominent one takes the radius too, the plain one stays a capsule.
+    let save_pill = require_button_pill(t, require_drawn(t, "Save", view::Role::Button))
+    debug_assert((save_pill.radius - 7.0).abs() < 0.01, "\{tag}: a prominent flat button takes radius too")
+    debug_assert(save_pill.ground != rest, "\{tag}: prominent is not drawn as secondary")
+    let more_pill = require_button_pill(t, require_drawn(t, "More", view::Role::Button))
+    debug_assert((more_pill.radius - 14.0).abs() < 0.01, "\{tag}: without radius a flat button stays a capsule, got \{more_pill.radius}")
+    debug_assert(more_pill.ground != rest, "\{tag}: the plain flat button keeps its own fill, not secondary's")
+    assert_apple_ui(t, label="flat_secondary_button_rest_\{tag}")
+
+    // Hover and press each wash over the rest fill, the label still reading at 4.5:1.
+    let cx = btn.x + btn.w / 2.0
+    let cy = btn.y + btn.h / 2.0
+    t.move_to(cx, cy)
+    t.run_shown(springs_out)
+    let hover = kit_ground_of(t, pill.id)
+    debug_assert(hover != rest, "\{tag}: hover must show on the secondary fill")
+    debug_assert(ui::contrast_ratio(ink, over(s.card, hover)) >= 4.5, "\{tag}: hovered label contrast must reach 4.5:1")
+    t.press_at(cx, cy)
+    t.run_for(200.0)
+    // (the pressed pill springs down to 0.97: found again by its id, not its laid-out box)
+    let pressed = kit_ground_of(t, pill.id)
+    debug_assert(pressed != rest && pressed != hover, "\{tag}: press must show over the hover")
+    debug_assert(ui::contrast_ratio(ink, over(s.card, pressed)) >= 4.5, "\{tag}: pressed label contrast must reach 4.5:1")
+    t.touch(2, cx, cy)
+    t.run_shown(springs_out)
+    let pressed_clicks = clicks.v
+    debug_assert(pressed_clicks >= 1, "\{tag}: releasing the press on the button must press it")
+    t.move_to(btn.x + btn.w + 200.0, btn.y + 200.0)
+    t.run_shown(springs_out)
+    t.tap(cx, cy)
+    t.run_shown(springs_out)
+    debug_assert(clicks.v == pressed_clicks + 1, "\{tag}: a tap must press the secondary button")
+
+    // Disabled: dimmed, no press.
+    off.set(true)
+    t.set_frame_requested(true)
+    t.run_shown(springs_out)
+    let dimmed = require_drawn(t, "Cancel", view::Role::Button)
+    debug_assert(dimmed.alpha < 0.51, "\{tag}: a disabled secondary button is dimmed, got alpha \{dimmed.alpha}")
+    t.tap(cx, cy)
+    t.run_shown(springs_out)
+    debug_assert(clicks.v == pressed_clicks + 1, "\{tag}: a disabled secondary button must not press")
+    assert_apple_ui(t, label="flat_secondary_button_disabled_\{tag}")
+    t.dispose()
+  }
+  set_dark(Some(false))
+}
+
+test "lg_button_radius_applies_to_flat_buttons_only" {
+  ui::set_glass_solid(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(r : view::View) -> Unit {
+      r.row(true).gap(16.0).lines_up(Some(view::Along::Middle))
+      liquid_button_node(r, fn() { "Glass" }, fn() -> Unit { () }, flat=false, radius=7.0) |> ignore
+      liquid_button_node(r, fn() { "Round" }, fn() -> Unit { () }, flat=true, radius=40.0, height=28.0) |> ignore
+    })
+    |> ignore
+  })
+  t.run_shown(springs_out)
+  let glass = require_button_pill(t, require_drawn(t, "Glass", view::Role::Button))
+  debug_assert((glass.radius - 18.0).abs() < 0.01, "a glass button ignores radius and stays a capsule, got \{glass.radius}")
+  let round = require_button_pill(t, require_drawn(t, "Round", view::Role::Button))
+  debug_assert((round.radius - 14.0).abs() < 0.01, "radius is held to height / 2, got \{round.radius}")
+  assert_no_nested_glass(t, label="button radius flat only")
+  t.dispose()
+}

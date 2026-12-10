@@ -1449,3 +1449,155 @@ test "lg_page_shell_large_title_collapses_on_scroll_with_safe_area" {
   debug_assert(compact_a1 > 0.95, "compact nav title must fade in on scroll, got " + compact_a1.to_string())
   t.dispose()
 }
+
+fn ps_workbench_column(row : view::View, name : String, scroll : view::Scroll, rows : Int) -> Unit {
+  row.box(fn(col : view::View) -> Unit {
+    col.fill().says(Some(view::said(view::Role::Group, label=name)))
+    ui::scroll_box(
+      col,
+      fn(list : view::View) -> Unit {
+        list.padding((16.0, 0.0, 16.0, 0.0))
+        let mut i = 0
+        while i < rows {
+          let label = "\{name} row \{i}"
+          list.box(fn(r : view::View) -> Unit {
+            r.height(44.0).lines_up(Some(view::Along::Middle))
+            r.box(fn(w : view::View) -> Unit {
+              w.words(label, look=words_at(14.0, lines=1)).ink(fn() { surface_in(w).ink }) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+          i += 1
+        }
+      },
+      scroll=scroll,
+    )
+    |> ignore
+  })
+  |> ignore
+}
+
+fn ps_workbench_page(root : view::View, field : ui::Field, left : view::Scroll, right : view::Scroll, large_title : Bool) -> Unit {
+  ui::set_tree_theme(ui_theme)
+  page_shell_node(
+    root,
+    fn(body : view::View) -> Unit {
+      body.box(fn(cols : view::View) -> Unit {
+        cols.fill().row(true)
+        ps_workbench_column(cols, "Master", left, 40)
+        ps_workbench_column(cols, "Detail", right, 60)
+      })
+      |> ignore
+    },
+    title=fn() { "Workbench" },
+    trailing=fn(tr : view::View) -> Unit {
+      liquid_bar_pill_group_node(
+        tr,
+        fn(p : view::View) -> Unit {
+          liquid_button_node(
+            p,
+            fn() { "Search" },
+            fn() -> Unit { () },
+            content=fn(c : view::View) -> Unit { icon_node(c, IconKind::Search, size=15.0) |> ignore },
+            flat=true,
+            ghost=true,
+            height=30.0,
+            pad_x=10.5,
+          )
+          |> ignore
+        },
+        height=36.0,
+        label=fn() { "Actions" },
+      )
+      |> ignore
+    },
+    bottom=fn(bot : view::View) -> Unit { composer_bar_node(bot, field, fn() -> Unit { () }) |> ignore },
+    large_title=large_title,
+    scrollable=false,
+  )
+  |> ignore
+}
+
+test "lg_page_shell_not_scrollable_bounds_independent_column_scrollers" {
+  let h = 844.0
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let field = ui::Field::new()
+    let left = view::Scroll::new()
+    let right = view::Scroll::new()
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit { ps_workbench_page(root, field, left, right, false) },
+      w=1024.0,
+      h=h,
+      scale=2.0,
+      theme=ui_theme,
+    )
+    t.run_shown(springs_out)
+    // Each column is bounded to exactly what the bars leave: top inset 44 + 16, bottom inset 56 + 24.
+    let master = require_drawn(t, "Master", view::Role::Group)
+    let detail = require_drawn(t, "Detail", view::Role::Group)
+    for col in [master, detail] {
+      debug_assert((col.y - 60.0).abs() < 0.01, "a column must start under the top bar at 60, got \{col.y}")
+      debug_assert((col.h - (h - 60.0 - 80.0)).abs() < 0.01, "a column must take exactly the height left (704), got \{col.h}")
+    }
+    debug_assert((master.w - 512.0).abs() < 0.01 && (detail.x - 512.0).abs() < 0.01, "the two columns must share the width")
+    // Each column scrolls on its own: 40 / 60 rows of 44pt in a 704pt column.
+    debug_assert((left.most() - (40.0 * 44.0 - 704.0)).abs() < 0.5, "master reach must be 1056, got \{left.most()}")
+    debug_assert((right.most() - (60.0 * 44.0 - 704.0)).abs() < 0.5, "detail reach must be 1936, got \{right.most()}")
+    let tree = match ui::view_tree() {
+      Some(tr) => tr
+      None => {
+        debug_assert(false, "expected a live view tree")
+        return
+      }
+    }
+    t.wheel(256.0, 400.0, 120.0)
+    t.run_shown(springs_out)
+    let l1 = left.at(tree)
+    let r1 = right.at(tree)
+    debug_assert(l1 > 1.0, "a wheel over the master column must scroll it, stayed at \{l1}")
+    debug_assert(r1.abs() < 0.01, "a wheel over the master column must leave the detail column alone, got \{r1}")
+    t.wheel(768.0, 400.0, 240.0)
+    t.run_shown(springs_out)
+    let r2 = right.at(tree)
+    debug_assert(r2 > l1, "a wheel over the detail column must scroll it past the master's offset, got \{r2}")
+    debug_assert((left.at(tree) - l1).abs() < 0.01, "a wheel over the detail column must leave the master column alone")
+    debug_assert(t.scroll_faults().length() == 0, "no silent non-scrolling container: \{ps_join(t.scroll_faults())}")
+    assert_apple_ui(t, label="page_shell_not_scrollable_\{if dark { "dark" } else { "light" }}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_page_shell_not_scrollable_keeps_the_bar_title_with_large_title" {
+  set_dark(Some(false))
+  let field = ui::Field::new()
+  let left = view::Scroll::new()
+  let right = view::Scroll::new()
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit { ps_workbench_page(root, field, left, right, true) },
+    w=1024.0,
+    h=844.0,
+    scale=2.0,
+    theme=ui_theme,
+  )
+  t.run_shown(springs_out)
+  // Nothing to collapse on: no 34pt inline large title, the bar title is shown at full alpha.
+  let mut titles = 0
+  for d in t.drawn() {
+    if d.words == "Workbench" {
+      titles += 1
+      debug_assert(d.h < 30.0, "no inline large title without a scroll viewport, got h \{d.h}")
+      debug_assert(d.alpha > 0.99, "the bar title must be shown, got alpha \{d.alpha}")
+    }
+  }
+  debug_assert(titles == 1, "expected the bar title alone, got \{titles}")
+  t.wheel(256.0, 400.0, 120.0)
+  t.run_shown(springs_out)
+  debug_assert(t.scroll_faults().length() == 0, "no silent non-scrolling container: \{ps_join(t.scroll_faults())}")
+  assert_apple_ui(t, label="page_shell_not_scrollable_large_title")
+  t.dispose()
+  set_dark(None)
+}
