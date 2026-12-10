@@ -265,6 +265,7 @@ extern "C" fn mb_web_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "mb
 extern "C" fn mb_web_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "mb_web_clipboard_set"
 extern "C" fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_then"
 extern "C" fn mb_web_clipboard_set_html_then(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_html_then"
+extern "C" fn mb_web_clipboard_image_then(data : Ptr, data_len : Int64, id : Int) -> Unit = "mb_web_clipboard_image_then"
 extern "C" fn mb_web_clipboard_secret_then(s : Ptr, s_len : Int64, clear_ms : Double, id : Int) -> Unit = "mb_web_clipboard_secret_then"
 extern "C" fn mb_web_clipboard_secret_off() -> Unit = "mb_web_clipboard_secret_off"
 extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
@@ -708,6 +709,9 @@ pub fn web_host() -> hostapi::Host {
   h.clipboard_set_image = fn(data : Bytes) -> Unit {
     mb_web_cl_set(str_data_ptr(""), 0L, bytes_data_ptr(data), data.length().to_int64(), str_data_ptr(""), 0L)
   }
+  h.clipboard_set_image_then = Some(fn(data : Bytes, done : (Bool) -> Unit) -> Unit {
+    mb_web_clipboard_image_then(bytes_data_ptr(data), data.length().to_int64(), clip_set_wait(done))
+  })
   h.cl_read = fn() -> Int { mb_web_cl_read() }
   h.cl_state = fn(id : Int) -> Int { mb_web_cl_state(id) }
   h.cl_picture = fn(id : Int) -> Int { mb_web_cl_picture(id) }

@@ -92,7 +92,8 @@ jobs:
             @{ Name = 'win_midi_test'; Out = 'build_win_shaders\bin\win_midi_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_midi_test.cpp','/Fo:build_win_shaders\obj\win_midi_test\','/Fe:build_win_shaders\bin\win_midi_test.exe','/link','winmm.lib','user32.lib') },
             @{ Name = 'win_embed_sched_test'; Out = 'build_win_shaders\bin\win_embed_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_embed_sched_test.cpp','/Fo:build_win_shaders\obj\win_embed_sched_test\','/Fe:build_win_shaders\bin\win_embed_sched_test.exe') },
             @{ Name = 'win_ime_test'; Out = 'build_win_shaders\bin\win_ime_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_ime_test.c','/Fo:build_win_shaders\obj\win_ime_test\','/Fe:build_win_shaders\bin\win_ime_test.exe') },
-            @{ Name = 'win_pointer_route_test'; Out = 'build_win_shaders\bin\win_pointer_route_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_pointer_route_test.c','/Fo:build_win_shaders\obj\win_pointer_route_test\','/Fe:build_win_shaders\bin\win_pointer_route_test.exe') }
+            @{ Name = 'win_pointer_route_test'; Out = 'build_win_shaders\bin\win_pointer_route_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_pointer_route_test.c','/Fo:build_win_shaders\obj\win_pointer_route_test\','/Fe:build_win_shaders\bin\win_pointer_route_test.exe') },
+            @{ Name = 'win_keep_stage_test'; Out = 'build_win_shaders\bin\win_keep_stage_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_keep_stage_test.c','/Fo:build_win_shaders\obj\win_keep_stage_test\','/Fe:build_win_shaders\bin\win_keep_stage_test.exe') }
           )
 
           $root = (Get-Location).Path
@@ -313,6 +314,7 @@ jobs:
             @{ Name = 'win_midi_test'; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_ime_test'; Exe = "$binDir\win_ime_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_pointer_route_test'; Exe = "$binDir\win_pointer_route_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'win_keep_stage_test'; Exe = "$binDir\win_keep_stage_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }

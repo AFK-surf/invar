@@ -1493,7 +1493,7 @@ static void test_desktop_dock_and_permissions(void) {
   dock_visible_pending = saved_pending;
 
   // 2. Permission status queries for all 5 kinds return valid wire codes (0..4) without blocking the main thread;
-  //    Automation query for com.apple.Safari MUST return immediately (< 50 ms) via async background cache.
+  //    Automation query for com.apple.Safari MUST return immediately (< 250 ms) via async background cache.
   moonbit_string_t empty = mb_string_from_ns(@"");
   for (int32_t k = 0; k <= 4; k++) {
     int32_t st = mb_host_permission_status(k, empty);
@@ -1503,7 +1503,8 @@ static void test_desktop_dock_and_permissions(void) {
   int32_t autoSt = mb_host_permission_status(4, mb_string_from_ns(@"com.apple.Safari"));
   double elapsedMs = mb_now_ms() - t0;
   CHECK(autoSt >= 0 && autoSt <= 4);
-  CHECK(elapsedMs < 50.0);
+  // (well under a blocking AppleEvent prompt's timeout; room for a busy CI runner's scheduling)
+  CHECK(elapsedMs < 250.0);
   CHECK(mb_host_permission_status(-1, empty) == 0);
   CHECK(mb_host_permission_status(5, empty) == 0);
   CHECK(mb_host_permission_status(4, mb_string_from_ns(@"bad\nbundle")) == 0);

@@ -3381,6 +3381,20 @@ fn FakeHost::clipboard_set_image(self : FakeHost, data : Bytes) -> Unit {
 }
 
 ///|
+/// A picture on the clipboard with the host's answer (@hostapi.clipboard_set_image_then): kept and true, as a native
+/// host answers at once; refused (the clipboard as it was, false) when empty or while the test says the clipboard
+/// refuses (Tester::clipboard_refuses).
+fn FakeHost::clipboard_set_image_then(self : FakeHost, data : Bytes, done : (Bool) -> Unit) -> Unit {
+  self.clipboard_writes = self.clipboard_writes + 1
+  if self.clipboard_refuses || data.length() == 0 {
+    done(false)
+    return
+  }
+  self.clipboard_set_image(data)
+  done(true)
+}
+
+///|
 /// A frame presented: its instances counted, what a host that keeps its picture is handed kept for a test that
 /// records it (tester_host.pion).
 /// Drawn out where a header stands for a group it keeps, as a host draws them (Ctx::flat_from): what a test reads of
@@ -4723,6 +4737,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.clipboard_secret_off = fn() { self.clipboard_secret_off() }
   h.clipboard_id = self.clipboard_id
   h.clipboard_set_image = fn(a0) { self.clipboard_set_image(a0) }
+  h.clipboard_set_image_then = Some(fn(a0, a1) { self.clipboard_set_image_then(a0, a1) })
   h.present = fn(a0, a1, a2, a3, a4) { self.present(a0, a1, a2, a3, a4) }
   h.over_done = fn(a0) { self.over_done(a0) }
   h.hold_words = fn(a0, a1, a2) { self.hold_words(a0, a1, a2) }

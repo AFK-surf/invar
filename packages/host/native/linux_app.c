@@ -36,6 +36,7 @@
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 #include "done_watch.h"
+#include "keep_stage.h"  // a keep's part file, made exclusively
 
 mb_callbacks mb_cb;
 
@@ -2285,17 +2286,30 @@ void mb_host_clipboard_secret_off(void) {
   g_clear_object(&secret_prov);
 }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): a PNG's, as a picture GTK offers in the formats other
-// programs paste (image/png first); what is not a picture is put nowhere.
-void mb_host_clipboard_image(moonbit_bytes_t data) {
-  GBytes *b = g_bytes_new(data, Moonbit_array_length(data));
+// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): a PNG's, as a picture GTK
+// offers in the formats other programs paste (image/png first); what is not a picture is put nowhere. 1 claimed, 0
+// with no bytes, no window's clipboard yet, bytes GDK cannot read, or if gdk_clipboard_set_content refused the claim
+// (prior content and secret_prov preserved).
+int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {
+  size_t len = data ? (size_t)Moonbit_array_length(data) : 0;
+  if (!len) return 0;
+  GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
+  if (!cb) return 0;
+  GBytes *b = g_bytes_new(data, len);
   GdkTexture *t = gdk_texture_new_from_bytes(b, NULL);
   g_bytes_unref(b);
-  if (!t) return;
-  gdk_clipboard_set_texture(gtk_widget_get_clipboard(ws->area), t);
-  g_clear_object(&secret_prov);
+  if (!t) return 0;
+  GdkContentProvider *prov = gdk_content_provider_new_typed(GDK_TYPE_TEXTURE, t);
   g_object_unref(t);
+  if (!prov) return 0;
+  gboolean ok = gdk_clipboard_set_content(cb, prov);
+  g_object_unref(prov);
+  if (!ok) return 0;
+  g_clear_object(&secret_prov);
+  return 1;
 }
+
+void mb_host_clipboard_image(moonbit_bytes_t data) { (void)mb_host_clipboard_image_result(data); }
 
 void mb_host_log(moonbit_string_t s) {
   char *u = utf8(s);
@@ -4266,24 +4280,32 @@ static int nkeeps = 1;  // ids from 1
 
 static keep *keep_of(int32_t id) { return id > 0 && id < nkeeps ? &keeps[id] : NULL; }
 
+// (only a part file this keep made itself is ever removed: `tmp` is NULL where none was made)
 static void keep_fail(keep *k) {
   if (k->part) fclose(k->part);
   k->part = NULL;
   if (k->tmp) remove(k->tmp);
+  g_free(k->tmp);
+  k->tmp = NULL;
   k->state = -1;
 }
 
+// a keep begun: its part file a new one of its own (keep_stage.h: never over, nor through, a file or link already at
+// its name); 0 where there is no memory for it
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   (void)mime, (void)way;
-  keeps = realloc(keeps, sizeof(keep) * (size_t)(nkeeps + 1));
+  keep *grown = realloc(keeps, sizeof(keep) * (size_t)(nkeeps + 1));
+  if (!grown) return 0;
+  keeps = grown;
   int id = nkeeps++;
   keep *k = &keeps[id];
   memset(k, 0, sizeof *k);
   k->name = keep_safe(name);
   char *dir = keep_dir();
-  k->tmp = g_strdup_printf("%s/.mbui-keep-%d-%d.part", dir, (int)getpid(), id);
+  char tmp[4096];
+  k->part = mb_keep_stage_open(dir, (int)getpid(), id, tmp, sizeof tmp);
   g_free(dir);
-  k->part = fopen(k->tmp, "wb");
+  k->tmp = k->part ? g_strdup(tmp) : NULL;
   k->state = k->part ? 0 : -1;
   return id;
 }

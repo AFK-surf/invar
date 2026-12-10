@@ -12077,6 +12077,43 @@ void main() {
       return Promise.resolve(false);
     }
   };
+  // a picture on the clipboard (@hostapi.clipboard_set_image_then): a PNG's bytes as they are, any other picture the
+  // browser decodes drawn once and written as PNG (the only picture type every browser's clipboard takes); false with
+  // no bytes, no Clipboard API or ClipboardItem, a picture it cannot decode, or the write refused. The write begins at
+  // once (within the press), the PNG of another picture handed to it as a promise.
+  H.clipboardImageThen = (bytes) => {
+    const cl = navigator.clipboard;
+    if (!bytes || !bytes.length || !cl || !cl.write || typeof ClipboardItem === 'undefined') return Promise.resolve(false);
+    try {
+      const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
+        bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+      let png;
+      if (isPng) {
+        png = new Blob([bytes], { type: 'image/png' });
+      } else {
+        if (typeof createImageBitmap !== 'function') return Promise.resolve(false);
+        png = createImageBitmap(new Blob([bytes])).then((bmp) => {
+          const w = bmp.width, h = bmp.height;
+          if (!(w > 0 && h > 0)) throw new Error('empty picture');
+          if (typeof OffscreenCanvas !== 'undefined') {
+            const c = new OffscreenCanvas(w, h);
+            c.getContext('2d').drawImage(bmp, 0, 0);
+            bmp.close?.();
+            return c.convertToBlob({ type: 'image/png' });
+          }
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          c.getContext('2d').drawImage(bmp, 0, 0);
+          bmp.close?.();
+          return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
+        });
+      }
+      return cl.write([new ClipboardItem({ 'image/png': png })]).then(() => true, () => false);
+    } catch (e) {
+      return Promise.resolve(false);
+    }
+  };
   // The floating text menu over words picked by a finger (@hostapi.text_menu: a field's, or the page's words a finger
   // held, as Android's ActionMode and iOS's edit menu): a small bar of the page's own over the rectangle given (under
   // it where there is no room over it), offering what `can` says (1 cut, 2 copy, 4 paste, 8 select all), each done as
