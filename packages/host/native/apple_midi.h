@@ -40,7 +40,7 @@ static void mb_midi_schedule_notify(void) {
     os_unfair_lock_unlock(&g_midi_lock);
     if (has) {
       mb_host_outside(MB_OUTSIDE_MIDI, st, seq);
-      mb_host_request_frame();
+      mb_host_outside_frame();
     }
   });
 }

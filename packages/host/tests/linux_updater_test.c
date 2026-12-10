@@ -33,6 +33,7 @@ static int quit_calls = 0;
 static const char *app_id(void) { return test_app_id; }
 static void mb_app_wake(void) { wake_calls++; }
 static void schedule(void) { schedule_calls++; }
+static void away_frame_soon(void) {}  // (linux_app.c: the frame built while no window is on the screen)
 static void quit(void) { quit_calls++; }
 
 static char *utf8(moonbit_string_t s) { return g_strdup(s ? (const char *)s : ""); }

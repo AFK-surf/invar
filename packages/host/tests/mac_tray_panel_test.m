@@ -157,6 +157,25 @@ static int fake_app_active = -1;
 }
 @end
 
+// (what the window's own buttons do, counted: window_act's)
+@interface MockActWindow : MockStateWindow
+@property(nonatomic) int minis, zooms, closes;
+@end
+@implementation MockActWindow
+- (void)miniaturize:(id)sender {
+  (void)sender;
+  self.minis++;
+}
+- (void)zoom:(id)sender {
+  (void)sender;
+  self.zooms++;
+}
+- (void)performClose:(id)sender {
+  (void)sender;
+  self.closes++;
+}
+@end
+
 // Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
   int32_t n = size > 0 ? size : 0;
@@ -972,6 +991,9 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   away_frame(YES);
   in_app_frame = NO;
   CHECK(frame_calls == 1);
+  // (kept for once that frame is done: drawFrameHere's end builds it)
+  CHECK(away_frame_after == YES);
+  away_frame_after = NO;
   // (embedded host mode: never falls back to an embedded view as wid 0)
   embed_mode = YES;
   v0.wantFrame = YES;
@@ -986,6 +1008,194 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   mb_cb.frame = saved_frame;
   the_view = saved_view;
   s0.win = saved_w0;
+}
+
+// 9b. No window of the run on the screen: what comes from outside has its frame built at once, nothing presented
+// (hostapi::frame_unpresented, op 11, says so to the app), as win_app.c's outside_asked: a worker's wake
+// (mb_host_wake_now, from another thread; a burst of them one frame), a native view's page's word or a microphone's
+// input (mb_host_outside_frame; a burst of them in one turn one frame), and a telling the app asks a frame for
+// (mb_host_outside). What the app asks of itself (requestFrame: a motion, a timer's wake) and a telling that asks for
+// nothing build no frame till a window is shown.
+static int away_unpresented, away_presents_in_frame, away_ask_own, away_ask_timer;
+// (a frame that runs a nested run loop, as a sheet it opens does, a wake coming meanwhile)
+static int away_nest, away_depth, away_depth_most, away_unseen_after_nest = -1;
+static void away_counting_frame(double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  frame_calls++;
+  if (++away_depth > away_depth_most) away_depth_most = away_depth;
+  if (away_nest) {
+    away_nest = 0;
+    mb_host_wake_now();
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.15, false);
+    away_unseen_after_nest = mb_host_windows(11, 0, NULL);
+  }
+  if (mb_host_windows(11, 0, NULL)) away_unpresented++;
+  // (the frame hands the host what it drew, as an app that does not read op 11 would: not put on the screen)
+  int before = render_present_calls;
+  mb_host_present(NULL, 0, 0, 0, 0);
+  away_presents_in_frame += render_present_calls - before;
+  // (a motion under way: it asks for the next frame itself)
+  if (away_ask_own) mb_host_request_frame();
+  // (a timer of its own: the next step of a cycle, a toast's end)
+  if (away_ask_timer) mb_host_wake_after(30);
+  away_depth--;
+}
+static int away_told_asks;
+static void away_outside_cb(int32_t kind, int32_t id, int32_t state) {
+  (void)kind, (void)id, (void)state;
+  if (away_told_asks) mb_host_request_frame();
+}
+static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
+  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  MBView *saved_view = the_view;
+  NSWindow *saved_w0 = s0.win;
+  mb_outside_fn saved_outside = outside_cb;
+  int saved_seen = window_seen;
+  NSRect r = NSMakeRect(0, 0, 400, 300);
+  MockStateWindow *m0 = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  m0.mockVisible = NO;
+  s0.win = m0;
+  the_view = v0;
+  mb_cb.frame = away_counting_frame;
+  outside_cb = away_outside_cb;
+  NSWindow *real = v0.window;
+  BOOL was_on = real.isVisible;
+  [real orderOut:nil];
+  pump_until(^BOOL { return NO; }, 0.3);
+  (void)drain_system_posts();
+  window_seen = 0;
+  v0.wantFrame = NO;
+  frame_calls = 0;
+  away_unpresented = away_presents_in_frame = away_ask_own = away_told_asks = 0;
+  int skipped0 = render_skip_hidden_calls;
+
+  // (a worker's wake from its own thread: one frame, built and not presented)
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ mb_host_wake_now(); });
+  pump_until(^BOOL { return frame_calls > 0; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(frame_calls == 1);
+  CHECK(away_unpresented == 1);
+  CHECK(away_presents_in_frame == 0);
+  CHECK(render_skip_hidden_calls == skipped0 + 1);
+  CHECK(v0.wantFrame == NO);
+  // (a burst of wakes before the main thread takes them: one frame)
+  dispatch_sync(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+    for (int i = 0; i < 20; i++) mb_host_wake_now();
+  });
+  pump_until(^BOOL { return frame_calls > 1; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(frame_calls == 2);
+  // (a page's words, a dozen in one turn of the main queue: one frame, which takes them all)
+  for (int i = 0; i < 12; i++) mb_host_outside_frame();
+  pump_until(^BOOL { return frame_calls > 2; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(frame_calls == 3);
+  // (a telling the app asks a frame for: built; one it asks nothing for: none)
+  away_told_asks = 1;
+  mb_host_outside(MB_OUTSIDE_VIEW, 7, 0);
+  pump_until(^BOOL { return frame_calls > 3; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(frame_calls == 4);
+  away_told_asks = 0;
+  mb_host_outside(MB_OUTSIDE_IMAGE, 7, 1);
+  pump_until(^BOOL { return NO; }, 0.1);
+  CHECK(frame_calls == 4);
+  CHECK(away_unpresented == 4);
+  CHECK(away_presents_in_frame == 0);
+  // (a timer the app asks for in a frame built out of sight: its time comes and goes with nothing built; met by the
+  // first frame the window draws once it is shown)
+  away_ask_timer = 1;
+  mb_host_wake_now();
+  pump_until(^BOOL { return frame_calls > 4; }, 2.0);
+  away_ask_timer = 0;
+  CHECK(frame_calls == 5);
+  CHECK(wake_for >= 0);
+  pump_until(^BOOL { return NO; }, 0.3);
+  CHECK(frame_calls == 5);
+  CHECK(wake_for >= 0 && mb_now_ms() > wake_for);
+  {
+    [real orderFront:nil];
+    s0.revealing = YES;
+    id<MBDisplayLink> was_link = v0.link;
+    MBFallbackDisplayLink *tl = [[MBFallbackDisplayLink alloc] initWithView:v0 target:v0 selector:@selector(tick:)];
+    tl.paused = NO;
+    v0.link = tl;
+    v0.drawnWithWindowAt = 0;
+    CHECK(view_window_shown(v0));
+    [v0 tick:tl];
+    CHECK(frame_calls == 6);
+    CHECK(wake_for < 0);
+    v0.link = was_link;
+    [tl invalidate];
+    s0.revealing = NO;
+    [real orderOut:nil];
+    pump_until(^BOOL { return NO; }, 0.1);
+    v0.wantFrame = NO;
+  }
+  // (what the app asks of itself: nothing built, the frame kept asked for till a window is shown)
+  mb_host_request_frame();
+  pump_until(^BOOL { return NO; }, 0.1);
+  CHECK(frame_calls == 6);
+  CHECK(v0.wantFrame == YES);
+  // (a motion under way as an outside frame is built: that frame alone, the next waits)
+  away_ask_own = 1;
+  mb_host_wake_now();
+  pump_until(^BOOL { return frame_calls > 6; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.2);
+  CHECK(frame_calls == 7);
+  CHECK(v0.wantFrame == YES);
+  away_ask_own = 0;
+  // (a wake while such a frame runs a nested run loop: no frame inside it, that frame still unpresented after it, the
+  // wake's frame built once it is done)
+  v0.wantFrame = NO;
+  away_depth_most = 0;
+  away_nest = 1;
+  mb_host_wake_now();
+  pump_until(^BOOL { return frame_calls > 8; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.2);
+  CHECK(frame_calls == 9);
+  CHECK(away_depth_most == 1);
+  CHECK(away_unseen_after_nest == 1);
+  CHECK(away_frame_after == NO);
+  // (a window shown: the outside's frame is the display link's, none built here)
+  window_seen = 1;
+  mb_host_wake_now();
+  mb_host_outside_frame();
+  pump_until(^BOOL { return NO; }, 0.1);
+  CHECK(frame_calls == 9);
+
+  v0.wantFrame = NO;
+  if (was_on) [real orderFront:nil];
+  window_seen = saved_seen;
+  outside_cb = saved_outside;
+  mb_cb.frame = saved_frame;
+  the_view = saved_view;
+  s0.win = saved_w0;
+}
+
+// 9c. The window's own buttons asked by the app (hostapi::window_act): minimized, zoomed, closed as its close button
+// closes it, each once the frame or handler that asked it is done (never in the middle of drawing it); anything else,
+// nothing.
+static void test_window_act(MBWinSlot *s0) {
+  NSWindow *saved_w0 = s0.win;
+  int back = win_active;
+  win_use(0);
+  MockActWindow *m = [[MockActWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                                      styleMask:NSWindowStyleMaskTitled
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:YES];
+  s0.win = m;
+  mb_host_window_act(1);
+  mb_host_window_act(2);
+  mb_host_window_act(3);
+  mb_host_window_act(0);
+  mb_host_window_act(4);
+  CHECK(m.minis == 0 && m.zooms == 0 && m.closes == 0);
+  pump_until(^BOOL { return m.closes > 0; }, 2.0);
+  CHECK(m.minis == 1 && m.zooms == 1 && m.closes == 1);
+  s0.win = saved_w0;
+  win_use(back);
 }
 
 // 10. Non-embedded tray MBPanel AX tree stays isolated per wid, requests a frame when queried empty even after
@@ -3852,6 +4062,8 @@ int main(int argc, char **argv) {
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
       test_away_frame(v0, s0);
+      test_away_outside_wakes(v0, s0);
+      test_window_act(s0);
       test_panel_a11y_isolation(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
       test_double_tap_hotkeys();

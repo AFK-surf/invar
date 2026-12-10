@@ -2098,6 +2098,7 @@ double mb_host_frame_late(void) { return frame_late; }
 int32_t mb_host_platform(void) { return 1; }
 
 void mb_host_request_frame(void) { [the_view requestFrame]; }
+void mb_host_outside_frame(void) { mb_host_request_frame(); }
 
 static atomic_int wake_now_pending;
 void mb_host_wake_now(void) {

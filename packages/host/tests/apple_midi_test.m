@@ -17,6 +17,7 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
 }
 static int frames_asked;
 void mb_host_request_frame(void) { frames_asked++; }
+void mb_host_outside_frame(void) { mb_host_request_frame(); }
 
 #include "apple_midi.h"
 

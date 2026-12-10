@@ -85,7 +85,8 @@ static void browser_login_took(void *ctx, const char *json, size_t len, const ui
     // the app in front again, over the browser (as the desktop app comes back from its sign-in)
     [NSApp activateIgnoringOtherApps:YES];
 #endif
-    mb_host_request_frame();
+    // (from outside: built where the window is out of sight too, minimized in the Dock, apple.h)
+    mb_host_outside_frame();
   });
 }
 

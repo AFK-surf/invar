@@ -129,6 +129,9 @@ void mb_yuv_lost(void);
 // ---- the app (linux_app.c) ----
 // a frame asked for, from any thread
 void mb_app_wake(void);
+// a frame asked for by what came from outside the app (a native view's page said something or asks its site, a view
+// told ready), on the main thread: built while no window of the run is on the screen too, nothing presented
+void mb_app_outside_frame(void);
 double mb_app_scale(void);
 double mb_now_ms(void);
 // the native views' GtkFixed, under the canvas, of the window in place (NULL before the window is made), and of window

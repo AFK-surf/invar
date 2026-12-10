@@ -36,7 +36,7 @@ static void mb_mic_schedule_notify(void) {
     os_unfair_lock_unlock(&g_mic_lock);
     if (has) {
       mb_host_outside(MB_OUTSIDE_MIC, st, seq);
-      mb_host_request_frame();
+      mb_host_outside_frame();
     }
   });
 }

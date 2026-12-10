@@ -233,7 +233,8 @@ static void ask_done(int id, NSString *done) {
     NSMutableDictionary *a = asks[@(id)];
     if (a && !a[@"done"]) a[@"done"] = done;
   }
-  mb_host_request_frame();
+  // (the system's answer: from outside, built while no window is on the screen too, apple.h)
+  mb_host_outside_frame();
 }
 
 /// One ask's delegate and window: the controller holds it weakly, so the ask's own entry keeps it.

@@ -56,6 +56,7 @@
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 #include "win.h"
+#include "win_suspend.h"  // mb_win_said_new
 #include <new>  // std::nothrow: no std::bad_alloc thrown across the C boundary
 
 #pragma comment(lib, "WebView2LoaderStatic.lib")
@@ -312,6 +313,9 @@ struct View {
   bool bg_has_surf = false;    // bg_surf drawn and bg_vis's content
   // a site's
   std::deque<std::wstring> said;
+  // its words counted as they come (said_push), and as the last frame's beginning saw them (mb_views_waiting)
+  unsigned long long said_arrived = 0;
+  MbWinSaid said_seen = {0, 0};
   std::map<int, Req *> reqs;
   int next_req = 0;
   double zoom = 1;
@@ -360,6 +364,12 @@ static std::deque<std::pair<int, int>> grabs;  // (id, state) of pages grabbed, 
 static std::deque<int> stoods;  // the views whose standing changed, for the app (mb_views_tell)
 static int captured;   // the view a button went down on, until it is up
 static int hovered;    // the view the pointer was last in
+
+// A page's or a site's word for the app (`said`, taken as a frame begins: mb_host_view_site_next), counted as it comes.
+static void said_push(View *v, std::wstring e) {
+  v->said.push_back(std::move(e));
+  v->said_arrived++;
+}
 
 static View *find(int vid) {
   auto it = views.find(vid);
@@ -467,7 +477,7 @@ static void deny_pending_media(View *v, bool notify) {
     if (kv.second.deferral) kv.second.deferral->Complete();
   }
   if (notify && !v->closed) {
-    v->said.push_back(L"{\"media_gone\":0}");
+    said_push(v, L"{\"media_gone\":0}");
     mb_host_request_frame();
   }
 }
@@ -595,7 +605,7 @@ static void leave_by(View *v, const wchar_t *u, bool gesture) {
   std::wstring e = L"{\"leave\":";
   jstr(e, u);
   e += gesture ? L",\"gesture\":true}" : L",\"gesture\":false}";
-  v->said.push_back(e);
+  said_push(v, e);
   vlog("view %d: browser left by a link%s", v->vid, gesture ? " (gesture)" : "");
   mb_host_request_frame();
 }
@@ -1115,7 +1125,7 @@ static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args
   e += L"],\"page\":";
   e += page ? L"true}" : L"false}";
   v->reqs[q->rid] = q;
-  v->said.push_back(e);
+  said_push(v, e);
   CoTaskMemFree(uri);
   CoTaskMemFree(method);
   // the site waits on the app's answer now
@@ -1208,7 +1218,7 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
       std::wstring e = L"{\"leave\":";
       jstr(e, u.c_str());
       e += L'}';
-      v->said.push_back(e);
+      said_push(v, e);
     }
   } else {
     // only the page given: no link followed, nothing else loaded
@@ -1380,7 +1390,7 @@ static HRESULT handle_media_permission(View *v, ICoreWebView2PermissionRequested
   e += L",\"kinds\":[\"";
   e += kname;
   e += L"\"]}";
-  v->said.push_back(e);
+  said_push(v, e);
   mb_host_request_frame();
   return S_OK;
 }
@@ -1518,7 +1528,7 @@ static void configure_webview_core(View *v) {
                 if (v->has_input && age < 0) age = 0;
                 e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
                 e += L'}';
-                v->said.push_back(e);
+                said_push(v, e);
                 bool first = !v->there;
                 v->there = true;
                 if (first && v->muted && v->web && !v->suspended) {
@@ -1667,7 +1677,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                   e += L",\"name\":";
                   jstr(e, wn.c_str());
                   e += L'}';
-                  v->said.push_back(e);
+                  said_push(v, e);
                   mb_host_request_frame();
                   return S_OK;
                 })
@@ -1756,7 +1766,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                   std::wstring e = L"{\"open_tab\":";
                   jstr(e, uri);
                   e += user ? L",\"gesture\":true}" : L",\"gesture\":false}";
-                  v->said.push_back(e);
+                  said_push(v, e);
                   vlog("view %d: browser new window told as a tab%s", v->vid, user ? " (gesture)" : "");
                   mb_host_request_frame();
                 }
@@ -1770,7 +1780,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               std::wstring e = L"{\"leave\":";
               jstr(e, uri);
               e += L'}';
-              v->said.push_back(e);
+              said_push(v, e);
               mb_host_request_frame();
             }
             CoTaskMemFree(uri);
@@ -1833,7 +1843,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             std::wstring e = L"{\"hover\":";
             jstr(e, u.c_str());
             e += L'}';
-            v->said.push_back(e);
+            said_push(v, e);
             mb_host_request_frame();
             return S_OK;
           }).Get(),
@@ -4646,6 +4656,18 @@ extern "C" void mb_views_tell(mb_outside_fn f) {
     stoods.pop_front();
     if (f) f(MB_OUTSIDE_STOOD, id, 0);
   }
+}
+
+// What came from the views that the app has not had (win.h), asked as each frame begins: what is to be told of one (told,
+// grabs, stoods: told at every frame), and each view's words as win_suspend.h's mb_win_said_new has them (one come
+// since, or some taken and more waiting): a view whose words nobody takes makes no frame but as one comes.
+extern "C" int mb_views_waiting(void) {
+  int said_new = 0;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (!v->closed && mb_win_said_new(&v->said_seen, v->said_arrived, v->said.size())) said_new = 1;
+  }
+  return said_new || !told.empty() || !grabs.empty() || !stoods.empty();
 }
 
 // Whether a view is still opening (neither loaded nor failed) or its picture is being taken: a scripted snapshot

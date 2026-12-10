@@ -237,6 +237,7 @@ static gboolean update_said(gpointer p) {
   if (changed) {
     update_told = 0;
     schedule();
+    away_frame_soon();  // (built while no window is on the screen too: away_frame)
   }
   return G_SOURCE_REMOVE;
 }
@@ -802,6 +803,7 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   update_error = g_strdup("");
   update_told = 0;
   schedule();
+  away_frame_soon();  // (built while no window is on the screen too: away_frame)
   g_thread_unref(g_thread_new("update", update_work, a));
 }
 
@@ -836,6 +838,7 @@ void mb_host_update_apply(moonbit_string_t said) {
   update_percent = -1;
   update_told = 0;
   schedule();
+  away_frame_soon();  // (built while no window is on the screen too: away_frame)
   g_thread_unref(g_thread_new("update", update_put_work, it));
 }
 

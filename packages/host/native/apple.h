@@ -196,6 +196,10 @@ enum {
   MB_OUTSIDE_MIDI = 25,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
+// A frame asked for by what came from outside the app (a native view's page said something or asks its site, a
+// microphone's or MIDI's input), on the main thread: the Mac builds it while no window is on the screen too, its frame
+// not presented (mac_app.m's away_frame), as Windows does; iOS asks it as any frame (ios_app.m).
+void mb_host_outside_frame(void);
 
 // Embedded host mode (mac_app.m): host owns NSApplication/NSWindow/NSRunLoop and embeds
 // one or more Invar surfaces inside host-provided NSView containers (wid >= 1; slot 0 is a

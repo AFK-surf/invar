@@ -361,6 +361,10 @@ void mb_views_rescale(void);
 // what the app awaits of them told as it came, each to f(2, id, state) (host_native.pion's set_outside; NULL: dropped),
 // on the UI thread between frames
 void mb_views_tell(mb_outside_fn f);
+// whether a page has said something new the app has not taken (its words, a site's request: taken as a frame begins),
+// or there is something to tell of a view (mb_views_tell): come from outside, a frame built for it while the window is
+// away (win_app.c's draw_frame), as for what was posted; asked once a frame, as it begins
+int mb_views_waiting(void);
 int mb_views_busy(void);       // one still opening, or its picture being taken
 void mb_views_snap_all(void);  // pictures taken anew before a snapshot
 // their pictures into w × h premultiplied BGRA (zeroed), for a snapshot

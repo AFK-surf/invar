@@ -112,10 +112,14 @@ static gunichar2 *app_words(const char *s, glong *n) {
   return u;
 }
 
-// one read of a clip answered: when it was its last, the clip is done (told as the next frame begins)
+// one read of a clip answered: when it was its last, the clip is done (told as the next frame begins, built while no
+// window is on the screen too: away_frame)
 static void clip_answered(int32_t id) {
   clip_read *r = clip_of(id);
-  if (r && r->waiting > 0 && --r->waiting == 0) schedule();
+  if (r && r->waiting > 0 && --r->waiting == 0) {
+    schedule();
+    away_frame_soon();
+  }
 }
 
 static void clip_text_done(GObject *src, GAsyncResult *res, gpointer data) {
