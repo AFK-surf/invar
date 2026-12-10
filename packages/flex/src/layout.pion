@@ -1034,50 +1034,16 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   }
   let pbw = b.pbw()
   let pbh = b.pbh()
-  // leaves measured from their content
+  // leaves measured from their content; one holding only what is laid out over it, measured so and what it holds then
+  // laid out over that (one holding something in its flow is laid out by what it holds, its content no item of that
+  // flow: Node::holds_in_flow, which a test is held to having none of)
   if node.has_measure() {
+    if !node.room() && node.children.length() > 0 && !node.holds_in_flow() {
+      let fw = measured_size(node, b, w, h, aw, ah, pbw, pbh)
+      return layout_flex(node, b, fw, out_h.v, aw, ah, perform)
+    }
     if !node.room() && node.children.length() == 0 {
-      if known(w) && known(h) {
-        out_h.v = h
-        return w
-      }
-      let iw = if known(w) {
-        w - pbw
-      } else if known(aw) {
-        fmax(clamp_size(aw, b.min_w, b.max_w) - pbw, 0.0)
-      } else {
-        undef
-      }
-      let ih = if known(h) {
-        h - pbh
-      } else if known(ah) {
-        fmax(clamp_size(ah, b.min_h, b.max_h) - pbh, 0.0)
-      } else {
-        undef
-      }
-      let wm = if known(w) {
-        Exactly
-      } else if known(iw) {
-        AtMost
-      } else {
-        Undefined
-      }
-      let hm = if known(h) {
-        Exactly
-      } else if known(ih) {
-        AtMost
-      } else {
-        Undefined
-      }
-      counters[2] = counters[2] + 1
-      first_told_base.v = undef
-      first_told_mid.v = undef
-      let (mw, mh) = node.call_measure(if known(iw) { iw } else { 0.0 }, wm, if known(ih) { ih } else { 0.0 }, hm)
-      first_kept(node, b)
-      let fw = if known(w) { w } else { clamp_size(mw + pbw, b.min_w, b.max_w) }
-      let fh = if known(h) { h } else { clamp_size(mh + pbh, b.min_h, b.max_h) }
-      out_h.v = fh
-      return fw
+      return measured_size(node, b, w, h, aw, ah, pbw, pbh)
     }
   } else {
     // a box with nothing in it: what layout_flex comes to with no items
@@ -1110,6 +1076,70 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
     return layout_flex(node, b, if known(w) { w } else { fw }, sized, aw, ah, perform)
   }
   layout_flex(node, b, w, h, aw, ah, perform)
+}
+
+///|
+/// How big a node measured from its content (Node's measure: a view's words) comes to at the size said of it (`w` ×
+/// `h`, each NaN where not said) in the room offered (`aw` × `ah`), its padding and border `pbw` × `pbh` about what it
+/// measures: its width, its height in out_h. Both said, as said, nothing measured.
+fn measured_size(node : Node, b : Box, w : Double, h : Double, aw : Double, ah : Double, pbw : Double, pbh : Double) -> Double {
+  if known(w) && known(h) {
+    out_h.v = h
+    return w
+  }
+  let iw = if known(w) {
+    w - pbw
+  } else if known(aw) {
+    fmax(clamp_size(aw, b.min_w, b.max_w) - pbw, 0.0)
+  } else {
+    undef
+  }
+  let ih = if known(h) {
+    h - pbh
+  } else if known(ah) {
+    fmax(clamp_size(ah, b.min_h, b.max_h) - pbh, 0.0)
+  } else {
+    undef
+  }
+  let wm = if known(w) {
+    Exactly
+  } else if known(iw) {
+    AtMost
+  } else {
+    Undefined
+  }
+  let hm = if known(h) {
+    Exactly
+  } else if known(ih) {
+    AtMost
+  } else {
+    Undefined
+  }
+  counters[2] = counters[2] + 1
+  first_told_base.v = undef
+  first_told_mid.v = undef
+  let (mw, mh) = node.call_measure(if known(iw) { iw } else { 0.0 }, wm, if known(ih) { ih } else { 0.0 }, hm)
+  first_kept(node, b)
+  let fw = if known(w) { w } else { clamp_size(mw + pbw, b.min_w, b.max_w) }
+  let fh = if known(h) { h } else { clamp_size(mh + pbh, b.min_h, b.max_h) }
+  out_h.v = fh
+  fw
+}
+
+///|
+/// Whether something `node` holds is laid out in its flow (not over it, Style's position Absolute; not nowhere,
+/// Display's DisplayNone; one of Display's Contents, no box of its own, as what it holds is: its items are `node`'s,
+/// flow_children's). A node measured from its content (a view's words) that does is laid out by what it holds alone,
+/// its content no item of that flow and taken for nothing; holding only what lies over it, by its content.
+pub fn Node::holds_in_flow(self : Node) -> Bool {
+  for c in self.children {
+    match c.style.display {
+      Display::DisplayNone => ()
+      Display::Contents => if c.holds_in_flow() { return true }
+      Display::Flex => if c.style.position != PositionType::Absolute { return true }
+    }
+  }
+  false
 }
 
 ///|
@@ -3378,6 +3408,9 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
 fn flow_children(node : Node) -> Array[Node] {
   // (one in it taking no room holding nothing: Style's gone_empty, Node's holds_gone; none such, none of theirs read)
   if node.holds_gone() {
+    if order_said.v {
+      return in_order(flow_children_gone(node))
+    }
     return flow_children_gone(node)
   }
   let kids = node.children
@@ -3391,6 +3424,10 @@ fn flow_children(node : Node) -> Array[Node] {
   }
   if plain {
     // A child's measure callback may rebuild its parent's children during this pass.
+    // (no node of the run said to be of another order yet: none read, not even handed on to be)
+    if order_said.v {
+      return in_order(kids.copy())
+    }
     return kids.copy()
   }
   let out = []
@@ -3407,7 +3444,39 @@ fn flow_children(node : Node) -> Array[Node] {
       Display::Flex => out.push(c)
     }
   }
-  out
+  if order_said.v { in_order(out) } else { out }
+}
+
+///|
+/// `items` laid out in their order (Style's order, CSS's flex `order`): a lower order first, those of the same in the
+/// order they came in (a stable sort); all of order 0, as they came.
+fn in_order(items : Array[Node]) -> Array[Node] {
+  // (no node of the run said to be of another order yet: none read)
+  if !order_said.v {
+    return items
+  }
+  let n = items.length()
+  let mut any = false
+  for i in 0..<n {
+    if items[i].style.order() != 0 {
+      any = true
+      break
+    }
+  }
+  if !any {
+    return items
+  }
+  for i in 1..<n {
+    let c = items[i]
+    let o = c.style.order()
+    let mut j = i
+    while j > 0 && items[j - 1].style.order() > o {
+      items[j] = items[j - 1]
+      j = j - 1
+    }
+    items[j] = c
+  }
+  items
 }
 
 ///|
@@ -4025,7 +4094,8 @@ fn first_kept(node : Node, b : Box) -> Unit {
 /// first of what it holds on its first line (one aligned the same way first), where its measure at that size puts it
 /// (first_in_pool), or its foot, or its middle, holding none.
 fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Double, mid : Bool) -> Double {
-  if n.children.length() == 0 {
+  // (one measured holding only what lies over it: its content's first line, as a leaf's)
+  if n.children.length() == 0 || (n.has_measure() && !n.room() && !n.holds_in_flow()) {
     if n.has_measure() && !n.room() {
       // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
       // having kept it from being measured)

@@ -220,7 +220,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
     held.push(root.box(fn(body : View) {
       held.push(body)
       body.words(Is("old")).on_press(fn() { () }).offset(Is((4.0, 8.0)))
-      let _ = body.box(fn(child : View) { let _ = child.words(Is("child")) })
+      let _ = body.box(fn(child : View) { let _ = child.over(Is(true)).words(Is("child")) })
     }))
     held.push(root.box(fn(other : View) { let _ = other.words(Is("other")) }))
   })

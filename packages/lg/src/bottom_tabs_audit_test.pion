@@ -77,7 +77,7 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
             let idx = i
             surface_card_node(body, fn(c : view::View) {
               c.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-              c.words(view::Live::Is("Flow item \{idx}"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
+              c.box(fn(w : view::View) { w.words(view::Live::Is("Flow item \{idx}"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink })) |> ignore })
               let _ = liquid_button_node(c, fn() { "Inspect \{idx}" }, fn() { content_hits.set(content_hits.get() + 1) }, flat=true, height=30.0)
             })
             i += 1
@@ -281,7 +281,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
       })
       let _ = surface_card_node(root, fn(card : view::View) {
         card.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-        card.words(view::Live::Is("Compact actions"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
+        card.box(fn(w : view::View) { w.words(view::Live::Is("Compact actions"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink })) |> ignore })
         let _ = liquid_icon_button_node(
           card,
           fn() { "Refresh" },

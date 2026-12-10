@@ -1,4 +1,5 @@
 import "collections"
+import "signals"
 import "view"
 
 // The combobox: a list of options to choose one of, filtered by what is written in a field beside it (a select with
@@ -89,6 +90,8 @@ pub struct Combobox[K] {
   priv moved : (K) -> Unit
   priv choose : (K) -> Unit
   priv field : Bool
+  // (its list's node while one is made (Combobox::listbox): what it says it controls while open)
+  priv list_at : signals::Signal[Option[view::NodeId]]
 }
 
 ///|
@@ -219,12 +222,18 @@ pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> 
       moved: moved,
       choose: choose,
       field: field,
+      list_at: signals::signal_by(Option::None, same=select_same_node_id_opt),
     }
     look(v, cb)
     let takes = fn() { !disabled() && open() && focus_in(v, true) }
     let act = fn(step : ComboStep) { fn(_ : view::ActionAt) { cb.step(step, wraps, on_close) } }
     v
-    .says(.By(fn() { Some(view::said(.Combobox, label=label(), expanded=open())) }))
+    .says(
+      .By(fn() {
+        let is_open = open()
+        Some(view::said(.Combobox, label=label(), expanded=is_open, controls?=if is_open { cb.list_at.get() } else { Option::None }))
+      }),
+    )
     .key_context(combobox_context)
     .on_action(combobox_next, act(.Next), can=takes)
     .on_action(combobox_prev, act(.Prev), can=takes)
@@ -275,7 +284,8 @@ pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> 
 
 ///|
 /// The list of `self`'s options in `parent` (`parent` itself where `in_node`), called `label` where it is given one
-/// (none: the combobox's). Where the combobox has no field (its `field` false) it takes the keyboard's focus by
+/// (none: the combobox's); while it is made and the combobox open, the combobox says it controls this list (WAI-ARIA's
+/// aria-controls). Where the combobox has no field (its `field` false) it takes the keyboard's focus by
 /// Tab, the keys going among its options from there, Enter and Space choosing the active one. `look` is given its node
 /// once as it is made. Its node.
 
@@ -283,6 +293,18 @@ pub fn Combobox::listbox[K](self : Combobox[K], parent : view::View, look : (vie
   let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
+    // (the list the combobox says it controls while open, until it is let go; one in another window's tree is no
+    // node of the combobox's tree to name)
+    if v.alive() && physical_equal(v.tree, self.node.tree) {
+      let id = Some(v.id())
+      self.list_at.set(id)
+      v.owns(fn() {
+        if select_same_node_id_opt(self.list_at.untracked(), id) {
+          self.list_at.set(Option::None)
+        }
+      })
+      |> ignore
+    }
     look(v)
     v
     .says(.By(fn() { Some(view::said(.Listbox, label=label.unwrap_or(self.label)())) }))

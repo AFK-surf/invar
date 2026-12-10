@@ -1,0 +1,27 @@
+// The public key codes a test presses by (Tester::key) are the keys a scripted run names (Tester::key_named).
+
+fn kcn_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("key_codes_named_test: " + msg, loc="key_codes_named_test.pion")
+  }
+}
+
+test "keys: key_code_home and key_code_end are the keys named home and end" {
+  let got : Array[(Int, Int)] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.on_key(fn(k) {
+      got.push((k.code, k.mods))
+      false
+    })
+    |> ignore
+  })
+  let pairs = [(key_code_home, "home"), (key_code_end, "end"), (key_code_up, "up"), (key_code_down, "down"), (key_code_left, "left"), (key_code_right, "right"), (key_code_page_up, "pageup"), (key_code_page_down, "pagedown")]
+  for p in pairs {
+    let (code, name) = p
+    got.clear()
+    t.key(code)
+    kcn_check(t.key_named(name), "a scripted run knows the key named \{name}")
+    kcn_check(got.length() == 2 && got[0] == got[1] && got[0].0 == code, "Tester::key(\{code}) and key_named(\"\{name}\") press the same key: \{got.length()} heard")
+  }
+  t.dispose()
+}

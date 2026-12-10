@@ -3849,6 +3849,7 @@ enum Prop {
   GroupAlpha // View::group_alpha
   RunsPickedInk // View::runs_picked_ink
   SystemTip // View::system_tip
+  Order // View::order
 }
 
 ///|
@@ -3982,6 +3983,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .GroupAlpha => "GroupAlpha" // View::group_alpha
       .RunsPickedInk => "RunsPickedInk" // View::runs_picked_ink
       .SystemTip => "SystemTip" // View::system_tip
+      .Order => "Order" // View::order
     })
   }
   show_run()
@@ -4173,6 +4175,7 @@ fn Prop::ord(self : Prop) -> Int {
     .GroupAlpha => 119 // View::group_alpha
     .RunsPickedInk => 120 // View::runs_picked_ink
     .SystemTip => 121 // View::system_tip
+    .Order => 122 // View::order
   }
 }
 
@@ -16234,7 +16237,9 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
     Double::from_bits(0x7ff8000000000000L)
   } else if (n.look.words != "" || !n.look.extra_part.runs.is_empty()) &&
   !n.look.words_look.wrap &&
-  n.flex.children.length() == 0 {
+  !n.flex.holds_in_flow() {
+    // (one-line words holding only what lies over them, a line under a link, a caret: laid out by their words, flex's
+    // measured_holds, so as narrow as one holding nothing)
     let pbw = st.padding_left_value() +
     st.padding_right_value() +
     st.border_left_value() +

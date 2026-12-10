@@ -1,0 +1,202 @@
+// A disclosure made in its parent's own node (`in_node`) and what a disclosure, an accordion's header and a combobox
+// say they control (WAI-ARIA's aria-controls).
+
+import "signals"
+import "view"
+
+fn dc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("disclosure_controls_test: " + msg)
+  }
+}
+
+fn dc_tree(make : (view::View) -> Unit) -> view::Tree {
+  view::Tree::new(make, measure=view::words_measure, measure_runs=view::runs_measure, measure_runs_least=view::runs_least_measure)
+}
+
+fn dc_said(tree : view::Tree, id : view::NodeId) -> Option[view::Said] {
+  for sn in tree.said_order() {
+    if sn.id == id {
+      return sn.said
+    }
+  }
+  Option::None
+}
+
+fn dc_controls_is(tree : view::Tree, of : view::View, want : Option[view::View]) -> Bool {
+  match (dc_said(tree, of.id()), want) {
+    (Some(s), Some(w)) =>
+    match s.controls {
+      Some(c) => c == w.id()
+      Option::None => false
+    }
+    (Some(s), Option::None) => s.controls is Option::None
+    _ => false
+  }
+}
+
+test "disclosure: in_node makes its parent the disclosure, expanded as it is open" {
+  let open = signals::signal(false)
+  let trigger : Array[view::View] = []
+  let made : Array[view::View] = []
+  let tree = dc_tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      trigger.push(v)
+      made.push(disclosure(v, fn() { "More" }, fn() { open.get() }, fn(_) { open.toggle() }, fn(_, _) { () }, in_node=true))
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  let v = trigger[0]
+  dc_check(made[0].id() == v.id(), "the disclosure is the parent's own node")
+  dc_check(v.kids().length() == 0, "no box of its own made in the parent")
+  match dc_said(tree, v.id()) {
+    Some(s) => dc_check(s.role == view::Role::Button && s.label == "More" && s.expanded == Some(false), "read out a button called More, collapsed")
+    Option::None => dc_check(false, "the parent says nothing")
+  }
+  v.press() |> ignore
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  dc_check(open.get(), "a press on the parent opens it")
+  match dc_said(tree, v.id()) {
+    Some(s) => dc_check(s.expanded == Some(true), "read out expanded once open")
+    Option::None => dc_check(false, "the parent says nothing once open")
+  }
+  tree.dispose()
+}
+
+test "disclosure: says it controls what it opens, as that is made and let go" {
+  let open = signals::signal(false)
+  let panel : signals::Signal[Option[view::View]] = signals::signal_by(Option::None, same=fn(a, b) {
+    match (a, b) {
+      (Some(x), Some(y)) => x.id() == y.id()
+      (Option::None, Option::None) => true
+      _ => false
+    }
+  })
+  let trigger : Array[view::View] = []
+  let plain : Array[view::View] = []
+  let tree = dc_tree(fn(root : view::View) {
+    trigger.push(
+      disclosure(root, fn() { "Details" }, fn() { open.get() }, fn(_) { open.toggle() }, fn(_, _) { () }, controls=fn() {
+        match panel.get() {
+          Some(p) => Some(p.id())
+          Option::None => Option::None
+        }
+      }),
+    )
+    plain.push(disclosure(root, fn() { "Plain" }, fn() { open.get() }, fn(_) { () }, fn(_, _) { () }))
+    root.show(fn() { open.get() }, fn(p : view::View) {
+      panel.set(Some(p))
+      p.owns(fn() { panel.set(Option::None) }) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  dc_check(dc_controls_is(tree, trigger[0], Option::None), "closed, its panel not made: it controls nothing said")
+  trigger[0].press() |> ignore
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  dc_check(panel.untracked() is Some(_), "open, its panel is made")
+  dc_check(dc_controls_is(tree, trigger[0], panel.untracked()), "open: it says it controls its panel")
+  dc_check(dc_controls_is(tree, plain[0], Option::None), "one given no controls says none")
+  trigger[0].press() |> ignore
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  dc_check(dc_controls_is(tree, trigger[0], Option::None), "closed again, its panel let go: it controls nothing said")
+  tree.dispose()
+}
+
+test "accordion: a header says it controls the panel it is given" {
+  let open_key = signals::signal(1)
+  let heads : Array[view::View] = []
+  let panels : Array[view::View] = []
+  let tree = dc_tree(fn(root : view::View) {
+    accordion(root, fn(k : Int) { open_key.get() == k }, fn(k : Int) { open_key.set(k) }, fn(v : view::View, a : Accordion[Int]) {
+      let panel_at : signals::Signal[Int] = signals::signal(-1)
+      heads.push(a.trigger(v, 1, fn() { "Sec 1" }, fn(_, _) { () }, controls=fn() {
+        if panel_at.get() >= 0 {
+          Some(panels[panel_at.get()].id())
+        } else {
+          Option::None
+        }
+      }))
+      panels.push(a.panel(v, 1, fn() { "Panel 1" }, fn(_) { () }))
+      panel_at.set(0)
+      heads.push(a.trigger(v, 2, fn() { "Sec 2" }, fn(_, _) { () }))
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  dc_check(dc_controls_is(tree, heads[0], Some(panels[0])), "the first header controls its panel")
+  dc_check(dc_controls_is(tree, heads[1], Option::None), "a header given none controls none said")
+  tree.dispose()
+}
+
+test "combobox: says it controls its list while open" {
+  let open = signals::signal(true)
+  let boxes : Array[view::View] = []
+  let lists : Array[view::View] = []
+  let tree = dc_tree(fn(root : view::View) {
+    boxes.push(
+      combobox(root, fn() { "Fruit" }, fn() { [1, 2] }, fn() { Option::None }, fn(_) { () }, fn(_) { () }, fn(v : view::View, cb : Combobox[Int]) {
+        v.show(fn() { open.get() }, fn(s : view::View) {
+          lists.push(cb.listbox(s, fn(lv : view::View) {
+            cb.option(lv, fn() { 1 }, fn() { "Apple" }, fn(_, _) { () }) |> ignore
+          }))
+        })
+        |> ignore
+      }, open=fn() { open.get() }),
+    )
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  dc_check(lists.length() == 1 && dc_controls_is(tree, boxes[0], Some(lists[0])), "open: it controls its list")
+  open.set(false)
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  dc_check(dc_controls_is(tree, boxes[0], Option::None), "closed, its list let go: it controls none said")
+  open.set(true)
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  dc_check(lists.length() == 2 && dc_controls_is(tree, boxes[0], Some(lists[1])), "open again: it controls the list made anew")
+  tree.dispose()
+}
+
+test "combobox: says no list once its list is let go, and none while closed though its list stays" {
+  let listed = signals::signal(true)
+  let open = signals::signal(true)
+  let boxes : Array[view::View] = []
+  let lists : Array[view::View] = []
+  let tree = dc_tree(fn(root : view::View) {
+    boxes.push(
+      combobox(root, fn() { "Fruit" }, fn() { [1] }, fn() { Option::None }, fn(_) { () }, fn(_) { () }, fn(v : view::View, cb : Combobox[Int]) {
+        v.show(fn() { listed.get() }, fn(s : view::View) { lists.push(cb.listbox(s, fn(_) { () })) }) |> ignore
+      }, open=fn() { open.get() }),
+    )
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  dc_check(dc_controls_is(tree, boxes[0], Some(lists[0])), "open with its list: it controls its list")
+  // (still open, its list let go)
+  listed.set(false)
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  dc_check(dc_controls_is(tree, boxes[0], Option::None), "open, its list let go: it controls none said")
+  // (its list made again and kept, the combobox closed)
+  listed.set(true)
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  open.set(false)
+  tree.frame(200.0, 200.0, now=48.0) |> ignore
+  dc_check(lists.length() == 2, "its list made again")
+  dc_check(dc_controls_is(tree, boxes[0], Option::None), "closed, its list kept: it controls none said")
+  tree.dispose()
+}
+
+test "combobox: says no list made in another tree" {
+  let held : Array[Combobox[Int]] = []
+  let boxes : Array[view::View] = []
+  let tree = dc_tree(fn(root : view::View) {
+    boxes.push(combobox(root, fn() { "Fruit" }, fn() { [1] }, fn() { Option::None }, fn(_) { () }, fn(_) { () }, fn(_, cb : Combobox[Int]) { held.push(cb) }))
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  // (its list made in a window of its own: no node of the combobox's tree)
+  let other = dc_tree(fn(r : view::View) { held[0].listbox(r, fn(_) { () }) |> ignore })
+  other.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  dc_check(dc_controls_is(tree, boxes[0], Option::None), "a list in another tree is no node of its own to say it controls")
+  other.dispose()
+  tree.dispose()
+}

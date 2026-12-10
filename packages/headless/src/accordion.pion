@@ -88,9 +88,9 @@ pub fn accordion[K](parent : view::View, is_open : (K) -> Bool, on_toggle : (K) 
 
 ///|
 /// The header of the section of `key` in `parent`, called `label`: a disclosure (disclosure.pion), expanded while its
-/// section is open; `disabled` while this header alone takes no press and no focus. `look` as the disclosure's. Its node.
-
-pub fn Accordion::trigger[K](self : Accordion[K], parent : view::View, key : K, label : () -> String, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
+/// section is open; `disabled` while this header alone takes no press and no focus; `controls` its panel's node, as it
+/// changes (Accordion::panel's: the disclosure's `controls`). `look` as the disclosure's. Its node.
+pub fn Accordion::trigger[K](self : Accordion[K], parent : view::View, key : K, label : () -> String, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, controls? : () -> Option[view::NodeId], made_for? : String, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let off = fn() { (self.off)() || disabled() }
@@ -104,7 +104,7 @@ pub fn Accordion::trigger[K](self : Accordion[K], parent : view::View, key : K, 
   disclosure(parent, label, fn() { (self.is_open)(key) }, press, fn(v, d) {
     self.heads.add(v, disabled=off)
     look(v, d)
-  }, disabled=off, made_for=made_for.unwrap_or(loc), loc=loc)
+  }, disabled=off, controls?=controls, made_for=made_for.unwrap_or(loc), loc=loc)
 }
 
 ///|

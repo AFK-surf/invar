@@ -1,0 +1,101 @@
+// A node measured from its content that holds only what is laid out over it: its content says its size, what it holds
+// is laid out over that (measured_holds).
+
+fn mh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("measured_holds_test: " + msg)
+  }
+}
+
+/// A node measured as `w` × `h` (as wide as it is offered where that is less), telling its baseline at `base`.
+fn mh_words(w : Double, h : Double, base : Double) -> Node {
+  let n = Node::new()
+  n.set_measure(Some(fn(width : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    let fw = match wm {
+      MeasureMode::Exactly => width
+      MeasureMode::AtMost => if width < w { width } else { w }
+      MeasureMode::Undefined => w
+    }
+    first_line_told(base, h / 2.0)
+    (fw, h)
+  }))
+  n
+}
+
+/// A node laid out over what holds it (as View::over lays it out): from its left and top, `h` tall, across all of it.
+fn mh_over(h : Double) -> Node {
+  let n = Node::new()
+  n.style.position = PositionType::Absolute
+  n.style.set_inset_left(Dim::Pt(0.0))
+  n.style.set_inset_right(Dim::Pt(0.0))
+  n.style.set_inset_top(Dim::Pt(0.0))
+  n.style.set_height(Dim::Pt(h))
+  n
+}
+
+test "measured holds: content measured a node holding only what lies over it, as one holding nothing" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.align_items = Align::Center
+  let link = mh_words(24.0, 16.0, 12.0)
+  link.style.set_padding_left(Dim::Pt(2.0))
+  link.style.set_padding_right(Dim::Pt(2.0))
+  let line = mh_over(1.0)
+  link.add(line)
+  row.add(link)
+  compute(row, width=200.0, height=20.0)
+  mh_check(link.width == 28.0 && link.height == 16.0, "its content (24 x 16) and its padding say its size: \{link.width} x \{link.height}")
+  mh_check(line.left == 0.0 && line.top == 0.0 && line.width == 28.0 && line.height == 1.0, "what it holds lies over it, across all of it: \{line.left},\{line.top} \{line.width} x \{line.height}")
+}
+
+test "measured holds: its baseline is its content's, as one holding nothing" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.align_items = Align::Baseline
+  let big = mh_words(40.0, 30.0, 24.0)
+  let small = mh_words(20.0, 16.0, 12.0)
+  small.add(mh_over(1.0))
+  row.add(big)
+  row.add(small)
+  compute(row, width=200.0, height=40.0)
+  mh_check(small.top == 12.0, "the small words stand on the big ones' baseline (24 = 12 + 12): top \{small.top}")
+}
+
+test "measured holds: in its flow is what is neither over it nor laid out nowhere" {
+  let n = mh_words(10.0, 10.0, 8.0)
+  mh_check(!n.holds_in_flow(), "holding nothing, nothing in its flow")
+  n.add(mh_over(1.0))
+  let gone = Node::new()
+  gone.style.display = Display::DisplayNone
+  n.add(gone)
+  mh_check(!n.holds_in_flow(), "what lies over it and what is laid out nowhere are not in its flow")
+  n.add(Node::new())
+  mh_check(n.holds_in_flow(), "a box beside its content is in its flow")
+  // (one of no box of its own, Display's Contents: as what it holds is)
+  let m = mh_words(10.0, 10.0, 8.0)
+  let contents = Node::new()
+  contents.style.display = Display::Contents
+  m.add(contents)
+  mh_check(!m.holds_in_flow(), "one of no box of its own holding nothing: nothing in its flow")
+  contents.add(mh_over(1.0))
+  mh_check(!m.holds_in_flow(), "one of no box of its own holding only what lies over it: nothing in its flow")
+  contents.add(Node::new())
+  mh_check(m.holds_in_flow(), "one of no box of its own holding a box: that box in its flow")
+}
+
+test "measured holds: one holding something in its flow is laid out by what it holds, its content no item of it" {
+  let col = Node::new()
+  col.style.align_items = Align::FlexStart
+  let card = mh_words(80.0, 16.0, 12.0)
+  card.style.direction = FlexDirection::Row
+  let button = Node::new()
+  button.style.set_width(Dim::Pt(30.0))
+  button.style.set_height(Dim::Pt(20.0))
+  card.add(button)
+  card.add(mh_over(1.0))
+  col.add(card)
+  compute(col, width=200.0, height=100.0)
+  mh_check(card.holds_in_flow(), "a box beside its content is in its flow")
+  mh_check(card.width == 30.0 && card.height == 20.0, "laid out by what it holds alone, as a box is: \{card.width} x \{card.height}")
+  mh_check(button.left == 0.0 && button.top == 0.0, "what it holds laid out as a box's: \{button.left},\{button.top}")
+}

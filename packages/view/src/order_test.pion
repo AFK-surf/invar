@@ -1,0 +1,269 @@
+// View::order: where a node is laid out among what its holder lays out (CSS's flex `order`), a row's, a column's or
+// one that wraps; the order it is held in, drawn, read out and gone to by Tab in, kept.
+
+import "signals"
+
+fn or_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("order_test: " + msg)
+  }
+}
+
+/// A holder made by `holder` holding boxes of the names and sizes `items` (`w` × `h` each), each of the order its
+/// signal says (none: not said): the tree, the boxes by name.
+fn or_tree(holder : (View) -> Unit, items : Array[(String, Double, Double, Option[signals::Signal[Int]])]) -> (Tree, Array[View]) {
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(c : View) {
+      holder(c)
+      for it in items {
+        let (_, w, h, ord) = it
+        held.push(
+          c.box(fn(k : View) {
+            k.width(Some(w)).height(Some(h)) |> ignore
+            if ord is Some(o) {
+              k.order(fn() { o.get() }) |> ignore
+            }
+          }),
+        )
+      }
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  (tree, held)
+}
+
+/// The names of `views` (named as `names`) by where they start along (x in a row, y in a column; a wrapped row by
+/// line, then x).
+fn or_seen(views : Array[View], names : Array[String]) -> String {
+  let idx : Array[Int] = []
+  for i in 0..<views.length() {
+    idx.push(i)
+  }
+  let key = fn(i : Int) {
+    let (x, y, _, _) = views[i].rect()
+    y * 10000.0 + x
+  }
+  for i in 1..<idx.length() {
+    let c = idx[i]
+    let mut j = i
+    while j > 0 && key(idx[j - 1]) > key(c) {
+      idx[j] = idx[j - 1]
+      j = j - 1
+    }
+    idx[j] = c
+  }
+  let out : Array[String] = []
+  for i in idx {
+    out.push(names[i])
+  }
+  out.join(",")
+}
+
+test "order: a row and a column lay out by it, lower first, those of the same as held, 0 as made" {
+  for row in [true, false] {
+    let a = signals::signal(0)
+    let b = signals::signal(-1)
+    let c = signals::signal(1)
+    let d = signals::signal(-1)
+    let (tree, v) = or_tree(fn(h : View) { h.row(row).gap(10.0) |> ignore }, [
+      ("A", 40.0, 20.0, Some(a)),
+      ("B", 40.0, 20.0, Some(b)),
+      ("C", 40.0, 20.0, Some(c)),
+      ("D", 40.0, 20.0, Some(d)),
+      ("E", 40.0, 20.0, Option::None),
+    ])
+    let names = ["A", "B", "C", "D", "E"]
+    let kind = if row { "row" } else { "column" }
+    or_check(or_seen(v, names) == "B,D,A,E,C", "\{kind}: -1 first (B before D, as held), then 0 (A, then E said none), then 1: \{or_seen(v, names)}")
+    // (laid out one after another with the gap between, a step each of its size along and the gap: in a row 40 + 10,
+    // down a column 20 + 10)
+    let along = fn(i : Int) { if row { v[i].rect().0 } else { v[i].rect().1 } }
+    let step = if row { 50.0 } else { 30.0 }
+    or_check(along(1) == 0.0 && along(3) == step && along(0) == 2.0 * step && along(4) == 3.0 * step && along(2) == 4.0 * step, "\{kind}: each its gap after the one before it in that order: B \{along(1)}, D \{along(3)}, A \{along(0)}, E \{along(4)}, C \{along(2)}")
+    tree.dispose()
+  }
+}
+
+test "order: a row that wraps lays out its lines by it" {
+  let a = signals::signal(2)
+  let b = signals::signal(0)
+  let c = signals::signal(1)
+  let d = signals::signal(0)
+  // (100 wide: two of 40 with 10 between to a line)
+  let (tree, v) = or_tree(fn(h : View) { h.row(true).width(Some(100.0)).gap(10.0).wraps(Some(5.0)) |> ignore }, [
+    ("A", 40.0, 20.0, Some(a)),
+    ("B", 40.0, 20.0, Some(b)),
+    ("C", 40.0, 20.0, Some(c)),
+    ("D", 40.0, 20.0, Some(d)),
+  ])
+  let names = ["A", "B", "C", "D"]
+  or_check(or_seen(v, names) == "B,D,C,A", "lines filled in its order: \{or_seen(v, names)}")
+  let (bx, by, _, _) = v[1].rect()
+  let (dx, dy, _, _) = v[3].rect()
+  let (cx, cy, _, _) = v[2].rect()
+  let (ax, ay, _, _) = v[0].rect()
+  or_check(bx == 0.0 && by == 0.0 && dx == 50.0 && dy == 0.0, "B and D on the first line: B \{bx},\{by} D \{dx},\{dy}")
+  or_check(cx == 0.0 && cy == 25.0 && ax == 50.0 && ay == 25.0, "C and A on the second, 5 below: C \{cx},\{cy} A \{ax},\{ay}")
+  tree.dispose()
+}
+
+test "order: across, each lines up as its holder and it say, whatever its order" {
+  let a = signals::signal(1)
+  let b = signals::signal(0)
+  let (tree, v) = or_tree(fn(h : View) { h.width(Some(200.0)).lines_up(Some(Along::Middle)) |> ignore }, [
+    ("A", 40.0, 20.0, Some(a)),
+    ("B", 60.0, 20.0, Some(b)),
+  ])
+  // (A said to line up at its end, as it is laid out after B)
+  v[0].lined_up(Some(Along::End)) |> ignore
+  tree.frame(400.0, 400.0, now=16.0)
+  let (ax, ay, _, _) = v[0].rect()
+  let (bx, by, _, _) = v[1].rect()
+  or_check(by == 0.0 && ay == 20.0, "B first down the column, A after it: B y \{by}, A y \{ay}")
+  or_check(bx == 70.0, "B in the middle across, as its holder lines it up: \{bx}")
+  or_check(ax == 160.0, "A at the end across, as it says: \{ax}")
+  tree.dispose()
+}
+
+test "order: as it changes, it is laid out again in its new place" {
+  let a = signals::signal(0)
+  let b = signals::signal(0)
+  let c = signals::signal(0)
+  let (tree, v) = or_tree(fn(h : View) { h.row(true) |> ignore }, [
+    ("A", 40.0, 20.0, Some(a)),
+    ("B", 40.0, 20.0, Some(b)),
+    ("C", 40.0, 20.0, Some(c)),
+  ])
+  let names = ["A", "B", "C"]
+  or_check(or_seen(v, names) == "A,B,C", "all 0: as held: \{or_seen(v, names)}")
+  a.set(5)
+  tree.frame(400.0, 400.0, now=16.0)
+  or_check(or_seen(v, names) == "B,C,A", "A to 5: last: \{or_seen(v, names)}")
+  c.set(-3)
+  tree.frame(400.0, 400.0, now=32.0)
+  or_check(or_seen(v, names) == "C,B,A", "C to -3: first: \{or_seen(v, names)}")
+  a.set(0)
+  c.set(0)
+  tree.frame(400.0, 400.0, now=48.0)
+  or_check(or_seen(v, names) == "A,B,C", "all 0 again: as held: \{or_seen(v, names)}")
+  tree.dispose()
+}
+
+test "order: one shown again comes back to its place by it, whatever it was shown after" {
+  let on = signals::signal(true)
+  let seen : Array[View] = []
+  let names : Array[String] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true)
+      // (held in the order C, B, A, A shown last of all: A first by its order, B last)
+      r.box(fn(k : View) {
+        k.width(Some(40.0)).height(Some(20.0)) |> ignore
+        seen.push(k)
+        names.push("C")
+      })
+      |> ignore
+      r.box(fn(k : View) {
+        k.width(Some(40.0)).height(Some(20.0)).order(1) |> ignore
+        seen.push(k)
+        names.push("B")
+      })
+      |> ignore
+      r.show(fn() { on.get() }, fn(k : View) {
+        k.width(Some(40.0)).height(Some(20.0)).order(-1) |> ignore
+        seen.push(k)
+        names.push("A")
+      })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  or_check(or_seen(seen, names) == "A,C,B", "first: A (-1), C (0), B (1): \{or_seen(seen, names)}")
+  on.set(false)
+  tree.frame(400.0, 400.0, now=16.0)
+  on.set(true)
+  tree.frame(400.0, 400.0, now=32.0)
+  // (the A shown again is a node of its own, the last made)
+  let now : Array[View] = []
+  let now_names : Array[String] = []
+  for i in 0..<seen.length() {
+    if seen[i].alive() {
+      now.push(seen[i])
+      now_names.push(names[i])
+    }
+  }
+  or_check(now.length() == 3, "three shown again: \{now.length()}")
+  or_check(or_seen(now, now_names) == "A,C,B", "shown again: in its place by its order, A first: \{or_seen(now, now_names)}")
+  tree.dispose()
+}
+
+test "order: beside one taking no room holding nothing, still by it" {
+  let seen : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true)
+      // (an empty box taking no room, View::gone_empty: what it is laid out beside gathered otherwise)
+      r.box(fn(g : View) { g.gone_empty(true).padding((4.0, 4.0, 4.0, 4.0)) |> ignore }) |> ignore
+      seen.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)).order(1) |> ignore }))
+      seen.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  or_check(seen[1].rect().0 == 0.0 && seen[0].rect().0 == 40.0, "the one of order 1 after the other: \{seen[0].rect().0}, \{seen[1].rect().0}")
+  tree.dispose()
+}
+
+test "order: beside one laid out nowhere, still by it" {
+  let seen : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true)
+      // (one laid out nowhere, View::laid_nowhere: what it is laid out beside gathered otherwise)
+      r.box(fn(g : View) { g.width(Some(10.0)).height(Some(10.0)).laid_nowhere(true) |> ignore }) |> ignore
+      seen.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)).order(1) |> ignore }))
+      seen.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  or_check(seen[1].rect().0 == 0.0 && seen[0].rect().0 == 40.0, "the one of order 1 after the other: \{seen[0].rect().0}, \{seen[1].rect().0}")
+  tree.dispose()
+}
+
+test "order: a pane kept aside by a pick, its holder gathered again meanwhile, is taken in again in its order" {
+  let tab = signals::signal(1)
+  let items = signals::signal([1, 2])
+  let panes : Array[View] = []
+  let sib : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true)
+      // (a pick that keeps its panes, not the last of what its holder holds: one taken in again is put in among them)
+      r.pick(fn() { tab.get() }, keeps=true, fn(pane : View, k : Int) {
+        pane.width(Some(40.0)).height(Some(20.0)) |> ignore
+        if k == 1 {
+          pane.order(1) |> ignore
+          panes.push(pane)
+        }
+      })
+      sib.push(r.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      // (rows put again in another order: what the holder lays out gathered again, the kept pane not among it)
+      r.each(fn() { items.get() }, fn(x) { x }, fn(row : View, _x) { row.width(Some(40.0)).height(Some(20.0)) |> ignore })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  or_check(panes[0].rect().0 > sib[0].rect().0, "pane 1 (order 1) after its sibling at first: \{panes[0].rect().0}, \{sib[0].rect().0}")
+  tab.set(2)
+  tree.frame(400.0, 400.0, now=16.0)
+  items.set([2, 1])
+  tree.frame(400.0, 400.0, now=32.0)
+  tab.set(1)
+  tree.frame(400.0, 400.0, now=48.0)
+  or_check(panes.length() == 1 && panes[0].alive(), "the same pane taken in again")
+  or_check(panes[0].rect().0 > sib[0].rect().0, "pane 1 (order 1) after its sibling as it is taken in again: \{panes[0].rect().0}, \{sib[0].rect().0}")
+  tree.dispose()
+}

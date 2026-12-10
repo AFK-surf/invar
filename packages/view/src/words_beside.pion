@@ -1,0 +1,38 @@
+///|
+/// The nodes laid out by their words (View::words, View::words_runs), or by what else they show measured
+/// (View::measured), that hold a node laid out beside them in their flow, one line each saying which and how to mend it: their words are no item of that flow, so they are laid out by
+/// what they hold alone and their words taken for nothing (drawn over what they hold, or at no size at all). Holding
+/// only what lies over them (View::over: a line under a link, a caret) they are laid out by their words. Each its
+/// words, its node and where it was made (Tree::source_of, where the tree keeps sources). A test is held to none
+/// (ui's Tester::words_beside_faults).
+pub fn Tree::words_beside_faults(self : Tree) -> Array[String] {
+  let out : Array[String] = []
+  for at in 0..<self.nodes.length() {
+    let n = self.nodes[at]
+    if !n.live || !n.flex.has_measure() || n.flex.room() || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+      continue
+    }
+    let id = NodeId::{ at: at, gen: n.gen }
+    let (made, part) = self.source_of(id)
+    let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
+    // (words said as words, or as runs; or what else is measured from its content, View::measured's)
+    let runs = n.look.extra_part.runs
+    let words = if n.look.words != "" {
+      n.look.words
+    } else {
+      let sb = StringBuilder::new()
+      for r in runs {
+        sb.write_string(r.text)
+      }
+      sb.to_string()
+    }
+    out.push(
+      if words != "" || !runs.is_empty() {
+        "words \"\{words}\" (node \{at}\{where_made}) hold a node laid out beside them in their flow, so the words are laid out as nothing: put the words in a box of their own beside it, or lay what they hold over them (View::over)"
+      } else {
+        "a node measured from what it shows (View::measured; node \{at}\{where_made}) holds a node laid out beside it in its flow, so what it shows is laid out as nothing: put what it shows in a box of its own beside it, or lay what it holds over it (View::over)"
+      },
+    )
+  }
+  out
+}
