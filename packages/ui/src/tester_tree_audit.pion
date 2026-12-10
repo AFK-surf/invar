@@ -53,7 +53,7 @@ fn is_blank_text(s : String) -> Bool {
 ///|
 fn role_interactive(role : view::Role) -> Bool {
   match role {
-    .Button | view::Role::Link | view::Role::Checkbox | view::Role::Switch | .Radio | view::Role::Slider | .Tab | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .Option | view::Role::Combobox | .TextField => true
+    .Button | view::Role::Link | view::Role::Checkbox | view::Role::Switch | .Radio | view::Role::Slider | .Tab | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .Option | .TreeItem | .GridCell | view::Role::Combobox | .TextField => true
     _ => false
   }
 }

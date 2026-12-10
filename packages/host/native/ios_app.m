@@ -2751,6 +2751,8 @@ int32_t mb_host_keyboard(void) {
 @interface MBA11yNode : NSObject
 @property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
+// (aria-roledescription and aria-current are not kept: UIKit has no way to say a role's name of one's own, nor a
+// node's being the current one; a component saying current puts that in the node's label itself)
 @property(nonatomic) CGRect rel;
 @property(nonatomic) BOOL range;
 @property(nonatomic) double low, at, high;
@@ -2807,7 +2809,7 @@ static BOOL a11y_groups(MBA11yNode *n) {
     groups = [NSSet setWithArray:@[
       @"Group", @"RadioGroup", @"TabList", @"TabPanel", @"Dialog", @"AlertDialog", @"Menu", @"MenuBar", @"Listbox",
       @"Toolbar", @"Region", @"Navigation", @"Form", @"ScrollArea", @"Table", @"Row", @"Cell", @"ColumnHeader",
-      @"List", @"ListItem", @"Alert"
+      @"List", @"ListItem", @"Alert", @"Tree", @"Grid", @"RowHeader"
     ]];
   return [groups containsObject:n.role] && a11y_shown_kids(n.nid).count > 0;
 }
@@ -2859,11 +2861,12 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 - (UIAccessibilityContainerType)accessibilityContainerType {
   NSString *r = self.node.role;
-  if ([r isEqualToString:@"Listbox"] || [r isEqualToString:@"List"] || [r isEqualToString:@"Menu"] || [r isEqualToString:@"ScrollArea"])
+  if ([r isEqualToString:@"Listbox"] || [r isEqualToString:@"List"] || [r isEqualToString:@"Menu"] || [r isEqualToString:@"ScrollArea"] ||
+      [r isEqualToString:@"Tree"])
     return UIAccessibilityContainerTypeList;
   if ([r isEqualToString:@"Navigation"] || [r isEqualToString:@"Region"] || [r isEqualToString:@"Form"])
     return UIAccessibilityContainerTypeLandmark;
-  if ([r isEqualToString:@"Table"]) return UIAccessibilityContainerTypeDataTable;
+  if ([r isEqualToString:@"Table"] || [r isEqualToString:@"Grid"]) return UIAccessibilityContainerTypeDataTable;
   return UIAccessibilityContainerTypeSemanticGroup;
 }
 - (NSString *)accessibilityLabel {
@@ -2897,14 +2900,15 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   if (!buttons)
     buttons = [NSSet setWithArray:@[
       @"Button", @"Checkbox", @"Switch", @"Radio", @"Tab", @"MenuItem", @"MenuItemCheckbox", @"MenuItemRadio",
-      @"Option"
+      @"Option", @"TreeItem", @"GridCell"
     ]];
   NSString *r = n.role;
   UIAccessibilityTraits t = UIAccessibilityTraitNone;
   if ([buttons containsObject:r] || ([r isEqualToString:@"Combobox"] && !a11y_has(n.actions, 't')))
     t |= UIAccessibilityTraitButton;
   if ([r isEqualToString:@"Link"]) t |= UIAccessibilityTraitLink;
-  if ([r isEqualToString:@"Heading"] || [r isEqualToString:@"ColumnHeader"]) t |= UIAccessibilityTraitHeader;
+  if ([r isEqualToString:@"Heading"] || [r isEqualToString:@"ColumnHeader"] || [r isEqualToString:@"RowHeader"])
+    t |= UIAccessibilityTraitHeader;
   if ([r isEqualToString:@"Image"]) t |= UIAccessibilityTraitImage;
   if ([r isEqualToString:@"Text"] || [r isEqualToString:@"Status"] || [r isEqualToString:@"Alert"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitStaticText;
   if ([r isEqualToString:@"ProgressBar"] || [r isEqualToString:@"Meter"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitUpdatesFrequently;
@@ -2952,7 +2956,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 // a table (its container type DataTable) as UIKit reads one: its kids said Row its rows, each row's kids its cells
 - (NSArray<NSNumber *> *)a11y_rows {
   NSMutableArray<NSNumber *> *out = [NSMutableArray array];
-  if (![self.node.role isEqualToString:@"Table"]) return out;
+  NSString *r = self.node.role;
+  if (![r isEqualToString:@"Table"] && ![r isEqualToString:@"Grid"]) return out;
   for (NSNumber *k in a11y_shown_kids(self.nid))
     if ([a11y_nodes[k].role isEqualToString:@"Row"]) [out addObject:k];
   return out;

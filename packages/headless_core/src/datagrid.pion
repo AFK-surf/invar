@@ -1375,26 +1375,10 @@ pub fn DataGridCore::set_column_pin(self : DataGridCore, col_id : String, pin : 
   found
 }
 
-/// Cycle sort for `col_id`: `None -> Asc -> Desc -> None`.
-/// If `multi` is `false`, clears other column sorts; if `true`, preserves other sort priorities.
-pub fn DataGridCore::toggle_sort(
-  self : DataGridCore,
-  col_id : String,
-  multi~ : Bool = false,
-) -> Array[GridSortEntry] {
-  if self.managed_columns_ref.v {
-    let mut allowed = false
-    for c in self.columns_sig.untracked() {
-      if c.id == col_id {
-        allowed = c.sortable
-        break
-      }
-    }
-    if !allowed {
-      return self.sorts_sig.untracked()
-    }
-  }
-  let cur = self.sorts_sig.untracked()
+/// The sort stack `cur` with column `col_id` cycled `None -> Asc -> Desc -> None` (TanStack's and a spreadsheet's
+/// header press): with `multi` false the others are cleared (it alone, or none); with `multi` true the others keep
+/// their priorities and a column not sorted yet comes last.
+pub fn sort_stack_toggle(cur : Array[GridSortEntry], col_id : String, multi~ : Bool = false) -> Array[GridSortEntry] {
   let mut existing_idx = -1
   let mut i = 0
   while i < cur.length() {
@@ -1431,6 +1415,29 @@ pub fn DataGridCore::toggle_sort(
       next.push(GridSortEntry::{ col_id, dir: GridSortDir::Asc })
     }
   }
+  next
+}
+
+/// Cycle sort for `col_id`: `None -> Asc -> Desc -> None`.
+/// If `multi` is `false`, clears other column sorts; if `true`, preserves other sort priorities.
+pub fn DataGridCore::toggle_sort(
+  self : DataGridCore,
+  col_id : String,
+  multi~ : Bool = false,
+) -> Array[GridSortEntry] {
+  if self.managed_columns_ref.v {
+    let mut allowed = false
+    for c in self.columns_sig.untracked() {
+      if c.id == col_id {
+        allowed = c.sortable
+        break
+      }
+    }
+    if !allowed {
+      return self.sorts_sig.untracked()
+    }
+  }
+  let next = sort_stack_toggle(self.sorts_sig.untracked(), col_id, multi~)
   self.sorts_sig.set(next)
   next
 }

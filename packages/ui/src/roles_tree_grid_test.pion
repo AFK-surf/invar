@@ -1,0 +1,212 @@
+import "signals"
+// `view::Role::{Tree, TreeItem, Grid, GridCell, RowHeader}` and what a node says of its kind (`role_description`) and
+// of being the current one of a set (`current`): read out in the semantics tree, named by their author (a tree, a
+// grid) or by what they hold (an item, a cell, a row header), and told to the host in the a11y wire's last two fields,
+// as they come, change and go.
+
+import "view"
+
+fn rtg_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("roles_tree_grid_test: " + msg)
+  }
+}
+
+test "ui: Role::{Tree, TreeItem, Grid, GridCell, RowHeader} read out; a tree and a grid are named by their author alone" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(tr : view::View) -> Unit {
+        tr.says(view::Live::Is(Some(view::said(view::Role::Tree))))
+        let _ = tr.box(fn(it : view::View) -> Unit {
+          it.says(view::Live::Is(Some(view::said(view::Role::TreeItem, expanded=false))))
+          let _ = it.words(view::Live::Is("src"), look=view::words_plain)
+        })
+      })
+      let _ = root.box(fn(g : view::View) -> Unit {
+        g.says(view::Live::Is(Some(view::said(view::Role::Grid))))
+        let _ = g.box(fn(row : view::View) -> Unit {
+          row.row(true)
+          row.says(view::Live::Is(Some(view::said(view::Role::Row))))
+          row.box(fn(h : view::View) -> Unit {
+            h.says(view::Live::Is(Some(view::said(view::Role::RowHeader))))
+            let _ = h.words(view::Live::Is("49"), look=view::words_plain)
+          })
+          let _ = row.box(fn(c : view::View) -> Unit {
+            c.says(view::Live::Is(Some(view::said(view::Role::GridCell, selected=true))))
+            let _ = c.words(view::Live::Is("7"), look=view::words_plain)
+          })
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+  let mut tree_label = "?"
+  let mut grid_label = "?"
+  let mut item = false
+  let mut header = false
+  let mut cell = false
+  for s in t.semantics() {
+    if s.role == view::Role::Tree {
+      tree_label = s.label
+    } else if s.role == view::Role::Grid {
+      grid_label = s.label
+    } else if s.role == view::Role::TreeItem && s.label == "src" && s.expanded == Some(false) {
+      item = true
+    } else if s.role == view::Role::RowHeader && s.label == "49" {
+      header = true
+    } else if s.role == view::Role::GridCell && s.label == "7" && s.selected == Some(true) {
+      cell = true
+    }
+  }
+  rtg_check(tree_label == "", "an unnamed tree does not take its items' words: '\{tree_label}'")
+  rtg_check(grid_label == "", "an unnamed grid does not take its cells' words: '\{grid_label}'")
+  rtg_check(item && header && cell, "a tree item, a row header and a grid cell named by what they hold")
+  rtg_check(view::Role::TreeItem.to_string() == "TreeItem" && view::Role::RowHeader.to_string() == "RowHeader", "names")
+  t.dispose()
+}
+
+test "ui: a11y wire tells role_description and current in its last fields, as they come, change and go" {
+  let desc = signals::signal("carousel")
+  let cur : signals::Signal[Option[view::SaidCurrent]] = signals::signal_by(Some(view::SaidCurrent::Page), same=fn(a, b) { a == b })
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(g : view::View) -> Unit {
+        g.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(30.0)))
+        let _ = g.says(view::Live::By(fn() -> Option[view::Said] {
+          Some(view::said(view::Role::Group, label="Featured", role_description=desc.get(), current?=cur.get()))
+        }))
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  let wire1 = t.a11y_update()
+  rtg_check(wire1.contains("Featured") && wire1.contains("\u{1F}\u{1F}\u{1F}carousel\u{1F}page\n"), "both told after empty refs and clip:\n" + wire1)
+  rtg_check(t.a11y_dump().contains("Group \"Featured\" roledescription=\"carousel\" current=page"), "dump: " + t.a11y_dump())
+  cur.set(Some(view::SaidCurrent::Step))
+  t.frame(ms=16.0)
+  let wire2 = t.a11y_update()
+  rtg_check(wire2.contains("\u{1F}carousel\u{1F}step\n"), "current changed told:\n" + wire2)
+  desc.set("")
+  cur.set(None)
+  t.frame(ms=16.0)
+  let wire3 = t.a11y_update()
+  rtg_check(wire3.contains("Featured") && !wire3.contains("carousel") && !wire3.contains("step"), "both gone, the line ends at its kids:\n" + wire3)
+  t.dispose()
+}
+
+test "ui: a11y update with role_description and current reads back as written" {
+  let node = A11yNode::{
+    id: 7,
+    role: "GridCell",
+    flags: "s",
+    x: 1.0,
+    y: 2.0,
+    w: 30.0,
+    h: 30.0,
+    label: "Monday, December 7, 2026",
+    value: "",
+    description: "",
+    range: Option::None,
+    actions: "af",
+    widget: 70,
+    kids: [],
+    controls: 0,
+    active_descendant: 0,
+    clip: Option::None,
+    role_description: "day",
+    current: "date",
+  }
+  let text = a11y_update_text(false, 7, [node])
+  match a11y_update_read(text) {
+    Some((full, focus, told)) => {
+      rtg_check(!full && focus == 7 && told.length() == 1, "head read back")
+      rtg_check(told[0] == node, "node read back whole")
+    }
+    None => rtg_check(false, "update not read: " + text)
+  }
+}
+
+test "ui: an unnamed tree item or grid cell that takes presses is an unnamed press fault" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      for role in [view::Role::TreeItem, view::Role::GridCell] {
+        let _ = root.box(fn(v : view::View) -> Unit {
+          v.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0))).presses(view::Live::Is(true))
+          let _ = v.says(view::Live::Is(Some(view::said(role))))
+        })
+      }
+    },
+    w=200.0,
+    h=100.0,
+    unnamed_press_held=false,
+  )
+  t.frame(ms=16.0)
+  let faults = t.unnamed_press_faults()
+  rtg_check(faults.length() == 2, "both unnamed, both faults: \{faults.length()}")
+  t.dispose()
+}
+
+test "ui: a role description holding a line's end or a field separator does not break the wire" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(g : view::View) -> Unit {
+        g.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(30.0)))
+        let _ = g.says(view::Live::Is(Some(view::said(view::Role::Group, label="Deck", role_description="slide\nN\u{1F}9"))))
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  let wire = t.a11y_update()
+  rtg_check(wire.contains("\u{1F}slide N 9\n"), "cleaned into the last field, the line whole:\n" + wire)
+  match a11y_update_read(wire) {
+    Some((_, _, told)) => {
+      let mut found = false
+      for n in told {
+        if n.label == "Deck" {
+          found = n.role_description == "slide N 9" && n.current == ""
+        }
+      }
+      rtg_check(found, "read back as one node")
+    }
+    None => rtg_check(false, "read")
+  }
+  t.dispose()
+}
+
+test "ui: a line ends at its last said field: a role description alone leaves no empty current field" {
+  let node = A11yNode::{
+    id: 3,
+    role: "Group",
+    flags: "",
+    x: 0.0,
+    y: 0.0,
+    w: 1.0,
+    h: 1.0,
+    label: "",
+    value: "",
+    description: "",
+    range: Option::None,
+    actions: "",
+    widget: 0,
+    kids: [],
+    controls: 0,
+    active_descendant: 0,
+    clip: Option::None,
+    role_description: "carousel",
+    current: "",
+  }
+  let text = a11y_update_text(false, 0, [node])
+  rtg_check(text.contains("\u{1F}carousel\n"), "ends at the role description: " + text)
+  match a11y_update_read(text) {
+    Some((_, _, told)) => rtg_check(told.length() == 1 && told[0] == node, "read back whole")
+    None => rtg_check(false, "read")
+  }
+}

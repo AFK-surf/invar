@@ -10794,6 +10794,8 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
         self.inputs_count(parent, -n.inputs_in)
       }
       self.marked_up(parent, true, true, false, false, true)
+      // (what reads where its siblings are, Tree::track_order_of, told: one fewer before those after it)
+      self.bump_slot_order_rev(parent)
     }
     self.order_taken_out(at, gen, parent)
     self.hits_bump()
@@ -21379,7 +21381,8 @@ fn Tree::bump_slot_order_rev(self : Tree, slot_at : Int) -> Unit {
 ///|
 /// Track structural child-order and park/unpark changes on ancestor slots of `id` (including the
 /// parking source slot when `id` or an ancestor is currently parked) and root-layer ordering via
-/// `Tree::places_read()` (`View::stacked` and `View::over_all`). Unrelated slots elsewhere in the
+/// `Tree::places_read()` (`View::stacked` and `View::over_all`): the kids reordered, one added, one let go (at once, or
+/// as its leaving ends: a sibling still leaving is held, read with `View::leaving`). Unrelated slots elsewhere in the
 /// tree never wake this reader.
 // scoped ancestor-slot and root-layer order tracking for roving focus and composite entry lists.
 pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {

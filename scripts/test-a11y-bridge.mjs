@@ -100,11 +100,15 @@ const { bridge } = attachHostBridge(rt);
 const send = (wire) => bridge.mb_web_a11y_tree(wire, wire.length);
 
 const US = "\x1f";
-// N id role flags x y w h label value desc low at high actions widget kids [controls activeDescendant]
-const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [], controls = "", activeDescendant = "" } = {}) => {
+// N id role flags x y w h label value desc low at high actions widget kids [controls activeDescendant [clip
+// roleDescription current]]
+const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [], controls = "", activeDescendant = "", roleDescription = "", current = "" } = {}) => {
   const parts = ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")];
-  if (controls || activeDescendant) {
+  if (controls || activeDescendant || roleDescription || current) {
     parts.push(String(controls || ""), String(activeDescendant || ""));
+  }
+  if (roleDescription || current) {
+    parts.push("", roleDescription, current);
   }
   return parts.join(US);
 };
@@ -348,6 +352,34 @@ check("Link activates on Enter only (not Space), and non-empty labels expose ari
   const nent = nestedLink.dispatch("keydown", { key: "Enter" });
   assert.equal(nent.defaultPrevented, true, "Enter on nested Link activates Link");
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 11]]);
+});
+
+check("tree, grid and row header roles; roledescription and current come and go", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [50, 52, 56] }),
+    node(50, "Tree", { label: "Files", kids: [51] }),
+    node(51, "TreeItem", { label: "src", flags: "eE", actions: "af" }),
+    node(52, "Grid", { label: "December 2026", kids: [53] }),
+    node(53, "Row", { kids: [54, 55] }),
+    node(54, "RowHeader", { label: "Week 49" }),
+    node(55, "GridCell", { label: "Monday, December 7, 2026", actions: "af", current: "date" }),
+    node(56, "Group", { label: "Featured", roleDescription: "carousel" }),
+  ]));
+  assert.equal(elOf(50).getAttribute("role"), "tree");
+  assert.equal(elOf(51).getAttribute("role"), "treeitem");
+  assert.equal(elOf(52).getAttribute("role"), "grid");
+  assert.equal(elOf(54).getAttribute("role"), "rowheader");
+  assert.equal(elOf(55).getAttribute("role"), "gridcell");
+  assert.equal(elOf(55).getAttribute("aria-current"), "date");
+  assert.equal(elOf(56).getAttribute("aria-roledescription"), "carousel");
+  assert.equal(elOf(56).getAttribute("aria-current"), null);
+  send(tree(false, [
+    node(55, "GridCell", { label: "Monday, December 7, 2026", actions: "af" }),
+    node(56, "Group", { label: "Featured", current: "page" }),
+  ]));
+  assert.equal(elOf(55).getAttribute("aria-current"), null);
+  assert.equal(elOf(56).getAttribute("aria-roledescription"), null);
+  assert.equal(elOf(56).getAttribute("aria-current"), "page");
 });
 
 check("Combobox virtual focus exposes aria-controls and aria-activedescendant resolving to real element ids", () => {
