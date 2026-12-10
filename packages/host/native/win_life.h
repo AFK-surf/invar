@@ -1374,7 +1374,7 @@ static void tray_chose(int i) {
 static void tray_said(WPARAM wp, LPARAM lp) {
   // (the icon chosen by the user: what it brings up may take the foreground for a moment, as a hotkey's, win_fg_take.h;
   // whether the shell handed the right or not, the plain try first)
-  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_note();
+  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_at = mb_now_ms();
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
@@ -1762,7 +1762,7 @@ static void hotkey_fired(int num_id) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].num_id == num_id && win_hotkeys[i].id) {
       // (the user's own hotkey, either kind: what it brings up may take the foreground for a moment, win_fg_take.h)
-      win_intent_note();
+      win_intent_at = mb_now_ms();
       WCHAR w[256];
       int n = MultiByteToWideChar(CP_UTF8, 0, win_hotkeys[i].id, -1, w, 256);
       if (n <= 1) return;
@@ -2010,9 +2010,6 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       *r = 0;
       return 1;
     case WM_ACTIVATEAPP:
-      // (this program in front: since the user's act, any other program in front later is their going, win_fg_take.h)
-      if (wp) win_intent_been_front = 1;
-      else win_intent_lost_front();
       win_sync_resign_levels(wp != 0);
       PostMessageW(hwnd, WM_MB_STATE, 0, 0);
       return 0;

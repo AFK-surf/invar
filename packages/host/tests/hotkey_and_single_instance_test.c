@@ -797,107 +797,35 @@ int main(void) {
     CHECK(mb_win_fg_intent_recent(fired, fired));
     CHECK(mb_win_fg_intent_recent(fired + 300.0, fired));
     CHECK(mb_win_fg_intent_recent(fired + MB_WIN_FG_INTENT_GRACE_MS, fired));
-    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 16.0, fired), 0, 0));
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 16.0, fired), 0));
     // Outside it (the app fronting itself as a message comes), before any hotkey, or with the clock gone back: no
     // input, the plain try's answer stands (false).
     CHECK(!mb_win_fg_intent_recent(fired + MB_WIN_FG_INTENT_GRACE_MS + 1.0, fired));
     CHECK(!mb_win_fg_intent_recent(fired, -1.0));
     CHECK(!mb_win_fg_intent_recent(fired - 1.0, fired));
-    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 60000.0, fired), 0, 0));
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 60000.0, fired), 0));
     CHECK(!mb_win_fg_took(0, 0));
     // A plain try that took it (a RegisterHotKey hotkey, the app in front already) sends nothing, as before.
-    CHECK(!mb_win_fg_should_nudge(1, 1, 0, 0));
+    CHECK(!mb_win_fg_should_nudge(1, 1, 0));
     // An earlier SendInput not returned: none more, the try answers as it stands.
-    CHECK(!mb_win_fg_should_nudge(0, 1, 0, 1));
-    // As many tries as the app makes in the window, each sending the input where refused (its first window brought
-    // back, then its panel focused: the second is not left without): a try spends nothing of the act.
-    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 5.0, fired), 0, 0));
-    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 9.0, fired), 0, 0));
-    // The probe's round 29 as the new rules have it: the first window brought back right after the double tap (refused,
-    // the input sent, taken), then the panel focused (the program in front now: the plain try takes it, nothing sent).
-    {
-      int first = mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 10.0, fired), 0, 0);
-      int panel = mb_win_fg_should_nudge(1, mb_win_fg_intent_recent(fired + 14.0, fired), 0, 0);
-      CHECK(first && !panel);
-      // ... and had the first window been refused even with the input, the panel still gets it.
-      CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 14.0, fired), 0, 0));
-    }
-    // 5 s: a call 2.5 s after the act (a slow first frame before the app's callback) still gets it.
+    CHECK(!mb_win_fg_should_nudge(0, 1, 1));
+    // One hotkey lets the host send the input at most once, and only until something takes the foreground:
+    // used up where the input was sent (taken, or refused as an elevated window in front refuses it) ...
+    CHECK(mb_win_fg_intent_after(fired, 1, 1) < 0.0);
+    CHECK(!mb_win_fg_intent_recent(fired + 300.0, mb_win_fg_intent_after(fired, 1, 1)));
+    CHECK(mb_win_fg_intent_after(fired, 1, 0) < 0.0);
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 50.0, mb_win_fg_intent_after(fired, 1, 0)), 0));
+    // ... and where the plain try took it (a RegisterHotKey chord, the app in front already): a call 1 s later from
+    // anything else (a message, the tray, the first window brought back) after the user has gone elsewhere sends
+    // nothing.
+    CHECK(mb_win_fg_intent_after(fired, 0, 1) < 0.0);
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 1000.0, mb_win_fg_intent_after(fired, 0, 1)), 0));
+    // Kept only where nothing was sent and nothing taken (no hotkey chance spent).
+    CHECK(mb_win_fg_intent_after(fired, 0, 0) == fired);
+    // 5 s: a call 2.5 s after the act (a slow first frame before the app's callback) still sends the input.
     CHECK(MB_WIN_FG_INTENT_GRACE_MS == 5000.0);
-    CHECK(mb_win_fg_intent_recent(fired + 2500.0, fired) && mb_win_fg_intent_recent(fired + 5000.0, fired));
-    CHECK(!mb_win_fg_intent_recent(fired + 5001.0, fired));
-    // ... but none once the user has gone to another program since: never taken back from where they went.
-    CHECK(!mb_win_fg_should_nudge(0, 1, 1, 0));
-    {
-      const unsigned long self = 100, np = 200, other = 300;
-      // This program not in front since the act. In front as they acted: another program's window (Notepad, the double
-      // tap pressed in it): still in front, no going; another program's now, or the same program's other thread, they
-      // went.
-      CHECK(!mb_win_fg_user_left(self, np, 7, 0, np, 7));
-      CHECK(mb_win_fg_user_left(self, np, 7, 0, other, 9));
-      CHECK(mb_win_fg_user_left(self, np, 7, 0, np, 8));
-      // ... a window of this program's in front now (its first window brought back, another of its windows): no going.
-      CHECK(!mb_win_fg_user_left(self, np, 7, 0, self, 1));
-      CHECK(!mb_win_fg_user_left(self, np, 7, 1, self, 2));
-      // This program in front since (the panel took the keys): any other program in front after is their going, the
-      // one they acted in too: Escape closed the panel and gave Notepad the foreground back, they type on in it, and a
-      // message, a timer or the first window brought back within the 5 s sends nothing; or they clicked back on it with
-      // the panel open.
-      CHECK(mb_win_fg_user_left(self, np, 7, 1, np, 7));
-      CHECK(mb_win_fg_user_left(self, np, 7, 1, other, 9));
-      CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 3000.0, fired),
-                                    mb_win_fg_user_left(self, np, 7, 1, np, 7), 0));
-      // In front as they acted: this program's own (its window in front, the hotkey pressed in it, been in front so):
-      // one of its windows now, no going; another program's now, they went.
-      CHECK(!mb_win_fg_user_left(self, self, 1, 1, self, 1));
-      CHECK(!mb_win_fg_user_left(self, self, 1, 1, self, 3));
-      CHECK(mb_win_fg_user_left(self, self, 1, 1, np, 7));
-      // None in front now (read as the foreground changes hands): no going before this program has been in front; after,
-      // it has lost the foreground: their going (Escape gave it back, read in between).
-      CHECK(!mb_win_fg_user_left(self, np, 7, 0, 0, 0));
-      CHECK(mb_win_fg_user_left(self, np, 7, 1, 0, 0));
-      // None in front as they acted (the desktop's): any other program's now, they went.
-      CHECK(mb_win_fg_user_left(self, 0, 0, 0, np, 7));
-      CHECK(!mb_win_fg_user_left(self, 0, 0, 0, 0, 0));
-      // The window in front as they acted gone, its handle another program's window's since: told apart by its
-      // process and thread, never by the handle (the compare takes none).
-      CHECK(mb_win_fg_user_left(self, np, 7, 0, other, 7));
-      // Their going is for good, the caller voiding the act (win_take_foreground: win_intent_at -1): they went to another
-      // program before the panel had the keys, then came back to the one they acted in within the 5 s; a call then
-      // sends nothing, though the compare alone would say no going.
-      {
-        double at = fired;
-        int left = mb_win_fg_user_left(self, np, 7, 0, other, 9);
-        CHECK(left);
-        if (left) at = -1.0;
-        CHECK(!mb_win_fg_user_left(self, np, 7, 0, np, 7));
-        CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 2000.0, at), 0, 0));
-      }
-      // A click on the notification area icon from its overflow flyout: the act noted with the shell's window in front
-      // (Explorer's, shell = 400); the flyout closes and the foreground falls back to Notepad, which then stands for the
-      // window in front as they acted: no going, the input sent; another program after it, their going.
-      {
-        const unsigned long shell = 400;
-        unsigned long act = shell, act_tid = 11;
-        CHECK(mb_win_fg_act_from_shell(1, 0, self, shell, np));
-        if (mb_win_fg_act_from_shell(1, 0, self, shell, np)) act = np, act_tid = 7;
-        CHECK(!mb_win_fg_user_left(self, act, act_tid, 0, np, 7));
-        CHECK(mb_win_fg_should_nudge(0, 1, mb_win_fg_user_left(self, act, act_tid, 0, np, 7), 0));
-        CHECK(mb_win_fg_user_left(self, act, act_tid, 0, other, 9));
-        // ... noted again only from the shell's: not as the shell's window is still in front, nor this program's, nor
-        // none; not once this program has been in front; not where the act was noted with another's in front.
-        CHECK(!mb_win_fg_act_from_shell(1, 0, self, shell, shell));
-        CHECK(!mb_win_fg_act_from_shell(1, 0, self, shell, self));
-        CHECK(!mb_win_fg_act_from_shell(1, 0, self, shell, 0));
-        CHECK(!mb_win_fg_act_from_shell(1, 1, self, shell, np));
-        CHECK(!mb_win_fg_act_from_shell(0, 0, self, shell, np));
-        // (the shell's own window still in front: not their going, the act noted with it in front)
-        CHECK(!mb_win_fg_user_left(self, shell, 11, 0, shell, 11));
-      }
-      // The probe's round 29 so: the first window brought back took the foreground (been in front), then the panel's
-      // try finds this program in front: no going, and its plain try takes it.
-      CHECK(!mb_win_fg_user_left(self, np, 7, 1, self, 1));
-    }
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 2500.0, fired), 0));
+    CHECK(mb_win_fg_intent_recent(fired + 5000.0, fired) && !mb_win_fg_intent_recent(fired + 5001.0, fired));
     // The window in front before a panel, given the foreground back as it hides: kept only where the panel took it,
     // so a refused panel never gives it to a window the user has since left.
     {
@@ -917,13 +845,13 @@ int main(void) {
     CHECK(!mb_win_tray_event_is_intent(NIN_POPUPOPEN) && !mb_win_tray_event_is_intent(NIN_BALLOONSHOW));
     CHECK(!mb_win_tray_event_is_intent(WM_CONTEXTMENU) && !mb_win_tray_event_is_intent(WM_LBUTTONUP));
 #endif
-    // A click on the icon after a hotkey's window has passed: a fresh act, recent again, the same rules after it.
+    // A click on the icon after a hotkey's chance was spent: a fresh act, recent again, the same rules after it.
     {
-      double at = fired;
-      CHECK(!mb_win_fg_intent_recent(fired + MB_WIN_FG_INTENT_GRACE_MS + 500.0, at));
-      at = fired + MB_WIN_FG_INTENT_GRACE_MS + 500.0;  // (the icon chosen)
-      CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(at + 20.0, at), 0, 0));
-      CHECK(!mb_win_fg_intent_recent(at + MB_WIN_FG_INTENT_GRACE_MS + 1.0, at));
+      double at = mb_win_fg_intent_after(fired, 1, 1);
+      CHECK(!mb_win_fg_intent_recent(fired + 500.0, at));
+      at = fired + 500.0;  // (the icon chosen)
+      CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 520.0, at), 0));
+      CHECK(!mb_win_fg_intent_recent(fired + 500.0 + MB_WIN_FG_INTENT_GRACE_MS + 1.0, at));
     }
     // Taken: in front and with the keys, both read back; either alone is not.
     CHECK(mb_win_fg_took(1, 1));

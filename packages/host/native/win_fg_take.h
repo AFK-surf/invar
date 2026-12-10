@@ -10,61 +10,36 @@
 // area icon went to the shell, which may or may not hand us the right. Where the plain SetForegroundWindow is refused
 // within MB_WIN_FG_INTENT_GRACE_MS of such an act of the user's (win_intent_at: the events that note it are listed
 // there), the host sends one empty mouse input (no key, no move) so this process is the last to receive input, and
-// tries once more. Outside that window nothing is sent: the host never takes the foreground on its own. Within it, as
-// often as the app asks (its first window brought back, then its panel focused), unless the user has gone to another
-// program since (mb_win_fg_user_left): never taken back from where they went.
+// tries once more. Outside that window nothing is sent: the host never takes the foreground on its own.
 
-// How long after the user's act the host may send that input. The user gone to another program meanwhile is told by
-// mb_win_fg_user_left, so this bound is left with one use: the app must not take the foreground on its own long after
-// anything was asked. It must outlast what may come between the act and the app's call: the app's callback runs within
-// a frame or two of it, but a panel opened there may draw its first frame (a cold swap chain, shaders) first, and a
-// slow frame before the callback delays it all: 2.5 s measured once (Windows' software renderer, a cold first frame:
-// the app's call came after 2 s and was refused). 5 s.
+// How long after the user's act the host may send that input: the app's callback runs within a frame or two of it,
+// a panel opened there may draw its first frame (a cold swap chain, shaders) before it is focused, and the app may
+// focus a beat later (300 ms in the probe); a key the user presses meanwhile hands the right to the app in front
+// anyway. 5 s, not 2: a slow frame before the app's callback delays all of it, 2.5 s measured once (a Windows runner's
+// software renderer, a cold first frame: the panel asked after 2 s and was refused). The cost known and taken: the
+// user who, waiting, goes to another program within the 5 s may have the app take the foreground back from it, once,
+// as what they asked for arrives late.
 #define MB_WIN_FG_INTENT_GRACE_MS 5000.0
 // How long the caller waits for SendInput, sent from a thread of its own (it has been seen not to return).
 #define MB_WIN_FG_NUDGE_WAIT_MS 100
 
-// Whether the user's act noted at `intent_ms` (-1: none, or void: the user gone elsewhere since) is recent enough at
-// `now_ms`.
+// Whether the user's act noted at `intent_ms` (-1: none since the last one used) is recent enough at `now_ms`.
 static inline int mb_win_fg_intent_recent(double now_ms, double intent_ms) {
   return intent_ms >= 0.0 && now_ms >= intent_ms && now_ms - intent_ms <= MB_WIN_FG_INTENT_GRACE_MS;
 }
 
-// Whether the user has gone to another program since their act: another program's window is in front now (by its
-// process, `now_pid`, and thread, `now_tid`: a window's handle may be another's once it is gone) after this program has
-// been in front since the act (`been_front`: then any other program's in front is the user's going, the one they acted
-// in too: Escape giving the foreground back to it as the panel closed, or a click on it), or, before that, another than
-// the one in front as they acted (`act_pid`, `act_tid`: the double tap pressed in it, still in front as the app takes
-// its time). None in front now (0, read as the foreground changes hands) and this program's own (`self_pid`) are no
-// going. Their act's window then spent: what the app does after it never takes the foreground back from where they
-// went.
-// Once seen, their going is for good: the caller voids the act (win_intent_at -1), so coming back to the program they
-// acted in after it never makes the act good again. This program in front since and none in front now (read as the
-// foreground changes hands away from it) is their going too: it had the foreground and has it no more.
-static inline int mb_win_fg_user_left(unsigned long self_pid, unsigned long act_pid, unsigned long act_tid,
-                                      int been_front, unsigned long now_pid, unsigned long now_tid) {
-  if (now_pid == self_pid) return 0;
-  if (been_front) return 1;
-  if (now_pid == 0) return 0;
-  return !(now_pid == act_pid && now_tid == act_tid);
+// Whether to send the input and try again: the plain try failed, the user's act is recent, and no earlier send is
+// stuck.
+static inline int mb_win_fg_should_nudge(int plain_took, int intent_recent, int nudge_busy) {
+  return !plain_took && intent_recent && !nudge_busy;
 }
 
-// Whether the window in front now is to stand for the one in front as the user acted (the act's noted again): the act
-// was noted with the shell's window in front (`act_was_shell`: a click on the notification area icon, its overflow
-// flyout the shell's window, in front for a moment and going as the click ends, the foreground falling back to the
-// program the user was in), this program not in front since, and the one in front now (`now_pid`) is neither the
-// shell's (`shell_pid`, GetShellWindow's process: Explorer's taskbar and flyouts are its) nor this program's, nor none.
-// Once noted again so, the rules above hold from it: that program still in front is no going, another is.
-static inline int mb_win_fg_act_from_shell(int act_was_shell, int been_front, unsigned long self_pid,
-                                           unsigned long shell_pid, unsigned long now_pid) {
-  return act_was_shell && !been_front && now_pid != 0 && now_pid != self_pid && now_pid != shell_pid;
-}
-
-// Whether to send the input and try again: the plain try failed, the user's act is recent, they have not gone to
-// another program since (mb_win_fg_user_left), and no earlier send is stuck. As often as the app tries in the act's
-// window: a try spends nothing of it.
-static inline int mb_win_fg_should_nudge(int plain_took, int intent_recent, int user_left, int nudge_busy) {
-  return !plain_took && intent_recent && !user_left && !nudge_busy;
+// What a try leaves of the user's act's time: once the window took the foreground (with or without the input) or the
+// input was sent at all (taken or refused, as an elevated window in front refuses it), it is used up (-1). One act
+// lets the host send the input at most once, and nothing else the app does in the window after it (a message,
+// bringing the first window back) borrows it.
+static inline double mb_win_fg_intent_after(double intent_ms, int nudge_sent, int took) {
+  return (nudge_sent || took) ? -1.0 : intent_ms;
 }
 
 // Whether a notification area icon's callback event (Shell_NotifyIcon version 4: LOWORD of its lParam) is the user
