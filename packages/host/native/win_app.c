@@ -888,10 +888,12 @@ static void ime_place(void) {
 
 // Where the caret's line is on the screen and how tall it is, as an input method asks (WM_IME_REQUEST's
 // IMR_QUERYCHARPOSITION: Microsoft's input methods place their candidates by this where it is answered, through
-// TSF's bridge to IMM32): the rectangle ime_place gives the system caret and the forms, in screen pixels.
+// TSF's bridge to IMM32): the rectangle ime_place gives the system caret and the forms, in screen pixels. Answered
+// only for the character the caret is known to stand at (mb_win_ime_answers_char_pos: the first, before anything
+// is composed); any other is left unanswered, and the input method goes by what ime_place set.
 static int ime_char_position(HWND h, IMECHARPOSITION *cp) {
   if (!cp || cp->dwSize < sizeof(IMECHARPOSITION)) return 0;
-  if (!mb_win_ime_can_place(ws->ime_active, ws->h, GetFocus())) return 0;
+  if (!mb_win_ime_answers_char_pos(ws->ime_active, ws->h, GetFocus(), cp->dwCharPos, ws->marked_len)) return 0;
   POINT p = {(LONG)lround(ws->caret[0] * ws->scale), (LONG)lround(ws->caret[1] * ws->scale)};
   int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale);
   RECT doc;
