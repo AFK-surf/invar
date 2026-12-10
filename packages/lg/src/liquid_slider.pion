@@ -454,7 +454,7 @@ pub fn liquid_slider_node(
             .height(view::Live::Is(Some(thumb_h_px)))
             .radius(view::Live::Is(thumb_h_px / 2.0))
             .shadow(view::Live::By(fn() {
-              lg_thumb_lift_shadow(lg_lift_curve(clamp(lens(thumb), 0.0, 1.0)))
+              lg_slider_thumb_shadow(lens(thumb))
             }))
             .shadow_outside(view::Live::Is(true))
             .ground_drawn(view::Live::By(fn() { thumb_shape(thumb) }))

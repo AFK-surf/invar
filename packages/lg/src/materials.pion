@@ -191,6 +191,19 @@ fn lg_thumb_lift_shadow(_press : Double) -> (Double, Double, Int64) {
   shadow_none
 }
 
+/// Resting Slider thumb shadow (`press` in `0.0..1.0`): iOS 27's UISlider knob is a white pill that sits on
+/// a white grouped card, so at rest it is told apart from the card by a soft ambient drop shadow (about
+/// 14% black, sigma 5pt, 1pt down, measured off the native control), not by a stroke. The shadow fades
+/// out on the same curve as the solid knob, so the held glass droplet stays shadow-free.
+fn lg_slider_thumb_shadow(press : Double) -> (Double, Double, Int64) {
+  let k = 1.0 - lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  if k <= 0.001 {
+    shadow_none
+  } else {
+    (slider_thumb_shadow_blur, slider_thumb_shadow_dy, alpha(black, slider_thumb_shadow_alpha * k))
+  }
+}
+
 /// Lifted loupe drop shadow for Segmented (shadow-free held droplets).
 fn lg_seg_lens_shadow(_press : Double) -> (Double, Double, Int64) {
   shadow_none
