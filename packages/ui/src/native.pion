@@ -384,7 +384,12 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// same arguments and answer as a browser's (`NativeView::browser`'s `media_ask`, `NativeView::media_answer`): its
 /// origin always `"site://svc"`, each host checking the request comes from the site's own host itself (Apple's scheme
 /// of its own, host `svc`; Windows' and Android's intercepted host; Linux's scheme of its own) and denying any other,
-/// a frame of another origin in it included. `media_gone` is told of the asks its host withdraws (a new page
+/// a frame of another origin in it included. Its `main_frame` is whether the main frame asked: told as it is on Apple
+/// (`WKFrameInfo.isMainFrame`) and Windows (WebView2's `ICoreWebView2_4::FrameCreated` giving each iframe a
+/// `ICoreWebView2Frame3::PermissionRequested` handler of its own; `false` for every ask once one iframe could not be
+/// given one), always `false` (fail-closed) on Linux (WebKitGTK 6.0 keeps frames of other origins out, but its
+/// `WebKitUserMediaPermissionRequest` cannot tell an iframe of the site's own host from its main frame) and Android
+/// (its WebView does not say which frame asked). `media_gone` is told of the asks its host withdraws (a new page
 /// committed, its process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none
 /// (`page_error` says why).
 /// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.mbuiHost`, its native
@@ -514,8 +519,10 @@ fn site_start_ok(start : String) -> Bool {
 /// showing a system prompt). Its arguments are `(ask, origin, main_frame, kinds)`: a positive request id `ask` answered
 /// via `NativeView::media_answer(ask, grant)`, the requesting frame's normalized `http:` / `https:` origin
 /// (`scheme://host[:port]` with default ports 80/443 omitted, checked again via `browser_url_allowed`), whether the
-/// request came from the main frame (`true`/`false` on Apple `WKFrameInfo.isMainFrame`; fail-closed `false` on Windows
-/// WebView2 and Android WebView where the host API does not report frame level), and the requested capture kinds
+/// request came from the main frame (`true`/`false` on Apple `WKFrameInfo.isMainFrame` and on Windows WebView2, where
+/// `ICoreWebView2_4::FrameCreated` gives each iframe a `ICoreWebView2Frame3::PermissionRequested` handler of its own and
+/// every ask is told `false` once one iframe could not be given one; fail-closed `false` on Android WebView, whose API
+/// does not report frame level), and the requested capture kinds
 /// (`["audio"]`, `["video"]`, or `["audio", "video"]`; note that Windows WebView2 emits microphone and camera as two
 /// separate asks rather than one combined `["audio", "video"]` ask). Linux (WebKitGTK 6.0) always fails closed because
 /// `WebKitUserMediaPermissionRequest` discards the requesting frame's security origin. Hosts cap concurrent pending

@@ -278,6 +278,11 @@ struct View {
   };
   EventRegistrationToken perm_tok = {};
   bool perm_watched = false;
+  // its iframes watched as they are made (ICoreWebView2_4's FrameCreated), each given its own media permission
+  // handler; one that could not be is why its main frame's requests are told as an iframe's from then on
+  EventRegistrationToken frame_created_tok = {};
+  bool frame_created_watched = false;
+  bool subframe_perm_unguarded = false;
   EventRegistrationToken fav_tok = {};
   bool fav_watched = false;
   int media_ask_seq = 0;
@@ -1323,6 +1328,127 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
 static void set_web_background(View *v, unsigned long rgba);
 static void win_cookie_finish_drain_partition(const std::string &partition);
 
+// A camera or microphone request of a site's (kind 3) or a browser's (kind 5) web view, from its main frame or (told
+// `main_frame:false`) one of its iframes: always marked handled (an iframe's then never reaches the web view's own
+// handler) and kept out of its profile; deferred to the app as `media_ask` where it asked for them (a site's from its
+// own host alone, told as `site://svc`; a browser's from an http(s) address), else denied. Any other permission is
+// left as it is.
+static HRESULT handle_media_permission(View *v, ICoreWebView2PermissionRequestedEventArgs *a, bool is_main_frame) {
+  if (!a) return S_OK;
+  COREWEBVIEW2_PERMISSION_KIND pkind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+  if (FAILED(a->get_PermissionKind(&pkind))) return S_OK;
+  const wchar_t *kname = NULL;
+  if (pkind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) kname = L"audio";
+  else if (pkind == COREWEBVIEW2_PERMISSION_KIND_CAMERA) kname = L"video";
+  else return S_OK;
+  ComPtr<ICoreWebView2PermissionRequestedEventArgs2> a2;
+  bool handled_ok = SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) && a2 && SUCCEEDED(a2->put_Handled(TRUE));
+  ComPtr<ICoreWebView2PermissionRequestedEventArgs3> a3;
+  bool no_save_ok = SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a3))) && a3 && SUCCEEDED(a3->put_SavesInProfile(FALSE));
+  if (!handled_ok || !no_save_ok || !v || v->closed || (v->kind != 5 && v->kind != 3) || !v->opts.media_ask ||
+      v->media_asks.size() >= 64 || v->media_ask_seq >= INT_MAX) {
+    a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+    return S_OK;
+  }
+  LPWSTR uri = NULL;
+  std::string u;
+  if (SUCCEEDED(a->get_Uri(&uri)) && uri) u = utf8(uri);
+  CoTaskMemFree(uri);
+  // (a site's: its own host alone, a frame of another origin in it denied; a browser's: an http(s) one)
+  bool own = v->kind == 3 && !u.empty() && !path_of(uri_wide(u).c_str(), kSite).empty();
+  if (v->kind == 3 ? !own : (u.empty() || !mb_download_url_ok(u.c_str()))) {
+    a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+    return S_OK;
+  }
+  ComPtr<ICoreWebView2Deferral> def;
+  if (FAILED(a->GetDeferral(&def)) || !def) {
+    a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+    return S_OK;
+  }
+  int ask = ++v->media_ask_seq;
+  View::MediaAsk ma;
+  ma.args = a;
+  ma.deferral = def;
+  v->media_asks[ask] = ma;
+  // Pass WebView2's validated requesting URI straight to Pion's browser_media_origin without mb_url_said
+  // (mb_host_canon strips trailing DNS dots, which would conflate distinct Web origins like example.com.).
+  std::wstring wu = v->kind == 3 ? std::wstring(L"site://svc") : uri_wide(u);
+  std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
+  jstr(e, wu.c_str());
+  e += is_main_frame ? L",\"main_frame\":true" : L",\"main_frame\":false";
+  e += L",\"kinds\":[\"";
+  e += kname;
+  e += L"\"]}";
+  v->said.push_back(e);
+  mb_host_request_frame();
+  return S_OK;
+}
+
+// An iframe of its page (ICoreWebView2_4's FrameCreated) given its own media permission handler
+// (ICoreWebView2Frame3, which WebView2 also raises for the iframe's own nested ones), so its requests are told as an
+// iframe's. One it cannot be given marks the view's for good: its main frame's are told `main_frame:false` from then on
+// (an iframe's request could reach the web view's handler). The handler holds the view's id alone, never the frame.
+static void attach_frame_permission(View *v, ICoreWebView2Frame *frame) {
+  if (!v) return;
+  ComPtr<ICoreWebView2Frame3> f3;
+  EventRegistrationToken tok = {};
+  int vid = v->vid;
+  if (!frame || FAILED(frame->QueryInterface(IID_PPV_ARGS(&f3))) || !f3 ||
+      FAILED(f3->add_PermissionRequested(
+          Callback<ICoreWebView2FramePermissionRequestedEventHandler>(
+              [vid](ICoreWebView2Frame *, ICoreWebView2PermissionRequestedEventArgs2 *a) -> HRESULT {
+                return handle_media_permission(find(vid), a, false);
+              })
+              .Get(),
+          &tok))) {
+    v->subframe_perm_unguarded = true;
+    vlog("view %d: an iframe's media requests could not be told apart; its main frame's told as an iframe's", vid);
+  }
+}
+
+static void on_frame_created(View *v, ICoreWebView2FrameCreatedEventArgs *a) {
+  if (!v) return;
+  ComPtr<ICoreWebView2Frame> frame;
+  if (!a || FAILED(a->get_Frame(&frame)) || !frame) {
+    v->subframe_perm_unguarded = true;
+    vlog("view %d: an iframe made could not be had; its main frame's media requests told as an iframe's", v->vid);
+    return;
+  }
+  attach_frame_permission(v, frame.Get());
+}
+
+// Its iframes watched as they are made (before anything loads in it, so none is missed); not watched, every media
+// request it makes is told `main_frame:false`.
+static void watch_frames(View *v) {
+  if (!v || !v->web || v->frame_created_watched) return;
+  ComPtr<ICoreWebView2_4> w4;
+  int vid = v->vid;
+  if (FAILED(v->web.As(&w4)) || !w4 ||
+      FAILED(w4->add_FrameCreated(Callback<ICoreWebView2FrameCreatedEventHandler>(
+                                      [vid](ICoreWebView2 *, ICoreWebView2FrameCreatedEventArgs *a) -> HRESULT {
+                                        on_frame_created(find(vid), a);
+                                        return S_OK;
+                                      })
+                                      .Get(),
+                                  &v->frame_created_tok))) {
+    vlog("view %d: its iframes could not be watched; its media requests told as an iframe's", vid);
+    return;
+  }
+  v->frame_created_watched = true;
+}
+
+// Whether a request reaching its web view's own handler is its main frame's: every iframe of it watched so far.
+static bool media_main_frame(const View *v) { return v && v->frame_created_watched && !v->subframe_perm_unguarded; }
+
+static void unwatch_frames(View *v) {
+  if (!v || !v->frame_created_watched) return;
+  if (v->web) {
+    ComPtr<ICoreWebView2_4> w4;
+    if (SUCCEEDED(v->web.As(&w4)) && w4) w4->remove_FrameCreated(v->frame_created_tok);
+  }
+  v->frame_created_watched = false;
+}
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
@@ -1541,62 +1667,17 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   }
   // camera/microphone permission requests on kind-5 browsers and kind-3 sites: always intercept to suppress WebView2's
   // default prompt and profile persistence (`SavesInProfile = FALSE`); defer to the app when `media_ask` is enabled
-  // (a site's: from its own host alone, told as `site://svc`), else deny immediately (fail-closed). If registration
-  // fails, tear down the view rather than navigating unguarded.
+  // (a site's: from its own host alone, told as `site://svc`), else deny immediately (fail-closed). Each iframe's
+  // requests are taken first by its own frame's handler (watch_frames: told `main_frame:false`, marked handled so they
+  // never reach the web view's), so what reaches the web view's handler is the main frame's, told `main_frame:true`
+  // only while every frame made so far is watched. If registration fails, tear down the view rather than navigating
+  // unguarded.
   if (v->kind == 5 || v->kind == 3) {
     HRESULT phr = v->web->add_PermissionRequested(
         Callback<ICoreWebView2PermissionRequestedEventHandler>(
             [vid](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT {
-              if (!a) return S_OK;
-              COREWEBVIEW2_PERMISSION_KIND pkind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-              if (FAILED(a->get_PermissionKind(&pkind))) return S_OK;
-              const wchar_t *kname = NULL;
-              if (pkind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) kname = L"audio";
-              else if (pkind == COREWEBVIEW2_PERMISSION_KIND_CAMERA) kname = L"video";
-              else return S_OK;
-              ComPtr<ICoreWebView2PermissionRequestedEventArgs2> a2;
-              bool handled_ok =
-                  SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) && a2 && SUCCEEDED(a2->put_Handled(TRUE));
-              ComPtr<ICoreWebView2PermissionRequestedEventArgs3> a3;
-              bool no_save_ok =
-                  SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a3))) && a3 && SUCCEEDED(a3->put_SavesInProfile(FALSE));
               View *v = find(vid);
-              if (!handled_ok || !no_save_ok || !v || v->closed || (v->kind != 5 && v->kind != 3) ||
-                  !v->opts.media_ask || v->media_asks.size() >= 64 || v->media_ask_seq >= INT_MAX) {
-                a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                return S_OK;
-              }
-              LPWSTR uri = NULL;
-              std::string u;
-              if (SUCCEEDED(a->get_Uri(&uri)) && uri) u = utf8(uri);
-              CoTaskMemFree(uri);
-              // (a site's: its own host alone, a frame of another origin in it denied; a browser's: an http(s) one)
-              bool own = v->kind == 3 && !u.empty() && !path_of(uri_wide(u).c_str(), kSite).empty();
-              if (v->kind == 3 ? !own : (u.empty() || !mb_download_url_ok(u.c_str()))) {
-                a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                return S_OK;
-              }
-              ComPtr<ICoreWebView2Deferral> def;
-              if (FAILED(a->GetDeferral(&def)) || !def) {
-                a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                return S_OK;
-              }
-              int ask = ++v->media_ask_seq;
-              View::MediaAsk ma;
-              ma.args = a;
-              ma.deferral = def;
-              v->media_asks[ask] = ma;
-              // Pass WebView2's validated requesting URI straight to Pion's browser_media_origin without mb_url_said
-              // (mb_host_canon strips trailing DNS dots, which would conflate distinct Web origins like example.com.).
-              std::wstring wu = v->kind == 3 ? std::wstring(L"site://svc") : uri_wide(u);
-              std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
-              jstr(e, wu.c_str());
-              e += L",\"main_frame\":false,\"kinds\":[\"";
-              e += kname;
-              e += L"\"]}";
-              v->said.push_back(e);
-              mb_host_request_frame();
-              return S_OK;
+              return handle_media_permission(v, a, media_main_frame(v));
             })
             .Get(),
         &v->perm_tok);
@@ -1616,6 +1697,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
       return;
     }
     v->perm_watched = true;
+    watch_frames(v);
     // Best-effort native favicon URI tracking (ICoreWebView2_15, validated strictly as http(s) <= 2048 bytes).
     ComPtr<ICoreWebView2_15> w15;
     if (SUCCEEDED(v->web.As(&w15)) && w15) {
@@ -2533,6 +2615,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
     v->web->remove_PermissionRequested(v->perm_tok);
     v->perm_watched = false;
   }
+  unwatch_frames(v);
   if (v->fav_watched && v->web) {
     ComPtr<ICoreWebView2_15> w15;
     if (SUCCEEDED(v->web.As(&w15)) && w15) w15->remove_FaviconChanged(v->fav_tok);

@@ -1,0 +1,227 @@
+// A still mouse pointer over a column or row that scrolls under it: the row it was over let go of and the one that
+// comes under it pointed at as the scroll moves them (a wheel's, smooth or by notches as they ease in; a fling's glide;
+// a program's put), with or without a bar, not only once it all comes to rest nor only as the pointer moves again.
+
+import "signals"
+import "view"
+
+struct HoverRows {
+  pointed : Array[Bool]
+  told : Array[Int]
+  ids : Array[Option[view::NodeId]]
+}
+
+// A column (or a row, `across`) of `n` rows 40pt long, each saying whether it is pointed at, scrolled by `s` in a box
+// 300 × 200 at the window's top left (a bar where `bar`).
+fn hover_rows_page(root : view::View, s : view::Scroll, rows : HoverRows, bar~ : Bool = false, bar_by_hand~ : Bool = false) -> Unit {
+  let across = s.is_across()
+  let _ = root.box(fn(frame : view::View) {
+    let _ = frame.width(Some(300.0)).height(Some(200.0))
+    let body = fn(col : view::View) {
+      let _ = col.row(across)
+      for i in 0..<rows.pointed.length() {
+        let k = i
+        let _ = col.box(fn(r : view::View) {
+          rows.ids[k] = Some(r.id())
+          let _ = r.points(true)
+          let _ = if across { r.width(Some(40.0)).height(Some(200.0)) } else { r.width(Some(300.0)).height(Some(40.0)) }
+          let _ = r.ground(view::Live::By(fn() { if r.pointed() { 0x3366CCFFL } else { 0xFFFFFFFFL } }))
+          r.reacts(fn() { r.pointed() }, fn(p) {
+            rows.pointed[k] = p
+            rows.told[k] = rows.told[k] + 1
+          })
+        })
+      }
+    }
+    let _ = if bar {
+      frame.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand)
+    } else {
+      frame.scrolls(s, body, slop=touch_slop())
+    }
+  })
+}
+
+fn hover_rows_new(n : Int) -> HoverRows {
+  HoverRows::{ pointed: collections::arr_makei(n, fn(_) { false }), told: collections::arr_makei(n, fn(_) { 0 }), ids: collections::arr_makei(n, fn(_) { None }) }
+}
+
+// Which rows say they are pointed at.
+fn hover_rows_lit(rows : HoverRows) -> Array[Int] {
+  let lit = []
+  for i in 0..<rows.pointed.length() {
+    if rows.pointed[i] {
+      lit.push(i)
+    }
+  }
+  lit
+}
+
+// The one row under a still pointer at `p` (along the column or row) with the scroll at `off`.
+fn hover_row_under(p : Double, off : Double) -> Int {
+  ((p + off) / 40.0).to_int()
+}
+
+fn hover_ints(a : Array[Int]) -> String {
+  let mut o = "["
+  for i in 0..<a.length() {
+    o = o + (if i > 0 { "," } else { "" }) + "\{a[i]}"
+  }
+  o + "]"
+}
+
+fn hover_tree() -> view::Tree {
+  match view_tree() {
+    Some(t) => t
+    None => abort("a window's tree")
+  }
+}
+
+// The row under the pointer at `p` (along the scroll) the one pointed at, and the one drawn lit, as it is drawn now.
+fn hover_expect_under(label : String, t : Tester, rows : HoverRows, s : view::Scroll, p : Double) -> Unit {
+  let tree = hover_tree()
+  let off = s.drawn(tree)
+  let want = hover_row_under(p, off)
+  let lit = hover_rows_lit(rows)
+  debug_assert(lit == [want], "\{label}: scrolled to \{off}, row \{want} under the pointer at \{p}; pointed at: \{hover_ints(lit)}")
+  let drawn_lit = collections::arr_iter(t.drawn()).filter(fn(d) { d.ground == hover_lit_ink }).to_array()
+  debug_assert(drawn_lit.length() == 1 && Some(drawn_lit[0].id) == rows.ids[want], "\{label}: \{drawn_lit.length()} rows drawn lit, not row \{want}")
+}
+
+// Nothing pointed at nor drawn lit.
+fn hover_expect_none(label : String, t : Tester, rows : HoverRows) -> Unit {
+  let lit = hover_rows_lit(rows)
+  debug_assert(lit.is_empty(), "\{label}: pointed at: \{hover_ints(lit)}")
+  let drawn_lit = collections::arr_iter(t.drawn()).filter(fn(d) { d.ground == hover_lit_ink }).to_array()
+  debug_assert(drawn_lit.is_empty(), "\{label}: \{drawn_lit.length()} rows drawn lit")
+}
+
+let hover_lit_ink : Int64 = 0x3366CCFFL
+
+// A still pointer at `p` along the scroll, `q` across it (inside the box: 300 × 200).
+fn hover_at(t : Tester, s : view::Scroll, p : Double, q : Double) -> Unit {
+  if s.is_across() { t.move_to(p, q) } else { t.move_to(q, p) }
+}
+
+fn hover_wheel(t : Tester, s : view::Scroll, p : Double, q : Double, d : Double, phase : Int) -> Unit {
+  if s.is_across() { t.wheel_phase(p, q, 0.0, phase, dx=d) } else { t.wheel_phase(q, p, d, phase) }
+}
+
+// Wheeled `turns` times by `d` (`phase`: 0 smooth, 4 a mouse's notches) under a still pointer at `p`, each frame of
+// what it sets going (a notch easing in, a glide) checked as it is drawn, then once all of it is at rest.
+fn hover_wheel_follows(label : String, t : Tester, s : view::Scroll, rows : HoverRows, p : Double, d : Double, phase : Int, turns : Int, eased~ : Bool = true) -> Unit {
+  let tree = hover_tree()
+  let q = 120.0
+  hover_at(t, s, p, q)
+  t.frame(ms=16.0)
+  hover_expect_under("\{label}: pointer placed", t, rows, s, p)
+  let start = s.at(tree)
+  let mut moved_mid = 0
+  for k in 0..<turns {
+    hover_wheel(t, s, p, q, d, phase)
+    hover_expect_under("\{label}: wheel \{k}", t, rows, s, p)
+    for f in 0..<6 {
+      let was = s.drawn(tree)
+      t.frame(ms=16.0)
+      if s.drawn(tree) != was {
+        moved_mid += 1
+      }
+      hover_expect_under("\{label}: wheel \{k}, frame \{f}", t, rows, s, p)
+    }
+  }
+  t.frame(ms=1000.0)
+  t.frame(ms=16.0)
+  hover_expect_under("\{label}: at rest", t, rows, s, p)
+  debug_assert(s.at(tree) - start > 80.0, "\{label}: the wheel scrolled it (\{start} to \{s.at(tree)})")
+  // (a page's list's and a column's scroll ease a mouse's notches in; a plain one's and a row's go there at once)
+  if phase == 4 && eased {
+    debug_assert(moved_mid > 0, "\{label}: the notches eased in over frames")
+  }
+}
+
+fn hover_page_tester(s : view::Scroll, rows : HoverRows, bar~ : Bool = false, bar_by_hand~ : Bool = false) -> Tester {
+  let t = Tester::tree(fn(root) { hover_rows_page(root, s, rows, bar=bar, bar_by_hand=bar_by_hand) }, w=400.0, h=300.0, platform=0)
+  t.frame(ms=16.0)
+  t
+}
+
+test "scroll_hover: a list with no bar, a trackpad's smooth wheel and a mouse's notches" {
+  for phase in [0, 4] {
+    let s = view::Scroll::list()
+    let rows = hover_rows_new(40)
+    let t = hover_page_tester(s, rows)
+    hover_wheel_follows("Scroll::list phase \{phase}", t, s, rows, 61.3, 50.0, phase, 4)
+    t.dispose()
+  }
+}
+
+test "scroll_hover: a column's scroll in the middle of a page, with and without a bar, by a mouse's notches" {
+  for bar in [false, true] {
+    let s = view::Scroll::new()
+    let rows = hover_rows_new(40)
+    let t = hover_page_tester(s, rows, bar=bar)
+    s.put(200.0)
+    t.frame(ms=16.0)
+    hover_wheel_follows("Scroll::new bar=\{bar}", t, s, rows, 101.7, 50.0, 4, 3)
+    hover_wheel_follows("Scroll::new bar=\{bar} smooth", t, s, rows, 101.7, 30.0, 0, 4)
+    t.dispose()
+  }
+}
+
+test "scroll_hover: put by the program under a still pointer: the next frame points at the row that came under it" {
+  for case in [(0, false, false), (1, false, false), (1, true, false), (1, true, true)] {
+    let (kind, bar, by_hand) = case
+    let s = if kind == 0 { view::Scroll::list() } else { view::Scroll::new() }
+    let rows = hover_rows_new(40)
+    let t = hover_page_tester(s, rows, bar=bar, bar_by_hand=by_hand)
+    let label = "put kind=\{kind} bar=\{bar} by_hand=\{by_hand}"
+    hover_at(t, s, 61.3, 120.0)
+    t.frame(ms=16.0)
+    hover_expect_under("\{label}: placed", t, rows, s, 61.3)
+    for to in [130.0, 415.0, 20.0] {
+      s.put(to)
+      t.frame(ms=16.0)
+      hover_expect_under("\{label}: put at \{to}", t, rows, s, 61.3)
+    }
+    t.dispose()
+  }
+}
+
+test "scroll_hover: scrolled with the pointer outside it: nothing in it pointed at, nothing told" {
+  for kind in [0, 1] {
+    let s = if kind == 0 { view::Scroll::list() } else { view::Scroll::new() }
+    let rows = hover_rows_new(40)
+    let t = hover_page_tester(s, rows)
+    t.move_to(350.0, 250.0)
+    t.frame(ms=16.0)
+    hover_expect_none("outside kind=\{kind}", t, rows)
+    let told = rows.told.copy()
+    s.put(160.0)
+    t.frame(ms=16.0)
+    t.wheel_phase(350.0, 250.0, 50.0, 4)
+    for _ in 0..<8 {
+      t.frame(ms=16.0)
+    }
+    s.put(40.0)
+    t.frame(ms=16.0)
+    hover_expect_none("outside kind=\{kind}, scrolled", t, rows)
+    debug_assert(rows.told == told, "outside kind=\{kind}: rows told of the pointer")
+    t.dispose()
+  }
+}
+
+test "scroll_hover: a plain column's scroll and a row's scroll across follow the pointer too" {
+  for across in [false, true] {
+    let s = if across { view::Scroll::across() } else { view::Scroll::plain() }
+    let rows = hover_rows_new(40)
+    let t = hover_page_tester(s, rows)
+    let label = if across { "Scroll::across" } else { "Scroll::plain" }
+    hover_wheel_follows(label, t, s, rows, 61.3, 50.0, 0, 3)
+    hover_wheel_follows("\{label} notches", t, s, rows, 61.3, 50.0, 4, 2, eased=false)
+    for to in [300.0, 45.0] {
+      s.put(to)
+      t.frame(ms=16.0)
+      hover_expect_under("\{label}: put at \{to}", t, rows, s, 61.3)
+    }
+    t.dispose()
+  }
+}
