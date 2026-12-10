@@ -581,7 +581,7 @@ jobs:
           findstr /C:"\"noWmQuit\":true" build_win_embed\smoke.out >nul || exit /b 1
 
       - name: Save Windows Pion CAS cache
-        if: steps.embed-cas.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
