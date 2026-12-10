@@ -16,6 +16,7 @@
 - **适用场景**：全高（100%）滚动穿透式苹果页面壳：干净实色底面（`surface().canvas` / `grouped_bg`）+ 唯一全高 `ui::scroll_box`（自动加 `top_inset` / `bottom_inset`）+ 悬浮顶/底槽（`leading` / `title` / `subtitle` / `trailing` / `bottom`）。零实色顶栏、零横贯硬分割线，内容滚动直接穿过玻璃岛下方产生真实折射。
 - **无裸文字不加卷边模糊**：顶/底栏只有自包含玻璃岛（`<lg::BackButton>`、频道胶囊、`<lg::BarPillGroup>`、`<lg::ComposerBar>`、`<lg::BottomTabs>`）时默认零模糊，清晰内容直接穿过玻璃岛折射；只有裸露 `title` / `subtitle` 文字压在内容上时，顶部才自动挂紧凑的全高 `smoothstep` 渐隐（`liquid_scroll_edge_node`，高 `header_height + 22`，默认 66pt）。`top_edge_blur=true/false` 可强制开关；底栏带裸文字时传 `bottom_edge_blur=true`，挂 `bottom_height + 8`（默认 64pt）的底部渐隐。
 - **动态底栏高度**：底栏高度会变（多行输入、展开的工具条）时传 `bottom_inset_by=fn() { ... }`（`() -> Double`），滚区底部 inset 随信号实时更新，优先于静态 `bottom_inset`。
+- **不滚动的全高定界壳**：主从双栏等「各列自己滚」的工作台传 `scrollable=false`：第一层换成不滚动的全高定界容器（同样的顶/底 inset，内层 `.fill()` 且借出 `SurfaceContext::Content`），body 里每列 `.fill()` + 各自 `ui::scroll_box` 即拿到顶底栏之间的精确剩余高度，不再外层套滚、不写 `window_h - 魔法数`。此时 `scroll` 不用，`large_title` 不折叠（顶栏标题常显）。
 - **贴底封底**：无底部渐隐时，底栏下方 36pt 封底（18pt 渐隐 + 实色）为不透明实色、不接收指针（`points=false`），被它盖住的半截行不计入热区检查，底栏旁的滚轮与选区照常落到列表。
 - **骨架（照抄起步）**：
 
@@ -143,8 +144,8 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 一、按钮与操作（Buttons & Actions）
 
 ### 1. `lg::liquid_button_node` / `<lg::Button>`
-- **适用场景**：独立液态玻璃胶囊按钮（默认 `height=32.0`（胶囊 `r=16`）、`pad_x=12.0`，自动扩展 `36pt` 热区），主操作传 `prominent=true`，玻璃容器内部传 `flat=true`、`ghost=true`。多激活工具栏按钮传 `neutral_active=true` 可使用中性半透明选中底，避免同时泛蓝。
-- **签名**：`pub fn liquid_button_node(parent : view::View, label : () -> String, press : () -> Unit, content? : (view::View) -> Unit, tint~ : Int64 = clear, surface~ : Int64 = clear, flat~ : Bool = false, prominent~ : Bool = false, interactive~ : Bool = true, disabled~ : () -> Bool = fn() { false }, ghost~ : Bool = false, height~ : Double = button_h, pad_x~ : Double = button_px, active~ : () -> Bool = fn() { false }, neutral_active~ : Bool = false, loc~ : String = "") -> view::View`
+- **适用场景**：独立液态玻璃胶囊按钮（默认 `height=32.0`（胶囊 `r=16`）、`pad_x=12.0`，自动扩展 `36pt` 热区），主操作传 `prominent=true`，玻璃容器内部传 `flat=true`、`ghost=true`。多激活工具栏按钮传 `neutral_active=true` 可使用中性半透明选中底，避免同时泛蓝。实色按钮（`flat=true`）另有：`secondary=true` 次级按钮（主按钮旁的取消/次要操作：不透明抬升纸面底，浅色 `card`、深色 `card_secondary`，`0.5pt` `separator_strong` 细描边，hover/press 叠在其上；与 `prominent`/`ghost`/`tint` 同传时不生效）；`radius=7.0` 等改为该半径的圆角矩形（上限 `height / 2`，玻璃按钮忽略），桌面紧凑按钮用。
+- **签名**：`pub fn liquid_button_node(parent : view::View, label : () -> String, press : () -> Unit, content? : (view::View) -> Unit, tint~ : Int64 = clear, surface~ : Int64 = clear, flat~ : Bool = false, prominent~ : Bool = false, interactive~ : Bool = true, disabled~ : () -> Bool = fn() { false }, ghost~ : Bool = false, height~ : Double = button_h, pad_x~ : Double = button_px, active~ : () -> Bool = fn() { false }, neutral_active~ : Bool = false, secondary~ : Bool = false, radius? : Double, loc~ : String = "") -> view::View`
 
 ### 2. `lg::liquid_icon_button_node` / `<lg::IconButton>` & `lg::LiquidButtonSize`
 - **适用场景**：浮动单层玻璃圆形图标按钮（`Small=28pt` / `Regular=32pt` / `Large=40pt`）。
