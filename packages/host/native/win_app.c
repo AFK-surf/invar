@@ -33,6 +33,7 @@
 #include "display_capture_math.h"
 #include "non_mod_keys.h"
 #include "win_system_tip.h"
+#include "win_quit.h"
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -999,6 +1000,7 @@ static void keys_set_catching(int on) { ws->key_catching = on != 0; }
 // the app's life: once for its person, put away to the notification area, links, in front or not, light or dark
 static int win_app_active = -1;
 static void win_sync_resign_levels(int active);
+static void secret_off(int quitting);
 
 #include "win_life.h"
 // the app keeping itself current: a newer build's installer downloaded, checked, run
@@ -1438,7 +1440,6 @@ static void wheel(WPARAM wp, LPARAM lp, int horizontal) {
 static void win_closed(int wid);
 #define MB_SECRET_OFF_TIMER_ID 901
 static int secret_off_pending;
-static void secret_off(int quitting);
 
 static void embed_tick_internal(int from_host);
 
@@ -2239,11 +2240,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
     case WM_DESTROY:
-      life_suspend_stop();
       win_bg_free(&win_slots[0]);
-      place_keep();
-      update_on_quit();
-      exit(0);
+      win_quit_clean(0);
+      return 0;
   }
   return DefWindowProcW(h, msg, wp, lp);
 }
@@ -2433,8 +2432,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // synthesized WM_MOUSEMOVE inside PeekMessageW and starve frames_round().
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
       if (m.message == WM_QUIT) {
-        update_on_quit();
-        exit(0);
+        win_quit_clean(0);
+        return;
       }
       if (m.message == WM_MOUSEMOVE) {
         if (has_move && move_msg.hwnd != m.hwnd) {
@@ -4420,8 +4419,7 @@ int32_t mb_host_bench_mode(void) {
 }
 
 void mb_host_exit(int32_t code) {
-  if (code == 0) update_on_quit();
-  exit(code);
+  win_quit_clean(code);
 }
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
