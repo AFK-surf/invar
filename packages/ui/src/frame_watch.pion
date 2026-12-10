@@ -594,6 +594,9 @@ fn looks_reset() -> Unit {
   paint_said.v = ""
   paint_phase.v = 0
   tree_theme_paint_cache.v = None
+  frame_unseen.v = false
+  unseen_owed.v = false
+  presented_once.v = false
 }
 
 ///|
@@ -1038,7 +1041,9 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
 fn frame_redraw_settled(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> Double {
   looks_heads_only.v = false
   view_arrived()
-  glyphs_ahead()
+  if !frame_unseen.v {
+    glyphs_ahead()
+  }
   view_blocks.clear()
   paint_watch_of().touch()
   frame_draw_pass(c, w, h, scale, t, -1, false, false, false)
@@ -1203,6 +1208,19 @@ fn frame_draw_pass(
     ""
   }
   painted_why.v = paint_why
+  // (a frame the host puts nothing of on the screen, nothing built in it: nothing painted, what it would paint owed to
+  // the next presented, on_frame_body)
+  if frame_unseen.v {
+    if paint_why != "" {
+      unseen_owed.v = true
+    }
+    let t0 = work_now()
+    probe_msgs_ms.v = 0.0
+    c.t_build = 0.0
+    c.t_layout = 0.0
+    c.t_paint = 0.0
+    return t0
+  }
   let t0 = if paint_why != "" { paint_frame(c, t) } else { looks_frame(c, t) }
   frame_looked(c, w, h, scale, t, if paint_why != "" { 1 } else { 2 }, list_scrolled)
   t0

@@ -1,0 +1,220 @@
+// A frame the host puts nothing of on the screen (hostapi::frame_unpresented: a window put away, minimized, covered)
+// is built and laid out, what the app does as frames go done, and nothing painted: no glyph drawn or put in the atlas
+// the windows share, nothing handed to the host. The window's next presented frame paints whole what it owes; a frame
+// a shot reads back, or a window's first, is painted as ever.
+
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn upf_tree(root : view::View, tick : signals::Signal[Int], tag : String, built : signals::Ref[Int]) -> Unit {
+  let _ = root.fill().box(fn(col : view::View) {
+    for k in 0..<8 {
+      col.box(fn(wrap : view::View) {
+        let _ = old(wrap, fn(c : Ctx) {
+          c.text(tag + " island \{k} with a message body") |> ignore
+        })
+        .width(view::Live::Is(Some(400.0)))
+        .height(view::Live::Is(Some(24.0)))
+      })
+    }
+    col.box(fn(wrap : view::View) {
+      let _ = old(wrap, fn(c : Ctx) {
+        // (what the app does as each frame of it is built: a message read, the words of it new each time)
+        c.after_build("upf-built", fn() { built.v = built.v + 1 })
+        c.text(tag + " tick #\{tick.get()}") |> ignore
+      })
+      .width(view::Live::Is(Some(400.0)))
+      .height(view::Live::Is(Some(24.0)))
+    })
+  })
+}
+
+///|
+fn upf_insts() -> Array[Float] {
+  let sc = view_scene_last()
+  let out : Array[Float] = []
+  for i in 0..<(sc.ninst * inst_size) {
+    out.push(sc.inst[i])
+  }
+  out
+}
+
+test "unpresented frames: the hidden window builds, paints nothing, presents nothing, and paints whole when shown" {
+  let tick = signals::signal(0)
+  let built_main = ref_new(0)
+  let built_side = ref_new(0)
+  let t = Tester::tree(fn(root : view::View) { upf_tree(root, tick, "main", built_main) }, w=800.0, h=900.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { upf_tree(root, tick, "side", built_side) }
+  })
+  t.check_looks(false)
+  t.draw()
+  let wid = window_open_here("chat")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  // (the host's: the first window put away, the one beside shown; what each frame of the first hands it, counted)
+  let h = hostapi::host()
+  let hidden = ref_new(true)
+  h.frame_unpresented = Some(fn() { hidden.v && window_now.now == 0 })
+  let presents_main = ref_new(0)
+  let present_was = h.present
+  h.present = fn(buf, n, r, g, b) {
+    if window_now.now == 0 {
+      presents_main.v = presents_main.v + 1
+    }
+    present_was(buf, n, r, g, b)
+  }
+  let drawn_afters = ref_new(0)
+  let built_at = built_main.v
+  let moves_at = glyph_moves.v
+  for round in 1..<201 {
+    tick.set(round)
+    after_drawn_frame(fn() { drawn_afters.v = drawn_afters.v + 1 })
+    t.draw()
+  }
+  debug_assert(presents_main.v == 0, "the hidden window handed the host \{presents_main.v} frames")
+  debug_assert(built_main.v - built_at == 200, "the hidden window was built \{built_main.v - built_at} times for 200 ticks")
+  debug_assert(drawn_afters.v == 200, "\{drawn_afters.v} of 200 after_drawn_frame ran")
+  // (the window beside, shown, drew its new words each tick; the hidden one none: no glyph of it moved anything)
+  debug_assert(glyph_moves.v == moves_at, "glyphs moved \{glyph_moves.v - moves_at} times while one window was hidden")
+  // (shown again: its first frame paints whole what it owes, with nothing else to build for)
+  hidden.v = false
+  t.draw()
+  debug_assert(presents_main.v == 1, "the window shown again handed the host \{presents_main.v} frames")
+  debug_assert(
+    built_why.v != "" || painted_why.v == "frames before it were built, not presented",
+    "the first frame shown painted what it owed: built '\{built_why.v}', painted '\{painted_why.v}'",
+  )
+  let shown = upf_insts()
+  watch_said.v = "the test builds it whole"
+  t.draw()
+  debug_assert(built_why.v == "the test builds it whole", "built whole as the test said: \{built_why.v}")
+  let whole = upf_insts()
+  debug_assert(shown.length() > 0 && shown.length() == whole.length(), "\{shown.length() / inst_size} instances shown, \{whole.length() / inst_size} built whole")
+  let mut differ = 0
+  for i in 0..<shown.length() {
+    if shown[i] != whole[i] {
+      differ += 1
+    }
+  }
+  debug_assert(differ == 0, "\{differ} floats differ between the first frame shown and the one built whole")
+  h.frame_unpresented = None
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "unpresented frames: nothing new to build, an unpresented frame builds no more than a presented one" {
+  let tick = signals::signal(0)
+  let built = ref_new(0)
+  let t = Tester::tree(fn(root : view::View) { upf_tree(root, tick, "one", built) }, w=800.0, h=900.0)
+  t.check_looks(false)
+  t.draw()
+  t.draw()
+  let h = hostapi::host()
+  // (a tick and the frames after it with nothing come since, the window presented, then put away)
+  let mut counts : Array[Int] = []
+  for round in 1..<3 {
+    h.frame_unpresented = if round == 2 { Some(fn() { true }) } else { None }
+    tick.set(round)
+    t.draw()
+    let built_at = built.v
+    for _ in 0..<20 {
+      t.frame(ms=16.0)
+    }
+    counts.push(built.v - built_at)
+  }
+  debug_assert(counts[1] <= counts[0], "frames built again with nothing new: \{counts[0]} presented, \{counts[1]} unpresented")
+  h.frame_unpresented = None
+  t.dispose()
+}
+
+test "unpresented frames: a window's first frame and a frame a shot reads back are painted" {
+  let tick = signals::signal(0)
+  let built = ref_new(0)
+  let built_side = ref_new(0)
+  let t = Tester::tree(fn(root : view::View) { upf_tree(root, tick, "one", built) }, w=800.0, h=900.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { upf_tree(root, tick, "side", built_side) }
+  })
+  t.check_looks(false)
+  t.draw()
+  let h = hostapi::host()
+  let presents_side = ref_new(0)
+  let presents_main = ref_new(0)
+  let present_was = h.present
+  h.present = fn(buf, n, r, g, b) {
+    if window_now.now == 0 {
+      presents_main.v = presents_main.v + 1
+    } else {
+      presents_side.v = presents_side.v + 1
+    }
+    present_was(buf, n, r, g, b)
+  }
+  // (every frame unpresented, as the host says: a window opened held out of sight, never presented yet)
+  h.frame_unpresented = Some(fn() { true })
+  let wid = window_open_here("chat")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  debug_assert(presents_side.v == 1, "the window's first frame was handed to the host \{presents_side.v} times")
+  tick.set(1)
+  t.draw()
+  debug_assert(presents_side.v == 1, "the window's second, unpresented, frame was handed to the host")
+  // (a shot taken in the first window: the frame it reads back painted)
+  h.drawn_pixels_of = fn(_inst, _count, _r, _g, _b, _sc, _w, _hh, out) {
+    for i in 0..<out.length() {
+      out[i] = 0xFF as Byte
+    }
+    true
+  }
+  let got : signals::Ref[Option[Bytes]] = ref_new(None)
+  take_picture(
+    "card",
+    80.0,
+    fn(b : view::View) {
+      let _ = b.height(view::Live::Is(Some(40.0))).ground(view::Live::Is(rgba(0x22, 0x44, 0x66, 0xFF)))
+    },
+    fn(png : Option[Bytes]) { got.v = png },
+  )
+  let main_at = presents_main.v
+  t.frame(ms=16.0)
+  debug_assert(presents_main.v == main_at + 1, "the frame the shot reads back was handed to the host")
+  debug_assert(g().shots.is_empty(), "the shot was taken")
+  debug_assert(got.v is Some(_), "the shot read back a picture")
+  h.frame_unpresented = None
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "unpresented frames: the layers an unpresented build opened or closed stand for the frames after it" {
+  let open = signals::signal(true)
+  let t = Tester::new(fn(c : Ctx) {
+    c.text("page") |> ignore
+    if open.get() {
+      c.overlay("pop", fn() { c.text("menu") |> ignore }) |> ignore
+    }
+  }, w=400.0, h=300.0)
+  // (as a host runs it: no frame built whole after one painted alone to compare them)
+  t.check_looks(false)
+  t.draw()
+  t.draw()
+  debug_assert(g().last_layers.length() == 1, "the layer opened: \{g().last_layers.length()} kept")
+  let h = hostapi::host()
+  let hidden = ref_new(true)
+  h.frame_unpresented = Some(fn() { hidden.v })
+  // (closed by a build no frame painted, then shown: the frame shown paints alone, its build that one's)
+  open.set(false)
+  t.draw()
+  for _ in 0..<3 {
+    t.frame(ms=16.0)
+  }
+  hidden.v = false
+  t.frame(ms=16.0)
+  debug_assert(built_why.v == "" && painted_why.v == "frames before it were built, not presented", "the frame shown painted alone: built '\{built_why.v}', painted '\{painted_why.v}'")
+  debug_assert(g().last_layers.length() == 0, "the layer closed while hidden still stands for the frames after it: \{g().last_layers.length()} kept")
+  h.frame_unpresented = None
+  t.dispose()
+}

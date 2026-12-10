@@ -882,6 +882,16 @@ let painted_why : signals::Ref[String] = signals::ref_new("")
 
 let watch_said : signals::Ref[String] = signals::ref_new("")
 
+// (the frame under way one the host puts nothing of on the screen, hostapi::frame_unpresented: built, laid out, not
+// painted; on_frame_body)
+let frame_unseen : signals::Ref[Bool] = signals::ref_new(false)
+
+// (the window's, frames built and not painted since its last painted: its next presented painted whole, on_frame_body)
+let unseen_owed : signals::Ref[Bool] = signals::ref_new(false)
+
+// (the window's, a frame of its presented: before one is, every frame is painted, unpresented or not)
+let presented_once : signals::Ref[Bool] = signals::ref_new(false)
+
 let frame_built : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_running : signals::Ref[Bool] = signals::ref_new(false)
