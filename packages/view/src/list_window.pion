@@ -1376,9 +1376,21 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (each its own map, made anew where it held any: one let go of, not cleared, so what a first making of 1,500 grew
   // is not walked again at every fill)
   let came_by_data : signals::Ref[collections::OrderedMap[Int, Bool]] = signals::ref_new(collections::ordered_map_new())
+  // (the keys come among them by a change of its keys, any way or none, till the fill that has them drawn whole: one
+  // there at once (motion reduced, an at_once list's, an answer's, one its page says simply is) is seen whole there, so
+  // what is in sight is owed again then (ListPlace::on_sight); one on its way is seen whole at its way's end)
+  let came_unseen : signals::Ref[collections::OrderedMap[Int, Bool]] = signals::ref_new(collections::ordered_map_new())
   // (`flips`: the keys come by data its page says come, since its way was last worked out: only a change that brings one
   // sets a way out, the rest (caught up, an answer's) there at once as they are)
   let flip_came : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  // (those let go of with no way set out for them (motion reduced, told outside a transition, none that moves): there
+  // at once, so what is in sight owed as of now, as for a key come with no way (came_unseen))
+  let flip_came_at_once = fn() {
+    if flip_came.length() > 0 {
+      flip_came.clear()
+      self.tree.sight_owe(self.tree.logic_said())
+    }
+  }
   // (a way made anew at each change, none like another: each said is told, none compared)
   let flip_way : signals::Signal[Option[flex::FlipWay]] = signals::signal_by(Option::None, same=fn(_, _) { false })
   // (`flips`: how far what each change set out has gone, by the change's moment, as long as it goes: its end, and its
@@ -1606,6 +1618,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let k = ks[i]
         // (come by this change: not among them before (one moved among them still is, at where it was); its page asked
         // once, now, whether it comes. Not before it was first laid out: what it is made with is there at once)
+        if laid_once && !collections::ordered_map_contains_mapkey(laid_at, k) {
+          came_unseen.v.set(k, true)
+        }
         if laid_once && !at_once && !collections::ordered_map_contains_mapkey(laid_at, k) && signals::untracked(fn() { comes(k) }) {
           if !flips {
             if gate && !quiet_answer {
@@ -1615,7 +1630,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 came_by_data.v.set(k, true)
               }
             }
-          } else if !quiet_answer {
+          } else if !quiet_answer && !signals::untracked(self.tree.motion_reduced) {
+            // (none with motion reduced: no way is set out for it, there at once)
             flip_came.set(k, true)
           }
         }
@@ -5887,6 +5903,28 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if was_yielded_incomplete && !yielded_incomplete.v {
       self.tree.sight_owe(self.tree.logic_said())
     }
+    // (keys come by data drawn whole in this fill, none of them on its way: what is in sight owed as of now, where it
+    // was told before they were; those not shown, forgotten: what shows of them later is told as it is scrolled to)
+    if !budget_yielded && came_unseen.v.length() > 0 {
+      let mut whole_now = false
+      let left : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+      { let iter_cu = collections::ordered_map_iter_lazy(came_unseen.v); while true { match (iter_cu.next)() { Some((k, _)) => {
+        let on_way = collections::ordered_map_contains_mapkey(flip_came, k) ||
+        collections::ordered_map_contains_mapkey(flip_new, k) ||
+        collections::arr_iter(ways).any(fn(w) { w.1 == k && (match w.0.live() { Some(m) => m.coming, None => false }) })
+        if on_way {
+          ()
+        } else if row_ready(k) {
+          whole_now = true
+        } else if collections::ordered_map_contains_mapkey(showing, k) {
+          left.set(k, true)
+        }
+      }, None => break } } }
+      came_unseen.v = left
+      if whole_now {
+        self.tree.sight_owe(self.tree.logic_said())
+      }
+    }
     // In an outer batch the slot watches cannot mount the blocks until that change has been told.
     if budget_yielded {
       self.tree.defer_fill_next_frame(self.id())
@@ -6549,6 +6587,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       guard !signals::untracked(self.tree.motion_reduced) else {
         steady_left.v = flip_steady_left(base_was, ks)
+        // (nothing set out: none of them on a way, none kept as coming by one)
+        flip_came_at_once()
         return
       }
       if flip_pending_at.v == at {
@@ -6741,7 +6781,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flip_takes.v = []
                   }
                   came_once.v = Some(false)
-                  flip_came.clear()
+                  flip_came_at_once()
                   moved_now.v = collections::ordered_map_new()
                   flip_ride(was, ks)
                   return
@@ -6752,7 +6792,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flip_takes.v = []
                   }
                   came_once.v = Some(false)
-                  flip_came.clear()
+                  flip_came_at_once()
                   moved_now.v = collections::ordered_map_new()
                   self.tree.answer_mark(self.at)
                   (flip_end_off.v)()
@@ -6903,7 +6943,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 c
               }
             }
-            flip_came.clear()
+            if came { flip_came.clear() } else { flip_came_at_once() }
             if quiet {
               moved_now.v = collections::ordered_map_new()
               self.tree.answer_mark(self.at)

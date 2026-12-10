@@ -1,0 +1,129 @@
+// A list following its foot, motion reduced by the person's setting (or MBUI_REDUCE_MOTION=1): keys come at its foot
+// by data are there at once, so what it tells in sight (ListPlace::on_sight) has them whole and its foot whole as soon
+// as the frame that draws them is done, not left on the key before them.
+
+import "signals"
+import "view"
+
+///|
+fn lsrm_key(k : Option[Int]) -> String {
+  match k {
+    Some(i) => "Some(\{i})"
+    None => "None"
+  }
+}
+
+///|
+fn lsrm_check(place : view::ListPlace[Int], last : Int, label : String) -> Unit {
+  match place.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.at_foot, label + ": at_foot")
+      debug_assert(sg.whole == Some(last), label + ": whole is " + lsrm_key(sg.whole) + ", not Some(\{last})")
+      debug_assert(sg.foot_whole, label + ": foot_whole")
+    }
+    None => debug_assert(false, label + ": nothing in sight told")
+  }
+}
+
+///|
+fn lsrm_run(t : Tester, push : (Array[Int]) -> Unit, place : view::ListPlace[Int], label : String) -> Unit {
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(reduced_motion(), label + ": motion reduced")
+  lsrm_check(place, 3, label + " first layout")
+  push([0, 1, 2, 3, 4])
+  t.frame(ms=16.0)
+  lsrm_check(place, 4, label + " one come")
+  push([0, 1, 2, 3, 4, 5, 6])
+  t.frame(ms=16.0)
+  lsrm_check(place, 6, label + " two come")
+  push([0, 1, 2, 3, 4, 5, 6, 7])
+  t.frame(ms=16.0)
+  push([0, 1, 2, 3, 4, 5, 6, 7, 8])
+  t.frame(ms=16.0)
+  lsrm_check(place, 8, label + " one after another")
+}
+
+///|
+enum LsrmCmd {
+  Put(Array[Int])
+}
+
+///|
+fn lsrm_list(keys : signals::Signal[Array[Int]], place : view::ListPlace[Int], env? : Array[(String, String)], flips? : Bool) -> Tester {
+  let env = env.unwrap_or([])
+  let flips = flips.unwrap_or(false)
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(120.0)))
+        p.scrolls_window(
+          view::Scroll::list(),
+          fn() { keys.get() },
+          fn(slot : view::View, k : Int) {
+            slot.box(fn(b : view::View) {
+              b.height(view::Live::Is(Some(40.0)))
+              b.words(view::Live::Is("row\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { true },
+          from_end=true,
+          flips=flips,
+          place=place,
+        ) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=120.0,
+    env=env,
+  )
+}
+
+///|
+test "list sight: motion reduced by the person's setting, keys come at its foot are whole at once" {
+  let keys = signals::signal([0, 1, 2, 3])
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  place.on_sight(fn(_) { () })
+  let t = lsrm_list(keys, place)
+  t.set_reduce_motion(true)
+  lsrm_run(t, fn(ks) { keys.set(ks) }, place, "setting")
+  t.dispose()
+}
+
+///|
+test "list sight: motion reduced by MBUI_REDUCE_MOTION=1, keys come at its foot are whole at once" {
+  let keys = signals::signal([0, 1, 2, 3])
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  place.on_sight(fn(_) { () })
+  let t = lsrm_list(keys, place, env=[("MBUI_REDUCE_MOTION", "1")])
+  lsrm_run(t, fn(ks) { keys.set(ks) }, place, "env")
+  t.dispose()
+}
+
+///|
+test "list sight: motion reduced, keys come at its foot by a worker's events, in a transition, are whole at once" {
+  let keys = signals::signal([0, 1, 2, 3])
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  place.on_sight(fn(_) { () })
+  let worker : Worker[LsrmCmd, Array[Int]] = Worker::inline(fn(cmd : LsrmCmd, emit : (Array[Int]) -> Unit) -> Unit {
+    match cmd {
+      LsrmCmd::Put(ks) => emit(ks)
+    }
+  })
+  worker.bind(fn(ks : Array[Int]) { view::transition(fn() { keys.set(ks) }) })
+  let t = lsrm_list(keys, place)
+  t.set_reduce_motion(true)
+  lsrm_run(t, fn(ks) { worker.send(LsrmCmd::Put(ks)) |> ignore }, place, "worker")
+  t.dispose()
+}
+
+///|
+test "list sight: motion reduced, keys come at the foot of a list whose keys move (flips) are whole at once" {
+  let keys = signals::signal([0, 1, 2, 3])
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  place.on_sight(fn(_) { () })
+  let t = lsrm_list(keys, place, env=[("MBUI_REDUCE_MOTION", "1")], flips=true)
+  lsrm_run(t, fn(ks) { keys.set(ks) }, place, "flips")
+  t.dispose()
+}
