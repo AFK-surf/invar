@@ -1,0 +1,85 @@
+// What every node shares until it writes its own, found written as a layout begins (Tree::laid_out): put back in place,
+// told, counted, the layout going on; a test's tree held to none as it is let go (shared_defaults_untouched).
+
+import "signals"
+
+test "shared defaults: one found written is put back as the next layout begins, and the layout goes on" {
+  let held : Array[View] = []
+  let w = signals::signal(40.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.box(fn(b : View) {
+      held.push(b)
+      let _ = b.width(fn() { Some(w.get()) }).height(Is(Some(20.0)))
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  debug_assert(shared_mends.v == 0, "nothing written, nothing put back")
+  let told : Array[String] = []
+  on_shared_mended(fn(names) { told.push(names) })
+  // written by hand, as a write that missed its node's own part would
+  default_look.radius = 7.0
+  no_kids.push(42)
+  no_node_input.set_bit(input_points, !no_node_input.bit(input_points))
+  dead_flex_cell.v.width = 5.0
+  debug_assert(!shared_defaults_untouched(), "the writes are seen")
+  w.set(80.0)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(default_look == pristine_look && default_look.radius == 0.0, "the look put back in place")
+  debug_assert(no_kids.length() == 0, "the kids put back")
+  debug_assert(no_node_input.holds_defaults(), "the input part put back")
+  debug_assert(dead_flex_untouched(), "the flex box put back")
+  debug_assert(told.length() == 1 && told[0] == "kids, flex box, input, look", "told once, by name: " + told.join("|"))
+  debug_assert(shared_mends.v == 1, "counted once")
+  debug_assert(t.nodes[held[0].at].flex.width == 80.0, "the layout went on with the new width")
+  // put back once: the frames after it take the quick way, nothing put back or told again
+  w.set(90.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(told.length() == 1 && shared_mends.v == 1, "not put back again")
+  // a test's tree fails on it as it is let go (Tree::dispose's check): seen here, then forgotten so this one may go
+  debug_assert(!shared_defaults_untouched(), "a tree let go now fails")
+  shared_mends.v = 0
+  on_shared_mended(fn(_s) { () })
+  debug_assert(shared_defaults_untouched(), "all as made again")
+  t.dispose()
+}
+
+test "shared defaults: none written, none put back, nothing told" {
+  let told : Array[String] = []
+  on_shared_mended(fn(names) { told.push(names) })
+  let w = signals::signal(40.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    let _ = root.box(fn(b : View) { let _ = b.width(fn() { Some(w.get()) }).height(Is(Some(20.0))) })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  w.set(60.0)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(told.length() == 0 && shared_mends.v == 0, "nothing told")
+  on_shared_mended(fn(_s) { () })
+  t.dispose()
+}
+
+test "shared defaults: a callback list written into the shared empty one is emptied, and stays so" {
+  let w = signals::signal(40.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    let _ = root.box(fn(b : View) { let _ = b.width(fn() { Some(w.get()) }).height(Is(Some(20.0))) })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let told : Array[String] = []
+  on_shared_mended(fn(names) { told.push(names) })
+  no_node_life.drops.push((1, fn() { () }))
+  debug_assert(no_life_callbacks.length() == 1 && !shared_defaults_intact(), "the write is seen")
+  w.set(50.0)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(no_life_callbacks.length() == 0 && no_node_life.holds_defaults(), "emptied in place")
+  debug_assert(told.length() == 1 && told[0] == "life", "told once: " + told.join("|"))
+  debug_assert(NodeLife::new().drops.length() == 0, "a part made after it starts empty")
+  w.set(60.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(told.length() == 1 && shared_mends.v == 1, "not put back again the next frame")
+  shared_mends.v = 0
+  on_shared_mended(fn(_s) { () })
+  t.dispose()
+}

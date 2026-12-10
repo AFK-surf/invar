@@ -10714,7 +10714,7 @@ fn Node::let_go_held(self : Node) -> Unit {
   box.room = false
   if !box.children.is_empty() { box.children_cut(0) }
   box.holds_gone = false
-  self.flex = dead_flex_node
+  self.flex = dead_flex_cell.v
 }
 
 ///|
@@ -15545,6 +15545,11 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
 /// things are as an event finds them in the middle of its change: Tree::laid_now).
 fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
   if self.laid_depth == 0 {
+    // what every node shares until it writes its own, as made: one found written is put back (and told) before this
+    // layout reads it (a test's tree fails on it as it is let go: Tree::dispose)
+    if !shared_defaults_intact() {
+      shared_defaults_mended() |> ignore
+    }
     self.laid_passes = 0
     self.alone_pass = self.alone_pass + 1
   }
