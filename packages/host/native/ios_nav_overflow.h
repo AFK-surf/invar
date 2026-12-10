@@ -277,6 +277,8 @@ API_AVAILABLE(ios(26.0))
 @property(nonatomic) BOOL handoffGlyphAtLens;
 // How tall the menu may grow where the bar lies across the foot (points; 0: as tall as its rows): more rows scroll.
 @property(nonatomic) CGFloat maxMenuHeight;
+// How long the menu may grow along a bar down a side (points; 0: as long as its rows): more rows scroll.
+@property(nonatomic) CGFloat maxMenuLength;
 @end
 
 @interface MBOLinkTarget : NSObject
@@ -815,6 +817,7 @@ static UIColor *mbo_native_pill_fill(void) {
   _m.anchorSelectedSlot = selectedSlot;
   _m.anchorOverflowSelected = overflowSelected;
   _m.maxMenuHeight = self.maxMenuHeight;
+  _m.maxMenuLength = self.maxMenuLength;
 
   CGFloat radius = mbo_thickness(&_m) / 2;
   _bar.glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]];

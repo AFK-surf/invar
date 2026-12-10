@@ -908,6 +908,11 @@ static const CGFloat mbo_chevron_gap = 3.0;
   [self ensureOverlayOrder];
   // (across the foot the menu grows up to the top's safe room, less a margin; more rows scroll)
   menu.maxMenuHeight = MAX(120, CGRectGetMaxY(platter) - self.view.safeAreaInsets.top - 16);
+  // (down a side it grows from the overflow slot's end of the bar past the other, up to the safe room there)
+  UIEdgeInsets safe = self.view.safeAreaInsets;
+  BOOL moreLast = CGRectGetMidY(slots.lastObject.CGRectValue) > CGRectGetMidY(platter);
+  menu.maxMenuLength = moreLast ? CGRectGetMaxY(platter) - safe.top - 16
+                                : self.view.bounds.size.height - safe.bottom - 16 - CGRectGetMinY(platter);
   [menu openWithPlatter:platter slots:slots vertical:vertical trailing:trailing selectedSlot:selectedSlot overflowSelected:overflowSelected
                 hasLens:hasLens lens:lens lift:lift thickness:thickness pill:pill pillInset:inset tracking:tracking hasPoint:hasPoint point:point
               liveSlots:live
