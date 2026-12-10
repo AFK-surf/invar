@@ -62,6 +62,7 @@ The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a co
 
 ### 1.7 Clean branches & merge discipline
 - Never push directly to `main`; commit on feature branches and verify all gates before merge.
+- **Merges to `main` go one at a time, each cleared by the maintainer**: read [`MERGING.md`](MERGING.md) before you merge a pull request.
 
 ### 1.8 Desktop apps
 - Before building or changing a desktop app window, its start, shaders, single-instance handling, global hotkeys or microphone capture, read [`packages/host/DESKTOP.md`](packages/host/DESKTOP.md) (`invar docs desktop`). Never add a program to `gl_setup()`; read `MBUI_ENV` / `debug.mbui.*` flags only after `host::install()`.
