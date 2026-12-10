@@ -1,0 +1,108 @@
+// Offscreen GPU pixel check: a held droplet's ring shadow is cut out of its own droplet with `View::clip_out`, which
+// shares the per-instance rounded outer-clip slot with an ancestor's rounded clip. Held at the edge of a card that clips
+// to its rounded corners, it must still stay inside that card: past 1pt outside the card's rounded outline the frame
+// shows the page alone, while the same card unclipped shows the ring spilling out (the check can see it).
+
+fn drc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("droplet_ring_clip_film_test: " + msg)
+  }
+}
+
+fn drc_scene(root : view::View, clip : Bool) -> Unit {
+  ui::set_tree_theme(lg::ui_theme)
+  let v = signals::signal(100.0)
+  let on = signals::signal(true)
+  let dd = lg::DampedDrag::new(100.0, lo=0.0, hi=100.0, held_scale=lg::slider_thumb_held_scale)
+  let sw = lg::DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=lg::thumb_held_scale)
+  root.box(fn(stage : view::View) -> Unit {
+    stage
+    .grow(1.0)
+    .ground(ui::rgba(242, 242, 247, 255))
+    .padding((30.0, 30.0, 30.0, 30.0))
+    .gap(30.0)
+    // a slider filling a 300x44 card (r=22), held at its right end
+    stage.box(fn(card : view::View) -> Unit {
+      card.width(300.0).height(44.0).radius(22.0).ground(ui::rgba(255, 255, 255, 255)).clips(clip).padding((10.0, 4.0, 10.0, 4.0))
+      card.box(fn(b : view::View) -> Unit {
+        b.width(292.0)
+        lg::liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" }, drag=dd)
+        dd.press()
+      })
+    })
+    // a switch tucked into the top-right corner of a 120x60 card (r=26), held
+    stage.box(fn(card : view::View) -> Unit {
+      card.width(120.0).height(60.0).radius(26.0).ground(ui::rgba(255, 255, 255, 255)).clips(clip).row(true).lies_along(view::Lies::End).padding((4.0, 4.0, 4.0, 4.0))
+      lg::liquid_toggle_node(card, fn() { on.get() }, fn(x : Bool) -> Unit { on.set(x) }, fn() { "T" }, drag=sw)
+      sw.press()
+    })
+  })
+}
+
+fn drc_render(clip : Bool, tag : String) -> FixedArray[Byte] {
+  let path = "/tmp/invar_droplet_ring_clip_\{tag}_\{film::process_id()}.png"
+  lg::set_dark(Some(false))
+  drc_check(film::picture(fn(root) { drc_scene(root, clip) }, path=path, w=400.0, h=230.0, scale=1.0, dark=false, at=1000.0, theme=lg::ui_theme), "film::picture must succeed (\{tag})")
+  host::install()
+  let id = hostapi::image_load(path, 512)
+  drc_check(id > 0, "image_load must return an id (\{tag})")
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(id, info)
+    tries += 1
+  }
+  let _ = film::remove_file(path)
+  drc_check(st == 1, "the PNG must decode (\{tag})")
+  let px = FixedArray::make(400 * 230 * 4, 0 as Byte)
+  drc_check(hostapi::image_pixels(id, px), "the PNG's pixels must read back (\{tag})")
+  px
+}
+
+// How far a pixel lies outside a rounded rect (negative: inside).
+fn drc_outside(px : Double, py : Double, x0 : Double, y0 : Double, w : Double, h : Double, r : Double) -> Double {
+  let qx = (px - x0 - w / 2.0).abs() - (w / 2.0 - r)
+  let qy = (py - y0 - h / 2.0).abs() - (h / 2.0 - r)
+  let ox = if qx > 0.0 { qx } else { 0.0 }
+  let oy = if qy > 0.0 { qy } else { 0.0 }
+  let inner = if qx > qy { qx } else { qy }
+  (ox * ox + oy * oy).sqrt() + (if inner < 0.0 { inner } else { 0.0 }) - r
+}
+
+// The most any pixel 1..20pt outside a card (and outside the other card) differs from the page.
+fn drc_spill(px : FixedArray[Byte]) -> Int {
+  let cards = [(30.0, 30.0, 300.0, 44.0, 22.0), (30.0, 104.0, 120.0, 60.0, 26.0)]
+  let mut worst = 0
+  for y in 0..<230 {
+    for x in 0..<400 {
+      let fx = x.to_double() + 0.5
+      let fy = y.to_double() + 0.5
+      let d0 = drc_outside(fx, fy, cards[0].0, cards[0].1, cards[0].2, cards[0].3, cards[0].4)
+      let d1 = drc_outside(fx, fy, cards[1].0, cards[1].1, cards[1].2, cards[1].3, cards[1].4)
+      let near = (d0 > 1.0 && d0 < 20.0 && d1 > 1.0) || (d1 > 1.0 && d1 < 20.0 && d0 > 1.0)
+      if near {
+        let off = (y * 400 + x) * 4
+        let want = [242, 242, 247]
+        for c in 0..<3 {
+          let dv = (px[off + c].to_int() - want[c]).abs()
+          if dv > worst {
+            worst = dv
+          }
+        }
+      }
+    }
+  }
+  worst
+}
+
+test "film: a held droplet's ring shadow stays inside an ancestor's rounded clip" {
+  if !film::is_supported() {
+    return
+  }
+  let clipped = drc_spill(drc_render(true, "clip"))
+  let open = drc_spill(drc_render(false, "open"))
+  drc_check(open > 4, "unclipped, the ring shadow must reach past the cards (the check must see it), got \{open}")
+  drc_check(clipped <= 1, "clipped to its rounded corners, the card must hold the ring shadow inside it, got \{clipped} levels outside")
+}

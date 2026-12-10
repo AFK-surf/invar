@@ -61,6 +61,7 @@ pub struct DampedDrag {
   jelly_on : signals::Ref[Bool]
   speed_aim : signals::Ref[Double]
   jelly_at : signals::Ref[Double]
+  jelly_unit : signals::Ref[Double]
   jelly_still : signals::Ref[Option[() -> Unit]]
 }
 
@@ -93,6 +94,7 @@ pub fn DampedDrag::new(
     jelly_on: ui::ref_new(false),
     speed_aim: ui::ref_new(0.0),
     jelly_at: ui::ref_new(-1.0),
+    jelly_unit: ui::ref_new(0.0),
     jelly_still: ui::ref_new(None),
   }
 }
@@ -159,6 +161,11 @@ pub fn DampedDrag::use_jelly(self : DampedDrag) -> Unit {
   self.jelly_on.v = true
 }
 
+/// How many points one unit of the value spans on screen (what the jelly measures a finger's speed by).
+pub fn DampedDrag::set_jelly_unit(self : DampedDrag, per_unit : Double) -> Unit {
+  self.jelly_unit.v = per_unit
+}
+
 /// The droplet's jelly stretch at `n` (a log scale: width times `exp(s)`, height times `exp(-s)`), for a value whose
 /// unit spans `per_unit` points: positive while the finger speeds up, negative as it squashes back after it stops.
 pub fn DampedDrag::jelly_stretch(self : DampedDrag, n : view::View, per_unit : Double) -> Double {
@@ -186,7 +193,15 @@ fn DampedDrag::aim_speed(self : DampedDrag, n : view::View, to : Double) -> Unit
     }
     self.jelly_at.v = now
     self.speed_aim.v = smooth
-    let kick = lg_jelly_gain * (smooth - was)
+    // (a stop from a crawl rebounds less than one from a fling, as iOS 27's: its kick eases off below
+    // `lg_jelly_stop_knee` pt/s)
+    let stop_scale = if to == 0.0 && self.jelly_unit.v > 0.0 {
+      let pt = was * self.jelly_unit.v
+      lg_jelly_stop_gain * pt / (pt + lg_jelly_stop_knee)
+    } else {
+      1.0
+    }
+    let kick = lg_jelly_gain * (smooth - was) * stop_scale
     if kick != 0.0 {
       self.jelly_w.go(n, 0.0, jelly_spring(), velocity=self.jelly_speed_at(now) + kick)
     }

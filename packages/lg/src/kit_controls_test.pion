@@ -1331,12 +1331,8 @@ fn droplet_rings(t : ui::Tester, ring : DropletRing) -> Int {
   cuts / per
 }
 
-fn ring_cuts_each(ring : DropletRing) -> Int {
-  if ring.cut > 0.0 {
-    3
-  } else {
-    1
-  }
+fn ring_cuts_each(_ring : DropletRing) -> Int {
+  1
 }
 
 // The strongest bezel-ring shadow of `ring` shown (alpha byte, 0 when none), and whether its blur layers are open

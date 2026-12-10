@@ -427,6 +427,10 @@ pub fn liquid_slider_node(
             }
           }
           inner.box(fn(thumb : view::View) -> Unit {
+            // (the jelly measures the finger's speed in points: one unit of progress spans the thumb's travel)
+            thumb.reacts(fn() { dmax(1.0, w() - 2.0 * (if has_label { eff_tw() / 2.0 } else { eff_tw() / 4.0 })) }, fn(t : Double) -> Unit {
+              dd.set_jelly_unit(t)
+            })
             let thumb_shape = fn(n : view::View) -> view::GroundShape {
               let cur_tw = eff_tw()
               let p = clamp(lens(n), 0.0, 1.0)
