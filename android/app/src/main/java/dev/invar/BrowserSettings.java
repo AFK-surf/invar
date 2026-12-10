@@ -68,6 +68,30 @@ final class BrowserSettings {
         return new int[] {(int) n, g == '1' ? 1 : 0};
     }
 
+    /**
+     * A site's settings (ui's NativeView::site: what a kind 3 view_open's arg holds past its start and a line break,
+     * `{"media_ask":true}`), read as browser_settings.h's mb_site_settings: no control character, strict JSON, one
+     * object whose `media_ask` (if there) is true or false and nothing else in it. 1 asked, 0 not, -1 refused.
+     */
+    static int siteMediaAsk(String json) {
+        if (json == null || hasControl(json)) return -1;
+        Reader r = new Reader(json);
+        Object v;
+        try {
+            v = r.value(0);
+            r.ws();
+            if (r.at != json.length()) return -1;
+        } catch (IllegalArgumentException e) {
+            return -1;
+        }
+        if (!(v instanceof java.util.Map)) return -1;
+        java.util.Map<?, ?> o = (java.util.Map<?, ?>) v;
+        for (Object k : o.keySet())
+            if (!"media_ask".equals(k)) return -1;
+        if (o.containsKey("media_ask") && !(o.get("media_ask") instanceof Boolean)) return -1;
+        return Boolean.TRUE.equals(o.get("media_ask")) ? 1 : 0;
+    }
+
     /** `json` read: its settings (empty zones left out), or null where it is refused. */
     static BrowserSettings parse(String json) {
         if (json == null || hasControl(json)) return null;

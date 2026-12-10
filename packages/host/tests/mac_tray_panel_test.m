@@ -297,6 +297,7 @@ void mb_views_clear_hover(id event) {
   (void)event;
   test_views_clear_hover_calls++;
 }
+void mb_views_note_input(int wid, id event) { (void)wid, (void)event; }
 void mb_views_set_window_visible(int wid, int visible) {
   views_visible_calls++;
   views_visible_last_wid = wid;

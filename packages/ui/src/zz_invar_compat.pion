@@ -1540,6 +1540,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     site_of: collections::ordered_map_new(),
     view_kinds: collections::ordered_map_new(),
     browsers: collections::ordered_map_new(),
+    site_medias: collections::ordered_map_new(),
     browser_drops: [],
     browser_kept: [],
     browser_deleted: [],

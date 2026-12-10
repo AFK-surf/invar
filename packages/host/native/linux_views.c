@@ -152,6 +152,9 @@ static gboolean (*wk_hit_is_link)(void *);
 static const char *(*wk_hit_link_uri)(void *);
 static GType (*wk_user_media_req_type)(void);
 static void (*wk_perm_deny)(void *);
+static void (*wk_perm_allow)(void *);
+static gboolean (*wk_um_audio)(void *);
+static gboolean (*wk_um_video)(void *);
 static const char *(*wk_settings_get_ua)(void *);
 static void (*wk_settings_set_ua)(void *, const char *);
 static void *(*wk_eval_finish)(void *, GAsyncResult *, GError **);
@@ -239,6 +242,9 @@ static int wk_here(void) {
   *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   *(void **)&wk_user_media_req_type = dlsym(h, "webkit_user_media_permission_request_get_type");
   *(void **)&wk_perm_deny = dlsym(h, "webkit_permission_request_deny");
+  *(void **)&wk_perm_allow = dlsym(h, "webkit_permission_request_allow");
+  *(void **)&wk_um_audio = dlsym(h, "webkit_user_media_permission_is_for_audio_device");
+  *(void **)&wk_um_video = dlsym(h, "webkit_user_media_permission_is_for_video_device");
   *(void **)&wk_settings_get_ua = dlsym(h, "webkit_settings_get_user_agent");
   *(void **)&wk_settings_set_ua = dlsym(h, "webkit_settings_set_user_agent");
   *(void **)&wk_eval_finish = dlsym(h, "webkit_web_view_evaluate_javascript_finish");
@@ -474,6 +480,15 @@ typedef struct View {
   char *hovered;
   GtkWidget *web;  // WebKitWebView
   Box *box;
+  // a site's media capture permission requests delegated to the app (`media_ask`: opts.media_ask): pending ones, each
+  // a WebKitPermissionRequest held (a reference of its own) till answered (view_tell 10), withdrawn or closed
+  int media_seq, n_media;
+  int media_id[64];
+  void *media_req[64];
+  // a page's and a site's: when a person's own input last reached it (g_get_monotonic_time, ms: a mouse button, touch
+  // or key pressed on it, as GTK hands it), never a page script's; told with each `said` as its age (`input_age_ms`)
+  double last_input_ms;
+  int has_input;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
   GQueue said;
   Req *reqs;
@@ -823,7 +838,9 @@ static void on_said(void *ucm, void *value, gpointer data) {
   char *text = wk.jsc_value_to_string(value);
   GString *e = g_string_new("{\"said\":");
   jquote(e, text);
-  g_string_append_c(e, '}');
+  // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
+  double age = v->has_input ? fmax(0, (double)g_get_monotonic_time() / 1000.0 - v->last_input_ms) : -1;
+  g_string_append_printf(e, ",\"input_age_ms\":%.0f}", age);
   g_free(text);
   say(v, e);
   int first = !v->there;
@@ -1093,8 +1110,15 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
   // none, said
   int nav = wk.webkit_navigation_action_get_navigation_type(action);
   int person = nav == WK_NAV_LINK || nav == WK_NAV_FORM || nav == WK_NAV_FORM_AGAIN;
-  if (type == WK_POLICY_NAVIGATION && (site_own(u) || !person)) {
+  if (type == WK_POLICY_NAVIGATION && (site_own(u) || (!person && !v->opts.media_ask))) {
     wk.webkit_policy_decision_use(decision);
+    return TRUE;
+  }
+  // (a site that asked for its media capture requests: no frame of another origin loads in it, as WebKitGTK does not
+  // say which frame asks (on_permission); one not a person's stopped quietly, the page's own or a frame's alike)
+  if (type == WK_POLICY_NAVIGATION && !person) {
+    vlog("view %d: site navigation elsewhere not a person's stopped (media_ask)", v->vid);
+    wk.webkit_policy_decision_ignore(decision);
     return TRUE;
   }
   leave(v, u);
@@ -1199,6 +1223,18 @@ static void fetch_page_icon(View *v) {
   wk.webkit_web_view_evaluate_javascript(v->web, kBrowserIconJs, -1, "invar-icon", NULL, NULL, on_icon_done, req);
 }
 
+// A site's pending media capture requests denied and let go of (a new page, its process gone, closed); told to the app
+// as withdrawn (`media_gone: 0`) where `notify`.
+static void deny_pending_media(View *v, int notify) {
+  if (!v || !v->n_media) return;
+  for (int i = 0; i < v->n_media; i++) {
+    if (wk_perm_deny) wk_perm_deny(v->media_req[i]);
+    g_object_unref(v->media_req[i]);
+  }
+  v->n_media = 0;
+  if (notify) say(v, g_string_new("{\"media_gone\":0}"));
+}
+
 static void on_load(GtkWidget *web, int event, gpointer data) {
   (void)web;
   View *v = find(GPOINTER_TO_INT(data));
@@ -1245,6 +1281,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
       v->icon_gen++;
       set_icon(v, NULL);
     }
+    if (v->kind == 3) deny_pending_media(v, 1);
     return;
   }
   if (event != WK_LOAD_FINISHED) return;
@@ -1301,6 +1338,7 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   View *v = find(GPOINTER_TO_INT(data));
   if (!v) return;
   vlog("view %d: its page's process ended (%d)", v->vid, reason);
+  if (v->kind == 3) deny_pending_media(v, 1);
   if (v->kind == 5) {
     v->icon_gen++;
     set_icon(v, NULL);
@@ -1308,14 +1346,36 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   }
 }
 
-// Site camera/microphone/display permission requests on kind-5 browsers (WebKitUserMediaPermissionRequest):
-// WebKitGTK 6.0 discards the requesting frame's security origin when constructing WebKitUserMediaPermissionRequest,
-// so attributing a request to webkit_web_view_get_uri() would misattribute cross-origin iframe requests to the
-// top-level page. Always fail-closed deny on Linux until WebKitGTK exposes the requesting frame origin.
+// Camera/microphone/display permission requests (WebKitUserMediaPermissionRequest). A browser's (kind 5): WebKitGTK
+// 6.0 discards the requesting frame's security origin when constructing WebKitUserMediaPermissionRequest, so
+// attributing a request to webkit_web_view_get_uri() would misattribute cross-origin iframe requests to the top-level
+// page. Always fail-closed deny for browsers until WebKitGTK exposes the requesting frame origin. A site's (kind 3)
+// that asked (`media_ask`): every frame of it is its own (on_policy lets no frame of another origin load in it then),
+// so a request while its page is its own is its own, told to the app as `site://svc` (audio and video alone; display
+// capture and any other denied), held till answered (view_tell 10), at most 64 at once; else denied.
 static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
-  (void)web, (void)data;
+  (void)web;
   if (!req || !wk_user_media_req_type) return FALSE;
   if (!G_TYPE_CHECK_INSTANCE_TYPE(req, wk_user_media_req_type())) return FALSE;
+  View *v = find(GPOINTER_TO_INT(data));
+  char *path = v && v->kind == 3 && v->web ? path_of(wk.webkit_web_view_get_uri(v->web)) : NULL;
+  int own = path != NULL;
+  g_free(path);
+  if (own && v->opts.media_ask && wk_perm_allow && wk_perm_deny && wk_um_audio && wk_um_video && v->n_media < 64 &&
+      v->media_seq < G_MAXINT) {
+    int audio = wk_um_audio(req) != 0, video = wk_um_video(req) != 0;
+    if (audio || video) {
+      int ask = ++v->media_seq;
+      v->media_id[v->n_media] = ask;
+      v->media_req[v->n_media] = g_object_ref(req);
+      v->n_media++;
+      GString *e = g_string_new(NULL);
+      g_string_printf(e, "{\"media_ask\":%d,\"url\":\"site://svc\",\"main_frame\":false,\"kinds\":[%s]}", ask,
+                      audio && video ? "\"audio\",\"video\"" : audio ? "\"audio\"" : "\"video\"");
+      say(v, e);
+      return TRUE;
+    }
+  }
   if (wk_perm_deny) {
     wk_perm_deny(req);
     return TRUE;
@@ -1348,10 +1408,18 @@ static void on_mouse_target(GtkWidget *web, void *hit, guint mods, gpointer data
 }
 
 // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages): the app's
+// (and a person's own press on its page, noted before anything else has it: a mouse button, a touch or a key, GTK's
+// from the system, none a page's script makes)
 static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   (void)c;
   View *v = find(GPOINTER_TO_INT(data));
-  if (!v || strcmp(v->touch, "vertical") || gdk_event_get_event_type(ev) != GDK_SCROLL) return FALSE;
+  if (!v) return FALSE;
+  GdkEventType t = gdk_event_get_event_type(ev);
+  if (t == GDK_BUTTON_PRESS || t == GDK_TOUCH_BEGIN || t == GDK_KEY_PRESS) {
+    v->last_input_ms = (double)g_get_monotonic_time() / 1000.0;
+    v->has_input = 1;
+  }
+  if (strcmp(v->touch, "vertical") || t != GDK_SCROLL) return FALSE;
   double dx = 0, dy = 0;
   GdkScrollDirection d = gdk_scroll_event_get_direction(ev);
   if (d == GDK_SCROLL_SMOOTH) gdk_scroll_event_get_deltas(ev, &dx, &dy);
@@ -2508,6 +2576,11 @@ static void make_web(View *v) {
   g_signal_connect(v->web, "load-failed", G_CALLBACK(on_load_failed), id);
   g_signal_connect(v->web, "notify::title", G_CALLBACK(on_changed), id);
   g_signal_connect(v->web, "notify::uri", G_CALLBACK(on_changed), id);
+  if (v->kind == 3) {
+    // (a site's media capture requests: denied unless it asked for them, `media_ask`; withdrawn as its process goes)
+    g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
+    g_signal_connect(v->web, "permission-request", G_CALLBACK(on_permission), id);
+  }
   if (v->kind == 5) {
     g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
@@ -2548,13 +2621,27 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
   if (kind != 2 && kind != 3 && kind != 5) return 0;
   if (!mb_app_under() || !wk_here()) return 0;
-  // (a NUL anywhere in a browser's arg: refused, as its C string would end there and its settings be cut short)
-  if (kind == 5)
+  // (a NUL anywhere in a browser's or a site's arg: refused, as its C string would end there and its settings be cut
+  // short)
+  if (kind == 5 || kind == 3)
     for (int32_t i = 0; i < Moonbit_array_length(arg); i++)
       if (!arg[i]) {
         vlog("view: browser refused its settings");
         return 0;
       }
+  // (a site's start, and its settings past a line break, ui's NativeView::site: `media_ask` alone, read whole or
+  // refused: browser_settings.h's mb_site_settings)
+  char *site_start = kind == 3 ? utf8(arg) : NULL;
+  int site_media_ask = 0;
+  char *snl = site_start ? strchr(site_start, '\n') : NULL;
+  if (snl) {
+    *snl = 0;
+    if (strchr(site_start, '\r') || !mb_site_settings(snl + 1, &site_media_ask)) {
+      vlog("view: site refused its settings");
+      g_free(site_start);
+      return 0;
+    }
+  }
   View *v = g_new0(View, 1);
   char *first = kind == 5 ? browser_arg(v, utf8(arg)) : NULL;
   if (kind == 5 && !browser_addr_ok(first)) {
@@ -2580,7 +2667,8 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->start = first;
     vlog("view %d: open browser", v->vid);
   } else {
-    v->start = utf8(arg);
+    v->start = site_start;
+    v->opts.media_ask = site_media_ask;
     if (!v->start || !*v->start) g_free(v->start), v->start = g_strdup("/");
     vlog("view %d: open site at %s", v->vid, v->start);
   }
@@ -2645,6 +2733,8 @@ void mb_host_view_close(int32_t vid) {
     }
     req_free(q);
   }
+  // (its pending media capture requests denied, none left waiting on a view gone)
+  deny_pending_media(v, 0);
   if (v->web) {
     if (wk_set_is_muted) wk_set_is_muted(v->web, TRUE);
     eval_page_audio(v, "close");
@@ -2816,6 +2906,25 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   char *t = utf8(text);
   if (!t) return;
+  // a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny): its request answered and let go of
+  if (what == 10) {
+    int ask = 0, grant = 0;
+    if (v->kind == 3 && mb_browser_media_answer_parse(t, &ask, &grant)) {
+      for (int i = 0; i < v->n_media; i++) {
+        if (v->media_id[i] != ask) continue;
+        void *req = v->media_req[i];
+        v->n_media--;
+        v->media_id[i] = v->media_id[v->n_media];
+        v->media_req[i] = v->media_req[v->n_media];
+        if (grant && wk_perm_allow) wk_perm_allow(req);
+        else if (wk_perm_deny) wk_perm_deny(req);
+        g_object_unref(req);
+        break;
+      }
+    }
+    g_free(t);
+    return;
+  }
   // a browser's background (0xRRGGBBAA in digits)
   if (what == 8) {
     // (digits alone, at most ten, within 0xFFFFFFFF: no sign, space, point or exponent, as every host reads it)

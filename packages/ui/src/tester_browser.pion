@@ -437,3 +437,121 @@ pub fn Tester::browser_media_answers(self : Tester, id : Int) -> Array[(Int, Boo
     Option::None => []
   }
 }
+
+///|
+/// Site view `id`'s page requests camera/microphone capture permission (`kinds`: `"audio"`, `"video"`) from frame origin
+/// `origin` (default the site's own, `"site://svc"`), as its host sees it: delegated to the app (`media_ask`, told with
+/// `"url":"site://svc"`, `main_frame`) where the site was opened with `media_ask`, the request is the site's own origin,
+/// its kinds are audio/video alone and fewer than 64 are pending; else denied by the host at once (fail-closed: noted
+/// "site ID media auto-deny"). Returns the positive `ask` id handed to the app, or `0` where denied.
+pub fn Tester::site_media_ask(self : Tester, id : Int, kinds : Array[String], origin~ : String = "site://svc", main_frame~ : Bool = true) -> Int {
+  let f = self.fake
+  guard f.site_medias.get(id) is Some(sm) else { return 0 }
+  let mut has_audio = false
+  let mut has_video = false
+  let mut bad_kind = false
+  for k in kinds {
+    if k == "audio" {
+      has_audio = true
+    } else if k == "video" {
+      has_video = true
+    } else {
+      bad_kind = true
+    }
+  }
+  let clean : Array[codec::Json] = []
+  if has_audio {
+    clean.push(codec::Json::string("audio"))
+  }
+  if has_video {
+    clean.push(codec::Json::string("video"))
+  }
+  let ok = sm.media_ask && origin == "site://svc" && !bad_kind && clean.length() > 0 && sm.asks.length() < 64 && sm.seq < 2147483647
+  if !ok {
+    f.views.push("site \{id} media auto-deny")
+    return 0
+  }
+  sm.seq += 1
+  let ask = sm.seq
+  sm.asks.set(ask, true)
+  f.views.push("site \{id} media ask \{ask}")
+  fake_site_push(
+    f,
+    id,
+    codec::Json::object(
+      collections::ordered_map_from_array([
+        ("media_ask", codec::Json::number(ask.to_double())),
+        ("url", codec::Json::string("site://svc")),
+        ("main_frame", codec::Json::boolean(main_frame)),
+        ("kinds", codec::Json::array(clean)),
+      ]),
+    ).stringify(),
+  )
+  g().wants_frame = true
+  ask
+}
+
+///|
+/// Whether site view `id` was opened with its media capture requests delegated to the app (`media_ask`), as its host
+/// was told it.
+pub fn Tester::site_media_ask_enabled(self : Tester, id : Int) -> Bool {
+  match self.fake.site_medias.get(id) {
+    Some(sm) => sm.media_ask
+    Option::None => false
+  }
+}
+
+///|
+/// Pending media capture permission request ids awaiting `media_answer` on site view `id`.
+pub fn Tester::site_media_pending(self : Tester, id : Int) -> Array[Int] {
+  match self.fake.site_medias.get(id) {
+    Some(sm) => sm.asks.keys()
+    Option::None => []
+  }
+}
+
+///|
+/// Media permission answers `(ask, grant)` site view `id`'s fake host had, in order (withdrawn ones a deny).
+pub fn Tester::site_media_answers(self : Tester, id : Int) -> Array[(Int, Bool)] {
+  match self.fake.site_medias.get(id) {
+    Some(sm) => sm.answers.copy()
+    Option::None => []
+  }
+}
+
+///|
+/// Site view `id`'s host withdraws its pending media asks (a new page committed, its process gone: `ask = 0`, the
+/// default, all of them) or one of them (`ask > 0`), each denied, told to the app (`media_gone`).
+pub fn Tester::site_cancels_media(self : Tester, id : Int, ask~ : Int = 0) -> Unit {
+  let f = self.fake
+  guard f.site_medias.get(id) is Some(sm) else { return }
+  let gone = if ask == 0 { sm.asks.keys() } else if ask > 0 && sm.asks.contains(ask) { [ask] } else { [] }
+  if gone.length() == 0 {
+    return
+  }
+  for k in gone {
+    sm.asks.remove(k)
+    sm.answers.push((k, false))
+    f.views.push("site \{id} media \{k} cancel")
+  }
+  fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(ask.to_double()))])).stringify())
+  g().wants_frame = true
+}
+
+///|
+/// Site (or page) view `id`'s page says `text` to the app (its scripts' `post(text)`), as its host tells it: with how
+/// long before a person's own input last reached the view (`input_age_ms`, ms; negative: none came yet, told as -1).
+/// `said` hears it as the next frame begins; `NativeView::last_input_age_ms` / `user_activated` read it there.
+pub fn Tester::site_say(self : Tester, id : Int, text : String, input_age_ms~ : Double = -1.0) -> Unit {
+  let age = if input_age_ms >= 0.0 { input_age_ms } else { -1.0 }
+  fake_site_push(self.fake, id, codec::Json::object(collections::ordered_map_from_array([("said", codec::Json::string(text)), ("input_age_ms", codec::Json::number(age))])).stringify())
+  g().wants_frame = true
+}
+
+///|
+/// Site view `id`'s host says `event` (view_site_next's JSON) as it is, whatever it is: what a host that went wrong
+/// might say (a media ask of another origin, a malformed age), for the app's own checks of it to be tested.
+pub fn Tester::site_host_says(self : Tester, id : Int, event : String) -> Unit {
+  fake_site_push(self.fake, id, event)
+  g().wants_frame = true
+}

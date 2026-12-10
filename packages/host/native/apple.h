@@ -219,6 +219,9 @@ int mb_views_point_in_page(double x, double y);
 int mb_views_page_tracking(id ta);
 // whether NSView `view` is inside an attached, shown page view in the current window
 int mb_views_owns_view(id view);
+// a person's own mouse button or key pressed down in window `wid` (its NSEvent, as the window is sent it): noted on the
+// page it reaches, told with what that page says next (`said`'s `input_age_ms`)
+void mb_views_note_input(int wid, id event);
 // update which page view holds hover at (x, y) in the current window, sending mouseExited to any other
 void mb_views_sync_hover(double x, double y, id event);
 // clear hover on all attached page views in the current window (e.g. pointer left window)

@@ -2292,6 +2292,11 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
     mac_handle_key_up_event(e, self);
   }
   NSEventType t = e.type;
+  // (a person's own press on a page, noted there before anything has it: what a page says after it may be trusted
+  // as following a person's gesture, `input_age_ms`)
+  if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown ||
+      t == NSEventTypeKeyDown)
+    mb_views_note_input(win_of(self), e);
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
       t == NSEventTypeCursorUpdate || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
       t == NSEventTypeOtherMouseDown) {
