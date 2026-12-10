@@ -537,6 +537,8 @@ pub struct Tree {
   // focus, the one it was as the layer opened: Tree::acted_opener_of)
   mut acted_on : Option[NodeId]
   mut person_inputs : Int
+  // (the layers given what is acted on now as they opened: let go of with it where it is let go of, Tree::acted_not)
+  acted_layers : Array[NodeId]
   mut events_open : Int
   layer_acted : collections::OrderedMap[NodeId, NodeId]
   // track whether host has registered on_layers_focus
@@ -964,6 +966,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     layer_openers: collections::ordered_map_new(),
     acted_on: Option::None,
     person_inputs: 0,
+    acted_layers: [],
     events_open: 0,
     layer_acted: collections::ordered_map_new(),
     has_layers_focus: false,
@@ -2338,6 +2341,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.focus_within_chain.clear()
   self.has_focus_within_readers = false
   self.acted_on = Option::None
+  self.acted_layers.clear()
   self.layer_acted.clear()
   self.looks_due.clear()
   self.places_due.clear()

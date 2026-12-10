@@ -9067,15 +9067,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
       Option::None => ()
     }
     in_on_key.v = true
-    // (a key a person gave: Tree::from_person, what it is dispatched to the act's)
-    let took = match view_app.v {
-      Some(t) => {
-        let r = ref_new(false)
-        t.from_person(fn() { r.v = view_key(code, mods) })
-        r.v
-      }
-      Option::None => view_key(code, mods)
-    }
+    let took = view_key(code, mods)
     in_on_key.v = false
     if took {
       return true
@@ -9083,6 +9075,21 @@ fn view_key(code : Int, mods : Int) -> Bool {
     key_in(code, mods)
     return true
   }
+  // (a key a person gave, whichever way the host hands it in (app.pion's on_key_now, a Tester's): what it is
+  // dispatched to the person's act, Tree::from_person)
+  match view_app.v {
+    Some(t) => {
+      let r = ref_new(false)
+      t.from_person(fn() { r.v = view_key_given(code, mods) })
+      r.v
+    }
+    Option::None => view_key_given(code, mods)
+  }
+}
+
+///|
+/// A key a person gave, handed to the window's tree (view_key's).
+fn view_key_given(code : Int, mods : Int) -> Bool {
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
     Some(t) => t

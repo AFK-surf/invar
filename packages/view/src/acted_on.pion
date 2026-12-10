@@ -2,7 +2,9 @@ import "collections"
 
 // What a person acted on: in an input a person gave, handed to the tree by its host (a press of the pointer or a
 // finger let go on what takes it, a key, a screen reader's Activate: Tree::from_person), the first node it was
-// dispatched to (its on_press, its key handler or action ran for it and took it). It is so from that dispatch till
+// dispatched to (its on_press, its key handler or action ran for it and took it). For a key that is the node that
+// took it, not the one with the focus: where one had the focus as a layer opened, that is what the focus goes back to
+// first anyway (ui's layers' focus), so the node that took the key counts only where the focus was nowhere. It is so from that dispatch till
 // the input is done and the outermost event it is in has ended, what that commits included (the structures a change of
 // state it made mounts as its batch ends: a layer shown for an `open` it set), and none outside: let go in one place
 // (Tree::acted_done), as the last of the two ends. What code does on its own (View::press, Tree::ask_action
@@ -32,6 +34,7 @@ pub fn Tree::from_person(self : Tree, f : () -> Unit) -> Unit {
 fn Tree::acted_done(self : Tree) -> Unit {
   if self.person_inputs == 0 && self.events_open == 0 {
     self.acted_on = Option::None
+    self.acted_layers.clear()
   }
 }
 
@@ -41,6 +44,7 @@ fn Tree::acted_done(self : Tree) -> Unit {
 fn Tree::acted(self : Tree, id : NodeId) -> Bool {
   if self.person_inputs > 0 && self.acted_on is Option::None {
     self.acted_on = Some(id)
+    self.acted_layers.clear()
     true
   } else {
     false
@@ -48,10 +52,16 @@ fn Tree::acted(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
-/// What Tree::acted made so let go of again (`set`: it did): the node did not take what was dispatched to it.
+/// What Tree::acted made so let go of again (`set`: it did): the node did not take what was dispatched to it, so it
+/// acted on nothing, and the layers it opened meanwhile (its handler opening one, then not taking the key) were opened
+/// by no person's act either: what they were given let go of with it.
 fn Tree::acted_not(self : Tree, set : Bool) -> Unit {
   if set {
     self.acted_on = Option::None
+    for layer in self.acted_layers {
+      self.layer_acted.remove(layer)
+    }
+    self.acted_layers.clear()
   }
 }
 
@@ -70,7 +80,10 @@ pub fn Tree::acted_on_now(self : Tree) -> Option[NodeId] {
 /// the layer and not holding it (what opened it is no part of it, nor what it is in).
 fn Tree::acted_open(self : Tree, layer : NodeId) -> Unit {
   match self.acted_on_now() {
-    Some(id) if !self.holds(layer, id) && !self.holds(id, layer) => self.layer_acted.set(layer, id)
+    Some(id) if !self.holds(layer, id) && !self.holds(id, layer) => {
+      self.layer_acted.set(layer, id)
+      self.acted_layers.push(layer)
+    }
     _ => self.layer_acted.remove(layer)
   }
 }
