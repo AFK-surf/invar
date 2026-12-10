@@ -4353,23 +4353,27 @@ int main(void) {
     if (failed == f0) printf("gles_render: lens_cull_keeps_adaptive_ink ok\n");
   }
 
-  // chat_scroll_profile: a phone's chat (351 x 805 pt @3x, 1053 x 2415 px) scrolled whole frame after frame, then
-  // still with 3 small parts changed a frame, light and dark, drawn into a framebuffer of its own and onto the surface
+  // chat_scroll_profile: a phone's chat (351 x 805 pt @3x, 1053 x 2415 px; @1x in CI) scrolled whole frame after
+  // frame, then still with 3 small parts changed a frame, drawn into a framebuffer of its own and onto the surface
   // itself (framebuffer 0: an RGBA 8888 pbuffer standing in for the window). What each frame costs is printed: the
   // framebuffers bound, blits, target resolves, blurs, completeness checks, draws, programs, and how each render pass
   // begins by its framebuffer (a tiler loads what the attachment held unless the pass begins with a discard or a
   // clear); `frames_hash` hashes each target's frames, so two builds compare to the byte. Locked: framebuffer 0 never
   // checked for completeness frame after frame (the surface's own: told as it is made or resized), the canvas shown
   // onto it without loading it, every capture into lv[0] and every dark glass's peak row begun without a load.
-  // GLES_CHAT_PROFILE=1: the long run (light and dark, 24 frames scrolled and 12 still).
+  // GLES_CHAT_PROFILE=1: the long run (@3x, light and dark, 24 frames scrolled and 12 still).
   {
     int f0 = failed;
     double profile_t0 = now_ms();
-    const int PW = 1053, PH = 2415;
+    // (the phone's 3x in the long run; 1x in CI, where llvmpipe takes some 20 s for the 3x frames: what is locked
+    // holds at either)
+    int long_run = getenv("GLES_CHAT_PROFILE") != NULL;
+    const double SC = long_run ? 3.0 : 1.0;
+    const int PW = (int)(CHAT_W * SC + 0.5), PH = (int)(CHAT_H * SC + 0.5);
     int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen;
     double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
     GLuint save_target = target_fb;
-    static const EGLint pb_attrs[] = {EGL_WIDTH, 1053, EGL_HEIGHT, 2415, EGL_NONE};
+    const EGLint pb_attrs[] = {EGL_WIDTH, PW, EGL_HEIGHT, PH, EGL_NONE};
     EGLSurface pb = ncfg > 0 ? eglCreatePbufferSurface(dpy, cfg, pb_attrs) : EGL_NO_SURFACE;
     CHECK(pb != EGL_NO_SURFACE);
     if (pb != EGL_NO_SURFACE && eglMakeCurrent(dpy, pb, pb, ctx)) {
@@ -4382,7 +4386,6 @@ int main(void) {
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
       CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
       static float sc[CHAT_MAX * MB_INST];
-      int long_run = getenv("GLES_CHAT_PROFILE") != NULL;
       const int WARM = long_run ? 3 : 2, SCROLL = long_run ? 24 : 2, PARTS = long_run ? 12 : 2;
       const int FRAMES = WARM + SCROLL + PARTS;
       size_t bytes = (size_t)PW * PH * 4;
@@ -4402,7 +4405,7 @@ int main(void) {
           fb_h = PH;
           cur_w = CHAT_W;
           cur_h = CHAT_H;
-          cur_scale = 3.0;
+          cur_scale = SC;
           target_fb = fb;
           glass_free();
           gl_adaptive_reset();
