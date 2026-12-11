@@ -1183,5 +1183,18 @@ test "field_atomic_spans 36: Field::set_spans preserves committed text inside ac
   debug_assert(!fld.composing(), "set_spans ended active composing")
   debug_assert(fld.text() == "@A xyz", "committed xyz preserved when set_spans released composing, got \{fld.text()}")
   debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 2)], "span id updated to 2")
+
+  // Undo after set_spans must restore "@A xyz" with original span id 1 (never drop "xyz").
+  t.key(key_of_char('z'), mods=mod_ctrl)
+  debug_assert(fld.text() == "@A xyz", "Undo after set_spans preserved committed @A xyz, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "Undo restored original span id 1")
+
+  // No-op set_spans(same_spans) during active pinyin composing must NOT interrupt or clear composing.
+  fld.set("@A ", caret=3, spans=[AtomicSpan::new(0, 2, 1)])
+  t.frame(ms=16.0)
+  t.compose("ni")
+  debug_assert(fld.composing() && fld.composed_said() == "@A ni", "active pinyin composing started")
+  fld.set_spans([AtomicSpan::new(0, 2, 1)])
+  debug_assert(fld.composing() && fld.composed_said() == "@A ni", "no-op set_spans did not interrupt active composing")
   t.dispose()
 }

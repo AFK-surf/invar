@@ -152,13 +152,11 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 }
 
 ///|
-/// Ends active IME composition while preserving any previously-committed slices of `self.marked`
-/// (segments outside `self.marked_ins_ranges`) by re-inserting them into `self.text` at `self.caret`
-/// and shifting spans at/after `self.caret`.
-fn EditorState::drop_composing_keep_committed(self : EditorState) -> Unit {
+/// Returns the previously-committed slices of `self.marked` (segments outside `self.marked_ins_ranges`),
+/// without mutating `self`.
+fn EditorState::committed_slices_of_marked(self : EditorState) -> String {
   if self.marked == "" {
-    self.marked_ins_ranges = []
-    return
+    return ""
   }
   let m = self.marked
   let mlen = utf16::len(m)
@@ -176,7 +174,44 @@ fn EditorState::drop_composing_keep_committed(self : EditorState) -> Unit {
   if pos < mlen {
     kept_buf.write_string(sub(m, pos, mlen))
   }
-  let kept = kept_buf.to_string()
+  kept_buf.to_string()
+}
+
+///|
+/// Previews `(text, spans)` as they would appear after restoring any previously-committed slices of
+/// `self.marked`, without mutating `self`.
+fn EditorState::preview_with_committed_marked(self : EditorState) -> (String, Array[AtomicSpan]) {
+  let kept = self.committed_slices_of_marked()
+  if kept == "" {
+    return (self.text, self.spans)
+  }
+  let at = imin(imax(self.caret, 0), utf16::len(self.text))
+  let klen = utf16::len(kept)
+  let next_text = sub(self.text, 0, at) + kept + sub(self.text, at, utf16::len(self.text))
+  if self.spans.is_empty() {
+    return (next_text, self.spans)
+  }
+  let shifted : Array[AtomicSpan] = []
+  for s in self.spans {
+    if s.start >= at {
+      shifted.push(AtomicSpan::{ start: s.start + klen, end: s.end + klen, id: s.id })
+    } else {
+      shifted.push(s)
+    }
+  }
+  (next_text, normalize_spans(shifted, next_text))
+}
+
+///|
+/// Ends active IME composition while preserving any previously-committed slices of `self.marked`
+/// (segments outside `self.marked_ins_ranges`) by re-inserting them into `self.text` at `self.caret`
+/// and shifting spans at/after `self.caret`.
+fn EditorState::drop_composing_keep_committed(self : EditorState) -> Unit {
+  if self.marked == "" {
+    self.marked_ins_ranges = []
+    return
+  }
+  let kept = self.committed_slices_of_marked()
   self.marked = ""
   self.marked_caret = 0
   self.marked_ins_ranges = []
@@ -3288,14 +3323,15 @@ pub fn Field::replace_with_spans(
 pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : Bool) -> Unit {
   let st = self.st
   let record_undo = record_undo.unwrap_or(true)
-  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
+  let (preview_text, preview_spans) = st.preview_with_committed_marked()
+  let next_spans = normalize_spans(spans, preview_text)
+  if spans_eq(preview_spans, next_spans) {
+    return
+  }
   if st.marked != "" {
     st.drop_composing_keep_committed()
   }
-  let next_spans = normalize_spans(spans, st.text)
-  if spans_eq(old_spans, next_spans) && st.text == old_text {
-    return
-  }
+  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
   if !st.pending_edit_ops.is_empty() {
     st.pending_edit_ops.clear()
   }
