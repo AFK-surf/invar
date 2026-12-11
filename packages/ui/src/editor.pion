@@ -2402,6 +2402,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     written: signals::signal(0),
     sets_fn: Option::None,
     sets_sig: Option::None,
+    pick_wait: Option::None,
   }
 }
 
@@ -2628,10 +2629,30 @@ fn EditorState::ph_shown(self : EditorState) -> Int64 {
 }
 
 ///|
+/// Its caret put where (`x`, `y`) in the window is in its words, as a primary press landing there puts it (what is
+/// composed committed first, its blinking from then, its menu and its selection's handles put away; nearest the point
+/// where it is off its words): the focus left where it is, no press counted (no click in a run, no long press). Not yet
+/// laid out where it is drawn (built this frame on a press to it, say): kept and done as it is first laid out there,
+/// before its caret is drawn, so that the frame that first draws it draws its caret there. Said again before that, the
+/// last said; its caret put otherwise first (Field::pick, a press on it), or let go of: not done.
+pub fn Field::pick_at(self : Field, x : Double, y : Double) -> Unit {
+  let st = self.st
+  st.pick_wait = Some((x, y))
+  // (held by a node already: laid out again as it is next drawn, its paint not taken as it was (Ctx::paint_tree_field);
+  // held by none yet: laid out as it is first drawn)
+  match st.tree_node {
+    Some(id) => tree_field_redraw_id(id)
+    Option::None => ()
+  }
+}
+
+///|
 /// Its words from `from` to `to` picked (UTF-16, in its words: the anchor at `from`, the caret at `to`), as a name
 /// changed in place picks it but its extension.
 pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let st = self.st
+  // (where it was to be put by a point not yet laid out (Field::pick_at): this said after it)
+  st.pick_wait = Option::None
   let old_text = st.text
   let old_a = st.anchor
   let old_b = st.caret
