@@ -1029,3 +1029,53 @@ test "field_atomic_spans 30: moving caret inside newly typed composing text stil
   debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A id 1 preserved")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 31: normalize_spans drops non-scalar UTF-16 span endpoints so later ops never panic" {
+  let fld = Field::new()
+  // start=1 splits 😀 surrogate pair -> normalize_spans must drop it at the source.
+  fld.set("😀 @A", caret=3, spans=[AtomicSpan::new(1, 3, 1)])
+  debug_assert(fld.spans().is_empty(), "non-scalar span endpoint rejected by normalize_spans")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Deleting the space at [2, 3) succeeds cleanly without splitting 😀.
+  t.ime_state_op("😀@A", 2, 2, 2, 3, "")
+  debug_assert(fld.text() == "😀@A", "space deleted cleanly without panic, got \{fld.text()}")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 32: marked_ins_ranges preserves committed composing text across unrelated edits before max_length trim" {
+  let fld = Field::new()
+  fld.set("@A xyzR", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=7, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // 1. Mark existing committed "xyz" as composing region.
+  t.ime_state("@A xyzR", 6, 6, ca=3, cb=6)
+  debug_assert(fld.composing() && fld.composed_said() == "@A xyzR", "xyz marked as composing")
+
+  // 2. Delete unrelated 'R' outside composing while keeping [3, 6) composing.
+  t.ime_state_op("@A xyz", 6, 6, 6, 7, "", ca=3, cb=6)
+  debug_assert(fld.composing() && fld.composed_said() == "@A xyz", "R deleted while xyz remains composing")
+
+  // 3. Insert "qr" at 0 while ending composing (total 8 > max_length=7) -> trim 1 char from "qr", keeping "q@A xyz" and span [1,3,id=1].
+  t.ime_state_op("qr@A xyz", 2, 2, 0, 0, "qr")
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(fld.text() == "q@A xyz", "only newly inserted qr trimmed to q, preserving committed xyz, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(1, 3, 1)], "span @A shifted to [1, 3) with original id 1")
+  t.dispose()
+}
