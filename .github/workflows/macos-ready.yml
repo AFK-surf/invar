@@ -1,0 +1,101 @@
+name: macOS on Ready
+
+# A pull request runs macos-arm64 on every push only when it touches what only macOS judges (ci.yml's macos-gate).
+# The rest run it once labelled ci:macos (MERGING.md: with the `Ready for main:` comment). ci.yml's macos-gate reads
+# the label itself, so a label put on before a push needs nothing here. A label put on after the gate decided is
+# taken up here: this re-runs the macos-gate job of the head's CI run, which then sees the label and runs macos-arm64
+# in that same run. Only those jobs run again (a re-run takes a job and the jobs that need it): the Linux jobs'
+# results on that head stay as they are. A run can be re-run only once it has ended, so:
+#   - labelled while the CI run is going: nothing to do yet; the run's end (workflow_run below) re-runs it then;
+#   - labelled after it ended: re-run now.
+# pull_request_target and workflow_run run this workflow from main with a token that may re-run jobs, also for a pull
+# request from a fork (whose own pull_request token is read-only). It checks out nothing and runs no code of the pull
+# request: it reads the head commit, the labels and the run's jobs through the API, and every value from the event
+# reaches the script through env, never spliced into it.
+
+on:
+  pull_request_target:
+    types: [labeled]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+concurrency:
+  # One at a time per head: a label and the run's end landing together re-run the gate once (the second finds the
+  # run going again, or macos-arm64 no longer skipped).
+  group: macos-ready-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rerun-macos:
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'ci:macos')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      actions: write # re-run a job of the CI run
+      pull-requests: read
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Re-run macos-gate on the head's CI run when it skipped macOS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request_target ]; then
+            sha=$PR_HEAD_SHA
+            run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request&per_page=5" \
+              --jq '.workflow_runs | sort_by(.run_number) | last | select(. != null) | "\(.id) \(.status)"')
+            if [ -z "$run" ]; then
+              echo "::notice::no CI run on $sha yet: its macos-gate will see the label and run macOS"; exit 0
+            fi
+            id=${run% *}; status=${run#* }
+            if [ "$status" != completed ]; then
+              echo "::notice::CI run $id on $sha is $status: macOS is re-run when it ends (this workflow, on workflow_run)"; exit 0
+            fi
+          else
+            # The run's end: re-run only when its pull request carries the label and is still at this head. A
+            # pull request from a fork is not in workflow_run.pull_requests, so it is looked up by owner:branch.
+            sha=$RUN_HEAD_SHA; id=$RUN_ID
+            head=$(jq -rn --arg o "$RUN_HEAD_OWNER" --arg b "$RUN_HEAD_BRANCH" '"\($o | @uri):\($b | @uri)"')
+            pr=$(gh api "repos/$REPO/pulls?state=open&head=$head&per_page=5" \
+              --jq "[.[] | select(.head.sha == \"$sha\")][0] | select(. != null) | \"\(.number) \([.labels[].name] | index(\"ci:macos\") != null)\"")
+            if [ -z "$pr" ]; then echo "no open pull request at $sha"; exit 0; fi
+            if [ "${pr#* }" != true ]; then echo "pull request #${pr% *} is not labelled ci:macos"; exit 0; fi
+          fi
+          jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=50" \
+            --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64") | {name, id, conclusion}]')
+          mac=$(jq -r '.[] | select(.name == "macos-arm64") | .conclusion' <<< "$jobs")
+          if [ "$mac" != skipped ]; then
+            echo "macos-arm64 in CI run $id was not skipped ($mac): nothing to re-run"; exit 0
+          fi
+          gate=$(jq -r '.[] | select(.name == "macos-gate") | .id' <<< "$jobs")
+          if [ -z "$gate" ]; then echo "::error::CI run $id has no macos-gate job"; exit 1; fi
+          # A run already going again (the other event got here first) refuses the re-run: said, not failed.
+          if out=$(gh api -X POST "repos/$REPO/actions/jobs/$gate/rerun" 2>&1); then
+            echo "re-ran macos-gate (job $gate) of CI run $id on $sha: macos-arm64 follows in that run"
+          else
+            echo "::notice::CI run $id could not be re-run now ($out): it is likely going again already"
+          fi
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job rerun-macos duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::rerun-macos took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
+          fi
