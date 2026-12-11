@@ -1,4 +1,64 @@
 ///|
+/// How many times something Tree::words_beside_faults reads may have changed, in any window's tree: a node's measure
+/// said or let go (words, View::measured, a room), a box put in or taken out of its holder's or its holder's put again,
+/// a node let go, a node put over or back into its holder's flow (Style's position) or laid out nowhere or back
+/// (Style's display). While it is what it was, the faults are those found when it was: what holds a node in its flow
+/// and what is measured from what it shows are those, and nothing else is read but the words of a fault said.
+pub fn flow_held_changes() -> Int {
+  flow_held_changes.v
+}
+
+///|
+/// What Tree::words_beside_faults reads of node `at` changed (its measure, what it holds, its flow), told where it changes
+/// only while a look has taken what its tree kept (Tree::flow_held_taken; `flow_held_whole` false): counted, and kept for
+/// that look. While none has (a tree no Tester looks at, any tree but in a test), nothing is told: its next look is
+/// whole. Past as many as are kept at most (flow_held_most), or a quarter of its nodes (a change that makes a block: the
+/// look taken again whole walks no more than taking each again would), none kept and the next look whole.
+fn Tree::flow_held_changed(self : Tree, at : Int) -> Unit {
+  flow_held_changes.v = flow_held_changes.v + 1
+  let kept = self.flow_held_at.length()
+  if kept >= flow_held_most || (kept >= 64 && kept * 4 >= self.nodes.length()) {
+    self.flow_held_at.clear()
+    self.flow_held_whole = true
+    return
+  }
+  self.flow_held_at.push(at)
+}
+
+///|
+/// Node `at` put over or back into its holder's flow, or laid out nowhere or back: what holds it changed, and it (told
+/// as Tree::flow_held_changed is).
+fn Tree::flow_held_moved(self : Tree, at : Int) -> Unit {
+  self.flow_held_changed(at)
+  let h = self.box_holder(at)
+  if h >= 0 {
+    self.flow_held_changed(h)
+  }
+}
+
+///|
+/// The nodes kept since the last time this was asked whose part of what Tree::words_beside_faults reads changed, and
+/// each change kept from now on (None: none kept, the first time asked or past as many as are kept: to be looked at
+/// whole).
+pub fn Tree::flow_held_taken(self : Tree) -> Option[Array[Int]] {
+  if self.flow_held_whole {
+    self.flow_held_whole = false
+    self.flow_held_at.clear()
+    return Option::None
+  }
+  let out = self.flow_held_at.copy()
+  self.flow_held_at.clear()
+  Some(out)
+}
+
+///|
+/// The fault Tree::words_beside_faults says of node `at`, if any (None also where none lives there).
+pub fn Tree::words_beside_fault_at(self : Tree, at : Int) -> Option[String] {
+  guard at >= 0 && at < self.nodes.length() else { return Option::None }
+  self.words_beside_said(at)
+}
+
+///|
 /// The nodes laid out by their words (View::words, View::words_runs), or by what else they show measured
 /// (View::measured), that hold a node laid out beside them in their flow, one line each saying which and how to mend it: their words are no item of that flow, so they are laid out by
 /// what they hold alone and their words taken for nothing (drawn over what they hold, or at no size at all). Holding
@@ -8,31 +68,62 @@
 pub fn Tree::words_beside_faults(self : Tree) -> Array[String] {
   let out : Array[String] = []
   for at in 0..<self.nodes.length() {
+    // (the test words_beside_said makes first, here before the call: a tree's every node walked, few of them measured)
     let n = self.nodes[at]
-    if !n.live || !n.flex.has_measure() || n.flex.room || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+    if !n.live || !n.flex.has_measure() {
       continue
     }
-    let id = NodeId::{ at: at, gen: n.gen }
-    let (made, part) = self.source_of(id)
-    let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
-    // (words said as words, or as runs; or what else is measured from its content, View::measured's)
-    let runs = n.look.extra_part.runs
-    let words = if n.look.words != "" {
-      n.look.words
-    } else {
-      let sb = StringBuilder::new()
-      for r in runs {
-        sb.write_string(r.text)
-      }
-      sb.to_string()
+    match self.words_beside_said(at) {
+      Some(f) => out.push(f)
+      Option::None => ()
     }
-    out.push(
-      if words != "" || !runs.is_empty() {
-        "words \"\{words}\" (node \{at}\{where_made}) hold a node laid out beside them in their flow, so the words are laid out as nothing: put the words in a box of their own beside it, or lay what they hold over them (View::over)"
-      } else {
-        "a node measured from what it shows (View::measured; node \{at}\{where_made}) holds a node laid out beside it in its flow, so what it shows is laid out as nothing: put what it shows in a box of its own beside it, or lay what it holds over it (View::over)"
-      },
-    )
   }
   out
+}
+
+///|
+/// Tree::words_beside_faults, each with the node it is said of, in the nodes' order.
+pub fn Tree::words_beside_found(self : Tree) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  for at in 0..<self.nodes.length() {
+    let n = self.nodes[at]
+    if !n.live || !n.flex.has_measure() {
+      continue
+    }
+    match self.words_beside_said(at) {
+      Some(f) => out.push((at, f))
+      Option::None => ()
+    }
+  }
+  out
+}
+
+///|
+/// What Tree::words_beside_faults says of node `at`: None where it holds nothing in its flow or is measured from nothing.
+fn Tree::words_beside_said(self : Tree, at : Int) -> Option[String] {
+  let n = self.nodes[at]
+  if !n.live || !n.flex.has_measure() || n.flex.room || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+    return Option::None
+  }
+  let id = NodeId::{ at: at, gen: n.gen }
+  let (made, part) = self.source_of(id)
+  let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
+  // (words said as words, or as runs; or what else is measured from its content, View::measured's)
+  let runs = n.look.extra_part.runs
+  let words = if n.look.words != "" {
+    n.look.words
+  } else {
+    let sb = StringBuilder::new()
+    for r in runs {
+      sb.write_string(r.text)
+    }
+    sb.to_string()
+  }
+  Some(
+    if words != "" || !runs.is_empty() {
+      "words \"\{words}\" (node \{at}\{where_made}) hold a node laid out beside them in their flow, so the words are laid out as nothing: put the words in a box of their own beside it, or lay what they hold over them (View::over)"
+    } else {
+      "a node measured from what it shows (View::measured; node \{at}\{where_made}) holds a node laid out beside it in its flow, so what it shows is laid out as nothing: put what it shows in a box of its own beside it, or lay what it holds over it (View::over)"
+    },
+  )
 }

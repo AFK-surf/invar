@@ -1,0 +1,39 @@
+// A check the Tester holds each frame to is not worked out again where what it reads is shown to be as it was when it
+// last was: what it found then it finds now. Each such skip says why it holds (a count of what the check reads that is
+// counted on as any of it changes: view's flow_held_changes). A shadow run (MBUI_TEST_SHADOW=1) works each skipped check
+// out all the same, as it skips it, and stops where it finds otherwise than what was kept, saying which check and
+// which frame: a count that misses a change shows there, in any test of the workspace, not as a fault let through.
+
+///|
+/// Whether this run works out each check it skips all the same (MBUI_TEST_SHADOW=1), read once.
+fn shadow_run() -> Bool {
+  if shadow_on.v < 0 {
+    shadow_on.v = if halt::get_env("MBUI_TEST_SHADOW").unwrap_or("") == "1" { 1 } else { 0 }
+  }
+  shadow_on.v == 1
+}
+
+///|
+/// `check` skipped on the frame at `at`, what it found as it last looked `kept`: in a shadow run worked out now
+/// (`found`), the run stopped where that is not what was kept (shadow_said).
+fn shadow_skipped(check : String, at : Double, kept : Array[String], found : () -> Array[String]) -> Unit {
+  match shadow_said(check, at, kept, found) {
+    Some(s) => halt::saying(s, loc="tester_shadow.pion:shadow_skipped")
+    Option::None => ()
+  }
+}
+
+///|
+/// What a shadow run stops on as `check` is skipped on the frame at `at` (shadow_skipped), said: None outside a shadow
+/// run or where what it finds now is what it kept.
+fn shadow_said(check : String, at : Double, kept : Array[String], found : () -> Array[String]) -> Option[String] {
+  guard shadow_run() else { return Option::None }
+  let now = found()
+  if now == kept {
+    return Option::None
+  }
+  let first = collections::arr_get(now, 0).unwrap_or("none")
+  let was = collections::arr_get(kept, 0).unwrap_or("none")
+  Some("shadow: \{check} skipped on the frame at \{at.to_string()} (the Tester made at \{looks_made_at.v}), " +
+    "what it reads said to be as it was, finds \{now.length()} (the first: \{first}) where it kept \{kept.length()} (the first: \{was})")
+}

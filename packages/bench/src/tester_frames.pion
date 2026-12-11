@@ -1,0 +1,92 @@
+// ── 3e. tester_frames_checked ──────────────────────────────────────────
+// What a test's frames cost with every check a ui::Tester holds each frame to on (its defaults), not only the app's
+// frame: the other benches stop where the app's frame ends (Tester::bench's around, bench_frame_ends), so a check made
+// dearer never shows in them. A page of structure (a header picking one of three looks, four favourites, a folder shown
+// open or shut, and 40 rows in a scroller, under the 50 one holds unvirtualized, each its words, an icon shown on some,
+// a badge on others and a ground that follows the pointer over it), drawn once; then, 4 times over, 24 frames a test
+// walks: the pointer moved over a row, frames with nothing new, a wheel's turn, the folder opened or shut, its look
+// picked anew. Those 96 frames timed, the Tester's checks of each with them.
+
+pub fn bench_tester_frames_checked(warmup~ : Int = 1, iters~ : Int = 8) -> BenchResult {
+  let rows : Array[Int] = []
+  for i in 0..<40 {
+    rows.push(i)
+  }
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let mut drawn_n = 0
+  let hw = hw_sampler()
+  for i in 0..<(warmup + iters) {
+    let look = signals::signal(0)
+    let open = signals::signal(true)
+    let items = signals::signal_by(rows, same=array_eq_int)
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        root.width(320.0).height(640.0)
+        root.box(fn(page : view::View) {
+          page.grow(1.0)
+          page.pick(fn() { look.get() }, fn(head : view::View, which : Int) {
+            head.height(36.0).words("Space " + which.to_string())
+          })
+          page.box(fn(favs : view::View) {
+            favs.row(true)
+            favs.each(fn() { [0, 1, 2, 3] }, fn(k : Int) { k }, fn(f : view::View, _k : signals::Signal[Int]) {
+              f.width(52.0).height(44.0).ground(0x2A2F3AFFL)
+            })
+          })
+          page.box(fn(fd : view::View) { fd.height(28.0).words("Folder") })
+          page.show(fn() { open.get() }, fn(inside : view::View) {
+            inside.each(fn() { [0, 1] }, fn(k : Int) { k }, fn(r : view::View, _k : signals::Signal[Int]) {
+              r.height(32.0).words("Pinned")
+            })
+          })
+          page.scroll_box(fn(list : view::View) {
+            list.each(fn() { items.get() }, fn(k : Int) { k }, fn(row : view::View, item : signals::Signal[Int]) {
+              let k = item.untracked()
+              row.row(true).height(32.0)
+              row.ground(fn() { if row.pointed() { 0x3B5F96FFL } else { 0x1E222AFFL } })
+              row.show(fn() { k % 3 != 0 }, fn(icon : view::View) {
+                icon.width(16.0).height(16.0).ground(0x8899AAFFL)
+              })
+              row.box(fn(label : view::View) { label.words("Tab " + k.to_string()) })
+              row.show(fn() { k % 10 == 4 }, fn(badge : view::View) {
+                badge.width(16.0).height(16.0).ground(0x8899AAFFL)
+              })
+            })
+          })
+          |> ignore
+        })
+      },
+      w=320.0,
+      h=640.0,
+    )
+    t.run_for(400.0)
+    let timed = i >= warmup
+    if timed {
+      hw.begin()
+    }
+    let t0 = now_ms()
+    for round in 0..<4 {
+      for f in 0..<24 {
+        match f % 8 {
+          0 => t.move_to(120.0, 220.0 + (f * 8 + round * 32).to_double())
+          2 => t.wheel(120.0, 400.0, if round % 2 == 0 { 40.0 } else { -40.0 })
+          4 => open.set(!open.untracked())
+          6 => look.set((look.untracked() + 1) % 3)
+          _ => ()
+        }
+        t.frame()
+      }
+    }
+    let t1 = now_ms()
+    if timed {
+      hw.end()
+      samples.push(t1 - t0)
+      let drawn = t.drawn()
+      drawn_n = drawn.length()
+      checksum = mix_hash(checksum, drawn_n.to_int64())
+    }
+    t.dispose()
+  }
+  summarize_samples("tester_frames_checked", samples, checksum, hw.with_counters([counter_int("frames", 96), counter_int("drawn_nodes", drawn_n)]))
+}

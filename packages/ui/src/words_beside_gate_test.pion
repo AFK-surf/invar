@@ -1,0 +1,124 @@
+// Each frame's look for words beside something in their flow (Tester::hold_words_beside) is taken again only once what
+// it reads may have changed (view's flow_held_changes), not each time anything is laid out: a fault that comes later is
+// told at the end of the frame it comes in, however it comes, and a page laid out again each frame is not walked each
+// frame. Each test holds the rule from its first frame on, lets the frame the fault comes in go unheld (a fault held
+// stops the run) and asks the look the frame's end would have taken: what that frame changed, counted, is looked at.
+
+fn wbg_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("words_beside_gate_test: " + msg, loc="words_beside_gate_test.pion")
+  }
+}
+
+///|
+/// `change` made, its frame drawn unheld, then the look the frame's end takes, held: what it says.
+fn wbg_after(t : Tester, change : () -> Unit) -> Option[String] {
+  words_beside_hold.v = false
+  change()
+  t.frame(ms=16.0)
+  words_beside_hold.v = true
+  t.hold_words_beside_said()
+}
+
+///|
+/// The rule held from the frame after the Tester's first on: nothing told there.
+fn wbg_held(t : Tester) -> Unit {
+  words_beside_hold.v = true
+  t.frame(ms=16.0)
+  wbg_check(t.hold_words_beside_said() is Option::None, "nothing told before the change")
+}
+
+fn wbg_told(said : Option[String], words : String) -> Bool {
+  match said {
+    Some(s) => s.contains("words laid out as nothing") && s.contains(words)
+    Option::None => false
+  }
+}
+
+test "words beside: what lay over the words put back into their flow is told at that frame's end" {
+  let over_on = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Start))
+    root.box(fn(l : view::View) {
+      l.words("Linked")
+      l.box(fn(u : view::View) { u.over(fn() { over_on.get() }).height(Some(1.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  wbg_held(t)
+  let said = wbg_after(t, fn() { over_on.set(false) })
+  wbg_check(wbg_told(said, "\"Linked\""), "the line put back into the words' flow is told: \{said.unwrap_or("nothing")}")
+  words_beside_hold.v = false
+  t.dispose()
+}
+
+test "words beside: a box shown beside the words is told at that frame's end" {
+  let shown = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Start))
+    root.box(fn(c : view::View) {
+      c.row(true).words("Title")
+      c.show(fn() { shown.get() }, fn(b : view::View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore })
+    })
+    |> ignore
+  }, words_beside_held=false)
+  wbg_held(t)
+  let before = view::flow_held_changes()
+  let said = wbg_after(t, fn() { shown.set(true) })
+  wbg_check(wbg_told(said, "\"Title\""), "the box shown beside the words is told: \{said.unwrap_or("nothing")}; faults now \{t.words_beside_faults().length()}, flow \{before} then \{view::flow_held_changes()}")
+  words_beside_hold.v = false
+  t.dispose()
+}
+
+test "words beside: words said on a node already holding a box are told at that frame's end" {
+  let worded = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Start))
+    root.pick(fn() { worded.get() }, fn(c : view::View, on : Bool) {
+      if on {
+        c.words("Late")
+      }
+      c.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  wbg_held(t)
+  let said = wbg_after(t, fn() { worded.set(true) })
+  wbg_check(wbg_told(said, "\"Late\""), "the words said on the node holding a box are told: \{said.unwrap_or("nothing")}")
+  words_beside_hold.v = false
+  t.dispose()
+}
+
+test "words beside: a page laid out again each frame, nothing of its flow changed, is not looked at again" {
+  let wide = signals::signal(100.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Start))
+    root.box(fn(c : view::View) {
+      c.width(fn() { Some(wide.get()) }).words("Steady")
+    })
+    |> ignore
+  })
+  t.frame(ms=16.0)
+  let looked = words_beside_looked.v
+  let computes = flex::computes()
+  for i in 0..<5 {
+    wide.set(120.0 + i.to_double())
+    t.frame(ms=16.0)
+  }
+  wbg_check(flex::computes() > computes, "laid out again as its width changed")
+  wbg_check(words_beside_looked.v == looked && view::flow_held_changes() == looked, "not looked at again: \{looked} then \{words_beside_looked.v}, flow \{view::flow_held_changes()}")
+  t.dispose()
+}
+
+test "words beside: a shadow run stops where a skipped look finds what it did not keep" {
+  let was = shadow_on.v
+  shadow_on.v = 1
+  let found = shadow_said("hold_words_beside", 32.0, [], fn() { ["words \"X\" (node 3) hold a node"] })
+  let same = shadow_said("hold_words_beside", 48.0, ["a"], fn() { ["a"] })
+  shadow_on.v = 0
+  let off = shadow_said("hold_words_beside", 64.0, [], fn() { ["b"] })
+  shadow_on.v = was
+  wbg_check(found is Some(s) && s.contains("shadow: hold_words_beside skipped on the frame at 32") && s.contains("\"X\""), "a skip that would have found a fault stops a shadow run: \{found.unwrap_or("nothing")}")
+  wbg_check(same is Option::None, "a skip that finds what it kept says nothing")
+  wbg_check(off is Option::None, "nothing worked out outside a shadow run")
+}

@@ -7,6 +7,12 @@ import "signals"
 
 let answering_depth : signals::Ref[Int] = signals::ref_new(0)
 
+// how many times what words_beside_faults reads changed: words_beside.pion
+let flow_held_changes : signals::Ref[Int] = signals::ref_new(0)
+
+// (as many nodes as a tree keeps for the next look at most: past it the look is whole, the walk it would save no more)
+let flow_held_most : Int = 4096
+
 // wrap in Ref so inner Array stays thread-local and push never freezes Tree
 let answer_marked : signals::Ref[Array[(Tree, () -> Unit)]] = signals::ref_new([])
 

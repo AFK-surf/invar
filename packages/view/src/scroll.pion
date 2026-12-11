@@ -1400,6 +1400,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   match self.live() {
     Some(n) => {
       n.flex.room = true
+      if !tree.flow_held_whole {
+        tree.flow_held_changed(self.at)
+      }
       n.flex.measure = Some(fn(w, wm, h, hm) {
         guard inner.v is Some(held) && held.alive() else { return (0.0, 0.0) }
         let performing = flex::performing()
