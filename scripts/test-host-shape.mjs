@@ -492,3 +492,62 @@ test('H.glyphPut uses rc only on window 0 and ImageData on secondary popup wheth
   assert.ok(popupUploads[0] !== rc && popupUploads[0].data, 'winActive=1: active popup receives ImageData, never main rc');
   assert.equal(getImageDataCalls, 1);
 });
+
+test('H.atlasPut puts a halo cover (A8) as RGBA in the atlas page, refuses one outside the pages or short; H.glyphPicture gives the held glyph back premultiplied', () => {
+  const element = () => ({ style: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {} });
+  const uploads = [];
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'texSubImage3D') return (...args) => uploads.push({
+      x: args[2], y: args[3], page: args[4], w: args[5], h: args[6], src: args.at(-1),
+    });
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => ({});
+  } });
+  const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }) };
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText() { return { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }; },
+    clearRect() {}, fillText() {},
+    getImageData(x, y, w, h) {
+      const data = new Uint8ClampedArray(w * h * 4);
+      // (drawn in black: the first pixel half covered, the second wholly)
+      data[3] = 128; data[7] = 255;
+      return { data, width: w, height: h };
+    },
+  };
+  const document = { ...element(), fonts: new Set(), body: element(), title: '',
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
+    getElementById: (id) => id === 'c' ? mainCanvas : element() };
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {} };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  const side = H.atlasSize(false);
+
+  const px = new Uint8Array(24).map((_, i) => 10 + i);
+  assert.equal(H.atlasPut(5, 7, 6, 4, px), true);
+  const up = uploads.at(-1);
+  assert.deepEqual([up.x, up.y, up.page, up.w, up.h], [5, 7, 0, 6, 4]);
+  for (let i = 0; i < 24; i++) for (let c = 0; c < 4; c++) assert.equal(up.src[i * 4 + c], px[i]);
+  const n = uploads.length;
+  assert.equal(H.atlasPut(5, side + 7, 6, 4, px), false, 'a page the atlas does not have');
+  assert.equal(H.atlasPut(side - 5, 0, 6, 4, px), false, 'past the page\'s right');
+  assert.equal(H.atlasPut(0, side - 3, 6, 4, px), false, 'across two pages');
+  assert.equal(H.atlasPut(0, 0, 6, 5, px), false, '30 pixels from 24 bytes');
+  assert.equal(uploads.length, n, 'nothing refused is uploaded');
+
+  // the held glyph's picture (H.glyph's), premultiplied RGBA; none for another key or into too few bytes
+  const k = H.textKey('中', 16, 400, 0);
+  const out = new Float64Array(8);
+  H.glyph(k, out);
+  const w = Math.round(out[2] * 2), h = Math.round(out[3] * 2);
+  const pic = new Uint8Array(w * h * 4);
+  assert.equal(H.glyphPicture(k, pic), true);
+  assert.deepEqual([...pic.slice(0, 8)], [0, 0, 0, 128, 0, 0, 0, 255]);
+  assert.equal(H.glyphPicture(k + 1, pic), false);
+  assert.equal(H.glyphPicture(k, new Uint8Array(w * h * 4 - 1)), false);
+});

@@ -1,0 +1,93 @@
+// End-to-end 3x GPU offscreen test of words' halo (View::words_halo, ui's halo.pion) on the host it runs on: the host
+// gives each glyph's picture back (@hostapi.glyph_picture) and takes the blurred cover into its words' atlas
+// (@hostapi.atlas_put, a byte a pixel), drawn under the words. White words on white: what is not white is the halo.
+
+import "halt"
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn halo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_halo_film_test: " + msg, loc="zz_invar_halo_film_test.pion")
+  }
+}
+
+fn halo_load_rgba(path : String) -> (Int, Int, FixedArray[Byte]) {
+  host::install()
+  let img_id = hostapi::image_load(path, 4096)
+  halo_check(img_id > 0, "image_load must succeed for " + path)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  halo_check(st == 1, "decoded PNG must reach ready state for " + path)
+  let pw = info[0].to_int()
+  let ph = info[1].to_int()
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  halo_check(hostapi::image_pixels(img_id, px), "image_pixels must succeed for " + path)
+  (pw, ph, px)
+}
+
+/// How many pixels of the box [x0, x1) x [y0, y1) are darker than near white, and the darkest of them.
+fn halo_dark(px : FixedArray[Byte], pw : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> (Int, Int) {
+  let mut n = 0
+  let mut least = 255
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      let o = (y * pw + x) * 4
+      let v = (px[o].to_int() + px[o + 1].to_int() + px[o + 2].to_int()) / 3
+      if v < 235 {
+        n += 1
+      }
+      if v < least {
+        least = v
+      }
+    }
+  }
+  (n, least)
+}
+
+test "words_halo_3x_drawn_by_the_host" {
+  if !is_supported() {
+    return
+  }
+  let env_path = ui::env("INVAR_HALO_SHOT")
+  let png_path = if env_path != "" { env_path } else { "/tmp/invar_halo_3x_\{process_id()}.png" }
+  let sc = 3.0
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.as_col().size(320.0, 140.0).bg(0xFFFFFFFFL).pad_all(20.0).gap(view::Live::Is(20.0))
+      // (top: white words on a black halo; bottom: the same words, no halo)
+      let _ = root.box(fn(t : view::View) -> Unit {
+        let _ = t
+        .words(view::Live::Is("Halo"), look=view::WordsLook::of(32.0, weight=700))
+        .ink(view::Live::Is(0xFFFFFFFFL))
+        .words_halo(view::Live::Is((3.0, 0x000000FFL)))
+      })
+      let _ = root.box(fn(t : view::View) -> Unit {
+        let _ = t.words(view::Live::Is("Halo"), look=view::WordsLook::of(32.0, weight=700)).ink(view::Live::Is(0xFFFFFFFFL))
+      })
+    },
+    path=png_path,
+    w=320.0,
+    h=140.0,
+    scale=sc,
+  )
+  halo_check(ok, "film::picture must succeed")
+  let (pw, ph, px) = halo_load_rgba(png_path)
+  if env_path == "" {
+    let _ = remove_file(png_path)
+  }
+  halo_check(pw == 960 && ph == 420, "expected 960x420 3x PNG, got \{pw}x\{ph}")
+  // (the halo's words: [20, 300] x [20, 70] pt; the bare words below them: [20, 300] x [80, 130] pt)
+  let (with_n, with_least) = halo_dark(px, pw, 30, 30, 900, 210)
+  let (bare_n, _) = halo_dark(px, pw, 30, 240, 900, 400)
+  halo_check(with_n > 2000 && with_least < 80, "the halo must be drawn under its words: \{with_n} dark pixels, darkest \{with_least}")
+  halo_check(bare_n == 0, "words with no halo, white on white, draw nothing dark: \{bare_n}")
+}
