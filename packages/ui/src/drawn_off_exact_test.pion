@@ -1,0 +1,98 @@
+import "signals"
+import "view"
+
+// A frame shows a node where the tree draws it: View::drawn_off's `exact` is set only by the binding that has the
+// offset, which marks the node, so what was drawn of it before (a column kept whole, a row drawn again as kept) is
+// never left standing where the tree no longer draws it.
+
+/// The frame's instances, a kept column's header drawn out in its place.
+fn exact_frame() -> (FixedArray[Float], Int) {
+  let c = g()
+  let n = c.ninst
+  let copy = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(copy, len=n * inst_size)
+  let mut q = 0
+  while q < n {
+    if copy[q * inst_size + 5] == 13.0f {
+      let m = copy[q * inst_size + 14].to_int()
+      ride_draw_out(copy, q)
+      q += if m < 1 { 1 } else { m }
+    } else {
+      q += 1
+    }
+  }
+  looks_seen(copy, n, 200.0, 200.0)
+}
+
+/// On a host that keeps groups (`groups`) or none: a column of eight rows, a mark in each, row 2's (37 wide)
+/// drawn_off first set among properties set together, then taken over by a binding of its own, exact; the
+/// properties set together run again saying it not exact, in a frame painted for another reason. Where the frame
+/// shows the mark and where the tree draws it.
+fn exact_taken_over(groups : Bool) -> (Double, Double) {
+  let scroll = view::Scroll::list()
+  let flip = signals::signal(false)
+  let tint = signals::signal(false)
+  let marks : Array[view::NodeId] = []
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=200.0, scale=1.0, time=0.0)
+  t.set_groups(groups)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).shrink(0.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        for i in 0..<8 {
+          held.box(fn(row : view::View) {
+            row.width(200.0).height(40.0).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+            row.box(fn(mark : view::View) {
+              mark.over_xy(3.0, 2.0).width(if i == 2 { 37.0 } else { 36.0 }).height(30.0).ground(0xEEEEDDFFL)
+              if i == 2 {
+                marks.push(mark.id())
+                mark.sets_together(fn() { flip.get() }, fn(v : Bool) {
+                  mark.hides(false)
+                  mark.drawn_off((0.0, 0.49), exact=!v)
+                })
+                mark.drawn_off((0.0, 0.49), exact=true)
+              }
+            })
+          })
+        }
+      })
+    })
+    root.box(fn(dot : view::View) {
+      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if tint.get() { 0x010101FFL } else { 0x020202FFL } })
+    })
+  })
+  t.draw()
+  scroll.put(8.0)
+  t.frame_at(16.0)
+  tint.set(true)
+  t.frame_at(32.0)
+  if groups && list_heads.is_empty() { panic("the column was not kept whole") }
+  flip.set(true)
+  tint.set(false)
+  t.frame_at(48.0)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let frame = exact_frame()
+  let mut shown = -1.0
+  for i in 0..<frame.1 {
+    let b = i * inst_size
+    if frame.0[b + 2] == 37.0f && frame.0[b + 3] == 30.0f { shown = frame.0[b + 1].to_double() }
+  }
+  let walked = signals::ref_new(-1.0)
+  tree.each_drawn_paint_ord(fn(_, _, p, _, py, _, _, _, _) {
+    if p.id == marks[0] { walked.v = py }
+    false
+  })
+  let drawn = walked.v
+  t.dispose()
+  (shown, drawn)
+}
+
+test "a frame shows a node whose drawn_off a later binding took over where the tree draws it, its column kept whole or its row drawn again" {
+  for groups in [true, false] {
+    let (shown, drawn) = exact_taken_over(groups)
+    if (shown - drawn).abs() > 0.0001 { panic("groups \{groups}: the frame shows the mark at \{shown}, the tree draws it at \{drawn}") }
+    // (row 2 at 80, the mark 2 down it and 0.49 off, exact; scrolled 8)
+    if (drawn - 74.49).abs() > 0.0001 { panic("groups \{groups}: drawn at \{drawn}, not where its own binding has it") }
+  }
+}

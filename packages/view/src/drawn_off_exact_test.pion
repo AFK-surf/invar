@@ -1,0 +1,70 @@
+import "signals"
+
+// View::drawn_off's `exact` goes with the offset it is said with, set by the binding that has it.
+
+/// Where node `id` is drawn down the tree, as the paint goes through it.
+fn drawn_y_of(tree : Tree, id : NodeId) -> Double {
+  let y = signals::ref_new(-1.0)
+  tree.each_drawn_paint_ord(fn(_, _, p, _, py, _, _, _, _) {
+    if p.id == id { y.v = py }
+    false
+  })
+  y.v
+}
+
+test "properties set together whose drawn_off a later binding took over do not set its exact as they run again" {
+  let phase = signals::signal(false)
+  let marks : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.box(fn(v) {
+        marks.push(v)
+        v.size(20.0, 20.0).ground(0xFFFFFFFFL)
+        v.sets_together(fn() { phase.get() }, fn(on) {
+          if !on { v.radius(4.0) }
+          v.drawn_off((0.0, 0.49), exact=on)
+        })
+        // (taken over: this binding's from here on, by whole pixels)
+        v.drawn_off((0.0, 0.49), exact=false)
+      })
+    })
+  })
+  tree.set_pixel_grid(1.0)
+  tree.frame(100.0, 100.0, now=0.0)
+  let before = drawn_y_of(tree, marks[0].id())
+  let places = tree.places_rev()
+  phase.set(true)
+  tree.frame(100.0, 100.0, now=16.0)
+  let after = drawn_y_of(tree, marks[0].id())
+  if before != 0.0 { panic("drawn at \{before} before, not on the pixel") }
+  if after != before { panic("drawn at \{after} after the properties set together ran again: the binding that has drawn_off said nothing new") }
+  if tree.places_rev() != places { panic("places_rev \{places} -> \{tree.places_rev()} with nothing drawn elsewhere") }
+  tree.dispose()
+}
+
+test "drawn_off said again with another exact by the binding that has it moves the node and marks it" {
+  let phase = signals::signal(false)
+  let marks : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.box(fn(v) {
+        marks.push(v)
+        v.size(20.0, 20.0).ground(0xFFFFFFFFL)
+        v.sets_together(fn() { phase.get() }, fn(on) { v.drawn_off((0.0, 0.49), exact=on) })
+      })
+    })
+  })
+  tree.set_pixel_grid(1.0)
+  tree.frame(100.0, 100.0, now=0.0)
+  let before = drawn_y_of(tree, marks[0].id())
+  let places = tree.places_rev()
+  phase.set(true)
+  tree.frame(100.0, 100.0, now=16.0)
+  let after = drawn_y_of(tree, marks[0].id())
+  if before != 0.0 || after != 0.49 { panic("drawn at \{before}, then \{after}: wanted 0, then 0.49") }
+  if tree.places_rev() == places { panic("places_rev still \{places}: nothing told of the move") }
+  phase.set(false)
+  tree.frame(100.0, 100.0, now=32.0)
+  if drawn_y_of(tree, marks[0].id()) != 0.0 { panic("drawn at \{drawn_y_of(tree, marks[0].id())} back on whole pixels") }
+  tree.dispose()
+}
