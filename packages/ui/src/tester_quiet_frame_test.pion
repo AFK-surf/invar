@@ -1,0 +1,144 @@
+import "view"
+import "signals"
+
+// Tester::frame only touches paint_watch_of on the first two frames of each quiet run: the second still exercises
+// paint idempotency, while the third onward takes the looks-only path (kind 2) and still runs looks_looked against a
+// full reference rebuild. Any signal write, input, or step resets the quiet run.
+
+///|
+fn qf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tester_quiet_frame_test: " + msg, loc="tester_quiet_frame_test.pion")
+  }
+}
+
+///|
+fn qf_catch_looks(f : () -> Unit) -> Array[String] {
+  let caught : Array[String] = []
+  looks_fail_catch.v = Some(caught)
+  f()
+  looks_fail_catch.v = Option::None
+  caught
+}
+
+test "quiet frame: Tester::frame touches paint only on the first two frames of a quiet run and resets on change" {
+  let label = signals::signal("hello")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words(label) |> ignore
+    }) |> ignore
+  })
+  // Initial build frame (kind 0)
+  t.frame()
+  let p0 = paints_alone.v
+  let l0 = looks_frames.v
+  // Quiet frame 1: touches paint_watch_of -> paint_frame (kind 1)
+  t.frame()
+  qf_check(paints_alone.v == p0 + 1 && looks_frames.v == l0, "quiet 1: paints=\{paints_alone.v - p0}, looks=\{looks_frames.v - l0}")
+  // Quiet frame 2: touches paint_watch_of -> paint_frame (kind 1)
+  t.frame()
+  qf_check(paints_alone.v == p0 + 2 && looks_frames.v == l0, "quiet 2: paints=\{paints_alone.v - p0}, looks=\{looks_frames.v - l0}")
+  // Quiet frames 3, 4, 5: skips paint_watch_of().touch() -> looks_frame (kind 2)
+  t.frame()
+  t.frame()
+  t.frame()
+  qf_check(paints_alone.v == p0 + 2 && looks_frames.v == l0 + 3, "quiet 3..5: paints=\{paints_alone.v - p0}, looks=\{looks_frames.v - l0}")
+  // Signal change resets the quiet run
+  label.set("world")
+  t.frame()
+  let p1 = paints_alone.v
+  let l1 = looks_frames.v
+  // Next two quiet frames touch paint_watch_of again, third skips
+  t.frame()
+  t.frame()
+  qf_check(paints_alone.v == p1 + 2 && looks_frames.v == l1, "after signal quiet 1..2: paints=\{paints_alone.v - p1}, looks=\{looks_frames.v - l1}")
+  t.frame()
+  qf_check(paints_alone.v == p1 + 2 && looks_frames.v == l1 + 1, "after signal quiet 3: paints=\{paints_alone.v - p1}, looks=\{looks_frames.v - l1}")
+  // Input also resets the quiet run
+  t.tap(20.0, 20.0)
+  let p2 = paints_alone.v
+  let l2 = looks_frames.v
+  t.frame()
+  t.frame()
+  qf_check(paints_alone.v == p2 + 2 && looks_frames.v == l2, "after input quiet 1..2: paints=\{paints_alone.v - p2}, looks=\{looks_frames.v - l2}")
+  t.frame()
+  qf_check(paints_alone.v == p2 + 2 && looks_frames.v == l2 + 1, "after input quiet 3: paints=\{paints_alone.v - p2}, looks=\{looks_frames.v - l2}")
+  t.dispose()
+}
+
+test "quiet frame: class 1a unnotified plain Ref read in build is caught at quiet frames 1, 2, and 3" {
+  for target in 1..<4 {
+    let secret = signals::ref_new(0)
+    let t = Tester::new(fn(c : Ctx) {
+      let w = if secret.v == 0 { 40.0 } else { 80.0 }
+      c.box(w=Px(w), h=Px(20.0), bg=0xFF0000FFL, fn() { () }) |> ignore
+    })
+    t.frame()
+    let caught = qf_catch_looks(fn() {
+      for k in 1..<(target + 1) {
+        if k == target {
+          secret.v = 1
+        }
+        t.frame()
+      }
+    })
+    qf_check(caught.length() > 0, "unnotified build Ref not caught at quiet frame \{target} (built_why=\{built_why.v}, painted_why=\{painted_why.v}, paints=\{paints_alone.v}, looks=\{looks_frames.v})")
+    t.dispose()
+  }
+}
+
+test "quiet frame: class 1b unnotified plain Ref read in paint is caught at quiet frame 3" {
+  let secret = signals::ref_new(0)
+  let t = Tester::new(fn(c : Ctx) {
+    let i = c.box(w=Px(100.0), h=Px(40.0), bg=0xFF0000FFL, fn() { () })
+    c.bg_by(i, fn() { if secret.v == 0 { 0xFF0000FFL } else { 0xFF00FF00L } })
+  })
+  t.frame()
+  let caught = qf_catch_looks(fn() {
+    t.frame()
+    t.frame()
+    secret.v = 1
+    t.frame()
+  })
+  qf_check(caught.length() > 0, "unnotified paint Ref not caught at quiet frame 3")
+  t.dispose()
+}
+
+test "quiet frame: class 2 non-idempotent paint is caught within the first two quiet frames" {
+  let paints = signals::ref_new(0)
+  let t = Tester::new(fn(c : Ctx) {
+    let i = c.box(w=Px(100.0), h=Px(40.0), bg=0xFF112233L, fn() { () })
+    c.bg_by(i, fn() {
+      paints.v = paints.v + 1
+      if paints.v % 2 == 0 { 0xFF112233L } else { 0xFF445566L }
+    })
+  })
+  t.frame()
+  let caught = qf_catch_looks(fn() {
+    t.frame()
+    t.frame()
+  })
+  qf_check(caught.length() > 0, "non-idempotent paint not caught within first two quiet frames")
+  t.dispose()
+}
+
+test "quiet frame: class 3 unregistered clock read is caught at quiet frames 1, 2, and 3" {
+  for target in 1..<4 {
+    let gate = signals::ref_new(false)
+    let t = Tester::new(fn(c : Ctx) {
+      let w = if gate.v { 20.0 + (c.clock % 50.0) } else { 40.0 }
+      c.box(w=Px(w), h=Px(20.0), bg=0xCC6600FFL, fn() { () }) |> ignore
+    })
+    t.frame()
+    let caught = qf_catch_looks(fn() {
+      for k in 1..<(target + 1) {
+        if k == target {
+          gate.v = true
+        }
+        t.frame()
+      }
+    })
+    qf_check(caught.length() > 0, "unregistered clock read not caught at quiet frame \{target}")
+    t.dispose()
+  }
+}

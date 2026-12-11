@@ -27,6 +27,7 @@ pub struct Tester {
   mut inputs_next : Double
   mut each : Option[() -> Unit]
   before : Option[() -> Unit]
+  mut quiet_frames : Int
 }
 
 ///|
@@ -899,7 +900,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   tester_rested.clear()
   tester_ways_rested.v = -1.0
   frames_at_one.v = (-1.0, 0)
-  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before }
+  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before, quiet_frames: 0 }
   if fanout_limit > 0 {
     t.set_fanout_limit(fanout_limit)
     fanout_hold.v = true
@@ -1134,7 +1135,12 @@ pub fn motion_counted(files : Array[String]) -> Unit {
 pub fn Tester::frame(self : Tester, ms? : Double) -> Unit {
   let ms = ms.unwrap_or(0.0)
 
-  paint_watch_of().touch()
+  // In a quiet run (nothing changed since the frame before, nothing owed), touch paint_watch_of only on the first
+  // two frames: the second still exercises paint idempotency, while the third onward takes the looks-only path
+  // (kind 2) and still runs looks_looked against a full reference rebuild.
+  if self.quiet_frames < 2 {
+    paint_watch_of().touch()
+  }
   self.clock_frame(ms=ms)
 }
 
@@ -1561,6 +1567,23 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   self.unasked_after(unasked, at)
   // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
   bench_frame_ends()
+  // Track consecutive quiet frames so Tester::frame only forces paint_watch_of().touch() on the first two frames
+  // of each quiet run (resetting immediately whenever anything changed or remained owed).
+  let c_after = g()
+  if frame_quiet.v &&
+  built_why.v == "" &&
+  !c_after.motion_left &&
+  !c_after.wants_frame &&
+  c_after.frame_by is Option::None &&
+  !paint_left() &&
+  !layout_left() &&
+  self.before is Option::None {
+    if self.quiet_frames < 2 {
+      self.quiet_frames = self.quiet_frames + 1
+    }
+  } else {
+    self.quiet_frames = 0
+  }
   // (how many times it laid the window's tree out, and each event since the frame before: tester_passes.pion)
   self.hold_passes()
   self.hold_a11y_whole()
