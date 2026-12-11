@@ -45,6 +45,7 @@ extern "C" size_t invar_test_array_length(const void *p);
 #include "win_shared_tex.h"
 
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "dcomp.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -3309,16 +3310,198 @@ static void win_adapter_say(ID3D11Device *d, D3D_DRIVER_TYPE type) {
   int software = type == D3D_DRIVER_TYPE_WARP || (known && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) ||
                  (known && desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
   if (known) wcsncpy_s(adapter_said, 128, desc.Description, _TRUNCATE);
-  fprintf(stderr, "win: adapter \"%ls\" vendor=0x%04x device=0x%04x software=%d\n", known ? desc.Description : L"?",
-          known ? desc.VendorId : 0u, known ? desc.DeviceId : 0u, software);
+  fprintf(stderr, "win: adapter \"%ls\" vendor=0x%04x device=0x%04x luid=0x%08lx:0x%08lx software=%d\n",
+          known ? desc.Description : L"?", known ? desc.VendorId : 0u, known ? desc.DeviceId : 0u,
+          known ? (unsigned long)(uint32_t)desc.AdapterLuid.HighPart : 0ul,
+          known ? (unsigned long)desc.AdapterLuid.LowPart : 0ul, software);
   fflush(stderr);
 }
 
-static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
+static int win_adapter_is_software(IDXGIAdapter *adapter);
+
+static const uint64_t MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS = 300000ULL;
+static SRWLOCK preferred_luid_lock = SRWLOCK_INIT;
+static uint32_t preferred_luid_low = 0;
+static int32_t preferred_luid_high = 0;
+static int preferred_luid_set = 0;
+static uint32_t preferred_degraded_low = 0;
+static int32_t preferred_degraded_high = 0;
+static int preferred_degraded_set = 0;
+static uint64_t preferred_degraded_until_ms = 0;
+
+#ifdef MB_NO_MOONBIT_H
+static uint64_t (*test_preferred_now_ms_fn)(void) = NULL;
+#endif
+
+static uint64_t win_preferred_now_ms(void) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_preferred_now_ms_fn) return test_preferred_now_ms_fn();
+#endif
+  return (uint64_t)GetTickCount64();
+}
+
+extern "C" void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part) {
+  AcquireSRWLockExclusive(&preferred_luid_lock);
+  preferred_luid_low = low_part;
+  preferred_luid_high = high_part;
+  preferred_luid_set = (low_part != 0u || high_part != 0) ? 1 : 0;
+  preferred_degraded_set = 0;
+  preferred_degraded_until_ms = 0;
+  ReleaseSRWLockExclusive(&preferred_luid_lock);
+}
+
+static bool preferred_luid_get(uint32_t *low_out, int32_t *high_out) {
+  AcquireSRWLockShared(&preferred_luid_lock);
+  bool on = preferred_luid_set != 0;
+  if (low_out) *low_out = preferred_luid_low;
+  if (high_out) *high_out = preferred_luid_high;
+  ReleaseSRWLockShared(&preferred_luid_lock);
+  return on;
+}
+
+static void preferred_luid_mark_degraded(uint32_t low_part, int32_t high_part) {
+  uint64_t now = win_preferred_now_ms();
+  AcquireSRWLockExclusive(&preferred_luid_lock);
+  if (preferred_luid_set && preferred_luid_low == low_part && preferred_luid_high == high_part) {
+    preferred_degraded_low = low_part;
+    preferred_degraded_high = high_part;
+    preferred_degraded_set = 1;
+    preferred_degraded_until_ms = now + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  }
+  ReleaseSRWLockExclusive(&preferred_luid_lock);
+}
+
+static void preferred_luid_clear_degraded(uint32_t low_part, int32_t high_part) {
+  AcquireSRWLockExclusive(&preferred_luid_lock);
+  if (preferred_degraded_set && preferred_degraded_low == low_part && preferred_degraded_high == high_part) {
+    preferred_degraded_set = 0;
+    preferred_degraded_until_ms = 0;
+  }
+  ReleaseSRWLockExclusive(&preferred_luid_lock);
+}
+
+static bool preferred_luid_is_degraded(uint32_t low_part, int32_t high_part) {
+  uint64_t now = win_preferred_now_ms();
+  AcquireSRWLockShared(&preferred_luid_lock);
+  bool degraded = preferred_degraded_set != 0 &&
+                  preferred_degraded_low == low_part &&
+                  preferred_degraded_high == high_part &&
+                  now < preferred_degraded_until_ms;
+  ReleaseSRWLockShared(&preferred_luid_lock);
+  return degraded;
+}
+
+#ifdef MB_NO_MOONBIT_H
+static int test_fail_preferred_create_device = 0;
+static int test_fail_default_hardware_device = 0;
+static int test_force_warm_luid_mismatch = 0;
+static int test_force_default_luid_mismatch = 0;
+static int test_treat_adapter_as_hardware = 0;
+static int test_force_adapter_software = 0;
+static int test_fail_pipeline_count = 0;
+static void (*test_probe_log_fn)(int is_preferred, int ok) = NULL;
+#endif
+
+static int win_device_is_software(ID3D11Device *d) {
+  if (!d) return 1;
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  int sw = 1;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd &&
+      SUCCEEDED(xd->GetAdapter(&a)) && a) {
+    sw = win_adapter_is_software(a);
+  }
+  if (a) a->Release();
+  if (xd) xd->Release();
+  return sw;
+}
+
+// Finds a hardware DXGI adapter matching (low_part, high_part). Software adapters (such as Microsoft Basic Render
+// Driver) are rejected so they can never preempt a real hardware GPU or pass hardware recovery probes.
+static IDXGIAdapter1 *find_hardware_adapter_by_luid(uint32_t low_part, int32_t high_part, int *rejected_software_out) {
+  if (rejected_software_out) *rejected_software_out = 0;
+  IDXGIFactory1 *factory = NULL;
+  HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
+  if (FAILED(hr) || !factory) return NULL;
+  IDXGIAdapter1 *found = NULL;
+  for (UINT i = 0;; i++) {
+    IDXGIAdapter1 *cand = NULL;
+    if (FAILED(factory->EnumAdapters1(i, &cand)) || !cand) break;
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(cand->GetDesc1(&desc)) &&
+        desc.AdapterLuid.LowPart == (DWORD)low_part &&
+        desc.AdapterLuid.HighPart == (LONG)high_part) {
+      if (win_adapter_is_software(cand)) {
+        if (rejected_software_out) *rejected_software_out = 1;
+        cand->Release();
+        break;
+      }
+      found = cand;
+      break;
+    }
+    cand->Release();
+  }
+  factory->Release();
+  return found;
+}
+
+static bool default_adapter_matches_luid(uint32_t low_part, int32_t high_part) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_force_default_luid_mismatch) return false;
+#endif
+  IDXGIFactory1 *factory = NULL;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory)) || !factory) return false;
+  IDXGIAdapter1 *def = NULL;
+  bool match = false;
+  if (SUCCEEDED(factory->EnumAdapters1(0, &def)) && def) {
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(def->GetDesc1(&desc))) {
+      match = (desc.AdapterLuid.LowPart == (DWORD)low_part &&
+               desc.AdapterLuid.HighPart == (LONG)high_part);
+    }
+    def->Release();
+  }
+  factory->Release();
+  return match;
+}
+
+static bool device_matches_luid(ID3D11Device *d, uint32_t low_part, int32_t high_part) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_force_warm_luid_mismatch) {
+    test_force_warm_luid_mismatch = 0;
+    return false;
+  }
+#endif
+  if (!d) return false;
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  DXGI_ADAPTER_DESC desc = {};
+  bool match = false;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd &&
+      SUCCEEDED(xd->GetAdapter(&a)) && a && SUCCEEDED(a->GetDesc(&desc))) {
+    match = (desc.AdapterLuid.LowPart == (DWORD)low_part &&
+             desc.AdapterLuid.HighPart == (LONG)high_part);
+  }
+  if (a) a->Release();
+  if (xd) xd->Release();
+  return match;
+}
+
+static HRESULT make_device_on(IDXGIAdapter *adapter, D3D_DRIVER_TYPE type, UINT flags) {
+#ifdef MB_NO_MOONBIT_H
+  if (adapter && test_fail_preferred_create_device > 0) {
+    test_fail_preferred_create_device--;
+    return DXGI_ERROR_UNSUPPORTED;
+  }
+  if (!adapter && type == D3D_DRIVER_TYPE_HARDWARE && test_fail_default_hardware_device) {
+    return DXGI_ERROR_UNSUPPORTED;
+  }
+#endif
   D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
   ID3D11Device *new_dev = NULL;
   ID3D11DeviceContext *new_ctx = NULL;
-  HRESULT hr = D3D11CreateDevice(NULL, type, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags, levels, 3,
+  D3D_DRIVER_TYPE use_type = adapter ? D3D_DRIVER_TYPE_UNKNOWN : type;
+  HRESULT hr = D3D11CreateDevice(adapter, use_type, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags, levels, 3,
                                  D3D11_SDK_VERSION, &new_dev, NULL, &new_ctx);
   if (SUCCEEDED(hr) && new_dev && new_ctx) {
     AcquireSRWLockExclusive(&dev_lock);
@@ -3326,12 +3509,16 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
     ctx = new_ctx;
     InterlockedIncrement64(&g_device_gen);
     ReleaseSRWLockExclusive(&dev_lock);
-    win_adapter_say(new_dev, type);
+    win_adapter_say(new_dev, use_type);
     return hr;
   }
   if (new_ctx) new_ctx->Release();
   if (new_dev) new_dev->Release();
   return FAILED(hr) ? hr : E_FAIL;
+}
+
+static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
+  return make_device_on(NULL, type, flags);
 }
 
 // Flip-model triple buffering: DWM holds the scanned-out/composing front buffer during VSync, leaving 2 writable
@@ -3346,6 +3533,10 @@ static UINT win_device_max_frame_latency(int is_software) {
   return is_software ? 1u : 2u;
 }
 static int win_adapter_is_software(IDXGIAdapter *adapter) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_force_adapter_software) return 1;
+  if (test_treat_adapter_as_hardware) return 0;
+#endif
   if (!adapter) return 1;
   IDXGIAdapter1 *a1 = NULL;
   if (SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter1), (void **)&a1)) && a1) {
@@ -3540,16 +3731,72 @@ static int make_own_chain(HWND hwnd) {
 static bool make_pipeline(void);
 static void release_pipeline(void);
 
-static bool make_hardware_device(void) {
+static bool make_default_hardware_device(void) {
   init_render_knobs();
   if (video_support && SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT))) return true;
   return SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, 0));
 }
 
+static bool make_hardware_device_ex(bool use_preferred, bool *used_preferred_out,
+                                    uint32_t *attempted_low_out, int32_t *attempted_high_out) {
+  if (used_preferred_out) *used_preferred_out = false;
+  if (attempted_low_out) *attempted_low_out = 0;
+  if (attempted_high_out) *attempted_high_out = 0;
+  init_render_knobs();
+  uint32_t pref_low = 0;
+  int32_t pref_high = 0;
+  if (use_preferred && preferred_luid_get(&pref_low, &pref_high)) {
+    if (preferred_luid_is_degraded(pref_low, pref_high)) {
+      fprintf(stderr,
+              "win_render: skipping degraded preferred adapter luid=0x%08lx:0x%08lx; "
+              "using default hardware adapter\n",
+              (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+      fflush(stderr);
+    } else {
+      int rejected_sw = 0;
+      IDXGIAdapter1 *adapter = find_hardware_adapter_by_luid(pref_low, pref_high, &rejected_sw);
+      if (adapter) {
+        HRESULT hr = E_FAIL;
+        if (video_support) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+        }
+        if (FAILED(hr)) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, 0);
+        }
+        adapter->Release();
+        if (SUCCEEDED(hr)) {
+          if (used_preferred_out) *used_preferred_out = true;
+          if (attempted_low_out) *attempted_low_out = pref_low;
+          if (attempted_high_out) *attempted_high_out = pref_high;
+          return true;
+        }
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx D3D11CreateDevice failed (hr=0x%08lx); "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low, (unsigned long)hr);
+        fflush(stderr);
+      } else if (rejected_sw) {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx is a software adapter; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+      } else {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx not found; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+      }
+    }
+  }
+  return make_default_hardware_device();
+}
+
 // The device, with its video side where the GPU has one (a remote screen decoded and shown by the GPU, win_stream.cpp),
-// else without, else WARP's.
-static bool make_any_device(void) {
-  if (make_hardware_device()) {
+// else without, else WARP's. Used by WarmStart; mb_render_init runs its own 3-stage atomic sequence.
+static bool make_default_or_warp_device(void) {
+  if (make_default_hardware_device()) {
     initial_device_is_warp = 0;
     return true;
   }
@@ -3565,10 +3812,12 @@ static bool make_any_device(void) {
 // made after it, the driver loaded and the shaders handed to it (an RTX 4080's, 2026-11-22). mb_render_init waits for
 // it and makes only what is of the window (its swap chain, the composition); a program that draws without a window
 // (mb_render_init_offscreen: WARP's) lets what it made go. MBUI_NO_WARM=1: made in mb_render_init, as before.
+// Always warms the default adapter so a subsequent clear/missing preferred LUID before mb_render_init() never
+// inherits a stale non-default adapter.
 static HANDLE warm_thread;
 static bool warm_made;
 static DWORD WINAPI warm_make(LPVOID) {
-  if (make_any_device()) {
+  if (make_default_or_warp_device()) {
     if (make_pipeline()) {
       warm_made = true;
     } else {
@@ -3606,7 +3855,9 @@ static bool warm_taken(void) {
   WaitForSingleObject(warm_thread, INFINITE);
   CloseHandle(warm_thread);
   warm_thread = NULL;
-  return warm_made;
+  bool got = warm_made;
+  warm_made = false;
+  return got;
 }
 
 // (the tests fail it on purpose: a device that is not a DXGI one)
@@ -3614,13 +3865,7 @@ static bool warm_taken(void) {
 #define MB_WIN_QI_DXGI_DEVICE(d, out) ((d)->QueryInterface(__uuidof(IDXGIDevice1), (void **)(out)))
 #endif
 
-int mb_render_init(void *hwnd) {
-  is_offscreen_mode = 0;
-  bool warm = warm_taken();
-  if (!warm && !make_any_device()) {
-    fprintf(stderr, "no Direct3D 11 device\n");
-    return 0;
-  }
+static int win_finish_device_and_surface(void *hwnd, bool warm) {
   IDXGIDevice1 *xdev = NULL;
   IDXGIAdapter *adapter = NULL;
   // (each step checked, as win_device_rebuild does: a device a driver reset left half made answers none of them, and
@@ -3682,6 +3927,164 @@ int mb_render_init(void *hwnd) {
     return 0;
   }
   return 1;
+}
+
+int mb_render_init(void *hwnd) {
+  is_offscreen_mode = 0;
+  using_warp_fallback = 0;
+  warp_hw_probe_at_ms = 0;
+  bool warm = warm_taken();
+  init_render_knobs();
+  uint32_t pref_low = 0;
+  int32_t pref_high = 0;
+  bool pref_set = preferred_luid_get(&pref_low, &pref_high);
+  bool pref_want_hw = false;
+  bool saw_hw_device = false;
+  bool tried_pref_luid = false;
+  uint32_t tried_low = 0;
+  int32_t tried_high = 0;
+  bool did_teardown = false;
+  int ok = 0;
+
+  if (warm && dev) {
+    if (pref_set) {
+      if (preferred_luid_is_degraded(pref_low, pref_high)) {
+        pref_want_hw = true;
+      } else if (device_matches_luid(dev, pref_low, pref_high)) {
+        pref_want_hw = !win_device_is_software(dev);
+      } else {
+        int rejected_sw = 0;
+        IDXGIAdapter1 *want = find_hardware_adapter_by_luid(pref_low, pref_high, &rejected_sw);
+        if (want) {
+          want->Release();
+          win_device_teardown();
+          warm = false;
+          did_teardown = true;
+          pref_want_hw = true;
+        } else if (rejected_sw) {
+          fprintf(stderr,
+                  "win_render: preferred adapter luid=0x%08lx:0x%08lx is a software adapter; "
+                  "keeping warmed default adapter\n",
+                  (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+          fflush(stderr);
+          pref_want_hw = false;
+        } else {
+          fprintf(stderr,
+                  "win_render: preferred adapter luid=0x%08lx:0x%08lx not found; "
+                  "keeping warmed default adapter\n",
+                  (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+          fflush(stderr);
+          pref_want_hw = true;
+        }
+      }
+    }
+    if (warm) {
+      ok = win_finish_device_and_surface(hwnd, true);
+      if (!ok) {
+        did_teardown = true;
+        warm = false;
+      }
+    }
+  }
+
+  // Cold-start 3-stage atomic sequence (preferred hardware -> default hardware -> WARP).
+  if (!ok && pref_set) {
+    if (preferred_luid_is_degraded(pref_low, pref_high)) {
+      fprintf(stderr,
+              "win_render: skipping degraded preferred adapter luid=0x%08lx:0x%08lx; "
+              "using default hardware adapter\n",
+              (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+      fflush(stderr);
+      pref_want_hw = true;
+    } else {
+      int rejected_sw = 0;
+      IDXGIAdapter1 *adapter = find_hardware_adapter_by_luid(pref_low, pref_high, &rejected_sw);
+      if (adapter) {
+        pref_want_hw = true;
+        HRESULT hr = E_FAIL;
+        if (video_support) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+        }
+        if (FAILED(hr)) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, 0);
+        }
+        adapter->Release();
+        if (SUCCEEDED(hr)) {
+          saw_hw_device = true;
+          initial_device_is_warp = 0;
+          tried_pref_luid = true;
+          tried_low = pref_low;
+          tried_high = pref_high;
+          ok = win_finish_device_and_surface(hwnd, false);
+          if (ok) {
+            preferred_luid_clear_degraded(pref_low, pref_high);
+          } else {
+            did_teardown = true;
+            preferred_luid_mark_degraded(pref_low, pref_high);
+            fprintf(stderr,
+                    "win_render: preferred adapter luid=0x%08lx:0x%08lx failed pipeline/surface init; "
+                    "falling back to default hardware adapter\n",
+                    (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+            fflush(stderr);
+          }
+        } else {
+          fprintf(stderr,
+                  "win_render: preferred adapter luid=0x%08lx:0x%08lx D3D11CreateDevice failed (hr=0x%08lx); "
+                  "falling back to default hardware adapter\n",
+                  (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low, (unsigned long)hr);
+          fflush(stderr);
+        }
+      } else if (rejected_sw) {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx is a software adapter; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+        pref_want_hw = false;
+      } else {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx not found; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+        pref_want_hw = true;
+      }
+    }
+  }
+
+  if (!ok && !(tried_pref_luid && default_adapter_matches_luid(tried_low, tried_high))) {
+    if (make_default_hardware_device()) {
+      if (!win_device_is_software(dev)) saw_hw_device = true;
+      initial_device_is_warp = 0;
+      ok = win_finish_device_and_surface(hwnd, false);
+      if (!ok) did_teardown = true;
+    }
+  }
+
+  if (!ok) {
+    if (SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0))) {
+      initial_device_is_warp = 1;
+      ok = win_finish_device_and_surface(hwnd, false);
+      if (!ok) did_teardown = true;
+    } else {
+      fprintf(stderr, "no Direct3D 11 device\n");
+    }
+  }
+
+  if (ok && device_is_software && (pref_want_hw || saw_hw_device)) {
+    initial_device_is_warp = 0;
+    device_is_software = 0;
+    using_warp_fallback = 1;
+    render_software = 1;
+    warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
+  }
+
+  if (ok && did_teardown) {
+    mb_views_device_restored();
+    mb_stream_device_restored();
+    mb_image_device_restored();
+  }
+  return ok;
 }
 
 // Window `wid` of the run beside the first (win_app.c win_open), its HWND made: its swap chain as the first's is (in the
@@ -4479,6 +4882,12 @@ extern "C" void mb_image_device_lost(void);
 extern "C" void mb_stream_device_lost(void);
 
 static bool make_pipeline(void) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_fail_pipeline_count > 0) {
+    test_fail_pipeline_count--;
+    return false;
+  }
+#endif
   // (those of a device before, if there was one, let go once made)
   release_pipeline();
   const ShaderSpec specs[12] = {
@@ -9133,12 +9542,16 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // the device or its composed chain may be made again below)
   int composed_at_entry = mb_render_composed((int)(rw - render_wins));
   if (using_warp_fallback && !dev_rebuilding && dev &&
-      GetTickCount64() >= warp_hw_probe_at_ms && win_try_recover_hardware()) {
-    // Hardware GPU recovered and tore down/rebuilt the atlas & image SRVs: skip presenting `inst` built against the
-    // old atlas and let win_device_rebuild()'s mb_host_request_frame() paint a clean frame on the new device.
-    rw->last_presented = 0;
-    pace_owed = 0;
-    return 0;
+      win_preferred_now_ms() >= warp_hw_probe_at_ms) {
+    uint64_t gen0 = mb_render_device_gen();
+    if (win_try_recover_hardware() || mb_render_device_gen() != gen0) {
+      // Hardware GPU recovery tore down/rebuilt the atlas & image SRVs (including synchronous fallback to a fresh WARP
+      // device if rebuild failed): skip presenting `inst` built against the old atlas and let win_device_rebuild()'s
+      // mb_host_request_frame() paint a clean frame on the new device.
+      rw->last_presented = 0;
+      pace_owed = 0;
+      return 0;
+    }
   }
   if (!dev || !ctx) {
     if (!win_device_rebuild()) {
@@ -10290,7 +10703,7 @@ extern "C" void mb_render_chains_retry_now(void) {
   }
 }
 
-static int win_device_rebuild(void) {
+static int win_device_rebuild_ex(bool force_warp) {
   if (dev && ctx) return 1;
   if (dev_rebuilding) return 0;
   ULONGLONG now = GetTickCount64();
@@ -10331,105 +10744,132 @@ static int win_device_rebuild(void) {
       rw = saved_rw;
     }
   } else {
-    bool made_dev = false;
-    if (initial_device_is_warp) {
-      made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
-    } else if (hw_rebuild_fails >= 3) {
-      // Whole hardware rebuild failed 3 consecutive times (CreateDevice, pipeline, or swapchain): fall back to WARP
-      // instead of leaving the window permanently black, and arm a 60s hardware recovery probe.
-      made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
-      if (made_dev) fell_back_to_warp = 1;
-    } else {
-      made_dev = make_hardware_device();
-      if (!made_dev && dev_lost_streak >= 4) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      bool allow_pref = (attempt == 0);
+      bool used_preferred = false;
+      uint32_t attempted_low = 0;
+      int32_t attempted_high = 0;
+      bool made_dev = false;
+      fell_back_to_warp = 0;
+      if (initial_device_is_warp) {
+        made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+      } else if (force_warp || hw_rebuild_fails >= 3) {
+        // Whole hardware rebuild failed 3 consecutive times (or caller requested a single synchronous WARP restore):
+        // fall back to WARP instead of leaving the window permanently black, and arm a 60s hardware recovery probe.
         made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
         if (made_dev) fell_back_to_warp = 1;
-      }
-    }
-    if (made_dev && dev && ctx) {
-      IDXGIDevice1 *xdev = NULL;
-      IDXGIAdapter *adapter = NULL;
-      if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
-        if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
-          device_is_software = initial_device_is_warp || win_adapter_is_software(adapter);
-          render_software = device_is_software || fell_back_to_warp;
-          xdev->SetMaximumFrameLatency(win_device_max_frame_latency(render_software));
-          adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
-          adapter->Release();
-        } else {
-          render_software = 1;
-          xdev->SetMaximumFrameLatency(1);
+      } else {
+        made_dev = make_hardware_device_ex(allow_pref, &used_preferred, &attempted_low, &attempted_high);
+        if (!made_dev && dev_lost_streak >= 4) {
+          made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+          if (made_dev) fell_back_to_warp = 1;
         }
       }
-      if (dxgi_factory && make_pipeline()) {
-        flip_chain = 1;
-        const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
-        if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp && xdev) {
-          (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
-        }
-        RenderWin *saved_rw = rw;
-        int any_open = 0, any_ok = 0, first_ok = 1, waiting = 0;
-        for (int k = 0; k < MB_WINS; k++) {
-          rw = &render_wins[k];
-          HWND h = target_hwnd;
-          if (!h || !IsWindow(h)) continue;
-          any_open = 1;
-          // Only the first window (k == 0) must rebuild for the device to stand. A strict transparent surface whose
-          // composed chain cannot be made waits for it alone (win_chain_wait.h): drawn nothing, never opaque, the
-          // device and the other surfaces going on; standalone secondary panels keep their opaque fallback.
-          int is_required = (k == 0);
-          int sw_ok = 0;
-          if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
-            fb_w = fb_h = 0;
-            sw_ok = 1;
-          } else if ((!rw->strict_clear || rw->opaque_ok || allow_opaque_clear_env()) && make_own_chain(h)) {
-            sw_ok = 1;
+      if (made_dev && dev && ctx) {
+        device_is_software = initial_device_is_warp || fell_back_to_warp;
+        render_software = device_is_software;
+        IDXGIDevice1 *xdev = NULL;
+        IDXGIAdapter *adapter = NULL;
+        if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
+          if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
+            device_is_software = initial_device_is_warp || win_adapter_is_software(adapter);
+            render_software = device_is_software || fell_back_to_warp;
+            xdev->SetMaximumFrameLatency(win_device_max_frame_latency(render_software));
+            adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
+            adapter->Release();
+          } else {
+            device_is_software = 1;
+            render_software = 1;
+            xdev->SetMaximumFrameLatency(1);
           }
-          if (sw_ok) {
-            dxgi_factory->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER);
-            RECT rc = {};
-            GetClientRect(h, &rc);
-            int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
-            int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
-            mb_render_set_size(pw, ph, vw, vh, vscale);
-            rw->chain_wait_at = 0.0;
-            rw->chain_wait_n = 0;
-            // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff, its
-            // views made here or, where they were not, in a frame after)
-            if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
-            if (rtv) {
-              any_ok = 1;
+        }
+        if (dxgi_factory && make_pipeline()) {
+          flip_chain = 1;
+          const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
+          if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp && xdev) {
+            (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
+          }
+          RenderWin *saved_rw = rw;
+          int any_open = 0, any_ok = 0, first_ok = 1, waiting = 0;
+          for (int k = 0; k < MB_WINS; k++) {
+            rw = &render_wins[k];
+            HWND h = target_hwnd;
+            if (!h || !IsWindow(h)) continue;
+            any_open = 1;
+            // Only the first window (k == 0) must rebuild for the device to stand. A strict transparent surface whose
+            // composed chain cannot be made waits for it alone (win_chain_wait.h): drawn nothing, never opaque, the
+            // device and the other surfaces going on; standalone secondary panels keep their opaque fallback.
+            int is_required = (k == 0);
+            int sw_ok = 0;
+            if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
+              fb_w = fb_h = 0;
+              sw_ok = 1;
+            } else if ((!rw->strict_clear || rw->opaque_ok || allow_opaque_clear_env()) && make_own_chain(h)) {
+              sw_ok = 1;
+            }
+            if (sw_ok) {
+              dxgi_factory->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER);
+              RECT rc = {};
+              GetClientRect(h, &rc);
+              int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
+              int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
+              mb_render_set_size(pw, ph, vw, vh, vscale);
+              rw->chain_wait_at = 0.0;
+              rw->chain_wait_n = 0;
+              // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff, its
+              // views made here or, where they were not, in a frame after)
+              if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
+              if (rtv) {
+                any_ok = 1;
+              } else if (is_required) {
+                first_ok = 0;
+              }
             } else if (is_required) {
               first_ok = 0;
+            } else if (rw->strict_clear) {
+              // (its composed chain not made: it waits for it, tried again from the start of its backoff)
+              rw->chain_wait_n = 0;
+              win_chain_wait_from(win_now_qpc_ms());
+              waiting++;
             }
-          } else if (is_required) {
-            first_ok = 0;
-          } else if (rw->strict_clear) {
-            // (its composed chain not made: it waits for it, tried again from the start of its backoff)
-            rw->chain_wait_n = 0;
-            win_chain_wait_from(win_now_qpc_ms());
-            waiting++;
           }
+          rw = saved_rw;
+          rebuilt = mb_win_rebuild_stands(any_open, first_ok, any_ok, waiting);
         }
-        rw = saved_rw;
-        rebuilt = mb_win_rebuild_stands(any_open, first_ok, any_ok, waiting);
+        if (xdev) xdev->Release();
       }
-      if (xdev) xdev->Release();
+      if (!rebuilt && used_preferred && attempt == 0) {
+        preferred_luid_mark_degraded(attempted_low, attempted_high);
+        if (default_adapter_matches_luid(attempted_low, attempted_high)) {
+          break;
+        }
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx failed pipeline/swapchain rebuild; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)attempted_high, (unsigned long)attempted_low);
+        fflush(stderr);
+        win_device_teardown();
+        continue;
+      }
+      if (rebuilt && used_preferred && !device_is_software) {
+        preferred_luid_clear_degraded(attempted_low, attempted_high);
+      }
+      break;
     }
   }
   dev_rebuilding = 0;
   if (!rebuilt) {
-    if (!initial_device_is_warp && !fell_back_to_warp) hw_rebuild_fails++;
+    if (!initial_device_is_warp && !fell_back_to_warp && !force_warp) hw_rebuild_fails++;
     win_device_teardown();
     uint64_t backoff = win_dev_backoff_ms(dev_lost_streak);
     dev_lost_until_ms = GetTickCount64() + backoff;
     mb_host_wake_after((double)backoff);
     return 0;
   }
-  if (fell_back_to_warp) {
+  if (!initial_device_is_warp && (fell_back_to_warp || device_is_software)) {
     using_warp_fallback = 1;
     hw_rebuild_fails = 0;
-    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
   } else if (!initial_device_is_warp) {
     using_warp_fallback = 0;
     hw_rebuild_fails = 0;
@@ -10445,6 +10885,10 @@ static int win_device_rebuild(void) {
   return 1;
 }
 
+static int win_device_rebuild(void) {
+  return win_device_rebuild_ex(false);
+}
+
 static int win_try_recover_hardware(void) {
   if (!using_warp_fallback || dev_rebuilding) return 0;
   int probe_ok = 0;
@@ -10458,14 +10902,51 @@ static int win_try_recover_hardware(void) {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     ID3D11Device *probe_dev = NULL;
     ID3D11DeviceContext *probe_ctx = NULL;
-    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3,
-                                   D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
-    if (SUCCEEDED(hr) && probe_dev) probe_ok = 1;
-    if (probe_ctx) probe_ctx->Release();
-    if (probe_dev) probe_dev->Release();
+    uint32_t pref_low = 0;
+    int32_t pref_high = 0;
+    bool pref_set = preferred_luid_get(&pref_low, &pref_high);
+    bool pref_degraded = pref_set && preferred_luid_is_degraded(pref_low, pref_high);
+    bool probed_pref = false;
+    if (pref_set && !pref_degraded) {
+      IDXGIAdapter1 *adapter = find_hardware_adapter_by_luid(pref_low, pref_high, NULL);
+      if (adapter) {
+        probed_pref = true;
+        HRESULT hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                       levels, 3, D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
+        adapter->Release();
+        if (SUCCEEDED(hr) && probe_dev && !win_device_is_software(probe_dev)) probe_ok = 1;
+#ifdef MB_NO_MOONBIT_H
+        if (test_probe_log_fn) test_probe_log_fn(1, probe_ok);
+#endif
+        if (probe_ctx) {
+          probe_ctx->Release();
+          probe_ctx = NULL;
+        }
+        if (probe_dev) {
+          probe_dev->Release();
+          probe_dev = NULL;
+        }
+      }
+    }
+    bool skip_default_probe =
+        pref_set && default_adapter_matches_luid(pref_low, pref_high) && (pref_degraded || probed_pref);
+    if (!probe_ok && !skip_default_probe) {
+      HRESULT hr =
+#ifdef MB_NO_MOONBIT_H
+          test_fail_default_hardware_device ? DXGI_ERROR_UNSUPPORTED :
+#endif
+          D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3,
+                            D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
+      if (SUCCEEDED(hr) && probe_dev && !win_device_is_software(probe_dev)) probe_ok = 1;
+#ifdef MB_NO_MOONBIT_H
+      if (test_probe_log_fn) test_probe_log_fn(0, probe_ok);
+#endif
+      if (probe_ctx) probe_ctx->Release();
+      if (probe_dev) probe_dev->Release();
+    }
   }
   if (!probe_ok) {
-    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
     return 0;
   }
   // Hardware D3D11 is available again: tear down WARP and rebuild onto the hardware GPU cleanly.
@@ -10475,8 +10956,15 @@ static int win_try_recover_hardware(void) {
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
   win_device_teardown();
-  win_device_rebuild();
-  return 1;
+  int rebuilt = win_device_rebuild();
+  if (!rebuilt || !dev) {
+    // Hardware rebuild failed after probe succeeded: attempt a single synchronous WARP restore
+    // without poisoning hw_rebuild_fails so future retries still consider hardware if WARP also fails.
+    dev_lost_until_ms = 0;
+    (void)win_device_rebuild_ex(true);
+    return 0;
+  }
+  return (dev && !using_warp_fallback) ? 1 : 0;
 }
 
 static void win_handle_device_lost(void) {

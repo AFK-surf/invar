@@ -18,6 +18,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
+#include <fcntl.h>
+#include <io.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1354,12 +1356,588 @@ static void test_opaque_fallback_surface(void) {
   if (failed == f0) printf("win_vbuf: opaque fallback surface ok\n");
 }
 
+static int acquire_active_luid(LUID *luid_out) {
+  uint64_t gen = 0;
+  ID3D11Device *d = (ID3D11Device *)mb_render_device_acquire(&gen);
+  if (!d) return 0;
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  DXGI_ADAPTER_DESC desc = {};
+  int ok = 0;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd &&
+      SUCCEEDED(xd->GetAdapter(&a)) && a && SUCCEEDED(a->GetDesc(&desc))) {
+    if (luid_out) *luid_out = desc.AdapterLuid;
+    ok = 1;
+  }
+  if (a) a->Release();
+  if (xd) xd->Release();
+  d->Release();
+  return ok;
+}
+
+struct StderrPipeCapture {
+  int saved_fd;
+  int pipe_fds[2];
+  bool active;
+  void begin() {
+    saved_fd = -1;
+    pipe_fds[0] = -1;
+    pipe_fds[1] = -1;
+    active = false;
+    fflush(stderr);
+    int fd = _fileno(stderr);
+    if (fd < 0) return;
+    if (_pipe(pipe_fds, 16384, _O_BINARY) != 0) return;
+    saved_fd = _dup(fd);
+    if (saved_fd < 0 || _dup2(pipe_fds[1], fd) != 0) {
+      if (saved_fd >= 0) _close(saved_fd);
+      _close(pipe_fds[0]);
+      _close(pipe_fds[1]);
+      saved_fd = -1;
+      pipe_fds[0] = pipe_fds[1] = -1;
+      return;
+    }
+    _close(pipe_fds[1]);
+    pipe_fds[1] = -1;
+    active = true;
+  }
+  void end(char *buf, size_t cap) {
+    if (buf && cap > 0) buf[0] = '\0';
+    if (!active) return;
+    fflush(stderr);
+    int fd = _fileno(stderr);
+    if (fd >= 0 && saved_fd >= 0) _dup2(saved_fd, fd);
+    if (saved_fd >= 0) {
+      _close(saved_fd);
+      saved_fd = -1;
+    }
+    size_t total = 0;
+    if (buf && cap > 1 && pipe_fds[0] >= 0) {
+      for (;;) {
+        int r = _read(pipe_fds[0], buf + total, (unsigned int)(cap - 1 - total));
+        if (r <= 0) break;
+        total += (size_t)r;
+        if (total + 1 >= cap) break;
+      }
+      buf[total] = '\0';
+    }
+    if (pipe_fds[0] >= 0) {
+      _close(pipe_fds[0]);
+      pipe_fds[0] = -1;
+    }
+    active = false;
+  }
+};
+
+static int g_probe_log_n = 0;
+static int g_probe_log_pref[8];
+static int g_probe_log_ok[8];
+static void record_probe_log(int is_preferred, int ok) {
+  if (g_probe_log_n < 8) {
+    g_probe_log_pref[g_probe_log_n] = is_preferred;
+    g_probe_log_ok[g_probe_log_n] = ok;
+    g_probe_log_n++;
+  }
+}
+static uint64_t g_test_pref_now_ms = 1000ULL;
+static uint64_t test_pref_clock_ms(void) { return g_test_pref_now_ms; }
+
+static void test_preferred_adapter_luid(void) {
+  int f0 = failed;
+  win_device_teardown();
+  for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
+  mb_render_set_preferred_adapter_luid(0, 0);
+  test_treat_adapter_as_hardware = 0;
+  test_force_adapter_software = 0;
+  test_fail_pipeline_count = 0;
+  test_fail_preferred_create_device = 0;
+  test_fail_default_hardware_device = 0;
+  test_force_warm_luid_mismatch = 0;
+  test_force_default_luid_mismatch = 0;
+  test_probe_log_fn = NULL;
+  test_preferred_now_ms_fn = NULL;
+
+  IDXGIFactory1 *factory = NULL;
+  CHECK(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory)) && factory != NULL);
+  LUID luid0 = {0, 0};
+  LUID luid1 = {0, 0};
+  LUID sw_luid = {0, 0};
+  bool have_luid0 = false;
+  bool have_luid1 = false;
+  bool have_sw = false;
+  if (factory) {
+    for (UINT i = 0; i < 16; i++) {
+      IDXGIAdapter1 *cand = NULL;
+      if (FAILED(factory->EnumAdapters1(i, &cand)) || !cand) break;
+      DXGI_ADAPTER_DESC1 desc = {};
+      if (SUCCEEDED(cand->GetDesc1(&desc))) {
+        if (!have_luid0) {
+          luid0 = desc.AdapterLuid;
+          have_luid0 = true;
+        } else if (!have_luid1 &&
+                   (desc.AdapterLuid.LowPart != luid0.LowPart || desc.AdapterLuid.HighPart != luid0.HighPart)) {
+          luid1 = desc.AdapterLuid;
+          have_luid1 = true;
+        }
+        if (!have_sw && win_adapter_is_software(cand)) {
+          sw_luid = desc.AdapterLuid;
+          have_sw = true;
+        }
+      }
+      cand->Release();
+    }
+    factory->Release();
+  }
+  CHECK(have_luid0);
+  if (!have_luid0) return;
+  LUID target_luid = have_luid1 ? luid1 : luid0;
+
+  char err_buf[8192];
+  StderrPipeCapture cap;
+  LUID got = {0, 0};
+
+  // 0. Real software adapter rejection: never preempts hardware and never passes WARP hardware recovery probe.
+  if (have_sw) {
+    mb_render_set_preferred_adapter_luid(sw_luid.LowPart, sw_luid.HighPart);
+    cap.begin();
+    int ok_sw = mb_render_init(NULL);
+    cap.end(err_buf, sizeof err_buf);
+    CHECK(ok_sw == 1);
+    CHECK(strstr(err_buf, "is a software adapter; falling back to default hardware adapter") != NULL);
+
+    // WARP recovery probe must reject software-only adapters instead of falsely clearing using_warp_fallback.
+    test_hw_probe_fn = NULL;
+    is_offscreen_mode = 0;
+    initial_device_is_warp = 0;
+    using_warp_fallback = 1;
+    g_probe_log_n = 0;
+    test_probe_log_fn = record_probe_log;
+    int sw_rec = win_try_recover_hardware();
+    test_probe_log_fn = NULL;
+    if (device_is_software) {
+      CHECK(sw_rec == 0 && using_warp_fallback == 1);
+      CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 0);
+    }
+    using_warp_fallback = 0;
+    win_device_teardown();
+  }
+
+  // On GPU-less CI runners where every enumerated adapter is software, treat adapters as hardware for the
+  // multi-GPU hardware selection, pipeline-fallback, and recovery-probe path tests below.
+  test_treat_adapter_as_hardware = 1;
+
+  // 1. Existing hardware adapter LUID selects that adapter and win_adapter_say prints luid=0x...:0x...
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  cap.begin();
+  int ok1 = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok1 == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  char want_luid_str[64];
+  snprintf(want_luid_str, sizeof want_luid_str, "luid=0x%08lx:0x%08lx",
+           (unsigned long)(uint32_t)target_luid.HighPart, (unsigned long)target_luid.LowPart);
+  CHECK(strstr(err_buf, want_luid_str) != NULL);
+
+  // 2a. Non-existent LUID falls back to default hardware adapter (Option B) and logs.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
+  cap.begin();
+  int ok2a = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok2a == 1);
+  CHECK(acquire_active_luid(&got) && !(got.LowPart == 0xdeadbeefu && got.HighPart == 0x12345678));
+  CHECK(strstr(err_buf, "preferred adapter luid=0x12345678:0xdeadbeef not found") != NULL);
+
+  // 2b. Found LUID whose D3D11CreateDevice fails falls back to default hardware adapter (Option B) and logs hr=.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  test_fail_preferred_create_device = 2;
+  cap.begin();
+  int ok2b = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  test_fail_preferred_create_device = 0;
+  CHECK(ok2b == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(strstr(err_buf, "D3D11CreateDevice failed (hr=0x") != NULL);
+
+  // 2c. Cold start (no WarmStart): found LUID whose D3D11CreateDevice succeeds but make_pipeline() fails falls back
+  // to default hardware in the same mb_render_init() call, marks preferred LUID degraded, and fires device_restored
+  // notifications so resources invalidated by the failed attempt's win_device_teardown() are reloaded.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  int cold_img_rest0 = test_image_restored_calls;
+  int cold_st_rest0 = test_stream_restored_calls;
+  int cold_vw_rest0 = test_views_restored_calls;
+  test_fail_pipeline_count = 1;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  cap.begin();
+  int ok2c = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  test_force_default_luid_mismatch = 0;
+  test_fail_pipeline_count = 0;
+  CHECK(ok2c == 1 && using_warp_fallback == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  CHECK(test_image_restored_calls == cold_img_rest0 + 1);
+  CHECK(test_stream_restored_calls == cold_st_rest0 + 1);
+  CHECK(test_views_restored_calls == cold_vw_rest0 + 1);
+  CHECK(strstr(err_buf, "failed pipeline/surface init; falling back to default hardware adapter") != NULL);
+
+  // 3. (0, 0) clears preference (and degraded state) and restores default adapter with no preferred-adapter log.
+  mb_render_set_preferred_adapter_luid(0, 0);
+  uint32_t chk_lo = 1;
+  int32_t chk_hi = 1;
+  CHECK(!preferred_luid_get(&chk_lo, &chk_hi) && chk_lo == 0u && chk_hi == 0);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  win_device_teardown();
+  cap.begin();
+  int ok3 = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok3 == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(strstr(err_buf, "preferred adapter") == NULL);
+
+  // 4a. WarmStart always warms default adapter even if a preferred LUID was set earlier, so clearing to (0, 0)
+  // before mb_render_init() never inherits a stale non-default adapter.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  mb_render_set_preferred_adapter_luid(0, 0);
+  CHECK(mb_render_init(NULL) == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // 4b. WarmStart mismatch with non-existent LUID keeps the warmed default device (no redundant teardown).
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0, 0);
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  uint64_t gen_warm_keep = mb_render_device_gen();
+  mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
+  cap.begin();
+  int ok4b = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok4b == 1);
+  CHECK(mb_render_device_gen() == gen_warm_keep);
+  CHECK(strstr(err_buf, "keeping warmed default adapter") != NULL);
+
+  // 4c. WarmStart mismatch with existing target LUID tears down, rebuilds onto target LUID, and fires
+  // device_restored notifications so pre-init uploaded resources are not stranded in needs_reload.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0, 0);
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  uint64_t gen_warm_rebuild = mb_render_device_gen();
+  int img_restored_before = test_image_restored_calls;
+  int st_restored_before = test_stream_restored_calls;
+  int vw_restored_before = test_views_restored_calls;
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  if (!have_luid1) test_force_warm_luid_mismatch = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_force_warm_luid_mismatch = 0;
+  CHECK(mb_render_device_gen() > gen_warm_rebuild);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(test_image_restored_calls == img_restored_before + 1);
+  CHECK(test_stream_restored_calls == st_restored_before + 1);
+  CHECK(test_views_restored_calls == vw_restored_before + 1);
+
+  // 4d. win_device_rebuild() honors preferred LUID, and falls back to default hardware in the same call when
+  // preferred adapter's pipeline fails (marking preferred degraded without falling back to WARP).
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  win_device_teardown();
+  dev_lost_until_ms = 0;
+  dev_lost_streak = 0;
+  hw_rebuild_fails = 0;
+  initial_device_is_warp = 0;
+  is_offscreen_mode = 0;
+  CHECK(win_device_rebuild() == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+
+  win_device_teardown();
+  dev_lost_until_ms = 0;
+  dev_lost_streak = 0;
+  hw_rebuild_fails = 0;
+  g_test_pref_now_ms = 1000ULL;
+  test_preferred_now_ms_fn = test_pref_clock_ms;
+  test_fail_pipeline_count = 1;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  cap.begin();
+  int rb_pipe_ok = win_device_rebuild();
+  cap.end(err_buf, sizeof err_buf);
+  test_force_default_luid_mismatch = 0;
+  test_fail_pipeline_count = 0;
+  CHECK(rb_pipe_ok == 1 && using_warp_fallback == 0 && hw_rebuild_fails == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  CHECK(strstr(err_buf, "failed pipeline/swapchain rebuild; falling back to default hardware adapter") != NULL);
+
+  // 4e. win_try_recover_hardware(): degraded preferred LUID is skipped during cooldown (probes default only, never
+  // thrashes WARP); once the bounded cooldown expires it is retried automatically without re-calling the setter,
+  // recovers onto target_luid, and clears the degraded state.
+  test_hw_probe_fn = NULL;
+  is_offscreen_mode = 0;
+  initial_device_is_warp = 0;
+  g_test_pref_now_ms = 1000ULL + 60000ULL;
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  g_probe_log_n = 0;
+  test_probe_log_fn = record_probe_log;
+  using_warp_fallback = 1;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0);
+  test_force_default_luid_mismatch = 0;
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // Cooldown expired: without calling mb_render_set_preferred_adapter_luid(), preferred GPU is retried and restored.
+  g_test_pref_now_ms = 1000ULL + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  g_probe_log_n = 0;
+  using_warp_fallback = 1;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 1 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
+  g_probe_log_n = 0;
+  using_warp_fallback = 1;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  test_probe_log_fn = NULL;
+  test_preferred_now_ms_fn = NULL;
+
+  // 4f. Embed host mode (mb_render_init(NULL)): DirectComposition is optional, so missing DComp on the preferred GPU
+  // keeps the preferred adapter (never tears down or switches to default hardware) so shared-texture hosts stay on the
+  // requested adapter.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+  CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+
+  // 4g. Cold-start preferred pipeline failure + default hardware failure falls back to WARP with using_warp_fallback=1
+  // (not locked in initial_device_is_warp=1): steps along the real 60s frame probe gate across the 5-minute degraded
+  // cooldown (60s..240s stay on WARP), then recovers onto the preferred hardware adapter at 300s.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4g_start = 5000ULL;
+  g_test_pref_now_ms = t4g_start;
+  test_preferred_now_ms_fn = test_pref_clock_ms;
+  test_fail_pipeline_count = 1;
+  test_fail_default_hardware_device = 1;
+  int ok4g = mb_render_init(NULL);
+  test_fail_pipeline_count = 0;
+  CHECK(ok4g == 1);
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(warp_hw_probe_at_ms == t4g_start + 60000ULL);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  test_probe_log_fn = record_probe_log;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  for (uint64_t step = 1; step <= 4; step++) {
+    g_test_pref_now_ms = t4g_start + step * 60000ULL;
+    CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+    CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+    g_probe_log_n = 0;
+    CHECK(win_try_recover_hardware() == 0 && using_warp_fallback == 1);
+    CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 0);
+    CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+  }
+  test_force_default_luid_mismatch = 0;
+
+  g_test_pref_now_ms = t4g_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0 && initial_device_is_warp == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 1 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  // 4h. Cold-start preferred + default hardware D3D11CreateDevice double-failure falls back to recoverable WARP
+  // (using_warp_fallback=1, initial_device_is_warp=0, armed probe) and recovers onto preferred once healthy.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4h_start = 400000ULL;
+  g_test_pref_now_ms = t4h_start;
+  test_fail_preferred_create_device = 2;
+  test_fail_default_hardware_device = 1;
+  int ok4h = mb_render_init(NULL);
+  test_fail_preferred_create_device = 0;
+  test_fail_default_hardware_device = 0;
+  CHECK(ok4h == 1);
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(warp_hw_probe_at_ms > t4h_start && warp_hw_probe_at_ms == t4h_start + 60000ULL);
+  g_test_pref_now_ms = t4h_start + 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0 && initial_device_is_warp == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 1 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+
+  // 4i. Cold-start preferred + default hardware pipeline double-failure falls through Stage 2 to Stage 3 WARP and
+  // returns 1 (never returns 0 while healthy WARP is available), with recoverable WARP armed.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4i_start = 500000ULL;
+  g_test_pref_now_ms = t4i_start;
+  test_fail_pipeline_count = 2;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  int ok4i = mb_render_init(NULL);
+  test_force_default_luid_mismatch = 0;
+  CHECK(ok4i == 1 && test_fail_pipeline_count == 0);
+  test_fail_pipeline_count = 0;
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(warp_hw_probe_at_ms == t4i_start + 60000ULL);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  // 4j. Preferred == system default (no mismatch hook): respects 5-minute cooldown with zero probes and zero teardowns,
+  // synchronously falls back to WARP (never device-less, returns 0) if post-cooldown rebuild still fails pipeline,
+  // re-arms cooldown for another 5 minutes, and recovers cleanly once healthy.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+  const uint64_t t4j_start = 600000ULL;
+  g_test_pref_now_ms = t4j_start;
+  test_force_default_luid_mismatch = 0;
+  test_fail_default_hardware_device = 0;
+  test_fail_pipeline_count = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_pipeline_count = 0;
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(preferred_luid_is_degraded(luid0.LowPart, luid0.HighPart));
+  uint64_t gen_warp = mb_render_device_gen();
+
+  for (uint64_t step = 1; step <= 4; step++) {
+    g_test_pref_now_ms = t4j_start + step * 60000ULL;
+    CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+    g_probe_log_n = 0;
+    CHECK(win_try_recover_hardware() == 0);
+    CHECK(g_probe_log_n == 0);
+    CHECK(mb_render_device_gen() == gen_warp);
+    CHECK(using_warp_fallback == 1);
+    CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+  }
+
+  g_test_pref_now_ms = t4j_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  test_fail_pipeline_count = 1;
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 0);
+  test_fail_pipeline_count = 0;
+  CHECK(dev != NULL && ctx != NULL);
+  CHECK(using_warp_fallback == 1 && initial_device_is_warp == 0);
+  CHECK(preferred_luid_is_degraded(luid0.LowPart, luid0.HighPart));
+  CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+  uint64_t gen_warp2 = mb_render_device_gen();
+
+  g_test_pref_now_ms = t4j_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS + 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 0);
+  CHECK(g_probe_log_n == 0);
+  CHECK(mb_render_device_gen() == gen_warp2);
+  CHECK(using_warp_fallback == 1);
+
+  g_test_pref_now_ms = t4j_start + 2ULL * MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  test_fail_pipeline_count = 0;
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 1);
+  CHECK(using_warp_fallback == 0 && initial_device_is_warp == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // 4k. Synchronous WARP restore inside win_try_recover_hardware() also fails: must NOT poison hw_rebuild_fails to 3,
+  // so once hardware recovers a subsequent win_device_rebuild() retries hardware and succeeds.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+  const uint64_t t4k_start = 1300000ULL;
+  g_test_pref_now_ms = t4k_start;
+  test_force_default_luid_mismatch = 0;
+  test_fail_default_hardware_device = 0;
+  test_fail_pipeline_count = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_pipeline_count = 0;
+  CHECK(initial_device_is_warp == 0 && using_warp_fallback == 1);
+
+  g_test_pref_now_ms = t4k_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  test_fail_pipeline_count = 2;
+  CHECK(win_try_recover_hardware() == 0);
+  CHECK(test_fail_pipeline_count == 0);
+  CHECK(dev == NULL && hw_rebuild_fails == 1);
+
+  mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+  dev_lost_until_ms = 0;
+  CHECK(win_device_rebuild() == 1);
+  CHECK(dev != NULL && ctx != NULL && using_warp_fallback == 0 && initial_device_is_warp == 0 && hw_rebuild_fails == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // 4l. Hardware recovery rebuild gets a software adapter (e.g. Microsoft Basic Render Driver): win_try_recover_hardware()
+  // returns 0, keeps using_warp_fallback=1 and the 60s probe schedule, and later recovers onto hardware once healthy.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4l_start = 1700000ULL;
+  g_test_pref_now_ms = t4l_start;
+  test_fail_preferred_create_device = 2;
+  test_fail_default_hardware_device = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_preferred_create_device = 0;
+  test_fail_default_hardware_device = 0;
+  CHECK(initial_device_is_warp == 0 && using_warp_fallback == 1);
+
+  g_test_pref_now_ms = t4l_start + 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  test_hw_probe_fn = []() -> int { return 1; };
+  test_force_adapter_software = 1;
+  CHECK(win_try_recover_hardware() == 0);
+  test_force_adapter_software = 0;
+  test_hw_probe_fn = NULL;
+  CHECK(dev != NULL && ctx != NULL);
+  CHECK(device_is_software == 1 && using_warp_fallback == 1 && initial_device_is_warp == 0);
+  CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+
+  g_test_pref_now_ms += 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  CHECK(win_try_recover_hardware() == 1);
+  CHECK(using_warp_fallback == 0 && device_is_software == 0 && initial_device_is_warp == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+
+  // True WARP-only machine (no preferred hardware device created): keeps initial_device_is_warp == 1.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0, 0);
+  test_fail_default_hardware_device = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  CHECK(initial_device_is_warp == 1 && using_warp_fallback == 0);
+
+  test_fail_default_hardware_device = 0;
+  test_force_default_luid_mismatch = 0;
+  test_force_adapter_software = 0;
+  test_hw_probe_fn = NULL;
+  test_probe_log_fn = NULL;
+  test_preferred_now_ms_fn = NULL;
+  test_treat_adapter_as_hardware = 0;
+  mb_render_set_preferred_adapter_luid(0, 0);
+  win_device_teardown();
+  if (failed == f0) printf("win_vbuf: preferred adapter luid ok\n");
+}
+
 // mb_render_init on a device that answers no IDXGIDevice1 (a driver reset left it half made): 0, everything let go
 // (no NULL called through), and a device made again after
 static void test_render_init_no_dxgi(void) {
-  fail_qi_dxgi_count = 1;
+  fail_qi_dxgi_count = 10;
   CHECK(mb_render_init(NULL) == 0);
-  CHECK(fail_qi_dxgi_count == 0);
+  CHECK(fail_qi_dxgi_count < 10);
+  fail_qi_dxgi_count = 0;
   CHECK(dev == NULL && ctx == NULL && dxgi_factory == NULL);
   printf("win_vbuf: mb_render_init without a DXGI device ok\n");
 }
@@ -4967,11 +5545,12 @@ int main(void) {
     if (failed == f0) printf("win_vbuf: external_dxgi_shared_texture_cross_device ok\n");
   }
 
-  // (last: both tear down the offscreen device)
+  // (last: tear down the offscreen device)
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
   test_strict_surface_waits_for_dcomp();
   test_opaque_fallback_surface();
+  test_preferred_adapter_luid();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

@@ -149,6 +149,13 @@ void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
 // optional startup knobs (call before mb_render_init, or set MBUI_ATLAS_SIZE / MBUI_NO_VIDEO)
 void mb_render_set_atlas_size(int size);
 void mb_render_set_video_support(int on);
+// Prefer a specific DXGI adapter by LUID for D3D11 device/pipeline initialization, TDR rebuilds, and WARP hardware
+// recovery probes (call before mb_embed_start() / mb_render_init(); pass (0, 0) to clear and use the system default
+// adapter). Selection order is preferred hardware -> default hardware (pAdapter=NULL) -> WARP. In embed host mode
+// (hwnd == NULL), DirectComposition is optional: missing DComp or a later per-HWND mb_render_open_ex() surface
+// failure does not tear down or migrate an already-established shared D3D11 device (hosts read the active adapter
+// LUID via mb_render_device_acquire() to decide surface-side policy).
+void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part);
 // the wait for the compositor (as many of its beats as mb_frame_beats says) once a round of the windows' frames is
 // presented, not after each window's: two windows drawing on did not halve their rate
 void mb_render_pace(void);
