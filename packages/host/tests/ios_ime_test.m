@@ -251,6 +251,24 @@ int main(void) {
     CHECK(mb_ios_effective_dark(0, @"system", YES) == NO);
     CHECK(mb_ios_effective_dark(1, @"light", NO) == YES);
     CHECK(mb_ios_effective_dark(1, @"system", NO) == YES);
+
+    // 17. Soft-keyboard inset (`mb_ime_over_pt`): edge-to-edge measures from the window bottom (no safeBottom
+    // subtraction across portrait and landscape), while non-edge preserves safeBottom subtraction.
+    CHECK(mb_ime_over_pt(1, 874.0, 34.0, 0.0, 546.0, -1.0) == 328.0);
+    CHECK(mb_ime_over_pt(1, 874.0, 0.0, 0.0, 546.0, -1.0) == 328.0);
+    // Mid-animation keyboard rising through the bottom 34pt safe area is reported immediately in edge mode.
+    CHECK(mb_ime_over_pt(1, 874.0, 34.0, 0.0, 854.0, -1.0) == 20.0);
+    // Stale guide mark guarded by kb_said_y (takes MIN(kb_said_y, markY)).
+    CHECK(mb_ime_over_pt(1, 678.0, 34.0, 0.0, 678.0, 358.0) == 320.0);
+    CHECK(mb_ime_over_pt(1, 678.0, 34.0, 0.0, 340.0, 358.0) == 338.0);
+    // Clamped to 0 when dismissed or below window bottom, or when rootHeight <= 0.
+    CHECK(mb_ime_over_pt(1, 874.0, 34.0, 0.0, 874.0, -1.0) == 0.0);
+    CHECK(mb_ime_over_pt(1, 874.0, 34.0, 0.0, 900.0, -1.0) == 0.0);
+    CHECK(mb_ime_over_pt(1, 0.0, 34.0, 0.0, 0.0, -1.0) == 0.0);
+    // Non-edge mode continues subtracting safeBottom from rootHeight - guideY and clamps to 0.
+    CHECK(mb_ime_over_pt(0, 874.0, 34.0, 546.0, 0.0, -1.0) == 294.0);
+    CHECK(mb_ime_over_pt(0, 874.0, 34.0, 850.0, 0.0, -1.0) == 0.0);
+    CHECK(mb_ime_over_pt(0, 874.0, 34.0, 840.0, 0.0, -1.0) == 0.0);
   }
   if (!failed) printf("ios_ime: ok\n");
   return failed;
