@@ -2445,6 +2445,8 @@ let looks_check : signals::Ref[Bool] = signals::ref_new(false)
 let looks_nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)] = []
 
 let looks_made_at : signals::Ref[String] = signals::ref_new("")
+let tester_diag_buf : signals::Ref[Array[String]] = signals::ref_new([])
+let tester_diag_sink : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 let looks_unjudged : signals::Ref[Bool] = signals::ref_new(false)
 

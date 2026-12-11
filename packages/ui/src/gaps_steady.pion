@@ -257,7 +257,7 @@ fn Tester::hold_gaps_steady(self : Tester) -> Unit {
     let bar = gaps_steady_bars.get(gaps_steady.file).unwrap_or(0)
     motion_known_said("gaps_steady", gaps_steady.file, gaps_steady.found.length(), bar, f)
     if self.motion == MotionJudged::Count {
-      halt::println(("MOTION gaps_steady \{gaps_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
+      tester_diag_emit(("MOTION gaps_steady \{gaps_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if gaps_steady.found.length() > bar {

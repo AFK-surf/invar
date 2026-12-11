@@ -483,7 +483,7 @@ fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
     let bar = words_over_bars.get(words_over.file).unwrap_or(0)
     motion_known_said("words_over", words_over.file, words_over.pairs.length(), bar, pair)
     if self.motion == MotionJudged::Count {
-      halt::println(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{self.fake.time.to_string()} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
+      tester_diag_emit(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{self.fake.time.to_string()} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if words_over.pairs.length() > bar {

@@ -99,7 +99,7 @@ fn motion_runs() -> Bool {
 fn motion_bars_said(check : String, bars : Array[(String, Int)]) -> Unit {
   if motion_runs() {
     for b in bars {
-      halt::println("MOTION bar " + check + " " + b.0 + " " + b.1.to_string())
+      tester_diag_emit("MOTION bar " + check + " " + b.0 + " " + b.1.to_string())
     }
   }
 }
@@ -109,7 +109,7 @@ fn motion_bars_said(check : String, bars : Array[(String, Int)]) -> Unit {
 /// `MOTION known <check> <file> <n>/<bar>: <what>`.
 fn motion_known_said(check : String, file : String, n : Int, bar : Int, what : String) -> Unit {
   if motion_runs() {
-    halt::println(
+    tester_diag_emit(
       "MOTION known " + check + " " + file + " " + n.to_string() + "/" + bar.to_string() + ": " + what,
     )
   }

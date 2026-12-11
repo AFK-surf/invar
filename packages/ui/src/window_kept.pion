@@ -382,7 +382,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
       sizes_steady.held = held
       sizes_steady.file = file
       sizes_steady.skip_enabled = skip_enabled
-    }), kept_set(tree_scroll_held_at), kept_map(tree_field_boxes)]
+    }), kept_set(tree_scroll_held_at), kept_map(tree_field_boxes), kept_ref(tester_diag_buf, fn() { [] })]
 }
 
 ///|

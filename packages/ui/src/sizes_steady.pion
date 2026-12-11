@@ -1876,7 +1876,7 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
     let bar = bars.get(sizes_steady.file).unwrap_or(0)
     motion_known_said(check, sizes_steady.file, found.length(), bar, f)
     if self.motion == MotionJudged::Count {
-      halt::println(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
+      tester_diag_emit(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if found.length() > bar {

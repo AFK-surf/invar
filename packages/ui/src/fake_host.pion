@@ -1884,7 +1884,7 @@ fn host_image_bytes_held(f : FakeHost) -> Unit {
   // (the most each file's Testers held, said as it grows: motion_runs, `MOTION held host_image_bytes <file> <bytes>`)
   if motion_runs() && f.image_bytes_now > host_image_bytes_most.get(file).unwrap_or(0) {
     host_image_bytes_most.set(file, f.image_bytes_now)
-    halt::println(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
+    tester_diag_emit(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
   }
   if f.image_bytes_now.to_int64() * 10L > bar.to_int64() * 11L {
     halt::saying("the host holds \{f.image_bytes_now} bytes handed over for decodes at once (fake_host.pion: host_image_bytes_known), " +
