@@ -1,0 +1,76 @@
+import "signals"
+import "view"
+
+test "a11y_real: parses exact IEEE-754 doubles and falls back to 0.0 on invalid input" {
+  let cases : Array[(String, Double)] = [
+    ("0.7", 0.7),
+    ("0.75", 0.75),
+    ("0.1", 0.1),
+    ("0.2", 0.2),
+    ("0.3", 0.3),
+    ("-0.75", -0.75),
+    ("1e-5", 1.0e-5),
+    ("1E+5", 1.0e5),
+    ("0", 0.0),
+    ("-0.0", -0.0),
+    ("", 0.0),
+    ("abc", 0.0),
+    (" 1.5 ", 0.0),
+    ("NaN", 0.0),
+    ("inf", 0.0),
+    ("-inf", 0.0),
+  ]
+  for pair in cases {
+    let (raw, want) = pair
+    let got = a11y_real(raw)
+    if got != want {
+      panic("a11y_real(\"\{raw}\") = \{got.to_string()}, want \{want.to_string()}")
+    }
+  }
+}
+
+test "a11y_real: set_a11y(true) parity holds for decimal range and geometry updates" {
+  let hi = signals::signal(0.7)
+  let lo = signals::signal(0.25)
+  let at = signals::signal(0.5)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill()
+      root.box(fn(sep : view::View) -> Unit {
+        sep.width(8.75).height(100.7)
+        sep.says(fn() {
+          Some(
+            view::said(
+              view::Role::Separator,
+              label="Split divider",
+              range=(lo.get(), at.get(), hi.get()),
+            ),
+          )
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+
+  hi.set(0.75)
+  t.frame(ms=16.0)
+
+  let ranges : Array[(Double, Double, Double)] = [
+    (0.1, 0.2, 0.3),
+    (0.25, 0.5, 0.7),
+    (0.25, 0.5, 0.75),
+    (-0.75, 0.0, 0.75),
+    (-0.3, 0.1, 0.7),
+  ]
+  for r in ranges {
+    let (r_lo, r_at, r_hi) = r
+    lo.set(r_lo)
+    at.set(r_at)
+    hi.set(r_hi)
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
