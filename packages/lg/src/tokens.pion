@@ -85,6 +85,12 @@ pub fn is_dark() -> Bool {
   }
 }
 
+/// The current global dark-mode override as set by `set_dark` (`Some(true)` / `Some(false)`, or `None` when following
+/// the window theme), read without establishing a signal subscription.
+pub fn dark_override() -> Option[Bool] {
+  dark_said.untracked()
+}
+
 /// Whether `v`'s subtree is drawn dark: nearest `provide_dark` / `dark_ctx()` provider (automatically bridging Portals), else global `is_dark()`.
 pub fn is_dark_in(v : view::View) -> Bool {
   match dark_ctx_ref.get(v) {
