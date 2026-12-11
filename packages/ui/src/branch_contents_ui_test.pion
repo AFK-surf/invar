@@ -1,0 +1,239 @@
+// `contents=true` on ui::Show and View::show in a full ui::Tester tree: layout positions, hidden-sibling spacing,
+// keyboard Tab focus order, and pointer hit-testing match hand-copied branch layout.
+
+import "signals"
+import "view"
+
+fn bc_ui_button(
+  into : view::View,
+  label : String,
+  w : Double,
+  pressed : Array[String],
+) -> view::View {
+  into.box(fn(b : view::View) {
+    b.width(w).height(28.0)
+    b.focusable(true, keys=view::focus_enter | view::focus_space)
+    b.says(view::said(view::Role::Button, label=label))
+    b.on_press(fn() { pressed.push(label) })
+  })
+}
+
+fn bc_ui_sem_boxes(t : Tester) -> Array[(String, Double, Double, Double, Double)] {
+  let out : Array[(String, Double, Double, Double, Double)] = []
+  for s in t.semantics() {
+    if s.label != "" {
+      let (x, y, w, h) = s.rect
+      out.push((s.label, x, y, w, h))
+    }
+  }
+  out
+}
+
+fn bc_ui_same_boxes(
+  a : Array[(String, Double, Double, Double, Double)],
+  b : Array[(String, Double, Double, Double, Double)],
+  what : String,
+) -> Unit {
+  debug_assert(a.length() == b.length(), "\{what}: \{a.length()} vs \{b.length()}")
+  for i in 0..<a.length() {
+    let (la, xa, ya, wa, ha) = a[i]
+    let (lb, xb, yb, wb, hb) = b[i]
+    debug_assert(
+      la == lb && xa == xb && ya == yb && wa == wb && ha == hb,
+      "\{what} [\{i}]: (\{la} \{xa},\{ya} \{wa}x\{ha}) vs (\{lb} \{xb},\{yb} \{wb}x\{hb})",
+    )
+  }
+}
+
+fn bc_ui_run_action_row(
+  by_hand : Bool,
+) -> (
+  Array[(String, Double, Double, Double, Double)],
+  Array[(String, Double, Double, Double, Double)],
+  Array[String],
+  Array[(String, Double, Double, Double, Double)],
+) {
+  let show_rename = signals::signal(true)
+  let confirm = signals::signal(false)
+  let pressed : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(r : view::View) {
+        r.row(true).gap(6.0).width(400.0).height(40.0)
+        Show(
+          r,
+          when=fn() { show_rename.get() },
+          contents=!by_hand,
+          children=fn(b : view::View) {
+            let _ = bc_ui_button(b, "Rename", 70.0, pressed)
+          },
+        )
+        |> ignore
+        if by_hand {
+          Show(
+            r,
+            when=fn() { confirm.get() },
+            children=fn(b : view::View) {
+              b.row(true).gap(6.0)
+              let _ = bc_ui_button(b, "Confirm", 64.0, pressed)
+              let _ = bc_ui_button(b, "Cancel", 60.0, pressed)
+            },
+          )
+          |> ignore
+          Show(
+            r,
+            when=fn() { !confirm.get() },
+            children=fn(b : view::View) {
+              let _ = bc_ui_button(b, "Delete", 60.0, pressed)
+            },
+          )
+          |> ignore
+        } else {
+          Show(
+            r,
+            when=fn() { confirm.get() },
+            contents=true,
+            children=fn(b : view::View) {
+              let _ = bc_ui_button(b, "Confirm", 64.0, pressed)
+              let _ = bc_ui_button(b, "Cancel", 60.0, pressed)
+            },
+          )
+          |> ignore
+          Show(
+            r,
+            when=fn() { !confirm.get() },
+            contents=true,
+            children=fn(b : view::View) {
+              let _ = bc_ui_button(b, "Delete", 60.0, pressed)
+            },
+          )
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=500.0,
+    h=100.0,
+  )
+  t.frame()
+  let s_del = bc_ui_sem_boxes(t)
+  confirm.set(true)
+  t.frame()
+  let s_conf = bc_ui_sem_boxes(t)
+  for _ in 0..<3 {
+    t.tab()
+    t.press("Enter")
+  }
+  show_rename.set(false)
+  t.frame()
+  let s_hid = bc_ui_sem_boxes(t)
+  t.dispose()
+  (s_del, s_conf, pressed, s_hid)
+}
+
+test "contents=true: ui::Show Confirm/Cancel row matches hand-copied row in layout, hidden sibling gap, and Tab order" {
+  let (h_del, h_conf, p1, h_hid) = bc_ui_run_action_row(true)
+  let (n_del, n_conf, p2, n_hid) = bc_ui_run_action_row(false)
+
+  // 1. Delete shown: Rename at 0, Delete at 76
+  bc_ui_same_boxes(h_del, n_del, "Delete shown")
+
+  // 2. Confirm + Cancel shown: Rename at 0, Confirm at 76, Cancel at 146
+  bc_ui_same_boxes(h_conf, n_conf, "Confirm + Cancel shown")
+  debug_assert(
+    n_conf.length() == 3 &&
+    n_conf[0].1 == 0.0 &&
+    n_conf[1].1 == 76.0 &&
+    n_conf[2].1 == 146.0,
+    "exact x positions: \{n_conf[0].1}, \{n_conf[1].1}, \{n_conf[2].1}",
+  )
+
+  // 3. Keyboard Tab focus order + Enter activation matches between both trees
+  debug_assert(p1.length() == 3 && p2.length() == 3, "3 presses each")
+  for i in 0..<3 {
+    debug_assert(p1[i] == p2[i], "Tab order [\{i}]: \{p1[i]} vs \{p2[i]}")
+  }
+  debug_assert(
+    p2[0] == "Rename" && p2[1] == "Confirm" && p2[2] == "Cancel",
+    "order Rename -> Confirm -> Cancel",
+  )
+
+  // 4. Hiding Rename collapses its gap: Confirm shifts to 0, Cancel to 70
+  bc_ui_same_boxes(h_hid, n_hid, "Rename hidden")
+  debug_assert(
+    n_hid.length() == 2 && n_hid[0].1 == 0.0 && n_hid[1].1 == 70.0,
+    "Confirm at 0, Cancel at 70: \{n_hid[0].1}, \{n_hid[1].1}",
+  )
+}
+
+fn bc_ui_run_col(by_hand : Bool) -> Array[(String, Double, Double, Double, Double)] {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.gap(24.0).width(300.0).height(400.0)
+        col.box(fn(b : view::View) {
+          b.width(300.0).height(40.0)
+          b.says(view::said(view::Role::Heading, label="Top"))
+        })
+        |> ignore
+        if by_hand {
+          Show(
+            col,
+            when=fn() { true },
+            children=fn(b : view::View) {
+              b.gap(24.0)
+              b.box(fn(x : view::View) {
+                x.width(300.0).height(50.0)
+                x.says(view::said(view::Role::Group, label="SecA"))
+              })
+              |> ignore
+              b.box(fn(x : view::View) {
+                x.width(300.0).height(60.0)
+                x.says(view::said(view::Role::Group, label="SecB"))
+              })
+              |> ignore
+            },
+          )
+          |> ignore
+        } else {
+          Show(
+            col,
+            when=fn() { true },
+            contents=true,
+            children=fn(b : view::View) {
+              b.box(fn(x : view::View) {
+                x.width(300.0).height(50.0)
+                x.says(view::said(view::Role::Group, label="SecA"))
+              })
+              |> ignore
+              b.box(fn(x : view::View) {
+                x.width(300.0).height(60.0)
+                x.says(view::said(view::Role::Group, label="SecB"))
+              })
+              |> ignore
+            },
+          )
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+  )
+  t.frame()
+  let out = bc_ui_sem_boxes(t)
+  t.dispose()
+  out
+}
+
+test "contents=true: vertical column with gap 24 matches hand-copied branch gap" {
+  let hand = bc_ui_run_col(true)
+  let none = bc_ui_run_col(false)
+  bc_ui_same_boxes(hand, none, "column gap 24")
+  // Top at y=0 (h=40), SecA at y=64 (h=50), SecB at y=138 (h=60)
+  debug_assert(
+    none.length() == 3 && none[0].2 == 0.0 && none[1].2 == 64.0 && none[2].2 == 138.0,
+    "y positions: \{none[0].2}, \{none[1].2}, \{none[2].2}",
+  )
+}

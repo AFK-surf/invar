@@ -12550,7 +12550,11 @@ fn View::take_in(self : View, v : View) -> Unit {
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
   }
-  self.box_appended(v.at)
+  if m.slot {
+    self.boxes_again()
+  } else {
+    self.box_appended(v.at)
+  }
   if m.input.size_cell is Some(_) {
     self.tree.sizes_due = true
   }
@@ -12569,26 +12573,38 @@ fn View::take_in(self : View, v : View) -> Unit {
 /// `at_once`, or where it is said to go over a time (`leave`: its coming and going its own; but under a page's list, where
 /// what goes and comes goes as a key does, `leave` or not: pick_leave.pion's head); along a
 /// row the same across where `along_row` is said (Tree::along_row_at; with `at_once`, or where no row lays it out, a
-/// fault).
+/// fault). `contents`: make the branch in a node of no box (View::contents) instead of a box of its own, so what it
+/// makes is laid out by the box holding this show; comes and goes at once (any way in or out is a fault).
 
 // optional lives_with? forwarding to show_scoped
-pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, pop_leave? : Bool, lives_with? : View, loc~ : String = "") -> Unit {
-  let leave = leave.unwrap_or(0.0)
-  let at_once = at_once.unwrap_or(false)
-  let along_row = along_row.unwrap_or(false)
-  let pop_leave = pop_leave.unwrap_or(false)
+pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, pop_leave? : Bool, lives_with? : View, contents? : Bool, loc~ : String = "") -> Unit {
+  guard self.alive() else { return }
+  match lives_with {
+    Some(owner) => if !owner.alive() { return }
+    Option::None => ()
+  }
+  let contents = contents.unwrap_or(false)
+  // (a branch of no box: at once, any way said a fault, branch_contents.pion)
+  if contents {
+    self.contents_way_said("show", contents_way_of(leave.unwrap_or(0.0), along_row.unwrap_or(false), pop_leave.unwrap_or(false), false), loc) |> ignore
+    guard self.alive() else { return }
+    if lives_with is Some(owner) && !owner.alive() {
+      return
+    }
+  }
+  let leave = if contents { 0.0 } else { leave.unwrap_or(0.0) }
+  let at_once = contents || at_once.unwrap_or(false)
+  let along_row = !contents && along_row.unwrap_or(false)
+  let pop_leave = !contents && pop_leave.unwrap_or(false)
 
   match lives_with {
     Some(owner) => {
-      // skip show_scoped when either host or owner is already dead
-      guard self.alive() && owner.alive() else { return }
-      let bind = self.show_scoped(when, then, leave=leave, at_once=at_once, along_row=along_row, pop_leave=pop_leave, loc=loc)
+      let bind = self.show_scoped(when, then, leave=leave, at_once=at_once, along_row=along_row, pop_leave=pop_leave, contents=contents, loc=loc)
       bind(owner)
       return
     }
     Option::None => ()
   }
-  guard self.alive() else { return }
   let slot = self.slot(loc)
   slot.along_row_said(along_row, at_once, "show", loc)
   let had : signals::Ref[Option[View]] = signals::ref_new(Option::None)
@@ -12612,7 +12628,7 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
           }
           _ => {
             let said = slot.tree.said_count
-            let v = slot.structure_box(then, loc=loc)
+            let v = slot.branch_made(then, contents, loc=loc)
             // (one that made nothing: no way to make)
             let none = slot.tree.structural(v, said)
             // (under a page's list, as a key coming, `leave` or not: pick_leave.pion's head)
@@ -12672,9 +12688,11 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
 /// `leave_of`: how long what it showed, `was`, stays leaving (View::leaving, its own way out: @motion.presence_in) as
 /// `which` comes to `now` (0: let go at once, as ever), what it shows now made once that is over; `which` back to
 /// what it showed meanwhile, that one back from where its way out has it (View::come_back). At rest it holds what it
-/// shows alone, as without it: no place nor fader of its own, nothing more bound.
+/// shows alone, as without it: no place nor fader of its own, nothing more bound. `contents`: make each branch in a
+/// node of no box (View::contents), laid out by the box holding this pick, switching at once (any way in or out is a
+/// fault).
 
-pub fn View::pick[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, loc~ : String = "") -> Unit {
+pub fn View::pick[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, contents? : Bool, loc~ : String = "") -> Unit {
   let at_once = at_once.unwrap_or(false)
   let along_row = along_row.unwrap_or(false)
   let leave = leave.unwrap_or(0.0)
@@ -12683,14 +12701,15 @@ pub fn View::pick[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit
 
   guard self.alive() else { return }
   let (which, leave_of, keep_if, pin, on_take) = Picked::of(which, make, leave_of, None, None, None)
-  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, loc)
+  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, contents.unwrap_or(false), loc)
 }
 
 ///|
 /// Extended `View::pick` with parking policies (`keep_if`, `pin`, `on_take`, `keeps_max` counting total non-`pin`
 /// kept branches including the incoming active one, and deferred `retire_parked` eviction during events/ways).
+/// `contents`: make each branch in a node of no box (View::contents), switching at once (any way in or out is a fault).
 
-pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, loc~ : String = "") -> Unit {
+pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, contents? : Bool, loc~ : String = "") -> Unit {
   let at_once = at_once.unwrap_or(false)
   let along_row = along_row.unwrap_or(false)
   let leave = leave.unwrap_or(0.0)
@@ -12699,7 +12718,7 @@ pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) ->
 
   guard self.alive() else { return }
   let (which, leave_of, keep_if, pin, on_take) = Picked::of(which, make, leave_of, keep_if, pin, on_take)
-  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, loc)
+  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, contents.unwrap_or(false), loc)
 }
 
 ///|
@@ -12782,7 +12801,16 @@ fn Picked::of[K : Eq](which : () -> K, make : (View, K) -> Unit, leave_of : Opti
 
 ///|
 /// View::pick's work, of its keys as Picked
-fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : Bool, leave : Double, leave_of : Option[(Picked, Picked) -> Double], keeps : Bool, keeps_max : Int, keep_if : Option[(Picked) -> Bool], pin : Option[(Picked) -> Bool], on_take : Option[(View, Picked) -> Unit], loc : String) -> Unit {
+fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : Bool, leave : Double, leave_of : Option[(Picked, Picked) -> Double], keeps : Bool, keeps_max : Int, keep_if : Option[(Picked) -> Bool], pin : Option[(Picked) -> Bool], on_take : Option[(View, Picked) -> Unit], contents : Bool, loc : String) -> Unit {
+  // (a branch of no box: at once, any way said a fault, branch_contents.pion)
+  if contents {
+    self.contents_way_said("pick", contents_way_of(leave, along_row, false, leave_of is Some(_)), loc) |> ignore
+    guard self.alive() else { return }
+  }
+  let at_once = contents || at_once
+  let along_row = !contents && along_row
+  let leave = if contents { 0.0 } else { leave }
+  let leave_of = if contents { Option::None } else { leave_of }
   let slot = self.slot(loc)
   slot.along_row_said(along_row, at_once, "pick", loc)
   // (what it showed leaving over a time as what it shows now waits to be seen: pick_leave.pion; ignored when `keeps`
@@ -12836,7 +12864,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
             going.v = Option::None
             guard slot.alive() else { return }
             let now = signals::untracked(which)
-            let nv = slot.structure_box(fn(n) { (now.make)(n) }, loc=loc)
+            let nv = slot.branch_made(fn(n) { (now.make)(n) }, contents, loc=loc)
             had.v = Some((now, nv))
           })
           going.v = Some((was, v, off))
@@ -12937,7 +12965,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
           }
           _ => {
             let said = slot.tree.said_count
-            let v = slot.structure_box(fn(v) { (k.make)(v) }, loc=loc)
+            let v = slot.branch_made(fn(v) { (k.make)(v) }, contents, loc=loc)
             let none = slot.tree.structural(v, said)
             if tall == tall && at_once {
               // (in the place of the one before in this change, no way made: marked as View::comes marks one)
@@ -12975,23 +13003,23 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
 /// thing grown or shrunk: a column's way between them is a jump the hand did not ask for. `leave` as `pick`'s (no
 /// `leave_of`: `pick` at once takes none).
 
-pub fn View::switch_by[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, leave? : Double, keeps? : Bool, keeps_max? : Int, loc~ : String = "") -> Unit {
+pub fn View::switch_by[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, leave? : Double, keeps? : Bool, keeps_max? : Int, contents? : Bool, loc~ : String = "") -> Unit {
   let leave = leave.unwrap_or(0.0)
   let keeps = keeps.unwrap_or(false)
   let keeps_max = keeps_max.unwrap_or(0)
 
-  self.pick(which, make, at_once=true, leave=leave, keeps=keeps, keeps_max=keeps_max, loc=loc)
+  self.pick(which, make, at_once=true, leave=leave, keeps=keeps, keeps_max=keeps_max, contents?=contents, loc=loc)
 }
 
 ///|
 /// Extended `View::switch_by` with parking policies (`keep_if`, `pin`, `on_take`, `keeps_max`).
 
-pub fn View::switch_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, leave? : Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, loc~ : String = "") -> Unit {
+pub fn View::switch_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, leave? : Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, contents? : Bool, loc~ : String = "") -> Unit {
   let leave = leave.unwrap_or(0.0)
   let keeps = keeps.unwrap_or(true)
   let keeps_max = keeps_max.unwrap_or(0)
 
-  self.pick_kept(which, make, at_once=true, leave=leave, keeps=keeps, keeps_max=keeps_max, keep_if?=keep_if, pin?=pin, on_take?=on_take, loc=loc)
+  self.pick_kept(which, make, at_once=true, leave=leave, keeps=keeps, keeps_max=keeps_max, keep_if?=keep_if, pin?=pin, on_take?=on_take, contents?=contents, loc=loc)
 }
 
 ///|
@@ -13001,16 +13029,24 @@ pub fn View::switch_kept[K : Eq](self : View, which : () -> K, make : (View, K) 
 /// in as it comes and closes it as it goes (View::comes, View::goes), but those made with what holds them, or
 /// `at_once`, or where they are said to go over a time (`leave`: their coming and going their own); along a
 /// row the same across where `along_row` is said (Tree::along_row_at). `keeps`: the keys whose rows are kept as they
-/// leave, put by at rest and taken in again as their keys come back, read with the items (each_kept.pion).
+/// leave, put by at rest and taken in again as their keys come back, read with the items (each_kept.pion). `contents`:
+/// make each row in a node of no box (View::contents), so what each row makes is laid out by the box holding this each;
+/// comes and goes at once (any way in or out is a fault).
 
-pub fn View::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : View, items : () -> Array[T], key : (T) -> K, row : (View, signals::Signal[T]) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, keeps? : () -> Array[K], keeps_holds? : (K) -> Bool, pop_leave? : Bool, loc~ : String = "") -> Unit {
-  let leave = leave.unwrap_or(0.0)
-  let at_once = at_once.unwrap_or(false)
-  let along_row = along_row.unwrap_or(false)
+pub fn View::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : View, items : () -> Array[T], key : (T) -> K, row : (View, signals::Signal[T]) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, keeps? : () -> Array[K], keeps_holds? : (K) -> Bool, pop_leave? : Bool, contents? : Bool, loc~ : String = "") -> Unit {
+  guard self.alive() else { return }
+  let contents = contents.unwrap_or(false)
+  // (rows of no box: at once, any way said a fault, branch_contents.pion)
+  if contents {
+    self.contents_way_said("each", contents_way_of(leave.unwrap_or(0.0), along_row.unwrap_or(false), pop_leave.unwrap_or(false), false), loc) |> ignore
+  }
+  let leave = if contents { 0.0 } else { leave.unwrap_or(0.0) }
+  let at_once = contents || at_once.unwrap_or(false)
+  let along_row = !contents && along_row.unwrap_or(false)
   let keeps_holds = match keeps_holds { Some(v) => v, None => fn(_) { false } }
-  let pop_leave = pop_leave.unwrap_or(false)
+  let pop_leave = !contents && pop_leave.unwrap_or(false)
 
-  self.each_by(items, key, row, leave=leave, at_once=at_once, along_row=along_row, keeps?=keeps, keeps_holds=keeps_holds, pop_leave=pop_leave, loc=loc)
+  self.each_by(items, key, row, leave=leave, at_once=at_once, along_row=along_row, keeps?=keeps, keeps_holds=keeps_holds, pop_leave=pop_leave, contents=contents, loc=loc)
 }
 
 ///|
@@ -13111,8 +13147,9 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
   (slot, kept_hooks, on_len, finish)
 }
 
-fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : View, items : () -> Array[T], key : (T) -> K, row : (View, signals::Signal[T]) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, way_of? : (K, View, Bool) -> Bool, from_of? : (K, View) -> Double, keeps? : () -> Array[K], keeps_holds? : (K) -> Bool, splits? : (K) -> Bool, pop_leave? : Bool, loc~ : String = "") -> Unit {
+fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : View, items : () -> Array[T], key : (T) -> K, row : (View, signals::Signal[T]) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, way_of? : (K, View, Bool) -> Bool, from_of? : (K, View) -> Double, keeps? : () -> Array[K], keeps_holds? : (K) -> Bool, splits? : (K) -> Bool, pop_leave? : Bool, contents? : Bool, loc~ : String = "") -> Unit {
   guard self.alive() else { return }
+  let contents = contents.unwrap_or(false)
   let cur_all : signals::Ref[Array[T]] = signals::ref_new([])
   let row_sigs : Array[Option[signals::Signal[T]]] = []
   let free_ids : Array[Int] = []
@@ -13123,7 +13160,7 @@ fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self 
     fn(slot, i, loc) {
       let item = signals::signal_by(cur_all.v[i], same=same_item)
       let said = slot.tree.said_count
-      let v = slot.structure_box_row(row, item, loc=loc)
+      let v = if contents { slot.contents_row(row, item, loc=loc) } else { slot.structure_box_row(row, item, loc=loc) }
       let has_content = !slot.tree.structural(v, said)
       let id = match free_ids.pop() {
         Some(fid) => {
@@ -13417,13 +13454,20 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
 /// as it comes, kept while that object stays in the list, moved as the order changes, let go as it goes (over `leave`,
 /// coming back where the same object comes back as it leaves). For a list whose items are the rows themselves (what is
 /// being written, each its own fields), which own nothing to be keyed by: each's by a key, this by which object. Down a
-/// column its rows make and close their way as each's do, but `at_once`.
+/// column its rows make and close their way as each's do, but `at_once`. `contents`: make each row in a node of no box
+/// (View::contents), laid out by the box holding this each_of, at once (any way in or out is a fault).
 
-pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> Unit, leave? : Double, at_once? : Bool, loc~ : String = "") -> Unit {
-  let leave = leave.unwrap_or(0.0)
-  let at_once = at_once.unwrap_or(false)
-
+pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> Unit, leave? : Double, at_once? : Bool, contents? : Bool, loc~ : String = "") -> Unit {
   guard self.alive() else { return }
+  let contents = contents.unwrap_or(false)
+  // (rows of no box: at once, any way said a fault, branch_contents.pion)
+  if contents {
+    self.contents_way_said("each_of", contents_way_of(leave.unwrap_or(0.0), false, false, false), loc) |> ignore
+    guard self.alive() else { return }
+  }
+  let leave = if contents { 0.0 } else { leave.unwrap_or(0.0) }
+  let at_once = contents || at_once.unwrap_or(false)
+
   let slot = self.slot(loc)
   let rows : Array[(T, View)] = []
   // (the rows leaving: one whose object comes back as it leaves is the same row, come back)
@@ -13434,7 +13478,7 @@ pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> 
   // moves it outside one, or as an answer, kept as its box's change: boxes_changed.pion)
   let marks = signals::ref_new(false)
   let stop = slot.tree.structured(fn() { TheseItems::{ _0: items() } }, fn(all) {
-    slot.tree.holding_boxes(fn() { each_of_change(slot, all._0, rows, gone_rows, row, leave, way.v, loc, marks.v && at_once, marks.v) })
+    slot.tree.holding_boxes(fn() { each_of_change(slot, all._0, rows, gone_rows, row, leave, way.v, loc, marks.v && at_once, marks.v, contents) })
   })
   way.v = !at_once && leave <= 0.0
   marks.v = true
@@ -13464,7 +13508,7 @@ impl[T] Eq for TheseItems[T] {
 ///|
 /// What View::each_of does as its items are `all`: rows made for objects come, kept for those staying, let go for those
 /// gone, put in their order; an object found among `rows` by being it (physical_equal).
-fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_rows : Array[(T, View)], row : (View, T) -> Unit, leave : Double, way : Bool, loc : String, at_once : Bool, marks : Bool) -> Unit {
+fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_rows : Array[(T, View)], row : (View, T) -> Unit, leave : Double, way : Bool, loc : String, at_once : Bool, marks : Bool, contents : Bool) -> Unit {
   guard slot.live() is Some(sn) else { return }
   slot.tree.work.structure = slot.tree.work.structure + 1
   let now : Array[(T, View)] = []
@@ -13489,11 +13533,11 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
           if found is Some(i) {
             collections::arr_remove(gone_rows, i) |> ignore
           }
-          let v = slot.structure_box(fn(v) {
+          let v = slot.branch_made(fn(v) {
             // (a row by its object: what is made in it known by it, View::row_place)
             v.tree.nodes[v.at].set_draw_flag(node_each_row, true)
             row(v, it)
-          }, loc=loc)
+          }, contents, loc=loc)
           if way {
             slot.comes(v, 0.0, 1.0) |> ignore
           } else if marks {
