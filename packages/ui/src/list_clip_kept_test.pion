@@ -12,6 +12,8 @@ struct ClipWalk {
   avatar : signals::Signal[Double]
   tall : signals::Signal[Double]
   above : signals::Signal[Double]
+  nudge : signals::Signal[Double]
+  faded : signals::Signal[Double]
   scroll : view::Scroll
 }
 
@@ -25,6 +27,8 @@ fn clip_walk_tester(rows : Int, groups : Bool, plain~ : Bool = false) -> (Tester
     avatar: signals::signal(15.0),
     tall: signals::signal(40.0),
     above: signals::signal(0.0),
+    nudge: signals::signal(0.0),
+    faded: signals::signal(1.0),
     scroll: view::Scroll::list(),
   }
   let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=200.0, scale=3.0, time=0.0)
@@ -44,6 +48,7 @@ fn clip_walk_tester(rows : Int, groups : Bool, plain~ : Bool = false) -> (Tester
             }
             row.box(fn(avatar : view::View) {
               avatar.over_xy(3.3, 2.1).width(36.0).height(30.0).clips(true).radius(fn() { if i == 2 { w.avatar.get() } else { 15.0 } })
+              if i == 3 { avatar.drawn_off(fn() { (0.0, w.nudge.get()) }) |> ignore }
               // (a second rounded clip nested in it: the order of the two with the viewport's is what is proved)
               avatar.box(fn(tile : view::View) {
                 tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0)
@@ -55,7 +60,8 @@ fn clip_walk_tester(rows : Int, groups : Bool, plain~ : Bool = false) -> (Tester
       }) |> ignore
     }) |> ignore
     root.box(fn(dot : view::View) {
-      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if w.tint.get() { 0x010101FFL } else { 0x020202FFL } }) |> ignore
+      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if w.tint.get() { 0x010101FFL } else { 0x020202FFL } })
+      dot.alpha(fn() { w.faded.get() }) |> ignore
     }) |> ignore
   })
   t.draw()
@@ -145,6 +151,12 @@ fn clip_walk_changes(groups : Bool) -> (Array[(FixedArray[Float], Int)], Array[I
   step(fn() { t.fake.scale = 2.0 })
   // 9: nothing again.
   step(fn() { w.tint.set(true) })
+  // 10: a nested clip drawn off where it is laid out (placed elsewhere in the column).
+  step(fn() { w.nudge.set(3.0) })
+  // 11, 12: the dot beside the column faded, and again: placed as opaque otherwise (counted in the tree's
+  // places_rev), nothing of the column's.
+  step(fn() { w.faded.set(0.5) })
+  step(fn() { w.faded.set(0.25) })
   t.dispose()
   (frames, walked)
 }
@@ -152,7 +164,7 @@ fn clip_walk_changes(groups : Bool) -> (Array[(FixedArray[Float], Int)], Array[I
 test "a kept column's nested clips are worked out again, once, as anything they stand on changes" {
   let (kept, walked) = clip_walk_changes(true)
   let (flat, _) = clip_walk_changes(false)
-  let again = [false, true, false, true, true, true, false, true, true, false]
+  let again = [false, true, false, true, true, true, false, true, true, false, true, false, false]
   for i in 0..<again.length() {
     // (the first paint of each run is the one before the changes)
     if (walked[i + 1] > 0) != again[i] { panic("change \{i}: \{walked[i + 1]} nodes gone through") }
@@ -475,4 +487,116 @@ test "a column gliding inside a kept one has the kept one's nested clips worked 
     again.push(1)
   }
   clip_clock_holds("inner glide", steps, keeps, again)
+}
+
+/// A column of eight rows in a rounded viewport, an avatar in each, row 1's in a column of its own left where it is,
+/// 7 1/3 points down; each column under a bar of its own, drawn as for a mouse. The outer column turned by the
+/// wheel, each of `turns` in turn over its fourth row, a frame each. With the frames: where the outer column stood in
+/// each, the count of changes what is kept of the outer column's nested clips was worked out at (-1: nothing kept
+/// of it), how many thumbs the tree holds, how many of them what is kept of the outer column's nested clips stands
+/// on, and how far a thumb showed at most.
+fn clip_bars_frames(groups : Bool, turns : Array[Double]) -> (Array[ClipSeen], Array[Double], Array[Int], Int, Int, Double) {
+  let scroll = view::Scroll::list()
+  let inner = view::Scroll::new()
+  let tint = signals::signal(false)
+  let t = Tester::new(fn(_) { () }, platform=2, pointing=Pointing::Mouse, w=200.0, h=200.0, scale=3.0, time=0.0)
+  t.set_groups(groups)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).shrink(0.0).clips(true).radius(26.0)
+      panel.scrolls(scroll, bar=tree_scroll_bar(), fn(held : view::View) {
+        for i in 0..<8 {
+          held.box(fn(row : view::View) {
+            row.width(200.0).height(40.0).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+            if i != 1 {
+              clip_nest(row, 3.3, 2.1, fn(avatar) { avatar.radius(15.0) |> ignore })
+              return
+            }
+            row.box(fn(room : view::View) {
+              room.over_xy(3.3, 2.1).width(120.0).height(36.0).clips(true)
+              room.scrolls(inner, bar=tree_scroll_bar(), fn(chips : view::View) {
+                for j in 0..<6 {
+                  chips.box(fn(chip : view::View) {
+                    chip.width(120.0).height(34.0).shrink(0.0).ground(if j % 2 == 0 { 0x335577FFL } else { 0x775533FFL })
+                    clip_nest(chip, 1.3, 1.1, fn(avatar) { avatar.radius(15.0) |> ignore })
+                  }) |> ignore
+                }
+              }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(dot : view::View) {
+      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if tint.get() { 0x010101FFL } else { 0x020202FFL } }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  inner.put(7.0 + 1.0 / 3.0)
+  scroll.put(8.0 + 1.0 / 3.0)
+  t.frame_at(16.0)
+  tint.set(true)
+  t.frame_at(32.0)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let seen : Array[ClipSeen] = []
+  let stood : Array[Double] = []
+  let worked : Array[Int] = []
+  let mut before = clip_walked()
+  let mut stood_on = 0
+  let mut showed = 0.0
+  for turn in turns {
+    t.wheel(100.0, 140.0, turn)
+    t.frame_at(t.time() + 16.0)
+    if inner.drawn_now() != 7.0 + 1.0 / 3.0 { panic("the column inside moved to \{inner.drawn_now()}") }
+    stood.push(scroll.drawn_now())
+    seen.push(ClipSeen::{ frame: far_frame(w=200.0, h=200.0), walked: clip_walked() - before, kept: !list_heads.is_empty(), why: t.painted_why() })
+    before = clip_walked()
+    showed = dmax(showed, bbh_thumb_level())
+    stood_on = 0
+    let mut at = -1
+    for e in list_clips_kept {
+      // (the outer column's: the one that stands on a column it holds)
+      if !e.inner.is_empty() { at = e.rev }
+      for held in e.inner {
+        if tree.is_thumb(held.0) { stood_on += 1 }
+      }
+    }
+    worked.push(at)
+  }
+  let thumbs = tree.thumbs_now().length()
+  t.dispose()
+  (seen, stood, worked, thumbs, stood_on, showed)
+}
+
+test "a kept column scrolled under its own bar, a column at rest under a bar of its own in it, goes through none of its nodes" {
+  // The thumb of the column's own bar is moved along its track by the column's offset, each frame it scrolls, and
+  // the bar comes out over its first frames, a little more opaque in each: it stands beside what the column holds,
+  // not in it, and nothing kept stands on it. The thumb of the column at rest inside is in it, moved by that
+  // column's offset alone: where it was, whatever the outer one scrolls to.
+  let turns = [19.0 / 3.0, 9.0, 20.0 + 2.0 / 3.0, 19.0 / 3.0, 1.0 / 3.0, -28.0, -7.0 / 3.0]
+  // (and on, past the 200 ms its bar takes to come out)
+  for i in 0..<12 { turns.push(if i % 2 == 0 { 7.0 / 3.0 } else { -4.0 / 3.0 }) }
+  let (kept, stood, worked, thumbs, stood_on, showed) = clip_bars_frames(true, turns)
+  let (flat, stood_flat, _, _, _, _) = clip_bars_frames(false, turns)
+  if thumbs != 2 { panic("\{thumbs} thumbs in the tree, not the two columns'") }
+  if showed < 0.99 { panic("the bar came out as far as \{showed} only") }
+  let mut at = 8.0 + 1.0 / 3.0
+  for i in 0..<stood.length() {
+    if stood[i] == at || stood[i] != stood_flat[i] { panic("turn \{i}: the column stood at \{stood[i]} (\{stood_flat[i]} drawn flat) after \{at}") }
+    at = stood[i]
+  }
+  if stood_on != 1 { panic("what is kept stands on \{stood_on} thumbs, not on the inner column's alone") }
+  // Painted while the bar comes out, of looks alone once it is; what is kept of the column's nested clips the same
+  // throughout, never worked out again. (A thumb is itself drawn whole, moved by its offset alone: its own two
+  // nodes are gone through while its look changes, as it comes out.)
+  let mut painted = 0
+  for i in 0..<kept.length() {
+    let f = kept[i]
+    if f.why != "" { painted += 1 }
+    if worked[i] < 0 || worked[i] != worked[0] { panic("turn \{i}: the column's nested clips were worked out again (at \{worked[i]}, first at \{worked[0]})") }
+    if f.walked > (if f.why == "" { 0 } else { 2 }) { panic("turn \{i}: \{f.walked} nodes gone through (\{f.why})") }
+  }
+  if painted < 4 || painted > kept.length() - 4 { panic("\{painted} of \{kept.length()} frames were painted") }
+  clip_seen_holds("bars", kept, flat, Array::make(kept.length(), 1), Array::make(kept.length(), -1))
 }

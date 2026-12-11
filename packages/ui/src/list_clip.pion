@@ -93,15 +93,16 @@ fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : 
 }
 
 /// A column's nested clips as last worked out (list_clip_check) and all they were worked out on: the column's count
-/// of changes then, what the tree's nodes were laid out and ordered on, where the room it scrolls in is drawn and
-/// how big, the device's pixels, its anchor, and the clip it is drawn in. And the two things that place what a
-/// column holds by the clock, counted in none of those (@view.Tree::places_rev): how far each column it holds had
-/// scrolled what that one holds (`inner`), and between which travels of its sticky descendants it stood (`span`,
-/// ListHold's: past one, that one stands elsewhere in it).
+/// of changes then (anything it holds placed, sized or drawn otherwise raises it: what moves or fades beside the
+/// column does not, and costs it nothing), what the tree's nodes were laid out and ordered on, where the room it
+/// scrolls in is drawn and how big, the device's pixels, its anchor, and the clip it is drawn in. And the two things
+/// that place what a column holds by the clock, counted in none of those (@view.Tree::places_rev): how far each
+/// column it holds had scrolled what that one holds (`inner`), and between which travels of its sticky descendants
+/// it stood (`span`, ListHold's: past one, that one stands elsewhere in it).
 struct ListClipKept {
   id : view::NodeId
   rev : Int
-  laid : (Int, Int, Int, Int)
+  laid : (Int, Int, Int)
   inner : Array[(view::NodeId, (Double, Double))]
   span : Option[(Double, Double)]
   room : Option[(Double, Double, Double, Double)]

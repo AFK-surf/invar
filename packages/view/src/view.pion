@@ -17591,11 +17591,18 @@ pub fn Tree::clip_paths_walked(self : Tree) -> Int {
   self.clip_paths_walked
 }
 
-/// What nodes are laid out and ordered on, as four counts: of changes to where any is drawn but by the clock
-/// (Tree::places_rev), of layouts, and the drawn order's length and stamp. While they are what they were, and a
-/// node's own count of changes is (Tree::drawn_rev), all it holds is laid out, ordered and clipped as it was.
-pub fn Tree::laid_stamp(self : Tree) -> (Int, Int, Int, Int) {
-  (self.places_rev, self.laids, self.order.length(), self.order_stamp)
+/// What nodes are laid out and ordered on, as three counts: of layouts, and the drawn order's length and stamp.
+/// While they are what they were, and a node's own count of changes is (Tree::drawn_rev), all it holds is laid out,
+/// ordered and clipped as it was: a node placed elsewhere, as big, as opaque or left out otherwise marks each node
+/// that holds it as it is placed (Tree::place; what goes beside, follows a size, flies or flips marks it likewise:
+/// nine of the places Tree::places_rev rises in), so that count, which rises with any node of the window's placed
+/// otherwise, is not among them. Two more of its places are asked otherwise: the drawn order made again raises its
+/// stamp, and the pixel grid is the scale a column is drawn at. The last three mark nothing themselves: a node's
+/// drawn_off said exact or not and its scale said to move what is beside it or not, switches that place nothing
+/// till the node is placed again (Tree::place, or beside), and a lift with no flight let go of with its node
+/// (Tree::share_let_go), which no test holds.
+pub fn Tree::laid_stamp(self : Tree) -> (Int, Int, Int) {
+  (self.laids, self.order.length(), self.order_stamp)
 }
 
 /// Where the node that scrolls column `id` by its offset alone is drawn (Tree::drawn_bounds of it): the room the
