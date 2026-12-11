@@ -4365,19 +4365,6 @@ static _Atomic int ad_rb_test_hold;
 static _Atomic uint32_t ad_rb_test_held_mask;
 static _Atomic uint64_t ad_rb_test_held_serial;
 static _Atomic int ad_rb_test_starts;
-static void ad_rb_test_release(MBRenderWin *w) {
-  uint32_t m = atomic_exchange(&ad_rb_test_held_mask, 0);
-  uint64_t ser = atomic_exchange(&ad_rb_test_held_serial, 0);
-  if (!w || !m || !ser) return;
-  for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
-    if (!(m & (1u << s))) continue;
-    uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
-    while (was < ser &&
-           !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, ser, memory_order_release,
-                                                  memory_order_relaxed)) {
-    }
-  }
-}
 #endif
 
 static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRenderWin *w, uint64_t serial) {
