@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "halt"
 
 // Invar-specific host extensions kept apart from the core host API in `host.pion`.
 // Covers cross-thread native wake-up, per-window back-gesture enablement, retained GPU
@@ -71,6 +70,7 @@ extern "C" fn c_call_native_pk_release(file : Int) -> Int = "invar_hostapi_call_
 extern "C" fn c_set_native_idle(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_idle"
 extern "C" fn c_get_native_idle() -> Ptr = "invar_hostapi_get_native_idle"
 extern "C" fn c_call_native_idle() -> Double = "invar_hostapi_call_native_idle"
+extern "C" fn c_env_get(name : Ptr, name_len : Int64, out : Ptr, cap : Int64) -> Int64 = "invar_hostapi_env_get"
 
 struct SavedNativeBridges {
   mut saved : Bool
@@ -2403,27 +2403,45 @@ pub fn update_mark_ready() -> Unit {
 /// they are. A face without frac is the same. Bit 7, beside style_proportional (64) and below style_face_bits.
 pub let style_diagonal_fractions : Int = 128
 
-// Build the initial startup `current` host (referenced directly by `00_init_order.pion`
-// so wiring is guaranteed by data dependency before any intra-package or downstream
-// `init_consts` runs, prior to `host::install()`).
-//
-// Platform scope before `host::install()`:
-// - Reads process environment variables via `halt::get_env` (`getenv` on native;
-//   returns `""` on browser `wasm32`).
-// - Host-specific fallback sources — Windows RCDATA `MBUI_ENV` resources / UTF-16 `_wgetenv`
-//   and Android `debug.mbui.*` system properties — are ONLY consulted after `host::install()`.
-//   Flags relying on those host-specific sources must be read lazily after `host::install()`.
-// - `Host::noop()` itself remains a pure no-op (`env: fn(_) { "" }`), preserving `ui::FakeHost`
-//   and unit-test isolation.
+// The host `current` starts with (00_init_order.pion), before `host::install()` or a Tester's fake: `Host::noop()`,
+// whose `env` is "" for every name. The program's environment is read only through the host `host::install()` puts
+// in place, or by `process_env`: no package's top-level initializer reaches the environment, so what a test does
+// follows from the test and its build, not from the machine it runs on.
 fn startup_default_host() -> Host {
-  let h = Host::noop()
-  h.env = fn(name : String) -> String {
-    match halt::get_env(name) {
-      Some(v) => v
-      None => ""
-    }
+  Host::noop()
+}
+
+///|
+/// This program's own environment variable `name` ("" when unset; always "" in a browser, where a page has none):
+/// for a tool or a test that reads its environment on purpose (where to write its pictures, say). An app reads its
+/// switches with `env` after `host::install()`, which also sees what the platform keeps beside the environment
+/// (Windows' MBUI_ENV resource, Android's debug.mbui.* properties).
+pub fn process_env(name : String) -> String {
+  let n = name.length()
+  if n == 0 {
+    return ""
   }
-  h
+  let mut cap = 256
+  let mut tries = 0
+  while tries < 3 {
+    let buf = ptr_alloc(cap.to_int64())
+    if ptr_is_null(buf) {
+      return ""
+    }
+    let got = c_env_get(name.as_cstr(), n.to_int64(), buf, cap.to_int64())
+    if got <= cap.to_int64() {
+      let v = if got > 0L { bytes_from_ptr(buf, got.to_int()).to_string() } else { "" }
+      ptr_free(buf)
+      return v
+    }
+    ptr_free(buf)
+    if got > 2147483647L {
+      return ""
+    }
+    cap = got.to_int()
+    tries = tries + 1
+  }
+  ""
 }
 
 let gallery_dims : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()

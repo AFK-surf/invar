@@ -1,14 +1,16 @@
 // A check the Tester holds each frame to is not worked out again where what it reads is shown to be as it was when it
 // last was: what it found then it finds now. Each such skip says why it holds (a count of what the check reads that is
-// counted on as any of it changes: view's flow_held_changes). A shadow run (MBUI_TEST_SHADOW=1) works each skipped check
+// counted on as any of it changes: view's flow_held_changes). A shadow run (`-D MBUI_TEST_SHADOW=1`) works each skipped check
 // out all the same, as it skips it, and stops where it finds otherwise than what was kept, saying which check and
 // which frame: a count that misses a change shows there, in any test of the workspace, not as a fault let through.
 
+let test_shadow_defined : Option[String] = build_define("MBUI_TEST_SHADOW")
+
 ///|
-/// Whether this run works out each check it skips all the same (MBUI_TEST_SHADOW=1), read once.
+/// Whether this run works out each check it skips all the same (`-D MBUI_TEST_SHADOW=1`), read once.
 fn shadow_run() -> Bool {
   if shadow_on.v < 0 {
-    shadow_on.v = if halt::get_env("MBUI_TEST_SHADOW").unwrap_or("") == "1" { 1 } else { 0 }
+    shadow_on.v = if test_shadow_defined.unwrap_or("") == "1" { 1 } else { 0 }
   }
   shadow_on.v == 1
 }

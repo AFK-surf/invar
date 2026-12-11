@@ -1230,6 +1230,8 @@ def cmd_test(args):
 
     if use_ws:
         cmd = [pionc["path"], "test", "--json"]
+        for d in getattr(args, "define", None) or []:
+            cmd += ["-D", d]
         if args.filter:
             cmd += ["--filter", args.filter]
         if req_jobs > 0 and pionc.get("supports_jobs"):
@@ -1361,6 +1363,8 @@ def cmd_test(args):
                     "error": f"package directory not found: {pdir}",
                 }
             cmd = [pionc["path"], "test", "--json"]
+            for d in getattr(args, "define", None) or []:
+                cmd += ["-D", d]
             if use_only_pkg:
                 cmd.append("--only-pkg")
             if args.filter:
@@ -6934,6 +6938,8 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.add_argument("--pkg", action="append", default=[], help="Package name or path (repeatable)")
     sp.add_argument("--filter", default="", help="Forward --filter <substr> to pionc test")
+    sp.add_argument("-D", "--define", action="append", default=[], metavar="KEY=VALUE",
+                    help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as MBUI_TEST_FPS=120")
     sp.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count (0 = auto)")
     sp.add_argument("--with-deps", action="store_true", help="Also run transitive dependency tests for --pkg targets")
     sp.set_defaults(func=cmd_test)

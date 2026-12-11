@@ -1,27 +1,31 @@
-import "halt"
-
-// Verify that `hostapi::env` reads real process environment variables during package
-// `init_consts` (before `host::install()` runs) while `Host::noop()` remains a pure no-op.
-// Uses `panic(...)` instead of `debug_assert(...)` so assertions execute under both debug
-// and `--release`.
-
+// The environment before `host::install()`: `env` reads nothing (the startup host is `Host::noop()`, so no package's
+// top-level initializer reaches the environment), and `process_env` reads the program's own.
 
 let startup_env_captured_path : String = env("PATH")
-let startup_env_captured_unset : String = env("INVAR_HOSTAPI_STARTUP_ENV_UNSET_987654")
 
-test "hostapi_startup_env_available_during_init_consts" {
-  let expected_path = match halt::get_env("PATH") {
-    Some(v) => v
-    None => ""
+test "hostapi_env_before_install_reads_nothing" {
+  if startup_env_captured_path != "" {
+    panic("hostapi::env during init_consts must read nothing before host::install()")
   }
-  if expected_path == "" {
-    panic("test environment must define non-empty PATH")
+  if env("PATH") != "" {
+    panic("hostapi::env before host::install() must read nothing")
   }
-  if startup_env_captured_path != expected_path {
-    panic("hostapi::env during init_consts must match process PATH")
+}
+
+test "hostapi_process_env_reads_the_programs_environment" {
+  let path = process_env("PATH")
+  if path == "" {
+    panic("process_env must read the test program's non-empty PATH")
   }
-  if startup_env_captured_unset != "" {
-    panic("unset env var during init_consts must return empty string")
+  if process_env("INVAR_HOSTAPI_STARTUP_ENV_UNSET_987654") != "" {
+    panic("process_env of an unset name must be empty")
+  }
+  if process_env("") != "" {
+    panic("process_env of an empty name must be empty")
+  }
+  // (a value longer than the first buffer: PATH is often past 256 bytes; checked against itself read twice)
+  if process_env("PATH") != path {
+    panic("process_env must read the same value again")
   }
 }
 

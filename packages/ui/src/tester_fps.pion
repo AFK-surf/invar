@@ -1,8 +1,20 @@
-// Process-environment tester FPS / motion / corners hooks (native + wasm32 safe).
+// Run-wide tester switches for frame rate, motion and corners, given when the tests are built:
+// `pionc test -D MBUI_TEST_FPS=120 packages/ui` (or `invar test ... -D ...`). Not read from the process environment:
+// what a test does then follows from its build alone, the same on every platform (a test reading the environment
+// would be one whose result can differ by machine). Only this package's cache keys carry the values, and only these
+// private lets read them, so a run with a define rebuilds `ui` and relinks what depends on it.
 
 import "codec"
 import "halt"
 import "utf16"
+
+let test_fps_defined : Option[String] = build_define("MBUI_TEST_FPS")
+
+let test_motion_defined : Option[String] = build_define("MBUI_TEST_MOTION")
+
+let test_bars_defined : Option[String] = build_define("MBUI_TEST_BARS")
+
+let corners_look_defined : Option[String] = build_define("MBUI_CORNERS_LOOK")
 
 fn parse_fps_between(fps : String) -> Double {
   match codec::parse_json(fps) {
@@ -20,9 +32,9 @@ fn parse_fps_between(fps : String) -> Double {
 ///|
 /// How far apart the frames run_for draws on its way are (ms), or 0, none (run_for goes straight to its end, the
 /// default): MBUI_TEST_FPS (frames a second) that rate's, a run of the tests at a frame rate, which must come out the
-/// same. Reads the test program's own environment (returns 0.0 on browser wasm32 where no process env exists).
+/// same (`-D MBUI_TEST_FPS=<n>`; scripts/fps_check.sh runs the rates).
 fn test_frames_between() -> Double {
-  let fps = halt::get_env("MBUI_TEST_FPS").unwrap_or("")
+  let fps = test_fps_defined.unwrap_or("")
   parse_fps_between(fps)
 }
 
@@ -51,7 +63,7 @@ fn judge_motion_mode(mode : String, loc : String) -> MotionJudged {
 /// still counted (`motion_counted`) and judges the rest (callers must pass `loc="file:line:col"` explicitly; an
 /// omitted empty `loc` fails closed to `Judge`).
 fn test_motion_judged(loc : String) -> MotionJudged {
-  let mode = halt::get_env("MBUI_TEST_MOTION").unwrap_or("")
+  let mode = test_motion_defined.unwrap_or("")
   judge_motion_mode(mode, loc)
 }
 
@@ -61,9 +73,9 @@ fn is_corners_looked_env(v : String) -> Bool {
 
 ///|
 /// Whether a Tester looks at each frame's corners worked out with what is kept (`tester_corners.pion`):
-/// `MBUI_CORNERS_LOOK=0` disables it; otherwise (the default) it is enabled.
+/// `-D MBUI_CORNERS_LOOK=0` disables it; otherwise (the default) it is enabled.
 fn test_corners_looked() -> Bool {
-  is_corners_looked_env(halt::get_env("MBUI_CORNERS_LOOK").unwrap_or(""))
+  is_corners_looked_env(corners_look_defined.unwrap_or(""))
 }
 
 fn is_motion_run_env(motion : String, bars : String) -> Bool {
@@ -75,8 +87,8 @@ fn is_motion_run_env(motion : String, bars : String) -> Bool {
 /// goes (`MBUI_TEST_MOTION` non-empty), or one at the default rate told to (`MBUI_TEST_BARS=1`).
 fn motion_runs() -> Bool {
   if motion_run_said.v < 0 {
-    let motion = halt::get_env("MBUI_TEST_MOTION").unwrap_or("")
-    let bars = halt::get_env("MBUI_TEST_BARS").unwrap_or("")
+    let motion = test_motion_defined.unwrap_or("")
+    let bars = test_bars_defined.unwrap_or("")
     motion_run_said.v = if is_motion_run_env(motion, bars) { 1 } else { 0 }
   }
   motion_run_said.v == 1

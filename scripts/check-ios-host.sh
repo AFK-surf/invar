@@ -220,6 +220,7 @@ REQUIRED_SYMS=(
   _invar_hostapi_call_native_pk_release
   _invar_hostapi_set_native_idle
   _invar_hostapi_call_native_idle
+  _invar_hostapi_env_get
   _pion_host_run
   _pion_host_present
   _pion_host_shape

@@ -259,6 +259,7 @@ REQUIRED_SYMS=(
   invar_hostapi_call_native_pk_release
   invar_hostapi_set_native_idle
   invar_hostapi_call_native_idle
+  invar_hostapi_env_get
   mbf_supported
   mbf_snapshot
   mbf_open
