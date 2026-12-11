@@ -392,6 +392,8 @@ fn leaked_state() -> Array[String] {
 /// ui/src/film; never a test's), recorded as a host's are (MBUI_TEXT_RECORD=1 in `env`); `text` is then not read.
 /// `corners_held`: whether every frame it draws with nothing moving is held to the corner rule where the theme says
 /// its ladder (Tester::hold_corners); false for a test that draws a fault on purpose, to find it.
+/// `corners_known`: the corner faults this Tester knows and keeps (said and compared as Tester::corners_known's), passed
+/// over from the first frame it draws on; none where it is not said.
 /// `presses_held`: whether a frame it draws with presses said to be an area's that takes none there (Ctx::presses_to)
 /// stops the test; false for a test that says one wrong on purpose, to find it (Tester::presses_unheld).
 /// `window_corner`: how round the system draws the window's corners (@hostapi.window_corner: a Mac's 16, Windows 11's
@@ -410,7 +412,7 @@ fn leaked_state() -> Array[String] {
 /// `theme`: the theme the window's tree's nodes are drawn in (set_view_app's), told before the first of them is made.
 /// `loc`: where it is made, said where a check of its frames fails (frame_watch.pion, words_over.pion).
 
-pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, tree? : (view::View) -> Unit, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, loc~ : String = "") -> Tester {
+pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, corners_known? : Array[String], presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, tree? : (view::View) -> Unit, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, loc~ : String = "") -> Tester {
   let w = w.unwrap_or(390.0)
   let h = h.unwrap_or(844.0)
   let dark = dark.unwrap_or(false)
@@ -448,7 +450,7 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
     }
     Option::None => (Option::None, fn(root) { old(root, view, loc="tester.pion:437:31").grow(.Is(1.0)) |> ignore })
   }
-  tester_make(around, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, words_beside_held=false, loc=loc)
+  tester_make(around, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, corners_known?=corners_known, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, words_beside_held=false, loc=loc)
 }
 
 ///|
@@ -457,7 +459,7 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
 /// `words_beside_held` (true by default): every frame it draws is held to no node laid out by its words holding a
 /// node beside them in its flow (Tester::words_beside_faults), the test stopped saying which and how to mend it.
 
-pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, words_beside_held? : Bool, loc~ : String = "") -> Tester {
+pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, corners_known? : Array[String], presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, words_beside_held? : Bool, loc~ : String = "") -> Tester {
   let w = w.unwrap_or(390.0)
   let h = h.unwrap_or(844.0)
   let dark = dark.unwrap_or(false)
@@ -496,13 +498,13 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
   } else {
     tree
   }
-  tester_make(Option::None, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=fanout_limit, unseen_press_held=unseen_press_held, untracked_read_held=untracked_read_held, unnamed_press_held=unnamed_press_held, scroll_each_limit=scroll_each_limit, effect_in_view_held=effect_in_view_held, keep_glyph_atlas?=keep_glyph_atlas, words_beside_held=words_beside_held, loc=loc)
+  tester_make(Option::None, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, corners_known?=corners_known, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=fanout_limit, unseen_press_held=unseen_press_held, untracked_read_held=untracked_read_held, unnamed_press_held=unnamed_press_held, scroll_each_limit=scroll_each_limit, effect_in_view_held=effect_in_view_held, keep_glyph_atlas?=keep_glyph_atlas, words_beside_held=words_beside_held, loc=loc)
 }
 
 ///|
 /// The Tester of Tester::new and Tester::tree: the window's tree `tree`, the old frame `around` it where there is one
 /// (set_view_app's), drawn in `theme`.
-fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, words_beside_held~ : Bool, loc~ : String = "") -> Tester {
+fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, corners_known? : Array[String], presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, words_beside_held~ : Bool, loc~ : String = "") -> Tester {
   host_settings_given.v = ""
   fake_dues.clear()
   frames_by_clock_on.v = false
@@ -816,7 +818,10 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     f.shot_drawn.push(shot_drawn_of(s.inst, s.ninst, x, y))
   })
   corners_hold.v = corners_held
-  corners_known_now.v = []
+  corners_known_now.v = match corners_known {
+    Some(known) => collections::arr_map(known, corner_fault_unplaced)
+    None => []
+  }
   presses_hold.v = presses_held
   // (each frame of the looks by the clock alone drawn whole after it as well, and the two compared: frame_watch.pion)
   looks_check.v = true
@@ -4537,7 +4542,11 @@ fn Tester::report_corners(self : Tester, raw_faults : Array[String]) -> Unit {
   }
   let said = "the corner rule broken on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v} (the theme's ladder \{list_text(c.corner_ladder)}; the rule: ui's src/ui/corners.pion):\n" +
   faults.join("\n")
-  halt::saying(said, loc="tester.pion:4450:3")
+  // (taken by a test that catches the halts (tester_capture_halts) where one does: so a test can see it stop)
+  match tester_halt_intercept.v {
+    Some(f) => f(said)
+    Option::None => halt::saying(said, loc="tester.pion:4450:3")
+  }
 }
 
 ///|
@@ -4551,7 +4560,9 @@ fn Tester::report_corners(self : Tester, raw_faults : Array[String]) -> Unit {
 /// Tester::hold_corners passes over each fault that is one of them where it stands (corner_fault_unplaced: what it
 /// names by its words and size, its container the same, the rule's same words; where they stand on the window, and
 /// which of the frame's nodes they are, not compared: the same part as a list scrolls). Any other fails as ever:
-/// another part, another size, the rule's other words. Said once, after the Tester is made, for the rest of it.
+/// another part, another size, the rule's other words. Those its first frame draws are said as the Tester is made
+/// (Tester::new's `corners_known`); those that come later, by this, which puts `known` in place of what was said before
+/// (not beside it): said on the way, it says again those said as the Tester was made that are still to be passed over.
 pub fn Tester::corners_known(self : Tester, known : Array[String]) -> Unit {
   ignore(self)
   corners_known_now.v = collections::arr_map(known, corner_fault_unplaced)
