@@ -1705,7 +1705,7 @@ LOC = re.compile(r"^[^:\s]+:\d+$")
 
 # Verify real CLI subprocess entrypoint across all modes (topics, topic, symbol, search, miss exit 1),
 # then run the full assertion matrix in-process with a read-only symbol-scan cache to avoid spawning
-# 36 cold Python interpreters that each rescan all 58 packages on disk.
+# 36 cold Python interpreters that each rescan all 57 packages on disk.
 _SUBPROC_CASES = {
     (),
     ("desktop",),
