@@ -1335,6 +1335,7 @@ static void win_quit_arm_failsafe(uint32_t code) {
 }
 
 static void win_quit_hide_windows(void) {
+  win_unhook_fg_event_hook();
   for (int k = 0; k < MB_WINS; k++) {
     HWND h = win_slots[k].h;
     if (h && IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
@@ -2106,6 +2107,11 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       if (wp) win_pointer_kinds_reread();
       return 0;
     case WM_ACTIVATE:
+      if (LOWORD(wp) == WA_INACTIVE && lp == 0 && hwnd && (GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) == 0) {
+        win_sync_resign_levels_inactive();
+      }
+      post_app(WM_MB_STATE, 0, 0);
+      return 0;
     case WM_SHOWWINDOW:
     case WM_SIZE:
       // (told after the window has it: what IsWindowVisible, IsIconic and the foreground say then)
