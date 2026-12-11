@@ -3149,3 +3149,7 @@ let timers_trace_at : signals::Ref[Double] = signals::ref_new(0.0)
 
 // Monotonic sequence incremented on every Tester reference rebuild pass (`tester_looks.pion`)
 let looks_ref_seq : signals::Ref[Int] = signals::ref_new(0)
+
+// Shared read-only empty arrays for zero-alloc atomic-span fast paths
+let empty_spans : Array[AtomicSpan] = []
+let empty_edit_ops : Array[(Int, Int, String)] = []

@@ -831,3 +831,115 @@ test "field_atomic_spans 23: Android setComposingRegion rejecting span overlap c
   debug_assert(t.ime().1 == "@A ni", "host IME synced to committed @A ni")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 24: fallback anchored diff backs off UTF-16 surrogate pair boundaries without panicking" {
+  let fld = Field::new()
+  // "😀A" is 3 UTF-16 code units: 😀 (2) + A (1).
+  fld.set("😀A", caret=3, spans=[AtomicSpan::new(0, 3, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Replace 😀 with 😃 (shares high surrogate 0xD83D) via fallback snapshot path (no explicit edit op).
+  t.ime_state("😃A", 2, 2)
+  debug_assert(fld.spans().is_empty(), "touching atomic span expanded and removed it without panic")
+  debug_assert(fld.text() == "😃", "expanded deletion replaced whole span with 😃, got \{fld.text()}")
+
+  // Also verify replacing an emoji outside a span preserves the span without splitting surrogates.
+  fld.set("😀 @A", caret=2, spans=[AtomicSpan::new(3, 5, 2)])
+  t.frame(ms=16.0)
+  t.ime_state("😃 @A", 2, 2)
+  debug_assert(fld.text() == "😃 @A", "outside-span emoji replaced cleanly, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(3, 5, 2)], "untouched span preserved across surrogate diff")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 25: max_length trims newly committed composing text on finishComposingText + commitText batch" {
+  let fld = Field::new()
+  fld.set("@A", caret=2, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=4, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Compose "hello" after "@A" (not yet committed, so composing text is allowed during preedit).
+  t.ime_state_op("@Ahello", 7, 7, 2, 2, "hello", ca=2, cb=7)
+  debug_assert(fld.composing(), "composing active")
+
+  // Host finishes composing and commits "!" in one batch; only "!" is in EditTracker ops.
+  t.ime_state_op("@Ahello!", 8, 8, 7, 7, "!")
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(fld.text() == "@Ahe", "newly committed composing text trimmed to max_length=4, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A preserved")
+  debug_assert(fld.selection() == (4, 4), "caret clamped to 4")
+  debug_assert(t.ime().1 == "@Ahe", "host IME resynced to trimmed text")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 26: Shift+Down and Shift+Up expand selection across atomic span on target line" {
+  let fld = Field::new()
+  // Line 0: "hello world" (0..11), '\n' at 11
+  // Line 1: "@John Doe ok" (12..24), span [12, 21) ("@John Doe")
+  // Line 2: "tail line ok" (25..37)
+  fld.set("hello world\n@John Doe ok\ntail line ok", caret=2, spans=[AtomicSpan::new(12, 21, 1)])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=5, label="Msg")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Shift+Down from col 2 on line 0 lands inside [12, 21) on line 1 -> must expand forward to 21.
+  t.key(key_down, mods=mod_shift)
+  let (d_a, d_b) = fld.selection()
+  debug_assert(d_a == 2 && d_b == 21, "Shift+Down expanded across whole span to (2, 21), got (\{d_a}, \{d_b})")
+
+  // Shift+Up from col 2 on line 2 (caret=27) lands inside [12, 21) on line 1 -> must expand backward to 12.
+  fld.set("hello world\n@John Doe ok\ntail line ok", caret=27, spans=[AtomicSpan::new(12, 21, 1)])
+  t.frame(ms=16.0)
+  t.key(key_up, mods=mod_shift)
+  let (u_a, u_b) = fld.selection()
+  debug_assert(u_a == 27 && u_b == 12, "Shift+Up expanded across whole span to (27, 12), got (\{u_a}, \{u_b})")
+
+  // Plain Down (no Shift) from col 2 on line 0 snaps to nearest edge (12).
+  fld.set("hello world\n@John Doe ok\ntail line ok", caret=2, spans=[AtomicSpan::new(12, 21, 1)])
+  t.frame(ms=16.0)
+  t.key(key_down)
+  let (p_a, p_b) = fld.selection()
+  debug_assert(p_a == 12 && p_b == 12, "plain Down snapped to nearest span boundary 12, got (\{p_a}, \{p_b})")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 27: Field::set_spans releases active IME composition cleanly" {
+  let fld = Field::new()
+  fld.set("hi @Alice ok", caret=6)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="Msg")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  t.compose("ni")
+  debug_assert(fld.composing(), "composing active before set_spans")
+
+  fld.set_spans([AtomicSpan::new(3, 9, 1)])
+  debug_assert(!fld.composing(), "set_spans released active IME composition")
+  debug_assert(fld.text() == "hi @Alice ok", "committed text intact")
+  debug_assert(fld.composed_said() == "hi @Alice ok", "composed_said matches committed text without stale marked")
+  debug_assert(fld.spans() == [AtomicSpan::new(3, 9, 1)], "new span attached")
+  let (sa, sb) = fld.selection()
+  debug_assert(sa == sb && (sa == 3 || sa == 9), "caret snapped outside span, got (\{sa}, \{sb})")
+  t.dispose()
+}
