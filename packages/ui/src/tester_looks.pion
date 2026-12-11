@@ -262,10 +262,20 @@ fn looks_node_moved(c : Ctx, then : Array[(Double, Double, Double, Double, Strin
 // moved to 00_init_order.pion: looks_made_at
 
 ///|
+let looks_fail_catch : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
+
+///|
 fn looks_fail(s : String) -> Unit {
   let said = "a frame not built whole (frame_watch.pion), the Tester made at \{looks_made_at.v}: " +
   s +
-  " (built whole last at \{looks_base.built_at.to_int()} ms\{if wall_read.v { "; the time of day read as it was built" } else { "" }}; what is said to move: \{g().moving_now().join("; ")})"
+  " (built whole last at \{looks_base.built_at.to_int()} ms\{if wall_read.v { "; the time of day read as it was built" } else { "" }}; what is said to move: \{g().motions_left().join("; ")})"
+  match looks_fail_catch.v {
+    Some(arr) => {
+      arr.push(said)
+      return
+    }
+    Option::None => ()
+  }
   if looks_unjudged.v {
     return
   }
