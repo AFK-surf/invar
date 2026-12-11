@@ -1,0 +1,68 @@
+// A scripted run's wake after each frame (drive_frame), read as a host that draws only the frames it is asked for reads
+// it: a line that acted asks the next frame at once whatever it changed; a line begun that waits asks none before its
+// moment.
+
+///|
+fn drive_wake_tester() -> Tester {
+  Tester::new(fn(c) {
+    let _ = c.text("ready")
+  })
+}
+
+///|
+/// The wake the frame just drawn left, against the tester's clock: (wake, now).
+fn drive_wake_now(t : Tester) -> (Double, Double) {
+  (g().wake_at, t.time())
+}
+
+///|
+test "drive wake: a wheel that moves nothing asks the next frame at once" {
+  let t = drive_wake_tester()
+  t.fake.logs.clear()
+  drive_start("until ready\nwheelat 40 ready\nuntil ready\nexit", "")
+  t.frame()
+  // (the first frame: `until ready` met, `wheelat` acted on a word with nothing to scroll)
+  let (wake, now) = drive_wake_now(t)
+  if driver.v is None {
+    panic("the run ended in its first frame")
+  }
+  if !(wake >= 0.0 && wake <= now + 0.001) {
+    panic("after a wheel that moved nothing, the next frame is asked at \{wake} (now \{now}), not at once")
+  }
+  drive_end(0)
+}
+
+///|
+test "drive wake: a wait begun after a line met is woken at its end, not at once" {
+  let t = drive_wake_tester()
+  t.fake.logs.clear()
+  drive_start("until ready\nwait 350\nexit", "")
+  t.frame()
+  let (wake, now) = drive_wake_now(t)
+  if driver.v is None {
+    panic("the run ended in its first frame")
+  }
+  if !(wake >= now + 349.0 && wake <= now + 351.0) {
+    panic("a `wait 350` begun now is woken at \{wake} (now \{now}), not 350 ms on")
+  }
+  drive_end(0)
+}
+
+///|
+test "drive wake: a last line that changes nothing asks the frame that ends the run" {
+  let t = drive_wake_tester()
+  t.fake.logs.clear()
+  drive_start("until ready\nwheelat 40 ready", "")
+  t.frame()
+  let (wake, now) = drive_wake_now(t)
+  if driver.v is None {
+    panic("the run ended before its last line was looked at again")
+  }
+  if !(wake >= 0.0 && wake <= now + 0.001) {
+    panic("after the last line acted, the frame that ends the run is asked at \{wake} (now \{now}), not at once")
+  }
+  t.frame()
+  if driver.v is Some(_) || !t.fake.logs.contains("DRIVE PASS") {
+    panic("the run did not end on the frame asked: " + t.fake.logs.join(" | "))
+  }
+}

@@ -229,7 +229,8 @@ static double held_refresh_hz(void) {
   GdkMonitor *m = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
   int mhz = m ? gdk_monitor_get_refresh_rate(m) : 0;
   if (m) g_object_unref(m);
-  return mhz > 0 ? mhz / 1000.0 : 60.0;
+  // (a rate under 10 a second, as a virtual display may say, taken for none)
+  return mhz >= 10000 ? mhz / 1000.0 : 60.0;
 }
 static void held_tick(void) {
   if (!window_held || window_shown || held_source) return;
