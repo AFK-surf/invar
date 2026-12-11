@@ -1492,6 +1492,18 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       }
       if self.max_length > 0 && utf16::len(committed) > self.max_length {
         let (capped, new_end, cap_end, _) = cap_text_state(self.text, committed, self.max_length)
+        let del_len = new_end - cap_end
+        let shifted : Array[AtomicSpan] = []
+        for sp in live_spans {
+          if sp.end <= cap_end {
+            shifted.push(sp)
+          } else if sp.start >= new_end {
+            shifted.push(AtomicSpan::{ start: sp.start - del_len, end: sp.end - del_len, id: sp.id })
+          } else {
+            removed.push(sp)
+          }
+        }
+        live_spans = shifted
         committed = capped
         sel_a = if sel_a >= new_end { cap_end + (sel_a - new_end) } else { imin(sel_a, cap_end) }
         sel_b = if sel_b >= new_end { cap_end + (sel_b - new_end) } else { imin(sel_b, cap_end) }
@@ -3373,7 +3385,7 @@ pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : 
     for s in cur_norm {
       shifted.push(AtomicSpan::{
         start: if s.start >= mark_at { s.start + restored_len } else { s.start },
-        end: if s.end >= mark_at { s.end + restored_len } else { s.end },
+        end: if s.end > mark_at { s.end + restored_len } else { s.end },
         id: s.id,
       })
     }
