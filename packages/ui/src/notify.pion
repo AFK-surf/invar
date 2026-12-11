@@ -145,7 +145,7 @@ pub fn notice_permission_state() -> (Bool, String) {
 
 ///|
 /// What the system lets the app show (@hostapi.notice_permission): "granted", "denied", "ask", "default" (a browser's:
-/// never answered, its prompt shown whenever asked), "unknown". A Tester's host lets it unless the test says otherwise
+/// never answered, its prompt shown whenever asked), "unknown", "unsupported" (no way to post here). A Tester's host lets it unless the test says otherwise
 /// (Tester::set_notice_permission).
 pub fn notice_permission() -> String {
   notice_permission_state().1
@@ -202,7 +202,8 @@ fn platform_badge(platform : Int) -> Bool {
 
 ///|
 /// What the system lets the app show from the next frame on: "granted", "denied", "ask" (not asked yet, as Android's),
-/// "default" (never answered, as a browser's: refused when asked, it stays so), "unknown".
+/// "default" (never answered, as a browser's: refused when asked, it stays so), "unknown", "unsupported" (a host with
+/// no way to post: nothing to ask either).
 pub fn Tester::set_notice_permission(self : Tester, state : String) -> Unit {
   self.fake.notice_perm = state
   self.fake.wants = true

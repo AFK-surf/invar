@@ -3824,11 +3824,13 @@ fn FakeHost::nt_state(self : FakeHost, what : Int) -> Int {
       "ask" => 3
       "default" => 4
       "pending" => 5
+      "unsupported" => 6
       _ => 0
     }
     1 => {
-      if self.notice_perm == "granted" || self.notice_perm == "unknown" || self.notice_perm == "pending" {
-        return 0
+      match self.notice_perm {
+        "granted" | "unknown" | "pending" | "unsupported" => return 0
+        _ => ()
       }
       self.notice_asks += 1
       self.notice_due = match self.notice_reply {

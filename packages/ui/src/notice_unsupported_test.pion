@@ -1,0 +1,22 @@
+// A host with no way to post a notification is told apart from one that cannot tell what it allows: "unsupported"
+// (6 from the host) is not "unknown" (0), and there is nothing to ask on it.
+
+test "notice permission: a host with no way to post says unsupported, apart from unknown, and asks nothing" {
+  let t = Tester::new(fn(_) { })
+  t.set_notice_reply(Some(true))
+  t.set_notice_permission("unsupported")
+  t.draw()
+  let (pending, value) = notice_permission_state()
+  if pending || value != "unsupported" {
+    panic("no way to post: expected (false, unsupported), got " + value)
+  }
+  if notice_ask() || t.notice_asks() != 0 {
+    panic("no way to post: nothing is asked")
+  }
+  t.set_notice_permission("unknown")
+  t.draw()
+  let (pending, value) = notice_permission_state()
+  if pending || value != "unknown" {
+    panic("cannot tell: expected (false, unknown), got " + value)
+  }
+}

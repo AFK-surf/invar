@@ -40,6 +40,7 @@ pub fn notice_permission_state() -> (Bool, String) {
     3 => (false, "ask")
     4 => (false, "default")
     5 => (true, "unknown")
+    6 => (false, "unsupported")
     _ => (false, "unknown")
   }
 }
@@ -48,7 +49,8 @@ pub fn notice_permission_state() -> (Bool, String) {
 /// What the system lets the app show: "granted", "denied", "ask" (not shown, and the system may never have been asked:
 /// Android 13 on, where the app knows whether it asked), "default" (not shown, never answered, and asking shows the
 /// system's prompt whenever it is asked, a prompt put away leaving it so: a browser's), or "unknown" (this host cannot
-/// tell).
+/// tell), or "unsupported" (this host has no way to post one: a Windows program with no app id, a macOS executable
+/// with no bundle, a Linux program that is no GApplication; what a notification shown there does is nothing).
 pub fn notice_permission() -> String {
   notice_permission_state().1
 }
