@@ -550,7 +550,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
       view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab())
     })
-  }, time=fn() { h_event_time() }, sources=hostapi::keeps_sources(), takes_changes=true)
+  }, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
   made.v = Some(t)
   t
 }

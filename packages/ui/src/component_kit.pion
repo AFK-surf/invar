@@ -74,6 +74,11 @@ pub fn TaskEpoch::begin(self : TaskEpoch, done : (Bool) -> Unit) -> PendingTask 
 /// Schedule `f` to run `ms` milliseconds after `v`'s current tree cause moment (`v.cause_at() + max(ms, 0)`).
 /// Returns a cancel closure; automatically cancelled if `v` unmounts before firing.
 /// Always uses the tree's host-aligned clock rather than a zero-based offset.
+/// On a host's clock (a window's tree a host runs; a test's time takes every run), asked again from its own `f` (a timer
+/// every `ms`) while the frames come over 100 ms late (a stall), it runs once a frame, not in a burst: a run already behind the frame's moment as it is asked waits for the next frame and runs as
+/// of that one, the runs in between not made up, as `setInterval` behind (View::at_moment). Quicker than the frames, or
+/// a frame or two late, every run is taken as before. Count by `v.cause_at()`, not by runs;
+/// what must take every step is `View::steps`.
 pub fn after(
   v : view::View,
   ms : Double,

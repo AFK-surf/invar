@@ -461,6 +461,7 @@ pub fn capture_subtree_snapshot(
         })
       },
       time=fn() { h_event_time() },
+      host_clock=host_clock_now,
     )
   })
   let now = view_logic_at.v

@@ -20,7 +20,8 @@ import "utf16"
 //       system's size of words (font_scale; said only when not 1, a line without it: 1), who spaces Chinese and
 //       Japanese words ("spaced": hostapi::words_spaced's 0 ui, 1 the host's shaper; said only when someone does, a
 //       line without it: nobody, a Tester's own): what sets where a line may end on a mark's empty half (text.pion's
-//       trail), so a run's words wrap again where they wrapped
+//       trail), so a run's words wrap again where they wrapped; and whether the run's time is the host's clock
+//       ("clock":1, said only then; a line without it: a test's own time)
 
 ///|
 /// The settings last kept on the tape ("" none yet).
@@ -58,6 +59,9 @@ fn env_at_frame() -> Unit {
   let spaced = spaced_now()
   if spaced != hostapi::words_spaced_none {
     m.set("spaced", codec::Json::number(spaced.to_double()))
+  }
+  if host_clock_now() {
+    m.set("clock", codec::Json::number(1.0))
   }
   let line = "ENV " + codec::Json::object(m).stringify()
   if line != env_kept.v {
@@ -146,6 +150,7 @@ fn replay_env(f : FakeHost, line : String) -> Unit {
   f.h265_here = on("h265", false)
   f.increase_contrast = on("contrast", false)
   f.av1_here = on("av1", false)
+  f.host_clock = on("clock", false)
   f.stream_feeds = on("feed", f.stream_feeds)
   f.stream_layers = on("layer", f.stream_layers)
   f.stream_layers_srgb = match m.get("layer") {
@@ -179,7 +184,7 @@ fn replay_env(f : FakeHost, line : String) -> Unit {
 fn env_before_frames(f : FakeHost, run : String) -> Unit {
   for v in run.split("\n") {
     let line = v
-    if utf16::find(line, "DRAWHASH ") is Some(_) {
+    if drawhash_fields(line) is Some(_) {
       return
     }
     if utf16::find(line, "ENV ") is Some(_) {

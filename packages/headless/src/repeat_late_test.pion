@@ -1,0 +1,81 @@
+// repeat_hold on a host's clock (a window's tree a host runs, view::Tree::new's `host_clock`), where a timer asked by a
+// run over 100 ms late is not made up in a burst (view::Tree::once_at_late): its repeats, asked `every`, are taken all
+// the same, as many as on main however the frames come.
+
+import "signals"
+import "view"
+
+// (a button held from 0 that repeat_hold steps: 200 ms to the first, 50 between)
+// (on a host's clock, as a window's tree a host runs, where a timer over 100 ms late is not made up: repeat_hold's
+// are asked `every`, taken all the same: view::Tree::once_at_late)
+fn rh_tree(n : signals::Ref[Int], shown : signals::Signal[Bool], node : signals::Ref[Option[view::View]], on_step : () -> Unit) -> view::Tree {
+  view::Tree::new(
+    fn(root : view::View) {
+      root.show(fn() -> Bool { shown.get() }, fn(s : view::View) {
+        node.v = Some(s.box(fn(b : view::View) {
+          let _ = b.width(view::Live::Is(Some(30.0))).height(view::Live::Is(Some(30.0))).presses(view::Live::Is(true))
+          let _ = repeat_hold(b, fn() {
+            n.v = n.v + 1
+            on_step()
+          }, delay_ms=200.0, interval_ms=50.0)
+        }))
+      }, at_once=true)
+    },
+    measure=view::words_measure,
+    measure_runs=view::runs_measure,
+    measure_runs_least=view::runs_least_measure,
+    host_clock=fn() { true },
+  )
+}
+
+test "repeat_hold: one advance from 100 to 700 past a let go at 500 takes the 6 repeats held, as every frame would" {
+  let n = signals::ref_new(0)
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t = rh_tree(n, signals::signal(true), node, fn() { })
+  let _ = t.frame(100.0, 100.0, now=0.0)
+  let b = match node.v { Some(x) => x; None => panic("node") }
+  t.hold_press(b.id())
+  let _ = t.frame(100.0, 100.0, now=0.0)
+  let _ = b.at_moment(500.0, fn() { let _ = t.press_held(b.id()) })
+  let _ = t.frame(100.0, 100.0, now=100.0)
+  let _ = t.frame(100.0, 100.0, now=700.0)
+  assert(n.v == 6, "200, 250, ... 450 held: 6, got \{n.v}")
+  t.dispose()
+}
+
+test "repeat_hold: its third step letting its button go, no step after it, however late the frame" {
+  let n = signals::ref_new(0)
+  let shown = signals::signal(true)
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t = rh_tree(n, shown, node, fn() { if n.v == 3 { shown.set(false) } })
+  let _ = t.frame(100.0, 100.0, now=0.0)
+  let b = match node.v { Some(x) => x; None => panic("node") }
+  t.hold_press(b.id())
+  let _ = t.frame(100.0, 100.0, now=0.0)
+  let _ = t.frame(100.0, 100.0, now=100.0)
+  let _ = t.frame(100.0, 100.0, now=700.0)
+  let _ = t.frame(100.0, 100.0, now=716.0)
+  assert(n.v == 3, "3 steps, then gone, got \{n.v}")
+  t.dispose()
+}
+
+test "repeat_hold: held 1 s, as many repeats at 7 frames a second as at 60" {
+  let counts : Array[Int] = []
+  for fps in [7.0, 60.0] {
+    let n = signals::ref_new(0)
+    let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+    let t = rh_tree(n, signals::signal(true), node, fn() { })
+    let _ = t.frame(100.0, 100.0, now=0.0)
+    let b = match node.v { Some(x) => x; None => panic("node") }
+    t.hold_press(b.id())
+    let _ = t.frame(100.0, 100.0, now=0.0)
+    let k = fps.to_int()
+    for i = 1; i <= k; i = i + 1 {
+      let _ = t.frame(100.0, 100.0, now=i.to_double() * 1000.0 / fps)
+    }
+    counts.push(n.v)
+    t.dispose()
+  }
+  // (200, 250, ... 1000: 17)
+  assert(counts[0] == 17 && counts[1] == 17, "7 fps \{counts[0]}, 60 fps \{counts[1]}, both 17")
+}

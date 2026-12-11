@@ -287,6 +287,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // frame's, not the last's, h_event_time)
   view_logic_at.v = h_now()
   frame_running.v = true
+  timers_late_trace()
   frame_moment.v = t
   frame_serial.v += 1
   paint_phase.v = 0
@@ -3951,3 +3952,34 @@ fn probe_reset(t : Double) -> Unit {
 
 ///|
 // moved to 00_init_order.pion: tell_run_gone
+
+///|
+/// Whether the current driver's clock is the host's clock (a real host's, or a Tester with `host_clock(true)`), read
+/// live whenever a tree enters an outermost advance (`view::Tree::new`'s `host_clock`) or records `ENV` on a tape.
+fn host_clock_now() -> Bool {
+  match fake.v {
+    Some(f) => f.host_clock
+    Option::None => !hostapi::own_clock()
+  }
+}
+
+///|
+/// MBUI_FLIGHT_TRACE=1: once a second, as a frame begins, how many timers were moved to their advance's moment in it
+/// (asked late by another's run: view::Tree::once_at_late) and the most one was behind, for a run on a real machine.
+fn timers_late_trace() -> Unit {
+  if timers_trace_on.v < 0 {
+    let e = hostapi::env("MBUI_FLIGHT_TRACE")
+    timers_trace_on.v = if e != "" && e != "0" { 1 } else { 0 }
+    timers_trace_at.v = hostapi::now()
+  }
+  if timers_trace_on.v == 0 {
+    return
+  }
+  let now = hostapi::now()
+  if now - timers_trace_at.v < 1000.0 {
+    return
+  }
+  timers_trace_at.v = now
+  let (n, most) = view::timers_late_take()
+  hostapi::log("TIMERS late=\{n} behind_most_ms=\{most.round()}")
+}

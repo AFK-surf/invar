@@ -172,7 +172,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
         view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab())
       })
-    }, time=fn() { h_event_time() })
+    }, time=fn() { h_event_time() }, host_clock=host_clock_now)
   })
   let st = ShotTree::{ tree: tree, held: collections::opt_unwrap(held.v), w: w }
   c.shots.set(id, Shot::{

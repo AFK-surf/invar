@@ -3116,3 +3116,7 @@ let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::Browse
 // origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
 let frame_stats_hooks : Array[(Int, (FrameStats) -> Unit)] = []
 let frame_stats_next_id : signals::Ref[Int] = signals::ref_new(1)
+
+// MBUI_FLIGHT_TRACE read (-1: not yet) and the last line's moment (app.pion timers_late_trace)
+let timers_trace_on : signals::Ref[Int] = signals::ref_new(-1)
+let timers_trace_at : signals::Ref[Double] = signals::ref_new(0.0)

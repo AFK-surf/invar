@@ -18,6 +18,8 @@ pub struct FakeHost {
   priv mut late : Double
   priv mut late_after : Double
   priv mut late_frame : Int
+  // (its advances' time taken as a host's clock, Tester::host_clock: read live by host_clock_now)
+  priv mut host_clock : Bool
   priv mut wall : Double
   priv mut scale : Double
   priv mut wants : Bool

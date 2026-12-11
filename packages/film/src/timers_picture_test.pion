@@ -1,0 +1,29 @@
+// A picture's run goes by a clock of its own (film's, a Tester's): never late, a timer asking itself again takes every
+// run by the moment the picture is taken (view::Tree::once_at_late, on a host's clock only).
+
+import "signals"
+import "ui"
+import "view"
+
+test "film: a picture at 400 ms takes every run of a 16 ms timer asking itself again" {
+  let n = signals::ref_new(0)
+  let made = "/tmp/invar_film_test_timers_picture.png"
+  let ok = picture(fn(root : view::View) {
+    let _ = root.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
+    let tick : Array[() -> Unit] = []
+    tick.push(fn() {
+      n.v = n.v + 1
+      let _ = ui::after(root, 16.0, tick[0])
+    })
+    let _ = ui::after(root, 16.0, tick[0])
+  }, path=made, w=60.0, h=40.0, at=400.0)
+  if !is_supported() {
+    return
+  }
+  if !ok {
+    panic("film timers: the picture was not taken")
+  }
+  if n.v < 24 {
+    panic("film timers: every run by 400 ms, got \{n.v}")
+  }
+}

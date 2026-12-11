@@ -890,3 +890,13 @@ pub fn Tester::run_past_glides(self : Tester) -> Unit {
     _ => ()
   }
 }
+
+///|
+/// This Tester's time taken as a host's clock, as a host's is: each tree it advances (a window's, a picture's, a
+/// snapshot's) asks `host_clock_now()` as its outermost advance begins, where a timer asked by a run over 100 ms late
+/// is not made up in a burst but done in the next advance (view::Tree::once_at_late). Off as a Tester is made, its time
+/// its own: every run taken, whatever steps it is run by. For a test of that rule itself.
+pub fn Tester::host_clock(self : Tester, on : Bool) -> Unit {
+  self.reads_own()
+  self.fake.host_clock = on
+}
