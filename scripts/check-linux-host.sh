@@ -88,6 +88,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
   && [ -x "$OUT_DIR/linux_launch_test" ] \
   && [ -x "$OUT_DIR/linux_updater_test" ] \
+  && [ -x "$OUT_DIR/update_fade_test" ] \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
@@ -587,6 +588,8 @@ PID_TEXT=$!
       packages/host/tests/linux_updater_test.c -o "$OUT_DIR/linux_updater_test" \
       $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
     $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
+      packages/host/tests/update_fade_test.c -o "$OUT_DIR/update_fade_test" -lm
+    $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
       packages/host/tests/stream_pace_test.c -o "$OUT_DIR/stream_pace_test" -lm
     $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native \
       packages/host/tests/frame_pace_test.c -o "$OUT_DIR/frame_pace_test" -lm
@@ -652,6 +655,7 @@ EOF
   else
     run_t "$OUT_DIR/linux_updater_test"
   fi
+  run_t "$OUT_DIR/update_fade_test"
   run_t "$OUT_DIR/stream_pace_test"
   run_t "$OUT_DIR/frame_pace_test"
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"

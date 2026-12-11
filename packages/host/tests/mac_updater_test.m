@@ -745,6 +745,22 @@ int main(void) {
       CHECK(![fm fileExistsAtPath:[[dl stringByAppendingPathComponent:name] stringByAppendingString:@".part"]]);
     }
 
+    // 14. Whole-window update fade-in/out gating: only relaunch with STILLFAIL_UPDATER_NONCE fades in,
+    //     and fade-out terminates synchronously when no visible eligible windows exist.
+    {
+      update_fade_in_started = NO;
+      update_fade_out_started = NO;
+      unsetenv("STILLFAIL_UPDATER_NONCE");
+      CHECK(!update_should_fade_in_window(nil, nil));
+      setenv("STILLFAIL_UPDATER_NONCE", "mac-fade-nonce", 1);
+      CHECK(!update_should_fade_in_window(nil, nil));
+      int term_before = updater_terminate_calls;
+      update_fade_out_and_terminate();
+      CHECK(updater_terminate_calls == term_before + 1);
+      CHECK(!update_fade_out_started);
+      unsetenv("STILLFAIL_UPDATER_NONCE");
+    }
+
     fake_app_ver = 0;
     [fm removeItemAtPath:tmpRoot error:NULL];
   }

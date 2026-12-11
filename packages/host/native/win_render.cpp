@@ -314,6 +314,7 @@ struct RenderWin {
   ID3D11RenderTargetView *rtv;
   IDCompositionTarget *dtarget;
   IDCompositionVisual *droot, *dunder, *dcanvas;
+  IDCompositionEffectGroup *dfade;
   int external_tex;
   int ext_publish_pending;
   MbWinSharedTexRing ext_ring;
@@ -4234,8 +4235,13 @@ void mb_render_forget(int wid) {
   if (dtarget) dtarget->SetRoot(NULL);
   if (dcanvas) dcanvas->SetContent(NULL);
   if (droot) {
+    droot->SetEffect(NULL);
     droot->RemoveAllVisuals();
     droot->Release();
+  }
+  if (rw->dfade) {
+    rw->dfade->Release();
+    rw->dfade = NULL;
   }
   if (dunder) {
     dunder->RemoveAllVisuals();
@@ -8931,6 +8937,28 @@ int mb_render_composed(int wid) {
   return (dcomp && render_win_composed(&render_wins[wid])) ? 1 : 0;
 }
 
+int mb_render_set_window_opacity(int wid, float opacity) {
+  if (wid < 0 || wid >= MB_WINS || !dcomp) return 0;
+  RenderWin *w = &render_wins[wid];
+  if (!w->droot) return 0;
+  if (!(opacity > 0.0f)) opacity = 0.0f;
+  if (opacity > 1.0f) opacity = 1.0f;
+  if (opacity >= 0.999f) {
+    w->droot->SetEffect(NULL);
+    if (w->dfade) {
+      w->dfade->Release();
+      w->dfade = NULL;
+    }
+    dcomp->Commit();
+    return 1;
+  }
+  if (!w->dfade && FAILED(dcomp->CreateEffectGroup(&w->dfade))) return 0;
+  if (FAILED(w->dfade->SetOpacity(opacity))) return 0;
+  if (FAILED(w->droot->SetEffect(w->dfade))) return 0;
+  dcomp->Commit();
+  return 1;
+}
+
 // Records whether the active RenderWin visibly presented (not occluded/failed).
 static int win_record_present_stats(HRESULT hr) {
   int visible_ok = SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED;
@@ -10126,7 +10154,8 @@ static void win_device_teardown(void) {
     if (rtv) { rtv->Release(); rtv = NULL; }
     if (dtarget) dtarget->SetRoot(NULL);
     if (dcanvas) dcanvas->SetContent(NULL);
-    if (droot) { droot->RemoveAllVisuals(); droot->Release(); droot = NULL; }
+    if (droot) { droot->SetEffect(NULL); droot->RemoveAllVisuals(); droot->Release(); droot = NULL; }
+    if (rw->dfade) { rw->dfade->Release(); rw->dfade = NULL; }
     if (dunder) { dunder->RemoveAllVisuals(); dunder->Release(); dunder = NULL; }
     if (dcanvas) { dcanvas->Release(); dcanvas = NULL; }
     if (chain) { chain->Release(); chain = NULL; }

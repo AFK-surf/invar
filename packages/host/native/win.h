@@ -138,6 +138,9 @@ void mb_render_display_changed(void);
 void mb_render_set_clear(int wid, int on);
 // 1 when window `wid` presents via DirectComposition (swap chain above GDI redirection surface), 0 on HWND swap-chain fallback
 int mb_render_composed(int wid);
+// Sets DirectComposition root visual opacity in [0.0, 1.0] for window `wid` (1 on success, 0 if not composed).
+// At >= 0.999, clears the effect group so steady-state rendering carries zero effect overhead.
+int mb_render_set_window_opacity(int wid, float opacity);
 // whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
 int mb_render_pictures_missing(void);
 void mb_render_finish(void);
