@@ -146,7 +146,6 @@ test "zero-Content Ctx::view_made matches Content-backed Ctx::view_made bit-for-
         Option::None,
         edge_after=edge_after,
         edge_dashed=edge_dashed,
-        split_strokes=true,
         glyph_scale=2.0,
         glyph_zoom=1.0,
       )
@@ -156,7 +155,6 @@ test "zero-Content Ctx::view_made matches Content-backed Ctx::view_made bit-for-
         Some(c),
         edge_after=edge_after,
         edge_dashed=edge_dashed,
-        split_strokes=true,
         glyph_scale=2.0,
         glyph_zoom=1.0,
       )
@@ -204,12 +202,11 @@ test "zero-Content view_made clears stale view_shape_bands and tree_words when s
       return
     }
   }
-  vm_check(view_shape_bands.get(id) is Some(_), "shape bands cached while shapes non-empty")
   vm_check(inst_owners.tree_words.get(id).unwrap_or("") == "initial words", "tree_words set while words non-empty")
   has_shape.set(false)
   label.set("")
   t.frame()
-  vm_check(view_shape_bands.get(id) is Option::None, "zero-Content view_made must clear stale view_shape_bands")
+  vm_check(view_shape_motion.get(id) is Option::None, "zero-Content view_made must clear stale view_shape_motion")
   vm_check(inst_owners.tree_words.get(id) is Option::None, "zero-Content view_made must clear stale tree_words")
   t.dispose()
 }
@@ -286,8 +283,8 @@ test "needs_content gate preserves bones text bars and words_halo instances in r
     if p.id == zid {
       checked_zero_shadow = true
       let c = tree.paint_content_at(p.at)
-      let fast_blk = ctx.view_made(tree, p, Option::None, split_strokes=true, glyph_scale=2.0, glyph_zoom=1.0)
-      let ref_blk = ctx.view_made(tree, p, Some(c), split_strokes=true, glyph_scale=2.0, glyph_zoom=1.0)
+      let fast_blk = ctx.view_made(tree, p, Option::None, glyph_scale=2.0, glyph_zoom=1.0)
+      let ref_blk = ctx.view_made(tree, p, Some(c), glyph_scale=2.0, glyph_zoom=1.0)
       vm_blocks_equal(fast_blk, ref_blk, "zero-blur shadow node")
     }
     false

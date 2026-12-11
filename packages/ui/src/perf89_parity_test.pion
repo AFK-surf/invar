@@ -200,7 +200,6 @@ test "perf89: lazy Riding sentinels remain unmutated and ride_push_kept ignores 
     id: view::NodeId::{ at: 1, gen: 1 },
     rev: 0,
     k0: 0,
-    seg0: 0,
     clips0: 0,
     rings0: 0,
     x: 0.0,
