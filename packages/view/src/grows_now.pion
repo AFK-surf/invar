@@ -110,6 +110,7 @@ fn Tree::laid_with_comes_at(self : Tree, target : flex::Node, coming : Array[(In
   }
   self.measuring = true
   self.laids = self.laids + 1
+  self.boxes_snapshot_prev()
   flex::compute(self.nodes[0].flex, width=self.last_w, height=self.last_h, round=false, reuse=true)
   self.layout_marks_invalidate()
   self.measuring = false

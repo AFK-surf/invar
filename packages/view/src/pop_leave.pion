@@ -18,9 +18,6 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   let tree = self.tree
   let quiet = !tree.transition_gate(v.at) || answered.v || tree.answer_holds(v.at)
   if quiet || ms <= 0.0 || !v.was_placed() || signals::untracked(tree.by_host.motion_reduced) {
-    if quiet {
-      tree.answer_mark(v.at)
-    }
     self.leave(v, 0.0)
     return false
   }

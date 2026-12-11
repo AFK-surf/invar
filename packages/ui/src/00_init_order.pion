@@ -2294,6 +2294,8 @@ let frame_end_sets : signals::Ref[Int] = signals::ref_new(-1)
 
 let frame_quiet : signals::Ref[Bool] = signals::ref_new(false)
 
+let boxes_change_track : signals::Ref[Bool] = signals::ref_new(false)
+
 let stop_jerk : Double = 1.5
 
 let tree_scroll_held_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])

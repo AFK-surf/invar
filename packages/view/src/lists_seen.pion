@@ -234,8 +234,9 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
   if self.lists_scrolled.is_empty() {
     return []
   }
-  // (read, not taken: sizes steady judges the same frame after and takes them, Tree::answered_in)
-  let answered = self.answered_in(before, now)
+  // (read, not taken: sizes steady judges the same frame after and takes them)
+  let answered = self.props_answered_seen(before, now)
+  let changed = self.boxes_changed_seen(before, now)
   let ats = collections::ordered_map_keys_iter(self.lists_scrolled).to_array()
   ats.sort()
   let row_ks = collections::ordered_map_keys_iter(self.rows_named).to_array()
@@ -270,11 +271,20 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     // (an answer's step in it, nothing on its way in it: judged within the list, what carries the list whole (a page
     // sliding in) no way in it, Tree::on_way_at's `within`)
     let mut answered_here = false
-    for let mut ai = 0; ai < answered.length(); ai = ai + 1 {
-      let ans = answered[ai]
-      if self.holds_node_at(at, ans.at) && !self.answered_on_way(ans, now, within=at) {
+    // (a box in it changed at once, quietly, nothing on its way there: boxes_changed.pion)
+    for b in changed {
+      if self.holds_node_at(at, b) && !self.on_way_at(b, now, within=at) && !self.way_in_box(b, now) {
         answered_here = true
         break
+      }
+    }
+    if !answered_here {
+      for let mut ai = 0; ai < answered.length(); ai = ai + 1 {
+        let ans = answered[ai]
+        if self.holds_node_at(at, ans) && !self.on_way_at(ans, now, within=at) {
+          answered_here = true
+          break
+        }
       }
     }
     // reuse PerfAux come_set_out_in cache for both the list's own subtree and ancestor siblings

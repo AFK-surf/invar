@@ -1,0 +1,645 @@
+// What changes at once in a box laid out (what it holds made, let go, switched or put by, as each write is told) is
+// judged where it changed: the box and what holds it step with it, no jolt, where the change was quiet (an answer's,
+// or outside a transition where only one moves it); a step the change does not explain (another box's own height, in
+// the same page or under a layer over it) is said as ever.
+
+import "halt"
+import "signals"
+import "view"
+
+///|
+/// A row (no `along_row`) of a box 60 wide, what `put` puts in it, and a box "Last" 60 wide, in a tree where all moves
+/// (not `transitions_only`); a press running `act` as an answer. The left edge of "Last" on the first 3 frames after,
+/// and how many faults were found (each counted, none failing).
+fn mab_row_answer(act : () -> Unit, put : (view::View) -> Unit) -> (Array[Double], Int) {
+  let lefts : Array[Double] = []
+  let t = Tester::tree(transitions_only=false, fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(fn() {
+          view::answering(act)
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(r : view::View) {
+        r.row(true).width(300.0).height(40.0).ground(0xEEEEEEFFL) |> ignore
+        r.box(fn(a : view::View) { a.width(60.0).ground(0x00AA00FFL) |> ignore }) |> ignore
+        put(r)
+        r.box(fn(c : view::View) {
+          c.width(60.0).ground(0xAA0000FFL).says(view::said(view::Role::Group, label="Last")) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  t.click(view::Role::Button, label="Step")
+  for i in 0..<40 {
+    t.frame()
+    if i < 3 {
+      lefts.push(t.get(view::Role::Group, label="Last").rect.0)
+    }
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  t.dispose()
+  (lefts, found)
+}
+
+test "marks at boxes: a pick with leave switched in a row as an answer, where all moves, is no jolt" {
+  let n = signals::signal(1)
+  let (_, found) = mab_row_answer(fn() { n.set(2) }, fn(r) {
+    r.pick(fn() { n.get() }, fn(v, k) {
+      v.width(if k == 1 { 80.0 } else { 20.0 }).ground(0x0000AAFFL) |> ignore
+    }, leave=150.0)
+  })
+  debug_assert(found == 0, "no fault: \{found}")
+}
+
+///|
+/// A column of a box, what `put` puts in it, a box under it, in a tree where all moves; a press running `act` as an
+/// answer. How many faults were found over the 40 frames after (each counted, none failing).
+fn mab_column_answer(act : () -> Unit, put : (view::View) -> Unit) -> Int {
+  let t = Tester::tree(transitions_only=false, fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(fn() {
+          view::answering(act)
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(c : view::View) {
+        c.ground(0xEEEEEEFFL) |> ignore
+        put(c)
+      })
+      |> ignore
+      root.box(fn(s : view::View) { s.height(40.0).ground(0xCC2244FFL) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  t.click(view::Role::Button, label="Step")
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: a show with leave closed as an answer, where all moves, gives its room back with no jolt" {
+  let on = signals::signal(true)
+  let found = mab_column_answer(fn() { on.set(false) }, fn(c) {
+    c.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, leave=200.0)
+  })
+  debug_assert(found == 0, "no fault: \{found}")
+}
+
+test "marks at boxes: an each's row with leave taken out as an answer, where all moves, gives its room back with no jolt" {
+  let items = signals::signal_by([1, 2], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let found = mab_column_answer(fn() { items.set([1]) }, fn(c) {
+    c.each(fn() { items.get() }, fn(k : Int) { k }, fn(v : view::View, _k : signals::Signal[Int]) {
+      v.height(52.5).ground(0x0000AAFFL) |> ignore
+    }, leave=200.0)
+  })
+  debug_assert(found == 0, "no fault: \{found}")
+}
+
+test "marks at boxes: an each_of's row with leave taken out as an answer, where all moves, gives its room back with no jolt" {
+  let items = signals::signal_by([1, 2], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let found = mab_column_answer(fn() { items.set([1]) }, fn(c) {
+    c.each_of(fn() { items.get() }, fn(v : view::View, _k : Int) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, leave=200.0)
+  })
+  debug_assert(found == 0, "no fault: \{found}")
+}
+
+///|
+/// A page of a column holding a box "Tall" (its height `tall`) and a box under it, with `extra` built into the page as
+/// well (`place`: nothing drawn of the column but the box under "Tall", so the jump steps that box's place alone). `act` run outside any event, each write told as it is made: given `jump`, which sets `tall` in a transition
+/// within that column alone (a step there, said as ever), and then what else it changes, outside one (where only one
+/// moves it). How many faults were found over the 40 frames after (each counted, none failing).
+fn mab_page(act : (() -> Unit) -> Unit, extra : (view::View) -> Unit, place? : Bool) -> Int {
+  let place = place.unwrap_or(false)
+  let tall = signals::signal(40.0)
+  let col_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col_v.v = Some(col)
+        if place {
+          // (nothing of the column drawn but the box under the one that jumps: what steps is that box's place alone)
+          col.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+        } else {
+          col.ground(0xEEEEEEFFL) |> ignore
+          col.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }).ground(0x00AA00FFL) |> ignore }) |> ignore
+        }
+        col.box(fn(u : view::View) { u.height(30.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+      })
+      |> ignore
+      extra(root)
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  act(fn() {
+    match col_v.v {
+      Some(c) => view::transition(fn() { tall.set(80.0) }, within=c)
+      None => ()
+    }
+  })
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: rows made at once in a layer over the page forgive no step of the page under it" {
+  // (a layer laid over the page, shown before, rows made in it at once: it takes none of the page's room, what changes
+  // in it moves nothing of the page's, and a box of the page that steps in the same change is said)
+  let on = signals::signal(true)
+  let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let found = mab_page(fn(jump) {
+    jump()
+    items.set([1, 2, 3])
+  }, fn(root) {
+    root.show(fn() { on.get() }, fn(layer) {
+      layer.over(true).width(200.0) |> ignore
+      layer.each(fn() { items.get() }, fn(k : Int) { k }, fn(r : view::View, _k : signals::Signal[Int]) {
+        r.height(30.0).ground(0x0000AAFFL) |> ignore
+      }, at_once=true)
+    }, at_once=true)
+  }, place=true)
+  debug_assert(found > 0, "the page's box jumping said: \{found}")
+}
+
+test "marks at boxes: a change at once in one box forgives no step of another box of the same page" {
+  // (a show at once in a box of its own beside the column whose box jumps: its step explains its box's, not the
+  // column's)
+  let on = signals::signal(false)
+  let found = mab_page(fn(jump) {
+    jump()
+    on.set(true)
+  }, fn(root) {
+    root.box(fn(other : view::View) {
+      other.ground(0xDDDDDDFFL) |> ignore
+      other.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+    })
+    |> ignore
+  })
+  debug_assert(found > 0, "the other box's jump said: \{found}")
+}
+
+test "marks at boxes: a box's own jump in a transition is said where nothing changes at once beside it" {
+  // (the control for the two above: the jump alone)
+  let found = mab_page(fn(jump) { jump() }, fn(_root) { () })
+  debug_assert(found > 0, "the box's jump said: \{found}")
+}
+
+///|
+/// A row (no `along_row`) of a box 60 wide, a show of a box 80 wide going over 200 ms (`leave`), and a box "Last", in a
+/// part that moves only for a cause. `act` (given the Tester, the show's signal and the row) run outside any event, then 40 frames; how many faults were
+/// found (each counted, none failing).
+fn mab_row_leave(act : (Tester, signals::Signal[Bool], view::View) -> Unit) -> Int {
+  let on = signals::signal(true)
+  let row_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(r : view::View) {
+        row_v.v = Some(r)
+        r.row(true).width(300.0).height(40.0).ground(0xEEEEEEFFL) |> ignore
+        r.box(fn(a : view::View) { a.width(60.0).ground(0x00AA00FFL) |> ignore }) |> ignore
+        r.show(fn() { on.get() }, fn(v) { v.width(80.0).ground(0x0000AAFFL) |> ignore }, leave=200.0)
+        r.box(fn(c : view::View) { c.width(60.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  match row_v.v {
+    Some(r) => act(t, on, r)
+    None => ()
+  }
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: a going over a time told quietly gives its room back at its end with no jolt" {
+  // (the control for the three below: told outside a transition, its end the change's)
+  let found = mab_row_leave(fn(_t, on, _r) { on.set(false) })
+  debug_assert(found == 0, "no fault: \{found}")
+}
+
+test "marks at boxes: a going over a time told in a transition, no way along its row, is said at its end" {
+  // (not quiet as it was told: where it gives its room back, nothing closing along the row, the step is said)
+  let found = mab_row_leave(fn(_t, on, r) { view::transition(fn() { on.set(false) }, within=r) })
+  debug_assert(found > 0, "its end said: \{found}")
+}
+
+test "marks at boxes: a going told quietly and shown again halfway is forgotten for the next going" {
+  // (shown again 100 ms into its fading, then let go in a transition: that going is not quiet, its end said)
+  let found = mab_row_leave(fn(t, on, r) {
+    on.set(false)
+    t.run_for(100.0)
+    on.set(true)
+    t.run_for(100.0)
+    view::transition(fn() { on.set(false) }, within=r)
+  })
+  debug_assert(found > 0, "the second going's end said: \{found}")
+}
+
+test "marks at boxes: a page's list scrolled by the wheel, its rows made and let go as they come to show, steps nothing" {
+  // (the rows a scroll puts in and takes out of the list's window change what its column holds: judged as ever, the
+  // wheel's frames by the hand's rule, no fault)
+  let keys : Array[Int] = []
+  for i in 0..<200 {
+    keys.push(i)
+  }
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(w=320.0, h=480.0, fn(root : view::View) {
+    root.scrolls_window(scroll, fn() { keys }, fn(v : view::View, k : Int) {
+      v.height(if k % 3 == 0 { 72.0 } else { 48.0 }).ground(0x00AA00FFL) |> ignore
+    }, est=56.0)
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<10 {
+    t.frame()
+  }
+  for _ in 0..<30 {
+    t.wheel(160.0, 240.0, 90.0)
+    t.frame()
+  }
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length() + rows_steady.found.length()
+  t.dispose()
+  debug_assert(found == 0, "no fault: \{found}")
+}
+
+test "marks at boxes: a change at once inside what scrolls forgives no step outside it" {
+  // (what scrolls is the column of what it holds: a box beside it that jumps in the same change is said)
+  let on = signals::signal(false)
+  let found = mab_page(fn(jump) {
+    jump()
+    on.set(true)
+  }, fn(root) {
+    root.box(fn(sc : view::View) {
+      sc.height(120.0).scrolls(view::Scroll::new(), fn(inner : view::View) {
+        inner.box(fn(r : view::View) { r.height(52.5).ground(0x0000AAFFL) |> ignore }) |> ignore
+        inner.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+      })
+      |> ignore
+    })
+    |> ignore
+  }, place=true)
+  debug_assert(found > 0, "the box beside what scrolls said: \{found}")
+}
+
+test "marks at boxes: a going told quietly forgives no other step in its box in the frame it gives its room back" {
+  // (in a part where all moves, a show closed as an answer fading over 200 ms; at its end, in the same frame, a box of
+  // the same column made taller in a transition: its height step is not the going's, said)
+  let on = signals::signal(true)
+  let tall = signals::signal(40.0)
+  let col_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(transitions_only=false, fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col_v.v = Some(col)
+        col.ground(0xEEEEEEFFL) |> ignore
+        col.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, leave=200.0)
+        col.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }).ground(0x00AA00FFL) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  match col_v.v {
+    Some(c) => {
+      let at = c.cause_at() + 200.0
+      view::answering(fn() { on.set(false) })
+      c.at_moment(at, fn() { view::transition(fn() { tall.set(80.0) }, within=c) }) |> ignore
+    }
+    None => ()
+  }
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  t.dispose()
+  debug_assert(found > 0, "the box made taller at the going's end said: \{found}")
+}
+
+fn mb_hang_found() -> Int {
+  sizes_steady.found.length() + sizes_steady.found_across.length() + rows_steady.found.length()
+}
+
+///|
+/// Page: `col` (no ground by default) holding `x` (no ground, height `tall`) and `u` (ground); `extra` beside `col`.
+/// `act` is given `jump` (tall 40->80 in a transition within `col`: a place step of `u`, said as ever).
+fn mb_groundless_page(act : (() -> Unit) -> Unit, extra : (view::View) -> Unit, flip? : Bool) -> Int {
+  let flip = flip.unwrap_or(false)
+  let tall = signals::signal(40.0)
+  let col_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      if flip {
+        extra(root)
+      }
+      root.box(fn(col : view::View) {
+        col_v.v = Some(col)
+        col.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+        col.box(fn(u : view::View) { u.height(30.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+      })
+      |> ignore
+      if !flip {
+        extra(root)
+      }
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  act(fn() {
+    match col_v.v {
+      Some(c) => view::transition(fn() { tall.set(80.0) }, within=c)
+      None => ()
+    }
+  })
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  found
+}
+
+///|
+/// A column (all moves by default) of a button, `put` in a box, a box under; `act` runs as an answer.
+fn mb_col_answer(act : () -> Unit, put : (view::View) -> Unit, only? : Bool) -> Int {
+  let t = Tester::tree(transitions_only=only.unwrap_or(false), fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Step")).on_press(fn() {
+          view::answering(act)
+        }) |> ignore
+      })
+      |> ignore
+      root.box(fn(c : view::View) {
+        c.ground(0xEEEEEEFFL) |> ignore
+        put(c)
+      })
+      |> ignore
+      root.box(fn(s : view::View) { s.height(40.0).ground(0xCC2244FFL) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  t.click(view::Role::Button, label="Step")
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: control, a place step inside a groundless column is said" {
+  let found = mb_groundless_page(fn(jump) { jump() }, fn(_r) { () })
+  debug_assert(found > 0, "control: \{found}")
+}
+
+test "marks at boxes: a show at once beside a groundless column forgives no place step in it" {
+  let on = signals::signal(false)
+  let found = mb_groundless_page(fn(jump) {
+    jump()
+    on.set(true)
+  }, fn(root) {
+    root.box(fn(other : view::View) {
+      other.ground(0xDDDDDDFFL) |> ignore
+      other.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+    })
+    |> ignore
+  })
+  debug_assert(found > 0, "beside groundless column: \{found}")
+}
+
+test "marks at boxes: a show at once above a groundless column forgives no extra place step inside it" {
+  let on = signals::signal(false)
+  let found = mb_groundless_page(fn(jump) {
+    jump()
+    on.set(true)
+  }, fn(root) {
+    root.box(fn(other : view::View) {
+      other.ground(0xDDDDDDFFL) |> ignore
+      other.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+    })
+    |> ignore
+  }, flip=true)
+  debug_assert(found > 0, "above groundless column: \{found}")
+}
+
+test "marks at boxes: a show at once beside a drawn column of fixed height forgives no place step inside it" {
+  let on = signals::signal(false)
+  let tall = signals::signal(40.0)
+  let col_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col_v.v = Some(col)
+        col.height(200.0).ground(0xEEEEEEFFL) |> ignore
+        col.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+        col.box(fn(u : view::View) { u.height(30.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+      })
+      |> ignore
+      root.box(fn(other : view::View) {
+        other.ground(0xDDDDDDFFL) |> ignore
+        other.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  match col_v.v {
+    Some(c) => view::transition(fn() { tall.set(80.0) }, within=c)
+    None => ()
+  }
+  on.set(true)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  debug_assert(found > 0, "beside fixed-height drawn column: \{found}")
+}
+
+test "marks at boxes: an each, one row fading out (leave) and one made at once by the same answer, no jolt" {
+  let items = signals::signal_by([1, 2], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let found = mb_col_answer(fn() { items.set([1, 3]) }, fn(c) {
+    c.each(fn() { items.get() }, fn(k : Int) { k }, fn(v : view::View, _k : signals::Signal[Int]) {
+      v.height(52.5).ground(0x0000AAFFL) |> ignore
+    }, leave=200.0)
+  })
+  debug_assert(found == 0, "leave + add in same answer: \{found}")
+}
+
+test "marks at boxes: a box laid out nowhere as an answer, no jolt" {
+  let gone = signals::signal(false)
+  let found = mb_col_answer(fn() { gone.set(true) }, fn(c) {
+    c.box(fn(v : view::View) { v.height(52.5).ground(0x0000AAFFL).laid_nowhere(fn() { gone.get() }) |> ignore }) |> ignore
+  })
+  debug_assert(found == 0, "laid_nowhere true as answer: \{found}")
+}
+
+test "marks at boxes: a box laid out nowhere as an answer, in a part that moves only for a cause, no jolt" {
+  let gone = signals::signal(false)
+  let found = mb_col_answer(fn() { gone.set(true) }, fn(c) {
+    c.box(fn(v : view::View) { v.height(52.5).ground(0x0000AAFFL).laid_nowhere(fn() { gone.get() }) |> ignore }) |> ignore
+  }, only=true)
+  debug_assert(found == 0, "laid_nowhere transitions_only: \{found}")
+}
+
+test "marks at boxes: a box laid out somewhere again as an answer, no jolt" {
+  let gone = signals::signal(true)
+  let found = mb_col_answer(fn() { gone.set(false) }, fn(c) {
+    c.box(fn(v : view::View) { v.height(52.5).ground(0x0000AAFFL).laid_nowhere(fn() { gone.get() }) |> ignore }) |> ignore
+  })
+  debug_assert(found == 0, "laid_nowhere false as answer: \{found}")
+}
+
+test "marks at boxes: rows made at once in what scrolls, its bar showing, as an answer, no jolt" {
+  let n = signals::signal(10)
+  let found = mb_col_answer(fn() { n.set(14) }, fn(c) {
+    c.box(fn(sc : view::View) {
+      sc.height(200.0).scroll_box(bar=tree_scroll_bar(), fn(inner : view::View) {
+        inner.each_of(fn() {
+          let a : Array[Int] = []
+          for i in 0..<n.get() {
+            a.push(i)
+          }
+          a
+        }, fn(v : view::View, _k : Int) { v.height(40.0).ground(0x0000AAFFL) |> ignore }, at_once=true)
+      }) |> ignore
+    })
+    |> ignore
+  })
+  debug_assert(found == 0, "rows in scroll_box as answer: \{found}")
+}
+
+test "marks at boxes: ten rows with leave taken out together as an answer give their room back with no jolt" {
+  let items = signals::signal_by([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let found = mb_col_answer(fn() { items.set([0]) }, fn(c) {
+    c.each(fn() { items.get() }, fn(k : Int) { k }, fn(v : view::View, _k : signals::Signal[Int]) {
+      v.height(20.0).ground(0x0000AAFFL) |> ignore
+    }, leave=200.0)
+  })
+  debug_assert(found == 0, "ten rows leave together: \{found}")
+}
+
+test "marks at boxes: rows made at once in a layer over a box forgive no height step of the box holding it" {
+  let on = signals::signal(false)
+  let tall = signals::signal(160.0)
+  let page_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page_v.v = Some(page)
+        page.height(fn() { Some(tall.get()) }).ground(0xEEEEEEFFL) |> ignore
+        page.box(fn(layer : view::View) {
+          layer.over(true) |> ignore
+          layer.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  match page_v.v {
+    Some(p) => view::transition(fn() { tall.set(220.0) }, within=p)
+    None => ()
+  }
+  on.set(true)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  debug_assert(found > 0, "holder of over layer said: \{found}")
+}
+
+test "marks at boxes: a change at once inside what scrolls forgives no height step of the box holding it" {
+  let on = signals::signal(false)
+  let tall = signals::signal(160.0)
+  let page_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page_v.v = Some(page)
+        page.height(fn() { Some(tall.get()) }).ground(0xEEEEEEFFL) |> ignore
+        page.box(fn(sc : view::View) {
+          sc.height(120.0).scrolls(view::Scroll::new(), fn(inner : view::View) {
+            inner.box(fn(r : view::View) { r.height(52.5).ground(0x0000AAFFL) |> ignore }) |> ignore
+            inner.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  match page_v.v {
+    Some(p) => view::transition(fn() { tall.set(220.0) }, within=p)
+    None => ()
+  }
+  on.set(true)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  debug_assert(found > 0, "holder of scroll box said: \{found}")
+}

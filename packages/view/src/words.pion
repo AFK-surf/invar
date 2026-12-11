@@ -1309,7 +1309,21 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
 
 pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .Nowhere, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.display = if on { flex::DisplayNone } else { flex::Flex }
+    let st = self.tree.nodes[self.at].flex.style
+    let d = if on { flex::DisplayNone } else { flex::Flex }
+    // (laid out nowhere or somewhere again, once its holder is laid out: what holds it lays out another set of boxes,
+    // a change of its: boxes_changed.pion)
+    if self.tree.boxes_kept && st.display != d {
+      let h = self.tree.box_holder(self.at)
+      if h >= 0 && self.tree.box_change_kept(h) {
+        if d == flex::Flex {
+          self.tree.box_changed(h, kid=self.at)
+        } else {
+          self.tree.box_changed(h)
+        }
+      }
+    }
+    st.display = d
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }

@@ -5,7 +5,7 @@ import "signals"
 
 // Sizes steady: what draws on the screen (a ground, an edge, words, a picture) neither steps in height nor in its place
 // in its row (a list's, or what scrolls it), or in the window outside one, in one frame, nor goes in one frame at a speed off the frames
-// round it, nor turns back again and again (2026-11-09 the user: chat , 
+// round it, nor turns back again and again (2026-11-09 the user: chat ,
 // ). rows_steady.pion holds where a list's rows stand; this, what is drawn in them and outside lists:
 // a group opened at once, a toast pushed up by the next, a box grown as what it shows comes in.
 //
@@ -19,11 +19,18 @@ import "signals"
 // nor, in a frame the hand did something since the one before (the wheel, a key: rows_steady_hand), what a column of the
 // tree's moves by how far it is scrolled alone other than what it holds (its bar's thumb): a trackpad's wheel or a page
 // key takes the column as far as it says in that frame, its thumb along with it, as what it holds is measured with the
-// scroll taken out; nor while it does not show. Nor, in the frame that shows it, what is in the column of a change
-// done at once and marked so (Tree::answer_mark: an answer's, or one told outside a transition where only a transition
-// moves it, whatever made it at once; answer_marked.pion, transition.pion), but for what is on a way not at its end then
-// (Tree::on_way_at): a step of that is said as ever. Held on every frame a Tester draws, as rows_steady.pion's rule; its
-// known faults a file at a time (`sizes_steady_known`), each bar only falling.
+// scroll taken out; nor while it does not show. Nor, in the frame that shows it, a step a change done at once explains:
+// what a box laid out holds made, let go, put in another order, laid out nowhere or somewhere again, quietly (an
+// answer's, or one told outside a transition where only one moves it: view's boxes_changed.pion, transition.pion),
+// steps that box and those holding it out to its column (up to what scrolls round it, else the page; no further out
+// than one laid over the others, which moves nothing beside it) and what it put in, in sizes and place; what else is
+// in that column steps only in its place, as the box it is under held straight in one of those does, its sizes said
+// as ever. A going over a time (View::leave) told quietly is such a change in the frame it gives its room back alone,
+// as it was told; while it fades a way is going in its column, and a step beside a way is judged by how what moves goes
+// (the rules below), not as one done at once. Nor what a binding an answer wrote sets again (Tree::prop_answered:
+// props_answered.pion). But for what is on a way not at its end then (Tree::on_way_at): a step of that is said as ever.
+// Held on every frame a Tester draws, as rows_steady.pion's rule; its known faults a file at a time
+// (`sizes_steady_known`), each bar only falling.
 //
 // Across as down (the user, 2026-11-17, after under one's own message jumped 39 pt to its end with every test green:
 // ): what draws on the screen steps no more along a row than down a column, so a ground's left edge
@@ -799,14 +806,51 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     }
     puts_now.each(fn(by, at) { sizes_steady.puts.set(by, at) })
     laids_now.each(fn(at, w) { sizes_steady.laids.set(at, w) })
-    // (what an answer changed at once since the frame before (the window's tree's answer_marked.pion): the column it is in
+    // (what a binding an answer wrote set again since the frame before (the window's tree's props_answered.pion): the column it is in
     // (what scrolls round it, else what holds the page) changed with it in this frame, as it must, no jolt of its own,
     // but for what is on a way not at its end then, its own or what carries it: a step of that is in the middle of a way,
     // said as ever (design invariant, 2026-11-14))
+    // (what changed at once in a box laid out, quietly, since the frame before (the window's tree's boxes_changed.pion):
+    // that box, those holding it out to its column, and what each holds straight step with it, as they must, no jolt of
+    // their own; what is under one held straight steps in its place as that one does and no other way, its sizes as
+    // ever; what is on a way not at its end then, its own or what carries it in that column, said as ever)
+    // (made only in a frame a box changed in: none else read them)
+    let step_reach : Option[StepReach] = match tree {
+      Some(tr) => {
+        let changed = tr.boxes_changed_between(sizes_steady.judged, now)
+        if changed.length() > 0 {
+          let reach = tr.boxes_reach(changed, now)
+          let tid = Array::make(k, -1)
+          for i in order {
+            let p = self.nodes[i].parent
+            let id = fids[i]
+            tid[i] = if id.at >= 0 { id.at } else if p >= 0 && p < k { tid[p] } else { -1 }
+          }
+          // (what each node is told by them, and whether it is on a way, asked only of one that stepped, below)
+          Some(
+            StepReach::{
+              tree: tr,
+              reach,
+              tid,
+              ya,
+              sx: sx_at,
+              moves_as: Array::make(k, -2),
+              within: Array::make(k, -1),
+              way_now: Array::make(k, 0),
+              moves_by: collections::ordered_map_new(),
+              ways: collections::ordered_map_new(),
+            },
+          )
+        } else {
+          None
+        }
+      }
+      Option::None => None
+    }
     let answered_in = Array::make(k, -1)
     match tree {
       Some(tr) => {
-        let marked = tr.answered_between(sizes_steady.judged, now)
+        let marked = tr.props_answered_between(sizes_steady.judged, now)
         if marked.length() > 0 {
           let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
           for i in 0..<k {
@@ -817,7 +861,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           }
           let roots : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
           for a in marked {
-            guard of.get(a.at) is Some(i) else { continue }
+            guard of.get(a) is Some(i) else { continue }
             // (up to what scrolls round it, else the outermost but one: the page it is on, never all of the window)
             let mut q = i
             let mut root = -1
@@ -884,13 +928,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           }
         }
       }
-      Option::None => ()
+      _ => ()
     }
     let has_particles = match tree {
       Some(tr) => tr.has_particle_flights()
       Option::None => false
     }
     let px_val = if self.scale > 0.0 { 1.0 / self.scale } else { 0.0 }
+    // (whether a box changed at once this frame: only then is a node's step asked of StepReach, below, one flag a node;
+    // a frame none changed in checks each measure as it did before any was kept)
+    let reach_on = step_reach is Some(_)
     let check_measure = fn(i : Int, ns : SizesSeen, m_kind : Int, m_val : Double, in_row_i : Bool, shows : Bool, holds_now : Bool) -> Unit {
       let slot = measure_slot(m_kind, in_row_i)
       ns.touched = ns.touched | (1 << slot)
@@ -1172,7 +1219,29 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         ns.turned[5] = -1.0e9
         ns.first_unasked[5] = false
       }
-      if boxed {
+      if reach_on {
+        // (under a box held straight in one that changed at once, its place stepped as that box's did: the step is the
+        // change's, said of nothing, the measure seen again from here; first of them seen, the step it took is how far
+        // they all go: reach_moved)
+        let check = fn(m_kind : Int, m_val : Double) {
+          if reach_moved(step_reach, i, ns, m_kind, m_val, in_row_i, now) {
+            sizes_seen_forget(ns, measure_slot(m_kind, in_row_i), shows && holds_now)
+          } else {
+            check_measure(i, ns, m_kind, m_val, in_row_i, shows, holds_now)
+          }
+        }
+        if boxed {
+          check(MEASURE_LEFT, left0 - row_left)
+        } else if words {
+          check(MEASURE_TOP, top0 - row_top)
+          check(MEASURE_LEFT, left0 - row_left)
+        } else {
+          check(MEASURE_HEIGHT, bot0 - top0)
+          check(MEASURE_TOP, top0 - row_top)
+          check(MEASURE_WIDTH, nw)
+          check(MEASURE_LEFT, left0 - row_left)
+        }
+      } else if boxed {
         check_measure(i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
       } else if words {
         check_measure(i, ns, MEASURE_TOP, top0 - row_top, in_row_i, shows, holds_now)
@@ -1319,5 +1388,106 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
       "\{f}; \{found.length()} now, \{bar} known in \{sizes_steady.file}"
       halt::saying(said, loc="sizes_steady.pion:1133:7")
     }
+  }
+}
+
+///|
+/// What the boxes changed at once since the frame before (the window's tree's boxes_changed.pion) tell the nodes of
+/// one frame: made only in a frame a box changed in, read only of a node that stepped.
+struct StepReach {
+  tree : view::Tree
+  reach : view::BoxesReach
+  // (each node's tree node, its own or what it hangs from)
+  tid : Array[Int]
+  ya : Array[Double]
+  sx : Array[Double]
+  // (-2 not asked or told by none; -1 held straight, whole; else the box held straight it steps in its place under)
+  moves_as : Array[Int]
+  // (the column it is judged within)
+  within : Array[Int]
+  // (0 not asked; 1 on no way; 2 on a way, or told by none)
+  way_now : Array[Int]
+  // (the real layout step `(dx, dy)` of each box held straight, cached from BoxesReach::hang_step)
+  moves_by : collections::OrderedMap[Int, Option[(Double, Double)]]
+  ways : collections::OrderedMap[Int, view::WaysAt]
+}
+
+///|
+/// A measure seen again from here, as check_measure leaves one it does not judge this frame: touched, none of it held.
+fn sizes_seen_forget(ns : SizesSeen, slot : Int, held : Bool) -> Unit {
+  ns.touched = ns.touched | (1 << slot)
+  if held {
+    ns.ever = ns.ever | (1 << slot)
+  }
+  ns.seen_len[slot] = 0
+  ns.first_unasked[slot] = false
+}
+
+///|
+/// Whether node `i`'s measure `m_val` of side `m_kind` stepped as a change done at once moved it (StepReach::moved),
+/// from the last of it seen; none seen yet, no step.
+fn reach_moved(r : Option[StepReach], i : Int, ns : SizesSeen, m_kind : Int, m_val : Double, in_row_i : Bool, now : Double) -> Bool {
+  guard r is Some(r) else { return false }
+  let slot = measure_slot(m_kind, in_row_i)
+  let slen = ns.seen_len[slot]
+  slen > 0 && r.moved(i, m_kind, m_val - ns.seen_val[slot * 5 + slen - 1], now)
+}
+
+///|
+/// Whether node `i`'s step `d` of side `m_kind` is the change's: under a box changed at once, no way on it or carrying
+/// it in that column then (Tree::on_way_at's `within`, asked once a node); held straight, any step; under one held
+/// straight, its place stepped as that box's own layout did (BoxesReach::hang_step).
+fn StepReach::moved(self : StepReach, i : Int, m_kind : Int, d : Double, now : Double) -> Bool {
+  let at = self.tid[i]
+  if at < 0 || d.abs() <= 0.0001 {
+    return false
+  }
+  if self.way_now[i] == 0 {
+    match self.reach.of(self.tree, at) {
+      Some((what, within)) => {
+        self.moves_as[i] = what
+        self.within[i] = within
+      }
+      Option::None => self.way_now[i] = 2
+    }
+  }
+  if self.moves_as[i] == -2 {
+    return false
+  }
+  if self.way_now[i] == 0 {
+    let within = self.within[i]
+    let w = match self.ways.get(within) {
+      Some(w) => w
+      Option::None => {
+        let w = self.tree.ways_at(now, within=within)
+        self.ways.set(within, w)
+        w
+      }
+    }
+    self.way_now[i] = if w.on_way(at) { 2 } else { 1 }
+  }
+  if self.way_now[i] == 2 {
+    false
+  } else if self.moves_as[i] < 0 {
+    true
+  } else if m_kind == MEASURE_TOP || m_kind == MEASURE_LEFT {
+    let hang = self.moves_as[i]
+    let step = match self.moves_by.get(hang) {
+      Some(s) => s
+      Option::None => {
+        let s = self.reach.hang_step(self.tree, hang)
+        self.moves_by.set(hang, s)
+        s
+      }
+    }
+    match step {
+      Some((dx, dy)) => {
+        let expected = if m_kind == MEASURE_TOP { dy * self.ya[i] } else { dx * self.sx[i] }
+        (d - expected).abs() < 0.01
+      }
+      Option::None => false
+    }
+  } else {
+    false
   }
 }
