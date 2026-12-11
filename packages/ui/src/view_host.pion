@@ -7468,6 +7468,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           if button != 2 {
             let prev_down = view_pointer_down.v
             view_pointer_down.v = true
+            // (view_pointer is a public API: normally inside host_pointer's outer view_event_said,
+            // but may also be called directly by external callers such as benchmarks)
             tree.event(at, fn() { tree.hold_press(id) })
             // (a field of the tree's that takes it as it goes down (its caret put there, what is picked dragged on from
             // there): its own from here, nothing of the tree's taking it over, as an old view's field's: view_old_moved)
@@ -7704,6 +7706,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       tree_field_let_go(tree_field_pressing(id), x, y, false)
       doc_surface_hook_let_go(id)
       view_held.v = Some(Nowhere)
+      // (view_pointer is a public API: normally inside host_pointer's outer view_event_said,
+      // but may also be called directly by external callers such as benchmarks)
       tree.event(at, fn() { tree.hold_lost_in(0) })
       true
     }
@@ -8236,8 +8240,16 @@ fn view_event(f : () -> Unit, what? : String, input? : Bool) -> Unit {
 
 ///|
 /// One event (view_event's) whose own facts (`said`: what the host says it came by) are so as of its moment, told
-/// before it is taken (Tree::event_said).
-fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : Bool, more? : Bool) -> Unit {
+/// before it is taken (Tree::event_said). When `on` is given, runs on that explicit `(tree, at)` instead of
+/// `(view_app.v, h_event_time())`, sharing the same outer UI event boundary, metering, journal, and perf probe.
+fn view_event_said(
+  said : () -> Unit,
+  f : () -> Unit,
+  what? : String,
+  input? : Bool,
+  more? : Bool,
+  on? : (view::Tree, Double),
+) -> Unit {
   let what = match what { Some(v) => v, None => "event" }
   let input = input.unwrap_or(false)
   let more = more.unwrap_or(false)
@@ -8247,7 +8259,14 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
   let journaled = event_depth.v == 0 && !frame_running.v
   let start = if recording || journaled { work_now() } else { 0.0 }
   let c0 = if journaled { work_thread_cpu() } else { -1.0 }
-  let tree = if recording { view_app.v } else { None }
+  let tree = if recording {
+    match on {
+      Some((t, _)) => Some(t)
+      Option::None => view_app.v
+    }
+  } else {
+    None
+  }
   let before = collections::opt_map(tree, fn(t) { t.work() })
   let alive = collections::opt_map(tree, fn(t) { t.alive() }).unwrap_or(0)
   let memory = if recording { h_mem_mb() } else { -1.0 }
@@ -8255,15 +8274,25 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
   // (an input between frames, the outermost, is a segment of the window tree's meter; one in a frame is the frame's)
   let metered = if event_depth.v == 0 && !frame_running.v { frame_meter_open() } else { None }
   event_depth.v += 1
-  match view_app.v {
-    Some(t) => t.event_said(h_event_time(), said, f, brings=input, more=more)
+  let at = match on {
+    Some((t, explicit_at)) => {
+      t.event_said(explicit_at, said, f, brings=input, more=more)
+      explicit_at
+    }
     Option::None => {
-      said()
-      f()
+      let at = h_event_time()
+      match view_app.v {
+        Some(t) => t.event_said(at, said, f, brings=input, more=more)
+        Option::None => {
+          said()
+          f()
+        }
+      }
+      at
     }
   }
   // (the hand as this event left it, whole, at its moment: hand_turns.pion)
-  turns_said(g(), h_event_time())
+  turns_said(g(), at)
   event_depth.v -= 1
   // A resource whose readers changed between this event's separate signal flushes can be released only once all of
   // the event has run. An event inside a frame leaves its handovers for the frame's end instead.
@@ -8296,6 +8325,13 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
 }
 
 ///|
+/// An event run on an explicit `tree` at an explicit moment `at` (e.g. `agent_act` targeting the window's live tree).
+fn view_event_on(tree : view::Tree, at : Double, f : () -> Unit, what? : String) -> Unit {
+  let what = match what { Some(v) => v, None => "event" }
+  view_event_said(fn() { }, f, what=what, on=(tree, at))
+}
+
+///|
 /// The window no longer in front (app_state_taken): a finger held on a node of the tree's called off at that moment, the
 /// rest of what it does nobody's.
 fn view_hold_lost() -> Unit {
@@ -8310,6 +8346,7 @@ fn view_hold_lost() -> Unit {
         _ => doc_surface_hook_cancel_drag()
       }
       view_held.v = Some(Nowhere)
+      // (view_hold_lost may be called from on_app_state's outer view_event or from drive.pion's end-of-frame path)
       tree.event(view_moment(), fn() { tree.hold_lost_in(0) })
       // (the shape of what the pointer is over now, the hold's no more)
       view_cursor_tell()
@@ -9120,6 +9157,7 @@ fn view_key_given(code : Int, mods : Int) -> Bool {
     if view::Tree::stroke(tree, code, mods, view_moment(), from=focus_node_of(c.focus), facts=facts) {
       return true
     }
+    // (already inside on_key's outer view_event; inner tree.event reuses its moment)
     tree.event(view_moment(), fn() { c.tab((mods & mod_shift_key) != 0) })
     h_frame_owed()
     return true
@@ -10043,6 +10081,7 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
         // (the focus to it, as Tab would give it, at the moment it is asked, where a screen reader may give it then (read
         // out, able to take it; nothing of the old frame's modal over it): else the focus where it was)
         view::Action::Focus if free => {
+          // (already inside Ctx::ask_action's view_event or outer event; inner tree.event reuses its moment)
           tree.event(view_moment(), fn() {
             if tree.focus_asked_takes(nid) {
               g().focus_moved(id, visible=true)
@@ -10053,6 +10092,7 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
         // (words put in a field of its own in place of what it held: as an old view's editor takes them, tree_field.pion)
         // (words put in a field of its own in place of what it held: as an old view's editor takes them, tree_field.pion)
         .SetText(_) if free =>
+        // (already inside Ctx::ask_action's view_event or outer event; inner tree.event reuses its moment)
         tree.event(view_moment(), fn() {
           let ok = (tree.allows_as_its_own(nid) && tree.keys_own(nid)) || (tree.typing_left_under() && tree.keys_own(nid) && g().focus == id)
           if ok {
@@ -11984,6 +12024,7 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
       if at >= tree.brought_at() {
         tree.bring_to(at)
       }
+      // (view_hand_at is a Tree::on_hand internal callback, also reachable via public Tree::at; never re-enter view_event)
       tree.event(at, fn() { view_point_tell(tree) })
     }
     _ => ()

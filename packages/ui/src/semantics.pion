@@ -135,17 +135,22 @@ pub fn Ctx::ask_action(self : Ctx, id : Int, action : view::Action) -> Unit {
   // (where the window is a tree: one event of the tree's at this moment, what was due by then done first; asked inside
   // one already, that one's, nothing done ahead of it: what it is asked of found and judged as things are then)
   match view_app.v {
-    Some(tree) => {
-      // (one of its own, not inside another's: the hand as it left it said at its moment, as each event's is
-      // (view_event_said, hand_turns.pion); inside another's, that one says it as it ends)
-      let alone = tree.moment() is Option::None
-      let at = view_moment()
-      tree.event(at, fn() { self.asked(id, action) })
-      if alone {
-        turns_said(self, at)
-      }
+    Some(tree) =>
+    if event_depth.v == 0 && tree.moment() is Option::None {
+      // (one of its own, not inside another's: routed through view_event so event_depth, turns_said,
+      // frame_afters_run, and event metering match pointer/key inputs)
+      view_event(fn() { self.asked(id, action) }, what="action")
+    } else {
+      // (nested inside an already-open event: reuse its moment and leave turns_said / frame_afters_run to the
+      // outer event)
+      tree.event(view_moment(), fn() { self.asked(id, action) })
     }
-    Option::None => self.asked(id, action)
+    Option::None =>
+    if event_depth.v == 0 {
+      view_event(fn() { self.asked(id, action) }, what="action")
+    } else {
+      self.asked(id, action)
+    }
   }
 }
 

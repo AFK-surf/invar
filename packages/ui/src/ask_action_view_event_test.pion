@@ -1,0 +1,408 @@
+import "view"
+
+test "ask_action after_frame ordering matches tap and key activation" {
+  let count = signals::signal(0)
+  let log : Array[String] = []
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c > 0 {
+      log.push("effect:\{c}")
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Go"))
+      .on_press(fn() {
+        let next = count.get() + 1
+        count.set(next)
+        log.push("press:start:\{next}")
+        after_frame(fn() { log.push("after_frame:\{next}") })
+        log.push("press:end:\{next}")
+      })
+      |> ignore
+    }) |> ignore
+  })
+  t.frame()
+
+  // 1. Pointer tap
+  log.clear()
+  t.tap(60.0, 22.0)
+  debug_assert(
+    log == ["press:start:1", "press:end:1", "effect:1", "after_frame:1"],
+    "tap ordering mismatch: " + log.join(", "),
+  )
+
+  // 2. Keyboard activation (focus via Tab, activate via Enter)
+  t.key(key_tab)
+  log.clear()
+  t.key(key_enter)
+  debug_assert(
+    log == ["press:start:2", "press:end:2", "effect:2", "after_frame:2"],
+    "key ordering mismatch: " + log.join(", "),
+  )
+
+  // 3. Accessibility action (Ctx::ask_action / Activate)
+  log.clear()
+  t.act(view::Role::Button, view::Action::Activate, label="Go")
+  debug_assert(
+    log == ["press:start:3", "press:end:3", "effect:3", "after_frame:3"],
+    "ask_action ordering mismatch: " + log.join(", "),
+  )
+
+  eff()
+  t.dispose()
+}
+
+test "ask_action nested inside open view_event defers turns_said and after_frame to outer event" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Inner"))
+      .on_press(fn() {
+        log.push("inner:start")
+        after_frame(fn() { log.push("inner:after_frame") })
+        log.push("inner:end")
+      })
+      |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  let inner = t.get(view::Role::Button, label="Inner")
+
+  let turns_saw_mid = signals::ref_new(false)
+  let after_ran_mid = signals::ref_new(false)
+  debug_assert(!turns.down, "initial turns.down should be false")
+  view_event(fn() {
+    log.push("outer:start")
+    g().down = true
+    g().ask_action(inner.id, view::Action::Activate)
+    turns_saw_mid.v = turns.down
+    after_ran_mid.v = log.contains("inner:after_frame")
+    after_frame(fn() { log.push("outer:after_frame") })
+    log.push("outer:end")
+  }, what="outer")
+
+  debug_assert(!turns_saw_mid.v, "nested ask_action must not run turns_said before outer event ends")
+  debug_assert(!after_ran_mid.v, "nested ask_action must not run frame_afters_run before outer event ends")
+  debug_assert(turns.down, "outer view_event must run turns_said on exit")
+  debug_assert(
+    log == ["outer:start", "inner:start", "inner:end", "outer:end", "inner:after_frame", "outer:after_frame"],
+    "nested ask_action ordering mismatch: " + log.join(", "),
+  )
+
+  g().down = false
+  t.dispose()
+}
+
+test "ask_action without host event_time preserves entry cause_at for turns_said down_since" {
+  let entry_at = signals::ref_new(-1.0)
+  let t_ref : signals::Ref[Option[Tester]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Slow"))
+      .on_press(fn() {
+        entry_at.v = tree_cause().unwrap_or(-1.0)
+        g().down = true
+        match t_ref.v {
+          Some(tt) => tt.fake.time = tt.fake.time + 25.0
+          Option::None => ()
+        }
+      })
+      |> ignore
+    }) |> ignore
+  })
+  t_ref.v = Some(t)
+  t.frame()
+  let btn = t.get(view::Role::Button, label="Slow")
+
+  t.fake.event_at = -1.0
+  g().ask_action(btn.id, view::Action::Activate)
+
+  debug_assert(entry_at.v > 0.0, "expected active entry cause_at, got \{entry_at.v}")
+  debug_assert(
+    g().down_since() == entry_at.v,
+    "down_since must match entry cause_at (\{entry_at.v}), got \{g().down_since()}",
+  )
+
+  g().down = false
+  t.dispose()
+}
+
+test "go_back calling ask_action inside takes_back defers after_frame past effect and updates turns" {
+  let count = signals::signal(0)
+  let log : Array[String] = []
+  let target_id = signals::ref_new(0)
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c > 0 {
+      log.push("effect:\{c}")
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.takes_back(fn() {
+      log.push("back:start")
+      g().ask_action(target_id.v, view::Action::Activate)
+      log.push("back:end")
+    }) |> ignore
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Target"))
+      .on_press(fn() {
+        let next = count.get() + 1
+        count.set(next)
+        log.push("press:start")
+        g().down = true
+        after_frame(fn() { log.push("after_frame:\{next}") })
+        log.push("press:end")
+      })
+      |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  target_id.v = t.get(view::Role::Button, label="Target").id
+
+  debug_assert(!turns.down, "initial turns.down should be false")
+  let went = go_back()
+  debug_assert(went, "go_back should be handled by takes_back")
+  debug_assert(turns.down, "go_back must flush turns_said on exit")
+  debug_assert(
+    log == ["back:start", "press:start", "press:end", "back:end", "effect:1", "after_frame:1"],
+    "go_back ask_action ordering mismatch: " + log.join(", "),
+  )
+
+  g().down = false
+  eff()
+  t.dispose()
+}
+
+test "agent_act SetValue writer calling ask_action defers after_frame past effect and updates turns" {
+  let count = signals::signal(0)
+  let log : Array[String] = []
+  let target_id = signals::ref_new(0)
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c > 0 {
+      log.push("effect:\{c}")
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Target"))
+      .on_press(fn() {
+        let next = count.get() + 1
+        count.set(next)
+        log.push("press:start")
+        g().down = true
+        after_frame(fn() { log.push("after_frame:\{next}") })
+        log.push("press:end")
+      })
+      |> ignore
+    }) |> ignore
+    root.box(fn(fld) {
+      fld
+      .width(120.0)
+      .height(44.0)
+      .says(view::said(view::Role::TextField, label="Input"))
+      |> ignore
+      agent_value_writer(fld, fn(s : String) {
+        log.push("write:" + s)
+        g().ask_action(target_id.v, view::Action::Activate)
+        log.push("write:end")
+      })
+    }) |> ignore
+  })
+  t.frame()
+  target_id.v = t.get(view::Role::Button, label="Target").id
+
+  debug_assert(!turns.down, "initial turns.down should be false")
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => panic("expected active window tree")
+  }
+  let res = agent_act(tree, AgentStep::{ target: "Input", action: AgentAction::SetValue("hi") })
+  debug_assert(res is Ok(_), "agent_act SetValue should succeed")
+  debug_assert(turns.down, "agent_act SetValue must flush turns_said on exit")
+  debug_assert(
+    log == ["write:hi", "press:start", "press:end", "write:end", "effect:1", "after_frame:1"],
+    "agent_act SetValue ask_action ordering mismatch: " + log.join(", "),
+  )
+
+  g().down = false
+  eff()
+  t.dispose()
+}
+
+test "agent_act Press and Increment defer after_frame past effect" {
+  let count = signals::signal(0)
+  let log : Array[String] = []
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c != 0 {
+      log.push("effect:\{c}")
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Go"))
+      .on_press(fn() {
+        let next = count.get() + 1
+        count.set(next)
+        log.push("press:start")
+        after_frame(fn() { log.push("after_frame:\{next}") })
+        log.push("press:end")
+      })
+      |> ignore
+    }) |> ignore
+    root.box(fn(sl) {
+      sl
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(
+        view::said(
+          view::Role::Slider,
+          label="Volume",
+          actions=[view::Action::Increment, view::Action::Decrement],
+        ),
+      )
+      .on_step(fn(by : Int) {
+        let next = count.get() + by
+        count.set(next)
+        log.push("step:start")
+        after_frame(fn() { log.push("after_frame:\{next}") })
+        log.push("step:end")
+      })
+      |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  let tree = match view_tree() {
+    Some(x) => x
+    Option::None => panic("no tree")
+  }
+  log.clear()
+  let res_press = agent_act(tree, AgentStep::{ target: "Go", action: AgentAction::Press })
+  debug_assert(res_press is Ok(_), "agent_act Press ok")
+  debug_assert(
+    log == ["press:start", "press:end", "effect:1", "after_frame:1"],
+    "agent_act Press ordering: " + log.join(", "),
+  )
+  log.clear()
+  let res_inc = agent_act(tree, AgentStep::{ target: "Volume", action: AgentAction::Increment })
+  debug_assert(res_inc is Ok(_), "agent_act Increment ok")
+  debug_assert(
+    log == ["step:start", "step:end", "effect:2", "after_frame:2"],
+    "agent_act Increment ordering: " + log.join(", "),
+  )
+  eff()
+  t.dispose()
+}
+
+test "go_back from inside agent_act Press keeps after_frame after outer event" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.takes_back(fn() {
+      log.push("back")
+      after_frame(fn() { log.push("back:after_frame") })
+    }) |> ignore
+    root.box(fn(b) {
+      b
+      .width(120.0)
+      .height(44.0)
+      .focusable(true)
+      .says(view::said(view::Role::Button, label="Back"))
+      .on_press(fn() {
+        log.push("press:start")
+        go_back() |> ignore
+        log.push("press:end")
+      })
+      |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  let tree = match view_tree() {
+    Some(x) => x
+    Option::None => panic("no tree")
+  }
+  log.clear()
+  let res = agent_act(tree, AgentStep::{ target: "Back", action: AgentAction::Press })
+  debug_assert(res is Ok(_), "agent_act Press Back ok")
+  debug_assert(
+    log == ["press:start", "back", "press:end", "back:after_frame"],
+    "go_back nested in agent_act Press: " + log.join(", "),
+  )
+  t.dispose()
+}
+
+test "go_back nested in view_event defers after_frame to outer event" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.takes_back(fn() {
+      log.push("back")
+      after_frame(fn() { log.push("back:after_frame") })
+    }) |> ignore
+  })
+  t.frame()
+  log.clear()
+  view_event(
+    fn() {
+      log.push("outer:start")
+      go_back() |> ignore
+      log.push("outer:end")
+    },
+    what="outer",
+  )
+  debug_assert(
+    log == ["outer:start", "back", "outer:end", "back:after_frame"],
+    "nested go_back: " + log.join(", "),
+  )
+  t.dispose()
+}
+
+test "go_back called during on_before_frame runs back and defers after_frame" {
+  let log : Array[String] = []
+  let fire = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.takes_back(fn() {
+      log.push("back")
+      after_frame(fn() { log.push("back:after_frame") })
+    }) |> ignore
+  })
+  on_before_frame(fn() {
+    if fire.v {
+      fire.v = false
+      log.push("bf")
+      go_back() |> ignore
+      log.push("bf:end")
+    }
+  })
+  t.frame()
+  log.clear()
+  fire.v = true
+  t.frame()
+  debug_assert(log.contains("back"), "go_back in frame ran back: " + log.join(", "))
+  t.dispose()
+}

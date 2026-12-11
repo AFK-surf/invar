@@ -21,60 +21,73 @@ pub fn causal_ring() -> causal::CausalRing {
   ui_causal_ring_inst
 }
 
+fn agent_tree_event(tree : view::Tree, at : Double, f : () -> Unit) -> Unit {
+  match view_app.v {
+    Some(app_tree) if event_depth.v == 0 && tree.moment() is Option::None && physical_equal(app_tree, tree) =>
+    // (top-level agent_act on the active window tree: wrap in view_event_on so event_depth,
+    // turns_said, and frame_afters_run run after the tree event's effects flush)
+    view_event_on(tree, at, f, what="agent")
+    _ =>
+    // (non-window tree or already nested inside an outer event: keep explicit tree.event)
+    tree.event(at, f)
+  }
+}
+
 fn agent_run_step_action(
   tree : view::Tree,
   entry : AgentEntry,
   action : AgentAction,
   at : Double,
 ) -> Bool {
-  match action {
-    AgentAction::Press => {
-      let ran = tree.activate_at(entry.node_id, at)
-      if ran {
-        agent_mark_frame_owed(tree)
-      }
-      ran
-    }
-    AgentAction::Focus => {
-      let ran = tree.focus_to(Some(entry.node_id), visible=true)
-      if ran {
-        agent_mark_frame_owed(tree)
-      }
-      ran
-    }
-    AgentAction::Increment => {
-      let ran = tree.step_at(entry.node_id, 1, at)
-      if ran {
-        agent_mark_frame_owed(tree)
-      }
-      ran
-    }
-    AgentAction::Decrement => {
-      let ran = tree.step_at(entry.node_id, -1, at)
-      if ran {
-        agent_mark_frame_owed(tree)
-      }
-      ran
-    }
-    AgentAction::SetValue(val_) =>
-    match agent_writers.get(entry.node_id) {
-      Some(write) => {
-        tree.event(at, fn() { write(val_) })
-        agent_mark_frame_owed(tree)
-        true
-      }
-      Option::None => {
-        let ran = signals::ref_new(false)
-        tree.event(at, fn() {
-          ran.v = tree_field_asked(entry.node_id, view::Action::SetText(val_))
-        })
-        if ran.v {
+  let ran = signals::ref_new(false)
+  agent_tree_event(tree, at, fn() {
+    ran.v = match action {
+      AgentAction::Press => {
+        let ok = tree.activate_at(entry.node_id, at)
+        if ok {
           agent_mark_frame_owed(tree)
         }
-        ran.v
+        ok
+      }
+      AgentAction::Focus => {
+        let ok = tree.focus_to(Some(entry.node_id), visible=true)
+        if ok {
+          agent_mark_frame_owed(tree)
+        }
+        ok
+      }
+      AgentAction::Increment => {
+        let ok = tree.step_at(entry.node_id, 1, at)
+        if ok {
+          agent_mark_frame_owed(tree)
+        }
+        ok
+      }
+      AgentAction::Decrement => {
+        let ok = tree.step_at(entry.node_id, -1, at)
+        if ok {
+          agent_mark_frame_owed(tree)
+        }
+        ok
+      }
+      AgentAction::SetValue(val_) =>
+      match agent_writers.get(entry.node_id) {
+        Some(write) => {
+          write(val_)
+          agent_mark_frame_owed(tree)
+          true
+        }
+        Option::None => {
+          let ok = tree_field_asked(entry.node_id, view::Action::SetText(val_))
+          if ok {
+            agent_mark_frame_owed(tree)
+          }
+          ok
+        }
       }
     }
-  }
+  })
+  ran.v
 }
 
 /// Register a redacted programmatic value writer on `v`.
