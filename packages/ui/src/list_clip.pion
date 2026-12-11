@@ -54,8 +54,8 @@ fn ListClipBox::pop(self : ListClipBox) -> Unit {
   pop_clip()
 }
 
-fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double, ax : Double, ay : Double) -> Option[ListClipCheck] {
-  guard tree.nested_clip_paths(id, clip_has_outer(k)) is Some(paths) else { return Some(OverBudget) }
+fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double, ax : Double, ay : Double, scrolled? : Array[view::NodeId]) -> Option[ListClipCheck] {
+  guard tree.nested_clip_paths(id, clip_has_outer(k), scrolled?=scrolled) is Some(paths) else { return Some(OverBudget) }
   if paths.is_empty() { return None }
   let sc = tree.drawn_scale(id)
   // (where each box is drawn now, less what the header moves it by: where the walk lays it)
@@ -94,11 +94,16 @@ fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : 
 
 /// A column's nested clips as last worked out (list_clip_check) and all they were worked out on: the column's count
 /// of changes then, what the tree's nodes were laid out and ordered on, where the room it scrolls in is drawn and
-/// how big, the device's pixels, its anchor, and the clip it is drawn in.
+/// how big, the device's pixels, its anchor, and the clip it is drawn in. And the two things that place what a
+/// column holds by the clock, counted in none of those (@view.Tree::places_rev): how far each column it holds had
+/// scrolled what that one holds (`inner`), and between which travels of its sticky descendants it stood (`span`,
+/// ListHold's: past one, that one stands elsewhere in it).
 struct ListClipKept {
   id : view::NodeId
   rev : Int
   laid : (Int, Int, Int, Int)
+  inner : Array[(view::NodeId, (Double, Double))]
+  span : Option[(Double, Double)]
   room : Option[(Double, Double, Double, Double)]
   scale : Double
   pixel_scale : Double
@@ -114,10 +119,11 @@ let list_clips_most : Int = 8
 
 /// list_clip_check of column `id` in the clip at `k`, painted at the tree's count of changes `rev`: what was worked
 /// out for it last, where nothing it was worked out on has changed since (ListClipKept: nothing the column holds
-/// drawn otherwise, nothing laid out or ordered again, its room, scale, anchor (`ax`, `ay`) and clip the same), the
-/// column not gone through again; else worked out anew and kept. A paint that changes nothing of a column then
-/// costs it none of its nodes, however many it holds.
-fn list_clip_check_kept(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double, rev : Int, ax : Double, ay : Double) -> Option[ListClipCheck] {
+/// drawn otherwise, nothing laid out or ordered again, its room, scale, anchor (`ax`, `ay`) and clip the same, no
+/// column it holds scrolled, and it between the same travels of its sticky descendants, `span`), the column not gone
+/// through again; else worked out anew and kept. A paint that changes nothing of a column then costs it none of its
+/// nodes, however many it holds. One over the budget is not kept: it is drawn flat, every node gone through anyway.
+fn list_clip_check_kept(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double, rev : Int, ax : Double, ay : Double, span : Option[(Double, Double)]) -> Option[ListClipCheck] {
   let laid = tree.laid_stamp()
   let room = tree.scrolled_in(id)
   let scale = tree.drawn_scale(id)
@@ -132,17 +138,25 @@ fn list_clip_check_kept(tree : view::Tree, id : view::NodeId, k : Int, pixel_sca
   if at >= 0 {
     let e = list_clips_kept[at]
     let mut same = tree.drawn_rev(id) <= e.rev && e.laid == laid && e.room == room && e.scale == scale &&
-    e.pixel_scale == pixel_scale && e.ax == ax && e.ay == ay && e.outer == outer
+    e.pixel_scale == pixel_scale && e.ax == ax && e.ay == ay && e.outer == outer && e.span == span
     for j in 0..<clip_n {
       if !same { break }
       same = clip_stack[k + j] == e.viewport[j]
     }
+    for held in e.inner {
+      if !same { break }
+      same = tree.placed_scroll_offset(held.0) == held.1
+    }
     if same { return e.check }
     list_clips_kept.remove(at) |> ignore
   }
-  let check = list_clip_check(tree, id, k, pixel_scale, ax, ay)
+  let scrolled : Array[view::NodeId] = []
+  let check = list_clip_check(tree, id, k, pixel_scale, ax, ay, scrolled=scrolled)
+  if check is Some(OverBudget) { return check }
+  let inner : Array[(view::NodeId, (Double, Double))] = []
+  for held in scrolled { inner.push((held, tree.placed_scroll_offset(held))) }
   if list_clips_kept.length() >= list_clips_most { list_clips_kept.remove(0) |> ignore }
-  list_clips_kept.push(ListClipKept::{ id, rev, laid, room, scale, pixel_scale, ax, ay, outer, viewport: ride_clip_at(k), check })
+  list_clips_kept.push(ListClipKept::{ id, rev, laid, inner, span, room, scale, pixel_scale, ax, ay, outer, viewport: ride_clip_at(k), check })
   check
 }
 

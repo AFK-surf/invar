@@ -17536,7 +17536,10 @@ pub fn Tree::position_grounds_any(self : Tree) -> Bool {
 
 /// Local masks whose order with the viewport can change a retained corner.
 /// None means the paths exceed the replay budget and require a normal paint.
-pub fn Tree::nested_clip_paths(self : Tree, id : NodeId, viewport_has_outer : Bool) -> Option[Array[Array[NodeId]]] {
+/// `scrolled` takes each node gone through that a column of its own scrolls by its offset (Node's scroll_off): what
+/// places all it holds by the clock, counted in nothing else (Tree::places_rev). Not all of them where the budget
+/// ends it early.
+pub fn Tree::nested_clip_paths(self : Tree, id : NodeId, viewport_has_outer : Bool, scrolled? : Array[NodeId]) -> Option[Array[Array[NodeId]]] {
   let paths : Array[Array[NodeId]] = []
   guard self.alive_id(id) && self.in_order(id.at) else { return Some(paths) }
   let first = self.order_of[id.at]
@@ -17555,6 +17558,7 @@ pub fn Tree::nested_clip_paths(self : Tree, id : NodeId, viewport_has_outer : Bo
       i = self.order_end[i]
       continue
     }
+    if i > first && n.scroll_off is Some(_) && scrolled is Some(into) { into.push(n.draw_id) }
     if n.look.clips() && (self.order_end[i] > i + 1 || n.draw_flag(content_clips_self)) {
       let way = (n.draw_flags >> content_clips_way_shift) & 3
       let corners = if !n.draw_flag(content_clips_self) && way == 0 && self.ground_drawn_of(n.draw_id).corners is Some(shape) {

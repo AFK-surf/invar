@@ -161,3 +161,318 @@ test "a kept column's nested clips are worked out again, once, as anything they 
     if n < 0 || worst > far_bound { panic("change \{i}: \{worst} from the flat frame (\{at})") }
   }
 }
+
+// What places a nested clip by the clock: a column it stands in scrolling it,
+// a sticky one travelling, a move, a cycle, a row making its way in or out.
+// The first two are counted in nothing the tree keeps of where its nodes are
+// drawn (view::Tree::places_rev), so what is kept stands on them by name; the
+// rest change the column's own count as they go.
+
+struct ClipClock {
+  tint : signals::Signal[Bool]
+  inner : view::Scroll
+  go : signals::Signal[Double]
+  cycles : signals::Signal[Bool]
+  shown : signals::Signal[Bool]
+  scroll : view::Scroll
+}
+
+/// A rounded avatar holding a rounded tile at (x, y) in `into`, `set` saying the rest of it.
+fn clip_nest(into : view::View, x : Double, y : Double, set : (view::View) -> Unit) -> Unit {
+  into.box(fn(avatar : view::View) {
+    avatar.over_xy(x, y).width(36.0).height(30.0).clips(true)
+    set(avatar)
+    avatar.box(fn(tile : view::View) {
+      tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0)
+      tile.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+    }) |> ignore
+  }) |> ignore
+}
+
+/// A column of eight rows in a rounded viewport, an avatar in each: row 1's in a column of its own (`inner`), row
+/// 2's moved down 6 points over 120 ms from the moment `go` says, row 3's corner going round a cycle while `cycles`,
+/// and a row more after row 4 while `shown`, making its way in and out. Under it a dot that `tint` recolours.
+fn clip_clock_tester(groups : Bool) -> (Tester, ClipClock) {
+  let w = ClipClock::{
+    tint: signals::signal(false),
+    // (a column's scroll of its own, no page's list's: one of those stands in no row of another)
+    inner: view::Scroll::new(),
+    go: signals::signal(-1.0),
+    cycles: signals::signal(false),
+    shown: signals::signal(false),
+    scroll: view::Scroll::list(),
+  }
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=200.0, scale=3.0, time=0.0)
+  t.set_groups(groups)
+  t.check_looks(false)
+  let row_of = fn(held : view::View, i : Int) {
+    held.box(fn(row : view::View) {
+      row.width(200.0).height(40.0).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+      if i == 1 {
+        row.box(fn(room : view::View) {
+          room.over_xy(3.3, 2.1).width(120.0).height(36.0).clips(true)
+          room.scrolls(w.inner, fn(chips : view::View) {
+            for j in 0..<6 {
+              chips.box(fn(chip : view::View) {
+                chip.width(120.0).height(34.0).shrink(0.0).ground(if j % 2 == 0 { 0x335577FFL } else { 0x775533FFL })
+                clip_nest(chip, 1.3, 1.1, fn(avatar) { avatar.radius(15.0) |> ignore })
+              }) |> ignore
+            }
+          }) |> ignore
+        }) |> ignore
+      } else if i == 2 {
+        clip_nest(row, 3.3, 2.1, fn(avatar) {
+          avatar.radius(15.0).moved_by(fn(_, _, now) {
+            let from = w.go.get()
+            if from < 0.0 { (0.0, 0.0) } else { (0.0, 6.0 * dmin(1.0, dmax(0.0, (now - from) / 120.0))) }
+          }, fn(_, _) { if w.go.get() < 0.0 { 0.0 } else { w.go.get() + 120.0 } }) |> ignore
+        })
+      } else if i == 3 {
+        clip_nest(row, 3.3, 2.1, fn(avatar) {
+          avatar.radius(fn() { if w.cycles.get() { 9.0 + 6.0 * avatar.cycle(400.0) } else { 15.0 } }) |> ignore
+        })
+      } else {
+        clip_nest(row, 3.3, 2.1, fn(avatar) { avatar.radius(15.0) |> ignore })
+      }
+    }) |> ignore
+  }
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).shrink(0.0).clips(true).radius(26.0)
+      panel.scrolls(w.scroll, fn(held : view::View) {
+        for i in 0..<5 { row_of(held, i) }
+        held.show(fn() { w.shown.get() }, fn(row : view::View) {
+          row.width(200.0).height(40.0).shrink(0.0).ground(0x55AA55FFL)
+          clip_nest(row, 3.3, 2.1, fn(avatar) { avatar.radius(15.0) |> ignore })
+        })
+        for i in 5..<8 { row_of(held, i) }
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(dot : view::View) {
+      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if w.tint.get() { 0x010101FFL } else { 0x020202FFL } }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  (t, w)
+}
+
+/// A frame as drawn: what, how many nodes were gone through for nested clips, and whether its column was kept.
+struct ClipSeen {
+  frame : (FixedArray[Float], Int)
+  walked : Int
+  kept : Bool
+  why : String
+}
+
+/// Each of `steps` done and a frame drawn 16 ms on, on a column kept (`groups`) or drawn flat, from a first frame
+/// scrolled a whole pixel and no whole point down and one that recolours the dot.
+fn clip_clock_frames(groups : Bool, steps : Array[(Tester, ClipClock) -> Unit]) -> Array[ClipSeen] {
+  let (t, w) = clip_clock_tester(groups)
+  w.scroll.put(8.0 + 1.0 / 3.0)
+  t.frame_at(16.0)
+  w.tint.set(true)
+  t.frame_at(32.0)
+  let seen : Array[ClipSeen] = []
+  let mut before = clip_walked()
+  for step in steps {
+    step(t, w)
+    t.frame_at(t.time() + 16.0)
+    seen.push(ClipSeen::{ frame: far_frame(w=200.0, h=200.0), walked: clip_walked() - before, kept: !list_heads.is_empty(), why: t.painted_why() })
+    before = clip_walked()
+  }
+  t.dispose()
+  if !list_clips_kept.is_empty() { panic("\{list_clips_kept.length()} columns' nested clips kept past their window") }
+  seen
+}
+
+/// `steps` on a column kept and on one drawn flat (clip_seen_holds).
+fn clip_clock_holds(name : String, steps : Array[(Tester, ClipClock) -> Unit], keeps : Array[Int], again : Array[Int]) -> Unit {
+  clip_seen_holds(name, clip_clock_frames(true, steps), clip_clock_frames(false, steps), keeps, again)
+}
+
+/// The frames of a column kept against those of one drawn flat: every frame draws what the flat one's draws; the
+/// column is kept in each frame `keeps` says (0: either, 1: kept, as nothing of it changes); and goes through its
+/// nodes again in each `again` says a nested clip stands elsewhere in (1), through none where nothing does (0; -1:
+/// either).
+fn clip_seen_holds(name : String, kept : Array[ClipSeen], flat : Array[ClipSeen], keeps : Array[Int], again : Array[Int]) -> Unit {
+  for i in 0..<kept.length() {
+    let (n, worst, at) = far_differ(kept[i].frame, flat[i].frame)
+    if n < 0 || worst > far_bound { panic("\{name}, frame \{i}: \{worst} from the flat frame (\{at})") }
+    if keeps[i] == 1 && !kept[i].kept { panic("\{name}, frame \{i}: the column was not kept (\{kept[i].why})") }
+    if again[i] == 1 && kept[i].kept && kept[i].walked == 0 { panic("\{name}, frame \{i}: a nested clip stands elsewhere and the column kept went through none of its nodes") }
+    if again[i] == 0 && kept[i].walked != 0 { panic("\{name}, frame \{i}: \{kept[i].walked} nodes gone through with nothing changed") }
+  }
+}
+
+let clip_clock_still : (Tester, ClipClock) -> Unit = fn(_, w) { w.tint.set(!w.tint.get()) }
+
+test "a column scrolling inside a kept one has the kept one's nested clips worked out again" {
+  clip_clock_holds("inner column", [
+    clip_clock_still,
+    fn(_, w) { w.inner.put(7.0 + 1.0 / 3.0) },
+    clip_clock_still,
+    fn(_, w) { w.inner.put(15.0) },
+    fn(_, w) { w.inner.put(15.0 + 2.0 / 3.0) },
+    clip_clock_still,
+    // (and the kept one scrolled with it)
+    fn(_, w) { w.inner.put(40.0); w.scroll.put(11.0) },
+    clip_clock_still,
+  ], [1, 1, 1, 1, 1, 1, 1, 1], [0, 1, 0, 1, 1, 0, 1, 0])
+}
+
+test "a nested clip moved by the clock has its column's nested clips worked out again each frame of the move" {
+  let steps : Array[(Tester, ClipClock) -> Unit] = [clip_clock_still, fn(t, w) { w.go.set(t.time()) }]
+  let keeps = [1, 0]
+  let again = [0, 1]
+  // (the move's 120 ms, a frame each 16)
+  for _ in 0..<7 {
+    steps.push(clip_clock_still)
+    keeps.push(0)
+    again.push(1)
+  }
+  // (the frame it ends in, either; then at rest)
+  steps.push(clip_clock_still)
+  keeps.push(0)
+  again.push(-1)
+  for _ in 0..<3 {
+    steps.push(clip_clock_still)
+    keeps.push(1)
+    again.push(0)
+  }
+  clip_clock_holds("move", steps, keeps, again)
+}
+
+test "a nested clip's corner going round a cycle has its column's nested clips worked out again each frame" {
+  let steps : Array[(Tester, ClipClock) -> Unit] = [clip_clock_still, fn(_, w) { w.cycles.set(true) }]
+  let keeps = [1, 0]
+  let again = [0, 1]
+  for _ in 0..<8 {
+    steps.push(clip_clock_still)
+    keeps.push(0)
+    again.push(1)
+  }
+  steps.push(fn(_, w) { w.cycles.set(false) })
+  keeps.push(0)
+  again.push(1)
+  for _ in 0..<3 {
+    steps.push(clip_clock_still)
+    keeps.push(1)
+    again.push(0)
+  }
+  clip_clock_holds("cycle", steps, keeps, again)
+}
+
+test "a row making its way into a kept column and out has the column's nested clips worked out again as it goes" {
+  let steps : Array[(Tester, ClipClock) -> Unit] = [clip_clock_still, fn(_, w) { w.shown.set(true) }]
+  let keeps = [1, 0]
+  let again = [0, 1]
+  for _ in 0..<40 {
+    steps.push(clip_clock_still)
+    keeps.push(0)
+    again.push(-1)
+  }
+  for _ in 0..<3 {
+    steps.push(clip_clock_still)
+    keeps.push(1)
+    again.push(0)
+  }
+  steps.push(fn(_, w) { w.shown.set(false) })
+  keeps.push(0)
+  again.push(-1)
+  for _ in 0..<40 {
+    steps.push(clip_clock_still)
+    keeps.push(0)
+    again.push(-1)
+  }
+  for _ in 0..<3 {
+    steps.push(clip_clock_still)
+    keeps.push(1)
+    again.push(0)
+  }
+  clip_clock_holds("row in and out", steps, keeps, again)
+}
+
+/// A column of ten rows 130 tall in a rounded viewport, in each a rounded avatar 124 tall held 3.5 under the top, a
+/// rounded tile in it: the avatar travels 6 points down its row as the row's top passes there, and stands at its
+/// row's foot from then on. The column at each of `offs` in turn, a frame each.
+fn clip_sticky_frames(groups : Bool, offs : Array[Double]) -> Array[ClipSeen] {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=200.0, scale=3.0, time=0.0)
+  t.set_groups(groups)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).shrink(0.0).clips(true).radius(26.0)
+      panel.scrolls(scroll, fn(held : view::View) {
+        for i in 0..<10 {
+          held.box(fn(row : view::View) {
+            row.width(200.0).height(130.0).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+            row.box(fn(avatar : view::View) {
+              avatar.width(36.0).height(124.0).sticky(Some(3.5)).clips(true).radius(15.0)
+              avatar.box(fn(tile : view::View) {
+                tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0)
+                tile.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  scroll.put(offs[0])
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let seen : Array[ClipSeen] = []
+  let mut before = clip_walked()
+  for i in 1..<offs.length() {
+    scroll.put(offs[i])
+    t.frame_at(t.time() + 16.0)
+    seen.push(ClipSeen::{ frame: far_frame(w=200.0, h=200.0), walked: clip_walked() - before, kept: !list_heads.is_empty(), why: t.painted_why() })
+    before = clip_walked()
+  }
+  t.dispose()
+  seen
+}
+
+test "a sticky nested clip past its travel has its column's nested clips worked out again" {
+  // Row 3's avatar travels while the column is scrolled between 386 1/3 and 392 2/3: before it the avatar stands at
+  // its row's top, after it at its row's foot, 6 points lower in the column, the column's own count of changes the
+  // same throughout.
+  let offs = [300.0 + 1.0 / 3.0, 301.0, 389.0, 430.0 + 1.0 / 3.0, 431.0, 389.0, 300.0 + 1.0 / 3.0, 301.0]
+  let keeps = [1, 0, 1, 1, 0, 1, 1]
+  let again = [0, -1, 1, 0, -1, 1, 0]
+  clip_seen_holds("sticky", clip_sticky_frames(true, offs), clip_sticky_frames(false, offs), keeps, again)
+}
+
+test "a column gliding inside a kept one has the kept one's nested clips worked out again each frame of the glide" {
+  // Dragged by the finger and let go: from then on nothing is said to the tree, the inner column's offset is read
+  // off the clock as each frame is drawn.
+  let steps : Array[(Tester, ClipClock) -> Unit] = [clip_clock_still, fn(t, _) { t.touch(0, 60.0, 56.0) }]
+  let keeps = [1, 0]
+  let again = [0, -1]
+  for i in 1..<6 {
+    steps.push(fn(t, _) {
+      t.advance(12.0)
+      t.touch(1, 60.0, 56.0 - i.to_double() * 19.0 / 3.0)
+    })
+    keeps.push(0)
+    again.push(-1)
+  }
+  steps.push(fn(t, w) {
+    t.advance(8.0)
+    t.touch(2, 60.0, 56.0 - 6.0 * 19.0 / 3.0)
+    if w.inner.glides_till() is None { panic("the drag started no glide of the inner column (it is at \{w.inner.drawn_now()}, the outer at \{w.scroll.drawn_now()})") }
+  })
+  keeps.push(0)
+  again.push(-1)
+  for i in 0..<8 {
+    steps.push(fn(t, w) {
+      guard w.inner.glides_till() is Some(end) && t.time() + 16.0 < end else { panic("glide frame \{i}: the inner column's glide is over") }
+      if w.scroll.drawn_now() != 8.0 + 1.0 / 3.0 { panic("glide frame \{i}: the outer column moved to \{w.scroll.drawn_now()}") }
+    })
+    keeps.push(0)
+    again.push(1)
+  }
+  clip_clock_holds("inner glide", steps, keeps, again)
+}
