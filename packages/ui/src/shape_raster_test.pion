@@ -1033,3 +1033,149 @@ test "shape_raster: self-intersecting even-odd star stays on skia atlas and keep
   check_star("rest2", cur_d)
   t.dispose()
 }
+
+///|
+test "shape_gpu_motion_ref_pass_parity" {
+  // Large dynamic polyline promoted to GPU (kind 10) must not flip to atlas (kind 11)
+  // during Tester's looks_ref_pass reference rebuild on the first still frame.
+  let dx = signals::signal(0.0)
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(260.0, 260.0).shapes(
+          view::Live::By(fn() {
+            let d = dx.get()
+            let pts = [10.0 + d, 10.0, 220.0 + d, 210.0]
+            [paint::shape_of([(pts, false)], width=3.0, stroke=0x2266CCFFL)]
+          }),
+        )
+      })
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(20.0, 20.0).ground(
+          view::Live::By(fn() { if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL } }),
+        )
+      })
+    },
+    w=280.0,
+    h=280.0,
+    scale=2.0,
+  )
+  // Frame 0: initial rest
+  t.frame()
+  // Frames 1..3: change geometry on consecutive frames to promote use_gpu = true (kind 10)
+  for step in 1..<4 {
+    dx.set(step.to_double() * 2.0)
+    t.frame()
+  }
+  debug_assert(sr_count_kind(t.scene(), 10.0) >= 1, "expected promoted GPU kind 10 stroke")
+  // Frame 4 (first still frame for the shape, while sibling repaints -> triggers painted-alone + looks_ref_pass):
+  // still_streak becomes 1 (use_gpu remains true); looks_ref_pass must NOT increment still_streak to 2.
+  tick.set(1)
+  t.frame()
+  debug_assert(sr_count_kind(t.scene(), 10.0) >= 1, "first still frame must remain kind 10 consistently")
+  // Frame 5 (looks-only frame via clock_frame with no signal change -> skips text_frame(), runs a second consecutive
+  // looks_ref_pass on the same text_cache.frame): ref_slot must reset per looks_ref_seq, not text_cache.frame.
+  let before_looks = t.looks_alone()
+  t.clock_frame()
+  debug_assert(t.looks_alone() > before_looks, "expected looks-only frame after painted-alone")
+  debug_assert(sr_count_kind(t.scene(), 10.0) >= 1, "looks-only frame must remain kind 10 consistently")
+  t.dispose()
+}
+
+///|
+test "shape_ride_atlas_keepalive_and_eviction" {
+  // A cached Ride holding a kind 11 shape icon must register its atlas tile key via ride_glyphs_kept
+  // so atlas trimming keeps it alive and eviction invalidates the Ride instead of replaying stale UVs.
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      // Container with >= 2 children qualifies as a ride_holder once drawn stably.
+      let _ = root.box(fn(holder : view::View) {
+        let _ = holder.size(80.0, 40.0)
+        let _ = holder.box(fn(icon : view::View) {
+          let _ = icon.size(20.0, 20.0).shapes(
+            [paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)],
+          )
+        })
+        let _ = holder.box(fn(pad : view::View) {
+          let _ = pad.size(10.0, 10.0).ground(0xEEEEEEFFL)
+        })
+      })
+      let _ = root.box(fn(mover : view::View) {
+        let _ = mover.size(20.0, 20.0).ground(
+          view::Live::By(fn() { if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL } }),
+        )
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=2.0,
+  )
+  // Draw enough frames with sibling repaints so `holder` is recorded into `ride_kept` and replayed.
+  let mut step = 0
+  for _ in 0..<(ride_holder_after + 4) {
+    step += 1
+    tick.set(step)
+    t.frame()
+  }
+  // Find the shape tile key and pixel size currently in `text_cache.glyphs`.
+  let mut shape_key = 0
+  let mut old_u = -1.0
+  let mut old_v = -1.0
+  let mut old_sw = 0
+  let mut old_sh = 0
+  text_cache.glyphs.each(fn(k, g) {
+    if k <= shape_glyph_key_base && g.plot >= 0 {
+      shape_key = k
+      old_u = g.u
+      old_v = g.v
+      old_sw = (g.gw * g.sc + 0.5).to_int()
+      old_sh = (g.gh * g.sc + 0.5).to_int()
+    }
+  })
+  debug_assert(shape_key != 0 && old_sw > 0 && old_sh > 0, "expected shape tile key in text_cache.glyphs")
+  // Part A (keep-alive): verify the cached Ride recorded `shape_key` in its `kept` list
+  // so every Ride replay calls `atlas.drawn(plot)` to keep the shape tile alive.
+  let mut registered_in_ride = false
+  ride_kept.each(fn(_, r) {
+    for kg in r.kept {
+      for k in kg.key {
+        if k == shape_key {
+          registered_in_ride = true
+        }
+      }
+    }
+  })
+  debug_assert(
+    registered_in_ride,
+    "expected shape tile key to be registered in Ride.kept for atlas keep-alive",
+  )
+  // Part B (eviction invalidation): clear atlas, evict `shape_key` via `glyph_gone` (which sets
+  // `glyphs_lost.v = true` as `atlas.trim` / `atlas.place` do in production), and occupy its exact
+  // shelf slot with a same-sized dummy so re-upload must land at a new (u, v).
+  atlas_of(false).clear()
+  glyph_gone(shape_key)
+  let _ = atlas_of(false).place(999901, old_sw, old_sh, glyph_gone)
+  // Next painted-alone frame: Ride must detect the evicted shape tile, invalidate, and re-blit fresh UVs
+  // matching the looks_ref_pass built-whole frame (no stale UV replay).
+  step += 1
+  tick.set(step)
+  t.frame()
+  let mut new_u = -1.0
+  let mut new_v = -1.0
+  let sc = t.scene()
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if sc.inst[b + 5] == 11.0f {
+      new_u = sc.inst[b + 12].to_double()
+      new_v = sc.inst[b + 13].to_double()
+    }
+  }
+  debug_assert(new_u >= 0.0 && new_v >= 0.0, "expected kind 11 instance after eviction recovery")
+  debug_assert(
+    new_u != old_u || new_v != old_v,
+    "expected evicted shape tile to re-upload at a new atlas slot (not stale " + old_u.to_string() + "," + old_v.to_string() + ")",
+  )
+  t.dispose()
+}
