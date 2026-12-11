@@ -51,3 +51,81 @@ test "view_presses_at returns None under a legacy root overlay and Some(id) on t
   }
   t.dispose()
 }
+
+test "view_presses_at places moved old views before checking root overlay reach" {
+  let btn_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let island_off = signals::signal((0.0, 0.0))
+  let btn_clicks = signals::ref_new(0)
+  let island_clicks = signals::ref_new(0)
+  let chip_clicks = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c) {
+      old_views_here(c)
+      c.overlay("chip", fn() {
+        let id = c.id("chip")
+        c.box(id=id, left=56.0, top=12.0, w=.Px(16.0), h=.Px(16.0), taps=true, fn() { }) |> ignore
+        c.on_press(id, fn() { chip_clicks.v += 1 })
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=160.0,
+    tree=fn(root) {
+      root.box(fn(e) {
+        e
+        .width(200.0)
+        .height(40.0)
+        .presses(true)
+        .says(view::said(.Button, label="Action"))
+        .on_press(fn() { btn_clicks.v += 1 })
+        btn_id.v = Some(e.id())
+      })
+      old(root, fn(c) {
+        let id = c.id("island")
+        c.box(id=id, w=.Px(60.0), h=.Px(40.0), taps=true, fn() { }) |> ignore
+        c.on_press(id, fn() { island_clicks.v += 1 })
+      })
+      .over_at((Some(0.0), Some(0.0), Option::None, Option::None))
+      .width(60.0)
+      .height(40.0)
+      .offset(island_off)
+      |> ignore
+    },
+  )
+  t.check_looks(false)
+  t.frame()
+  // Move the hosted old view down after paint, before the next frame, so its painted hit rect at (0..60, 0..40) is stale.
+  island_off.set((0.0, 80.0))
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => panic("expected view_tree")
+  }
+  tree.bring_to(t.time())
+  let expected_id = match btn_id.v {
+    Some(id) => id
+    Option::None => panic("expected tree button id to be recorded")
+  }
+  // At (50, 20), the moved old view no longer covers the point, so the 16x16 root overlay chip at (56..72, 12..28)
+  // reaches (50, 20) via press_reach; stale old_hits_place order would still hit the old view (x1=60 < 72), block
+  // press_reach, and wrongly return Some(btn_id).
+  match view_presses_at(50.0, 20.0) {
+    Option::None => ()
+    Some(_) => panic("expected view_presses_at to return None once moved old view uncovers root overlay reach")
+  }
+  // Away from the chip's reach at (150, 20), the tree button itself is still resolved.
+  match view_presses_at(150.0, 20.0) {
+    Some(id) if id == expected_id => ()
+    Some(_) => panic("expected view_presses_at at (150, 20) to return the tree button id")
+    Option::None => panic("expected view_presses_at at (150, 20) to return Some(id), got None")
+  }
+  if btn_clicks.v != 0 || island_clicks.v != 0 || chip_clicks.v != 0 {
+    panic("expected view_presses_at to be read-only")
+  }
+  // Confirm real pointer dispatch at (50, 20) indeed lands on the root overlay chip, not the tree button.
+  t.press_at(50.0, 20.0)
+  t.release(50.0, 20.0)
+  if chip_clicks.v != 1 || btn_clicks.v != 0 || island_clicks.v != 0 {
+    panic("expected real click at (50, 20) to hit root overlay chip (chip=\{chip_clicks.v}, btn=\{btn_clicks.v}, island=\{island_clicks.v})")
+  }
+  t.dispose()
+}
