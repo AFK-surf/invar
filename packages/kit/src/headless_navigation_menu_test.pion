@@ -818,3 +818,16 @@ test "kit_headless_navigation_menu_a_content_opened_after_one_closed_comes_from_
   nm_assert(m.dir.get() == 0, "none shown just before it: from no side: \{m.dir.get()}")
   t.dispose()
 }
+
+test "kit_headless_navigation_menu_the_systems_back_closes_an_open_content" {
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let outer : Array[Int] = []
+  let t = nm_two(open, outer)
+  nm_assert(!t.takes_back(), "nothing open: back not taken")
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  nm_assert(open.get() == Some("a") && t.takes_back(), "a open: back taken")
+  t.back()
+  nm_assert(open.get() is None, "back: closed")
+  t.dispose()
+}
