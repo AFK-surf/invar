@@ -100,6 +100,11 @@ static BOOL fake_in_bundle = NO;
 static int fake_app_active = -1;
 #define MB_APP_IS_ACTIVE() (fake_app_active >= 0 ? fake_app_active != 0 : NSApp.isActive)
 
+// The host's media clock (display links, the wedged-link watchdog: requestFrame), held still where a test asserts what
+// a call leaves behind before anything has had time to happen: a main thread stalled 0.25 s inside that call (a loaded
+// runner) would otherwise let the watchdog draw the frame the test expects still asked for. -1: the real clock.
+static CFTimeInterval test_media_held = -1;
+#define MB_HOST_MEDIA_TIME() (test_media_held >= 0 ? test_media_held : CACurrentMediaTime())
 #import "../native/mac_app.m"
 
 @interface MockFullScreenWindow : NSWindow
@@ -404,6 +409,9 @@ static int failed;
   } while (0)
 
 static void pump_until(BOOL (^cond)(void), double timeoutSec);
+static BOOL wait_until(BOOL (^cond)(void), double most, const char *what, NSString *(^left)(void));
+// (how long a wait for what is on its way may take at most: long, as it ends the moment the condition holds)
+#define MB_TEST_WAIT_MOST 10.0
 static int state_cb_calls, state_cb_last = -1;
 static void count_state(int32_t st) {
   state_cb_calls++;
@@ -482,7 +490,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
   CHECK(wake_for == at0b);
   CHECK(wake_armed_for == at0b);
   // (its dispatch comes: the links woken for it, nothing left armed)
-  pump_until(^BOOL { return wake_armed_for < 0; }, 5.0);
+  wait_until(^BOOL { return wake_armed_for < 0; }, MB_TEST_WAIT_MOST, "the armed wake's dispatch",
+             ^NSString * { return [NSString stringWithFormat:@"wake armed for %.1f", wake_armed_for]; });
   CHECK(wake_armed_for < 0);
   wake_met();
   mb_cb.frame = saved_frame;
@@ -812,9 +821,14 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       [v0 tick:hl];
       CHECK(frames_drawn == drawn_before_hide);
       CHECK(hl.isPaused == YES && v0.wantFrame == YES);
-      // (shown again: its link woken for the frame it kept asked for, and that frame drawn)
+      // (shown again: its link woken for the frame it kept asked for, and that frame drawn. The clock held still from
+      // here to that frame: showing it makes its links again (rebind_all_links), which arms the wedged-link watchdog
+      // then, and every request after (tell_state's own mb_host_request_frame, the one below) checks it, so a main
+      // thread stalled 0.25 s anywhere between draws the frame at once, rightly (drawn, not lost), and the frame this
+      // case asserts still asked for, and then drawn by its tick, is gone)
       m0.mockVisible = YES;
       window_hidden = 0;
+      test_media_held = CACurrentMediaTime();
       tell_state();
       CHECK(window_seen == 1 && v0.wantFrame == YES);
       CHECK(v0.link != nil && v0.link.paused == NO);
@@ -828,6 +842,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       [v0 requestFrame];
       CHECK(sl.isPaused == NO);
       [v0 tick:sl];
+      test_media_held = -1;
       CHECK(frames_drawn == drawn_before_hide + 1);
       m5.mockCovered = NO;
       tell_state();
@@ -933,6 +948,26 @@ static void pump_until(BOOL (^cond)(void), double timeoutSec) {
     [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
   } while (!cond() && CACurrentMediaTime() < deadline);
 }
+// The main run loop run till `cond` holds, `most` seconds at most: YES as soon as it does (a loaded runner waits as
+// long as it takes, a quick one no longer than that), NO past `most`, said on stderr with how long it waited and what
+// it waited for (`what`) and what still stood (`left`, asked then).
+static BOOL wait_until(BOOL (^cond)(void), double most, const char *what, NSString *(^left)(void)) {
+  CFTimeInterval t0 = CACurrentMediaTime();
+  pump_until(cond, most);
+  if (cond()) return YES;
+  fprintf(stderr, "mac_tray_panel_test: waited %.2f s for %s, not there: %s\n", CACurrentMediaTime() - t0, what,
+          left ? left().UTF8String : "");
+  return NO;
+}
+// (which of these windows' slots are still there, for wait_until's `left`)
+static NSString *slots_left(NSArray<NSNumber *> *wids) {
+  NSMutableArray *out = [NSMutableArray new];
+  for (NSNumber *w in wids) {
+    MBWinSlot *s = win_slots[w];
+    if (s) [out addObject:[NSString stringWithFormat:@"window %d (visible %d)", w.intValue, s.win.isVisible ? 1 : 0]];
+  }
+  return out.count ? [out componentsJoinedByString:@", "] : @"none";
+}
 
 static int stale_consume_calls;
 static int stale_consume_repost;
@@ -977,7 +1012,8 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   v0.wantFrame = NO;
   frame_calls = 0;
   say_system(@{@"tray_activate" : @{@"kind" : @"primary"}});
-  pump_until(^BOOL { return frame_calls > 0; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 0; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   CHECK(frame_calls == 1);
   CHECK(v0.wantFrame == NO);
   CHECK(drain_system_posts().count == 1);
@@ -993,7 +1029,8 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   stale_consume_taken = 0;
   v0.wantFrame = YES;
   say_system(@{@"signal_only" : @YES});
-  pump_until(^BOOL { return stale_consume_calls > 0; }, 2.0);
+  wait_until(^BOOL { return stale_consume_calls > 0; }, MB_TEST_WAIT_MOST, "the posted telling taken",
+             ^NSString * { return [NSString stringWithFormat:@"taken %d", stale_consume_calls]; });
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(stale_consume_calls == 1);
   CHECK(stale_consume_taken == 1);
@@ -1005,7 +1042,8 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   stale_consume_taken = 0;
   v0.wantFrame = NO;
   say_system(@{@"signal_only_first" : @YES});
-  pump_until(^BOOL { return stale_consume_calls >= 2; }, 2.0);
+  wait_until(^BOOL { return stale_consume_calls >= 2; }, MB_TEST_WAIT_MOST, "the posted telling taken",
+             ^NSString * { return [NSString stringWithFormat:@"taken %d", stale_consume_calls]; });
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(stale_consume_calls == 2);
   CHECK(stale_consume_taken == 2);
@@ -1104,7 +1142,8 @@ static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
 
   // (a worker's wake from its own thread: one frame, built and not presented)
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ mb_host_wake_now(); });
-  pump_until(^BOOL { return frame_calls > 0; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 0; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(frame_calls == 1);
   CHECK(away_unpresented == 1);
@@ -1115,18 +1154,21 @@ static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
   dispatch_sync(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
     for (int i = 0; i < 20; i++) mb_host_wake_now();
   });
-  pump_until(^BOOL { return frame_calls > 1; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 1; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(frame_calls == 2);
   // (a page's words, a dozen in one turn of the main queue: one frame, which takes them all)
   for (int i = 0; i < 12; i++) mb_host_outside_frame();
-  pump_until(^BOOL { return frame_calls > 2; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 2; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(frame_calls == 3);
   // (a telling the app asks a frame for: built; one it asks nothing for: none)
   away_told_asks = 1;
   mb_host_outside(MB_OUTSIDE_VIEW, 7, 0);
-  pump_until(^BOOL { return frame_calls > 3; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 3; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(frame_calls == 4);
   away_told_asks = 0;
@@ -1139,7 +1181,8 @@ static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
   // first frame the window draws once it is shown)
   away_ask_timer = 1;
   mb_host_wake_now();
-  pump_until(^BOOL { return frame_calls > 4; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 4; }, MB_TEST_WAIT_MOST, "the timer's frame",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   away_ask_timer = 0;
   CHECK(frame_calls == 5);
   CHECK(wake_for >= 0);
@@ -1173,7 +1216,8 @@ static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
   // (a motion under way as an outside frame is built: that frame alone, the next waits)
   away_ask_own = 1;
   mb_host_wake_now();
-  pump_until(^BOOL { return frame_calls > 6; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 6; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   pump_until(^BOOL { return NO; }, 0.2);
   CHECK(frame_calls == 7);
   CHECK(v0.wantFrame == YES);
@@ -1184,7 +1228,8 @@ static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
   away_depth_most = 0;
   away_nest = 1;
   mb_host_wake_now();
-  pump_until(^BOOL { return frame_calls > 8; }, 2.0);
+  wait_until(^BOOL { return frame_calls > 8; }, MB_TEST_WAIT_MOST, "the frame asked from outside",
+             ^NSString * { return [NSString stringWithFormat:@"frame calls %d", frame_calls]; });
   pump_until(^BOOL { return NO; }, 0.2);
   CHECK(frame_calls == 9);
   CHECK(away_depth_most == 1);
@@ -1224,7 +1269,10 @@ static void test_window_act(MBWinSlot *s0) {
   mb_host_window_act(0);
   mb_host_window_act(4);
   CHECK(m.minis == 0 && m.zooms == 0 && m.closes == 0);
-  pump_until(^BOOL { return m.closes > 0; }, 2.0);
+  wait_until(^BOOL { return m.closes > 0; }, MB_TEST_WAIT_MOST, "the close asked",
+             ^NSString * {
+               return [NSString stringWithFormat:@"minis %d zooms %d closes %d", m.minis, m.zooms, m.closes];
+             });
   CHECK(m.minis == 1 && m.zooms == 1 && m.closes == 1);
   s0.win = saved_w0;
   win_use(back);
@@ -1359,8 +1407,8 @@ static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
 
   // Closing the panel invalidates stale panel AX elements and keeps main window AX intact.
   mb_host_windows(3, pwid, mb_string_from_ns(@""));
-  pump_until(^BOOL { return win_slots[@(pwid)] == nil; }, 1.0);
-  CHECK(win_slots[@(pwid)] == nil);
+  CHECK(wait_until(^BOOL { return win_slots[@(pwid)] == nil; }, MB_TEST_WAIT_MOST, "the panel's slot gone as it closes",
+                   ^NSString * { return slots_left(@[ @(pwid) ]); }));
   CHECK(panelBtn.isAccessibilityElement == NO);
   CHECK(panelBtn.accessibilityLabel == nil);
   NSArray *mainKidsStill = [v0 accessibilityChildren];
@@ -1511,8 +1559,9 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   // 7. Close both windows and confirm closed wid returns 0 from screen_work_area and screen_full_bounds.
   mb_host_windows(3, owid, mb_string_from_ns(@""));
   mb_host_windows(3, pwid, mb_string_from_ns(@""));
-  pump_until(^BOOL { return win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil; }, 1.0);
-  CHECK(win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil);
+  CHECK(wait_until(^BOOL { return win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil; }, 10.0,
+                   "both windows' slots gone as they close",
+                   ^NSString * { return slots_left(@[ @(owid), @(pwid) ]); }));
   CHECK(mb_host_screen_work_area(owid, waBad) == 0);
   CHECK(mb_host_screen_full_bounds(owid, waBad) == 0);
 
@@ -1576,7 +1625,10 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
     mb_host_windows(3, igWid, mb_string_from_ns(@""));
     mb_host_windows(3, igHidWid, mb_string_from_ns(@""));
     mb_host_windows(3, igTogWid, mb_string_from_ns(@""));
-    pump_until(^BOOL { return win_slots[@(igWid)] == nil && win_slots[@(igHidWid)] == nil && win_slots[@(igTogWid)] == nil; }, 1.0);
+    CHECK(wait_until(
+        ^BOOL { return win_slots[@(igWid)] == nil && win_slots[@(igHidWid)] == nil && win_slots[@(igTogWid)] == nil; },
+        MB_TEST_WAIT_MOST, "the three windows' slots gone as they close",
+        ^NSString * { return slots_left(@[ @(igWid), @(igHidWid), @(igTogWid) ]); }));
   }
 
   // 9. Regression: non-activating MBPanel keyboard focus (op=9) works while app is inactive,
@@ -1621,7 +1673,9 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
     npSlot.win = savedNpWin;
 
     mb_host_windows(3, npWid, mb_string_from_ns(@""));
-    pump_until(^BOOL { return win_slots[@(npWid)] == nil; }, 1.0);
+    CHECK(wait_until(^BOOL { return win_slots[@(npWid)] == nil; }, MB_TEST_WAIT_MOST,
+                     "the panel's slot gone as it closes",
+                     ^NSString * { return slots_left(@[ @(npWid) ]); }));
   }
 
   // 10. Cursor-display queries (`mb_host_screen_*_at_cursor`, `mb_host_display_capture_at_cursor`) + multi-monitor point selection.
@@ -1870,9 +1924,16 @@ static void test_desktop_dock_and_permissions(void) {
   //    answered here, its `permission_changed` post taken and the frame it asked for let go, so none lands in a later
   //    test (a frame asked for waking a display link that test expects to have paused itself). Their posts' own wake
   //    (mb_post_wake, queued on the main queue behind each answer) run too.
-  pump_until(^BOOL {
-    return mac_auto_perm_inflight.count == 0 && atomic_load_explicit(&post_woken, memory_order_acquire) == 0;
-  }, 5.0);
+  CHECK(wait_until(
+      ^BOOL {
+        return mac_auto_perm_inflight.count == 0 && atomic_load_explicit(&post_woken, memory_order_acquire) == 0;
+      },
+      MB_TEST_WAIT_MOST, "the Automation probes answered and their posts' wakes run",
+      ^NSString * {
+        return [NSString stringWithFormat:@"probes in flight %lu, post wake pending %d",
+                                          (unsigned long)mac_auto_perm_inflight.count,
+                                          atomic_load_explicit(&post_woken, memory_order_acquire)];
+      }));
   CHECK(mac_auto_perm_inflight.count == 0);
   CHECK(atomic_load_explicit(&post_woken, memory_order_acquire) == 0);
   (void)drain_system_posts();
@@ -1900,7 +1961,8 @@ static void test_fallback_display_link(MBView *v0) {
     dl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
     dl.paused = NO;
     CHECK(dl.isPaused == NO);
-    pump_until(^BOOL { return probe.ticks >= 2; }, 5.0);
+    wait_until(^BOOL { return probe.ticks >= 2; }, MB_TEST_WAIT_MOST, "two ticks of the link",
+               ^NSString * { return [NSString stringWithFormat:@"ticks %d", probe.ticks]; });
     CHECK(probe.ticks >= 2);
     CHECK(probe.lastTs > 0.0);
     CHECK(probe.lastTargetTs > probe.lastTs);
@@ -1910,7 +1972,8 @@ static void test_fallback_display_link(MBView *v0) {
     // Switching to 20Hz paced updates timer period to ~50ms
     dl.preferredFrameRateRange = CAFrameRateRangeMake(20, 20, 20);
     int before20 = probe.ticks;
-    pump_until(^BOOL { return probe.ticks > before20; }, 5.0);
+    wait_until(^BOOL { return probe.ticks > before20; }, MB_TEST_WAIT_MOST, "a tick at 20 Hz",
+               ^NSString * { return [NSString stringWithFormat:@"ticks %d", probe.ticks]; });
     CHECK(probe.ticks > before20);
     double dt20 = probe.lastTargetTs - probe.lastTs;
     CHECK(dt20 > 0.04 && dt20 < 0.06);
@@ -1918,7 +1981,8 @@ static void test_fallback_display_link(MBView *v0) {
     // Reverting to CAFrameRateRangeDefault restores screen refresh cadence
     dl.preferredFrameRateRange = CAFrameRateRangeDefault;
     int beforeDef = probe.ticks;
-    pump_until(^BOOL { return probe.ticks > beforeDef; }, 5.0);
+    wait_until(^BOOL { return probe.ticks > beforeDef; }, MB_TEST_WAIT_MOST, "a tick at the default rate",
+               ^NSString * { return [NSString stringWithFormat:@"ticks %d", probe.ticks]; });
     CHECK(probe.ticks > beforeDef);
     double dtDef = probe.lastTargetTs - probe.lastTs;
     CHECK(dtDef > 0.003 && dtDef <= 1.0 / 24.0);
@@ -1943,7 +2007,8 @@ static void test_fallback_display_link(MBView *v0) {
     probe.invalidateOnTick = YES;
     dl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
     dl.paused = NO;
-    pump_until(^BOOL { return probe.ticks >= pausedCount + 1; }, 5.0);
+    wait_until(^BOOL { return probe.ticks >= pausedCount + 1; }, MB_TEST_WAIT_MOST, "a tick once unpaused",
+               ^NSString * { return [NSString stringWithFormat:@"ticks %d", probe.ticks]; });
     CHECK(probe.ticks == pausedCount + 1);
     // Once invalidated, unpausing is a no-op
     dl.paused = NO;
@@ -1968,7 +2033,8 @@ static void test_fallback_display_link(MBView *v0) {
     setenv("MBUI_WIN", "1", 1);
     [v0 requestFrame];
     CHECK(viewDl.isPaused == NO);
-    pump_until(^BOOL { return frames_drawn > framesBefore; }, 5.0);
+    wait_until(^BOOL { return frames_drawn > framesBefore; }, MB_TEST_WAIT_MOST, "the view's frame drawn by its link",
+               ^NSString * { return [NSString stringWithFormat:@"frames drawn %d", frames_drawn]; });
     CHECK(frames_drawn > framesBefore);
     CHECK(viewDl.isPaused == YES);
     unsetenv("MBUI_WIN");
@@ -2253,9 +2319,7 @@ static void test_desktop_zero_copy_pick(void) {
   for (int k = 0; k < 2; k++) {
     int32_t pid = mb_host_pick_start(zc_kinds[k]);
     CHECK(pid > 0);
-    for (int i = 0; i < 200 && mb_host_pick_state(pid) == 0; i++) {
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
-    }
+    wait_until(^BOOL { return mb_host_pick_state(pid) != 0; }, MB_TEST_WAIT_MOST, "the pick's files read", nil);
     CHECK(mb_host_pick_state(pid) == 1);
     // Note: if running as root, chmod 000 may still be readable; non-root skips noReadPath.
     int expectMin = (geteuid() == 0) ? 4 : 3;
@@ -2296,9 +2360,7 @@ static void test_desktop_zero_copy_pick(void) {
   for (int k = 0; k < 2; k++) {
     int32_t pid2 = mb_host_pick_start(whole_kinds[k]);
     CHECK(pid2 > 0);
-    for (int i = 0; i < 200 && mb_host_pick_state(pid2) == 0; i++) {
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
-    }
+    wait_until(^BOOL { return mb_host_pick_state(pid2) != 0; }, MB_TEST_WAIT_MOST, "the pick's files read", nil);
     CHECK(mb_host_pick_state(pid2) == 1);
     int cnt2 = mb_host_pick_count(pid2);
     CHECK(cnt2 == (geteuid() == 0 ? 3 : 2));  // smallPath + tabPath (sparse 1.5 GiB skipped!)
@@ -2323,9 +2385,7 @@ static void test_desktop_zero_copy_pick(void) {
   for (int k = 0; k < 4; k++) {
     int32_t fpid = mb_host_pick_start(f_kinds[k]);
     CHECK(fpid > 0);
-    for (int i = 0; i < 200 && mb_host_pick_state(fpid) == 0; i++) {
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
-    }
+    wait_until(^BOOL { return mb_host_pick_state(fpid) != 0; }, MB_TEST_WAIT_MOST, "the pick's files read", nil);
     CHECK(mb_host_pick_state(fpid) == 1);
     CHECK(mb_host_pick_count(fpid) == 1);
     if (mb_host_pick_count(fpid) == 1) {
@@ -3140,7 +3200,10 @@ static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_app_sync_canvas_hover(0);
   CHECK(v0.hoverSyncPending == YES);
   mb_app_sync_canvas_hover(0);  // coalesced
-  pump_until(^BOOL { return !v0.hoverSyncPending; }, 2.0);
+  wait_until(^BOOL { return !v0.hoverSyncPending; }, MB_TEST_WAIT_MOST, "the hover sync's dispatch",
+             ^NSString * {
+               return [NSString stringWithFormat:@"pending %d, leaves %d", v0.hoverSyncPending, nav_ptr_leave_count];
+             });
   CHECK(v0.hoverSyncPending == NO);
   CHECK(nav_ptr_leave_count == 7);
   CHECK(v0.canvasHovered == NO);
@@ -3688,7 +3751,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
     void (^drain_main)(void) = ^{
       __block BOOL drained = NO;
       dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
-      pump_until(^BOOL { return drained; }, 5.0);
+      wait_until(^BOOL { return drained; }, MB_TEST_WAIT_MOST, "the main queue drained", nil);
       CHECK(drained);
     };
     bring_back();
@@ -3746,7 +3809,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   // (the app left inactive as it was found: bring_back activates it, and the tests after this one read whether real
   // pointer events reach a window, mac_system_tip's probe, by that)
   [NSApp deactivate];
-  pump_until(^BOOL { return !NSApp.isActive; }, 2.0);
+  CHECK(wait_until(^BOOL { return !NSApp.isActive; }, MB_TEST_WAIT_MOST, "the app inactive as it was found", nil));
 }
 
 int main(int argc, char **argv) {
@@ -4113,10 +4176,8 @@ int main(int argc, char **argv) {
       fw.mockFullScreen = YES;
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidEnterFullScreenNotification object:fw];
       CHECK(s0.fullScreenEntering == NO);
-      // Bounded poll (up to 2s) so slow headless CI runners never flake on a fixed 20ms sleep.
-      for (int i = 0; i < 200 && fw.toggleFullScreenCalls == 0; i++) {
-        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-      }
+      wait_until(^BOOL { return fw.toggleFullScreenCalls != 0; },
+                 MB_TEST_WAIT_MOST, "full screen left on the next turn", nil);
       CHECK(fw.toggleFullScreenCalls == 1);
       CHECK(fw.orderOutCalls == 0);
       CHECK(s0.fullScreenExiting == YES);
