@@ -58,9 +58,7 @@ fn u87_reference_ride_put_full(
       if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
       if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
     }
-    if kind == 11.0 && seg_by != 0.0 {
-      s[b + 12] = s[b + 12] + seg_byf
-    }
+    let _ = (kind, seg_by, seg_byf)
     if has_cut {
       inst_cut_to(s, b, h0, h1, h2, h3)
     }

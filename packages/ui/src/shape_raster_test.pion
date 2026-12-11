@@ -424,3 +424,211 @@ test "shape_raster: multi-contour NonZero hole dynamic shape stays on skia atlas
   debug_assert(t.shape_cover(30.0, 100.0) > 0.9, "outer ring must remain filled")
   t.dispose()
 }
+
+test "shape_raster: partial atlas refusal keeps already-uploaded visible tiles and marks short" {
+  // 300x300 at 2x = 600x600 px splits into 4 tiles (512 + 88 on each axis).
+  // Allow the first tile upload to succeed and refuse subsequent uploads on this frame.
+  let rect_pts = [10.0, 10.0, 310.0, 10.0, 310.0, 310.0, 10.0, 310.0]
+  let big = paint::shape_of([(rect_pts, true)], fill=0x2266CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(320.0, 320.0)
+      })
+    },
+    w=340.0,
+    h=340.0,
+    scale=2.0,
+  )
+  let h = hostapi::host()
+  let orig_put = h.atlas_put_cover
+  let puts = ref_new(0)
+  h.atlas_put_cover = fn(x : Int, y : Int, w : Int, h_px : Int, px : FixedArray[Byte]) -> Bool {
+    puts.v += 1
+    if puts.v == 1 {
+      orig_put(x, y, w, h_px, px)
+    } else {
+      false
+    }
+  }
+  let content = shape_content_intern([(rect_pts, true)], true, 0.0, false)
+  let (_ix, _iy, tiles, short) = shape_resolve_tiles(content, 0.0, 0.0, 2.0)
+  h.atlas_put_cover = orig_put
+  debug_assert(short, "refused tile must report short=true for next-frame retry")
+  debug_assert(tiles.length() == 1, "already-uploaded tile must be preserved rather than dropping the whole layer")
+  let _ = big
+  t.dispose()
+}
+
+test "shape_raster: oversized static shape (> 8 MiB) respects L1 LRU byte cap and draws visible region" {
+  // 2000x2000 pt at 2x = 4000x4000 px = 16 MiB > 8 MiB `shape_lru_bytes_max`.
+  let huge_pts = [0.0, 0.0, 2000.0, 0.0, 2000.0, 2000.0, 0.0, 2000.0]
+  let huge = paint::shape_of([(huge_pts, true)], fill=0x336699FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(2000.0, 2000.0).shapes(view::Live::Is([huge]))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  debug_assert(
+    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    "L1 raster_bytes must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+  )
+  debug_assert(sr_count_kind(t.scene(), 11.0) >= 1, "visible tile(s) of oversized shape emitted as kind=11")
+  let sc_ov = t.scene()
+  let i_ov = sr_first_kind(sc_ov, 11.0)
+  let cov_ov = t.shape_cover(50.0, 50.0)
+  debug_assert(
+    cov_ov > 0.9,
+    "visible region of oversized shape must have full coverage (cov=" +
+    cov_ov.to_string() +
+    ", n11=" +
+    sr_count_kind(sc_ov, 11.0).to_string() +
+    ", rect=" +
+    sc_ov.inst[i_ov * inst_size].to_string() +
+    "," +
+    sc_ov.inst[i_ov * inst_size + 1].to_string() +
+    "," +
+    sc_ov.inst[i_ov * inst_size + 2].to_string() +
+    "," +
+    sc_ov.inst[i_ov * inst_size + 3].to_string() +
+    ", uv=" +
+    sc_ov.inst[i_ov * inst_size + 12].to_string() +
+    "," +
+    sc_ov.inst[i_ov * inst_size + 13].to_string() +
+    ", wh=" +
+    sc_ov.inst[i_ov * inst_size + 14].to_string() +
+    "," +
+    sc_ov.inst[i_ov * inst_size + 15].to_string() +
+    ", rb=" +
+    shapes_cache.raster_bytes.to_string() +
+    ")",
+  )
+  t.dispose()
+}
+
+test "shape_raster: translucent multi-segment dynamic stroke falls back to skia atlas (zero joint overdraw)" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(200.0, 200.0).shapes(
+          view::Live::By(fn() {
+            let d = shift.get()
+            let poly = [10.0 + d, 10.0, 100.0, 190.0, 190.0, 10.0 + d]
+            [paint::shape_of([(poly, false)], stroke=0xFF000080L, width=8.0)]
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  shift.set(4.0)
+  t.draw()
+  shift.set(8.0)
+  t.draw()
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 10.0) == 0, "translucent multi-segment stroke must not split into kind=10 capsules")
+  debug_assert(sr_count_kind(sc, 11.0) >= 1, "translucent multi-segment stroke falls back to kind=11 atlas")
+  t.dispose()
+}
+
+test "shape_raster: dynamic triangle closing edge has bit 3 AA mask and smooth coverage" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(200.0, 200.0).shapes(
+          view::Live::By(fn() {
+            let d = shift.get()
+            let tri = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 190.0]
+            [paint::shape_of([(tri, true)], fill=0x2244AAFFL)]
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  shift.set(2.0)
+  t.draw()
+  shift.set(4.0)
+  t.draw()
+  let sc = t.scene()
+  let i18 = sr_first_kind(sc, 18.0)
+  debug_assert(i18 >= 0, "large dynamic triangle promotes to kind=18")
+  let mask = sc.inst[i18 * inst_size + 4].to_double().round().to_int()
+  debug_assert((mask & 8) != 0, "closing edge (v3->v0) must set bit 3 (8) in aa_mask, got " + mask.to_string())
+  // Closing hypotenuse connects (14, 10) to (190, 190): midpoint is (102, 100), so right on the edge cover is in (0, 1).
+  let edge_cov = t.shape_cover(102.0, 100.0)
+  debug_assert(edge_cov > 0.05 && edge_cov < 0.95, "closing edge must be anti-aliased, got cover=" + edge_cov.to_string())
+  t.dispose()
+}
+
+test "shape_raster: translucent dynamic concave polygon falls back to skia atlas (zero diagonal overdraw)" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(200.0, 200.0).shapes(
+          view::Live::By(fn() {
+            let d = shift.get()
+            // Concave L-shape (> 4 vertices, ear-clipped into multiple triangles).
+            let lshape = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 60.0, 60.0, 60.0, 60.0, 190.0, 10.0 + d, 190.0]
+            [paint::shape_of([(lshape, true)], fill=0x2244AA80L)]
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  shift.set(2.0)
+  t.draw()
+  shift.set(4.0)
+  t.draw()
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 18.0) == 0, "translucent concave polygon must not split into kind=18 triangles")
+  debug_assert(sr_count_kind(sc, 11.0) >= 1, "translucent concave polygon falls back to kind=11 atlas")
+  t.dispose()
+}
+
+test "shape_raster: small static marker on same node does not reset large dynamic shape motion history" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(200.0, 200.0).shapes(
+          view::Live::By(fn() {
+            let d = shift.get()
+            let small_marker = [2.0, 2.0, 10.0, 2.0, 6.0, 10.0]
+            let big_poly = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 190.0, 10.0, 190.0]
+            [
+              paint::shape_of([(big_poly, true)], fill=0x2244AAFFL),
+              paint::shape_of([(small_marker, true)], fill=0xFF4422FFL),
+            ]
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  shift.set(4.0)
+  t.draw()
+  shift.set(8.0)
+  t.draw()
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 18.0) >= 1, "large dynamic shape must still promote to kind=18 alongside a small static marker")
+  debug_assert(sr_count_kind(sc, 11.0) >= 1, "small static marker stays on kind=11 atlas")
+  t.dispose()
+}
