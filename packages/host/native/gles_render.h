@@ -2717,6 +2717,21 @@ static int prog_group_of(int kind, float pad_w, float col_a) {
   if (kind == 7 || (kind == 10 && pad_w != 0.0f) || ((kind == 0 || kind == 2) && pad_w < 0.0f)) return MB_PROG_UI_AD;
   return MB_PROG_UI;
 }
+
+// The program a run of glass [start, end) of one capture is drawn with, in one draw: its first's (prog_group_of), but
+// the droplet's where it is the plain liquid's and any single liquid of the run can carry a droplet (one capture's
+// single liquids, of one sharing and blur, need not be all clear or all not: the plain program would drop the clear
+// ones' droplets)
+static int glass_run_prog(const float *f, int32_t start, int32_t end) {
+  const float *a = f + (size_t)start * MB_INST;
+  int g = prog_group_of((int)(a[5] + 0.5f), a[23], a[11]);
+  if (g != MB_PROG_LIQUID_PLAIN) return g;
+  for (int32_t j = start + 1; j < end; j++) {
+    const float *b = f + (size_t)j * MB_INST;
+    if (prog_group_of((int)(b[5] + 0.5f), b[23], b[11]) == MB_PROG_LIQUID_SINGLE) return MB_PROG_LIQUID_SINGLE;
+  }
+  return g;
+}
 #ifndef MB_IMAGE_MIPS_DEFINED
 static int image_mips(int id) {
   (void)id;
@@ -4484,7 +4499,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       // (as the frame draws a run of the capture bound again: no capture made, the mask advanced on)
       ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
       if (o->drawn) {
-        use_prog(prog_group_of(kind, a[23], a[11]));
+        use_prog(glass_run_prog(fbuf, o->start, o->end));
         draw_run(o->start, kind == 6 && a[23] > 0.0f ? 1 : o->end - o->start);
         lookahead_chain_more++;
       }
@@ -4499,7 +4514,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       prog_gen++;
       ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
       if (o->type == MB_CHAIN_GLASS) {
-        use_prog(prog_group_of(kind, a[23], a[11]));
+        use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]));
         draw_run(c->start[g], merged_liquid ? 1 : c->end[g] - c->start[g]);
       }
       continue;
@@ -10705,7 +10720,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (bdepth == 0) ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
-          use_prog(grp);
+          use_prog(glass_run_prog(fbuf, start, end));
           for (int i = 0; i < MB_INST / 4; i++)
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
           // (a merged group drawn as one: its pieces' rects, what it covers)
