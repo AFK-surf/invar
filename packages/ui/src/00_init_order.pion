@@ -2461,6 +2461,12 @@ let words_beside_hold : signals::Ref[Bool] = signals::ref_new(false)
 
 let words_beside_looked : signals::Ref[Int] = signals::ref_new(-1)
 
+let words_beside_by : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+
+let words_beside_tree : signals::Ref[Int] = signals::ref_new(-1)
+
+let shadow_on : signals::Ref[Int] = signals::ref_new(-1)
+
 let tree_frames_kept : Array[TreeFrame] = []
 
 let tree_frames_was : signals::Ref[Option[(Int, Int, Int, Int, Int)]] = signals::ref_new(None)

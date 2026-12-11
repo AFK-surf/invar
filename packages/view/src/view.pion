@@ -444,6 +444,9 @@ pub struct Tree {
   mut kept_seen : (Int, Int, Int, Int, Int)
   mut kept_waits : Int
   mut kept_inputs_waits : Int
+  // (the nodes whose flow what holds them changed, while a look asks for them: words_beside.pion)
+  flow_held_at : Array[Int]
+  mut flow_held_whole : Bool
   order_ins : Array[(Int, Int)]
   order_outs : Array[Int] // at, generation, parent for each removal
   letting : Array[Int]
@@ -823,6 +826,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     face_redone: collections::fixed_array_makei(32, fn(_) { signals::signal(0, same=fn(a, b) { a == b }) }),
     outs_said: signals::signal(0, same=fn(a, b) { a == b }),
     outs_changed: false,
+    flow_held_at: [],
+    flow_held_whole: true,
     sizes_due: false,
     sized: [],
     shows_due: [],
@@ -5041,6 +5046,9 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
       }
     }
     s.position = if on { .Absolute } else { .Relative }
+    if !self.tree.flow_held_whole {
+      self.tree.flow_held_moved(self.at)
+    }
     // invalidate comes_end_flow cache on position change
     self.tree.comes_invalidate()
     match edges {
@@ -5078,6 +5086,9 @@ pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Doub
       }
     }
     s.position = .Absolute
+    if !self.tree.flow_held_whole {
+      self.tree.flow_held_moved(self.at)
+    }
     // invalidate comes_end_flow cache on position change
     self.tree.comes_invalidate()
     let (l, t, r, b) = e
@@ -8423,6 +8434,9 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
   n.flex.measure = Option::None
   n.flex.measure_tag = at
   n.flex.measure_ctx = tree.words_measure_of()
+  if !tree.flow_held_whole {
+    tree.flow_held_changed(at)
+  }
   match words {
     Live::Is(s) => {
       let mode = self.bind_is_begin(.Words, loc)
@@ -8555,6 +8569,9 @@ pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Op
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
   let k : signals::Ref[Option[K]] = signals::ref_new(Option::None)
+  if !tree.flow_held_whole {
+    tree.flow_held_changed(self.at)
+  }
   n.flex.measure = Some(fn(w, wm, _h, _hm) {
     tree.work.measured = tree.work.measured + 1
     match k.v {
@@ -11030,6 +11047,9 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.key_delegates.remove(at)
   self.combobox_scope_revs.remove(at)
   n.let_go_held()
+  if !self.flow_held_whole {
+    self.flow_held_changed(at)
+  }
   // clear root-owned diagnostic logs when root node is torn down directly
   if at == 0 {
     self.untracked_read_log_clear()
@@ -11278,6 +11298,9 @@ fn View::box_appended(self : View, child : Int) -> Unit {
   }
   // (one due to be put again in order (Tree::holding_boxes) is put whole as that ends: what is pushed now is redone)
   self.tree.nodes[at].flex.add(self.tree.nodes[child].flex)
+  if !self.tree.flow_held_whole {
+    self.tree.flow_held_changed(at)
+  }
   self.tree.soft_min_applied(at)
   self.tree.structure_row_sync(at)
   // (what it holds changed, not what it asks of what holds it: where it lays out alone, laid out again from it, as
@@ -11319,6 +11342,9 @@ fn Tree::boxes_put(self : Tree, at : Int) -> Unit {
   }
   n.flex.children_cut(0)
   n.flex.holds_gone = false
+  if !self.flow_held_whole {
+    self.flow_held_changed(at)
+  }
   for b in all {
     n.flex.add(b)
   }
@@ -11460,6 +11486,9 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
   }
   guard self.box_one_more() else { return false }
   collections::arr_insert(children, pos, n.flex)
+  if !self.flow_held_whole {
+    self.flow_held_changed(h)
+  }
   if n.flex.style.gone_empty() {
     self.nodes[h].flex.holds_gone = true
   }
@@ -11481,6 +11510,9 @@ fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
   }
   guard self.box_one_more() else { return false }
   self.nodes[h].flex.child_taken_out(i)
+  if !self.flow_held_whole {
+    self.flow_held_changed(h)
+  }
   self.layout_marked_at(h, within=true)
   self.modals_marked()
   true
@@ -14734,6 +14766,9 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     self.key_delegates.remove(at)
     self.combobox_scope_revs.remove(at)
     n.let_go_held()
+    if !self.flow_held_whole {
+      self.flow_held_changed(at)
+    }
     if self.takes_changes {
       self.removed.push(NodeId::{ at: at, gen: gen })
     }

@@ -52,6 +52,9 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   let rel_y = was_y - py0
   let st = n.flex.style
   st.position = flex::PositionType::Absolute
+  if !tree.flow_held_whole {
+    tree.flow_held_moved(v.at)
+  }
   // invalidate comes_end_flow cache on position change
   tree.comes_invalidate()
   st.set_width(.Pt(was_w))

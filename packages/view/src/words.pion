@@ -1307,7 +1307,12 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
 /// it is laid out again. Layout's.
 
 pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Nowhere, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.display = if on { flex::DisplayNone } else { flex::Flex } })
+  self.bind(loc=loc, .Nowhere, on, .Layout, fn(on) {
+    self.tree.nodes[self.at].flex.style.display = if on { flex::DisplayNone } else { flex::Flex }
+    if !self.tree.flow_held_whole {
+      self.tree.flow_held_moved(self.at)
+    }
+  })
   self
 }
 

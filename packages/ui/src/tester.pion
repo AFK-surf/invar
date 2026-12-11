@@ -315,6 +315,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   effect_in_view_hold.v = false
   words_beside_hold.v = false
   words_beside_looked.v = -1
+  words_beside_by.clear()
+  words_beside_tree.v = -1
   if left.length() > 0 {
     halt::saying("state kept from an earlier test: " + left.join(", "), loc="tester.pion:293:5")
   }

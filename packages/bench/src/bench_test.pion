@@ -34,6 +34,11 @@ test "bench: tree_mount_sidebar" {
   debug_assert(m.checksum != 0L, "tree_mount_sidebar checksum non-zero")
 }
 
+test "bench: tester_frames_checked" {
+  let m = bench_tester_frames_checked(warmup=0, iters=1)
+  debug_assert(m.checksum != 0L, "tester_frames_checked checksum non-zero")
+}
+
 test "bench: tree_block_at_once_500" {
   let m = bench_tree_block_at_once_500(warmup=0, iters=1)
   debug_assert(m.checksum != 0L, "tree_block_at_once_500 checksum non-zero")

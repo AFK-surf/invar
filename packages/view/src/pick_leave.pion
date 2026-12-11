@@ -299,6 +299,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (laid out again where it rested holding nothing: its way from nothing)
         if p.live() is Some(n) && n.flex.style.display == flex::Display::DisplayNone {
           n.flex.style.display = flex::Display::Flex
+          if !tree.flow_held_whole {
+            tree.flow_held_moved(p.at)
+          }
           tree.layout_marked_at(p.at)
         }
         // (in what is laid out nowhere, or when motion is reduced: what showed gone and what shows now there at once,
@@ -325,6 +328,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           had.v = Some((k, now))
           if now.none && p.live() is Some(n) {
             n.flex.style.display = flex::Display::DisplayNone
+            if !tree.flow_held_whole {
+              tree.flow_held_moved(p.at)
+            }
             tree.layout_marked_at(p.at)
           }
           return
@@ -372,6 +378,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             st.set_height(.Pt(laid.height))
           }
           st.position = flex::PositionType::Absolute
+          if !tree.flow_held_whole {
+            tree.flow_held_moved(old.fader.at)
+          }
           // invalidate comes_end_flow cache on position change
           tree.comes_invalidate()
           st.set_inset_left(.Pt(0.0))
@@ -446,6 +455,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           p.at_moment(ends, fn() {
             guard changes.v == change && p.live() is Some(n) && !n.coming else { return }
             n.flex.style.display = flex::Display::DisplayNone
+            if !tree.flow_held_whole {
+              tree.flow_held_moved(p.at)
+            }
             tree.layout_marked_at(p.at)
           })
           |> ignore
@@ -525,6 +537,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (made with nothing in it: laid out nowhere, as a show's that is not there)
         if made.v is Some(s) && s.none && p.live() is Some(n) {
           n.flex.style.display = flex::Display::DisplayNone
+          if !tree.flow_held_whole {
+            tree.flow_held_moved(p.at)
+          }
         }
         match made.v {
           Some(s) => had.v = Some((k, s))

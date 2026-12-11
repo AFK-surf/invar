@@ -50,6 +50,9 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
     )
     let held = x.box(loc=loc, fn(_) { })
     n.flex.room = true
+    if !tree.flow_held_whole {
+      tree.flow_held_changed(x.at)
+    }
     n.flex.measure = Some(fn(w, wm, h, hm) {
       if wm is .Undefined || !held.alive() {
         return (0.0, 0.0)
