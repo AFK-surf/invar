@@ -2162,6 +2162,13 @@ pub fn set_motion_chosen(reduce : Option[Bool]) -> Unit {
 }
 
 ///|
+/// The current reduced-motion override as set by `set_motion_chosen` (`Some(true)` / `Some(false)`, or `None` when
+/// following the host setting).
+pub fn reduced_motion_override() -> Option[Bool] {
+  motion_chosen.v
+}
+
+///|
 // kept across runs: put back as the app reads its setting each frame (None until then)
 // moved to 00_init_order.pion: motion_chosen
 

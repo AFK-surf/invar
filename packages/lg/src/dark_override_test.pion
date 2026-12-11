@@ -1,0 +1,63 @@
+import "signals"
+
+fn do_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("dark_override_test: " + msg)
+  }
+}
+
+fn opt_bool_is(got : Option[Bool], want : Option[Bool]) -> Bool {
+  match (got, want) {
+    (None, None) => true
+    (Some(a), Some(b)) => a == b
+    _ => false
+  }
+}
+
+test "dark_override_reflects_set_dark_without_subscribing" {
+  let saved = dark_override()
+  set_dark(None)
+
+  do_assert(opt_bool_is(dark_override(), None), "expected None after set_dark(None)")
+
+  let trigger = signals::signal(0)
+  let computed_runs = signals::ref_new(0)
+  let comp = signals::computed(fn(_prev : Option[Option[Bool]]) -> Option[Bool] {
+    computed_runs.v = computed_runs.v + 1
+    let _ = trigger.get()
+    dark_override()
+  })
+
+  let effect_runs = signals::ref_new(0)
+  let eff = signals::effect(fn() {
+    effect_runs.v = effect_runs.v + 1
+    let _ = dark_override()
+  })
+
+  do_assert(opt_bool_is(comp.get(), None), "computed initial read should be None")
+  do_assert(computed_runs.v == 1, "computed should run once initially")
+  do_assert(effect_runs.v == 1, "effect should run once initially")
+
+  set_dark(Some(true))
+  do_assert(opt_bool_is(dark_override(), Some(true)), "expected Some(true) after set_dark(Some(true))")
+  do_assert(opt_bool_is(comp.get(), None), "computed must not re-run on set_dark")
+  do_assert(computed_runs.v == 1, "computed must remain at 1 run after set_dark(Some(true))")
+  do_assert(effect_runs.v == 1, "effect must not re-run after set_dark(Some(true))")
+
+  set_dark(Some(false))
+  do_assert(opt_bool_is(dark_override(), Some(false)), "expected Some(false) after set_dark(Some(false))")
+  do_assert(computed_runs.v == 1, "computed must remain at 1 run after set_dark(Some(false))")
+  do_assert(effect_runs.v == 1, "effect must not re-run after set_dark(Some(false))")
+
+  // Changing the real dependency refreshes the computed and sees the latest override.
+  trigger.set(1)
+  do_assert(opt_bool_is(comp.get(), Some(false)), "computed should see Some(false) once trigger updates")
+  do_assert(computed_runs.v == 2, "computed should run a second time after trigger updates")
+
+  set_dark(None)
+  do_assert(opt_bool_is(dark_override(), None), "expected None after reset")
+  do_assert(effect_runs.v == 1, "effect must still remain at 1 run after reset")
+
+  eff()
+  set_dark(saved)
+}

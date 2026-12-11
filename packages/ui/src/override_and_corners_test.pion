@@ -1,0 +1,303 @@
+import "paint"
+import "view"
+
+fn oac_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("override_and_corners_test: " + msg)
+  }
+}
+
+fn oac_opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+test "reduced_motion_override_reflects_set_motion_chosen" {
+  let saved = reduced_motion_override()
+
+  set_motion_chosen(None)
+  oac_assert(oac_opt_bool_eq(reduced_motion_override(), None), "expected None")
+
+  set_motion_chosen(Some(true))
+  oac_assert(oac_opt_bool_eq(reduced_motion_override(), Some(true)), "expected Some(true)")
+
+  set_motion_chosen(Some(false))
+  oac_assert(oac_opt_bool_eq(reduced_motion_override(), Some(false)), "expected Some(false)")
+
+  set_motion_chosen(None)
+  oac_assert(oac_opt_bool_eq(reduced_motion_override(), None), "expected None after reset")
+
+  set_motion_chosen(saved)
+}
+
+fn oac_corner_faults(
+  theme : () -> Theme,
+  ra : Double,
+  pad : Double,
+  rb : Double,
+  scale~ : Double = 1.0,
+) -> Array[String] {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      if scale != 1.0 {
+        root.pad(120.0)
+      }
+      root.box(fn(host : view::View) {
+        if scale != 1.0 {
+          host.scale(scale)
+        }
+        host.box(fn(card : view::View) {
+          card.width(200.0).height(120.0).pad(pad).radius(ra).ground(rgba(30, 30, 36, 255))
+          card.box(fn(inner : view::View) {
+            inner.width(120.0).height(48.0).radius(rb).ground(rgba(60, 64, 76, 255))
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=600.0,
+    h=400.0,
+    theme=theme,
+    corners_held=false,
+  )
+  t.frame()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+test "corners_fault_uses_ladder_least_floor_when_concentric_below_least" {
+  // ra=16, pad=10 -> raw concentric=6 < least=8 -> actual in_step target want=dmin(8, 16)=8.
+  let ladder_only = fn() { Theme::{ ..Theme::light(), corner_ladder: [8.0, 16.0] } }
+  let faults = oac_corner_faults(ladder_only, 16.0, 10.0, 12.0)
+  oac_assert(faults.length() == 1, "expected 1 fault (ladder_only), got \{faults.length()}: \{faults.join(" | ")}")
+  oac_assert(
+    faults[0].contains(", wants corner 8"),
+    "expected wants corner 8 when concentric(16,10)=6 < least=8, got: \{faults[0]}",
+  )
+
+  // Using the reported target (8.0) must satisfy in_step with 0 faults.
+  let ok_faults = oac_corner_faults(ladder_only, 16.0, 10.0, 8.0)
+  oac_assert(ok_faults.is_empty(), "expected 0 faults at rb=8.0, got: \{ok_faults.join(" | ")}")
+
+  // With corner_fit.least=8.0, raw concentric=6 fails corner_fits(6), whereas want=8 passes corner_fits(8).
+  let with_fit = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [8.0, 16.0],
+      corner_fit: Some(paint::CornerFit::{ least: 8.0, most: 20.0, near: 4.0, far: 20.0 }),
+    }
+  }
+  let fit_faults = oac_corner_faults(with_fit, 16.0, 10.0, 12.0)
+  oac_assert(fit_faults.length() == 1, "expected 1 fault (with_fit), got \{fit_faults.length()}: \{fit_faults.join(" | ")}")
+  oac_assert(
+    fit_faults[0].contains(", wants corner 8"),
+    "expected wants corner 8 (not too far in), got: \{fit_faults[0]}",
+  )
+
+  // When ra < least (ra=6, least=8, pad=4 -> concentric=2), want = dmin(8, 6) = 6.
+  let small_ra_faults = oac_corner_faults(ladder_only, 6.0, 4.0, 4.0)
+  oac_assert(
+    small_ra_faults.length() == 1,
+    "expected 1 fault (ra<least), got \{small_ra_faults.length()}: \{small_ra_faults.join(" | ")}",
+  )
+  oac_assert(
+    small_ra_faults[0].contains(", wants corner 6"),
+    "expected wants corner 6 when ra=6 < least=8, got: \{small_ra_faults[0]}",
+  )
+}
+
+test "corners_fault_scales_want_by_u_for_corner_fits" {
+  // Under scale=2.0: ra=20 (drawn 40), pad=8 (drawn 16) -> want=24, want_local=12 fits [8, 20].
+  // Without /u, corner_fits(24) would fail (24 > most=20) and wrongly report out-of-range.
+  let with_fit = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_fit: Some(paint::CornerFit::{ least: 8.0, most: 20.0, near: 4.0, far: 20.0 }),
+    }
+  }
+  let faults = oac_corner_faults(with_fit, 20.0, 8.0, 10.0, scale=2.0)
+  oac_assert(faults.length() == 1, "expected 1 fault (scaled), got \{faults.length()}: \{faults.join(" | ")}")
+  oac_assert(
+    faults[0].contains(", wants corner 24"),
+    "expected wants corner 24 under scale=2.0, got: \{faults[0]}",
+  )
+
+  // Under scale=2.0 with fit [8, 20]:
+  // 1) Too far in: ra=16 (drawn 32), pad=10 (drawn 20) -> want_local=6 < least=8 -> "too far in", 16 in -> 16.
+  let deep_faults = oac_corner_faults(with_fit, 16.0, 10.0, 5.0, scale=2.0)
+  oac_assert(deep_faults.length() == 1, "expected 1 fault (too deep), got \{deep_faults.length()}: \{deep_faults.join(" | ")}")
+  oac_assert(
+    deep_faults[0].contains(", too far in to follow it; 16 in, it would be 16"),
+    "expected too far in recommendation under scale=2.0, got: \{deep_faults[0]}",
+  )
+  let deep_ok = oac_corner_faults(with_fit, 16.0, 8.0, 8.0, scale=2.0)
+  oac_assert(deep_ok.is_empty(), "expected 0 faults at deep recommendation, got: \{deep_ok.join(" | ")}")
+
+  // 2) Too near the edge: ra=32 (drawn 64), pad=4 (drawn 8) -> want_local=28 > most=20 -> "too near the edge", 24 in -> 40.
+  let near_faults = oac_corner_faults(with_fit, 32.0, 4.0, 14.0, scale=2.0)
+  oac_assert(near_faults.length() == 1, "expected 1 fault (too near), got \{near_faults.length()}: \{near_faults.join(" | ")}")
+  oac_assert(
+    near_faults[0].contains(", too near the edge to follow it; 24 in, it would be 40"),
+    "expected too near the edge recommendation under scale=2.0, got: \{near_faults[0]}",
+  )
+  let near_ok = oac_corner_faults(with_fit, 32.0, 12.0, 20.0, scale=2.0)
+  oac_assert(near_ok.is_empty(), "expected 0 faults at near recommendation, got: \{near_ok.join(" | ")}")
+}
+
+test "corners_ladder_least_scales_with_u" {
+  let ladder_only = fn() { Theme::{ ..Theme::light(), corner_ladder: [8.0, 16.0, 24.0, 32.0] } }
+  let ladder_and_fit = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [8.0, 16.0, 24.0, 32.0],
+      corner_fit: Some(paint::CornerFit::{ least: 8.0, most: 20.0, near: 4.0, far: 20.0 }),
+    }
+  }
+
+  // u=2.0: ra=16 (drawn 32), pad=10 (drawn 20), least=8 -> want_local=8, want=16.
+  // rb=8 (drawn 16) must pass both ladder-only and ladder+fit; rb=6 (drawn 12) must fail wanting 16.
+  let ok_u2_fit = oac_corner_faults(ladder_and_fit, 16.0, 10.0, 8.0, scale=2.0)
+  oac_assert(ok_u2_fit.is_empty(), "expected 0 faults (u=2, ladder+fit, rb=8), got: \{ok_u2_fit.join(" | ")}")
+  let ok_u2 = oac_corner_faults(ladder_only, 16.0, 10.0, 8.0, scale=2.0)
+  oac_assert(ok_u2.is_empty(), "expected 0 faults (u=2, ladder, rb=8), got: \{ok_u2.join(" | ")}")
+  let bad_u2 = oac_corner_faults(ladder_only, 16.0, 10.0, 6.0, scale=2.0)
+  oac_assert(bad_u2.length() == 1, "expected 1 fault (u=2, ladder, rb=6), got \{bad_u2.length()}: \{bad_u2.join(" | ")}")
+  oac_assert(bad_u2[0].contains(", wants corner 16"), "expected wants corner 16 at u=2, got: \{bad_u2[0]}")
+
+  // u=0.5: ra=16 (drawn 8), pad=10 (drawn 5), least=8 -> want_local=8, want=4.
+  let ok_u05 = oac_corner_faults(ladder_only, 16.0, 10.0, 8.0, scale=0.5)
+  oac_assert(ok_u05.is_empty(), "expected 0 faults (u=0.5, ladder, rb=8), got: \{ok_u05.join(" | ")}")
+  let bad_u05 = oac_corner_faults(ladder_only, 16.0, 10.0, 6.0, scale=0.5)
+  oac_assert(bad_u05.length() == 1, "expected 1 fault (u=0.5, ladder, rb=6), got \{bad_u05.length()}: \{bad_u05.join(" | ")}")
+  oac_assert(bad_u05[0].contains(", wants corner 4"), "expected wants corner 4 at u=0.5, got: \{bad_u05[0]}")
+
+  // u=2.0 with ra < least: ra=6 (drawn 12), pad=4 (drawn 8), least=8 -> want_local=dmin(8,6)=6, want=12.
+  let bad_small_ra = oac_corner_faults(ladder_only, 6.0, 4.0, 4.0, scale=2.0)
+  oac_assert(
+    bad_small_ra.length() == 1,
+    "expected 1 fault (u=2, ra<least, rb=4), got \{bad_small_ra.length()}: \{bad_small_ra.join(" | ")}",
+  )
+  oac_assert(
+    bad_small_ra[0].contains(", wants corner 12"),
+    "expected wants corner 12 (u=2, ra<least), got: \{bad_small_ra[0]}",
+  )
+  let ok_small_ra = oac_corner_faults(ladder_only, 6.0, 4.0, 6.0, scale=2.0)
+  oac_assert(
+    ok_small_ra.is_empty(),
+    "expected 0 faults (u=2, ra<least, rb=6), got: \{ok_small_ra.join(" | ")}",
+  )
+}
+
+fn oac_three_layer_corner_faults(
+  theme : () -> Theme,
+  rb : Double,
+  scale~ : Double = 1.0,
+  dot_r~ : Double = 4.5,
+  dot_inset~ : Double = 4.0,
+) -> Array[String] {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      if scale != 1.0 {
+        root.pad(120.0)
+      }
+      root.box(fn(host : view::View) {
+        if scale != 1.0 {
+          host.scale(scale)
+        }
+        host.box(fn(outer : view::View) {
+          outer.width(200.0).height(120.0).pad(10.0).radius(16.0).ground(rgba(30, 30, 36, 255))
+          outer.box(fn(mid : view::View) {
+            mid.width(94.0).height(48.0).pad(dot_inset).radius(rb).ground(rgba(60, 64, 76, 255))
+            mid.box(fn(dot : view::View) {
+              dot.width(2.0 * dot_r).height(2.0 * dot_r).radius(dot_r).ground(rgba(220, 224, 232, 255))
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=600.0,
+    h=400.0,
+    theme=theme,
+    corners_held=false,
+  )
+  t.frame()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+test "corners_holds_unfollowing_uses_ladder_floored_want" {
+  let theme = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [8.0, 16.0, 24.0, 32.0],
+      corner_fit: Some(paint::CornerFit::{ least: 8.0, most: 20.0, near: 4.0, far: 20.0 }),
+    }
+  }
+
+  // 1) u=1, mid r=6 + inner 9x9 r=4.5 circle -> wants corner 8.
+  let f_u1 = oac_three_layer_corner_faults(theme, 6.0, scale=1.0)
+  oac_assert(
+    f_u1.length() == 1,
+    "expected 1 fault (u=1, mid r=6 + inner circle), got \{f_u1.length()}: \{f_u1.join(" | ")}",
+  )
+  oac_assert(f_u1[0].contains(", wants corner 8"), "expected wants corner 8 at u=1, got: \{f_u1[0]}")
+
+  // 2) u=2, mid r=6 + inner 9x9 r=4.5 circle -> wants corner 16 (raw concentric=12 would wrongly skip via holds_unfollowing).
+  let f_u2 = oac_three_layer_corner_faults(theme, 6.0, scale=2.0)
+  oac_assert(
+    f_u2.length() == 1,
+    "expected 1 fault (u=2, mid r=6 + inner circle), got \{f_u2.length()}: \{f_u2.join(" | ")}",
+  )
+  oac_assert(f_u2[0].contains(", wants corner 16"), "expected wants corner 16 at u=2, got: \{f_u2[0]}")
+
+  // 3) u=2, mid r=8 + inner 9x9 r=4.5 circle -> 0 faults (within 0.5 drawn-unit tolerance).
+  let ok_u2 = oac_three_layer_corner_faults(theme, 8.0, scale=2.0)
+  oac_assert(ok_u2.is_empty(), "expected 0 faults (u=2, mid r=8 + inner circle), got: \{ok_u2.join(" | ")}")
+}
+
+test "corners_holds_unfollowing_scales_too_square_by_u" {
+  let theme = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [8.0, 16.0, 24.0, 32.0],
+      corner_fit: Some(paint::CornerFit::{ least: 8.0, most: 20.0, near: 4.0, far: 20.0 }),
+    }
+  }
+
+  for u in [1.0, 2.0] {
+    // mid=12, dot=6 (inset=6): local gap want_local - dot_r = 8 - 6 = 2 < near - 0.5 (3.5),
+    // so holds_unfollowing must skip mid at both u=1 and u=2 (no false positive "wants corner").
+    let skip_faults = oac_three_layer_corner_faults(theme, 12.0, scale=u, dot_r=6.0, dot_inset=6.0)
+    for f in skip_faults {
+      oac_assert(
+        !f.contains("wants corner"),
+        "expected no wants corner fault (u=\{u}, mid=12, dot=6), got: \{f}",
+      )
+    }
+
+    // mid=8, dot=6 (inset=6): mid follows outer (in_step=true), and local gap 8 - 6 = 2 < 3.5,
+    // so both u=1 and u=2 must report "too square for the circle" (no false negative at u=2).
+    let sq_faults = oac_three_layer_corner_faults(theme, 8.0, scale=u, dot_r=6.0, dot_inset=6.0)
+    let mut has_too_square = false
+    for f in sq_faults {
+      if f.contains("too square for the circle") {
+        has_too_square = true
+      }
+    }
+    oac_assert(
+      has_too_square,
+      "expected 'too square for the circle' fault (u=\{u}, mid=8, dot=6), got: \{sq_faults.join(" | ")}",
+    )
+  }
+}
