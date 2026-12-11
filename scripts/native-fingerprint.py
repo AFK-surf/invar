@@ -42,6 +42,15 @@ Each way the compiler finds a file, and what covers it:
   module.modulemap / module.map               always in N
   a new directory holding a header            files are walked recursively: its x.h is a file of N under the dir
   symbolic links                              kept by path and target, whatever their name
+Not covered, and not used by this repository's builds (each would be missed; none occurs in them today):
+  an empty Foo.framework/ (no header yet) newly made in a -F / -iframework directory
+  an empty CPATH segment (the compiler reads it as the current directory)
+  a .pch beside a file named by -include (the compiler would take the precompiled header)
+  a header map (.hmap) appearing later where a search path names it
+  __has_include split by a line continuation inside the name, or spelled through token pasting (__has_ ## include)
+  -include looking in the current directory before the search path
+  a symbolic link to a directory outside the searched directories (kept as a link; what is under its target is not)
+  an include through ../ ("../x/y.h"): a new y.h under an earlier search directory's ../x, a directory not listed
 
 `check` says fresh only when the stamp exists, its key equals this command's, every recorded file still exists with
 its recorded hash and every recorded directory holds the same files of N (the same files at all, for a whole
@@ -190,16 +199,23 @@ def scan_lookups(data):
     return names, whole
 
 
+def read_scan_cache(cache_path):
+    """The scan cache's entries, if it was written by this VERSION: a scan_lookups() that changes comes with a new
+    VERSION, and must not take what an older one found."""
+    try:
+        with open(cache_path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("entries"), dict):
+        return {}
+    return data["entries"]
+
+
 def scan_files(paths, root, cache_path):
     """scan_lookups over every file read. Files outside the repository (the SDK's headers) are cached by path, size
     and modification time in `cache_path`: an SDK update changes them all and they are scanned again."""
-    try:
-        with open(cache_path) as f:
-            cache = json.load(f)
-        if not isinstance(cache, dict):
-            cache = {}
-    except (OSError, ValueError):
-        cache = {}
+    cache = read_scan_cache(cache_path)
     names, whole, added = set(), False, {}
     for p in paths:
         try:
@@ -221,18 +237,12 @@ def scan_files(paths, root, cache_path):
         whole = whole or bool(w)
     if added:
         # Another target may have written it meanwhile: keep its entries too; losing a race only costs a rescan.
-        try:
-            with open(cache_path) as f:
-                now = json.load(f)
-            if isinstance(now, dict):
-                cache.update(now)
-        except (OSError, ValueError):
-            pass
+        cache.update(read_scan_cache(cache_path))
         cache.update(added)
         tmp = f"{cache_path}.{os.getpid()}.tmp"
         try:
             with open(tmp, "w") as f:
-                json.dump(cache, f)
+                json.dump({"version": VERSION, "entries": cache}, f)
             os.replace(tmp, cache_path)
         except OSError:
             pass
