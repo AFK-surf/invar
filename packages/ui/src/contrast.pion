@@ -565,10 +565,10 @@ fn in_inst(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Bool {
   } else {
     if dx < 0.0 { a[b + 39].to_double() } else { a[b + 38].to_double() }
   }
-  if r <= 0.0 {
+  if r == 0.0 {
     return true
   }
-  let margin = r * 1.75
+  let margin = r.abs() * 1.75
   if dx.abs() <= hw - margin || dy.abs() <= hh - margin {
     return true
   }

@@ -1252,7 +1252,7 @@ MB_CORNER_SL
 "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
 "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
 "    float k = I.pad.w;\n"
-"    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.p.x);\n"
+"    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "    float d;\n"
 "    float halfMinor = 1e9;\n"
 "    float2 extSpineVec = float2(0.0, 0.0);\n"
@@ -2165,7 +2165,7 @@ MB_CORNER_SL
 "  }\n"
 "  if (kind == 8) {\n"
 "    // Foreground optical lens (View::content_lens): offscreen blurred child subtree refracted through spherical bevel & SDF-clipped\n"
-"    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.p.x);\n"
+"    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "    float d = sd_rr(p, I.rect, s_rr);\n"
 "    float materialAlpha = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "    if (materialAlpha < 0.005) discard_fragment();\n"
@@ -2228,13 +2228,13 @@ MB_CORNER_SL
 "  float rad = mb_corner_of(p - c, I.rr);\n"
 "  float d = mb_sd_box(p - c, hs, rad, band);\n"
 "  bool tail_05 = (kind == 0 || kind == 5) && I.pad.w < -0.5 && I.pad.w > -2.5 && I.pad.y == 0.0 && I.pad.z == 0.0;\n"
-"  float4 s_rr0 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.p.x);\n"
+"  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "  if (tail_05) {\n"
 "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pad.w);\n"
 "  } else if ((kind == 0 && I.pad.w >= 0.0) || kind == 5) {\n"
 "    d = notch_cut(d, p, I.rect, I.pad);\n"
 "  }\n"
-"  if (kind == 9) { float rr = min(rad, min(hs.x, hs.y)); float2 q = abs(p - c) - hs + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard_fragment(); return (float4(0.0)) * cover; }\n"
+"  if (kind == 9) { float rr = min(abs(rad), min(hs.x, hs.y)); float2 q = abs(p - c) - hs + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard_fragment(); return (float4(0.0)) * cover; }\n"
 "  if (kind == 4) {\n"
 "    constexpr sampler si(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
 "    float2 uv = I.c2.xy + clamp((p - I.rect.xy) / I.rect.zw, 0.0, 1.0) * I.c2.zw;\n"
@@ -2254,7 +2254,7 @@ MB_CORNER_SL
 "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
 "      pic *= I.pad.w * clamp(0.5 - pd * u.scale, 0.0, 1.0);\n"
 "      pic += float4(col.rgb * I.pad.y, I.pad.y) * (1.0 - pic.a);\n"
-"      if (I.rot.w < 0.5 && max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) <= 0.0 &&\n"
+"      if (I.rot.w < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
 "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
 "          all(I.clip.xy >= I.rect.xy) && all(I.clip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
 "    } else if (I.pad.z < -0.5) {\n"
@@ -2271,7 +2271,7 @@ MB_CORNER_SL
 "    float2 sz = max(I.p.zw, float2(1e-6));\n"
 "    float2 lhs = sz * 0.5;\n"
 "    float2 lq = lp - lhs;\n"
-"    float4 r4 = max(max(I.fadex.x, I.fadex.y), max(I.fadex.z, I.fadex.w)) > 0.0 ? I.fadex : float4(I.p.x);\n"
+"    float4 r4 = max(max(abs(I.fadex.x), abs(I.fadex.y)), max(abs(I.fadex.z), abs(I.fadex.w))) > 0.0 ? I.fadex : float4(I.p.x);\n"
 "    float kband = I.pad.z > 0.0 ? I.pad.z : 1e9;\n"
 "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
 "    float fw = max(length(float2(dfdx(ld), dfdy(ld))), 1e-4);\n"
@@ -2291,7 +2291,7 @@ MB_CORNER_SL
 "    if (I.c2.x < -0.5) {\n"
 "      float2 q = p - c - I.c2.yz;\n"
 "      float2 hh = max(hs - float2(I.c2.w), float2(0.0));\n"
-"      float hr = max(mb_corner_of(q, I.rr) - I.c2.w, 0.0);\n"
+"      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
 "      float inb = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "      float sa = I.p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.p.w))\n"
 "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);\n"
@@ -3423,7 +3423,7 @@ static int glass_through(const float *f, int32_t count) {
     }
     frost_tid[n] = b[20];
     double *e = frosts + n++ * MB_FROST_N;
-    int has_rr = fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f;
+    int has_rr = fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f;
     for (int k = 0; k < 4; k++) {
       e[k] = r[k] * zoom;
       e[4 + k] = b[k] * zoom;
@@ -3511,7 +3511,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
         for (int k = 0; k < 4; k++) m->g.shape[n][k] = b[k];
-        if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
+        if (fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f) {
           for (int k = 0; k < 4; k++) m->g.rad[n][k] = b[36 + k];
         } else {
           for (int k = 0; k < 4; k++) m->g.rad[n][k] = b[4];
@@ -5566,8 +5566,8 @@ static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-        b[32] == 0.0f && b[4] <= 0.0f &&
-        b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+        b[32] == 0.0f && b[4] == 0.0f &&
+        b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
@@ -5580,11 +5580,11 @@ static int is_simple_rect(const float *f, int32_t i) {
 static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {
   if (w <= 0.0f || h <= 0.0f) return 0;
   const float *b = f + (size_t)i * MB_INST;
-  return (int)(b[5] + 0.5f) == 0 && b[2] > 0.0f && b[3] > 0.0f && b[4] <= 0.0f && b[6] <= 0.0f &&
+  return (int)(b[5] + 0.5f) == 0 && b[2] > 0.0f && b[3] > 0.0f && b[4] == 0.0f && b[6] <= 0.0f &&
          b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
          b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
          b[32] == 0.0f &&
-         b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+         b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
          b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
          b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f &&
          b[0] <= 0.0f && b[1] <= 0.0f && b[0] + b[2] >= w && b[1] + b[3] >= h &&

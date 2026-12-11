@@ -1292,7 +1292,7 @@ pub fn words_measure(words : String, _look : WordsLook, width : Double, _scale :
 /// A node made in `parent` (-1: the root), its scope its own (made with nothing reading: owned by nothing else),
 /// made at `loc` in the source (kept where the tree keeps that: source.pion), its words at the size they are said where
 /// `words_as_said` (what it is made in's, or its own: View::box).
-fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, has_loc~ : Bool = false, loc~ : String = "") -> View {
+fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ : Bool = false, has_loc~ : Bool = false, loc~ : String = "") -> View {
   self.work.made = self.work.made + 1
   self.hits_bump()
   // invalidate comes_end_flow / come_set_out_in caches when adding a node
@@ -1398,6 +1398,9 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, has_loc~
   let n = self.nodes[at]
   if words_as_said {
     n.set_draw_flag(node_words_as_said, true)
+  }
+  if round {
+    n.set_draw_flag(node_corners_round, true)
   }
   if has_loc && self.sources {
     n.life_mut().source = Some(Source::{ made: loc, made_for: Option::None, said: collections::ordered_map_new() })
@@ -2565,7 +2568,7 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
   let words_as_said = words_as_said.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=words_as_said || n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
+  let v = self.tree.made(self.at, words_as_said=words_as_said || n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), has_loc=true, loc=loc)
   match made_for {
     Some(l) => v.made_for(l) |> ignore
     Option::None => ()
@@ -2610,11 +2613,42 @@ pub fn View::contents(self : View, make : (View) -> Unit, loc~ : String = "") ->
 }
 
 ///|
+/// Whether its corners, and the corners of all made in it after, are drawn as circular arcs of the radius they are
+/// given (CSS's `border-radius`), `on`, or as the smooth corners drawn by default (`!on`: a continuous curve over a
+/// radius a quarter longer, a capsule's ends easing into its sides): a style library's choice for the part of the tree
+/// that is its own, a part of another's within it saying `false` again. What is made in it takes it from it as it is
+/// made, as View::words_as_said is taken, so it is said before what it holds is made (as ui::Context::provide is) and
+/// does not follow a signal; a node it is said of later draws its own corners so from then on, what it holds already
+/// as it was made. A layer laid over the window takes it from where its context comes from as that is said
+/// (View::inherit_context_from, View::show's `lives_with`), what it said itself left as it said; a layer that makes
+/// what it holds before that is said takes it from the node it is made in, so a style library says it at the root of
+/// what such a layer holds. headless::overlay's layer takes it from the `parent` it is given. Drawing alone: where a
+/// corner is laid out, what it clips and how it is pressed go by its radius as given, either way.
+pub fn View::circular_corners(self : View, on : Bool) -> View {
+  guard self.live() is Some(n) else { return self }
+  n.set_draw_flag(node_corners_said, true)
+  if n.draw_flag(node_corners_round) != on {
+    n.set_draw_flag(node_corners_round, on)
+    self.tree.look_marked_at(self.at)
+  }
+  self
+}
+
+///|
+/// Whether its corners are drawn as circular arcs (View::circular_corners), as it was made, said or took it.
+pub fn View::corners_circular(self : View) -> Bool {
+  match self.live() {
+    Some(n) => n.draw_flag(node_corners_round)
+    Option::None => false
+  }
+}
+
+///|
 /// A structure's callback root box (View::show, pick, each): marked `structure_box` before `make` runs so a bare
 /// single-child wrapper inside a Row forwards its child's row-shrink contract automatically.
 fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), has_loc=true, loc=loc)
   self.tree.nodes[v.at].set_draw_flag(node_structure_box, true)
   n.kids_mut().push(v.at)
   // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
@@ -2637,7 +2671,7 @@ fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -
 /// Zero-closure structure_box for `View::each_by` row builders.
 fn View::structure_box_row[T](self : View, row : (View, signals::Signal[T]) -> Unit, item : signals::Signal[T], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), has_loc=true, loc=loc)
   let vn = self.tree.nodes[v.at]
   vn.set_draw_flag(node_structure_box, true)
   vn.set_draw_flag(node_each_row, true)
@@ -11631,7 +11665,7 @@ pub fn View::lays_out_alone(self : View) -> View {
 /// structure was asked for).
 fn View::slot(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), has_loc=true, loc=loc)
   self.tree.nodes[v.at].slot = true
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
@@ -12599,7 +12633,7 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
 
   match lives_with {
     Some(owner) => {
-      let bind = self.show_scoped(when, then, leave=leave, at_once=at_once, along_row=along_row, pop_leave=pop_leave, contents=contents, loc=loc)
+      let bind = self.show_scoped(when, then, leave=leave, at_once=at_once, along_row=along_row, pop_leave=pop_leave, contents=contents, owner=owner, loc=loc)
       bind(owner)
       return
     }

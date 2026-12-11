@@ -785,6 +785,7 @@ ${makeVSBody('', '')}`;
   // The signed distance of p (from a box's middle) from that box (mb_corner_shape's), a capsule's end easing into its
   // long edges.
   float mb_sd_corner(float2 p, float2 hs, float r, float s, float band) {
+    if (s < 0.0) return mb_corner_shape(p, hs, r, 0.0, band);
     float d = mb_corner_shape(p, hs, r, s, band);
     float rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
     if (s >= 1.0 || rr <= 0.0) return d;
@@ -802,7 +803,7 @@ ${makeVSBody('', '')}`;
   // few points high sharing a frame's corner is cut by the frame's very curve, not by one flattened to its half height.
   // Each corner against its own corner point; the rect's edges straight.
   float mb_clip_corner(float2 p, float2 k, float2 inward, float2 hs, float r, float s, float band) {
-    float R = r * (1.0 + 0.25 * s);
+    float R = r * (1.0 + 0.25 * max(s, 0.0));
     float2 hv = max(hs, float2(R, R));
     return mb_sd_corner(max(hv - (p - k) * inward, float2(0.0, 0.0)), hv, r, s, band);
   }
@@ -813,26 +814,28 @@ ${makeVSBody('', '')}`;
     float2 tl = p - c.xy;
     float2 br = c.zw - p;
     if (r.x > 0.0) {
-      float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);
+      float lx = r.x * (s.x < 0.0 ? 1.0 : (s.x >= 1.0 ? 1.25 : 1.75));
       if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));
     }
     if (r.y > 0.0) {
-      float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);
+      float ly = r.y * (s.y < 0.0 ? 1.0 : (s.y >= 1.0 ? 1.25 : 1.75));
       if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));
     }
     if (r.z > 0.0) {
-      float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);
+      float lz = r.z * (s.z < 0.0 ? 1.0 : (s.z >= 1.0 ? 1.25 : 1.75));
       if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));
     }
     if (r.w > 0.0) {
-      float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);
+      float lw = r.w * (s.w < 0.0 ? 1.0 : (s.w >= 1.0 ? 1.25 : 1.75));
       if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));
     }
     return d;
   }
   // A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).
+  // Negative r encodes a circular-arc corner of radius -r (View::circular_corners).
   float mb_sd_box(float2 p, float2 hs, float r, float band) {
     float room = min(hs.x, hs.y);
+    if (r < 0.0) return mb_sd_corner(p, hs, min(-r, room), -1.0, band);
     float rr = min(r, room);
     return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);
   }
@@ -854,7 +857,7 @@ ${makeVSBody('', '')}`;
     return 0.5 * (mb_erf((x + curved) * k) - mb_erf((x - curved) * k));
   }
   float mb_shadow(float2 p, float2 hs, float r, float sigma) {
-    float rr = min(r, min(hs.x, hs.y));
+    float rr = min(abs(r), min(hs.x, hs.y));
     float lo = clamp(-3.0 * sigma, p.y - hs.y, p.y + hs.y);
     float hi = clamp(3.0 * sigma, p.y - hs.y, p.y + hs.y);
     float st = (hi - lo) / 4.0;
@@ -941,11 +944,12 @@ ${makeVSBody('', '')}`;
   // Skip the distance and search entirely along the straight parts of the edges and in the middle of the picture.
   bool mb_contained_corner(float2 p, float4 c, float4 r, float pad) {
     // A capsule's easing can reach two radii along its long edge.
-    float4 R = r * 2.5 + float4(pad, pad, pad, pad);
-    return (r.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||
-           (r.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||
-           (r.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||
-           (r.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);
+    float4 ar = abs(r);
+    float4 R = ar * 2.5 + float4(pad, pad, pad, pad);
+    return (ar.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||
+           (ar.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||
+           (ar.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||
+           (ar.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);
   }
   float2 mb_contained_point(float2 p, float4 box, float4 rr, float4 clip, float4 rc, float4 rs,
                             float4 outer, float4 orc, float4 ors, float pixel) {
@@ -1686,7 +1690,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   void shade(vec2 p, float fade_r, float cover) {
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     #if ONE_KIND < 0 || ONE_KIND == 9
-    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
+    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - v_rect.xy - hh, v_rr)), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
     #endif
     vec4 col = v_color;
     #if ONE_KIND < 0 || ONE_KIND == 18
@@ -1742,7 +1746,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // liquid_glass_final_render_core.glsl, Apache-2.0.
       float k = v_pad.w;
       #if ONE_KIND != 6
-      vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
       #endif
       float d;
       float halfMinor = 1e9;
@@ -2795,7 +2799,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 8
     if (kind == 8) {
-      vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
       float d = sd_rr(p, v_rect, s_rr);
       float materialAlpha = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (materialAlpha < 0.005) discard;
@@ -2843,7 +2847,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float d = mb_sd_box(p - c, hs, rad, band);
     #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
     bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;
-    vec4 s_rr0 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+    vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
     if (tail_05) {
       d = sd_bubble_shape(p, v_rect, s_rr0, v_pad.w);
     } else if ((kind == 0 && v_pad.w >= 0.0) || kind == 5) {
@@ -2867,7 +2871,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
         pic *= v_pad.w * clamp(0.5 - pd * u_scale, 0.0, 1.0);
         pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);
-        if (v_pad.x < 0.5 && max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) <= 0.0 &&
+        if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&
             max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&
             all(greaterThanEqual(v_clip.xy, v_rect.xy)) && all(lessThanEqual(v_clip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;
       } else if (v_pad.z < -0.5) {
@@ -2886,7 +2890,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 sz = max(v_p.zw, vec2(1e-6));
       vec2 lhs = sz * 0.5;
       vec2 lq = lp - lhs;
-      vec4 r4 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      vec4 r4 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
       float kband = v_pad.z > 0.0 ? v_pad.z : 1e9;
       float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);
       float fw = max(length(vec2(dFdx(ld), dFdy(ld))), 1e-4);
@@ -2909,7 +2913,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (v_c2.x < -0.5) {
         vec2 q = p - c - v_c2.yz;
         vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));
-        float hr = max(mb_corner_of(q, v_rr) - v_c2.w, 0.0);
+        float r0 = mb_corner_of(q, v_rr); float hr_abs = max(abs(r0) - v_c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;
         float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);
         float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))
                                : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);
@@ -3930,7 +3934,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             }
             startPost(4);
           } else {
-            const contained = bp.isContained && (f32[o + 4] > 0 ||
+            const contained = bp.isContained && (f32[o + 4] !== 0 ||
               f32[o + 24] > 0 || f32[o + 25] > 0 || f32[o + 26] > 0 || f32[o + 27] > 0 ||
               f32[o + 44] > 0 || f32[o + 45] > 0 || f32[o + 46] > 0 || f32[o + 47] > 0);
             if (contained) startPost(3);
@@ -5111,7 +5115,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         bx0 = f32[b] - m; by0 = f32[b + 1] - m; bx1 = f32[b] + f32[b + 2] + m; by1 = f32[b + 1] + f32[b + 3] + m;
         if (!boundsOnly && mergedLiquid && mN < 8) {
           for (let k = 0; k < 4; k++) mShape[mN * 4 + k] = f32[b + k];
-          if (Math.max(f32[b + 36], f32[b + 37], f32[b + 38], f32[b + 39]) > 0) {
+          if (Math.max(Math.abs(f32[b + 36]), Math.abs(f32[b + 37]), Math.abs(f32[b + 38]), Math.abs(f32[b + 39])) > 0) {
             for (let k = 0; k < 4; k++) mRad[mN * 4 + k] = f32[b + 36 + k];
           } else {
             for (let k = 0; k < 4; k++) mRad[mN * 4 + k] = f32[b + 4];
@@ -5188,7 +5192,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
     if (cutOn && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return null;
     const w = px1 - px0, h = pb1 - pb0;
-    const contained = isContained && (f32[a + 4] > 0 ||
+    const contained = isContained && (f32[a + 4] !== 0 ||
       [24, 25, 26, 27, 44, 45, 46, 47].some((i) => f32[a + i] > 0));
     let edge = null;
     if (contained) {
@@ -6173,7 +6177,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const room = Math.min(hw, hh);
     if (room <= inset) return false;
     for (let i = 0; i < 4; i++) {
-      const rr = Math.min(f32[a + 36 + i], room);
+      const raw = f32[a + 36 + i];
+      if (raw < 0) { bandR[i] = Math.min(-raw, room) * scale; continue; }
+      const rr = Math.min(raw, room);
       if (rr <= 0) { bandR[i] = 0; continue; }
       if (room - rr < 0.25 * rr) return false;
       bandR[i] = Math.min(rr * 1.25, room) * scale;
@@ -6222,7 +6228,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     mbWhole(a, 0, scale, toX0, toY0, toX1, toY1);
     const hw = f32[a + 2] * 0.5, hh = f32[a + 3] * 0.5, room = Math.min(hw, hh);
     for (let i = 0; i < 4; i++) {
-      const rr = Math.min(f32[a + 36 + i], room);
+      const raw = f32[a + 36 + i];
+      if (raw < 0) { bandR[i] = Math.min(-raw, room) * scale; continue; }
+      const rr = Math.min(raw, room);
       if (rr <= 0) { bandR[i] = 0; continue; }
       if (room - rr < 0.25 * rr) return -1;
       bandR[i] = Math.min(rr * 1.25, room) * scale;
@@ -6401,8 +6409,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return Math.round(f32[b + 5]) === 0 && f32[b + 6] <= 0 &&
       f32[b + 20] === 0 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] === 0 &&
       f32[b + 24] <= 0 && f32[b + 25] <= 0 && f32[b + 26] <= 0 && f32[b + 27] <= 0 &&
-      f32[b + 32] === 0 &&
-      f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
+      f32[b + 32] === 0 && f32[b + 4] >= 0 &&
+      f32[b + 36] === 0 && f32[b + 37] === 0 && f32[b + 38] === 0 && f32[b + 39] === 0 &&
       f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
       f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0;
   }
@@ -6410,11 +6418,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function isRedundantClearRect(i, cw, ch, cr, cg, cb) {
     if (!(cw > 0 && ch > 0)) return false;
     const b = i * INST;
-    return Math.round(f32[b + 5]) === 0 && f32[b + 2] > 0 && f32[b + 3] > 0 && f32[b + 4] <= 0 && f32[b + 6] <= 0 &&
+    return Math.round(f32[b + 5]) === 0 && f32[b + 2] > 0 && f32[b + 3] > 0 && f32[b + 4] === 0 && f32[b + 6] <= 0 &&
       f32[b + 20] === 0 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] === 0 &&
       f32[b + 24] <= 0 && f32[b + 25] <= 0 && f32[b + 26] <= 0 && f32[b + 27] <= 0 &&
       f32[b + 32] === 0 &&
-      f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
+      f32[b + 36] === 0 && f32[b + 37] === 0 && f32[b + 38] === 0 && f32[b + 39] === 0 &&
       f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
       f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0 &&
       f32[b] <= 0 && f32[b + 1] <= 0 && f32[b] + f32[b + 2] >= cw && f32[b + 1] + f32[b + 3] >= ch &&
@@ -8949,7 +8957,8 @@ void main() {
       height: Math.max(0, cy1 - cy0) + 'px', display: shown ? 'block' : 'none' });
     // (its corners round, each its own (top left, then round it), as the hole the app paints for it: the element cut
     // to them, what it shows with it)
-    const rs = [r0, r1, r2, r3].map((k) => Math.max(0, k)), round = rs.some((k) => k > 0);
+    const cap = Math.max(0, Math.min(w, h) / 2);
+    const rs = [r0, r1, r2, r3].map((k) => (k < 0 ? Math.min(-k, cap) : Math.max(0, k))), round = rs.some((k) => k > 0);
     // (a site laid out at its rect over its scale and drawn at it: view_control 8)
     const k = v.scale || 1;
     Object.assign(v.el.style, { left: x - cx0 + 'px', top: y - cy0 + 'px', width: w / k + 'px', height: h / k + 'px',

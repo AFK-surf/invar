@@ -408,6 +408,28 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=0)', ok, center, corner, expected, glErrors: errs });
+
+        // 3b. Circular vs smooth corner shoulder on a 200x200 r=60 box at p_box=(20.5, 13.5):
+        //     smooth superellipse is opaque (d~=-0.8), circular arc (negative r=-60) is transparent (d~=+0.9).
+        inst.set([-12, -5, 200, 200], 0);
+        inst.set([60.0, 0.0, 0.0, 0.0], 4);
+        inst.set([-12, -5, 200, 200], 16);
+        inst.set([60.0, 60.0, 60.0, 60.0], 36);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+        const smoothShoulder = readPx(8, 8);
+
+        inst.set([-60.0, 0.0, 0.0, 0.0], 4);
+        inst.set([-60.0, -60.0, -60.0, -60.0], 36);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+        const circShoulder = readPx(8, 8);
+        const errsCirc = drainErr();
+        const okCirc = errsCirc.length === 0 && near(smoothShoulder, expected, 2) && near(circShoulder, [0, 0, 0, 0], 0);
+        if (okCirc) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=0) circular_corners', ok: okCirc, center: smoothShoulder, corner: circShoulder, expected, glErrors: errsCirc });
       }
 
       // 4. FS(ONE_KIND=13) Liquid Glass over blue & red backdrop textures (proves real u_bd sampling). An unmerged

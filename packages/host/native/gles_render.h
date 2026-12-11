@@ -820,7 +820,7 @@ static const char *FS =
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  // where a native view shows: its picture (NativeViews.Picture), the part of it c2 says, cut to its corners\n"
     "#if MB_HAS(9)\n"
-    "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; float a = clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
+    "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - v_rect.xy - hh, v_rr)), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; float a = clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
     "#endif\n"
     "  vec4 col = v_color;\n"
     "#if MB_HAS(18)\n"
@@ -884,7 +884,7 @@ static const char *FS =
     "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
     "    float k = v_pad.w;\n"
     "#if ONE_KIND != 6\n"
-    "    vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "#endif\n"
     "    float d;\n"
     "    float halfMinor = 1e9;\n"
@@ -1867,7 +1867,7 @@ static const char *FS =
     "#endif\n"
     "#if MB_HAS(8)\n"
     "  if (kind == 8) {\n"
-    "    vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "    float d = sd_rr(p, v_rect, s_rr);\n"
     "    float materialAlpha = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "    if (materialAlpha < 0.005) discard;\n"
@@ -1910,7 +1910,7 @@ static const char *FS =
     "  float rad = mb_corner_of(p - c, v_rr);\n"
     "  float d = mb_sd_box(p - c, hs, rad, band);\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;\n"
-    "  vec4 s_rr0 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "  vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "  if (tail_05) {\n"
     "    d = sd_bubble_shape(p, v_rect, s_rr0, v_pad.w);\n"
     "  } else if ((kind == 0 && v_pad.w >= 0.0) || kind == 5) {\n"
@@ -1933,7 +1933,7 @@ static const char *FS =
     "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "      pic *= v_pad.w * clamp(0.5 - pd * u_scale, 0.0, 1.0);\n"
     "      pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);\n"
-    "      if (v_pad.x < 0.5 && max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) <= 0.0 &&\n"
+    "      if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&\n"
     "          max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&\n"
     "          all(greaterThanEqual(v_clip.xy, v_rect.xy)) && all(lessThanEqual(v_clip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;\n"
     "    } else if (v_pad.z < -0.5) {\n"
@@ -1952,7 +1952,7 @@ static const char *FS =
     "    vec2 sz = max(v_p.zw, vec2(1e-6));\n"
     "    vec2 lhs = sz * 0.5;\n"
     "    vec2 lq = lp - lhs;\n"
-    "    vec4 r4 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    vec4 r4 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "    float kband = v_pad.z > 0.0 ? v_pad.z : 1e9;\n"
     "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
     "    float fw = max(length(vec2(dFdx(ld), dFdy(ld))), 1e-4);\n"
@@ -1975,7 +1975,7 @@ static const char *FS =
     "    if (v_c2.x < -0.5) {\n"
     "      vec2 q = p - c - v_c2.yz;\n"
     "      vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));\n"
-    "      float hr = max(mb_corner_of(q, v_rr) - v_c2.w, 0.0);\n"
+    "      float r0 = mb_corner_of(q, v_rr); float hr_abs = max(abs(r0) - v_c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
     "      float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "      float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))\n"
     "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);\n"
@@ -2641,7 +2641,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-        b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+        b[32] == 0.0f && b[4] == 0.0f && b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
@@ -4161,7 +4161,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && m->n < 8) {
         for (int k = 0; k < 4; k++) m->shape[m->n * 4 + k] = b[k];
-        if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
+        if (fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f) {
           for (int k = 0; k < 4; k++) m->rad[m->n * 4 + k] = b[36 + k];
         } else {
           for (int k = 0; k < 4; k++) m->rad[m->n * 4 + k] = b[4];

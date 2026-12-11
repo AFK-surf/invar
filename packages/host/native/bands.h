@@ -95,7 +95,13 @@ static int mb_inside(const float *a, float up, float in, float scale, MBRound *o
   float room = fminf(hw, hh);
   if (room <= in) return 0;
   for (int i = 0; i < 4; i++) {
-    float rr = fminf(a[36 + i], room);
+    float raw = a[36 + i];
+    if (raw < 0.0f) {
+      float rr = fminf(-raw, room);
+      o->r[i] = rr * scale;
+      continue;
+    }
+    float rr = fminf(raw, room);
     if (rr <= 0) {
       o->r[i] = 0;
       continue;
@@ -168,15 +174,20 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
   MBStrip whole = mb_whole(a, 0, scale, to);
   // each corner's reach, R (mb_inside), in pixels: wholly smooth or square (tail corner uses its 18*ts tail box)
   float hw = a[2] * 0.5f, hh = a[3] * 0.5f, room = fminf(hw, hh), R[4];
-  int has_rr = (a[36] > 0.0f || a[37] > 0.0f || a[38] > 0.0f || a[39] > 0.0f);
+  int has_rr = (a[36] != 0.0f || a[37] != 0.0f || a[38] != 0.0f || a[39] != 0.0f);
   float ts = tail ? fminf(fmaxf(fminf(a[2], a[3]) / 36.0f, 0.55f), 1.0f) : 0.0f;
   for (int i = 0; i < 4; i++) {
     if (i == tail_c) {
       R[i] = (18.0f * ts + bw) * scale + m;
       continue;
     }
-    float r_raw = (tail && !has_rr) ? fmaxf(a[4], 0.0f) : a[36 + i];
-    float rr = fminf(r_raw, room);
+    float raw = (tail && !has_rr) ? a[4] : a[36 + i];
+    if (raw < 0.0f) {
+      float rr = fminf(-raw, room);
+      R[i] = rr * scale;
+      continue;
+    }
+    float rr = fminf(raw, room);
     if (rr <= 0) {
       R[i] = 0;
       continue;

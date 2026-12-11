@@ -2363,7 +2363,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
 fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw : Double, ph : Double, pcx0 : Double, pcy0 : Double, pcx1 : Double, pcy1 : Double, pr0 : Double, pr1 : Double, pr2 : Double, pr3 : Double, shown : Bool) -> Unit {
   self.views.push("place \{id} \{px.to_string()} \{py.to_string()} \{pw.to_string()} \{ph.to_string()} in \{pcx0.to_string()} \{pcy0.to_string()} \{pcx1.to_string()} \{pcy1.to_string()}" +
     (if pr0 == pr1 && pr1 == pr2 && pr2 == pr3 {
-      if pr0 > 0.0 {
+      if pr0 != 0.0 {
         " round \{pr0.to_string()}"
       } else {
         ""

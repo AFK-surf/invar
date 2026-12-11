@@ -216,6 +216,7 @@ pub struct Ctx {
   mut scale : Double
   scale_sig : signals::Signal[Double]
   mut whole_px : Bool
+  mut corners_round : Bool
   mut clock : Double
   mut dt : Double
   mut last_now : Double
@@ -475,6 +476,7 @@ fn Ctx::new() -> Ctx {
     scale: 2.0,
     scale_sig: signals::signal(2.0, same=fn(a, b) { a == b }),
     whole_px: false,
+    corners_round: false,
     clock: 0.0,
     dt: 16.0,
     last_now: -1.0,

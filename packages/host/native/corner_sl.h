@@ -92,6 +92,7 @@
   "// The signed distance of p (from a box's middle) from that box (mb_corner_shape's), a capsule's end easing into its\n" \
   "// long edges.\n" \
   "float mb_sd_corner(float2 p, float2 hs, float r, float s, float band) {\n" \
+  "  if (s < 0.0) return mb_corner_shape(p, hs, r, 0.0, band);\n" \
   "  float d = mb_corner_shape(p, hs, r, s, band);\n" \
   "  float rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));\n" \
   "  if (s >= 1.0 || rr <= 0.0) return d;\n" \
@@ -109,7 +110,7 @@
   "// few points high sharing a frame's corner is cut by the frame's very curve, not by one flattened to its half height.\n" \
   "// Each corner against its own corner point; the rect's edges straight.\n" \
   "float mb_clip_corner(float2 p, float2 k, float2 inward, float2 hs, float r, float s, float band) {\n" \
-  "  float R = r * (1.0 + 0.25 * s);\n" \
+  "  float R = r * (1.0 + 0.25 * max(s, 0.0));\n" \
   "  float2 hv = max(hs, float2(R, R));\n" \
   "  return mb_sd_corner(max(hv - (p - k) * inward, float2(0.0, 0.0)), hv, r, s, band);\n" \
   "}\n" \
@@ -120,26 +121,28 @@
   "  float2 tl = p - c.xy;\n" \
   "  float2 br = c.zw - p;\n" \
   "  if (r.x > 0.0) {\n" \
-  "    float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float lx = r.x * (s.x < 0.0 ? 1.0 : (s.x >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));\n" \
   "  }\n" \
   "  if (r.y > 0.0) {\n" \
-  "    float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float ly = r.y * (s.y < 0.0 ? 1.0 : (s.y >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));\n" \
   "  }\n" \
   "  if (r.z > 0.0) {\n" \
-  "    float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float lz = r.z * (s.z < 0.0 ? 1.0 : (s.z >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));\n" \
   "  }\n" \
   "  if (r.w > 0.0) {\n" \
-  "    float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float lw = r.w * (s.w < 0.0 ? 1.0 : (s.w >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));\n" \
   "  }\n" \
   "  return d;\n" \
   "}\n" \
   "// A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).\n" \
+  "// Negative r encodes a circular-arc corner of radius -r (View::circular_corners).\n" \
   "float mb_sd_box(float2 p, float2 hs, float r, float band) {\n" \
   "  float room = min(hs.x, hs.y);\n" \
+  "  if (r < 0.0) return mb_sd_corner(p, hs, min(-r, room), -1.0, band);\n" \
   "  float rr = min(r, room);\n" \
   "  return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);\n" \
   "}\n" \
@@ -180,11 +183,12 @@
   "// Skip the distance and search entirely along the straight parts of the edges and in the middle of the picture.\n" \
   "bool mb_contained_corner(float2 p, float4 c, float4 r, float pad) {\n" \
   "  // A capsule's easing can reach two radii along its long edge.\n" \
-  "  float4 R = r * 2.5 + float4(pad, pad, pad, pad);\n" \
-  "  return (r.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||\n" \
-  "         (r.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||\n" \
-  "         (r.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||\n" \
-  "         (r.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);\n" \
+  "  float4 ar = abs(r);\n" \
+  "  float4 R = ar * 2.5 + float4(pad, pad, pad, pad);\n" \
+  "  return (ar.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||\n" \
+  "         (ar.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||\n" \
+  "         (ar.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||\n" \
+  "         (ar.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);\n" \
   "}\n" \
   "float2 mb_contained_point(float2 p, float4 box, float4 rr, float4 clip, float4 rc, float4 rs,\n" \
   "                          float4 outer, float4 orc, float4 ors, float pixel) {\n" \
@@ -240,7 +244,7 @@
   "  return 0.5 * (mb_erf((x + curved) * k) - mb_erf((x - curved) * k));\n" \
   "}\n" \
   "float mb_shadow(float2 p, float2 hs, float r, float sigma) {\n" \
-  "  float rr = min(r, min(hs.x, hs.y));\n" \
+  "  float rr = min(abs(r), min(hs.x, hs.y));\n" \
   "  float lo = clamp(-3.0 * sigma, p.y - hs.y, p.y + hs.y);\n" \
   "  float hi = clamp(3.0 * sigma, p.y - hs.y, p.y + hs.y);\n" \
   "  float st = (hi - lo) / 4.0;\n" \
@@ -281,5 +285,4 @@
   "  int m = ((y & 1) << 5) | ((x & 1) << 4) | ((y & 2) << 2) | ((x & 2) << 1) | ((y & 4) >> 1) | ((x & 4) >> 2);\n" \
   "  return float(m) / 64.0 - 63.0 / 128.0;\n" \
   "}\n" \
-  "#endif\n" \
-  ""
+  "#endif\n"
