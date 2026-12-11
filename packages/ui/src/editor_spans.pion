@@ -391,6 +391,34 @@ enum AnchoredDiff {
 }
 
 ///|
+/// Returns a read-only snapshot of `spans` without allocating when empty.
+fn clone_spans(spans : Array[AtomicSpan]) -> Array[AtomicSpan] {
+  if spans.is_empty() {
+    empty_spans
+  } else {
+    spans.copy()
+  }
+}
+
+///|
+fn is_high_surrogate(u : Int) -> Bool {
+  u >= 0xD800 && u <= 0xDBFF
+}
+
+///|
+fn is_low_surrogate(u : Int) -> Bool {
+  u >= 0xDC00 && u <= 0xDFFF
+}
+
+///|
+fn splits_surrogate(s : String, i : Int) -> Bool {
+  i > 0 &&
+  i < utf16::len(s) &&
+  is_high_surrogate(utf16::code_unit_at(s, i - 1).to_int()) &&
+  is_low_surrogate(utf16::code_unit_at(s, i).to_int())
+}
+
+///|
 /// Computes a deterministic diff from `old_text` to `new_text` anchored at old selection `(anchor_a, anchor_b)`
 /// and post-edit selection `(new_a, new_b)`. When multiple edits could explain the change and an atomic span in
 /// `spans` overlaps the ambiguity window, returns `Ambiguous(amb_a, amb_b)` so affected spans degrade cleanly
@@ -414,10 +442,16 @@ fn anchored_diff_for_spans(
   while p_max < most && utf16::code_unit_at(old_text, p_max).to_int() == utf16::code_unit_at(new_text, p_max).to_int() {
     p_max += 1
   }
+  while p_max > 0 && (splits_surrogate(old_text, p_max) || splits_surrogate(new_text, p_max)) {
+    p_max -= 1
+  }
   let mut s_max = 0
   while s_max < most &&
   utf16::code_unit_at(old_text, old_len - 1 - s_max).to_int() == utf16::code_unit_at(new_text, new_len - 1 - s_max).to_int() {
     s_max += 1
+  }
+  while s_max > 0 && (splits_surrogate(old_text, old_len - s_max) || splits_surrogate(new_text, new_len - s_max)) {
+    s_max -= 1
   }
   if p_max + s_max <= most {
     return AnchoredDiff::Exact(p_max, old_len - s_max, sub(new_text, p_max, new_len - s_max))
@@ -428,7 +462,10 @@ fn anchored_diff_for_spans(
     let min_k = old_len - s_max
     let max_k = p_max
     if anchor_a == anchor_b && anchor_a >= min_k && anchor_a <= max_k &&
-    new_a == new_b && (new_a == anchor_a + delta || new_a == anchor_a) {
+    new_a == new_b && (new_a == anchor_a + delta || new_a == anchor_a) &&
+    !splits_surrogate(old_text, anchor_a) &&
+    !splits_surrogate(new_text, anchor_a) &&
+    !splits_surrogate(new_text, anchor_a + delta) {
       return AnchoredDiff::Exact(anchor_a, anchor_a, sub(new_text, anchor_a, anchor_a + delta))
     }
     let mut hits_span = false
@@ -439,7 +476,16 @@ fn anchored_diff_for_spans(
       }
     }
     if !hits_span {
-      return AnchoredDiff::Exact(max_k, max_k, sub(new_text, max_k, max_k + delta))
+      if !splits_surrogate(old_text, max_k) &&
+      !splits_surrogate(new_text, max_k) &&
+      !splits_surrogate(new_text, max_k + delta) {
+        return AnchoredDiff::Exact(max_k, max_k, sub(new_text, max_k, max_k + delta))
+      }
+      if !splits_surrogate(old_text, min_k) &&
+      !splits_surrogate(new_text, min_k) &&
+      !splits_surrogate(new_text, min_k + delta) {
+        return AnchoredDiff::Exact(min_k, min_k, sub(new_text, min_k, min_k + delta))
+      }
     }
     return AnchoredDiff::Ambiguous(min_k, max_k)
   } else {
@@ -449,15 +495,18 @@ fn anchored_diff_for_spans(
     let max_k = p_max
     // Selection deletion `[anchor_a, anchor_b)` of exact length `del`.
     if anchor_b - anchor_a == del && anchor_a >= min_k && anchor_a <= max_k &&
-    new_a == anchor_a && new_b == anchor_a {
+    new_a == anchor_a && new_b == anchor_a &&
+    !splits_surrogate(old_text, anchor_a) && !splits_surrogate(old_text, anchor_b) {
       return AnchoredDiff::Exact(anchor_a, anchor_b, "")
     }
     // Collapsed caret: distinguish Backspace (`k = anchor_b - del`) vs Forward Delete (`k = anchor_a`).
     if anchor_a == anchor_b && new_a == new_b {
       let back_k = anchor_b - del
       let fwd_k = anchor_a
-      let back_ok = back_k >= min_k && back_k <= max_k && new_a == back_k
-      let fwd_ok = fwd_k >= min_k && fwd_k <= max_k && new_a == fwd_k
+      let back_ok = back_k >= min_k && back_k <= max_k && new_a == back_k &&
+      !splits_surrogate(old_text, back_k) && !splits_surrogate(old_text, back_k + del)
+      let fwd_ok = fwd_k >= min_k && fwd_k <= max_k && new_a == fwd_k &&
+      !splits_surrogate(old_text, fwd_k) && !splits_surrogate(old_text, fwd_k + del)
       if back_ok && !fwd_ok {
         return AnchoredDiff::Exact(back_k, back_k + del, "")
       }
@@ -473,7 +522,7 @@ fn anchored_diff_for_spans(
         break
       }
     }
-    if !hits_span {
+    if !hits_span && !splits_surrogate(old_text, min_k) && !splits_surrogate(old_text, min_k + del) {
       return AnchoredDiff::Exact(min_k, min_k + del, "")
     }
     return AnchoredDiff::Ambiguous(min_k, amb_end)
