@@ -438,7 +438,9 @@ pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "
 /// gives it back with more said, `expanded`, `controls`, `haspopup` of a trigger a control is made into. Meant to add,
 /// never to replace. Each `f` is run in the order told, on what the one before gave, and only while the node says
 /// something (none for `None`). What `f` reads is followed as the node's own words are: either changing says it again.
-/// Let go with the node: a node made again in its place starts with none.
+/// Let go with the node: a node made again in its place starts with none. It is not taken off as what told it is let
+/// go: something shown for a while (in a `show`, a `pick` branch) that adds to a node living on keeps adding after it
+/// is gone, so such a part reads a signal of its own in `f` and gives `s` back unchanged once it is gone.
 pub fn View::says_over(self : View, f : (Said) -> Said, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
   let input = n.input_mut()

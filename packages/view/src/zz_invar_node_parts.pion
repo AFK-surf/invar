@@ -2758,6 +2758,8 @@ let shared_mended_hook : signals::Ref[(String) -> Unit] = signals::ref_new(fn(_s
 fn NodeInput::mend_from(self : NodeInput, d : NodeInput) -> Unit {
   self.bones = d.bones
   self.said = d.said
+  self.said_source = d.said_source
+  self.said_overs = d.said_overs
   self.on_press = d.on_press
   self.on_double_press = d.on_double_press
   self.on_step = d.on_step
