@@ -1,0 +1,171 @@
+// Regression tests for vertical `scrolls_window` send-flight Z-order against a pinned `foot`:
+// 1. Scrolling the list off its foot mid-flight immediately demotes the flying bubble and clears `list_raised`
+//    so the row draws underneath the pinned foot rather than painting over the composer.
+// 2. Once a non-particle flying bubble (plus any hanging overhang such as a tail) clears the top of the pinned foot,
+//    it demotes underneath the foot before the long tail of its flight (e.g. a surface pulse) ends.
+// 3. Interrupting a carried FLIP via `place.rest()` or a quiet change clears `list_raised` instead of leaking it.
+
+import "signals"
+import "view"
+
+fn sffo_check(ok : Bool, said : String) -> Unit {
+  if !ok {
+    abort("scroll_foot_flight_order_test: " + said)
+  }
+}
+
+fn sffo_rect_idx(t : Tester, color : Int64) -> Int {
+  let rects = t.drawn_rects()
+  let mut idx = -1
+  for i = 0; i < rects.length(); i = i + 1 {
+    if rects[i].4 == color {
+      idx = i
+    }
+  }
+  idx
+}
+
+fn sffo_raised_count() -> Int {
+  match view_tree() {
+    Some(tree) => tree.raised_blocks().length()
+    Option::None => 0
+  }
+}
+
+fn sffo_build_chat(keys : signals::Signal[Array[Int]], scroll : view::Scroll, place : view::ListPlace[Int], fast_pos : Bool, send_key : Int) -> Tester {
+  let foot_color : Int64 = 0x1F2124FFL
+  let bubble_color : Int64 = 0x3E58F7FFL
+  let row_color : Int64 = 0x2A2D32FFL
+  let flight = view::Flight::{
+    way: fn(far) {
+      if far <= 0.5 {
+        (0.0, fn(_) { 1.0 })
+      } else if fast_pos {
+        // Reaches resting position by 200 ms, while staying alive until 890 ms (like a surface pulse).
+        (890.0, fn(ms) {
+          let u = ms / 200.0
+          if u >= 1.0 { 1.0 } else if u <= 0.0 { 0.0 } else { 1.0 - (1.0 - u) * (1.0 - u) }
+        })
+      } else {
+        (890.0, fn(ms) {
+          let u = ms / 890.0
+          if u >= 1.0 { 1.0 } else if u <= 0.0 { 0.0 } else { u }
+        })
+      }
+    },
+  }
+  let t = Tester::new(fn(_) { () }, w=400.0, h=400.0, platform=0, corners_held=false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(400.0).height(400.0)
+      col.scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        est=48.0,
+        flips=true,
+        follows=fn() { true },
+        comes=fn(k) { k == send_key },
+        place=place,
+        foot_clear=fn() { 12.0 },
+        foot=fn(f : view::View) {
+          f.box(fn(gap) { gap.height(12.0) })
+          f.box(fn(comp) {
+            comp.width(380.0).height(88.0).ground(foot_color)
+          })
+        },
+        fn(slot : view::View, k : Int) {
+          if k == send_key {
+            slot.box(fn(b : view::View) {
+              b.width(100.0).height(42.0).ground(bubble_color)
+              b.box(fn(tail : view::View) {
+                tail.over(true, edges=(Option::None, Option::None, Some(8.0), Some(-7.0))).width(16.0).height(10.0)
+              })
+              b.flies_in(flight, fn(to) { Some((to.0, 340.0, to.2, to.3)) }, lead=true, particle=false)
+            })
+          } else {
+            slot.box(fn(row : view::View) {
+              row.width(360.0).height(48.0).ground(row_color)
+            })
+          }
+        },
+      )
+    })
+  })
+  t.draw()
+  t
+}
+
+test "scrolling off foot mid-flight immediately lowers flying bubble and list_raised behind foot" {
+  let keys : signals::Signal[Array[Int]] = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let scroll = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let foot_color : Int64 = 0x1F2124FFL
+  let bubble_color : Int64 = 0x3E58F7FFL
+  let t = sffo_build_chat(keys, scroll, place, false, 10)
+  // Send row 10 inside a user transition so the flight and carried FLIP both launch.
+  view_event(fn() {
+    view::transition(fn() {
+      keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    })
+  })
+  t.run_for(32.0)
+  let foot_before = sffo_rect_idx(t, foot_color)
+  let bubble_before = sffo_rect_idx(t, bubble_color)
+  sffo_check(foot_before >= 0 && bubble_before > foot_before, "at launch while overlapping foot, bubble should draw over foot: bubble=\{bubble_before} foot=\{foot_before}")
+  sffo_check(sffo_raised_count() == 1, "carried row raised at launch: \{sffo_raised_count()}")
+  // Scroll up mid-flight so the bubble moves into the foot region (still visible inside viewport):
+  // bubble and raised block must immediately drop under foot.
+  t.move_to(200.0, 150.0)
+  t.wheel(200.0, 150.0, -60.0)
+  t.run_for(16.0)
+  let foot_after = sffo_rect_idx(t, foot_color)
+  let bubble_after = sffo_rect_idx(t, bubble_color)
+  sffo_check(foot_after >= 0 && bubble_after >= 0 && bubble_after < foot_after, "after scrolling off foot mid-flight, bubble must draw behind foot: bubble=\{bubble_after} foot=\{foot_after}")
+  sffo_check(sffo_raised_count() == 0, "scrolling off foot must clear list_raised: \{sffo_raised_count()}")
+}
+
+test "non-particle flying bubble drops behind foot once it clears foot top before flight tail ends" {
+  let keys : signals::Signal[Array[Int]] = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let scroll = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let foot_color : Int64 = 0x1F2124FFL
+  let bubble_color : Int64 = 0x3E58F7FFL
+  let t = sffo_build_chat(keys, scroll, place, true, 10)
+  view_event(fn() {
+    view::transition(fn() {
+      keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    })
+  })
+  t.run_for(16.0)
+  sffo_check(sffo_rect_idx(t, bubble_color) > sffo_rect_idx(t, foot_color), "bubble starts over foot")
+  // By t=250ms, position has settled well above foot top (312pt), while flight duration is still 890ms.
+  t.run_for(250.0)
+  let foot_mid = sffo_rect_idx(t, foot_color)
+  let bubble_mid = sffo_rect_idx(t, bubble_color)
+  sffo_check(foot_mid >= 0 && bubble_mid >= 0 && bubble_mid < foot_mid, "bubble cleared foot top must already draw behind foot at t=266ms: bubble=\{bubble_mid} foot=\{foot_mid}")
+  sffo_check(sffo_raised_count() == 0, "list_raised cleared once bubble clears foot top: \{sffo_raised_count()}")
+  // Scrolling up during the remaining 600+ ms of the flight must keep the bubble behind foot.
+  t.move_to(200.0, 150.0)
+  t.wheel(200.0, 150.0, -90.0)
+  t.run_for(16.0)
+  let foot_scrolled = sffo_rect_idx(t, foot_color)
+  let bubble_scrolled = sffo_rect_idx(t, bubble_color)
+  sffo_check(foot_scrolled >= 0 && bubble_scrolled >= 0 && bubble_scrolled < foot_scrolled, "bubble scrolled into foot during flight tail must stay behind foot: bubble=\{bubble_scrolled} foot=\{foot_scrolled}")
+}
+
+test "place.rest interrupting a carried FLIP clears list_raised instead of leaking" {
+  let keys : signals::Signal[Array[Int]] = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let scroll = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = sffo_build_chat(keys, scroll, place, false, 10)
+  view_event(fn() {
+    view::transition(fn() {
+      keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    })
+  })
+  t.run_for(32.0)
+  sffo_check(sffo_raised_count() == 1, "carried row raised during active FLIP: \{sffo_raised_count()}")
+  view_event(fn() { place.rest() })
+  t.draw()
+  sffo_check(sffo_raised_count() == 0, "place.rest must clear list_raised: \{sffo_raised_count()}")
+}

@@ -6545,6 +6545,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       flip_items.clear()
       flip_new.clear()
       flip_whole.clear()
+      flip_raise()
       flip_in_clear()
       flip_way.set(Option::None, loc="ui/src/view/list_window.pion:5799:7")
     }
@@ -6957,6 +6958,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   flip_items.clear()
                   flip_new.clear()
                   flip_whole.clear()
+                  flip_raise()
                   flip_in_clear()
                   flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6203:19")
                   return
@@ -7115,6 +7117,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               flip_items.clear()
               flip_new.clear()
               flip_whole.clear()
+              flip_raise()
               flip_in_clear()
               flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6340:15")
               return
@@ -7599,6 +7602,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
                 })
               }
+              if !flip_whole.is_empty() {
+                flip_whole.clear()
+                flip_raise()
+              }
               flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6778:15")
             }
           }
@@ -7687,7 +7694,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let ks = signals::untracked(fn() { keys() })
       change(ks, ks, true)
     }
-    self.owns(fn() { (flip_end_off.v)() }) |> ignore
+    self.owns(fn() {
+      (flip_end_off.v)()
+      if !flip_whole.is_empty() {
+        flip_whole.clear()
+        self.tree.raise_in_list(self.at, [])
+      }
+    }) |> ignore
   }
   let slot_tall = fn(k : Int) {
     match collections::ordered_map_get_mapkey(slot_views, k) {

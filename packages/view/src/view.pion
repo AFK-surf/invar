@@ -20978,6 +20978,7 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
       }
     }
   }
+  self.lower_scroll_foot_lifts(at)
   (self.by_host.offset_moved)(id)
 }
 

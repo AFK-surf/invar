@@ -2697,6 +2697,41 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
           }, _ => panic("unreachable") }
           _ => ()
         }
+        // (a non-`stays` flight from a vertical `scrolls_window`'s pinned foot into its scrolled rows: once the scroll
+        // leaves its foot, or once a non-particle flying box — including any hanging overhang such as a bubble tail —
+        // clears the top of the pinned foot, drop it behind the foot (`f.after = scroll_held`) and clear the list's
+        // raised blocks once no other flight for that list still crosses the foot)
+        if l.stays is Option::None && f.after == -1 && !f.in_list && f.host >= 0 && f.host < self.nodes.length() {
+          let hn = self.nodes[f.host]
+          if hn.live && hn.scroll_held >= 0 && self.holds_at(hn.scroll_held, f.node.at) {
+            match collections::ordered_map_get_mapkey(self.scrolls_at, f.host) {
+              Some(sc) if !sc.across && sc.foot_at >= 0 => {
+                let off_foot = !signals::untracked(fn() { sc.at_foot_now() })
+                let cleared_foot = if off_foot {
+                  true
+                } else if !l.particle && l.t_lin > 0.0 {
+                  let (_, sy, _, sh) = self.placed_window(f.host)
+                  let hides = signals::untracked(fn() { sc.foot_hides_now() })
+                  let foot_top = if hides > 0.0 { sy + sh - hides } else { self.placed_window(sc.foot_at).1 }
+                  let (_, ly, _, lh) = self.lift_rect(l)
+                  let hang = self.hang_of(f.node.at)
+                  ly + lh + hang.3 <= foot_top
+                } else {
+                  false
+                }
+                if cleared_foot {
+                  f.after = hn.scroll_held
+                  self.lifted_order()
+                  if collections::ordered_map_contains_mapkey(self.list_raised, f.host) &&
+                  !collections::arr_iter(self.flights).any(fn(o) { o.host == f.host && o.after == -1 && self.alive_id(o.node) }) {
+                    self.raise_in_list(f.host, [])
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
         self.lift_marked(f.node.at)
       }
       Option::None => ()
@@ -3090,6 +3125,40 @@ pub fn View::flight_across_now(self : View) -> Double {
     1.0
   } else {
     (f.along)(ms)
+  }
+}
+
+///|
+/// When a vertical `scrolls_window` with a pinned `foot` moves off its foot (wheel, drag, fling, or `put`), demote any
+/// active non-`stays` flight originating from its foot into its `scroll_held` (`f.after == -1` -> `n.scroll_held`) and
+/// clear its `list_raised` blocks so scrolled rows always draw underneath the pinned foot.
+fn Tree::lower_scroll_foot_lifts(self : Tree, at : Int) -> Unit {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
+  let has_raised = collections::ordered_map_contains_mapkey(self.list_raised, at)
+  guard !self.flights.is_empty() || has_raised else { return }
+  let n = self.nodes[at]
+  guard n.scroll_held >= 0 else { return }
+  match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
+    Some(sc) if !sc.across && sc.foot_at >= 0 && !signals::untracked(fn() { sc.at_foot_now() }) => {
+      let mut lowered = false
+      for f in self.flights {
+        guard f.host == at && f.after == -1 && self.alive_id(f.node) else { continue }
+        match self.nodes[f.node.at].motion.lift {
+          Some(l) if l.stays is Option::None && self.holds_at(n.scroll_held, f.node.at) => {
+            f.after = n.scroll_held
+            lowered = true
+          }
+          _ => ()
+        }
+      }
+      if lowered {
+        self.lifted_order()
+      }
+      if has_raised {
+        self.raise_in_list(at, [])
+      }
+    }
+    _ => ()
   }
 }
 
