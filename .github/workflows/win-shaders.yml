@@ -376,13 +376,30 @@ jobs:
               } catch { '  defender: status not readable ({0})' -f $_.Exception.Message }
               $prev = @{}
               foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $prev["$($p.Id)"] = $p.CPU } }
+              $volCounters = @()
+              if (Test-Path 'C:\') {
+                $volCounters += @(
+                  '\LogicalDisk(C:)\Disk Read Bytes/sec',
+                  '\LogicalDisk(C:)\Disk Write Bytes/sec',
+                  '\LogicalDisk(C:)\Disk Transfers/sec'
+                )
+              }
+              if (Test-Path 'D:\') {
+                $volCounters += @(
+                  '\LogicalDisk(D:)\Disk Read Bytes/sec',
+                  '\LogicalDisk(D:)\Disk Write Bytes/sec',
+                  '\LogicalDisk(D:)\Disk Transfers/sec',
+                  '\LogicalDisk(D:)\Avg. Disk Bytes/Transfer',
+                  '\LogicalDisk(D:)\Disk Writes/sec'
+                )
+              }
               while (Test-Path $flag) {
                 # (3 s between samples, but the step is not held up by more than half a second once the builds end)
                 for ($k = 0; $k -lt 6 -and (Test-Path $flag); $k++) { Start-Sleep -Milliseconds 500 }
                 if (-not (Test-Path $flag)) { break }
                 # Queue length, how busy the processors were, and the disk: busy time and queue (a compiler that waits
                 # with the processors idle is waiting on something else).
-                $q = 'n/a'; $cpuPct = 'n/a'; $diskBusy = 'n/a'; $diskQ = 'n/a'
+                $q = 'n/a'; $cpuPct = 'n/a'; $diskBusy = 'n/a'; $diskQ = 'n/a'; $vol = ''
                 try {
                   $c = (Get-Counter -ErrorAction Stop -Counter @('\System\Processor Queue Length',
                     '\Processor(_Total)\% Processor Time', '\PhysicalDisk(_Total)\% Idle Time',
@@ -394,6 +411,18 @@ jobs:
                     elseif ($x.Path -like '*\avg. disk queue length') { $diskQ = '{0:N1}' -f $x.CookedValue }
                   }
                 } catch {}
+                if ($volCounters.Count -gt 0) {
+                  try {
+                    $vc = (Get-Counter -ErrorAction SilentlyContinue -Counter $volCounters).CounterSamples
+                    foreach ($x in $vc) {
+                      if ($x.Path -like '*logicaldisk(*)\disk read bytes/sec') { $vol += ' {0}r={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
+                      elseif ($x.Path -like '*logicaldisk(*)\disk write bytes/sec') { $vol += ' {0}w={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
+                      elseif ($x.Path -like '*logicaldisk(*)\disk transfers/sec') { $vol += ' {0}xfer/s={1:N0}' -f ($x.InstanceName.ToUpper()), $x.CookedValue }
+                      elseif ($x.Path -like '*logicaldisk(*)\avg. disk bytes/transfer') { $vol += ' {0}B/xfer={1:N0}' -f ($x.InstanceName.ToUpper()), $x.CookedValue }
+                      elseif ($x.Path -like '*logicaldisk(*)\disk writes/sec') { $vol += ' {0}writes/s={1:N0}' -f ($x.InstanceName.ToUpper()), $x.CookedValue }
+                    }
+                  } catch {}
+                }
                 $grew = @()
                 $cur = @{}
                 foreach ($p in Get-Process) {
@@ -407,8 +436,15 @@ jobs:
                 $prev = $cur
                 $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
                   ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
-                '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}  cpu grew: {5}' -f $sw.Elapsed.TotalSeconds,
-                  $q, $cpuPct, $diskBusy, $diskQ, $top
+                $io = ''
+                try {
+                  $io = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -OperationTimeoutSec 2 -Property Name,IOWriteOperationsPersec,IODataBytesPersec -ErrorAction Stop |
+                    Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and ($_.IOWriteOperationsPersec -gt 0 -or $_.IODataBytesPersec -gt 0) } |
+                    Sort-Object IOWriteOperationsPersec -Descending | Select-Object -First 5 |
+                    ForEach-Object { '{0} w{1:N0}/s {2:N1}MB/s' -f $_.Name, $_.IOWriteOperationsPersec, ($_.IODataBytesPersec / 1MB) }) -join ', '
+                } catch {}
+                '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}{6}  cpu grew: {5}{7}' -f $sw.Elapsed.TotalSeconds,
+                  $q, $cpuPct, $diskBusy, $diskQ, $top, $vol, $(if ($io) { "  io: $io" } else { '' })
               }
             }
             } catch {
@@ -456,9 +492,16 @@ jobs:
             } catch {}
             Write-Host "=== runner load while building (every 3 s; the clock starts with the builds; cores: $cores) ==="
             try {
-              Receive-Job -Job $loadSampler -Wait -AutoRemoveJob | ForEach-Object { Write-Host $_ }
+              $samplerDone = Wait-Job -Job $loadSampler -Timeout 5
+              Receive-Job -Job $loadSampler | ForEach-Object { Write-Host $_ }
+              if ($null -eq $samplerDone) {
+                Write-Host 'runner load sampling timed out after 5 s; stopping sampler job'
+                Stop-Job -Job $loadSampler -ErrorAction SilentlyContinue
+              }
+              Remove-Job -Job $loadSampler -Force -ErrorAction SilentlyContinue
             } catch {
               Write-Host "runner load sampling failed: $($_.Exception.Message)"
+              Remove-Job -Job $loadSampler -Force -ErrorAction SilentlyContinue
             }
           }
 
