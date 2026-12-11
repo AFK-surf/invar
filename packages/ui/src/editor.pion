@@ -154,6 +154,59 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 }
 
 ///|
+/// Ends active IME composition while preserving any previously-committed slices of `self.marked`
+/// (segments outside `self.marked_ins_ranges`) by re-inserting them into `self.text` at `self.caret`
+/// and shifting spans at/after `self.caret`.
+fn EditorState::drop_composing_keep_committed(self : EditorState) -> Unit {
+  if self.marked == "" {
+    self.marked_ins_ranges = []
+    return
+  }
+  let m = self.marked
+  let mlen = utf16::len(m)
+  let ins = merge_ranges(self.marked_ins_ranges)
+  let kept_buf = StringBuilder()
+  let mut pos = 0
+  for r in ins {
+    let a = imin(imax(r.0, pos), mlen)
+    let b = imin(imax(r.1, a), mlen)
+    if a > pos {
+      kept_buf.write_string(sub(m, pos, a))
+    }
+    pos = b
+  }
+  if pos < mlen {
+    kept_buf.write_string(sub(m, pos, mlen))
+  }
+  let kept = kept_buf.to_string()
+  self.marked = ""
+  self.marked_caret = 0
+  self.marked_ins_ranges = []
+  self.let_go = true
+  if kept != "" {
+    let at = imin(imax(self.caret, 0), utf16::len(self.text))
+    let klen = utf16::len(kept)
+    let next_text = sub(self.text, 0, at) + kept + sub(self.text, at, utf16::len(self.text))
+    self.put_words(next_text)
+    if !self.spans.is_empty() {
+      let shifted : Array[AtomicSpan] = []
+      for s in self.spans {
+        if s.start >= at {
+          shifted.push(AtomicSpan::{ start: s.start + klen, end: s.end + klen, id: s.id })
+        } else {
+          shifted.push(s)
+        }
+      }
+      self.spans = normalize_spans(shifted, next_text)
+    }
+    if self.anchor >= at {
+      self.anchor += klen
+    }
+    self.caret = at + klen
+  }
+}
+
+///|
 /// Marks an authoritative app-side mutation so the next IME sync advances the causal edit epoch.
 fn EditorState::bump_app_edit(self : EditorState) -> Unit {
   self.app_edit_rev += 1
@@ -1014,17 +1067,54 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     if m == "" {
       return []
     }
-    if pending_ops.is_empty() && s == prev_disp_s {
-      if prev_ml_entry == 0 {
-        return []
-      }
-      let disp_ins : Array[(Int, Int)] = []
+    let old_ins : Array[(Int, Int)] = []
+    if prev_ml_entry > 0 {
       for r in prev_marked_ins {
-        disp_ins.push((r.0 + prev_at_entry, r.1 + prev_at_entry))
+        old_ins.push((r.0 + prev_at_entry, r.1 + prev_at_entry))
       }
-      return extract_ins_ranges(disp_ins, ca, cb)
     }
-    [(0, utf16::len(m))]
+    if s == prev_disp_s {
+      return extract_ins_ranges(old_ins, ca, cb)
+    }
+    let old_len = utf16::len(prev_disp_s)
+    let new_len = n
+    let most = imin(old_len, new_len)
+    let mut p_max = 0
+    while p_max < most && utf16::code_unit_at(prev_disp_s, p_max).to_int() == utf16::code_unit_at(s, p_max).to_int() {
+      p_max += 1
+    }
+    while p_max > 0 && (splits_surrogate(prev_disp_s, p_max) || splits_surrogate(s, p_max)) {
+      p_max -= 1
+    }
+    let mut s_max = 0
+    let rem_most = most - p_max
+    while s_max < rem_most &&
+    utf16::code_unit_at(prev_disp_s, old_len - 1 - s_max).to_int() == utf16::code_unit_at(s, new_len - 1 - s_max).to_int() {
+      s_max += 1
+    }
+    while s_max > 0 && (splits_surrogate(prev_disp_s, old_len - s_max) || splits_surrogate(s, new_len - s_max)) {
+      s_max -= 1
+    }
+    let s_start = new_len - s_max
+    let old_s_start = old_len - s_max
+    let delta = new_len - old_len
+    let mapped : Array[(Int, Int)] = []
+    for r in old_ins {
+      let pa = imax(r.0, 0)
+      let pb = imin(r.1, p_max)
+      if pa < pb {
+        mapped.push((pa, pb))
+      }
+      let sa0 = imax(r.0, old_s_start)
+      let sb0 = imin(r.1, old_len)
+      if sa0 < sb0 {
+        mapped.push((sa0 + delta, sb0 + delta))
+      }
+    }
+    if p_max < s_start {
+      mapped.push((p_max, s_start))
+    }
+    extract_ins_ranges(merge_ranges(mapped), ca, cb)
   }
   if self.spans.is_empty() {
     let prev_disp_empty = self.display()
@@ -1285,23 +1375,37 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
           need_resync = true
         } else {
           let comp_len = cb - ca
-          committed = sub(host_buf, 0, ca) + sub(host_buf, cb, utf16::len(host_buf))
-          new_marked = sub(host_buf, ca, cb)
-          new_marked_caret = sa - ca
-          new_marked_ins = extract_ins_ranges(ins_ranges, ca, cb)
-          let shifted : Array[(AtomicSpan, AtomicSpan)] = []
-          for pair in live {
-            let (cur, orig) = pair
-            if cur.start >= cb {
-              shifted.push((AtomicSpan::{ start: cur.start - comp_len, end: cur.end - comp_len, id: cur.id }, orig))
-            } else {
-              shifted.push((cur, orig))
-            }
+          let comp_ins = extract_ins_ranges(ins_ranges, ca, cb)
+          let mut comp_ins_len = 0
+          for r in comp_ins {
+            comp_ins_len += r.1 - r.0
           }
-          live = shifted
-          ins_ranges = cut_ins_ranges(ins_ranges, ca, cb)
-          sel_a = ca
-          sel_b = ca
+          let comp_committed_len = comp_len - comp_ins_len
+          let outside_len = utf16::len(host_buf) - comp_len
+          if self.max_length > 0 && outside_len + comp_committed_len > self.max_length {
+            // Final committed length (including existing committed text inside [ca, cb)) exceeds max_length:
+            // end composing and trim ONLY from `ins_ranges` on the full `host_buf` so committed text inside
+            // [ca, cb) is never lost.
+            need_resync = true
+          } else {
+            committed = sub(host_buf, 0, ca) + sub(host_buf, cb, utf16::len(host_buf))
+            new_marked = sub(host_buf, ca, cb)
+            new_marked_caret = sa - ca
+            new_marked_ins = comp_ins
+            let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+            for pair in live {
+              let (cur, orig) = pair
+              if cur.start >= cb {
+                shifted.push((AtomicSpan::{ start: cur.start - comp_len, end: cur.end - comp_len, id: cur.id }, orig))
+              } else {
+                shifted.push((cur, orig))
+              }
+            }
+            live = shifted
+            ins_ranges = cut_ins_ranges(ins_ranges, ca, cb)
+            sel_a = ca
+            sel_b = ca
+          }
         }
       }
 
@@ -3374,14 +3478,16 @@ pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : 
   let st = self.st
   let record_undo = record_undo.unwrap_or(true)
   let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
-  let next_spans = normalize_spans(spans, old_text)
-  if spans_eq(old_spans, next_spans) {
+  if st.marked != "" {
+    st.drop_composing_keep_committed()
+  }
+  let next_spans = normalize_spans(spans, st.text)
+  if spans_eq(old_spans, next_spans) && st.text == old_text {
     return
   }
   if !st.pending_edit_ops.is_empty() {
     st.pending_edit_ops.clear()
   }
-  st.ime_let_go_owed()
   st.spans = next_spans
   let (sn_a, sn_b) = st.snap_selection(st.anchor, st.caret)
   st.anchor = sn_a
