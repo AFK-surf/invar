@@ -363,7 +363,7 @@ const flushMicrotasks = () => new Promise((r) => setImmediate(r));
 
 // Background idle prewarm plan: lightweight UI kinds first, then post modes 1-2, then glass/lens kinds.
 // Never prewarms the fallback uber-shader (-1) or rare modes (hole 9, bubble-tail 13, post 3..6, adaptive).
-const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 18, 19, 6, 8];
+const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 20, 21, 6, 8];
 const PREWARM_POST_MODES = [1, 2];
 const PREWARM_TOTAL = PREWARM_KINDS.length + PREWARM_POST_MODES.length;
 
@@ -458,7 +458,7 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   b.H.present(frameOf(round, makeInst(1), gLiq), 3, 1, 1, 1);
 
   assert.equal(b.H.isShaderWaiting(), true, 'Frame 1 deferred while shaders compile off-thread');
-  assert.deepEqual(b.gl.oneKinds(), [0, 1, 18], 'all Frame 1 kinds started in parallel (regular liquid -> 18)');
+  assert.deepEqual(b.gl.oneKinds(), [0, 1, 20], 'all Frame 1 kinds started in parallel (regular liquid -> 20)');
   assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes started in parallel');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0, 'ZERO blocking LINK_STATUS calls while compiling');
   assert.equal(b.pendingTasks().length, 0, 'prewarm does not arm before Frame 1 actually paints');
@@ -762,11 +762,11 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   }
   assert.match(merged, /sd_group\(p \+ vec2\(e, 0\.0\), k\)/, 'merged liquid keeps the group\'s shape');
   assert.ok(merged.split('\n').length < any.split('\n').length - 300, 'merged liquid sheds over 300 lines of GLSL');
-  for (const k of [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11]) {
+  for (const k of [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 18]) {
     assert.doesNotMatch(preprocess(body, k), /mb_droplet_snell/, `ONE_KIND ${k} has no droplet`);
   }
-  // Bubble-tail cubic Bezier SDF only in kinds 0, 5, 13, and -1 (NOT regular 18 or clear 19)
-  for (const k of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 18, 19]) {
+  // Bubble-tail cubic Bezier SDF only in kinds 0, 5, 13, and -1 (NOT regular 20 or clear 21)
+  for (const k of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 18, 20, 21]) {
     assert.doesNotMatch(preprocess(body, k), /mb_cbez_dw|sd_bubble_shape/, `ONE_KIND ${k} has no bubble-tail SDF`);
   }
   for (const k of [-1, 0, 5, 13]) {
@@ -774,15 +774,15 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   }
   // Dead helpers removed from all FS variants
   assert.doesNotMatch(any, /mb_backdrop_luma_rect|mb_para_int/, 'dead FS helpers pruned');
-  // Regular single liquid (18) strips droplet & clear branches; clear single liquid (19) strips regular adaptive/overlay branches
-  const regLiq = preprocess(body, 18);
-  const clrLiq = preprocess(body, 19);
-  assert.doesNotMatch(regLiq, /mb_droplet_snell|mb_snell_intersect|if \(is_clear\)/, 'ONE_KIND 18 strips droplet & clear glass');
-  assert.doesNotMatch(clrLiq, /if \(overlayKnee|if \(darkAdGlareW|regDarkContour|extRimEnv = mix/, 'ONE_KIND 19 strips regular glass optics');
-  assert.ok(regLiq.length < single.length * 0.70, 'ONE_KIND 18 is >30% smaller than monolithic ONE_KIND 13');
-  assert.ok(clrLiq.length < single.length * 0.65, 'ONE_KIND 19 is >35% smaller than monolithic ONE_KIND 13');
+  // Regular single liquid (20) strips droplet & clear branches; clear single liquid (21) strips regular adaptive/overlay branches
+  const regLiq = preprocess(body, 20);
+  const clrLiq = preprocess(body, 21);
+  assert.doesNotMatch(regLiq, /mb_droplet_snell|mb_snell_intersect|if \(is_clear\)/, 'ONE_KIND 20 strips droplet & clear glass');
+  assert.doesNotMatch(clrLiq, /if \(overlayKnee|if \(darkAdGlareW|regDarkContour|extRimEnv = mix/, 'ONE_KIND 21 strips regular glass optics');
+  assert.ok(regLiq.length < single.length * 0.70, 'ONE_KIND 20 is >30% smaller than monolithic ONE_KIND 13');
+  assert.ok(clrLiq.length < single.length * 0.65, 'ONE_KIND 21 is >35% smaller than monolithic ONE_KIND 13');
 
-  // Dispatch routing: regular->18, clear->19 (plain VS), bubble-tail (slot 23 = -1/-2)->13, boundary 0.105->13, merged->6
+  // Dispatch routing: regular->20, clear->21 (plain VS), bubble-tail (slot 23 = -1/-2)->13, boundary 0.105->13, merged->6
   const bd = makeBrowser({ parallel: false });
   const rGlass = makeInst(6, 0, -1); rGlass[11] = 0.5;
   const cGlass = makeInst(6, 0, -1); cGlass[11] = 0.0;
@@ -790,13 +790,13 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   const bLeft = makeInst(6, -2, -1); bLeft[11] = 0.102;
   const mGlass = makeInst(6, 12, -2); mGlass[11] = 0.5;
   bd.H.present(frameOf(rGlass, cGlass, bRight, bLeft, mGlass), 5, 1, 1, 1);
-  assert.deepEqual(bd.gl.oneKinds(), [18, 19, 13, 6], 'routes regular->18, clear->19, slot-23 bubble-tail (-1/-2)->13, merged->6');
+  assert.deepEqual(bd.gl.oneKinds(), [20, 21, 13, 6], 'routes regular->20, clear->21, slot-23 bubble-tail (-1/-2)->13, merged->6');
   // Boundary sliver alpha=0.105 also routes safely to 13
   const bEdge = makeBrowser({ parallel: false });
   const edgeLiq = makeInst(6, 0, -1); edgeLiq[11] = 0.105;
   bEdge.H.present(frameOf(edgeLiq), 1, 1, 1, 1);
   assert.deepEqual(bEdge.gl.oneKinds(), [13], 'alpha in [0.104..0.106] safety band routes to full single liquid 13');
-  // Bubble-tail alone (both regular alpha and clear-style 0.102 alpha) MUST route to 13, never 18 or 19
+  // Bubble-tail alone (both regular alpha and clear-style 0.102 alpha) MUST route to 13, never 20 or 21
   const bTailOnly = makeBrowser({ parallel: false });
   const btReg = makeInst(6, -1, -1); btReg[11] = 0.5;
   const btClr = makeInst(6, -2, -2); btClr[11] = 0.102;
@@ -806,7 +806,7 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   const bClrOnly = makeBrowser({ parallel: false });
   const cOnly = makeInst(6, 0, -1); cOnly[11] = 0.0;
   bClrOnly.H.present(frameOf(cOnly), 1, 1, 1, 1);
-  assert.deepEqual(bClrOnly.gl.oneKinds(), [19], 'clear-only liquid glass compiles ONE_KIND=19');
+  assert.deepEqual(bClrOnly.gl.oneKinds(), [21], 'clear-only liquid glass compiles ONE_KIND=21');
   assert.equal(bClrOnly.gl.createdVs.size, 1, 'clear-only liquid glass compiles only base VS (never VS_AD)');
 
   // Hole (kind 9) has its own minimal program and never triggers ONE_KIND=-1
@@ -846,7 +846,7 @@ test('a frame starts every kind, post-mode, adaptive and veil program it needs i
   const after = ops.slice(from);
   const linkAt = after.map((op, i) => (op[0] === 'linkProgram' ? i : -1)).filter((i) => i >= 0);
   const firstCheck = after.findIndex((op) => op[0] === 'getProgramParameter');
-  assert.deepEqual(b.gl.oneKinds(), [5, 18, 7, 8, 10, 4], 'all frame kinds started');
+  assert.deepEqual(b.gl.oneKinds(), [5, 20, 7, 8, 10, 4], 'all frame kinds started');
   assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes 1 and 2 started in batch');
   // 6 kinds + 2 post modes + AD_FS + AD_PEAK_FS + VEIL_FS = 11 programs
   assert.equal(count('linkProgram'), links0 + 11, 'every needed kind, post, adaptive, peak and veil program started once');

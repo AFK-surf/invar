@@ -1280,8 +1280,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #endif
   // Liquid glass compile-time specialization:
   //   ONE_KIND 6  : merged liquid group (sd_group, no single shape, no droplet, no bubble tail)
-  //   ONE_KIND 18 : regular single liquid glass (col.a > 0.106, no bubble tail, no droplet, no clear branch)
-  //   ONE_KIND 19 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail, no regular glass branches)
+  //   ONE_KIND 20 : regular single liquid glass (col.a > 0.106, no bubble tail, no droplet, no clear branch)
+  //   ONE_KIND 21 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail, no regular glass branches)
   //   ONE_KIND 13 : full single liquid glass (bubble-tail liquid glass & full single-shape parity)
   #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 20 || ONE_KIND == 21
   #define MB_HAS_LIQUID 1
@@ -1303,12 +1303,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #else
   #define MB_HAS_BUBBLE 0
   #endif
-  #if ONE_KIND != 19
+  #if ONE_KIND != 21
   #define MB_HAS_REG_LIQUID 1
   #else
   #define MB_HAS_REG_LIQUID 0
   #endif
-  #if ONE_KIND != 18
+  #if ONE_KIND != 20
   #define MB_HAS_CLEAR_LIQUID 1
   #else
   #define MB_HAS_CLEAR_LIQUID 0
