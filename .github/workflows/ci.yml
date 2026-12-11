@@ -1927,6 +1927,7 @@ jobs:
             node scripts/test-host-pdf.mjs & PIDS+=($!)
             node scripts/test-http-bridge.mjs & PIDS+=($!)
             node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
+            node scripts/test-web-fail-stop.mjs & PIDS+=($!)
             node scripts/test-share-bridge.mjs & PIDS+=($!)
             node scripts/test-host-open-url.mjs & PIDS+=($!)
             node scripts/test-pick-web.mjs & PIDS+=($!)

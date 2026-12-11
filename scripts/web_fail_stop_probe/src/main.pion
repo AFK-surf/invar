@@ -1,0 +1,59 @@
+// The instance scripts/test-web-fail-stop.mjs drives through web/pion_host_bridge.mjs, as host.js would: a node whose
+// press runs a callback that ends the instance as `mode` says (1 a panic, 2 a halt), and a frame that ends it
+// (3 a trap: a division by zero; 4 a panic). `entries` counts every call that came in, words typed and an answer from outside
+// (`web_outside`) too.
+import "view"
+import "signals"
+import "halt"
+
+let nodes : Array[view::View] = []
+let mode : signals::Ref[Int] = signals::ref_new(0)
+let entries : signals::Ref[Int] = signals::ref_new(0)
+let zero : signals::Ref[Int] = signals::ref_new(0)
+
+extern "C" fn probe_set_mode(m : Int) -> Int = "probe_set_mode" {
+  mode.v = m
+  0
+}
+
+extern "C" fn probe_entries() -> Int = "probe_entries" {
+  entries.v
+}
+
+extern "C" fn web_pointer(kind : Int, x : Double, y : Double, btn : Int) -> Unit = "web_pointer" {
+  entries.v = entries.v + 1
+  if kind == 1 {
+    nodes[0].press() |> ignore
+  }
+}
+
+extern "C" fn web_outside(kind : Int, id : Int, st : Int) -> Unit = "web_outside" {
+  entries.v = entries.v + 1
+}
+
+extern "C" fn web_text(kind : Int, words : Ptr, a : Int, b : Int) -> Unit = "web_text" {
+  entries.v = entries.v + 1
+}
+
+extern "C" fn web_frame(w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
+  entries.v = entries.v + 1
+  if mode.v == 3 {
+    entries.v = entries.v + 100 / zero.v
+  }
+  if mode.v == 4 {
+    panic("probe panic in a frame")
+  }
+}
+
+fn main() -> Unit {
+  let t = view::Tree::new(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      nodes.push(v)
+      v.presses(true).on_press(fn() {
+        if mode.v == 1 { panic("probe panic in a press") }
+        if mode.v == 2 { halt::saying("probe halt in a press") }
+      }) |> ignore
+    }) |> ignore
+  })
+  ignore(t)
+}

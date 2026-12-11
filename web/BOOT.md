@@ -23,6 +23,7 @@ Place `web/boot.json` inside your application package directory (next to `pion.t
   "loadingText": "Loading",
   "startingText": "Starting…",
   "errorTitle": "Failed to load",
+  "stoppedTitle": "This page stopped after an error.",
   "retryText": "Reload"
 }
 ```
@@ -38,7 +39,7 @@ Place `web/boot.json` inside your application package directory (next to `pion.t
 | `bgLight` / `bgDark` | `--boot-bg-light` / `--boot-bg-dark` | Canvas & boot backdrop colors (match your app's first-frame background to avoid any flash on dissolve) |
 | `showDelayMs` | `--boot-delay-ms` | Delay in ms (`0..5000`, default `180`) before revealing the loading indicator so fast loads never flash a loading screen |
 | `fgLight` / `fgDark` | — | Primary text CSS color override |
-| `loadingText` / `startingText` / `errorTitle` / `retryText` / `noscriptText` | — | Custom stage & error copy (e.g. localization) |
+| `loadingText` / `startingText` / `errorTitle` / `stoppedTitle` / `retryText` / `noscriptText` | — | Custom stage & error copy (e.g. localization) |
 
 All text values are HTML-escaped and all CSS color values are validated against a strict safe color syntax.
 
@@ -59,3 +60,13 @@ The default boot script emits structured progress events on `window` via both `w
 - `{ phase: "start", loaded, total, progress: 1 }` (WASM compiled & `main()` starting WebGL2 shaders; `loaded`/`total` reflect the `Content-Length` header and may be `0` when omitted or compressed)
 - `{ phase: "ready", firstFrameMs, navToFirstFrameMs }` (first GPU frame painted; `window.__invarReady === true`)
 - `{ phase: "error", message, error }` (boot or pre-first-frame runtime error; `window.__bootError` populated)
+
+### When the app's instance throws (`invar:fatal`)
+Whatever is thrown out of a call into the Wasm instance (a trap, a Pion panic or halt) ends it: `web/pion_host_bridge.mjs` routes every call into it (frames, input, messages, wakes, answers to what it asked of the browser, and the page's own `main` through `hb.enter`) through one guard. On the first throw it stops the host's frames and waits, makes every later call return without entering the instance, drops answers still on their way, and tells the page once:
+
+- `console.error` with the error and its stack;
+- `window.dispatchEvent(new CustomEvent("invar:fatal", { detail: { error }, cancelable: true }))`;
+- before the first frame, the default boot script shows it as the boot error (`phase: "error"`);
+- after it, the default boot script shows the same boot screen again over the last frame, in its error state (`role="alert"`), headed `stoppedTitle` ("This page stopped after an error.") with its Reload button. A page that says it its own way calls `preventDefault()` on `invar:fatal`, and nothing is shown.
+
+Nothing reloads the page. A custom template calling `x.main(...)` itself rather than `hb.enter(x.main, 0, 0n)` keeps a throw out of `main` its own to handle.
