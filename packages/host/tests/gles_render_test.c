@@ -3488,6 +3488,50 @@ int main(void) {
       CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
       printf("gles_render: mixed_kinds_one_draw_a_group ok (draws %d -> %d)\n", draws[0], draws[1]);
 
+      // (one capture's single liquids, one not clear and one clear with a pressed slider's droplet, in one run: drawn
+      // the same to the byte with the droplet's program for all of them (gl_liquid_plain_off) and as the run's program
+      // is chosen (glass_run_prog), never with the plain one that drops the droplet)
+      {
+        float lq[5 * MB_INST];
+        int ln = 0;
+        rect_at(lq + ln++ * MB_INST, 0, 0, 150, 300, 0, 0.98, 0.98, 0.99, 0, 150.0, 300.0);
+        rect_at(lq + ln * MB_INST, 0, 10, 150, 70, 0, 0.9, 0.3, 0.1, 0, 150.0, 300.0);  // what the glass bends
+        lq[ln * MB_INST + 4] = 0.0;
+        ln++;
+        rect_at(lq + ln++ * MB_INST, 60, 0, 12, 100, 0, 0.1, 0.2, 0.8, 0, 150.0, 300.0);
+        int first = ln;
+        rect_at(lq + ln * MB_INST, 10, 20, 60, 40, 6, 1.0, 1.0, 1.0, -71, 150.0, 300.0);  // not clear: 0.404
+        lq[ln * MB_INST + 4] = 20.0; lq[ln * MB_INST + 6] = 1.0; lq[ln * MB_INST + 7] = 2.0;
+        lq[ln * MB_INST + 11] = 0.404f; lq[ln * MB_INST + 13] = 10.0; lq[ln * MB_INST + 15] = 1.0;
+        ln++;
+        rect_at(lq + ln * MB_INST, 80, 20, 60, 40, 6, 1.0, 1.0, 1.0, -71, 150.0, 300.0);  // clear, a pressed slider's droplet
+        lq[ln * MB_INST + 4] = 20.0; lq[ln * MB_INST + 6] = 1.0; lq[ln * MB_INST + 7] = -16.0;
+        lq[ln * MB_INST + 11] = 0.0f; lq[ln * MB_INST + 12] = 1.0f; lq[ln * MB_INST + 13] = 10.0; lq[ln * MB_INST + 15] = 1.0;
+        ln++;
+        CHECK(prog_group_of(6, 0.0f, lq[first * MB_INST + 11]) == MB_PROG_LIQUID_PLAIN &&
+              prog_group_of(6, 0.0f, lq[(first + 1) * MB_INST + 11]) == MB_PROG_LIQUID_SINGLE);
+        CHECK(glass_run_prog(lq, first, first + 2) == MB_PROG_LIQUID_SINGLE && glass_run_prog(lq, first, first + 1) == MB_PROG_LIQUID_PLAIN &&
+              glass_run_prog(lq, first + 1, first + 2) == MB_PROG_LIQUID_SINGLE);
+        unsigned char *px2[2] = {NULL, NULL};
+        for (int mode = 0; mode < 2; mode++) {
+          gl_liquid_plain_off = mode == 0;
+          glass_forget();
+          gl_adaptive_reset();
+          canvas_lost();
+          for (int f = 0; f < 3; f++) gl_present(lq, ln, 0.98, 0.98, 0.99);
+          px2[mode] = pixels_of_fb(test_fb);
+          epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+        }
+        gl_liquid_plain_off = 0;
+        int lmd = max_pixel_diff(px2[0], px2[1], px_bytes);
+        CHECK(lmd == 0 && memcmp(px2[0], px2[1], px_bytes) == 0);
+        if (failed) fprintf(stderr, "gles_render_test: one capture's plain and clear liquids md=%d\n", lmd);
+        free(px2[0]);
+        free(px2[1]);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        printf("gles_render: liquid_run_one_program ok\n");
+      }
+
       // use_prog elides redundant glUseProgram calls when the active program is unchanged
       // (both on cache-hit fast return and when prog_gen advances for uniform updates).
       use_prog(MB_PROG_UI);
