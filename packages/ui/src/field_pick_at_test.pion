@@ -131,12 +131,12 @@ fn pick_at_mounted_on_press(text : String, w : Double, max_lines : Int, min_line
   let lead = signals::ref_new(0.0)
   let t = match clock_lead {
     Some(_) =>
-      pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false), before=fn() {
-        match fake.v {
-          Some(fk) => fk.time = fk.time + lead.v
-          Option::None => ()
-        }
-      })
+    pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false), before=fn() {
+      match fake.v {
+        Some(fk) => fk.time = fk.time + lead.v
+        Option::None => ()
+      }
+    })
     Option::None => pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false))
   }
   t.frame(ms=16.0)
