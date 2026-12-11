@@ -1032,7 +1032,6 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   cycle_looks_begin()
   dr.tops.clear()
   dr.raised_tops.clear()
-  c.segs_cut(0)
   text_runs.runs.clear()
   words_alpha.v = 1.0
   look_surface.v = (1.0, -1)
@@ -1161,7 +1160,6 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.paint_over_layers()
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.pion)
   glyphs_ahead()
-  c.emit_segs()
   // what is drawn by the clock, as its cycle is now (cycle_look.pion), what it is drawn over kept for a frame of it alone
   // (frame_watch.pion)
   looks_keep(c)

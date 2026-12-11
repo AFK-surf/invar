@@ -187,6 +187,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   measuring_origin_x.v = 0.0
   measuring_origin_known.v = false
   halos_forget()
+  shapes_forget_all()
   halos.none = false
   halos.blurred = 0
   halos.put = 0

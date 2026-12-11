@@ -272,12 +272,6 @@ fn snapshot_paint_tree_to_layer(
   let saved_spans = ride_spans.copy()
   let saved_list_heads = list_heads.copy()
   let saved_offsets_flat = offsets_flat.copy()
-  let saved_segs_n = c.nsegs
-  let saved_segs = FixedArray::make(if saved_segs_n > 0 { saved_segs_n } else { 1 }, 0.0)
-  if saved_segs_n > 0 {
-    c.segs.blit_to(saved_segs, len=saved_segs_n)
-  }
-  let saved_runs = seg_runs.copy()
   let saved_tops = dr.tops.copy()
   let saved_raised_tops = dr.raised_tops.copy()
   let saved_scale = c.scale
@@ -290,7 +284,6 @@ fn snapshot_paint_tree_to_layer(
   ride_spans.clear()
   list_heads.clear()
   offsets_flat.clear()
-  c.segs_cut(0)
   dr.tops.clear()
   dr.raised_tops.clear()
   shooting.v = true
@@ -326,7 +319,6 @@ fn snapshot_paint_tree_to_layer(
   pop_clip()
   c.raise_tops()
   c.cycle_looks()
-  c.emit_segs()
 
   let buf = c.inst
   let total = c.ninst
@@ -335,7 +327,7 @@ fn snapshot_paint_tree_to_layer(
     let dy = -oy
     let mut i = bg_start
     while i < total {
-      shift_layer_inst(buf, i * inst_size, dx, dy, 0.0)
+      shift_layer_inst(buf, i * inst_size, dx, dy)
       i += 1
     }
   }
@@ -350,9 +342,6 @@ fn snapshot_paint_tree_to_layer(
   list_heads.extend(saved_list_heads)
   offsets_flat.clear()
   offsets_flat.extend(saved_offsets_flat)
-  c.segs_cut(0)
-  c.segs_append_fixed(saved_segs, saved_segs_n)
-  seg_runs.extend(saved_runs)
   dr.tops.clear()
   dr.tops.extend(saved_tops)
   dr.raised_tops.clear()

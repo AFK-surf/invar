@@ -19,7 +19,6 @@ struct Reveal {
   mut on : Bool
   mut insts : FixedArray[Float]
   mut floats : Int
-  segs : Array[Double]
   mut x : Double
   mut y : Double
   mut dark : Bool
@@ -47,7 +46,6 @@ fn reveal_drop() -> Unit {
   reveal.on = false
   reveal.insts = FixedArray::make(1, 0.0f)
   reveal.floats = 0
-  reveal.segs.clear()
   reveal.start = -1.0
   reveal.dark_now = fn() { false }
   reveal.was_at = -1
@@ -107,9 +105,6 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
   reveal.floats = n * inst_size
   reveal.insts = FixedArray::make(reveal.floats, 0.0f)
   self.inst.blit_to(reveal.insts, len=reveal.floats)
-  for i in 0..<self.nsegs {
-    reveal.segs.push(self.segs[i])
-  }
   reveal.on = true
   reveal.x = x
   reveal.y = y
@@ -156,8 +151,8 @@ fn Ctx::revealed(self : Ctx, w : Double, h : Double, view : () -> Unit) -> Unit 
   }
   // (a frame as it is over, to let it go)
   self.wake_at_time(reveal.start + reveal_ms)
-  let (insts, floats, segs) = (reveal.insts, reveal.floats, reveal.segs)
-  self.nodes[was].paints = Some(fn(_n, _alpha) { self.insts_replay(insts, floats, segs) })
+  let (insts, floats) = (reveal.insts, reveal.floats)
+  self.nodes[was].paints = Some(fn(_n, _alpha) { self.insts_replay(insts, floats) })
   reveal.w = w
   reveal.h = h
   let (ox, oy) = (reveal.x / w, reveal.y / h)
