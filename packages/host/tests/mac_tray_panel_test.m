@@ -4615,6 +4615,154 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
   (void)v0;
 }
 
+static int aba_close_events;
+static int aba_close_wids[16];
+static int aba_reenter_armed;
+static int aba_reenter_wid;
+static void aba_test_outside_cb(int32_t kind, int32_t id, int32_t state) {
+  (void)state;
+  if (kind == MB_OUTSIDE_WINDOW) {
+    if (aba_close_events < 16) aba_close_wids[aba_close_events] = id;
+    aba_close_events++;
+  }
+}
+static void aba_reenter_state_cb(int32_t st) {
+  (void)st;
+  if (aba_reenter_armed) {
+    aba_reenter_armed = 0;
+    aba_reenter_wid = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  }
+}
+
+static void drain_main_queue_once(void) {
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    drained = YES;
+  });
+  pump_until(^BOOL { return drained; }, 2.0);
+  CHECK(drained);
+}
+
+static void test_mac_window_close_aba_guard(void) {
+  void (*saved_outside)(int32_t, int32_t, int32_t) = outside_cb;
+  BOOL saved_in_bundle = fake_in_bundle;
+  fake_in_bundle = YES;
+  mb_host_set_outside(aba_test_outside_cb);
+  drain_main_queue_once();
+
+  // (a) App-initiated close (op=3) + immediate slot reuse must never fire a late MB_OUTSIDE_WINDOW.
+  aba_close_events = 0;
+  int wid1 = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid1 > 0 && win_slots[@(wid1)] != nil);
+  mb_host_windows(3, wid1, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid1)] == nil);
+  CHECK(win_close_pending[wid1] == 0);
+  CHECK(aba_close_events == 0);
+
+  int wid2 = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid2 == wid1 && win_slots[@(wid2)] != nil);
+  drain_main_queue_once();
+  CHECK(aba_close_events == 0);
+  CHECK(win_slots[@(wid2)] != nil);
+
+  // Also cover closing synchronously while op=3's async close block is still queued, then immediately reopening
+  // on the same slot: neither the stale op=3 block nor win_closed may disturb the new window.
+  mb_host_windows(3, wid2, NULL);
+  [win_slots[@(wid2)].win close];
+  CHECK(win_slots[@(wid2)] == nil && win_close_pending[wid2] == 0);
+  int wid3 = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid3 == wid2 && win_slots[@(wid3)] != nil);
+  drain_main_queue_once();
+  CHECK(aba_close_events == 0);
+  CHECK(win_slots[@(wid3)] != nil);
+  mb_host_windows(3, wid3, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid3)] == nil && aba_close_events == 0);
+
+  // (b) External close holds the slot un-reusable until MB_OUTSIDE_WINDOW drains, delivers exactly once for the
+  // old wid, and makes the slot reusable again immediately afterward.
+  aba_close_events = 0;
+  int wid_a = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid_a > 0 && win_slots[@(wid_a)] != nil);
+  [win_slots[@(wid_a)].win close];
+  CHECK(win_slots[@(wid_a)] == nil);
+  CHECK(win_close_pending[wid_a] == 1);
+  CHECK(aba_close_events == 0);
+
+  int wid_b = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid_b > 0 && wid_b != wid_a && win_slots[@(wid_b)] != nil);
+  drain_main_queue_once();
+  CHECK(aba_close_events == 1 && aba_close_wids[0] == wid_a);
+  CHECK(win_close_pending[wid_a] == 0);
+  CHECK(win_slots[@(wid_b)] != nil);
+
+  int wid_c = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid_c == wid_a && win_slots[@(wid_c)] != nil);
+  mb_host_windows(3, wid_b, NULL);
+  mb_host_windows(3, wid_c, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid_b)] == nil && win_slots[@(wid_c)] == nil);
+  CHECK(aba_close_events == 1);
+
+  // (c) External close followed by app op=3 before main-queue drain clears pending, lets the slot be reused
+  // immediately, and suppresses the queued stale MB_OUTSIDE_WINDOW block when it later runs.
+  aba_close_events = 0;
+  int wid_x = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid_x > 0 && win_slots[@(wid_x)] != nil);
+  [win_slots[@(wid_x)].win close];
+  CHECK(win_slots[@(wid_x)] == nil && win_close_pending[wid_x] == 1);
+  mb_host_windows(3, wid_x, NULL);
+  CHECK(win_close_pending[wid_x] == 0);
+
+  int wid_y = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+  CHECK(wid_y == wid_x && win_slots[@(wid_y)] != nil);
+  drain_main_queue_once();
+  CHECK(aba_close_events == 0);
+  CHECK(win_slots[@(wid_y)] != nil);
+
+  mb_host_windows(3, wid_y, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid_y)] == nil && aba_close_events == 0);
+
+  // (d) Re-entrant win_open() triggered synchronously from state_cb inside tell_state() during external close
+  // must see win_close_pending[wid_r] == 1 already set, allocate a different slot, deliver MB_OUTSIDE_WINDOW for
+  // wid_r once, and never leak win_close_pending when the re-entered window is later closed via op=3.
+  {
+    void (*saved_state_cb)(int32_t) = state_cb;
+    uint64_t saved_told_windows = told_windows;
+    aba_close_events = 0;
+    aba_reenter_wid = 0;
+    aba_reenter_armed = 0;
+    int wid_r = win_open(@"{\"w\":200,\"h\":150,\"visible\":false}");
+    CHECK(wid_r > 0 && win_slots[@(wid_r)] != nil);
+    mb_host_set_app_state(aba_reenter_state_cb);
+    told_windows = ~0ULL;
+    aba_reenter_armed = 1;
+    [win_slots[@(wid_r)].win close];
+    CHECK(aba_reenter_armed == 0);
+    CHECK(aba_reenter_wid > 0 && aba_reenter_wid != wid_r);
+    CHECK(win_slots[@(wid_r)] == nil && win_close_pending[wid_r] == 1);
+    CHECK(win_slots[@(aba_reenter_wid)] != nil && win_close_pending[aba_reenter_wid] == 0);
+
+    drain_main_queue_once();
+    CHECK(aba_close_events == 1 && aba_close_wids[0] == wid_r);
+    CHECK(win_close_pending[wid_r] == 0);
+    CHECK(win_slots[@(aba_reenter_wid)] != nil);
+
+    mb_host_windows(3, aba_reenter_wid, NULL);
+    drain_main_queue_once();
+    CHECK(win_slots[@(aba_reenter_wid)] == nil && win_close_pending[aba_reenter_wid] == 0);
+    CHECK(aba_close_events == 1);
+
+    mb_host_set_app_state(saved_state_cb);
+    told_windows = saved_told_windows;
+  }
+
+  mb_host_set_outside(saved_outside);
+  fake_in_bundle = saved_in_bundle;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -5525,6 +5673,7 @@ int main(int argc, char **argv) {
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);
       test_mac_reentrant_win_slots_close(v0, s0);
+      test_mac_window_close_aba_guard();
     }
   }
   crash_stage = 7;

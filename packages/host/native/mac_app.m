@@ -212,6 +212,7 @@ static NSView *the_box;
 // Tracks whether MB_OUTSIDE_SPACE=1 was delivered to this surface so keyUp pairs
 // back to the exact originating surface even if firstResponder moved within the same window.
 @property(nonatomic) BOOL spaceHeld;
+@property(nonatomic) BOOL closing;
 @end
 static uint64_t a11y_next_gen = 1;
 @implementation MBWinSlot
@@ -225,7 +226,11 @@ static uint64_t a11y_next_gen = 1;
   mb_hit_rects_free(&hitRects);
 }
 @end
+_Static_assert(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS), "a window's number fits its key");
 static NSMutableDictionary<NSNumber *, MBWinSlot *> *win_slots;
+static uint8_t win_close_pending[MB_WINS];
+static unsigned win_close_gen[MB_WINS];
+static unsigned win_close_gen_next = 1;
 static int win_active;  // the window in place (0, the first, between frames and input)
 static int win_making;  // the window whose views are being made (their layer its: makeBackingLayer)
 static BOOL embed_mode = NO;
@@ -3797,6 +3802,7 @@ static void win_closed(int wid) {
   if (slot.win) [closed_wins addObject:slot.win];
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
+  BOOL was_app_closing = slot.closing;
   [win_slots removeObjectForKey:@(wid)];
   mac_hit_rects_sync_monitors();
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
@@ -3805,12 +3811,22 @@ static void win_closed(int wid) {
   mb_views_forget(wid);
   mb_render_forget(wid);
   if (!embed_mode && !in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);
+  if (wid > 0 && wid < MB_WINS && mb_win_close_should_tell(was_app_closing ? 1 : 0)) {
+    unsigned cgen = mb_win_gen_next(&win_close_gen_next);
+    win_close_pending[wid] = 1;
+    win_close_gen[wid] = cgen;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!mb_win_close_tell_valid(wid, cgen, win_slots[@(wid)] != nil ? 1 : 0,
+                                   win_close_pending[wid], win_close_gen[wid])) {
+        return;
+      }
+      win_close_pending[wid] = 0;
+      if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
+    });
+  }
   // (the last window shown beside the first in the tray closed: the app out of the Dock again)
   mac_sync_tray_dock_policy();
   tell_state();
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
-  });
 }
 
 // What the app opens a window as (mb_host_windows' 1): its spec's field, nil (0) where it says none.
@@ -3863,7 +3879,7 @@ static int win_open(NSString *what) {
     }
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (!win_slots[@(k)]) {
+    if (mb_win_slot_can_open(win_slots[@(k)] != nil ? 1 : 0, win_close_pending[k])) {
       wid = k;
       break;
     }
@@ -4195,7 +4211,14 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         return 0;
       }
       // (closed after the frame the app asked it in: never in the middle of drawing it)
-      if (slot) dispatch_async(dispatch_get_main_queue(), ^{ [slot.win close]; });
+      if (slot && !slot.closing) {
+        slot.closing = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (win_slots[@(wid)] == slot) [slot.win close];
+        });
+      } else if (!slot && wid > 0 && wid < MB_WINS && win_close_pending[wid]) {
+        win_close_pending[wid] = 0;
+      }
       return 0;
     }
     case 4: return win_active;
@@ -5611,7 +5634,7 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
   if (!embed_mode || !win_slots) return -1;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
-    if (!win_slots[@(k)]) {
+    if (mb_win_slot_can_open(win_slots[@(k)] != nil ? 1 : 0, win_close_pending[k])) {
       wid = k;
       break;
     }

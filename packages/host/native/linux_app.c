@@ -137,6 +137,9 @@ typedef struct WinSlot {
   // kept past its closing (win_closed), so a handler or a callback of a window that has closed never meets the window
   // opened after it in the same slot; the first's 0, it opens once
   unsigned gen;
+  int closing;
+  int close_tell_pending;
+  unsigned close_tell_gen;
 } WinSlot;
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .paced_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
@@ -168,6 +171,7 @@ static void win_put_back(int wid) {
 // where that slot is open with the same opening, else -1 (closed, or another window opened since in its slot).
 _Static_assert(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS), "a window's number fits its key");
 static unsigned win_gen_next = 1;
+static unsigned win_close_gen_next = 1;
 static gpointer win_key(int wid) {
   return GINT_TO_POINTER(mb_win_key(wid, wid >= 0 && wid < MB_WINS ? win_slots[wid].gen : 0));
 }
@@ -2262,7 +2266,15 @@ static gboolean held_frame(gpointer data) {
 // off it, what it drew let go of (in the canvases' context), the app told between frames (MB_OUTSIDE_WINDOW; one the
 // app closed itself it knows of already).
 static gboolean win_closed_told(gpointer data) {
-  if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, GPOINTER_TO_INT(data), -1);
+  int key = GPOINTER_TO_INT(data);
+  int wid = mb_win_key_wid(key);
+  unsigned gen = mb_win_key_gen(key);
+  if (wid > 0 && wid < MB_WINS &&
+      mb_win_close_tell_valid(wid, gen, win_slots[wid].win != NULL,
+                              win_slots[wid].close_tell_pending, win_slots[wid].close_tell_gen)) {
+    win_slots[wid].close_tell_pending = 0;
+    if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
+  }
   // (a run whose first was hidden as it closed, with no icon to put it away to, ends as the last window beside it
   // closes: none is left to be seen)
   int beside = 0;
@@ -2339,11 +2351,19 @@ static void win_closed(GtkWidget *w, gpointer data) {
   mb_hit_rects_free(&o->hit_rects);
   if (o->im) g_object_unref(o->im);
   unsigned gen = o->gen;
+  int was_app_closing = o->closing;
   memset(o, 0, sizeof *o);
   o->gen = gen;  // (kept: what still comes keyed by this opening meets a closed slot, then the next opening's number)
   o->scale = 1;
   o->paced_at = -1.0;
-  g_idle_add(win_closed_told, GINT_TO_POINTER(wid));
+  if (mb_win_close_should_tell(was_app_closing)) {
+    unsigned cgen = mb_win_gen_next(&win_close_gen_next);
+    o->close_tell_pending = 1;
+    o->close_tell_gen = cgen;
+    g_idle_add(win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)));
+  } else {
+    g_idle_add(win_closed_told, GINT_TO_POINTER(0));
+  }
 }
 
 // A window of this run (@hostapi.window_open_id): its id, 0 where none. `what` a spec (a JSON object: role, title, w,
@@ -2375,7 +2395,7 @@ static int win_open(moonbit_string_t what) {
   if (!first->win || !area_with_context(-1)) return 0;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (!win_slots[k].win) {
+    if (mb_win_slot_can_open(win_slots[k].win != NULL, win_slots[k].close_tell_pending)) {
       wid = k;
       break;
     }
@@ -2499,7 +2519,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return 1;
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
-      if (w) g_idle_add(win_close_later, win_key(wid));
+      if (w && !win_slots[wid].closing) {
+        win_slots[wid].closing = 1;
+        g_idle_add(win_close_later, win_key(wid));
+      } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
+        win_slots[wid].close_tell_pending = 0;
+      }
       return 0;
     case 4: return win_active;
     case 5: {

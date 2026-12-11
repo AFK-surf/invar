@@ -966,6 +966,45 @@ int main(void) {
     CHECK(mb_win_key_wid(mb_win_key(15, MB_WIN_KEY_GEN_MASK)) == 15 && mb_win_key(15, MB_WIN_KEY_GEN_MASK) > 0);
     unsigned wrap = MB_WIN_KEY_GEN_MASK;
     CHECK(mb_win_gen_next(&wrap) == MB_WIN_KEY_GEN_MASK && mb_win_gen_next(&wrap) == 1);  // never 0, the first's
+
+    // Async window-close notification (MB_OUTSIDE_WINDOW) vs slot reuse ABA guards (late_event.h):
+    // 1. App-initiated close (op=3) suppresses deferred MB_OUTSIDE_WINDOW; external close emits it.
+    CHECK(mb_win_close_should_tell(1) == 0);
+    CHECK(mb_win_close_should_tell(0) == 1);
+    // 2. Slot cannot be reopened while live or while an external close notification is still pending.
+    CHECK(mb_win_slot_can_open(0, 0) == 1);
+    CHECK(mb_win_slot_can_open(0, 1) == 0);
+    CHECK(mb_win_slot_can_open(1, 0) == 0);
+    CHECK(mb_win_slot_can_open(1, 1) == 0);
+    // 3. Matching (wid, gen) while slot is closed & pending passes validation (including key round-trip).
+    unsigned cnext = 1;
+    unsigned cg1 = mb_win_gen_next(&cnext);
+    int ckey1 = mb_win_key(2, cg1);
+    CHECK(mb_win_key_wid(ckey1) == 2 && mb_win_key_gen(ckey1) == cg1);
+    CHECK(mb_win_close_tell_valid(mb_win_key_wid(ckey1), mb_win_key_gen(ckey1), 0, 1, cg1) == 1);
+    // 4. Duplicate delivery (pending cleared), stale/wrong generation, or live reused slot are all rejected.
+    CHECK(mb_win_close_tell_valid(2, cg1, 0, 0, cg1) == 0);
+    unsigned cg2 = mb_win_gen_next(&cnext);
+    CHECK(mb_win_close_tell_valid(2, cg1, 0, 1, cg2) == 0);
+    CHECK(mb_win_close_tell_valid(2, cg1, 1, 1, cg1) == 0);
+    // 5. External close cancelled by app op=3 before queue drains: clearing pending allows immediate reuse and
+    //    rejects the queued stale notification both while reused and after a later external close with a new gen.
+    int slot_live = 0;
+    int slot_pending = 1;
+    unsigned slot_gen = cg1;
+    CHECK(mb_win_slot_can_open(slot_live, slot_pending) == 0);
+    slot_pending = 0;  // op=3 cancels pending close notification
+    CHECK(mb_win_slot_can_open(slot_live, slot_pending) == 1);
+    slot_live = 1;     // slot immediately reused by a new window
+    CHECK(mb_win_close_tell_valid(2, cg1, slot_live, slot_pending, slot_gen) == 0);
+    slot_live = 0;     // new window closes externally later with fresh gen cg2
+    slot_pending = 1;
+    slot_gen = cg2;
+    CHECK(mb_win_close_tell_valid(2, cg1, slot_live, slot_pending, slot_gen) == 0);
+    CHECK(mb_win_close_tell_valid(2, cg2, slot_live, slot_pending, slot_gen) == 1);
+    // 6. Primary window (wid == 0) and negative wid are always rejected.
+    CHECK(mb_win_close_tell_valid(0, cg1, 0, 1, cg1) == 0);
+    CHECK(mb_win_close_tell_valid(-1, cg1, 0, 1, cg1) == 0);
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".
