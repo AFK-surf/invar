@@ -496,6 +496,9 @@ static int win_state_bits_slot(const WinSlot *s) {
   return win_state_bits(s->h);
 }
 static void tray_tip_sync(void);
+// (the first closed by its person and put away, the app going on: win_put_away.h, op 8's | 4)
+static int first_put_away;
+static int first_put_away_told = -1;
 static void tell_state(void) {
   int susp = win_render_suspended();
   for (int k = 0; k < MB_WINS; k++)
@@ -517,8 +520,11 @@ static void tell_state(void) {
   }
   // (| 4: the app goes on with its window not shown, as what comes from outside asks: win_app.c draw_frame)
   int s = (shown ? 1 : 0) | (front ? 2 : 0) | 4;
-  if (s == state_told && each == windows_told) return;
+  // (and as the first is put away or brought back, op 8's | 4: seen shown again by any way, it is out)
+  if (first_put_away && win_slot_live(&win_slots[0]) && (win_state_bits_slot(&win_slots[0]) & 1)) first_put_away = 0;
+  if (s == state_told && each == windows_told && first_put_away == first_put_away_told) return;
   windows_told = each;
+  first_put_away_told = first_put_away;
   int prev = state_told;
   state_told = s;
   if (prev >= 0 && ((!(prev & 1) && (s & 1)) || (!(prev & 2) && (s & 2)))) mb_win_notify_refresh();
@@ -754,6 +760,7 @@ static void bring_back(void) {
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   tray_hidden = 0;
+  first_put_away = 0;
   if (put_away_at) {
     say_shown(put_away_at);
     put_away_at = 0;
@@ -787,10 +794,13 @@ static int put_away(void) {
     return 1;
   }
   place_keep();
+  // (put away either way: set before the window goes, so what its going tells already says it)
+  first_put_away = 1;
   if (!win_can_hide_to_tray()) {
     fprintf(stdout, "win: put away, minimized (no notification area)\n");
     fflush(stdout);
     ShowWindow(hwnd, SW_MINIMIZE);
+    tell_state();
     return 1;
   }
   fprintf(stdout, "win: put away, to its icon in the notification area\n");

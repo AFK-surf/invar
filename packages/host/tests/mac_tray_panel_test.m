@@ -184,6 +184,8 @@ static int fake_app_active = -1;
 @property(nonatomic) BOOL mockMini;
 @property(nonatomic) int orderOutCalls;
 @property(nonatomic) int makeKeyCalls;
+// (what its going tells first, as AppKit's resign-key notification does inside orderOut:, the window still visible)
+@property(nonatomic) BOOL tellBeforeOut;
 @end
 @implementation MockTrayWindow
 - (BOOL)isVisible { return self.mockVisible; }
@@ -197,6 +199,7 @@ static int fake_app_active = -1;
 - (void)orderOut:(id)sender {
   (void)sender;
   self.orderOutCalls++;
+  if (self.tellBeforeOut) tell_state();
   self.mockVisible = NO;
 }
 - (void)deminiaturize:(id)sender {
@@ -3414,6 +3417,13 @@ static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
 // Hide to tray (@hostapi.set_hide_to_tray): the first window minimized goes to the tray (no Genie), the app out of the
 // Dock only once the window is ordered out (after a full-screen exit), back in it as the window is brought back; the
 // tray's panel keeps it out; never without a tray icon; only the Dock exit it made is undone.
+// (each telling of the app's state, f3: how many said the first put away, op 8's | 4)
+static int put_away_tells;
+static void count_put_away_tells(int32_t s) {
+  (void)s;
+  if (mb_host_windows(8, 0, mb_string_from_ns(@"")) & 4) put_away_tells++;
+}
+
 static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   NSWindow *saved_win = s0.win;
   BOOL saved_started = host_run_started;
@@ -3448,6 +3458,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
     cancel_pending_hide(s0);
     window_hidden = 0;
     put_away_at = 0;
+    first_put_away = 0;
   };
 
   // a. Off (the default): minimize is the system's; nothing leaves the Dock.
@@ -3519,6 +3530,42 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   CHECK([app_delegate windowShouldClose:mw] == NO);
   CHECK(mw.orderOutCalls == 1);
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  // f2. Put away by its person: window_state_id's | 4, kept as a window beside it (the tray's panel) comes front with
+  // no window of the run seen before it (which lets go of put_away_at's time), gone only as the first is brought back.
+  CHECK((mb_host_windows(8, 0, mb_string_from_ns(@"")) & 4) != 0);
+  {
+    MBWinSlot *fs = [MBWinSlot new];
+    fs.wid = 7;
+    fs.panel = YES;
+    MockFullScreenWindow *fw = [[MockFullScreenWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                       styleMask:NSWindowStyleMaskBorderless
+                                                                         backing:NSBackingStoreBuffered
+                                                                           defer:YES];
+    fs.win = fw;
+    fs.view = v0;
+    win_slots[@7] = fs;
+    window_seen = 0;
+    bring_slot_front(fs);
+    CHECK(fw.mockVisible == YES && put_away_at == 0);
+    CHECK((mb_host_windows(8, 0, mb_string_from_ns(@"")) & 4) != 0);
+    [win_slots removeObjectForKey:@7];
+  }
+  // f3. Its going told first, the window still visible (a resign-key notification inside orderOut:): put away all the
+  // same, and told with | 4 once.
+  bring_back();
+  reset();
+  {
+    void (*saved_cb)(int32_t) = state_cb;
+    put_away_tells = 0;
+    state_cb = count_put_away_tells;
+    mw.tellBeforeOut = YES;
+    CHECK([app_delegate windowShouldClose:mw] == NO);
+    mw.tellBeforeOut = NO;
+    state_cb = saved_cb;
+    CHECK(mw.orderOutCalls == 1);
+    CHECK((mb_host_windows(8, 0, mb_string_from_ns(@"")) & 4) != 0);
+    CHECK(put_away_tells == 1);
+  }
 
   // g. Turned off while in the tray: back in the Dock at once, the window left hidden.
   mb_host_set_hide_to_tray(0);
