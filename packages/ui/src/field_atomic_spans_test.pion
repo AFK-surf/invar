@@ -1330,3 +1330,30 @@ test "field_atomic_spans 41: ambiguous diff under max_length uses committed base
   debug_assert(fld.spans() == [AtomicSpan::new(5, 7, 3)], "untouched @B id 3 preserved at [5, 7)")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 42: ambiguous diff keeping trailing composing region under max_length preserves committed xyz" {
+  let fld = Field::new()
+  // "@A@A @B xyz" (len 11): [0,2,1], [2,4,2], [5,7,3]
+  fld.set("@A@A @B xyz", caret=11, spans=[AtomicSpan::new(0, 2, 1), AtomicSpan::new(2, 4, 2), AtomicSpan::new(5, 7, 3)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=11, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Mark existing committed "xyz" as composing.
+  t.ime_state("@A@A @B xyz", 11, 11, ca=8, cb=11)
+  debug_assert(fld.composing(), "xyz marked as composing")
+
+  // Ambiguous insertion of "@A@A" while keeping trailing "xyz" composing -> must reject "@A@A", preserve "@A@A @B xyz" and @B at [5, 7, id=3].
+  t.ime_state("@A@A@A@A @B xyz", 15, 15, ca=12, cb=15)
+  debug_assert(!fld.composing(), "composing ended on max_length resync")
+  debug_assert(fld.text() == "@A@A @B xyz", "committed xyz preserved during ambiguous active-composing trim, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(5, 7, 3)], "untouched @B id 3 preserved at [5, 7)")
+  debug_assert(t.ime().1 == "@A@A @B xyz", "host IME resynced to @A@A @B xyz")
+  t.dispose()
+}
