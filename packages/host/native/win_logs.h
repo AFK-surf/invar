@@ -41,11 +41,16 @@ typedef struct {
 } logs_stream;
 
 static WCHAR logs_dir[MAX_PATH * 2];
-static volatile LONG logs_running;
+enum { LOGS_PRE = 0, LOGS_ON = 1, LOGS_OFF = 2 };
+static volatile LONG logs_state = LOGS_PRE;
 static SRWLOCK logs_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE logs_wake = CONDITION_VARIABLE_INIT;
 static unsigned char logs_ring[LOGS_QUEUE_BYTES];
 static lf_queue logs_q = {logs_ring, LOGS_QUEUE_BYTES, 0, 0, 0};
+static uint64_t logs_pre_dropped;       // lines dropped while in LOGS_PRE before logs_begin()
+static size_t logs_pre_bytes;           // queued bytes belonging to LOGS_PRE records at logs_begin()
+static uint64_t logs_begun_when;        // timestamp of logs_begin() for "logs: begun, pid=..."
+static volatile LONG logs_begun_pending; // 1 until logs_writer flushes pre-begin records + "logs: begun"
 static volatile LONG logs_writing;      // the writer has a line out of the queue
 static volatile LONG logs_writer_held;  // a test's stalled disk
 static HANDLE logs_pipe_r, logs_pipe_w;
@@ -66,15 +71,37 @@ static const char *volatile logs_perf_why = "started";
 static volatile double logs_perf_bytes;
 
 // A line said (any thread), its time now: into the queue, at no cost of the disk's.
+// Before logs_begin() (LOGS_PRE), LOGS_LOG lines are buffered in logs_q with their original timestamp and
+// flushed once logs_begin() starts the writer; LOGS_PERF is ignored until LOGS_ON.
 static void logs_line(int stream, const char *text, size_t n) {
-  if (!InterlockedCompareExchange(&logs_running, 1, 1)) return;
+  LONG st = InterlockedCompareExchange(&logs_state, LOGS_PRE, LOGS_PRE);
+  if (st == LOGS_OFF) return;
+  if (st == LOGS_PRE && stream != LOGS_LOG) return;
   FILETIME now;
   GetSystemTimeAsFileTime(&now);
   uint64_t when = ((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime;
+  int wake = 0;
   AcquireSRWLockExclusive(&logs_lock);
-  lf_push(&logs_q, stream, when, text, n);
+  st = logs_state;
+  if (st == LOGS_ON || (st == LOGS_PRE && stream == LOGS_LOG)) {
+    lf_push(&logs_q, stream, when, text, n);
+    wake = (st == LOGS_ON);
+  }
   ReleaseSRWLockExclusive(&logs_lock);
-  WakeConditionVariable(&logs_wake);
+  if (wake) WakeConditionVariable(&logs_wake);
+}
+
+// Permanently disable file logging for processes that will never open a log file (embedded DLLs, demos without
+// MBUI_APP_ID, or missing data_root), discarding any lines buffered during LOGS_PRE.
+static void logs_disable(void) {
+  AcquireSRWLockExclusive(&logs_lock);
+  if (logs_state == LOGS_PRE) {
+    InterlockedExchange(&logs_state, LOGS_OFF);
+    logs_q.head = 0;
+    logs_q.used = 0;
+    logs_q.dropped = 0;
+  }
+  ReleaseSRWLockExclusive(&logs_lock);
 }
 
 // The same of what a MoonBit string holds: as much as a line can.
@@ -215,6 +242,23 @@ static void logs_marker(void) {
   }
 }
 
+static void logs_write_pre_dropped(logs_stream *streams, uint64_t pre_dropped) {
+  char lost[96];
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  int n = snprintf(lost, sizeof lost, "logs: %llu lines lost before logs began",
+                   (unsigned long long)pre_dropped);
+  if (n > 0) {
+    logs_write(streams, LOGS_LOG, ((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime, lost, (size_t)n);
+  }
+}
+
+static void logs_write_begun(logs_stream *streams, uint64_t when) {
+  char said[64];
+  int n = snprintf(said, sizeof said, "logs: begun, pid=%lu", GetCurrentProcessId());
+  if (n > 0) logs_write(streams, LOGS_LOG, when, said, (size_t)n);
+}
+
 static DWORD WINAPI logs_writer(LPVOID unused) {
   (void)unused;
   static logs_stream streams[LOGS_STREAMS];
@@ -224,14 +268,28 @@ static DWORD WINAPI logs_writer(LPVOID unused) {
   if (logs_on_written) logs_on_written();
   ULONGLONG next_tick = GetTickCount64() + LOGS_TICK_MS;
   uint64_t told_dropped = 0;
+  uint64_t pre_dropped = logs_pre_dropped;
+  size_t pre_bytes = logs_pre_bytes;
+  int begun_pending = 1;
   for (;;) {
     while (InterlockedCompareExchange(&logs_writer_held, 1, 1)) Sleep(1);
+    if (begun_pending && pre_bytes == 0) {
+      InterlockedExchange(&logs_writing, 1);
+      if (pre_dropped) {
+        logs_write_pre_dropped(streams, pre_dropped);
+        pre_dropped = 0;
+      }
+      logs_write_begun(streams, logs_begun_when);
+      begun_pending = 0;
+      InterlockedExchange(&logs_begun_pending, 0);
+      InterlockedExchange(&logs_writing, 0);
+    }
     int kind = 0, got;
     uint64_t when = 0, dropped;
     AcquireSRWLockExclusive(&logs_lock);
     got = lf_pop(&logs_q, &kind, &when, line);
     dropped = logs_q.dropped;
-    if (got < 0 && dropped == told_dropped && !logs_marker_to && !logs_perf_opening) {
+    if (got < 0 && !begun_pending && dropped == told_dropped && !logs_marker_to && !logs_perf_opening) {
       ULONGLONG now = GetTickCount64();
       if (now < next_tick) {
         InterlockedExchange(&logs_writing, 0);
@@ -241,15 +299,25 @@ static DWORD WINAPI logs_writer(LPVOID unused) {
     InterlockedExchange(&logs_writing, got >= 0);
     ReleaseSRWLockExclusive(&logs_lock);
     logs_marker();
-    if (dropped != told_dropped) {
+    if (!begun_pending && dropped != told_dropped) {
       char lost[96];
       FILETIME now;
       GetSystemTimeAsFileTime(&now);
       int n = snprintf(lost, sizeof lost, "logs: %llu lines lost: the disk was behind", (unsigned long long)(dropped - told_dropped));
-      logs_write(streams, LOGS_LOG, ((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime, lost, (size_t)n);
+      if (n > 0) {
+        logs_write(streams, LOGS_LOG, ((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime, lost, (size_t)n);
+      }
       told_dropped = dropped;
     }
-    if (got >= 0) logs_write(streams, kind, when, line, (size_t)got);
+    if (got >= 0) {
+      logs_write(streams, kind, when, line, (size_t)got);
+      if (pre_bytes > 0) {
+        size_t rec = 11u + (size_t)got;
+        pre_bytes = rec < pre_bytes ? pre_bytes - rec : 0;
+      }
+    } else if (pre_bytes > 0) {
+      pre_bytes = 0;
+    }
     InterlockedExchange(&logs_writing, 0);
     if (InterlockedExchange(&logs_perf_opening, 0)) {
       char said[128];
@@ -370,7 +438,9 @@ static DWORD WINAPI logs_mark_thread(LPVOID unused) {
 }
 
 // Whether everything said before this is on the disk, within `most_ms`.
+// Returns immediately when logging never started (LOGS_PRE / LOGS_OFF) so CLI exits are not delayed.
 static int logs_settled(DWORD most_ms) {
+  if (InterlockedCompareExchange(&logs_state, LOGS_ON, LOGS_ON) != LOGS_ON) return 1;
   LONG want = 0;
   if (logs_pipe_w) {
     want = InterlockedIncrement(&logs_marks_said);
@@ -383,7 +453,10 @@ static int logs_settled(DWORD most_ms) {
     AcquireSRWLockShared(&logs_lock);
     size_t used = logs_q.used;
     ReleaseSRWLockShared(&logs_lock);
-    if (InterlockedCompareExchange(&logs_marks_passed, 0, 0) >= want && !used && !InterlockedCompareExchange(&logs_writing, 0, 0)) return 1;
+    if (InterlockedCompareExchange(&logs_marks_passed, 0, 0) >= want && !used &&
+        !InterlockedCompareExchange(&logs_writing, 0, 0) &&
+        !InterlockedCompareExchange(&logs_begun_pending, 0, 0))
+      return 1;
     if (GetTickCount64() >= until) return 0;
     Sleep(1);
   }
@@ -396,6 +469,7 @@ static void __cdecl logs_end(void) { logs_settled(300); }
 // on_written as the record has grown, on the same (it tells the window's thread). Nothing kept where the threads do
 // not start.
 static void logs_begin(const WCHAR *dir, void (*on_tick)(void), void (*on_written)(void)) {
+  if (InterlockedCompareExchange(&logs_state, LOGS_PRE, LOGS_PRE) != LOGS_PRE) return;
   lstrcpynW(logs_dir, dir, MAX_PATH * 2);
   logs_on_tick = on_tick;
   logs_on_written = on_written;
@@ -405,10 +479,32 @@ static void logs_begin(const WCHAR *dir, void (*on_tick)(void), void (*on_writte
     logs_perf_on = 1;
     logs_perf_opening = 1;
   }
-  InterlockedExchange(&logs_running, 1);
+  AcquireSRWLockExclusive(&logs_lock);
+  if (logs_state != LOGS_PRE) {
+    ReleaseSRWLockExclusive(&logs_lock);
+    return;
+  }
+  FILETIME begun_now;
+  GetSystemTimeAsFileTime(&begun_now);
+  logs_begun_when = ((uint64_t)begun_now.dwHighDateTime << 32) | begun_now.dwLowDateTime;
+  logs_pre_dropped = logs_q.dropped;
+  logs_pre_bytes = logs_q.used;
+  logs_q.dropped = 0;
+  InterlockedExchange(&logs_begun_pending, 1);
+  InterlockedExchange(&logs_state, LOGS_ON);
+  ReleaseSRWLockExclusive(&logs_lock);
+
   HANDLE writer = CreateThread(NULL, 0, logs_writer, NULL, 0, NULL);
   if (!writer) {
-    InterlockedExchange(&logs_running, 0);
+    AcquireSRWLockExclusive(&logs_lock);
+    InterlockedExchange(&logs_state, LOGS_OFF);
+    logs_q.head = 0;
+    logs_q.used = 0;
+    logs_q.dropped = 0;
+    logs_pre_dropped = 0;
+    logs_pre_bytes = 0;
+    InterlockedExchange(&logs_begun_pending, 0);
+    ReleaseSRWLockExclusive(&logs_lock);
     return;
   }
   CloseHandle(writer);
@@ -416,21 +512,18 @@ static void logs_begin(const WCHAR *dir, void (*on_tick)(void), void (*on_writte
     HANDLE pump = CreateThread(NULL, 0, logs_pump, NULL, 0, NULL);
     if (pump) CloseHandle(pump);
   }
-  char said[64];
-  int n = snprintf(said, sizeof said, "logs: begun, pid=%lu", GetCurrentProcessId());
-  logs_line(LOGS_LOG, said, (size_t)n);
   atexit(logs_end);
 }
 
 // ---- the performance record's switch ----
 
 static int32_t logs_perf_state(void) {
-  return !InterlockedCompareExchange(&logs_running, 1, 1) ? -1 : logs_perf_on ? 1 : 0;
+  return InterlockedCompareExchange(&logs_state, LOGS_ON, LOGS_ON) != LOGS_ON ? -1 : logs_perf_on ? 1 : 0;
 }
 
 // Kept from now on, or no longer, and from the next launch so: remembered by a file (made by the writer's thread).
 static void logs_set_perf(int on) {
-  if (!InterlockedCompareExchange(&logs_running, 1, 1) || (on != 0) == (logs_perf_on != 0)) return;
+  if (InterlockedCompareExchange(&logs_state, LOGS_ON, LOGS_ON) != LOGS_ON || (on != 0) == (logs_perf_on != 0)) return;
   if (on) {
     logs_perf_why = "turned on";
     logs_perf_on = 1;
@@ -455,7 +548,7 @@ static DWORD WINAPI logs_open_thread(LPVOID unused) {
 
 // The folder in Explorer, off the window's thread (making it and starting Explorer may each take a while).
 static int logs_open(void) {
-  if (!InterlockedCompareExchange(&logs_running, 1, 1)) return 0;
+  if (InterlockedCompareExchange(&logs_state, LOGS_ON, LOGS_ON) != LOGS_ON) return 0;
   HANDLE t = CreateThread(NULL, 0, logs_open_thread, NULL, 0, NULL);
   if (!t) return 0;
   CloseHandle(t);

@@ -981,9 +981,15 @@ static void life_logs(void) {
     fprintf(stdout, "%s\n", note);
     fflush(stdout);
   }
-  if (!*app_id()) return;
+  if (!*app_id()) {
+    logs_disable();
+    return;
+  }
   const WCHAR *root = data_root();
-  if (!*root) return;
+  if (!*root) {
+    logs_disable();
+    return;
+  }
   WCHAR dir[MAX_PATH * 2];
   _snwprintf(dir, MAX_PATH * 2, L"%ls\\logs", root);
   dir[MAX_PATH * 2 - 1] = 0;
@@ -1049,7 +1055,10 @@ static void __cdecl life_begin(void) {
   // when loaded as an embedded DLL inside a host process (e.g. Chromium) —
   // doing so under DllMain's loader lock can deadlock or fastfail, and must
   // never ExitProcess or overwrite the host's AppUserModelID.
-  if (win_is_embedded_dll()) return;
+  if (win_is_embedded_dll()) {
+    logs_disable();
+    return;
+  }
   // (before anything of the app's runs, deferred single-instance or not: its main's workers too would meet the run
   // before still there. A C runtime initializer of the program's own, run by mainCRTStartup after the loader is done,
   // not under its lock as a DLL's DllMain is (a DLL returned above): waiting here, up to 5 s, holds nothing else.)

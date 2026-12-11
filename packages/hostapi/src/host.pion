@@ -1938,6 +1938,8 @@ pub fn clipboard_set_image_then(data : Bytes, done : (Bool) -> Unit) -> Unit {
 /// (`Send`-clean). Dispatches to the registered lock-free native C / Web bridge log callback
 /// (`set_native_log` / `invar_hostapi_call_native_log`), or appends to the synchronized test log buffer
 /// when `set_test_log_capture(true)` is active under `Tester` / `FakeHost`.
+/// On Windows, lines logged before `ui::run()` (e.g. under `MBUI_SINGLE_INSTANCE=gui`) are buffered with
+/// their original timestamps and flushed in order once the host log file starts.
 pub fn log(s : String) -> Unit {
   if c_call_native_log(str_data_ptr(s), s.length().to_int64()) != 0 {
     return
