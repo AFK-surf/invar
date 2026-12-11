@@ -197,38 +197,28 @@ pub fn liquid_sheet_node(
       }
       let heights = fn() -> (Double, Double) {
         let wh = s.window_h()
-        let kb = dmax(0.0, s.keyboard_inset())
-        if kb <= 0.0 {
-          let half_h = if wh > 0.0 {
-            clamp(wh * 0.52, 260.0, max_height)
-          } else {
-            max_height * 0.72
-          }
-          let full_h = if wh > 120.0 {
-            if docks_edges() { wh - 32.0 } else { wh - 48.0 }
-          } else {
-            max_height
-          }
-          let full_clamped = if full_h > half_h + 60.0 { full_h } else { half_h + 60.0 }
-          return (half_h, full_clamped)
+        if wh <= 0.0 {
+          return (max_height * 0.72, max_height)
         }
-        let (safe_top, _, _, _) = s.clear()
+        // Mobile hosts (Android/iOS) already subtract the soft keyboard from `window_h()`;
+        // never subtract `keyboard_inset()` a second time here.
         let ins = if docks_edges() { lerp(ovl_sheet_inset, 0.0, detent_val(s)) } else { ovl_sheet_wide_inset }
-        let vertical_room = if wh > 0.0 { dmax(0.0, wh - ins - dmax(ins, safe_top)) } else { 0.0 }
-        let avail_h = if wh > 0.0 { dmax(0.0, vertical_room - kb) } else { 0.0 }
-        let full_h_raw = if avail_h <= 80.0 {
+        let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+          let (safe_top, _, _, _) = s.clear()
+          dmax(ins, safe_top)
+        } else {
+          ins
+        }
+        let avail_h = dmax(0.0, wh - ins - top_ins)
+        let full_raw = if wh <= 120.0 || avail_h <= 80.0 {
           avail_h
         } else if docks_edges() {
-          dmax(0.0, avail_h - 32.0)
+          dmax(0.0, wh - 32.0)
         } else {
-          dmax(0.0, avail_h - 48.0)
+          dmax(0.0, wh - 48.0)
         }
-        let full_clamped = dmin(avail_h, full_h_raw)
-        let half_raw = if avail_h > 0.0 {
-          clamp(avail_h * 0.52, dmin(260.0, full_clamped), max_height)
-        } else {
-          0.0
-        }
+        let full_clamped = dmin(avail_h, full_raw)
+        let half_raw = clamp(wh * 0.52, dmin(260.0, full_clamped), max_height)
         let half_h = dmin(half_raw, full_clamped)
         (half_h, full_clamped)
       }
@@ -285,15 +275,13 @@ pub fn liquid_sheet_node(
         }), within=true)
         .padding(view::Live::By(fn() {
           let ins = cur_inset()
-          let kb = dmax(0.0, s.keyboard_inset())
-          if kb > 0.0 {
-            let wh = s.window_h()
+          let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
             let (safe_top, _, _, _) = room.clear()
-            let vertical_room = if wh > 0.0 { dmax(0.0, wh - ins - dmax(ins, safe_top)) } else { kb }
-            (ins, dmax(ins, safe_top), ins, ins + dmin(kb, vertical_room))
+            dmax(ins, safe_top)
           } else {
-            (ins, ins, ins, ins)
+            ins
           }
+          (ins, top_ins, ins, ins)
         }))
         let released_by_up = ui::ref_new(false)
         let sheet_snaps : Array[Double] = if detents { [0.52, 1.0] } else { [1.0] }
@@ -386,14 +374,16 @@ pub fn liquid_sheet_node(
               }))
             } else {
               let _ = card.max_height(view::Live::By(fn() {
-                let kb = dmax(0.0, s.keyboard_inset())
                 let wh = s.window_h()
-                if kb > 0.0 && wh > 0.0 {
+                if wh > 0.0 {
                   let ins = cur_inset()
-                  let (safe_top, _, _, _) = room.clear()
-                  let vertical_room = dmax(0.0, wh - ins - dmax(ins, safe_top))
-                  let avail_h = dmax(0.0, vertical_room - kb)
-                  Some(dmin(max_height, avail_h))
+                  let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+                    let (safe_top, _, _, _) = room.clear()
+                    dmax(ins, safe_top)
+                  } else {
+                    ins
+                  }
+                  Some(dmin(max_height, dmax(0.0, wh - ins - top_ins)))
                 } else {
                   Some(max_height)
                 }
@@ -402,7 +392,10 @@ pub fn liquid_sheet_node(
             ui::keep_keyboard_while_scrolling(card)
             card.gesture(ui::touch_slop(), drag=fn(_) { () }) |> ignore
             card
-            .clips(view::Live::By(fn() { dmax(0.0, s.keyboard_inset()) > 0.0 }), down=true)
+            .clips(view::Live::By(fn() {
+              let wh = s.window_h()
+              dmax(0.0, s.keyboard_inset()) > 0.0 || (wh > 0.0 && wh < max_height + 2.0 * cur_inset())
+            }), down=true)
             .radius(view::Live::By(fn() {
               if is_compact() {
                 ovl_sheet_compact_r()
@@ -437,8 +430,7 @@ pub fn liquid_sheet_node(
                   extent_by=fn() -> Double {
                     if detents {
                       let wh = s.window_h()
-                      let kb = dmax(0.0, s.keyboard_inset())
-                      let full = if wh > 0.0 { dmax(120.0, wh - kb) } else { max_height }
+                      let full = if wh > 0.0 { dmax(120.0, wh) } else { max_height }
                       if exp_state.untracked() { full } else { full * 0.52 }
                     } else {
                       320.0
@@ -675,15 +667,13 @@ pub fn liquid_action_sheet_node(
         .width(view::Live::Is(Some(width + 2.0 * ovl_sheet_inset)))
         .max_width(view::Live::Is(Some(width + 2.0 * ovl_sheet_inset)), within=true)
         .padding(view::Live::By(fn() {
-          let kb = dmax(0.0, s.keyboard_inset())
-          if kb > 0.0 {
-            let wh = s.window_h()
+          let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
             let (safe_top, _, _, _) = room.clear()
-            let vertical_room = if wh > 0.0 { dmax(0.0, wh - ovl_sheet_inset - dmax(ovl_sheet_inset, safe_top)) } else { kb }
-            (ovl_sheet_inset, dmax(ovl_sheet_inset, safe_top), ovl_sheet_inset, ovl_sheet_inset + dmin(kb, vertical_room))
+            dmax(ovl_sheet_inset, safe_top)
           } else {
-            (ovl_sheet_inset, ovl_sheet_inset, ovl_sheet_inset, ovl_sheet_inset)
+            ovl_sheet_inset
           }
+          (ovl_sheet_inset, top_ins, ovl_sheet_inset, ovl_sheet_inset)
         }))
         let _ = headless::dialog(
           room,
@@ -700,12 +690,15 @@ pub fn liquid_action_sheet_node(
             stack
             .gap(view::Live::Is(ovl_action_gap))
             .max_height(view::Live::By(fn() {
-              let kb = dmax(0.0, s.keyboard_inset())
               let wh = s.window_h()
-              if kb > 0.0 && wh > 0.0 {
-                let (safe_top, _, _, _) = room.clear()
-                let vertical_room = dmax(0.0, wh - ovl_sheet_inset - dmax(ovl_sheet_inset, safe_top))
-                Some(dmax(0.0, vertical_room - kb))
+              if wh > 0.0 {
+                let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+                  let (safe_top, _, _, _) = room.clear()
+                  dmax(ovl_sheet_inset, safe_top)
+                } else {
+                  ovl_sheet_inset
+                }
+                Some(dmax(0.0, wh - ovl_sheet_inset - top_ins))
               } else {
                 None
               }

@@ -546,6 +546,9 @@ pub fn Tester::haptics(self : Tester) -> Array[Haptic] {
 ///|
 /// The soft keyboard reaching `h` points over the window's foot (0: down), from the next frame on, as a host says it
 /// while it moves (the window's own size is the test's: a host lays the app out above the keyboard).
+/// When simulating a real Android/iOS soft keyboard opening in a test, also call `t.resize(w, full_h - kb)` so
+/// `window_h()` reflects the host-shortened viewport above the keyboard (real mobile hosts already subtract IME height
+/// from `window_h()`).
 pub fn Tester::set_ime_inset(self : Tester, h : Double) -> Unit {
   self.fake.dev.ime_inset = h
   self.fake.wants = true
