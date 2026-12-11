@@ -20,7 +20,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
-const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 18, 19];
+const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 18, 20, 21];
 const POST_MODES = [1, 2, 3, 4, 5, 6];
 const JSON_MODE = process.argv.includes('--json');
 
@@ -136,7 +136,7 @@ function buildTestPrograms(shaders) {
     throw new Error('FS does not start with #version 300 es');
   }
   const fsTail = shaders.FS.slice(fsHeader.length);
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18 || kind === 20;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
@@ -347,7 +347,6 @@ function buildHtmlPage(programs) {
           if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
           if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
           if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
-          if (loc('u_segs')) gl.uniform1i(loc('u_segs'), 3);
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
           if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
@@ -477,8 +476,8 @@ function buildHtmlPage(programs) {
       }
 
       // 4b. Bit-exact 64x64 patterned-backdrop parity:
-      //     FS(ONE_KIND=18) regular single liquid == FS(ONE_KIND=13) across light/transitional/dark-adaptive/overlay/tinted+spot
-      //     FS(ONE_KIND=19) clear/droplet single liquid == FS(ONE_KIND=13) across slider-droplet/tab-dispersion/clear-veil
+      //     FS(ONE_KIND=20) regular single liquid == FS(ONE_KIND=13) across light/transitional/dark-adaptive/overlay/tinted+spot
+      //     FS(ONE_KIND=21) clear/droplet single liquid == FS(ONE_KIND=13) across slider-droplet/tab-dispersion/clear-veil
       {
         const PW = 64, PH = 64;
         const patData = new Uint8Array(PW * PH * 4);
@@ -563,12 +562,12 @@ function buildHtmlPage(programs) {
         ];
         let dReg = 0;
         for (const inst of regCases) {
-          dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=18)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+          dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=20)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
         }
         const regErrs = drainErr();
         const regOk = regErrs.length === 0 && dReg === 0;
         if (regOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=18)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=20)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
 
         // 3 Clear/droplet single liquid cases (slider role 1, lifted tab wide dispersion role 4, clear veil 0.102)
         const clrCases = [
@@ -578,12 +577,12 @@ function buildHtmlPage(programs) {
         ];
         let dClr = 0;
         for (const inst of clrCases) {
-          dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=19)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+          dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=21)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
         }
         const clrErrs = drainErr();
         const clrOk = clrErrs.length === 0 && dClr === 0;
         if (clrOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=19)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=21)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
 
         gl.deleteTexture(bdPatTex);
         canvas.width = W;
@@ -1979,7 +1978,6 @@ function buildHtmlPage(programs) {
           gl.uniform1i(um('u_ad_n'), 0);
           if (um('u_img')) gl.uniform1i(um('u_img'), 1);
           if (um('u_bd')) gl.uniform1i(um('u_bd'), 2);
-          if (um('u_segs')) gl.uniform1i(um('u_segs'), 3);
           if (um('u_ad')) gl.uniform1i(um('u_ad'), 4);
           if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
           if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
@@ -2077,7 +2075,6 @@ function buildHtmlPage(programs) {
           gl.uniform1f(uk2('u_top'), Hs);
           if (uk2('u_img')) gl.uniform1i(uk2('u_img'), 1);
           if (uk2('u_bd')) gl.uniform1i(uk2('u_bd'), 2);
-          if (uk2('u_segs')) gl.uniform1i(uk2('u_segs'), 3);
           if (uk2('u_ad')) gl.uniform1i(uk2('u_ad'), 4);
           if (uk2('u_veil')) gl.uniform1i(uk2('u_veil'), 5);
           if (uk2('u_atlas')) gl.uniform1i(uk2('u_atlas'), 6);

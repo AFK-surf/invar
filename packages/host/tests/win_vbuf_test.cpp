@@ -440,14 +440,12 @@ static void test_partial_redraw_cull(void) {
   sc[(size_t)path_idx * MB_INST + 8] = 0.20f;
   sc[(size_t)path_idx * MB_INST + 9] = 0.90f;
   sc[(size_t)path_idx * MB_INST + 10] = 0.45f;
-  int segs_before = segs_upload_calls;
   mb_host_render_dirty(0.0, 0.0, 96.0, 40.0);
   mb_host_render_dirty(12.0, 84.0, 32.0, 32.0);
   int np = 0;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20, &np) == 1);
   CHECK(np == 2);
   int partial_submitted = encode_inst_submitted;
-  int segs_delta = segs_upload_calls - segs_before;
   int lens_after_cull = encode_lens_drawn;
   uint8_t *px_partial = read_offscreen_bgra(W, H);
 
@@ -459,30 +457,26 @@ static void test_partial_redraw_cull(void) {
   uint8_t *px_ref = read_offscreen_bgra(W, H);
   CHECK(px_partial != NULL && px_ref != NULL);
   int diff_bytes = bgra_diff_bytes(px_partial, px_ref, W, H);
-  printf("win_vbuf: partial redraw full_sub=%d part_sub=%d lens_drawn=%d segs_delta=%d diff_bytes=%d\n",
-         full_submitted, partial_submitted, lens_after_cull, segs_delta, diff_bytes);
-  CHECK(segs_delta == 1);
+  printf("win_vbuf: partial redraw full_sub=%d part_sub=%d lens_drawn=%d diff_bytes=%d\n",
+         full_submitted, partial_submitted, lens_after_cull, diff_bytes);
   CHECK(lens_after_cull == 0);
   // Not culled, two parts would submit about twice the whole frame's instances; culled, fewer than it once.
   CHECK(partial_submitted < full_submitted);
   CHECK(diff_bytes == 0);
   free(px_partial);
 
-  // Three parts, one of them over the lens: the lens drawn (once), one segs upload, the same pixels.
+  // Three parts, one of them over the lens: the lens drawn (once), the same pixels.
   mb_host_render_dirty(100.0, 4.0, 20.0, 20.0);
   mb_host_render_dirty(80.0, 80.0, 44.0, 44.0);
   mb_host_render_dirty(40.0, 50.0, 16.0, 16.0);
-  segs_before = segs_upload_calls;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20, &np) == 1);
   CHECK(np == 3);
-  int three_segs = segs_upload_calls - segs_before;
   int three_lens = encode_lens_drawn;
   int three_submitted = encode_inst_submitted;
   uint8_t *px_three = read_offscreen_bgra(W, H);
   int diff_three = bgra_diff_bytes(px_three, px_ref, W, H);
-  printf("win_vbuf: partial redraw 3 parts part_sub=%d lens_drawn=%d segs_delta=%d diff_bytes=%d\n",
-         three_submitted, three_lens, three_segs, diff_three);
-  CHECK(three_segs == 1);
+  printf("win_vbuf: partial redraw 3 parts part_sub=%d lens_drawn=%d diff_bytes=%d\n",
+         three_submitted, three_lens, diff_three);
   CHECK(three_lens == 1);
   CHECK(three_submitted < full_submitted);
   CHECK(diff_three == 0);
@@ -4626,7 +4620,6 @@ int main(void) {
     mb_render_trim();
     CHECK(vbuf == NULL && vbuf_cap == 0);
     CHECK(layer_vbuf == NULL && layer_vbuf_cap == 0);
-    CHECK(segs_buf == NULL && segs_srv == NULL && segs_cap == 0);
     CHECK(gpu_q_ok == 0 && gpu_q_init_done == 0 && mb_host_gpu_ms() == -1.0);
     CHECK(dxgi3_trim_count == tr0 + 1);
     CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);

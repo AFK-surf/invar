@@ -250,41 +250,22 @@ float mb_shadow(float2 p, float2 hs, float r, float sigma) {
   }
   return v;
 }
-// A shape (packages/ui/src/shape.pion, scene.pion's kind 11): its pieces s (x0 y0 x1 y1 as shares of its band's rect r) worked
-// into the pixel about p, scale its pixels a point. A fill's: each piece's crossings of 4 rows across the pixel, each
-// counted by how much of the row lies left of it (+ going down, - going up); their sums over every piece, the rows'
-// winding numbers across the pixel, make its cover (even_odd 1: by the even-odd rule, else the nonzero one).
-// (mb4: v in all four; Direct3D's float4 takes no single number)
-float4 mb4(float v) {
-  return float4(v, v, v, v);
+// A convex quad or triangle (kind 18, packages/ui/src/shape.pion): vertices v0..v3 in clockwise order (Y-down),
+// local to the instance's rect; mask bits 0..3 enable analytic AA on exterior edges while interior shared
+// triangulation diagonals clip hard (d <= 0) with zero seam.
+float mb_quad_edge(float2 lp, float2 a, float2 b, int aa, float scale) {
+  float2 e = b - a;
+  float len = length(e);
+  if (len < 1e-6) return 1.0;
+  float d = dot(lp - a, float2(e.y, -e.x)) / len;
+  return aa != 0 ? clamp(0.5 - d * scale, 0.0, 1.0) : (d <= 0.0 ? 1.0 : 0.0);
 }
-float4 mb_path_rows(float4 s, float4 r, float2 p, float scale) {
-  float2 a = r.xy + s.xy * r.zw;
-  float2 b = r.xy + s.zw * r.zw;
-  if (a.y == b.y) return mb4(0.0);
-  float dir = b.y > a.y ? 1.0 : -1.0;
-  float4 ys = mb4(p.y) + float4(-0.375, -0.125, 0.125, 0.375) / scale;
-  float4 in_ = step(mb4(min(a.y, b.y)), ys) * (mb4(1.0) - step(mb4(max(a.y, b.y)), ys));
-  float4 xs = mb4(a.x) + (ys - mb4(a.y)) * ((b.x - a.x) / (b.y - a.y));
-  return in_ * dir * clamp((xs - mb4(p.x)) * scale + mb4(0.5), mb4(0.0), mb4(1.0));
-}
-float mb_path_cover(float4 w, float even_odd) {
-  float4 a = abs(w);
-  float4 f = a - floor(a * 0.5) * 2.0;
-  float4 c = even_odd > 0.5 ? mb4(1.0) - abs(mb4(1.0) - f) : min(a, mb4(1.0));
-  return dot(c, mb4(0.25));
-}
-// A stroke's: how far p is from a piece (its ends round).
-float mb_seg_dist(float4 s, float4 r, float2 p) {
-  float2 a = r.xy + s.xy * r.zw;
-  float2 ab = r.xy + s.zw * r.zw - a;
-  float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
-  return length(p - a - ab * h);
-}
-// Which of a data instance's (kind 12) fours piece i is in: 0, 2, 3, 4, 6, 7 (shape.pion seg_slots), six to an instance.
-int mb_seg_slot(int i) {
-  int s = i - (i / 6) * 6;
-  return s + (s >= 1 ? 1 : 0) + (s >= 4 ? 1 : 0);
+float mb_quad_cover(float2 lp, float2 v0, float2 v1, float2 v2, float2 v3, int mask, float scale) {
+  float c = mb_quad_edge(lp, v0, v1, mask & 1, scale);
+  c = min(c, mb_quad_edge(lp, v1, v2, mask & 2, scale));
+  c = min(c, mb_quad_edge(lp, v2, v3, mask & 4, scale));
+  c = min(c, mb_quad_edge(lp, v3, v0, mask & 8, scale));
+  return c;
 }
 // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
 // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
