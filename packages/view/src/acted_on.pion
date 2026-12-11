@@ -42,7 +42,6 @@ fn Tree::acted_done(self : Tree) -> Unit {
     self.acted_on = Option::None
     self.acted_layers.clear()
     self.handed_in_act.clear()
-    self.handed_now = Option::None
   }
 }
 
@@ -127,7 +126,8 @@ pub fn Tree::acted_gave_back(self : Tree, id : NodeId) -> Unit {
 ///|
 /// Where the person's act under way is a menu handed on (View::menu_behind), what a layer gone in the act that handed
 /// it on, or in this one, gave the focus back to: no node what this act opens after opened over (the node the menu was
-/// handed to what that gives the focus back to: Tree::acted_opener_of). None in any other act.
+/// handed to what that gives the focus back to: Tree::acted_opener_of). None in any other act, and in any other change
+/// of the event that runs it (another menu handed on in it, by code or by a person).
 pub fn Tree::acted_given_back_now(self : Tree) -> Option[NodeId] {
   match self.handed_now {
     Some(g) => g.v

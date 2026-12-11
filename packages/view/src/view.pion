@@ -543,7 +543,8 @@ pub struct Tree {
   mut press_by : Option[MenuBy]
   mut person_inputs : Int
   // (the menus the person's act under way hands on, each what a layer gone in that act gave the focus back to, written
-  // in it as it is given back: View::menu_behind; and the one of them whose hand-on is the act under way)
+  // in it as it is given back: View::menu_behind; and the one of them whose hand-on is the change under way, let go
+  // of once that change is committed and told, as the event's queue runs it: Tree::event_said_once)
   handed_in_act : Array[signals::Ref[Option[NodeId]]]
   mut handed_now : Option[signals::Ref[Option[NodeId]]]
   // (the layers given what is acted on now as they opened: let go of with it where it is let go of, Tree::acted_not)
@@ -14642,7 +14643,8 @@ fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> 
   self.hits_batch_next()
   self.committing -= 1
   self.modals_settled(withins=!more)
-  // (what waits for it committed whole, each a change of its own of this moment, in order)
+  // (what waits for it committed whole, each a change of its own of this moment, in order; a menu handed on in it
+  // (View::menu_behind) read as the act it is by that change alone, its own and what it tells, never by the next)
   while self.afters.length() > 0 {
     let next = collections::arr_remove(self.afters, 0)
     self.committing += 1
@@ -14653,6 +14655,7 @@ fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> 
     self.hits_batch_next()
     self.committing -= 1
     self.modals_settled(withins=!more)
+    self.handed_now = Option::None
   }
   ()
   // (what was let go of and made in it with one id paired, as it is committed whole: shared.pion)
