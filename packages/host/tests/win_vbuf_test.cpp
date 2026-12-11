@@ -3193,6 +3193,9 @@ int main(void) {
         w1->fence_n = 1;
         w1->fence_at[0] = win_now_qpc_ms();
         ID3D11Texture2D *handed = w1->fence_stg[0];
+        // (this block's dcomp is a stand-in pointer, not a device: none committed as the window goes)
+        IDCompositionDevice *dcomp_was = dcomp;
+        dcomp = NULL;
         force_fence_busy_count = 1;
         mb_render_forget(1);
         force_fence_busy_count = 0;
@@ -3226,6 +3229,7 @@ int main(void) {
         }
         w1->fence_n = 0;
         mb_render_forget(1);
+        dcomp = dcomp_was;
         CHECK(mb_render_graves_kept() == 0);
         CHECK(off_target->AddRef() == tex_refs);
         off_target->Release();
