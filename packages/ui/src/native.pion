@@ -3044,9 +3044,9 @@ pub fn image_natural(src : String) -> Option[(Double, Double)] {
 }
 
 ///|
-/// A line on the host's log (a test's fake host keeps it).
+/// A line on the host's log (a test's fake host keeps it). `Send`-clean and safe from background `ui::Worker` threads.
 pub fn log(s : String) -> Unit {
-  h_log(s)
+  hostapi::log(s)
 }
 
 // ── a second finger ────────────────────────────────────────────────────

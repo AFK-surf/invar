@@ -63,6 +63,7 @@ pub fn main(world : World) -> Int {
       // (compile-time E_NOT_SEND pin + runtime concurrency check):
       ui::wake_now()
       hostapi::log("worker-started")
+      ui::log("mt-stress-worker")
       aux_q.emit(11)
       aux_q.emit(31)
       let mut aux_sum = 0
@@ -72,7 +73,8 @@ pub fn main(world : World) -> Int {
         Option::None => false
       }
       ui::picked_release(77)
-      if aux_n == 2 && aux_sum == 42 && pk_ok {
+      let net_ok = hostapi::http_open_count() == 0 && (hostapi::ws_event("{}", Option::None) is Option::None)
+      if aux_n == 2 && aux_sum == 42 && pk_ok && net_ok {
         worker_aux_ok.store(1)
       }
       ctx.run_loop(fn(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
@@ -122,7 +124,7 @@ pub fn main(world : World) -> Int {
   let native_pk_release_hits = c_test_pk_release_hits().to_int()
 
   // Coalesced wakes: at least 2 (explicit ui::wake_now + aux_q + worker), native callbacks match 1:1.
-  if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || worker_aux_ok.load() != 1 || wake_count < 2 || wake_count > rounds + 2 || native_wake_hits != wake_count || native_log_hits != 6 || native_pk_read_hits != 1 || native_pk_release_hits != 1 {
+  if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || worker_aux_ok.load() != 1 || wake_count < 2 || wake_count > rounds + 2 || native_wake_hits != wake_count || native_log_hits != 7 || native_pk_read_hits != 1 || native_pk_release_hits != 1 {
     io_println(
       world,
       "FAIL rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=" + got_mismatches.to_string() + " failed_send=" + got_failed_send.to_string() + " wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " aux_ok=" + worker_aux_ok.load().to_string(),

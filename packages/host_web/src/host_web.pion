@@ -1253,4 +1253,5 @@ pub fn install() -> Unit {
   hostapi::set_http_host(web_http_host())
   hostapi::set_http_open_with_credentials(Some(web_http_open_with_credentials))
   hostapi::set_ws_host(web_ws_host())
+  hostapi::set_render_log_hook(fn(s : String) -> Unit { hostapi::log(s) })
 }

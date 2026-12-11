@@ -3993,5 +3993,5 @@ fn timers_late_trace() -> Unit {
   }
   timers_trace_at.v = now
   let (n, most) = view::timers_late_take()
-  hostapi::log("TIMERS late=\{n} behind_most_ms=\{most.round()}")
+  hostapi::log_render("TIMERS late=\{n} behind_most_ms=\{most.round()}")
 }
