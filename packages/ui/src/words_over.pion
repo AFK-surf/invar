@@ -33,6 +33,9 @@ struct WordsOver {
   mut file : String
   mut pairs : collections::OrderedSet[String]
   mut frames : Array[WordsOverAt]
+  mut list_motion_allowed : Bool
+  mut list_motion_pairs : collections::OrderedMap[String, Int]
+  mut list_motion_last_frame : Int
 }
 
 ///|
@@ -92,10 +95,13 @@ pub fn words_over_known(bars : Array[(String, Int)]) -> Unit {
 
 ///|
 /// A Tester made at `loc` starts finding: none found yet; `held`, whether a fault fails it.
-fn words_over_begin(loc : String, held : Bool) -> Unit {
+fn words_over_begin(loc : String, held : Bool, list_motion_allowed? : Bool) -> Unit {
   words_over.held = held
   words_over.pairs.clear()
   words_over.frames.clear()
+  words_over.list_motion_allowed = list_motion_allowed.unwrap_or(false)
+  words_over.list_motion_pairs.clear()
+  words_over.list_motion_last_frame = -1
   words_over.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -175,14 +181,16 @@ fn Ctx::words_over_leaving_layer(self : Ctx, under : InstBy, over : InstBy) -> B
 }
 
 ///|
-/// The pairs of nodes' words the frame just drawn shows one over the other, each once: their words, where they meet.
-fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double, Bool, String, String)] {
+/// The pairs of nodes' words the frame just drawn shows one over the other, each once: their words, where they meet,
+/// owners, and effective glyph alphas at the overlap midpoint.
+fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double)] {
   self.flat_from(0)
   let a = self.inst
   let ks : Array[Int] = []
   let rs : Array[(Double, Double, Double, Double)] = []
   let os : Array[Int] = []
   let ls : Array[Int] = []
+  let alphas : Array[Double] = []
   // (who drew it, contrast.pion's inst_by: each known here by a number of its own, an old view's node by its index, a
   // node of the window's tree's by one below them)
   let tree_nodes : collections::OrderedMap[view::NodeId, Int] = collections::ordered_map_new()
@@ -269,6 +277,7 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
       rs.push((x0, y0, x1, y1))
       os.push(o)
       ls.push(if k < lens_end { lens_hdr } else { -1 })
+      alphas.push(eff_alpha)
     }
   }
   let out = []
@@ -316,6 +325,8 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
           pairs.insert(os[p] * 65536 + os[q])
           let under = who.get(os[p]).unwrap_or(Nobody)
           let over = who.get(os[q]).unwrap_or(Nobody)
+          let alpha_u = alphas[p] * inst_fade_at(a, ks[p] * inst_size, px, py)
+          let alpha_o = alphas[q] * inst_fade_at(a, ks[q] * inst_size, px, py)
           out.push((
             self.by_said(under),
             self.by_said(over),
@@ -324,6 +335,10 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
             self.words_over_leaving_layer(under, over),
             self.words_over_made(under),
             self.words_over_made(over),
+            under,
+            over,
+            alpha_u,
+            alpha_o,
           ))
         }
         here.push(q)
@@ -334,25 +349,130 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
 }
 
 ///|
-/// The rule held on the frame just drawn, where something on it moves: a pair not found before by this Tester, past
-/// its file's bar, fails the test at once, with what and where.
-fn Tester::hold_words_over(self : Tester) -> Unit {
-  let c = g()
-  // (not held: every frame's, moving or not, kept as they are for the test to say which it shows, frame by frame:
-  // Tester::words_over_frames)
-  if !words_over.held {
-    for f in c.words_over_details() {
-      let (under, over, x, y, leaving, _, _) = f
-      words_over.frames.push(WordsOverAt::{ at: self.fake.time, under: under, over: over, x: x, y: y, leaving: leaving })
-    }
+fn words_over_list_motion_pair_key(a : view::NodeId, b : view::NodeId) -> String {
+  if a.at < b.at || (a.at == b.at && a.gen <= b.gen) {
+    "\{a.at}:\{a.gen}-\{b.at}:\{b.gen}"
+  } else {
+    "\{b.at}:\{b.gen}-\{a.at}:\{a.gen}"
+  }
+}
+
+///|
+/// Records one drawn frame of qualifying list-motion overlaps into `words_over.list_motion_pairs`
+/// (idempotent per `frame_serial`, deduplicated across multiple text nodes in the same row pair,
+/// and zero-cost when `list_motion_overlap_allowed` is `false`).
+fn words_over_record_list_motion_frame(c : Ctx) -> Unit {
+  if !words_over.list_motion_allowed {
     return
   }
-  if !(c.motion_left || c.page_in_hand) {
+  let fid = frame_serial.v
+  if words_over.list_motion_last_frame == fid {
     return
+  }
+  words_over.list_motion_last_frame = fid
+  guard view_app.v is Some(tree) else { return }
+  let seen_this_frame : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  for f in c.words_over_details() {
+    let (_, _, _, _, _, _, _, under_by, over_by, alpha_u, alpha_o) = f
+    match (under_by, over_by) {
+      (InstBy::Node(id_u), InstBy::Node(id_o)) =>
+        match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
+          (Some((row_u, slot_u, in_motion_u, ga_u)), Some((row_o, slot_o, in_motion_o, ga_o))) => {
+            if row_u == row_o || slot_u < 0 || slot_u != slot_o {
+              continue
+            }
+            if !in_motion_u && !in_motion_o {
+              continue
+            }
+            let au = alpha_u * ga_u
+            let ao = alpha_o * ga_o
+            let eff = if in_motion_u && in_motion_o {
+              dmin(au, ao)
+            } else if in_motion_u {
+              au
+            } else {
+              ao
+            }
+            if eff > 0.40 + 1.0e-6 {
+              continue
+            }
+            let key = words_over_list_motion_pair_key(row_u, row_o)
+            if !seen_this_frame.contains(key) {
+              seen_this_frame.insert(key)
+              let c_now = words_over.list_motion_pairs.get(key).unwrap_or(0) + 1
+              words_over.list_motion_pairs.set(key, c_now)
+            }
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Pure read-only opt-in 4-guardrail exemption check for transient overlap between adjacent rows in the same direct
+/// list slot during native `coming`/`leaving` motion (`list_motion_overlap_allowed=true`).
+fn words_over_list_motion_ok(
+  under : InstBy,
+  over : InstBy,
+  alpha_u : Double,
+  alpha_o : Double,
+) -> Bool {
+  if !words_over.list_motion_allowed {
+    return false
+  }
+  match (view_app.v, under, over) {
+    (Some(tree), InstBy::Node(id_u), InstBy::Node(id_o)) =>
+      match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
+        (Some((row_u, slot_u, in_motion_u, ga_u)), Some((row_o, slot_o, in_motion_o, ga_o))) => {
+          // Guardrail 1: same direct list slot, distinct rows
+          if row_u == row_o || slot_u < 0 || slot_u != slot_o {
+            return false
+          }
+          // Guardrail 2: at least one row must be in native coming/leaving state
+          if !in_motion_u && !in_motion_o {
+            return false
+          }
+          // Guardrail 3: overlapping coming/leaving row's effective drawn alpha <= 0.40
+          let au = alpha_u * ga_u
+          let ao = alpha_o * ga_o
+          let eff = if in_motion_u && in_motion_o {
+            dmin(au, ao)
+          } else if in_motion_u {
+            au
+          } else {
+            ao
+          }
+          if eff > 0.40 + 1.0e-6 {
+            return false
+          }
+          // Guardrail 4: same sibling pair cumulative overlap recorded on drawn frames is in 1..=2
+          let key = words_over_list_motion_pair_key(row_u, row_o)
+          let count = words_over.list_motion_pairs.get(key).unwrap_or(0)
+          count > 0 && count <= 2
+        }
+        _ => false
+      }
+    _ => false
+  }
+}
+
+///|
+/// The rule held on the frame just drawn, where something on it moves: returns the failure message if a pair past its
+/// file's bar violates the rule, else `None`.
+fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
+  let c = g()
+  words_over_record_list_motion_frame(c)
+  if !(c.motion_left || c.page_in_hand) {
+    return Option::None
   }
   for f in c.words_over_details() {
-    let (under, over, x, y, leaving, under_made, over_made) = f
+    let (under, over, x, y, leaving, under_made, over_made, under_by, over_by, alpha_u, alpha_o) = f
     if words_over_expected_closing(words_over.file, under, over, leaving) {
+      continue
+    }
+    if words_over_list_motion_ok(under_by, over_by, alpha_u, alpha_o) {
       continue
     }
     let pair = "「\{under}」 under 「\{over}」"
@@ -369,8 +489,30 @@ fn Tester::hold_words_over(self : Tester) -> Unit {
     if words_over.pairs.length() > bar {
       let said = "words over words while it moves (words_over.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
       "\{pair} at (\{x.round().to_string()}, \{y.round().to_string()}); \{words_over.pairs.length()} pairs now, \{bar} known in \{words_over.file}"
-      halt::saying(said, loc="words_over.pion:366:7")
+      return Some(said)
     }
+  }
+  Option::None
+}
+
+///|
+/// The rule held on the frame just drawn, where something on it moves: a pair not found before by this Tester, past
+/// its file's bar, fails the test at once, with what and where.
+fn Tester::hold_words_over(self : Tester) -> Unit {
+  let c = g()
+  words_over_record_list_motion_frame(c)
+  // (not held: every frame's, moving or not, kept as they are for the test to say which it shows, frame by frame:
+  // Tester::words_over_frames)
+  if !words_over.held {
+    for f in c.words_over_details() {
+      let (under, over, x, y, leaving, _, _, _, _, _, _) = f
+      words_over.frames.push(WordsOverAt::{ at: self.fake.time, under: under, over: over, x: x, y: y, leaving: leaving })
+    }
+    return
+  }
+  match self.hold_words_over_said() {
+    Some(said) => halt::saying(said, loc="words_over.pion:366:7")
+    Option::None => ()
   }
 }
 
@@ -410,6 +552,12 @@ fn Ctx::words_over_made(self : Ctx, by : InstBy) -> String {
 pub fn Tester::words_over_now(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
-  collections::arr_map(g()
-    .words_over_details(), fn(f) { "「\{f.0}」 under 「\{f.1}」 at (\{f.2.round().to_string()}, \{f.3.round().to_string()})" })
+  let out : Array[String] = []
+  for f in g().words_over_details() {
+    if words_over_list_motion_ok(f.7, f.8, f.9, f.10) {
+      continue
+    }
+    out.push("「\{f.0}」 under 「\{f.1}」 at (\{f.2.round().to_string()}, \{f.3.round().to_string()})")
+  }
+  out
 }

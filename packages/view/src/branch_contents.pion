@@ -22,7 +22,7 @@ fn View::contents_way_said(self : View, kind : String, way : String, loc : Strin
 
 ///|
 /// Which way in or out of those a structure takes is said: its name, else "".
-fn contents_way_of(leave : Double, along_row : Bool, pop_leave : Bool, leave_of : Bool) -> String {
+fn contents_way_of(leave : Double, along_row : Bool, pop_leave : Bool, leave_of : Bool, uncut? : Bool, come_way? : Bool, go_way? : Bool) -> String {
   if leave > 0.0 {
     "leave"
   } else if along_row {
@@ -31,6 +31,12 @@ fn contents_way_of(leave : Double, along_row : Bool, pop_leave : Bool, leave_of 
     "pop_leave"
   } else if leave_of {
     "leave_of"
+  } else if uncut.unwrap_or(false) {
+    "uncut"
+  } else if come_way.unwrap_or(false) {
+    "come_way"
+  } else if go_way.unwrap_or(false) {
+    "go_way"
   } else {
     ""
   }

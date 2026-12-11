@@ -387,10 +387,11 @@ fn window_kept_ui_10() -> Array[WindowKept] {
 ///|
 fn window_kept_ui_11() -> Array[WindowKept] {
   [kept_struct(fn() { let kept = WordsOver::{ ..words_over }; fn() { words_over.window_put(kept) } }, fn() {
-    let (held, file) = (words_over.held, words_over.file)
-    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [] })
+    let (held, file, allowed) = (words_over.held, words_over.file, words_over.list_motion_allowed)
+    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1 })
     words_over.held = held
     words_over.file = file
+    words_over.list_motion_allowed = allowed
   }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] })]
 }
 
@@ -677,6 +678,9 @@ fn WordsOver::window_put(self : WordsOver, o : WordsOver) -> Unit {
   self.file = o.file
   self.pairs = o.pairs
   self.frames = o.frames
+  self.list_motion_allowed = o.list_motion_allowed
+  self.list_motion_pairs = o.list_motion_pairs
+  self.list_motion_last_frame = o.list_motion_last_frame
 }
 
 ///|

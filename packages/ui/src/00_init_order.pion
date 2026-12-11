@@ -3062,7 +3062,7 @@ let fixed_outgrown_slack : Double = 0.5
 
 let words_over_seen_least : Double = 0.12
 
-let words_over : WordsOver = WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [] }
+let words_over : WordsOver = WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1 }
 
 let words_over_bars : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 

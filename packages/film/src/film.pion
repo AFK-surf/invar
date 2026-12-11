@@ -207,6 +207,7 @@ fn native_tester(
   dark : Bool,
   inset : Bool,
   window_corner : Double,
+  list_motion_overlap_allowed~ : Bool = false,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
   let t = match theme {
@@ -227,6 +228,7 @@ fn native_tester(
         unnamed_press_held=false,
         unseen_press_held=false,
         effect_in_view_held=false,
+        list_motion_overlap_allowed=list_motion_overlap_allowed,
         fanout_limit=0,
         keep_glyph_atlas=keep,
         begun=fn() { patch_native_text_and_images(hostapi::host()) },
@@ -246,6 +248,7 @@ fn native_tester(
         unnamed_press_held=false,
         unseen_press_held=false,
         effect_in_view_held=false,
+        list_motion_overlap_allowed=list_motion_overlap_allowed,
         fanout_limit=0,
         keep_glyph_atlas=keep,
         begun=fn() { patch_native_text_and_images(hostapi::host()) },
@@ -630,6 +633,7 @@ pub fn film(
   copied~ : String = "",
   allow_incomplete~ : Bool = false,
   corners_held~ : Bool = false,
+  list_motion_overlap_allowed~ : Bool = false,
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
 ) -> Bool {
@@ -658,7 +662,7 @@ pub fn film(
     say("film: offscreen renderer initialization failed")
     return false
   }
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed)
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
@@ -778,6 +782,7 @@ pub fn film_tree(
   copied~ : String = "",
   allow_incomplete~ : Bool = false,
   corners_held~ : Bool = false,
+  list_motion_overlap_allowed~ : Bool = false,
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
 ) -> Bool {
@@ -799,6 +804,7 @@ pub fn film_tree(
     copied=copied,
     allow_incomplete=allow_incomplete,
     corners_held=corners_held,
+    list_motion_overlap_allowed=list_motion_overlap_allowed,
     theme?=theme,
     transitions_only=transitions_only,
   )
