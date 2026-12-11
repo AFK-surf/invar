@@ -306,6 +306,7 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     s.rect = (x, y, w, h)
     self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0f) }
     self.ninst = 0
+    self.shape_tile_spans.clear()
     ride_spans.clear()
     list_heads.clear()
     offsets_flat.clear()
