@@ -74,7 +74,10 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
 /// Not the same to the bit as View::cycle with View::turn: the look turns and scales
 /// about the middle of where the instances are, each a Float by then, a last place off
 /// the point View::turn works out whole, so a turned mark's antialiased edge can be one
-/// shade (1/255) off on a few pixels. A look of opacity alone draws the same.
+/// shade (1/255) off on a few pixels. A look of opacity alone draws the same bits
+/// where the mark's own colours are opaque and nothing above it fades it; a colour
+/// or a holder already part see-through is multiplied twice, each time rounded, and
+/// its opacity can be a last place off (far less than a shade).
 pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool = false, held~ : Bool = true, same_box~ : Bool = false, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
   guard node.alive() else { return }
   if period <= 0.0 {
