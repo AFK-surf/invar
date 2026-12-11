@@ -1174,15 +1174,17 @@ static MBController *the_controller;
 @end
 
 // Edge to edge, the soft keyboard's top where it is on the screen now: its mark's presentation (mid-motion, where the
-// system has drawn the keyboard in this frame), past the safe area's foot (which the bars' `bottom` pads). Down the
-// side (the system's vertical bar) past the window's foot itself: the cards go on under the home indicator's line to
-// it (sfdesk frame.pion), so they end on the keyboard from its first point on, at its own pace; past the safe area's
-// foot, they waited the first 34 for it and then went twice as fast (a hitch in what is at the list's end).
+// system has drawn the keyboard in this frame), measured from the window's bottom edge (`foot = 0`, matching Android's
+// edge-to-edge `imeBottom` so `frame_h = s.height - ime_over()` lands on the keyboard's top edge across portrait and
+// landscape with `frame_h + ime_inset() == s.height`). Outside edge-to-edge mode (`!edge`), the view stops above
+// `root.safeAreaInsets.bottom`, so overlap is measured past that bottom safe inset.
 // Where the system said the keyboard came to rest while its guide stayed at the foot (kb_said; -1 none): what the app
 // is then laid out above, for the guide said nothing (a phone's record, 2026-11-05: up at 358 of 678, the guide and its
 // mark at 678, the composer under the keyboard till the app was started again).
 static double kb_said_y = -1;
 
+// Physical bottom safe inset used by `mb_ime_frame_covers_foot` (in keyboard show/change/hide notifications) to
+// distinguish a docked full software keyboard from a compact hardware-keyboard shortcut bar.
 static double kb_safe_foot(MBController *c) {
   UIView *root = c.view;
   if (!root) return 0;
@@ -1198,15 +1200,14 @@ static double ime_over(void) {
   MBController *c = the_controller;
   UIView *root = c.view;
   if (!root) return 0;
-  if (!edge) {
-    double over = root.bounds.size.height - root.safeAreaInsets.bottom - root.keyboardLayoutGuide.layoutFrame.origin.y;
-    return over > 0 ? over : 0;
-  }
-  CALayer *mark = c.kbMark.layer.presentationLayer ?: c.kbMark.layer;
-  double foot = kb_safe_foot(c);
-  double top = kb_said_y >= 0 ? MIN(kb_said_y, mark.frame.origin.y) : mark.frame.origin.y;
-  double over = root.bounds.size.height - top - foot;
-  return over > 0 ? over : 0;
+  CALayer *mark = edge ? (c.kbMark.layer.presentationLayer ?: c.kbMark.layer) : nil;
+  return mb_ime_over_pt(
+      edge ? 1 : 0,
+      root.bounds.size.height,
+      root.safeAreaInsets.bottom,
+      edge ? 0.0 : root.keyboardLayoutGuide.layoutFrame.origin.y,
+      mark ? mark.frame.origin.y : 0.0,
+      kb_said_y);
 }
 
 static BOOL ime_moving(void) { return the_controller.kbMark.layer.animationKeys.count > 0; }
