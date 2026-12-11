@@ -848,6 +848,25 @@ d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_passed'] == 0 and d['total_failed'] == 0, f'zero-match filter failed: {d}'
 print('OK: zero-match filter')
 " "$ZERO_FLT_JSON"
+  cat > "$TMP/fake_pionc.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "test" ] && [ "${2:-}" = "--json" ]; then
+  printf '%s\n' "$*" > "$FAKE_PIONC_ARGS_FILE"
+  printf '{"ok": true, "passed": 1, "failed": 0, "tests": [{"pkg": "damage", "name": "t", "ok": true}]}\n'
+  exit 0
+fi
+printf -- '--only-pkg --jobs\n'
+EOF
+  chmod +x "$TMP/fake_pionc.sh"
+  DEF_PKG_JSON="$(PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_pkg_args.txt" "$INVAR" test --pkg damage -D MBUI_TEST_MOTION=count -D MBUI_TEST_FPS=120 --json)"
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+args = open(sys.argv[2]).read().strip()
+assert d['ok'] is True, f'fake pionc --pkg -D failed: {d}'
+assert '-D MBUI_TEST_MOTION=count' in args and '-D MBUI_TEST_FPS=120' in args, f'-D not forwarded in --pkg path: {args!r}'
+print('OK: invar test --pkg forwards -D defines')
+" "$DEF_PKG_JSON" "$TMP/fake_pionc_pkg_args.txt"
 ) > "$TMP/log_s5b_zero.txt" 2>&1 &
 PID_S5B_ZERO=$!
 

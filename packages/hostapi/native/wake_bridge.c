@@ -391,3 +391,22 @@ static double invar_hostapi_test_idle_cb(void) { return 42.5; }
 static double invar_hostapi_test_idle_bad_cb(void) { return -3.0; }
 void *invar_hostapi_test_idle_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_idle_cb; }
 void *invar_hostapi_test_idle_bad_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_idle_bad_cb; }
+
+// hostapi::process_env: the program's own environment, read here rather than through the language runtime. The value's
+// bytes go to out[0..cap) and its length is returned (more than cap: nothing written, ask again with that much);
+// -1 when the name is unset, empty, too long or holds a NUL.
+int64_t invar_hostapi_env_get(const char *name, int64_t name_len, char *out, int64_t cap) {
+  char key[256];
+  if (!name || name_len <= 0 || name_len >= (int64_t)sizeof key) return -1;
+  memcpy(key, name, (size_t)name_len);
+  key[name_len] = 0;
+  if (memchr(key, 0, (size_t)name_len)) return -1;
+#if defined(_MSC_VER)
+#pragma warning(suppress : 4996)
+#endif
+  const char *v = getenv(key);
+  if (!v) return -1;
+  size_t n = strlen(v);
+  if ((int64_t)n <= cap && out && n > 0) memcpy(out, v, n);
+  return (int64_t)n;
+}

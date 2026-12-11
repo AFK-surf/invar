@@ -1283,6 +1283,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     invar_hostapi_call_native_idle() {
       return -1;
     },
+    // A page has no process environment: `hostapi::process_env(name)` is "" (its query parameters are `env`'s).
+    invar_hostapi_env_get() {
+      return -1n;
+    },
     invar_hostapi_set_native_picked() {},
     invar_hostapi_get_native_pk_read() {
       return 0;

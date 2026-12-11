@@ -296,6 +296,7 @@ if [ -n "$NDK_CC" ]; then
     invar_hostapi_call_native_pk_release
     invar_hostapi_set_native_idle
     invar_hostapi_call_native_idle
+    invar_hostapi_env_get
     pion_host_run
     pion_host_present
     pion_host_shape

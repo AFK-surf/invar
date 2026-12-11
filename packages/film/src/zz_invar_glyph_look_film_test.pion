@@ -39,7 +39,7 @@ test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
   if !is_supported() {
     return
   }
-  let env_path = ui::env("INVAR_GLYPH_LOOK_SHOT")
+  let env_path = hostapi::process_env("INVAR_GLYPH_LOOK_SHOT")
   let png_path = if env_path != "" {
     env_path
   } else {
