@@ -1079,3 +1079,31 @@ test "field_atomic_spans 32: marked_ins_ranges preserves committed composing tex
   debug_assert(fld.spans() == [AtomicSpan::new(1, 3, 1)], "span @A shifted to [1, 3) with original id 1")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 33: paste clearing composition clears marked_ins_ranges so later max_length trim never cuts committed text" {
+  let fld = Field::new()
+  fld.set("@A xyz", caret=3, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=6, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Start composing "ni" at caret 3 (sets marked_ins_ranges = [(0, 2)]).
+  t.ime_state_op("@A nixyz", 5, 5, 3, 3, "ni", ca=3, cb=5)
+  debug_assert(fld.composing(), "composing active")
+
+  // Paste "!" hits max_length=6 (budget 0) and clears marked via insert_into.
+  t.paste("!")
+  debug_assert(!fld.composing() && fld.text() == "@A xyz", "paste cleared composing and kept committed @A xyz, got \{fld.text()}")
+
+  // Insert "q" at 0 (total 7 > max_length=6) -> must reject "q", NOT trim existing "y" from stale marked_ins_ranges.
+  t.ime_state_op("q@A xyz", 1, 1, 0, 0, "q")
+  debug_assert(fld.text() == "@A xyz", "existing committed @A xyz intact after paste + over-limit insert, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A id 1 intact")
+  t.dispose()
+}

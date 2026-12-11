@@ -1668,6 +1668,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
       if kind == 2 {
         st.marked = ""
         st.marked_caret = 0
+        st.marked_ins_ranges = []
         st.retell = true
         st.words_told()
         return
@@ -1684,6 +1685,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
       Some(st) => {
         st.marked = ""
         st.marked_caret = 0
+        st.marked_ins_ranges = []
         st.retell = true
         st.words_told()
         c.sync_ime()
@@ -1988,6 +1990,7 @@ pub fn Field::set_handles_shown(self : Field, on : Bool) -> Unit {
 
 pub fn Field::compose(self : Field, text : String) -> Unit {
   self.st.marked = text
+  self.st.marked_ins_ranges = if text == "" { [] } else { [(0, utf16::len(text))] }
   self.st.said_composed = None
 }
 
