@@ -23,6 +23,20 @@ static void *test_next_realloc(void *p, size_t n) {
 #import "apple_render.m"
 #pragma clang diagnostic pop
 
+static void ad_rb_test_release(MBRenderWin *w) {
+  uint32_t m = atomic_exchange(&ad_rb_test_held_mask, 0);
+  uint64_t ser = atomic_exchange(&ad_rb_test_held_serial, 0);
+  if (!w || !m || !ser) return;
+  for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+    if (!(m & (1u << s))) continue;
+    uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
+    while (was < ser &&
+           !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, ser, memory_order_release,
+                                                  memory_order_relaxed)) {
+    }
+  }
+}
+
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
