@@ -8,13 +8,18 @@ fn rpi_must(ok : Bool, what : String) -> Unit {
 }
 
 ///|
-fn rpi_has_rect(t : Tester, color : Int64) -> Bool {
-  for r in t.drawn_rects() {
+fn rpi_first_rect_index(t : Tester, color : Int64) -> Int {
+  for i, r in t.drawn_rects() {
     if r.4 == color {
-      return true
+      return i
     }
   }
-  false
+  -1
+}
+
+///|
+fn rpi_has_rect(t : Tester, color : Int64) -> Bool {
+  rpi_first_rect_index(t, color) >= 0
 }
 
 ///|
@@ -111,4 +116,96 @@ test "runs_picked_ink overrides drag selection and Cmd-hover highlight colours w
   rpi_must(frames[0].laid == 0, "runs_picked_ink update must be paint-only (laid == 0)")
   rpi_must(rpi_has_rect(t, desk.sel_color), "0L runs_picked_ink falls back to desk.sel_color")
   rpi_must(!rpi_has_rect(t, 0xFFFFFF4DL), "old override colour cleared")
+}
+
+///|
+test "selection, Cmd-hover, and runs_marks paint above opaque inline code pills" {
+  let code_bg = 0xF1F1F2FFL
+  let mark_ground = 0xF59E0B40L
+  let mark_line = 0xD97706FFL
+  let marks_sig : signals::Signal[Array[view::RunsMark]] = signals::signal([
+    view::RunsMark::{
+      from: 8,
+      to: 19,
+      ground: mark_ground,
+      line: mark_line,
+      line_w: 1.5,
+      round: 0.0,
+      starts: true,
+      ends: true,
+    },
+  ])
+  let text_id : Array[Option[view::NodeId]] = [Option::None]
+  let t = Tester::new(fn(_c) { }, w=420.0, h=160.0, platform=0, tree=fn(root) {
+    words_picked(root)
+    words_cmd_pick(root, fn() { true }, fn() { 0x205BFFFFL }, fn(_, _) { })
+    root.padding((20.0, 20.0, 20.0, 20.0))
+    root.box(fn(row) {
+      picked_of(row, "m:code")
+      row.box(fn(w) {
+        w
+        .words_runs([text::span("Version "), text::code("v1.2.3 beta"), text::span(" installed.")])
+        .words_look(view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: true })
+        .runs_look(view::RunsLook::{ ..view::runs_plain, code_ground: code_bg })
+        .runs_marks(marks_sig)
+        .ink(0x1A1B1DFFL)
+        text_id[0] = Some(w.id())
+      })
+    })
+  })
+  t.draw()
+
+  let tree = match view_app.v {
+    Some(tr) => tr
+    Option::None => panic("runs_picked_ink_test: no tree")
+  }
+  let box_r = match text_id[0] {
+    Some(id) =>
+    match tree.drawn_of(id) {
+      Some(d) => d
+      Option::None => panic("runs_picked_ink_test: code text not drawn")
+    }
+    Option::None => panic("runs_picked_ink_test: missing code text id")
+  }
+
+  // 1. runs_marks ground and underline paint after the opaque inline code pill
+  let pill_idx = rpi_first_rect_index(t, code_bg)
+  let mark_bg_idx = rpi_first_rect_index(t, mark_ground)
+  let mark_ln_idx = rpi_first_rect_index(t, mark_line)
+  rpi_must(pill_idx >= 0, "inline code pill emitted")
+  rpi_must(mark_bg_idx > pill_idx, "runs_marks ground must paint above inline code pill")
+  rpi_must(mark_ln_idx > pill_idx, "runs_marks underline must paint above inline code pill")
+  marks_sig.set([])
+  t.draw()
+
+  // 2. Cmd-hover fill and underline paint after the opaque inline code pill
+  let mid_y = box_r.y + box_r.h / 2.0
+  t.hold_mods(mod_cmd)
+  t.move_to(box_r.x + 85.0, mid_y)
+  t.draw()
+  let pill_idx2 = rpi_first_rect_index(t, code_bg)
+  let hover_fill_idx = rpi_first_rect_index(t, 0x205BFF26L)
+  let hover_line_idx = rpi_first_rect_index(t, 0x205BFFE6L)
+  rpi_must(pill_idx2 >= 0, "inline code pill emitted under Cmd-hover")
+  rpi_must(hover_fill_idx > pill_idx2, "Cmd-hover fill must paint above inline code pill")
+  rpi_must(hover_line_idx > pill_idx2, "Cmd-hover underline must paint above inline code pill")
+  t.hold_mods(0)
+
+  // 3. Pointer drag selection paints after the opaque inline code pill
+  t.drag(box_r.x + 2.0, mid_y, box_r.x + box_r.w - 4.0, mid_y)
+  t.draw()
+  let pill_idx3 = rpi_first_rect_index(t, code_bg)
+  let sel_idx = rpi_first_rect_index(t, desk.sel_color)
+  rpi_must(pill_idx3 >= 0, "inline code pill emitted under selection")
+  rpi_must(sel_idx > pill_idx3, "drag selection must paint above inline code pill")
+
+  // 4. Cmd-held selection underline paints after the opaque inline code pill
+  t.move_to(box_r.x + 300.0, box_r.y + 100.0)
+  t.hold_mods(mod_cmd)
+  t.draw()
+  let pill_idx4 = rpi_first_rect_index(t, code_bg)
+  let cmd_line_idx = rpi_first_rect_index(t, 0x205BFFE6L)
+  rpi_must(pill_idx4 >= 0, "inline code pill emitted under Cmd-held selection")
+  rpi_must(cmd_line_idx > pill_idx4, "Cmd-held selection underline must paint above inline code pill")
+  t.hold_mods(0)
 }

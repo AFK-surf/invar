@@ -5165,10 +5165,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let k = clip_top()
           let from = self.ninst - start
           let center_in = if c.words_center { cw } else { -1.0 }
-          // (its grounds under its words (code's, a label's), the lines through or under them over them: as an old view's
-          // paragraph's, Ctx::paint_rich's)
-          // (what of it is marked, under all of it and under what is picked of it: View::runs_marks, each part its ground and
-          // where it says so a line at its foot, each line of it where that line is drawn)
+          // (its grounds under its words (code's, a label's, a link's pressed ground), below marks/selection/hover so
+          // opaque inline code pills never occlude selection, Cmd-hover, or search highlights; the lines through or
+          // under them over them: as an old view's paragraph's, Ctx::paint_rich's)
+          let held = c.runs_pressed
+          self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
+          // (what of it is marked, over its run grounds and under what is picked of it: View::runs_marks, each part its
+          // ground and where it says so a line at its foot, each line of it where that line is drawn)
           // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
           let mark_size = view_sp(words_scale, c.words_look.size)
           let mark_cjk = collections::arr_iter(c.runs_marks).any(fn(m) { m.round > 0.0 }) && words_cjk(lay.text)
@@ -5212,7 +5215,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
               }
             }
           }
-          // (what of it is picked with the pointer, under all of it: View::runs_picked, as an old view's paragraph's)
+          // (what of it is picked with the pointer, over its run grounds and under its words: View::runs_picked)
           let (pa, pb) = c.runs_picked
           if pa < pb {
             let sel_c = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { desk.sel_color }
@@ -5224,9 +5227,6 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
           // (Cmd-hover quick-pick highlight + underline: words_cmd_pick)
           paint_cmd_hover(self, c, lay, center_in)
-          // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
-          let held = c.runs_pressed
-          self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
           // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
           let halo_at = self.halo_start(c.halo.0, c.halo.1)
           let saved_scale = self.scale
