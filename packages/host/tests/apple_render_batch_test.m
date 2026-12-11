@@ -808,48 +808,119 @@ static void by_value_scene(Scene *s, double spin, double strip) {
   g[21] = 40;  // (its capture grown 42 pt: the spinner 20 pt left of it is in it)
 }
 
-static int by_value_draw(Scene *s, int wait_rb, uint8_t **px, int *w, int *h) {
-  mb_host_render_dirty(0, 0, 400, 300);
-  double tm[2];
-  mb_render_draw_timed(s->d, s->n, 1, 1, 1, tm);
-  for (int spin = 0; wait_rb && spin < 2000 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                                  atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
+static void by_value_wait_rb(void) {
+  for (int spin = 0; spin < 2000 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
+                                        atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
     usleep(100);
-  if (px) *px = read_texture(off_target, w, h);
-  return mb_render_adaptive_settling();
 }
 
-static void test_ad_settle_by_value(void) {
+static void by_value_present(Scene *s, int wait_rb) {
+  mb_host_render_dirty(0, 0, s->W, s->H);
+  mb_render_present(s->d, s->n, 1, 1, 1);
+  present_drain();
+  if (wait_rb) by_value_wait_rb();
+}
+
+static void test_ad_settle_by_value(CAMetalLayer *layer) {
   int f0 = failed;
   ad_rb_force_off = 0;
+  atomic_store(&ad_rb_test_hold, 0);
+  atomic_store(&ad_rb_test_held_mask, 0);
+  atomic_store(&ad_rb_test_held_serial, 0);
   glass_free();
-  mb_render_init_offscreen(400, 300, 1);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 1);
   mb_render_set_fixed_dt(1.0 / 60.0);
   mb_render_adaptive_reset();
   Scene s = {.W = 400, .H = 300};
   double spin = 0.1, strip = 0.85;
-  int steps[3] = {0, 0, 0}, w = 0, h = 0;
-  uint8_t *first = NULL, *last = NULL;
-  for (int ph = 0; ph < 4; ph++) {
-    if (ph == 1) spin = 0.7;
-    if (ph == 2) strip = 0.1;
-    if (ph == 3) spin = 0.5;
-    int wait_rb = ph != 3;
-    by_value_scene(&s, spin, strip);
-    int settling = by_value_draw(&s, wait_rb, ph == 3 ? &first : NULL, &w, &h);
-    int n = 0;
-    for (; n < 200 && settling; n++) settling = by_value_draw(&s, wait_rb, NULL, &w, &h);
-    if (ph > 0) steps[ph - 1] = n;
-    CHECK(!settling);
-    if (ph == 3) last = read_texture(off_target, &w, &h);
+  int w = 0, h = 0;
+
+  // Frame 0: initial snap
+  by_value_scene(&s, spin, strip);
+  by_value_present(&s, 1);
+  CHECK(!mb_render_adaptive_settling());
+
+  // 1. Spinner in capture but far from slot: readback completes, next adaptive_step drops without drawing
+  spin = 0.7;
+  by_value_scene(&s, spin, strip);
+  by_value_present(&s, 1);
+  int spin_drawn = 0;
+  for (int k = 0; k < 40 && mb_render_adaptive_settling(); k++) {
+    uint64_t ser0 = rw->ad_frame_serial;
+    mb_render_adaptive_step(0);
+    present_drain();
+    by_value_wait_rb();
+    if (rw->ad_frame_serial != ser0) spin_drawn++;
   }
-  CHECK(steps[0] <= 2);
-  CHECK(steps[1] > 2);
-  CHECK(first && last && memcmp(first, last, (size_t)w * h * 4) == 0);
-  printf("apple_render_batch_test: ad_settle_by_value: spinner %d steps, strip %d, spinner unwaited %d\n", steps[0],
-         steps[1], steps[2]);
+  CHECK(!mb_render_adaptive_settling() && spin_drawn == 0);
+
+  // 2. Dark strip under slot: eases via adaptive_step for > 2 drawn frames
+  strip = 0.1;
+  by_value_scene(&s, spin, strip);
+  by_value_present(&s, 1);
+  int strip_drawn = 0;
+  for (int k = 0; k < 60 && mb_render_adaptive_settling(); k++) {
+    uint64_t ser0 = rw->ad_frame_serial;
+    mb_render_adaptive_step(0);
+    present_drain();
+    by_value_wait_rb();
+    if (rw->ad_frame_serial != ser0) strip_drawn++;
+  }
+  CHECK(!mb_render_adaptive_settling() && strip_drawn > 2);
+
+  // 3. Delayed readback: hold publication of conv_serial; while held, adaptive_step keeps drawing non-blocking with
+  //    identical pixels; then a second backdrop change starts a new settling, and releasing the stale held serial must
+  //    NOT prematurely end the new settling.
+  atomic_store(&ad_rb_test_hold, 1);
+  spin = 0.5;
+  by_value_scene(&s, spin, strip);
+  by_value_present(&s, 1);
+  CHECK(atomic_load(&ad_rb_test_held_mask) != 0);
+  uint8_t *first = read_texture(rw->cv, &w, &h);
+  int held_drawn = 0;
+  for (int k = 0; k < 3; k++) {
+    uint64_t ser0 = rw->ad_frame_serial;
+    CHECK(mb_render_adaptive_step(0) == 1);
+    present_drain();
+    by_value_wait_rb();
+    if (rw->ad_frame_serial != ser0) held_drawn++;
+  }
+  uint8_t *held_px = read_texture(rw->cv, &w, &h);
+  CHECK(held_drawn == 3 && mb_render_adaptive_settling());
+  CHECK(first && held_px && memcmp(first, held_px, (size_t)w * h * 4) == 0);
   free(first);
-  free(last);
+  free(held_px);
+  // Second backdrop change while old serial is still held, then release stale serial: must keep settling!
+  strip = 0.85;
+  by_value_scene(&s, spin, strip);
+  by_value_present(&s, 1);
+  ad_rb_test_release(rw);
+  uint64_t ser_before = rw->ad_frame_serial;
+  CHECK(mb_render_adaptive_step(0) == 1);
+  present_drain();
+  CHECK(rw->ad_frame_serial > ser_before && mb_render_adaptive_settling());
+  atomic_store(&ad_rb_test_hold, 0);
+  for (int k = 0; k < 60 && mb_render_adaptive_settling(); k++) {
+    mb_render_adaptive_step(0);
+    present_drain();
+    by_value_wait_rb();
+  }
+  CHECK(!mb_render_adaptive_settling());
+
+  // 4. Continuous animation (spinner changes every frame for 20 frames at 60 Hz, readback waited each frame):
+  //    only the first change after a 60 ms rest starts a readback.
+  for (int q = 0; q < 4; q++) by_value_present(&s, 1);
+  atomic_store(&ad_rb_test_starts, 0);
+  for (int f = 0; f < 20; f++) {
+    spin = 0.1 + 0.04 * (double)(f % 10);
+    by_value_scene(&s, spin, strip);
+    by_value_present(&s, 1);
+  }
+  int cont_starts = atomic_load(&ad_rb_test_starts);
+  CHECK(cont_starts == 1);
+  printf("apple_render_batch_test: ad_settle_by_value: spinner %d drawn, strip %d, held %d, cont20 rb %d\n",
+         spin_drawn, strip_drawn, held_drawn, cont_starts);
   ad_rb_force_off = -1;
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: ad_settle_by_value ok\n");
@@ -1526,7 +1597,7 @@ int main(void) {
     }
     test_ad_converge();
     test_backdrop_back();
-    test_ad_settle_by_value();
+    test_ad_settle_by_value(layer);
     test_long_run();
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();

@@ -116,6 +116,8 @@ typedef struct {
   int through;
   float tint_a;
   double settle_left;
+  double since_change;     // seconds elapsed since the slot's backdrop/mode last changed
+  uint64_t since_serial;   // frame serial whose dt was last added to since_change
   uint64_t settle_serial;  // the frame its settling began (ad_conv_serial at or past it: settled)
   uint64_t cap_gen;        // the blur it sampled last (slots' gen): another one, even one kept, is another backdrop
   uint64_t updated_serial;
@@ -3942,16 +3944,16 @@ static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settl
 
 // Whether the update of a slot whose backdrop has just changed is read back too: where it eases to is then where it
 // was (a spinner turning near it, the capture made again, the same blur under the slot), its settling ends as the
-// read back comes, frames later, never waited for. Only a change after the slot held still MB_AD_RB_HOLD_SEC (its
-// settling before, `left`, counted down past the hold, or ended): a backdrop changed every frame or every few (a
-// scroll, one easing out) begins it again before then, and its reads would only cost (gles_render.h's).
-static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double left) {
+// read back comes, frames later, never waited for. Only a change after at least MB_AD_RB_HOLD_SEC since the slot last
+// changed (`since_change`): a backdrop changing every frame or every few (a continuous animation, a scroll) resets
+// `since_change` each time, even when a prior readback already ended settling, so its reads only fire once.
+static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double since_change) {
   if (ad_rb_force_off < 0) {
     const char *e = getenv("MBUI_AD_READBACK");
     ad_rb_force_off = (e && e[0] == '0') ? 1 : 0;
   }
   if (ad_rb_force_off || is_new || !slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
-  return left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+  return since_change >= MB_AD_RB_HOLD_SEC - 1e-9;
 }
 
 static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, int32_t end, int32_t count,
@@ -4068,20 +4070,27 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
       w->ad_slots[sid].seen_serial = serial;
     }
     MBAdSlot *s = &w->ad_slots[sid];
+    if (is_new) {
+      s->since_change = MB_AD_RB_HOLD_SEC;
+      s->since_serial = serial;
+    } else if (s->since_serial != serial) {
+      if (dt > 0.0) s->since_change = fmin(s->since_change + dt, 1.0);
+      s->since_serial = serial;
+    }
     if (!is_new && !mode_changed && s->updated_serial == serial) continue;
     // (another blur under it than the one it sampled last, though one kept: a backdrop it was over before, come back,
     // is a backdrop changed as any other)
     int cap_changed = !is_new && cap_gen && s->cap_gen && s->cap_gen != cap_gen;
     if (cap_gen) s->cap_gen = cap_gen;
     int slot_changed = backdrop_changed || mode_changed || cap_changed;
+    double since = s->since_change;
+    if (!is_new && slot_changed) s->since_change = 0.0;
     // (its state read back as left as it was since its settling began: settled, no update more)
     if (!is_new && !slot_changed && s->settle_left > 0.0 &&
         atomic_load_explicit(&w->ad_conv_serial[sid], memory_order_acquire) >= s->settle_serial) {
       s->settle_left = 0.0;
     }
     int need = is_new || slot_changed || s->settle_left > 0.0;
-    // (its settling before this frame's: a backdrop changed after a rest is read back at once, ad_rb_at_change)
-    double left = s->settle_left;
     if (need) {
       if (is_new || s->tint_a >= 0.88f) {
         s->settle_left = 0.0;
@@ -4095,7 +4104,7 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
       }
       s->updated_serial = serial;
       int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt) ||
-                     ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, left);
+                     ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, since);
       out[n_upd++] = (AdPending){sid, is_new, s->is_dark, s->is_inverting, s->through, s->cx, s->cy, s->hx, s->hy,
                                  s->tint_a, track_rb};
     }
@@ -4263,6 +4272,26 @@ static void ad_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const AdPend
 // updates are in; `ccb` the other one, nil none) completes: a slot whose 16-bit state and latch are as they were has
 // settled as of `serial` (ad_conv_serial, its settling ended at its next update or the frame's end). Nothing waits for
 // it; the ring's buffer is the handler's till it is done.
+#ifdef MB_RENDER_TEST_HOOKS
+static _Atomic int ad_rb_test_hold;
+static _Atomic uint32_t ad_rb_test_held_mask;
+static _Atomic uint64_t ad_rb_test_held_serial;
+static _Atomic int ad_rb_test_starts;
+static void ad_rb_test_release(MBRenderWin *w) {
+  uint32_t m = atomic_exchange(&ad_rb_test_held_mask, 0);
+  uint64_t ser = atomic_exchange(&ad_rb_test_held_serial, 0);
+  if (!w || !m || !ser) return;
+  for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+    if (!(m & (1u << s))) continue;
+    uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
+    while (was < ser &&
+           !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, ser, memory_order_release,
+                                                  memory_order_relaxed)) {
+    }
+  }
+}
+#endif
+
 static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRenderWin *w, uint64_t serial) {
   if (!w || w->ad_rb_cur < 0) return;
   int idx = w->ad_rb_cur;
@@ -4274,6 +4303,9 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
     atomic_store(&w->ad_rb_busy[idx], 0);
     return;
   }
+#ifdef MB_RENDER_TEST_HOOKS
+  atomic_fetch_add(&ad_rb_test_starts, 1);
+#endif
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:w->ad_tex[w->ad_cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
            sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:rb destinationOffset:MB_ADAPTIVE_MAX * 4
@@ -4288,10 +4320,24 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
         wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
       const uint8_t *prev = (const uint8_t *)rb.contents;
       const uint8_t *next = prev + MB_ADAPTIVE_MAX * 4;
+      uint32_t conv_m = 0;
       for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
         if (!(mask & (1u << s))) continue;
         int pt = prev[s * 4 + 0] * 256 + prev[s * 4 + 1], nt = next[s * 4 + 0] * 256 + next[s * 4 + 1];
         if (abs(nt - pt) > 1 || prev[s * 4 + 2] != next[s * 4 + 2]) continue;
+        conv_m |= (1u << s);
+      }
+#ifdef MB_RENDER_TEST_HOOKS
+      if (conv_m && atomic_load(&ad_rb_test_hold)) {
+        atomic_fetch_or(&ad_rb_test_held_mask, conv_m);
+        uint64_t hs = atomic_load(&ad_rb_test_held_serial);
+        while (hs < serial && !atomic_compare_exchange_weak(&ad_rb_test_held_serial, &hs, serial)) {
+        }
+        conv_m = 0;
+      }
+#endif
+      for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+        if (!(conv_m & (1u << s))) continue;
         uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
         while (was < serial &&
                !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, serial, memory_order_release,
@@ -7217,6 +7263,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   memcpy(at_through_tid, fr->through_tid, sizeof at_through_tid);
   double ad_dt = ad_next_dt(w);
   uint64_t ad_serial = ++w->ad_frame_serial;
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    MBAdSlot *s = &w->ad_slots[i];
+    if (!s->active || s->since_serial == ad_serial) continue;
+    if (ad_dt > 0.0) s->since_change = fmin(s->since_change + ad_dt, 1.0);
+    s->since_serial = ad_serial;
+  }
   int32_t count = fr->count;
   double r = fr->bg[0], g = fr->bg[1], b = fr->bg[2];
   double ga = fr->clear ? 0 : 1;

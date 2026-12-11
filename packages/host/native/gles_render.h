@@ -4885,6 +4885,8 @@ typedef struct {
   int through;
   float tint_a;
   double settle_left;
+  double since_change;
+  uint64_t since_serial;
   uint64_t settle_serial;
   uint64_t cap_gen;
   uint64_t updated_serial;
@@ -5053,13 +5055,12 @@ static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settl
 
 // Whether the update of a slot whose backdrop has just changed is read back too: where it eases to is then where it
 // was (a spinner turning near it, the capture made again, the same blur under the slot), its settling ends as the
-// read back comes, frames later, never waited for. Only a change after the slot held still MB_AD_RB_HOLD_SEC (its
-// settling before, `left`, begun not the frame before and since counted down past the hold, or ended): a backdrop
-// changed every frame or every few (a scroll, one easing out) begins it again before then, and its reads would only
-// cost.
-static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double left) {
+// read back comes, frames later, never waited for. Only a change after at least MB_AD_RB_HOLD_SEC since the slot last
+// changed (`since_change`): a backdrop changing every frame or every few (a continuous animation, a scroll) resets
+// `since_change` each time, even when a prior readback already ended settling, so its reads only fire once.
+static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double since_change) {
   if (is_new || !slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
-  return left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+  return since_change >= MB_AD_RB_HOLD_SEC - 1e-9;
 }
 
 static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,
@@ -5173,16 +5174,23 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
       ad_slots[sid].seen_serial = serial;
     }
     mb_ad_slot *s = &ad_slots[sid];
+    if (is_new) {
+      s->since_change = MB_AD_RB_HOLD_SEC;
+      s->since_serial = serial;
+    } else if (s->since_serial != serial) {
+      if (dt > 0.0) s->since_change = fmin(s->since_change + dt, 1.0);
+      s->since_serial = serial;
+    }
     if (!is_new && !mode_changed && s->updated_serial == serial) continue;
     int cap_changed = !is_new && cap_gen && s->cap_gen && s->cap_gen != cap_gen;
     if (cap_gen) s->cap_gen = cap_gen;
     int slot_changed = backdrop_changed || mode_changed || cap_changed;
+    double since = s->since_change;
+    if (!is_new && slot_changed) s->since_change = 0.0;
     if (!is_new && !slot_changed && s->settle_left > 0.0 && ad_conv_serial[sid] >= s->settle_serial) {
       s->settle_left = 0.0;
     }
     int need = is_new || slot_changed || s->settle_left > 0.0;
-    // (its settling before this frame's: a backdrop changed after a rest is read back at once, ad_rb_at_change)
-    double left = s->settle_left;
     if (need) {
       if (is_new || s->tint_a >= 0.88f) {
         s->settle_left = 0.0;
@@ -5195,7 +5203,7 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
         if (s->settle_left <= 0.0) s->settle_left = 0.0;
       }
       int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt) ||
-                     ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, left);
+                     ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, since);
       s->updated_serial = serial;
       out[n_upd++] = (gl_ad_pend){sid, is_new, s->is_dark, s->is_inverting, s->through, track_rb, s->cx, s->cy, s->hx, s->hy, s->tint_a};
     }
@@ -9323,6 +9331,12 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   ad_mode = 1;
   ad_cur_dt = ad_next_dt();
   ad_frame_serial++;
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    mb_ad_slot *s = &ad_slots[i];
+    if (!s->active || s->since_serial == ad_frame_serial) continue;
+    if (ad_cur_dt > 0.0) s->since_change = fmin(s->since_change + ad_cur_dt, 1.0);
+    s->since_serial = ad_frame_serial;
+  }
   // (the bare words' slots in their place, and the frame's donors, once a frame: the damage closed over them below and
   // every pass drawing it, draw_into_rects, use the same)
   veil_assign(fbuf, count, ad_frame_serial);
