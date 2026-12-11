@@ -2682,7 +2682,9 @@ static int is_redundant_clear_rect(const float *f, int32_t i, float vw, float vh
 // adaptive ink, no shapes' bands), so a run of them of mixed kinds is one draw; the same with adaptive ink (worked out
 // once an instance in its vertex shader, MB_VS_ADAPTIVE: glass's words and marks, bare words, bubbles' tails); shapes'
 // bands with and without it; and each glass (frosted, merged and single liquid, the lens) its own, its kind fixed
-// (ONE_KIND), compiled to that branch alone. Each program's uniforms set as it is first used after they change
+// (ONE_KIND), compiled to that branch alone; a single liquid that can carry no droplet (not clear: its tint's alpha
+// past 0.105, where the shader's regMix is above 0 and so its droplet 0) in one without the droplet's code at all, the
+// same to the byte, lighter (its registers and branches the droplet's alone). Each program's uniforms set as it is first used after they change
 // (prog_gen); prog_now the one in use.
 enum {
   MB_PROG_UI = 0,
@@ -2693,17 +2695,23 @@ enum {
   MB_PROG_LIQUID_MERGED = 5,
   MB_PROG_LIQUID_SINGLE = 6,
   MB_PROG_LENS = 7,
-  MB_PROGS = 8
+  MB_PROG_LIQUID_PLAIN = 8,
+  MB_PROGS = 9
 };
 
-// The group of the program that draws an instance of `kind` whose slot 23 (pad.w) is `pad_w`: adaptive ink (kind 7;
+// The group of the program that draws an instance of `kind` whose slot 23 (pad.w) is `pad_w` and slot 11 (its colour's
+// alpha) `col_a`: adaptive ink (kind 7;
 // lines and shapes' bands with pad.w not 0; rects and shadows below 0: bare adaptive tints, bubbles' tails) in the
 // programs with MB_VS_ADAPTIVE, glass in its own, the rest (kinds 0..4, 9, 10, and any other: what is not drawn as
 // an instance at all, 12..15, never drawn with it) in the plain UI program.
-static int prog_group_of(int kind, float pad_w) {
+// (tests: every single liquid drawn with the droplet's program, as before the plain one was: what the plain must draw
+// the same to the byte)
+static int gl_liquid_plain_off;
+static int prog_group_of(int kind, float pad_w, float col_a) {
   if (kind == 11) return pad_w != 0.0f ? MB_PROG_PATH_AD : MB_PROG_PATH;
   if (kind == 5) return MB_PROG_FROSTED;
-  if (kind == 6) return pad_w > 0.0f ? MB_PROG_LIQUID_MERGED : MB_PROG_LIQUID_SINGLE;
+  // (a single liquid not clear, its alpha past the shader's smoothstep(0.105, ..) floor: never a droplet)
+  if (kind == 6) return pad_w > 0.0f ? MB_PROG_LIQUID_MERGED : (col_a > 0.105f && !gl_liquid_plain_off ? MB_PROG_LIQUID_PLAIN : MB_PROG_LIQUID_SINGLE);
   if (kind == 13) return MB_PROG_LIQUID_SINGLE;
   if (kind == 8) return MB_PROG_LENS;
   if (kind == 7 || (kind == 10 && pad_w != 0.0f) || ((kind == 0 || kind == 2) && pad_w < 0.0f)) return MB_PROG_UI_AD;
@@ -3095,6 +3103,7 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
       [MB_PROG_LIQUID_MERGED] = {"liquid_merged", 6, 2, 0, "(K) == 6"},
       [MB_PROG_LIQUID_SINGLE] = {"liquid_single", 13, 2, 1, "(K) == 6"},
       [MB_PROG_LENS] = {"lens", 8, 0, 0, "(K) == 8"},
+      [MB_PROG_LIQUID_PLAIN] = {"liquid_plain", 13, 2, 0, "(K) == 6"},
   };
   int g = slot >= 0 && slot < MB_PROGS ? slot : MB_PROG_UI;
   snprintf(fs_head, fs_head_n, "#version 300 es\n#define ONE_KIND %d\n#define MB_HAS(K) (%s)\n#define MB_HAS_DROPLET %d\n",
@@ -3401,10 +3410,10 @@ static int gl_progs_ahead(unsigned gen) {
   // Prioritize first-screen exit & Home programs (path, single liquid glass, blur post, adaptive ink, fast rect/flat)
   // before heavier/deferred panels (frosted, veil, lens, multi-pill merged liquid glass) so cold-start frames get
   // pre-linked programs first without starving the main GL thread behind giant merged-glass compilation.
-  static const int order[MB_SLOTS] = {MB_PROG_PATH,          MB_PROG_LIQUID_SINGLE, MB_SLOT_POST,  MB_SLOT_ADAPTIVE,
+  static const int order[MB_SLOTS] = {MB_PROG_PATH,          MB_PROG_LIQUID_PLAIN,  MB_SLOT_POST,  MB_SLOT_ADAPTIVE,
                                       MB_SLOT_AD_PEAK,       MB_PROG_UI_AD,         MB_SLOT_RECT,  MB_SLOT_FLAT,
-                                      MB_PROG_PATH_AD,       MB_PROG_FROSTED,       MB_SLOT_VEIL,  MB_PROG_LENS,
-                                      MB_PROG_LIQUID_MERGED, MB_PROG_UI};
+                                      MB_PROG_LIQUID_SINGLE, MB_PROG_PATH_AD,       MB_PROG_FROSTED, MB_SLOT_VEIL,
+                                      MB_PROG_LENS,          MB_PROG_LIQUID_MERGED, MB_PROG_UI};
   GLint nfmt = 0;
   glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
   char dir[512];
@@ -4475,7 +4484,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       // (as the frame draws a run of the capture bound again: no capture made, the mask advanced on)
       ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
       if (o->drawn) {
-        use_prog(prog_group_of(kind, a[23]));
+        use_prog(prog_group_of(kind, a[23], a[11]));
         draw_run(o->start, kind == 6 && a[23] > 0.0f ? 1 : o->end - o->start);
         lookahead_chain_more++;
       }
@@ -4490,7 +4499,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       prog_gen++;
       ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
       if (o->type == MB_CHAIN_GLASS) {
-        use_prog(prog_group_of(kind, a[23]));
+        use_prog(prog_group_of(kind, a[23], a[11]));
         draw_run(c->start[g], merged_liquid ? 1 : c->end[g] - c->start[g]);
       }
       continue;
@@ -4509,7 +4518,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       glUniform1f(ur_top, (float)(vy0 + vhp));
       glUniform2f(ur_fc, cur_fcx, cur_fcy);
     } else {
-      use_prog(prog_group_of(kind, a[23]));
+      use_prog(prog_group_of(kind, a[23], a[11]));
     }
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, t);
@@ -7625,14 +7634,14 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
     }
     // a run as the frame draws it (draw_into_rects): one picture, one program, one donor, rects by the rect program or
     // not
-    int grp = prog_group_of(kind, b[23]);
+    int grp = prog_group_of(kind, b[23], b[11]);
     int fast = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(f, j) && prog_rect_ready(allow);
     int run_donor = donor_of ? donor_of[j] : 0;
     int32_t e = j + 1;
     while (e < pieces && (int)f[(size_t)e * MB_INST + 20] == tid) {
       int k = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
       if (k == 8 || k == 14 || k == 15) break;
-      if (prog_group_of(k, f[(size_t)e * MB_INST + 23]) != grp || (gl_batch_split_kinds && k != kind)) break;
+      if (prog_group_of(k, f[(size_t)e * MB_INST + 23], f[(size_t)e * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind)) break;
       if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_rect_failed)) && fast_rect_enabled() &&
           is_simple_rect(f, e) != fast)
         break;
@@ -10216,12 +10225,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             cs++;
             continue;
           }
-          int cgrp = prog_group_of(ck, fbuf[cs * MB_INST + 23]);
+          int cgrp = prog_group_of(ck, fbuf[cs * MB_INST + 23], fbuf[cs * MB_INST + 11]);
           int32_t ce = cs + 1;
           while (ce < cend_all && (int)fbuf[ce * MB_INST + 20] == ctid) {
             int kk = (int)(fbuf[ce * MB_INST + 5] + 0.5f);
             if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
-            if (prog_group_of(kk, fbuf[ce * MB_INST + 23]) != cgrp || (gl_batch_split_kinds && kk != ck)) break;
+            if (prog_group_of(kk, fbuf[ce * MB_INST + 23], fbuf[ce * MB_INST + 11]) != cgrp || (gl_batch_split_kinds && kk != ck)) break;
             ce++;
           }
           GLuint ct = ctid ? image_tex(ctid) : stand_tex;
@@ -10281,7 +10290,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         continue;
       }
       // (a run: the instances after it of the same picture (or capture) drawn by the same program, whatever their kind)
-      int grp = prog_group_of(kind, fbuf[start * MB_INST + 23]);
+      int grp = prog_group_of(kind, fbuf[start * MB_INST + 23], fbuf[start * MB_INST + 11]);
       int allow_fast_compile = pieces > MB_TINY_FRAME_PIECES;
       int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready(allow_fast_compile);
       // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
@@ -10290,7 +10299,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       while (end < pieces && (int)fbuf[end * MB_INST + 20] == tid) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
-        if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23]) != grp || (gl_batch_split_kinds && k != kind))) break;
+        if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23], fbuf[end * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind))) break;
         if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_rect_failed)) && fast_rect_enabled() &&
             is_simple_rect(fbuf, end) != fast_rect) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;

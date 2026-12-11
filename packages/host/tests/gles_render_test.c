@@ -2807,6 +2807,7 @@ int main(void) {
     // (a plain rect's program and the vertex shader it shares, nothing of glass or the passes)
     CHECK(shader_compiles >= 1 && shader_compiles <= 3);
     CHECK(progs[MB_PROG_FROSTED].p == 0 && progs[MB_PROG_LIQUID_MERGED].p == 0 && progs[MB_PROG_LIQUID_SINGLE].p == 0 &&
+          progs[MB_PROG_LIQUID_PLAIN].p == 0 &&
           progs[MB_PROG_LENS].p == 0 && post == 0 && ad_prog == 0);
     // (nor the adaptive ink's nor the shapes' bands': a frame that draws none of them never needs them)
     CHECK(progs[MB_PROG_UI_AD].p == 0 && progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
@@ -3085,34 +3086,44 @@ int main(void) {
   //     atlas's second page.
   {
     // (a) the groups
-    CHECK(MB_PROGS == 8 && MB_SLOTS == 14 && slots_all() == 0x3fffu);
-    for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f) == MB_PROG_UI);
-    CHECK(prog_group_of(9, 0.0f) == MB_PROG_UI && prog_group_of(10, 0.0f) == MB_PROG_UI);
-    CHECK(prog_group_of(12, 0.0f) == MB_PROG_UI && prog_group_of(14, 3.0f) == MB_PROG_UI &&
-          prog_group_of(15, 0.0f) == MB_PROG_UI);
-    CHECK(prog_group_of(1, -5.0f) == MB_PROG_UI && prog_group_of(3, 7.0f) == MB_PROG_UI &&
-          prog_group_of(4, -1.0f) == MB_PROG_UI && prog_group_of(0, 6.0f) == MB_PROG_UI);
-    CHECK(prog_group_of(7, 0.0f) == MB_PROG_UI_AD && prog_group_of(7, -33000.0f) == MB_PROG_UI_AD &&
-          prog_group_of(7, 40.0f) == MB_PROG_UI_AD);
-    CHECK(prog_group_of(10, 40.0f) == MB_PROG_UI_AD && prog_group_of(10, -12.0f) == MB_PROG_UI_AD);
-    CHECK(prog_group_of(0, -1.0f) == MB_PROG_UI_AD && prog_group_of(2, -2.0f) == MB_PROG_UI_AD);
-    CHECK(prog_group_of(11, 0.0f) == MB_PROG_PATH && prog_group_of(11, 30.0f) == MB_PROG_PATH_AD &&
-          prog_group_of(11, -30.0f) == MB_PROG_PATH_AD);
-    CHECK(prog_group_of(5, 0.0f) == MB_PROG_FROSTED && prog_group_of(5, -1.0f) == MB_PROG_FROSTED);
-    CHECK(prog_group_of(6, 12.0f) == MB_PROG_LIQUID_MERGED && prog_group_of(6, 0.0f) == MB_PROG_LIQUID_SINGLE &&
-          prog_group_of(6, -1.0f) == MB_PROG_LIQUID_SINGLE && prog_group_of(13, 0.0f) == MB_PROG_LIQUID_SINGLE);
-    CHECK(prog_group_of(8, 0.0f) == MB_PROG_LENS);
+    CHECK(MB_PROGS == 9 && MB_SLOTS == 15 && slots_all() == 0x7fffu);
+    for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f, 1.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(9, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(10, 0.0f, 1.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(12, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(14, 3.0f, 1.0f) == MB_PROG_UI &&
+          prog_group_of(15, 0.0f, 1.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(1, -5.0f, 1.0f) == MB_PROG_UI && prog_group_of(3, 7.0f, 1.0f) == MB_PROG_UI &&
+          prog_group_of(4, -1.0f, 1.0f) == MB_PROG_UI && prog_group_of(0, 6.0f, 1.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(7, 0.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(7, -33000.0f, 1.0f) == MB_PROG_UI_AD &&
+          prog_group_of(7, 40.0f, 1.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(10, 40.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(10, -12.0f, 1.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(0, -1.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(2, -2.0f, 1.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(11, 0.0f, 1.0f) == MB_PROG_PATH && prog_group_of(11, 30.0f, 1.0f) == MB_PROG_PATH_AD &&
+          prog_group_of(11, -30.0f, 1.0f) == MB_PROG_PATH_AD);
+    CHECK(prog_group_of(5, 0.0f, 1.0f) == MB_PROG_FROSTED && prog_group_of(5, -1.0f, 1.0f) == MB_PROG_FROSTED);
+    CHECK(prog_group_of(6, 12.0f, 1.0f) == MB_PROG_LIQUID_MERGED && prog_group_of(6, 0.0f, 1.0f) == MB_PROG_LIQUID_PLAIN &&
+          prog_group_of(6, -1.0f, 1.0f) == MB_PROG_LIQUID_PLAIN && prog_group_of(13, 0.0f, 1.0f) == MB_PROG_LIQUID_SINGLE);
+    // (a single liquid clear enough to carry a droplet, its alpha at most 0.105 (the shader's regMix 0 there), with
+    // the droplet's program; one past it with the plain one; merged ones whatever their alpha in the merged one)
+    CHECK(prog_group_of(6, 0.0f, 0.105f) == MB_PROG_LIQUID_SINGLE && prog_group_of(6, 0.0f, 0.0f) == MB_PROG_LIQUID_SINGLE &&
+          prog_group_of(6, 0.0f, 0.1051f) == MB_PROG_LIQUID_PLAIN && prog_group_of(6, -1.0f, 0.404f) == MB_PROG_LIQUID_PLAIN);
+    CHECK(prog_group_of(6, 12.0f, 0.05f) == MB_PROG_LIQUID_MERGED && prog_group_of(13, 0.0f, 0.05f) == MB_PROG_LIQUID_SINGLE);
+    gl_liquid_plain_off = 1;
+    CHECK(prog_group_of(6, 0.0f, 0.404f) == MB_PROG_LIQUID_SINGLE);
+    gl_liquid_plain_off = 0;
+    CHECK(prog_group_of(8, 0.0f, 1.0f) == MB_PROG_LENS);
     // (each group's head: the kinds it can draw, the adaptive vertex shader where it inks or samples liquid state)
     for (int g = 0; g < MB_PROGS; g++) {
       char head[MB_FS_HEAD];
       prog_src ps = prog_src_of(g, head, sizeof head);
       int ad = g == MB_PROG_UI_AD || g == MB_PROG_PATH_AD;
-      int gls = g == MB_PROG_LIQUID_SINGLE || g == MB_PROG_LIQUID_MERGED;
+      int gls = g == MB_PROG_LIQUID_SINGLE || g == MB_PROG_LIQUID_PLAIN || g == MB_PROG_LIQUID_MERGED;
       int want_vs = gls ? 3 : (ad ? 1 : 0);
       const char *want_def = gls ? "MB_VS_ADAPTIVE 2" : (ad ? "MB_VS_ADAPTIVE 1" : "MB_VS_ADAPTIVE 0");
       CHECK(strlen(head) < sizeof head - 1 && strstr(head, "#define MB_HAS(K)") && ps.fs_body == FS && ps.vs_body == VS);
       CHECK(ps.vs == want_vs && strstr(ps.vs_head, want_def));
       CHECK(strstr(head, g == MB_PROG_LIQUID_SINGLE ? "MB_HAS_DROPLET 1" : "MB_HAS_DROPLET 0"));
+      // (the plain liquid the single's own shader, ONE_KIND 13, with no droplet)
+      if (g == MB_PROG_LIQUID_PLAIN || g == MB_PROG_LIQUID_SINGLE) CHECK(strstr(head, "#define ONE_KIND 13\n"));
     }
     printf("gles_render: program_groups ok\n");
 
@@ -3408,8 +3419,9 @@ int main(void) {
       CHECK(n <= M_N && blur > glass);
       unsigned char *split = NULL, *grouped = NULL, *again = NULL;
       int draws[2] = {0, 0};
-      // (modes: 0 one draw a kind, 1 a group's, 2 a group's again in a context set up anew: gl_setup lets go of the
-      // vertex shaders of the old one, the adaptive one's included, and the adaptive ink is made again)
+      // (modes: 0 one draw a kind, the single liquid with the droplet's program, 1 a group's, the single liquid with the
+      // plain one, 2 a group's again in a context set up anew: gl_setup lets go of the vertex shaders of the old one, the
+      // adaptive one's included, and the adaptive ink is made again)
       for (int mode = 0; mode < 3; mode++) {
         if (mode == 2) {
           gl_setup();
@@ -3431,6 +3443,7 @@ int main(void) {
           }
         }
         gl_batch_split_kinds = mode == 0;
+        gl_liquid_plain_off = mode == 0;
         glass_forget();
         gl_adaptive_reset();
         canvas_lost();
@@ -3445,12 +3458,14 @@ int main(void) {
         epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
       }
       gl_batch_split_kinds = 0;
+      gl_liquid_plain_off = 0;
       int md = max_pixel_diff(split, grouped, px_bytes);
       CHECK(md == 0 && memcmp(split, grouped, px_bytes) == 0);
       CHECK(draws[1] < draws[0]);
       CHECK(vs_main_ad != 0 && progs[MB_PROG_UI_AD].p != 0 && memcmp(again, grouped, px_bytes) == 0);
-      // (the programs made: the plain UI's and the adaptive ink's, glass's single liquid's; no shapes' bands)
-      CHECK(progs[MB_PROG_UI].p && progs[MB_PROG_UI_AD].p && progs[MB_PROG_LIQUID_SINGLE].p);
+      // (the programs made in the new context: the plain UI's and the adaptive ink's, glass's plain single liquid's (its
+      // tint 0x67: never a droplet), not the droplet's; no shapes' bands)
+      CHECK(progs[MB_PROG_UI].p && progs[MB_PROG_UI_AD].p && progs[MB_PROG_LIQUID_PLAIN].p && progs[MB_PROG_LIQUID_SINGLE].p == 0);
       CHECK(progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
       // (what it draws: the glyph of page 1 at its own cover, the dark band's words and tint turned light, the blur
       // layer's edge soft)
