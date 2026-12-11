@@ -153,7 +153,44 @@ impl collections::MapKey for ShapeRasterKey {
 }
 
 ///|
-/// Cached A8 coverage raster for one `(content_id, scale, phase_x, phase_y)` entry and its L2 atlas tile keys.
+/// L2 GPU atlas tile cache key: decoupled from L1 `ShapeRaster` so L1 LRU eviction never loses
+/// live atlas slot mappings.
+#derive(Eq)
+struct ShapeTileKey {
+  content_id : Int
+  sc_bits : Int64
+  px_q : Int
+  py_q : Int
+  sx : Int
+  sy : Int
+  sw : Int
+  sh : Int
+}
+
+impl collections::Hash for ShapeTileKey {
+  fn hash_combine(self : ShapeTileKey, hasher : collections::Hasher) -> Unit {
+    hasher.combine_int(self.content_id)
+    hasher.combine_int64(self.sc_bits)
+    hasher.combine_int(self.px_q)
+    hasher.combine_int(self.py_q)
+    hasher.combine_int(self.sx)
+    hasher.combine_int(self.sy)
+    hasher.combine_int(self.sw)
+    hasher.combine_int(self.sh)
+  }
+}
+
+impl collections::MapKey for ShapeTileKey {
+  fn key_hash(self : ShapeTileKey) -> Int {
+    collections::hash_value(self)
+  }
+  fn key_eq(self : ShapeTileKey, other : ShapeTileKey) -> Bool {
+    self == other
+  }
+}
+
+///|
+/// Cached A8 coverage raster for one `(content_id, scale, phase_x, phase_y)` entry.
 struct ShapeRaster {
   key : ShapeRasterKey
   geom_hash : Int
@@ -161,8 +198,6 @@ struct ShapeRaster {
   th : Int
   cover : FixedArray[Byte]
   bytes : Int
-  mut tile_lim : Int
-  mut tile_keys : Array[Int]
 }
 
 ///|
@@ -205,7 +240,7 @@ struct ShapeCache {
   rasters : collections::OrderedMap[ShapeRasterKey, ShapeRaster]
   mut raster_bytes : Int
   mut next_glyph_key : Int
-  free_glyph_keys : Array[Int]
+  tile_to_glyph : collections::OrderedMap[ShapeTileKey, Int]
   glyph_to_tile : collections::OrderedMap[Int, (ShapeRasterKey, ShapeContent, Double, Int, Int, Int, Int)]
   mut rasterized : Int
   mut lru_hits : Int
@@ -229,7 +264,7 @@ fn ShapeCache::new() -> ShapeCache {
     rasters: collections::ordered_map_new(),
     raster_bytes: 0,
     next_glyph_key: shape_glyph_key_base,
-    free_glyph_keys: [],
+    tile_to_glyph: collections::ordered_map_new(),
     glyph_to_tile: collections::ordered_map_new(),
     rasterized: 0,
     lru_hits: 0,
@@ -246,6 +281,24 @@ fn ShapeCache::new() -> ShapeCache {
 /// Leaves the L1 A8 raster intact so re-uploading after eviction or atlas reset needs zero re-rasterisation.
 fn shape_glyph_gone(k : Int) -> Unit {
   if k <= shape_glyph_key_base {
+    match shapes_cache.glyph_to_tile.get(k) {
+      Some((rkey, _, _, sx, sy, sw, sh)) => {
+        let tkey = ShapeTileKey::{
+          content_id: rkey.content_id,
+          sc_bits: rkey.sc_bits,
+          px_q: rkey.px_q,
+          py_q: rkey.py_q,
+          sx: rkey.tile_sx + sx,
+          sy: rkey.tile_sy + sy,
+          sw: sw,
+          sh: sh,
+        }
+        if shapes_cache.tile_to_glyph.get(tkey) == Some(k) {
+          shapes_cache.tile_to_glyph.remove(tkey)
+        }
+      }
+      Option::None => ()
+    }
     shapes_cache.glyph_to_tile.remove(k)
   }
 }
@@ -254,6 +307,8 @@ fn shape_glyph_gone(k : Int) -> Unit {
 /// Clear L2 tile bindings on atlas generation reset while keeping the L1 A8 raster LRU warm
 /// (re-uploads on the next frame without re-rasterising).
 fn shapes_atlas_forget() -> Unit {
+  shapes_cache.next_glyph_key = shape_glyph_key_base
+  shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
   shapes_cache.refused_frame = -1
   shapes_cache.refused = 0
@@ -268,7 +323,7 @@ fn shapes_forget_all() -> Unit {
   shapes_cache.rasters.clear()
   shapes_cache.raster_bytes = 0
   shapes_cache.next_glyph_key = shape_glyph_key_base
-  shapes_cache.free_glyph_keys.clear()
+  shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
   shapes_cache.rasterized = 0
   shapes_cache.lru_hits = 0
@@ -280,26 +335,16 @@ fn shapes_forget_all() -> Unit {
 }
 
 fn shape_alloc_glyph_key() -> Int {
-  if !shapes_cache.free_glyph_keys.is_empty() {
-    match shapes_cache.free_glyph_keys.pop() {
-      Some(k) => return k
-      Option::None => ()
-    }
-  }
   let k = shapes_cache.next_glyph_key
   shapes_cache.next_glyph_key = k - 1
   k
 }
 
-fn shape_release_tile_keys(keys : Array[Int]) -> Unit {
-  for k in keys {
-    // Keep `glyph_to_tile` metadata while the L2 atlas slot is still live so
-    // `shape_tile_snapshot_key` and `shape_tile_cover_at` stay valid through the frame.
-    if text_cache.glyphs.get(k) is Option::None {
-      shapes_cache.glyph_to_tile.remove(k)
-      shapes_cache.free_glyph_keys.push(k)
-    }
-  }
+///|
+/// Deterministic failure/refusal key for `atlas_ran_short` / `glyph_kept(no_glyph)` so repeated
+/// retries on a static over-capacity scene produce a stable `short_sig` and let `glyphs_short_owed()` settle.
+fn shape_tile_short_key(tkey : ShapeTileKey) -> Int {
+  shape_glyph_key_base - (collections::hash_value(tkey) & 0x3FFFFFFF)
 }
 
 ///|
@@ -594,7 +639,6 @@ fn shape_lru_insert(key : ShapeRasterKey, r : ShapeRaster) -> Unit {
         if shapes_cache.raster_bytes < 0 {
           shapes_cache.raster_bytes = 0
         }
-        shape_release_tile_keys(ov.tile_keys)
       }
       Option::None => break
     }
@@ -648,8 +692,6 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     th: th,
     cover: cover,
     bytes: bytes,
-    tile_lim: 0,
-    tile_keys: [],
   }
   shape_lru_insert(key, r)
   Some(r)
@@ -712,8 +754,6 @@ fn shape_subtile_raster_get(
     th: sh,
     cover: cover,
     bytes: bytes,
-    tile_lim: 0,
-    tile_keys: [],
   }
   shape_lru_insert(key, r)
   Some(r)
@@ -747,47 +787,67 @@ fn shape_sub_cover(src : FixedArray[Byte], tw : Int, sx : Int, sy : Int, sw : In
 }
 
 ///|
-/// Ensure tile `(tx, ty)` of `raster` is placed in the monochrome atlas at scale `sc`.
+/// Look up an already-uploaded L2 atlas tile by `ShapeTileKey` without touching L1 `ShapeRaster`.
+fn shape_tile_hit(tkey : ShapeTileKey, sc : Double) -> Option[Glyph] {
+  match shapes_cache.tile_to_glyph.get(tkey) {
+    Some(k) =>
+    match text_cache.glyphs.get(k) {
+      Some(g) if g.plot >= 0 && !glyph_other_scale(g, sc) => {
+        atlas_of(false).drawn(g.plot)
+        glyph_kept(k, g)
+        Some(g)
+      }
+      Some(_) => {
+        shapes_cache.tile_to_glyph.remove(tkey)
+        Option::None
+      }
+      Option::None => {
+        shapes_cache.tile_to_glyph.remove(tkey)
+        shapes_cache.glyph_to_tile.remove(k)
+        Option::None
+      }
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Place and upload a single tile `(src_sx, src_sy, sw, sh)` from `raster` into the monochrome atlas at scale `sc`,
+/// recording the persistent L2 mapping `tkey -> key`.
 /// Mirrors `halo_cell`'s refusal & atlas-full handling (`atlas_ran_short` + `glyph_kept(no_glyph)`).
-fn shape_tile_cell(
+fn shape_tile_put(
+  tkey : ShapeTileKey,
   content : ShapeContent,
   raster : ShapeRaster,
-  tile_idx : Int,
-  sx : Int,
-  sy : Int,
+  src_sx : Int,
+  src_sy : Int,
   sw : Int,
   sh : Int,
   sc : Double,
 ) -> Option[Glyph] {
-  let key = raster.tile_keys[tile_idx]
-  match text_cache.glyphs.get(key) {
-    Some(g) if g.plot >= 0 && !glyph_other_scale(g, sc) => {
-      atlas_of(false).drawn(g.plot)
-      glyph_kept(key, g)
-      return Some(g)
-    }
-    _ => ()
-  }
-  if text_cache.glyphs.get(key) is Some(was) && was.plot >= 0 {
-    glyph_moves.v += 1
-  }
-  text_cache.glyphs.remove(key)
+  let short_key = shape_tile_short_key(tkey)
   if shapes_cache.refused_frame == text_cache.frame {
-    glyph_kept(key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+    glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
     return Option::None
   }
   let (atlas, _) = atlas_for(false)
   if !atlas.holds(sw, sh) {
     return Option::None
   }
+  if shapes_cache.next_glyph_key <= -0x7FFFFFFF {
+    atlas_ran_short(short_key, sw, sh)
+    glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+    return Option::None
+  }
+  let key = shape_alloc_glyph_key()
   match atlas.place(key, sw, sh, glyph_gone) {
     Some((plot, x, y)) => {
-      let bytes = shape_sub_cover(raster.cover, raster.tw, sx, sy, sw, sh)
+      let bytes = shape_sub_cover(raster.cover, raster.tw, src_sx, src_sy, sw, sh)
       if !h_atlas_put_cover(x, y, sw, sh, bytes) {
         shapes_cache.refused_frame = text_cache.frame
         shapes_cache.refused += 1
-        atlas_ran_short(key, sw, sh)
-        glyph_kept(key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+        atlas_ran_short(short_key, sw, sh)
+        glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
         return Option::None
       }
       shapes_cache.ever_put = true
@@ -806,41 +866,25 @@ fn shape_tile_cell(
         sc: sc,
       }
       text_cache.glyphs.set(key, g)
-      shapes_cache.glyph_to_tile.set(key, (raster.key, content, sc, sx, sy, sw, sh))
+      shapes_cache.tile_to_glyph.set(tkey, key)
+      shapes_cache.glyph_to_tile.set(key, (raster.key, content, sc, src_sx, src_sy, sw, sh))
       glyph_kept(key, g)
       Some(g)
     }
     Option::None => {
-      atlas_ran_short(key, sw, sh)
-      glyph_kept(key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+      atlas_ran_short(short_key, sw, sh)
+      glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
       Option::None
     }
   }
 }
 
 ///|
-/// Prepare L2 tile keys for `raster` under `lim` and return `(nx, ny, lim)`.
-fn shape_prepare_tiles(raster : ShapeRaster, atlas : hostapi::PagedAtlas) -> (Int, Int, Int) {
-  let lim = shape_atlas_tile_limit(atlas)
-  let nx = (raster.tw + lim - 1) / lim
-  let ny = (raster.th + lim - 1) / lim
-  let total = nx * ny
-  if raster.tile_lim != lim || raster.tile_keys.length() != total {
-    shape_release_tile_keys(raster.tile_keys)
-    let keys : Array[Int] = Array::with_capacity(total)
-    for _ in 0..<total {
-      keys.push(shape_alloc_glyph_key())
-    }
-    raster.tile_lim = lim
-    raster.tile_keys = keys
-  }
-  (nx, ny, lim)
-}
-
-///|
 /// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
 /// `(ix, iy, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
 ///
+/// - Checks L2 `tile_to_glyph` before touching L1 `ShapeRaster` so L1 eviction never causes
+///   redundant CPU re-rasterisation or duplicate GPU atlas uploads for still-live tiles.
 /// - Shapes whose full A8 raster exceeds `shape_lru_bytes_max` (8 MiB) are rasterised tile-by-tile
 ///   (`<= lim x lim`, skipping tiles outside `clip` when provided) so single-entry allocation and
 ///   `shapes_cache.raster_bytes` never exceed `shape_lru_bytes_max`.
@@ -872,12 +916,13 @@ fn shape_resolve_tiles(
   if tw <= 0 || th <= 0 {
     return (ix, iy, [], false)
   }
+  let sc_bits = sc.to_bits()
+  let lim = shape_atlas_tile_limit(atlas)
+  let nx = (tw + lim - 1) / lim
+  let ny = (th + lim - 1) / lim
   // Oversized static shape (> 8 MiB full bitmap): rasterise bounded tiles (`<= lim x lim`) directly,
   // skipping offscreen tiles when a non-rotated screen clip is available.
   if tw.to_int64() * th.to_int64() > shape_lru_bytes_max.to_int64() {
-    let lim = shape_atlas_tile_limit(atlas)
-    let nx = (tw + lim - 1) / lim
-    let ny = (th + lim - 1) / lim
     let (tx0, ty0, tx1, ty1) = match clip {
       Some((cx0, cy0, cx1, cy1)) if cx1 > cx0 && cy1 > cy0 => {
         let px0 = (cx0 * sc).floor().to_int() - ix
@@ -905,39 +950,71 @@ fn shape_resolve_tiles(
       for tx in tx0..<tx1 {
         let sx = tx * lim
         let sw = if sx + lim <= tw { lim } else { tw - sx }
-        match shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh) {
-          Some(tr) => {
-            let _ = shape_prepare_tiles(tr, atlas)
-            match shape_tile_cell(content, tr, 0, 0, 0, sw, sh, sc) {
+        let tkey = ShapeTileKey::{
+          content_id: content.id,
+          sc_bits: sc_bits,
+          px_q: px_q,
+          py_q: py_q,
+          sx: sx,
+          sy: sy,
+          sw: sw,
+          sh: sh,
+        }
+        match shape_tile_hit(tkey, sc) {
+          Some(g) => out.push((sx, sy, sw, sh, g))
+          Option::None =>
+          match shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh) {
+            Some(tr) =>
+            match shape_tile_put(tkey, content, tr, 0, 0, sw, sh, sc) {
               Some(g) => out.push((sx, sy, sw, sh, g))
               Option::None => any_short = true
             }
+            Option::None => any_short = true
           }
-          Option::None => any_short = true
         }
       }
     }
     return (ix, iy, out, any_short)
   }
-  let raster = match shape_raster_get(content, sc, px_q, py_q) {
-    Some(r) => r
-    Option::None => return (ix, iy, [], false)
-  }
-  let (nx, ny, lim) = shape_prepare_tiles(raster, atlas)
   let out : Array[(Int, Int, Int, Int, Glyph)] = Array::with_capacity(nx * ny)
   let mut any_short = false
-  let mut idx = 0
+  let mut raster_opt : Option[ShapeRaster] = Option::None
+  let mut raster_failed = false
   for ty in 0..<ny {
     let sy = ty * lim
-    let sh = if sy + lim <= raster.th { lim } else { raster.th - sy }
+    let sh = if sy + lim <= th { lim } else { th - sy }
     for tx in 0..<nx {
       let sx = tx * lim
-      let sw = if sx + lim <= raster.tw { lim } else { raster.tw - sx }
-      match shape_tile_cell(content, raster, idx, sx, sy, sw, sh, sc) {
-        Some(g) => out.push((sx, sy, sw, sh, g))
-        Option::None => any_short = true
+      let sw = if sx + lim <= tw { lim } else { tw - sx }
+      let tkey = ShapeTileKey::{
+        content_id: content.id,
+        sc_bits: sc_bits,
+        px_q: px_q,
+        py_q: py_q,
+        sx: sx,
+        sy: sy,
+        sw: sw,
+        sh: sh,
       }
-      idx += 1
+      match shape_tile_hit(tkey, sc) {
+        Some(g) => out.push((sx, sy, sw, sh, g))
+        Option::None => {
+          if raster_opt is Option::None && !raster_failed {
+            match shape_raster_get(content, sc, px_q, py_q) {
+              Some(r) => raster_opt = Some(r)
+              Option::None => raster_failed = true
+            }
+          }
+          match raster_opt {
+            Some(r) =>
+            match shape_tile_put(tkey, content, r, sx, sy, sw, sh, sc) {
+              Some(g) => out.push((sx, sy, sw, sh, g))
+              Option::None => any_short = true
+            }
+            Option::None => any_short = true
+          }
+        }
+      }
     }
   }
   (ix, iy, out, any_short)
