@@ -1,0 +1,458 @@
+# The build step of win-shaders.yml: builds the Windows test programs whose fingerprint changed, taking a merged pull
+# request's program where its stamp equals main's fingerprint (REUSE_DIR, scripts/ci-win-reuse.ps1), and runs the two
+# longest tests beside the builds when their programs are not being rebuilt. -BuildOnly (win-cache-refill) builds and
+# runs no test. Reads ENV_FP, BIN_CACHE_HIT and REUSE_DIR; writes built, rebuilt and reused to GITHUB_OUTPUT.
+param([switch]$BuildOnly)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ci-win-reuse.ps1')
+$stepSw = [System.Diagnostics.Stopwatch]::StartNew()
+New-Item -ItemType Directory -Force -Path build_win_shaders/bin, build_win_shaders/obj, build_win_shaders/logs, build_win_shaders/stamps | Out-Null
+# Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
+$targets = @(
+  @{ Name = 'win_a11y_test'; Out = 'build_win_shaders\bin\win_a11y_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp','/Fo:build_win_shaders\obj\win_a11y_test\','/Fe:build_win_shaders\bin\win_a11y_test.exe','/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
+  @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c','-o','build_win_shaders/obj/win_app_compile/win_app.obj') },
+  @{ Name = 'win_views_cookie_test'; Out = 'build_win_shaders\bin\win_views_cookie_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp','/Fo:build_win_shaders\obj\win_views_cookie_test\','/Fe:build_win_shaders\bin\win_views_cookie_test.exe','/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
+  @{ Name = 'win_vbuf_test'; Out = 'build_win_shaders\bin\win_vbuf_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_vbuf_test.cpp','/Fo:build_win_shaders\obj\win_vbuf_test\','/Fe:build_win_shaders\bin\win_vbuf_test.exe','/link','d3d11.lib','d3dcompiler.lib','dcomp.lib','dwmapi.lib','dxgi.lib','gdi32.lib','user32.lib','windowscodecs.lib','ole32.lib') },
+  @{ Name = 'win_render_test'; Out = 'build_win_shaders\bin\win_render_test.exe'; Args = @('/nologo','/O2','/EHsc','/DMB_NO_MOONBIT_H','/Ipackages\host\native','packages\host\tests\win_render_test.cpp','packages\host\native\win_render.cpp','/Fo:build_win_shaders\obj\win_render_test\','/Fe:build_win_shaders\bin\win_render_test.exe') },
+  @{ Name = 'win_image_test'; Out = 'build_win_shaders\bin\win_image_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp','/Fo:build_win_shaders\obj\win_image_test\','/Fe:build_win_shaders\bin\win_image_test.exe','/link','d3d11.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
+  @{ Name = 'win_a11y_compile'; Out = $null; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_a11y.cpp','/Fo:build_win_shaders\obj\win_a11y_compile\') },
+  @{ Name = 'bake_win_shaders'; Out = 'build_win_shaders\bin\bake_win_shaders.exe'; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c','/Fo:build_win_shaders\obj\bake_win_shaders\','/Fe:build_win_shaders\bin\bake_win_shaders.exe') },
+  @{ Name = 'win_text_test'; Out = 'build_win_shaders\bin\win_text_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','packages\host\tests\win_text_test.cpp','/Fo:build_win_shaders\obj\win_text_test\','/Fe:build_win_shaders\bin\win_text_test.exe','/link','dwrite.lib','d2d1.lib','windowscodecs.lib','user32.lib','ole32.lib') },
+  @{ Name = 'hotkey_and_single_instance_test'; Out = 'build_win_shaders\bin\hotkey_and_single_instance_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\hotkey_and_single_instance_test.c','/Fo:build_win_shaders\obj\hotkey_and_single_instance_test\','/Fe:build_win_shaders\bin\hotkey_and_single_instance_test.exe') },
+  @{ Name = 'win_player_test'; Out = 'build_win_shaders\bin\win_player_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_player_test.cpp','/Fo:build_win_shaders\obj\win_player_test\','/Fe:build_win_shaders\bin\win_player_test.exe','/link','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dwmapi.lib','dxgi.lib','windowscodecs.lib','ole32.lib','oleaut32.lib','user32.lib') },
+  @{ Name = 'win_stream_compile'; Out = $null; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_stream.cpp','/Fo:build_win_shaders\obj\win_stream_compile\') },
+  @{ Name = 'win_badge_sched_test'; Out = 'build_win_shaders\bin\win_badge_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_badge_sched_test.cpp','/Fo:build_win_shaders\obj\win_badge_sched_test\','/Fe:build_win_shaders\bin\win_badge_sched_test.exe') },
+  @{ Name = 'win_stream_test'; Out = 'build_win_shaders\bin\win_stream_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','packages\host\tests\win_stream_test.cpp','/Fo:build_win_shaders\obj\win_stream_test\','/Fe:build_win_shaders\bin\win_stream_test.exe','/link','d3d11.lib','dxgi.lib','dcomp.lib','ole32.lib') },
+  @{ Name = 'win_film_bridge_test'; Out = 'build_win_shaders\bin\win_film_bridge_test.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\film\native','packages\film\tests\win_film_bridge_test.c','packages\film\native\film_bridge.c','packages\host\native\film_none.c','/Fo:build_win_shaders\obj\win_film_bridge_test\','/Fe:build_win_shaders\bin\win_film_bridge_test.exe') },
+  @{ Name = 'win_updater_test'; Out = 'build_win_shaders\bin\win_updater_test.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_updater_test.c','/Fo:build_win_shaders\obj\win_updater_test\','/Fe:build_win_shaders\bin\win_updater_test.exe','/link','shell32.lib','ole32.lib','advapi32.lib','user32.lib','winhttp.lib','bcrypt.lib','version.lib','ws2_32.lib') },
+  @{ Name = 'win_files_test'; Out = 'build_win_shaders\bin\win_files_test.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_files_test.c','/Fo:build_win_shaders\obj\win_files_test\','/Fe:build_win_shaders\bin\win_files_test.exe','/link','shell32.lib','ole32.lib','user32.lib') },
+  @{ Name = 'win_system_tip_test'; Out = 'build_win_shaders\bin\win_system_tip_test.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_system_tip_test.c','/Fo:build_win_shaders\obj\win_system_tip_test\','/Fe:build_win_shaders\bin\win_system_tip_test.exe','/link','user32.lib','comctl32.lib') },
+  @{ Name = 'win_embed_host_compile'; Out = 'build_win_shaders\bin\host_win.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','examples\embed_host\host_win.c','/Fo:build_win_shaders\obj\win_embed_host_compile\','/Fe:build_win_shaders\bin\host_win.exe','/link','/STACK:16777216','user32.lib','gdi32.lib') },
+  @{ Name = 'win_shared_tex_test'; Out = 'build_win_shaders\bin\win_shared_tex_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_shared_tex_test.cpp','/Fo:build_win_shaders\obj\win_shared_tex_test\','/Fe:build_win_shaders\bin\win_shared_tex_test.exe') },
+  @{ Name = 'bands_test'; Out = 'build_win_shaders\bin\bands_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\bands_test.c','/Fo:build_win_shaders\obj\bands_test\','/Fe:build_win_shaders\bin\bands_test.exe') },
+  @{ Name = 'win_mic_test'; Out = 'build_win_shaders\bin\win_mic_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_mic_test.cpp','/Fo:build_win_shaders\obj\win_mic_test\','/Fe:build_win_shaders\bin\win_mic_test.exe','/link','ole32.lib') },
+  @{ Name = 'raw_premul_test'; Out = 'build_win_shaders\bin\raw_premul_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/Ipackages\host\native','packages\host\tests\raw_premul_test.c','/Fo:build_win_shaders\obj\raw_premul_test\','/Fe:build_win_shaders\bin\raw_premul_test.exe') },
+  @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') },
+  @{ Name = 'mic_dsp_test'; Out = 'build_win_shaders\bin\mic_dsp_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\mic_dsp_test.c','/Fo:build_win_shaders\obj\mic_dsp_test\','/Fe:build_win_shaders\bin\mic_dsp_test.exe') },
+  @{ Name = 'midi_buf_test'; Out = 'build_win_shaders\bin\midi_buf_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\midi_buf_test.c','/Fo:build_win_shaders\obj\midi_buf_test\','/Fe:build_win_shaders\bin\midi_buf_test.exe') },
+  @{ Name = 'win_midi_test'; Out = 'build_win_shaders\bin\win_midi_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_midi_test.cpp','/Fo:build_win_shaders\obj\win_midi_test\','/Fe:build_win_shaders\bin\win_midi_test.exe','/link','winmm.lib','user32.lib') },
+  @{ Name = 'win_embed_sched_test'; Out = 'build_win_shaders\bin\win_embed_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_embed_sched_test.cpp','/Fo:build_win_shaders\obj\win_embed_sched_test\','/Fe:build_win_shaders\bin\win_embed_sched_test.exe') },
+  @{ Name = 'win_ime_test'; Out = 'build_win_shaders\bin\win_ime_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_ime_test.c','/Fo:build_win_shaders\obj\win_ime_test\','/Fe:build_win_shaders\bin\win_ime_test.exe') },
+  @{ Name = 'win_pointer_route_test'; Out = 'build_win_shaders\bin\win_pointer_route_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_pointer_route_test.c','/Fo:build_win_shaders\obj\win_pointer_route_test\','/Fe:build_win_shaders\bin\win_pointer_route_test.exe') },
+  @{ Name = 'win_keep_stage_test'; Out = 'build_win_shaders\bin\win_keep_stage_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_keep_stage_test.c','/Fo:build_win_shaders\obj\win_keep_stage_test\','/Fe:build_win_shaders\bin\win_keep_stage_test.exe') },
+  @{ Name = 'win_quit_test'; Out = 'build_win_shaders\bin\win_quit_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_quit_test.c','/Fo:build_win_shaders\obj\win_quit_test\','/Fe:build_win_shaders\bin\win_quit_test.exe') },
+  @{ Name = 'win_idle_test'; Out = 'build_win_shaders\bin\win_idle_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_idle_test.c','/Fo:build_win_shaders\obj\win_idle_test\','/Fe:build_win_shaders\bin\win_idle_test.exe','/link','user32.lib') },
+  @{ Name = 'win_put_away_test'; Out = 'build_win_shaders\bin\win_put_away_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_put_away_test.c','/Fo:build_win_shaders\obj\win_put_away_test\','/Fe:build_win_shaders\bin\win_put_away_test.exe') },
+  @{ Name = 'first_window_test'; Out = 'build_win_shaders\bin\first_window_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\first_window_test.c','/Fo:build_win_shaders\obj\first_window_test\','/Fe:build_win_shaders\bin\first_window_test.exe') }
+)
+
+$root = (Get-Location).Path
+$fileHashCache = @{}
+$includeRegex = [regex]'^\s*#\s*include\s*"([^"]+)"'
+function Get-FileSha256($fullPath) {
+  if (-not $fileHashCache.ContainsKey($fullPath)) {
+    $fileHashCache[$fullPath] = (Get-FileHash -Algorithm SHA256 -Path $fullPath).Hash
+  }
+  return $fileHashCache[$fullPath]
+}
+# A file's resolved includes depend only on the file and the -I list: most targets share headers, so each
+# (file, -I list) is read and resolved once (the per-target walk took ~11 s of the step).
+$includeCache = @{}
+function Get-ResolvedIncludes($cur, $incDirs) {
+  $key = "$cur|$($incDirs -join '|')"
+  if ($includeCache.ContainsKey($key)) { return $includeCache[$key] }
+  $list = [System.Collections.Generic.List[string]]::new()
+  $ok = $true
+  $curDir = [System.IO.Path]::GetDirectoryName($cur)
+  foreach ($line in [System.IO.File]::ReadLines($cur)) {
+    $m = $includeRegex.Match($line)
+    if (-not $m.Success) { continue }
+    $inc = $m.Groups[1].Value
+    $resolved = $null
+    $tryDirs = @($curDir) + $incDirs.ToArray()
+    foreach ($d in $tryDirs) {
+      $cand = [System.IO.Path]::GetFullPath((Join-Path $d $inc))
+      if (Test-Path -LiteralPath $cand -PathType Leaf) {
+        $resolved = $cand
+        break
+      }
+    }
+    if ($null -ne $resolved) {
+      $list.Add($resolved)
+    } elseif ($inc -ne 'moonbit.h') {
+      $ok = $false
+      break
+    }
+  }
+  $res = [PSCustomObject]@{ Ok = $ok; List = $list }
+  $includeCache[$key] = $res
+  return $res
+}
+function Get-TargetFingerprint($t) {
+  $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
+  $incDirs = [System.Collections.Generic.List[string]]::new()
+  $queue = [System.Collections.Generic.Queue[string]]::new()
+  $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($a in $t.Args) {
+    if ($a.StartsWith('/I') -or $a.StartsWith('-I')) {
+      $incDirs.Add([System.IO.Path]::GetFullPath((Join-Path $root $a.Substring(2))))
+    } elseif ($a -match '\.(c|cpp|h)$') {
+      $cand = [System.IO.Path]::GetFullPath((Join-Path $root $a))
+      if (Test-Path -LiteralPath $cand -PathType Leaf) {
+        if ($seen.Add($cand)) { $queue.Enqueue($cand) }
+      }
+    }
+  }
+  while ($queue.Count -gt 0) {
+    $cur = $queue.Dequeue()
+    # Hash fetched WebView2 SDK headers directly without recursing into their MIDL system-SDK includes (rpc.h, objidl.h, etc.).
+    if ($cur.StartsWith($webviewRoot, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+    $incs = Get-ResolvedIncludes $cur $incDirs
+    # Fail closed on any unresolved repo-local header so we never serve a stale build.
+    if (-not $incs.Ok) { return $null }
+    foreach ($resolved in $incs.List) {
+      if ($seen.Add($resolved)) { $queue.Enqueue($resolved) }
+    }
+  }
+  $sb = [System.Text.StringBuilder]::new()
+  [void]$sb.AppendLine("v4|$compilerId|$exe|$($t.Args -join ' ')")
+  foreach ($p in ($seen | Sort-Object)) {
+    $rel = [System.IO.Path]::GetRelativePath($root, $p).Replace('\', '/')
+    [void]$sb.AppendLine("$rel=$(Get-FileSha256 $p)")
+  }
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+  } finally {
+    $sha.Dispose()
+  }
+}
+
+$dirty = [System.Collections.Generic.List[object]]::new()
+$reused = [System.Collections.Generic.List[string]]::new()
+$skipped = 0
+if ($env:BIN_CACHE_HIT -ne 'true') {
+  $fpSw = [System.Diagnostics.Stopwatch]::StartNew()
+  # Only the fingerprints need these (starting clang took seconds on a slow runner, on the exact-hit path too).
+  $webviewRoot = [System.IO.Path]::GetFullPath((Join-Path $root 'packages\host\native\webview2'))
+  $clangVer = ((& clang --version 2>$null | Select-Object -First 1) -as [string])
+  if (-not $clangVer) { $clangVer = 'unknown' }
+  $compilerId = "$($env:ENV_FP)|$($env:VCToolsVersion)|$($env:WindowsSDKVersion)|$($env:VSCMD_ARG_TGT_ARCH)|$clangVer"
+  foreach ($t in $targets) {
+    $fp = Get-TargetFingerprint $t
+    $stampPath = "build_win_shaders\stamps\$($t.Name).sha256"
+    $outReady = ($null -eq $t.Out) -or (Test-Path -LiteralPath $t.Out -PathType Leaf)
+    if ($null -ne $fp -and $outReady -and (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
+      $prev = (Get-Content -Raw -LiteralPath $stampPath).Trim()
+      if ($prev -eq $fp) {
+        $skipped++
+        continue
+      }
+    }
+    # The merged pull request's program, when its stamp equals the fingerprint just computed here: built
+    # from the same inputs, with the same compiler and command (a check that writes no program: compiled
+    # them with exit 0, as a stamp is written only then). It goes in as if built here, stamp and all; any
+    # error on the way builds it instead.
+    if ($null -ne $fp -and $env:REUSE_DIR) {
+      $relOut = if ($null -ne $t.Out) { $t.Out -replace '^build_win_shaders\\', '' } else { $null }
+      $rOut = Get-ReusableProgram $env:REUSE_DIR $t.Name $relOut $fp
+      if ($null -ne $rOut) {
+        try {
+          if ($rOut -ne '') {
+            New-Item -ItemType Directory -Force -Path ([System.IO.Path]::GetDirectoryName((Join-Path $root $t.Out))) | Out-Null
+            Copy-Item -LiteralPath $rOut -Destination $t.Out -Force
+          }
+          New-Item -ItemType Directory -Force -Path 'build_win_shaders\stamps' | Out-Null
+          Set-Content -NoNewline -Encoding ascii -Path $stampPath -Value $fp
+          $reused.Add($t.Name)
+          continue
+        } catch {
+          Write-Host "  $($t.Name): taking the pull request's program failed ($($_.Exception.Message)); building it"
+          Remove-Item -Force -LiteralPath $stampPath -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    $dirty.Add([PSCustomObject]@{ Target = $t; Fingerprint = $fp; StampPath = $stampPath })
+  }
+  Write-Host "win-shaders incremental build: $($dirty.Count) to build, $skipped cached, $($reused.Count) from the merged pull request's run (total $($targets.Count))"
+  if ($reused.Count -gt 0) { Write-Host "  from the pull request's run: $($reused -join ', ')" }
+  Write-Host "win-shaders fingerprints: $([Math]::Round($fpSw.Elapsed.TotalSeconds, 1))s"
+} else {
+  Write-Host "win-shaders binaries: exact cache hit, nothing to build"
+}
+
+$root = (Get-Location).Path
+$binDir = "$root\build_win_shaders\bin"
+New-Item -ItemType Directory -Force -Path "$root\build_win_shaders\gen_cso", "$root\build_win_shaders\empty_verify" | Out-Null
+
+# The tests' launcher and table, shared with the test step below (it dot-sources the same file).
+Set-Content -Encoding utf8 -Path build_win_shaders\tests.ps1 -Value @'
+function Start-TestProc($spec) {
+  $psi = [System.Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $spec.Exe
+  $psi.WorkingDirectory = $root
+  foreach ($a in $spec.Args) { [void]$psi.ArgumentList.Add($a) }
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  foreach ($k in $spec.Env.Keys) {
+    $v = $spec.Env[$k]
+    if ($null -eq $v) {
+      $psi.Environment.Remove($k) | Out-Null
+    } else {
+      $psi.Environment[$k] = $v
+    }
+  }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $p = [System.Diagnostics.Process]::new()
+  $p.StartInfo = $psi
+  [void]$p.Start()
+  return [PSCustomObject]@{
+    Kind = 'test'
+    Name = $spec.Name
+    Proc = $p
+    Sw = $sw
+    Started = $stepSw.Elapsed.TotalSeconds
+    Ended = 0.0
+    OutTask = $p.StandardOutput.ReadToEndAsync()
+    ErrTask = $p.StandardError.ReadToEndAsync()
+  }
+}
+
+# Ordered longest-first (LPT from CI measurements) so win_views_cookie_test (47s) runs alongside pass1_warp_smoke (62s).
+$specs = @(
+  @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Env = @{
+    MBUI_NO_WARM = '1'
+    INVAR_IGNORE_BAKED = '1'
+    MBUI_SHADERS = "$root\build_win_shaders\gen_cso"
+  }},
+  @{ Name = 'win_views_cookie_test'; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }},
+  @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1' }},
+  @{ Name = 'pass2_baked_default'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
+    MBUI_NO_WARM = '1'
+    INVAR_IGNORE_BAKED = $null
+    MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
+  }},
+  @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
+    MBUI_NO_WARM = '1'
+    INVAR_IGNORE_BAKED = $null
+    MBUI_ATLAS_SIZE = '1024'
+    MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
+  }},
+  @{ Name = 'win_text_test'; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_player_test'; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_image_test'; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_updater_test'; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_a11y_test'; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_files_test'; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_system_tip_test'; Exe = "$binDir\win_system_tip_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_stream_test'; Exe = "$binDir\win_stream_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_badge_sched_test'; Exe = "$binDir\win_badge_sched_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'raw_premul_test'; Exe = "$binDir\raw_premul_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'bands_test'; Exe = "$binDir\bands_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'hotkey_and_single_instance_test'; Exe = "$binDir\hotkey_and_single_instance_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'mic_dsp_test'; Exe = "$binDir\mic_dsp_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_mic_test'; Exe = "$binDir\win_mic_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'midi_buf_test'; Exe = "$binDir\midi_buf_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_midi_test'; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_ime_test'; Exe = "$binDir\win_ime_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_pointer_route_test'; Exe = "$binDir\win_pointer_route_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_keep_stage_test'; Exe = "$binDir\win_keep_stage_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_quit_test'; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_idle_test'; Exe = "$binDir\win_idle_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_put_away_test'; Exe = "$binDir\win_put_away_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'first_window_test'; Exe = "$binDir\first_window_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
+  @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
+)
+'@
+. .\build_win_shaders\tests.ps1
+
+# The builds share the runner with the two longest tests (pass1_warp_smoke and win_views_cookie_test, ~50 s
+# each) when their programs are cached: they start with the builds and nothing else starts here, so they run
+# side by side, as on a run with nothing to build, instead of one here and one in the test step. A long test
+# whose program is being rebuilt runs in the test step and no shorter test takes its place (a few seconds of
+# gain for a build slot). The step ends when all of them have; the cache is saved (next step) and the test
+# step runs the rest.
+function Start-BuildItem($entry) {
+  $t = $entry.Target
+  New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
+  $outLog = "build_win_shaders\logs\$($t.Name).out.log"
+  $errLog = "build_win_shaders\logs\$($t.Name).err.log"
+  $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $started = $stepSw.Elapsed.TotalSeconds
+  $p = Start-Process -FilePath $exe -ArgumentList $t.Args -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+  $null = $p.Handle # keep the handle so ExitCode and TotalProcessorTime stay readable after exit
+  return [PSCustomObject]@{ Kind = 'build'; Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw; Started = $started; Ended = 0.0 }
+}
+$dirtyOut = @{}
+$buildState = @{}
+foreach ($e in $dirty) {
+  $buildState[$e.Target.Name] = 'queued'
+  if ($null -ne $e.Target.Out) {
+    $dirtyOut[[System.IO.Path]::GetFullPath((Join-Path $root $e.Target.Out)).ToLowerInvariant()] = $e.Target.Name
+  }
+}
+$running = [System.Collections.Generic.List[object]]::new()
+$completed = [System.Collections.Generic.List[object]]::new()
+$done = [System.Collections.Generic.List[object]]::new()
+$nextIdx = 0
+$early = @()
+if ($dirty.Count -gt 0 -and -not $BuildOnly) {
+  # (specs are listed longest first)
+  $early = @($specs | Select-Object -First 2 | Where-Object {
+    -not $dirtyOut.ContainsKey([System.IO.Path]::GetFullPath($_.Exe).ToLowerInvariant())
+  })
+  foreach ($spec in $early) { $running.Add((Start-TestProc $spec)) }
+}
+# --- Runner load while the builds run (only when there is something to build) ---------------------------------
+# Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
+# Started before the builds, stopped after them; printed at the end of this step.
+$loadSampler = $null
+$loadFlag = Join-Path $env:RUNNER_TEMP 'win-shaders-sampling'
+if ($dirty.Count -gt 0) {
+  Set-Content -Path $loadFlag -Value '1'
+  # Diagnostics only: if the sampler cannot start or report, the step says so and goes on.
+  try {
+  $loadSampler = Start-ThreadJob -ArgumentList $loadFlag -ScriptBlock {
+    param($flag)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    # Real-time scanning reads every file a compiler opens, and its process (protected) shows no CPU time below.
+    try {
+      $mp = Get-MpComputerStatus -ErrorAction Stop
+      '  defender: real-time protection {0}, on-access {1}' -f $mp.RealTimeProtectionEnabled, $mp.OnAccessProtectionEnabled
+    } catch { '  defender: status not readable ({0})' -f $_.Exception.Message }
+    $prev = @{}
+    foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $prev["$($p.Id)"] = $p.CPU } }
+    while (Test-Path $flag) {
+      # (3 s between samples, but the step is not held up by more than half a second once the builds end)
+      for ($k = 0; $k -lt 6 -and (Test-Path $flag); $k++) { Start-Sleep -Milliseconds 500 }
+      if (-not (Test-Path $flag)) { break }
+      # Queue length, how busy the processors were, and the disk: busy time and queue (a compiler that waits
+      # with the processors idle is waiting on something else).
+      $q = 'n/a'; $cpuPct = 'n/a'; $diskBusy = 'n/a'; $diskQ = 'n/a'
+      try {
+        $c = (Get-Counter -ErrorAction Stop -Counter @('\System\Processor Queue Length',
+          '\Processor(_Total)\% Processor Time', '\PhysicalDisk(_Total)\% Idle Time',
+          '\PhysicalDisk(_Total)\Avg. Disk Queue Length')).CounterSamples
+        foreach ($x in $c) {
+          if ($x.Path -like '*\processor queue length') { $q = [int]$x.CookedValue }
+          elseif ($x.Path -like '*\% processor time') { $cpuPct = '{0:N0}%' -f $x.CookedValue }
+          elseif ($x.Path -like '*\% idle time') { $diskBusy = '{0:N0}%' -f (100 - [Math]::Min(100, $x.CookedValue)) }
+          elseif ($x.Path -like '*\avg. disk queue length') { $diskQ = '{0:N1}' -f $x.CookedValue }
+        }
+      } catch {}
+      $grew = @()
+      $cur = @{}
+      foreach ($p in Get-Process) {
+        if ($null -eq $p.CPU) { continue }
+        $id = "$($p.Id)"
+        $cur[$id] = $p.CPU
+        $before = if ($prev.ContainsKey($id)) { $prev[$id] } else { 0.0 }
+        $d = $p.CPU - $before
+        if ($d -gt 0.05) { $grew += [PSCustomObject]@{ Name = $p.ProcessName; D = $d } }
+      }
+      $prev = $cur
+      $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
+        ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
+      '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}  cpu grew: {5}' -f $sw.Elapsed.TotalSeconds,
+        $q, $cpuPct, $diskBusy, $diskQ, $top
+    }
+  }
+  } catch {
+    Write-Host "runner load sampling not started: $($_.Exception.Message)"
+    $loadSampler = $null
+  }
+}
+while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
+  # Tests still running count against the cores, so builds that compute do not crowd tests that have time
+  # limits; their slots go back to the builds as each ends (job 149401728568 built 13 programs two at a time
+  # for 79 s after its two tests beside them had ended at +10 s).
+  $maxBuilds = [Math]::Max(2, [Environment]::ProcessorCount - @($running | Where-Object { $_.Kind -eq 'test' }).Count)
+  while ($nextIdx -lt $dirty.Count -and @($running | Where-Object { $_.Kind -eq 'build' }).Count -lt $maxBuilds) {
+    $buildState[$dirty[$nextIdx].Target.Name] = 'running'
+    $running.Add((Start-BuildItem $dirty[$nextIdx]))
+    $nextIdx++
+  }
+  $exited = $false
+  for ($i = $running.Count - 1; $i -ge 0; $i--) {
+    $r = $running[$i]
+    if ($r.Proc.HasExited) {
+      $r.Sw.Stop()
+      $r.Ended = $stepSw.Elapsed.TotalSeconds
+      if ($r.Kind -eq 'build') {
+        $buildState[$r.Name] = if ($r.Proc.ExitCode -eq 0) { 'ok' } else { 'failed' }
+        $completed.Add($r)
+      } else {
+        $done.Add($r)
+      }
+      $running.RemoveAt($i)
+      $exited = $true
+    }
+  }
+  if (-not $exited -and $running.Count -gt 0) {
+    Start-Sleep -Milliseconds 25
+  }
+}
+
+if ($null -ne $loadSampler) {
+  Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
+  $cores = 'n/a'
+  try {
+    $cpus = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
+    $cores = '{0} physical, {1} logical' -f ($cpus | Measure-Object NumberOfCores -Sum).Sum, ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
+  } catch {}
+  Write-Host "=== runner load while building (every 3 s; the clock starts with the builds; cores: $cores) ==="
+  try {
+    Receive-Job -Job $loadSampler -Wait -AutoRemoveJob | ForEach-Object { Write-Host $_ }
+  } catch {
+    Write-Host "runner load sampling failed: $($_.Exception.Message)"
+  }
+}
+
+$buildFailed = $false
+foreach ($item in $completed) {
+  $rc = $item.Proc.ExitCode
+  $cpu = $(try { "$([int]$item.Proc.TotalProcessorTime.TotalMilliseconds)ms" } catch { 'n/a' })
+  # cpu is the compiler process's own (cl.exe compiles in-process; clang's -cc1 child is not counted).
+  Write-Host ("=== build {0} (exit {1}, {2}ms, cpu {3}, +{4:N1}s..+{5:N1}s) ===" -f $item.Name, $rc, $item.Sw.ElapsedMilliseconds, $cpu, $item.Started, $item.Ended)
+  if (Test-Path $item.Out) { Get-Content $item.Out }
+  if (Test-Path $item.Err) { Get-Content $item.Err }
+  if ($rc -ne 0) {
+    $buildFailed = $true
+  } elseif ($null -ne $item.Entry.Fingerprint) {
+    Set-Content -NoNewline -Encoding ascii -Path $item.Entry.StampPath -Value $item.Entry.Fingerprint
+  }
+}
+if ($env:BIN_CACHE_HIT -ne 'true' -and -not $buildFailed) {
+  "built=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+}
+# How many programs this run compiled, and how many it took from the merged pull request's run.
+"rebuilt=$($completed.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+"reused=$($reused.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+# The tests run here are reported here; the test step does not run them again and counts their failures.
+$earlyFailedNames = [System.Collections.Generic.List[string]]::new()
+foreach ($r in $done) {
+  $out = $r.OutTask.GetAwaiter().GetResult()
+  $err = $r.ErrTask.GetAwaiter().GetResult()
+  Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s, beside the builds) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
+  if ($out) { Write-Host $out.TrimEnd() }
+  if ($err) { Write-Host $err.TrimEnd() }
+  if ($r.Proc.ExitCode -ne 0) { $earlyFailedNames.Add($r.Name) }
+}
+$earlyFailed = $earlyFailedNames.Count
+Set-Content -Encoding utf8 -Path build_win_shaders\tests-run-early.txt -Value (@($done | ForEach-Object { $_.Name }) -join "`n")
+Set-Content -Encoding utf8 -Path build_win_shaders\tests-failed-early.txt -Value ($earlyFailedNames -join "`n")
+Write-Host "win-shaders: $($completed.Count) built, $($done.Count) tests run beside the builds ($earlyFailed failed), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+if ($buildFailed) {
+  foreach ($spec in $specs) {
+    $exeKey = [System.IO.Path]::GetFullPath($spec.Exe).ToLowerInvariant()
+    if ($dirtyOut.ContainsKey($exeKey) -and $buildState[$dirtyOut[$exeKey]] -eq 'failed') {
+      Write-Host "=== $($spec.Name) (not run: the build of its program failed) ==="
+    }
+  }
+  exit 1
+}
