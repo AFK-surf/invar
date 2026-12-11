@@ -576,11 +576,11 @@ fn rows_steady_fault(seen : Array[(Double, Double, Double)], period : Double, se
 /// The rule held on the frame just drawn: a jolt not found before by this Tester, past its file's bar, fails the test
 /// at once, with what and where.
 fn Tester::hold_rows_steady(self : Tester) -> Unit {
-  let c = g()
-  let faults = c.rows_steady_faults(self.fake.time, self.motion_period())
   if !rows_steady.held {
     return
   }
+  let c = g()
+  let faults = c.rows_steady_faults(self.fake.time, self.motion_period())
   for f in faults {
     // (each row's once)
     let row = match utf16::find(f, " went") {
