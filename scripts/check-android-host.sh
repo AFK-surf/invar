@@ -260,6 +260,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_a11y_tree
     mb_host_app_scheme
     mb_host_display_hz
+    mb_host_thread_rusage
     mb_host_present_sample
     mb_host_recent
     mb_host_web_auth

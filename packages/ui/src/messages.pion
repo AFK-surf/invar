@@ -1653,7 +1653,13 @@ fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool
       // of it is written, never what reads it run between two of its writes)
       signals::start_batch()
       f(json, bytes)
+      // (what the handler's writes set going, the effects run as the batch ends: after the app's own receive has
+      // returned, so none of its notes counts it; told apart as "msgs effects", only while the journal listens)
+      let effects_began = hostapi::work_began()
       signals::end_batch()
+      if effects_began >= 0.0 {
+        hostapi::work_took("msgs effects", hostapi::work_began() - effects_began)
+      }
     }
     Option::None => h_log("MSG on \{channel}: no handler for it (@ui.on_message): left")
   }

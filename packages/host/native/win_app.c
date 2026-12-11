@@ -3593,6 +3593,12 @@ double mb_host_thread_cpu_ms(void) {
   return (double)(k.QuadPart + u.QuadPart) / 10000.0;
 }
 
+// The calling thread's context switches and major page faults (@hostapi.thread_rusage): not said here (0).
+int mb_host_thread_rusage(double *out) {
+  (void)out;
+  return 0;
+}
+
 // The display's refresh rate in Hz (@hostapi.display_hz; 0: unknown).
 double mb_host_display_hz(void) {
   double period = display_period();

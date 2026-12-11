@@ -321,6 +321,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // out, and what came from outside handed on as the frame begins, frame_drawn's start)
   let tw = work_now()
   let cw = work_thread_cpu()
+  // (the thread's context switches and major faults as the frame begins and as its own work ends, where the host says
+  // them: the worst frame's, journal.pion)
+  let rw = hostapi::thread_rusage(frame_rusage_began)
   probe_arrive_msgs_ms.v = 0.0
   frame_budget_begin(tw)
   view_frame(w, h, scale, t)
@@ -402,6 +405,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   let t3 = work_now()
   let c3 = work_thread_cpu()
+  let r3 = rw && hostapi::thread_rusage(frame_rusage_ended)
   let frame_notes = journal_take_notes()
   // Read tree clock/cycle state once so `h_present` (`Damage::pair_step_from` gating) and `view_frame_end` share it
   // without walking `cycle_readers` twice per frame.
@@ -446,7 +450,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // counts it: perf.pion)
   perf_tree_framed(t0 - tw)
   // (the frame into the window thread's journal, the interval it closes looked over: journal.pion)
-  journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes))
+  journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3)
   slow_probe(c, t, t3 - t0, t4 - t3, tree=dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v))
   perf_log(c, t, dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v), t3 - tw, t4 - t3)
   // (what the stacks the window's tree holds say of the frame, as it ends: built whole, painted alone or of its looks
