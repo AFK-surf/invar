@@ -213,6 +213,21 @@ static CFTimeInterval test_media_held = -1;
 }
 @end
 
+@interface MockReentryView : MBView
+@property(nonatomic) int requestFrameCalls;
+@property(nonatomic) int drawFrameCalls;
+@end
+@implementation MockReentryView
+- (void)requestFrame {
+  self.requestFrameCalls++;
+  [super requestFrame];
+}
+- (void)drawFrame {
+  self.drawFrameCalls++;
+  [super drawFrame];
+}
+@end
+
 // Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
   int32_t n = size > 0 ? size : 0;
@@ -302,8 +317,10 @@ int mb_render_adaptive_step(int wid) {
   render_adaptive_step_calls++;
   return render_adaptive_settling_result;
 }
+static int render_frame_motion_calls;
 void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
   (void)wid, (void)period_s, (void)top_hz, (void)follows, (void)paced, (void)fallback;
+  render_frame_motion_calls++;
 }
 void mb_render_said_windows(int windows, int screens) { (void)windows, (void)screens; }
 int mb_render_snapshot(const char *path) {
@@ -4063,6 +4080,439 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   CHECK(wait_until(^BOOL { return !NSApp.isActive; }, MB_TEST_WAIT_MOST, "the app inactive as it was found", nil));
 }
 
+// Re-entrant window close during multi-window win_slots enumeration (wedged >0.25s display-link watchdog):
+// Closing a secondary window inside a synchronous drawFrame callback must not throw NSGenericException
+// ("was mutated while being enumerated") and must not dispatch requestFrame/drawFrame to the closed slot.
+static BOOL g_reentry_did_close;
+static int g_reentry_wid1;
+static int g_reentry_wid2;
+static int g_reentry_closed_wid;
+static int g_reentry_main_draws;
+static int g_reentry_closed_req_at_close;
+static int g_reentry_closed_draw_at_close;
+static MockReentryView *g_reentry_v1;
+static MockReentryView *g_reentry_v2;
+
+static void reentry_win_closed(int wid) {
+  const char *prev = getenv("MBUI_WINDOW");
+  char *saved = prev ? strdup(prev) : NULL;
+  setenv("MBUI_WINDOW", "1", 1);
+  win_closed(wid);
+  if (saved) {
+    setenv("MBUI_WINDOW", saved, 1);
+    free(saved);
+  } else {
+    unsetenv("MBUI_WINDOW");
+  }
+}
+
+static void reentry_close_panel_frame(double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  if (win_active == 0) g_reentry_main_draws++;
+  if (!g_reentry_did_close) {
+    g_reentry_did_close = YES;
+    // Close a panel that has not been drawn yet regardless of NSDictionary hash order.
+    int victim = (win_active == g_reentry_wid1) ? g_reentry_wid2 : g_reentry_wid1;
+    g_reentry_closed_wid = victim;
+    MockReentryView *vv = (victim == g_reentry_wid1) ? g_reentry_v1 : g_reentry_v2;
+    g_reentry_closed_req_at_close = vv.requestFrameCalls;
+    g_reentry_closed_draw_at_close = vv.drawFrameCalls;
+    reentry_win_closed(victim);
+    // Advance held media clock past 0.25s so if window 0 has not drawn yet, its subsequent
+    // requestFrame after rebind_all_links() also enters synchronous drawFrame cleanly.
+    if (test_media_held >= 0) test_media_held += 0.5;
+  }
+}
+
+static MBWinSlot *make_reentry_slot(int wid, NSRect r, MockReentryView **out_view) {
+  MockStateWindow *mw = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  mw.mockVisible = YES;
+  mw.mockMini = NO;
+  mw.mockCovered = NO;
+  mw.mockKey = NO;
+  MockReentryView *rv = [[MockReentryView alloc] initWithFrame:r];
+  rv.wid = wid;
+  mw.contentView = rv;
+  MBWinSlot *slot = [MBWinSlot new];
+  slot.wid = wid;
+  slot.win = mw;
+  slot.view = rv;
+  slot.a11yNodes = [NSMutableDictionary new];
+  slot.a11yElements = [NSMutableDictionary new];
+  if (out_view) *out_view = rv;
+  return slot;
+}
+
+static int g_reentry_space_down_wid;
+static int g_reentry_space_up_wid;
+static int g_reentry_space_keyup_wid;
+static NSRect g_reentry_slot_rect;
+
+static void reentry_space_key_cb(int32_t code, int32_t mods) {
+  (void)mods;
+  if (code == 1032) g_reentry_space_down_wid = win_active;
+}
+
+static void reentry_space_outside_cb(int32_t kind, int32_t id, int32_t state) {
+  if (kind == MB_OUTSIDE_SPACE && state == 0) {
+    g_reentry_space_up_wid = win_active;
+    reentry_win_closed(g_reentry_space_up_wid);
+    win_slots[@(g_reentry_space_up_wid)] = make_reentry_slot(g_reentry_space_up_wid, g_reentry_slot_rect, NULL);
+  }
+  if (kind == MB_OUTSIDE_KEY_UP && id == 1032) {
+    g_reentry_space_keyup_wid = win_active;
+  }
+}
+
+static int g_reentry_sibling_trigger_wid;
+static int g_reentry_sibling_victim_wid;
+static BOOL g_reentry_sibling_replace_victim;
+
+static void reentry_sibling_close_frame(double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  if (win_active == g_reentry_sibling_trigger_wid && g_reentry_sibling_victim_wid >= 0) {
+    int victim = g_reentry_sibling_victim_wid;
+    g_reentry_sibling_victim_wid = -1;
+    reentry_win_closed(victim);
+    if (g_reentry_sibling_replace_victim) {
+      win_slots[@(victim)] = make_reentry_slot(victim, g_reentry_slot_rect, NULL);
+    }
+  }
+}
+
+static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+  g_reentry_slot_rect = r;
+  NSWindow *saved_w0 = s0.win;
+  MBView *saved_v0 = s0.view;
+  MBView *saved_the_view = the_view;
+  int saved_win_active = win_active;
+  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  CFTimeInterval saved_media_held = test_media_held;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  BOOL saved_window_seen = window_seen;
+  BOOL saved_settle = settle;
+  int saved_fake_active = fake_app_active;
+
+  asleep_at = 0;
+  screens_asleep = 0;
+  window_seen = YES;
+  settle = NO;
+  fake_app_active = 1;
+
+  MockStateWindow *m0 = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  m0.mockVisible = YES;
+  m0.mockMini = NO;
+  m0.mockCovered = NO;
+  m0.mockKey = YES;
+  MockReentryView *rv0 = [[MockReentryView alloc] initWithFrame:r];
+  rv0.wid = 0;
+  m0.contentView = rv0;
+  s0.win = m0;
+  s0.view = rv0;
+  the_view = rv0;
+  win_active = 0;
+  mb_cb.frame = reentry_close_panel_frame;
+
+  // Case 1: wake_after_due -> wake_view_link (>0.25s) -> requestFrame -> drawFrame closes a panel.
+  {
+    MockReentryView *rv1 = nil;
+    MockReentryView *rv2 = nil;
+    win_slots[@61] = make_reentry_slot(61, r, &rv1);
+    win_slots[@62] = make_reentry_slot(62, r, &rv2);
+
+    test_media_held = 100.0;
+    rebind_all_links();
+    rv0.linkAskedAt = test_media_held - 0.5;
+    rv1.linkAskedAt = test_media_held - 0.5;
+    rv2.linkAskedAt = test_media_held - 0.5;
+    rv0.requestFrameCalls = rv0.drawFrameCalls = 0;
+    rv1.requestFrameCalls = rv1.drawFrameCalls = 0;
+    rv2.requestFrameCalls = rv2.drawFrameCalls = 0;
+
+    g_reentry_did_close = NO;
+    g_reentry_wid1 = 61;
+    g_reentry_wid2 = 62;
+    g_reentry_closed_wid = -1;
+    g_reentry_main_draws = 0;
+    g_reentry_closed_req_at_close = 0;
+    g_reentry_closed_draw_at_close = 0;
+    g_reentry_v1 = rv1;
+    g_reentry_v2 = rv2;
+
+    double due = 54321.0;
+    wake_for = due;
+    wake_armed_for = due;
+
+    NSException *caught = nil;
+    @try {
+      wake_after_due(due);
+    } @catch (NSException *ex) {
+      caught = ex;
+    }
+    if (caught) {
+      fprintf(stderr, "FAIL wake_after_due re-entrant close threw %s: %s\n",
+              caught.name.UTF8String, caught.reason.UTF8String);
+    }
+    CHECK(caught == nil);
+    CHECK(g_reentry_did_close == YES);
+    CHECK(g_reentry_closed_wid == 61 || g_reentry_closed_wid == 62);
+    CHECK(win_slots[@(g_reentry_closed_wid)] == nil);
+    MockReentryView *closed_v = (g_reentry_closed_wid == 61) ? rv1 : rv2;
+    CHECK(closed_v.requestFrameCalls == g_reentry_closed_req_at_close);
+    CHECK(closed_v.drawFrameCalls == g_reentry_closed_draw_at_close);
+    CHECK(g_reentry_main_draws >= 1);
+
+    // Clean up any surviving panel from Case 1.
+    if (win_slots[@61]) reentry_win_closed(61);
+    if (win_slots[@62]) reentry_win_closed(62);
+    g_reentry_v1 = nil;
+    g_reentry_v2 = nil;
+  }
+
+  // Case 2: mb_host_request_frame() -> requestFrame (>0.25s) -> drawFrame closes a panel.
+  {
+    MockReentryView *rv1 = nil;
+    MockReentryView *rv2 = nil;
+    win_slots[@63] = make_reentry_slot(63, r, &rv1);
+    win_slots[@64] = make_reentry_slot(64, r, &rv2);
+
+    test_media_held = 200.0;
+    rebind_all_links();
+    rv0.linkAskedAt = test_media_held - 0.5;
+    rv1.linkAskedAt = test_media_held - 0.5;
+    rv2.linkAskedAt = test_media_held - 0.5;
+    rv0.requestFrameCalls = rv0.drawFrameCalls = 0;
+    rv1.requestFrameCalls = rv1.drawFrameCalls = 0;
+    rv2.requestFrameCalls = rv2.drawFrameCalls = 0;
+
+    g_reentry_did_close = NO;
+    g_reentry_wid1 = 63;
+    g_reentry_wid2 = 64;
+    g_reentry_closed_wid = -1;
+    g_reentry_main_draws = 0;
+    g_reentry_closed_req_at_close = 0;
+    g_reentry_closed_draw_at_close = 0;
+    g_reentry_v1 = rv1;
+    g_reentry_v2 = rv2;
+
+    NSException *caught = nil;
+    @try {
+      mb_host_request_frame();
+    } @catch (NSException *ex) {
+      caught = ex;
+    }
+    if (caught) {
+      fprintf(stderr, "FAIL mb_host_request_frame re-entrant close threw %s: %s\n",
+              caught.name.UTF8String, caught.reason.UTF8String);
+    }
+    CHECK(caught == nil);
+    CHECK(g_reentry_did_close == YES);
+    CHECK(g_reentry_closed_wid == 63 || g_reentry_closed_wid == 64);
+    CHECK(win_slots[@(g_reentry_closed_wid)] == nil);
+    MockReentryView *closed_v = (g_reentry_closed_wid == 63) ? rv1 : rv2;
+    CHECK(closed_v.requestFrameCalls == g_reentry_closed_req_at_close);
+    CHECK(closed_v.drawFrameCalls == g_reentry_closed_draw_at_close);
+    CHECK(g_reentry_main_draws >= 1);
+
+    if (win_slots[@63]) reentry_win_closed(63);
+    if (win_slots[@64]) reentry_win_closed(64);
+    g_reentry_v1 = nil;
+    g_reentry_v2 = nil;
+  }
+
+  // Case 3: finish_buttons_move() -> buttons_tile() -> NSViewFrameDidChangeNotification closes another slot.
+  {
+    int wid = mb_host_windows(1, 0, mb_string_from_ns(@"{\"inset\":true,\"visible\":false,\"w\":360,\"h\":300}"));
+    MBWinSlot *s = win_slots[@(wid)];
+    CHECK(s && s.inset && wid > 0);
+    int victim = (wid == 65) ? 66 : 65;
+    win_slots[@(victim)] = make_reentry_slot(victim, r, NULL);
+    NSButton *btn = [s.win standardWindowButton:NSWindowCloseButton];
+    BOOL saved_posts = btn.postsFrameChangedNotifications;
+    btn.postsFrameChangedNotifications = YES;
+    __block int notices = 0;
+    id obs = [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification
+                                                             object:btn
+                                                              queue:nil
+                                                         usingBlock:^(NSNotification *n) {
+                                                           (void)n;
+                                                           if (notices++ == 0) reentry_win_closed(victim);
+                                                         }];
+    s.buttonsTo = 32.0;
+    s.buttonsLink = [[MBFallbackDisplayLink alloc] initWithView:s.view target:s.view selector:@selector(tick:)];
+    NSException *caught = nil;
+    @try {
+      rebind_all_links();
+    } @catch (NSException *ex) {
+      caught = ex;
+    }
+    [NSNotificationCenter.defaultCenter removeObserver:obs];
+    btn.postsFrameChangedNotifications = saved_posts;
+    if (caught) {
+      fprintf(stderr, "FAIL finish_buttons_move re-entrant close threw %s: %s\n",
+              caught.name.UTF8String, caught.reason.UTF8String);
+    }
+    CHECK(caught == nil);
+    CHECK(notices > 0 && win_slots[@(victim)] == nil);
+    CHECK(s.buttonsLink == nil);
+    if (win_slots[@(victim)]) reentry_win_closed(victim);
+    if (win_slots[@(wid)]) reentry_win_closed(wid);
+  }
+
+  // Case 4: Space keyUp dual callback (MB_OUTSIDE_SPACE closes and reuses slot) must not dispatch KEY_UP to wid 0.
+  {
+    void (*saved_mb_key)(int32_t, int32_t) = mb_cb.key;
+    void (*saved_app_key)(int32_t, int32_t) = app_cb.key;
+    mb_outside_fn saved_outside = outside_cb;
+    mb_cb.key = win_key;
+    app_cb.key = reentry_space_key_cb;
+    outside_cb = reentry_space_outside_cb;
+    g_reentry_space_down_wid = -1;
+    g_reentry_space_up_wid = -1;
+    g_reentry_space_keyup_wid = -1;
+
+    MockReentryView *origin = nil;
+    MBWinSlot *slot = make_reentry_slot(67, r, &origin);
+    win_slots[@67] = slot;
+    [origin keyDown:late_key_event(NSEventTypeKeyDown, slot.win, @" ", 49, 0, 40.0)];
+    CHECK(g_reentry_space_down_wid == 67 && slot.spaceHeld == YES);
+    [origin keyUp:late_key_event(NSEventTypeKeyUp, slot.win, @" ", 49, 0, 40.1)];
+    CHECK(g_reentry_space_up_wid == 67 && win_slots[@67] != slot);
+    CHECK(g_reentry_space_keyup_wid == -1);
+
+    if (win_slots[@67]) reentry_win_closed(67);
+    outside_cb = saved_outside;
+    mb_cb.key = saved_mb_key;
+    app_cb.key = saved_app_key;
+  }
+
+  // Case 5: accessibilityChildren() broadcast closes originating view; must return @[] instead of sibling's nodes.
+  {
+    BOOL saved_a11y_asked = a11y_asked;
+    NSMutableDictionary *saved_a11y_nodes = s0.a11yNodes;
+    NSMutableDictionary *saved_a11y_elems = s0.a11yElements;
+    s0.a11yNodes = [NSMutableDictionary new];
+    s0.a11yElements = [NSMutableDictionary new];
+    win_use(0);
+    NSString *mainWire =
+        @"T\x1f" "1\x1f" "0\n"
+        @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+        @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "10\x1f" "10\x1f" "100\x1f" "32\x1f" "MainWinBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "101\x1f" "";
+    mb_host_a11y_tree(mb_string_from_ns(mainWire));
+
+    MockReentryView *origin = nil;
+    MockReentryView *trigger = nil;
+    MBWinSlot *old = make_reentry_slot(68, r, &origin);
+    win_slots[@68] = old;
+    win_slots[@69] = make_reentry_slot(69, r, &trigger);
+    test_media_held = 300.0;
+    rebind_all_links();
+    trigger.linkAskedAt = test_media_held - 0.5;
+    win_use(69);
+    mb_host_a11y_tree(mb_string_from_ns([mainWire stringByReplacingOccurrencesOfString:@"MainWinBtn"
+                                                                            withString:@"SiblingBtn"]));
+    win_use(0);
+    g_reentry_sibling_trigger_wid = 69;
+    g_reentry_sibling_victim_wid = 68;
+    g_reentry_sibling_replace_victim = NO;
+    mb_cb.frame = reentry_sibling_close_frame;
+    a11y_asked = NO;
+
+    NSArray *kids = [origin accessibilityChildren];
+    CHECK(win_slots[@68] != old && win_slots[@68] == nil);
+    CHECK(kids.count == 0);
+
+    if (win_slots[@68]) reentry_win_closed(68);
+    if (win_slots[@69]) reentry_win_closed(69);
+    mb_cb.frame = reentry_close_panel_frame;
+    s0.a11yNodes = saved_a11y_nodes;
+    s0.a11yElements = saved_a11y_elems;
+    win_use(0);
+    a11y_asked = saved_a11y_asked;
+  }
+
+  // Case 6: tick: wake broadcast closes and reuses ticking view's wid; old tick must not render or bump frames_drawn.
+  {
+    MockReentryView *origin = nil;
+    MockReentryView *trigger = nil;
+    MBWinSlot *old = make_reentry_slot(70, r, &origin);
+    win_slots[@70] = old;
+    win_slots[@71] = make_reentry_slot(71, r, &trigger);
+    test_media_held = 400.0;
+    rebind_all_links();
+    trigger.linkAskedAt = test_media_held - 0.5;
+    g_reentry_sibling_trigger_wid = 71;
+    g_reentry_sibling_victim_wid = 70;
+    g_reentry_sibling_replace_victim = YES;
+    mb_cb.frame = reentry_sibling_close_frame;
+    origin.wantFrame = NO;
+    origin.drawnWithWindowAt = 0;
+    MBFallbackDisplayLink *link = [[MBFallbackDisplayLink alloc] initWithView:origin
+                                                                       target:origin
+                                                                     selector:@selector(tick:)];
+    origin.link = link;
+    wake_for = 0;
+    int motion_before = render_frame_motion_calls;
+    int frames_before = frames_drawn;
+
+    [origin tick:link];
+    CHECK(win_slots[@70] != old);
+    CHECK(render_frame_motion_calls == motion_before && frames_drawn == frames_before);
+    CHECK(link.paused == YES && origin.linkAskedAt == 0 && origin.lastTick == -1.0);
+
+    [link invalidate];
+    origin.link = nil;
+    wake_met();
+    if (win_slots[@70]) reentry_win_closed(70);
+    if (win_slots[@71]) reentry_win_closed(71);
+    mb_cb.frame = reentry_close_panel_frame;
+  }
+
+  // Case 7: reentry_win_closed preserves pre-existing MBUI_WINDOW (both set and unset).
+  {
+    const char *orig_env = getenv("MBUI_WINDOW");
+    char *saved_env = orig_env ? strdup(orig_env) : NULL;
+
+    setenv("MBUI_WINDOW", "reentry-sentinel", 1);
+    win_slots[@72] = make_reentry_slot(72, r, NULL);
+    reentry_win_closed(72);
+    const char *after_set = getenv("MBUI_WINDOW");
+    CHECK(after_set && strcmp(after_set, "reentry-sentinel") == 0);
+
+    unsetenv("MBUI_WINDOW");
+    win_slots[@73] = make_reentry_slot(73, r, NULL);
+    reentry_win_closed(73);
+    CHECK(getenv("MBUI_WINDOW") == NULL);
+
+    if (saved_env) {
+      setenv("MBUI_WINDOW", saved_env, 1);
+      free(saved_env);
+    } else {
+      unsetenv("MBUI_WINDOW");
+    }
+  }
+
+  [rv0.link invalidate];
+  rv0.link = nil;
+  wake_met();
+  s0.win = saved_w0;
+  s0.view = saved_v0;
+  the_view = saved_the_view;
+  win_active = saved_win_active;
+  mb_cb.frame = saved_frame;
+  test_media_held = saved_media_held;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  window_seen = saved_window_seen;
+  settle = saved_settle;
+  fake_app_active = saved_fake_active;
+  (void)v0;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -4954,6 +5404,7 @@ int main(int argc, char **argv) {
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);
+      test_mac_reentrant_win_slots_close(v0, s0);
     }
   }
   crash_stage = 7;
