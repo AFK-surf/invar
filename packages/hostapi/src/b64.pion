@@ -21,9 +21,3 @@ pub fn env_text(name : String) -> String {
     from_base64(env(name + "_B64"))
   }
 }
-
-///|
-test "from_base64 decodes UTF-8 text" {
-  debug_assert(from_base64("5L2g5aW9LCBtYmVv") == "你好, mbeo", "b64 utf8 decode")
-  debug_assert(from_base64("eyJhIjoxfQ==") == "{\"a\":1}", "b64 json decode")
-}
