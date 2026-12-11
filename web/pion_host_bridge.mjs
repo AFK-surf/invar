@@ -104,6 +104,20 @@ export function a11yRoleSpec(role) {
 
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
+  // A media query's `matches` as the host keeps its MediaQueryList (host.js H.mediaMatches: made once, read live);
+  // without the host, a list made once here and kept. False where media queries cannot be asked.
+  const bridgeMediaLists = new Map();
+  const mediaMatches = (q) => {
+    const H = host();
+    if (H && H.mediaMatches) return H.mediaMatches(q);
+    if (typeof matchMedia !== "function") return false;
+    let mq = bridgeMediaLists.get(q);
+    if (!mq) {
+      mq = matchMedia(q);
+      bridgeMediaLists.set(q, mq);
+    }
+    return !!mq.matches;
+  };
   let secretCopied = null;
   let secretSeq = 0;
   let secretClearPending = false;
@@ -2769,10 +2783,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       return rt.mkCStr(val);
     },
     mb_web_system_dark() {
-      return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? 1 : 0;
+      return mediaMatches("(prefers-color-scheme: dark)") ? 1 : 0;
     },
     mb_web_reduce_motion() {
-      return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0;
+      return mediaMatches("(prefers-reduced-motion: reduce)") ? 1 : 0;
     },
     mb_web_reduce_transparency() {
       const H = host();
@@ -2781,7 +2795,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_increase_contrast() {
       const H = host();
       if (H && H.increaseContrast) return H.increaseContrast() ? 1 : 0;
-      return typeof matchMedia === "function" && matchMedia("(prefers-contrast: more)").matches ? 1 : 0;
+      return mediaMatches("(prefers-contrast: more)") ? 1 : 0;
     },
     mb_web_keys_platform() {
       if (typeof navigator === "undefined") return -1;
@@ -2790,23 +2804,23 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_native_pointing() {
       if (typeof matchMedia !== "function") return 0;
-      return matchMedia("(pointer: coarse)").matches ? 1 : matchMedia("(pointer: fine)").matches ? 2 : 0;
+      return mediaMatches("(pointer: coarse)") ? 1 : mediaMatches("(pointer: fine)") ? 2 : 0;
     },
     // What pointing devices the machine has (@hostapi.pointer_kinds): the browser's `any-pointer` as a set, 1 none, 2
     // coarse, 4 fine; -1 where media queries cannot be asked.
     mb_web_pointer_kinds() {
       if (typeof matchMedia !== "function") return -1;
-      const kinds = (matchMedia("(any-pointer: coarse)").matches ? 2 : 0) | (matchMedia("(any-pointer: fine)").matches ? 4 : 0);
+      const kinds = (mediaMatches("(any-pointer: coarse)") ? 2 : 0) | (mediaMatches("(any-pointer: fine)") ? 4 : 0);
       // (the primary's, a browser's `pointer`, in the bits above: 1 << 8 none, 2 << 8 coarse, 4 << 8 fine)
-      const primary = matchMedia("(pointer: fine)").matches ? 4 : matchMedia("(pointer: coarse)").matches ? 2 : 1;
+      const primary = mediaMatches("(pointer: fine)") ? 4 : mediaMatches("(pointer: coarse)") ? 2 : 1;
       return (kinds || 1) | (primary << 8);
     },
     // Whether they can hover (@hostapi.hover_kinds): the browser's `any-hover` as a set, 1 none, 2 hover.
     mb_web_hover_kinds() {
       if (typeof matchMedia !== "function") return -1;
-      const any = (matchMedia("(any-hover: none)").matches ? 1 : 0) | (matchMedia("(any-hover: hover)").matches ? 2 : 0) || 1;
+      const any = (mediaMatches("(any-hover: none)") ? 1 : 0) | (mediaMatches("(any-hover: hover)") ? 2 : 0) || 1;
       // (the primary's, a browser's `hover`, in the bits above: 1 << 8 none, 2 << 8 hover)
-      return any | ((matchMedia("(hover: hover)").matches ? 2 : 1) << 8);
+      return any | ((mediaMatches("(hover: hover)") ? 2 : 1) << 8);
     },
     mb_web_frame_awaiting(n, whatPtr, whatLen) {
       const H = host();
