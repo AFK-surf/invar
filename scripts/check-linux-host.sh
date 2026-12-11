@@ -81,6 +81,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_pick_test" ] \
   && [ -x "$OUT_DIR/linux_frame_sni_test" ] \
   && [ -x "$OUT_DIR/linux_away_test" ] \
+  && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
@@ -485,6 +486,22 @@ PID_GROUPS=$!
     run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_away_test"
   else
     run_t "$OUT_DIR/linux_away_test"
+  fi
+  echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      packages/host/tests/linux_glyph_heal_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -Wl,--wrap=mb_atlas_put -Wl,--wrap=mb_host_request_frame \
+      -o "$OUT_DIR/linux_glyph_heal_test" \
+      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  if [ -n "${DISPLAY:-}" ]; then
+    run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_glyph_heal_test"
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_glyph_heal_test"
+  else
+    run_t "$OUT_DIR/linux_glyph_heal_test"
   fi
   echo "==> Linux GTK4/Wayland zwlr_layer_shell_v1 overlay positioning (linux_wayland_layer.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then
