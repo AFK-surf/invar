@@ -2348,26 +2348,25 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final ImeSession.InputQueue.Sink inputSink = new ImeSession.InputQueue.Sink() {
             @Override
             public void sendState(String t, int a, int b, int cs, int ce) {
-                sendStateWithOp(t, a, b, cs, ce, false, 0, 0, "");
+                sendStateWithOps(t, a, b, cs, ce, null);
             }
 
             @Override
-            public void sendStateWithOp(String t, int a, int b, int cs, int ce,
-                                        boolean hasOp, int opStart, int opEnd, String opText) {
+            public void sendStateWithOps(String t, int a, int b, int cs, int ce, ImeSession.EditOp[] ops) {
                 final int epoch = MBInput.this.sessionEpoch;
                 final int vgen = MBInput.this.viewGen;
                 Host.imeSession.recordLocalEdit(epoch, t, a, b);
                 final int seq = ++Host.imeSent;
                 final int fa = a, fb = b, fcs = cs, fce = ce;
-                final boolean fHasOp = hasOp;
-                final int fOpStart = opStart, fOpEnd = opEnd;
-                final String fOpText = opText == null ? "" : opText;
+                final ImeSession.EditOp[] fOps = ops;
                 if (Host.imeLog()) Host.log("ime: edited " + a + "," + b + " composing " + cs + "," + ce + " (" + t.length() + ")");
                 view.toApp(() -> {
                     Host.imeTaken = seq;
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                    if (fHasOp) {
-                        Native.text(14, fOpText, fOpStart, fOpEnd);
+                    if (fOps != null) {
+                        for (int i = 0; i < fOps.length; i++) {
+                            Native.text(14, fOps[i].replacement, fOps[i].start, fOps[i].end);
+                        }
                     }
                     Native.text(6, "", fcs, fce);
                     Native.text(5, t, fa, fb);
@@ -2405,12 +2404,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
             if (cs > ce) { int x = cs; cs = ce; ce = x; }
-            boolean changed = !(t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe);
-            boolean hasOp = editTracker.hasSingleOp();
-            int opStart = editTracker.start;
-            int opEnd = editTracker.end;
-            String opText = editTracker.replacement;
+            ImeSession.EditOp[] ops = editTracker.snapshot();
             editTracker.reset();
+            boolean changed = (ops != null && ops.length > 0)
+                    || !(t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe);
             if (changed) {
                 saidText = t;
                 saidA = a;
@@ -2418,7 +2415,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 saidCs = cs;
                 saidCe = ce;
             }
-            inputQueue.flush(changed, t, a, b, cs, ce, hasOp, opStart, opEnd, opText, inputSink);
+            inputQueue.flush(changed, t, a, b, cs, ce, ops, inputSink);
         }
 
         InputMethodManager imm() {

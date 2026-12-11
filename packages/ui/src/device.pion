@@ -586,6 +586,21 @@ pub fn Tester::ime_state_op(self : Tester, s : String, a : Int, b : Int, op_a : 
 }
 
 ///|
+/// Same as `Tester::ime_state`, preceded by multiple explicit host edit operations (`text_edit_op`) emitted
+/// in batch order, as Android's `MBInput` sends for disjoint multi-hunk batch edits.
+pub fn Tester::ime_state_ops(self : Tester, s : String, a : Int, b : Int, ops : Array[(Int, Int, String)], ca? : Int, cb? : Int) -> Unit {
+  let ca = ca.unwrap_or(-1)
+  let cb = cb.unwrap_or(-1)
+
+  for op in ops {
+    on_text(text_edit_op, op.2, op.0, op.1)
+  }
+  on_text(text_composing, "", ca, cb)
+  on_text(text_state, s, a, b)
+  self.draw()
+}
+
+///|
 /// The soft keyboard put away by the person (its own key, Back); the frames it causes drawn.
 pub fn Tester::keyboard_gone(self : Tester) -> Unit {
   on_text(text_keyboard_gone, "", 0, 0)

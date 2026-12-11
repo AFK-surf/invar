@@ -1611,7 +1611,7 @@ fn pointed_edits(f : () -> Unit) -> Unit {
   f()
   for e in had {
     let (st, words, anchor, caret, before_spans) = e
-    if st.text == words {
+    if st.text == words && spans_eq(st.spans, before_spans) {
       st.typed_told(words, anchor, caret, before_spans, [], FieldEditBy::Pointed)
     }
   }
