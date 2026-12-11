@@ -206,9 +206,33 @@ static void faces_changed(void) {
   face_changed(0);
 }
 
+void mb_host_request_frame(void);
+// A glyph its queue had no memory for (mb_host_glyph_put): what the app placed there holds nothing. The generation
+// moves on, so every glyph is drawn and put again, this one with them, and a frame is asked for to do it, so words
+// that stand still are drawn whole again too. Asked once however many are refused in a frame, and not again while no
+// frame has gone by with none refused: where the frame drawn to put them back is refused too, it asks nothing more
+// (as words the atlas has no room for: text.pion's none_short), their glyphs put back by the next frame something
+// else asks for.
+static int refused_in_frame;  // glyphs refused in the frame being drawn
+static int refused_asked;     // a frame asked for them, and none drawn since with nothing refused
+static void put_refused(void) {
+  generation++;
+  refused_in_frame++;
+  if (refused_asked) return;
+  refused_asked = 1;
+  mb_host_request_frame();
+}
+// A frame of a window begins (mb_text_set_scale, as the host draws each): one before it with none refused ends what
+// was asked for them.
+static void frame_begins(void) {
+  if (!refused_in_frame) refused_asked = 0;
+  refused_in_frame = 0;
+}
+
 // Drawn at this many pixels a point (the screen the window is on): a change draws every glyph again, as a face's does
 // (MoonBit places a glyph by its pixels at the scale it was drawn at).
 void mb_text_set_scale(double scale) {
+  frame_begins();
   if (scale == text_scale) return;
   text_scale = scale;
   ahead_forget();
@@ -1857,7 +1881,7 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   if (key != held_key || !held.px || colour != held.color) return;
   // (no memory to queue it: what the app placed there holds nothing; the generation moved on, so every glyph is
   // drawn and put again as the next frame begins, this one with them, not left drawn from an empty place)
-  if (!mb_atlas_upload(colour, x - (colour ? MB_ATLAS_COLOR_U : 0), y, held.pw, held.ph, held.px)) generation++;
+  if (!mb_atlas_upload(colour, x - (colour ? MB_ATLAS_COLOR_U : 0), y, held.pw, held.ph, held.px)) put_refused();
   held = nil;
   held_key = -1;
 }

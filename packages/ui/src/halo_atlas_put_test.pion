@@ -65,7 +65,7 @@ fn halo_labels(words : signals::Signal[String]) -> Tester {
   )
 }
 
-test "halos refused by a host that has taken one: asked once a frame, again till taken" {
+test "halos refused by a host that has taken one: asked once a frame, as long as glyphs short are, then as anything changes" {
   let words = signals::signal("Label")
   let t = halo_labels(words)
   let h = hostapi::host()
@@ -78,18 +78,52 @@ test "halos refused by a host that has taken one: asked once a frame, again till
   }
   let (_, put0) = t.halos_made()
   debug_assert(put0 >= 3, "three labels' halos put as the tree was first drawn: \{put0}")
-  // (three new halos, refused: one asked a frame, five frames, never given up)
+  // (three new halos, refused: one asked a frame, as glyphs the atlas has no room for are drawn again (none_short): the
+  // frame that refused, the one that starts the atlas over and the one after it, then no more frames owed for them)
   words.set("Other")
   for _ in 0..<5 {
     t.frame()
   }
-  debug_assert(tries.v == 5, "asked once a frame: \{tries.v}")
+  debug_assert(tries.v == 3, "asked once a frame, three frames: \{tries.v}")
   debug_assert(t.halos_made().1 == put0, "none put while refused")
-  // (taken again: all three put)
+  debug_assert(!halos.none, "a host that has taken one given up on")
+  // (taken again: all three put as the atlas next starts over (a glyph the host's queue refused: atlas_generation))
   take.v = true
   t.frame()
+  debug_assert(tries.v == 3, "asked with nothing changed")
+  let prev_gen = h.atlas_generation
+  let g = ref_new(prev_gen())
+  h.atlas_generation = fn() { g.v }
+  g.v = g.v + 1
   t.frame()
-  debug_assert(t.halos_made().1 == put0 + 3, "all three put once taken: \{t.halos_made().1 - put0}")
+  t.frame()
+  debug_assert(t.halos_made().1 >= put0 + 3, "all three put once taken: \{t.halos_made().1 - put0}")
+  h.atlas_generation = prev_gen
+  h.atlas_put_cover = prev_put
+  t.dispose()
+}
+
+test "halos refused in a frame: the ones after it take no place in the atlas" {
+  let words = signals::signal("Label")
+  let t = halo_labels(words)
+  let h = hostapi::host()
+  let prev_put = h.atlas_put_cover
+  let tried : Array[(Int, Int, Int, Int)] = []
+  h.atlas_put_cover = fn(x : Int, y : Int, w : Int, hh : Int, _px : FixedArray[Byte]) -> Bool {
+    tried.push((x, y, w, hh))
+    false
+  }
+  // (three new halos, the first refused: the two after it neither asked of the host nor placed)
+  words.set("Other")
+  t.frame()
+  debug_assert(tried.length() == 1, "asked once in the frame: \{tried.length()}")
+  // (what is placed next, as large as the one refused, goes right after it: the shelf moved on by it alone)
+  let (x, y, w, hh) = tried[0]
+  let (atlas, _) = atlas_for(false)
+  match atlas.place(-7, w, hh, fn(_k : Int) { () }) {
+    Some((_, px, py)) => debug_assert(px == x + w + 1 && py == y, "placed at \{px},\{py}, the refused at \{x},\{y} \{w} wide")
+    Option::None => debug_assert(false, "no room for a probe as large as the refused halo")
+  }
   h.atlas_put_cover = prev_put
   t.dispose()
 }

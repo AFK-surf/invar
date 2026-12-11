@@ -38,7 +38,8 @@ int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
   return 1;
 }
 int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : pages_now; }
-void mb_host_request_frame(void) {}
+static int frames_asked;
+void mb_host_request_frame(void) { frames_asked++; }
 static int32_t fake_atlas_lost_bumps;
 static int atlas_reset_calls;
 int32_t mb_render_atlas_lost_bumps(void) { return fake_atlas_lost_bumps; }
@@ -1020,18 +1021,47 @@ static void atlas_put_and_picture(void) {
     CHECK(mb_host_glyph_picture(k, host_bytes(n * 4 - 1, 0)) == 0, "a picture given into too few bytes");
     CHECK(mb_host_glyph_picture(k + 1, pic) == 0, "a picture given for a glyph not held");
   }
-  // (a glyph the queue could not take: the generation moves on, so it is drawn and put again; one it takes moves nothing)
+  // (a glyph the queue could not take: the generation moves on, so it is drawn and put again, and a frame is asked for
+  // to do it: once however many are refused in a frame; none where that frame is refused too, till a frame goes by
+  // with none refused; one it takes moves nothing)
+  mb_text_set_scale(text_scale);  // (a frame begins)
   int gen0 = mb_host_atlas_generation();
+  int asked0 = frames_asked;
+  for (int i = 0; i < 2; i++) {
+    mb_host_glyph(k, out);
+    up_refuse = 1;
+    mb_host_glyph_put(k, 0, 0);
+    up_refuse = 0;
+  }
+  int gen1 = mb_host_atlas_generation();
+  CHECK(gen1 != gen0, "a glyph the queue refused left the generation as it was");
+  CHECK(frames_asked == asked0 + 1, "two refused in a frame asked %d frames", frames_asked - asked0);
+  // (the frame asked for, refused too: nothing more asked)
+  mb_text_set_scale(text_scale);
   mb_host_glyph(k, out);
   up_refuse = 1;
   mb_host_glyph_put(k, 0, 0);
   up_refuse = 0;
-  int gen1 = mb_host_atlas_generation();
-  CHECK(gen1 != gen0, "a glyph the queue refused left the generation as it was");
+  CHECK(frames_asked == asked0 + 1, "the frame drawn to put them back, refused too, asked %d more",
+        frames_asked - asked0 - 1);
+  // (the next frame takes it: put, the generation as it was, nothing asked)
+  mb_text_set_scale(text_scale);
+  int gen2 = mb_host_atlas_generation();
   mb_host_glyph(k, out);
   up_n = 0;
   mb_host_glyph_put(k, 0, 0);
-  CHECK(up_n == 1 && mb_host_atlas_generation() == gen1, "a glyph put again: %d puts", up_n);
+  CHECK(up_n == 1 && mb_host_atlas_generation() == gen2, "a glyph put again: %d puts", up_n);
+  CHECK(frames_asked == asked0 + 1, "a glyph taken asked a frame");
+  // (refused again after a frame with none refused: asked again)
+  mb_text_set_scale(text_scale);
+  mb_host_glyph(k, out);
+  up_refuse = 1;
+  mb_host_glyph_put(k, 0, 0);
+  up_refuse = 0;
+  CHECK(frames_asked == asked0 + 2, "refused after a frame with none refused asked %d frames",
+        frames_asked - asked0 - 1);
+  mb_text_set_scale(text_scale);
+  mb_text_set_scale(text_scale);
 }
 
 int main(void) {
