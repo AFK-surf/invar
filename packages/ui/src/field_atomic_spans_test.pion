@@ -1198,3 +1198,63 @@ test "field_atomic_spans 36: Field::set_spans preserves committed text inside ac
   debug_assert(fld.composing() && fld.composed_said() == "@A ni", "no-op set_spans did not interrupt active composing")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 37: Field::set_spans uses Field::spans() committed coordinates for no-op and span shift on restore" {
+  let fld = Field::new()
+  fld.set("xyz @A", caret=3, spans=[AtomicSpan::new(4, 6, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Mark committed "xyz" at [0, 3) as composing -> committed text is " @A", fld.spans() is [1, 3, id=1].
+  t.ime_state("xyz @A", 3, 3, ca=0, cb=3)
+  debug_assert(fld.composing() && fld.spans() == [AtomicSpan::new(1, 3, 1)], "committed span shifted to [1, 3) during leading composing")
+
+  // Calling set_spans(fld.spans()) must be a pure no-op preserving active composing and text.
+  fld.set_spans(fld.spans())
+  debug_assert(fld.composing() && fld.composed_said() == "xyz @A", "set_spans(fld.spans()) is a true no-op")
+  debug_assert(fld.spans() == [AtomicSpan::new(1, 3, 1)], "span unchanged after no-op set_spans")
+
+  // Mutating span id in committed coordinates [1, 3, id=2] restores "xyz" and shifts span to [4, 6, id=2].
+  fld.set_spans([AtomicSpan::new(1, 3, 2)])
+  debug_assert(!fld.composing(), "mutating set_spans ended composing")
+  debug_assert(fld.text() == "xyz @A", "committed xyz restored, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(4, 6, 2)], "span shifted to [4, 6, id=2] on restore")
+
+  // Undo restores "xyz @A" with [4, 6, id=1].
+  t.key(key_of_char('z'), mods=mod_ctrl)
+  debug_assert(fld.text() == "xyz @A" && fld.spans() == [AtomicSpan::new(4, 6, 1)], "Undo restored xyz @A with id 1")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 38: snapshot-only fallback routes through unified display-buffer transaction on max_length" {
+  let fld = Field::new()
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=6, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Mark committed "xyz" as composing.
+  t.ime_state("@A xyz", 6, 6, ca=3, cb=6)
+  debug_assert(fld.composing(), "xyz marked as composing")
+
+  // Snapshot-only update (no explicit edit op) finishes composing and inserts 'q' at 0 -> must reject only 'q'.
+  t.ime_state("q@A xyz", 1, 1)
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(fld.text() == "@A xyz", "snapshot fallback rejected q and preserved @A xyz, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A id 1 preserved")
+  debug_assert(t.ime().1 == "@A xyz", "host IME resynced to @A xyz")
+  t.dispose()
+}
