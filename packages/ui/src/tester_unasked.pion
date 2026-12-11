@@ -83,11 +83,13 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
   }
   let seen = unasked_seen(g())
   let frames = self.frames
+  let quiet = self.quiet_frames
   let motion = motion_unjudged.v
   motion_unjudged.v = true
   self.frame_again()
   motion_unjudged.v = motion
   self.frames = frames
+  self.quiet_frames = quiet
   if wall_read.v {
     return []
   }

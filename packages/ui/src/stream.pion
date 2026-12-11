@@ -463,6 +463,20 @@ pub fn Stream::close(self : Stream) -> Unit {
   self.view = Option::None
   if self.id != 0 {
     h_stream_close(self.id)
+    // drop any kind-4 stream instance on the next frame across the current window and any other open windows
+    paint_watch_of().touch()
+    if window_now.now != 0 {
+      as_window(0, fn() { paint_watch_of().touch() })
+    }
+    let beside : Array[Int] = []
+    windows_beside.each(fn(wid, _what) {
+      if wid != window_now.now {
+        beside.push(wid)
+      }
+    })
+    for wid in beside {
+      as_window(wid, fn() { paint_watch_of().touch() })
+    }
   }
   collections::arr_retain(open_streams, fn(s) { !physical_equal(s, self) })
 }
