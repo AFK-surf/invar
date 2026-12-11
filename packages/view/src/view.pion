@@ -594,6 +594,8 @@ pub struct Tree {
   mut behind_set : Int
   mut transitions_only_set : Int
   mut clock_read_now : Bool
+  clock_readers : Array[Int]
+  mut clock_readers_at : Double
   mut defaults_set : Int
   laid_said : collections::OrderedMap[Int, Double]
   shakes_said : collections::OrderedMap[Int, (Double) -> Bool]
@@ -1027,6 +1029,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     behind_set: 0,
     transitions_only_set: 0,
     clock_read_now: false,
+    clock_readers: [],
+    clock_readers_at: -1.0,
     defaults_set: 0,
     laid_said: collections::ordered_map_new(),
     shakes_said: collections::ordered_map_new(),
@@ -1543,7 +1547,7 @@ fn Tree::logic_said(self : Tree) -> Double {
 pub fn Tree::drawn_at(self : Tree) -> Double {
   self.clock_read_in_binding("drawn_at")
   self.clock_read_now = true
-  self.clock.get()
+  self.clock_followed()
 }
 
 ///|
@@ -1552,7 +1556,40 @@ pub fn Tree::drawn_at(self : Tree) -> Double {
 /// View::drawn_while's.
 fn Tree::drawn_said(self : Tree) -> Double {
   self.clock_read_now = true
-  self.clock.get()
+  self.clock_followed()
+}
+
+///|
+/// The clock read followed (what reads it worked out again as it goes), and who read it kept for Tree::clock_readers:
+/// the node whose binding is being worked out (-1: none, the tree's own), the first few at each moment.
+fn Tree::clock_followed(self : Tree) -> Double {
+  let now = self.clock.get()
+  if self.clock_readers_at != now {
+    self.clock_readers_at = now
+    self.clock_readers.clear()
+  }
+  let at = self.binding_reading
+  if self.clock_readers.length() < clock_readers_most && !self.clock_readers.contains(at) {
+    self.clock_readers.push(at)
+  }
+  now
+}
+
+///|
+/// Who read the clock followed at its last moment, as many as are kept (8), said: the node whose binding read it and
+/// where it was made (where the tree keeps that: a Tester's), or the tree's own work. What keeps the clock read
+/// (Tree::clock_read) at rest names them: what moves and asks for each frame.
+pub fn Tree::clock_readers(self : Tree) -> Array[String] {
+  collections::arr_map(self.clock_readers, fn(at) {
+    if at < 0 {
+      "the window's tree's own work"
+    } else if at >= self.nodes.length() || !self.nodes[at].live {
+      "node \{at}, let go"
+    } else {
+      let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen })
+      "node \{at}" + (if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" })
+    }
+  })
 }
 
 ///|
@@ -1576,7 +1613,7 @@ pub fn View::drawn_while(self : View, goes : (Double) -> Bool) -> Double {
   if self.goes_now(goes) {
     // (the clock followed, read so: what a way that goes is drawn by, not a read of the time of a binding's own)
     self.tree.clock_read_now = true
-    self.tree.clock.get()
+    self.tree.clock_followed()
   } else {
     Double::from_bits(0x7ff0000000000000L)
   }
@@ -6394,7 +6431,7 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
       let t = if self.drawn_past(ends(w, h)) {
         tree.clock.untracked()
       } else {
-        tree.clock.get()
+        tree.clock_followed()
       }
       f(w, h, t)
     }), .Place, fn(d) { tree.nodes[at].motion_mut().moved = d })

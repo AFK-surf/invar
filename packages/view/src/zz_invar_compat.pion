@@ -1573,7 +1573,7 @@ impl collections::Show for Check {
 pub fn View::drawn_until(self : View, until : Double) -> Double {
   if self.tree.logic_said() < until {
     self.tree.clock_read_now = true
-    self.tree.clock.get()
+    self.tree.clock_followed()
   } else {
     Double::from_bits(0x7ff0000000000000L)
   }

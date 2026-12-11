@@ -219,6 +219,19 @@ pub fn Ctx::shows_motion(self : Ctx, who : Mover, going : Bool) -> Unit {
     clock_read_here(who=who)
     if self.in_frame() {
       self.motion_read = true
+      // (who, kept for Ctx::rest_why: the first few, named only as that asks)
+      if self.motion_read_by.length() < 8 {
+        let mut kept = false
+        for m in self.motion_read_by {
+          if physical_equal(m, who) {
+            kept = true
+            break
+          }
+        }
+        if !kept {
+          self.motion_read_by.push(who)
+        }
+      }
     }
   }
   if !part_building() {
