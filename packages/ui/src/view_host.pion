@@ -11138,12 +11138,19 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   if opened.is_empty() {
     return
   }
-  // (what had the focus as these opened: none where a layer gone in the same act of the person's gave it back (closed
-  // as these opened: what it gave the focus back to is no node these opened over, as Tree::acted_opener_of tells))
-  let mut had = match (t.acted_given_back_now(), focus_node_of(c.focus)) {
-    (Some(g), Some(n)) if g == n => 0
-    _ => c.focus
+  // (what had the focus as these opened: none where a layer gone in the act of the person's that opened one of them
+  // gave it back there (closed as it opened: what it gave the focus back to is no node it opened over, as
+  // Tree::acted_opener_of tells), each read of its own layer once: Tree::acted_given_back_to)
+  let focus_n = focus_node_of(c.focus)
+  let mut given_back = false
+  for o in opened {
+    let (layer, _) = o
+    match (t.acted_given_back_to(layer), focus_n) {
+      (Some(g), Some(n)) if g == n => given_back = true
+      _ => ()
+    }
   }
+  let mut had = if given_back { 0 } else { c.focus }
   let mut had_in = layer_focus_holding(t, had)
   for o in opened {
     let (layer, to) = o

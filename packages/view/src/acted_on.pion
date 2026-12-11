@@ -1,4 +1,5 @@
 import "collections"
+import "signals"
 
 // What a person acted on: in an input a person gave, handed to the tree by its host (a press of the pointer or a finger
 // let go on what takes it, a key, a screen reader's Activate, the secondary button's press or a finger's long press
@@ -22,7 +23,19 @@ import "collections"
 //
 // A menu handed on to what is behind (View::menu_behind) in a person's input, whichever way they asked for it (the
 // secondary button, a long press, the menu key), is that person's act on the node it was handed to: a layer it opens,
-// or one already open asked for again by it (one `open` for both), gives the focus back to that node.
+// or one already open asked for again by it (one `open` for both), gives the focus back to that node. What a layer gone
+// in the act that handed it on gave the focus back to goes with it, kept with the node it is handed to (Acted) and so
+// on each layer that act opens, as what it opened by: read by those layers alone, once, as they are told opened
+// (Tree::acted_given_back_to). Nothing of it is kept on the tree for an act, a change or an event: so nothing of it
+// outlives what it is about, whichever way the hand-on runs (queued after an event, or at once outside one).
+
+///|
+/// What a person acted on (Tree::acted_on_now): the node, and where it was handed a menu on (View::menu_behind), what
+/// a layer gone in the act that handed it on gave the focus back to, as that is told (Tree::acted_gave_back).
+struct Acted {
+  id : NodeId
+  handed : Option[signals::Ref[Option[NodeId]]]
+}
 
 ///|
 /// `f`, an input a person gave, as the tree's host hands it to the tree: what it is first dispatched to is what is acted
@@ -49,12 +62,26 @@ fn Tree::acted_done(self : Tree) -> Unit {
 /// Node `id` dispatched to: what is acted on where this is a person's input and nothing is yet. Whether it was made so
 /// (to be let go of again where `id` does not take what was dispatched: Tree::acted_not).
 fn Tree::acted(self : Tree, id : NodeId) -> Bool {
-  if self.person_inputs > 0 && self.acted_on is Option::None {
-    self.acted_on = Some(id)
-    self.acted_layers.clear()
-    true
-  } else {
-    false
+  self.acted_with(id, Option::None)
+}
+
+///|
+/// Tree::acted, `id` a menu was handed on to (View::menu_behind): `handed`, what a layer gone in the act that handed it
+/// on gave the focus back to, kept with it. Anything else dispatched to in the act after (a menu handed on by code to
+/// another node, a press's callback pressing one) is no part of that hand-on: what is acted on stays, what it was
+/// handed is let go of, so a layer what is dispatched to after opens reads nothing of it (Tree::acted_open).
+fn Tree::acted_with(self : Tree, id : NodeId, handed : Option[signals::Ref[Option[NodeId]]]) -> Bool {
+  match self.acted_on {
+    Option::None if self.person_inputs > 0 => {
+      self.acted_on = Some(Acted::{ id, handed })
+      self.acted_layers.clear()
+      true
+    }
+    Some(a) if a.handed is Some(_) && a.id != id => {
+      self.acted_on = Some(Acted::{ id: a.id, handed: Option::None })
+      false
+    }
+    _ => false
   }
 }
 
@@ -76,7 +103,7 @@ fn Tree::acted_not(self : Tree, set : Bool) -> Unit {
 /// What node `id` was handed on from (View::menu_behind: its menu asked of what is behind it) let go of, where it is what
 /// a person acted on: the node it is handed to is, as it is dispatched to, the handing on theirs too. Whether it was.
 fn Tree::acted_handed(self : Tree, id : NodeId) -> Bool {
-  if self.acted_on == Some(id) {
+  if self.acted_on is Some(a) && a.id == id {
     self.acted_not(true)
     true
   } else {
@@ -89,7 +116,7 @@ fn Tree::acted_handed(self : Tree, id : NodeId) -> Bool {
 /// reader's Activate was dispatched to and taken by; None outside a person's input, or where it is let go.
 pub fn Tree::acted_on_now(self : Tree) -> Option[NodeId] {
   match self.acted_on {
-    Some(id) if self.alive_id(id) => Some(id)
+    Some(a) if self.alive_id(a.id) => Some(a.id)
     _ => Option::None
   }
 }
@@ -98,9 +125,9 @@ pub fn Tree::acted_on_now(self : Tree) -> Option[NodeId] {
 /// Layer `layer` opening (View::layer_focus): the node acted on now kept as what opened it, where there is one outside
 /// the layer and not holding it (what opened it is no part of it, nor what it is in).
 fn Tree::acted_open(self : Tree, layer : NodeId) -> Unit {
-  match self.acted_on_now() {
-    Some(id) if !self.holds(layer, id) && !self.holds(id, layer) => {
-      self.layer_acted.set(layer, id)
+  match self.acted_on {
+    Some(a) if self.alive_id(a.id) && !self.holds(layer, a.id) && !self.holds(a.id, layer) => {
+      self.layer_acted.set(layer, a)
       self.acted_layers.push(layer)
     }
     _ => self.layer_acted.remove(layer)
@@ -111,7 +138,10 @@ fn Tree::acted_open(self : Tree, layer : NodeId) -> Unit {
 /// The node acted on as layer `layer` opened (Tree::acted_on_now, kept by View::layer_focus), if any: what it gives the
 /// focus back to as it goes where nothing had the focus as it opened, said opener none (View::opened_by).
 pub fn Tree::acted_opener_of(self : Tree, layer : NodeId) -> Option[NodeId] {
-  collections::ordered_map_get_mapkey(self.layer_acted, layer)
+  match collections::ordered_map_get_mapkey(self.layer_acted, layer) {
+    Some(a) => Some(a.id)
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -124,13 +154,20 @@ pub fn Tree::acted_gave_back(self : Tree, id : NodeId) -> Unit {
 }
 
 ///|
-/// Where the person's act under way is a menu handed on (View::menu_behind), what a layer gone in the act that handed
-/// it on, or in this one, gave the focus back to: no node what this act opens after opened over (the node the menu was
-/// handed to what that gives the focus back to: Tree::acted_opener_of). None in any other act, and in any other change
-/// of the event that runs it (another menu handed on in it, by code or by a person).
-pub fn Tree::acted_given_back_now(self : Tree) -> Option[NodeId] {
-  match self.handed_now {
-    Some(g) => g.v
+/// Where layer `layer` was opened by a person's act on a node a menu was handed on to (View::menu_behind), what a layer
+/// gone in the act that handed it on, or in this one, gave the focus back to (Tree::acted_gave_back): no node `layer`
+/// opened over (the node the menu was handed to what it gives the focus back to: Tree::acted_opener_of). Read once, as
+/// the layer is told opened, and let go of then: None after, and for every other layer.
+pub fn Tree::acted_given_back_to(self : Tree, layer : NodeId) -> Option[NodeId] {
+  match collections::ordered_map_get_mapkey(self.layer_acted, layer) {
+    Some(a) =>
+    match a.handed {
+      Some(g) => {
+        self.layer_acted.set(layer, Acted::{ id: a.id, handed: Option::None })
+        g.v
+      }
+      Option::None => Option::None
+    }
     Option::None => Option::None
   }
 }
