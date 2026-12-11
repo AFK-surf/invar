@@ -328,7 +328,7 @@ fn box_line(v : FixedArray[Double], from : Int, step : Int, n : Int, rad : Int, 
 
 ///|
 /// Halo `key` (`p`) in the words' atlas at `sc` pixels a point: where it is, drawn from in this frame, put there as it
-/// is not (its pixels a glyph's of one colour: its three as its alpha). None where it is not put: no room while this
+/// is not (its cover, a byte a pixel, as a glyph's of one colour). None where it is not put: no room while this
 /// frame is drawn (none_short, as a glyph's), or a host that takes none (halos' `none`).
 fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
   match text_cache.glyphs.get(key) {
@@ -347,15 +347,8 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
   match
   atlas.place(key, p.w, p.h, glyph_gone) {
     Some((plot, x, y)) => {
-      let rgba = FixedArray::make(p.w * p.h * 4, 0.to_byte())
-      for i in 0..<(p.w * p.h) {
-        let c = p.cover[i]
-        rgba[i * 4] = c
-        rgba[i * 4 + 1] = c
-        rgba[i * 4 + 2] = c
-        rgba[i * 4 + 3] = c
-      }
-      if !h_atlas_put(x, y, p.w, p.h, rgba) {
+      // (its cover as it is, a byte a pixel: the words' atlas holds a glyph's cover alone)
+      if !h_atlas_put(x, y, p.w, p.h, p.cover) {
         halos.none = true
         return Option::None
       }

@@ -56,7 +56,7 @@ static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
 static jmethodID m_posted;
 static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard_result, m_log, m_bench,
-    m_exit, m_metrics, m_shape, m_glyph, m_glyph_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
+    m_exit, m_metrics, m_shape, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
     m_pk_end, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
@@ -166,6 +166,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_shape = (*env)->GetStaticMethodID(env, text_cls, "shape", "(Ljava/lang/String;DII[D)I");
   m_glyph = (*env)->GetStaticMethodID(env, text_cls, "glyph", "(I[D)V");
   m_glyph_put = (*env)->GetStaticMethodID(env, text_cls, "glyphPut", "(III)V");
+  m_glyph_picture = (*env)->GetStaticMethodID(env, text_cls, "glyphPicture", "(I[B)Z");
+  m_atlas_put = (*env)->GetStaticMethodID(env, text_cls, "atlasPut", "(IIII[B)V");
   m_generation = (*env)->GetStaticMethodID(env, text_cls, "atlasGeneration", "()I");
   m_text_key = (*env)->GetStaticMethodID(env, text_cls, "textKey", "(Ljava/lang/String;DII)I");
   m_face_add = (*env)->GetStaticMethodID(env, text_cls, "faceAdd", "(ILjava/lang/String;I)Z");
@@ -1375,21 +1377,39 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   (*env)->CallStaticVoidMethod(env, text_cls, m_glyph_put, key, x, y);
 }
 
-// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, packages/ui/src/halo.pion): none here
-// yet (MBText keeps its pictures), so no halo is drawn (win_text.cpp's are).
+// The picture of the glyph drawn last, as mb_host_glyph_put would put it, copied out as RGBA (a mask's colour its
+// cover): what words' halo is blurred from (packages/ui/src/halo.pion; MBText.glyphPicture). 1 when given.
 int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
-  (void)key;
-  (void)out;
-  return 0;
+  JNIEnv *env = env_();
+  int32_t n = Moonbit_array_length(out);
+  if (n <= 0) return 0;
+  jbyteArray b = (*env)->NewByteArray(env, n);
+  if (!b) return 0;
+  jboolean ok = (*env)->CallStaticBooleanMethod(env, text_cls, m_glyph_picture, key, b);
+  if (ok) (*env)->GetByteArrayRegion(env, b, 0, n, (jbyte *)out);
+  (*env)->DeleteLocalRef(env, b);
+  return ok ? 1 : 0;
 }
 
+// (below) the pages the words' atlas has for what is put from now on
+int32_t mb_host_atlas_pages_now(int32_t colour);
+
+// Cover made by MoonBit (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
+// a page's side each, as a glyph's), uploaded with the frame's glyphs in order (MBText.atlasPut). 1 when put; 0,
+// nothing put, where it is outside the pages the atlas has or its bytes are short.
 int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
-  (void)x;
-  (void)y;
-  (void)w;
-  (void)h;
-  (void)px;
-  return 0;
+  int side = gl_atlas_side_for(0);
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || side <= 0) return 0;
+  int page = y / side, ly = y - page * side;
+  if (page >= mb_host_atlas_pages_now(0) || x + w > side || ly + h > side) return 0;
+  if ((size_t)Moonbit_array_length(px) < (size_t)w * h) return 0;
+  JNIEnv *env = env_();
+  jbyteArray b = (*env)->NewByteArray(env, w * h);
+  if (!b) return 0;
+  (*env)->SetByteArrayRegion(env, b, 0, w * h, (const jbyte *)px);
+  (*env)->CallStaticVoidMethod(env, text_cls, m_atlas_put, x, y, w, h, b);
+  (*env)->DeleteLocalRef(env, b);
+  return 1;
 }
 
 // The side of the words' atlas, or of colour glyphs' (active GL_TEXTURE_2D_ARRAY side chosen by gl_setup).

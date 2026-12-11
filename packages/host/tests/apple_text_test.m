@@ -25,9 +25,15 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
   NSFont *f = mono ? [NSFont monospacedSystemFontOfSize:size weight:w] : [NSFont systemFontOfSize:size weight:w];
   return (CTFontRef)CFBridgingRetain(f);
 }
+// (what was put last, as apple_render.m's queue would take it; the pages the words' atlas has, as it says them)
+static int up_n, up_color, up_x, up_y, up_w, up_h, up_first, up_last;
+static int pages_now = 1;
 void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
-  (void)color, (void)x, (void)y, (void)w, (void)h, (void)px;
+  up_n++;
+  up_color = color, up_x = x, up_y = y, up_w = w, up_h = h;
+  up_first = ((const uint8_t *)px)[0], up_last = ((const uint8_t *)px)[color ? w * h * 4 - 1 : w * h - 1];
 }
+int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : pages_now; }
 void mb_host_request_frame(void) {}
 static int32_t fake_atlas_lost_bumps;
 static int atlas_reset_calls;
@@ -890,6 +896,52 @@ static void atlas_reset_on_generation_change(void) {
   printf("atlas_reset_on_generation_change: ok\n");
 }
 
+// Bytes laid out as the host's are (their length in the header just before them: Moonbit_array_length), `n` of them.
+static uint8_t *host_bytes(int n, int fill) {
+  uint32_t *mem = calloc(1, 8 + (size_t)n + 1);
+  mem[0] = (uint32_t)n;
+  memset(mem + 2, fill, (size_t)n);
+  return (uint8_t *)(mem + 2);
+}
+
+// A halo's cover (A8) put where it lies in the words' atlas, in order with the glyphs; none where it lies outside the
+// pages the atlas has or its bytes are short. A glyph's picture given back as RGBA, its cover in all four.
+static void atlas_put_and_picture(void) {
+  int side = MB_ATLAS_SIDE;
+  uint8_t *px = host_bytes(24, 0);
+  for (int i = 0; i < 24; i++) px[i] = (uint8_t)(10 + i);
+  pages_now = 2;
+  up_n = 0;
+  CHECK(mb_host_atlas_put(5, side + 7, 6, 4, px) == 1, "a cover on page 1 of 2 not put");
+  CHECK(up_n == 1 && up_color == 0 && up_x == 5 && up_y == side + 7 && up_w == 6 && up_h == 4, "put as %d %d %d,%d",
+        up_n, up_color, up_x, up_y);
+  CHECK(up_first == 10 && up_last == 33, "its bytes as given: %d..%d", up_first, up_last);
+  up_n = 0;
+  CHECK(mb_host_atlas_put(5, 2 * side, 6, 4, px) == 0, "a cover on page 2 of 2 put");
+  CHECK(mb_host_atlas_put(side - 5, 0, 6, 4, px) == 0, "a cover past the page's right put");
+  CHECK(mb_host_atlas_put(0, side - 3, 6, 4, px) == 0, "a cover across two pages put");
+  CHECK(mb_host_atlas_put(-1, 0, 6, 4, px) == 0, "a cover left of the atlas put");
+  CHECK(mb_host_atlas_put(0, 0, 6, 5, px) == 0, "a cover of 30 pixels put from 24 bytes");
+  CHECK(up_n == 0, "%d refused covers put all the same", up_n);
+  pages_now = 1;
+
+  int k = key_of(@"W", 24.0, 0);
+  double out[8] = {0};
+  mb_host_glyph(k, out);
+  CHECK(held_key == k && held.px && !held.color && held.pw > 2 && held.ph > 2, "glyph %d not held as a mask", k);
+  if (held.px) {
+    int n = held.pw * held.ph, cover = 0, same = 1;
+    uint8_t *pic = host_bytes(n * 4, 7);
+    CHECK(mb_host_glyph_picture(k, pic) == 1, "the held glyph's picture not given");
+    for (int i = 0; i < n; i++) {
+      cover += held.px[i] > 0;
+      for (int c = 0; c < 4; c++) same &= pic[i * 4 + c] == held.px[i];
+    }
+    CHECK(cover > 20 && same, "picture not its cover in all four (%d covered, same %d)", cover, same);
+    CHECK(mb_host_glyph_picture(k, host_bytes(n * 4 - 1, 0)) == 0, "a picture given into too few bytes");
+    CHECK(mb_host_glyph_picture(k + 1, pic) == 0, "a picture given for a glyph not held");
+  }
+}
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -907,6 +959,7 @@ int main(void) {
     fractions();
     ascii_nominal();
     atlas_reset_on_generation_change();
+    atlas_put_and_picture();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");

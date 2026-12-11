@@ -31,9 +31,15 @@ moonbit_bytes_t moonbit_make_bytes(int32_t len, int fill) {
   return b;
 }
 int mb_render_atlas_side(int colour) { return colour ? MB_ATLAS_COLOR : MB_ATLAS; }
+// (what was put last, as linux_render.c's queue would take it; the pages the words' atlas has, as it says them)
+static int put_n, put_colour, put_x, put_y, put_w, put_h, put_first, put_last;
+static int pages_now = 1;
 void mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
-  (void)colour, (void)x, (void)y, (void)w, (void)h, (void)px;
+  put_n++;
+  put_colour = colour, put_x = x, put_y = y, put_w = w, put_h = h;
+  put_first = px[0], put_last = px[w * h - 1];
 }
+int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : pages_now; }
 int mb_render_snapshot(const char *path) {
   (void)path;
   return 0;
@@ -162,6 +168,53 @@ static void atlas_lost(void) {
   printf("atlas_lost: %s\n", failures == before ? "ok" : "FAILED");
 }
 
+// A halo's cover (A8) put where it lies in the words' atlas, in order with the glyphs; none where it lies outside the
+// pages the atlas has or its bytes are short. A glyph's picture given back as RGBA, its cover in all four.
+static void atlas_put_and_picture(void) {
+  int before = failures;
+  int side = MB_ATLAS;
+  moonbit_bytes_t px = moonbit_make_bytes(6 * 4, 0);
+  for (int i = 0; i < 24; i++) px[i] = (uint8_t)(10 + i);
+  pages_now = 2;
+  put_n = 0;
+  check(mb_host_atlas_put(5, side + 7, 6, 4, px) == 1, "a cover on page 1 of 2 not put");
+  check(put_n == 1 && put_colour == 0 && put_x == 5 && put_y == side + 7 && put_w == 6 && put_h == 4,
+        "put as (%d) colour %d at %d,%d %dx%d", put_n, put_colour, put_x, put_y, put_w, put_h);
+  check(put_first == 10 && put_last == 33, "its bytes as given: %d..%d", put_first, put_last);
+  put_n = 0;
+  check(mb_host_atlas_put(5, 2 * side, 6, 4, px) == 0, "a cover on page 2 of 2 put");
+  check(mb_host_atlas_put(side - 5, 0, 6, 4, px) == 0, "a cover past the page's right put");
+  check(mb_host_atlas_put(0, side - 3, 6, 4, px) == 0, "a cover across two pages put");
+  check(mb_host_atlas_put(-1, 0, 6, 4, px) == 0, "a cover left of the atlas put");
+  check(mb_host_atlas_put(0, 0, 0, 4, px) == 0, "an empty cover put");
+  check(mb_host_atlas_put(0, 0, 6, 5, px) == 0, "a cover of 30 pixels put from 24 bytes");
+  check(put_n == 0, "%d refused covers put all the same", put_n);
+  pages_now = 1;
+
+  // a glyph's picture, the one held (mb_host_glyph's), RGBA with its cover in all four; none for another key
+  uint16_t one[] = {'W'};
+  moonbit_string_t w = moonbit_make_string_raw(1);
+  memcpy(w, one, sizeof one);
+  int32_t key = mb_host_text_key(w, 24.0, 700, 0);
+  double out[8] = {0};
+  mb_host_glyph(key, out);
+  check(held_key == key && held_px && !held_colour && held_w > 2 && held_h > 2, "glyph %d not held as a mask", key);
+  if (held_px) {
+    int n = held_w * held_h, cover = 0, same = 1;
+    moonbit_bytes_t pic = moonbit_make_bytes(n * 4, 7);
+    check(mb_host_glyph_picture(key, pic) == 1, "the held glyph's picture not given");
+    for (int i = 0; i < n; i++) {
+      cover += held_px[i] > 0;
+      for (int c = 0; c < 4; c++) same &= pic[i * 4 + c] == held_px[i];
+    }
+    check(cover > 20 && same, "picture not its cover in all four (%d covered, same %d)", cover, same);
+    moonbit_bytes_t small = moonbit_make_bytes(n * 4 - 1, 0);
+    check(mb_host_glyph_picture(key, small) == 0, "a picture given into too few bytes");
+    check(mb_host_glyph_picture(key + 1, pic) == 0, "a picture given for a glyph not held");
+  }
+  printf("atlas_put_and_picture: %s\n", failures == before ? "ok" : "FAILED");
+}
+
 static void local_fonts(void) {
   int before = failures;
   moonbit_string_t a = mb_host_local_font_families();
@@ -247,6 +300,7 @@ int main(void) {
   ligatures_before_init();
   face_slots();
   atlas_lost();
+  atlas_put_and_picture();
   local_fonts();
   if (failures) {
     fprintf(stderr, "linux_text_test: %d failure(s)\n", failures);

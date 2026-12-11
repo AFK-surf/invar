@@ -926,6 +926,60 @@ final class MBText {
     }
 
     /**
+     * The picture of the glyph drawn last, as glyphPut would put it, into {@code out} as RGBA premultiplied (a mask's
+     * colour its cover): what words' halo is blurred from (packages/ui/src/halo.pion). False where none is held or
+     * {@code out} is short.
+     */
+    static boolean glyphPicture(int key, byte[] out) {
+        if (key != heldKey || (heldBytes == null && held == null)) return false;
+        int n = heldW * heldH;
+        if (out.length < n * 4) return false;
+        if (heldBytes != null) {
+            for (int i = 0; i < n; i++) {
+                byte c = heldBytes[i];
+                out[i * 4] = c;
+                out[i * 4 + 1] = c;
+                out[i * 4 + 2] = c;
+                out[i * 4 + 3] = c;
+            }
+        } else if (held.getConfig() == Bitmap.Config.ALPHA_8) {
+            ByteBuffer src = coverOf(held);
+            int rb = held.getRowBytes();
+            for (int y = 0; y < heldH; y++) {
+                for (int x = 0; x < heldW; x++) {
+                    byte c = src.get(y * rb + x);
+                    int o = (y * heldW + x) * 4;
+                    out[o] = c;
+                    out[o + 1] = c;
+                    out[o + 2] = c;
+                    out[o + 3] = c;
+                }
+            }
+        } else {
+            // (ARGB_8888: premultiplied, as getPixels gives it straight, made premultiplied again)
+            int[] argb = new int[n];
+            held.getPixels(argb, 0, heldW, 0, 0, heldW, heldH);
+            for (int i = 0; i < n; i++) {
+                int v = argb[i], a = v >>> 24;
+                out[i * 4] = (byte) ((((v >> 16) & 255) * a + 127) / 255);
+                out[i * 4 + 1] = (byte) ((((v >> 8) & 255) * a + 127) / 255);
+                out[i * 4 + 2] = (byte) (((v & 255) * a + 127) / 255);
+                out[i * 4 + 3] = (byte) a;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Cover made by MoonBit (a halo: {@code w} by {@code h}, a byte a pixel) put in the words' atlas at x, y (y down its
+     * pages, as a glyph's place): uploaded with the frame's glyphs, in order with them (flush). Where it lies is checked
+     * by android_host.c's mb_host_atlas_put.
+     */
+    static void atlasPut(int x, int y, int w, int h, byte[] px) {
+        placed.add(new Placed(px, null, w, h, x, y, false));
+    }
+
+    /**
      * The atlas (colour glyphs' or the words') made {@code n} pages for what is put after this (android_host.c
      * mb_host_atlas_pages, the app's thread): among the glyphs put, in order. Pages given back ({@code fewer}) are
      * handed to the GL thread at once with what was put before them, so their memory goes though no frame comes.

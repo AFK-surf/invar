@@ -1376,6 +1376,17 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       H.glyphPut(key | 0, x | 0, y | 0);
     },
+    mb_web_glyph_picture(key, outPtr, outLen) {
+      const H = host();
+      const mem = rt.getMemory();
+      const p = Number(outPtr), n = outLen | 0;
+      if (!mem || !p || n <= 0) return 0;
+      return H.glyphPicture(key | 0, new Uint8Array(mem.buffer, p, n)) ? 1 : 0;
+    },
+    mb_web_atlas_put(x, y, w, h, pxPtr, pxLen) {
+      const H = host();
+      return H.atlasPut(x | 0, y | 0, w | 0, h | 0, u8Slice(pxPtr, pxLen)) ? 1 : 0;
+    },
     mb_web_glyphs_ahead(_keysPtr, _n) {
       // Web has no background glyph rasterizer thread (`glyphs_ahead_able() == false`), and
       // `H.glyph` only keeps a single transient `held` bitmap for an immediately following

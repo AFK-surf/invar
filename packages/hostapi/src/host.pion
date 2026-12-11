@@ -1306,9 +1306,11 @@ pub fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
 }
 
 ///|
-/// Pixels made by the caller (`w` by `h`, RGBA premultiplied, rows from the top) put in the words' atlas with their top
-/// left at pixel `x`, `y`, as `glyph_put` puts a glyph's (there before the next frame is drawn): a halo blurred from
-/// glyphs (mbui/ui's halo.pion). False where the host takes none (nothing put).
+/// Cover made by the caller (`w` by `h`, a byte a pixel (A8), rows from the top) put in the words' atlas with its top
+/// left at pixel `x`, `y` (`y` down its pages, a page's side each, as a glyph's place), as `glyph_put` puts a glyph's
+/// mask (there before the next frame is drawn, in order with the glyphs put before it): a halo blurred from glyphs
+/// (mbui/ui's halo.pion). False, nothing put, where the place is outside the pages the atlas has or `px` holds fewer
+/// than `w * h` bytes; true once queued (a host short of memory for its queue puts it in at once).
 pub fn atlas_put(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
   (current.v.atlas_put)(x, y, w, h, px)
 }

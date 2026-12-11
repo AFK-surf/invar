@@ -3047,12 +3047,18 @@ extern "C" int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
   return 1;
 }
 
-// Pixels made by MoonBit (a halo, RGBA) put in the atlas, their top left at x, y, as a glyph's are. 1 when put.
+// Cover made by MoonBit (a halo: a byte a pixel, A8) put in the atlas, its top left at x, y (y down the pages, as a
+// glyph's), as a glyph's mask is: each pixel's colour its cover (the atlas is RGBA here). 1 when put.
 extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
   // multi-page atlas bounds check
   if (!mb_atlas_fits(x, y, w, h)) return 0;
-  if ((size_t)Moonbit_array_length(px) < (size_t)w * h * 4) return 0;
-  mb_atlas_upload(x, y, w, h, px);
+  size_t n = (size_t)w * h;
+  if ((size_t)Moonbit_array_length(px) < n) return 0;
+  uint8_t *rgba = (uint8_t *)malloc(n * 4);
+  if (!rgba) return 0;
+  for (size_t i = 0; i < n; i++) rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = rgba[i * 4 + 3] = px[i];
+  mb_atlas_upload(x, y, w, h, rgba);
+  free(rgba);
   return 1;
 }
 

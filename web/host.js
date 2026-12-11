@@ -10090,6 +10090,59 @@ void main() {
     held = null;
   };
 
+  // The picture of the glyph drawn last (H.glyph), as H.glyphPut would put it, into `out` as RGBA premultiplied (a
+  // mask's colour its cover): what words' halo is blurred from (packages/ui/src/halo.pion). False where none is held or
+  // `out` is short.
+  H.glyphPicture = (key, out) => {
+    if (!held || held.key !== key) return false;
+    const n = held.pw * held.ph;
+    if (out.length < n * 4) return false;
+    const d = (held.img || rctx.getImageData(0, 0, held.pw, held.ph)).data;
+    for (let i = 0; i < n * 4; i += 4) {
+      const a = d[i + 3];
+      // (drawn in black: a mask's cover is its alpha; a colour glyph's own colours premultiplied, as the atlas has them)
+      out[i] = Math.round(d[i] * a / 255);
+      out[i + 1] = Math.round(d[i + 1] * a / 255);
+      out[i + 2] = Math.round(d[i + 2] * a / 255);
+      out[i + 3] = a;
+    }
+    return true;
+  };
+
+  // Cover made by MoonBit (a halo: `w` by `h`, a byte a pixel) put in the atlas at x, y (y: its page, ATLAS down for
+  // each, and where on it), as a glyph's mask is (each pixel's colour its cover), in every open window's texture of it.
+  // False, nothing put, where it is outside the pages the atlas has or `px` is short.
+  H.atlasPut = (x, y, w, h, px) => {
+    const page = Math.floor(y / ATLAS);
+    if (w <= 0 || h <= 0 || x < 0 || page < 0 || page >= atlasPagesN || x + w > ATLAS || y - page * ATLAS + h > ATLAS) {
+      return false;
+    }
+    if (px.length < w * h) return false;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const c = px[i];
+      rgba[i * 4] = c;
+      rgba[i * 4 + 1] = c;
+      rgba[i * 4 + 2] = c;
+      rgba[i * 4 + 3] = c;
+    }
+    const put = (g, tex) => {
+      g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
+      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, rgba);
+    };
+    put(gl, atlasTex);
+    if (winsOpen) {
+      for (let i = 0; i < MB_WINS; i++) {
+        const s = wins[i];
+        if (i !== winActive && s && !s.closed && s.gl) put(s.gl, s.atlasTex);
+      }
+    }
+    const used = atlasUsed[page];
+    used[0] = Math.min(ATLAS, Math.max(used[0], x + w));
+    used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + h));
+    return true;
+  };
+
   // The atlas's pages (one atlas: colour glyphs in it with the others; atlas_pages.h's cap, at least 2, at most 32 and
   // 128 MiB, and what the context takes). Each open window's context has its own texture of it: made `n` pages in all
   // of them or in none (two phases: every new texture made and the pages both have copied first, then each put in its
