@@ -363,12 +363,23 @@ static void ps_timer_set(double secs) {
 
 static inline int64_t ps_ns(double s) { return (int64_t)llround(s * 1e9); }
 
+static atomic_int render_bg;
+
+// (the presenting queue, ps_poll) Read a frame's display answer; if it is MB_PS_INVALID and render_bg has
+// flipped to 1 concurrently, treat it as pending so mb_ps_poll stops cleanly (or retires silently if past
+// MB_PS_RETIRE_NS) without miscounting a background-cancelled drawable as jank, leaving it for ps_wind_down().
+static int ps_said_read_fg(void *ctx, int64_t fid, int64_t out[2]) {
+  if (!mb_ps_said_read(ctx, fid, out)) return 0;
+  if (out[1] == MB_PS_INVALID && atomic_load(&render_bg)) out[1] = MB_PS_PENDING;
+  return 1;
+}
+
 // (the presenting queue) What window `wid`'s screen said of its frames since the last settled, added to the process's
 // sums.
 static void ps_poll(int wid, double now) {
   MBPresentTracker *t = &win_ps[wid];
   if (t->count == 0 && !t->changed) return;
-  mb_ps_poll(t, mb_ps_said_read, &win_ps_said[wid], ps_ns(now));
+  mb_ps_poll(t, ps_said_read_fg, &win_ps_said[wid], ps_ns(now));
   double d[MB_PS_FIELDS];
   if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
 }
@@ -394,10 +405,17 @@ static void ps_next_clear(MBRenderWin *w) {
   w->ps_next_follows = w->ps_next_paced = w->ps_next_fallback = 0;
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+static void (*ps_test_before_poll)(void);
+#endif
+
 // (the presenting queue, ps_settle_timer) Every window's frames still kept settled as far as the system said, once 150 ms
 // have passed since the last frame drawn; before then, the timer armed again for what is left.
 static void ps_settle_all(void) {
   ps_timer_armed = 0;
+  // App is entering background: let mb_render_background()'s ps_wind_down() settle in-flight frames without miscounting
+  // system-cancelled (MB_PS_INVALID) drawables as jank, and do not re-arm the settle timer.
+  if (atomic_load(&render_bg)) return;
   double now = CACurrentMediaTime(), left = 0.150 - (now - ps_last_drawn);
   if (left > 0.001) {
     ps_timer_set(left);
@@ -405,6 +423,7 @@ static void ps_settle_all(void) {
   }
 #ifdef MB_RENDER_TEST_HOOKS
   atomic_fetch_add(&ps_test_settles, 1);
+  if (ps_test_before_poll) ps_test_before_poll();
 #endif
   for (int i = 0; i < MB_WINS; i++)
     if (win_ps[i].count > 0) ps_poll(i, now);
@@ -7029,8 +7048,6 @@ void mb_host_gpu_failed(void);
 __attribute__((weak)) void mb_host_gpu_failed(void) {}
 #endif
 
-static atomic_int render_bg;
-
 // A latency run's frames (mac_latency.h, a run measuring input to the screen: none elsewhere, these defaults): one
 // made on the main thread (its number, -1 none: the events handled before it are its), one that took the place of
 // another before it was drawn (the other's events are its), and its drawable about to be presented, on whatever thread
@@ -7546,7 +7563,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double p0 = CACurrentMediaTime();
   // (what the screen said of the window's frames kept, settled: on the presenting queue alone, which keeps them)
   int ps_wid = (int)(w - render_wins);
-  if (!tx) ps_poll(ps_wid, p0);
+  if (!tx && !atomic_load(&render_bg)) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
   if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0, DROP_BUSY);
