@@ -41,9 +41,8 @@ fn Tree::acted_done(self : Tree) -> Unit {
   if self.person_inputs == 0 && self.events_open == 0 {
     self.acted_on = Option::None
     self.acted_layers.clear()
-    if self.handing_on == 0 {
-      self.acted_given_back = Option::None
-    }
+    self.handed_in_act.clear()
+    self.handed_now = Option::None
   }
 }
 
@@ -117,18 +116,21 @@ pub fn Tree::acted_opener_of(self : Tree, layer : NodeId) -> Option[NodeId] {
 }
 
 ///|
-/// A layer gone gave the focus back to node `id` (what hosts the tree says so, as it gives it back): kept, in a person's
-/// act under way (Tree::from_person, or what they acted on still kept), till that act is done (Tree::acted_done) and a
-/// menu it handed on run (View::menu_behind: the same act, though run as an input of its own), so a layer the same act
-/// opens after it takes no node it was given back to as what had the focus as it opened.
+/// A layer gone gave the focus back to node `id` (what hosts the tree says so, as it gives it back): told the menus the
+/// person's act under way hands on (View::menu_behind); nothing kept besides.
 pub fn Tree::acted_gave_back(self : Tree, id : NodeId) -> Unit {
-  if self.person_inputs > 0 || self.acted_on is Some(_) {
-    self.acted_given_back = Some(id)
+  for g in self.handed_in_act {
+    g.v = Some(id)
   }
 }
 
 ///|
-/// The node a layer gone gave the focus back to in the person's act under way, if any (Tree::acted_gave_back).
+/// Where the person's act under way is a menu handed on (View::menu_behind), what a layer gone in the act that handed
+/// it on, or in this one, gave the focus back to: no node what this act opens after opened over (the node the menu was
+/// handed to what that gives the focus back to: Tree::acted_opener_of). None in any other act.
 pub fn Tree::acted_given_back_now(self : Tree) -> Option[NodeId] {
-  self.acted_given_back
+  match self.handed_now {
+    Some(g) => g.v
+    Option::None => Option::None
+  }
 }

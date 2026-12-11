@@ -542,10 +542,10 @@ pub struct Tree {
   // (how the press whose callback runs now came: Tree::press_by_now)
   mut press_by : Option[MenuBy]
   mut person_inputs : Int
-  // (the node a layer gone gave the focus back to in the person's act under way: Tree::acted_gave_back; and how many
-  // menus a person's input hands on still to be run, that act going on in them: View::menu_behind)
-  mut acted_given_back : Option[NodeId]
-  mut handing_on : Int
+  // (the menus the person's act under way hands on, each what a layer gone in that act gave the focus back to, written
+  // in it as it is given back: View::menu_behind; and the one of them whose hand-on is the act under way)
+  handed_in_act : Array[signals::Ref[Option[NodeId]]]
+  mut handed_now : Option[signals::Ref[Option[NodeId]]]
   // (the layers given what is acted on now as they opened: let go of with it where it is let go of, Tree::acted_not)
   acted_layers : Array[NodeId]
   mut events_open : Int
@@ -987,8 +987,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     acted_on: Option::None,
     press_by: Option::None,
     person_inputs: 0,
-    acted_given_back: Option::None,
-    handing_on: 0,
+    handed_in_act: [],
+    handed_now: Option::None,
     acted_layers: [],
     events_open: 0,
     layer_acted: collections::ordered_map_new(),
@@ -2373,6 +2373,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.acted_on = Option::None
   self.acted_layers.clear()
   self.layer_acted.clear()
+  self.handed_in_act.clear()
+  self.handed_now = Option::None
   self.looks_due.clear()
   self.places_due.clear()
   self.hits_place_due = false
@@ -8772,22 +8774,25 @@ pub fn View::menu_behind(self : View, m : Menu) -> Unit {
   let id = self.id()
   // (asked in a person's input (their secondary press, long press or menu key): the handing on theirs too)
   let person = tree.person_inputs > 0
+  // (what a layer gone in that act gives the focus back to, handed on with it: its hand-on reads it, the act it is, and
+  // nothing else does: Tree::acted_given_back_now)
+  let given : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
   if person {
-    tree.handing_on += 1
+    tree.handed_in_act.push(given)
   }
   tree.after_event(fn() {
     if !tree.alive_id(id) || tree.pressless_own_at(id.at) {
       // (a person's press handed on is still theirs, run after their input's own dispatch is done: Tree::acted_handed)
       if tree.acted_handed(id) || person {
-        tree.from_person(fn() { tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore })
+        tree.from_person(fn() {
+          if person {
+            tree.handed_now = Some(given)
+          }
+          tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore
+        })
       } else {
         tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore
       }
-    }
-    // (the person's act handed on run: what it gave the focus back to let go now, as it ends: Tree::acted_done)
-    if person {
-      tree.handing_on -= 1
-      tree.acted_done()
     }
   })
 }
