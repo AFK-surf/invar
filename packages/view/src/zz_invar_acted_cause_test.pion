@@ -1,0 +1,196 @@
+// Cross-tree isolation and rejected-input retraction for cause-scoped `Tree::acted_on_now` / `Tree::acted_open`.
+
+import "signals"
+
+test "view acted cause: dual Tree cross-tree isolation (Tree A cause never collides with Tree B)" {
+  let shared_open = signals::signal(false)
+
+  let btn_a_ref : Array[View] = []
+  let layer_a_ref : Array[View] = []
+  let btn_b_ref : Array[View] = []
+  let layer_b_sync_ref : Array[View] = []
+  let layer_b_deferred_ref : Array[View] = []
+  let b_acted_during_a : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+
+  let tree_b = Tree::new(fn(root_b) {
+    root_b.width(300.0).height(300.0)
+    let btn_b = root_b.box(fn(v) {
+      v.width(80.0).height(32.0).presses(true).on_press(fn() { () }) |> ignore
+    })
+    btn_b_ref.push(btn_b)
+    let layer_b_sync = root_b.box(fn(v) { v.width(100.0).height(60.0) |> ignore })
+    layer_b_sync_ref.push(layer_b_sync)
+    root_b.show(fn() { shared_open.get() }, fn(slot) {
+      slot.width(100.0).height(60.0).focus_returns() |> ignore
+      layer_b_deferred_ref.push(slot)
+    }, at_once=true)
+  })
+
+  let tree_a = Tree::new(fn(root_a) {
+    root_a.width(300.0).height(300.0)
+    let btn_a = root_a.box(fn(v) {
+      v.width(80.0).height(32.0).presses(true).on_press(fn() {
+        // Read Tree B's acted_on_now during Tree A's person press: must be None
+        b_acted_during_a.v = tree_b.acted_on_now()
+        // Open a synchronous layer in Tree B during Tree A's person press
+        layer_b_sync_ref[0].focus_returns() |> ignore
+        // Trigger a shared signal that mounts layers in BOTH Tree A and Tree B
+        shared_open.set(true)
+      }) |> ignore
+    })
+    btn_a_ref.push(btn_a)
+    root_a.show(fn() { shared_open.get() }, fn(slot) {
+      slot.width(100.0).height(60.0).focus_returns() |> ignore
+      layer_a_ref.push(slot)
+    }, at_once=true)
+  })
+
+  // First run a person press on Tree B (so Tree B has its own act entry in an outer event)
+  tree_b.event(10.0, fn() {
+    tree_b.from_person(fn() {
+      tree_b.run_press_at(btn_b_ref[0].id(), 10.0) |> ignore
+    })
+    // While Tree B's event is still open (so tree_b.acts still holds Tree B's cause!),
+    // run a person press on Tree A that opens layers in both Tree A and Tree B.
+    tree_a.event(20.0, fn() {
+      tree_a.from_person(fn() {
+        tree_a.run_press_at(btn_a_ref[0].id(), 20.0) |> ignore
+      })
+    })
+  })
+
+  if b_acted_during_a.v is Some(_) {
+    panic("Tree B must not see Tree A's active cause as its own acted_on_now")
+  }
+  if tree_a.acted_opener_of(layer_a_ref[0].id()) != Some(btn_a_ref[0].id()) {
+    panic("Tree A's deferred layer must attribute to btn_a")
+  }
+  if tree_b.acted_opener_of(layer_b_sync_ref[0].id()) is Some(_) {
+    panic("Tree B's sync layer opened during Tree A's press must not attribute to Tree B's node")
+  }
+  if tree_b.acted_opener_of(layer_b_deferred_ref[0].id()) is Some(_) {
+    panic("Tree B's deferred layer opened during Tree A's press must not attribute to Tree B's node")
+  }
+
+  tree_a.dispose()
+  tree_b.dispose()
+}
+
+test "view acted cause: rejected key handler retracts both sync and deferred layer provenance" {
+  let open = signals::signal(false)
+  let key_node_ref : Array[View] = []
+  let sync_layer : Array[View] = []
+  let deferred_layer : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    let key_node = root.box(fn(v) {
+      v.width(100.0).height(40.0).on_key(fn(_) {
+        sync_layer[0].focus_returns() |> ignore
+        open.set(true)
+        false // decline the key!
+      }) |> ignore
+    })
+    key_node_ref.push(key_node)
+    sync_layer.push(root.box(fn(v) { v.width(80.0).height(40.0) |> ignore }))
+    root.show(fn() { open.get() }, fn(slot) {
+      slot.width(80.0).height(40.0).focus_returns() |> ignore
+      deferred_layer.push(slot)
+    }, at_once=true)
+  })
+
+  tree.event(10.0, fn() {
+    tree.from_person(fn() {
+      let took = tree.key_at(65, 0, 10.0, within=Some(key_node_ref[0].id()))
+      if took {
+        panic("key should have been declined")
+      }
+    })
+  })
+
+  if tree.acted_opener_of(sync_layer[0].id()) is Some(_) {
+    panic("declined key handler must retract sync layer provenance")
+  }
+  if tree.acted_opener_of(deferred_layer[0].id()) is Some(_) {
+    panic("declined key handler must retract deferred layer provenance")
+  }
+  tree.dispose()
+}
+
+test "view acted cause: equal requests separated by untracked read keep the last opener" {
+  let open = signals::signal(false)
+  let buttons : Array[View] = []
+  let layers : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    for _ in 0..<2 {
+      buttons.push(root.box(fn(b) { b.presses(true).on_press(fn() { open.set(true) }) |> ignore }))
+    }
+    root.show(fn() { open.get() }, fn(layer) {
+      layer.focus_returns() |> ignore
+      layers.push(layer)
+    }, at_once=true)
+  })
+  tree.event(10.0, fn() {
+    tree.from_person(fn() { tree.run_press_at(buttons[0].id(), 10.0) |> ignore })
+    if !open.untracked() {
+      panic("first request did not open")
+    }
+    tree.from_person(fn() { tree.run_press_at(buttons[1].id(), 10.0) |> ignore })
+  })
+  if tree.acted_opener_of(layers[0].id()) != Some(buttons[1].id()) {
+    panic("expected second button to win after intermediate untracked read")
+  }
+  tree.dispose()
+}
+
+test "view acted cause: later programmatic menu_behind in same batch keeps earlier layer opener" {
+  let buttons : Array[View] = []
+  let layers : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    buttons.push(root.box(fn(b) {
+      b.width(60.0).height(30.0).on_press(fn() { layers[0].focus_returns() |> ignore }) |> ignore
+    }))
+    layers.push(root.box(fn(b) { b.width(80.0).height(40.0) |> ignore }))
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  let b = buttons[0]
+  let layer = layers[0].id()
+  signals::batch(fn() {
+    tree.from_person(fn() { tree.run_press_at(b.id(), 10.0) |> ignore })
+    if tree.acted_opener_of(layer) != Some(b.id()) {
+      panic("first dispatch did not record opener")
+    }
+    b.presses(false) |> ignore
+    b.menu_behind(Menu::{ x: 0.0, y: 0.0, wx: 300.0, wy: 300.0, at: 20.0, by: .Asked })
+  })
+  if tree.acted_opener_of(layer) != Some(b.id()) {
+    panic("unrelated programmatic menu_behind erased prior opener")
+  }
+  tree.dispose()
+}
+
+test "view acted cause: later opener on same layer survives deferred earlier handoff" {
+  let buttons : Array[View] = []
+  let layers : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    buttons.push(root.box(fn(b) {
+      b.width(60.0).height(30.0).on_press(fn() {
+        layers[0].focus_returns() |> ignore
+        b.presses(false) |> ignore
+        b.menu_behind(Menu::{ x: 0.0, y: 0.0, wx: 300.0, wy: 300.0, at: 20.0, by: .Asked })
+      }) |> ignore
+    }))
+    buttons.push(root.box(fn(b) { b.presses(true).on_press(fn() { layers[0].focus_returns() |> ignore }) |> ignore }))
+    layers.push(root.box(fn(b) { b.width(80.0).height(40.0) |> ignore }))
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  tree.event(10.0, fn() {
+    tree.from_person(fn() { tree.run_press_at(buttons[0].id(), 10.0) |> ignore })
+    tree.from_person(fn() { tree.run_press_at(buttons[1].id(), 10.0) |> ignore })
+    if tree.acted_opener_of(layers[0].id()) != Some(buttons[1].id()) {
+      panic("second opener missing before deferred handoff")
+    }
+  })
+  if tree.acted_opener_of(layers[0].id()) != Some(buttons[1].id()) {
+    panic("deferred earlier handoff erased later opener on same layer")
+  }
+  tree.dispose()
+}

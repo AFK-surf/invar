@@ -1,5 +1,6 @@
 // Index-based alien-signals 3.2.1 reactive graph (zero RC cycles!).
 
+import "collections"
 import "halt"
 
 pub let on_untracked_read : Ref[Option[(ReactiveNode) -> Unit]] = ref_new(None)
@@ -121,6 +122,17 @@ struct GraphState {
   mut first_told_by : Option[(() -> Unit) -> Unit]
   mut live_nodes : Int
   mut live_links : Int
+  mut active_cause : Int
+  mut next_cause : Int
+  mut has_queued_causes : Bool
+  queued_causes : collections::OrderedMap[Int, (Int, Int)]
+  mut has_batch_read_dirty : Bool
+  batch_read_dirty : collections::OrderedMap[Int, Int]
+  mut marked_count : Int
+  mut marked_first_id : Int
+  mut marked_first_gen : Int
+  marked_ids : Array[Int]
+  marked_gens : Array[Int]
 }
 
 let g : GraphState = GraphState::{
@@ -167,6 +179,17 @@ let g : GraphState = GraphState::{
   first_told_by: None,
   live_nodes: 0,
   live_links: 0,
+  active_cause: 0,
+  next_cause: 0,
+  has_queued_causes: false,
+  queued_causes: collections::ordered_map_new(),
+  has_batch_read_dirty: false,
+  batch_read_dirty: collections::ordered_map_new(),
+  marked_count: 0,
+  marked_first_id: -1,
+  marked_first_gen: 0,
+  marked_ids: [],
+  marked_gens: [],
 }
 
 fn bit_not(x : Int) -> Int {
@@ -437,6 +460,9 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
   if start < 0 || !g.links[start].alive {
     return
   }
+  if g.active_cause != 0 || g.has_queued_causes {
+    propagate_cause(start)
+  }
   let first_inserted = g.queued_length
   let mut exempt_woken = 0
   let mut link_id = start
@@ -543,6 +569,9 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
       }
     }
   }
+  if g.marked_count > 0 {
+    run_marked_callbacks()
+  }
   if fanout_limit.v > 0 {
     let woken = g.queued_length - first_inserted - exempt_woken
     if woken >= fanout_limit.v {
@@ -550,6 +579,53 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
         Some(tell) => tell(setting_at(), woken)
         None => ()
       }
+    }
+  }
+}
+
+/// Tag every queued effect/watch reachable from `start` with `g.active_cause` (last-write-wins).
+/// Only called when `g.active_cause != 0 || g.has_queued_causes`, so the normal hot path pays zero cost.
+fn propagate_cause(start : Int) -> Unit {
+  if start < 0 || !g.links[start].alive {
+    return
+  }
+  let cause = g.active_cause
+  let visited : collections::OrderedSet[Int] = collections::ordered_set_new()
+  let stack : Array[Int] = [start]
+  while stack.length() > 0 {
+    let mut link_id = match stack.pop() {
+      Some(id) => id
+      None => -1
+    }
+    while link_id >= 0 && g.links[link_id].alive {
+      let sub = g.links[link_id].sub
+      let next_sub = g.links[link_id].next_sub
+      if sub >= 0 && g.nodes[sub].alive && !visited.contains(sub) {
+        visited.add(sub)
+        let slot = g.nodes[sub]
+        let k = slot.kind
+        if k == kind_effect || k == kind_watch {
+          if (slot.flags & flag_watching) == 0 {
+            if cause != 0 {
+              g.queued_causes.set(sub, (slot.gen, cause))
+              g.has_queued_causes = true
+            } else if g.has_queued_causes {
+              g.queued_causes.remove(sub)
+              if g.queued_causes.length() == 0 {
+                g.has_queued_causes = false
+              }
+            }
+          }
+          if slot.subs >= 0 && g.links[slot.subs].alive {
+            stack.push(slot.subs)
+          }
+        } else if (slot.flags & flag_mutable) != 0 || k == kind_scope {
+          if slot.subs >= 0 && g.links[slot.subs].alive {
+            stack.push(slot.subs)
+          }
+        }
+      }
+      link_id = next_sub
     }
   }
 }
@@ -725,6 +801,9 @@ fn shallow_propagate(start : Int) -> Unit {
     }
     link_id = next_id
     link_gen = next_gen
+  }
+  if g.marked_count > 0 {
+    run_marked_callbacks()
   }
 }
 

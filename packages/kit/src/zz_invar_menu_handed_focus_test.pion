@@ -902,13 +902,11 @@ test "kit menu handed focus: two hand-ons by a person in one event, to B then to
   mh_assert(b_asked.v == 1, "B's hand-on ran: \{b_asked.v}")
 }
 
-// known_gap: a layer reads where it was opened from as it is told (View::layer_focus, Tree::acted_open), from what is
-// acted on then, not from the request that opened it. Where something else is dispatched between the request and the
-// telling, or the layer is told inside a nested menu, the layer reads what that left. Each case below wants the focus
-// back on B, the node the person's hand-on went to, and gets A (as on main): pinned as it is, until a layer's open
-// carries where it was asked from (the same way for a layer told at once and one told as its event ends).
+// Layer open provenance via cause tokens: both synchronous (`focus_opens`) and deferred reactive (`View::show`)
+// layer opens read the cause carried from the person's act (`signals::current_cause()`), unaffected by nested or
+// interleaved code-driven dispatches (`menu_at(..., by=.Asked)`, `View::press()`).
 
-test "kit menu handed focus: known_gap: B's menu asks C's by code, C's callback registers its layer at once (focus_opens): back on A, B wanted" {
+test "kit menu handed focus: B's menu asks C's by code, C's callback registers its layer at once (focus_opens): back on B" {
   let ground_on = signals::signal(true)
   let dialog = signals::signal(false)
   let behind = signals::ref_new(0)
@@ -970,11 +968,11 @@ test "kit menu handed focus: known_gap: B's menu asks C's by code, C's callback 
   mh_assert(mh_focus(t)=="Done","C opened its layer while nested; focused "+mh_focus(t))
   t.click(view::Role::Button,label="Done")
   t.run_for(300.0)
-  mh_assert(mh_focus(t)=="A","known_gap, C registered its layer at once, in B's: back on A as on main (B wanted), " + mh_focus(t))
+  mh_assert(mh_focus(t)=="B","C registered its layer at once in B's menu: back on B, got " + mh_focus(t))
   t.dispose()
 }
 
-test "kit menu handed focus: known_gap: B's menu opens D, D's mount asks C's menu by code before D is told: back on A, B wanted" {
+test "kit menu handed focus: B's menu opens D, D's mount asks C's menu by code before D is told: back on B" {
   let ground_on = signals::signal(true)
   let dialog = signals::signal(false)
   let behind = signals::ref_new(0)
@@ -1029,11 +1027,11 @@ test "kit menu handed focus: known_gap: B's menu opens D, D's mount asks C's men
   t.run_for(300.0)
   t.click(view::Role::Button,label="Close")
   t.run_for(300.0)
-  mh_assert(mh_focus(t)=="A","known_gap, D asked for by B, C's menu dispatched as D mounted: back on A as on main (B wanted), " + mh_focus(t))
+  mh_assert(mh_focus(t)=="B","D asked for by B, C's menu dispatched as D mounted: back on B, got " + mh_focus(t))
   t.dispose()
 }
 
-test "kit menu handed focus: known_gap: B's menu presses B by code, then opens D: back on A, B wanted" {
+test "kit menu handed focus: B's menu presses B by code, then opens D: back on B" {
   let ground_on = signals::signal(true)
   let dialog = signals::signal(false)
   let behind = signals::ref_new(0)
@@ -1087,6 +1085,6 @@ test "kit menu handed focus: known_gap: B's menu presses B by code, then opens D
   t.run_for(300.0)
   t.click(view::Role::Button,label="Close")
   t.run_for(300.0)
-  mh_assert(mh_focus(t)=="A","known_gap, B's own press by code run in B's menu, then D: back on A as on main (B wanted), " + mh_focus(t))
+  mh_assert(mh_focus(t)=="B","B's own press by code run in B's menu, then D: back on B, got " + mh_focus(t))
   t.dispose()
 }
