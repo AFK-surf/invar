@@ -1033,10 +1033,6 @@ fn drive_frame(c : Ctx) -> Unit {
     Some(d) if d.wid != window_now.now => return
     _ => ()
   }
-  let line_before = match driver.v {
-    Some(d) => d.at
-    None => -1
-  }
   drive_acting.v = true
   drive_steps(c)
   drive_acting.v = false
@@ -1064,12 +1060,13 @@ fn drive_frame(c : Ctx) -> Unit {
     if d.seen_frame >= 0 {
       soon(now)
     }
-    // and a line taken in this frame the next frame after it, to look at the line after it, whether or not what it did
-    // changed anything (a wheel at a list's end asks no frame of its own, and a host that draws only what is asked
-    // would draw none till the line's timeout)
-    if d.at != line_before {
-      soon(now)
-    }
+  } else if d.since < 0.0 && d.release_at < 0.0 {
+    // a step that acted in this frame and gave the frame back (its line done, the next not begun: drive_steps' next();
+    // a press still held is woken at its release, above),
+    // or the script's last line done: the next frame looks at the line after it, or ends the run, whether or not what
+    // it did changed anything (a wheel at a list's end asks no frame of its own, and a host that draws only the frames
+    // it is asked for would draw none till something else asked one)
+    soon(now)
   }
   if at < Double::from_bits(0x7ff0000000000000L) {
     c.wake_at_time(dmax(at, now), later=true)
