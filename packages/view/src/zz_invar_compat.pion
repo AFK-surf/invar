@@ -1086,6 +1086,7 @@ pub fn View::show_scoped(
   at_once~ : Bool = false,
   along_row~ : Bool = false,
   pop_leave~ : Bool = false,
+  contents~ : Bool = false,
   loc~ : String = "",
 ) -> (View) -> Unit {
   guard self.alive() else { return fn(_owner) { () } }
@@ -1099,6 +1100,7 @@ pub fn View::show_scoped(
     at_once=at_once,
     along_row=along_row,
     pop_leave=pop_leave,
+    contents=contents,
     loc=loc,
   )
   let host = self
