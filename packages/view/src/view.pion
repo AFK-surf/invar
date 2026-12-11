@@ -474,6 +474,8 @@ pub struct Tree {
   mut away_band : Bool
   pressed_anywhere : signals::Signal[(Int, Double, Double)]
   held_anywhere : signals::Signal[Bool]
+  mut down_is_finger : Bool
+  mut up_moved : Bool
   tapped_anywhere : signals::Signal[Int]
   words_redone : signals::Signal[Int]
   face_redone : FixedArray[signals::Signal[Int]]
@@ -855,6 +857,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     away_band: false,
     pressed_anywhere: signals::signal((0, -1.0, -1.0), same=fn(a, b) { a == b }),
     held_anywhere: signals::signal(false, same=fn(a, b) { a == b }),
+    down_is_finger: false,
+    up_moved: false,
     tapped_anywhere: signals::signal(0, same=fn(a, b) { a == b }),
     words_redone: signals::signal(0, same=fn(a, b) { a == b }),
     face_redone: collections::fixed_array_makei(32, fn(_) { signals::signal(0, same=fn(a, b) { a == b }) }),

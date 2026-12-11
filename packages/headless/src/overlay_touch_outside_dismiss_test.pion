@@ -1,0 +1,210 @@
+// Unit tests for mouse-on-down vs touch-on-up outside dismissal in OverlayStack and window_downs_while.
+
+import "signals"
+import "view"
+
+test "overlay_touch_outside: mouse down outside dismisses immediately; touch defers to clean up" {
+  let open = signals::signal(true)
+  let dismisses = signals::ref_new(0)
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = overlay(
+      root,
+      fn(_how) {
+        dismisses.v = dismisses.v + 1
+        open.set(false)
+      },
+      fn(v : view::View, _ov : Overlay) {
+        v.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))) |> ignore
+      },
+      inert=fn() { !open.get() },
+      modal=true,
+      dismiss_on_outside=true,
+    )
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+  assert(open.get(), "overlay starts open")
+
+  // 1. Mouse outside down -> dismisses immediately before went_up
+  tree.went_down(16.0, x=350.0, y=250.0, finger=false)
+  let _ = tree.frame(400.0, 300.0, now=16.0)
+  assert(!open.get() && dismisses.v == 1, "mouse down outside must dismiss immediately")
+  tree.went_up(24.0)
+
+  // 2. Reopen; touch outside down -> stays open until clean went_up
+  open.set(true)
+  let _ = tree.frame(400.0, 300.0, now=40.0)
+  assert(open.get(), "overlay reopened")
+
+  tree.went_down(50.0, x=350.0, y=250.0, finger=true)
+  let _ = tree.frame(400.0, 300.0, now=50.0)
+  assert(open.get() && dismisses.v == 1, "touch down outside must NOT dismiss on down")
+
+  tree.went_up(70.0, called_off=false, moved=false)
+  let _ = tree.frame(400.0, 300.0, now=70.0)
+  assert(!open.get() && dismisses.v == 2, "clean touch release outside must dismiss on up")
+
+  // 3. Reopen; touch outside down + moved=true -> does NOT dismiss
+  open.set(true)
+  let _ = tree.frame(400.0, 300.0, now=90.0)
+  tree.went_down(100.0, x=350.0, y=250.0, finger=true)
+  let _ = tree.frame(400.0, 300.0, now=100.0)
+  tree.went_up(120.0, called_off=false, moved=true)
+  let _ = tree.frame(400.0, 300.0, now=120.0)
+  assert(open.get() && dismisses.v == 2, "touch drag past slop outside must NOT dismiss")
+
+  // 4. Touch outside down + called_off=true -> does NOT dismiss
+  tree.went_down(140.0, x=350.0, y=250.0, finger=true)
+  let _ = tree.frame(400.0, 300.0, now=140.0)
+  tree.went_up(160.0, called_off=true, moved=false)
+  let _ = tree.frame(400.0, 300.0, now=160.0)
+  assert(open.get() && dismisses.v == 2, "cancelled touch outside must NOT dismiss")
+
+  tree.dispose()
+}
+
+test "overlay_touch_outside: touch on overlay, anchor, keeps, superseded down, and stacked close never misfire" {
+  let open_a = signals::signal(true)
+  let open_b = signals::signal(true)
+  let anchor_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let keep_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.fill() |> ignore
+    // Anchor at (0, 200, 80, 40)
+    let _ = root.box(fn(a : view::View) {
+      a.over(true).margin(view::Live::Is((200.0, 0.0, 0.0, 0.0))).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))) |> ignore
+      a.on_press(fn() { }) |> ignore
+      anchor_ref.v = Some(a)
+    })
+    // Keep at (100, 200, 80, 40)
+    let _ = root.box(fn(k : view::View) {
+      k.over(true).margin(view::Live::Is((200.0, 0.0, 0.0, 100.0))).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))) |> ignore
+      keep_ref.v = Some(k)
+    })
+    // Layer A at (0, 0, 150, 100)
+    let _ = overlay(
+      root,
+      fn(_how) { open_a.set(false) },
+      fn(v : view::View, _ov : Overlay) {
+        v.over(true).width(view::Live::Is(Some(150.0))).height(view::Live::Is(Some(100.0))) |> ignore
+      },
+      inert=fn() { !open_a.get() },
+      modal=false,
+      dismiss_on_outside=true,
+    )
+    // Layer B at (0, 0, 120, 80), anchored + keeps
+    let _ = overlay(
+      root,
+      fn(_how) { open_b.set(false) },
+      fn(v : view::View, _ov : Overlay) {
+        v.over(true).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))) |> ignore
+      },
+      inert=fn() { !open_b.get() },
+      modal=false,
+      dismiss_on_outside=true,
+      anchor?=anchor_ref.v,
+      keeps=fn() {
+        match keep_ref.v {
+          Some(k) => [k]
+          Option::None => []
+        }
+      },
+    )
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+  assert(open_a.get() && open_b.get(), "both overlays open")
+
+  // Touch inside B -> does not dismiss
+  tree.went_down(10.0, x=40.0, y=40.0, finger=true)
+  tree.went_up(20.0)
+  let _ = tree.frame(400.0, 300.0, now=20.0)
+  assert(open_a.get() && open_b.get(), "touch inside B must not dismiss")
+
+  // Touch on anchor -> does not dismiss
+  let a_node = match anchor_ref.v {
+    Some(x) => x
+    Option::None => panic("missing anchor")
+  }
+  let (ax, ay, aw, ah) = a_node.placed_window_now()
+  assert(aw > 0.0 && ah > 0.0, "anchor must be placed")
+  tree.went_down(30.0, x=ax + aw * 0.5, y=ay + ah * 0.5, finger=true)
+  tree.went_up(40.0)
+  let _ = tree.frame(400.0, 300.0, now=40.0)
+  assert(open_a.get() && open_b.get(), "touch on anchor must not dismiss")
+
+  // Touch on keeps -> does not dismiss
+  let k_node = match keep_ref.v {
+    Some(x) => x
+    Option::None => panic("missing keep")
+  }
+  let (kx, ky, kw, kh) = k_node.placed_window_now()
+  assert(kw > 0.0 && kh > 0.0, "keep must be placed")
+  tree.went_down(50.0, x=kx + kw * 0.5, y=ky + kh * 0.5, finger=true)
+  tree.went_up(60.0)
+  let _ = tree.frame(400.0, 300.0, now=60.0)
+  assert(open_a.get() && open_b.get(), "touch on keeps must not dismiss")
+
+  // Touch outside down, superseded by second down inside (no up between) -> up must not dismiss
+  tree.went_down(70.0, x=350.0, y=250.0, finger=true)
+  tree.went_down(80.0, x=40.0, y=40.0, finger=true)
+  tree.went_up(90.0)
+  let _ = tree.frame(400.0, 300.0, now=90.0)
+  assert(open_a.get() && open_b.get(), "superseded touch down must clear stale pending")
+
+  // Touch outside down targeting B; before up, B closes programmatically -> up must NOT dismiss A
+  tree.went_down(100.0, x=350.0, y=250.0, finger=true)
+  let _ = tree.frame(400.0, 300.0, now=100.0)
+  open_b.set(false)
+  let _ = tree.frame(400.0, 300.0, now=110.0)
+  tree.went_up(120.0)
+  let _ = tree.frame(400.0, 300.0, now=120.0)
+  assert(!open_b.get() && open_a.get(), "closing B during hold must not let up dismiss A")
+
+  tree.dispose()
+}
+
+test "overlay_touch_outside: window_downs_while caller (HoverCard) splits mouse-on-down vs touch-on-up" {
+  let open = signals::signal(true)
+  let hc = HoverCard::new(fn() { open.get() }, fn(v) { open.set(v) }, close_on_outside=true)
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = hc.card(root, fn() { "Card" }, fn(v : view::View) {
+      v.over(true).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0))) |> ignore
+    })
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+  assert(open.get(), "popover starts open")
+
+  // Touch outside down -> stays open on down
+  tree.went_down(10.0, x=350.0, y=250.0, finger=true)
+  let _ = tree.frame(400.0, 300.0, now=10.0)
+  assert(open.get(), "touch down outside popover must not close on down")
+
+  // Touch drag past slop -> stays open on up
+  tree.went_up(20.0, moved=true)
+  let _ = tree.frame(400.0, 300.0, now=20.0)
+  assert(open.get(), "touch drag outside popover must not close on up")
+
+  // Touch cancelled -> stays open on up
+  tree.went_down(30.0, x=350.0, y=250.0, finger=true)
+  tree.went_up(40.0, called_off=true)
+  let _ = tree.frame(400.0, 300.0, now=40.0)
+  assert(open.get(), "cancelled touch outside popover must not close on up")
+
+  // Clean touch tap -> closes on up
+  tree.went_down(50.0, x=350.0, y=250.0, finger=true)
+  let _ = tree.frame(400.0, 300.0, now=50.0)
+  assert(open.get(), "still open before touch up")
+  tree.went_up(60.0, called_off=false, moved=false)
+  let _ = tree.frame(400.0, 300.0, now=60.0)
+  assert(!open.get(), "clean touch tap outside popover must close on up")
+
+  // Reopen -> mouse down closes immediately
+  open.set(true)
+  let _ = tree.frame(400.0, 300.0, now=70.0)
+  tree.went_down(80.0, x=350.0, y=250.0, finger=false)
+  let _ = tree.frame(400.0, 300.0, now=80.0)
+  assert(!open.get(), "mouse down outside popover must close immediately")
+
+  tree.dispose()
+}

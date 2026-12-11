@@ -2814,6 +2814,8 @@ let view_down2 : signals::Ref[Option[(Double, Double, Array[(Double, Double, Dou
 /// Tree::went_up's `called_off`).
 // kept across runs: a window's, put back with it (window_kept.pion); begun anew by each press
 let view_touch_joined : signals::Ref[Bool] = signals::ref_new(false)
+let view_press_origin : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+let view_press_moved : signals::Ref[Bool] = signals::ref_new(false)
 
 let view_down_extra : collections::OrderedMap[Int, (Double, Double, Array[(Double, Double, Double)])] = collections::ordered_map_new()
 

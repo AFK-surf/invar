@@ -1,0 +1,46 @@
+// Unit tests for Tree::went_down(finger=...) and Tree::went_up(called_off=..., moved=...).
+
+import "signals"
+
+test "window_press_touch: went_down finger and went_up moved/called_off state and defaults" {
+  let root_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root_ref.v = Some(root)
+    root.fill() |> ignore
+  })
+  let _ = tree.frame(200.0, 200.0, now=0.0)
+  let root = match root_ref.v {
+    Some(v) => v
+    Option::None => panic("missing root")
+  }
+
+  // Defaults before any press
+  debug_assert(!root.window_down_is_finger(), "default down_is_finger must be false")
+  debug_assert(!root.window_up_moved(), "default up_moved must be false")
+
+  // Default went_down / went_up (backward compatible: finger=false, moved=false, called_off=false)
+  tree.went_down(10.0, x=20.0, y=30.0)
+  debug_assert(!root.window_down_is_finger(), "default went_down must be non-finger")
+  debug_assert(!root.window_up_moved(), "went_down must clear up_moved")
+  tree.went_up(20.0)
+  debug_assert(!root.window_up_moved(), "default went_up must keep up_moved=false")
+  debug_assert(!root.window_called_off(), "default went_up must keep called_off=false")
+
+  // Touch press that moves past slop
+  tree.went_down(30.0, x=40.0, y=50.0, finger=true)
+  debug_assert(root.window_down_is_finger(), "finger=true must set window_down_is_finger")
+  debug_assert(!root.window_up_moved(), "went_down must reset up_moved")
+  tree.went_up(40.0, moved=true)
+  debug_assert(root.window_up_moved(), "went_up(moved=true) must set window_up_moved")
+  debug_assert(!root.window_called_off(), "moved=true alone must not set called_off")
+
+  // Next press resets up_moved and updates finger=false
+  tree.went_down(50.0, x=10.0, y=10.0, finger=false)
+  debug_assert(!root.window_down_is_finger(), "finger=false must clear window_down_is_finger")
+  debug_assert(!root.window_up_moved(), "new went_down must reset up_moved")
+  tree.went_up(60.0, called_off=true, moved=false)
+  debug_assert(root.window_called_off(), "called_off=true must be reflected")
+  debug_assert(!root.window_up_moved(), "moved=false must be reflected")
+
+  tree.dispose()
+}
