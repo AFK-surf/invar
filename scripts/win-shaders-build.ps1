@@ -353,7 +353,8 @@ if ($dirty.Count -gt 0) {
           '\Processor(_Total)\% Processor Time', '\PhysicalDisk(_Total)\% Idle Time',
           '\PhysicalDisk(_Total)\Avg. Disk Queue Length', '\LogicalDisk(C:)\% Idle Time', '\LogicalDisk(D:)\% Idle Time',
           '\LogicalDisk(C:)\Disk Read Bytes/sec', '\LogicalDisk(D:)\Disk Read Bytes/sec',
-          '\LogicalDisk(C:)\Disk Write Bytes/sec', '\LogicalDisk(D:)\Disk Write Bytes/sec')).CounterSamples
+          '\LogicalDisk(C:)\Disk Write Bytes/sec', '\LogicalDisk(D:)\Disk Write Bytes/sec',
+          '\Memory\Available MBytes', '\Memory\Pages/sec', '\Paging File(_Total)\% Usage')).CounterSamples
         foreach ($x in $c) {
           if ($x.Path -like '*\processor queue length') { $q = [int]$x.CookedValue }
           elseif ($x.Path -like '*\% processor time') { $cpuPct = '{0:N0}%' -f $x.CookedValue }
@@ -361,6 +362,9 @@ if ($dirty.Count -gt 0) {
           elseif ($x.Path -like '*\avg. disk queue length') { $diskQ = '{0:N1}' -f $x.CookedValue }
           elseif ($x.Path -like '*logicaldisk(*)\% idle time') { $vol += ' {0}busy={1:N0}%' -f ($x.InstanceName.ToUpper()), (100 - [Math]::Min(100, $x.CookedValue)) }
           elseif ($x.Path -like '*logicaldisk(*)\disk read bytes/sec') { $vol += ' {0}r={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
+          elseif ($x.Path -like '*\available mbytes') { $vol += ' free={0:N0}MB' -f $x.CookedValue }
+          elseif ($x.Path -like '*\pages/sec') { $vol += ' pages/s={0:N0}' -f $x.CookedValue }
+          elseif ($x.Path -like '*paging file(*)\% usage') { $vol += ' pagefile={0:N0}%' -f $x.CookedValue }
           elseif ($x.Path -like '*logicaldisk(*)\disk write bytes/sec') { $vol += ' {0}w={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
         }
       } catch {}
