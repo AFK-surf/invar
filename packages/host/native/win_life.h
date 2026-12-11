@@ -99,11 +99,47 @@ static const WCHAR *own_env_get(const WCHAR *name) {
   return NULL;
 }
 
-// NAME as the process's environment has it, else as the program's own does; NULL where neither says it
+typedef struct WinEnvSlot {
+  WCHAR inline_buf[MAX_PATH * 2];
+  WCHAR *dyn_buf;
+  DWORD dyn_cap;
+} WinEnvSlot;
+
+// Reads NAME from the Win32 PEB into `s` (growing s->dyn_buf when the value is >= MAX_PATH*2 WCHARs so long
+// variables such as PATH are never truncated or dropped), falling back to the embedded MBUI_ENV resource.
+static const WCHAR *app_env_into(const WCHAR *name, WinEnvSlot *s) {
+  WCHAR *dst = s->dyn_buf ? s->dyn_buf : s->inline_buf;
+  DWORD cap = s->dyn_buf ? s->dyn_cap : (DWORD)(MAX_PATH * 2);
+  for (int tries = 0; tries < 4; tries++) {
+    SetLastError(ERROR_SUCCESS);
+    DWORD n = GetEnvironmentVariableW(name, dst, cap);
+    if (n > 0 && n < cap) return dst;
+    if (n == 0) {
+      if (GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+        dst[0] = 0;
+        return dst;
+      }
+      return own_env_get(name);
+    }
+    DWORD want = n + 1;
+    WCHAR *grown = (WCHAR *)realloc(s->dyn_buf, (size_t)want * sizeof(WCHAR));
+    if (!grown) return NULL;
+    s->dyn_buf = grown;
+    s->dyn_cap = want;
+    dst = grown;
+    cap = want;
+  }
+  return NULL;
+}
+
+// NAME as the process's environment has it (via Win32 PEB so SetEnvironmentVariableW across EXE/DLL CRTs is seen
+// immediately, matching the test stubs), else as the program's own does; NULL where neither says it.
+// Returned pointer stays valid across up to 8 subsequent app_env() calls on the same thread; callers needing a longer
+// lifetime copy it (app_id / app_name hold dedicated slots so app_env() never overwrites them).
 static const WCHAR *app_env(const WCHAR *name) {
-  const WCHAR *v = _wgetenv(name);
-  if (v) return v;
-  return own_env_get(name);
+  static __declspec(thread) WinEnvSlot ring[8];
+  static __declspec(thread) int slot = 0;
+  return app_env_into(name, &ring[(slot++) & 7]);
 }
 
 moonbit_string_t mb_host_env(moonbit_string_t name) {
@@ -120,11 +156,13 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 
 // the app's identity ("": the program is none), its name (else the window's title)
 static const WCHAR *app_id(void) {
-  const WCHAR *v = app_env(L"MBUI_APP_ID");
+  static __declspec(thread) WinEnvSlot id_slot;
+  const WCHAR *v = app_env_into(L"MBUI_APP_ID", &id_slot);
   return v ? v : L"";
 }
 static const WCHAR *app_name(const WCHAR *title) {
-  const WCHAR *v = app_env(L"MBUI_APP_NAME");
+  static __declspec(thread) WinEnvSlot name_slot;
+  const WCHAR *v = app_env_into(L"MBUI_APP_NAME", &name_slot);
   return v && *v ? v : title;
 }
 const wchar_t *mb_win_app_id(void) { return app_id(); }

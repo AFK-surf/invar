@@ -6,6 +6,7 @@ edition = "2026"
 
 [dependencies]
 host = { path = "../../../packages/host" }
+hostapi = { path = "../../../packages/hostapi" }
 lg = { path = "../../../packages/lg" }
 signals = { path = "../../../packages/signals" }
 ui = { path = "../../../packages/ui" }
@@ -31,4 +32,6 @@ flags = [
   "-Wl,/EXPORT:guest_embed_btn_center_y",
   "-Wl,/EXPORT:guest_embed_focus",
   "-Wl,/EXPORT:guest_embed_poke",
+  "-Wl,/EXPORT:guest_embed_composed",
+  "-Wl,/EXPORT:guest_embed_env_matches",
 ]

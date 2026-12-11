@@ -350,6 +350,10 @@ struct RenderWin {
   // its own chain as its composed one was taken back, kept on screen till a frame of the composed one is drawn, so
   // the surface is never seen with neither (let go then, win_own_held_release)
   IDXGISwapChain1 *own_held;
+  // dedicated child HWND inside target_hwnd that hosts CreateSwapChainForHwnd while opaque_ok is in opaque fallback,
+  // so target_hwnd itself is never given a swap chain (which would leave a frozen DWM redirection surface under DComp
+  // after switching back to composed); HTTRANSPARENT so all mouse hit-testing stays on target_hwnd
+  HWND own_hwnd;
   // whether the frame it drew last was composed (mb_render_composed), 1 + that, 0 none drawn yet: one opted in
   // (opaque_ok), the first frame after that changed shows nothing and asks for the next, so what reads it before a
   // frame (the embedding host's region on its window) is set before the first frame of the other kind is seen
@@ -3436,23 +3440,100 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   return 0;
 }
 
+static LRESULT CALLBACK win_own_hwnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+  if (msg == WM_ERASEBKGND) return 1;
+  return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void win_own_hwnd_place(HWND oh, int pw, int ph, int force_bottom) {
+  if (!oh || !IsWindow(oh) || pw <= 0 || ph <= 0) return;
+  RECT orc = {};
+  GetClientRect(oh, &orc);
+  if (!force_bottom && orc.right == pw && orc.bottom == ph) return;
+  UINT flags = SWP_NOACTIVATE | (force_bottom ? 0 : SWP_NOZORDER);
+  RenderWin *saved_rw = rw;
+  SetWindowPos(oh, force_bottom ? HWND_BOTTOM : NULL, 0, 0, pw, ph, flags);
+  rw = saved_rw;
+}
+
+static HWND win_own_hwnd_ensure(RenderWin *w) {
+  HWND parent = render_win_hwnd(w);
+  if (!parent || !IsWindow(parent)) return NULL;
+  RECT rc = {};
+  GetClientRect(parent, &rc);
+  int cw = rc.right > 0 ? (int)rc.right : 1;
+  int ch = rc.bottom > 0 ? (int)rc.bottom : 1;
+  if (w->own_hwnd && IsWindow(w->own_hwnd)) {
+    win_own_hwnd_place(w->own_hwnd, cw, ch, 0);
+    return w->own_hwnd;
+  }
+  static int cls_reg = 0;
+  HINSTANCE hi = GetModuleHandleW(NULL);
+  static const wchar_t *kOwnCls = L"InvarOpaqueFallbackChild";
+  if (!cls_reg) {
+    WNDCLASSEXW wc = {sizeof wc};
+    wc.lpfnWndProc = win_own_hwnd_proc;
+    wc.hInstance = hi;
+    wc.lpszClassName = kOwnCls;
+    if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) cls_reg = 1;
+  }
+  if (!cls_reg) return NULL;
+  // CreateWindowExW on a child of target_hwnd can synchronously re-enter target_hwnd's wndproc (win_use/win_put_back),
+  // which mutates global `rw`. Save and restore `rw` around all child HWND lifecycle/sizing calls.
+  RenderWin *saved_rw = rw;
+  HWND oh = CreateWindowExW(WS_EX_NOPARENTNOTIFY, kOwnCls, L"",
+                            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                            0, 0, cw, ch, parent, NULL, hi, NULL);
+  rw = saved_rw;
+  w->own_hwnd = oh;
+  win_own_hwnd_place(oh, cw, ch, 1);
+  return w->own_hwnd;
+}
+
+static void win_own_hwnd_destroy(RenderWin *w) {
+  if (!w->own_hwnd) return;
+  HWND oh = w->own_hwnd;
+  w->own_hwnd = NULL;
+  if (IsWindow(oh)) {
+    RenderWin *saved_rw = rw;
+    DestroyWindow(oh);
+    rw = saved_rw;
+  }
+}
+
+extern "C" void mb_render_sync_own_hwnd(int wid, int pw, int ph) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  win_own_hwnd_place(render_wins[wid].own_hwnd, pw, ph, 0);
+}
+
 // The window in place's swap chain, its own where there is no composition: a flip model's, or before Windows 10 a
-// blit model's (flip_chain says which, the first window's for all)
+// blit model's (flip_chain says which, the first window's for all). For an opted-in transparent surface (opaque_ok),
+// bound to its dedicated child own_hwnd so target_hwnd is never polluted with a Win32 swap chain.
 // (the tests fail it on purpose: a window's own chain the system will not make)
 #ifndef MB_WIN_OWN_CHAIN_REFUSED
 #define MB_WIN_OWN_CHAIN_REFUSED(hwnd) 0
 #endif
 static int make_own_chain(HWND hwnd) {
   if (MB_WIN_OWN_CHAIN_REFUSED(hwnd)) return 0;
+  HWND chain_hwnd = hwnd;
+  int made_own = 0;
+  if (rw->opaque_ok) {
+    int had_own = rw->own_hwnd != NULL && IsWindow(rw->own_hwnd);
+    chain_hwnd = win_own_hwnd_ensure(rw);
+    if (!chain_hwnd) return 0;
+    made_own = !had_own;
+  }
   DXGI_SWAP_CHAIN_DESC1 sd = win_own_chain_desc(1);
-  if (flip_chain && SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
+  if (flip_chain && SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, chain_hwnd, &sd, NULL, NULL, &chain))) {
     return 1;
   }
   sd = win_own_chain_desc(0);
   flip_chain = 0;
-  if (SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
+  if (SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, chain_hwnd, &sd, NULL, NULL, &chain))) {
     return 1;
   }
+  if (made_own) win_own_hwnd_destroy(rw);
   return 0;
 }
 
@@ -4164,6 +4245,8 @@ void mb_render_forget(int wid) {
   grave_put(g, chain);
   grave_put(g, rw->own_held);
   rw->own_held = NULL;
+  // Destroy own_hwnd synchronously (never store HWND in Grave, where delayed reap could hit a recycled HWND).
+  win_own_hwnd_destroy(rw);
   if (dtarget) dtarget->Release();
   if (dcomp) dcomp->Commit();
   if (vbuf) {
@@ -4662,6 +4745,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   vw = w;
   vh = h;
   vscale = scale;
+  win_own_hwnd_place(rw->own_hwnd, pw, ph, 0);
   if (rw->external_tex) {
     if (pw > 0 && ph > 0 && (pw != fb_w || ph != fb_h)) {
       fb_w = pw;
@@ -10078,9 +10162,26 @@ static void win_chain_wait_from(double now) {
   mb_host_wake_window_after((int)(rw - render_wins), d);
 }
 
+static void win_chain_size_and_reset(int clear_wait) {
+  dxgi_factory->MakeWindowAssociation(target_hwnd, DXGI_MWA_NO_ALT_ENTER);
+  fb_w = fb_h = 0;
+  RECT rc = {};
+  GetClientRect(target_hwnd, &rc);
+  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > 0 ? (int)rc.bottom : 1;
+  mb_render_set_size(pw, ph, vw, vh, vscale);
+  if (clear_wait) {
+    rw->chain_wait_at = 0.0;
+    rw->chain_wait_n = 0;
+  }
+  canvas_ok = 0;
+  rw->shown_ok = 0;
+  rw->swap_needs_full = 1;
+}
+
 // The surface in place waiting for its composed chain (chain_wait_at), asked to draw: its chain made where its time
 // has come (the composition's device made again too where it is gone: the other surfaces untouched), 1 then and the
-// frame goes on; else 0, nothing drawn, no beat owed, its next try woken for.
+// frame goes on; if opted in (opaque_ok) and composed still fails, also retries its opaque child chain so a transient
+// make_own_chain failure during rebuild never strands it blank; else 0, nothing drawn, no beat owed, its next try woken.
 static int win_chain_try(void) {
   double now = win_now_qpc_ms();
   int wid = (int)(rw - render_wins);
@@ -10093,20 +10194,15 @@ static int win_chain_try(void) {
   int ok = (dcomp || xdev) && make_composed(dcomp ? NULL : xdev, target_hwnd);
   if (xdev) xdev->Release();
   if (!ok) {
+    if (rw->opaque_ok && make_own_chain(target_hwnd)) {
+      win_chain_size_and_reset(0);
+      win_chain_wait_from(now);
+      return rtv != NULL;
+    }
     win_chain_wait_from(now);
     return 0;
   }
-  dxgi_factory->MakeWindowAssociation(target_hwnd, DXGI_MWA_NO_ALT_ENTER);
-  fb_w = fb_h = 0;
-  RECT rc = {};
-  GetClientRect(target_hwnd, &rc);
-  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > 0 ? (int)rc.bottom : 1;
-  mb_render_set_size(pw, ph, vw, vh, vscale);
-  rw->chain_wait_at = 0.0;
-  rw->chain_wait_n = 0;
-  canvas_ok = 0;
-  rw->shown_ok = 0;
-  rw->swap_needs_full = 1;
+  win_chain_size_and_reset(1);
   return rtv != NULL;
 }
 
@@ -10139,16 +10235,7 @@ static int win_chain_back_try(void) {
   if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
   if (own_rtv) own_rtv->Release();
   rw->own_held = own;  // (on screen till the composed chain's first frame is drawn over it)
-  fb_w = fb_h = 0;
-  RECT rc = {};
-  GetClientRect(target_hwnd, &rc);
-  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > 0 ? (int)rc.bottom : 1;
-  mb_render_set_size(pw, ph, vw, vh, vscale);
-  rw->chain_wait_at = 0.0;
-  rw->chain_wait_n = 0;
-  canvas_ok = 0;
-  rw->shown_ok = 0;
-  rw->swap_needs_full = 1;
+  win_chain_size_and_reset(1);
   return 1;
 }
 
@@ -10160,11 +10247,14 @@ static int win_composed_changed(RenderWin *w) {
   return was != 0 && was != now;
 }
 
-// The own chain kept on screen as the surface (w) took its composed one back (own_held), let go of.
+// The own chain kept on screen as the surface (w) took its composed one back (own_held), let go of, and its
+// dedicated opaque-fallback child HWND destroyed after the swap chain is released.
 static void win_own_held_release(RenderWin *w) {
-  if (!w->own_held) return;
-  w->own_held->Release();
-  w->own_held = NULL;
+  if (w->own_held) {
+    w->own_held->Release();
+    w->own_held = NULL;
+  }
+  win_own_hwnd_destroy(w);
 }
 
 // What can bring DirectComposition back has come (a display changed, a session connected or unlocked): every surface

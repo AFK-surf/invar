@@ -2178,6 +2178,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_SIZE:
       win_sync_scale(h);
+      if (win_active >= 0 && wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && HIWORD(lp) > 0)
+        mb_render_sync_own_hwnd(win_active, (int)LOWORD(lp), (int)HIWORD(lp));
       // (the first, put away minimized, restored from the taskbar: out again, as bring_back has it)
       if (h == hwnd && mb_win_put_away_sized(&first_put_away, wp == SIZE_MINIMIZED, IsWindowVisible(h) != 0))
         tell_state();

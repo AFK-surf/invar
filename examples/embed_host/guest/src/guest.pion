@@ -3,6 +3,7 @@
 // and cleanly cycles 100 attach/detach pairs.
 
 import "host"
+import "hostapi"
 import "lg"
 import "signals"
 import "ui"
@@ -45,7 +46,30 @@ fn ensure_started() -> Unit {
       let pokes = signals::signal(0)
       pokes_by_wid[wid] = pokes
       let label_title = what
+      let is_fallback_card = what == "OpaqueFallbackCard"
+      let composed_sig = signals::signal(hostapi::render_composed(wid))
       fn(root : view::View) -> Unit {
+        if is_fallback_card {
+          root.ground(0x00000000L)
+          ui::on_before_frame(fn() -> Unit {
+            let now_composed = hostapi::render_composed(wid)
+            if composed_sig.untracked() != now_composed {
+              composed_sig.set(now_composed)
+            }
+            let cur = match frames_by_wid.get(wid) {
+              Some(n) => n
+              None => 0
+            }
+            frames_by_wid[wid] = cur + 1
+          })
+          let _ = root.box(fn(card : view::View) -> Unit {
+            card
+              .fill()
+              .ground(fn() { if composed_sig.get() { 0x29251effL } else { 0xedeae5ffL } })
+              .radius(fn() { if composed_sig.get() { 18.0 } else { 0.0 } })
+          })
+          return
+        }
         root.ground(fn() { lg::surface_in(root).canvas })
         // Count every rendered frame for this surface wid.
         ui::on_before_frame(fn() -> Unit {
@@ -143,7 +167,17 @@ pub extern "C" fn guest_embed_init() -> Int {
 pub extern "C" fn guest_embed_attach(parent_view : Ptr, label_cstr : Ptr, clear_bg : Int) -> Int {
   ensure_started()
   let label = cstr_to_str(label_cstr)
-  ui::embed_attach(parent_view, label, clear_bg=clear_bg != 0)
+  ui::embed_attach(parent_view, label, clear_bg=clear_bg != 0, opaque_fallback=clear_bg == 2)
+}
+
+pub extern "C" fn guest_embed_composed(wid : Int) -> Int {
+  if hostapi::render_composed(wid) { 1 } else { 0 }
+}
+
+pub extern "C" fn guest_embed_env_matches(name_cstr : Ptr, expected_cstr : Ptr) -> Int {
+  let name = cstr_to_str(name_cstr)
+  let expected = cstr_to_str(expected_cstr)
+  if hostapi::env(name) == expected { 1 } else { 0 }
 }
 
 pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {

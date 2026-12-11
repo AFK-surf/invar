@@ -1207,8 +1207,18 @@ static void test_opaque_fallback_surface(void) {
     test_present_time_ms = 50000.0;
     strict_lose_device_no_dcomp();
     CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);
-    // Composed -> opaque: its own chain made, read 0 at once; the strict one waits (as before).
+    // Composed -> opaque: its own chain made on a dedicated HTTRANSPARENT child HWND, read 0 at once; the strict one
+    // waits (as before).
     CHECK(strict_has_chain(1) && mb_render_composed(1) == 0 && !render_win_composed(&render_wins[1]));
+    CHECK(render_wins[1].own_hwnd != NULL && GetParent(render_wins[1].own_hwnd) == side);
+    CHECK(SendMessageW(render_wins[1].own_hwnd, WM_NCHITTEST, 0, 0) == HTTRANSPARENT);
+    mb_render_sync_own_hwnd(1, 140, 130);
+    {
+      RECT orc = {};
+      GetClientRect(render_wins[1].own_hwnd, &orc);
+      CHECK(orc.right == 140 && orc.bottom == 130);
+    }
+    mb_render_sync_own_hwnd(1, 120, 120);
     CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
     CHECK(!strict_has_chain(3) && mb_render_composed(3) == 0);
     // The first frame after the change shows nothing and asks for the next at once.
@@ -1233,8 +1243,10 @@ static void test_opaque_fallback_surface(void) {
     test_wake_window_last_wid = -1;
     CHECK(strict_present(1, 0.3) == 0);
     CHECK(mb_render_composed(1) == 1 && render_wins[1].own_held == own && chain_of(1) != own);
+    CHECK(render_wins[1].own_hwnd != NULL && IsWindow(render_wins[1].own_hwnd));
     CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0 && render_wins[1].chain_wait_at == 0.0);
     CHECK(strict_present_drawn(1, 0.3) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
+    CHECK(render_wins[1].own_hwnd == NULL);
     CHECK(dev_rebuild_count == rebuilds0 + 1);
     test_present_time_ms = 0.0;
 
@@ -1278,10 +1290,37 @@ static void test_opaque_fallback_surface(void) {
       CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0);
       CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 1);
       if (failed != f0) printf("win_vbuf: opaque fallback: changed back within a present, path 3 failed\n");
+
+      // Path 3b: own_chain_refused during rebuild, then DComp stays absent while own_chain_refused clears:
+      // win_chain_try falls back to make_own_chain so the opted-in surface is not stranded blank, and keeps retrying.
+      dev_lost_until_ms = GetTickCount64() + 600000;
+      win_handle_device_lost();
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      own_chain_refused = side;
+      dev_lost_until_ms = 0;
+      win_device_rebuild();
+      own_chain_refused = NULL;
+      CHECK(dev != NULL && !strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
+      mb_render_chains_retry_now();
+      CHECK(present_raw(1, 0.2) == 0 && strict_has_chain(1) && render_wins[1].own_hwnd != NULL &&
+            render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
+      CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 0);
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      mb_render_chains_retry_now();
+      CHECK(present_raw(1, 0.2) == 0 && mb_render_composed(1) == 1);
+      CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_hwnd == NULL);
     }
 
+    // Forgetting an opted-in surface directly while in opaque fallback destroys own_hwnd synchronously.
     if (late) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
       mb_render_forget(2);
+      CHECK(mb_render_open_ex(2, late, 2) == 1 && render_wins[2].own_hwnd != NULL);
+      HWND saved_own = render_wins[2].own_hwnd;
+      CHECK(IsWindow(saved_own) && strict_present_drawn(2, 0.6) == 1);
+      mb_render_forget(2);
+      CHECK(render_wins[2].own_hwnd == NULL && !IsWindow(saved_own));
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
       DestroyWindow(late);
     }
 
@@ -1295,11 +1334,14 @@ static void test_opaque_fallback_surface(void) {
     CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
     CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 0);
     CHECK(mb_render_composed(1) == 0 && render_wins[1].chain_wait_at > 0.0);
+    CHECK(render_wins[1].own_hwnd != NULL && GetParent(render_wins[1].own_hwnd) == side);
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 0);
     SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
     mb_render_chains_retry_now();
     CHECK(strict_present(1, 0.7) == 0 && mb_render_composed(1) == 1 && render_wins[1].own_held != NULL);
+    CHECK(render_wins[1].own_hwnd != NULL && IsWindow(render_wins[1].own_hwnd));
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
+    CHECK(render_wins[1].own_hwnd == NULL);
   }
   SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
   test_present_time_ms = 0.0;
