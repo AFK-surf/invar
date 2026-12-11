@@ -12297,9 +12297,16 @@ void main() {
     return seg ? seg.index * 4294967296 + seg.index + seg.segment.length : -1;
   };
   // a URL handed to the browser: a tab of its own (noopener: the page cannot reach this one; window.open then answers
-  // null whether or not it opened, so it is taken as handed over)
+  // null whether or not it opened, so it is taken as handed over). A mail or phone link (`mailto:`, `tel:`, any case)
+  // is handed to its app from this page instead: the browser shows no page for it, and a tab of its own would stay
+  // blank. Only those two, and only a string: any other scheme (`javascript:`, `data:`, one unknown) or value never
+  // navigates this page.
   H.openUrl = (u) => {
     window.__opened = (window.__opened || []).concat([u]);
+    if (typeof u === 'string' && /^(?:mailto|tel):/i.test(u)) {
+      window.location.assign(u);
+      return true;
+    }
     window.open(u, '_blank', 'noopener');
     return true;
   };
