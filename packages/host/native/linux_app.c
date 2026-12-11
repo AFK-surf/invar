@@ -41,6 +41,7 @@
 #include "keep_stage.h"  // a keep's part file, made exclusively
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
 #include "hit_rects.h"
+#include "linux_display_watch.h"
 static void lx_pointer_kinds_reread(void);
 
 mb_callbacks mb_cb;
@@ -2143,6 +2144,24 @@ static void win_parts(void) {
   gtk_window_set_child(GTK_WINDOW(ws->win), overlay);
 }
 
+static MbLinuxDisplayWatch linux_display_watch;
+
+static void linux_emit_display_changed(void *ctx) {
+  (void)ctx;
+  static const char k_msg[] = "{\"display_changed\":true}";
+  mb_post("system", k_msg, sizeof(k_msg) - 1, NULL, 0);
+}
+
+static void linux_display_watch_init(void) {
+  GdkDisplay *disp = gdk_display_get_default();
+  GListModel *ms = disp ? gdk_display_get_monitors(disp) : NULL;
+  if (ms) mb_linux_display_watch_start(&linux_display_watch, ms, linux_emit_display_changed, NULL);
+}
+
+static void linux_display_watch_cleanup(void) {
+  mb_linux_display_watch_stop(&linux_display_watch);
+}
+
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                  mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -2163,6 +2182,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     g_signal_connect(gs, "notify::gtk-font-name", G_CALLBACK(on_font_name), NULL);
   }
   settings_watch();
+  linux_display_watch_init();
 
   ws->inset = setup_inset;
   ws->min_w = setup_min_w;
@@ -2212,6 +2232,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();
+  linux_display_watch_cleanup();
   update_on_quit();
 }
 
@@ -2248,6 +2269,7 @@ static gboolean win_closed_told(gpointer data) {
   for (int k = 1; k < MB_WINS; k++)
     if (win_slots[k].win) beside = 1;
   if (first_hidden_bare && !beside && !gtk_widget_get_visible(win_slots[0].win)) {
+    linux_display_watch_cleanup();
     update_on_quit();
     exit(0);
   }
@@ -2873,6 +2895,7 @@ int32_t mb_host_bench_mode(void) {
 
 void mb_host_exit(int32_t code) {
   life_quitting = 1;
+  linux_display_watch_cleanup();
   if (code == 0) update_on_quit();
   exit(code);
 }

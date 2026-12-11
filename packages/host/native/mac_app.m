@@ -4409,6 +4409,25 @@ static void screen_changed(NSWindow *w) {
   mb_host_request_frame();
 }
 
+static id mac_screen_params_observer = nil;
+
+static void mac_handle_screen_parameters_changed(void) {
+  screen_changed(nil);
+  say_system(@{@"display_changed" : @YES});
+}
+
+static void mac_install_screen_parameters_observer(void) {
+  if (mac_screen_params_observer) return;
+  mac_screen_params_observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                mac_handle_screen_parameters_changed();
+              }];
+}
+
 static BOOL window_is_full_screen(NSWindow *w) {
   return w && (w.styleMask & NSWindowStyleMaskFullScreen) != 0;
 }
@@ -5921,9 +5940,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     }
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification object:w queue:nil
                                                   usingBlock:^(NSNotification *n) { screen_changed(w); }];
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
-                                                      object:nil queue:nil
-                                                  usingBlock:^(NSNotification *n) { screen_changed(nil); }];
+    mac_install_screen_parameters_observer();
     for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
                                        NSApplicationDidHideNotification, NSApplicationDidUnhideNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil

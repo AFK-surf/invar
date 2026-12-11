@@ -2356,6 +2356,10 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       } else if (lp && !wcscmp((const WCHAR *)lp, L"ConvertibleSlateMode")) {
         win_pointer_kinds_reread();
       }
+      if (mb_win_should_emit_display_changed(
+              msg, (uintptr_t)wp, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA)) {
+        mb_post("system", MB_DISPLAY_CHANGED_JSON, MB_DISPLAY_CHANGED_JSON_LEN, NULL, 0);
+      }
       return 0;
     // (a pointing device or a touch digitizer came or went: what the machine has read again)
     case WM_POINTERDEVICECHANGE:
