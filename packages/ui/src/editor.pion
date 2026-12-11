@@ -1077,6 +1077,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       live.push((disp_sp, sp))
     }
     let mut dead_frags : Array[(Int, Int)] = []
+    let mut ins_ranges : Array[(Int, Int)] = []
     let batch_removed : Array[AtomicSpan] = []
     let mut ops_valid = true
     for op in pending_ops {
@@ -1089,6 +1090,26 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       let ins_len = utf16::len(os)
       let delta = ins_len - (ob - oa)
       host_buf = sub(host_buf, 0, oa) + os + sub(host_buf, ob, hlen)
+
+      let next_ins : Array[(Int, Int)] = []
+      for r in ins_ranges {
+        let (ia, ib) = r
+        if ib <= oa {
+          next_ins.push((ia, ib))
+        } else if ia >= ob {
+          next_ins.push((ia + delta, ib + delta))
+        } else {
+          if ia < oa {
+            next_ins.push((ia, oa))
+          }
+          if ib > ob {
+            next_ins.push((oa + ins_len, ib + delta))
+          }
+        }
+      }
+      if ins_len > 0 {
+        next_ins.push((oa, oa + ins_len))
+      }
 
       let next_dead : Array[(Int, Int)] = []
       for f in dead_frags {
@@ -1126,6 +1147,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       }
       live = next_live
       dead_frags = merge_ranges(next_dead)
+      ins_ranges = merge_ranges(next_ins)
     }
 
     if ops_valid && host_buf == s {
@@ -1134,12 +1156,31 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       let mut sel_b = sb
       let mut need_resync = expanded
 
-      // If broken spans exist, strip dead fragments (and any uncommitted composing slice) right-to-left.
-      if expanded {
-        if has_comp {
-          dead_frags.push((ca, cb))
-          dead_frags = merge_ranges(dead_frags)
+      // Helper to remove `[ra, rb)` from `ins_ranges` (shifting ranges after `rb` left by `rb - ra`).
+      let cut_ins_ranges = fn(ranges : Array[(Int, Int)], ra : Int, rb : Int) -> Array[(Int, Int)] {
+        let d = rb - ra
+        let out : Array[(Int, Int)] = []
+        for r in ranges {
+          let (ia, ib) = r
+          if ib <= ra {
+            out.push((ia, ib))
+          } else if ia >= rb {
+            out.push((ia - d, ib - d))
+          } else {
+            if ia < ra {
+              out.push((ia, ra))
+            }
+            if ib > rb {
+              out.push((ra, ib - d))
+            }
+          }
         }
+        merge_ranges(out)
+      }
+
+      // If broken spans exist, strip ONLY `dead_frags` right-to-left (never strip `[ca, cb)`, which may mark
+      // an unrelated intact span via `setComposingRegion`); when `expanded` is true, clear `marked` and resync.
+      if expanded {
         let mut fi = dead_frags.length() - 1
         while fi >= 0 {
           let (fa, fb) = dead_frags[fi]
@@ -1157,6 +1198,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
             }
           }
           live = shifted
+          ins_ranges = cut_ins_ranges(ins_ranges, fa, fb)
           sel_a = map_offset_after_delete(sel_a, fa, fb)
           sel_b = map_offset_after_delete(sel_b, fa, fb)
           fi -= 1
@@ -1193,34 +1235,50 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
             }
           }
           live = shifted
+          ins_ranges = cut_ins_ranges(ins_ranges, ca, cb)
           sel_a = ca
           sel_b = ca
         }
       }
 
-      // Final single max_length budget check on the post-batch committed text.
+      // Final single max_length budget check: trim ONLY from newly inserted `ins_ranges` right-to-left
+      // without splitting surrogate pairs, leaving existing spans and untouched text intact.
       if self.max_length > 0 && utf16::len(committed) > self.max_length {
-        let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, committed, self.max_length)
-        if truncated {
-          need_resync = true
-          new_marked = ""
-          new_marked_caret = 0
-          let cap_delta = cap_end - new_end
-          let kept_live : Array[(AtomicSpan, AtomicSpan)] = []
-          for pair in live {
-            let (cur, orig) = pair
-            if cur.end <= cap_end {
-              kept_live.push((cur, orig))
-            } else if cur.start >= new_end {
-              kept_live.push((AtomicSpan::{ start: cur.start + cap_delta, end: cur.end + cap_delta, id: cur.id }, orig))
-            } else {
-              batch_removed.push(orig)
+        let mut excess = utf16::len(committed) - self.max_length
+        let mut ii = ins_ranges.length() - 1
+        while excess > 0 && ii >= 0 {
+          let (ia, ib) = ins_ranges[ii]
+          let take = imin(excess, ib - ia)
+          let mut cut = ib - take
+          if cut > ia && cut < ib {
+            let cu = utf16::code_unit_at(committed, cut - 1).to_int()
+            if cu >= 0xD800 && cu <= 0xDBFF {
+              cut -= 1
             }
           }
-          live = kept_live
-          committed = capped
-          sel_a = if sel_a >= new_end { cap_end + (sel_a - new_end) } else { imin(sel_a, cap_end) }
-          sel_b = if sel_b >= new_end { cap_end + (sel_b - new_end) } else { imin(sel_b, cap_end) }
+          let del_len = ib - cut
+          if del_len > 0 {
+            committed = sub(committed, 0, cut) + sub(committed, ib, utf16::len(committed))
+            let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+            for pair in live {
+              let (cur, orig) = pair
+              if cur.end <= cut {
+                shifted.push((cur, orig))
+              } else if cur.start >= ib {
+                shifted.push((AtomicSpan::{ start: cur.start - del_len, end: cur.end - del_len, id: cur.id }, orig))
+              } else {
+                batch_removed.push(orig)
+              }
+            }
+            live = shifted
+            sel_a = map_offset_after_delete(sel_a, cut, ib)
+            sel_b = map_offset_after_delete(sel_b, cut, ib)
+            excess = imax(0, excess - del_len)
+            need_resync = true
+            new_marked = ""
+            new_marked_caret = 0
+          }
+          ii -= 1
         }
       }
 
@@ -1228,8 +1286,16 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       for pair in live {
         final_spans.push(pair.0)
       }
+      let norm_spans = normalize_spans(final_spans, utf16::len(committed))
+      if need_resync && committed == self.text && batch_removed.is_empty() && spans_eq(norm_spans, self.spans) {
+        self.marked = ""
+        self.marked_caret = 0
+        self.retell = true
+        self.bump_app_edit()
+        return
+      }
       self.put_words(committed)
-      self.spans = normalize_spans(final_spans, utf16::len(committed))
+      self.spans = norm_spans
       for r in batch_removed {
         removed.push(r)
       }
