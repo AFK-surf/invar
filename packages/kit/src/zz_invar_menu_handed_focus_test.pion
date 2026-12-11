@@ -215,3 +215,268 @@ test "kit menu handed focus: two right clicks, each its own act: the second's la
   mh_assert(mh_focus(t) == "A", "the second closed: back on A, what had the focus as it opened: \{mh_focus(t)}")
   t.dispose()
 }
+
+/// A long press on a ground over "Behind" comes due, its menu handed on (refused: "Behind" takes no menu of the
+/// ground's hand); `interleave`: a key (K, the window's shortcut opening D) given before the hand-on is run, else after
+/// it. D, opened by A and closed as the ground's menu asks, opened again by K: closed, the focus back on A.
+fn mh_handoff_wait(interleave : Bool) -> Unit {
+  let on = signals::signal(false)
+  let called = signals::ref_new(0)
+  let below = signals::ref_new(0)
+  let seen : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    seen.push(root)
+    root.width(390.0).height(600.0)
+    root.on_key(fn(k) {
+      if k.code == 1000 + 'k'.to_int() { on.set(true)
+        true } else { false }
+    })
+    headless::button(root, fn() { "A" }, fn(_) { on.set(true) }, fn(b, _) { b.width(100.0).height(32.0) |> ignore }) |> ignore
+    headless::button(root, fn() { "Behind" }, fn(_) { () }, fn(b, _) {
+      b.over_at((Some(150.0),Some(200.0),None,None)).width(100.0).height(64.0) |> ignore
+    }).on_menu(fn(_) { below.v += 1 }) |> ignore
+    root.box(fn(g : view::View) {
+      g.over_at((Some(150.0),Some(200.0),None,None)).width(100.0).height(64.0).presses(fn() { true }).on_press(fn() { () }).says(Some(view::said(view::Role::Group,label="Stable ground"))).on_menu(fn(m) {
+        called.v += 1
+        on.set(false)
+        g.menu_behind(m)
+      }) |> ignore
+    }) |> ignore
+    root.show(fn() { on.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "D" }, fn() { on.get() }, fn() { on.set(false) }, fn(d, _) {
+        d.over_at((Some(200.0),Some(400.0),None,None)).width(150.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { on.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }, modal=false, close_on_outside=false) |> ignore
+    }, at_once=true)
+  }, pointing=ui::Pointing::Finger)
+  t.act(view::Role::Button, view::Action::Activate,label="A")
+  mh_assert(on.get(), "A opened dialog")
+  let (x,y) = mh_center(t, view::Role::Group, "Stable ground")
+  let at = t.taken_at() + 20.0
+  t.touch_raw(0, 17, x, y, at)
+  let tr = seen[0].tree
+  let late = at + ui::long_press_ms + 2.0
+  if interleave {
+    t.advance(late - t.time())
+    t.key(1000 + 'k'.to_int())
+    mh_assert(called.v == 1, "long press ran before fresh key")
+  } else {
+    t.frame_at(late)
+    t.touch_raw(2,17,x,y,late + 1.0)
+    t.run_for(100.0)
+    mh_assert(called.v == 1 && !on.get() && mh_focus(t) == "A", "refused handoff restored A")
+    t.key(1000 + 'k'.to_int())
+  }
+  mh_assert(on.get() && below.v == 0, "shortcut opened D; stable ground refused handoff")
+  t.key(ui::key_escape)
+  t.run_for(100.0)
+  mh_assert(!on.get() && mh_focus(t) == "A", "independent shortcut must restore A, got " + mh_focus(t))
+  t.dispose()
+}
+test "kit menu handed focus: a key given as a long press comes due, before its hand-on: its own act" { mh_handoff_wait(true) }
+test "kit menu handed focus: a key given after a long press's hand-on was refused: its own act" { mh_handoff_wait(false) }
+
+/// A page of one window: "B", opening D as it is pressed; K, the window's shortcut, opening D too.
+fn mh_window_page(root : view::View, d_on : signals::Signal[Bool]) -> Unit {
+  root.width(390.0).height(600.0)
+  root.on_key(fn(k) {
+    if k.code == 1000 + 'k'.to_int() && !d_on.get() {
+      d_on.set(true)
+      true
+    } else {
+      false
+    }
+  }) |> ignore
+  headless::button(root, fn() { "B" }, fn(_) { d_on.set(true) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+  root.show(fn() { d_on.get() }, fn(slot : view::View) {
+    headless::dialog(slot, fn() { "D" }, fn() { d_on.get() }, fn() { d_on.set(false) }, fn(d, _) {
+      d.over_at((Some(200.0), Some(400.0), None, None)).width(150.0).height(100.0)
+      headless::button(d, fn() { "Close D" }, fn(_) { d_on.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+    }, modal=false, close_on_outside=false) |> ignore
+  }, at_once=true)
+}
+
+test "kit menu handed focus: a focus given back in one window is nothing of another's act" {
+  let d1 = signals::signal(false)
+  let d2 = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) { root.fill() |> ignore }, windows_beside=true)
+  ui::set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mh_window_page(root, if what == "one" { d1 } else { d2 }) }
+  })
+  t.draw()
+  let w1 = ui::window_open_here("one")
+  let w2 = ui::window_open_here("two")
+  t.draw()
+  t.draw()
+  // (the first window: B opens D, Escape closes it, the focus given back to its B)
+  t.in_window(w1, fn() {
+    t.act(view::Role::Button, view::Action::Activate, label="B")
+    t.run_for(100.0)
+    mh_assert(d1.get(), "the first window's B opens its D")
+    t.key(ui::key_escape)
+    t.run_for(100.0)
+    mh_assert(!d1.get() && mh_focus(t) == "B", "the first window: back on B: \{mh_focus(t)}")
+  })
+  // (the second: the keys onto its B, K opens its D, Escape closes it: back on its B, what had the focus)
+  t.in_window(w2, fn() {
+    t.key(ui::key_tab)
+    t.run_for(100.0)
+    mh_assert(mh_focus(t) == "B", "the second window: Tab onto B: \{mh_focus(t)}")
+    t.key(1000 + 'k'.to_int())
+    t.run_for(100.0)
+    mh_assert(d2.get(), "the second window's K opens its D")
+    t.key(ui::key_escape)
+    t.run_for(100.0)
+    mh_assert(!d2.get() && mh_focus(t) == "B", "the second window: back on B, what had the focus as D opened: \{mh_focus(t)}")
+  })
+  t.dispose()
+}
+
+test "kit menu handed focus: a dialog replaced in one act, return_focus said: back where it says" {
+  let x = signals::signal(false)
+  let y = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    let launch = headless::button(root, fn() { "Launch" }, fn(_) { x.set(true) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore })
+    root.show(fn() { x.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "First" }, fn() { x.get() }, fn() { x.set(false) }, fn(d, _) {
+        d.width(180.0).height(120.0)
+        headless::button(d, fn() { "Next" }, fn(_) { x.set(false)
+          y.set(true) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    root.show(fn() { y.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "Second" }, fn() { y.get() }, fn() { y.set(false) }, fn(d, _) {
+        d.width(180.0).height(120.0)
+        headless::button(d, fn() { "Done" }, fn(_) { y.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }, return_focus=launch) |> ignore
+    })
+  })
+  t.click(view::Role::Button, label="Launch")
+  t.click(view::Role::Button, label="Next")
+  mh_assert(!x.get() && y.get(), "only second open")
+  t.click(view::Role::Button, label="Done")
+  t.run_for(300.0)
+  mh_assert(mh_focus(t) == "Launch", "two dialogs give back to Launch, actual " + mh_focus(t))
+  t.dispose()
+}
+
+test "kit menu handed focus: two windows alike, their said ids the same: a focus given back in one is nothing of the other's act" {
+  let make = fn(root : view::View) {
+    let d = signals::signal(false)
+    root.width(390.0).height(600.0)
+    root.on_key(fn(k) { if k.code == 1000 + 'k'.to_int() { d.set(true)
+      true } else { false } })
+    headless::button(root, fn() { "B" }, fn(_) { d.set(true) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+    root.show(fn() { d.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "D" }, fn() { d.get() }, fn() { d.set(false) }, fn(p, _) {
+        p.width(180.0).height(100.0)
+        headless::button(p, fn() { "Close" }, fn(_) { d.set(false) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    }, at_once=true)
+  }
+  let t = ui::Tester::tree(fn(_) { () }, windows_beside=true)
+  ui::set_window_tree(fn(_, _) { make })
+  let first = ui::window_open_here("first")
+  let wid = ui::window_open_here("second")
+  t.run_for(100.0)
+  t.in_window(wid, fn() { t.tab()
+    mh_assert(mh_focus(t) == "B", "second window starts with focus on B") })
+  let sid = signals::ref_new(0)
+  t.in_window(first, fn() { t.act(view::Role::Button, view::Action::Activate, label="B")
+  t.key(ui::key_escape)
+  mh_assert(mh_focus(t) == "B", "first window gave back to B")
+    sid.v = t.get(view::Role::Button,label="B").id
+  })
+  t.in_window(wid, fn() {
+    let other = t.get(view::Role::Button,label="B").id
+    mh_assert(sid.v == other, "said IDs: \{sid.v} / \{other}")
+    mh_assert(mh_focus(t) == "B", "second window still focused before independent K")
+    t.key(1000 + 'k'.to_int())
+    mh_assert(mh_focus(t) == "Close", "K opened second window dialog: " + mh_focus(t))
+    t.key(ui::key_escape)
+    mh_assert(mh_focus(t) == "B", "second window restore: " + mh_focus(t))
+  })
+  t.dispose()
+}
+
+/// A, X and "Behind" (whose menu opens D), a ground over "Behind" taking presses while D is open whose menu closes D and hands the menu on;
+/// D opened by A, E by X, K closing E where it is open, else opening D; `t_check` given the tester and D's and E's
+/// open.
+fn mh_two_acts(t_check : (ui::Tester, signals::Signal[Bool], signals::Signal[Bool]) -> Unit) -> Unit {
+  let d = signals::signal(false)
+  let e = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    root.on_key(fn(k) {
+      if k.code != 1000 + 'k'.to_int() {
+        false
+      } else if e.get() {
+        e.set(false)
+        true
+      } else if !d.get() {
+        d.set(true)
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+    headless::button(root, fn() { "A" }, fn(_) { d.set(true) }, fn(b, _) { b.over_at((Some(10.0), Some(10.0), None, None)).width(80.0).height(32.0) |> ignore }) |> ignore
+    headless::button(root, fn() { "X" }, fn(_) { e.set(true) }, fn(b, _) { b.over_at((Some(10.0), Some(60.0), None, None)).width(80.0).height(32.0) |> ignore }) |> ignore
+    headless::button(root, fn() { "Behind" }, fn(_) { () }, fn(b, _) {
+      b.over_at((Some(150.0), Some(200.0), None, None)).width(100.0).height(64.0) |> ignore
+    }).on_menu(fn(_) { d.set(true) }) |> ignore
+    root.box(fn(g : view::View) {
+      g.over_at((Some(150.0), Some(200.0), None, None)).width(100.0).height(64.0).presses(fn() { d.get() }).on_press(fn() { () }).says(Some(view::said(view::Role::Group, label="Ground"))).on_menu(fn(m) {
+        d.set(false)
+        g.menu_behind(m)
+      }) |> ignore
+    }) |> ignore
+    root.show(fn() { d.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "D" }, fn() { d.get() }, fn() { d.set(false) }, fn(p, _) {
+        p.over_at((Some(200.0), Some(400.0), None, None)).width(150.0).height(100.0)
+        headless::button(p, fn() { "Close D" }, fn(_) { d.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }, modal=false, close_on_outside=false) |> ignore
+    }, at_once=true)
+    root.show(fn() { e.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "E" }, fn() { e.get() }, fn() { e.set(false) }, fn(p, _) {
+        p.over_at((Some(10.0), Some(400.0), None, None)).width(150.0).height(100.0)
+        headless::button(p, fn() { "Close E" }, fn(_) { e.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }, modal=false, close_on_outside=false) |> ignore
+    }, at_once=true)
+  }, pointing=ui::Pointing::Finger)
+  t_check(t, d, e)
+  t.dispose()
+}
+
+test "kit menu handed focus: a hand-on's act over, a later act's focus on the node it gave back is that act's own" {
+  mh_two_acts(fn(t, d, _e) {
+    t.act(view::Role::Button, view::Action::Activate, label="A")
+    mh_assert(d.get(), "A opens D")
+    let (x, y) = mh_center(t, view::Role::Group, "Ground")
+    t.touch(0, x, y)
+    t.run_for(ui::long_press_ms + 100.0)
+    t.touch(2, x, y)
+    t.run_for(200.0)
+    mh_assert(d.get(), "the ground closed D, Behind's menu opened it again")
+    t.click(view::Role::Button, label="Close D")
+    t.run_for(200.0)
+    // (the focus onto A by the keys, then K's D, closed: back on A, what had the focus as it opened, though A is what
+    // the hand-on's act gave it back to)
+    t.tab()
+    t.run_for(50.0)
+    let mut n = 0
+    while mh_focus(t) != "A" && n < 6 {
+      t.tab()
+      t.run_for(50.0)
+      n += 1
+    }
+    mh_assert(mh_focus(t) == "A", "the keys on A")
+    t.key(1000 + 'k'.to_int())
+    t.run_for(100.0)
+    mh_assert(d.get(), "K opens D")
+    t.key(ui::key_escape)
+    t.run_for(100.0)
+    mh_assert(!d.get() && mh_focus(t) == "A", "D closed: back on A, what had the focus: \{mh_focus(t)}")
+  })
+}
