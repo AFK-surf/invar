@@ -1,0 +1,160 @@
+// breathe_look against the drawing it stands for, an opacity bound to the cycle (breathe_alpha): the same tree at the
+// same moments, every instance the host is given the same to the bit, all its numbers. A mark outside a list, one in
+// a list's row, and both again in frames of looks alone once the list has been put a part of a point down. The marks
+// are of opaque colours under nothing faded: a look multiplies the opacity an instance was drawn with, already
+// rounded to a float, and a bound opacity is multiplied in before that rounding, so where that opacity is not 1 the
+// two may differ in the last bit.
+
+import "collections"
+import "ui"
+import "view"
+
+fn blb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+/// The mark `what` draws: 0 a ground, 1 a ground with an edge and round corners, 2 words.
+fn blb_mark(mark : view::View, what : Int) -> Unit {
+  if what == 0 {
+    mark.size(12.0, 12.0).ground(0xff8800ffL)
+  } else if what == 1 {
+    mark.size(14.0, 14.0).radius(7.0).ground(0x2266ccffL).edge((1.5, 0x112233ffL))
+  } else {
+    mark.words("wait", look=view::WordsLook::of(13.0)).ink(0x223344ffL)
+  }
+}
+
+/// The frames a mark of `what` outside a list and one in the list's third row are drawn in, as the host is given
+/// them: 8 with the list at rest, then 8 with it put 37.3 points down, `step` ms apart. `by`: 0 the opacity bound to
+/// the cycle (breathe_alpha), 1 breathe_look, 2 a cycle look of breathe_look's opacity that moves its mark too, by a
+/// thousandth of a point (never the same drawing: what shows that the frames are compared at all).
+fn blb_frames(by : Int, what : Int, resident : Bool, step : Double) -> Array[Array[Float]] {
+  let s = view::Scroll::list()
+  let t = ui::Tester::new(fn(_) { () }, platform=2, w=400.0, h=600.0, scale=3.0, time=0.0)
+  t.check_looks(false)
+  // (a host that keeps no groups, as the web's: every instance is in the frame. packages/ui's own test of an opacity
+  // look reads a host's groups drawn out too)
+  t.set_groups(false)
+  let breathe = fn(mark : view::View, period : Double, low : Double) -> Unit {
+    blb_mark(mark, what)
+    if by == 0 {
+      mark.alpha(breathe_alpha(mark, period_ms=period, low=low, resident=resident))
+    } else if by == 1 {
+      breathe_look(mark, period_ms=period, low=low, resident=resident)
+    } else {
+      ui::cycle_look(mark, period, fn(p) { ui::look(alpha=breathe_at(p, low), dx=0.001) }, resident=resident, held=true, same_box=true)
+    }
+  }
+  ui::set_view_app(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(400.0).height(600.0)
+      col.box(fn(top : view::View) {
+        top.height(40.0).pad(9.0)
+        top.box(fn(mark : view::View) { breathe(mark, 1400.0, 0.5) })
+      })
+      col.box(fn(list : view::View) {
+        list.width(400.0).height(560.0)
+        list.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+          row.height(48.0).ground(0x888888ffL)
+          if i == 2 {
+            row.box(fn(mark : view::View) { breathe(mark, 900.0, 0.37) })
+          }
+        })
+      })
+    })
+  })
+  t.draw()
+  let frames = []
+  let mut now = 0.0
+  for part in 0..<2 {
+    if part == 1 {
+      s.put(37.3)
+      now += step
+      t.frame_at(now)
+    }
+    // (the first frame after the list is put may build; those after it are of the looks alone)
+    now += step
+    t.frame_at(now)
+    let before = t.looks_alone()
+    for _ in 0..<8 {
+      now += step
+      t.frame_at(now)
+      let (inst, n, _) = t.presented()
+      frames.push(collections::arr_makei(n * ui::inst_size, fn(j) { inst[j] }))
+      if by == 1 {
+        blb_check(t.painted_why() == "", "a frame of looks alone was painted: \{t.painted_why()}")
+      }
+    }
+    if by == 1 {
+      blb_check(t.looks_alone() == before + 8, "8 frames of looks alone, got \{t.looks_alone() - before}")
+    }
+  }
+  t.dispose()
+  frames
+}
+
+/// The first number of `a` that is not `b`'s to the bit, as (frame, instance, slot); None where all are.
+fn blb_differs(a : Array[Array[Float]], b : Array[Array[Float]]) -> Option[(Int, Int, Int)] {
+  blb_check(a.length() == b.length(), "as many frames")
+  for i in 0..<a.length() {
+    blb_check(a[i].length() == b[i].length(), "as many instances in frame \{i}")
+    for j in 0..<a[i].length() {
+      if a[i][j].reinterpret_as_int() != b[i][j].reinterpret_as_int() {
+        return Some((i, j / ui::inst_size, j % ui::inst_size))
+      }
+    }
+  }
+  None
+}
+
+/// How many instances of `frames` differ in number `slot` from the frame before theirs.
+fn blb_moving(frames : Array[Array[Float]], slot : Int) -> Int {
+  let mut n = 0
+  for i in 1..<frames.length() {
+    if frames[i].length() != frames[i - 1].length() {
+      continue
+    }
+    for k in 0..<(frames[i].length() / ui::inst_size) {
+      if frames[i][k * ui::inst_size + slot] != frames[i - 1][k * ui::inst_size + slot] {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
+/// Where the list's first row drawn is, down the window.
+fn blb_row_y(frame : Array[Float]) -> Double {
+  for k in 0..<(frame.length() / ui::inst_size) {
+    let b = k * ui::inst_size
+    if frame[b + 2] == 400.0f && frame[b + 3] == 48.0f {
+      return frame[b + 1].to_double()
+    }
+  }
+  -1.0
+}
+
+test "breathe_look draws what an opacity bound to the cycle draws, to the bit: outside a list, in its row, the list put a part of a point down" {
+  ui::set_reduced_motion(Some(false))
+  for resident in [false, true] {
+    let step = if resident { 100.0 } else { 16.7 }
+    for what in 0..<3 {
+      let bound = blb_frames(0, what, resident, step)
+      match blb_differs(bound, blb_frames(1, what, resident, step)) {
+        Some((frame, inst, slot)) => panic("mark \{what}, resident \{resident}: frame \{frame} instance \{inst} slot \{slot} differs")
+        None => ()
+      }
+      // (both marks breathe from frame to frame, and the list is elsewhere in the last 8)
+      blb_check(blb_moving(bound, 11) >= 2 * 12, "mark \{what}, resident \{resident}: both marks breathe: \{blb_moving(bound, 11)}")
+      let (rest, put) = (blb_row_y(bound[7]), blb_row_y(bound[8]))
+      blb_check(rest == 40.0 && put < rest && put != put.floor() && blb_row_y(bound[15]) == put, "the list put by a part of a point: \{put}")
+    }
+  }
+}
+
+test "breathe_look: a look that moves its mark by a thousandth of a point is told apart" {
+  ui::set_reduced_motion(Some(false))
+  blb_check(blb_differs(blb_frames(0, 0, false, 16.7), blb_frames(2, 0, false, 16.7)) is Some((_, _, 0)), "the mark's x differs")
+}
