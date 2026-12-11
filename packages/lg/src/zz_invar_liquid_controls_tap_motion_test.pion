@@ -835,3 +835,108 @@ test "lg_slider_in_a_program_playing_a_phone_keeps_a_finger_whatever_the_host_sa
   ui::set_reduced_motion(None)
   set_dark(None)
 }
+
+test "lg_search_bar_and_text_field_clear_toggle_sizes_across" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Search bar: typing first char and clearing at 60 fps must not produce a 1-frame
+  //    sizes_across cliff on the inner field box while the Clear button animates via along_row=true.
+  let sfield = ui::Field::new()
+  let ts = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      slot.width(280.0)
+      let _ = liquid_search_bar_node(slot, sfield, placeholder="Search")
+    })
+  })
+  ts.run_for(ui::move_most_ms)
+  ts.assert_idle()
+  // Focus and type into the search bar (real user input), then tap Clear.
+  let sb = require_drawn(ts, "Search", view::Role::TextField)
+  ts.tap(sb.x + sb.w / 2.0, sb.y + sb.h / 2.0)
+  ts.type_text("a")
+  let mut t1 = 0.0
+  while t1 < ui::move_most_ms {
+    ts.frame(ms=16.0)
+    t1 = t1 + 16.0
+  }
+  assert_apple_ui(ts, label="lg_search_bar_with_clear")
+  let clr = require_drawn(ts, "Clear", view::Role::Button)
+  ts.tap(clr.x + clr.w / 2.0, clr.y + clr.h / 2.0)
+  let mut t2 = 0.0
+  while t2 < ui::move_most_ms {
+    ts.frame(ms=16.0)
+    t2 = t2 + 16.0
+  }
+  // Blur so caret stops blinking, then verify zero leaked motion.
+  ts.tap(4.0, 4.0)
+  ts.run_for(ui::move_most_ms)
+  ts.assert_idle()
+  // Reduced motion snaps cleanly in 1 frame.
+  ui::set_reduced_motion(Some(true))
+  sfield.set("fast")
+  ts.frame()
+  ts.assert_idle()
+  sfield.set("")
+  ts.frame()
+  ts.assert_idle()
+  ui::set_reduced_motion(Some(false))
+  ts.dispose()
+
+  // 2. Clearable TextField: real user tap + type + Clear tap at 60 fps.
+  let tfield = ui::Field::new()
+  let tt = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      slot.width(280.0)
+      let _ = liquid_text_field_node(slot, tfield, label=fn() { "Query" }, clearable=true)
+    })
+  })
+  tt.run_for(ui::move_most_ms)
+  tt.assert_idle()
+  let tfb = require_drawn(tt, "Query", view::Role::TextField)
+  tt.tap(tfb.x + tfb.w / 2.0, tfb.y + tfb.h / 2.0)
+  tt.type_text("a")
+  let mut t3 = 0.0
+  while t3 < ui::move_most_ms {
+    tt.frame(ms=16.0)
+    t3 = t3 + 16.0
+  }
+  let tclr = require_drawn(tt, "Clear", view::Role::Button)
+  tt.tap(tclr.x + tclr.w / 2.0, tclr.y + tclr.h / 2.0)
+  let mut t4 = 0.0
+  while t4 < ui::move_most_ms {
+    tt.frame(ms=16.0)
+    t4 = t4 + 16.0
+  }
+  tt.tap(4.0, 4.0)
+  tt.run_for(ui::move_most_ms)
+  tt.assert_idle()
+  tt.dispose()
+
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_progress_bar_indeterminate_sweep_sizes_across" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      slot.width(240.0)
+      let _ = liquid_progress_bar_node(slot, fn() { None }, label=fn() { "Syncing" })
+    })
+  })
+  // Step across two full sweep periods at 60 fps so cycle wraparound (0.99 -> 0.00) is covered.
+  let mut elapsed = 0.0
+  while elapsed < motion::progress_sweep_ms * 2.0 {
+    t.frame(ms=16.0)
+    elapsed = elapsed + 16.0
+  }
+  t.dispose()
+
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
