@@ -252,6 +252,27 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
 }
 
 ///|
+/// Parse a DRAWHASH tape record into `(frame_no, time, w, h, scale, hash, stable_opt)`.
+/// Non-record lines that happen to mention `DRAWHASH ` (such as debug logs) return `None`.
+fn drawhash_fields(line : String) -> Option[(Double, Double, Double, Double, Double, String, Option[String])] {
+  guard utf16::find(line, "DRAWHASH ") is Some(i) else { return Option::None }
+  let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
+  guard parts.length() >= 6 else { return Option::None }
+  let num = fn(s : String) -> Option[Double] {
+    match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
+      Some(.Number(d, _)) => Some(d)
+      _ => Option::None
+    }
+  }
+  guard (num(parts[0]), num(parts[1]), num(parts[2]), num(parts[3]), num(parts[4]))
+  is (Some(n), Some(t), Some(w), Some(h), Some(scale)) else {
+    return Option::None
+  }
+  let stable = if parts.length() >= 7 { Some(parts[6]) } else { Option::None }
+  Some((n, t, w, h, scale, parts[5], stable))
+}
+
+///|
 /// The frame drawn last (those drawn at this moment) reached the screen `ms` later than its time, as a host says of a
 /// frame that took longer than the display's frame to build (@hostapi.frame_late), in the next frame drawn after this
 /// moment: a slide whose first frame that was moves on that much later (nav.pion).
@@ -316,6 +337,16 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(d, _)) => Some(d)
       _ => Option::None
+    }
+  }
+  // Apply opening ENV lines (before the first valid DRAWHASH) before feeding any pre-first-frame INPUT,
+  // matching Tester::new's env_before_frames order even when replay_frames is called without `run=`.
+  for v in log.split("\n") {
+    if drawhash_fields(v) is Some(_) {
+      break
+    }
+    if utf16::find(v, "ENV ") is Some(_) {
+      replay_env(self.fake, v)
     }
   }
   for v in log.split("\n") {
@@ -388,19 +419,14 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       }
       None => ()
     }
-    guard utf16::find(line, "DRAWHASH ") is Some(i) else { continue }
+    guard drawhash_fields(line) is Some((n, t, w, h, scale, hash, stable)) else { continue }
     framed = true
-    let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
-    guard parts.length() >= 6 else { continue }
-    guard (num(parts[0]), num(parts[1]), num(parts[2]), num(parts[3]), num(parts[4]))
-    is (Some(n), Some(t), Some(w), Some(h), Some(scale)) else {
-      continue
-    }
     self.w = w
     self.h = h
     self.fake.scale = scale
-    if parts.length() >= 7 {
-      bench.mode = if parts[6] == "1" { -1 } else { 0 }
+    match stable {
+      Some(s) => bench.mode = if s == "1" { -1 } else { 0 }
+      Option::None => ()
     }
     // (the frame a Tester made at this time already, as it was made: its first, Tester::new's `time`, unless an input
     // came before it; any later one at the same time is drawn, as a Tester's tape has them: Tester::draw)
@@ -408,7 +434,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       self.frame_at(t)
     }
     fed = false
-    out.push((n.to_int(), parts[5], drawn_hash().to_string()))
+    out.push((n.to_int(), hash, drawn_hash().to_string()))
     // the scripts sent by now: the run's and this one's, the same in the same order
     let ours = self.fake.scripts_sent
     let k = ours.length() - sent_before

@@ -334,6 +334,15 @@ let active_event_tree : signals::Ref[Option[Tree]] = signals::ref_new(Option::No
 
 let advance_same_moment_most : Int = 256
 
+// timers moved to their advance's moment, and the most one was behind, since last told (Tree::once_at_late)
+let timers_late : signals::Ref[Int] = signals::ref_new(0)
+let timers_late_most : signals::Ref[Double] = signals::ref_new(0.0)
+// how long after its advance's moment a timer asked late is due (ms): any later advance's (Tree::once_at_late)
+let once_late_hair : Double = 0.001
+// how late a timer's run may be (ms) and what it asks still be taken as on time (Tree::once_at_late): more than a frame
+// or two dropped at 30 Hz (99 ms), less than a stall's few hundred; the same on every display
+let once_late_most : Double = 100.0
+
 // wrap in Ref so inner Array stays thread-local and push never freezes closures capturing Tree
 let tree_moment_waits : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
 

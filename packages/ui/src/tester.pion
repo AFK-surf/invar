@@ -518,6 +518,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     late: 0.0,
     late_after: -1.0,
     late_frame: -1,
+    host_clock: false,
     present_ms: 0.0,
     glyph_ms: 0.0,
     wall: tester_wall - time,

@@ -419,6 +419,15 @@ pub struct Tree {
   priv shown_followers : collections::OrderedMap[Int, Array[Int]]
   priv placed_followers : collections::OrderedMap[Int, Array[Int]]
   mut advancing : Bool
+  // (the moment of the `Once` being done now (-1: none), the moment it was asked for, and the moment the advance doing it
+  // goes to: Tree::once_at_late)
+  mut once_at : Double
+  mut once_asked : Double
+  mut once_upto : Double
+  // (whether this outermost advance is on the host's clock: asked of `host_clock` as advance_logic enters, cleared as it
+  // leaves, read by Tree::once_at_late; no clock state kept across advances)
+  host_clock : Option[() -> Bool]
+  mut advance_host_clock : Bool
   mut logic : Double
   bindings_due : Array[Bound]
   after_bindings : Array[() -> Unit]
@@ -807,7 +816,7 @@ pub struct View {
 /// where `sources` (source.pion). Where `takes_changes`, what it changes and lets go of is kept for whoever takes it
 /// (Tree::take_changed, Tree::take_removed: a host drawing it), from its first node; else it is kept only from the
 /// first time it is taken.
-pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, sources? : Bool, takes_changes? : Bool) -> Tree {
+pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, host_clock? : () -> Bool, sources? : Bool, takes_changes? : Bool) -> Tree {
   let takes_changes = takes_changes.unwrap_or(false)
   let measure = match measure { Some(v) => v, None => words_measure }
   let measure_runs = match measure_runs { Some(v) => v, None => runs_measure }
@@ -926,6 +935,11 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     told: 0,
     clock_came_at: -1.0e9,
     advancing: false,
+    once_at: -1.0,
+    once_asked: -1.0,
+    once_upto: -1.0,
+    host_clock: host_clock,
+    advance_host_clock: false,
     logic: start,
     layout_due: true,
     order_due: true,
@@ -2366,6 +2380,7 @@ pub fn Tree::alive(self : Tree) -> Int {
 //   kept: rows_grid_said — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: hands — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: time — the clock it was made with (Tree::new), of whoever made it
+//   kept: host_clock — whether advances are on the host's clock (Tree::new), a query holding nothing of the tree
 //   kept: timed — what times its work (Tree::timed_by), said and unsaid by whoever times it; read of a tree let go of
 ///|
 /// The whole tree let go: every node's scope stopped, what goes with it run, callbacks and measures dropped.
@@ -15276,11 +15291,16 @@ struct Hold {
 ///|
 /// Something to be done once at a moment (View::at_moment): `f`, at `at`, if still `live`.
 struct Once {
-  at : Double
+  mut at : Double
   f : () -> Unit
   live : signals::Ref[Bool]
   later : Bool
   by : String
+  // (asked late by another's run: not done in an advance to this moment or before, done in a later one as of that one's
+  // moment (-1: none). Tree::once_at_late)
+  mut after : Double
+  // (the moment it was asked for, wherever it was moved to: how late its run is is counted from it, Tree::once_at_late)
+  asked : Double
 }
 
 ///|
@@ -15333,6 +15353,54 @@ fn Tree::unschedule(self : Tree, live : signals::Ref[Bool]) -> Unit {
 }
 
 ///|
+/// Where a `Once` asked for `when` (done at `at`: not before the moment it is asked at) goes, and the moment of the
+/// advance it waits past (-1: none). Asked as another's run (Tree::once_at) that is itself late, run more than
+/// `once_late_most` ms after the moment it was asked for (Once::asked: wherever it was moved to, so a chain that keeps
+/// a timetable of its own, not based again on `cause_at`, behind by more runs once an advance till it is back within
+/// it; its frame came late: a stall, not a timer quicker than the frames), for a
+/// moment other than that one's and before the moment the advance doing it goes to (a timer that asks itself again, or
+/// one for a moment gone by already), it is not done in that advance: done in the next advance past that moment, as of
+/// the next's moment (Tree::advance_loop). What it missed in between is not made up, as `setInterval` behind does not
+/// burst: one run of such a chain an advance while the frames stay that late, its `cause_at` that advance's. Asked by
+/// a run in time or but a little late (a frame or two dropped, a timer quicker than the frames: two of its runs in one
+/// frame), as asked, every one of its runs taken as on time: frames that stay 50 to 100 ms late take the runs due in
+/// each (some 6 of a 16 ms timer's), as many as that time holds, no burst.
+/// Kept as due a hair after the moment it was asked in (Tree::wake says so: the host draws a frame for it at once, a
+/// test's run of frames comes to it), and an advance to that moment again (an event at it, a second frame with the
+/// same time stamp, Tree::settle) leaves it: it never runs at an unchanged moment, nor in one before a later one.
+/// Only on an advance whose clock is the host's (`Tree::new`'s `host_clock`, asked once as the outermost advance
+/// begins): on a test's or a picture's own time, which a run skips over as it pleases and never comes late, every run
+/// is taken as before.
+/// One asked for the very moment of the one that asks it (more of that moment) or for the advance's moment or later
+/// (in time), as asked; one asked `every` (View::at_moment), as asked. What is to be done step by step, none skipped,
+/// is `View::steps`. Only what is asked of this tree while a run of its own is under way is so: asked of another tree,
+/// or later (an effect a batch outside the run sets off as it ends), it is asked as anything else is.
+fn Tree::once_at_late(self : Tree, when : Double, at : Double) -> (Double, Double) {
+  if self.advance_host_clock && self.once_at >= 0.0 && self.once_upto - self.once_asked > once_late_most && when != self.once_at && when < self.once_upto {
+    timers_late.v = timers_late.v + 1
+    let behind = self.once_upto - when
+    if behind > timers_late_most.v {
+      timers_late_most.v = behind
+    }
+    // (due a hair after that moment, as the tree's wake says it: the host draws the next frame for it at once, a run
+    // to a later moment comes to it; no advance to that moment again does)
+    (self.once_upto + once_late_hair, self.once_upto)
+  } else {
+    (at, -1.0)
+  }
+}
+
+///|
+/// How many timers were moved to their advance's moment since last asked (Tree::once_at_late), and the most any was
+/// behind (ms); both let go of as told (MBUI_FLIGHT_TRACE).
+pub fn timers_late_take() -> (Int, Double) {
+  let r = (timers_late.v, timers_late_most.v)
+  timers_late.v = 0
+  timers_late_most.v = 0.0
+  r
+}
+
+///|
 /// How many things are due on its timeline (each held till it is done or called off).
 pub fn Tree::due_count(self : Tree) -> Int {
   self.timeline.length()
@@ -15376,7 +15444,12 @@ fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
     return
   }
   self.advancing = true
+  self.advance_host_clock = match self.host_clock {
+    Some(f) => f()
+    Option::None => false
+  }
   self.advance_loop(upto)
+  self.advance_host_clock = false
   self.advancing = false
   // (where its logic now stands: what is said next is of this moment, not of the last frame; what is drawn is drawn
   // at no moment before it)
@@ -15416,6 +15489,14 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
     let mut i = 0
     while i < self.timeline.length() {
       let d = self.timeline[i]
+      // (asked late by another's run in an advance to `o.after`: in a later advance, done as of its moment)
+      match d {
+        .Once(o, _) if o.after >= 0.0 && upto > o.after => {
+          o.at = upto
+          o.after = -1.0
+        }
+        _ => ()
+      }
       let at = self.due_at(d)
       if at < 0.0 {
         collections::arr_remove(self.timeline, i)
@@ -15428,6 +15509,11 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         .Holds(_, s) => s
       }
       if d is .Once(_, _) && seq >= loop_start_told && at == last_resched_at && same_resched >= advance_same_moment_most {
+        i = i + 1
+        continue
+      }
+      // (asked late by another's run in an advance to `o.after`: not in one to that moment again)
+      if d is .Once(o, _) && o.after >= 0.0 && upto <= o.after {
         i = i + 1
         continue
       }
@@ -15501,9 +15587,16 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         // told: let go below, once Tree::modals_settled has told them)
         self.events_open += 1
         once_open = true
+        let once_was = (self.once_at, self.once_asked, self.once_upto)
+        self.once_at = next_at
+        self.once_asked = o.asked
+        self.once_upto = upto
         signals::start_batch()
         signals::untracked(fn() { (o.f)() })
         signals::end_batch()
+        self.once_at = once_was.0
+        self.once_asked = once_was.1
+        self.once_upto = once_was.2
         // (a change at its moment (View::at_moment's): what the page's lists have in sight owed as of then)
         self.sight_owe(next_at)
       }
@@ -15637,7 +15730,8 @@ fn tick_after(at : Double, per_second : Int) -> Int64 {
 /// (from 0) and its moment, the clock's ticks at `per_second` a second (the first after its cause), `count` of them
 /// (what it adds up is its own, kept by `step`): as the tree's logic advances (Tree::advance), each in
 /// its turn, whatever frames are drawn. For what moves by adding up step after step (what a value is worked out of the
-/// steps before it); a motion that is a function of the time needs none. The node's: stopped with it, or by what it
+/// steps before it): none skipped however late the frames, unlike a timer asking itself again (View::at_moment); a
+/// motion that is a function of the time needs none. The node's: stopped with it, or by what it
 /// returns.
 pub fn View::steps(self : View, per_second : Int, count : Int, step : (Int, Double) -> Unit) -> () -> Unit {
   guard self.live() is Some(_) && per_second > 0 && count > 0 else { return fn() { } }
@@ -20940,15 +21034,24 @@ pub fn View::reacts[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_sta
 /// the clock. The node's: not done once it is let go, or once what it returns is called. What is to be done is waited
 /// for, as what has yet to happen (Tree::wake_waited: a test's run goes on to it, and is not idle before it); `later`,
 /// not: a time what is shown does not wait for (a toast's time on screen), as an old view's wake said `later` is. A
-/// `when` gone by as it is asked is done at the moment it is asked (Tree::cause_now then), never before it.
+/// `when` gone by as it is asked is done at the moment it is asked (Tree::cause_now then), never before it. On the
+/// host's clock (`Tree::new`'s `host_clock`: a window's tree a host runs; a test's time, every run taken), asked by
+/// another's run that is itself over 100 ms late, counted from the moment that one was asked for (a stall, not a frame
+/// or two dropped), for a moment other than that one's and already behind the moment its advance goes to (a timer
+/// asking itself again), it is not done in that advance but in the next, as of that one's moment, what was missed in
+/// between not made up, as `setInterval` behind does not burst (Tree::once_at_late); a chain that keeps a timetable of
+/// its own (`when` not based again on `cause_at`) runs once an advance while it is so behind. `every`: as asked, every
+/// run taken however late: for what is counted by its runs and bounded by what a person does (a held button's repeats,
+/// ended as it is let go), never for what is drawn. What must count every step whatever the frames do is `View::steps`.
 ///
 /// When `while_active=true`, resting removes this entry from `Tree::timeline` immediately and invalidates any queued
 /// tick; waking reschedules at `max(when, now)` at most once (never bursting catch-up ticks).
 /// `while_covered` defaults to `true` here (unlike `View::when_active`'s `false`) because timers should stop waking the
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
-pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, loc~ : String = "") -> () -> Unit {
+pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, loc~ : String = "") -> () -> Unit {
   let later = later.unwrap_or(false)
+  let every = every.unwrap_or(false)
 
   guard self.live() is Some(_) else { return fn() { } }
   let live = signals::ref_new(true)
@@ -20972,8 +21075,9 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   // that one, never at the one gone by: what is committed with it is not told as of before what asked it; one between
   // two frames, at its own)
   let at = dmax(when, tree.cause_now())
+  let (at2, after) = if every { (at, -1.0) } else { tree.once_at_late(when, at) }
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at, f: done, live: live, later: later, by: loc.to_string() }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
@@ -21047,8 +21151,9 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
       f()
     }
     let at = dmax(when, tree.cause_now())
+    let (at2, after) = tree.once_at_late(when, at)
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at, f: done, live: live, later: later, by: by }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -22201,6 +22306,8 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
     live: live,
     later: true,
     by: "",
+    after: -1.0,
+    asked: at,
   }, self.told))
   self.told = self.told + 1
   self.marked()

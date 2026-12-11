@@ -1363,6 +1363,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     late: 0.0,
     late_after: -1.0,
     late_frame: -1,
+    host_clock: false,
     present_ms: 0.0,
     glyph_ms: 0.0,
     wall: tester_wall,

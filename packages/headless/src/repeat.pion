@@ -43,7 +43,8 @@ fn repeat_hold_schedule(cancel_cap : signals::Ref[() -> Unit], disabled_cap : ()
   if stopped_cap.untracked() || interval_ms_cap <= 0.0 {
     return
   }
-  cancel_cap.v = v_cap.at_moment(target_at, fn() {
+  // (every repeat taken however late the frames: counted by the time held, ended as it is let go, View::at_moment)
+  cancel_cap.v = v_cap.at_moment(target_at, every=true, fn() {
     cancel_cap.v = fn() { }
     let still = !stopped_cap.untracked() &&
     v_cap.alive() &&
