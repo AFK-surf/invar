@@ -5854,11 +5854,16 @@ int main(void) {
       gs.count = 0;
       int timed = 0;
       long c0 = gs.calls;
+      int said_timed = 0, said_twice = 0;
       for (int k = 0; k < 32; k++) {
         gs_frame_begin();
         timed += gs.timing;
         gs_frame_end();
+        // (whether the frame drawn was timed, said once: a second read says 0)
+        said_timed += gl_gpu_stages_timed_last();
+        said_twice += gl_gpu_stages_timed_last();
       }
+      CHECK(said_timed == 2 && said_twice == 0);
       CHECK(timed == 2 && gs.calls == c0);
     }
     CHECK(glGetError() == GL_NO_ERROR);
