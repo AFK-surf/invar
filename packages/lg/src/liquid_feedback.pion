@@ -701,7 +701,7 @@ pub fn liquid_list_node(
   let (card_bleed, base_row_px, list_outer_inset) = if base_bleed > 0.0 {
     match card_edge_meta_in(parent) {
       Some(m) => {
-        let desired_outer = dmax(8.0, m.radius - row_cap)
+        let desired_outer = if m.radius < row_cap { dmax(m.radius, 8.0) } else { dmax(8.0, m.radius - row_cap) }
         let bleed = dmax(0.0, dmin(m.px - 8.0, m.px - desired_outer))
         let actual_outer = m.px - bleed
         let px = dmax(8.0, dmin(ovl_list_row_px, bleed))

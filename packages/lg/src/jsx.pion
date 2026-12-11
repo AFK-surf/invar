@@ -866,6 +866,12 @@ pub fn SurfaceCard(
   content_inset? : Double,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
+  elevated~ : Bool = false,
+  well~ : Bool = false,
+  muted~ : Bool = false,
+  fill_by? : () -> Int64,
+  border_by? : () -> Int64,
+  border_width~ : Double = hairline_w,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
   into title? : view::Live[String],
@@ -893,6 +899,12 @@ pub fn SurfaceCard(
     content_inset?=content_inset,
     gap=gap,
     secondary=secondary,
+    elevated=elevated,
+    well=well,
+    muted=muted,
+    fill_by?=fill_by,
+    border_by?=border_by,
+    border_width=border_width,
     label=live_getter(label, label_by),
     title?=title_opt,
     header?=header,
@@ -1077,7 +1089,7 @@ pub fn PageShell(
   leading? : (view::View) -> Unit,
   trailing? : (view::View) -> Unit,
   bottom? : (view::View) -> Unit,
-  grouped~ : Bool = false,
+  grouped? : Bool,
   header_height~ : Double = 44.0,
   bottom_height~ : Double = 56.0,
   top_inset? : Double,
@@ -1112,7 +1124,7 @@ pub fn PageShell(
     leading?=leading,
     trailing?=trailing,
     bottom?=bottom,
-    grouped=grouped,
+    grouped?=grouped,
     header_height=header_height,
     bottom_height=bottom_height,
     top_inset?=top_inset,
@@ -1131,7 +1143,8 @@ pub fn PageShell(
   )
 }
 
-/// 32. Responsive two-column Apple `NavigationSplitView` (`sidebar` + `0.5pt` separator + `detail`).
+/// 32. Responsive two-column Apple `NavigationSplitView` (`sidebar` + `0.5pt` separator + `detail`,
+/// or floating macOS Tahoe Liquid Glass sidebar island when `floating_sidebar=true`).
 pub fn SplitShell(
   parent : view::View,
   sidebar~ : (view::View) -> Unit,
@@ -1140,6 +1153,10 @@ pub fn SplitShell(
   show_detail_by? : () -> Bool,
   breakpoint~ : Double = 760.0,
   sidebar_width~ : Double = 264.0,
+  floating_sidebar~ : Bool = false,
+  sidebar_inset~ : Double = 10.0,
+  sidebar_radius~ : Double = r_card,
+  sidebar_pad~ : Double = 0.0,
   loc~ : String = "",
 ) -> view::View {
   split_shell_node(
@@ -1149,6 +1166,10 @@ pub fn SplitShell(
     show_detail=live_getter(show_detail, show_detail_by),
     breakpoint=breakpoint,
     sidebar_width=sidebar_width,
+    floating_sidebar=floating_sidebar,
+    sidebar_inset=sidebar_inset,
+    sidebar_radius=sidebar_radius,
+    sidebar_pad=sidebar_pad,
     loc=loc,
   )
 }

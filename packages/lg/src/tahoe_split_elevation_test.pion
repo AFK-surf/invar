@@ -1,0 +1,395 @@
+// Unit tests for macOS Tahoe floating Liquid Glass SplitShell sidebar island,
+// SurfacePalette elevation tokens (`well_bg`, `card_muted`, calibrated `grouped_bg`),
+// and `SurfaceCard` elevation / well / muted / semantic fill & border variants.
+
+import "signals"
+import "ui"
+import "view"
+
+test "lg_surface_palette_elevation_tokens_and_accent_override" {
+  set_dark(Some(false))
+  let l = surface()
+  debug_assert(l.grouped_bg == 0xEFF1F5FFL, "light calibrated grouped_bg")
+  debug_assert(l.well_bg == 0xE8ECF2FFL, "light well_bg")
+  debug_assert(l.card_muted == 0xF6F7FAFFL, "light card_muted")
+
+  set_dark(Some(true))
+  let d = surface()
+  debug_assert(d.grouped_bg == 0x0B0C0FFFL, "dark calibrated grouped_bg")
+  debug_assert(d.well_bg == 0x0E1015FFL, "dark well_bg")
+  debug_assert(d.card_muted == 0x111318FFL, "dark card_muted")
+
+  set_accent(Some(0x34C759FFL))
+  let la = surface_for(false)
+  let da = surface_for(true)
+  debug_assert(la.well_bg == 0xE8ECF2FFL && la.card_muted == 0xF6F7FAFFL, "light accent override preserves elevation tokens")
+  debug_assert(da.well_bg == 0x0E1015FFL && da.card_muted == 0x111318FFL, "dark accent override preserves elevation tokens")
+  set_accent(None)
+  set_dark(None)
+}
+
+test "lg_split_shell_floating_sidebar_wide_narrow_and_glass_solid" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let show_detail = signals::signal(true)
+    let sb_flat_seen = ui::ref_new(false)
+    let search_field = ui::Field::new()
+
+    let build_scene = fn(root : view::View) -> Unit {
+      ui::set_tree_theme(ui_theme)
+      let _ = split_shell_node(
+        root,
+        fn(sb : view::View) -> Unit {
+          sb_flat_seen.v = is_flat_in(sb, None)
+          sb.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0))).gap(view::Live::Is(10.0))
+          sb.box(fn(hdr : view::View) -> Unit {
+            hdr
+            .row(view::Live::Is(true))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Between))
+            .rigid()
+            hdr.box(fn(t : view::View) -> Unit {
+              t
+              .words(view::Live::Is("Workspace"), look=words_at(16.0, weight=700))
+              .ink(view::Live::By(fn() { surface_in(t).ink }))
+            })
+            // Omit `flat=` intentionally: floating sidebar must lend SurfaceContext::Content so no nested glass is emitted.
+            let _ = liquid_button_node(
+              hdr,
+              fn() { "New" },
+              fn() -> Unit { () },
+            )
+          })
+          // Also omit `flat=` on text field to verify zero nested glass inside sidebar island.
+          let _ = liquid_text_field_node(
+            sb,
+            search_field,
+            placeholder="Filter items",
+          )
+          let _ = ui::scroll_box(sb, fn(list : view::View) -> Unit {
+            list.gap(view::Live::Is(4.0))
+            let items = ["Overview", "Activity", "Profiles", "Settings"]
+            for name in items {
+              list.box(fn(row : view::View) -> Unit {
+                row
+                .padding(view::Live::Is((10.0, 8.0, 10.0, 8.0)))
+                .radius(view::Live::Is(row_radius))
+                .ground(view::Live::By(fn() { if name == "Overview" { surface_in(row).row_selected } else { clear } }))
+                row.box(fn(w : view::View) -> Unit {
+                  w
+                  .words(view::Live::Is(name), look=words_at(13.5, weight=500, lines=1))
+                  .ink(view::Live::By(fn() { surface_in(w).ink }))
+                })
+              })
+            }
+          })
+        },
+        fn(dt : view::View) -> Unit {
+          // Omit `grouped=` intentionally: inside floating SplitShell, PageShell must default to grouped_bg (zero seam).
+          let _ = page_shell_node(
+            dt,
+            fn(content : view::View) -> Unit {
+              content.padding(view::Live::Is((20.0, 16.0, 20.0, 16.0))).gap(view::Live::Is(14.0))
+              let _ = surface_card_node(
+                content,
+                fn(c : view::View) -> Unit {
+                  c.box(fn(w : view::View) -> Unit {
+                    w
+                    .words(view::Live::Is("Detail Pane"), look=words_at(15.0, weight=600))
+                    .ink(view::Live::By(fn() { surface_in(w).ink }))
+                  })
+                },
+                elevated=true,
+                label=fn() { "Detail Card" },
+              )
+            },
+          )
+        },
+        show_detail=fn() { show_detail.get() },
+        floating_sidebar=true,
+      )
+    }
+
+    // 1. Wide desktop (1120x760): verify shadow paints AFTER dt ground, zero double shadow, default grouped_bg seam-free
+    sb_flat_seen.v = false
+    set_dark(Some(dark))
+    let t_wide = ui::Tester::tree(build_scene, w=1120.0, h=760.0, scale=2.0, theme=ui_theme)
+    t_wide.run_shown(springs_out)
+    debug_assert(sb_flat_seen.v, "floating sidebar must lend SurfaceContext::Content (is_flat_in == true)")
+    debug_assert(count_liquid_glass(t_wide) == 1, "wide floating SplitShell must emit exactly 1 Glass::liquid layer (dark=\{dark}), got \{count_liquid_glass(t_wide)}")
+    let s_exp = surface_for(dark)
+    let sh_exp = glass_overlay_shadow_for(dark)
+    let mut dt_ground_idx = -1
+    let mut sb_shadow_idx = -1
+    let mut sb_shadow_count = 0
+    let mut idx = 0
+    for d in t_wide.drawn() {
+      if d.ground == s_exp.grouped_bg && d.x >= 270.0 && d.w >= 800.0 && dt_ground_idx < 0 {
+        dt_ground_idx = idx
+      }
+      if (d.x - 10.0).abs() < 0.5 && (d.w - 264.0).abs() < 0.5 && d.shadow.0 > 0.0 {
+        sb_shadow_count += 1
+        sb_shadow_idx = idx
+        debug_assert(
+          (d.shadow.0 - sh_exp.0).abs() < 0.01 && (d.shadow.1 - sh_exp.1).abs() < 0.01 && d.shadow.2 == sh_exp.2,
+          "floating sidebar shadow must match glass_overlay_shadow_for (dark=\{dark})",
+        )
+      }
+      idx += 1
+    }
+    debug_assert(dt_ground_idx >= 0, "PageShell inside floating SplitShell with omitted grouped= must default to grouped_bg (dark=\{dark})")
+    debug_assert(sb_shadow_count == 1, "floating sidebar must cast exactly 1 outside shadow (no double shadow), got \{sb_shadow_count}")
+    debug_assert(sb_shadow_idx > dt_ground_idx, "floating sidebar shadow (idx=\{sb_shadow_idx}) must paint AFTER dt ground (idx=\{dt_ground_idx})")
+    assert_apple_ui(t_wide, label="tahoe_split_wide_1120_dark_\{dark}")
+    t_wide.dispose()
+
+    // 2. Minimum wide window (760x560)
+    sb_flat_seen.v = false
+    set_dark(Some(dark))
+    let t_min = ui::Tester::tree(build_scene, w=760.0, h=560.0, scale=2.0, theme=ui_theme)
+    t_min.run_shown(springs_out)
+    debug_assert(sb_flat_seen.v, "min-wide floating sidebar must lend SurfaceContext::Content")
+    debug_assert(count_liquid_glass(t_min) == 1, "min-wide floating SplitShell must emit exactly 1 Glass::liquid layer (dark=\{dark}), got \{count_liquid_glass(t_min)}")
+    assert_apple_ui(t_min, label="tahoe_split_min_760_dark_\{dark}")
+    t_min.dispose()
+
+    // 3. Narrow window (390x844): switches full-screen without floating glass island
+    set_dark(Some(dark))
+    show_detail.set(true)
+    let t_narrow = ui::Tester::tree(build_scene, w=390.0, h=844.0, scale=2.0, theme=ui_theme)
+    t_narrow.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t_narrow) == 0, "narrow SplitShell detail view must emit 0 Glass::liquid (dark=\{dark})")
+    assert_apple_ui(t_narrow, label="tahoe_split_narrow_detail_dark_\{dark}")
+    show_detail.set(false)
+    t_narrow.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t_narrow) == 0, "narrow SplitShell sidebar view must emit 0 Glass::liquid (dark=\{dark})")
+    assert_apple_ui(t_narrow, label="tahoe_split_narrow_sidebar_dark_\{dark}")
+    t_narrow.dispose()
+
+    // 4. Accessibility glass_solid fallback on wide window: 0 Glass::liquid
+    ui::set_glass_solid(Some(true))
+    set_dark(Some(dark))
+    let t_solid = ui::Tester::tree(build_scene, w=1120.0, h=760.0, scale=2.0, theme=ui_theme)
+    t_solid.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t_solid) == 0, "glass_solid=true floating sidebar must degrade to 0 Glass::liquid (dark=\{dark})")
+    assert_apple_ui(t_solid, label="tahoe_split_glass_solid_dark_\{dark}")
+    t_solid.dispose()
+    ui::set_glass_solid(None)
+  }
+  set_dark(None)
+  ui::set_glass_solid(None)
+}
+
+test "lg_surface_card_elevation_well_muted_and_semantic_override" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        page.ground(view::Live::By(fn() { surface_in(page).grouped_bg }))
+        page.gap(view::Live::Is(14.0))
+
+        // 1. Elevated primary card with nested recessed well + inner tile
+        let _ = surface_card_node(
+          page,
+          fn(c : view::View) -> Unit {
+            c.box(fn(h : view::View) -> Unit {
+              h
+              .words(view::Live::Is("Elevated Primary Card"), look=words_at(15.0, weight=600))
+              .ink(view::Live::By(fn() { surface_in(h).ink }))
+            })
+            // Nested well inside elevated card (default radius = r_block, 0 shadow even if elevated=true)
+            let _ = surface_card_node(
+              c,
+              fn(w_box : view::View) -> Unit {
+                w_box.box(fn(lbl : view::View) -> Unit {
+                  lbl
+                  .words(view::Live::Is("Recessed Well"), look=words_at(13.0, weight=500))
+                  .ink(view::Live::By(fn() { surface_in(lbl).ink_secondary }))
+                })
+                // Inner tile inside well (inherits concentric r_block via lend_enclosed, 0 corner faults)
+                let _ = surface_card_node(
+                  w_box,
+                  fn(tile : view::View) -> Unit {
+                    tile.box(fn(tw : view::View) -> Unit {
+                      tw
+                      .words(view::Live::Is("Nested Tile"), look=words_at(13.0))
+                      .ink(view::Live::By(fn() { surface_in(tw).ink }))
+                    })
+                  },
+                  pad=10.0,
+                  label=fn() { "Well Tile" },
+                )
+              },
+              pad=6.0,
+              gap=8.0,
+              well=true,
+              elevated=true,
+              label=fn() { "Inspector Well" },
+            )
+          },
+          gap=12.0,
+          elevated=true,
+          label=fn() { "Elevated Card" },
+        )
+
+        // 2. Muted card (uses card_muted, 0 shadow even if elevated=true)
+        let _ = surface_card_node(
+          page,
+          fn(c : view::View) -> Unit {
+            c.box(fn(w : view::View) -> Unit {
+              w
+              .words(view::Live::Is("Muted Read-Only Card"), look=words_at(14.0))
+              .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
+            })
+          },
+          muted=true,
+          elevated=true,
+          label=fn() { "Muted Card" },
+        )
+
+        // 3. Semantic fill_by / border_by / border_width=1.5 card (retains SurfaceContext::Content)
+        let inner_flat = ui::ref_new(false)
+        let _ = surface_card_node(
+          page,
+          fn(c : view::View) -> Unit {
+            inner_flat.v = is_flat_in(c, None)
+            c.box(fn(w : view::View) -> Unit {
+              w
+              .words(view::Live::Is("Semantic Focus Banner"), look=words_at(14.0, weight=600))
+              .ink(view::Live::By(fn() { surface_in(w).accent }))
+            })
+            let _ = liquid_button_node(c, fn() { "Inspect" }, fn() -> Unit { () })
+          },
+          gap=10.0,
+          elevated=true,
+          fill_by=fn() { surface_for(dark).accent_tint },
+          border_by=fn() { surface_for(dark).accent },
+          border_width=1.5,
+          label=fn() { "Focus Banner" },
+        )
+        debug_assert(inner_flat.v, "fill_by SurfaceCard must retain SurfaceContext::Content")
+      },
+      dark=dark,
+      w=720.0,
+      h=720.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 0, "SurfaceCard variants must emit 0 Glass::liquid (dark=\{dark})")
+
+    let s = surface_for(dark)
+    let exp_sh = if dark { (8.0, 2.0, 0x00000038L) } else { (6.0, 1.5, 0x0000000AL) }
+    let mut saw_elevated = false
+    let mut saw_well = false
+    let mut saw_muted = false
+    let mut saw_semantic = false
+    for d in t.drawn() {
+      if d.ground == s.card && (d.shadow.0 - exp_sh.0).abs() < 0.01 && (d.shadow.1 - exp_sh.1).abs() < 0.01 && d.shadow.2 == exp_sh.2 {
+        saw_elevated = true
+      }
+      if d.ground == s.well_bg {
+        saw_well = true
+        debug_assert((d.radius - r_block).abs() < 0.01, "well card defaults to r_block (12pt), got \{d.radius}")
+        debug_assert(d.shadow.0 == 0.0 && d.shadow.2 == 0L, "well card must have zero shadow even when elevated=true")
+      }
+      if d.ground == s.card_muted {
+        saw_muted = true
+        debug_assert(d.shadow.0 == 0.0 && d.shadow.2 == 0L, "muted card must have zero shadow even when elevated=true")
+      }
+      if d.ground == s.accent_tint && d.edge.1 == s.accent {
+        saw_semantic = true
+        debug_assert((d.edge.0 - 1.5).abs() < 0.01, "semantic card border_width must be 1.5, got \{d.edge.0}")
+        debug_assert((d.shadow.0 - exp_sh.0).abs() < 0.01, "elevated semantic card keeps elevation shadow")
+      }
+    }
+    debug_assert(saw_elevated, "must render elevated SurfaceCard shadow (dark=\{dark})")
+    debug_assert(saw_well, "must render well SurfaceCard with well_bg (dark=\{dark})")
+    debug_assert(saw_muted, "must render muted SurfaceCard with card_muted (dark=\{dark})")
+    debug_assert(saw_semantic, "must render semantic SurfaceCard with fill_by/border_by/border_width (dark=\{dark})")
+
+    assert_apple_ui(t, label="surface_card_elevation_variants_dark_\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_surface_card_well_with_nested_list_and_button_zero_corner_faults" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        page.ground(view::Live::By(fn() { surface_in(page).grouped_bg }))
+        page.gap(view::Live::Is(14.0))
+
+        // Default-pad `SurfaceCard(well=true)` hosting a borderless `List` + `Button`:
+        // must disable R=28pt dual-track negative bleed and pass concentric corner audit with 0 faults.
+        let _ = surface_card_node(
+          page,
+          fn(w_box : view::View) -> Unit {
+            let _ = liquid_list_node(
+              w_box,
+              fn() {
+                [
+                  LiquidListRow::new(title="Endpoint", value="14 ms", chevron=true),
+                  LiquidListRow::new(title="Protocol", value="TLS 1.3"),
+                ]
+              },
+            )
+            let _ = liquid_button_node(w_box, fn() { "Refresh" }, fn() -> Unit { () })
+          },
+          gap=10.0,
+          well=true,
+          label=fn() { "Well With List" },
+        )
+      },
+      dark=dark,
+      w=720.0,
+      h=520.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 0, "well SurfaceCard with List + Button must emit 0 Glass::liquid (dark=\{dark})")
+    assert_apple_ui(t, label="surface_card_well_nested_list_dark_\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_split_shell_sidebar_pad_lends_concentric_inset" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let enc_r = ui::ref_new(-1.0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      ui::set_tree_theme(ui_theme)
+      let _ = split_shell_node(
+        root,
+        fn(sb : view::View) -> Unit {
+          match enclosed_radius_in(sb) {
+            Some(r) => enc_r.v = r
+            None => ()
+          }
+          sb.box(fn(w : view::View) -> Unit {
+            w.words(view::Live::Is("Padded Sidebar"), look=words_at(14.0, weight=600)).ink(view::Live::By(fn() { surface_in(w).ink }))
+          })
+        },
+        fn(dt : view::View) -> Unit {
+          let _ = page_shell_node(dt, fn(_c : view::View) -> Unit { () })
+        },
+        floating_sidebar=true,
+        sidebar_radius=20.0,
+        sidebar_pad=12.0,
+      )
+    },
+    w=960.0,
+    h=600.0,
+    scale=2.0,
+    theme=ui_theme,
+  )
+  t.run_shown(springs_out)
+  debug_assert((enc_r.v - 8.0).abs() < 0.01, "sidebar_pad=12 on sidebar_radius=20 must lend enclosed radius 8.0, got \{enc_r.v}")
+  assert_apple_ui(t, label="split_shell_sidebar_pad")
+  t.dispose()
+  set_dark(None)
+}

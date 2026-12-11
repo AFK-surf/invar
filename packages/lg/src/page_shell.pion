@@ -15,6 +15,8 @@ import "signals"
 import "ui"
 import "view"
 
+let split_floating_detail_lent : view::Lent[Bool] = view::Lent::new()
+
 /// Full-height Apple scroll-under page shell:
 /// - Solid Content Layer background (`surface().canvas`, or `surface().grouped_bg` when `grouped=true`).
 /// - Single 100%-height `ui::scroll_box` with automatic top/bottom insets so content never hides at rest
@@ -41,7 +43,7 @@ pub fn page_shell_node(
   leading? : (view::View) -> Unit,
   trailing? : (view::View) -> Unit,
   bottom? : (view::View) -> Unit,
-  grouped~ : Bool = false,
+  grouped? : Bool,
   header_height~ : Double = 44.0,
   bottom_height~ : Double = 56.0,
   top_inset? : Double,
@@ -73,9 +75,17 @@ pub fn page_shell_node(
     None => false
   }
   let has_header = fn() -> Bool { has_leading || has_trailing || title() != "" || subtitle() != "" }
+  let eff_grouped = match grouped {
+    Some(g) => g
+    None =>
+    match parent.lent(split_floating_detail_lent) {
+      Some(true) => true
+      _ => false
+    }
+  }
   let canvas_bg = fn() -> Int64 {
     let s = surface_in(parent)
-    if grouped { s.grouped_bg } else { s.canvas }
+    if eff_grouped { s.grouped_bg } else { s.canvas }
   }
   let eff_scroll = match scroll {
     Some(sc) => sc
@@ -348,7 +358,9 @@ pub fn page_shell_node(
 
 /// Responsive Apple iOS 26/27 & macOS Tahoe two-column `NavigationSplitView`:
 /// - Wide viewports (`window_w() >= breakpoint`): fixed-width solid `surface().sidebar` + `0.5pt`
-///   `surface().separator` hairline + `.fill()` detail pane.
+///   `surface().separator` hairline + `.fill()` detail pane; or when `floating_sidebar=true`, a
+///   macOS Tahoe floating rounded Liquid Glass sidebar island inset over a continuous `grouped_bg`
+///   canvas with zero vertical hairline and `SurfaceContext::Content` lent into the island.
 /// - Narrow viewports (`< breakpoint`): switches seamlessly between full-screen sidebar and full-screen
 ///   detail view based on `show_detail()`, with zero horizontal crowding or clipping.
 pub fn split_shell_node(
@@ -358,6 +370,10 @@ pub fn split_shell_node(
   show_detail~ : () -> Bool = fn() { true },
   breakpoint~ : Double = 760.0,
   sidebar_width~ : Double = 264.0,
+  floating_sidebar~ : Bool = false,
+  sidebar_inset~ : Double = 10.0,
+  sidebar_radius~ : Double = r_card,
+  sidebar_pad~ : Double = 0.0,
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(split : view::View) -> Unit {
@@ -366,32 +382,73 @@ pub fn split_shell_node(
       let w = split.window_w()
       if w <= 0.0 { true } else { w >= breakpoint }
     }
-    // Wide layout: fixed sidebar + 0.5pt hairline + fill detail
+    // Wide layout: fixed sidebar (solid + 0.5pt hairline, or floating Tahoe glass island) + fill detail
     split.show(
       is_wide,
       fn(wide : view::View) -> Unit {
         wide.fill().row(view::Live::Is(true)).clips(view::Live::Is(true))
-        wide.box(fn(sb : view::View) -> Unit {
-          sb
-          .width(view::Live::Is(Some(sidebar_width)))
-          .height_share(view::Live::Is(1.0))
-          .shrink(view::Live::Is(0.0))
-          .min_height(view::Live::Is(Some(0.0)))
-          .clips(view::Live::Is(true))
-          .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
-          sidebar(sb)
-        })
-        wide.box(fn(sep : view::View) -> Unit {
-          let _ = sep
-          .width(view::Live::Is(Some(hairline_w)))
-          .height_share(view::Live::Is(1.0))
-          .shrink(view::Live::Is(0.0))
-          .ground(view::Live::By(fn() { surface_in(sep).separator }))
-        })
-        let _ = wide.box(fn(dt : view::View) -> Unit {
-          dt.fill().clips(view::Live::Is(true))
-          detail(dt)
-        })
+        if floating_sidebar {
+          wide.ground(view::Live::By(fn() { surface_in(wide).grouped_bg }))
+          wide.box(fn(sb_wrap : view::View) -> Unit {
+            sb_wrap
+            .height_share(view::Live::Is(1.0))
+            .shrink(view::Live::Is(0.0))
+            .min_height(view::Live::Is(Some(0.0)))
+            .padding(view::Live::Is((sidebar_inset, sidebar_inset, 0.0, sidebar_inset)))
+            sb_wrap.box(fn(sb : view::View) -> Unit {
+              sb
+              .width(view::Live::Is(Some(sidebar_width)))
+              .grow(view::Live::Is(1.0))
+              .shrink(view::Live::Is(1.0))
+              .basis(view::Live::Is(Some(0.0)))
+              .min_height(view::Live::Is(Some(0.0)))
+              .lends(surface_context_lent, SurfaceContext::Content)
+              if sidebar_pad > 0.0 {
+                sb.padding(view::Live::Is((sidebar_pad, sidebar_pad, sidebar_pad, sidebar_pad))) |> ignore
+              }
+              lend_enclosed(sb, fn() { sidebar_radius }, sidebar_pad)
+              liquid_drawer_surface_decorate(sb, radius=sidebar_radius, shadow=fn() { shadow_none }) |> ignore
+              sidebar(sb)
+            })
+          })
+          wide.box(fn(dt : view::View) -> Unit {
+            dt.fill().clips(view::Live::Is(true)).lends(split_floating_detail_lent, true)
+            detail(dt)
+          })
+          // Pure outside shadow caster mounted after `dt` (preserving left->right focus order) so the
+          // floating island's right-edge ambient shadow falls smoothly over `dt` without interior fill.
+          let _ = wide.box(fn(sb_sh : view::View) -> Unit {
+            let _ = sb_sh
+            .over(view::Live::Is(true), edges=(Some(sidebar_inset), Some(sidebar_inset), None, Some(sidebar_inset)))
+            .width(view::Live::Is(Some(sidebar_width)))
+            .points(view::Live::Is(false))
+            .radius(view::Live::Is(sidebar_radius))
+            .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(sb_sh)) }))
+            .shadow_outside(view::Live::Is(true))
+          })
+        } else {
+          wide.box(fn(sb : view::View) -> Unit {
+            sb
+            .width(view::Live::Is(Some(sidebar_width)))
+            .height_share(view::Live::Is(1.0))
+            .shrink(view::Live::Is(0.0))
+            .min_height(view::Live::Is(Some(0.0)))
+            .clips(view::Live::Is(true))
+            .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
+            sidebar(sb)
+          })
+          wide.box(fn(sep : view::View) -> Unit {
+            let _ = sep
+            .width(view::Live::Is(Some(hairline_w)))
+            .height_share(view::Live::Is(1.0))
+            .shrink(view::Live::Is(0.0))
+            .ground(view::Live::By(fn() { surface_in(sep).separator }))
+          })
+          let _ = wide.box(fn(dt : view::View) -> Unit {
+            dt.fill().clips(view::Live::Is(true))
+            detail(dt)
+          })
+        }
       },
       at_once=true,
     )
@@ -407,6 +464,9 @@ pub fn split_shell_node(
             .fill()
             .clips(view::Live::Is(true))
             .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
+            if floating_sidebar {
+              sb.lends(surface_context_lent, SurfaceContext::Content) |> ignore
+            }
             sidebar(sb)
           },
           at_once=true,
