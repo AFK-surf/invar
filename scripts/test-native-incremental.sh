@@ -54,6 +54,8 @@ expect() {
   if [ "$TARGET" = own ]; then
     got="$(build_one own out/own.o "$COMPILER" -c -o out/own.o src/own.c -Inewdir -Iinc -Ihdr "$OUTSIDE/obj.o" 2>/dev/null \
       | awk '{print $1}' || true)"
+  elif [ "$TARGET" = macroq ]; then
+    got="$(build_one macroq out/macroq.o "$COMPILER" -c -o out/macroq.o mq/macroq.c 2>/dev/null | awk '{print $1}' || true)"
   elif [ "$TARGET" = link ]; then
     got="$(build_one link out/linkapp "$COMPILER" -Werror -Iinc linkapp.c -lm -o out/linkapp 2>/dev/null \
       | awk '{print $1}' || true)"
@@ -139,12 +141,14 @@ expect REBUILD "back to a working compiler"
 expect FRESH "  then unchanged"
 
 # A source in a directory of its own, built without -I for it (as the test programs are): a quoted include and
-# __has_include look in the including file's own directory first, so a header new there must rebuild, and so must one
-# new next to an included header; and an object given on the command line from outside the repository is an input too.
+# __has_include look in the including file's own directory first, so a header new there under a name it looks up
+# must rebuild, and so must one new next to an included header under such a name; and an object given on the
+# command line from outside the repository is an input too.
 mkdir -p src hdr
 w hdr/inner.h '#include "leaf.h"\n'
 w hdr/leaf.h '#define LEAF 1\n'
-w src/own.c '#include "foo.h"\n#include "inner.h"\n#if __has_include("opt.h")\n#define OPT 1\n#else\n#define OPT 0\n#endif\nint own(void) { return VAL + LEAF + OPT; }\n'
+w inc/Table.dat '0\n'
+w src/own.c '#include "foo.h"\n#include "inner.h"\n#if __has_include("opt.h")\n#define OPT 1\n#else\n#define OPT 0\n#endif\n#if __has_include("config") || __has_include("extra.c") || __has_include("Bar.H") || __has_include(<sub/angled.h>)\n#define ASKED 1\n#else\n#define ASKED 0\n#endif\n/* __has_include(MACRO_IN_A_COMMENT) */\nint own(void) { return VAL + LEAF + OPT + ASKED +\n#include "Table.dat"\n; }\n'
 w inc/foo.h '#define VAL 0\n'
 OUTSIDE="$(mktemp -d "${TMPDIR:-/tmp}/native-incr-out.XXXXXX")"
 printf 'int outside_v = 1;\n' > "$OUTSIDE/obj.c"
@@ -158,37 +162,60 @@ expect FRESH "  then unchanged"
 w src/opt.h '#define OPTV 1\n'
 expect REBUILD "a new header __has_include looks for appears beside the source"
 expect FRESH "  then unchanged"
+w src/LEAF.H '#define LEAF 1\n'
+expect REBUILD "a new file named as an included header but for case"
+expect FRESH "  then unchanged"
 w hdr/leaf2.h '\n'
-expect REBUILD "a new file beside an included header (its directory is searched for its quoted includes)"
-expect FRESH "  then unchanged"
-# Any file new in a searched directory counts, whatever its name: no suffix, a source suffix, an upper-case suffix,
-# a name that differs from a read file only in case, a file __has_embed could find; and a search directory named on
-# the command line that did not exist yet.
-for f in src/config src/extra.c src/Bar.H src/blob.bin; do
-  printf 'x\n' > "$f"
-  expect REBUILD "a new file $f in the source's directory"
-  expect FRESH "  then unchanged"
+expect FRESH "a new header beside an included one, under a name nothing looks up"
+# Names __has_include asks about, whatever their suffix or case (the review's counterexamples), a case-insensitive
+# shadow of a file read, a search directory that did not exist yet, a new directory holding a header looked up,
+# and a symbolic link. (Contents that still compile where they are found: a case-insensitive file system finds them.)
+for f in src/config src/extra.c src/Bar.H src/bar.h hdr/sub/angled.h src/table.dat; do
+  mkdir -p "$(dirname "$f")"
+  printf '0\n' > "$f"
+  expect REBUILD "a new file $f, a name it looks up"
+  rm -f "$f"
+  expect REBUILD "  and its removal"
 done
-w inc/Table.dat 'x\n'
-expect REBUILD "a new file inc/Table.dat on the include path"
-w src/table.dat 'x\n'
-expect REBUILD "a new src/table.dat (inc/Table.dat but for case)"
-expect FRESH "  then unchanged"
+w src/Table.dat '1\n'
+expect REBUILD "a new src/Table.dat shadows inc/Table.dat"
+rm -f src/Table.dat
+expect REBUILD "  and its removal"
 w newdir/foo.h '#define VAL 2\n'
 expect REBUILD "a search directory that did not exist appears, with a shadowing header"
 expect FRESH "  then unchanged"
-# Not an enumeration: a file with a random name in a random directory the stamp covers must rebuild, and so must
-# its removal.
+mkdir -p inc/xpc && w inc/xpc/inner.h '\n'
+expect REBUILD "a new directory holding a header of a name it reads"
+expect FRESH "  then unchanged"
+mkdir -p hdr/other && w hdr/other/unrelated.h '\n'
+expect FRESH "a new directory holding only a header of a name nothing looks up"
+ln -s ../inc src/linked
+expect REBUILD "a new symbolic link in a searched directory"
+expect FRESH "  then unchanged"
+# Not an enumeration: in a random directory the stamp covers, a file with a random name nothing looks up leaves it
+# fresh, and one named as a random name it looks up (in random case) rebuilds, and so does its removal.
 mapfile -t DIRS < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
+mapfile -t NAMES < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
+  "$STAMP_DIR/own")
 SUFFIXES=("" ".h" ".c" ".H" ".inc" ".bin" ".dat")
 for i in $(seq 1 12); do
   d="${DIRS[$((RANDOM % ${#DIRS[@]}))]}"
   mkdir -p "$d"
   n="$d/r${RANDOM}_$i${SUFFIXES[$((RANDOM % ${#SUFFIXES[@]}))]}"
   printf 'x\n' > "$n"
-  expect REBUILD "random file $n"
+  expect FRESH "random unasked name $n"
   rm -f "$n"
-  expect REBUILD "  and its removal"
+  nm="${NAMES[$((RANDOM % ${#NAMES[@]}))]}"
+  [ $((RANDOM % 2)) -eq 0 ] && nm="$(printf '%s' "$nm" | tr '[:lower:]' '[:upper:]')"
+  n="$d/rnd$i/$nm"
+  mkdir -p "$d/rnd$i"
+  if [ ! -e "$n" ]; then
+    printf 'x\n' > "$n"
+    expect REBUILD "random asked name $n"
+    rm -f "$n"
+    expect REBUILD "  and its removal"
+  fi
+  rmdir "$d/rnd$i" 2>/dev/null || true
 done
 expect FRESH "  then unchanged"
 printf 'int outside_v = 2;\n' > "$OUTSIDE/obj.c"
@@ -196,6 +223,19 @@ printf 'int outside_v = 2;\n' > "$OUTSIDE/obj.c"
 expect REBUILD "the object from outside the repository was rebuilt"
 expect FRESH "  then unchanged"
 rm -rf "$OUTSIDE"
+TARGET=main
+
+# A __has_include whose argument is a macro cannot be named: that target keeps whole directory listings, so any new
+# file under a directory it searches rebuilds it.
+w mq/macroq.c '#define WANT "maybe.h"\n#if __has_include(WANT)\n#define M 1\n#else\n#define M 0\n#endif\nint macroq(void) { return M; }\n'
+TARGET=macroq
+expect REBUILD "first build of a source with __has_include(MACRO)"
+expect FRESH "  then unchanged"
+w mq/anything.txt 'x\n'
+expect REBUILD "  any new file beside it (whole listing)"
+expect FRESH "  then unchanged"
+w mq/maybe.h '#define MAYBE 1\n'
+expect REBUILD "  the header the macro names appears"
 TARGET=main
 
 # A test program built in one call (compile and link) with -Werror and a link-only flag (-lm): the dependency pass
@@ -217,6 +257,9 @@ if "$CC" -std=c23 -c -o out/probe.o embed.c 2>/dev/null; then
   expect FRESH "  then unchanged"
   printf 'abcd' > blob.bin
   expect REBUILD "the file #embed reads changed"
+  expect FRESH "  then unchanged"
+  printf 'x' > other.bin
+  expect REBUILD "  any new file beside it (#embed: whole listing)"
   TARGET=main
 else
   echo "SKIP: $CC has no #embed"

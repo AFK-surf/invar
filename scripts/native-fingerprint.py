@@ -9,26 +9,55 @@ header listed, `-o` dropped) and keeps each listed file under the repository wit
 argument (sources, objects, archives). So any way a file gets in (quoted or angle includes, macro includes,
 `#include_next`, `-include`, `-iquote` / `-isystem` / `-I` directories, any suffix) is covered without guessing at it.
 
-Every file the command names is kept too, inside the repository or not (an object built elsewhere). And for each
-repository directory a quoted include, `__has_include` or `__has_embed` searches (the directory of every file read,
-then each search directory on the command line) the stamp keeps the names of every file under it, leaving out only
-the build's own output (the stamp's directory, the output's directory, .git): any file added, removed or renamed
-there is a change. A search directory that does not exist yet is kept as absent. The stamp also holds a key of what is not a file: the caller's compiler identity (compiler and SDK
-versions), the whole command line, and the environment variables the compiler reads (include paths, SDK, deployment
-targets).
+Every file the command names is kept too, inside the repository or not (an object built elsewhere).
+
+A file new in (or gone from) a directory the compiler searches changes nothing it reads, unless its name is one the
+compiler looks up. The stamp keeps that set of names, N, and for each repository directory searched (the directory
+of every file read, then every search directory of the command line and of CPATH and its kin) the paths of the files
+under it whose name is in N. Names are compared as file names only (`xpc/xpc.h` counts as `xpc.h`, wherever it
+is under the directory: more rebuilds, never fewer), NFC-normalised and case-folded (a case-insensitive file system
+finds `Foo.h` for `foo.h`). N is:
+  - the file name of every file the dependency pass (-M) lists, the repository's and the system's: a new file of that
+    name can only shadow it or be shadowed, whatever the lookup that found it (-I, -iquote, -isystem, -idirafter, -F
+    and -iframework with a framework's Headers/, a quoted include from the including file's directory,
+    #include_next, -include, a computed include);
+  - the file name in every literal argument of __has_include / __has_include_next in any file read (comments left
+    out), angle or quoted: an answer "no" reads nothing, so -M cannot list it;
+  - module.modulemap and module.map.
+The directory listing is the whole directory instead (every file, any name: the rule before N) when the target
+reads a file that uses __has_embed or #embed, or __has_include with an argument that is not a literal (a macro), or
+when the command line has a flag that adds a lookup this file does not model (header maps, -iprefix and its kin,
+VFS overlays, modules: FULL_LISTING_FLAGS), or names a search path that is a file. Symbolic links under a listed
+directory are kept by path and target in either mode.
+
+Each way the compiler finds a file, and what covers it:
+  -I / -iquote / -isystem / -idirafter dirs   listed (names in N); a dir that does not exist yet is kept as absent
+  -F / -iframework (Foo.framework/Headers/x.h) listed; the header's file name x.h is in N
+  quoted include, from the including file's dir every read file's directory is listed
+  #include_next, computed #include, -include   the file found is in the -M list, its name in N
+  __has_include / __has_include_next          literal argument: its file name in N; any other argument: whole listing
+  __has_embed / #embed                        whole listing (what they may read is not limited to header names)
+  CPATH / C_INCLUDE_PATH / ... dirs           listed like -I
+  header maps, -iprefix..., VFS, modules      whole listing (FULL_LISTING_FLAGS); a search path naming a file: too
+  module.modulemap / module.map               always in N
+  a new directory holding a header            files are walked recursively: its x.h is a file of N under the dir
+  symbolic links                              kept by path and target, whatever their name
 
 `check` says fresh only when the stamp exists, its key equals this command's, every recorded file still exists with
-its recorded hash and every recorded directory holds the same file names. Anything else (a stamp missing, unreadable
-or of another version included) means run it.
+its recorded hash and every recorded directory holds the same files of N (the same files at all, for a whole
+listing). Anything else (a stamp missing, unreadable or of another version included) means run it.
 `record` writes no stamp when the dependency pass fails (the command then runs every time: never a stale binary).
 """
+import functools
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import unicodedata
 
-VERSION = "native-fp-v4"
+VERSION = "native-fp-v5"
 # What clang and gcc read from the environment that changes what a command compiles.
 ENV_KEYS = (
     "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH",
@@ -36,7 +65,16 @@ ENV_KEYS = (
     "TVOS_DEPLOYMENT_TARGET", "WATCHOS_DEPLOYMENT_TARGET", "XROS_DEPLOYMENT_TARGET",
     "GCC_EXEC_PREFIX", "COMPILER_PATH", "LIBRARY_PATH",
 )
-INC_FLAGS = ("-I", "-iquote", "-isystem", "-idirafter")
+INC_FLAGS = ("-I", "-iquote", "-isystem", "-idirafter", "-iframework", "-F")
+# Environment variables whose directories the compiler searches like -I / -isystem.
+ENV_INC_KEYS = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH")
+# Flags that add a way to find a header this file does not model: the target keeps whole directory listings.
+FULL_LISTING_FLAGS = ("-iprefix", "-iwithprefix", "-iwithsysroot", "-ivfsoverlay", "-index-header-map", "-I-",
+                      "--include-directory", "-cxx-isystem", "-fmodules", "-fcxx-modules", "-fmodule-map-file",
+                      "-fprebuilt-module-path", "-fimplicit-module-maps", "-fmodule-name", "-fapinotes", "-hmap")
+# Names a lookup can find with no file read: the module maps clang looks for in a search directory.
+ALWAYS_NAMES = ("module.modulemap", "module.map")
+
 DEP_FLAGS_WITH_ARG = ("-MF", "-MT", "-MQ")
 DEP_FLAGS = ("-M", "-MM", "-MD", "-MMD", "-MG", "-MP")
 
@@ -46,10 +84,24 @@ def file_hash(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+@functools.lru_cache(maxsize=None)
+def _real_dir(d):
+    return os.path.realpath(d)
+
+
+def real_path(path):
+    """os.path.realpath, with each directory resolved once: a target reads some 2000 system headers from a few
+    hundred directories, and resolving every component of every one of them cost seconds."""
+    path = os.path.abspath(path)
+    if os.path.islink(path):
+        return os.path.realpath(path)
+    return os.path.join(_real_dir(os.path.dirname(path)), os.path.basename(path))
+
+
 def under(root, path):
     try:
-        root = os.path.realpath(root)
-        return os.path.commonpath([root, os.path.realpath(path)]) == root
+        root = _real_dir(root)
+        return os.path.commonpath([root, real_path(path)]) == root
     except ValueError:
         return False
 
@@ -65,6 +117,8 @@ def include_dirs(cmd):
             if a.startswith(flag):
                 dirs.append(a[len(flag):])
                 break
+    for k in ENV_INC_KEYS:
+        dirs.extend(d for d in os.environ.get(k, "").split(os.pathsep) if d)
     return dirs
 
 
@@ -77,17 +131,112 @@ def key_of(compiler_id, cmd):
     return h.hexdigest()
 
 
-def dir_listing(path, skip):
-    """Every file under a directory (names relative to it), but the build's own output: a new file anywhere in a
-    directory the compiler searches can shadow a header found later, or answer a __has_include / __has_embed, so no
-    file is told apart by its name. `skip`: absolute directories left out (stamps, the output's directory, .git)."""
+def norm_name(name):
+    """How a file name is compared: NFC, case-folded (what a case-insensitive file system treats as the same)."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def dir_listing(path, skip, names=None):
+    """The files under a directory (paths relative to it) whose name is in `names`, or every file when `names` is
+    None; and every symbolic link, with its target, whatever its name. Leaves out the build's own output: `skip`,
+    absolute directories (stamps, the output's directory), and .git."""
     found = []
     path = os.path.realpath(path)
     for base, dirs, files in os.walk(path):
         dirs[:] = sorted(d for d in dirs if d != ".git" and os.path.join(base, d) not in skip)
+        for e in dirs + files:
+            full = os.path.join(base, e)
+            if os.path.islink(full):
+                found.append(os.path.relpath(full, path) + " -> " + os.readlink(full))
         for f in files:
-            found.append(os.path.relpath(os.path.join(base, f), path))
+            if names is None or norm_name(f) in names:
+                found.append(os.path.relpath(os.path.join(base, f), path))
     return hashlib.sha256("\n".join(sorted(found)).encode()).hexdigest()
+
+
+# __has_include scan: comments out (string literals kept, so a quoted argument stays), then each use classified.
+_SCAN_TOKEN = re.compile(rb"__has_include_next|__has_include|__has_embed|#[ \t]*embed\b")
+_SCAN_COMMENT = re.compile(rb'//(?:[^\n\\]|\\.)*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'', re.S)
+_SCAN_SPACE = rb"(?:[ \t]|\\\r?\n)*"
+_SCAN_LITERAL = re.compile(_SCAN_SPACE + rb"\(" + _SCAN_SPACE + rb'(<[^>\n]+>|"[^"\n]+")' + _SCAN_SPACE + rb"\)")
+# Uses that query nothing: `defined(__has_include)`, `#ifdef` / `#ifndef` / `#undef __has_include`, and a header's
+# fallback `#define __has_include(x) 0` for compilers without it.
+_SCAN_DEFINED = re.compile(rb"defined[ \t]*\(?[ \t]*$")
+_SCAN_IFDEF = re.compile(rb"^[ \t]*#[ \t]*(?:ifdef|ifndef|undef)[ \t]+$")
+_SCAN_DEFINE = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+$")
+_SCAN_DEFINE_ARGS = re.compile(rb"\([ \t]*[A-Za-z_]\w*[ \t]*\)")
+
+
+def scan_lookups(data):
+    """(names, whole): the file names a file asks __has_include / __has_include_next about, and whether it does
+    something the names cannot stand for (__has_embed, #embed, a __has_include whose argument is not a literal)."""
+    data = _SCAN_COMMENT.sub(lambda m: m.group(0) if m.group(0)[:1] in (b'"', b"'") else b" ", data)
+    names, whole = set(), False
+    for m in _SCAN_TOKEN.finditer(data):
+        tok = m.group(0)
+        if tok not in (b"__has_include", b"__has_include_next"):
+            whole = True
+            continue
+        lit = _SCAN_LITERAL.match(data, m.end())
+        if lit:
+            names.add(norm_name(os.path.basename(lit.group(1)[1:-1].decode("utf-8", "surrogateescape"))))
+            continue
+        before = data[data.rfind(b"\n", 0, m.start()) + 1:m.start()]
+        if _SCAN_DEFINED.search(before) or _SCAN_IFDEF.match(before):
+            continue
+        if _SCAN_DEFINE.match(before) and _SCAN_DEFINE_ARGS.match(data, m.end()):
+            continue
+        whole = True
+    return names, whole
+
+
+def scan_files(paths, root, cache_path):
+    """scan_lookups over every file read. Files outside the repository (the SDK's headers) are cached by path, size
+    and modification time in `cache_path`: an SDK update changes them all and they are scanned again."""
+    try:
+        with open(cache_path) as f:
+            cache = json.load(f)
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    names, whole, added = set(), False, {}
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        key = real_path(p)
+        tag = [st.st_size, st.st_mtime_ns]
+        hit = cache.get(key)
+        if not under(root, key) and isinstance(hit, list) and len(hit) == 3 and hit[0] == tag:
+            n, w = hit[1], hit[2]
+        else:
+            with open(p, "rb") as f:
+                n, w = scan_lookups(f.read())
+            n = sorted(n)
+            if not under(root, key):
+                added[key] = [tag, n, w]
+        names.update(n)
+        whole = whole or bool(w)
+    if added:
+        # Another target may have written it meanwhile: keep its entries too; losing a race only costs a rescan.
+        try:
+            with open(cache_path) as f:
+                now = json.load(f)
+            if isinstance(now, dict):
+                cache.update(now)
+        except (OSError, ValueError):
+            pass
+        cache.update(added)
+        tmp = f"{cache_path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(cache, f)
+            os.replace(tmp, cache_path)
+        except OSError:
+            pass
+    return names, whole
 
 
 def output_dir(cmd):
@@ -185,28 +334,41 @@ def record(stamp, compiler_id, cmd, root):
     if p.returncode != 0 or ":" not in p.stdout:
         sys.stderr.write(f"native-fingerprint: dependency pass failed ({p.returncode}); this target is rebuilt every run\n")
         return 0
-    files = set()
-    # Every repository file the compiler read; system headers are covered by the compiler identity.
+    files, read = set(), []
+    # Every file the compiler read: the repository's are kept with their hash (system headers are covered by the
+    # compiler identity); all of them name N and are scanned for __has_include.
     for f in parse_make_deps(p.stdout):
         ap = os.path.abspath(f)
-        if under(root, ap) and os.path.isfile(ap):
-            files.add(stamp_path(root, ap))
+        if os.path.isfile(ap):
+            read.append(ap)
+            if under(root, ap):
+                files.add(stamp_path(root, ap))
     # Every file the command names (sources, objects, archives), wherever it is.
     for f in file_args(cmd):
         files.add(stamp_path(root, f))
-    # The directories a quoted include, __has_include or __has_embed looks in: each read file's own directory, then
-    # each search directory named on the command line. Those in the repository are listed whole (a search directory
-    # that does not exist yet is kept as absent: its appearing is a change); the rest are the system's.
+    # The directories a lookup searches: each read file's own directory, then each search directory named on the
+    # command line or in CPATH and its kin. Those in the repository are listed (a search directory that does not
+    # exist yet is kept as absent: its appearing is a change); the rest are the system's.
     dirs = {os.path.dirname(os.path.join(root, f)) for f in files}
-    dirs |= {os.path.abspath(d) for d in include_dirs(cmd)}
+    search = [os.path.abspath(d) for d in include_dirs(cmd)]
+    dirs |= set(search)
     skip = skip_dirs(stamp, cmd)
+    asked, whole = scan_files(read, root, os.path.join(os.path.dirname(os.path.abspath(stamp)), "scan-cache.json"))
+    whole = whole or any(a.startswith(FULL_LISTING_FLAGS) for a in cmd[1:]) or any(os.path.isfile(d) for d in search)
+    names = None
+    if not whole:
+        names = {norm_name(os.path.basename(f)) for f in read} | asked | set(ALWAYS_NAMES)
+        names |= {norm_name(os.path.basename(f)) for f in file_args(cmd)}
     listing = {}
     for d in sorted(dirs):
         if under(root, d):
-            listing[os.path.relpath(d, root)] = dir_listing(d, skip) if os.path.isdir(d) else "absent"
+            listing[os.path.relpath(d, root)] = dir_listing(d, skip, names) if os.path.isdir(d) else "absent"
+    for d in search:
+        if os.path.isfile(d) and under(root, d):
+            files.add(stamp_path(root, d))
     data = {"version": VERSION, "key": key_of(compiler_id, cmd), "cmd": cmd,
             "files": {f: file_hash(os.path.join(root, f)) for f in sorted(files)},
-            "dirs": listing}
+            "dirs": listing, "names": None if names is None else sorted(names)}
     tmp = stamp + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, sort_keys=True)
@@ -222,9 +384,12 @@ def check(stamp, compiler_id, cmd, root):
         return 1
     if data.get("version") != VERSION or data.get("key") != key_of(compiler_id, cmd):
         return 1
-    files, dirs = data.get("files"), data.get("dirs")
+    files, dirs, names = data.get("files"), data.get("dirs"), data.get("names")
     if not isinstance(files, dict) or not files or not isinstance(dirs, dict):
         return 1
+    if not (names is None or isinstance(names, list)):
+        return 1
+    names = None if names is None else set(names)
     for f, digest in files.items():
         path = os.path.join(root, f)
         if not os.path.isfile(path) or file_hash(path) != digest:
@@ -232,7 +397,7 @@ def check(stamp, compiler_id, cmd, root):
     skip = skip_dirs(stamp, cmd)
     for d, listing in dirs.items():
         path = os.path.join(root, d)
-        now = dir_listing(path, skip) if os.path.isdir(path) else "absent"
+        now = dir_listing(path, skip, names) if os.path.isdir(path) else "absent"
         if now != listing:
             return 1
     return 0
