@@ -6227,12 +6227,13 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
     update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
                                           name, hintedBuild]);
-    // (a check of its own stays quiet; the person's press is told why, never a key that does nothing)
-    update_file = now ? name : update_file;
-    update_phase = now ? @"failed" : @"idle";
-    update_percent = -1;
-    update_error = now ? @"quarantined" : @"";
+    // (a check of its own stays quiet and leaves the phase as it was, as on Linux and Windows: what a press was told
+    // stays said; the person's press is told why, never a key that does nothing)
     if (now) {
+      update_file = name;
+      update_phase = @"failed";
+      update_percent = -1;
+      update_error = @"quarantined";
       mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
       [the_view requestFrame];
     }
