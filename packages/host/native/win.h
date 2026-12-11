@@ -60,8 +60,6 @@ int32_t mb_host_mods_held(void);
 int32_t mb_host_non_mod_keys_held(void);
 int32_t mb_host_non_mod_key_down_seq(void);
 
-// renderer (win_render.cpp)
-int mb_render_init(void *hwnd);
 // Embedded host mode (win_app.c): host-owned Win32 message loop + child HWNDs (no mb_host_run)
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg);
@@ -119,36 +117,8 @@ int32_t mb_embed_get_cursor(int32_t wid);
 int mb_render_open_texture(int wid, int pw, int ph, int clear_bg);
 int mb_render_set_texture_ready_callback(mb_embed_tex_ready_fn fn);
 int mb_render_release_texture_slot(int wid, int slot_idx, uint64_t gen, uint64_t frame_serial);
-// Each window of the run its own swap chain, composition target and canvas (the device, its pipelines, the atlas and the
-// composition's device are all the windows'): window `wid`'s made for its HWND (1 made), put in place for the frames
-// drawn in it (mb_render_use: what mb_render_* do is of the window in place), let go of as it closes
-int mb_render_open(int wid, void *hwnd);
-int mb_render_open_ex(int wid, void *hwnd, int clear_bg);
-void mb_render_use(int wid);
-void mb_render_forget(int wid);
-// what drawing holds beyond its frames given back (a window minimized, hidden, or display/session suspended), made again as it draws
-void mb_render_trim(void);
-void mb_render_trim_window(void *hiding_hwnd);
-void mb_render_trim_all(void);
-// 1 while rendering on emergency WARP software fallback or in active TDR backoff (forces solid-glass keep-alive)
-int mb_render_is_software_fallback(void);
-// invalidates cached display refresh period and prompts hardware GPU recovery probe if currently on WARP fallback
-void mb_render_display_changed(void);
-// transparent ground for a borderless/composed child window (no redirection bitmap); 0 opaque (default)
-void mb_render_set_clear(int wid, int on);
 // 1 when window `wid` presents via DirectComposition (swap chain above GDI redirection surface), 0 on HWND swap-chain fallback
 int mb_render_composed(int wid);
-// whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
-int mb_render_pictures_missing(void);
-void mb_render_finish(void);
-// snapshot of a specific window `wid` as PNG (1 on success)
-int mb_render_snap_win(int wid, const wchar_t *path);
-// Internal BGRA8 texture upload & single-consumer layer-destroy hook for host display backdrop capture (win_render.cpp).
-int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t ph, const uint8_t *bgra, int32_t row_bytes);
-void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
-// optional startup knobs (call before mb_render_init, or set MBUI_ATLAS_SIZE / MBUI_NO_VIDEO)
-void mb_render_set_atlas_size(int size);
-void mb_render_set_video_support(int on);
 // Prefer a specific DXGI adapter by LUID for D3D11 device/pipeline initialization, TDR rebuilds, and WARP hardware
 // recovery probes (call before mb_embed_start() / mb_render_init(); pass (0, 0) to clear and use the system default
 // adapter). Selection order is preferred hardware -> default hardware (pAdapter=NULL) -> WARP. In embed host mode
@@ -156,72 +126,14 @@ void mb_render_set_video_support(int on);
 // failure does not tear down or migrate an already-established shared D3D11 device (hosts read the active adapter
 // LUID via mb_render_device_acquire() to decide surface-side policy).
 void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part);
-// the wait for the compositor (as many of its beats as mb_frame_beats says) once a round of the windows' frames is
-// presented, not after each window's: two windows drawing on did not halve their rate
-void mb_render_pace(void);
-// Whether window `wid` has as many frames in flight as it may (win_flight.h): its next frame not built yet, the loop
-// coming back a beat on (win_app.c draw_frame).
-int mb_render_flight_full(int wid);
-// Frames presented, Presents refused, fences let go of at their limit since last asked; frames in flight now.
-void mb_render_flight_counts(int *presented, int *refused, int *released, int *in_flight);
-void mb_render_flight_counts_win(int wid, int *presented, int *refused, int *in_flight, int *reads, double *read_min,
-                                 double *read_max, int *held_ad);
-// How long till the earliest fence in flight is past its limit (ms; -1 none), and every window's fences asked.
-double mb_render_flight_limit_in_ms(void);
-void mb_render_flight_ask_all(void);
-// what closed windows drew with, kept till each one's own fence maps, let go of then (never waiting, no limit)
-void mb_render_reap(void);
-// whether any closed window's are kept still (the loop comes back a beat on to let them go)
-int mb_render_graves_kept(void);
-// how soon they are asked again (ms; -1 none kept): each beat for the first second, then longer, a second at most
-double mb_render_graves_ask_in_ms(double beat_ms);
-// A present or the compositor's beat that held the window's thread this long (ms) or longer is said on the log, with
-// its parts (win_render.cpp mb_render_present_opts, win_app.c frames_paced_with): one that took seconds shows where.
-#define MB_WIN_SLOW_SAY_MS 500.0
-void mb_render_pace_resize(void);
-void mb_render_pace_skipped(void);
-void mb_render_set_sizing(int on);
-// Embedded host mode (win_app.c -> win_render.cpp): non-blocking Present (sync_interval=0, single attempt)
-// so host UI message loops are never stalled inside DXGI Present retries.
-void mb_render_set_embed_mode(int on);
 // Scoped frame request for a single window slot (win_app.c).
 void mb_host_request_frame_win(int wid);
 // Window `wid` alone asked to draw `ms` from now (its own pace, as frames_paced's): a strict surface's next try for its
 // composed chain (win_render.cpp win_chain_try), the other windows not woken.
 void mb_host_wake_window_after(int wid, double ms);
-// Every strict surface waiting for its composed chain tries at once (a display changed, a session connected or
-// unlocked).
-void mb_render_chains_retry_now(void);
-// Active live-resize window index (0..MB_WINS-1) set on first WM_SIZE inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE,
-// or -1 when not resizing (pure window moves keep -1 so glass slot caches remain active).
-void mb_render_set_resizing(int wid);
-void mb_render_set_window_resizing(int wid, int on);
-// Cumulative DXGI ResizeBuffers calls and last present duration (ms, recorded while resizing) for diagnostics.
-uint32_t mb_render_resize_buffers_count(void);
-double mb_render_last_present_ms(void);
-// pw, ph: the client area in pixels; w, h: the same in points
-void mb_render_set_size(int pw, int ph, double w, double h, double scale);
-// Syncs an opted-in opaque-fallback child HWND (own_hwnd) to target_hwnd's client size on WM_SIZE.
-void mb_render_sync_own_hwnd(int wid, int pw, int ph);
-// 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
-int mb_render_present(const float *inst, int32_t count, double r, double g, double b);
-int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
-void mb_render_adaptive_reset(void);
-int mb_render_adaptive_settling(int wid);
-int mb_render_adaptive_step(int wid);
-int mb_render_last_presented(int wid);
-int mb_frame_beats(void);
+// Renderer core bridge shared with win_views/win_image/win_stream/win_text (renderer-only API lives in win_render.h).
 // renders the last presented frame again into a texture and writes a PNG
 int mb_render_snapshot(const wchar_t *path);
-// renders the last presented frame again and reads the rectangle x, y, w × h of its pixels (from its top left) into
-// `out`: RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels); 1 when read
-int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
-// draws instances never presented (a shot's) as a frame is, but `scale` pixels a point into a picture of their own
-// w × h, and reads its pixels as mb_render_drawn_pixels does the frame's; 1 when read
-int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
-                            int32_t h, moonbit_bytes_t out);
-// what the screen shows of the window's client area, as a PNG
-int mb_screen_snapshot(void *hwnd, const wchar_t *path);
 void mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
 // text tuning on (1) or off (0): polarity-aware text gamma at every scale, kind 7 too (win_text.cpp
 // mb_host_set_win_text_tuning); the next frame drawn whole

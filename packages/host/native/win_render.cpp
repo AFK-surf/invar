@@ -24,7 +24,7 @@
 #include <string.h>
 #include <new>
 #include "win_chain_wait.h"
-#include "win.h"
+#include "win_render.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
 extern "C" size_t invar_test_array_length(const void *p);
