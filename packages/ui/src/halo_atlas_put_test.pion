@@ -50,33 +50,68 @@ test "halo cover put a byte a pixel, put again as the atlas starts over" {
   t.dispose()
 }
 
-test "halo asked again after a refusal, none once the host refuses it three times running" {
-  let words = signals::signal("Halo")
-  let t = halo_tree(words)
+fn halo_labels(words : signals::Signal[String]) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      for k in 0..<3 {
+        let _ = root.box(fn(t : view::View) {
+          let _ = t.words(view::Live::By(fn() { words.get() + " \{k}" })).words_halo(view::Live::Is((3.0, 0x000000FFL)))
+        })
+      }
+    },
+    w=300.0,
+    h=200.0,
+    scale=3.0,
+  )
+}
+
+test "halos refused by a host that has taken one: asked once a frame, again till taken" {
+  let words = signals::signal("Label")
+  let t = halo_labels(words)
   let h = hostapi::host()
   let prev_put = h.atlas_put_cover
   let tries = ref_new(0)
-  let take_from = ref_new(2)
-  // (refused once, then taken: a queue short of memory for a moment)
+  let take = ref_new(false)
   h.atlas_put_cover = fn(_x : Int, _y : Int, _w : Int, _h : Int, _px : FixedArray[Byte]) -> Bool {
     tries.v = tries.v + 1
-    tries.v >= take_from.v
+    take.v
   }
   let (_, put0) = t.halos_made()
-  words.set("Other words")
+  debug_assert(put0 >= 3, "three labels' halos put as the tree was first drawn: \{put0}")
+  // (three new halos, refused: one asked a frame, five frames, never given up)
+  words.set("Other")
+  for _ in 0..<5 {
+    t.frame()
+  }
+  debug_assert(tries.v == 5, "asked once a frame: \{tries.v}")
+  debug_assert(t.halos_made().1 == put0, "none put while refused")
+  // (taken again: all three put)
+  take.v = true
   t.frame()
-  debug_assert(tries.v == 1 && t.halos_made().1 == put0, "refused the first time: \{tries.v}")
   t.frame()
-  debug_assert(tries.v == 2 && t.halos_made().1 == put0 + 1, "asked again the frame after, and put: \{tries.v}")
-  // (refused every time: asked three times, then no more)
-  tries.v = 0
-  take_from.v = 1000
-  words.set("Still other words")
+  debug_assert(t.halos_made().1 == put0 + 3, "all three put once taken: \{t.halos_made().1 - put0}")
+  h.atlas_put_cover = prev_put
+  t.dispose()
+}
+
+test "halos refused by a host that has taken none: three frames running, then no more" {
+  let words = signals::signal("Label")
+  let t = halo_labels(words)
+  let h = hostapi::host()
+  let prev_put = h.atlas_put_cover
+  let tries = ref_new(0)
+  h.atlas_put_cover = fn(_x : Int, _y : Int, _w : Int, _h : Int, _px : FixedArray[Byte]) -> Bool {
+    tries.v = tries.v + 1
+    false
+  }
+  // (as a host that never took one: what the tree's first frame put forgotten)
+  halos.ever_put = false
+  words.set("Other")
   for _ in 0..<6 {
     t.frame()
   }
-  debug_assert(tries.v == 3, "asked three times running, then none: \{tries.v}")
-  words.set("And more words")
+  debug_assert(tries.v == 3, "asked on three frames, once each, then none: \{tries.v}")
+  words.set("More")
   t.frame()
   debug_assert(tries.v == 3, "not asked again in this run")
   h.atlas_put_cover = prev_put

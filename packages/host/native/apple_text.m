@@ -1855,7 +1855,9 @@ void mb_host_glyph(int32_t key, double *out) {
 void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   int colour = x >= MB_ATLAS_COLOR_U;
   if (key != held_key || !held.px || colour != held.color) return;
-  mb_atlas_upload(colour, x - (colour ? MB_ATLAS_COLOR_U : 0), y, held.pw, held.ph, held.px);
+  // (no memory to queue it: what the app placed there holds nothing; the generation moved on, so every glyph is
+  // drawn and put again as the next frame begins, this one with them, not left drawn from an empty place)
+  if (!mb_atlas_upload(colour, x - (colour ? MB_ATLAS_COLOR_U : 0), y, held.pw, held.ph, held.px)) generation++;
   held = nil;
   held_key = -1;
 }
