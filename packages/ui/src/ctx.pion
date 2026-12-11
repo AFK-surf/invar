@@ -113,6 +113,7 @@ pub struct EditorState {
   priv mut anchor : Int
   priv mut marked : String
   priv mut marked_caret : Int
+  priv mut marked_from_committed : Bool
   priv mut handle : Bool
   priv mut handle_on : Bool
   priv mut handle_x : Double
