@@ -148,6 +148,7 @@ fn EditorState::delete_selection(self : EditorState) -> Bool {
 fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
   if self.marked != "" {
     self.marked = ""
+    self.marked_from_committed = false
     self.let_go = true
   }
 }
@@ -933,6 +934,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
       self.delete_selection_into(removed) |> ignore
     }
     self.marked = s
+    self.marked_from_committed = false
     // Marked-text events carry a UTF-16 location and length. AppKit can select the whole pinyin clause.
     let n = utf16::len(s)
     let start = imin(imax(a, 0), n)
@@ -941,6 +943,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     let m = self.marked
     self.marked = ""
     self.marked_caret = 0
+    self.marked_from_committed = false
     if m != "" {
       self.insert_into(m, removed)
     }
@@ -984,18 +987,26 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     self.pending_edit_ops.clear()
     ops
   }
-  let sa = imin(imax(a, 0), n)
-  let sb = imin(imax(b, 0), n)
+  let raw_sa = imin(imax(a, 0), n)
+  let raw_sb = imin(imax(b, 0), n)
+  let sa = clamp_utf16_boundary(s, raw_sa)
+  let sb = clamp_utf16_boundary(s, raw_sb)
+  let mut bad_bounds = sa != raw_sa || sb != raw_sb
   let grown = n - utf16::len(self.display())
   if self.limit > 0 && grown >= self.limit && sa == sb && sa >= grown {
-    self.pasted = Some(sub(s, sa - grown, sa))
+    self.pasted = Some(sub(s, clamp_utf16_boundary(s, sa - grown), sa))
     // (the host's words now hold it, the field's do not: unless told the field's again, each word typed after it
     // comes with it, the whole of it a paste again and nothing typed taken)
     self.retell = true
     return
   }
-  let has_comp = ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb
+  let mut has_comp = ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb
+  if has_comp && (!is_utf16_boundary(s, ca) || !is_utf16_boundary(s, cb)) {
+    has_comp = false
+    bad_bounds = true
+  }
   if self.spans.is_empty() {
+    let prev_disp_empty = self.display()
     if has_comp {
       let committed = sub(s, 0, ca) + sub(s, cb, n)
       let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, committed, self.max_length)
@@ -1010,24 +1021,35 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.anchor = new_ca
       self.marked = sub(s, ca, cb)
       self.marked_caret = sa - ca
+      self.marked_from_committed = pending_ops.is_empty() && s == prev_disp_empty
     } else {
       let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, s, self.max_length)
       if truncated {
         self.retell = true
         if capped == self.text {
           self.marked = ""
+          self.marked_from_committed = false
+          if bad_bounds {
+            self.bump_app_edit()
+          }
           return
         }
         self.put_words(capped)
         self.anchor = if sa >= new_end { cap_end + (sa - new_end) } else { imin(sa, cap_end) }
         self.caret = if sb >= new_end { cap_end + (sb - new_end) } else { imin(sb, cap_end) }
         self.marked = ""
+        self.marked_from_committed = false
       } else {
         self.put_words(s)
         self.anchor = sa
         self.caret = sb
         self.marked = ""
+        self.marked_from_committed = false
       }
+    }
+    if bad_bounds {
+      self.retell = true
+      self.bump_app_edit()
     }
     return
   }
@@ -1059,6 +1081,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       let m = self.marked
       self.marked = ""
       self.marked_caret = 0
+      self.marked_from_committed = false
       if m != "" {
         self.insert_into(m, removed)
       }
@@ -1090,13 +1113,13 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       live.push((disp_sp, sp))
     }
     let mut dead_frags : Array[(Int, Int)] = []
-    let mut ins_ranges : Array[(Int, Int)] = if prev_ml > 0 { [(prev_at, prev_at + prev_ml)] } else { [] }
+    let mut ins_ranges : Array[(Int, Int)] = if prev_ml > 0 && !self.marked_from_committed { [(prev_at, prev_at + prev_ml)] } else { [] }
     let batch_removed : Array[AtomicSpan] = []
     let mut ops_valid = true
     for op in pending_ops {
       let (oa, ob, os) = op
       let hlen = utf16::len(host_buf)
-      if oa < 0 || ob < oa || ob > hlen {
+      if oa < 0 || ob < oa || ob > hlen || !is_utf16_boundary(host_buf, oa) || !is_utf16_boundary(host_buf, ob) {
         ops_valid = false
         break
       }
@@ -1303,6 +1326,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       if need_resync && committed == self.text && batch_removed.is_empty() && spans_eq(norm_spans, self.spans) {
         self.marked = ""
         self.marked_caret = 0
+        self.marked_from_committed = false
         self.retell = true
         self.bump_app_edit()
         return
@@ -1322,7 +1346,8 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.caret = sn_b
       self.marked = new_marked
       self.marked_caret = new_marked_caret
-      if need_resync {
+      self.marked_from_committed = false
+      if need_resync || bad_bounds {
         self.retell = true
         self.bump_app_edit()
       }
@@ -1365,6 +1390,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.caret = snapped
         self.marked = ""
         self.marked_caret = 0
+        self.marked_from_committed = false
         self.retell = true
         self.bump_app_edit()
       } else {
@@ -1372,6 +1398,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.caret = target_a
         self.marked = sub(s, ca, cb)
         self.marked_caret = sa - ca
+        self.marked_from_committed = pending_ops.is_empty() && s == prev_disp
       }
     } else {
       let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
@@ -1379,10 +1406,15 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.caret = sn_b
       self.marked = ""
       self.marked_caret = 0
+      self.marked_from_committed = false
       if sn_a != target_a || sn_b != target_b {
         self.retell = true
         self.bump_app_edit()
       }
+    }
+    if bad_bounds {
+      self.retell = true
+      self.bump_app_edit()
     }
     return
   }
@@ -1462,6 +1494,11 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         }
       }
     }
+  }
+  self.marked_from_committed = self.marked != "" && pending_ops.is_empty() && has_comp && s == prev_disp
+  if bad_bounds {
+    self.retell = true
+    self.bump_app_edit()
   }
 }
 
@@ -2924,6 +2961,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     anchor: utf16::len(text),
     marked: "",
     marked_caret: 0,
+    marked_from_committed: false,
     handle: false,
     handle_on: false,
     handle_x: 0.0,

@@ -943,3 +943,60 @@ test "field_atomic_spans 27: Field::set_spans releases active IME composition cl
   debug_assert(sa == sb && (sa == 3 || sa == 9), "caret snapped outside span, got (\{sa}, \{sb})")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 28: Android text_set rejects non-boundary UTF-16 composing and op endpoints without panicking" {
+  let fld = Field::new()
+  // "😀 @A": 😀 at [0,2), ' ' at [2,3), @A at [3,5)
+  fld.set("😀 @A", caret=2, spans=[AtomicSpan::new(3, 5, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Invalid composing start ca=1 splits 😀 surrogate pair -> must not panic, keep text/span, clear composing, resync.
+  let epoch0 = t.ime_field_session()
+  t.ime_state("😀 @A", 2, 2, ca=1, cb=2)
+  debug_assert(fld.text() == "😀 @A", "text preserved on invalid composing boundary, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(3, 5, 1)], "span preserved on invalid composing boundary")
+  debug_assert(!fld.composing(), "invalid composing region rejected")
+  debug_assert(t.ime_field_session() > epoch0, "IME epoch bumped to resync host")
+
+  // Explicit edit op with non-scalar endpoint oa=1 splits 😀 -> replay rejects op cleanly and falls back without panic.
+  t.ime_state_op("😃 @A", 2, 2, 1, 2, "x")
+  debug_assert(fld.text() == "😃 @A", "fallback handled non-scalar op endpoint safely, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(3, 5, 1)], "untouched span preserved across non-scalar op fallback")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 29: setComposingRegion over committed text does not let max_length trim existing text" {
+  let fld = Field::new()
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=6, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Host marks existing committed "xyz" as composing region without editing text.
+  t.ime_state("@A xyz", 6, 6, ca=3, cb=6)
+  debug_assert(fld.composing() && fld.composed_said() == "@A xyz", "xyz marked as composing from committed text")
+
+  // Host inserts "q" at 0 (exceeding max_length=6) while ending composing -> must reject "q", NOT trim existing "z".
+  let epoch0 = t.ime_field_session()
+  t.ime_state_op("q@A xyz", 1, 1, 0, 0, "q")
+  debug_assert(fld.text() == "@A xyz", "existing committed xyz preserved and new q rejected, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A id 1 preserved")
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(t.ime_field_session() > epoch0, "IME epoch bumped to resync host")
+  debug_assert(t.ime().1 == "@A xyz", "host IME resynced to @A xyz")
+  t.dispose()
+}

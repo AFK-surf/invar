@@ -419,6 +419,21 @@ fn splits_surrogate(s : String, i : Int) -> Bool {
 }
 
 ///|
+fn is_utf16_boundary(s : String, off : Int) -> Bool {
+  off >= 0 && off <= utf16::len(s) && !splits_surrogate(s, off)
+}
+
+///|
+fn clamp_utf16_boundary(s : String, off : Int) -> Int {
+  let clamped = imin(imax(off, 0), utf16::len(s))
+  if splits_surrogate(s, clamped) {
+    clamped - 1
+  } else {
+    clamped
+  }
+}
+
+///|
 /// Computes a deterministic diff from `old_text` to `new_text` anchored at old selection `(anchor_a, anchor_b)`
 /// and post-edit selection `(new_a, new_b)`. When multiple edits could explain the change and an atomic span in
 /// `spans` overlaps the ambiguity window, returns `Ambiguous(amb_a, amb_b)` so affected spans degrade cleanly
