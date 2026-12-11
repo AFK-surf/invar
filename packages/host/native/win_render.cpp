@@ -5235,18 +5235,24 @@ static inline uint64_t fnv1a_bytes(uint64_t h, const void *p, size_t n) {
 
 static int reaches(const float *f, int32_t i, int32_t run, const float g[4]);
 
-// How far a glass's blur reaches past what it samples (points): its Gaussian's 3 sigma and 2 more, as grab_of grows its
-// capture for it.
-static float ad_blur_reach(const float *a) {
+// How far a glass's blur reaches past what it samples (points): its Gaussian's 3 sigma and 2 more (and, where dual-scale
+// wide blur blends in the 1/8-scale pass, 3 sigma of the wide blur plus 8 pt for 1/8-scale tap padding).
+static float ad_blur_reach(const float *a, float wide_blur) {
   int kind = (int)(a[5] + 0.5f);
   float raw_blur = (kind == 6 && a[7] < 0.0f) ? 0.0f : fabsf(a[7]);
   int is_clear_liq = (kind == 6 && a[7] >= -0.001f && a[7] <= 0.1f && a[11] < 0.12f);
   float blur = (is_clear_liq && a[11] > 0.01f && raw_blur < 0.1f) ? 1.2f : raw_blur;
-  return 3.0f * blur + 2.0f;
+  float r = 3.0f * blur + 2.0f;
+  if (wide_blur > 0.0f) {
+    float wr = 3.0f * wide_blur + 8.0f;
+    if (wr > r) r = wr;
+  }
+  return r;
 }
 
 static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int32_t count, int backdrop_changed,
-                                int under_missing, double dt, uint64_t serial, WinAdPend out[MB_ADAPTIVE_MAX]) {
+                                int under_missing, float wide_blur, double dt, uint64_t serial,
+                                WinAdPend out[MB_ADAPTIVE_MAX]) {
   if (!w || ad_mode <= 0 || dt < 0.0) return 0;
   const float *a = f + (size_t)start * MB_INST;
   int kind = (int)(a[5] + 0.5f);
@@ -5266,7 +5272,7 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
       items[ni].is_dark = (a[11] >= 0.05f && lum < 0.35f) ? (a[11] > 0.42f ? 2 : 1) : 0;
       items[ni].is_inverting = (a[6] < 0.0f) ? 1 : 0;
       items[ni].tint_a = fminf(fmaxf(a[11], 0.0f), 1.0f);
-      items[ni].reach = ad_blur_reach(a);
+      items[ni].reach = ad_blur_reach(a, wide_blur);
       ni++;
     }
   } else {
@@ -5286,7 +5292,7 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
       items[ni].is_dark = (b[11] >= 0.05f && lum < 0.35f) ? (b[11] > 0.42f ? 2 : 1) : 0;
       items[ni].is_inverting = (b[6] < 0.0f) ? 1 : 0;
       items[ni].tint_a = fminf(fmaxf(b[11], 0.0f), 1.0f);
-      items[ni].reach = ad_blur_reach(b);
+      items[ni].reach = ad_blur_reach(b, wide_blur);
       ni++;
     }
   }
@@ -7484,7 +7490,8 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     }
   }
   WinAdPend ad_pend[MB_ADAPTIVE_MAX];
-  int ad_n_upd = ad_collect_and_match(rw, f, start, count, ad_backdrop_changed, encode_missing, ad_cur_dt,
+  float ad_wide_blur = (m.dual && m.prog) ? (m.dual_wsp > 0.0f ? m.dual_wsp : 14.0f) : 0.0f;
+  int ad_n_upd = ad_collect_and_match(rw, f, start, count, ad_backdrop_changed, encode_missing, ad_wide_blur, ad_cur_dt,
                                       rw ? rw->ad_frame_serial : 0, ad_pend);
   if (ad_n_upd > 0) ad_run_updates(rw, ad_pend, ad_n_upd, ad_cur_dt);
   // (the bare words after it whose state is not yet eased this frame, through what it sees: own_target's only)

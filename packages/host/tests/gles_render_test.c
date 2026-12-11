@@ -3201,13 +3201,13 @@ int main(void) {
       // new, changed, too opaque to ease: never
       CHECK(ad_rb_wanted(1, 0, 0.404f, 0.0, dt) == 0 && ad_rb_wanted(0, 1, 0.404f, 0.0, dt) == 0 &&
             ad_rb_wanted(0, 0, 0.88f, 0.0, dt) == 0);
-      // a change read back at once only after the slot held still 60 ms: never the frame after another, nor 59 ms
-      // into a settling, nor new or too opaque
-      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, 0.0) == 1);
-      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, MB_AD_SETTLE_SEC - 0.06) == 1);
-      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, MB_AD_SETTLE_SEC - 0.059) == 0);
-      CHECK(ad_rb_at_change(1, 1, 0.404f, dt, 0.0) == 0 && ad_rb_at_change(0, 1, 0.88f, dt, 0.0) == 0 &&
-            ad_rb_at_change(0, 0, 0.404f, dt, 0.0) == 0 && ad_rb_at_change(0, 1, 0.404f, 0.0, 0.0) == 0);
+      // a change read back at once only after at least 60 ms since the slot last changed: never 59 ms after a change,
+      // nor new or too opaque
+      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, 0.1) == 1);
+      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, 0.06) == 1);
+      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, 0.059) == 0);
+      CHECK(ad_rb_at_change(1, 1, 0.404f, dt, 0.1) == 0 && ad_rb_at_change(0, 1, 0.88f, dt, 0.1) == 0 &&
+            ad_rb_at_change(0, 0, 0.404f, dt, 0.1) == 0 && ad_rb_at_change(0, 1, 0.404f, 0.0, 0.1) == 0);
       // too opaque to ease: settled at once, never read back
       gl_adaptive_reset();
       g6[11] = 0.9f;
@@ -4746,13 +4746,16 @@ int main(void) {
           int steps[4] = {0, 0, 0, 0}, blurred[4] = {0, 0, 0, 0};
           unsigned char *px_late = NULL, *px_first = NULL;
           for (int ph = 0; ph < 5; ph++) {
+            // (the last: rest 60 ms first, then the spinner turns again, its read backs taken 6 polls late)
+            if (ph == 4) {
+              for (int q = 0; q < 4; q++) gl_present(sc, 4, 0.9, 0.9, 0.9);
+              ad_rb_poll_late = 6;
+            }
             if (ph == 1 || ph == 3 || ph == 4) {
               float v = ph == 1 ? 0.7f : ph == 3 ? 0.1f : 0.5f;
               sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = v;
             }
             if (ph == 2) sc[2 * MB_INST + 8] = sc[2 * MB_INST + 9] = sc[2 * MB_INST + 10] = 0.1f;
-            // (the last: the spinner turned again, its read backs taken 6 polls late: a present and a settle step each poll)
-            if (ph == 4) ad_rb_poll_late = 6;
             int b0 = blurs_made;
             gl_present(sc, 4, 0.9, 0.9, 0.9);
             if (ph > 0) blurred[ph - 1] = blurs_made - b0;
@@ -4779,8 +4782,21 @@ int main(void) {
           CHECK(px_first && px_late && memcmp(px_first, px_late, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
           free(px_first);
           free(px_late);
-          printf("gles_render: ad_settle_by_value: spinner %d steps, strip %d, spinner back %d, read 6 late %d (blurred %d %d %d %d)\n",
-                 steps[0], steps[1], steps[2], steps[3], blurred[0], blurred[1], blurred[2], blurred[3]);
+          // continuous animation (spinner changes every frame for 20 frames at 60 Hz, GPU finished each frame so the
+          // first readback ends settling before frame 2): only the first change after a 60 ms rest starts a readback
+          for (int q = 0; q < 4; q++) gl_present(sc, 4, 0.9, 0.9, 0.9);
+          glFinish();
+          int cont_f0 = fences_made;
+          for (int f = 0; f < 20; f++) {
+            float v = 0.1f + 0.04f * (float)(f % 10);
+            sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = v;
+            gl_present(sc, 4, 0.9, 0.9, 0.9);
+            glFinish();
+          }
+          int cont_fences = fences_made - cont_f0;
+          CHECK(cont_fences == 1);
+          printf("gles_render: ad_settle_by_value: spinner %d steps, strip %d, spinner back %d, read 6 late %d, cont20 fences %d (blurred %d %d %d %d)\n",
+                 steps[0], steps[1], steps[2], steps[3], cont_fences, blurred[0], blurred[1], blurred[2], blurred[3]);
         }
 
         // (e) Leading clear-color full-screen rect elision:
