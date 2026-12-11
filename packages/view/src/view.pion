@@ -6960,14 +6960,14 @@ pub fn Tree::cut_soft_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 
 pub fn View::drawn_off(self : View, into d : Live[(Double, Double)], exact? : Bool, loc~ : String = "") -> View {
   let exact = exact.unwrap_or(false)
-
-  let look = self.tree.nodes[self.at].look
-  if look.extra_part.drawn_exact != exact {
-    self.tree.nodes[self.at].set_look_drawn_exact(exact)
-    self.tree.places_rev = self.tree.places_rev + 1
-  }
+  // (`exact` set with the offset, by the binding that has it: one refused, properties set together run again where
+  // a later binding took the offset over, sets neither; one let in marks the node for both)
   self.bind(loc=loc, .DrawnOff, d, .Place, fn(d) {
-    self.tree.nodes[self.at].set_look_drawn_off(d)
+    let n = self.tree.nodes[self.at]
+    if n.look.extra_part.drawn_exact != exact {
+      n.set_look_drawn_exact(exact)
+    }
+    n.set_look_drawn_off(d)
     self.tree.places_rev = self.tree.places_rev + 1
   })
   self
