@@ -1130,24 +1130,38 @@ fn tree_field_held(id : view::NodeId) -> Unit {
 }
 
 ///|
+/// Read-only hit test against a handle of the focused tree field (selection endpoints or caret teardrop).
+fn tree_field_handle_hit(x : Double, y : Double) -> Option[(view::NodeId, TreeField, Int, Double)] {
+  let c = g()
+  guard tree_said_ids.get(c.focus_allowed()) is Some(id) else { return Option::None }
+  guard tree_fields.get(id) is Some(tf) else { return Option::None }
+  let st = tf.st
+  guard st.local_point(x, y) is Some((lx, ly)) else { return Option::None }
+  let which = st.on_sel_handle(lx, ly)
+  if which != 0 {
+    Some((id, tf, which, ly - (if which == 2 { st.sel_ay } else { st.sel_by })))
+  } else if st.on_handle(lx, ly) {
+    Some((id, tf, 1, ly - st.handle_y))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Whether (`x`, `y`) hits a touch handle of the focused tree field (read-only).
+fn tree_field_handle_at(x : Double, y : Double) -> Bool {
+  tree_field_handle_hit(x, y) is Some(_)
+}
+
+///|
 /// A primary press at (`x`, `y`) at `at` on a handle of the focused field of the tree's (Android's: its words picked's
 /// ends, its caret's), before what is under it: that handle the finger's (Ctx's handle_drag, as the old frame takes it),
 /// the menu away meanwhile, the press the field's node's alone (nothing of the tree's under it or holding it takes it).
 /// Whether it was on one.
 fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
+  guard tree_field_handle_hit(x, y) is Some((id, tf, which, dy)) else { return false }
   let c = g()
-  guard tree_said_ids.get(c.focus_allowed()) is Some(id) else { return false }
-  guard tree_fields.get(id) is Some(tf) else { return false }
   let st = tf.st
-  guard st.local_point(x, y) is Some((lx, ly)) else { return false }
-  let which = st.on_sel_handle(lx, ly)
-  let (which, dy) = if which != 0 {
-    (which, ly - (if which == 2 { st.sel_ay } else { st.sel_by }))
-  } else if st.on_handle(lx, ly) {
-    (1, ly - st.handle_y)
-  } else {
-    return false
-  }
   (tf.hold_off)()
   tf.down = Some((x, y))
   tf.strayed = false

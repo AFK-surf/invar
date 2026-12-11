@@ -7080,6 +7080,29 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
 }
 
 ///|
+/// Read-only check matching `view_caught`: whether a primary press at (`x`, `y`) at `at` would catch a gliding
+/// scroll container of the tree, without mutating `view_down`, `view_nothing_down`, focus, or scheduling frames.
+fn view_caught_at(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
+  guard tree.pointer_drags_scroll_now() else { return false }
+  let from = match tree.target_at(x, y) {
+    .Hosted(island) =>
+      match old_press_owner(g(), x, y, island) {
+        Some(o) if old_wheel_there(o, x, y) => Some(o)
+        _ => Option::None
+      }
+    _ => Option::None
+  }
+  let chain = tree.claimers_at(x, y, from?=from, there=fn(id) { old_wheel_there(id, x, y) })
+  for entry in chain {
+    let (id, _) = entry
+    if tree.claims_scroll(id) && tree.glide_end_of(id.at) is Some(end) && end > at {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// A press going down at (x, y) at `at` on a column of the tree's gliding on by itself there (a fling, what shows past
 /// an end going back: Tree::glide_end_of), as an old view's list moving on its own is caught (app.pion's `caught`): the
 /// press presses nothing (no tap, no hold, no press shown) and stops it. Where it is the innermost of what may take the

@@ -209,6 +209,13 @@ fn finger_word_at(text : String, off : Int) -> (Int, Int) {
 }
 
 ///|
+/// Read-only check matching `Ctx::finger_handle_down`: whether a primary finger press at (x, y) lands on a
+/// finger-picked text selection endpoint handle.
+fn finger_handle_at(x : Double, y : Double) -> Bool {
+  pointing() is Pointing::Finger && finger_end_at(x, y)
+}
+
+///|
 /// A finger's press going down at (x, y) on a handle of what a finger picked: the press the handle's (the view's lists
 /// let go of it), that end following the finger from where it was taken, the other where it is. True when it was one.
 fn Ctx::finger_handle_down(self : Ctx, x : Double, y : Double) -> Bool {

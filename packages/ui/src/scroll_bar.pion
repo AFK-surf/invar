@@ -722,6 +722,23 @@ fn Ctx::bar_pointer(self : Ctx, x : Double, y : Double) -> Unit {
 ///|
 /// A press on `target`: a bar's thumb (drawn last frame) is held from here, and the press is none of anything else's
 /// (true).
+///|
+/// Read-only check matching `Ctx::bar_press(target)`: whether `target` is a live scroll-bar thumb with an active owner.
+fn Ctx::bar_press_at(self : Ctx, target : Int) -> Bool {
+  if target == 0 {
+    return false
+  }
+  let mut k = self.bars.length() - 1
+  while k >= 0 {
+    let b = self.bars[k]
+    if b.thumb == target {
+      return self.bar_owner(b.id) is Some(_)
+    }
+    k = k - 1
+  }
+  false
+}
+
 fn Ctx::bar_press(self : Ctx, target : Int) -> Bool {
   if target == 0 {
     return false

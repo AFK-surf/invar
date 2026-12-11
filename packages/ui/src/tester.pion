@@ -4391,6 +4391,221 @@ pub fn Tester::press_lands_at(self : Tester, x : Double, y : Double) -> String {
 }
 
 ///|
+/// Reason a primary press at `(x, y)` is intercepted before reaching `view::Tree::target_at(x, y)`.
+#derive(Eq)
+pub enum PressIntercept {
+  /// Focused tree field / doc surface selection or caret handle.
+  FieldHandle
+  /// Finger-picked text selection endpoint handle (`finger_end_at`).
+  SelectionHandle
+  /// Gliding scroll container caught by the press (`view_caught`).
+  GlideCatch
+  /// Cmd-hover quick-pick on highlighted words (`cmd_pick_press_down`).
+  CmdQuickPick
+  /// Active finger text selection dismissed by pressing outside `keeps_picked`.
+  SelectionDismiss
+}
+
+///|
+pub fn PressIntercept::to_string(self : PressIntercept) -> String {
+  match self {
+    PressIntercept::FieldHandle => "FieldHandle"
+    PressIntercept::SelectionHandle => "SelectionHandle"
+    PressIntercept::GlideCatch => "GlideCatch"
+    PressIntercept::CmdQuickPick => "CmdQuickPick"
+    PressIntercept::SelectionDismiss => "SelectionDismiss"
+  }
+}
+
+///|
+/// What a primary press at `(x, y)` would land on, following `view_pointer`'s dispatch order
+/// (read-only: does not mutate focus, hover, pressed state, or live hit geometry).
+/// Tree node IDs (`TreeTopRow`, `TreePressed`, `TreeDragged`, `HostedOld`) are `view::NodeId.at`.
+#derive(Eq)
+pub enum PressTarget {
+  /// Intercepted by an old-frame root overlay painted above the `view::Tree` (hit id).
+  OldOverlay(Int)
+  /// Intercepted by a pre-target primary-press handler (handles, glide catch, Cmd quick-pick, selection dismiss).
+  Intercepted(PressIntercept)
+  /// A `view::Tree` top-row / chrome region (`node_id`, `moves_window`).
+  TreeTopRow(Int, Bool)
+  /// A `view::Tree` node taking presses (`node_id`).
+  TreePressed(Int)
+  /// A `view::Tree` node taking drags (`node_id`).
+  TreeDragged(Int)
+  /// An old view hosted inside a `view::Tree` island (`island_node_id`, `hit_id`, 0 if unmarked).
+  HostedOld(Int, Int)
+  /// The whole-window old frame when no `view::Tree` owns `(x, y)` (`hit_id`).
+  OldWhole(Int)
+  /// Mouse press on selectable text starting a text selection (no button/overlay/drag target owns `(x, y)`).
+  TextSelect
+  /// Nothing takes a primary press at `(x, y)`.
+  Nothing
+}
+
+///|
+pub fn PressTarget::to_string(self : PressTarget) -> String {
+  match self {
+    PressTarget::OldOverlay(hid) => "OldOverlay(\{hid})"
+    PressTarget::Intercepted(reason) => "Intercepted(\{reason.to_string()})"
+    PressTarget::TreeTopRow(id, moves) => "TreeTopRow(\{id}, \{moves})"
+    PressTarget::TreePressed(id) => "TreePressed(\{id})"
+    PressTarget::TreeDragged(id) => "TreeDragged(\{id})"
+    PressTarget::HostedOld(island, hid) => "HostedOld(\{island}, \{hid})"
+    PressTarget::OldWhole(hid) => "OldWhole(\{hid})"
+    PressTarget::TextSelect => "TextSelect"
+    PressTarget::Nothing => "Nothing"
+  }
+}
+
+///|
+/// Run `f` with old-view hit geometry temporarily placed for `tree`, restoring `c`'s live hit/scroll/bar arrays
+/// element-for-element afterward so read-only queries never mutate `Ctx` geometry.
+fn with_old_hits_placed[T](c : Ctx, tree : view::Tree, f : () -> T) -> T {
+  if old_hits.is_empty() {
+    return f()
+  }
+  let saved_rects = c.hit_rects.copy()
+  let saved_clips = c.hit_clips.copy()
+  let saved_scrolls = c.scroll_rects.copy()
+  let saved_bars = c.bars.copy()
+  old_hits_place(c, Some(tree))
+  let out = f()
+  for i in 0..<saved_rects.length() {
+    c.hit_rects[i] = saved_rects[i]
+  }
+  for i in 0..<saved_clips.length() {
+    c.hit_clips[i] = saved_clips[i]
+  }
+  for i in 0..<saved_scrolls.length() {
+    c.scroll_rects[i] = saved_scrolls[i]
+  }
+  for i in 0..<saved_bars.length() {
+    c.bars[i] = saved_bars[i]
+  }
+  out
+}
+
+///|
+/// Classify an old-frame hit index `k` (`target = c.hit_ids[k]`) into `OldWhole`, `HostedOld`, `OldOverlay`, or `Nothing`.
+fn classify_old_hit(c : Ctx, x : Double, y : Double, k : Int, target : Int, hosted : Option[view::NodeId]) -> PressTarget {
+  ignore(c)
+  match old_hit_owner(k) {
+    Some(owner_id) =>
+    if old_whole.v && old_whole_island() == Some(owner_id) {
+      PressTarget::OldWhole(target)
+    } else {
+      PressTarget::HostedOld(owner_id.at, target)
+    }
+    Option::None =>
+    if view_tree() is Some(_) && !old_whole.v {
+      if old_layer_takes(old_hit_stack(k), x, y) {
+        PressTarget::OldOverlay(target)
+      } else {
+        match hosted {
+          Some(island) => PressTarget::HostedOld(island.at, 0)
+          Option::None => PressTarget::Nothing
+        }
+      }
+    } else {
+      PressTarget::OldWhole(target)
+    }
+  }
+}
+
+///|
+/// Stage 2 (single source of truth for all paths where `view_pointer_now` hands off to `app.pion:1800-1945`):
+/// `hit_in_index` -> `bar_press_at` / `desk_drags` -> `finger_handle_at` -> focused old editor handle -> hit/island fallback.
+fn old_press_resolve(c : Ctx, x : Double, y : Double, hosted : Option[view::NodeId]) -> PressTarget {
+  let k = hit_in_index(c.hit_ids, c.hit_rects, x, y)
+  let target = if k >= 0 { c.hit_ids[k] } else { 0 }
+  if k >= 0 && (c.bar_press_at(target) || desk_drags(target)) {
+    return classify_old_hit(c, x, y, k, target, hosted)
+  }
+  if finger_handle_at(x, y) {
+    return PressTarget::Intercepted(PressIntercept::SelectionHandle)
+  }
+  match c.editors.get(c.focus_allowed()) {
+    Some(st) if (match st.local_point(x, y) {
+      Some((lx, ly)) => st.on_sel_handle(lx, ly) != 0 || st.on_handle(lx, ly)
+      Option::None => false
+    }) =>
+    return match c.island_of_id(c.focus) {
+      Some(owner_id) if !(old_whole.v && old_whole_island() == Some(owner_id)) =>
+      PressTarget::HostedOld(owner_id.at, c.focus)
+      _ => PressTarget::OldWhole(c.focus)
+    }
+    _ => ()
+  }
+  if k >= 0 {
+    classify_old_hit(c, x, y, k, target, hosted)
+  } else {
+    match hosted {
+      Some(island) if !(old_whole.v && old_whole_island() == Some(island)) => {
+        let owner_id = old_press_owner(c, x, y, island).unwrap_or(island)
+        PressTarget::HostedOld(owner_id.at, 0)
+      }
+      _ =>
+      if pointing() is Pointing::Mouse && c.sel_at(x, y) is Some(_) {
+        PressTarget::TextSelect
+      } else {
+        PressTarget::Nothing
+      }
+    }
+  }
+}
+
+///|
+/// Structured read-only primary press hit query at `(x, y)`, evaluating the current (pre-press) state in
+/// `view_pointer`'s primary-press dispatch order without mutating focus, hover, pressed state, live hit geometry,
+/// or scheduling frames. Because `tree.went_down` and other down-time side effects are not executed, if an app
+/// dynamically mutates layout or `View::takes` during `on_window_down` / `window_held()` / `pressed_anywhere`,
+/// the live press landing target may differ from this pre-press query.
+pub fn Tester::press_target_at(self : Tester, x : Double, y : Double) -> PressTarget {
+  self.reads_own()
+  let c = self.ctx()
+  match view_tree() {
+    Option::None => old_press_resolve(c, x, y, Option::None)
+    Some(tree) => {
+      with_old_hits_placed(c, tree, fn() {
+        if old_root_hit(c, x, y, pressed=true) {
+          return old_press_resolve(c, x, y, Option::None)
+        }
+        if tree_field_handle_at(x, y) || doc_surface_hook_handle_at(x, y) {
+          return PressTarget::Intercepted(PressIntercept::FieldHandle)
+        }
+        if finger_end_at(x, y) {
+          return old_press_resolve(c, x, y, Option::None)
+        }
+        if view_caught_at(tree, x, y, view_moment()) {
+          return PressTarget::Intercepted(PressIntercept::GlideCatch)
+        }
+        if cmd_pick_at(tree, x, y) {
+          return PressTarget::Intercepted(PressIntercept::CmdQuickPick)
+        }
+        if tree_picking() && picked.finger && !tree_keeps_picked_at(tree, x, y) {
+          return PressTarget::Intercepted(PressIntercept::SelectionDismiss)
+        }
+        match tree.target_at(x, y) {
+          .TopRow(id) => PressTarget::TreeTopRow(id.at, tree.moves_window(id))
+          .Pressed(id) => PressTarget::TreePressed(id.at)
+          .Dragged(id) => PressTarget::TreeDragged(id.at)
+          .Hosted(island) => old_press_resolve(c, x, y, Some(island))
+          .Nothing =>
+          if pointing() is Pointing::Mouse && tree_sel_at(x, y) is Some(_) {
+            PressTarget::TextSelect
+          } else if old_whole.v && island_allows(old_whole_island()) {
+            old_press_resolve(c, x, y, Option::None)
+          } else {
+            PressTarget::Nothing
+          }
+        }
+      })
+    }
+  }
+}
+
+///|
 /// Tab (Shift+Tab when `back`): the focus to the next stop (focus.pion).
 pub fn Tester::tab(self : Tester, back? : Bool) -> Unit {
   let back = back.unwrap_or(false)

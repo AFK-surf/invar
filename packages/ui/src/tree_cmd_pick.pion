@@ -477,6 +477,20 @@ fn cmd_hover_clear() -> Unit {
 }
 
 ///|
+/// Read-only check for whether a primary mouse press at (`x`, `y`) would be consumed by Cmd-hover quick-pick
+/// (`cmd_pick_press_down`), without mutating `cmd_hover`, `cmd_pick_down`, `view_held`, or scheduling frames.
+fn cmd_pick_at(tree : view::Tree, x : Double, y : Double) -> Bool {
+  guard pointing() is Pointing::Mouse && cmd_pick_held() && cmd_pick_any_enabled() else { return false }
+  if cmd_pick_down.v is Some(_) {
+    return cmd_hover.v is Some(_)
+  }
+  if view_held.v is Some(_) {
+    return false
+  }
+  tree_cmd_hover_at(tree, x, y) is Some(_)
+}
+
+///|
 /// Handle primary mouse down at (x, y) when Cmd-hover is active: consumes the press so it neither starts a text
 /// selection nor activates a link underneath.
 fn cmd_pick_press_down(x : Double, y : Double) -> Bool {

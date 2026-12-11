@@ -33,6 +33,7 @@ struct DocSurfaceHooks {
   drag_tick : () -> Bool
   paint_block : (Ctx, view::NodeId, DocBlock, Double, Double, Double, Double, Double, Double, (Double, Double)) -> Unit
   paint_atom : (Ctx, DocAtom, Double, Double, Double, Double, Double, Double, (Double, Double)) -> Unit
+  handle_at : (Double, Double) -> Bool
   handle_down : (Double, Double, Double) -> Bool
   down : (view::NodeId, Double, Double, Double, Int) -> Bool
   moved : (view::NodeId, Double, Double, Bool) -> Bool
@@ -238,6 +239,14 @@ fn doc_surface_hook_paint_atom(
   match doc_surface_hooks.v {
     Some(h) => (h.paint_atom)(c, atom, x, y, cw, ch, s, a, laid)
     Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_handle_at(x : Double, y : Double) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.handle_at)(x, y)
+    Option::None => false
   }
 }
 
