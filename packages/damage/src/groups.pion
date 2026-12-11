@@ -62,9 +62,7 @@ pub fn Groups::draw_out(self : Groups, inst : FixedArray[Float], count : Int) ->
       k += 1
     } else {
       let h : FixedArray[Float] = make_floats(inst_size, f0)
-      for j in 0..<inst_size {
-        h[j] = inst[o + j]
-      }
+      blit_floats(inst, o, h, 0, inst_size)
       k += self.group_out(out, k, count - k, h, 0, cuts)
     }
   }
@@ -108,9 +106,7 @@ fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : In
           if g.inst[o + 5] == f13 {
             // (a header in it: moved with it, cut to as much of both clips)
             let hv : FixedArray[Float] = make_floats(inst_size, f0)
-            for j in 0..<inst_size {
-              hv[j] = g.inst[o + j]
-            }
+            blit_floats(g.inst, o, hv, 0, inst_size)
             hv[0] += h[0]
             hv[1] += h[1]
             hv[15] += h[15]

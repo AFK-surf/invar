@@ -1193,12 +1193,7 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
   let dx = x - k.x
   let dy = y - k.y
-  // (asked of every row of every paint: nothing worked out for one that has not moved)
-  if dx != 0.0 || dy != 0.0 {
-    let far = view::scroll_anchor_cell - 0.5
-    guard (dx * self.scale).abs() < far && (dy * self.scale).abs() < far else { return Option::None }
-  }
-  // (no pair made of the two anchors)
+  // (asked of every row of every paint: no pair made of the two anchors)
   let anchored = match list_riding.v {
     Some(l) => match k.hold {
       Some(held) => held.ax == l.hold.ax && held.ay == l.hold.ay
@@ -1231,8 +1226,9 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   guard fits else { return Option::None }
   let e = k.clip
   let (x0, y0, x1, y1) = k.reach
-  guard dx == 0.0 || (k.inside_x && ride_side(x0 + dx, x1 + dx, e[0], e[2]) == 0) else { return Option::None }
-  guard dy == 0.0 || (k.inside_y && ride_side(y0 + dy, y1 + dy, e[1], e[3]) == 0) else { return Option::None }
+  // (one moved: by less than a cell of anchors, nothing of that worked out for one that has not)
+  guard dx == 0.0 || ((dx * self.scale).abs() < view::scroll_anchor_cell - 0.5 && k.inside_x && ride_side(x0 + dx, x1 + dx, e[0], e[2]) == 0) else { return Option::None }
+  guard dy == 0.0 || ((dy * self.scale).abs() < view::scroll_anchor_cell - 0.5 && k.inside_y && ride_side(y0 + dy, y1 + dy, e[1], e[3]) == 0) else { return Option::None }
   let at = clip_top()
   for j in 0..<clip_n {
     if clip_stack[at + j] != e[j] {
