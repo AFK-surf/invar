@@ -78,10 +78,8 @@ pub fn Tree::press_default_at(self : Tree, at : Double, from~ : Option[NodeId]) 
     match self.nodes[id.at].input.on_press {
       Some(f) => {
         pressed.v = true
-        let held = self.press_stays(id)
-        self.acted(id) |> ignore
-        f()
-        held()
+        // (Enter's, the keys')
+        self.press_run(id, f, MenuBy::Keys)
       }
       Option::None => ()
     }

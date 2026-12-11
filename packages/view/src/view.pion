@@ -20315,12 +20315,17 @@ pub fn Tree::reduces_motion(self : Tree, f : () -> Bool) -> Unit {
 ///|
 /// Node `id` pressed (Tree::target_at's): its callback run outside any tracking, as one change, if it lives.
 ///|
-/// `f`, a press's callback, run as one that came `by` (Tree::press_by_now).
-fn Tree::pressed_by(self : Tree, by : MenuBy, f : () -> Unit) -> Unit {
+/// Node `id`'s press callback `f` (View::on_press's, View::on_double_press's) run, the one place any is: what it opens
+/// or shuts held where it is (press_stays.pion) where `stays`, what is acted on `id` (Tree::acted), and how the press
+/// came `by` told it as it runs (Tree::press_by_now), the one before told again after (a press run in another's).
+fn Tree::press_run(self : Tree, id : NodeId, f : () -> Unit, by : MenuBy, stays~ : Bool = true) -> Unit {
+  let held = if stays { self.press_stays(id) } else { fn() { () } }
+  self.acted(id) |> ignore
   let was = self.press_by
   self.press_by = Some(by)
   f()
   self.press_by = was
+  held()
 }
 
 ///|
@@ -20362,10 +20367,7 @@ pub fn Tree::activate_at(self : Tree, id : NodeId, at : Double) -> Bool {
     match self.nodes[id.at].input.on_press {
       Some(f) => {
         pressed.v = true
-        let held = self.press_stays(id)
-        self.acted(id) |> ignore
-        self.pressed_by(MenuBy::Asked, f)
-        held()
+        self.press_run(id, f, MenuBy::Asked)
       }
       Option::None => ()
     }
@@ -20514,11 +20516,8 @@ pub fn Tree::run_press_at(self : Tree, id : NodeId, at : Double, place? : (Doubl
     match (second, n.input.on_double_press, n.input.on_press) {
       (true, Some(f), _) | (false, _, Some(f)) | (true, None, Some(f)) => {
         pressed.v = true
-        let held = self.press_stays(id)
-        self.acted(id) |> ignore
         // (let go somewhere, the pointer's or a finger's; else asked, by code or a screen reader)
-        self.pressed_by(if place is Some(_) { MenuBy::Pointer } else { MenuBy::Asked }, f)
-        held()
+        self.press_run(id, f, if place is Some(_) { MenuBy::Pointer } else { MenuBy::Asked })
       }
       _ => ()
     }
