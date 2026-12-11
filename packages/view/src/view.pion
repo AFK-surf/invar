@@ -8764,10 +8764,12 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
 pub fn View::menu_behind(self : View, m : Menu) -> Unit {
   let tree = self.tree
   let id = self.id()
+  // (asked in a person's input (their secondary press, long press or menu key): the handing on theirs too)
+  let person = tree.person_inputs > 0
   tree.after_event(fn() {
     if !tree.alive_id(id) || tree.pressless_own_at(id.at) {
       // (a person's press handed on is still theirs, run after their input's own dispatch is done: Tree::acted_handed)
-      if tree.acted_handed(id) {
+      if tree.acted_handed(id) || person {
         tree.from_person(fn() { tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore })
       } else {
         tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore
@@ -15155,6 +15157,7 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
     }
     let was = self.cause_at
     self.cause_at = next_at
+    let mut once_open = false
 
     // (one change, committed whole at its moment before what it said of modal layers is told: Tree::modals_settled)
     self.committing += 1
@@ -15182,13 +15185,13 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
           self.clock_came_at = next_at
         }
         // (its batch counted as an event's is (Tree::event_said): what a person did at it (a finger's long press come due,
-        // Tree::from_person) kept till what it mounts as the batch ends is made)
+        // Tree::from_person) kept till what it mounts as the batch ends is made, and the layers it opens and closes are
+        // told: let go below, once Tree::modals_settled has told them)
         self.events_open += 1
+        once_open = true
         signals::start_batch()
         signals::untracked(fn() { (o.f)() })
         signals::end_batch()
-        self.events_open -= 1
-        self.acted_done()
         // (a change at its moment (View::at_moment's): what the page's lists have in sight owed as of then)
         self.sight_owe(next_at)
       }
@@ -15217,6 +15220,10 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
     let same_next = was < 0.0 && self.due_at_too(next_at)
     owed = if same_next { next_at } else { -1.0 }
     self.modals_settled(withins=!same_next)
+    if once_open {
+      self.events_open -= 1
+      self.acted_done()
+    }
     if was < 0.0 {
       self.pairs_now()
     }

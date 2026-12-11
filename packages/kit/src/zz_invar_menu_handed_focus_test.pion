@@ -1,0 +1,163 @@
+// A menu handed on to what is behind (View::menu_behind): the layer it opens gives the focus back to the node it was
+// handed to, however it was asked (the secondary button, a long press, the menu key on a focused ground), and whether
+// the app opens that layer anew (a signal of its own) or keeps the one already open (one signal for both).
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn mh_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("menu handed focus: " + msg)
+  }
+}
+
+fn mh_focus(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+fn mh_center(t : ui::Tester, role : view::Role, label : String) -> (Double, Double) {
+  let (x, y, w, h) = t.get(role, label=label).rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+/// A (10, 10) and B (155, 284), each asking for its menu (`ask_a`, `ask_b`); while `ground_on`, a ground over B (its
+/// centre B's) taking the focus where `focusable`, whose menu closes it and hands the menu on to what is behind, in a
+/// layer of its own, or part of D's (`ground_in_d`); while `d_on`, a dialog "D".
+struct Mh {
+  t : ui::Tester
+  ground : signals::Ref[Option[view::View]]
+  b_by : signals::Ref[Option[view::MenuBy]]
+}
+
+fn mh_make(ground_on : signals::Signal[Bool], d_on : signals::Signal[Bool], ask_a : () -> Unit, ask_b : () -> Unit, focusable~ : Bool = false, finger~ : Bool = false, ground_in_d~ : Bool = false, d_leave~ : Double = 0.0) -> Mh {
+  let ground : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let b_by : signals::Ref[Option[view::MenuBy]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    headless::button(root, fn() { "A" }, fn(_) { () }, fn(b, _) { b.over_at((Some(10.0), Some(10.0), None, None)).width(80.0).height(32.0) |> ignore }).on_menu(fn(_) { ask_a() }) |> ignore
+    headless::button(root, fn() { "B" }, fn(_) { () }, fn(b, _) { b.over_at((Some(155.0), Some(284.0), None, None)).width(80.0).height(32.0) |> ignore }).on_menu(fn(m) {
+      b_by.v = Some(m.by)
+      ask_b()
+    }) |> ignore
+    let make_ground = fn(parent : view::View, x : Double, y : Double) {
+      parent.box(fn(g : view::View) {
+        ground.v = Some(g)
+        g.over_at((Some(x), Some(y), None, None)).width(110.0).height(60.0).presses(fn() { ground_on.get() }).on_press(fn() { () }).focusable(focusable).says(Some(view::said(view::Role::Group, label="Ground"))).on_menu(fn(m) {
+          ground_on.set(false)
+          g.menu_behind(m)
+        }) |> ignore
+      }) |> ignore
+    }
+    if !ground_in_d {
+      root.show(fn() { ground_on.get() }, fn(slot : view::View) {
+        slot.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))) |> ignore
+        make_ground(slot, 140.0, 270.0)
+      }, leave=200.0)
+    }
+    root.show(fn() { d_on.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "D" }, fn() { d_on.get() }, fn() { d_on.set(false) }, fn(d, _) {
+        d.over_at((Some(200.0), Some(400.0), None, None)).width(150.0).height(100.0)
+        headless::button(d, fn() { "Close D" }, fn(_) { d_on.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+        // (the ground part of D's layer: over B, where D is placed from)
+        if ground_in_d {
+          make_ground(d, -60.0, -130.0)
+        }
+      }, modal=false, close_on_outside=false) |> ignore
+    }, leave=d_leave)
+  }, pointing=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse })
+  Mh::{ t, ground, b_by }
+}
+
+/// The menu asked at (x, y): the secondary button's press, or a finger held as long as a long press.
+fn mh_ask(t : ui::Tester, x : Double, y : Double, finger : Bool) -> Unit {
+  if finger {
+    t.touch(0, x, y)
+    t.run_for(ui::long_press_ms + 100.0)
+    t.touch(2, x, y)
+    t.run_for(100.0)
+  } else {
+    t.right_click(x, y)
+    t.run_for(100.0)
+  }
+}
+
+/// A's menu opens the ground and D's layer (`one`: one signal for both, the layer kept open as the menu is handed on;
+/// else D's own, the ground's closing and B's opening it), then asked at B's place, over the ground: handed on to B.
+fn mh_handed(one : Bool, finger : Bool, d_leave~ : Double = 0.0) -> Unit {
+  let ground_on = signals::signal(false)
+  let d_on = if one { ground_on } else { signals::signal(false) }
+  let h = mh_make(ground_on, d_on, fn() { ground_on.set(true) }, fn() { d_on.set(true) }, finger~, ground_in_d=one, d_leave~)
+  let t = h.t
+  let (ax, ay) = mh_center(t, view::Role::Button, "A")
+  let (bx, by) = mh_center(t, view::Role::Button, "B")
+  mh_ask(t, ax, ay, finger)
+  mh_assert(ground_on.get(), "A's menu opens the ground")
+  mh_ask(t, bx, by, finger)
+  t.run_for(300.0)
+  mh_assert(d_on.get() && h.b_by.v is Some(_), "handed on to B: D open")
+  t.click(view::Role::Button, label="Close D")
+  t.run_for(400.0)
+  mh_assert(!d_on.get(), "closed")
+  mh_assert(mh_focus(t) == "B", "back on B, the menu handed on to it (one signal \{one}, finger \{finger}): \{mh_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu handed focus: a layer opened anew, by the secondary button" { mh_handed(false, false) }
+
+test "kit menu handed focus: a layer opened anew, by a long press" { mh_handed(false, true) }
+
+test "kit menu handed focus: the layer kept open, by the secondary button" { mh_handed(true, false) }
+
+test "kit menu handed focus: the layer kept open, by a long press" { mh_handed(true, true) }
+
+test "kit menu handed focus: the layer on its way out brought back, by the secondary button" { mh_handed(true, false, d_leave=300.0) }
+
+test "kit menu handed focus: the layer on its way out brought back, by a long press" { mh_handed(true, true, d_leave=300.0) }
+
+test "kit menu handed focus: the menu key on a focused ground hands on to B, asked by the keys, given back to B" {
+  let ground_on = signals::signal(false)
+  let d_on = signals::signal(false)
+  let h = mh_make(ground_on, d_on, fn() { () }, fn() { d_on.set(true) }, focusable=true)
+  let t = h.t
+  ground_on.set(true)
+  t.run_for(100.0)
+  match h.ground.v {
+    Some(g) => g.tree.focus_to(Some(g.id()), visible=true) |> ignore
+    None => panic("no ground")
+  }
+  t.draw()
+  mh_assert(mh_focus(t) == "Ground", "the focus on the ground")
+  t.key(ui::key_code_f10, mods=ui::mod_shift_key)
+  t.run_for(400.0)
+  mh_assert(!ground_on.get() && d_on.get(), "the ground closed, B's menu opens D")
+  mh_assert(h.b_by.v == Some(view::MenuBy::Keys), "B's menu asked by the keys still")
+  t.click(view::Role::Button, label="Close D")
+  t.run_for(400.0)
+  mh_assert(!d_on.get() && mh_focus(t) == "B", "closed: back on B: \{mh_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu handed focus: a menu asked by code handed on gives nothing back" {
+  let ground_on = signals::signal(false)
+  let d_on = signals::signal(false)
+  let h = mh_make(ground_on, d_on, fn() { () }, fn() { d_on.set(true) })
+  let t = h.t
+  ground_on.set(true)
+  t.run_for(100.0)
+  let (bx, by) = mh_center(t, view::Role::Button, "B")
+  match h.ground.v {
+    Some(g) => g.tree.menu_at(bx, by, 200.0) |> ignore
+    None => panic("no ground")
+  }
+  t.run_for(400.0)
+  mh_assert(d_on.get(), "handed on to B by code: D open")
+  t.click(view::Role::Button, label="Close D")
+  t.run_for(400.0)
+  mh_assert(t.focused() is None, "no person's act: the focus nowhere: \{mh_focus(t)}")
+  t.dispose()
+}
