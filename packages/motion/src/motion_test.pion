@@ -410,7 +410,7 @@ test "text_morph_glyph_reveal_crossfade_and_4fps_invariance" {
   debug_assert(approx(morph.whole_to, 48.0, 1.0e-6), "now cells width = 48")
   debug_assert(approx(morph.across(0.5, 100.0), 39.0, 1.0e-6), "across(0.5) interpolates width")
 
-  let g0 = view::GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 16.0, top: 0.0, foot: 16.0, line: 0, cx: 5.0 }
+  let g0 = view::GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 16.0, top: 0.0, foot: 16.0, line: 0, cx: 5.0, w: 10.0 }
   let out0 = morph.look(0.0, 0.0, g0, false)
   let in0 = morph.look(0.0, 0.0, g0, true)
   debug_assert(approx(out0.alpha, 1.0, 1.0e-6) && approx(in0.alpha, 0.0, 1.0e-6), "reveal=0 starts outgoing visible, incoming hidden")

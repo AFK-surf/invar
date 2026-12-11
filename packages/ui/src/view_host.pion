@@ -6234,6 +6234,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         // fades it, not twice)
         if a != 1.0 && kind != 5.0f && kind != 6.0f {
           { s[b + 11] = s[b + 11] * af }
+          if kind == 1.0f && s[b + 4] > 0.5f {
+            { s[b + 39] = s[b + 39] * af }
+          }
         }
         if ink_r > 0.0 {
           if kind == 1.0f && !color_locked && glass_paint.ink_bare {

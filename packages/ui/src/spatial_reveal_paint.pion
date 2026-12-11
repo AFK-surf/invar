@@ -112,7 +112,11 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
         let p = (ms - start) / r.glyph_ms
         if p <= 0.0 {
           for m in g0..<g1 {
-            a[m * inst_size + 11] = 0.0f
+            let mb = m * inst_size
+            a[mb + 11] = 0.0f
+            if a[mb + 5] == 1.0f && a[mb + 4] > 0.5f {
+              a[mb + 39] = 0.0f
+            }
           }
         } else if p < 1.0 {
           let k_in = Ease::Out.at(dmin(p / 0.7, 1.0)).to_float()
@@ -120,6 +124,9 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
           for m in g0..<g1 {
             let mb = m * inst_size
             a[mb + 11] = a[mb + 11] * k_in
+            if a[mb + 5] == 1.0f && a[mb + 4] > 0.5f {
+              a[mb + 39] = a[mb + 39] * k_in
+            }
             a[mb + 1] = a[mb + 1] + dyf
             if a[mb + 32] != 0.0f {
               a[mb + 34] = a[mb + 34] + dyf
@@ -168,6 +175,8 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
       a[b + 11] = 0.0f
       if (kind == 0.0f && a[b + 6] > 0.0f) || kind == 16.0f {
         a[b + 15] = 0.0f
+      } else if kind == 1.0f && a[b + 4] > 0.5f {
+        a[b + 39] = 0.0f
       }
       k += 1
       continue
@@ -176,6 +185,8 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
     a[b + 11] = a[b + 11] * k_in
     if (kind == 0.0f && a[b + 6] > 0.0f) || kind == 16.0f {
       a[b + 15] = a[b + 15] * k_in
+    } else if kind == 1.0f && a[b + 4] > 0.5f {
+      a[b + 39] = a[b + 39] * k_in
     }
     let dyf = (r.rise_px * s * (0.7 + 0.6 * j1) * (1.0 - Ease::Out.at(p))).to_float()
     a[b + 1] = iyf + dyf

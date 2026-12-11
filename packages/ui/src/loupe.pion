@@ -153,6 +153,9 @@ fn Ctx::view_magnified(self : Ctx, c : view::Content, x : Double, y : Double, s 
       }
     }
     ia[d + 11] = ia[d + 11] * af
+    if ia[d + 5] == 1.0f && ia[d + 4] > 0.5f {
+      ia[d + 39] = ia[d + 39] * af
+    }
     self.ninst = self.ninst + 1
   }
   // larger about where it reads, in the box, cut to the clip it is painted in (its own)

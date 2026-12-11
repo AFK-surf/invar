@@ -1343,11 +1343,13 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
           a[b + 15] = ((by - new_y) / new_h).to_float()
         }
       }
-      a[b + 4] = a[b + 4] * smf
-      a[b + 36] = a[b + 36] * smf
-      a[b + 37] = a[b + 37] * smf
-      a[b + 38] = a[b + 38] * smf
-      a[b + 39] = a[b + 39] * smf
+      if kind != 1.0f {
+        a[b + 4] = a[b + 4] * smf
+        a[b + 36] = a[b + 36] * smf
+        a[b + 37] = a[b + 37] * smf
+        a[b + 38] = a[b + 38] * smf
+        a[b + 39] = a[b + 39] * smf
+      }
       // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow
       if kind != 5.0f && kind != 6.0f {
         a[b + 6] = a[b + 6] * smf
@@ -1892,6 +1894,9 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     clamp_inst_clip_at(a, b, a[b + 16].to_double() + n.x, a[b + 17].to_double() + n.y, a[b + 18].to_double() + n.x, a[b + 19].to_double() + n.y, ck)
     a[b + 11] = a[b + 11] * alphaf
     a[b + 15] = if a[b + 5] == 0.0f || a[b + 5] == 16.0f { a[b + 15] * alphaf } else { a[b + 15] }
+    if a[b + 5] == 1.0f && a[b + 4] > 0.5f {
+      a[b + 39] = a[b + 39] * alphaf
+    }
   }
   self.ninst = i0 + count
   if inst_owners_kept() {
@@ -1917,6 +1922,9 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
       if y0 >= t && y1 <= b {
         a[q + 11] = 0.0f
         a[q + 15] = if a[q + 5] == 0.0f { 0.0f } else { a[q + 15] }
+        if a[q + 5] == 1.0f && a[q + 4] > 0.5f {
+          a[q + 39] = 0.0f
+        }
       } else if (y0 + y1) / 2.0 < (t + b) / 2.0 {
         a[q + 19] = dmin(a[q + 19].to_double(), t).to_float()
       } else {
