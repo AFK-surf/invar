@@ -1,0 +1,738 @@
+// End-to-end GPU offscreen test of opaque solid edge_after border clip inset on Metal/EGL:
+// at 3x 1pt, opaque borders over dark clipped children or single-node images show no dark-gray outer fringe and no
+// white inner seam; across {3x, 2x, 1.5x, 1x} x {1pt, 0.5pt} and circle/image/squircle card, the same tree on a white
+// and a black ground differs nowhere inside the ring's inner edge (no ground seen through), and where the inset is on
+// (opaque_edge_inset) no dark content bleeds past the outer edge.
+
+import "halt"
+import "hostapi"
+import "paint"
+import "pixels"
+import "ui"
+import "view"
+
+fn obc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("opaque_border_clip_film_test: " + msg, loc="opaque_border_clip_film_test.pion")
+  }
+}
+
+fn obc_dmax(a : Double, b : Double) -> Double {
+  if a > b { a } else { b }
+}
+
+fn obc_dmin(a : Double, b : Double) -> Double {
+  if a < b { a } else { b }
+}
+
+fn obc_sd_rrect(px : Double, py : Double, hx : Double, hy : Double, r : Double) -> Double {
+  let qx = px.abs() - (hx - r)
+  let qy = py.abs() - (hy - r)
+  let ox = obc_dmax(qx, 0.0)
+  let oy = obc_dmax(qy, 0.0)
+  (ox * ox + oy * oy).sqrt() + obc_dmin(obc_dmax(qx, qy), 0.0) - r
+}
+
+fn obc_ring_stats(
+  px : FixedArray[Byte],
+  pw : Int,
+  ph : Int,
+  x0 : Double,
+  y0 : Double,
+  w : Double,
+  h : Double,
+  r : Double,
+) -> (Int, Int, Int, Int) {
+  let cx = x0 + w * 0.5
+  let cy = y0 + h * 0.5
+  let hx = w * 0.5
+  let hy = h * 0.5
+  let ix0 = obc_dmax(0.0, (x0 - 4.0).floor()).to_int()
+  let iy0 = obc_dmax(0.0, (y0 - 4.0).floor()).to_int()
+  let ix1 = obc_dmin(pw.to_double(), (x0 + w + 4.0).ceil()).to_int()
+  let iy1 = obc_dmin(ph.to_double(), (y0 + h + 4.0).ceil()).to_int()
+  let mut outer_dark = 0
+  let mut outer_min = 255
+  let mut inner_white = 0
+  let mut inner_max = 0
+  for y in iy0..<iy1 {
+    for x in ix0..<ix1 {
+      let sd = obc_sd_rrect(x.to_double() + 0.5 - cx, y.to_double() + 0.5 - cy, hx, hy, r)
+      let o = (y * pw + x) * 4
+      let lum = (px[o].to_int() + px[o + 1].to_int() + px[o + 2].to_int()) / 3
+      // Outer half of 3px border ring + 2px outside: should only be #E5E5E5 (229) over #FFFFFF (255).
+      if sd >= -1.2 && sd <= 2.0 {
+        if lum < 220 {
+          outer_dark += 1
+        }
+        if lum < outer_min {
+          outer_min = lum
+        }
+      }
+      // Inner edge of 3px border ring + dark interior: should only be #E5E5E5 (229) over #18181B (25).
+      if sd >= -6.0 && sd <= -1.8 {
+        if lum > 232 {
+          inner_white += 1
+        }
+        if lum > inner_max {
+          inner_max = lum
+        }
+      }
+    }
+  }
+  (outer_dark, outer_min, inner_white, inner_max)
+}
+
+/// One shape of a white-ground and a black-ground render of the same tree: pixels in `[inner_lo, inner_hi]` (sd, px)
+/// whose luminance differs by more than 6 between the two grounds (the ground seen through), and, of the white one,
+/// pixels in the outer band `0 <= sd <= 1px` darker than 220 (dark content bleeding past the ring).
+fn obc_ground_stats(
+  px_on_white : FixedArray[Byte],
+  px_on_black : FixedArray[Byte],
+  pw : Int,
+  ph : Int,
+  x0 : Double,
+  y0 : Double,
+  w : Double,
+  h : Double,
+  r : Double,
+  inner_lo : Double,
+  inner_hi : Double,
+) -> (Int, Int, Int, Int) {
+  let cx = x0 + w * 0.5
+  let cy = y0 + h * 0.5
+  let hx = w * 0.5
+  let hy = h * 0.5
+  let ix0 = obc_dmax(0.0, (x0 - 4.0).floor()).to_int()
+  let iy0 = obc_dmax(0.0, (y0 - 4.0).floor()).to_int()
+  let ix1 = obc_dmin(pw.to_double(), (x0 + w + 4.0).ceil()).to_int()
+  let iy1 = obc_dmin(ph.to_double(), (y0 + h + 4.0).ceil()).to_int()
+  let mut see_through = 0
+  let mut see_max = 0
+  let mut outer_bleed = 0
+  let mut outer_min = 255
+  for y in iy0..<iy1 {
+    for x in ix0..<ix1 {
+      let sd = obc_sd_rrect(x.to_double() + 0.5 - cx, y.to_double() + 0.5 - cy, hx, hy, r)
+      let o = (y * pw + x) * 4
+      let lum_w = (px_on_white[o].to_int() + px_on_white[o + 1].to_int() + px_on_white[o + 2].to_int()) / 3
+      let lum_b = (px_on_black[o].to_int() + px_on_black[o + 1].to_int() + px_on_black[o + 2].to_int()) / 3
+      if sd >= inner_lo && sd <= inner_hi {
+        let d = (lum_w - lum_b).abs()
+        if d > 6 {
+          see_through += 1
+        }
+        if d > see_max {
+          see_max = d
+        }
+      }
+      if sd >= 0.0 && sd <= 1.0 {
+        if lum_w < 220 {
+          outer_bleed += 1
+        }
+        if lum_w < outer_min {
+          outer_min = lum_w
+        }
+      }
+    }
+  }
+  (see_through, see_max, outer_bleed, outer_min)
+}
+
+test "opaque_border_clip_inset_3x_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let dump_path = hostapi::process_env("INVAR_BORDER_CLIP_SHOT_OUT")
+  let png_path = if dump_path != "" {
+    dump_path
+  } else {
+    "/tmp/invar_opaque_border_clip_3x_\{process_id()}.png"
+  }
+  let sc = 3.0
+  let dark_canvas = pixels::Canvas::new(48, 48)
+  dark_canvas.fill(ui::rgba(24, 24, 27, 255))
+  let dark_png = pixels::png(48, 48, dark_canvas.pixels())
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      ui::add_image("mem:obc-dark-avatar", dark_png)
+      root.as_row().size(352.0, 112.0).bg(0xFFFFFFFFL).pad_all(32.0).gap(24.0)
+      // 1. Circular dark Avatar (48x48, clips=true + 1pt #E5E5E5 opaque border)
+      root.box(fn(b : view::View) -> Unit {
+        b.size(48.0, 48.0).radius(24.0).clips(true).edge((1.0, 0xE5E5E5FFL))
+        b.box(fn(inner : view::View) -> Unit {
+          inner.size(48.0, 48.0).bg(0x18181BFFL)
+        })
+      })
+      // 2. Circular dark single-node image Avatar (48x48, View::image + 1pt #E5E5E5 opaque border)
+      root.box(fn(b : view::View) -> Unit {
+        b.size(48.0, 48.0)
+        .radius(24.0)
+        .image(Some(("mem:obc-dark-avatar", "", 256)))
+        .image_fades(false)
+        .edge((1.0, 0xE5E5E5FFL))
+      })
+      // 3. Rounded dark card (72x48, r=12 + 1pt #E5E5E5 opaque border)
+      root.box(fn(b : view::View) -> Unit {
+        b.size(72.0, 48.0).radius(12.0).clips(true).edge((1.0, 0xE5E5E5FFL))
+        b.box(fn(inner : view::View) -> Unit {
+          inner.size(72.0, 48.0).bg(0x18181BFFL)
+        })
+      })
+      // 4. Control: circular dark Avatar + 1pt translucent rgba(0,0,0,0.10) border
+      root.box(fn(b : view::View) -> Unit {
+        b.size(48.0, 48.0).radius(24.0).clips(true).edge((1.0, 0x0000001AL))
+        b.box(fn(inner : view::View) -> Unit {
+          inner.size(48.0, 48.0).bg(0x18181BFFL)
+        })
+      })
+    },
+    path=png_path,
+    w=352.0,
+    h=112.0,
+    scale=sc,
+  )
+  obc_check(ok, "film::picture must succeed")
+  let (pw, ph, px) = halo_load_rgba(png_path)
+  if dump_path == "" {
+    let _ = remove_file(png_path)
+  }
+  obc_check(pw == 1056 && ph == 336, "expected 1056x336 3x PNG, got \{pw}x\{ph}")
+
+  // Sample 1: x=32..80, y=32..80 pt -> 96..240, 96..240 px, r=72px
+  let (d1, min1, w1, max1) = obc_ring_stats(px, pw, ph, 96.0, 96.0, 144.0, 144.0, 72.0)
+  // Sample 2: x=104..152, y=32..80 pt -> 312..456, 96..240 px, r=72px
+  let (d2, min2, w2, max2) = obc_ring_stats(px, pw, ph, 312.0, 96.0, 144.0, 144.0, 72.0)
+  // Sample 3: x=176..248, y=32..80 pt -> 528..744, 96..240 px, r=36px
+  let (d3, min3, w3, max3) = obc_ring_stats(px, pw, ph, 528.0, 96.0, 216.0, 144.0, 36.0)
+  // Verify sample 2 actually rendered dark image pixels at its center (non-vacuous check).
+  let c2o = (168 * pw + 384) * 4
+  let c2_lum = (px[c2o].to_int() + px[c2o + 1].to_int() + px[c2o + 2].to_int()) / 3
+  obc_check(c2_lum < 40, "sample 2 center must be dark image, got lum=\{c2_lum}")
+  obc_check(
+    d1 == 0 && w1 == 0,
+    "sample 1 (clipped circle avatar): outer_dark=\{d1} (min=\{min1}), inner_white=\{w1} (max=\{max1})",
+  )
+  obc_check(
+    d2 == 0 && w2 == 0,
+    "sample 2 (single-node image avatar): outer_dark=\{d2} (min=\{min2}), inner_white=\{w2} (max=\{max2})",
+  )
+  obc_check(
+    d3 == 0 && w3 == 0,
+    "sample 3 (rounded dark card): outer_dark=\{d3} (min=\{min3}), inner_white=\{w3} (max=\{max3})",
+  )
+}
+
+test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let dump_2x05 = hostapi::process_env("INVAR_BORDER_CLIP_2X05_OUT")
+  let print_matrix = hostapi::process_env("INVAR_BORDER_CLIP_PRINT_MATRIX") != ""
+  let dark_canvas = pixels::Canvas::new(48, 48)
+  dark_canvas.fill(ui::rgba(24, 24, 27, 255))
+  let dark_png = pixels::png(48, 48, dark_canvas.pixels())
+  let tiers : Array[(Double, Double)] = [
+    (3.0, 1.0),
+    (3.0, 0.5),
+    (2.0, 1.0),
+    (2.0, 0.5),
+    (1.5, 1.0),
+    (1.5, 0.5),
+    (1.0, 1.0),
+    (1.0, 0.5),
+  ]
+  // (circle clipping a child, single-node image circle, r=12 squircle card clipping a child: x, w, r in pt)
+  let shapes : Array[(String, Double, Double, Double)] = [
+    ("circle", 32.0, 48.0, 24.0),
+    ("image", 104.0, 48.0, 24.0),
+    ("card", 176.0, 72.0, 12.0),
+  ]
+  let rings : Array[(String, Int64)] = [("E5E5E5", 0xE5E5E5FFL), ("18181B", 0x18181BFFL)]
+  let mut report = ""
+  let mut faults = ""
+  for tier in tiers {
+    let (sc, bw) = tier
+    let w_px = bw * sc
+    for ring in rings {
+      let (ring_name, ring_c) = ring
+      let render = fn(path : String, ground : Int64) -> Bool {
+        picture(
+          fn(root : view::View) -> Unit {
+            ui::add_image("mem:obc-matrix-dark", dark_png)
+            root.as_row().size(280.0, 112.0).bg(ground).pad_all(32.0).gap(24.0)
+            root.box(fn(b : view::View) -> Unit {
+              b.size(48.0, 48.0).radius(24.0).clips(true).edge((bw, ring_c))
+              b.box(fn(inner : view::View) -> Unit {
+                inner.size(48.0, 48.0).bg(0x18181BFFL)
+              })
+            })
+            root.box(fn(b : view::View) -> Unit {
+              b.size(48.0, 48.0)
+              .radius(24.0)
+              .image(Some(("mem:obc-matrix-dark", "", 256)))
+              .image_fades(false)
+              .edge((bw, ring_c))
+            })
+            root.box(fn(b : view::View) -> Unit {
+              b.size(72.0, 48.0).radius(12.0).clips(true).edge((bw, ring_c))
+              b.box(fn(inner : view::View) -> Unit {
+                inner.size(72.0, 48.0).bg(0x18181BFFL)
+              })
+            })
+          },
+          path=path,
+          w=280.0,
+          h=112.0,
+          scale=sc,
+        )
+      }
+      let save_this = dump_2x05 != "" && (sc - 2.0).abs() < 0.01 && (bw - 0.5).abs() < 0.01 && ring_name == "E5E5E5"
+      let p_white = if save_this { dump_2x05 } else { "/tmp/invar_obc_w_\{process_id()}.png" }
+      let p_black = "/tmp/invar_obc_b_\{process_id()}.png"
+      obc_check(render(p_white, 0xFFFFFFFFL), "white-ground render failed at scale=\{sc} bw=\{bw}")
+      obc_check(render(p_black, 0x000000FFL), "black-ground render failed at scale=\{sc} bw=\{bw}")
+      let (pw, ph, px_w) = halo_load_rgba(p_white)
+      let (_, _, px_b) = halo_load_rgba(p_black)
+      if !save_this {
+        let _ = remove_file(p_white)
+      }
+      let _ = remove_file(p_black)
+      for shape in shapes {
+        let (name, x_pt, w_pt, r_pt) = shape
+        // (the ring's inner edge at sd = -W and 2.5px further in)
+        let (see, see_max, bleed, bleed_min) = obc_ground_stats(px_w, px_b, pw, ph, x_pt * sc, 32.0 * sc, w_pt * sc, 48.0 * sc, r_pt * sc, -w_px - 2.5, -w_px)
+        let inset_on = if name == "card" { w_px >= 1.5 } else { w_px >= 1.0 }
+        report = report + "\n  \{sc}x \{bw}pt (W=\{w_px}px) ring=\{ring_name} \{name}: see_through=\{see} (max_diff=\{see_max})" + (if ring_name == "E5E5E5" { " outer_bleed=\{bleed} (min=\{bleed_min})" } else { "" }) + (if inset_on { " [inset]" } else { "" })
+        if see != 0 {
+          faults = faults + "\n  see-through \{sc}x \{bw}pt ring=\{ring_name} \{name}: \{see} px (max_diff=\{see_max})"
+        }
+        if ring_name == "E5E5E5" && inset_on && bleed != 0 {
+          faults = faults + "\n  outer bleed \{sc}x \{bw}pt \{name}: \{bleed} px (min=\{bleed_min})"
+        }
+      }
+    }
+  }
+  if print_matrix {
+    obc_check(false, "MATRIX_REPORT:" + report + "\nFAULTS:" + faults)
+  }
+  obc_check(faults == "", "faults:" + faults + "\nmatrix:" + report)
+}
+
+/// Seam of an outer ring flush with a node over what lies under it: pixels within 1px of the node's edge (radius `r`
+/// about (`cx`, `cy`), on its left half) that lie inside what is under it (radius `ur` about (`ux`, `uy`), 2px in),
+/// whose luminance falls outside [`lo`, `hi`]. Count, min, max.
+fn obc_seam_circle(
+  px : FixedArray[Byte],
+  pw : Int,
+  ph : Int,
+  cx : Double,
+  cy : Double,
+  r : Double,
+  ux : Double,
+  uy : Double,
+  ur : Double,
+  lo : Int,
+  hi : Int,
+) -> (Int, Int, Int) {
+  let mut bad = 0
+  let mut mn = 255
+  let mut mx = 0
+  let x0 = obc_dmax(0.0, (cx - r - 2.0).floor()).to_int()
+  let x1 = obc_dmin(pw.to_double(), cx.ceil()).to_int()
+  let y0 = obc_dmax(0.0, (cy - r - 2.0).floor()).to_int()
+  let y1 = obc_dmin(ph.to_double(), (cy + r + 2.0).ceil()).to_int()
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      let fx = x.to_double() + 0.5
+      let fy = y.to_double() + 0.5
+      let d = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt()
+      let du = ((fx - ux) * (fx - ux) + (fy - uy) * (fy - uy)).sqrt()
+      if (d - r).abs() <= 1.0 && du <= ur - 2.0 {
+        let o = (y * pw + x) * 4
+        let lum = (px[o].to_int() + px[o + 1].to_int() + px[o + 2].to_int()) / 3
+        if lum < lo || lum > hi {
+          bad += 1
+        }
+        if lum < mn {
+          mn = lum
+        }
+        if lum > mx {
+          mx = lum
+        }
+      }
+    }
+  }
+  (bad, mn, mx)
+}
+
+/// The same along a straight left edge at `ex` between `ya` and `yb`.
+fn obc_seam_edge(px : FixedArray[Byte], pw : Int, ex : Double, ya : Double, yb : Double, lo : Int, hi : Int) -> (Int, Int, Int) {
+  let mut bad = 0
+  let mut mn = 255
+  let mut mx = 0
+  let x0 = (ex - 2.0).floor().to_int()
+  let x1 = (ex + 2.0).ceil().to_int()
+  for y in ya.ceil().to_int()..<yb.floor().to_int() {
+    for x in x0..<x1 {
+      if (x.to_double() + 0.5 - ex).abs() <= 1.0 {
+        let o = (y * pw + x) * 4
+        let lum = (px[o].to_int() + px[o + 1].to_int() + px[o + 2].to_int()) / 3
+        if lum < lo || lum > hi {
+          bad += 1
+        }
+        if lum < mn {
+          mn = lum
+        }
+        if lum > mx {
+          mx = lum
+        }
+      }
+    }
+  }
+  (bad, mn, mx)
+}
+
+test "opaque_flush_outer_ring_seam_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let dump_3x = hostapi::process_env("INVAR_RING_SEAM_OUT")
+  let print_only = hostapi::process_env("INVAR_RING_SEAM_PRINT") != ""
+  let mut report = ""
+  let mut faults = ""
+  // (and again with the "+3" words revealed (View::spatial_reveal), long done by then: a reveal over, anywhere in the
+  // tree, still seals)
+  for run in [(3.0, false), (2.0, false), (3.0, true), (2.0, true)] {
+    let (sc, revealed) = run
+    let path = if dump_3x != "" && sc == 3.0 && !revealed { dump_3x } else { "/tmp/invar_obc_ring_\{process_id()}.png" }
+    // (each pair: what is under at its left, the node with a 2pt flush opaque ring over it, 16pt over it (31.75pt
+    // for the cards); light pairs on the top row, the dark pair below)
+    let ok = picture(
+      fn(root : view::View) -> Unit {
+        root.as_col().size(432.0, 192.0).bg(0xFFFFFFFFL).pad_all(32.0).gap(32.0)
+        root.box(fn(row : view::View) -> Unit {
+          row.as_row().gap(80.0)
+          // 1. light: #18181B under, #F5F5F5 + ring #FFFFFF
+          row.box(fn(pair : view::View) -> Unit {
+            pair.as_row().size(48.0, 48.0)
+            pair.box(fn(b : view::View) -> Unit { b.size(48.0, 48.0).radius(24.0).bg(0x18181BFFL) })
+            pair.box(fn(b : view::View) -> Unit {
+              b.size(48.0, 48.0).radius(24.0).bg(0xF5F5F5FFL).ring((2.0, 0.0, 0xFFFFFFFFL)).offset((-16.0, 0.0))
+            })
+          })
+          // 2. both fixes: #18181B under, clipped dark content + 1pt #E5E5E5 edge + ring #FFFFFF
+          row.box(fn(pair : view::View) -> Unit {
+            pair.as_row().size(48.0, 48.0)
+            pair.box(fn(b : view::View) -> Unit { b.size(48.0, 48.0).radius(24.0).bg(0x18181BFFL) })
+            pair.box(fn(b : view::View) -> Unit {
+              b
+              .size(48.0, 48.0)
+              .radius(24.0)
+              .clips(true)
+              .edge((1.0, 0xE5E5E5FFL))
+              .ring((2.0, 0.0, 0xFFFFFFFFL))
+              .offset((-16.0, 0.0))
+              b.box(fn(inner : view::View) -> Unit { inner.size(48.0, 48.0).bg(0x18181BFFL) })
+            })
+          })
+          // 3. light cards: #18181B r=12 under, #F5F5F5 r=12 + ring #FFFFFF
+          row.box(fn(pair : view::View) -> Unit {
+            pair.as_row().size(72.0, 48.0)
+            pair.box(fn(b : view::View) -> Unit { b.size(72.0, 48.0).radius(12.0).bg(0x18181BFFL) })
+            pair.box(fn(b : view::View) -> Unit {
+              b.size(72.0, 48.0).radius(12.0).bg(0xF5F5F5FFL).ring((2.0, 0.0, 0xFFFFFFFFL)).offset((-31.75, 0.0))
+            })
+          })
+        })
+        root.box(fn(row : view::View) -> Unit {
+          row.as_row().gap(80.0)
+          // 4. dark: #DBEAFE under, #27272A + ring #0A0A0A
+          row.box(fn(pair : view::View) -> Unit {
+            pair.as_row().size(48.0, 48.0)
+            pair.box(fn(b : view::View) -> Unit { b.size(48.0, 48.0).radius(24.0).bg(0xDBEAFEFFL) })
+            pair.box(fn(b : view::View) -> Unit {
+              b.size(48.0, 48.0).radius(24.0).bg(0x27272AFFL).ring((2.0, 0.0, 0x0A0A0AFFL)).offset((-16.0, 0.0))
+            })
+          })
+          // 5. unclipped, holding words ("+3"): #18181B under, #F5F5F5 + ring #FFFFFF (sealed under, ring after)
+          row.box(fn(pair : view::View) -> Unit {
+            pair.as_row().size(48.0, 48.0)
+            pair.box(fn(b : view::View) -> Unit { b.size(48.0, 48.0).radius(24.0).bg(0x18181BFFL) })
+            pair.box(fn(b : view::View) -> Unit {
+              b
+              .size(48.0, 48.0)
+              .radius(24.0)
+              .bg(0xF5F5F5FFL)
+              .pad_all(14.0)
+              .ring((2.0, 0.0, 0xFFFFFFFFL))
+              .offset((-16.0, 0.0))
+              b.box(fn(w : view::View) -> Unit {
+                w.words("+3", ink=0x18181BFFL, one_line=true)
+                if revealed {
+                  w.spatial_reveal(0.0) |> ignore
+                }
+              })
+            })
+          })
+        })
+      },
+      path=path,
+      w=432.0,
+      h=192.0,
+      scale=sc,
+      at=if revealed { 1500.0 } else { 0.0 },
+    )
+    obc_check(ok, "ring seam render failed at scale=\{sc}")
+    let (pw, ph, px) = halo_load_rgba(path)
+    if !(dump_3x != "" && sc == 3.0 && !revealed) {
+      let _ = remove_file(path)
+    }
+    // (centres in pt: under at its pair's x + 24, the node 32pt right of it; the cards' node's left edge 40.25pt in,
+    // off the pixel grid; rows at y=56 and y=136)
+    let r = 24.0 * sc
+    let (b1, mn1, mx1) = obc_seam_circle(px, pw, ph, 88.0 * sc, 56.0 * sc, r, 56.0 * sc, 56.0 * sc, r, 243, 257)
+    let (b2, mn2, mx2) = obc_seam_circle(px, pw, ph, 216.0 * sc, 56.0 * sc, r, 184.0 * sc, 56.0 * sc, r, 227, 257)
+    let (b3, mn3, mx3) = obc_seam_edge(px, pw, 328.25 * sc, (32.0 + 14.0) * sc, (80.0 - 14.0) * sc, 243, 257)
+    let (b4, mn4, mx4) = obc_seam_circle(px, pw, ph, 88.0 * sc, 136.0 * sc, r, 56.0 * sc, 136.0 * sc, r, -1, 42)
+    let (b5, mn5, mx5) = obc_seam_circle(px, pw, ph, 216.0 * sc, 136.0 * sc, r, 184.0 * sc, 136.0 * sc, r, 243, 257)
+    report = report + "\n  \{sc}x\{if revealed { " (revealed)" } else { "" }} light circle seam: \{b1} (min=\{mn1} max=\{mx1}) | edge+ring: \{b2} (min=\{mn2} max=\{mx2}) | light card: \{b3} (min=\{mn3} max=\{mx3}) | dark circle: \{b4} (min=\{mn4} max=\{mx4}) | holding words: \{b5} (min=\{mn5} max=\{mx5})"
+    if b1 != 0 || b2 != 0 || b3 != 0 || b4 != 0 || b5 != 0 {
+      faults = faults + "\n  \{sc}x\{if revealed { " (revealed)" } else { "" }}: \{b1} / \{b2} / \{b3} / \{b4} / \{b5}"
+    }
+  }
+  if print_only {
+    obc_check(false, "RING_SEAM_REPORT:" + report + "\nFAULTS:" + faults)
+  }
+  obc_check(faults == "", "flush outer ring seam faults:" + faults + report)
+}
+
+/// Pixels of a 48pt circle at (`x0`, `y0`) px, radius `r` px, from `0.5px` to `3px` inside its edge, whose channels
+/// differ by more than 6 between a render with its ring and one without: the ring's colour reaching inside it.
+fn obc_ring_intrusion(with_ring : FixedArray[Byte], bare : FixedArray[Byte], pw : Int, cx : Double, cy : Double, r : Double) -> (Int, Int) {
+  let mut bad = 0
+  let mut worst = 0
+  let x0 = (cx - r).floor().to_int()
+  let x1 = (cx + r).ceil().to_int()
+  let y0 = (cy - r).floor().to_int()
+  let y1 = (cy + r).ceil().to_int()
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      let fx = x.to_double() + 0.5 - cx
+      let fy = y.to_double() + 0.5 - cy
+      let sd = (fx * fx + fy * fy).sqrt() - r
+      if sd <= -0.5 && sd >= -3.0 {
+        let o = (y * pw + x) * 4
+        let mut d = 0
+        for k in 0..<3 {
+          let e = (with_ring[o + k].to_int() - bare[o + k].to_int()).abs()
+          if e > d {
+            d = e
+          }
+        }
+        if d > 6 {
+          bad += 1
+        }
+        if d > worst {
+          worst = d
+        }
+      }
+    }
+  }
+  (bad, worst)
+}
+
+/// Pixels along the middle of a ring `rw` px wide round a circle of radius `r` px about (`cx`, `cy`), sampled every
+/// degree, any of whose channels is more than 24: not the ring's near-black there (something drawn over it).
+fn obc_ring_band_broken(px : FixedArray[Byte], pw : Int, cx : Double, cy : Double, r : Double, rw : Double) -> (Int, Int, Int, Int) {
+  let mut bad = 0
+  let mut first = (0, 0, 0)
+  for d in 0..<360 {
+    let t = d.to_double() * 3.141592653589793 / 180.0
+    let x = (cx + (r + rw * 0.5) * t.cos()).floor().to_int()
+    let y = (cy + (r + rw * 0.5) * t.sin()).floor().to_int()
+    let o = (y * pw + x) * 4
+    let (cr, cg, cb) = (px[o].to_int(), px[o + 1].to_int(), px[o + 2].to_int())
+    if cr > 24 || cg > 24 || cb > 24 {
+      if bad == 0 {
+        first = (cr, cg, cb)
+      }
+      bad += 1
+    }
+  }
+  (bad, first.0, first.1, first.2)
+}
+
+test "opaque_flush_outer_ring_seals_only_what_covers_its_edge_and_stays_over_all_it_draws_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let clear_canvas = pixels::Canvas::new(16, 16)
+  clear_canvas.fill(ui::rgba(0, 0, 0, 0))
+  let clear_png = pixels::png(16, 16, clear_canvas.pixels())
+  let red = 0xFF0000FFL
+  let sc = 3.0
+  let render = fn(path : String, ring : Bool) -> Bool {
+    let rg = fn(b : view::View) {
+      if ring {
+        b.ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore
+      }
+    }
+    picture(
+      fn(root : view::View) -> Unit {
+        ui::add_image("mem:obc-flush-clear", clear_png)
+        root.as_row().size(688.0, 112.0).bg(0xFFFFFFFFL).pad_all(32.0).gap(24.0)
+        // 1. an empty clip, nothing under it
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).clips(true)
+          rg(b)
+        })
+        // 2. a clear picture
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).image(Some(("mem:obc-flush-clear", "", 256))).image_fades(false)
+          rg(b)
+        })
+        // 3. a half-clear red ground, clipped
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).bg(0xFF000080L).clips(true)
+          rg(b)
+        })
+        // 4. a 0.25pt solid red edge (0.75px, thinner than the seal)
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).edge((0.25, red))
+          rg(b)
+        })
+        // 5. a 1pt dashed red edge
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).edge((1.0, red)).edge_dashed(true)
+          rg(b)
+        })
+        // 6. white, unclipped, holding a red 8pt square past its left edge
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).bg(0xFFFFFFFFL)
+          rg(b)
+          b.box(fn(k : view::View) -> Unit { k.size(8.0, 8.0).bg(red).offset((-4.0, 20.0)) |> ignore })
+        })
+        // 7. white, its own red 8pt shape past its left edge
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).bg(0xFFFFFFFFL).shapes([paint::shape_of([([-4.0, 20.0, 4.0, 20.0, 4.0, 28.0, -4.0, 28.0], true)], fill=red)])
+          rg(b)
+        })
+        // 8. white, its own red shape over all its box (past its round edge at the corners)
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).bg(0xFFFFFFFFL).shapes([paint::shape_of([([0.0, 0.0, 48.0, 0.0, 48.0, 48.0, 0.0, 48.0], true)], fill=red)])
+          rg(b)
+        })
+        // 9. white, its own red words past its edge
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).bg(0xFFFFFFFFL).words("WWW", ink=red, one_line=true)
+          rg(b)
+        })
+      },
+      path=path,
+      w=688.0,
+      h=112.0,
+      scale=sc,
+    )
+  }
+  let p_ring = "/tmp/invar_obc_flush_ring_\{process_id()}.png"
+  let p_bare = "/tmp/invar_obc_flush_bare_\{process_id()}.png"
+  obc_check(render(p_ring, true), "ring render failed")
+  obc_check(render(p_bare, false), "bare render failed")
+  let (pw, _, px_r) = halo_load_rgba(p_ring)
+  let (_, _, px_b) = halo_load_rgba(p_bare)
+  let _ = remove_file(p_ring)
+  let _ = remove_file(p_bare)
+  let names = ["empty clip", "clear picture", "half-clear ground", "0.25pt edge", "dashed edge"]
+  let mut faults = ""
+  for i in 0..<5 {
+    let cx = (32.0 + i.to_double() * 72.0 + 24.0) * sc
+    let (bad, worst) = obc_ring_intrusion(px_r, px_b, pw, cx, 56.0 * sc, 24.0 * sc)
+    if bad != 0 {
+      faults = faults + "\n  \{names[i]}: ring colour inside it at \{bad} px (max channel diff \{worst})"
+    }
+  }
+  // (the ring whole over what it holds, its own shapes and words drawn past its edge)
+  let over = ["held square", "own square shape", "own full-box shape", "own words"]
+  for j in 0..<4 {
+    let cx = (32.0 + (5 + j).to_double() * 72.0 + 24.0) * sc
+    let (bad, r, g, b) = obc_ring_band_broken(px_r, pw, cx, 56.0 * sc, 24.0 * sc, 2.0 * sc)
+    if bad != 0 {
+      faults = faults + "\n  ring under \{over[j]}: \{bad} of 360 mid-band samples not the ring's (first (\{r},\{g},\{b}))"
+    }
+  }
+  // (a solid edge alone, transparent ground, 1.5px wide: too thin to seal under; ring vs none, at three scales)
+  for tier in [(3.0, 0.5), (2.0, 0.75), (1.5, 1.0)] {
+    let (tsc, ew) = tier
+    let thin = fn(path : String, ring : Bool) -> Bool {
+      picture(
+        fn(root : view::View) -> Unit {
+          root.as_row().size(112.0, 112.0).bg(0xFFFFFFFFL).pad_all(32.0)
+          root.box(fn(b : view::View) -> Unit {
+            b.size(48.0, 48.0).radius(24.0).edge((ew, red))
+            if ring {
+              b.ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore
+            }
+          })
+        },
+        path=path,
+        w=112.0,
+        h=112.0,
+        scale=tsc,
+      )
+    }
+    obc_check(thin(p_ring, true) && thin(p_bare, false), "thin edge render failed at \{tsc}x")
+    let (tw, _, tr) = halo_load_rgba(p_ring)
+    let (_, _, tb) = halo_load_rgba(p_bare)
+    let _ = remove_file(p_ring)
+    let _ = remove_file(p_bare)
+    let (bad, worst) = obc_ring_intrusion(tr, tb, tw, 56.0 * tsc, 56.0 * tsc, 24.0 * tsc)
+    if bad != 0 {
+      faults = faults + "\n  \{tsc}x \{ew}pt solid edge: ring colour inside it at \{bad} px (max channel diff \{worst})"
+    }
+  }
+  obc_check(faults == "", "flush ring seal where it should not be, or ring not over what is drawn:" + faults)
+}
+
+test "opaque_flush_outer_ring_no_seal_under_an_ancestor_fade_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let mut faults = ""
+  for sc in [3.0, 2.0, 1.5, 1.0] {
+    for oy in [0.0, 10.0] {
+      let render = fn(path : String, ring : Bool) -> Bool {
+        picture(
+          fn(root : view::View) -> Unit {
+            root.as_col().size(176.0, 112.0).bg(0xFFFFFFFFL).pad_all(32.0)
+            root.box(fn(p : view::View) -> Unit {
+              p.size(112.0, 48.0).bg(0xFFFFFFFFL).fades((0.0, 20.0, 0.0, 0.0))
+              p.box(fn(b : view::View) -> Unit {
+                b.size(48.0, 48.0).radius(24.0).bg(0xFFFFFFFFL).offset((32.0, oy))
+                if ring {
+                  b.ring((2.0, 0.0, 0x000000FFL)) |> ignore
+                }
+              })
+            })
+          },
+          path=path,
+          w=176.0,
+          h=112.0,
+          scale=sc,
+        )
+      }
+      let p_ring = "/tmp/invar_obc_fade_ring_\{process_id()}.png"
+      let p_bare = "/tmp/invar_obc_fade_bare_\{process_id()}.png"
+      obc_check(render(p_ring, true) && render(p_bare, false), "fade render failed at \{sc}x oy=\{oy}")
+      let (pw, _, px_r) = halo_load_rgba(p_ring)
+      let (_, _, px_b) = halo_load_rgba(p_bare)
+      let _ = remove_file(p_ring)
+      let _ = remove_file(p_bare)
+      let (bad, worst) = obc_ring_intrusion(px_r, px_b, pw, (32.0 + 32.0 + 24.0) * sc, (32.0 + oy + 24.0) * sc, 24.0 * sc)
+      if bad != 0 {
+        faults = faults + "\n  \{sc}x offset \{oy}: ring colour inside it at \{bad} px (max channel diff \{worst})"
+      }
+    }
+  }
+  obc_check(faults == "", "flush ring seal showing through an ancestor's fade:" + faults)
+}

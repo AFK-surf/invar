@@ -763,14 +763,20 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     let ground_drawn = tree.ground_drawn_of(c.id)
     let prev_round = self.corners_round
     self.corners_round = round
-    let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
+    let turn = tree.turn_angle_of(c.id)
+    // (the seam of an opaque ring flush with it sealed under it, as the window's tree does:
+    // Ctx::emit_flush_outer_ring_seal)
+    self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, ground_drawn, turn)
+    let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
     let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
     self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     if c.clips && !c.clips_self {
-      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s, s, circular=round)
+      let clips_past = tree.clips_past_of(c.id)
+      let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, c.clips_way, clips_past)
+      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
       clipping.push(c.id)
       match tree.cut_across_of(c.id) {
         Some((from, to)) => {
