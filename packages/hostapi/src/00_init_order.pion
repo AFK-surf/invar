@@ -91,6 +91,8 @@ pub let key_menu_own : Int = 60
 
 pub let text_menu_own_most : Int = 8
 
+pub let text_edit_op : Int = 14
+
 pub let a11y_channel : String = "a11y"
 
 let sideways_now : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })

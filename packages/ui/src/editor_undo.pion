@@ -29,11 +29,21 @@ enum TypingKind {
 }
 
 ///|
+/// A snapshot stored on the undo/redo stack: text, selection, and atomic spans.
+struct UndoEntry {
+  text : String
+  anchor : Int
+  caret : Int
+  spans : Array[AtomicSpan]
+}
+
+///|
 /// The field as a run left it, and the last input's time, size and word boundary.
 struct TypingRun {
   text : String
   anchor : Int
   caret : Int
+  spans : Array[AtomicSpan]
   kind : TypingKind
   at : Double
   size : Int
@@ -71,10 +81,11 @@ fn step_of(code : Int, mods : Int, platform : Int) -> Option[Step] {
 /// An edit made, the field having been `text` with its anchor and caret there before it: kept to undo, what was undone
 /// let go of. Typing from where the last run left the field goes on in that step if it is still the same word, kind
 /// and burst. Nothing when its words are as they were.
-fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : Int, typing : Bool, now : Double, composing? : Bool) -> Unit {
+fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : Int, before_spans : Array[AtomicSpan], typing : Bool, now : Double, composing? : Bool) -> Unit {
   let composing = composing.unwrap_or(false)
+  let spans_changed = !spans_eq(self.spans, before_spans)
 
-  if self.text == text {
+  if self.text == text && !spans_changed {
     return
   }
   let (start, was_end, end) = words_changed(text, self.text)
@@ -85,7 +96,7 @@ fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : 
   let ends_between = changed_end > start && between_words_at(changed, changed_end - 1)
   let mut prior_size = 0
   let goes_on = match self.typed {
-    Some(last) if typing && last.text == text && last.anchor == anchor && last.caret == caret && last.kind == kind => {
+    Some(last) if typing && !spans_changed && last.text == text && last.anchor == anchor && last.caret == caret && spans_eq(last.spans, before_spans) && last.kind == kind => {
       prior_size = last.size
       kind == Composing ||
       (now >= last.at && now - last.at <= typing_pause_ms && last.size + size <= typing_run_size &&
@@ -94,15 +105,15 @@ fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : 
     _ => false
   }
   if !goes_on {
-    self.undos.push((text, anchor, caret))
+    self.undos.push(UndoEntry::{ text: text, anchor: anchor, caret: caret, spans: before_spans.copy() })
     if self.undos.length() > undo_depth {
       collections::arr_remove(self.undos, 0) |> ignore
     }
   }
   self.redos.clear()
-  self.typed = if typing {
+  self.typed = if typing && !spans_changed {
     Some(TypingRun::{
-      text: self.text, anchor: self.anchor, caret: self.caret, kind: kind, at: now,
+      text: self.text, anchor: self.anchor, caret: self.caret, spans: self.spans.copy(), kind: kind, at: now,
       size: if goes_on { prior_size + size } else { size }, between: ends_between,
     })
   } else {
@@ -122,10 +133,11 @@ fn EditorState::forget_edits(self : EditorState) -> Unit {
 /// The field's last edit undone, as it was before it, what was picked then picked again (Undo); or the last undone
 /// done again (Redo). Nothing while the input method composes (its keys are its own then), nor when there is none.
 fn EditorState::step(self : EditorState, s : Step, now : Double) -> Unit {
-  let (before, anchor, caret) = (self.text, self.anchor, self.caret)
+  let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, self.spans.copy())
   self.step_edit(s, now)
+  let removed = removed_spans_by_id(before_spans, self.spans)
   self.words_told()
-  self.typed_told(before, anchor, caret, FieldEditBy::Undone)
+  self.typed_told(before, anchor, caret, before_spans, removed, FieldEditBy::Undone)
 }
 
 ///|
@@ -138,11 +150,12 @@ fn EditorState::step_edit(self : EditorState, s : Step, now : Double) -> Unit {
     .Undo => (self.undos, self.redos)
     .Redo => (self.redos, self.undos)
   }
-  guard from.pop() is Some((text, anchor, caret)) else { return }
-  to.push((self.text, self.anchor, self.caret))
-  self.put_words(text)
-  self.anchor = anchor
-  self.caret = caret
+  guard from.pop() is Some(entry) else { return }
+  to.push(UndoEntry::{ text: self.text, anchor: self.anchor, caret: self.caret, spans: self.spans.copy() })
+  self.put_words(entry.text)
+  self.spans = entry.spans.copy()
+  self.anchor = entry.anchor
+  self.caret = entry.caret
   self.typed = Option::None
   self.pref_x = -1.0
   self.upstream = -1

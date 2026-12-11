@@ -560,6 +560,63 @@ public final class ImeSessionTest {
             expectEq("second preserved key is Backspace", events.get(1), "key:1:0");
         }
 
+        // 17. EditTracker single edit, contiguous batch composition, and disjoint multi-hunk invalidation.
+        {
+            ImeSession.EditTracker tr = new ImeSession.EditTracker();
+            expectBool("fresh tracker hasSingleOp false", tr.hasSingleOp(), false);
+
+            // Single insert at offset 5
+            tr.record(5, 0, "abc");
+            expectBool("single insert hasSingleOp", tr.hasSingleOp(), true);
+            expectInt("single insert start", tr.start, 5);
+            expectInt("single insert end", tr.end, 5);
+            expectEq("single insert replacement", tr.replacement, "abc");
+
+            // Contiguous append in same batch
+            tr.record(8, 0, "!");
+            expectBool("contiguous append still single op", tr.hasSingleOp(), true);
+            expectInt("contiguous append start", tr.start, 5);
+            expectInt("contiguous append end", tr.end, 5);
+            expectEq("contiguous append replacement", tr.replacement, "abc!");
+
+            // Overlapping delete crossing before start: "01234abc!56" -> delete [4, 7) ("4ab") -> "0123c!56"
+            tr.record(4, 3, "");
+            expectBool("overlapping delete before start still single op", tr.hasSingleOp(), true);
+            expectInt("overlapping delete start", tr.start, 4);
+            expectInt("overlapping delete end", tr.end, 5);
+            expectEq("overlapping delete replacement", tr.replacement, "c!");
+
+            // Disjoint edit in same batch marks tracker invalid (falls back to anchored diff).
+            tr.record(0, 1, "X");
+            expectBool("disjoint edit invalidates single op", tr.hasSingleOp(), false);
+
+            // Reset restores clean state.
+            tr.reset();
+            expectBool("reset clears hasSingleOp", tr.hasSingleOp(), false);
+
+            // InputQueue.flush forwards explicit edit op via sendStateWithOp.
+            final java.util.ArrayList<String> opLog = new java.util.ArrayList<>();
+            ImeSession.InputQueue q2 = new ImeSession.InputQueue();
+            ImeSession.InputQueue.Sink opSink = new ImeSession.InputQueue.Sink() {
+                @Override
+                public void sendState(String text, int a, int b, int cs, int ce) {
+                    opLog.add("plain");
+                }
+                @Override
+                public void sendStateWithOp(String text, int a, int b, int cs, int ce,
+                                            boolean hasOp, int opStart, int opEnd, String opText) {
+                    opLog.add("op:" + hasOp + ":" + opStart + ":" + opEnd + ":" + opText + "->" + text);
+                }
+                @Override
+                public void sendKey(int keyCode, int mods) {}
+                @Override
+                public void sendDeleteAround(int before, int after) {}
+            };
+            q2.flush(true, "hi @A", 5, 5, -1, -1, true, 3, 5, "@A", opSink);
+            expectInt("flush with op delivered 1 event", opLog.size(), 1);
+            expectEq("flush with op payload matches", opLog.get(0), "op:true:3:5:@A->hi @A");
+        }
+
         if (failures != 0) throw new AssertionError(failures + " ImeSession test(s) failed");
         System.out.println("IME session tests passed");
     }

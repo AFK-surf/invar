@@ -201,7 +201,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// surrogate pairs are never split, rejected inserts at the cap preserve undo history, and `Field::set` is unaffected).
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
 /// calls it (none: its placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let line = line.unwrap_or(0.0)
@@ -333,6 +333,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     // as `on_change`)
     st.on_change = edited
     st.on_edit = edit
+    st.on_copy = on_copy
     st.on_submit = submitted
     // (said in the window its tree is drawn in, whichever window is in place as it is made: in_tree_window)
     let entry = TreeField::{
@@ -1227,7 +1228,7 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more
     match (st.tl, st.local_point(x, y)) {
       (Some(_), Some((lx, ly))) if tf.clicks > 1 && !tf.shifted =>
       st.widen_to(lx, ly, by=if tf.clicks == 2 { PickBy::Words } else { .Paragraphs })
-      (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+      (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly, widen=true)
       _ => ()
     }
   }

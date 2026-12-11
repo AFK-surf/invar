@@ -105,6 +105,60 @@ final class ImeSession {
     }
 
     /**
+     * Pure-JDK tracker that composes sequential contiguous/overlapping text mutations inside an Android
+     * InputConnection batch into a single net `(start, end, replacement)` edit op in pre-batch coordinates.
+     * Disjoint multi-hunk edits in one batch mark the tracker invalid so the editor falls back to anchored diff.
+     */
+    static final class EditTracker {
+        boolean hasEdit;
+        boolean valid = true;
+        int start;
+        int end;
+        String replacement = "";
+
+        void reset() {
+            hasEdit = false;
+            valid = true;
+            start = 0;
+            end = 0;
+            replacement = "";
+        }
+
+        boolean hasSingleOp() {
+            return hasEdit && valid;
+        }
+
+        void record(int editStart, int deletedLen, String inserted) {
+            if (deletedLen < 0) deletedLen = 0;
+            String ins = inserted == null ? "" : inserted;
+            if (deletedLen == 0 && ins.isEmpty()) return;
+            int editEnd = editStart + deletedLen;
+            if (!hasEdit) {
+                hasEdit = true;
+                valid = true;
+                start = editStart;
+                end = editEnd;
+                replacement = ins;
+                return;
+            }
+            if (!valid) return;
+            int rEnd = start + replacement.length();
+            if (editStart <= rEnd && editEnd >= start) {
+                int newStart = Math.min(start, editStart);
+                int extraAfter = Math.max(0, editEnd - rEnd);
+                int newEnd = end + extraAfter;
+                String prefix = editStart > start ? replacement.substring(0, editStart - start) : "";
+                String suffix = editEnd < rEnd ? replacement.substring(editEnd - start) : "";
+                start = newStart;
+                end = newEnd;
+                replacement = prefix + ins + suffix;
+            } else {
+                valid = false;
+            }
+        }
+    }
+
+    /**
      * Pure-JDK event ordering queue for Android MBInput: ensures any key or boundary-delete event
      * emitted during an active beginBatchEdit()..endBatchEdit() block is delivered strictly AFTER
      * the batch's edited() text_composing/text_state snapshot (never jumping ahead of finishComposingText).
@@ -112,6 +166,10 @@ final class ImeSession {
     static final class InputQueue {
         interface Sink {
             void sendState(String text, int a, int b, int cs, int ce);
+            default void sendStateWithOp(String text, int a, int b, int cs, int ce,
+                                         boolean hasOp, int opStart, int opEnd, String opText) {
+                sendState(text, a, b, cs, ce);
+            }
             void sendKey(int keyCode, int mods);
             void sendDeleteAround(int before, int after);
         }
@@ -194,9 +252,14 @@ final class ImeSession {
         }
 
         void flush(boolean stateChanged, String text, int a, int b, int cs, int ce, Sink sink) {
+            flush(stateChanged, text, a, b, cs, ce, false, 0, 0, "", sink);
+        }
+
+        void flush(boolean stateChanged, String text, int a, int b, int cs, int ce,
+                   boolean hasOp, int opStart, int opEnd, String opText, Sink sink) {
             if (batchDepth > 0) return;
             if (stateChanged) {
-                sink.sendState(text, a, b, cs, ce);
+                sink.sendStateWithOp(text, a, b, cs, ce, hasOp, opStart, opEnd, opText);
             }
             if (pendingCount == 0) return;
             int n = pendingCount;
