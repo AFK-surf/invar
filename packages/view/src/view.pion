@@ -13110,7 +13110,7 @@ pub fn View::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](self
 /// target slot)); the one closing pressed and read out no more, never come back to.
 
 fn each_split_leave(slot : View, v : View, leave : Double, without_way : Bool, spec? : (Double, (Double) -> Double), uncut? : Bool) -> Unit {
-  if slot.goes(v, leave, without_way, spec?=spec, uncut?=uncut) {
+  if slot.goes(v, leave, without_way, spec?=spec, uncut?=uncut, list_way=true) {
     v.presses(Live::Is(false)).says(Live::Is(Option::None)) |> ignore
   }
 }
@@ -13286,7 +13286,7 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
   let fresh = fn(k : K, idx : Int) {
     let (v, id, has_content) = make_row(slot, idx, loc)
     if has_content && way(k, v, true) {
-      slot.comes(v, from(k, v), 1.0, spec?=come_way, uncut=uncut) |> ignore
+      slot.comes(v, from(k, v), 1.0, spec?=come_way, uncut=uncut, list_way=true) |> ignore
     } else if has_content && marks {
       // (there in this change at once, no way made: marked as View::comes marks one)
     }
@@ -13322,7 +13322,7 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
       match gone_rows.get(k) {
         Some((v, id)) if each_can_come_back(slot, v) => {
           gone_rows.remove(k)
-          slot.come_back(v, spec?=come_way, uncut=uncut)
+          slot.come_back(v, spec?=come_way, uncut=uncut, list_way=true)
           set_row(id, idx)
           rows.set(k, (v, id))
           order.push(v.at)
@@ -13375,7 +13375,7 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
               // (its way asked once, as ever (a page's list's `goes` is asked once of a key): none, said `at_once` or not
               // (a page's list's key said simply gone), it is gone at once, marked so before it goes)
               let no_way = !way(k, r.0, false)
-              if slot.goes(r.0, leave, no_way, spec?=go_way, uncut=uncut) {
+              if slot.goes(r.0, leave, no_way, spec?=go_way, uncut=uncut, list_way=true) {
                 gone_rows.set(k, r)
               } else {
                 drop_row(r.1)
@@ -13600,7 +13600,7 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
       match collections::arr_search_by(gone_rows, fn(r) { physical_equal(r.0, it) }) {
         Some(i) if gone_rows[i].1.alive() && slot.tree.nodes[gone_rows[i].1.at].left_at >= 0.0 => {
           let (_, v) = collections::arr_remove(gone_rows, i)
-          slot.come_back(v, spec?=come_way, uncut=uncut)
+          slot.come_back(v, spec?=come_way, uncut=uncut, list_way=true)
           now.push((it, v))
           order.push(v.at)
         }
@@ -13614,7 +13614,7 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
             row(v, it)
           }, contents, loc=loc)
           if way_in {
-            slot.comes(v, 0.0, 1.0, spec?=come_way, uncut=uncut) |> ignore
+            slot.comes(v, 0.0, 1.0, spec?=come_way, uncut=uncut, list_way=true) |> ignore
           } else if marks {
             // (there in this change at once, no way made: marked as View::comes marks one)
           }
@@ -13631,7 +13631,7 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
   }
   for r in rows {
     // (gone at once, no way closed: marked as View::comes marks one, asked before it goes)
-    if slot.goes(r.1, leave, !way_out, spec?=go_way, uncut=uncut) {
+    if slot.goes(r.1, leave, !way_out, spec?=go_way, uncut=uncut, list_way=true) {
       gone_rows.push(r)
     }
   }
@@ -13734,7 +13734,7 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
 ///|
 /// Node `v`, leaving, shown again: the same node, here again (pressed again) from its cause's moment, how far it is gone
 /// going back to 0 as fast as it went.
-fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), uncut? : Bool) -> Unit {
+fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), uncut? : Bool, list_way? : Bool) -> Unit {
   guard v.live() is Some(n) && n.left_at >= 0.0 else { return }
   if self.tree.boxes_kept {
     self.tree.leave_quiet.remove(v.at)
@@ -13765,7 +13765,7 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
       }
       Option::None => ()
     }
-    self.comes(v, self.tree.along_now(v.at, now), 1.0, spec?=spec, uncut?=uncut) |> ignore
+    self.comes(v, self.tree.along_now(v.at, now), 1.0, spec?=spec, uncut?=uncut, list_way?=list_way) |> ignore
   }
   self.tree.marked()
 }
@@ -13788,7 +13788,7 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
 /// `from` still, at rest, on a way it set out on at this same moment (a show's in the place of one closing its way at
 /// it: View::goes), which has had it nowhere yet.
 // support across? : Bool on View::comes for View::resizes(across=true)
-fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool) -> Bool {
+fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool, list_way? : Bool) -> Bool {
   let stays = stays.unwrap_or(false)
   let fill = fill.unwrap_or(false)
   let foot = foot.unwrap_or(false)
@@ -13796,6 +13796,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   let uncut = uncut.unwrap_or(false)
   let open_top = open_top.unwrap_or(false)
   let across = across.unwrap_or(false)
+  let list_way = list_way.unwrap_or(false)
 
   let tree = self.tree
   // (in a block of a page's list said `flips`: there at once, the list setting it out with the rest of its column)
@@ -13895,6 +13896,10 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
         match collections::ordered_map_get_mapkey(tree.come_ways_lead, v.at) {
           Some(w) => Some(w)
           Option::None => if n.input.bit(input_list_key_way) { come.come_spec } else { spec }
+        }
+        (Some(_), _) if list_way => {
+          n.input_mut().set_bit(input_list_key_way, true)
+          spec
         }
         _ => {
           if n.input.owned { n.input.set_bit(input_list_key_way, false) }
@@ -14293,7 +14298,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     let mut best_dur = 0.0
     let mut best_spec : Option[(Double, (Double) -> Double)] = Option::None
     for w in live {
-      if w.live() is Some(m) {
+      if w.live() is Some(m) && m.input.bit(input_list_key_way) {
         match m.flex.style.come_spec() {
           Some((dur, curve)) if dur > best_dur => {
             best_dur = dur
@@ -14489,7 +14494,7 @@ fn Tree::nowhere_at(self : Tree, at : Int) -> Bool {
 /// long as that takes and no shorter than `ms` (View::leave), what it and what it holds bind at rest meanwhile where
 /// nothing of it was said to go over a time (`ms` 0: drawn as it was, nothing of it worked out again); else, or
 /// `at_once`, leaving over `ms`. Whether it is still there, leaving.
-fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool, spec? : (Double, (Double) -> Double), uncut? : Bool) -> Bool {
+fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool, spec? : (Double, (Double) -> Double), uncut? : Bool, list_way? : Bool) -> Bool {
   let swaps = swaps.unwrap_or(false)
   let uncut = uncut.unwrap_or(false)
 
@@ -14525,7 +14530,7 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
         Option::None => ()
       }
     }
-    if self.comes(v, tall, 0.0, spec?=spec, uncut=uncut) {
+    if self.comes(v, tall, 0.0, spec?=spec, uncut=uncut, list_way?=list_way) {
       // (as long as its way closing: on from as fast as it opened, where it was opening)
       let way = n.flex.style.come_ends() - self.tree.cause_now()
       if ms <= 0.0 && n.motion.come_wake is Option::None {
