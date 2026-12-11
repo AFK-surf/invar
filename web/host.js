@@ -147,6 +147,7 @@
   let stopped = false;
   H.stop = () => {
     stopped = true;
+    bootStageCb = null;
     if (pendingRaf) cancelAnimationFrame(pendingRaf);
     pending = false;
     pendingRaf = 0;
@@ -7904,14 +7905,137 @@ void main() {
     lastPresentAt = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
     if (!presentedOnce) {
       presentedOnce = true;
-      if (winActive === 0 && onFirstPresented) {
-        const fn = onFirstPresented;
-        onFirstPresented = null;
-        fn();
+      if (winActive === 0) {
+        bootStageCb = null;
+        if (onFirstPresented) {
+          const fn = onFirstPresented;
+          onFirstPresented = null;
+          fn();
+        }
       }
     }
     return true;
   }
+
+  let bootStageCb = null;
+  function reportBootStage(stage, ready = -1, total = 0) {
+    if (!bootStageCb || winActive !== 0 || presentedOnce) return;
+    try { bootStageCb(stage, ready, total); } catch {}
+  }
+
+  const BOOT_STAGE_ORDER = {
+    runtime: 0,
+    fetch: 1,
+    compile: 2,
+    font: 3,
+    start: 4,
+    graphics: 5,
+    firstFrame: 6,
+    shaders: 7,
+    draw: 8,
+    ready: 9,
+  };
+  const BOOT_STAGE_TEXT = {
+    runtime: 'Loading runtime…',
+    fetch: 'Loading app…',
+    compile: 'Loading & compiling app…',
+    font: 'Loading font…',
+    start: 'Starting app…',
+    graphics: 'Preparing graphics…',
+    firstFrame: 'Preparing first frame…',
+    shaders: 'Compiling shaders…',
+    draw: 'Drawing first frame…',
+  };
+  const BOOT_STAGE_PCT = {
+    runtime: null,
+    fetch: 0.12,
+    compile: 0.28,
+    font: 0.42,
+    start: 0.48,
+    graphics: 0.56,
+    firstFrame: 0.62,
+    shaders: 0.65,
+    draw: 0.95,
+    ready: 1,
+  };
+
+  H.setBootStage = (fn) => {
+    bootStageCb = typeof fn === 'function' ? fn : null;
+  };
+  H.bootTracker = ({ bp, bs, bt, cfg } = {}) => {
+    const rawLoad = typeof cfg?.loading === 'string' ? cfg.loading.trim() : '';
+    const rawStart = typeof cfg?.starting === 'string' ? cfg.starting.trim() : '';
+    const customLoad = rawLoad !== '' && rawLoad !== BOOT_STAGE_TEXT.runtime;
+    const customStart = rawStart !== '' && rawStart !== BOOT_STAGE_TEXT.start;
+    let done = false;
+    let errStopped = false;
+    let maxOrder = -1;
+    let maxPct = -1;
+    let maxShaderReady = -1;
+    let lastText = (bs && bs.textContent) || (customLoad ? rawLoad : BOOT_STAGE_TEXT.runtime);
+    let lastPc = undefined;
+    let lastRun = undefined;
+    if (bt && lastText) bt.setAttribute('aria-valuetext', lastText);
+
+    const step = (stage, ready = -1, total = 0) => {
+      if (done || (errStopped && stage !== 'ready')) return;
+      const order = BOOT_STAGE_ORDER[stage];
+      if (order === undefined || order < maxOrder) return;
+      let pct = BOOT_STAGE_PCT[stage];
+      let text = '';
+      if (stage === 'shaders' && ready >= 0 && total > 0) {
+        if (order === maxOrder && ready < maxShaderReady) return;
+        const clamped = Math.min(ready, total);
+        maxShaderReady = Math.max(maxShaderReady, clamped);
+        pct = 0.65 + (clamped / total) * 0.29;
+        text = customStart ? rawStart : `Compiling shaders · ${clamped}/${total}`;
+      } else if (stage !== 'ready') {
+        text = order <= 3
+          ? (customLoad ? rawLoad : BOOT_STAGE_TEXT[stage])
+          : (customStart ? rawStart : BOOT_STAGE_TEXT[stage]);
+      }
+      const run = stage !== 'ready' && pct != null;
+      let pc = pct == null ? null : Math.max(0, Math.min(100, Math.round(pct * 100)));
+      if (pc !== null) {
+        if (stage !== 'ready' && pc >= 100) pc = 99;
+        if (pc < maxPct) pc = maxPct;
+        maxPct = pc;
+      }
+      maxOrder = order;
+      if (bp) {
+        if (pc === null) {
+          if (lastPc !== null) {
+            bp.className = 'ind';
+            bp.style.width = '';
+            bt?.removeAttribute('aria-valuenow');
+            lastPc = null;
+            lastRun = null;
+          }
+        } else if (pc !== lastPc || run !== lastRun) {
+          bp.className = run ? 'run' : '';
+          bp.style.width = pc + '%';
+          bt?.setAttribute('aria-valuenow', '' + pc);
+          lastPc = pc;
+          lastRun = run;
+        }
+      }
+      if (text && text !== lastText) {
+        if (bs) bs.textContent = text;
+        bt?.setAttribute('aria-valuetext', text);
+        lastText = text;
+      }
+      if (stage === 'ready') {
+        done = true;
+        if (bootStageCb === step) bootStageCb = null;
+      }
+    };
+    const stop = () => {
+      errStopped = true;
+      if (bootStageCb === step) bootStageCb = null;
+    };
+    H.setBootStage(step);
+    return { step, stop };
+  };
 
   H.isShaderWaiting = () => shaderWaitRaf !== 0;
   H.setOnFirstPresented = (fn) => {
@@ -7933,6 +8057,7 @@ void main() {
     // closed over them below and every part drawn use the same)
     veilAssign(n, adFrameSerial);
     const pendingProgsForFrame = startNeeded(n);
+    const reportMainBoot = winActive === 0 && !presentedOnce && bootStageCb !== null;
     if (n > 0 && pendingProgsForFrame.length > 0 && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
       const hasRaf = winActive === 0
         ? typeof requestAnimationFrame === 'function'
@@ -7945,6 +8070,9 @@ void main() {
           if (isPendReady(pendingProgsForFrame[i])) readyCount++;
         }
         if (readyCount < pendingProgsForFrame.length) {
+          if (reportMainBoot) {
+            reportBootStage('shaders', hasParallelExt() ? readyCount : -1, pendingProgsForFrame.length);
+          }
           if (!shaderWaitStart || readyCount > shaderWaitReadyCount) {
             shaderWaitStart = now;
             shaderWaitReadyCount = readyCount;
@@ -7957,6 +8085,8 @@ void main() {
             scheduleShaderWait(winActive, glGen);
             return false;
           }
+        } else if (reportMainBoot && hasParallelExt()) {
+          reportBootStage('shaders', readyCount, pendingProgsForFrame.length);
         }
       }
     }
@@ -7964,6 +8094,7 @@ void main() {
     shaderWaitStart = 0;
     shaderWaitReadyCount = 0;
     adoptPending(pendingProgsForFrame);
+    if (reportMainBoot) reportBootStage('draw');
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
     donorPlanReady = true;
     const whole = !dirtyTold || dirtyWhole || missing || shaderDeferred;
@@ -13048,6 +13179,7 @@ void main() {
     pw = makePasswordInput(document, ta);
     canvas.addEventListener('webglcontextlost', contextLost);
     canvas.addEventListener('webglcontextrestored', () => inWin(0, contextRestored));
+    reportBootStage('graphics');
     setupGL();
     setupInput();
     setupPage();
@@ -13066,6 +13198,7 @@ void main() {
     cb = { frame, pointer, wheel, key: (code, mods) => { modifiersSaid = mods; key(code, mods); }, text };
     window.__mb = cb;
     resize();
+    reportBootStage('firstFrame');
     // (the app's first frame once the host knows what it decodes; terminal Wasm loads lazily on termOpen)
     h264Asked.then(() => {
       known = true;

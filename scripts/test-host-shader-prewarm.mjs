@@ -206,7 +206,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null } = {}) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null } = {}) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -337,6 +337,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
   const H = win.__mbhost;
+  if (onBootStage) H.setBootStage(onBootStage);
   H.run('test', () => { if (onFrame) onFrame(H); }, () => {}, () => {}, () => {}, () => {});
   return { H, win, canvas, gl: main, popups, scheduled, pendingTasks, runNextTask, drainTasks, mainRafs, runNextRaf };
 }
@@ -1165,4 +1166,74 @@ test('H.tiltStart / H.tiltStop / H.tiltPoll handle DeviceOrientationEvent, iOS r
   assert.equal(out[0], 4, 'silent desktop browser times out to Unavailable');
   assert.equal((b4.win.listeners.get('deviceorientation') || []).length, 0, 'detaches listener on probe timeout');
   assert.equal(ev4[ev4.length - 1][1], 4);
+});
+
+test('H.setBootStage reports real main-window startup stages (KHR shader N/M, fence shaders, draw) and ignores popups & later frames', async () => {
+  // 1. KHR_parallel_shader_compile path: graphics -> firstFrame -> shaders 0/N..N/N -> draw, then silent forever
+  let readyLimit = 0;
+  const nowRef = { now: 100 };
+  const stages = [];
+  const b = makeBrowser({
+    parallel: true,
+    completionStatus: (p) => p.id <= readyLimit,
+    nowRef,
+    onBootStage: (stage, ready, total) => stages.push([stage, ready, total]),
+    onFrame(H) { if (H.windows(4, 0, '') === 1) H.present(frameOf(makeInst(0)), 1, 1, 1, 1); },
+  });
+  assert.deepEqual(stages, [['graphics', -1, 0], ['firstFrame', -1, 0]], 'H.run reports graphics then firstFrame');
+
+  const round0 = makeInst(0);
+  round0.set([6, 6, 6, 6], 36);
+  const grad16 = makeInst(16);
+  grad16[21] = 0; grad16[22] = 1;
+  b.H.present(frameOf(round0, makeInst(1), grad16), 3, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  assert.equal(stages.length, 3);
+  assert.equal(stages[2][0], 'shaders');
+  assert.equal(stages[2][1], 0, 'KHR reports 0 ready initially');
+  const total = stages[2][2];
+  assert.ok(total >= 3, `KHR reports real pending count (${total})`);
+
+  // One shader completes
+  const sortedProgs = [...b.gl.createdProgs].sort((a, z) => a - z);
+  readyLimit = sortedProgs[sortedProgs.length - 2];
+  nowRef.now = 116;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), true);
+  assert.equal(stages.at(-1)[0], 'shaders');
+  assert.ok(stages.at(-1)[1] > 0 && stages.at(-1)[1] < total, 'KHR reports intermediate readyCount/total');
+
+  // All shaders complete -> reports full N/N then draw, and stops after first present
+  readyLimit = Infinity;
+  nowRef.now = 132;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), false);
+  assert.deepEqual(stages.slice(-2), [['shaders', total, total], ['draw', -1, 0]]);
+
+  // Subsequent frames & popup windows must NEVER emit boot stages
+  const countAfterReady = stages.length;
+  b.H.present(frameOf(makeInst(5, 0, -1)), 1, 1, 1, 1);
+  await flushMicrotasks();
+  const wid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  assert.equal(wid, 1);
+  b.H.requestFrame();
+  while (b.popups[0].rafs.length) b.popups[0].rafs.shift()(16);
+  assert.equal(stages.length, countAfterReady, 'no boot stages after first present or from popup windows');
+  b.H.windows(3, wid, '');
+
+  // 2. fenceSync fallback (no KHR_parallel_shader_compile): reports shaders with ready=-1 (no fake N/M)
+  let signaled = false;
+  const fenceStages = [];
+  const bf = makeBrowser({ parallel: false, fenceSync: true, syncStatus: () => signaled, nowRef });
+  bf.H.setBootStage((stage, ready, total) => fenceStages.push([stage, ready, total]));
+  bf.H.present(frameOf(round0, grad16), 2, 1, 1, 1);
+  assert.equal(bf.H.isShaderWaiting(), true);
+  assert.equal(fenceStages.length, 1);
+  assert.equal(fenceStages[0][0], 'shaders');
+  assert.equal(fenceStages[0][1], -1, 'fenceSync reports -1 (indeterminate count, no fake N/M)');
+  assert.ok(fenceStages[0][2] >= 2);
+  signaled = true;
+  nowRef.now = 200;
+  assert.equal(bf.runNextRaf(), true);
+  assert.deepEqual(fenceStages.at(-1), ['draw', -1, 0]);
 });
