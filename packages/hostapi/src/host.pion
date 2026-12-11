@@ -1779,7 +1779,7 @@ pub fn set_ime(active : Bool, x : Double, y : Double, w : Double, h : Double, te
 // moved to 00_init_order.pion: text_menu_select_all
 
 ///|
-/// What a field has to undo and to do again (edit_can's `can`, beside the four above).
+/// What a field has to undo and to do again (edit_can's `can`; ui field_can's, on_field_menu's; field_edit takes it).
 // moved to 00_init_order.pion: text_menu_undo
 
 ///|
