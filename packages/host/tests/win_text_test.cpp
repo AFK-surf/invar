@@ -45,7 +45,14 @@ moonbit_string_t moonbit_make_string_raw(int32_t len) {
   return (moonbit_string_t)(p + 2);
 }
 int mb_atlas_size = 4096;
-void mb_atlas_upload(int, int, int, int, const void *) {}
+// (what was uploaded last, as win_render.cpp's queue would take it: RGBA)
+static int up_n, up_x, up_y, up_w, up_h;
+static uint8_t up_px[4 * 64];
+void mb_atlas_upload(int x, int y, int w, int h, const void *px) {
+  up_n++;
+  up_x = x, up_y = y, up_w = w, up_h = h;
+  if ((size_t)w * h * 4 <= sizeof up_px) memcpy(up_px, px, (size_t)w * h * 4);
+}
 int mb_atlas_fits(int x, int y, int w, int h) { return w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= 4096 && y + h <= 4096; }
 int mb_render_snapshot(const wchar_t *) { return 0; }
 void mb_host_request_frame(void) {}
@@ -2444,6 +2451,27 @@ static void test_win_text_tuning(void) {
   printf("win_text: text tuning ok (on: drawn=%d, 14.9/15.1 px/em ink step=%.3f)\n", drawn, step);
 }
 
+// A halo's cover (A8) put in the RGBA atlas as a glyph's mask is (its cover in all four); none where it lies outside
+// the atlas or its bytes are short.
+static void test_atlas_put_a8(void) {
+  uint32_t *mem = (uint32_t *)calloc(1, 8 + 24 + 1);
+  mem[0] = 24;
+  uint8_t *px = (uint8_t *)(mem + 2);
+  for (int i = 0; i < 24; i++) px[i] = (uint8_t)(10 + i);
+  up_n = 0;
+  CHECK(mb_host_atlas_put(5, 7, 6, 4, px) == 1);
+  CHECK(up_n == 1 && up_x == 5 && up_y == 7 && up_w == 6 && up_h == 4);
+  int same = 1;
+  for (int i = 0; i < 24; i++)
+    for (int c = 0; c < 4; c++) same &= up_px[i * 4 + c] == px[i];
+  CHECK(same);
+  up_n = 0;
+  CHECK(mb_host_atlas_put(4093, 0, 6, 4, px) == 0);
+  CHECK(mb_host_atlas_put(0, 0, 6, 5, px) == 0);
+  CHECK(up_n == 0);
+  free(mem);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -2464,6 +2492,7 @@ int main(void) {
   test_text_oom_paths();
   test_100pct_unhinted_grayscale_and_baseline_alignment();
   test_win_text_tuning();
+  test_atlas_put_a8();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;

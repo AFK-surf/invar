@@ -738,7 +738,8 @@ pub fn View::shadow(self : View, into cast : Live[(Double, Double, Int64)], loc~
 /// offset, but brought up so that where it is densest it covers wholly (thin strokes blurred come to a fifth of a cover
 /// or less): a name over a busy ground read clearly on it without a box round it. Paint's: drawn with its words, as
 /// opaque, cut and big as they are; blurred once for the words, size and pixels they are drawn at, not each frame
-/// (ui's halo.pion). Drawn where the host gives its glyphs' pictures back (Windows); elsewhere none, its words as ever.
+/// (ui's halo.pion). Drawn on every host that gives its glyphs' pictures back and takes a cover into its atlas (all six);
+/// where one does not, none, its words as ever.
 /// A property of its own, not WordsLook's, as View::words_breaks is.
 
 pub fn View::words_halo(self : View, into halo : Live[(Double, Int64)], loc~ : String = "") -> View {

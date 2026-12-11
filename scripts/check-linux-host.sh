@@ -546,7 +546,7 @@ PID_APP_CALLS=$!
 
 (
   set -euo pipefail
-  echo "==> Linux text (linux_text.c) faces 1..31, per-face ligatures, atlas lost, async local font info"
+  echo "==> Linux text (linux_text.c) faces 1..31, per-face ligatures, atlas lost, halo cover put and glyph picture, async local font info"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags pangocairo pangoft2 fontconfig) \
