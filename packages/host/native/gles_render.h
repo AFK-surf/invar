@@ -3869,13 +3869,18 @@ static void unbind_post_extra(void) {
 // to it (the scissor, `cut`: x, y from the foot, w, h; while `cut_on`), the frame's ground over it first (the instance
 // after the frame's, gl_present's), then every instance. Without the surface the offscreen framebuffer is the canvas.
 static GLuint canvas_fb, canvas_tex;
-static int canvas_w, canvas_h, offscreen;
+static GLuint canvas_fb2, canvas_tex2;
+static int canvas_w, canvas_h, canvas2_w, canvas2_h, offscreen;
 // what the canvas (or the offscreen framebuffer) holds is the last frame given
 static int canvas_ok;
 // the parts of the next frame that differ (points: x, y, w, h), all of it (`dirty_whole`), and whether any was said
 #define MB_PARTS 8
 static double dirty[MB_PARTS][4];
 static int dirty_n, dirty_whole, dirty_told;
+// optional pixel-aligned scroll shift of the kept canvas inside clip (points) by (dx_px, dy_px) top-left physical px
+static int shift_has;
+static double shift_cx, shift_cy, shift_cw, shift_ch;
+static int32_t shift_dx_px, shift_dy_px;
 // a picture the frame drawn last had none of yet (drawn without it): the next drawn whole
 static int pictures_missing, encode_missing;
 static int cut_on;
@@ -3901,11 +3906,31 @@ static void gl_dirty_add(double x, double y, double w, double h) {
   }
 }
 
+static void gl_shift_set(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  if (dx_px == 0 && dy_px == 0) return;
+  dirty_told = 1;
+  if (shift_has) {
+    dirty_whole = 1;
+    shift_has = 0;
+    return;
+  }
+  shift_has = 1;
+  shift_cx = cx;
+  shift_cy = cy;
+  shift_cw = cw;
+  shift_ch = ch;
+  shift_dx_px = dx_px;
+  shift_dy_px = dy_px;
+}
+
 static volatile float g_light_angle = 0.0f;
 static void gl_set_glass_light_angle(double rad) { g_light_angle = (float)rad; }
 
 #ifndef MB_HOST_THREADS
 void mb_host_render_dirty(double x, double y, double w, double h) { gl_dirty_add(x, y, w, h); }
+void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  gl_shift_set(cx, cy, cw, ch, dx_px, dy_px);
+}
 void mb_host_glass_light_angle(double rad) { gl_set_glass_light_angle(rad); }
 // (each frame drawn as it is made, on the app's thread: none dropped. A host whose app runs on another thread counts
 // those a newer one took the place of: android_host.c)
@@ -4026,8 +4051,11 @@ static int ensure_blur_py(int w, int h) {
 // The canvas gone with the context it was made in (a new one: gl_setup), nothing of it given back.
 static void canvas_lost(void) {
   canvas_fb = canvas_tex = 0;
+  canvas_fb2 = canvas_tex2 = 0;
   canvas_w = canvas_h = 0;
+  canvas2_w = canvas2_h = 0;
   canvas_ok = 0;
+  shift_has = 0;
   blur_layers_lost();
   gl_layers_lost();
   offscreen_lost();
@@ -4041,7 +4069,13 @@ static void ensure_canvas(void) {
     glDeleteFramebuffers(1, &canvas_fb);
     glDeleteTextures(1, &canvas_tex);
   }
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+  }
   canvas_fb = canvas_tex = 0;
+  canvas_fb2 = canvas_tex2 = 0;
+  canvas2_w = canvas2_h = 0;
   canvas_ok = 0;
   canvas_w = fb_w;
   canvas_h = fb_h;
@@ -4049,6 +4083,7 @@ static void ensure_canvas(void) {
   glGenTextures(1, &canvas_tex);
   glBindTexture(GL_TEXTURE_2D, canvas_tex);
   glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glBindTexture(GL_TEXTURE_2D, 0);
   glGenFramebuffers(1, &canvas_fb);
   gl_bind_fb(GL_FRAMEBUFFER, canvas_fb);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvas_tex, 0);
@@ -4058,6 +4093,84 @@ static void ensure_canvas(void) {
     canvas_fb = canvas_tex = 0;
     gl_drain_errors();
   }
+}
+
+// Second ping-pong canvas, lazily allocated only on the first ScrollShift frame.
+static void ensure_canvas2(void) {
+  if (canvas_fb2 && canvas2_w == fb_w && canvas2_h == fb_h) return;
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+  }
+  canvas_fb2 = canvas_tex2 = 0;
+  canvas2_w = fb_w;
+  canvas2_h = fb_h;
+  if (fb_w <= 0 || fb_h <= 0) return;
+  glGenTextures(1, &canvas_tex2);
+  glBindTexture(GL_TEXTURE_2D, canvas_tex2);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glGenFramebuffers(1, &canvas_fb2);
+  gl_bind_fb(GL_FRAMEBUFFER, canvas_fb2);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvas_tex2, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+    canvas_fb2 = canvas_tex2 = 0;
+    canvas2_w = canvas2_h = 0;
+    gl_drain_errors();
+  }
+}
+
+// Ping-pong scroll-blit: copy unchanged outer margins (up to 4 non-overlapping strips) plus the shifted interior of
+// `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST). Returns 1 on success, 0 to fall back
+// to a whole-frame redraw.
+static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
+  if (!(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0) || fb_w <= 0 || fb_h <= 0) return 0;
+  // Stretched viewport (cur_w/cur_h * cur_scale != fb_w/fb_h) does not preserve 1:1 physical pixel translation.
+  if (fabs(cur_w * cur_scale - (double)fb_w) >= 0.5 || fabs(cur_h * cur_scale - (double)fb_h) >= 0.5) return 0;
+  int bx0 = (int)ceil(shift_cx * cur_scale - 1.0e-6);
+  int by0 = (int)ceil(shift_cy * cur_scale - 1.0e-6);
+  int bx1 = (int)floor((shift_cx + shift_cw) * cur_scale + 1.0e-6);
+  int by1 = (int)floor((shift_cy + shift_ch) * cur_scale + 1.0e-6);
+  if (bx0 < 0) bx0 = 0;
+  if (by0 < 0) by0 = 0;
+  if (bx1 > fb_w) bx1 = fb_w;
+  if (by1 > fb_h) by1 = fb_h;
+  int bw = bx1 - bx0;
+  int bh = by1 - by0;
+  int adx = shift_dx_px < 0 ? -shift_dx_px : shift_dx_px;
+  int ady = shift_dy_px < 0 ? -shift_dy_px : shift_dy_px;
+  if (bw <= 0 || bh <= 0 || (adx == 0 && ady == 0) || adx >= bw || ady >= bh) return 0;
+  int by0_gl = fb_h - by1;
+  int by1_gl = fb_h - by0;
+  int dx_gl = shift_dx_px;
+  int dy_gl = -shift_dy_px;
+  glDisable(GL_SCISSOR_TEST);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
+#ifdef GL_ES_VERSION_3_0
+  {
+    const GLenum att = GL_COLOR_ATTACHMENT0;
+    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  }
+#endif
+  // Up to 4 non-overlapping outer strips around the clip box
+  if (by0_gl > 0) glBlitFramebuffer(0, 0, fb_w, by0_gl, 0, 0, fb_w, by0_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (by1_gl < fb_h) glBlitFramebuffer(0, by1_gl, fb_w, fb_h, 0, by1_gl, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (bx0 > 0) glBlitFramebuffer(0, by0_gl, bx0, by1_gl, 0, by0_gl, bx0, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (bx1 < fb_w) glBlitFramebuffer(bx1, by0_gl, fb_w, by1_gl, bx1, by0_gl, fb_w, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  // Shifted interior inside the clip box
+  int dx0 = bx0 + dx_gl > bx0 ? bx0 + dx_gl : bx0;
+  int dx1 = bx1 + dx_gl < bx1 ? bx1 + dx_gl : bx1;
+  int dy0 = by0_gl + dy_gl > by0_gl ? by0_gl + dy_gl : by0_gl;
+  int dy1 = by1_gl + dy_gl < by1_gl ? by1_gl + dy_gl : by1_gl;
+  if (dx1 > dx0 && dy1 > dy0) {
+    glBlitFramebuffer(dx0 - dx_gl, dy0 - dy_gl, dx1 - dx_gl, dy1 - dy_gl, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT,
+                      GL_NEAREST);
+  }
+  gl_bind_fb(GL_FRAMEBUFFER, dst_fb);
+  return 1;
 }
 
 // What a capture of glass is of, worked out before any of the GPU's work: its rectangle in the surface's pixels from its
@@ -9062,7 +9175,7 @@ static int gs_stage_of(GLuint fb) {
     if (bl_py[j].fb && fb == bl_py[j].fb) return MB_GS_LAYER;
   for (int j = 0; j < gl_layers_n; j++)
     if (gl_layers[j].fb && fb == gl_layers[j].fb) return MB_GS_LAYER;
-  if (fb == target_fb || (canvas_fb && fb == canvas_fb)) return MB_GS_MAIN;
+  if (fb == target_fb || (canvas_fb && fb == canvas_fb) || (canvas_fb2 && fb == canvas_fb2)) return MB_GS_MAIN;
   return MB_GS_OTHER;
 }
 
@@ -9358,8 +9471,21 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
                      (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
   donor_plan_ready = 1;
-  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of)
-  int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in() || (!offscreen && gl_parts_whole);
+  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of;
+  // ScrollShift frames bypass gl_parts_whole so Android tilers warm canvas_fb on frame 1 and ping-pong blit thereafter)
+  int shift_stretched = !(cur_w > 0.0) || !(cur_h > 0.0) ||
+                        fabs(cur_w * cur_scale - (double)fb_w) >= 0.5 ||
+                        fabs(cur_h * cur_scale - (double)fb_h) >= 0.5;
+  int parts_whole_now = gl_parts_whole && !shift_has;
+  int shift_warm = shift_has && !offscreen && !canvas_ok && (cur_scale > 0.0) && !shift_stretched;
+  if (shift_has && !shift_warm &&
+      (!canvas_ok || (!offscreen && (!canvas_fb || canvas_w != fb_w || canvas_h != fb_h)) || !(cur_scale > 0.0) ||
+       shift_stretched)) {
+    shift_has = 0;
+    dirty_whole = 1;
+  }
+  int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in() || (!offscreen && parts_whole_now);
+  if (whole) shift_has = 0;
   if (!whole && gl_adaptive_settling()) {
     for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
       if (ad_slots[i].active && ad_slots[i].settle_left > 0.0)
@@ -9388,7 +9514,10 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   if (!offscreen && !whole && dirty_told && !dirty_whole && dirty_n > 0 && cur_w > 0.0 && cur_h > 0.0) {
     if (gl_dirty_union_area(dirty, dirty_n, cur_w, cur_h) >= 0.65 * cur_w * cur_h) dirty_whole = 1;
   }
-  if (dirty_whole) whole = 1;
+  if (dirty_whole) {
+    whole = 1;
+    shift_has = 0;
+  }
   gl_present_drawn(count, r, g, b);
   gs_frame_end();
   damage_pins.mask = 0;
@@ -9436,6 +9565,7 @@ static int gl_adaptive_step(void) {
   }
   dirty_told = 1;
   dirty_whole = dirty_n = 0;
+  shift_has = 0;
   gl_present_kept(kept_count, kept_r, kept_g, kept_b);
   return 1;
 }
@@ -9445,11 +9575,31 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   kept_r = r;
   kept_g = g;
   kept_b = b;
-  if (views_drawn_in()) dirty_told = 0;
+  int do_shift = shift_has;
+  shift_has = 0;
+  if (views_drawn_in()) {
+    dirty_told = 0;
+    do_shift = 0;
+  }
   if (offscreen) {
-    draw_parts(target_fb, canvas_ok);
+    if (do_shift && canvas_ok && dirty_told && !dirty_whole && !pictures_missing) {
+      ensure_canvas2();
+      if (canvas_fb2 && canvas_shift_blit(target_fb, canvas_fb2)) {
+        draw_parts(canvas_fb2, 1);
+        glDisable(GL_SCISSOR_TEST);
+        gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb2);
+        gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
+        glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+      } else {
+        dirty_whole = 1;
+        draw_parts(target_fb, 0);
+      }
+    } else {
+      draw_parts(target_fb, canvas_ok);
+    }
     canvas_ok = 1;
-  } else if (!dirty_told || dirty_whole || pictures_missing || gl_parts_whole) {
+  } else if (!dirty_told || dirty_whole || pictures_missing || (gl_parts_whole && !do_shift)) {
     dirty_told = dirty_whole = dirty_n = 0;
     canvas_ok = 0;
     draw_into(target_fb, 0);
@@ -9459,6 +9609,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
     if (!canvas_fb) {
       dirty_told = dirty_whole = dirty_n = 0;
       draw_into(target_fb, 0);
+    } else if (do_shift && canvas_ok) {
+      ensure_canvas2();
+      if (canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2)) {
+        draw_parts(canvas_fb2, 1);
+        GLuint tmp_fb = canvas_fb, tmp_tex = canvas_tex;
+        canvas_fb = canvas_fb2;
+        canvas_tex = canvas_tex2;
+        canvas_fb2 = tmp_fb;
+        canvas_tex2 = tmp_tex;
+        canvas_ok = 1;
+        canvas_shown();
+      } else {
+        dirty_whole = 1;
+        draw_parts(canvas_fb, 0);
+        canvas_ok = 1;
+        canvas_shown();
+      }
     } else {
       draw_parts(canvas_fb, canvas_ok);
       canvas_ok = 1;
@@ -9526,7 +9693,14 @@ static void gl_finish_oom_trim(void) {
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+    canvas_fb2 = canvas_tex2 = 0;
+    canvas2_w = canvas2_h = 0;
+  }
   canvas_ok = 0;
+  shift_has = 0;
 }
 
 // Drains GLES error queue on allocation/FBO failure paths only (never called on healthy per-frame draws, keeping
@@ -9563,6 +9737,13 @@ void mb_render_trim(void) {
     read_fb = read_tex = 0;
     read_w = read_h = 0;
   }
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+    canvas_fb2 = canvas_tex2 = 0;
+    canvas2_w = canvas2_h = 0;
+  }
+  shift_has = 0;
   if (!offscreen) {
     if (canvas_fb) {
       glDeleteFramebuffers(1, &canvas_fb);
@@ -9762,7 +9943,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // Validate external/default targets once pre-pass (before any draws) instead of per-blur mid-pass in blur_into;
   // canvas_fb and offscreen FBOs are already verified complete at creation time, the surface's own (0) once a surface
   // at its size (fb0_ok_w).
-  if (fb == 0 ? (fb0_ok_w != fb_w || fb0_ok_h != fb_h) : (fb != canvas_fb && !(offscreen && fb == was))) {
+  if (fb == 0 ? (fb0_ok_w != fb_w || fb0_ok_h != fb_h)
+              : (fb != canvas_fb && fb != canvas_fb2 && !(offscreen && fb == was))) {
     gl_bind_fb(GL_FRAMEBUFFER, fb);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       encode_missing = 1;

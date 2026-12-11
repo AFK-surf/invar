@@ -1614,6 +1614,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     clock_frame_wanted: false,
     last_shape_style: 0,
     back_enabled_calls: 0,
+    scroll_shifts_log: [],
     wake_count: 0,
     seen_wake_seq: hostapi::wake_count(),
     opened_urls: [],

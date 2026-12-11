@@ -5066,6 +5066,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (w < 0 || h < 0) dirtyWhole = true;
     else if (w > 0 && h > 0) dirty.push([x, y, w, h]);
   };
+  H.renderScrollShift = (cx, cy, cw, ch, dxPx, dyPx) => {
+    // WebGL2 does not implement scroll-blit yet: fail-open to a whole-frame redraw on any non-zero shift.
+    if ((dxPx | 0) !== 0 || (dyPx | 0) !== 0) {
+      dirtyTold = true;
+      dirtyWhole = true;
+    }
+  };
   // the parts of the frame the next one draws, from what was said of them (taken: a frame nothing was said for is
   // drawn whole), each as `cut` is; null: all of it. `kept`: cv holds the frame before
   function takeParts(kept) {

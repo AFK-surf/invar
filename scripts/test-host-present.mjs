@@ -450,7 +450,7 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
   }
 });
 
-test('partial redraw clears the scissored dirty rect with gl.clear rather than drawing with a stale program', () => {
+test('partial redraw clears the scissored dirty rect with gl.clear rather than drawing with a stale program', async () => {
   const W = 400, Hh = 300;
   const f = { buf: new Float64Array(2 * INST), n: 2 };
   const bg = inst(0, 0, W, Hh, 0);
@@ -491,4 +491,31 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   const lastEnableScissor = gl.ops.findLastIndex((o) => o[0] === 'enable' && o[1] === gl.gl.SCISSOR_TEST);
   const lastDisableScissor = gl.ops.findLastIndex((o) => o[0] === 'disable' && o[1] === gl.gl.SCISSOR_TEST);
   assert.ok(lastDisableScissor > lastEnableScissor && lastDisableScissor < emptyBlitIdx, 'empty partial redraw disables SCISSOR_TEST before blitting');
+
+  // Non-zero renderScrollShift must fail-open to a whole-frame redraw (no scissor partial draw, no cv blit)
+  gl.reset();
+  gl.recording(true);
+  H.renderScrollShift(0, 0, W, Hh, 0, -32);
+  H.renderDirty(0, Hh - 32, W, 32);
+  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  const shiftScissorIdx = gl.ops.findIndex((o) => o[0] === 'scissor');
+  assert.strictEqual(shiftScissorIdx, -1, 'non-zero renderScrollShift must fall back to whole-frame redraw on WebGL2');
+
+  // Bridge fail-open: when a host lacks renderScrollShift but has renderDirty, mb_web_scroll_shift must call renderDirty(0,0,-1,-1)
+  const { attachHostBridge } = await import('../web/pion_host_bridge.mjs');
+  const bridgeDirty = [];
+  const prevMbHost = globalThis.__mbhost;
+  globalThis.__mbhost = {
+    renderDirty(x, y, w, h) { bridgeDirty.push([x, y, w, h]); },
+  };
+  try {
+    const rt = { imports: { pion_rt: {} } };
+    attachHostBridge(rt);
+    rt.imports.pion_rt.mb_web_scroll_shift(0, 0, W, Hh, 0, 0);
+    assert.strictEqual(bridgeDirty.length, 0, 'zero scroll shift on legacy bridge host does not call renderDirty');
+    rt.imports.pion_rt.mb_web_scroll_shift(0, 0, W, Hh, 0, -32);
+    assert.deepStrictEqual(bridgeDirty, [[0, 0, -1, -1]], 'non-zero scroll shift on legacy bridge host fails open to whole-frame renderDirty');
+  } finally {
+    globalThis.__mbhost = prevMbHost;
+  }
 });

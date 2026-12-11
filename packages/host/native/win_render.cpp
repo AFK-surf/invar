@@ -6498,6 +6498,18 @@ extern "C" void mb_host_glass_light_angle(double rad) {
   g_light_angle = (float)rad;
 }
 
+extern "C" void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  (void)cx;
+  (void)cy;
+  (void)cw;
+  (void)ch;
+  // D3D11 does not implement scroll-blit yet: fail-open to a whole-frame redraw on any non-zero shift.
+  if (dx_px != 0 || dy_px != 0) {
+    dirty_told = 1;
+    dirty_whole = 1;
+  }
+}
+
 extern "C" void mb_host_render_dirty(double x, double y, double w, double h) {
   dirty_told = 1;
   if (w < 0 || h < 0) {
