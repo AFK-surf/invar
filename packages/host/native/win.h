@@ -152,6 +152,22 @@ void mb_render_set_video_support(int on);
 // the wait for the compositor (as many of its beats as mb_frame_beats says) once a round of the windows' frames is
 // presented, not after each window's: two windows drawing on did not halve their rate
 void mb_render_pace(void);
+// Whether window `wid` has as many frames in flight as it may (win_flight.h): its next frame not built yet, the loop
+// coming back a beat on (win_app.c draw_frame).
+int mb_render_flight_full(int wid);
+// Frames presented, Presents refused, fences let go of at their limit since last asked; frames in flight now.
+void mb_render_flight_counts(int *presented, int *refused, int *released, int *in_flight);
+void mb_render_flight_counts_win(int wid, int *presented, int *refused, int *in_flight, int *reads, double *read_min,
+                                 double *read_max, int *held_ad);
+// How long till the earliest fence in flight is past its limit (ms; -1 none), and every window's fences asked.
+double mb_render_flight_limit_in_ms(void);
+void mb_render_flight_ask_all(void);
+// what closed windows drew with, kept till each one's own fence maps, let go of then (never waiting, no limit)
+void mb_render_reap(void);
+// whether any closed window's are kept still (the loop comes back a beat on to let them go)
+int mb_render_graves_kept(void);
+// how soon they are asked again (ms; -1 none kept): each beat for the first second, then longer, a second at most
+double mb_render_graves_ask_in_ms(double beat_ms);
 // A present or the compositor's beat that held the window's thread this long (ms) or longer is said on the log, with
 // its parts (win_render.cpp mb_render_present_opts, win_app.c frames_paced_with): one that took seconds shows where.
 #define MB_WIN_SLOW_SAY_MS 500.0
