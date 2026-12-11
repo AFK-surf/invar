@@ -737,8 +737,20 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
-      - name: Restore bootstrapped Windows pionc toolchain
+      - name: Restore bootstrapped Windows pionc toolchain and runtime
         id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .pion/out/pionc_win_s3.exe
+            .pion/out/qbe.exe
+            .pion/runtime
+          key: invar-pion-windows-x64-rt-v1-${{ env.PION_SHA }}
+
+      # Read-only fallback to the entry saved before the runtime joined the toolchain cache (same pin, old paths).
+      - name: Restore bootstrapped Windows pionc toolchain (pre-runtime key)
+        id: pion-cache-old
+        if: steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -747,7 +759,7 @@ jobs:
           key: invar-pion-windows-x64-${{ env.PION_SHA }}
 
       - name: Checkout pinned AFK-surf/pion (bootstrap only)
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: AFK-surf/pion
@@ -755,8 +767,8 @@ jobs:
           path: .pion
           persist-credentials: false
 
-      - name: Checkout pinned AFK-surf/pion runtime headers (cached toolchain)
-        if: steps.pion-cache.outputs.cache-hit == 'true'
+      - name: Checkout pinned AFK-surf/pion runtime headers (pre-runtime cached toolchain)
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: AFK-surf/pion
@@ -766,8 +778,18 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: Place pinned runtime beside the cached toolchain
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -eu
+          rm -rf .pion/runtime
+          cp -R .pion-rt/runtime .pion/runtime
+          test -f .pion/runtime/pion_rt.c
+          test ! -e .pion/runtime/.git
+
       - name: Setup MSYS2 for pion bootstrap
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -780,7 +802,7 @@ jobs:
             diffutils
 
       - name: Bootstrap pinned pionc_win_s3.exe (Windows amd64_win)
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -eu
@@ -801,14 +823,15 @@ jobs:
           gcc "$TMP_DIR/s3.o" "$OUT_DIR/libpionrt_cli.a" -lm -lws2_32 -Wl,--stack,16777216 -o "$OUT_DIR/pionc_win_s3.exe"
           "$OUT_DIR/pionc_win_s3.exe" --version
 
-      - name: Save bootstrapped Windows pionc toolchain
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+      - name: Save bootstrapped Windows pionc toolchain and runtime
+        if: github.ref == 'refs/heads/main' && steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             .pion/out/pionc_win_s3.exe
             .pion/out/qbe.exe
-          key: invar-pion-windows-x64-${{ env.PION_SHA }}
+            .pion/runtime
+          key: ${{ steps.pion-cache.outputs.cache-primary-key }}
 
       - name: Setup MSVC Developer Environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
@@ -831,10 +854,7 @@ jobs:
           set "PIONC=%CD%\.pion\out\pionc_win_s3.exe"
           set "PION_QBE=%CD%\.pion\out\qbe.exe"
           set "PION_RT_LIB="
-          if not exist "%CD%\.pion\runtime\pion_rt.c" (
-            xcopy /E /I /Y "%CD%\.pion-rt\runtime" "%CD%\.pion\runtime" >nul
-            if errorlevel 1 exit /b 1
-          )
+          if not exist "%CD%\.pion\runtime\pion_rt.c" (echo missing .pion\runtime\pion_rt.c & exit /b 1)
           set "CPATH=%CD%\.pion\runtime"
           set "PION_CACHE_DIR=%RUNNER_TEMP%\pion-cas"
           mkdir build_win_embed 2>nul
