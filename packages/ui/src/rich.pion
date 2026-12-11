@@ -778,6 +778,24 @@ struct RichKept {
 // moved to 00_init_order.pion: rich_lays_most
 
 ///|
+/// Per-run link-dependent layout flags (bit 0: joins the previous run in one capsule `same_pill`; bit 1: held to a
+/// lone `@` run of the same link `run_held`; bit 2: zero-length drawing trailing the previous run `run_trails`).
+fn Rich::run_link_layout_bits(self : Rich, k : Int) -> Int {
+  let run = self.runs[k]
+  let mut bits = 0
+  if k > 0 && self.same_pill(self.runs[k - 1], run) {
+    bits = bits | 1
+  }
+  if k > 0 && run.link != "" && self.runs[k - 1].link == run.link && self.runs[k - 1].text == "@" {
+    bits = bits | 2
+  }
+  if run.drawing is Some(_) && utf16::len(run.text) == 0 && (run.link == "" || (k > 0 && self.runs[k - 1].link == run.link)) {
+    bits = bits | 4
+  }
+  bits
+}
+
+///|
 fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
   if physical_equal(a, b) {
     return true
@@ -791,7 +809,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
   }
   for i, x in a.runs {
     let y = b.runs[i]
-    if (a.run_bg(x) != 0L) != (b.run_bg(y) != 0L) {
+    if (a.run_bg(x) != 0L) != (b.run_bg(y) != 0L) || a.run_link_layout_bits(i) != b.run_link_layout_bits(i) {
       return false
     }
     if !physical_equal(x, y) && (x.text != y.text || x.weight != y.weight ||
@@ -834,7 +852,7 @@ fn rich_key(r : Rich) -> Int64 {
     }
     Option::None => h = mix(h, 0L)
   }
-  for run in r.runs {
+  for i, run in r.runs {
     h = mix(h, stable_hash(run.text))
     h = mix(h, run.weight.to_int64())
     h = mix(h, run.scale.reinterpret_as_int64())
@@ -844,6 +862,7 @@ fn rich_key(r : Rich) -> Int64 {
     h = mix(h, if run.mono { 1L } else { 0L })
     h = mix(h, if run.serif { 1L } else { 0L })
     h = mix(h, if r.run_bg(run) != 0L { 1L } else { 0L })
+    h = mix(h, r.run_link_layout_bits(i).to_int64())
     h = mix(h, match run.face {
       Some(f) => f.to_int64() + 1L
       Option::None => 0L
