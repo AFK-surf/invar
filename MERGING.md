@@ -9,8 +9,9 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
      a push, that push's run reads it; put on while the head's CI run is going or after it ended, the `macOS on Ready`
      workflow re-runs the run's `macos-gate`, and with it `macos-arm64`, in that same run once it has ended (nothing
      else runs again). Until then `ci-wait.sh` can say all passed with `macos-arm64` skipped: it must pass on the head
-     being cleared, and a head where it was skipped is not cleared. A pull request from a fork cannot label itself: the
-     maintainer adds the label, and the workflow, run from `main`, re-runs it all the same.
+     being cleared, and a head where it was skipped is not cleared. A pull request from a fork gets a read-only token: labelled
+     while its run goes, the run's end re-runs macOS all the same; labelled after, the maintainer re-runs `macos-gate`
+     on the run's page.
   2. Wait for the maintainer's comment that starts `Maintainer: ok to merge` and names the head commit, and for the status `maintainer-ok` the maintainer sets on that head: `main` requires that status, and without it the pull request does not merge. A different head is not cleared: a head that changes is cleared anew.
   3. Merge only when the merge before it has finished its three `main` runs. Read the pull request's comments once more before you do.
   4. Its checks must have run on a head that contains the `main` it merges into: a branch that has fallen behind is rebased and run once more first. (Where `main` moved only in files the change neither touches nor builds on, the maintainer may clear it as it is and says so.)
