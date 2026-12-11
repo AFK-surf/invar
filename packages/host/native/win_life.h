@@ -531,6 +531,7 @@ static int win_state_bits_slot(const WinSlot *s) {
   if (s->is_embedded_texture) {
     return mb_win_state_bits_for(1, s->ext_visible != 0, 0, s->ext_focused != 0, win_render_suspended());
   }
+  if (!looked_at_run() && !s->is_embedded_child && s->occluded) return 0;
   return win_state_bits(s->h);
 }
 static void tray_tip_sync(void);
@@ -540,7 +541,10 @@ static int first_put_away_told = -1;
 static void tell_state(void) {
   int susp = win_render_suspended();
   for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].h) mb_views_window_visible(k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
+    if (win_slots[k].h)
+      mb_views_window_visible(
+          k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) &&
+                 (looked_at_run() || win_slots[k].is_embedded_child || !win_slots[k].occluded));
   // (a window shown or hidden, opened or closed: the icon's hover tip held off while one is its menu)
   tray_tip_sync();
   if (!state_cb || !hwnd) return;
@@ -644,9 +648,10 @@ static void win_on_suspend_edge(int edge) {
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slots[k].h) continue;
-      if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h))
+      if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) && !win_slots[k].occluded)
         mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
     }
+    win_occlusion_schedule_check();
     tell_state();
   }
 }
@@ -681,6 +686,7 @@ static void life_suspend_start(void) {
 }
 
 static void life_suspend_stop(void) {
+  win_unhook_occ_event_hooks();
   if (power_display_notify) {
     UnregisterPowerSettingNotification(power_display_notify);
     power_display_notify = NULL;
@@ -809,7 +815,9 @@ static void bring_back(void) {
   }
   first_hidden_bare = 0;
   // (the first's frame, whichever window is in place as it is brought back: a window beside it may ask it)
+  win_slots[0].occluded = 0;
   win_slots[0].want_frame = 1;
+  win_occlusion_schedule_check();
   tell_state();
 }
 
