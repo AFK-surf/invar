@@ -238,15 +238,22 @@ pub struct WorstFrame {
 
 ///|
 /// More of the worst frame (WorstFrame's, apart so its literals stand): the thread's CPU time in it (-1 where the
-/// host does not say; far less than its total: the thread held, waiting, not working), the part of it that took the
-/// longest as the journal was told it (@hostapi.work_part, work_took: a name from the code, never from what the app
-/// shows: frame_note_name; "" none) and its ms, and the glyphs painted ("paint glyphs", 0 none).
+/// host does not say; far less than its total: the thread held, waiting, not working), the name the frame's notes
+/// summed most under as the journal was told them (@hostapi.work_part, work_took: notes of one name add up, so a part
+/// told many times is its total, not its longest piece; a name from the code, never from what the app shows:
+/// frame_note_name; "" none) and its ms, the glyphs painted ("paint glyphs", 0 none), and what the thread's counts
+/// (@hostapi.thread_rusage) rose by over the same time, -1 each where the host does not say them: the times it gave the
+/// CPU up to wait (a lock, a call into the system, the GPU), the times it was taken off for another to run, and the
+/// page faults it waited on storage for (code or data paged in).
 #derive(Eq)
 pub struct WorstFrameWhy {
   pub cpu_ms : Double
   pub note : String
   pub note_ms : Double
   pub glyph_ms : Double
+  pub vol_switches : Int
+  pub invol_switches : Int
+  pub major_faults : Int
 }
 
 ///|
@@ -272,7 +279,7 @@ fn frame_note_name(what : String) -> String {
   }
   match what {
     "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
-    "present/host" | "present/shots" | "present/trim_images" => what
+    "present/host" | "present/shots" | "present/trim_images" | "msgs effects" => what
     _ =>
     if what.starts_with("part ") {
       "part"
@@ -287,7 +294,8 @@ fn frame_note_name(what : String) -> String {
 }
 
 ///|
-/// The longest part of a frame's notes (its name as frame_note_name says it, its ms; "" and 0 none) and its glyphs'.
+/// The part of a frame's notes that summed most (notes of one name are added up as they come: its name as
+/// frame_note_name says it, its ms; "" and 0 none) and its glyphs'.
 fn frame_notes_why(notes : Array[(String, Double)]) -> (String, Double, Double) {
   let mut note = ""
   let mut note_ms = 0.0
@@ -734,6 +742,15 @@ fn journal_wants() -> Unit {
 }
 
 ///|
+fn journal_count_delta(n0 : Double, n1 : Double) -> Int {
+  if n0 >= 0.0 && n1 >= n0 {
+    (n1 - n0).to_int()
+  } else {
+    -1
+  }
+}
+
+///|
 fn journal_cpu_delta(c0 : Double, c1 : Double) -> Double {
   if c0 >= 0.0 && c1 >= c0 {
     c1 - c0
@@ -837,11 +854,13 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
 ///|
 /// A frame's work from `tw` (its tree brought) and its own from `t0`, presented from `t3` to `t4`: kept, and the
 /// interval closed by it.
-fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]]) -> Unit {
+fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool) -> Unit {
   let cw = cw.unwrap_or(-1.0)
   let c3 = c3.unwrap_or(-1.0)
   let c4 = c4.unwrap_or(-1.0)
   let frame_notes = match frame_notes { Some(v) => v, None => Option::None }
+  // (the thread's counts as the frame began and as its own work ended, frame_rusage_began/_ended: both said)
+  let rusage = rusage.unwrap_or(false)
 
   let why = if t3 - tw < probe_slow_ms {
     ""
@@ -947,6 +966,9 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
           note: why_note,
           note_ms: why_note_ms,
           glyph_ms: why_glyph_ms,
+          vol_switches: if rusage { journal_count_delta(frame_rusage_began[0], frame_rusage_ended[0]) } else { -1 },
+          invol_switches: if rusage { journal_count_delta(frame_rusage_began[1], frame_rusage_ended[1]) } else { -1 },
+          major_faults: if rusage { journal_count_delta(frame_rusage_began[2], frame_rusage_ended[2]) } else { -1 },
         })
       }
     }
@@ -1505,6 +1527,9 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
           o.set("worst_note", codec::Json::string(w.note))
           o.set("worst_note_ms", codec::Json::number(journal_ms(w.note_ms)))
           o.set("worst_glyph_ms", codec::Json::number(journal_ms(w.glyph_ms)))
+          o.set("worst_vol_switches", codec::Json::number(w.vol_switches.to_double()))
+          o.set("worst_invol_switches", codec::Json::number(w.invol_switches.to_double()))
+          o.set("worst_major_faults", codec::Json::number(w.major_faults.to_double()))
         }
         Option::None => ()
       }

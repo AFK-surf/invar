@@ -361,6 +361,132 @@ test "p4 journal: the worst frame's CPU time, its longest part by its kind's nam
 }
 
 ///|
+test "p4 journal: the worst frame's context switches and major faults, from a host that says them, -1 from one that does not" {
+  let summaries : Array[HangSummary] = []
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(fn() { words.get() }) |> ignore }) |> ignore
+  })
+  t.draw()
+  // a host that says them: each read 4 waits, 2 taken off and 1 fault on from the one before
+  let reads = signals::ref_new(0)
+  let h = hostapi::host()
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 100.0 + 4.0 * reads.v.to_double()
+    out[1] = 50.0 + 2.0 * reads.v.to_double()
+    out[2] = 7.0 + reads.v.to_double()
+    true
+  }
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("two")
+  t.frame()
+  p4_assert(reads.v == 2, "read as the frame began and as its own work ended, got \{reads.v} reads")
+  journal_said_shown(work_now())
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  match summaries[0].worst_frame_why() {
+    Some(w) => p4_assert(w.vol_switches == 4 && w.invol_switches == 2 && w.major_faults == 1, "the rises: \{w.vol_switches} \{w.invol_switches} \{w.major_faults}")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_vol_switches") == Some(codec::Json::number(4.0)), "json worst_vol_switches")
+      p4_assert(o.get("worst_invol_switches") == Some(codec::Json::number(2.0)), "json worst_invol_switches")
+      p4_assert(o.get("worst_major_faults") == Some(codec::Json::number(1.0)), "json worst_major_faults")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  // a host that says them as the frame begins but not as it ends: -1 each, never a rise from a stale count
+  reads.v = 0
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 1.0
+    out[1] = 1.0
+    out[2] = 1.0
+    reads.v == 1
+  }
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("three")
+  t.frame()
+  journal_said_shown(work_now())
+  match summaries[1].worst_frame_why() {
+    Some(w) => p4_assert(w.vol_switches == -1 && w.invol_switches == -1 && w.major_faults == -1, "unsaid at the end: -1")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  // a host that does not say them: not read again past the first, -1 each
+  reads.v = 0
+  h.thread_rusage = fn(_) {
+    reads.v = reads.v + 1
+    false
+  }
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("four")
+  t.frame()
+  p4_assert(reads.v == 1, "a host that said none as the frame began is not asked as it ends")
+  journal_said_shown(work_now())
+  match summaries[2].worst_frame_why() {
+    Some(w) => p4_assert(w.vol_switches == -1 && w.invol_switches == -1 && w.major_faults == -1, "unsaid: -1")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  match summaries[2].json() {
+    codec::Json::Object(o) => p4_assert(o.get("worst_major_faults") == Some(codec::Json::number(-1.0)), "json -1")
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "p4 journal: what a message's writes set going is told as msgs effects, apart from its handler, summed per frame" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("effects")) |> ignore }) |> ignore
+  })
+  t.draw()
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  journal_reset()
+  journal_take_notes() |> ignore
+  let n = signals::signal(0)
+  // an effect on what the handler writes: 7 ms for the first message's write, 3 ms for the second's
+  let stop = signals::effect(fn() {
+    let v = n.get()
+    if v == 1 {
+      now_ms.v = now_ms.v + 7.0
+    } else if v == 2 {
+      now_ms.v = now_ms.v + 3.0
+    }
+  })
+  on_message("p4_effects", fn(json, _) {
+    // the handler's own 2 ms: not the effects'
+    now_ms.v = now_ms.v + 2.0
+    n.set(if json == "a" { 1 } else { 2 })
+  })
+  hand_on("p4_effects", "a", None)
+  let one = journal_take_notes()
+  p4_assert(one.length() == 1 && one[0].0 == "msgs effects" && (one[0].1 - 7.0).abs() < 0.001, "the effects' 7 ms alone: \{one.length()}")
+  hand_on("p4_effects", "a", None) // nothing changed: no effect runs, nothing told
+  p4_assert(journal_take_notes().length() == 0, "no effect run, no note")
+  n.set(0)
+  journal_take_notes() |> ignore
+  hand_on("p4_effects", "a", None)
+  hand_on("p4_effects", "b", None)
+  let two = journal_take_notes()
+  p4_assert(two.length() == 1 && (two[0].1 - 10.0).abs() < 0.001, "two messages' effects in one frame add up to 10 ms: \{two.length()}")
+  p4_assert(frame_note_name("msgs effects") == "msgs effects", "invar's own name")
+  // no journal listening: nothing timed
+  hostapi::work_noted_by(None)
+  hand_on("p4_effects", "b", None)
+  journal_reset()
+  p4_assert(journal_take_notes().length() == 0, "unheard: nothing told")
+  stop()
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
 test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produces exact non-negative buckets" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) { b.words(view::Live::Is("buckets")) |> ignore }) |> ignore

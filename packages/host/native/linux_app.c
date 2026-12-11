@@ -4,6 +4,9 @@
 // has the focus. The window keeps the system's title bar (GTK's own on GNOME's Wayland, the window manager's where it
 // draws them): none of its buttons in the app's top row. A program that is an app (MBUI_APP_ID) runs once for its
 // person, put away to its icon among the desktop's as its window closes (linux_life.h).
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <sys/resource.h>
 #include <epoxy/gl.h>
 #include <gtk/gtk.h>
@@ -2570,6 +2573,17 @@ double mb_host_thread_cpu_ms(void) {
   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
   return -1.0;
+}
+
+// The calling thread's voluntary and involuntary context switches and major page faults so far into out[0..2]
+// (@hostapi.thread_rusage); 0: unsupported.
+int mb_host_thread_rusage(double *out) {
+  struct rusage u;
+  if (getrusage(RUSAGE_THREAD, &u) != 0) return 0;
+  out[0] = (double)u.ru_nvcsw;
+  out[1] = (double)u.ru_nivcsw;
+  out[2] = (double)u.ru_majflt;
+  return 1;
 }
 
 // The display's refresh rate in Hz (display_hz; 0: unknown).

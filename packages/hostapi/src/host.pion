@@ -119,6 +119,7 @@ pub struct Host {
   pub mut present_sample : Option[() -> Option[PresentSample]]
   pub mut cpu_ms : () -> Double
   pub mut thread_cpu_ms : () -> Double
+  pub mut thread_rusage : (FixedArray[Double]) -> Bool
   pub mut display_hz : () -> Double
   pub mut env : (String) -> String
   pub mut set_app_state : ((Int) -> Unit) -> Unit
@@ -453,6 +454,7 @@ pub fn Host::noop() -> Host {
     present_sample: None,
     cpu_ms: fn() { -1.0 },
     thread_cpu_ms: fn() { -1.0 },
+    thread_rusage: fn(_) { false },
     display_hz: fn() { 0.0 },
     env: fn(_) { "" },
     set_app_state: fn(_) { () },
@@ -1734,6 +1736,15 @@ pub fn cpu_ms() -> Double {
 /// from real CPU work.
 pub fn thread_cpu_ms() -> Double {
   (current.v.thread_cpu_ms)()
+}
+
+///|
+/// The calling thread's counts so far into `out` (3 slots): the times it gave the CPU up to wait (voluntary context
+/// switches), the times it was taken off the CPU to let another run (involuntary ones), and the page faults it waited
+/// on storage for (major ones); false where the host does not say (out left as it was): used by the journal to tell a
+/// frame held by waiting, by others' work or by memory paged in from one doing its own.
+pub fn thread_rusage(out : FixedArray[Double]) -> Bool {
+  (current.v.thread_rusage)(out)
 }
 
 ///|
