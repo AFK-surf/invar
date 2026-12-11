@@ -1,0 +1,99 @@
+///|
+/// recharts 3.8.0's BarChart drawn on Node (jsdom, `scripts/chart_ref/bars.cjs`), each rectangle's `x`, `y`, `width` and
+/// `height` as its SVG writes them: the docs' chart (six months, two series, `radius` 4, margins 5) 500 by 200, the same
+/// with an XAxis (30 high), and 323 by 180. Put together from nice_tick_values (the hidden y axis: 0 … auto, 5 ticks),
+/// band_layout and bar_slots, with the y axis mapped by `LinearScale::map` (as d3-scale's `scaleLinear` works it) and each number written as
+/// Recharts writes it (its `round`, then JavaScript's text for the number), they are the same text, character for
+/// character.
+test "a bar chart put together from these is where recharts draws it" {
+  let desktop = [186.0, 305.0, 237.0, 73.0, 209.0, 214.0]
+  let mobile = [80.0, 200.0, 120.0, 190.0, 130.0, 140.0]
+  let runs : Array[(Double, Double, Double, Array[String])] = [
+    (500.0, 200.0, 195.0, ["13.1667", "84.5625", "30", "110.4375", "94.8333", "13.9063", "30", "181.0938", "176.5", "54.2813", "30", "140.7188", "258.1667", "151.6563", "30", "43.3438", "339.8333", "70.9063", "30", "124.0937", "421.5", "67.9375", "30", "127.0625", "47.1667", "147.5", "30", "47.5", "128.8333", "76.25", "30", "118.75", "210.5", "123.75", "30", "71.25", "292.1667", "82.1875", "30", "112.8125", "373.8333", "117.8125", "30", "77.1875", "455.5", "111.875", "30", "83.125"]),
+    (500.0, 200.0, 165.0, ["13.1667", "72", "30", "93", "94.8333", "12.5", "30", "152.5", "176.5", "46.5", "30", "118.5", "258.1667", "128.5", "30", "36.5", "339.8333", "60.5", "30", "104.5", "421.5", "58", "30", "107", "47.1667", "125", "30", "40", "128.8333", "65", "30", "100", "210.5", "105", "30", "60", "292.1667", "70", "30", "95", "373.8333", "100", "30", "65", "455.5", "95", "30", "70"]),
+    (323.0, 180.0, 175.0, ["10.2167", "76.1875", "18", "98.8125", "62.3833", "12.9688", "18", "162.0313", "114.55", "49.0938", "18", "125.9063", "166.7167", "136.2188", "18", "38.7813", "218.8833", "63.9688", "18", "111.0313", "271.05", "61.3125", "18", "113.6875", "32.2167", "132.5", "18", "42.5", "84.3833", "68.75", "18", "106.25", "136.55", "111.25", "18", "63.75", "188.7167", "74.0625", "18", "100.9375", "240.8833", "105.9375", "18", "69.0625", "293.05", "100.625", "18", "74.375"]),
+  ]
+  for run in runs {
+    let (w, h, bottom, want) = run
+    let mut top_value = 0.0
+    for v in desktop {
+      top_value = if v > top_value { v } else { top_value }
+    }
+    for v in mobile {
+      top_value = if v > top_value { v } else { top_value }
+    }
+    let ticks = nice_tick_values(0.0, top_value)
+    let scale = LinearScale::new(ticks[0], ticks[ticks.length() - 1], bottom, 5.0)
+    let y = fn(v : Double) -> Double { scale.map(v) }
+    let (starts, band) = band_layout(5.0, w - 5.0, 6)
+    let slots = bar_slots(band, 2)
+    let got : Array[String] = []
+    for s in 0..<2 {
+      let vals = if s == 0 { desktop } else { mobile }
+      for i in 0..<6 {
+        let top = y(vals[i])
+        got.push(svg_number(starts[i] + slots[s].offset))
+        got.push(svg_number(top))
+        got.push(svg_number(slots[s].size))
+        got.push(svg_number(y(0.0) - top))
+      }
+    }
+    assert(got.length() == want.length(), "\{w}x\{h}: \{got.length()} numbers")
+    for i in 0..<want.length() {
+      assert(got[i] == want[i], "\{w}x\{h} #\{i}: \{got[i]} vs recharts \{want[i]}")
+    }
+  }
+}
+
+///|
+/// A number as Recharts writes it into SVG: its `round` (to 4 decimals by `Math.round`, −0 as 0), then JavaScript's
+/// `String(x)`.
+fn svg_number(x : Double) -> String {
+  let r = js_round(x * 10000.0) / 10000.0
+  js_text(if r == 0.0 { 0.0 } else { r })
+}
+
+///|
+/// JavaScript's `String(x)` for a finite `x`: its shortest digits, plainly written from 1e-6 up to 1e21, else with an
+/// exponent ("1.5e+21", "1e-7").
+fn js_text(x : Double) -> String {
+  if x == 0.0 {
+    return "0"
+  }
+  let d = match dec(x) {
+    Some(d) => d
+    None => return "NaN"
+  }
+  let sign = if d.neg { "-" } else { "" }
+  let mut digits = ""
+  for v in d.d {
+    digits = digits + v.to_string()
+  }
+  let n = d.d.length()
+  if d.e >= 21 || d.e <= -7 {
+    let mant = if n == 1 { digits } else { digits.slice(0, 1) + "." + digits.slice(1, n) }
+    return sign + mant + "e" + (if d.e >= 0 { "+" } else { "-" }) + (if d.e >= 0 { d.e } else { -d.e }).to_string()
+  }
+  if d.e < 0 {
+    let mut zeros = ""
+    for _ in 0..<(-d.e - 1) {
+      zeros = zeros + "0"
+    }
+    return sign + "0." + zeros + digits
+  }
+  if n <= d.e + 1 {
+    let mut zeros = ""
+    for _ in 0..<(d.e + 1 - n) {
+      zeros = zeros + "0"
+    }
+    return sign + digits + zeros
+  }
+  sign + digits.slice(0, d.e + 1) + "." + digits.slice(d.e + 1, n)
+}
+
+test "numbers written as JavaScript writes them" {
+  assert(js_text(111.0313) == "111.0313" && js_text(30.0) == "30" && js_text(-0.5) == "-0.5", "plain")
+  assert(js_text(1.0e21) == "1e+21" && js_text(1.5e21) == "1.5e+21" && js_text(1.0e-7) == "1e-7", "with an exponent")
+  assert(js_text(1.0e20) == "100000000000000000000" && js_text(1.0e-6) == "0.000001", "plain at the edges")
+  assert(svg_number(111.03125) == "111.0313" && svg_number(-0.00001) == "0", "Recharts' round: half up, no -0")
+}
