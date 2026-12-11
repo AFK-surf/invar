@@ -346,6 +346,12 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
     _ => ()
   }
   text_cache.glyphs.remove(key)
+  // (the host refused a halo in this frame: no more asked of it, nor placed, till the next (the one refused said the
+  // frame short, atlas_ran_short, so that next is drawn): a place taken for a halo not put would push the shelves on
+  // for nothing)
+  if halos.refused_frame == text_cache.frame {
+    return Option::None
+  }
   let (atlas, _) = atlas_for(false)
   if !atlas.holds(p.w, p.h) {
     return Option::None
@@ -355,14 +361,12 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
     Some((plot, x, y)) => {
       // (its cover as it is, a byte a pixel: the words' atlas holds a glyph's cover alone)
       // (refused: asked again as the next frame is drawn, as where there was no room, and no more halos asked of the
-      // host in the frame that refused one. A host that has taken a halo in this run refuses only for a moment (its
-      // queue short of memory): asked again frame after frame. One that has taken none and refuses on
+      // host in the frame that refused one (above). A host that has taken a halo in this run refuses only for a moment
+      // (its queue short of memory): asked again frame after frame. One that has taken none and refuses on
       // halos_refused_most frames running takes none: no halo for the rest of the run)
-      if halos.refused_frame == text_cache.frame || !h_atlas_put_cover(x, y, p.w, p.h, p.cover) {
-        if halos.refused_frame != text_cache.frame {
-          halos.refused_frame = text_cache.frame
-          halos.refused += 1
-        }
+      if !h_atlas_put_cover(x, y, p.w, p.h, p.cover) {
+        halos.refused_frame = text_cache.frame
+        halos.refused += 1
         if !halos.ever_put && halos.refused >= halos_refused_most {
           halos.none = true
         } else {
