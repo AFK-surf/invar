@@ -63,6 +63,34 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
           New-Item -ItemType Directory -Force -Path build_win_shaders/bin, build_win_shaders/obj, build_win_shaders/logs, build_win_shaders/stamps | Out-Null
+          # Small C tests built as two programs, not one each: each test still its own translation unit with its own main
+          # (renamed by a wrapper file, the test's source untouched), one compiler process and one link per group, and the
+          # program runs the test it is named (`small_tests_a.exe win_idle_test`), one process per test as before. Each process
+          # that starts a compiler or a linker costs seconds of waiting on a slow runner's disk whatever it compiles.
+          $smallGroups = [ordered]@{
+            'small_tests_a' = @{ Tests = @('win_ime_test','win_pointer_route_test','win_keep_stage_test','win_idle_test','win_put_away_test','first_window_test'); Flags = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @('user32.lib') }
+            'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
+          }
+          $smallTargets = @()
+          foreach ($g in $smallGroups.Keys) {
+            $dir = "build_win_shaders\merged\$g"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $srcs = @()
+            $decl = ''; $call = ''
+            foreach ($t in $smallGroups[$g].Tests) {
+              $w = "$dir\$t.c"
+              Set-Content -Encoding ascii -Path $w -Value "#define main ${t}_main`n#include `"../../../packages/host/tests/$t.c`"`n"
+              $srcs += $w
+              $decl += "int ${t}_main(void);`n"
+              $call += "  if (strcmp(argv[1], `"$t`") == 0) return ${t}_main();`n"
+            }
+            $r = "$dir\${g}_runner.c"
+            Set-Content -Encoding ascii -Path $r -Value ("#include <stdio.h>`n#include <string.h>`n$decl" + "int main(int argc, char **argv) {`n  if (argc < 2) { fprintf(stderr, `"$g`: name a test`\n`"); return 2; }`n$call  fprintf(stderr, `"$g`: no test %s`\n`", argv[1]);`n  return 2;`n}`n")
+            $srcs += $r
+            $cargs = @($smallGroups[$g].Flags) + $srcs + @("/Fo:build_win_shaders\obj\$g\", "/Fe:build_win_shaders\bin\$g.exe")
+            if ($smallGroups[$g].Libs.Count -gt 0) { $cargs += @('/link') + $smallGroups[$g].Libs }
+            $smallTargets += @{ Name = $g; Out = "build_win_shaders\bin\$g.exe"; Args = $cargs }
+          }
           # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
           $targets = @(
             @{ Name = 'win_a11y_test'; Out = 'build_win_shaders\bin\win_a11y_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp','/Fo:build_win_shaders\obj\win_a11y_test\','/Fe:build_win_shaders\bin\win_a11y_test.exe','/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
@@ -74,7 +102,6 @@ jobs:
             @{ Name = 'win_a11y_compile'; Out = $null; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_a11y.cpp','/Fo:build_win_shaders\obj\win_a11y_compile\') },
             @{ Name = 'bake_win_shaders'; Out = 'build_win_shaders\bin\bake_win_shaders.exe'; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c','/Fo:build_win_shaders\obj\bake_win_shaders\','/Fe:build_win_shaders\bin\bake_win_shaders.exe') },
             @{ Name = 'win_text_test'; Out = 'build_win_shaders\bin\win_text_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','packages\host\tests\win_text_test.cpp','/Fo:build_win_shaders\obj\win_text_test\','/Fe:build_win_shaders\bin\win_text_test.exe','/link','dwrite.lib','d2d1.lib','windowscodecs.lib','user32.lib','ole32.lib') },
-            @{ Name = 'hotkey_and_single_instance_test'; Out = 'build_win_shaders\bin\hotkey_and_single_instance_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\hotkey_and_single_instance_test.c','/Fo:build_win_shaders\obj\hotkey_and_single_instance_test\','/Fe:build_win_shaders\bin\hotkey_and_single_instance_test.exe') },
             @{ Name = 'win_player_test'; Out = 'build_win_shaders\bin\win_player_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_player_test.cpp','/Fo:build_win_shaders\obj\win_player_test\','/Fe:build_win_shaders\bin\win_player_test.exe','/link','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dwmapi.lib','dxgi.lib','windowscodecs.lib','ole32.lib','oleaut32.lib','user32.lib') },
             @{ Name = 'win_stream_compile'; Out = $null; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_stream.cpp','/Fo:build_win_shaders\obj\win_stream_compile\') },
             @{ Name = 'win_badge_sched_test'; Out = 'build_win_shaders\bin\win_badge_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_badge_sched_test.cpp','/Fo:build_win_shaders\obj\win_badge_sched_test\','/Fe:build_win_shaders\bin\win_badge_sched_test.exe') },
@@ -85,22 +112,13 @@ jobs:
             @{ Name = 'win_system_tip_test'; Out = 'build_win_shaders\bin\win_system_tip_test.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_system_tip_test.c','/Fo:build_win_shaders\obj\win_system_tip_test\','/Fe:build_win_shaders\bin\win_system_tip_test.exe','/link','user32.lib','comctl32.lib') },
             @{ Name = 'win_embed_host_compile'; Out = 'build_win_shaders\bin\host_win.exe'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','examples\embed_host\host_win.c','/Fo:build_win_shaders\obj\win_embed_host_compile\','/Fe:build_win_shaders\bin\host_win.exe','/link','/STACK:16777216','user32.lib','gdi32.lib') },
             @{ Name = 'win_shared_tex_test'; Out = 'build_win_shaders\bin\win_shared_tex_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_shared_tex_test.cpp','/Fo:build_win_shaders\obj\win_shared_tex_test\','/Fe:build_win_shaders\bin\win_shared_tex_test.exe') },
-            @{ Name = 'bands_test'; Out = 'build_win_shaders\bin\bands_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\bands_test.c','/Fo:build_win_shaders\obj\bands_test\','/Fe:build_win_shaders\bin\bands_test.exe') },
             @{ Name = 'win_mic_test'; Out = 'build_win_shaders\bin\win_mic_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_mic_test.cpp','/Fo:build_win_shaders\obj\win_mic_test\','/Fe:build_win_shaders\bin\win_mic_test.exe','/link','ole32.lib') },
-            @{ Name = 'raw_premul_test'; Out = 'build_win_shaders\bin\raw_premul_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/Ipackages\host\native','packages\host\tests\raw_premul_test.c','/Fo:build_win_shaders\obj\raw_premul_test\','/Fe:build_win_shaders\bin\raw_premul_test.exe') },
             @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') },
-            @{ Name = 'mic_dsp_test'; Out = 'build_win_shaders\bin\mic_dsp_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\mic_dsp_test.c','/Fo:build_win_shaders\obj\mic_dsp_test\','/Fe:build_win_shaders\bin\mic_dsp_test.exe') },
-            @{ Name = 'midi_buf_test'; Out = 'build_win_shaders\bin\midi_buf_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\midi_buf_test.c','/Fo:build_win_shaders\obj\midi_buf_test\','/Fe:build_win_shaders\bin\midi_buf_test.exe') },
             @{ Name = 'win_midi_test'; Out = 'build_win_shaders\bin\win_midi_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_midi_test.cpp','/Fo:build_win_shaders\obj\win_midi_test\','/Fe:build_win_shaders\bin\win_midi_test.exe','/link','winmm.lib','user32.lib') },
             @{ Name = 'win_embed_sched_test'; Out = 'build_win_shaders\bin\win_embed_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_embed_sched_test.cpp','/Fo:build_win_shaders\obj\win_embed_sched_test\','/Fe:build_win_shaders\bin\win_embed_sched_test.exe') },
-            @{ Name = 'win_ime_test'; Out = 'build_win_shaders\bin\win_ime_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_ime_test.c','/Fo:build_win_shaders\obj\win_ime_test\','/Fe:build_win_shaders\bin\win_ime_test.exe') },
-            @{ Name = 'win_pointer_route_test'; Out = 'build_win_shaders\bin\win_pointer_route_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_pointer_route_test.c','/Fo:build_win_shaders\obj\win_pointer_route_test\','/Fe:build_win_shaders\bin\win_pointer_route_test.exe') },
-            @{ Name = 'win_keep_stage_test'; Out = 'build_win_shaders\bin\win_keep_stage_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_keep_stage_test.c','/Fo:build_win_shaders\obj\win_keep_stage_test\','/Fe:build_win_shaders\bin\win_keep_stage_test.exe') },
-            @{ Name = 'win_quit_test'; Out = 'build_win_shaders\bin\win_quit_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_quit_test.c','/Fo:build_win_shaders\obj\win_quit_test\','/Fe:build_win_shaders\bin\win_quit_test.exe') },
-            @{ Name = 'win_idle_test'; Out = 'build_win_shaders\bin\win_idle_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_idle_test.c','/Fo:build_win_shaders\obj\win_idle_test\','/Fe:build_win_shaders\bin\win_idle_test.exe','/link','user32.lib') },
-            @{ Name = 'win_put_away_test'; Out = 'build_win_shaders\bin\win_put_away_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_put_away_test.c','/Fo:build_win_shaders\obj\win_put_away_test\','/Fe:build_win_shaders\bin\win_put_away_test.exe') },
-            @{ Name = 'first_window_test'; Out = 'build_win_shaders\bin\first_window_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\first_window_test.c','/Fo:build_win_shaders\obj\first_window_test\','/Fe:build_win_shaders\bin\first_window_test.exe') }
+            @{ Name = 'win_quit_test'; Out = 'build_win_shaders\bin\win_quit_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_quit_test.c','/Fo:build_win_shaders\obj\win_quit_test\','/Fe:build_win_shaders\bin\win_quit_test.exe') }
           )
+          $targets = @($targets) + $smallTargets
 
           $root = (Get-Location).Path
           $fileHashCache = @{}
@@ -280,20 +298,20 @@ jobs:
             @{ Name = 'win_system_tip_test'; Exe = "$binDir\win_system_tip_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_stream_test'; Exe = "$binDir\win_stream_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_badge_sched_test'; Exe = "$binDir\win_badge_sched_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'raw_premul_test'; Exe = "$binDir\raw_premul_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'bands_test'; Exe = "$binDir\bands_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'hotkey_and_single_instance_test'; Exe = "$binDir\hotkey_and_single_instance_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'mic_dsp_test'; Exe = "$binDir\mic_dsp_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'raw_premul_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('raw_premul_test'); Env = @{} },
+            @{ Name = 'bands_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('bands_test'); Env = @{} },
+            @{ Name = 'hotkey_and_single_instance_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('hotkey_and_single_instance_test'); Env = @{} },
+            @{ Name = 'mic_dsp_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('mic_dsp_test'); Env = @{} },
             @{ Name = 'win_mic_test'; Exe = "$binDir\win_mic_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'midi_buf_test'; Exe = "$binDir\midi_buf_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'midi_buf_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('midi_buf_test'); Env = @{} },
             @{ Name = 'win_midi_test'; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'win_ime_test'; Exe = "$binDir\win_ime_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'win_pointer_route_test'; Exe = "$binDir\win_pointer_route_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'win_keep_stage_test'; Exe = "$binDir\win_keep_stage_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'win_ime_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} },
+            @{ Name = 'win_pointer_route_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} },
+            @{ Name = 'win_keep_stage_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_keep_stage_test'); Env = @{} },
             @{ Name = 'win_quit_test'; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'win_idle_test'; Exe = "$binDir\win_idle_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'win_put_away_test'; Exe = "$binDir\win_put_away_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'first_window_test'; Exe = "$binDir\first_window_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'win_idle_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_idle_test'); Env = @{} },
+            @{ Name = 'win_put_away_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_put_away_test'); Env = @{} },
+            @{ Name = 'first_window_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('first_window_test'); Env = @{} },
             @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
