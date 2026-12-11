@@ -1,0 +1,325 @@
+// The column model of a data table (TanStack Table's column visibility and column filters), beside its row model
+// (table_model.pion): which of the caller's columns show, in their order, and what each is filtered by, apart from any
+// view. A column is known by its id; whether it may be hidden (`can_hide`, TanStack's `enableHiding`) and how a value
+// written for it filters a row (`filter`, its `filterFn`) are the caller's. The visibility (the ids hidden) and the
+// filters (each column's value) are the caller's where it gives a getter and a setter for them, else the model's own.
+// The filters are the row model's filter: a row shows where every column filtered passes it, and a filter changed
+// takes the table back to its first page (TanStack's `autoResetPageIndex`).
+
+///|
+/// A column of a data table: its `id`, whether it may be hidden, and how it filters a row by a value written for it
+/// (None: it is never filtered).
+pub struct TableColumn[R] {
+  id : String
+  can_hide : Bool
+  filter : Option[(R, String) -> Bool]
+}
+
+///|
+/// A column `id`, hideable unless `can_hide` says otherwise, filtered by `filter` where given.
+pub fn TableColumn::new[R](id : String, can_hide~ : Bool = true, filter? : (R, String) -> Bool) -> TableColumn[R] {
+  TableColumn::{ id, can_hide, filter }
+}
+
+///|
+/// TanStack's `includesString`: a row passes where the column's value (`value`), lower-cased (Unicode), holds what was
+/// written, lower-cased.
+pub fn filter_includes_string[R](value : (R) -> String) -> (R, String) -> Bool {
+  fn(r : R, written : String) -> Bool { table_unicode_lower(value(r)).index_of(table_unicode_lower(written)) >= 0 }
+}
+
+///|
+/// TanStack's `equalsString`: a row passes where the column's value equals what was written, letters' case aside (Unicode).
+pub fn filter_equals_string[R](value : (R) -> String) -> (R, String) -> Bool {
+  fn(r : R, written : String) -> Bool { table_unicode_lower(value(r)) == table_unicode_lower(written) }
+}
+
+///|
+/// A data table's columns as a table shows them (see the file's head).
+pub struct TableColumns[R, K] {
+  priv columns : Array[TableColumn[R]]
+  priv hidden : TableHeld[Array[String]]
+  priv filters : TableHeld[Array[(String, String)]]
+  priv model : TableModel[R, K]
+  priv stop_reset : () -> Unit
+}
+
+fn columns_ids_same(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn columns_filters_same(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The columns `columns` of the table whose rows `model` holds: its filter, from now on, is theirs. `hidden` /
+/// `on_hidden`: the ids of the columns hidden, `filters` / `on_filters`: each filtered column's id and the value written
+/// for it, in the order they were first written, held by the caller (both of a pair given), else by the model (none
+/// hidden, none filtered).
+pub fn TableColumns::new[R, K](
+  columns : Array[TableColumn[R]],
+  model : TableModel[R, K],
+  hidden? : () -> Array[String],
+  on_hidden? : (Array[String]) -> Unit,
+  filters? : () -> Array[(String, String)],
+  on_filters? : (Array[(String, String)]) -> Unit,
+) -> TableColumns[R, K] {
+  let (hg, hs) = table_pair(hidden, on_hidden)
+  let (fg, fs) = table_pair(filters, on_filters)
+  let hidden_held = TableHeld::new([], columns_ids_same, hg, hs)
+  let filters_held = TableHeld::new([], columns_filters_same, fg, fs)
+  let last_filters : signals::Ref[Array[(String, String)]] = signals::ref_new(filters_held.peek())
+  // Reset to page 0 whenever the effective column filters change (controlled or uncontrolled),
+  // matching TanStack's `autoResetPageIndex` without resetting on construction or rejected writes.
+  let stop_reset = signals::effect(fn() {
+    let cur = filters_held.read()
+    if !columns_filters_same(last_filters.v, cur) {
+      last_filters.v = cur
+      signals::untracked(fn() { model.set_page(0) })
+    }
+  })
+  let cols = TableColumns::{
+    columns,
+    hidden: hidden_held,
+    filters: filters_held,
+    model,
+    stop_reset,
+  }
+  // Combine column filters with any existing global row filter on `model` without clearing its page,
+  // stopping any previously installed column model's page-reset effect on `model`.
+  model.set_column_filter(Some(fn(r : R) -> Bool { cols.passes(r) }), on_replace=Some(stop_reset))
+  cols
+}
+
+///|
+/// Release the internal filter-change page-reset effect when a `TableColumns` instance is no longer used.
+pub fn TableColumns::dispose[R, K](self : TableColumns[R, K]) -> Unit {
+  (self.stop_reset)()
+}
+
+///|
+/// Whether row `r` passes every column filtered now (followed): a filter on a column that is not there, or that
+/// filters nothing, passes all.
+pub fn TableColumns::passes[R, K](self : TableColumns[R, K], r : R) -> Bool {
+  for f in self.filters.read() {
+    match self.column(f.0) {
+      Some(c) =>
+      match c.filter {
+        Some(pass) => if !pass(r, f.1) { return false }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+///|
+/// The column `id`, where there is one.
+pub fn TableColumns::column[R, K](self : TableColumns[R, K], id : String) -> Option[TableColumn[R]] {
+  for c in self.columns {
+    if c.id == id {
+      return Some(c)
+    }
+  }
+  None
+}
+
+///|
+/// Every column, in the order given, hidden or not.
+pub fn TableColumns::all[R, K](self : TableColumns[R, K]) -> Array[TableColumn[R]] {
+  self.columns
+}
+
+// ── Visibility ───────────────────────────────────────────────────────────
+
+///|
+/// Whether column `id` shows (followed).
+pub fn TableColumns::is_visible[R, K](self : TableColumns[R, K], id : String) -> Bool {
+  !self.hidden.read().contains(id)
+}
+
+///|
+/// The columns that show, in the order given (followed).
+pub fn TableColumns::visible[R, K](self : TableColumns[R, K]) -> Array[TableColumn[R]] {
+  let hid = self.hidden.read()
+  let out : Array[TableColumn[R]] = []
+  for c in self.columns {
+    if !hid.contains(c.id) {
+      out.push(c)
+    }
+  }
+  out
+}
+
+///|
+/// Column `id` shown (`visible`) or hidden; a column that may not be hidden stays as it is (TanStack's
+/// `toggleVisibility` on a column whose `getCanHide` is false).
+pub fn TableColumns::set_visible[R, K](self : TableColumns[R, K], id : String, visible : Bool) -> Unit {
+  match self.column(id) {
+    Some(c) => if !c.can_hide { return }
+    None => return
+  }
+  let now = self.hidden.peek()
+  let out : Array[String] = []
+  for h in now {
+    if h != id {
+      out.push(h)
+    }
+  }
+  if !visible {
+    out.push(id)
+  }
+  self.hidden.write(out)
+}
+
+///|
+/// Column `id` hidden where it shows and shown where it is hidden (one that may not be hidden stays).
+pub fn TableColumns::toggle_visible[R, K](self : TableColumns[R, K], id : String) -> Unit {
+  self.set_visible(id, self.hidden.peek().contains(id))
+}
+
+///|
+/// Every column that may be hidden shown (`visible`) or hidden (TanStack's `toggleAllColumnsVisible`).
+pub fn TableColumns::set_all_visible[R, K](self : TableColumns[R, K], visible : Bool) -> Unit {
+  let out : Array[String] = []
+  if !visible {
+    for c in self.columns {
+      if c.can_hide {
+        out.push(c.id)
+      }
+    }
+  }
+  self.hidden.write(out)
+}
+
+///|
+/// How many of all leaf columns show (followed): none, some or all (TanStack's
+/// `getIsAllColumnsVisible` and `getIsSomeColumnsVisible`), matching `visible()`.
+pub fn TableColumns::visible_checked[R, K](self : TableColumns[R, K]) -> TableChecked {
+  let hid = self.hidden.read()
+  let total = self.columns.length()
+  let mut shown = 0
+  for c in self.columns {
+    if !hid.contains(c.id) {
+      shown = shown + 1
+    }
+  }
+  if total == 0 || shown == 0 {
+    TableChecked::CheckedNone
+  } else if shown == total {
+    TableChecked::CheckedAll
+  } else {
+    TableChecked::CheckedSome
+  }
+}
+
+///|
+/// How many of the hideable (`can_hide=true`) columns show (followed): none, some or all.
+pub fn TableColumns::hideable_visible_checked[R, K](self : TableColumns[R, K]) -> TableChecked {
+  let hid = self.hidden.read()
+  let mut can = 0
+  let mut shown = 0
+  for c in self.columns {
+    if c.can_hide {
+      can = can + 1
+      if !hid.contains(c.id) {
+        shown = shown + 1
+      }
+    }
+  }
+  if can == 0 || shown == 0 {
+    TableChecked::CheckedNone
+  } else if shown == can {
+    TableChecked::CheckedAll
+  } else {
+    TableChecked::CheckedSome
+  }
+}
+
+// ── Filters ──────────────────────────────────────────────────────────────
+
+///|
+/// What is written for column `id` now ("" where nothing is, followed).
+pub fn TableColumns::filter_value[R, K](self : TableColumns[R, K], id : String) -> String {
+  for f in self.filters.read() {
+    if f.0 == id {
+      return f.1
+    }
+  }
+  ""
+}
+
+///|
+/// `written` the value column `id` is filtered by ("" takes its filter away, as TanStack's `setFilterValue` removes a
+/// falsy one); back to the first page. A column that filters nothing, or no column of that id, is not filtered.
+pub fn TableColumns::set_filter_value[R, K](self : TableColumns[R, K], id : String, written : String) -> Unit {
+  match self.column(id) {
+    Some(c) => if c.filter is None { return }
+    None => return
+  }
+  let now = self.filters.peek()
+  let out : Array[(String, String)] = []
+  let mut had = false
+  for f in now {
+    if f.0 == id {
+      had = true
+      if written != "" {
+        out.push((id, written))
+      }
+    } else {
+      out.push(f)
+    }
+  }
+  if !had && written != "" {
+    out.push((id, written))
+  }
+  if !columns_filters_same(now, out) {
+    self.filters.write(out)
+  }
+}
+
+///|
+/// Every column's filter taken away; back to the first page once the effective filters change.
+pub fn TableColumns::clear_filters[R, K](self : TableColumns[R, K]) -> Unit {
+  if self.filters.peek().length() > 0 {
+    self.filters.write([])
+  }
+}
+
+///|
+/// The columns filtered now and what is written for each, in the order first written (followed).
+pub fn TableColumns::filters[R, K](self : TableColumns[R, K]) -> Array[(String, String)] {
+  self.filters.read()
+}
+
+///|
+/// How many of the rows shown (on every page, passing the filters) are selected (followed): TanStack's
+/// `getFilteredSelectedRowModel().rows.length`, a footer's "n of m row(s) selected".
+pub fn TableModel::shown_selected_count[R, K : Eq](self : TableModel[R, K]) -> Int {
+  let keys = self.selected()
+  let mut n = 0
+  for r in self.rows_shown() {
+    if keys.contains((self.key)(r)) {
+      n = n + 1
+    }
+  }
+  n
+}
