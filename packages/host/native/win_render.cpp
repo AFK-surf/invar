@@ -1306,7 +1306,7 @@ static const char *shader_src =
     "      if (cover <= 0.0) discard;\n"
     "    }\n"
     "  }\n"
-    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(mb_corner_of(p - I.rect.xy - hh, I.rr), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
+    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - I.rect.xy - hh, I.rr)), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
     "  float4 col = I.color;\n"
     "  if (kind == 18) {\n"
     "    float2 lp = p - I.rect.xy;\n"
@@ -1373,7 +1373,7 @@ static const char *shader_src =
     "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
     "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
     "    float k = I.pd.w;\n"
-    "    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "    float d;\n"
     "    float halfMinor = 1e9;\n"
     "    float2 extSpineVec = float2(0.0, 0.0);\n"
@@ -2354,7 +2354,7 @@ static const char *shader_src =
     "    return float4(result * visA, saturate(visA * ga + extA)) * cover;\n"
     "  }\n"
     "  if (kind == 8) {\n"
-    "    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : I.prm.xxxx;\n"
+    "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : I.prm.xxxx;\n"
     "    float d = sd_rr(p, I.rect, s_rr);\n"
     "    float materialAlpha = saturate(0.5 - d * scale);\n"
     "    if (materialAlpha < 0.005) discard;\n"
@@ -2395,7 +2395,7 @@ static const char *shader_src =
     "  float rad = mb_corner_of(p - c, I.rr);\n"
     "  float d = mb_sd_box(p - c, hs, rad, band);\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float4 s_rr0 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "  if (tail_05) {\n"
     "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pd.w);\n"
     "  } else if ((kind == 0 && I.pd.w >= 0.0) || kind == 5) {\n"
@@ -2417,7 +2417,7 @@ static const char *shader_src =
     "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "      pic *= I.pd.w * saturate(0.5 - pd * scale);\n"
     "      pic += float4(col.rgb * I.pd.y, I.pd.y) * (1.0 - pic.a);\n"
-    "      if (I.pd.x < 0.5 && max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) <= 0.0 &&\n"
+    "      if (I.pd.x < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
     "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
     "          all(I.clip.xy >= I.rect.xy) && all(I.clip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
     "    } else if (I.pd.z < -0.5) {\n"
@@ -2434,7 +2434,7 @@ static const char *shader_src =
     "    float2 sz = max(I.prm.zw, float2(1e-6, 1e-6));\n"
     "    float2 lhs = sz * 0.5;\n"
     "    float2 lq = lp - lhs;\n"
-    "    float4 r4 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "    float4 r4 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "    float kband = I.pd.z > 0.0 ? I.pd.z : 1e9;\n"
     "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
     "    float fw = max(length(float2(ddx(ld), ddy(ld))), 1e-4);\n"
@@ -2455,7 +2455,7 @@ static const char *shader_src =
     "    if (I.c2.x < -0.5) {\n"
     "      float2 q = p - c - I.c2.yz;\n"
     "      float2 hh = max(hs - float2(I.c2.w, I.c2.w), float2(0.0, 0.0));\n"
-    "      float hr = max(mb_corner_of(q, I.rr) - I.c2.w, 0.0);\n"
+    "      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
     "      float inb = saturate(0.5 - d * scale);\n"
     "      float sa = I.prm.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.prm.w))\n"
     "                               : max(inb - saturate(0.5 - mb_sd_box(q, hh, hr, band) * scale), 0.0);\n"
@@ -2758,7 +2758,7 @@ static const char *under_src =
     "float4 funder(float4 pos : SV_Position) : SV_Target {\n"
     "  float2 p = (pos.xy + pa.xy) / pa.z;\n"
     "  float2 hh = box.zw * 0.5;\n"
-    "  float r = min(mb_corner_of(p - box.xy - hh, rr), min(hh.x, hh.y));\n"
+    "  float r = min(abs(mb_corner_of(p - box.xy - hh, rr)), min(hh.x, hh.y));\n"
     "  float2 q = abs(p - box.xy - hh) - hh + r;\n"
     "  if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r > 0.0) discard;\n"
     "  float2 uv = map.xy + saturate((p - box.xy) / max(box.zw, float2(1e-4, 1e-4))) * map.zw;\n"
@@ -2958,7 +2958,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-        b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+        b[32] == 0.0f && b[4] == 0.0f && b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
@@ -6660,7 +6660,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
         for (int k = 0; k < 4; k++) g->shape[n][k] = b[k];
-        if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
+        if (fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f) {
           for (int k = 0; k < 4; k++) g->rad[n][k] = b[36 + k];
         } else {
           for (int k = 0; k < 4; k++) g->rad[n][k] = b[4];

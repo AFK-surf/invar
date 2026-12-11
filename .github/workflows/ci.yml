@@ -1905,6 +1905,7 @@ jobs:
             node scripts/test-host-web-perf.mjs & PIDS+=($!)
             node scripts/test-host-raw-premul.mjs & PIDS+=($!)
             node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            node scripts/test-host-circular-corners.mjs & PIDS+=($!)
             node scripts/test-host-stream-error.mjs & PIDS+=($!)
             node scripts/test-host-fonts.mjs & PIDS+=($!)
             node scripts/test-host-bare-ink.mjs & PIDS+=($!)

@@ -988,6 +988,9 @@ pub fn View::has_context_origins(self : View) -> Bool {
 /// and `anchor` unmount reactively update readers without waking unrelated subtrees.
 /// Ignores dead nodes, cross-tree links, self-links, and any link that would introduce a cycle in the union of
 /// physical-parent and logical-origin edges (so clearing inner overrides or unmounting anchors stays acyclic).
+/// Linked, it takes how `anchor` draws its corners (View::circular_corners) unless it said that itself, as it is linked
+/// (again as it is linked to another); what it holds already is left as it was, and clearing the link or `anchor`
+/// going takes nothing back. Not linked (one of the cases above), it takes nothing.
 pub fn View::inherit_context_from(self : View, anchor : View) -> View {
   guard self.alive() && anchor.alive() else { return self }
   if self.tree_id() != anchor.tree_id() || self.id() == anchor.id() {
@@ -1030,6 +1033,18 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     }
   })
   sig.set(target)
+  // (how its corners are drawn taken from where its context now comes from, as it is linked, unless it said so itself:
+  // View::circular_corners; nothing it holds already taken again)
+  match self.live() {
+    Some(n) if !n.draw_flag(node_corners_said) => {
+      let round = self.tree.nodes[anchor.at].draw_flag(node_corners_round)
+      if n.draw_flag(node_corners_round) != round {
+        n.set_draw_flag(node_corners_round, round)
+        self.tree.look_marked_at(self.at)
+      }
+    }
+    _ => ()
+  }
   self
 }
 
@@ -1087,12 +1102,19 @@ pub fn View::show_scoped(
   along_row~ : Bool = false,
   pop_leave~ : Bool = false,
   contents~ : Bool = false,
+  owner? : View,
   loc~ : String = "",
 ) -> (View) -> Unit {
   guard self.alive() else { return fn(_owner) { () } }
   let away = signals::signal_by(false, same=fn(a, b) { a == b })
   let slot = self.slot(loc)
   slot.prepare_context_origin()
+  // (its owner known now (View::show's `lives_with`): where its context comes from linked before anything is made in it,
+  // so what is made in it takes what it takes from there as it is made)
+  match owner {
+    Some(o) if o.alive() && o.id() != self.id() => slot.inherit_context_from(o) |> ignore
+    _ => ()
+  }
   slot.show(
     fn() { !away.get() && when() },
     then,
@@ -1805,6 +1827,15 @@ pub let PAINT_OVER_SCRIM : Int = 512
 pub let PAINT_WORDS_EDGE : Int = 1024
 pub let PAINT_RIDES_SCROLL : Int = 2048
 pub let PAINT_GROUP_ALPHA : Int = 4096
+pub let PAINT_CORNERS_ROUND : Int = 8192
+
+///|
+/// Whether the live node at this slot and generation draws its corners as circular arcs (View::circular_corners).
+pub fn Tree::corners_circular_at(self : Tree, at : Int, gen : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  n.live && n.gen == gen && n.draw_flag(node_corners_round)
+}
 
 ///|
 /// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.

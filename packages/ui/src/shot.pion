@@ -716,12 +716,13 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
     }
     // (on its way: cut to itself before it draws its own, as the window's tree is painted, Content::clips_self)
+    let round = tree.corners_circular_at(c.id.at, c.id.gen)
     if c.clips_self {
       let r = c.radius * s
       // (cut along its way alone, open across: Content::clips_way)
       match c.corners {
-        Some((tl, tr, br, bl)) => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, tl * s, tr * s, br * s, bl * s)
-        None => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, r, r, r, r)
+        Some((tl, tr, br, bl)) => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, tl * s, tr * s, br * s, bl * s, circular=round)
+        None => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, r, r, r, r, circular=round)
       }
       clipping.push(c.id)
     }
@@ -760,13 +761,16 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       return
     }
     let ground_drawn = tree.ground_drawn_of(c.id)
+    let prev_round = self.corners_round
+    self.corners_round = round
     let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
     let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
+    self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     if c.clips && !c.clips_self {
-      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s, s)
+      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s, s, circular=round)
       clipping.push(c.id)
       match tree.cut_across_of(c.id) {
         Some((from, to)) => {
@@ -783,7 +787,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         let ow = cw * s
         let oh = ch * s
         let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
-        let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
+        let sm = if round { -1.0 } else { paint::smoothness(rr, dmin(ow, oh) * 0.5) }
         push_clip_out(x + cx * s, y + cy * s, x + (cx + cw) * s, y + (cy + ch) * s, rr, sm)
         clipping_out.push(c.id)
       }
@@ -914,17 +918,18 @@ fn push_clip_way(
   tr : Double,
   br : Double,
   bl : Double,
+  circular~ : Bool = false,
 ) -> Unit {
   if way == 0 {
-    push_box_clip(x, y, w, h, tl, tr, br, bl)
+    push_box_clip(x, y, w, h, tl, tr, br, bl, circular=circular)
   } else if way == 1 {
-    push_box_clip(x - clip_way_open, y, w + 2.0 * clip_way_open, h, tl, tr, br, bl)
+    push_box_clip(x - clip_way_open, y, w + 2.0 * clip_way_open, h, tl, tr, br, bl, circular=circular)
   } else if way == 2 {
-    push_box_clip(x, y - clip_way_open, w, h + 2.0 * clip_way_open, tl, tr, br, bl)
+    push_box_clip(x, y - clip_way_open, w, h + 2.0 * clip_way_open, tl, tr, br, bl, circular=circular)
   } else if way == 3 {
-    push_box_clip(x - clip_way_open, y - clip_way_open, w + 2.0 * clip_way_open, h + clip_way_open, tl, tr, br, bl)
+    push_box_clip(x - clip_way_open, y - clip_way_open, w + 2.0 * clip_way_open, h + clip_way_open, tl, tr, br, bl, circular=circular)
   } else {
-    push_box_clip(x, y, w, h, tl, tr, br, bl)
+    push_box_clip(x, y, w, h, tl, tr, br, bl, circular=circular)
   }
 }
 

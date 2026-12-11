@@ -816,7 +816,7 @@ fn clip_cut_depth_raw(
       2 => os2
       _ => os3
     }
-    let reach = rr * (1.0 + (paint::smooth_scale - 1.0) * ss)
+    let reach = rr * (1.0 + (paint::smooth_scale - 1.0) * dmax(ss, 0.0))
     let left = j == 0 || j == 3
     let top = j < 2
     let kx = if left { ox0 } else { ox1 }
@@ -860,10 +860,11 @@ fn clip_cut_depth_raw(
         continue
       }
       // (the same corner, as round or rounder: its curve within that one's, the clip's own: no cut)
-      if cx == kx && cy == ky && sr >= rr {
+      if cx == kx && cy == ky && sr >= rr && !(ss < 0.0 && si >= 0.0) {
         continue
       }
-      let sreach = sr * (1.0 + (paint::smooth_scale - 1.0) * si)
+      let si0 = dmax(si, 0.0)
+      let sreach = sr * (1.0 + (paint::smooth_scale - 1.0) * si0)
       // (its curve's square, met by that one)
       let ax0 = if sl { cx } else { cx - sreach }
       let ax1 = if sl { cx + sreach } else { cx }
@@ -872,7 +873,7 @@ fn clip_cut_depth_raw(
       if ax1 < zx0 || ax0 > zx1 || ay1 < zy0 || ay0 > zy1 {
         continue
       }
-      let e = 2.0 / (2.0 + (paint::smooth_exponent - 2.0) * si)
+      let e = 2.0 / (2.0 + (paint::smooth_exponent - 2.0) * si0)
       clip_arc_powers(e)
       for q in 0..=clip_arc_steps {
         let ux = sreach * clip_arc_cos_e[q]
@@ -951,7 +952,7 @@ fn push_round_clip(n : Node) -> Unit {
 /// the box's own edge, where its border is, which takes no room (what is laid out to its
 /// edge is all of it there, under its border, drawn over it: paint's border_over), as a layer's border over what it
 /// masks. An old view's box's (push_round_clip) and a node's of the window's tree (view_host.pion), the same.
-fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double) -> Unit {
+fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular~ : Bool = false) -> Unit {
   let k = clip_top()
   let s = clip_stack
   let x0 = dmax(x, s[k])
@@ -982,10 +983,10 @@ fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1
   let tr = if own1 && r1 >= p1 { r1 } else { p1 }
   let br = if own2 && r2 >= p2 { r2 } else { p2 }
   let bl = if own3 && r3 >= p3 { r3 } else { p3 }
-  let stl = if own0 && r0 >= p0 { paint::smoothness(r0, room) } else { clip_corner_smooth(k, 0, x0, y0) }
-  let s_tr = if own1 && r1 >= p1 { paint::smoothness(r1, room) } else { clip_corner_smooth(k, 1, x1, y0) }
-  let sbr = if own2 && r2 >= p2 { paint::smoothness(r2, room) } else { clip_corner_smooth(k, 2, x1, y1) }
-  let sbl = if own3 && r3 >= p3 { paint::smoothness(r3, room) } else { clip_corner_smooth(k, 3, x0, y1) }
+  let stl = if own0 && r0 >= p0 { if circular { -1.0 } else { paint::smoothness(r0, room) } } else { clip_corner_smooth(k, 0, x0, y0) }
+  let s_tr = if own1 && r1 >= p1 { if circular { -1.0 } else { paint::smoothness(r1, room) } } else { clip_corner_smooth(k, 1, x1, y0) }
+  let sbr = if own2 && r2 >= p2 { if circular { -1.0 } else { paint::smoothness(r2, room) } } else { clip_corner_smooth(k, 2, x1, y1) }
+  let sbl = if own3 && r3 >= p3 { if circular { -1.0 } else { paint::smoothness(r3, room) } } else { clip_corner_smooth(k, 3, x0, y1) }
   push_clip_raw(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
 }
 
@@ -1311,7 +1312,14 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   { a[b + 1] = y.to_float() }
   { a[b + 2] = w.to_float() }
   { a[b + 3] = h.to_float() }
-  { a[b + 4] = radius.to_float() }
+  // (a circular-corner node encodes its box-like instance radii negative for the renderers alone;
+  // lines/shapes/glyphs use slot 4 for stroke width or flags and stay untouched)
+  let inst_r = if self.corners_round && radius > 0.0 && (kind == 0.0 || kind == 2.0 || kind == 4.0 || kind == 5.0 || kind == 6.0 || kind == 9.0 || kind == 16.0 || kind == 17.0) {
+    -radius
+  } else {
+    radius
+  }
+  { a[b + 4] = inst_r.to_float() }
   { a[b + 5] = kind.to_float() }
   { a[b + 6] = bw.to_float() }
   { a[b + 7] = blur.to_float() }
@@ -1361,7 +1369,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
     { a[b + 34] = 0.0f }
     { a[b + 35] = 0.0f }
     // its corners all `radius` (a box's each its own: corners_last)
-    let rf = radius.to_float()
+    let rf = inst_r.to_float()
     { a[b + 36] = rf }
     { a[b + 37] = rf }
     { a[b + 38] = rf }
@@ -1408,11 +1416,20 @@ fn Ctx::corners_last_each(self : Ctx, r0 : Double, r1 : Double, r2 : Double, r3 
 fn Ctx::corners_each(self : Ctx, k : Int, r0 : Double, r1 : Double, r2 : Double, r3 : Double) -> Unit {
   let b = k * inst_size
   let a = self.inst
-  a[b + 4] = dmax(dmax(r0, r1), dmax(r2, r3)).to_float()
-  a[b + 36] = r0.to_float()
-  a[b + 37] = r1.to_float()
-  a[b + 38] = r2.to_float()
-  a[b + 39] = r3.to_float()
+  let rm = dmax(dmax(r0, r1), dmax(r2, r3))
+  if self.corners_round {
+    a[b + 4] = if rm > 0.0 { (-rm).to_float() } else { 0.0f }
+    a[b + 36] = if r0 > 0.0 { (-r0).to_float() } else { 0.0f }
+    a[b + 37] = if r1 > 0.0 { (-r1).to_float() } else { 0.0f }
+    a[b + 38] = if r2 > 0.0 { (-r2).to_float() } else { 0.0f }
+    a[b + 39] = if r3 > 0.0 { (-r3).to_float() } else { 0.0f }
+  } else {
+    a[b + 4] = rm.to_float()
+    a[b + 36] = r0.to_float()
+    a[b + 37] = r1.to_float()
+    a[b + 38] = r2.to_float()
+    a[b + 39] = r3.to_float()
+  }
 }
 
 ///|

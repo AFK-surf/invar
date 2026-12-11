@@ -1,0 +1,164 @@
+///|
+test "circular_corners: emits negative radii and -1.0 clip smoothness while Tester getters stay positive" {
+  let t = Tester::tree(fn(r) {
+    r.width(200.0).height(200.0).bg(0xFFFFFFFFL) |> ignore
+    // Smooth box (default)
+    r.box(fn(b) {
+      b.width(60.0).height(60.0).radius(12.0).bg(0xFF112233L).clips(true) |> ignore
+      b.box(fn(c) {
+        c.width(20.0).height(20.0).bg(0xFF445566L) |> ignore
+      }) |> ignore
+    }) |> ignore
+    // Circular subtree
+    r.box(fn(b) {
+      b.circular_corners(true) |> ignore
+      b.width(60.0).height(60.0).radius(12.0).bg(0xFFAA1122L).clips(true) |> ignore
+      b.box(fn(c) {
+        c.width(20.0).height(20.0).radius(6.0).bg(0xFF22AA33L) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=200.0)
+  t.frame()
+  let c = g()
+  let mut saw_smooth_box = false
+  let mut saw_circ_box = false
+  let mut saw_circ_child = false
+  let mut saw_circ_clip = false
+  for i in 0..<c.ninst {
+    let b = i * inst_size
+    if c.inst[b + 5] == 0.0f {
+      let r = c.inst[b + 4].to_double()
+      let rr0 = c.inst[b + 36].to_double()
+      let w = c.inst[b + 2].to_double()
+      if (w - 60.0).abs() < 0.5 && (r - 12.0).abs() < 0.01 && (rr0 - 12.0).abs() < 0.01 {
+        saw_smooth_box = true
+      }
+      if (w - 60.0).abs() < 0.5 && (r + 12.0).abs() < 0.01 && (rr0 + 12.0).abs() < 0.01 {
+        saw_circ_box = true
+      }
+      if (w - 20.0).abs() < 0.5 && (r + 6.0).abs() < 0.01 && (rr0 + 6.0).abs() < 0.01 {
+        saw_circ_child = true
+        let clip_s0 = c.inst[b + 28].to_double()
+        if (clip_s0 + 1.0).abs() < 0.01 {
+          saw_circ_clip = true
+        }
+      }
+    }
+  }
+  if !saw_smooth_box {
+    panic("expected smooth box with +12.0 radius")
+  }
+  if !saw_circ_box {
+    panic("expected circular box with -12.0 radius")
+  }
+  if !saw_circ_child {
+    panic("expected circular child with -6.0 radius")
+  }
+  if !saw_circ_clip {
+    panic("expected circular parent clip with -1.0 smoothness")
+  }
+  // Public Tester getter must report positive radii
+  let rects = t.drawn_rect_corners()
+  for rc in rects {
+    let (r0, r1, r2, r3) = rc.5
+    if r0 < 0.0 || r1 < 0.0 || r2 < 0.0 || r3 < 0.0 {
+      panic("Tester::drawn_rect_corners must return non-negative radii")
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "circular_corners: ui::native GPU hole and host placement share corner sign on first show, mode toggle, and clear" {
+  let rad = signals::signal((36.0, 0.0, 12.0, 0.0))
+  let views : Array[NativeView] = []
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.circular_corners(true) |> ignore
+    let v = NativeView::page("<p>probe</p>")
+    views.push(v)
+    let nv = native(root, v, corners=fn() { rad.get() }).width(120.0).height(96.0)
+    nodes.push(nv)
+  }, w=200.0, h=160.0)
+
+  let check_hole = fn(want0 : Double, want1 : Double, want2 : Double, want3 : Double, label : String) {
+    let c = g()
+    let v = views[0]
+    let mut found = false
+    for i in 0..<c.ninst {
+      let b = i * inst_size
+      if c.inst[b + 5] == 9.0f {
+        found = true
+        let g0 = c.inst[b + 36].to_double()
+        let g1 = c.inst[b + 37].to_double()
+        let g2 = c.inst[b + 38].to_double()
+        let g3 = c.inst[b + 39].to_double()
+        if (g0 - want0).abs() > 0.01 || (g1 - want1).abs() > 0.01 || (g2 - want2).abs() > 0.01 || (g3 - want3).abs() > 0.01 {
+          panic("\{label}: GPU hole=(\{g0},\{g1},\{g2},\{g3}) want=(\{want0},\{want1},\{want2},\{want3})")
+        }
+        if (v.told[8] - want0).abs() > 0.01 || (v.told[9] - want1).abs() > 0.01 || (v.told[10] - want2).abs() > 0.01 || (v.told[11] - want3).abs() > 0.01 {
+          panic("\{label}: host told=(\{v.told[8]},\{v.told[9]},\{v.told[10]},\{v.told[11]}) want=(\{want0},\{want1},\{want2},\{want3})")
+        }
+      }
+    }
+    if !found {
+      panic("\{label}: native hole missing")
+    }
+  }
+
+  // 1. First show with circular_corners(true) and mixed negative/zero corners
+  t.frame()
+  check_hole(-36.0, 0.0, -12.0, 0.0, "first show circular")
+  let last0 = t.fake.views[t.fake.views.length() - 1]
+  if !last0.contains("round -36 0 -12 0") {
+    panic("first show fake host expected 'round -36 0 -12 0', got: \{last0}")
+  }
+
+  // 2. Toggle circular_corners(false): switches both GPU hole and host placement to positive smooth radii
+  nodes[0].circular_corners(false) |> ignore
+  t.frame()
+  check_hole(36.0, 0.0, 12.0, 0.0, "toggle to smooth")
+  let last1 = t.fake.views[t.fake.views.length() - 1]
+  if !last1.contains("round 36 0 12 0") {
+    panic("toggle to smooth fake host expected 'round 36 0 12 0', got: \{last1}")
+  }
+
+  // 3. Toggle back to circular with uniform radii: FakeHost uniform branch also preserves negative sign
+  nodes[0].circular_corners(true) |> ignore
+  rad.set((16.0, 16.0, 16.0, 16.0))
+  t.frame()
+  check_hole(-16.0, -16.0, -16.0, -16.0, "uniform circular")
+  let last2 = t.fake.views[t.fake.views.length() - 1]
+  if !last2.contains("round -16") {
+    panic("uniform circular fake host expected 'round -16', got: \{last2}")
+  }
+
+  // 4. Asymmetric oversized circular radius on 120x96 clamps host placement to min(w, h)/2 = 48 while smooth stays raw
+  rad.set((80.0, 0.0, 0.0, 0.0))
+  t.frame()
+  let v_over = views[0]
+  if (v_over.told[8] + 48.0).abs() > 0.01 || v_over.told[9] != 0.0 || v_over.told[10] != 0.0 || v_over.told[11] != 0.0 {
+    panic("oversized circular host told=(\{v_over.told[8]},\{v_over.told[9]},\{v_over.told[10]},\{v_over.told[11]}) want=(-48,0,0,0)")
+  }
+  let last_over_circ = t.fake.views[t.fake.views.length() - 1]
+  if !last_over_circ.contains("round -48 0 0 0") {
+    panic("oversized circular fake host expected 'round -48 0 0 0', got: \{last_over_circ}")
+  }
+  nodes[0].circular_corners(false) |> ignore
+  t.frame()
+  if (v_over.told[8] - 80.0).abs() > 0.01 || v_over.told[9] != 0.0 || v_over.told[10] != 0.0 || v_over.told[11] != 0.0 {
+    panic("oversized smooth host told=(\{v_over.told[8]},\{v_over.told[9]},\{v_over.told[10]},\{v_over.told[11]}) want=(80,0,0,0)")
+  }
+  nodes[0].circular_corners(true) |> ignore
+
+  // 5. Clear corners to zero: clears both GPU hole and host mask
+  rad.set((0.0, 0.0, 0.0, 0.0))
+  t.frame()
+  check_hole(0.0, 0.0, 0.0, 0.0, "clear corners")
+  let last3 = t.fake.views[t.fake.views.length() - 1]
+  if last3.contains("round ") {
+    panic("clear corners fake host should not carry round, got: \{last3}")
+  }
+
+  t.dispose()
+}

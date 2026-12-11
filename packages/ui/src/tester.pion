@@ -2167,7 +2167,7 @@ pub fn Tester::hole_radii(self : Tester) -> Array[Double] {
   for i in 0..<g().ninst {
     let b = i * inst_size
     if g().inst[b + 5] == 9.0f {
-      out.push(g().inst[b + 4].to_double())
+      out.push(g().inst[b + 4].to_double().abs())
     }
   }
   out
@@ -2182,7 +2182,7 @@ pub fn Tester::hole_corners(self : Tester) -> Array[(Double, Double, Double, Dou
   for i in 0..<g().ninst {
     let b = i * inst_size
     if g().inst[b + 5] == 9.0f {
-      out.push((g().inst[b + 36].to_double(), g().inst[b + 37].to_double(), g().inst[b + 38].to_double(), g().inst[b + 39].to_double()))
+      out.push((g().inst[b + 36].to_double().abs(), g().inst[b + 37].to_double().abs(), g().inst[b + 38].to_double().abs(), g().inst[b + 39].to_double().abs()))
     }
   }
   out
@@ -3214,7 +3214,7 @@ pub fn Tester::drawn_glass_corners(self : Tester) -> Array[(Double, Double, Doub
     let b = k * inst_size
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
-      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double()))
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double().abs()))
     }
   }
   out
@@ -3305,7 +3305,7 @@ pub fn Tester::drawn_rect_corners(self : Tester) -> Array[(Double, Double, Doubl
     let b = k * inst_size
     if c.inst[b + 5] == 0.0f {
       let r = rs[j]
-      out.push((r.0, r.1, r.2, r.3, r.4, (c.inst[b + 36].to_double(), c.inst[b + 37].to_double(), c.inst[b + 38].to_double(), c.inst[b + 39].to_double())))
+      out.push((r.0, r.1, r.2, r.3, r.4, (c.inst[b + 36].to_double().abs(), c.inst[b + 37].to_double().abs(), c.inst[b + 38].to_double().abs(), c.inst[b + 39].to_double().abs())))
       j += 1
     }
   }
@@ -3330,7 +3330,7 @@ pub fn Tester::drawn_shadows(self : Tester) -> Array[(Double, Double, Double, Do
       (ch(c.inst[b + 10]) << 8) |
       ch(c.inst[b + 11])
       if (color & 0xFFL) != 0L {
-        out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double(), c.inst[b + 7].to_double(), color))
+        out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double().abs(), c.inst[b + 7].to_double(), color))
       }
     }
   }
@@ -3762,7 +3762,7 @@ pub fn Tester::drawn_image_rounds(self : Tester) -> Array[((Double, Double, Doub
     let a = c.inst
     if a[b + 5] == 4.0f {
       out.push((
-        (a[b + 36].to_double(), a[b + 37].to_double(), a[b + 38].to_double(), a[b + 39].to_double()),
+        (a[b + 36].to_double().abs(), a[b + 37].to_double().abs(), a[b + 38].to_double().abs(), a[b + 39].to_double().abs()),
         (a[b + 40].to_double(), a[b + 41].to_double(), a[b + 42].to_double(), a[b + 43].to_double()),
         (a[b + 44].to_double(), a[b + 45].to_double(), a[b + 46].to_double(), a[b + 47].to_double()),
       ))

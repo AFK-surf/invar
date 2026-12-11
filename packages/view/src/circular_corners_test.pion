@@ -1,0 +1,126 @@
+///|
+test "circular_corners: default false, inherits at creation, child can revert to false" {
+  let before_child : Array[View] = []
+  let after_child : Array[View] = []
+  let grand_child : Array[View] = []
+  let reverted : Array[View] = []
+  let reverted_child : Array[View] = []
+  let contents_child : Array[View] = []
+  let t = Tree::new(fn(r) {
+    if r.corners_circular() {
+      panic("root should default to smooth corners")
+    }
+    r.box(fn(b) {
+      before_child.push(b)
+    }) |> ignore
+    r.circular_corners(true) |> ignore
+    if !r.corners_circular() {
+      panic("root should be circular after circular_corners(true)")
+    }
+    r.box(fn(b) {
+      after_child.push(b)
+      b.box(fn(g) {
+        grand_child.push(g)
+      }) |> ignore
+      b.contents(fn(c) {
+        c.box(fn(cc) {
+          contents_child.push(cc)
+        }) |> ignore
+      }) |> ignore
+      b.box(fn(rv) {
+        reverted.push(rv)
+        rv.circular_corners(false) |> ignore
+        rv.box(fn(rc) {
+          reverted_child.push(rc)
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  if before_child[0].corners_circular() {
+    panic("child created before circular_corners(true) must stay false")
+  }
+  if !after_child[0].corners_circular() {
+    panic("child created after circular_corners(true) must inherit true")
+  }
+  if !grand_child[0].corners_circular() {
+    panic("grandchild must inherit true")
+  }
+  if !contents_child[0].corners_circular() {
+    panic("child inside contents must inherit true")
+  }
+  if reverted[0].corners_circular() {
+    panic("reverted node must be false")
+  }
+  if reverted_child[0].corners_circular() {
+    panic("child of reverted node must inherit false")
+  }
+  t.dispose()
+}
+
+///|
+test "circular_corners: show, pick, each branches inherit from enclosing node" {
+  let on = signals::signal(true)
+  let items = signals::signal([1, 2])
+  let show_leaf : Array[View] = []
+  let pick_leaf : Array[View] = []
+  let each_leaves : Array[View] = []
+  let t = Tree::new(fn(r) {
+    r.circular_corners(true) |> ignore
+    r.show(fn() { on.get() }, fn(b) {
+      b.box(fn(leaf) { show_leaf.push(leaf) }) |> ignore
+    })
+    r.pick(fn() { 0 }, fn(b, _k) {
+      b.box(fn(leaf) { pick_leaf.push(leaf) }) |> ignore
+    })
+    r.each(fn() { items.get() }, fn(x) { x }, fn(b, _x) {
+      b.box(fn(leaf) { each_leaves.push(leaf) }) |> ignore
+    })
+  })
+  if !show_leaf[0].corners_circular() {
+    panic("show branch leaf must inherit circular_corners")
+  }
+  if !pick_leaf[0].corners_circular() {
+    panic("pick branch leaf must inherit circular_corners")
+  }
+  if each_leaves.length() != 2 || !each_leaves[0].corners_circular() || !each_leaves[1].corners_circular() {
+    panic("each branch leaves must inherit circular_corners")
+  }
+  t.dispose()
+}
+
+///|
+test "circular_corners: inherit_context_from and lives_with propagate unless explicitly said" {
+  let overlay_auto : Array[View] = []
+  let overlay_explicit : Array[View] = []
+  let lives_leaf : Array[View] = []
+  let t = Tree::new(fn(r) {
+    let round_owner : Array[View] = []
+    r.box(fn(owner) {
+      owner.circular_corners(true) |> ignore
+      round_owner.push(owner)
+    }) |> ignore
+    let owner = round_owner[0]
+    r.box(fn(ov) {
+      ov.inherit_context_from(owner) |> ignore
+      overlay_auto.push(ov)
+    }) |> ignore
+    r.box(fn(ov) {
+      ov.circular_corners(false) |> ignore
+      ov.inherit_context_from(owner) |> ignore
+      overlay_explicit.push(ov)
+    }) |> ignore
+    r.show(fn() { true }, fn(b) {
+      b.box(fn(leaf) { lives_leaf.push(leaf) }) |> ignore
+    }, lives_with=owner)
+  })
+  if !overlay_auto[0].corners_circular() {
+    panic("overlay inheriting context from circular owner must become circular")
+  }
+  if overlay_explicit[0].corners_circular() {
+    panic("overlay that explicitly said circular_corners(false) must keep false")
+  }
+  if !lives_leaf[0].corners_circular() {
+    panic("show(lives_with=circular_owner) branch must inherit circular_corners")
+  }
+  t.dispose()
+}

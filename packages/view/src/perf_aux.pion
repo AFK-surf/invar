@@ -982,6 +982,9 @@ fn Tree::node_paint_flags_fast(
   if n.input.bit(input_over_scrim) {
     flags = flags | PAINT_OVER_SCRIM
   }
+  if n.draw_flag(node_corners_round) {
+    flags = flags | PAINT_CORNERS_ROUND
+  }
   let mut is_sec_slot = false
   if map_bits != 0 {
     if (map_bits & paint_map_section_slot) != 0 {

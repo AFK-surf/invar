@@ -2877,7 +2877,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if clips && !clips_self {
         let clip_h = dmax(0.0, ch + tree.clips_past_of(cid)) * s
-        push_node_clip_at(p, view::ground_as_laid, x, y, clip_h, s)
+        push_node_clip_at(p, view::ground_as_laid, x, y, clip_h, s, circular=(pflags & view::PAINT_CORNERS_ROUND) != 0)
         clipping.push(cid)
       }
       return false
@@ -3091,6 +3091,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (and a leaf grown in a block of a page's list as that block's way goes: cut as tall as it is drawn, down alone,
     // opened from its top: Tree::grown_cut_of)
     let grown_cut = if (pflags & view::PAINT_GROWN_CUT) != 0 { tree.grown_cut_of(cid) } else { 0.0 }
+    let round = (pflags & view::PAINT_CORNERS_ROUND) != 0
     if clips_self || grown_cut > 0.0 {
       let r = p.radius * s
       // (cut along its way alone, open across: Content::clips_way)
@@ -3098,8 +3099,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let clip_w = cw * s
       let clip_h = dmax(0.0, ch - grown_cut) * s
       match p.corners {
-        Some((tl, tr, br, bl)) => push_clip_way(way, x, y, clip_w, clip_h, tl * s, tr * s, br * s, bl * s)
-        None => push_clip_way(way, x, y, clip_w, clip_h, r, r, r, r)
+        Some((tl, tr, br, bl)) => push_clip_way(way, x, y, clip_w, clip_h, tl * s, tr * s, br * s, bl * s, circular=round)
+        None => push_clip_way(way, x, y, clip_w, clip_h, r, r, r, r, circular=round)
       }
       clipping.push(cid)
     }
@@ -3357,7 +3358,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       reveals ||
       (rare_open.v & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_perspectiving | rm_lifting)) != 0
       let ancestor_post_xform = (rare_open.v & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
+      let prev_round = self.corners_round
+      self.corners_round = round
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform)
+      self.corners_round = prev_round
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
       }
@@ -3448,7 +3452,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut outer_ring_at = -1
     let mut outer_ring_count = 0
     if ring_w != 0.0 && bones == 0L {
+      let prev_round = self.corners_round
+      self.corners_round = round
       let (oa, oc) = self.emit_outer_ring(tree, tree.paint_content_at(node_at), x, y, a_eff, s)
+      self.corners_round = prev_round
       outer_ring_at = oa
       outer_ring_count = oc
     }
@@ -3485,6 +3492,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             }
           }
         }
+        let (r0, r1, r2, r3) = if round {
+          (
+            if r0 > 0.0 { -r0 } else { 0.0 },
+            if r1 > 0.0 { -r1 } else { 0.0 },
+            if r2 > 0.0 { -r2 } else { 0.0 },
+            if r3 > 0.0 { -r3 } else { 0.0 },
+          )
+        } else {
+          (r0, r1, r2, r3)
+        }
         let hdr_idx = self.ninst
         self.push_inst(gx, gy, gw, gh, r0, 8.0, 0.0, lens.blur * s, 0xFFFFFFFFL, dclamp(lens.alpha * a_eff, 0.0, 1.0), 0.0, lens.bezel * s, lens.refraction * s, 1.0)
         let hoff = hdr_idx * inst_size
@@ -3501,7 +3518,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // it is drawn, not as it rests)
     if clips && !clips_self {
       let clip_ground = if lens_active { view::ground_as_laid } else { ground_drawn }
-      let clip_h = push_node_clip_at(p, clip_ground, x, y, dmax(0.0, ch + tree.clips_past_of(cid)) * s, s)
+      let clip_h = push_node_clip_at(p, clip_ground, x, y, dmax(0.0, ch + tree.clips_past_of(cid)) * s, s, circular=round)
       clipping.push(cid)
       // (and across only between where it says, as it is painted, View::cut_across: a second cut, straight, let go with its
       // own as what it holds ends)
@@ -3526,7 +3543,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let ow = ow0 * s
           let oh = oh0 * s
           let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
-          let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
+          let sm = if round { -1.0 } else { paint::smoothness(rr, dmin(ow, oh) * 0.5) }
           push_clip_out(x + cx * s, y + cy * s, x + (cx + ow0) * s, y + (cy + oh0) * s, rr, sm)
           clipping_out.push(cid)
         }
@@ -3897,13 +3914,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
 /// corners as it says; its ground drawn other than as it is laid out (View::ground_drawn: a shape going to its new one),
 /// to that ground as it is drawn, its corners with it, not to where it rests. The window's tree and a picture's
 /// (Ctx::view_paint, Ctx::tree_shot_paint) cut alike. How tall the box it pushed is, before its ground's change.
-fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double) -> Double {
-  push_node_clip_at(view::PaintNode::of_content(c), ground_drawn, x, y, h, s)
+fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false) -> Double {
+  push_node_clip_at(view::PaintNode::of_content(c), ground_drawn, x, y, h, s, circular=circular)
 }
 
 ///|
 /// Zero-Content twin of `push_node_clip` reading clip radius, corners, and way directly from `PaintNode`.
-fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double) -> Double {
+fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false) -> Double {
   let r = p.radius * s
   let way = p.clips_way
   let bw = p.w * s
@@ -3912,19 +3929,19 @@ fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : 
     let gw = dmax(0.0, bw + g.dw * s)
     let gh = dmax(0.0, h + g.dh * s)
     match g.corners {
-      Some((tl, tr, br, bl)) => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
+      Some((tl, tr, br, bl)) => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s, circular=circular)
       Option::None =>
       match p.corners {
         Some((tl, tr, br, bl)) =>
-        push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
-        Option::None => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, r, r, r, r)
+        push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s, circular=circular)
+        Option::None => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, r, r, r, r, circular=circular)
       }
     }
     return h
   }
   match p.corners {
-    Some((tl, tr, br, bl)) => push_clip_way(way, x, y, bw, h, tl * s, tr * s, br * s, bl * s)
-    Option::None => push_clip_way(way, x, y, bw, h, r, r, r, r)
+    Some((tl, tr, br, bl)) => push_clip_way(way, x, y, bw, h, tl * s, tr * s, br * s, bl * s, circular=circular)
+    Option::None => push_clip_way(way, x, y, bw, h, r, r, r, r, circular=circular)
   }
   if way == 2 {
     h + 2.0 * clip_way_open

@@ -914,12 +914,12 @@ static void apply_place(View *v) {
     }
   }
   // its corners round (as the hole the app paints for it): its content's visual cut to its rect, rounded
-  if (v->r[0] > 0 || v->r[1] > 0 || v->r[2] > 0 || v->r[3] > 0) {
+  if (v->r[0] != 0 || v->r[1] != 0 || v->r[2] != 0 || v->r[3] != 0) {
     IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
     if (!v->round && dc) dc->CreateRectangleClip(&v->round);
     if (v->round) {
-      float r0 = (float)(fmax(0, v->r[0]) * s), r1 = (float)(fmax(0, v->r[1]) * s);
-      float r2 = (float)(fmax(0, v->r[2]) * s), r3 = (float)(fmax(0, v->r[3]) * s);
+      float r0 = (float)(fabs(v->r[0]) * s), r1 = (float)(fabs(v->r[1]) * s);
+      float r2 = (float)(fabs(v->r[2]) * s), r3 = (float)(fabs(v->r[3]) * s);
       v->round->SetLeft(0.0f);
       v->round->SetTop(0.0f);
       v->round->SetRight((float)pw);
@@ -949,8 +949,8 @@ static void apply_place(View *v) {
   else if (v->kind == 1) win_player_placed(v, pw, ph);
   // where it is now, in device pixels (scripts/host_contract.sh HOST views compares it with VIEWTOLD)
   if (v->shown) {
-    double k0 = v->round ? fmax(0, v->r[0]) * s : 0.0, k1 = v->round ? fmax(0, v->r[1]) * s : 0.0;
-    double k2 = v->round ? fmax(0, v->r[2]) * s : 0.0, k3 = v->round ? fmax(0, v->r[3]) * s : 0.0;
+    double k0 = v->round ? fabs(v->r[0]) * s : 0.0, k1 = v->round ? fabs(v->r[1]) * s : 0.0;
+    double k2 = v->round ? fabs(v->r[2]) * s : 0.0, k3 = v->round ? fabs(v->r[3]) * s : 0.0;
     vlog_stdout("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", v->vid, px0, py0, pw, ph, bx, by,
                 bx + clip.right, by + clip.bottom, fmax(fmax(k0, k1), fmax(k2, k3)), k0, k1, k2, k3);
   }
