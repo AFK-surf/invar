@@ -1,0 +1,425 @@
+// Unit tests for `uncut`, `come_way`, `go_way`, and `goes_way` forwarding across
+// `View::each`, `View::each_of`, `View::scrolls_window`, `View::scrolls_reused`,
+// `Tree::come_group_settle`, `contents=true` conflict gating, and `transitions_only`.
+
+fn lmu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("list_motion_uncut_spec_test: " + msg)
+  }
+}
+
+fn lmu_linear(t : Double) -> Double {
+  t
+}
+
+fn lmu_get(m : collections::OrderedMap[Int, View], k : Int) -> View {
+  match m.get(k) {
+    Some(v) => v
+    Option::None => panic("list_motion_uncut_spec_test: missing view for key \{k}")
+  }
+}
+
+#derive(Eq)
+struct LmuObj {
+  id : Int
+}
+
+fn lmu_take_faults(has : String) -> Array[String] {
+  let said : Array[String] = []
+  faults_said.each(fn(k, _) { said.push(k) })
+  let mine : Array[String] = []
+  for k in said {
+    if k.contains(has) {
+      mine.push(k)
+    }
+  }
+  for s in mine {
+    faults_said.remove(s)
+  }
+  mine
+}
+
+test "list_motion: each forwards uncut, come_way, and go_way with exact custom durations and clips=false" {
+  let items = signals::signal([1, 2])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(180.0, lmu_linear),
+        go_way=(240.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Enter key 3 with come_way=(180.0, linear) and uncut=true
+  items.set([1, 2, 3])
+  tree.frame(320.0, 420.0, now=100.0)
+  let v3 = lmu_get(row_views, 3)
+  let n3 = tree.nodes[v3.at]
+  lmu_check(n3.coming, "entering row must have coming=true")
+  lmu_check(n3.motion.come_uncut, "entering row must have come_uncut=true")
+  lmu_check(!n3.look.clips(), "entering row with uncut=true must not clip")
+  lmu_check((n3.flex.style.come_ends() - 280.0).abs() < 1.0e-3, "entering row must end at 100 + 180 = 280, got \{n3.flex.style.come_ends()}")
+
+  tree.frame(320.0, 420.0, now=190.0)
+  let h_mid_in = tree.nodes[v3.at].lh
+  lmu_check((h_mid_in - 20.0).abs() < 1.5, "entering row at midpoint (90/180ms) must be ~20pt, got \{h_mid_in}")
+
+  // Finish enter
+  tree.frame(320.0, 420.0, now=300.0)
+  lmu_check(!tree.nodes[v3.at].coming, "entering row must settle after 180ms")
+  lmu_check((tree.nodes[v3.at].lh - 40.0).abs() < 0.5, "settled row must be 40pt tall")
+
+  // Leave key 2 with go_way=(240.0, linear) and uncut=true
+  let v2 = lmu_get(row_views, 2)
+  items.set([1, 3])
+  tree.frame(320.0, 420.0, now=300.0)
+  let n2 = tree.nodes[v2.at]
+  lmu_check(v2.alive(), "leaving row must remain alive during go_way")
+  lmu_check(n2.coming, "leaving row must have coming=true")
+  lmu_check(n2.left_at >= 0.0, "leaving row must have left_at >= 0 (leaving=true)")
+  lmu_check(n2.motion.come_uncut, "leaving row must have come_uncut=true")
+  lmu_check(!n2.look.clips(), "leaving row with uncut=true must not clip")
+  lmu_check((n2.flex.style.come_ends() - 540.0).abs() < 1.0e-3, "leaving row must end at 300 + 240 = 540, got \{n2.flex.style.come_ends()}")
+
+  tree.frame(320.0, 420.0, now=420.0)
+  let h_mid_out = tree.nodes[v2.at].lh
+  lmu_check((h_mid_out - 20.0).abs() < 1.5, "leaving row at midpoint (120/240ms) must be ~20pt, got \{h_mid_out}")
+
+  // Still alive at 500ms (< 540ms), gone at 560ms (> 540ms)
+  tree.frame(320.0, 420.0, now=500.0)
+  lmu_check(v2.alive(), "leaving row must stay alive before 540ms")
+  tree.frame(320.0, 420.0, now=560.0)
+  lmu_check(!v2.alive(), "leaving row must unmount after 540ms")
+  tree.dispose()
+}
+
+test "list_motion: each_of forwards uncut, come_way, and go_way and handles interrupt reversal" {
+  let a = LmuObj::{ id: 1 }
+  let b = LmuObj::{ id: 2 }
+  let items = signals::signal([a, b])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each_of(
+        fn() { items.get() },
+        fn(r : View, it : LmuObj) {
+          row_views.set(it.id, r)
+          r.box(fn(box : View) { box.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(160.0, lmu_linear),
+        go_way=(220.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Start leaving b with go_way 220ms
+  let vb = lmu_get(row_views, 2)
+  items.set([a])
+  tree.frame(320.0, 420.0, now=100.0)
+  lmu_check(tree.nodes[vb.at].left_at >= 0.0, "each_of leaving row must be leaving")
+  lmu_check(!tree.nodes[vb.at].look.clips(), "each_of leaving row must not clip when uncut=true")
+  lmu_check((tree.nodes[vb.at].flex.style.come_ends() - 320.0).abs() < 1.0e-3, "each_of go_way must end at 100+220=320")
+
+  // Interrupt mid-leave at 180ms by re-adding the same object b
+  tree.frame(320.0, 420.0, now=180.0)
+  items.set([a, b])
+  tree.frame(320.0, 420.0, now=180.0)
+  lmu_check(vb.alive(), "re-added each_of row must reuse live node")
+  lmu_check(tree.nodes[vb.at].left_at < 0.0, "re-added row must clear leaving state")
+  lmu_check(tree.nodes[vb.at].coming, "re-added row must reverse into coming state")
+  lmu_check(!tree.nodes[vb.at].look.clips(), "reversed row must remain uncut")
+  lmu_check((tree.nodes[vb.at].flex.style.come_ends() - 340.0).abs() < 1.0e-3, "reversed row must use come_way 180+160=340, got \{tree.nodes[vb.at].flex.style.come_ends()}")
+  tree.dispose()
+}
+
+test "list_motion: simultaneous multi-row come_way keeps custom spec in come_group_settle" {
+  let items = signals::signal([1])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(260.0, lmu_linear),
+        go_way=(260.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Add two rows simultaneously -> triggers Tree::come_group_settle with 2 live members
+  items.set([1, 2, 3])
+  tree.frame(320.0, 420.0, now=100.0)
+  let v2 = lmu_get(row_views, 2)
+  let v3 = lmu_get(row_views, 3)
+  lmu_check((tree.nodes[v2.at].flex.style.come_ends() - 360.0).abs() < 1.0e-3, "group member 2 must end at 100+260=360, got \{tree.nodes[v2.at].flex.style.come_ends()}")
+  lmu_check((tree.nodes[v3.at].flex.style.come_ends() - 360.0).abs() < 1.0e-3, "group member 3 must end at 100+260=360, got \{tree.nodes[v3.at].flex.style.come_ends()}")
+  tree.dispose()
+}
+
+test "list_motion: each and each_of reject uncut, come_way, go_way with contents=true" {
+  let prev_stop = faults_stop.v
+  faults_stop.v = false
+  let items = signals::signal([1, 2])
+  let objs = signals::signal([LmuObj::{ id: 1 }])
+  let t1 = Tree::new(fn(root : View) {
+    root.each(fn() { items.get() }, fn(x) { x }, fn(r, _) { r.box(fn(b) { b.height(Some(20.0)) |> ignore }) |> ignore }, contents=true, uncut=true, loc="lmu_c1")
+  })
+  let f1 = lmu_take_faults("lmu_c1")
+  lmu_check(f1.length() == 1 && f1[0].contains("uncut"), "each contents+uncut must fault")
+  t1.dispose()
+
+  let t2 = Tree::new(fn(root : View) {
+    root.each(fn() { items.get() }, fn(x) { x }, fn(r, _) { r.box(fn(b) { b.height(Some(20.0)) |> ignore }) |> ignore }, contents=true, come_way=(120.0, lmu_linear), loc="lmu_c2")
+  })
+  let f2 = lmu_take_faults("lmu_c2")
+  lmu_check(f2.length() == 1 && f2[0].contains("come_way"), "each contents+come_way must fault")
+  t2.dispose()
+
+  let t3 = Tree::new(fn(root : View) {
+    root.each_of(fn() { objs.get() }, fn(r, _) { r.box(fn(b) { b.height(Some(20.0)) |> ignore }) |> ignore }, contents=true, go_way=(120.0, lmu_linear), loc="lmu_c3")
+  })
+  let f3 = lmu_take_faults("lmu_c3")
+  lmu_check(f3.length() == 1 && f3[0].contains("go_way"), "each_of contents+go_way must fault")
+  t3.dispose()
+  faults_stop.v = prev_stop
+}
+
+fn lmu_find_coming_at(tree : Tree, start : Int) -> Int {
+  let mut p = start
+  while p >= 0 {
+    if tree.nodes[p].coming {
+      return p
+    }
+    p = tree.nodes[p].parent
+  }
+  start
+}
+
+test "list_motion: scrolls_window and scrolls_reused forward goes_way and uncut without foot restriction" {
+  // 1. scrolls_window (follows=false, not at foot)
+  let keys1 = signals::signal([1, 2, 3])
+  let s1 = Scroll::list()
+  let rows1 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree1 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s1,
+        fn() { keys1.get() },
+        fn(r : View, k : Int) {
+          rows1.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((170.0, lmu_linear)) },
+        goes_way=fn(_) { Some((230.0, lmu_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree1.frame(300.0, 400.0, now=100.0)
+  tree1.frame(300.0, 400.0, now=116.0)
+
+  // Enter key 4 -> comes_way=170ms and uncut=true even with follows=false
+  keys1.set([1, 2, 3, 4])
+  tree1.frame(300.0, 400.0, now=116.0)
+  let r4 = lmu_get(rows1, 4)
+  let check4_at = lmu_find_coming_at(tree1, r4.at)
+  lmu_check(tree1.nodes[check4_at].coming, "scrolls_window entering row must be coming")
+  lmu_check(tree1.nodes[check4_at].motion.come_uncut, "scrolls_window entering row must have come_uncut=true")
+  lmu_check(!tree1.nodes[check4_at].look.clips(), "scrolls_window entering row must not clip")
+  lmu_check((tree1.nodes[check4_at].flex.style.come_ends() - 286.0).abs() < 1.0e-3, "scrolls_window comes_way must end at 116+170=286, got \{tree1.nodes[check4_at].flex.style.come_ends()}")
+
+  tree1.frame(300.0, 400.0, now=320.0)
+
+  // Leave key 2 -> goes_way=230ms and uncut=true
+  let r2 = lmu_get(rows1, 2)
+  keys1.set([1, 3, 4])
+  tree1.frame(300.0, 400.0, now=320.0)
+  let check2_at = lmu_find_coming_at(tree1, r2.at)
+  lmu_check(tree1.nodes[check2_at].coming && tree1.nodes[check2_at].left_at >= 0.0, "scrolls_window leaving row must be coming+leaving")
+  lmu_check(tree1.nodes[check2_at].motion.come_uncut, "scrolls_window leaving row must have come_uncut=true")
+  lmu_check(!tree1.nodes[check2_at].look.clips(), "scrolls_window leaving row must not clip")
+  lmu_check((tree1.nodes[check2_at].flex.style.come_ends() - 550.0).abs() < 1.0e-3, "scrolls_window goes_way must end at 320+230=550, got \{tree1.nodes[check2_at].flex.style.come_ends()}")
+  tree1.dispose()
+
+  // 2. scrolls_reused
+  let keys2 = signals::signal([10, 20, 30])
+  let s2 = Scroll::list()
+  let rows2 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_reused(
+        s2,
+        fn() { keys2.get() },
+        fn(r : View, key : () -> Int) {
+          let k = signals::untracked(key)
+          rows2.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((150.0, lmu_linear)) },
+        goes_way=fn(_) { Some((210.0, lmu_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree2.frame(300.0, 400.0, now=100.0)
+  tree2.frame(300.0, 400.0, now=116.0)
+
+  let r20 = lmu_get(rows2, 20)
+  keys2.set([10, 30])
+  tree2.frame(300.0, 400.0, now=116.0)
+  let check20_at = lmu_find_coming_at(tree2, r20.at)
+  lmu_check(tree2.nodes[check20_at].coming && tree2.nodes[check20_at].left_at >= 0.0, "scrolls_reused leaving row must be coming+leaving")
+  lmu_check(tree2.nodes[check20_at].motion.come_uncut, "scrolls_reused leaving row must have come_uncut=true")
+  lmu_check(!tree2.nodes[check20_at].look.clips(), "scrolls_reused leaving row must not clip")
+  lmu_check((tree2.nodes[check20_at].flex.style.come_ends() - 326.0).abs() < 1.0e-3, "scrolls_reused goes_way must end at 116+210=326, got \{tree2.nodes[check20_at].flex.style.come_ends()}")
+  tree2.dispose()
+}
+
+test "list_motion: transitions_only gates snapshot updates outside vs inside view::transition" {
+  let items = signals::signal([1, 2, 3])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(180.0, lmu_linear),
+        go_way=(220.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Outside view::transition -> removes immediately with no leave animation
+  let v3 = lmu_get(row_views, 3)
+  items.set([1, 2])
+  tree.frame(320.0, 420.0, now=100.0)
+  lmu_check(!v3.alive(), "outside view::transition under transitions_only must unmount immediately")
+
+  // Inside view::transition -> animates with go_way + uncut
+  let v2 = lmu_get(row_views, 2)
+  transition(fn() { items.set([1]) })
+  tree.frame(320.0, 420.0, now=100.0)
+  lmu_check(v2.alive(), "inside view::transition must stay alive during go_way")
+  lmu_check(tree.nodes[v2.at].coming && tree.nodes[v2.at].left_at >= 0.0, "inside view::transition must animate leaving")
+  lmu_check(!tree.nodes[v2.at].look.clips(), "inside view::transition must stay uncut")
+  lmu_check((tree.nodes[v2.at].flex.style.come_ends() - 320.0).abs() < 1.0e-3, "inside view::transition go_way must end at 100+220=320")
+  tree.dispose()
+}
+
+test "list_motion: batch leave=240ms with go_way=60ms preserves 240ms unmount span in come_group_settle" {
+  let items = signals::signal([1, 2, 3])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        leave=240.0,
+        uncut=true,
+        go_way=(60.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Delete two rows simultaneously -> triggers come_group_settle with 2 leaving members
+  let v2 = lmu_get(row_views, 2)
+  let v3 = lmu_get(row_views, 3)
+  items.set([1])
+  tree.frame(320.0, 420.0, now=100.0)
+  // Both rows must stay alive at t=180ms (> 100+60) and t=320ms (< 100+240), unmounting only after t=340ms
+  tree.frame(320.0, 420.0, now=180.0)
+  lmu_check(v2.alive() && v3.alive(), "batch leave=240ms rows must stay alive at t=180ms")
+  tree.frame(320.0, 420.0, now=320.0)
+  lmu_check(v2.alive() && v3.alive(), "batch leave=240ms rows must stay alive at t=320ms")
+  tree.frame(320.0, 420.0, now=360.0)
+  lmu_check(!v2.alive() && !v3.alive(), "batch leave=240ms rows must unmount after t=340ms")
+  tree.dispose()
+}
+
+test "list_motion: batch mixed come_way=60ms and go_way=240ms keeps longest 240ms curve in come_group_settle" {
+  let items = signals::signal([1, 2])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(60.0, lmu_linear),
+        go_way=(240.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Replace key 2 with key 3 in the same batch: entering key 3 has 60ms, leaving key 2 has 240ms
+  let v2 = lmu_get(row_views, 2)
+  items.set([1, 3])
+  tree.frame(320.0, 420.0, now=100.0)
+  lmu_check((tree.nodes[v2.at].flex.style.come_ends() - 340.0).abs() < 1.0e-3, "mixed batch must keep longest 240ms spec (end 340), got \{tree.nodes[v2.at].flex.style.come_ends()}")
+  tree.frame(320.0, 420.0, now=180.0)
+  lmu_check(v2.alive(), "leaving key 2 must not be cut short at t=180ms")
+  tree.frame(320.0, 420.0, now=320.0)
+  lmu_check(v2.alive(), "leaving key 2 must stay alive at t=320ms")
+  tree.frame(320.0, 420.0, now=360.0)
+  lmu_check(!v2.alive(), "leaving key 2 must unmount after t=340ms")
+  tree.dispose()
+}
