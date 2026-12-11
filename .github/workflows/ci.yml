@@ -35,6 +35,12 @@ jobs:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
+      - name: Sample CPU use for the timing report
+        # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped).
+        run: |
+          nohup bash -c 'top -l 0 -s 2 -n 0 | awk '"'"'/^CPU usage/ { if (seen++) { cmd = "date +%s"; cmd | getline ts; close(cmd); print ts, $0; fflush() } }'"'"'' \
+            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -385,6 +391,14 @@ jobs:
           mkdir -p "${{ runner.temp }}/ci-logs" target
           rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
+          # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
+          # runs in this shell, never in a $(...) child, whose counts start at zero.
+          cpu_s() {
+            local f; f=$(mktemp "$RUNNER_TEMP/times.XXXXXX") || return 0
+            times > "$f"
+            CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
+            rm -f "$f"
+          }
           progress "start pipelined checks (macos-arm64)"
 
           # Platform-independent Web/Node/Android and wasm32 checks run in linux-web-android and the other Pion/CLI/audit
@@ -393,37 +407,37 @@ jobs:
           # workspace tests, MT stress, examples/jsx_app).
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "doctor ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done doctor (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "doctor ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done doctor (${SECONDS}s, rc=$rc)"' EXIT
             nice -n 2 python3 scripts/invar doctor --json
           ) > "${{ runner.temp }}/ci-logs/doctor.log" 2>&1 &
           PID_DOCTOR=$!; track_pid "$PID_DOCTOR"
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "web-shaders-metal ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
-            WEB_SHADER_TIMEOUT_MS=140000 nice -n 2 node scripts/check-web-shaders.mjs
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "web-shaders-metal ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
+            WEB_SHADER_TIMEOUT_MS=140000 nice -n 15 node scripts/check-web-shaders.mjs
           ) > "${{ runner.temp }}/ci-logs/web-shaders.log" 2>&1 &
           PID_WEB_SHADERS=$!; track_pid "$PID_WEB_SHADERS"
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
             python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
             # worker_app/mt_stress is a root workspace member: build --release immediately at nice +5 while
             # its debug build waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
-            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 5 bash examples/worker_app/scripts/verify-mt.sh
+            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "cli-macos-native ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-macos-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
             INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
               bash scripts/test-invar-cli.sh --only-macos-native
@@ -432,7 +446,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "jsx-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
             WAIT_START=$SECONDS
             # examples/jsx_app is a workspace member and reuses ws-test's warm CAS in ~1s.
             while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
@@ -447,13 +461,13 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "apple-native ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "apple-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
             IOS_HOST_ARGS=(--with-native-tests)
             # (built by the step before on a cache miss: only run here)
             if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ] || [ "${{ steps.native-build.outcome }}" = "success" ]; then
               IOS_HOST_ARGS+=(--reuse-archive)
             fi
-            INVAR_IOS_CC_JOBS=2 nice -n 2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            INVAR_IOS_CC_JOBS=2 nice -n 15 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!; track_pid "$PID_APPLE"
 
@@ -1230,6 +1244,14 @@ jobs:
           mkdir -p "${{ runner.temp }}/ci-logs" target
           rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/audit.ready" "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.json" "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/ws_check.ready" "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.json" "$CI_JSON_DIR/ws_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
+          # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
+          # runs in this shell, never in a $(...) child, whose counts start at zero.
+          cpu_s() {
+            local f; f=$(mktemp "$RUNNER_TEMP/times.XXXXXX") || return 0
+            times > "$f"
+            CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
+            rm -f "$f"
+          }
           progress "start pipelined checks (linux-x86_64)"
 
           # Background apt install was started immediately after Restore Linux apt .deb cache;
@@ -1242,7 +1264,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
             # worker_app/mt_stress only depends on hostapi (wake_bridge.c) + ui (zero GTK/apt deps) and
             # is a root workspace member: build --release immediately at nice +5 while its debug build
             # waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
@@ -1252,7 +1274,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/audit.ready.tmp" && mv -f "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.ready"; } || true; echo "audit-json ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-json (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; { printf "%s\n" "$rc" > "$CI_JSON_DIR/audit.ready.tmp" && mv -f "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.ready"; } || true; echo "audit-json ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-json (${SECONDS}s, rc=$rc)"' EXIT
             python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json.tmp"
             mv "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/audit.json"
           ) > "${{ runner.temp }}/ci-logs/audit-json.log" 2>&1 &
@@ -1260,7 +1282,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/ws_check.ready.tmp" && mv -f "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.ready"; } || true; echo "ws-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-check (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; { printf "%s\n" "$rc" > "$CI_JSON_DIR/ws_check.ready.tmp" && mv -f "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.ready"; } || true; echo "ws-check ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-check (${SECONDS}s, rc=$rc)"' EXIT
             python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json.tmp"
             mv "$CI_JSON_DIR/ws_check.json.tmp" "$CI_JSON_DIR/ws_check.json"
           ) > "${{ runner.temp }}/ci-logs/ws-check.log" 2>&1 &
@@ -1268,7 +1290,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "damage-parity ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "damage-parity ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
             # packages/damage/parity has zero GTK/apt deps and its own anchor_root (distinct CAS keys);
             # run both debug and --release checks during the apt window so linux-host does not wait on it post-apt.
             nice -n 5 "$PIONC" test packages/damage/parity
@@ -1310,14 +1332,14 @@ jobs:
 
             (
               set -euo pipefail
-              SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
+              SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
               python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
             ) &
             PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
             (
               set -euo pipefail
-              SECONDS=0; trap 'rc=$?; echo "linux-host ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done linux-host (${SECONDS}s, rc=$rc)"' EXIT
+              SECONDS=0; trap 'rc=$?; cpu_s; echo "linux-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done linux-host (${SECONDS}s, rc=$rc)"' EXIT
               LINUX_HOST_ARGS=(--skip-workspace-pion-tests --skip-damage-parity)
               # (on main, built by the step before on a cache miss: only run here; a pull request builds them here,
               # through the compiler cache restored before, see the build step)
@@ -1353,7 +1375,7 @@ jobs:
             [ -n "$PID_WS_TEST" ] || touch "$CI_JSON_DIR/native_cas.ready"
             (
               set -euo pipefail
-              SECONDS=0; trap 'rc=$?; echo "cli-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-e2e (${SECONDS}s, rc=$rc)"' EXIT
+              SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-e2e ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-e2e (${SECONDS}s, rc=$rc)"' EXIT
               INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
               INVAR_CLI_WAIT_AUDIT_FILE="$CI_JSON_DIR/audit.ready" \
               INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
