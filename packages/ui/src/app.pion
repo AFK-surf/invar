@@ -93,7 +93,8 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
 ///|
 /// Opens the window and runs `tree`, made once, until it closes (`theme`: the theme its nodes are drawn in, followed
 /// as it changes). No old frame is built around it. `transitions_only` defaults to true so changes settle at once
-/// unless wrapped in `@view.transition`.
+/// unless wrapped in `@view.transition`. On Windows under `MBUI_SINGLE_INSTANCE=gui`, `run` also starts the host log
+/// file and flushes any lines buffered before startup.
 pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
   let transitions_only = transitions_only.unwrap_or(true)
 
