@@ -59,22 +59,26 @@ pub let present_cap_late : Int = 16
 /// The layout's version this side reads (what a host fills with another is read as none).
 pub let present_version : Int = 1
 
+struct PresentClassesBox {
+  mut f : Option[(FixedArray[Double]) -> Int]
+}
+
 ///|
 // kept across runs: a host sets it as it is installed
-let present_classes_fn : signals::Ref[Option[(FixedArray[Double]) -> Int]] = signals::ref_new(None)
+let present_classes_box : PresentClassesBox = PresentClassesBox::{ f: None }
 
 ///|
 /// The host's reader of its classes (None: it tells none apart): fills `out` (`present_slots` long) and says the version
 /// it filled (0: none).
 pub fn present_classes_by(f : Option[(FixedArray[Double]) -> Int]) -> Unit {
-  present_classes_fn.v = f
+  present_classes_box.f = f
 }
 
 ///|
 /// The host's classes into `out` (`present_slots` long, no allocation): the version it filled, 0 where it tells none
 /// apart (then `out` is left as it was).
 pub fn present_classes(out : FixedArray[Double]) -> Int {
-  match present_classes_fn.v {
+  match present_classes_box.f {
     Some(f) => if out.length() >= present_slots { f(out) } else { 0 }
     None => 0
   }

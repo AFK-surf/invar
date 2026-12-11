@@ -156,6 +156,31 @@ struct DisplayCaptureHooks {
   mut capture_at_cursor : (Int, Int) -> Int
 }
 
+struct RenderLogHook {
+  mut log : (String) -> Unit
+  mut custom : Bool
+}
+
+struct NativeBridgeHooks {
+  mut active : Bool
+  mut save_bridges : () -> Unit
+  mut restore_bridges : () -> Unit
+  mut clear_bridges : () -> Unit
+}
+
+fn render_log_hook_noop() -> RenderLogHook {
+  RenderLogHook::{ log: fn(_s : String) -> Unit { () }, custom: false }
+}
+
+fn native_bridge_hooks_noop() -> NativeBridgeHooks {
+  NativeBridgeHooks::{
+    active: false,
+    save_bridges: fn() -> Unit { () },
+    restore_bridges: fn() -> Unit { () },
+    clear_bridges: fn() -> Unit { () },
+  }
+}
+
 fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
     start: fn() -> Bool { false },
@@ -246,6 +271,10 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   idle: ptr_null(),
   log_capture: 0,
 }
+let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
+let render_log_hook : RenderLogHook = render_log_hook_noop()
+let saved_render_log_hook : RenderLogHook = render_log_hook_noop()
+let has_saved_render_log_hook : Array[Bool] = [false]
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
@@ -834,32 +863,120 @@ pub fn restore_tilt_hooks() -> Unit {
   }
 }
 
+/// Installs the main-thread render-path log sink (pure Pion, zero FFI).
+/// Used by `Tester`/`FakeHost` to capture render-thread logs without referencing C bridges, and
+/// by native/web hosts to forward `log_render()` to `hostapi::log()`.
+pub fn set_render_log_hook(f : (String) -> Unit) -> Unit {
+  render_log_hook.log = f
+  render_log_hook.custom = true
+}
+
+/// Resets the render-path log hook to a no-op (also called automatically by `set_host_ext`).
+pub fn reset_render_log_hook() -> Unit {
+  render_log_hook.log = render_log_hook_noop().log
+  render_log_hook.custom = false
+}
+
+/// Saves the currently installed render-path log hook so a test harness can restore it after `set_host_ext`.
+pub fn save_render_log_hook() -> Unit {
+  saved_render_log_hook.log = render_log_hook.log
+  saved_render_log_hook.custom = render_log_hook.custom
+  has_saved_render_log_hook[0] = true
+}
+
+/// Restores the render-path log hook previously captured by `save_render_log_hook` (if any)
+/// and clears the saved slot so prior closures are not retained.
+pub fn restore_render_log_hook() -> Unit {
+  if has_saved_render_log_hook[0] {
+    has_saved_render_log_hook[0] = false
+    render_log_hook.log = saved_render_log_hook.log
+    render_log_hook.custom = saved_render_log_hook.custom
+    saved_render_log_hook.log = render_log_hook_noop().log
+    saved_render_log_hook.custom = false
+  }
+}
+
+/// Main-thread-only log sink for render-thread framework code (`!Send`, zero FFI).
+/// Background OS threads (`ui::Worker`) must continue calling `hostapi::log()`.
+pub fn log_render(s : String) -> Unit {
+  (render_log_hook.log)(s)
+}
+
+fn enable_native_bridge_hooks() -> Unit {
+  if native_bridge_hooks.active {
+    return
+  }
+  native_bridge_hooks.active = true
+  native_bridge_hooks.save_bridges = fn() -> Unit {
+    saved_native_bridges.wake = c_get_native_wake()
+    saved_native_bridges.log = c_get_native_log()
+    saved_native_bridges.pk_read = c_get_native_pk_read()
+    saved_native_bridges.pk_release = c_get_native_pk_release()
+    saved_native_bridges.idle = c_get_native_idle()
+  }
+  native_bridge_hooks.restore_bridges = fn() -> Unit {
+    c_set_native_wake(saved_native_bridges.wake)
+    c_set_native_log(saved_native_bridges.log)
+    if !render_log_hook.custom {
+      if saved_native_bridges.log != ptr_null() {
+        render_log_hook.log = fn(s : String) -> Unit { log(s) }
+      } else {
+        render_log_hook.log = render_log_hook_noop().log
+      }
+    }
+    c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
+    c_set_native_idle(saved_native_bridges.idle)
+  }
+  native_bridge_hooks.clear_bridges = fn() -> Unit {
+    c_set_native_wake(ptr_null())
+    c_set_native_log(ptr_null())
+    c_set_native_picked(ptr_null(), ptr_null())
+    c_set_native_idle(ptr_null())
+  }
+}
+
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
 pub fn set_native_wake(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_wake(fn_ptr)
 }
 
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `void (*)(const char *s, int64_t len)` invoked by `log()`
 /// from any OS thread without touching Pion closures or biased RC.
+/// When no custom `set_render_log_hook` is installed, also wires `log_render()` to forward to `log()`.
 /// Pass `ptr_null()` to clear.
 pub fn set_native_log(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_log(fn_ptr)
+  if !render_log_hook.custom {
+    if fn_ptr != ptr_null() {
+      render_log_hook.log = fn(s : String) -> Unit { log(s) }
+    } else {
+      render_log_hook.log = render_log_hook_noop().log
+    }
+  }
 }
 
+/// Main-thread host-setup API (not `Send`); the installed C callbacks themselves are invoked lock-free from any OS thread.
 /// Installs lock-free C function pointers for `picked_read()`
 /// (`int (*)(int32_t, int64_t, int64_t, uint8_t **, size_t *)`) and `picked_release()`
 /// (`void (*)(int32_t)`) invoked from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
 pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_picked(read_fn_ptr, release_fn_ptr)
 }
 
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `double (*)(void)` read by `system_idle_seconds()` from any OS thread
 /// without touching Pion closures or biased RC: the host's reading of the system's idle seconds (-1 when it cannot
 /// tell). Pass `ptr_null()` to clear.
 pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_idle(fn_ptr)
 }
 
@@ -881,11 +998,7 @@ pub fn system_idle_seconds() -> Double {
 /// and test log capture flag so `Tester` / harnesses can restore them in `restore_native_bridges()`.
 pub fn save_native_bridges() -> Unit {
   saved_native_bridges.saved = true
-  saved_native_bridges.wake = c_get_native_wake()
-  saved_native_bridges.log = c_get_native_log()
-  saved_native_bridges.pk_read = c_get_native_pk_read()
-  saved_native_bridges.pk_release = c_get_native_pk_release()
-  saved_native_bridges.idle = c_get_native_idle()
+  (native_bridge_hooks.save_bridges)()
   saved_native_bridges.log_capture = test_log_capture.load()
 }
 
@@ -893,10 +1006,7 @@ pub fn save_native_bridges() -> Unit {
 pub fn restore_native_bridges() -> Unit {
   if saved_native_bridges.saved {
     saved_native_bridges.saved = false
-    c_set_native_wake(saved_native_bridges.wake)
-    c_set_native_log(saved_native_bridges.log)
-    c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
-    c_set_native_idle(saved_native_bridges.idle)
+    (native_bridge_hooks.restore_bridges)()
     test_log_capture.store(saved_native_bridges.log_capture)
   }
 }
@@ -1054,10 +1164,7 @@ pub fn host_ext() -> HostExt {
 /// Installs the active Invar host extension table.
 /// Clears any previously registered native cross-thread bridge callbacks and resets extension hooks.
 pub fn set_host_ext(ext : HostExt) -> Unit {
-  c_set_native_wake(ptr_null())
-  c_set_native_log(ptr_null())
-  c_set_native_picked(ptr_null(), ptr_null())
-  c_set_native_idle(ptr_null())
+  (native_bridge_hooks.clear_bridges)()
   reset_shader_hooks()
   reset_mesh_hook()
   reset_mic_hooks()
@@ -1068,6 +1175,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_desktop_system_hooks()
   reset_browser_cookie_hooks()
   reset_display_capture_hook()
+  reset_render_log_hook()
   current_host_ext.ext = ext
 }
 

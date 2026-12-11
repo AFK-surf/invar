@@ -1115,6 +1115,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
       hostapi::restore_desktop_system_hooks()
       hostapi::restore_browser_cookie_hooks()
       hostapi::restore_display_capture_hook()
+      hostapi::restore_render_log_hook()
       hostapi::restore_native_bridges()
     }
     Option::None => ()
@@ -1631,6 +1632,12 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   self.ime_ext(ext)
   self.window_ext(ext)
   hostapi::set_host_ext(ext)
+  hostapi::set_render_log_hook(fn(s : String) -> Unit {
+    for line in hostapi::take_test_logs() {
+      self.logs.push(line)
+    }
+    self.logs.push(s)
+  })
   let (ww, wh) = match self.window_sizes.get(0) {
     Some(sz) => sz
     None => (1280.0, 800.0)

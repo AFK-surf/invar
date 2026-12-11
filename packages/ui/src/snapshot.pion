@@ -186,7 +186,7 @@ fn register_snapshot_layer(
   snapshot_layer_ids.set(key, layer_id)
   snapshot_window_ids.set(key, window_now.now)
   if snapshot_entries.length() == snapshot_warn_threshold {
-    hostapi::log(
+    hostapi::log_render(
       "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
     )
   }

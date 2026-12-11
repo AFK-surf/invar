@@ -1331,7 +1331,7 @@ fn outside_answered(id : Int) -> Unit {
 
 ///|
 fn h_log(s : String) -> Unit {
-  hostapi::log(s)
+  hostapi::log_render(s)
 }
 
 ///|

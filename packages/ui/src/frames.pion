@@ -249,7 +249,7 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     // MBUI_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
     if draw_logging() && hostapi::env("MBUI_DRAW_DUMP") == draw_frames.v.to_string() {
       for line in drawn_text().split("\n") {
-        hostapi::log("DRAWDUMP " + line)
+        hostapi::log_render("DRAWDUMP " + line)
       }
     }
   }

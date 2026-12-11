@@ -1890,3 +1890,49 @@ test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed
   ha_assert(said == [0, 0, 1, 2], "opaque surface 0 (opaque_fallback changes nothing), clear 1, clear opted in 2")
   ha_assert(one && !two && composed == [1, 2], "render_composed asks the host for that surface")
 }
+
+test "render_log_hook save/restore/reset and native_bridge_hooks save/restore without retaining old sinks" {
+  let outer_logs : Array[String] = []
+  let inner_logs : Array[String] = []
+  set_render_log_hook(fn(s : String) -> Unit { outer_logs.push(s) })
+  log_render("outer-1")
+  save_render_log_hook()
+  set_host_ext(HostExt::noop())
+  log_render("dropped-while-reset")
+  set_render_log_hook(fn(s : String) -> Unit { inner_logs.push(s) })
+  log_render("inner-1")
+  restore_render_log_hook()
+  log_render("outer-2")
+  // Calling restore_render_log_hook() again is a no-op because the saved slot was cleared.
+  restore_render_log_hook()
+  ha_assert(outer_logs.length() == 2 && outer_logs[0] == "outer-1" && outer_logs[1] == "outer-2", "render_log_hook save/restore preserves outer sink")
+  ha_assert(inner_logs.length() == 1 && inner_logs[0] == "inner-1", "inner render_log_hook received its own line")
+  reset_render_log_hook()
+
+  // save_native_bridges / restore_native_bridges always preserves test_log_capture even before native C ptrs are set
+  set_test_log_capture(true)
+  save_native_bridges()
+  set_test_log_capture(false)
+  restore_native_bridges()
+  clear_test_logs()
+  log("restored-capture")
+  let got = take_test_logs()
+  ha_assert(got.length() == 1 && got[0] == "restored-capture", "restore_native_bridges preserves test_log_capture")
+  set_test_log_capture(false)
+
+  // Custom host calling ONLY set_native_log (never set_render_log_hook) still receives log_render across save/restore
+  c_test_log_reset_hostapi()
+  reset_render_log_hook()
+  set_native_log(c_test_log_cb_ptr_hostapi())
+  log_render("custom-host")
+  ha_assert(c_test_log_hits_hostapi() == 1L, "custom host with only set_native_log receives log_render")
+  save_native_bridges()
+  set_host_ext(HostExt::noop())
+  log_render("suppressed-during-host-ext-reset")
+  ha_assert(c_test_log_hits_hostapi() == 1L, "set_host_ext clears native log bridge and render log hook")
+  restore_native_bridges()
+  log_render("after-restore")
+  ha_assert(c_test_log_hits_hostapi() == 2L, "restore_native_bridges restores log_render forwarding for set_native_log host")
+  set_native_log(ptr_null())
+  c_test_log_reset_hostapi()
+}

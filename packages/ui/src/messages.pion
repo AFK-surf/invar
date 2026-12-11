@@ -685,7 +685,7 @@ fn taping() -> Bool {
 /// A line of the run's tape, where it is kept.
 fn tape_line(s : String) -> Unit {
   if draw_logging() {
-    hostapi::log(s)
+    hostapi::log_render(s)
   }
   match tape.v {
     Some(lines) => lines.push(s)
