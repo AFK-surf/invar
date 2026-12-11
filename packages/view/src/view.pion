@@ -6719,6 +6719,16 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
       } else {
         tree.clock_followed()
       }
+      // (what draws its ground by how tall this shows, View::shown_by: placed again each time this is worked out on
+      // its way, the frame that comes past its end too, whether or not this lands elsewhere; a ground read from the
+      // frame's moment would else be drawn from a frame before where this stood still before its end)
+      match collections::ordered_map_get_mapkey(tree.shown_followers, at) {
+        Some(fs) =>
+        { for x in fs {
+          tree.place_marked_at(x)
+        } }
+        Option::None => ()
+      }
       f(w, h, t)
     }), .Place, fn(d) { tree.nodes[at].motion_mut().moved = d })
   self
