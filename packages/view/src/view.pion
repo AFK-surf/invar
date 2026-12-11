@@ -353,7 +353,6 @@ pub struct Node {
   priv mut left_at : Double
   priv mut coming : Bool
   priv mut inert : Bool
-  // (it draws between what it lays out or joins it: View::between, View::joined; told anew as it is laid out anew)
   // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads
   priv mut input : NodeInput
@@ -3932,6 +3931,7 @@ enum Prop {
   Joined // View::joined
   JoinedMember // View::joined_member
   LineBeforeInset // View::line_before_inset
+  MarginAuto // View::margin_auto
 }
 
 ///|
@@ -4070,6 +4070,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .Joined => "Joined" // View::joined
       .JoinedMember => "JoinedMember" // View::joined_member
       .LineBeforeInset => "LineBeforeInset" // View::line_before_inset
+      .MarginAuto => "MarginAuto" // View::margin_auto
     })
   }
   show_run()
@@ -4266,6 +4267,7 @@ fn Prop::ord(self : Prop) -> Int {
     .Joined => 124 // View::joined
     .JoinedMember => 125 // View::joined_member
     .LineBeforeInset => 126 // View::line_before_inset
+    .MarginAuto => 127 // View::margin_auto
   }
 }
 
@@ -4675,11 +4677,27 @@ pub fn View::padding(self : View, into p : Live[(Double, Double, Double, Double)
 pub fn View::margin(self : View, into m : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Margin, m, .Layout, fn(m) {
     let s = self.tree.nodes[self.at].flex.style
+    // (a side said to take the room left over keeps doing so: View::margin_auto)
+    let auto = s.margin_auto()
     s.set_margin_left(.Pt(m.0))
     s.set_margin_top(.Pt(m.1))
     s.set_margin_right(.Pt(m.2))
     s.set_margin_bottom(.Pt(m.3))
+    s.set_margin_auto(auto)
   })
+  self
+}
+
+///|
+/// Which sides of its margin take the room left over, as it changes (left, top, right, bottom, as View::margin's):
+/// CSS's `margin: auto` (`ml-auto`, `mx-auto`, `mt-auto`). Along its holder's line the room its items leave is shared
+/// out evenly among the auto sides on that line, before the holder's View::lies_along (which then has none left to
+/// share); across it, an auto side takes the room left there and it is no longer stretched (View::fills_across); with
+/// no room left over (its items overflowing), each is 0. A side said auto ignores the number View::margin gives it
+/// until it is no longer auto. On one laid out over the rest (View::over) an auto side is 0: it is not centred
+/// between its insets as CSS would.
+pub fn View::margin_auto(self : View, into sides : Live[(Bool, Bool, Bool, Bool)], loc~ : String = "") -> View {
+  self.bind(loc=loc, .MarginAuto, sides, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.set_margin_auto(a) })
   self
 }
 
