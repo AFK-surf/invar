@@ -3546,6 +3546,17 @@ double mb_host_thread_cpu_ms(void) {
   return -1.0;
 }
 
+// The calling thread's voluntary and involuntary context switches and major page faults so far into out[0..2]
+// (@hostapi.thread_rusage); 0: unsupported.
+int mb_host_thread_rusage(double *out) {
+  struct rusage u;
+  if (getrusage(RUSAGE_THREAD, &u) != 0) return 0;
+  out[0] = (double)u.ru_nvcsw;
+  out[1] = (double)u.ru_nivcsw;
+  out[2] = (double)u.ru_majflt;
+  return 1;
+}
+
 // The display's refresh rate in Hz (display_hz; 0: unknown).
 double mb_host_display_hz(void) {
   if (!ws || !ws->win) return 0.0;

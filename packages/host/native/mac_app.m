@@ -8972,6 +8972,12 @@ double mb_host_thread_cpu_ms(void) {
   return -1.0;
 }
 
+// The calling thread's context switches and major page faults (@hostapi.thread_rusage): not said here (0).
+int mb_host_thread_rusage(double *out) {
+  (void)out;
+  return 0;
+}
+
 // The display's refresh rate in Hz (display_hz; 0: unknown or settled run).
 double mb_host_display_hz(void) {
   if (settled_run()) return 0.0;

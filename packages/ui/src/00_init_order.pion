@@ -1962,6 +1962,10 @@ let fx : signals::Ref[ui_effect::Runtime] = signals::ref_new(fx_runtime(Option::
 
 let thread_cpu_clock : signals::Ref[Option[() -> Double]] = signals::ref_new(None)
 
+let frame_rusage_began : FixedArray[Double] = FixedArray::make(3, 0.0)
+
+let frame_rusage_ended : FixedArray[Double] = FixedArray::make(3, 0.0)
+
 let perf_touch_at : signals::Ref[Double] = signals::ref_new(-1.0)
 
 let perf_at : FixedArray[Int] = FixedArray::make(4, 0)
