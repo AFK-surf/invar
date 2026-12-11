@@ -3460,6 +3460,30 @@ int main(void) {
     fill_p0_rect(red_inst, 0.0, 0.0, 16.0, 16.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
 
     CHECK(mb_render_is_software_fallback() == 0);
+    // A software adapter from the first (WARP made so, or the Basic Render Driver the system gave): said as the
+    // fallback is, glass drawn solid by it; not in an offscreen run (mbui-render's pictures, WARP whatever the machine
+    // has), nor with MBUI_GLASS=liquid (CI's WARP runs that check the glass's real drawing).
+    {
+      int offscreen_was = is_offscreen_mode;
+      is_offscreen_mode = 0;
+      glass_kept = 0;
+      device_is_software = 1;
+      CHECK(mb_render_is_software_fallback() == 1);
+      glass_kept = 1;
+      CHECK(mb_render_is_software_fallback() == 0);
+      glass_kept = -1;
+      SetEnvironmentVariableW(L"MBUI_GLASS", L"liquid");
+      CHECK(mb_render_is_software_fallback() == 0 && glass_kept == 1);
+      SetEnvironmentVariableW(L"MBUI_GLASS", NULL);
+      glass_kept = -1;
+      CHECK(mb_render_is_software_fallback() == 1 && glass_kept == 0);
+      is_offscreen_mode = 1;
+      CHECK(mb_render_is_software_fallback() == 0);
+      is_offscreen_mode = offscreen_was;
+      device_is_software = 0;
+      glass_kept = -1;
+      CHECK(mb_render_is_software_fallback() == 0);
+    }
     using_warp_fallback = 1;
     warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
     cached_refresh_ms = 8.33;
