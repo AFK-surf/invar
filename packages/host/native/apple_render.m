@@ -4014,6 +4014,20 @@ static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settl
   return settle_left > 0.0 && settle_left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
 }
 
+// Whether the update of a slot whose backdrop has just changed is read back too: where it eases to is then where it
+// was (a spinner turning near it, the capture made again, the same blur under the slot), its settling ends as the
+// read back comes, frames later, never waited for. Only a change after the slot held still MB_AD_RB_HOLD_SEC (its
+// settling before, `left`, counted down past the hold, or ended): a backdrop changed every frame or every few (a
+// scroll, one easing out) begins it again before then, and its reads would only cost (gles_render.h's).
+static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double left) {
+  if (ad_rb_force_off < 0) {
+    const char *e = getenv("MBUI_AD_READBACK");
+    ad_rb_force_off = (e && e[0] == '0') ? 1 : 0;
+  }
+  if (ad_rb_force_off || is_new || !slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
+  return left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+}
+
 static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, int32_t end, int32_t count,
                                 const Grab *m, int backdrop_changed, uint64_t cap_gen, double dt, uint64_t serial,
                                 AdPending out[MB_ADAPTIVE_MAX]) {
@@ -4140,6 +4154,8 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
       s->settle_left = 0.0;
     }
     int need = is_new || slot_changed || s->settle_left > 0.0;
+    // (its settling before this frame's: a backdrop changed after a rest is read back at once, ad_rb_at_change)
+    double left = s->settle_left;
     if (need) {
       if (is_new || s->tint_a >= 0.88f) {
         s->settle_left = 0.0;
@@ -4152,7 +4168,8 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
         if (s->settle_left <= 0.0) s->settle_left = 0.0;
       }
       s->updated_serial = serial;
-      int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt);
+      int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt) ||
+                     ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, left);
       out[n_upd++] = (AdPending){sid, is_new, s->is_dark, s->is_inverting, s->through, s->cx, s->cy, s->hx, s->hy,
                                  s->tint_a, track_rb};
     }
