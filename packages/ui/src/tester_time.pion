@@ -665,7 +665,7 @@ fn Ctx::rest_why(self : Ctx) -> String {
     why.push("a frame asked for to paint (\{paint_said.v})")
   }
   if self.motion_left {
-    why.push("a motion said is not at rest: " + self.moving_now().join("; "))
+    why.push("a motion said is not at rest: " + self.motions_left().join("; "))
   }
   if self.waited_at() >= 0.0 {
     why.push("a wake in \{(self.waited_at() - self.clock).ceil().to_int()} ms" + self.waited_by())
@@ -675,6 +675,34 @@ fn Ctx::rest_why(self : Ctx) -> String {
     why.push(rt)
   }
   why.join("; ")
+}
+
+///|
+/// What keeps a motion going as the last frame ended (Ctx::motion_left), named: each said to move and not at rest
+/// (Ctx::moving_now); each read going as that frame was built or painted (Ctx::shows_motion: its mover's name, or
+/// where it was told) and what else read the clock so (a terminal's scroll bar fading); the nodes of the window's tree
+/// whose bindings read its clock followed (view's Tree::clock_readers: where each was made).
+fn Ctx::motions_left(self : Ctx) -> Array[String] {
+  let out = self.moving_now()
+  for m in self.motion_left_by {
+    let named = m.named()
+    out.push("read going: " + (if named == "" { "a motion of no name" } else { named }))
+  }
+  if self.motion_left_said != "" {
+    out.push("read going: " + self.motion_left_said)
+  }
+  match view_app.v {
+    Some(tree) if tree.clock_read() => {
+      for r in tree.clock_readers() {
+        out.push("the window's tree's clock read by " + r)
+      }
+    }
+    _ => ()
+  }
+  if out.is_empty() {
+    out.push("none named")
+  }
+  out
 }
 
 ///|

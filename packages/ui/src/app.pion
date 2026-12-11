@@ -508,6 +508,14 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // shown (motion_data.pion)
   c.motion_left = c.motion_owed() || c.motion_read
   c.motion_read = false
+  // (who read a motion going this frame, kept as the frame ends for Ctx::rest_why)
+  if !c.motion_left_by.is_empty() || !c.motion_read_by.is_empty() {
+    c.motion_left_by.clear()
+    c.motion_left_by.extend(c.motion_read_by)
+    c.motion_read_by.clear()
+  }
+  c.motion_left_said = c.motion_read_said
+  c.motion_read_said = ""
   // (what the window's tree has going: drawn as the clock goes; what ends at a moment, woken then: view_host.pion)
   view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle)
   frame_budget_end()

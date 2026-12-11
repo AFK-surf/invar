@@ -322,6 +322,10 @@ pub struct Ctx {
   mut periodic : Array[(Double, String)]
   mut motion_left : Bool
   mut motion_read : Bool
+  motion_read_by : Array[Mover]
+  mut motion_read_said : String
+  motion_left_by : Array[Mover]
+  mut motion_left_said : String
   mut fiber_frame : Bool
   mut motion_unstarted : Bool
   mut took_input : Bool
@@ -577,6 +581,10 @@ fn Ctx::new() -> Ctx {
     periodic: [],
     motion_left: false,
     motion_read: false,
+    motion_read_by: [],
+    motion_read_said: "",
+    motion_left_by: [],
+    motion_left_said: "",
     fiber_frame: false,
     motion_unstarted: false,
     took_input: false,

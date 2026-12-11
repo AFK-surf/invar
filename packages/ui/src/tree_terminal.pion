@@ -795,6 +795,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
       // (fading by the clock: a frame each frame till it is gone, and one at its end)
       frame_clock.v.get()
       self.motion_read = true
+      self.motion_read_said = "a terminal's scroll bar fading"
       self.wake_at_time(tt.sb_changed_at + 900.0, later=true)
       0.42 * collections::double_clamp(((900.0 - age) / 300.0), min=0.0, max=1.0)
     } else {
