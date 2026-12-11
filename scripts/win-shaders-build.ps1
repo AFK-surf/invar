@@ -154,7 +154,7 @@ if ($env:BIN_CACHE_HIT -ne 'true') {
     $fp = Get-TargetFingerprint $t
     $stampPath = "build_win_shaders\stamps\$($t.Name).sha256"
     $outReady = ($null -eq $t.Out) -or (Test-Path -LiteralPath $t.Out -PathType Leaf)
-    if ($null -ne $fp -and $outReady -and (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
+    if ($env:MEASURE_BUILD -ne '1' -and $null -ne $fp -and $outReady -and (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
       $prev = (Get-Content -Raw -LiteralPath $stampPath).Trim()
       if ($prev -eq $fp) {
         $skipped++
@@ -276,7 +276,21 @@ function Start-BuildItem($entry) {
   $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $started = $stepSw.Elapsed.TotalSeconds
-  $p = Start-Process -FilePath $exe -ArgumentList $t.Args -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+  $argv = @($t.Args)
+  if ($env:MEASURE_BUILD -eq '1') {
+    # (measuring only: where a build's time goes; the fingerprint is of $t.Args, untouched)
+    if ($exe -eq 'clang') {
+      $argv = @('-ftime-trace', '-H') + $argv
+    } else {
+      $li = [Array]::IndexOf($argv, '/link')
+      if ($li -ge 0) {
+        $argv = @($argv[0..($li - 1)]) + @('/Bt+', '/showIncludes') + @($argv[$li..($argv.Count - 1)]) + @('/time')
+      } else {
+        $argv = $argv + @('/Bt+', '/showIncludes')
+      }
+    }
+  }
+  $p = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
   $null = $p.Handle # keep the handle so ExitCode and TotalProcessorTime stay readable after exit
   return [PSCustomObject]@{ Kind = 'build'; Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw; Started = $started; Ended = 0.0 }
 }
@@ -411,8 +425,33 @@ foreach ($item in $completed) {
   $cpu = $(try { "$([int]$item.Proc.TotalProcessorTime.TotalMilliseconds)ms" } catch { 'n/a' })
   # cpu is the compiler process's own (cl.exe compiles in-process; clang's -cc1 child is not counted).
   Write-Host ("=== build {0} (exit {1}, {2}ms, cpu {3}, +{4:N1}s..+{5:N1}s) ===" -f $item.Name, $rc, $item.Sw.ElapsedMilliseconds, $cpu, $item.Started, $item.Ended)
-  if (Test-Path $item.Out) { Get-Content $item.Out }
-  if (Test-Path $item.Err) { Get-Content $item.Err }
+  if ($env:MEASURE_BUILD -eq '1') { try {
+    $lines = @()
+    if (Test-Path $item.Out) { $lines += @(Get-Content $item.Out) }
+    if (Test-Path $item.Err) { $lines += @(Get-Content $item.Err) }
+    $inc = @($lines | Where-Object { $_ -match '^Note: including file:' -or $_ -match '^\.+ ' })
+    $uniq = @($inc | ForEach-Object { ($_ -replace '^Note: including file:\s*', '' -replace '^\.+ ', '').Trim().ToLowerInvariant() } | Sort-Object -Unique)
+    $sdk = @($uniq | Where-Object { $_ -notmatch 'packages[\\/]' })
+    $sumOf = { param($pat) $acc = 0.0; foreach ($l in $lines) { $m = [regex]::Match([string]$l, $pat); if ($m.Success) { $acc += [double]$m.Groups[1].Value } }; $acc }
+    $t1 = & $sumOf 'time\(.*c1(?:xx)?\.dll\)=([0-9.]+)s'
+    $t2 = & $sumOf 'time\(.*c2\.dll\)=([0-9.]+)s'
+    $tl = & $sumOf 'Final: Total time = ([0-9.]+)'
+    Write-Host ("MEASURE {0} front={1:N1}s back={2:N1}s link={3:N1}s includes={4} (outside packages {5}) wall={6:N1}s" -f $item.Name, $t1, $t2, $tl, $uniq.Count, $sdk.Count, ($item.Sw.ElapsedMilliseconds / 1000.0))
+    $lines | Where-Object { $_ -notmatch '^Note: including file:' -and $_ -notmatch '^\.+ ' -and $_ -notmatch '^time\(' } | Select-Object -First 40
+    if ($item.Name -eq 'win_app_compile') {
+      $tj = Get-ChildItem -Path "build_win_shaders\obj\$($item.Name)" -Filter *.json -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($tj) {
+        $ev = (Get-Content -Raw $tj.FullName | ConvertFrom-Json).traceEvents
+        foreach ($k in @('Total Frontend', 'Total Backend', 'Total Source', 'Total ExecuteCompiler')) {
+          $e = @($ev | Where-Object { $_.name -eq $k }) | Select-Object -First 1
+          if ($e) { Write-Host ("MEASURE {0} clang {1}={2:N1}s" -f $item.Name, $k, ($e.dur / 1e6)) }
+        }
+      }
+    }
+  } catch { Write-Host "MEASURE $($item.Name): could not read ($($_.Exception.Message))" } } else {
+    if (Test-Path $item.Out) { Get-Content $item.Out }
+    if (Test-Path $item.Err) { Get-Content $item.Err }
+  }
   if ($rc -ne 0) {
     $buildFailed = $true
   } elseif ($null -ne $item.Entry.Fingerprint) {

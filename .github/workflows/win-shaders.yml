@@ -61,7 +61,8 @@ jobs:
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
           BIN_CACHE_HIT: ${{ steps.bin-cache.outputs.cache-hit }}
-          SPLIT_HEAVY: '1'
+          SPLIT_HEAVY: '0' # (measuring run: one job)
+          MEASURE_BUILD: '1'
         shell: pwsh
         run: ./scripts/win-shaders-build.ps1
 
