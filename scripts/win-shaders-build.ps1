@@ -480,6 +480,16 @@ foreach ($item in $completed) {
     $t1 = & $sumOf 'time\(.*c1(?:xx)?\.dll\)=([0-9.]+)s'
     $t2 = & $sumOf 'time\(.*c2\.dll\)=([0-9.]+)s'
     $tl = & $sumOf 'Final: Total time = ([0-9.]+)'
+    if ($null -eq $script:incSize) { $script:incSize = @{}; $script:incAll = @{}; $script:catTot = @{} }
+    $cat = @{ sdk = 0L; msvc = 0L; ours = 0L; other = 0L }
+    foreach ($f in $uniq) {
+      if (-not $script:incSize.ContainsKey($f)) { $script:incSize[$f] = $(try { (Get-Item -LiteralPath $f -ErrorAction Stop).Length } catch { 0L }) }
+      $k = if ($f -match 'windows kits') { 'sdk' } elseif ($f -match '\\vc\\tools\\msvc|\\vc\\auxiliary') { 'msvc' } elseif ($f -match 'packages[\\/]|examples[\\/]|build_win_shaders') { 'ours' } else { 'other' }
+      $cat[$k] += $script:incSize[$f]
+      $script:incAll[$f] = $k
+    }
+    foreach ($k in $cat.Keys) { $script:catTot[$k] = [long]($script:catTot[$k]) + $cat[$k] }
+    Write-Host ("MEASURE {0} bytes read: sdk {1:N1} MB, msvc/stl {2:N1} MB, ours {3:N2} MB, other {4:N1} MB" -f $item.Name, ($cat.sdk / 1MB), ($cat.msvc / 1MB), ($cat.ours / 1MB), ($cat.other / 1MB))
     Write-Host ("MEASURE {0} front={1:N1}s back={2:N1}s link={3:N1}s includes={4} (outside packages {5}) wall={6:N1}s" -f $item.Name, $t1, $t2, $tl, $uniq.Count, $sdk.Count, ($item.Sw.ElapsedMilliseconds / 1000.0))
     $lines | Where-Object { $_ -notmatch '^Note: including file:' -and $_ -notmatch '^\.+ ' -and $_ -notmatch '^time\(' } | Select-Object -First 40
     if ($item.Name -eq 'win_app_compile') {
@@ -506,6 +516,13 @@ if ($env:BIN_CACHE_HIT -ne 'true' -and -not $buildFailed) {
   "built=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 }
 # How many programs this run compiled.
+if ($env:MEASURE_BUILD -eq '1' -and $null -ne $script:incAll) {
+  $u = @{ sdk = 0L; msvc = 0L; ours = 0L; other = 0L }; $un = @{ sdk = 0; msvc = 0; ours = 0; other = 0 }
+  foreach ($f in $script:incAll.Keys) { $k = $script:incAll[$f]; $u[$k] += $script:incSize[$f]; $un[$k]++ }
+  foreach ($k in 'sdk', 'msvc', 'ours', 'other') {
+    Write-Host ("MEASURE headers {0}: read by all targets together {1:N1} MB; distinct files {2}, {3:N1} MB" -f $k, ([long]$script:catTot[$k] / 1MB), $un[$k], ($u[$k] / 1MB))
+  }
+}
 if ($env:MEASURE_BUILD -eq '1') {
   # (measuring: what the builds wrote, by kind, and for a few small tests file by file)
   $all = @(Get-ChildItem -Recurse -File -Path build_win_shaders\obj, build_win_shaders\bin -ErrorAction SilentlyContinue)

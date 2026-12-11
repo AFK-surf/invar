@@ -56,21 +56,43 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
-      - name: Read the SDK and compiler headers once (measuring whether a cold disk is what the front ends wait on)
+      - name: "Probe the C: and D: disks (sequential and random reads, uncached), TEMP on D:"
         if: steps.bin-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $dirs = @($env:INCLUDE -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
-          $files = [System.Collections.Generic.List[string]]::new()
-          foreach ($d in $dirs) {
-            # (cppwinrt and the like are not read by these programs: only the directories' own headers, one level)
-            foreach ($f in [System.IO.Directory]::EnumerateFiles($d, '*', [System.IO.SearchOption]::TopDirectoryOnly)) { $files.Add($f) }
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $code = @"
+          using System; using System.IO; using System.Diagnostics;
+          public static class DiskProbe {
+            const FileOptions NoBuffering = (FileOptions)0x20000000;
+            public static string Run(string path, int mb) {
+              var buf = new byte[1 << 20]; new Random(1).NextBytes(buf);
+              var sw = Stopwatch.StartNew();
+              using (var f = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, FileOptions.WriteThrough | NoBuffering)) {
+                for (int i = 0; i < mb; i++) f.Write(buf, 0, buf.Length);
+              }
+              double w = mb / sw.Elapsed.TotalSeconds;
+              sw.Restart(); long n = 0;
+              using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, NoBuffering)) {
+                int r; while ((r = f.Read(buf, 0, buf.Length)) > 0 && sw.Elapsed.TotalSeconds < 3) n += r;
+              }
+              double seq = n / 1048576.0 / sw.Elapsed.TotalSeconds;
+              var small = new byte[4096]; var rnd = new Random(2); int ops = 0; sw.Restart();
+              using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, NoBuffering)) {
+                while (sw.Elapsed.TotalSeconds < 2) { f.Position = (long)rnd.Next(0, mb * 256) * 4096; f.Read(small, 0, 4096); ops++; }
+              }
+              double iops = ops / sw.Elapsed.TotalSeconds;
+              File.Delete(path);
+              return string.Format("write {0:N1} MB/s, sequential read {1:N1} MB/s, random 4 KB reads {2:N0}/s", w, seq, iops);
+            }
           }
-          $bytes = ($files | ForEach-Object -ThrottleLimit 16 -Parallel {
-            try { [System.IO.File]::ReadAllBytes($_).Length } catch { 0 }
-          } | Measure-Object -Sum).Sum
-          Write-Host ("MEASURE prewarm: {0} files in {1} directories, {2:N1} MB, {3:N1} s" -f $files.Count, $dirs.Count, ($bytes / 1MB), $sw.Elapsed.TotalSeconds)
+          "@
+          Add-Type -TypeDefinition $code
+          foreach ($d in 'C:\', 'D:\') {
+            try { Write-Host ("MEASURE disk {0} {1}" -f $d, [DiskProbe]::Run((Join-Path $d 'invar-disk-probe.bin'), 64)) } catch { Write-Host "MEASURE disk $d not probed: $($_.Exception.Message)" }
+          }
+          Write-Host "MEASURE TEMP/TMP now $env:RUNNER_TEMP; workspace $env:GITHUB_WORKSPACE"
 
       - name: Build changed Windows binaries, running the tests on cached programs beside them
         id: build
