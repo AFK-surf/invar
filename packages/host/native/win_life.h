@@ -2110,7 +2110,7 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       if (LOWORD(wp) == WA_INACTIVE && lp == 0 && hwnd && (GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) == 0) {
         win_sync_resign_levels_inactive();
       }
-      post_app(WM_MB_STATE, 0, 0);
+      PostMessageW(hwnd, WM_MB_STATE, 0, 0);
       return 0;
     case WM_SHOWWINDOW:
     case WM_SIZE:
