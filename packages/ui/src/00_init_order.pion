@@ -2941,11 +2941,6 @@ let old_focus_shown : signals::Ref[Int] = signals::ref_new(0)
 
 let layer_focus_open : Array[LayerFocus] = []
 
-///|
-/// The focus a layer gone gave back in the person's act under way (Tree::person_act_now), -1 none: a layer that act opens
-/// after it opened over nothing of the person's (view_layers_focus).
-let layer_focus_returned_in_act : signals::Ref[Int] = signals::ref_new(-1)
-
 let leaving_ime_nodes : collections::OrderedMap[view::NodeId, (view::View, () -> Bool)] = collections::ordered_map_new()
 
 let view_shape_of : signals::Ref[ShapeOf] = signals::ref_new(OfOld)
