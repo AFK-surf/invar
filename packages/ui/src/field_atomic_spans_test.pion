@@ -749,3 +749,85 @@ test "field_atomic_spans 21: Android broken span deletion does not delete unrela
   debug_assert(t.ime().1 == " @B" && t.ime().2 == 3 && t.ime().3 == 3, "host IME resynced to authoritative text")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 22: IME compose over selected span plus commit undoes back to original span in one step" {
+  // Path A: Android ime_state_op compose + commit over selected @Alice.
+  let fld = Field::new()
+  fld.set("@Alice", spans=[AtomicSpan::new(0, 6, 42)])
+  fld.pick(0, 6)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  t.ime_state_op("ni", 2, 2, 0, 6, "ni", ca=0, cb=2)
+  t.ime_state_op("你", 1, 1, 0, 2, "你")
+  debug_assert(fld.text() == "你" && fld.spans().is_empty(), "Android compose+commit replaced @Alice with 你")
+
+  t.key(key_of_char('z'), mods=mod_ctrl)
+  debug_assert(fld.text() == "@Alice", "single Android Undo restored @Alice, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 6, 42)], "single Android Undo restored span id 42")
+  debug_assert(fld.selection() == (0, 6), "single Android Undo restored selection (0, 6)")
+
+  t.key(key_of_char('z'), mods=mod_ctrl | mod_shift)
+  debug_assert(fld.text() == "你" && fld.spans().is_empty(), "single Android Redo returned to 你")
+  t.dispose()
+
+  // Path B: Native kind 1 compose + kind 0 commit over selected @Alice.
+  let fld2 = Field::new()
+  fld2.set("@Alice", spans=[AtomicSpan::new(0, 6, 42)])
+  fld2.pick(0, 6)
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld2, max_lines=1, label="Msg")
+  })
+  fld2.focus()
+  t2.frame(ms=16.0)
+
+  t2.compose("ni")
+  on_text(0, "你", 0, 0)
+  t2.draw()
+  debug_assert(fld2.text() == "你" && fld2.spans().is_empty(), "native compose+commit replaced @Alice with 你")
+
+  t2.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld2.text() == "@Alice", "single native Undo restored @Alice, got \{fld2.text()}")
+  debug_assert(fld2.spans() == [AtomicSpan::new(0, 6, 42)], "single native Undo restored span id 42")
+  debug_assert(fld2.selection() == (0, 6), "single native Undo restored selection (0, 6)")
+
+  t2.key(key_of_char('z'), mods=mod_cmd | mod_shift)
+  debug_assert(fld2.text() == "你" && fld2.spans().is_empty(), "single native Redo returned to 你")
+  t2.dispose()
+}
+
+///|
+test "field_atomic_spans 23: Android setComposingRegion rejecting span overlap commits existing marked text without loss" {
+  let fld = Field::new()
+  fld.set("@A ", caret=3, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Start composing "ni" after "@A ".
+  t.ime_state_op("@A ni", 5, 5, 3, 3, "ni", ca=3, cb=5)
+  debug_assert(fld.composing() && fld.composed_said() == "@A ni", "composing ni active")
+
+  // Host sends setComposingRegion(1, 5) overlapping @A with unchanged display text "@A ni".
+  let epoch_before = t.ime_field_session()
+  t.ime_state("@A ni", 5, 5, ca=1, cb=5)
+  debug_assert(fld.text() == "@A ni", "existing marked text committed instead of dropped, got \{fld.text()}")
+  debug_assert(!fld.composing(), "composing ended after rejection")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A id 1 preserved")
+  debug_assert(fld.selection() == (5, 5), "caret at 5")
+  debug_assert(t.ime_field_session() > epoch_before, "IME epoch bumped to resync host")
+  debug_assert(t.ime().1 == "@A ni", "host IME synced to committed @A ni")
+  t.dispose()
+}

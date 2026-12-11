@@ -1046,13 +1046,16 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       }
     }
     if hits_span {
-      let c_sa = display_to_committed(sa, prev_at, prev_ml)
-      let c_sb = display_to_committed(sb, prev_at, prev_ml)
-      let (sn_a, sn_b) = self.snap_selection(c_sa, c_sb)
-      self.anchor = sn_a
-      self.caret = sn_b
+      let m = self.marked
       self.marked = ""
       self.marked_caret = 0
+      if m != "" {
+        self.insert_into(m, removed)
+      }
+      let cur_len = utf16::len(self.text)
+      let (sn_a, sn_b) = self.snap_selection(imin(imax(sa, 0), cur_len), imin(imax(sb, 0), cur_len))
+      self.anchor = sn_a
+      self.caret = sn_b
       self.retell = true
       self.bump_app_edit()
       return
