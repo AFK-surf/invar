@@ -4,7 +4,8 @@
 //   - quit-time deferred update (`pending-apply.json` without touching target; next launch `apply-mac --reopen 1 --accept-file`)
 //   - boot-ready gated first-frame `commit-health --bundle-path` (blocked until `mb_host_update_mark_ready()`,
 //     blocked on mismatched `targetPath`, blocked in child windows `MBUI_WINDOW=1`, fires once)
-//   - quarantined `badBuilds` skipped before download: quietly on its own check, said failed (quarantined) at a press
+//   - quarantined `badBuilds` skipped before download: quietly on its own check (phase left as it was), said failed
+//     (quarantined) at a press
 //   - `NSWorkspaceWillPowerOffNotification` blocking apply/quit with 30s auto-clear after cancelled shutdown
 //   - `mb_host_update_apply` preflight `--accept-file` rejection vs acceptance
 //   - OS minimum version check & release filename build parser
@@ -457,6 +458,11 @@ int main(void) {
                          mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 1, mb_string_from_ns(@""));
     CHECK([update_phase isEqualToString:@"failed"] && !update_working &&
           [update_error isEqualToString:@"quarantined"] && [update_file isEqualToString:@"app-0.1.1209-arm64-mac.zip"]);
+    // A later check of its own leaves what the press was told (as Linux and Windows do), never offering the build again.
+    mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
+                         mb_string_from_ns(@"0"), 1024.0,
+                         mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 0, mb_string_from_ns(@""));
+    CHECK([update_phase isEqualToString:@"failed"] && !update_working && [update_error isEqualToString:@"quarantined"]);
     update_phase = @"idle";
     update_error = @"";
 
