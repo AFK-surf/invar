@@ -28,7 +28,6 @@
 #include "win_fg_take.h"
 #include "win_key_trace.h"
 #include "win_closing.h"
-#include "win_flight.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -878,22 +877,6 @@ int main(void) {
     CHECK(mb_win_closing_drops(WM_KILLFOCUS));
     CHECK(!mb_win_closing_drops(WM_CLOSE) && !mb_win_closing_drops(WM_DESTROY) && !mb_win_closing_drops(WM_PAINT));
 #endif
-  }
-
-  // A window's frames in flight (win_flight.h): one on a software adapter, two on a GPU; a frame skipped while as many
-  // are, not one that must be presented; a GPU's frame taken as done after two beats, a software adapter's never.
-  {
-    CHECK(mb_win_flight_cap(1) == 1 && mb_win_flight_cap(0) == 2);
-    CHECK(!mb_win_flight_skips(0, 1, 0) && mb_win_flight_skips(1, 1, 0) && !mb_win_flight_skips(1, 1, 1));
-    CHECK(!mb_win_flight_skips(1, 2, 0) && mb_win_flight_skips(2, 2, 0) && !mb_win_flight_skips(2, 2, 1));
-    // software: never taken as done but by its query, however long (a frame of seconds on WARP)
-    CHECK(!mb_win_flight_expired(1, 1000.0, 1000.0 + 60000.0, 16.6));
-    // GPU: two beats at the display's rate, its beat kept within 4 to 50 ms
-    CHECK(!mb_win_flight_expired(0, 1000.0, 1000.0 + 33.0, 16.6));
-    CHECK(mb_win_flight_expired(0, 1000.0, 1000.0 + 33.2, 16.6));
-    CHECK(mb_win_flight_expired(0, 1000.0, 1000.0 + 8.0, 1.0));
-    CHECK(!mb_win_flight_expired(0, 1000.0, 1000.0 + 31.0, 100.0) && mb_win_flight_expired(0, 1000.0, 1032.0, 100.0));
-    CHECK(!mb_win_flight_expired(0, 0.0, 1000.0, 16.6));
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".

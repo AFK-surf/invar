@@ -1852,8 +1852,6 @@ static void test_atlas_flush_and_gpu_time(void) {
 }
 
 int main(void) {
-  // (each present here judged by its own answer, back to back: not held to what is in flight, win_flight.h)
-  win_flight_gate = 0;
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
   test_frame_late_logic();

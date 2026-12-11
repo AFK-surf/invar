@@ -24,7 +24,6 @@
 #include <string.h>
 #include <new>
 #include "win.h"
-#include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
 extern "C" size_t invar_test_array_length(const void *p);
 #ifndef Moonbit_array_length
@@ -116,9 +115,6 @@ static ULONGLONG dev_lost_until_ms = 0;
 static int is_offscreen_mode = 0;
 static int initial_device_is_warp = 0;
 static int using_warp_fallback = 0;
-// whether the device draws in software (WARP, or an adapter the system says is software): one frame in flight per
-// window, never taken as done before its query says so (win_flight.h)
-static int render_software = 0;
 static int hw_rebuild_fails = 0;
 static ULONGLONG warp_hw_probe_at_ms = 0;
 static int dev_rebuilding = 0;
@@ -346,12 +342,6 @@ struct RenderWin {
   ID3D11Device *present_busy_q_dev;
   int present_busy_in_flight;
   double present_busy_marked_ms;
-  // its frames in flight on the device (win_flight.h): a ring of event queries, the oldest at flight_head, each marked
-  // as a frame was presented, at flight_at
-  ID3D11Query *flight_q[2];
-  ID3D11Device *flight_q_dev;
-  int flight_head, flight_n;
-  double flight_at[2];
   float *next_inst;
   size_t next_cap;
   int stream_glass_n;
@@ -3499,8 +3489,8 @@ int mb_render_init(void *hwnd) {
     win_device_teardown();
     return 0;
   }
-  render_software = initial_device_is_warp || using_warp_fallback || win_adapter_is_software(adapter);
-  xdev->SetMaximumFrameLatency(win_device_max_frame_latency(render_software));
+  xdev->SetMaximumFrameLatency(win_device_max_frame_latency(
+      initial_device_is_warp || using_warp_fallback || win_adapter_is_software(adapter)));
   if (FAILED(adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory)) || !dxgi_factory) {
     fprintf(stderr, "win_render: no DXGI factory\n");
     dxgi_factory = NULL;
@@ -3880,80 +3870,25 @@ int mb_render_open(int wid, void *hwnd) {
 
 // What window `wid` kept let go of, as it closes (its views taken off it first: win_views.cpp mb_views_forget): the
 // next window given its number starts as none was drawn.
-// ---- what a closed window drew with, let go of once the device is done with it ----
-// A swap chain or a texture released while the device still has frames to draw holds the thread till they are all
-// drawn (WARP: d3d10warp!UMDevice::DestroyResource waits on FlushAllRenderingTasks, 50 s seen behind a queue of
-// full-screen frames). A closed window's (cloaked already, no one sees it) are kept here with an event query ended
-// after the last of its work, and let go of only once the device says that is done (mb_render_reap, the window's loop
-// each round, never waiting). A process that ends with some kept lets them go with it.
-#define MB_GRAVES 8
-#define MB_GRAVE_OBJS 32
-struct Grave {
-  IUnknown *obj[MB_GRAVE_OBJS];
-  int n;
-  ID3D11Query *q;
-  ID3D11Device *q_dev;
-};
-static Grave graves[MB_GRAVES];
-
-static void grave_release(Grave *g) {
-  for (int i = 0; i < g->n; i++)
-    if (g->obj[i]) g->obj[i]->Release();
-  if (g->q) g->q->Release();
-  memset(g, 0, sizeof *g);
-}
-
-static void grave_put(Grave *g, IUnknown *o) {
-  if (!o) return;
-  if (g->n < MB_GRAVE_OBJS) g->obj[g->n++] = o;
-  else o->Release();
-}
-
-// Each kept grave whose query says its work is done (or whose device is gone) let go of; none waited for.
-extern "C" void mb_render_reap(void) {
-  for (int i = 0; i < MB_GRAVES; i++) {
-    Grave *g = &graves[i];
-    if (!g->n && !g->q) continue;
-    if (!ctx || g->q_dev != dev || !g->q ||
-        ctx->GetData(g->q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK)
-      grave_release(g);
-  }
-}
-
-// All kept let go of at once: the device itself going (teardown, a rebuild), nothing of it to wait for after.
-static void graves_release_all(void) {
-  for (int i = 0; i < MB_GRAVES; i++) grave_release(&graves[i]);
-}
-
-// A grave for a closed window's: a free one, else the oldest let go of now (eight windows closed within one frame).
-static Grave *grave_take(void) {
-  mb_render_reap();
-  for (int i = 0; i < MB_GRAVES; i++)
-    if (!graves[i].n && !graves[i].q) return &graves[i];
-  grave_release(&graves[0]);
-  return &graves[0];
-}
-
 void mb_render_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   RenderWin *back = rw;
   rw = &render_wins[wid];
   win_ext_slots_free_all(rw);
-  Grave *g = grave_take();
-  grave_put(g, canvas_rtv);
-  grave_put(g, canvas);
+  if (canvas_rtv) canvas_rtv->Release();
+  if (canvas) canvas->Release();
   for (int i = 0; i < 2; i++) {
-    grave_put(g, rw->ad_tex[i].srv);
-    grave_put(g, rw->ad_tex[i].rt);
-    grave_put(g, rw->ad_tex[i].t);
-    grave_put(g, rw->veil_tex[i].srv);
-    grave_put(g, rw->veil_tex[i].rt);
-    grave_put(g, rw->veil_tex[i].t);
+    if (rw->ad_tex[i].srv) rw->ad_tex[i].srv->Release();
+    if (rw->ad_tex[i].rt) rw->ad_tex[i].rt->Release();
+    if (rw->ad_tex[i].t) rw->ad_tex[i].t->Release();
+    if (rw->veil_tex[i].srv) rw->veil_tex[i].srv->Release();
+    if (rw->veil_tex[i].rt) rw->veil_tex[i].rt->Release();
+    if (rw->veil_tex[i].t) rw->veil_tex[i].t->Release();
   }
-  grave_put(g, rw->ad_peak_tex.srv);
-  grave_put(g, rw->ad_peak_tex.rt);
-  grave_put(g, rw->ad_peak_tex.t);
-  grave_put(g, rtv);
+  if (rw->ad_peak_tex.srv) rw->ad_peak_tex.srv->Release();
+  if (rw->ad_peak_tex.rt) rw->ad_peak_tex.rt->Release();
+  if (rw->ad_peak_tex.t) rw->ad_peak_tex.t->Release();
+  if (rtv) rtv->Release();
   if (dtarget) dtarget->SetRoot(NULL);
   if (dcanvas) dcanvas->SetContent(NULL);
   if (droot) {
@@ -3965,7 +3900,7 @@ void mb_render_forget(int wid) {
     dunder->Release();
   }
   if (dcanvas) dcanvas->Release();
-  grave_put(g, chain);
+  if (chain) chain->Release();
   if (dtarget) dtarget->Release();
   if (dcomp) dcomp->Commit();
   if (vbuf) {
@@ -3974,25 +3909,16 @@ void mb_render_forget(int wid) {
       UINT z = 0;
       ctx->IASetVertexBuffers(0, 1, &no_vb, &z, &z);
     }
-    grave_put(g, vbuf);
+    vbuf->Release();
   }
   free(last_inst);
   free(rw->next_inst);
   win_present_busy_free_win(rw);
-  // (the device's state left naming none of its views; the grave's query ended after all of it)
+  // (the device's state left naming none of its views)
   if (ctx) {
     ctx->OMSetRenderTargets(0, NULL, NULL);
-    if (g->n && dev) {
-      D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-      if (SUCCEEDED(dev->CreateQuery(&qd, &g->q)) && g->q) {
-        g->q_dev = dev;
-        ctx->End(g->q);
-      }
-    }
     ctx->Flush();
   }
-  // (no query to tell it by: let go of now, as before)
-  if (g->n && !g->q) grave_release(g);
   render_win_fresh(rw);
   rw = back == &render_wins[wid] ? &render_wins[0] : back;
 }
@@ -4111,10 +4037,7 @@ static ID3D11Buffer *custom_cb;
 
 static void gpu_q_free(void);
 
-static void graves_release_all(void);
-
 static void release_pipeline(void) {
-  graves_release_all();
   gpu_q_free();
   win_present_busy_free_all();
   if (finish_q) {
@@ -8175,13 +8098,6 @@ static void win_present_busy_free_win(RenderWin *w) {
   w->present_busy_q_dev = NULL;
   w->present_busy_in_flight = 0;
   w->present_busy_marked_ms = 0.0;
-  // (its frames in flight let go of with it: win_flight.h)
-  for (int i = 0; i < 2; i++) {
-    if (w->flight_q[i]) w->flight_q[i]->Release();
-    w->flight_q[i] = NULL;
-  }
-  w->flight_q_dev = NULL;
-  w->flight_head = w->flight_n = 0;
 }
 
 static void win_present_busy_free_all(void) {
@@ -8231,65 +8147,6 @@ static int win_present_busy_still_running(RenderWin *w) {
   w->present_busy_in_flight = 0;
   w->present_busy_marked_ms = 0.0;
   return 0;
-}
-
-// ---- a window's frames in flight (win_flight.h) ----
-
-// The frames of `w` done as their queries say (or, on a GPU, past two beats) taken off the ring, oldest first: how many
-// are in flight still.
-static int win_flight_poll(RenderWin *w) {
-  if (!w || !w->flight_n) return 0;
-  if (!ctx || w->flight_q_dev != dev) {
-    win_present_busy_free_win(w);
-    return 0;
-  }
-  while (w->flight_n > 0) {
-    int i = w->flight_head;
-    HRESULT hr = w->flight_q[i] ? ctx->GetData(w->flight_q[i], NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) : S_OK;
-    if (hr == S_FALSE &&
-        !mb_win_flight_expired(render_software, w->flight_at[i], win_now_qpc_ms(), win_refresh_period_ms()))
-      break;
-    w->flight_head = (w->flight_head + 1) % 2;
-    w->flight_n--;
-  }
-  return w->flight_n;
-}
-
-// A frame of `w` presented: marked in flight (an event query ended after it), the oldest let go of where the ring is
-// full (a must-present frame let past it).
-static void win_flight_mark(RenderWin *w) {
-  if (!w || !dev || !ctx) return;
-  if (w->flight_q_dev != dev) {
-    for (int i = 0; i < 2; i++) {
-      if (w->flight_q[i]) w->flight_q[i]->Release();
-      w->flight_q[i] = NULL;
-    }
-    w->flight_head = w->flight_n = 0;
-    w->flight_q_dev = dev;
-  }
-  if (w->flight_n >= 2) {
-    w->flight_head = (w->flight_head + 1) % 2;
-    w->flight_n--;
-  }
-  int i = (w->flight_head + w->flight_n) % 2;
-  if (!w->flight_q[i]) {
-    D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-    if (FAILED(dev->CreateQuery(&qd, &w->flight_q[i])) || !w->flight_q[i]) return;
-  }
-  ctx->End(w->flight_q[i]);
-  w->flight_at[i] = win_now_qpc_ms();
-  w->flight_n++;
-}
-
-// Whether frames are held to what is in flight (win_vbuf_test.cpp's present and drop cases turn it off: they present
-// back to back on WARP and judge each present's own answer).
-static int win_flight_gate = 1;
-
-// Whether a frame of `w` is to be skipped now: as many in flight as it may have (win_flight.h), and not one that must
-// be presented.
-static int win_flight_skips(RenderWin *w, int must_present) {
-  if (!win_flight_gate) return 0;
-  return mb_win_flight_skips(win_flight_poll(w), mb_win_flight_cap(render_software), must_present);
 }
 
 static double win_now_qpc_ms(void) {
@@ -8905,7 +8762,6 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       commit_presented();
       rw->commit_owed = 0;
       win_present_retry_reset(rw);
-      win_flight_mark(rw);
       int visible_ok = win_record_present_stats(hr);
       if (visible_ok) {
         rw->swap_needs_full = 0;
@@ -8920,22 +8776,6 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       }
       return SUCCEEDED(hr);
     }
-  }
-
-  // As many of this window's frames in flight on the device as it may have (win_flight.h: one on a software adapter,
-  // two on a GPU): this frame neither encoded nor submitted, the thread back to its messages, and drawn a beat on. What
-  // it would have drawn is not lost: its dirty parts kept (as the gate below keeps them), the next frame draws them,
-  // `last_inst` and the canvas as they were.
-  if ((flip_chain || dcomp) && chain && win_flight_skips(rw, must_present)) {
-    if (dirty_bits) InterlockedOr(&rw->stream_glass_dirty_mask, dirty_bits);
-    if (!dirty_told || (float)r != last_bg[0] || (float)g != last_bg[1] || (float)b != last_bg[2]) {
-      dirty_told = 1;
-      dirty_whole = 1;
-    }
-    rw->last_presented = 0;
-    pace_owed = 0;
-    mb_host_wake_after(win_refresh_period_ms());
-    return 0;
   }
 
   // Under sustained WAS_STILL_DRAWING backpressure (previous GPU submit still executing, or streak >= 2 inside
@@ -9150,8 +8990,6 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     rw->present_pending = canvas_ok ? 1 : 0;
     double wake_ms = win_present_record_drop(rw, drop_now, pre_gpu_busy);
     win_present_busy_mark(rw);
-    // (its work submitted all the same: in flight)
-    win_flight_mark(rw);
     if (canvas_ok) {
       rw->shown_ok = 1;
       rw->shown_streams = streams;
@@ -9182,7 +9020,6 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  win_flight_mark(rw);
   if (measure_pres && pres_freq.QuadPart > 0) {
     LARGE_INTEGER pres_t1;
     QueryPerformanceCounter(&pres_t1);
@@ -9269,14 +9106,6 @@ static int render_adaptive_step(int wid) {
     rw->last_presented = 0;
     rw = back;
     return -1;
-  }
-  // (as many of its frames in flight as it may have: the step neither encoded nor submitted, a beat on: win_flight.h)
-  if (chain && win_flight_skips(rw, 0)) {
-    rw->last_presented = 0;
-    pace_owed = 0;
-    mb_host_wake_after(win_refresh_period_ms());
-    rw = back;
-    return 0;
   }
   int ad_gpu_busy = 0;
   if (rw->present_drop_streak > 0) {
@@ -9448,7 +9277,6 @@ static int render_adaptive_step(int wid) {
     rw->present_pending = canvas_ok ? 1 : 0;
     double wake_ms = win_present_record_drop(rw, drop_now, ad_gpu_busy);
     win_present_busy_mark(rw);
-    win_flight_mark(rw);
     pace_owed = 0;
     mb_host_wake_after(wake_ms);
     rw = back;
@@ -9457,7 +9285,6 @@ static int render_adaptive_step(int wid) {
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  win_flight_mark(rw);
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;
@@ -9850,12 +9677,11 @@ static int win_device_rebuild(void) {
       IDXGIAdapter *adapter = NULL;
       if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
         if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
-          render_software = initial_device_is_warp || fell_back_to_warp || win_adapter_is_software(adapter);
-          xdev->SetMaximumFrameLatency(win_device_max_frame_latency(render_software));
+          xdev->SetMaximumFrameLatency(win_device_max_frame_latency(
+              initial_device_is_warp || fell_back_to_warp || win_adapter_is_software(adapter)));
           adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
           adapter->Release();
         } else {
-          render_software = 1;
           xdev->SetMaximumFrameLatency(1);
         }
       }
