@@ -196,9 +196,9 @@ static void test_part(void) {
     for (int k = 3; k < 6; k++) CHECK(o[k * N + j] == f[k * N + j]);
   }
   const float *a = o + N, *b = o + 2 * N;
-  // (moved in float32, matching damage::Groups bit-for-bit)
+  // (moved in float32, matching damage::Groups bit-for-bit; kind 11 slot 12 is atlas u, not shifted by seg_by)
   CHECK(a[0] == (0.1f + 0.2f) && a[1] == (0.7f + 0.1f));
-  CHECK(a[12] == 8 && a[13] == 2);
+  CHECK(a[12] == 3 && a[13] == 2);
   CHECK(a[16] == 1 && a[17] == (2.0f + 0.1f) && a[18] == 300 && a[19] == (400.0f + 0.1f));
   CHECK(b[0] == (5.0f + 0.2f) && b[1] == (6.0f + 0.1f) && b[12] == 0 && b[5] == 0);
   for (int j = 0; j < 2 * N; j++) CHECK(!isnan(o[N + j]) && o[N + j] != (float)POISON);
@@ -341,9 +341,9 @@ static void test_nested(void) {
   // (it says more than it holds: nothing there, compacted out)
   CHECK(mb_groups_floats(o, f, 6) == 4);
   CHECK(o[0] == 11011 && o[1] == 22022);
-  CHECK(o[N] == 11013 && o[N + 1] == 22024 && o[N + 12] == 108);
+  CHECK(o[N] == 11013 && o[N + 1] == 22024 && o[N + 12] == 1);
   CHECK(o[2 * N] == 11030 && o[2 * N + 1] == 22040 && o[2 * N + 5] == 1);
-  CHECK(o[3 * N] == 11053 && o[3 * N + 1] == 22064 && o[3 * N + 12] == 8);
+  CHECK(o[3 * N] == 11053 && o[3 * N + 1] == 22064 && o[3 * N + 12] == 1);
   // (the header's own clip and the outer's, as much of both; none of its own: the outer's)
   CHECK(o[16] == 5 && o[17] == 10 && o[18] == 60 && o[19] == 80);
   CHECK(o[3 * N + 16] == 1 && o[3 * N + 17] == 10 && o[3 * N + 18] == 60 && o[3 * N + 19] == 1000);
