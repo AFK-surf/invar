@@ -1,0 +1,264 @@
+// TanStack Table 8.21.3's column visibility and column filters, step by step, on the shadcn/ui data table's columns
+// and rows (`scripts/table_ref/tanstack.cjs` prints them): the columns shown, the filters held, the rows shown and how many
+// of them are selected. Where the model differs on purpose it says so.
+
+import "signals"
+
+struct Payment {
+  id : String
+  amount : Int
+  status : String
+  email : String
+}
+
+fn payments() -> Array[Payment] {
+  [
+    Payment::{ id: "m5gr84i9", amount: 316, status: "success", email: "ken99@example.com" },
+    Payment::{ id: "3u1reuv4", amount: 242, status: "success", email: "Abe45@example.com" },
+    Payment::{ id: "derv1ws0", amount: 837, status: "processing", email: "Monserrat44@example.com" },
+    Payment::{ id: "5kma53ae", amount: 874, status: "success", email: "Silas22@example.com" },
+    Payment::{ id: "bhqecj4p", amount: 721, status: "failed", email: "carmella@example.com" },
+  ]
+}
+
+fn payment_columns() -> Array[TableColumn[Payment]] {
+  [
+    TableColumn::new("select", can_hide=false),
+    TableColumn::new("status", filter=filter_equals_string(fn(p : Payment) -> String { p.status })),
+    TableColumn::new("email", filter=filter_includes_string(fn(p : Payment) -> String { p.email })),
+    TableColumn::new("amount"),
+    TableColumn::new("actions", can_hide=false),
+  ]
+}
+
+fn ids_of(cols : Array[TableColumn[Payment]]) -> String {
+  let mut s = ""
+  for c in cols {
+    s = s + c.id + ","
+  }
+  s
+}
+
+fn rows_of(rows : Array[Payment]) -> String {
+  let mut s = ""
+  for r in rows {
+    s = s + r.id + ","
+  }
+  s
+}
+
+fn tc_setup() -> (TableModel[Payment, String], TableColumns[Payment, String]) {
+  let data = signals::signal_by(payments(), same=fn(_a, _b) { false })
+  let model = TableModel::new(fn() -> Array[Payment] { data.get() }, fn(p : Payment) -> String { p.id }, fn(_c : String, _a : Payment, _b : Payment) -> Int { 0 }, page_size=2)
+  (model, TableColumns::new(payment_columns(), model))
+}
+
+test "column filters as TanStack's includesString and equalsString" {
+  let (model, cols) = tc_setup()
+  assert(rows_of(model.rows_shown()) == "m5gr84i9,3u1reuv4,derv1ws0,5kma53ae,bhqecj4p,", "all at first")
+  model.set_selected("m5gr84i9", true)
+  model.set_selected("3u1reuv4", true)
+  model.set_selected("bhqecj4p", true)
+  assert(model.shown_selected_count() == 3 && model.selected_count() == 3, "three selected")
+  cols.set_filter_value("email", "A")
+  assert(rows_of(model.rows_shown()) == "m5gr84i9,3u1reuv4,derv1ws0,5kma53ae,bhqecj4p,", "\"A\": every email holds an a")
+  cols.set_filter_value("email", "AbE")
+  assert(rows_of(model.rows_shown()) == "3u1reuv4,", "\"AbE\", case aside: \{rows_of(model.rows_shown())}")
+  assert(model.shown_selected_count() == 1 && model.selected_count() == 3, "one of the selected shown, all three kept")
+  cols.set_filter_value("status", "SUCCESS")
+  assert(cols.filters().length() == 2 && cols.filter_value("status") == "SUCCESS", "two filters, in the order written")
+  assert(rows_of(model.rows_shown()) == "3u1reuv4,", "both pass")
+  cols.set_filter_value("email", "")
+  assert(cols.filters().length() == 1 && cols.filter_value("email") == "", "\"\" takes the email filter away")
+  assert(rows_of(model.rows_shown()) == "m5gr84i9,3u1reuv4,5kma53ae,", "status alone: \{rows_of(model.rows_shown())}")
+  assert(model.shown_selected_count() == 2, "two of the selected shown")
+  // (on purpose, unlike TanStack, which filters by a value set on a column whose filter is off: a column that filters
+  // nothing is never filtered)
+  cols.set_filter_value("amount", "316")
+  assert(cols.filters().length() == 1 && rows_of(model.rows_shown()) == "m5gr84i9,3u1reuv4,5kma53ae,", "amount filters nothing")
+  cols.clear_filters()
+  assert(cols.filters().length() == 0 && model.shown_count() == 5, "cleared")
+}
+
+test "a filter changed takes the table to its first page" {
+  let (model, cols) = tc_setup()
+  model.set_page(1)
+  assert(model.page() == 1, "page 2")
+  cols.set_filter_value("email", "e")
+  assert(model.page() == 0, "a filter: back to the first page (TanStack's autoResetPageIndex)")
+  // On purpose, unlike TanStack (which resets pageIndex even on a same-value write):
+  // writing the same effective filter value keeps the current page.
+  model.set_page(1)
+  cols.set_filter_value("email", "e")
+  assert(model.page() == 1, "the same filter again: the page kept")
+}
+
+test "column visibility as TanStack's" {
+  let (_model, cols) = tc_setup()
+  assert(ids_of(cols.visible()) == "select,status,email,amount,actions,", "all shown")
+  assert(cols.visible_checked() == TableChecked::CheckedAll, "all visible")
+  cols.set_visible("email", false)
+  assert(ids_of(cols.visible()) == "select,status,amount,actions,", "email hidden")
+  assert(cols.visible_checked() == TableChecked::CheckedSome && !cols.is_visible("email"), "some visible")
+  cols.set_visible("select", false)
+  assert(cols.is_visible("select"), "select may not be hidden")
+  cols.toggle_visible("status")
+  cols.set_visible("amount", false)
+  assert(ids_of(cols.visible()) == "select,actions,", "only what may not be hidden: \{ids_of(cols.visible())}")
+  assert(
+    cols.visible_checked() == TableChecked::CheckedSome,
+    "locked columns select,actions remain visible -> CheckedSome (TanStack getIsAll/SomeColumnsVisible)",
+  )
+  assert(cols.hideable_visible_checked() == TableChecked::CheckedNone, "none of the hideable columns visible")
+  cols.set_all_visible(true)
+  assert(ids_of(cols.visible()) == "select,status,email,amount,actions,", "show all")
+  assert(cols.visible_checked() == TableChecked::CheckedAll && cols.hideable_visible_checked() == TableChecked::CheckedAll, "all shown")
+  cols.set_all_visible(false)
+  assert(ids_of(cols.visible()) == "select,actions,", "hide all: only those that may be hidden")
+  assert(cols.visible_checked() == TableChecked::CheckedSome && cols.hideable_visible_checked() == TableChecked::CheckedNone, "hide all leaves locked columns visible")
+  cols.toggle_visible("email")
+  assert(ids_of(cols.visible()) == "select,email,actions,", "email shown again, in its place")
+  assert(cols.visible_checked() == TableChecked::CheckedSome && cols.hideable_visible_checked() == TableChecked::CheckedSome, "one hideable shown")
+}
+
+test "visibility and filters held by the caller" {
+  let data = signals::signal_by(payments(), same=fn(_a, _b) { false })
+  let model = TableModel::new(fn() -> Array[Payment] { data.get() }, fn(p : Payment) -> String { p.id }, fn(_c : String, _a : Payment, _b : Payment) -> Int { 0 })
+  let hidden = signals::signal_by([], same=fn(_a : Array[String], _b : Array[String]) { false })
+  let filters = signals::signal_by([], same=fn(_a : Array[(String, String)], _b : Array[(String, String)]) { false })
+  let asked = signals::ref_new(0)
+  let cols = TableColumns::new(
+    payment_columns(),
+    model,
+    hidden=fn() -> Array[String] { hidden.get() },
+    on_hidden=fn(h : Array[String]) {
+      asked.v = asked.v + 1
+      hidden.set(h)
+    },
+    filters=fn() -> Array[(String, String)] { filters.get() },
+    on_filters=fn(f : Array[(String, String)]) { filters.set(f) },
+  )
+  cols.set_visible("email", false)
+  assert(asked.v == 1 && hidden.get() == ["email"], "told the caller")
+  hidden.set(["status"])
+  assert(ids_of(cols.visible()) == "select,email,amount,actions,", "the caller's hidden followed")
+  filters.set([("email", "ken")])
+  assert(rows_of(model.rows_shown()) == "m5gr84i9,", "the caller's filters followed: \{rows_of(model.rows_shown())}")
+  cols.set_filter_value("email", "")
+  assert(filters.get().length() == 0 && model.shown_count() == 5, "written back to the caller")
+  cols.dispose()
+}
+
+test "table_columns: unicode case-insensitive string filters match non-ASCII letters" {
+  let inc = filter_includes_string(fn(s : String) -> String { s })
+  let eq = filter_equals_string(fn(s : String) -> String { s })
+  assert(inc("Élodie", "élo") && inc("élodie", "ÉLO"), "Latin-1 includesString")
+  assert(eq("ÉLODIE", "élodie") && eq("ÜBER", "über"), "Latin-1 equalsString")
+  assert(inc("Привет Мир", "привет") && eq("ΑΘΉΝΑ", "αθήνα"), "Cyrillic and Greek case-folding")
+  assert(eq("ΟΣ", "ος") && inc("ΟΣ", "ς") && eq("ΣΟΦΟΣ", "σοφος") && eq("Σ", "σ"), "Greek final and medial sigma")
+  assert(
+    eq("աΣ", "ա\u{03C2}") &&
+    eq("AΣա", "a\u{03C3}ա") &&
+    eq("AΣ\u{200D}A", "a\u{03C3}\u{200D}a") &&
+    eq("\u{1C89}", "\u{1C8A}"),
+    "Unicode 17.0 Final_Sigma across Armenian/ZWJ and U+1C89 -> U+1C8A",
+  )
+  assert(!inc("Élodie", "élise") && !eq("ÉLODIE", "élod"), "non-matching unicode rejected")
+}
+
+test "table_columns: controlled hidden hiding all columns including locked returns CheckedNone" {
+  let (model, _) = tc_setup()
+  let cols = TableColumns::new(
+    payment_columns(),
+    model,
+    hidden=fn() { ["select", "email", "status", "amount", "actions"] },
+    on_hidden=fn(_) { () },
+  )
+  assert(
+    cols.visible().length() == 0 && cols.visible_checked() == TableChecked::CheckedNone,
+    "all columns hidden via controlled hidden -> visible=[] and CheckedNone",
+  )
+  cols.dispose()
+}
+
+test "table_columns: replacing column model stops old model page-reset effect" {
+  let (model, col_a) = tc_setup()
+  let col_b = TableColumns::new(payment_columns(), model)
+  model.set_page(1)
+  col_a.set_filter_value("status", "FAILED")
+  assert(
+    col_b.filters().length() == 0 && model.shown_count() == 5 && model.page() == 1,
+    "old column model A must not reset page or filter after B replaces it: page=\{model.page()} shown=\{model.shown_count()}",
+  )
+  col_b.dispose()
+}
+
+test "table_columns: installing column model preserves existing global filter and page" {
+  let model = TableModel::new(
+    fn() { [1, 2, 3, 4, 5] },
+    fn(i : Int) { i },
+    fn(_s : String, _a : Int, _b : Int) { 0 },
+    filter=fn(i : Int) { i > 1 },
+    page_size=1,
+  )
+  model.set_page(2)
+  let before = model.shown_count()
+  let defs : Array[TableColumn[Int]] = [
+    TableColumn::new("n", filter=fn(i : Int, q : String) -> Bool { q == "even" && i % 2 == 0 }),
+  ]
+  let cols = TableColumns::new(defs, model)
+  assert(
+    cols.visible().length() == 1 && model.shown_count() == before && model.page() == 2,
+    "initial global filter and page preserved: before=\{before}/2 after=\{model.shown_count()}/\{model.page()}",
+  )
+  // Column filter combines with global filter (i > 1 AND even -> [2, 4]).
+  cols.set_filter_value("n", "even")
+  assert(model.shown_count() == 2 && model.page() == 0, "global + column filters combine and reset page")
+  // Updating global filter later keeps column filter active (i > 2 AND even -> [4]).
+  model.set_filter(Some(fn(i : Int) { i > 2 }))
+  assert(model.shown_count() == 1 && model.rows_shown()[0] == 4, "set_filter preserves column filter")
+  cols.dispose()
+}
+
+test "table_columns: controlled filter changes drive page reset only when effective state changes" {
+  // 1. External change to controlled filters signal resets page to 0.
+  let held = signals::signal_by([], same=fn(_a : Array[(String, String)], _b) { false })
+  let model = TableModel::new(
+    fn() { payments() },
+    fn(p : Payment) { p.id },
+    fn(_s : String, _a : Payment, _b : Payment) { 0 },
+    page_size=1,
+  )
+  let cols = TableColumns::new(
+    payment_columns(),
+    model,
+    filters=fn() { held.get() },
+    on_filters=fn(f) { held.set(f) },
+  )
+  model.set_page(2)
+  held.set([("status", "SUCCESS")])
+  assert(
+    cols.filter_value("status") == "SUCCESS" && model.page() == 0,
+    "external controlled filter change resets page: shown=\{model.shown_count()} page=\{model.page()}",
+  )
+  cols.dispose()
+  // 2. Rejected controlled write keeps page unchanged.
+  let model2 = TableModel::new(
+    fn() { payments() },
+    fn(p : Payment) { p.id },
+    fn(_s : String, _a : Payment, _b : Payment) { 0 },
+    page_size=1,
+  )
+  let cols2 = TableColumns::new(
+    payment_columns(),
+    model2,
+    filters=fn() { [] },
+    on_filters=fn(_) { () },
+  )
+  model2.set_page(2)
+  cols2.set_filter_value("status", "SUCCESS")
+  assert(cols2.filters().length() == 0 && model2.page() == 2, "rejected filter write keeps page 2")
+  cols2.clear_filters()
+  assert(model2.page() == 2, "rejected clear_filters keeps page 2")
+  cols2.dispose()
+}
