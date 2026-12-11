@@ -432,9 +432,10 @@ test('setupGL queries MAX_ARRAY_TEXTURE_LAYERS first and starts only rect + flat
   const firstCompileIdx = ops.findIndex((op) => op[0] === 'compileShader');
   assert.ok(maxLayersIdx >= 0 && maxLayersIdx < firstCompileIdx, 'MAX_ARRAY_TEXTURE_LAYERS queried before any compileShader');
 
-  // Frame 1: sharp box, rounded box, word -> starts ONE_KIND=0 and ONE_KIND=1 in one batch before reading any status
+  // Frame 1: sharp box, notched rounded box (full ONE_KIND=0 on VS_AD), word -> starts ONE_KIND=0 and ONE_KIND=1 in one batch
   const sharp = makeInst(0);
   const round = makeInst(0);
+  round[22] = 4; // notch radius -> full ONE_KIND=0 on VS_AD
   round.set([6, 6, 6, 6], 36);
   const from = ops.length;
   b.H.present(frameOf(sharp, round, makeInst(1)), 3, 1, 1, 1);
@@ -459,7 +460,7 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   b.H.present(frameOf(round, makeInst(1), gLiq), 3, 1, 1, 1);
 
   assert.equal(b.H.isShaderWaiting(), true, 'Frame 1 deferred while shaders compile off-thread');
-  assert.deepEqual(b.gl.oneKinds(), [0, 1, 20], 'all Frame 1 kinds started in parallel (regular liquid -> 20)');
+  assert.deepEqual(b.gl.oneKinds(), [16, 1, 20], 'all Frame 1 kinds started in parallel (plain kind 0 -> 16, regular liquid -> 20)');
   assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes started in parallel');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0, 'ZERO blocking LINK_STATUS calls while compiling');
   assert.equal(b.pendingTasks().length, 0, 'prewarm does not arm before Frame 1 actually paints');
@@ -816,31 +817,42 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   bh.H.present(frameOf(makeInst(9, 0, 200)), 1, 1, 1, 1);
   assert.deepEqual(bh.gl.oneKinds(), [9], 'drawing a hole compiles ONE_KIND=9, never -1');
 
-  // Linear gradient (kind 16) has its own minimal program on base VS and never triggers ONE_KIND=-1
+  // Linear gradient (kind 16) has its own minimal program on base VS and shares fill/border/hollow for plain kind 0
   const grad = preprocess(body, 16);
-  assert.match(grad, /if \(kind == 16\)/, 'ONE_KIND 16 contains linear gradient branch');
+  assert.match(grad, /if \(kind == 16 && int\(v_p\.y \+ 0\.5\) == 16\)/, 'ONE_KIND 16 gates gradient branch on real v_p.y');
   assert.match(grad, /float mb_dither\(/, 'ONE_KIND 16 keeps mb_dither');
   assert.match(grad, /float a = clamp\(0\.5 - d \* u_scale, 0\.0, 1\.0\);/, 'ONE_KIND 16 keeps coverage a');
+  assert.match(grad, /vec4 fill = vec4\(col\.rgb, 1\.0\) \* col\.a;/, 'ONE_KIND 16 keeps fill/border/hollow path for plain kind 0');
   assert.doesNotMatch(grad, /if \(kind == 5\)|if \(kind == 4\)|if \(kind == 2\)/, 'ONE_KIND 16 strips unrelated kind branches');
+  assert.match(preprocess(body, 1), /if \(kind == 1 && int\(v_p\.y \+ 0\.5\) == 1 && v_p\.w > 0\.5\)/, 'ONE_KIND 1 gates text gradient on real v_p.y so kind 11 icons with v_p.w > 0.5 stay solid');
 
+  // Plain mixed first frame (sharp kind 0, plain rounded kind 0, text kind 1, plain icon kind 11, gradient kind 16):
+  // routes plain kind 0 -> 16 and plain kind 11 -> 1 on base VS (only 2 ONE_KIND programs, 4 total, zero VS_AD, zero -1).
   const b16First = makeBrowser({ parallel: false });
+  const sharp0 = makeInst(0);
   const round0 = makeInst(0);
   round0.set([6, 6, 6, 6], 36);
   const inst1 = makeInst(1);
   const inst11 = makeInst(11);
+  inst11[7] = 2.0; // v_p.w > 0.5 icon offset
   const grad16 = makeInst(16);
   grad16.set([0.1, 0.2, 0.8, 1.0], 12);
   grad16[21] = 0; grad16[22] = 1;
   grad16.set([4, 4, 4, 4], 36);
   const opsBefore16 = b16First.gl.ops.length;
-  b16First.H.present(frameOf(round0, inst1, inst11, grad16), 4, 1, 1, 1);
-  assert.deepEqual(b16First.gl.oneKinds(), [0, 1, 11, 16], 'first frame with kinds 0/1/11/16 compiles dedicated shaders without -1');
-  assert.ok(!b16First.gl.oneKinds().includes(-1), 'first frame with kinds 0/1/11/16 must never compile ONE_KIND=-1');
-  const fs16Entry = [...b16First.gl.shaderSrc].find(([, src]) => src.startsWith('#version 300 es\n#define ONE_KIND 16\n'));
-  assert.ok(fs16Entry, 'ONE_KIND=16 fragment shader source submitted');
-  const prog16Entry = [...b16First.gl.progShaders].find(([, ss]) => ss.some((s) => s.id === fs16Entry[0]));
-  assert.ok(prog16Entry, 'ONE_KIND=16 program created and attached');
-  const prog16Id = prog16Entry[0];
+  b16First.H.present(frameOf(sharp0, round0, inst1, inst11, grad16), 5, 1, 1, 1);
+  assert.deepEqual(b16First.gl.oneKinds(), [16, 1], 'plain mixed first frame compiles only ONE_KIND 16 and 1 (never 0, 11, or -1)');
+  assert.equal(b16First.gl.createdVs.size, 1, 'plain mixed first frame uses base VS only (never compiles VS_AD)');
+  assert.equal(b16First.gl.createdProgs.size, 4, 'plain mixed first frame creates only 4 programs (rect, flat, 16, 1)');
+  const progIdForKind = (browser, k) => {
+    const fsEntry = [...browser.gl.shaderSrc].find(([, src]) => src.startsWith(`#version 300 es\n#define ONE_KIND ${k}\n`));
+    assert.ok(fsEntry, `ONE_KIND=${k} fragment shader source submitted`);
+    const pEntry = [...browser.gl.progShaders].find(([, ss]) => ss.some((s) => s.id === fsEntry[0]));
+    assert.ok(pEntry, `ONE_KIND=${k} program created and attached`);
+    return pEntry[0];
+  };
+  const prog16Id = progIdForKind(b16First, 16);
+  const prog1Id = progIdForKind(b16First, 1);
   const ops16 = b16First.gl.ops.slice(opsBefore16);
   const link16Idx = ops16.findIndex((op) => op[0] === 'linkProgram' && op[1] === prog16Id);
   const use16Idx = ops16.findIndex((op) => op[0] === 'useProgram' && op[1] === prog16Id);
@@ -848,6 +860,45 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   assert.ok(link16Idx >= 0, 'ONE_KIND=16 program linked');
   assert.ok(use16Idx > link16Idx, 'ONE_KIND=16 program bound after link');
   assert.ok(drawAfterUse16 > use16Idx, 'ONE_KIND=16 program drawn via drawArraysInstanced');
+  assert.ok(ops16.some((op) => op[0] === 'useProgram' && op[1] === prog1Id), 'ONE_KIND=1 program bound for kind 1 & plain kind 11');
+
+  // Adjacent batch breaking & special paths: plain kind 0 vs notched/tail/adaptive kind 0, plain kind 11 vs adaptive kind 11,
+  // plus lens children (kind 8) and unknown kind (-1 fallback) remain untouched.
+  const bMix = makeBrowser({ parallel: false });
+  const k0Plain = makeInst(0); k0Plain.set([6, 6, 6, 6], 36);
+  const k0Notch = makeInst(0); k0Notch.set([6, 6, 6, 6], 36); k0Notch[22] = 4;
+  const k0Tail = makeInst(0, -1, 0); k0Tail.set([6, 6, 6, 6], 36);
+  const k0Adaptive = makeInst(0, -16, 0); k0Adaptive.set([6, 6, 6, 6], 36); k0Adaptive[21] = 10;
+  const k11Plain = makeInst(11, 0, 0);
+  const k11Adaptive = makeInst(11, 12, 0);
+  const opsBeforeMix = bMix.gl.ops.length;
+  bMix.H.present(frameOf(k0Plain, k0Notch, k0Tail, k0Adaptive, k11Plain, k11Adaptive), 6, 1, 1, 1);
+  assert.deepEqual(bMix.gl.oneKinds(), [16, 0, 1, 11], 'mixed plain + special kind 0/11 compiles 16, 0, 1, 11');
+  const pMix16 = progIdForKind(bMix, 16);
+  const pMix0 = progIdForKind(bMix, 0);
+  const pMix1 = progIdForKind(bMix, 1);
+  const pMix11 = progIdForKind(bMix, 11);
+  const mixDraws = [];
+  let curProg = null;
+  for (const op of bMix.gl.ops.slice(opsBeforeMix)) {
+    if (op[0] === 'useProgram') curProg = op[1];
+    else if (op[0] === 'drawArraysInstanced') mixDraws.push([curProg, op[4]]);
+  }
+  assert.deepEqual(
+    mixDraws,
+    [[pMix16, 1], [pMix0, 3], [pMix1, 1], [pMix11, 1]],
+    'adjacent plain/special kind 0 and kind 11 break batches cleanly between 16/0 and 1/11',
+  );
+
+  // Special paths unchanged: lens child kind 0/11 stays on 0/11 (not basicKind), unknown kind still falls back to -1.
+  const bLens = makeBrowser({ parallel: false });
+  const lensInst = makeInst(8); lensInst[12] = 2; // 2 children inside lens
+  bLens.H.present(frameOf(lensInst, k0Plain, k11Plain), 3, 1, 1, 1);
+  assert.deepEqual(bLens.gl.oneKinds(), [8, 0, 11], 'lens children keep their own kind 0/11 routing');
+
+  const bFallback = makeBrowser({ parallel: false });
+  bFallback.H.present(frameOf(makeInst(19)), 1, 1, 1, 1);
+  assert.deepEqual(bFallback.gl.oneKinds(), [-1], 'unknown kind still falls back to ONE_KIND=-1');
 
   const b16Only = makeBrowser({ parallel: false });
   b16Only.H.present(frameOf(grad16), 1, 1, 1, 1);
