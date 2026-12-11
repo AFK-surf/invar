@@ -43,7 +43,10 @@ fn Tree::pressed_twice(self : Tree, id : NodeId, at : Double, wx : Double, wy : 
 /// its press alone. It takes presses as one that does something pressed does.
 pub fn View::on_double_press(self : View, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  self.mark_structure_own()
+  if !self.mark_structure_own() {
+    self.slot_said("View::on_double_press", "")
+    return self
+  }
   n.input_mut().on_double_press = Some(f)
   if n.input.on_press is Option::None {
     // (what a press of it does: nothing of its own, the first of two; its own said after this one replaces it)

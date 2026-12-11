@@ -588,6 +588,9 @@ fn Tree::pointer_in(self : Tree, at : Int) -> Option[(Double, Double)] {
 /// otherwise. `piece` the first one asked, for as long as it lives.
 pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int {
   guard self.live() is Some(n) else { return -1 }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::pointer_piece") {
+    return -1
+  }
   let cell = match n.input.piece_cell {
     Some((c, _)) => c
     Option::None => {
@@ -1456,6 +1459,9 @@ pub fn View::points(self : View, into on : Live[Bool]) -> View {
   // (what takes the pointer where, as whether it takes presses is (View::presses): said at the moment it changes, its
   // hits found anew, nothing laid out for it; said anew, what was said before let go of)
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::points") {
+    return self
+  }
   n.prop_stop(Prop::Points.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }

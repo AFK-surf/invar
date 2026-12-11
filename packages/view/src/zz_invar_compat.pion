@@ -1613,6 +1613,9 @@ fn Tree::clear_drag_destination(self : Tree) -> Unit {
 /// Whether a finger at this local position lands on the view itself.
 pub fn View::finger_target_local(self : View, x : Double, y : Double) -> Bool {
   guard self.alive() else { return false }
+  if self.no_box_refused("View::finger_target_local") {
+    return false
+  }
   let (wx, wy, scale) = self.tree.placed(self.at)
   self.finger_target(wx + x * scale, wy + y * scale)
 }
@@ -2636,7 +2639,10 @@ pub fn View::clear_on_press(self : View) -> View {
   if n.input.on_press is Option::None {
     return self
   }
-  self.mark_structure_own()
+  if !self.mark_structure_own() {
+    self.slot_said("View::clear_on_press", "")
+    return self
+  }
   n.input_mut().on_press = Option::None
   self.tree.soft_min_applied(self.at)
   self.tree.soft_min_applied_kids(self.at)

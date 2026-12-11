@@ -234,7 +234,8 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
       pt(s.padding_right_kind(), s.padding_right_value())
     }
     // (growing in a row: what the row leaves it beside the others as wide as they are, and its gaps; Tree::width_in's)
-    let p = self.nodes[i].parent
+    // (the box laying it out, past nodes of no box: View::contents, a show's slot)
+    let p = self.box_holder(i)
     if p >= 0 && p != top && !self.nodes[i].slot {
       let ps = self.nodes[p].flex.style
       if (match ps.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }) && s.grow > 0.0 {

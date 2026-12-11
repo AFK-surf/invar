@@ -38,7 +38,10 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
   // changes, as the change saying it is committed, the focus on it let go of then; said anew, what was said before let
   // go of)
   guard self.live() is Some(n) else { return self }
-  self.mark_structure_own()
+  if !self.mark_structure_own() {
+    self.slot_said("View::focusable", "")
+    return self
+  }
   n.prop_stop(Prop::Focusable.ord())
   // (its `tab` the last said of Tab's stop on it: View::tab_stop said before let go of)
   n.prop_stop(Prop::TabStop.ord())
@@ -88,6 +91,9 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
 /// first read, let go with it.
 pub fn View::focused(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::focused") {
+    return false
+  }
   self.tree.ground_reads(ground_read_focus)
   let s = match n.input.focused_cell {
     Some(s) => s
@@ -170,6 +176,9 @@ pub fn View::has_focus_within(self : View) -> Bool {
 /// :focus-visible). Its cell made as first read, let go with it.
 pub fn View::focus_shown(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::focus_shown") {
+    return false
+  }
   self.tree.ground_reads(ground_read_focus)
   let s = match n.input.focus_shown_cell {
     Some(s) => s
@@ -411,6 +420,9 @@ pub fn View::shows(self : View, f : (Double, Double) -> Double, across? : Bool, 
   let across = across.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::shows") {
+    return self
+  }
   n.input_mut().shows = Some(f)
   n.set_shows_across(across)
   n.set_shows_room(room)
@@ -776,6 +788,9 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
 /// whether that takes the focus changing leaves this alone).
 pub fn View::tab_stop(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::tab_stop") {
+    return self
+  }
   n.prop_stop(Prop::TabStop.ord())
   n.input_mut().set_bit(input_tab_by_stop, true)
   let set = fn(v : Bool, tell : Bool) {

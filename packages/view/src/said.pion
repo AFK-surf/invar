@@ -443,6 +443,9 @@ pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "
 /// is gone, so such a part reads a signal of its own in `f` and gives `s` back unchanged once it is gone.
 pub fn View::says_over(self : View, f : (Said) -> Said, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::says_over") {
+    return self
+  }
   let input = n.input_mut()
   let overs = match input.said_overs {
     Some(a) => a

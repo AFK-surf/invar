@@ -43,8 +43,11 @@ let node_each_row : Int = 1 << 15
 // (its View::grow said by its maker: no layout of a room's sets it then, room.pion; a flag of its own, no input part made
 // for it)
 let node_grow_said : Int = 1 << 16
+// (it has no box of its own: a slot, View::slot and View::contents; beside `slot` so what a box's property marks
+// reads one word for both it and node_structure_box)
+let node_no_box : Int = 1 << 19
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
-node_structure_own | node_structure_synced | node_each_row | node_grow_said
+node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_no_box
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 

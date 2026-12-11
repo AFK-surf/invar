@@ -75,6 +75,9 @@ pub fn Cursor::code(self : Cursor) -> Int {
 
 pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
+  if self.no_box_refused("View::cursor") {
+    return self
+  }
   match n.life.source {
     Some(s) => s.said.set(Prop::Cursor.ord(), (Prop::Cursor, loc))
     Option::None => ()
@@ -166,6 +169,9 @@ pub fn Tree::pressed_shape(self : Tree) -> Cursor {
 /// over it (View::cursor: that is how it looks, not what it is).
 pub fn View::as_ground(self : View) -> View {
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::as_ground") {
+    return self
+  }
   n.input_mut().set_bit(input_as_ground, true)
   self
 }

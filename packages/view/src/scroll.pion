@@ -1158,7 +1158,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   if prev_kids > 0 {
     self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
   }
-  self.mark_structure_own()
+  if !self.mark_structure_own() {
+    self.slot_said("View::scrolls", "")
+    return self
+  }
   // (where it says when it has it: drawn, and its room kept, only then)
   let bar = match (bar, bar_here) {
     (Some(b), Some(here)) => Some({ let base_2 : ScrollBar = b; ScrollBar::{ drawn: fn() { here() && (b.drawn)() }, ink: base_2.ink, ink_held: base_2.ink_held, ease: base_2.ease, size: base_2.size, inset: base_2.inset, least: base_2.least, near: base_2.near, grab: base_2.grab, hold_ms: base_2.hold_ms, fade_ms: base_2.fade_ms } })
@@ -1284,11 +1287,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let press_ends = signals::ref_new(false)
   let press_unpin : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let press_room : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  // (a node of no box over it, or the slot a show, pick or each holds its branch in, as tall as the boxes it lays out
+  // in the column: Tree::column_tall)
   let over_h = fn(over : Array[View]) {
     let mut h = 0.0
     for o in over {
       if o.alive() && tree.nodes[o.at].flex.style.display != flex::Display::DisplayNone {
-        h = h + tree.measured_height_of(tree.nodes[o.at].flex, tree.nodes[o.at].flex.width)
+        h = h + tree.column_tall(o.at)
       }
     }
     h
@@ -1338,7 +1343,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       let mut i = v.at
       while i >= 0 && i != held.at {
         let up = tree.nodes[i].parent
-        if up >= 0 && tree.nodes[up].flex.style.direction is .Column {
+        // (whether what lays it out is a column: a node of no box lays out nothing, its box holder does)
+        let lays = if up >= 0 && tree.nodes[up].slot { tree.box_holder(up) } else { up }
+        if lays >= 0 && tree.nodes[lays].flex.style.direction is .Column {
           for c in tree.nodes[up].kids() {
             if c == i {
               break

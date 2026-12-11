@@ -18,6 +18,9 @@ import "collections"
 /// wide and tall as it is given), None where it holds nothing of it now. The first of a block's that has one is what
 /// is brought. In anything else it says nothing; let go with the node.
 pub fn View::sought(self : View, piece : () -> Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]) -> View {
+  if self.no_box_refused("View::sought") {
+    return self
+  }
   match self.scroll_holding() {
     Some(s) => (s.sought_said)(self, piece)
     Option::None => ()
