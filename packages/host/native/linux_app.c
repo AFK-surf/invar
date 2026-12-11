@@ -217,11 +217,29 @@ static int dark_pending = -1;
 static int held_w, held_h;
 static guint held_source;
 static gboolean held_frame(gpointer data);
-// (a frame asked of the first window while it is held: no frame clock ticks for a window not shown, so it is drawn as
-// the loop is next idle, once however often it was asked; a held window is held for its first page's few moments)
+// (a frame asked of the first window while it is held: no frame clock ticks for a window not shown, so it is drawn by
+// a timer of its own, once however often it was asked, as a shown window's clock would draw it: the first at once, the
+// rest a display's refresh apart (the first monitor's, else 60 a second). Drawn as the loop was next idle, a held window
+// drew a frame a millisecond while it waited for its first page, and what moved then (a scripted run's steps, taken by
+// these frames) went by no display's frames)
+static gint64 held_drawn_us = -1;
+static double held_refresh_hz(void) {
+  GdkDisplay *d = gdk_display_get_default();
+  GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
+  GdkMonitor *m = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
+  int mhz = m ? gdk_monitor_get_refresh_rate(m) : 0;
+  if (m) g_object_unref(m);
+  return mhz > 0 ? mhz / 1000.0 : 60.0;
+}
 static void held_tick(void) {
   if (!window_held || window_shown || held_source) return;
-  held_source = g_idle_add(held_frame, NULL);
+  gint64 now = g_get_monotonic_time();
+  gint64 due = held_drawn_us < 0 ? now : held_drawn_us + (gint64)(1e6 / held_refresh_hz());
+  if (due <= now) {
+    held_source = g_idle_add(held_frame, NULL);
+  } else {
+    held_source = g_timeout_add_full(G_PRIORITY_DEFAULT, (guint)((due - now + 999) / 1000), held_frame, NULL, NULL);
+  }
 }
 
 // A frame of the window in place asked for.
@@ -1595,6 +1613,7 @@ static gboolean held_frame(gpointer data) {
   if (m) g_object_unref(m);
   int back = win_active;
   win_use(0);
+  held_drawn_us = g_get_monotonic_time();
   canvas_draw(o->area, held_w, held_h, k > 0 ? k : 1);
   win_put_back(back);
   return G_SOURCE_REMOVE;
