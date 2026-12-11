@@ -400,7 +400,7 @@ test "pick_at 10: Field::put after it, before it is laid out: put's caret stands
   let seen = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) { f.put("other words put here", 2) })
   pick_at_assert(seen.sel == (2, 2), "put's caret: " + pick_at_show(seen))
   let kept = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) {
-    f.put_kept(FieldKept::{ text: "kept words", anchor: 1, caret: 4, upstream: -1, undos: [], redos: [] })
+    f.put_kept(FieldKept::{ text: "kept words", anchor: 1, caret: 4, upstream: -1, spans: [], undos: [], redos: [] })
   })
   pick_at_assert(kept.sel == (1, 4), "put_kept's selection: " + pick_at_show(kept))
 }

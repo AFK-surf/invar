@@ -545,6 +545,7 @@ let text_float_end : Int = 11
 
 let text_ime_resync : Int = 12
 let text_static_menu_action : Int = 13
+let text_edit_op : Int = hostapi::text_edit_op
 
 let text_float_unit : Double = 64.0
 

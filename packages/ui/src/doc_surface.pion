@@ -4225,6 +4225,9 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
     }
     return true
   }
+  if kind == text_edit_op {
+    return true
+  }
   if kind == text_composing {
     // Android `MBInput` announces the composing range `[a, b]` for the immediately following `text_state`.
     ds.comp_a = a

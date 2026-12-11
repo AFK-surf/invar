@@ -1601,18 +1601,18 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
 /// person told already, as it was made (words let go on it), and what the app put in it as it answered (a chat picked
 /// from a menu put in: Field::set, its caret with it) no one's edit.
 fn pointed_edits(f : () -> Unit) -> Unit {
-  let had : Array[(EditorState, String, Int, Int)] = []
+  let had : Array[(EditorState, String, Int, Int, Array[AtomicSpan])] = []
   { let iter_1 = collections::ordered_map_iter_lazy(g().editors); while true { match (iter_1.next)() { Some((_, st)) => {
     // (one Field's held by two ids, its old editor's and its node's: once)
     if !collections::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
-      had.push((st, st.text, st.anchor, st.caret))
+      had.push((st, st.text, st.anchor, st.caret, st.spans.copy()))
     }
   }, None => break } } }
   f()
   for e in had {
-    let (st, words, anchor, caret) = e
+    let (st, words, anchor, caret, before_spans) = e
     if st.text == words {
-      st.typed_told(words, anchor, caret, FieldEditBy::Pointed)
+      st.typed_told(words, anchor, caret, before_spans, [], FieldEditBy::Pointed)
     }
   }
 }
@@ -1712,7 +1712,7 @@ fn flush_deferred_sel_moves() -> Unit {
           }
           Some(st) =>
           match (st.tl, st.local_point(x, y)) {
-            (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+            (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly, widen=true)
             _ => ()
           }
           Option::None => ()
@@ -2120,7 +2120,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
                 }
                 Some(st) =>
                 match (st.tl, st.local_point(x, y)) {
-                  (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+                  (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly, widen=true)
                   _ => ()
                 }
                 Option::None => ()

@@ -7,6 +7,8 @@ import android.icu.text.BreakIterator;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
+import android.text.Spanned;
+import android.text.TextWatcher;
 import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -2239,6 +2241,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         /** What the app was last told, or last told this: the state it has (once it has taken what it was sent). */
         String saidText;
         int saidA, saidB, saidCs = -1, saidCe = -1;
+        final ImeSession.EditTracker editTracker = new ImeSession.EditTracker();
+        boolean suppressEditWatcher;
 
         MBInput(MBView v, int epoch, String initialText, int initialSelStart, int initialSelEnd) {
             super(v, true);
@@ -2247,6 +2251,21 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             viewGen = v.viewGen;
             String t = initialText == null ? "" : initialText;
             ed = Editable.Factory.getInstance().newEditable(t);
+            ed.setSpan(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    if (!suppressEditWatcher && !isStale()) {
+                        String inserted = count > 0 ? s.subSequence(start, start + count).toString() : "";
+                        editTracker.record(start, before, inserted);
+                    }
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {}
+            }, 0, ed.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
             int a = Math.max(0, Math.min(initialSelStart, t.length()));
             int b = Math.max(0, Math.min(initialSelEnd, t.length()));
             Selection.setSelection(ed, a, b);
@@ -2269,8 +2288,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         void invalidate() {
             invalidated = true;
             inputQueue.reset();
-            removeComposingSpans(ed);
-            ed.clear();
+            editTracker.reset();
+            suppressEditWatcher = true;
+            try {
+                removeComposingSpans(ed);
+                ed.clear();
+            } finally {
+                suppressEditWatcher = false;
+            }
             saidText = "";
             saidA = 0;
             saidB = 0;
@@ -2323,15 +2348,27 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final ImeSession.InputQueue.Sink inputSink = new ImeSession.InputQueue.Sink() {
             @Override
             public void sendState(String t, int a, int b, int cs, int ce) {
+                sendStateWithOp(t, a, b, cs, ce, false, 0, 0, "");
+            }
+
+            @Override
+            public void sendStateWithOp(String t, int a, int b, int cs, int ce,
+                                        boolean hasOp, int opStart, int opEnd, String opText) {
                 final int epoch = MBInput.this.sessionEpoch;
                 final int vgen = MBInput.this.viewGen;
                 Host.imeSession.recordLocalEdit(epoch, t, a, b);
                 final int seq = ++Host.imeSent;
                 final int fa = a, fb = b, fcs = cs, fce = ce;
+                final boolean fHasOp = hasOp;
+                final int fOpStart = opStart, fOpEnd = opEnd;
+                final String fOpText = opText == null ? "" : opText;
                 if (Host.imeLog()) Host.log("ime: edited " + a + "," + b + " composing " + cs + "," + ce + " (" + t.length() + ")");
                 view.toApp(() -> {
                     Host.imeTaken = seq;
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    if (fHasOp) {
+                        Native.text(14, fOpText, fOpStart, fOpEnd);
+                    }
                     Native.text(6, "", fcs, fce);
                     Native.text(5, t, fa, fb);
                 });
@@ -2369,6 +2406,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
             if (cs > ce) { int x = cs; cs = ce; ce = x; }
             boolean changed = !(t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe);
+            boolean hasOp = editTracker.hasSingleOp();
+            int opStart = editTracker.start;
+            int opEnd = editTracker.end;
+            String opText = editTracker.replacement;
+            editTracker.reset();
             if (changed) {
                 saidText = t;
                 saidA = a;
@@ -2376,7 +2418,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 saidCs = cs;
                 saidCe = ce;
             }
-            inputQueue.flush(changed, t, a, b, cs, ce, inputSink);
+            inputQueue.flush(changed, t, a, b, cs, ce, hasOp, opStart, opEnd, opText, inputSink);
         }
 
         InputMethodManager imm() {
@@ -2390,8 +2432,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean acceptAppEdit(String text, int a, int b) {
             if (isStale() || matchesAppState(text, a, b)) return false;
             inputQueue.clearPendingDeletes();
-            removeComposingSpans(ed);
-            ed.replace(0, ed.length(), text);
+            editTracker.reset();
+            suppressEditWatcher = true;
+            try {
+                removeComposingSpans(ed);
+                ed.replace(0, ed.length(), text);
+            } finally {
+                suppressEditWatcher = false;
+            }
             int n = text.length();
             Selection.setSelection(ed, Math.max(0, Math.min(a, n)), Math.max(0, Math.min(b, n)));
             saidText = text;

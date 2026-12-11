@@ -18,11 +18,11 @@ fn fmu_state(fld : Field) -> String {
   let st = fld.st
   let mut undos = ""
   for e in st.undos {
-    undos = undos + "(\{e.0}|\{e.1}|\{e.2})"
+    undos = undos + "(\{e.text}|\{e.anchor}|\{e.caret})"
   }
   let mut redos = ""
   for e in st.redos {
-    redos = redos + "(\{e.0}|\{e.1}|\{e.2})"
+    redos = redos + "(\{e.text}|\{e.anchor}|\{e.caret})"
   }
   "text=\{st.text} anchor=\{st.anchor} caret=\{st.caret} marked=\{st.marked} undos=[\{undos}] redos=[\{redos}]"
 }
