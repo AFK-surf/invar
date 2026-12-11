@@ -3144,14 +3144,15 @@ int main(void) {
       int n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
       CHECK(n == 1 && out[0].is_new && !out[0].track_rb);
       int sid = out[0].sid, reads = 0, updates = 0;
-      // fast: what is behind it moved every frame
+      // fast: what is behind it moved every frame (the first move, after it settled new, read back at once:
+      // ad_rb_at_change; none after)
       for (int f = 0; f < 30; f++) {
         g6[1] += 1.0f;
         n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
         updates += n;
         for (int i = 0; i < n; i++) reads += out[i].track_rb;
       }
-      CHECK(updates == 30 && reads == 0 && out[0].sid == sid);
+      CHECK(updates == 30 && reads == 1 && out[0].sid == sid);
       // easing out: a pixel every third frame, the frames between still (16.7 ms at most), the last a move
       updates = reads = 0;
       for (int f = 0; f < 30; f++) {
@@ -3178,16 +3179,17 @@ int main(void) {
       CHECK(n == 0 && ad_slots[sid].settle_left == 0.0);
       ad_finalize_frame(1, serial++);
       CHECK(gl_adaptive_settling() == 0);
-      // a frame 65 ms long after a move: read back at once; one of 0.42 s and past: settled by time, nothing to read back
-      // for (no update follows it)
+      // a move after it settled: its update read back at once (ad_rb_at_change); a frame 65 ms long after it: read back;
+      // a move after that: read back at once again (it held still 65 ms); one of 0.42 s and past: settled by time,
+      // nothing to read back for (no update follows it)
       g6[1] += 1.0f;
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
-      CHECK(n == 1 && !out[0].track_rb);
+      CHECK(n == 1 && out[0].track_rb);
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, 0.065, serial++, out);
       CHECK(n == 1 && out[0].track_rb);
       g6[1] += 1.0f;
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
-      CHECK(n == 1 && !out[0].track_rb);
+      CHECK(n == 1 && out[0].track_rb);
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, 0.5, serial++, out);
       CHECK(n == 1 && !out[0].track_rb && ad_slots[sid].settle_left == 0.0);
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, dt, serial++, out);
@@ -3199,6 +3201,13 @@ int main(void) {
       // new, changed, too opaque to ease: never
       CHECK(ad_rb_wanted(1, 0, 0.404f, 0.0, dt) == 0 && ad_rb_wanted(0, 1, 0.404f, 0.0, dt) == 0 &&
             ad_rb_wanted(0, 0, 0.88f, 0.0, dt) == 0);
+      // a change read back at once only after the slot held still 60 ms: never the frame after another, nor 59 ms
+      // into a settling, nor new or too opaque
+      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, 0.0) == 1);
+      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, MB_AD_SETTLE_SEC - 0.06) == 1);
+      CHECK(ad_rb_at_change(0, 1, 0.404f, dt, MB_AD_SETTLE_SEC - 0.059) == 0);
+      CHECK(ad_rb_at_change(1, 1, 0.404f, dt, 0.0) == 0 && ad_rb_at_change(0, 1, 0.88f, dt, 0.0) == 0 &&
+            ad_rb_at_change(0, 0, 0.404f, dt, 0.0) == 0 && ad_rb_at_change(0, 1, 0.404f, 0.0, 0.0) == 0);
       // too opaque to ease: settled at once, never read back
       gl_adaptive_reset();
       g6[11] = 0.9f;
@@ -3257,7 +3266,7 @@ int main(void) {
       }
       // (the band's moves reached the slot: each set it settling again)
       CHECK(settle1 > settle0 && settle2 > settle1);
-      CHECK(fast_fences == 0 && slow_fences == 0 && still_fences_7 == 0);
+      CHECK(fast_fences == 1 && slow_fences == 0 && still_fences_7 == 0);
       CHECK(fences_made >= 1 && settled_at > 7);
       CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
       printf("gles_render: adaptive_readback_scroll_fences ok (fast=%d slow=%d still7=%d still=%d settled at frame %d)\n",
@@ -4716,6 +4725,62 @@ int main(void) {
             }
           }
           free(px_a0);
+        }
+
+        // (d2) Settling begun by a capture made again ends by value: where the slot's state eases to is where it is (a
+        // spinner in the capture but far from the slot), its read back taken at once ends it within two steps; where
+        // it is not (a strip under the slot), it eases as before; a read back that comes late keeps it easing, never
+        // waited for, and ends it as it comes.
+        {
+          glass_free();
+          gl_adaptive_reset();
+          gl_set_fixed_dt(1.0 / 60.0);
+          float sc[4 * MB_INST];
+          rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.90, 0.90, 0.90, 0, cur_w, cur_h);
+          rect_at(sc + 1 * MB_INST, 70, 40, 10, 10, 0, 0.10, 0.10, 0.10, 0, cur_w, cur_h);
+          rect_at(sc + 2 * MB_INST, 104, 32, 112, 36, 0, 0.85, 0.85, 0.85, 0, cur_w, cur_h);
+          rect_at(sc + 3 * MB_INST, 100, 30, 120, 40, 6, 1.0, 1.0, 1.0, -1, cur_w, cur_h);
+          sc[3 * MB_INST + 4] = 20.0; sc[3 * MB_INST + 6] = 1.0; sc[3 * MB_INST + 7] = 2.0;
+          sc[3 * MB_INST + 11] = 0.404; sc[3 * MB_INST + 14] = -1.0; sc[3 * MB_INST + 15] = 1.0;
+          sc[3 * MB_INST + 21] = 40.0;  // (its capture grown 42 pt: the spinner 20 pt left of it is in it)
+          int steps[4] = {0, 0, 0, 0}, blurred[4] = {0, 0, 0, 0};
+          unsigned char *px_late = NULL, *px_first = NULL;
+          for (int ph = 0; ph < 5; ph++) {
+            if (ph == 1 || ph == 3 || ph == 4) {
+              float v = ph == 1 ? 0.7f : ph == 3 ? 0.1f : 0.5f;
+              sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = v;
+            }
+            if (ph == 2) sc[2 * MB_INST + 8] = sc[2 * MB_INST + 9] = sc[2 * MB_INST + 10] = 0.1f;
+            // (the last: the spinner turned again, its read backs taken 6 polls late: a present and a settle step each poll)
+            if (ph == 4) ad_rb_poll_late = 6;
+            int b0 = blurs_made;
+            gl_present(sc, 4, 0.9, 0.9, 0.9);
+            if (ph > 0) blurred[ph - 1] = blurs_made - b0;
+            if (ph == 4) px_first = pixels_of_fb(target_fb);
+            int n = 0;
+            for (; n < 60 && gl_adaptive_settling(); n++) {
+              glFinish();
+              gl_adaptive_step();
+            }
+            if (ph > 0) steps[ph - 1] = n;
+            CHECK(gl_adaptive_settling() == 0);
+            if (ph == 4) px_late = pixels_of_fb(target_fb);
+          }
+          CHECK(ad_rb_poll_late == 0);
+          CHECK(blurred[0] == 1 && blurred[1] == 1 && blurred[2] == 1 && blurred[3] == 1);
+          // spinner: at most two steps; strip: eased past them; the spinner after it (its state, settled by time, still a
+          // step from where the strip took it): eased till its read back says it no longer moves, sooner than by time;
+          // read late: no sooner than it came
+          CHECK(steps[0] <= 2);
+          CHECK(steps[1] > 2);
+          CHECK(steps[2] < steps[1]);
+          CHECK(steps[3] > steps[0] && steps[3] <= 5);
+          // (its steps while the read back was late eased it nowhere: the frame they end on is the one it began on)
+          CHECK(px_first && px_late && memcmp(px_first, px_late, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(px_first);
+          free(px_late);
+          printf("gles_render: ad_settle_by_value: spinner %d steps, strip %d, spinner back %d, read 6 late %d (blurred %d %d %d %d)\n",
+                 steps[0], steps[1], steps[2], steps[3], blurred[0], blurred[1], blurred[2], blurred[3]);
         }
 
         // (e) Leading clear-color full-screen rect elision:

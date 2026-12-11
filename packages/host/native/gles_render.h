@@ -4969,7 +4969,14 @@ static void ensure_ad_peak_tex(void) {
   }
 }
 
+// (gles_render_test: the read backs taken that many polls late, as a GPU behind its frames gives them)
+static int ad_rb_poll_late;
+
 static void ad_poll_readbacks(void) {
+  if (ad_rb_poll_late > 0) {
+    ad_rb_poll_late--;
+    return;
+  }
   for (int i = 0; i < MB_AD_RB_N; i++) {
     if (!ad_rb[i].fence) continue;
     GLenum st = glClientWaitSync(ad_rb[i].fence, 0, 0);
@@ -5042,6 +5049,17 @@ typedef struct {
 static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settle_left, double dt) {
   if (is_new || slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
   return settle_left > 0.0 && settle_left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+}
+
+// Whether the update of a slot whose backdrop has just changed is read back too: where it eases to is then where it
+// was (a spinner turning near it, the capture made again, the same blur under the slot), its settling ends as the
+// read back comes, frames later, never waited for. Only a change after the slot held still MB_AD_RB_HOLD_SEC (its
+// settling before, `left`, begun not the frame before and since counted down past the hold, or ended): a backdrop
+// changed every frame or every few (a scroll, one easing out) begins it again before then, and its reads would only
+// cost.
+static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double left) {
+  if (is_new || !slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
+  return left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
 }
 
 static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,
@@ -5163,6 +5181,8 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
       s->settle_left = 0.0;
     }
     int need = is_new || slot_changed || s->settle_left > 0.0;
+    // (its settling before this frame's: a backdrop changed after a rest is read back at once, ad_rb_at_change)
+    double left = s->settle_left;
     if (need) {
       if (is_new || s->tint_a >= 0.88f) {
         s->settle_left = 0.0;
@@ -5174,7 +5194,8 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
         s->settle_left -= dt;
         if (s->settle_left <= 0.0) s->settle_left = 0.0;
       }
-      int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt);
+      int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt) ||
+                     ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, left);
       s->updated_serial = serial;
       out[n_upd++] = (gl_ad_pend){sid, is_new, s->is_dark, s->is_inverting, s->through, track_rb, s->cx, s->cy, s->hx, s->hy, s->tint_a};
     }
@@ -5376,6 +5397,20 @@ static double ad_next_dt(void) {
   if (dt < 0.0) dt = 0.0;
   if (dt > 0.1) dt = 0.1;
   return dt;
+}
+
+// (the read backs come since: a slot whose state was read back not moving since its settling began settled now, and
+// whether any still settles said again, before the frame's damage asks it)
+static void ad_settle_read(void) {
+  if (!__atomic_load_n(&ad_settling, __ATOMIC_ACQUIRE)) return;
+  int settling = 0;
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    mb_ad_slot *s = &ad_slots[i];
+    if (!s->active || s->settle_left <= 0.0) continue;
+    if (ad_conv_serial[i] >= s->settle_serial) s->settle_left = 0.0;
+    else settling = 1;
+  }
+  if (!settling) __atomic_store_n(&ad_settling, 0, __ATOMIC_RELEASE);
 }
 
 static void ad_finalize_frame(int whole_frame, uint64_t serial) {
@@ -9568,6 +9603,7 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
 static void gl_present_kept(int32_t count, double r, double g, double b) {
   gs_frame_begin();
   ad_poll_readbacks();
+  ad_settle_read();
   glass_drawn = 0;
   ad_mode = 1;
   ad_cur_dt = ad_next_dt();
