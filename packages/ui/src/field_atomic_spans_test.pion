@@ -1357,3 +1357,46 @@ test "field_atomic_spans 42: ambiguous diff keeping trailing composing region un
   debug_assert(t.ime().1 == "@A@A @B xyz", "host IME resynced to @A@A @B xyz")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 43: Field::replace_with_spans preserves committed setComposingRegion before, after, and touching right edge" {
+  let fld = Field::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+
+  // 1. Composing AFTER replacement: "@A xyz", ca=3, cb=6
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("@A xyz", 6, 6, ca=3, cb=6)
+  debug_assert(fld.composing(), "trailing xyz marked as composing")
+  fld.replace_with_spans(0, 2, "@B", spans=[AtomicSpan::new(0, 2, 2)])
+  debug_assert(!fld.composing(), "replace_with_spans ended composing")
+  debug_assert(fld.text() == "@B xyz", "trailing committed xyz preserved, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 2)], "span replaced with @B id 2")
+  t.key(key_of_char('z'), mods=mod_ctrl)
+  debug_assert(fld.text() == "@A xyz" && fld.spans() == [AtomicSpan::new(0, 2, 1)], "single Undo restored @A xyz with id 1")
+
+  // 2. Composing TOUCHING RIGHT EDGE: "@A xyz", ca=2, cb=6
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("@A xyz", 6, 6, ca=2, cb=6)
+  debug_assert(fld.composing(), "right-edge touching composing active")
+  fld.replace_with_spans(0, 2, "@B", spans=[AtomicSpan::new(0, 2, 2)])
+  debug_assert(fld.text() == "@B xyz" && fld.spans() == [AtomicSpan::new(0, 2, 2)], "right-edge touching composing preserved, got \{fld.text()}")
+
+  // 3. Composing BEFORE replacement: "xyz @A", ca=0, cb=3 -> committed " @A" has @A at [1, 3)
+  fld.set("xyz @A", caret=3, spans=[AtomicSpan::new(4, 6, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("xyz @A", 3, 3, ca=0, cb=3)
+  debug_assert(fld.composing(), "leading xyz marked as composing")
+  fld.replace_with_spans(1, 3, "@B", spans=[AtomicSpan::new(0, 2, 2)])
+  debug_assert(fld.text() == "xyz @B" && fld.spans() == [AtomicSpan::new(4, 6, 2)], "leading committed xyz preserved and span shifted to [4, 6, id=2], got \{fld.text()}")
+  t.key(key_of_char('z'), mods=mod_ctrl)
+  debug_assert(fld.text() == "xyz @A" && fld.spans() == [AtomicSpan::new(4, 6, 1)], "Undo restored xyz @A with id 1")
+  t.dispose()
+}
