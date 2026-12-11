@@ -31,7 +31,8 @@ void *mb_app_under_of(int wid) {
   return NULL;
 }
 int mb_app_wid(void) { return 0; }
-int mb_app_first_frame_begun(void) { return 1; }
+static int fake_first_frame_done = 1;
+int mb_app_first_frame_done(void) { return fake_first_frame_done; }
 void mb_app_scroll(void *ev) { (void)ev; }
 void mb_yuv_draw(const mb_yuv *f, unsigned *tex, int *tw, int *th) {
   (void)f;
@@ -45,8 +46,11 @@ uint8_t *mb_yuv_rgba(const mb_yuv *f) {
 }
 void mb_yuv_lost(void) {}
 moonbit_string_t moonbit_make_string_raw(int32_t n) {
-  (void)n;
-  return NULL;
+  if (n < 0) n = 0;
+  uint32_t *raw = g_malloc0(8 + ((size_t)n + 1) * sizeof(uint16_t));
+  raw[0] = (uint32_t)n;
+  raw[1] = 1;
+  return (moonbit_string_t)(raw + 2);
 }
 moonbit_bytes_t moonbit_make_bytes(int32_t n, int value) {
   (void)n;
@@ -669,11 +673,132 @@ static void test_linux_async_cookies(void) {
   fake_fail_add_for_name = 0;
 }
 
+static void test_defer_first_frame(void) {
+  // Views opened before or during the first frame (!mb_app_first_frame_done()) are deferred to
+  // mb_views_after_first_frame() without touching WebKitGTK, while argument validation still fails synchronously.
+  fake_first_frame_done = 0;
+  wk_state = -1;  // simulate WebKitGTK unavailable: open must still succeed when deferred, then fail async later
+  while (!g_queue_is_empty(&told)) g_queue_pop_head(&told);
+  drain_grabs(NULL, NULL);
+
+  void *r_bad = NULL, *r_page = NULL, *r_site = NULL, *r_br = NULL, *r_js = NULL, *r_path = NULL, *r_bg = NULL;
+  void *r_touch = NULL, *r_bl = NULL, *r_cov = NULL, *r_find = NULL, *r_media = NULL, *r_url2 = NULL;
+  moonbit_string_t s_bad = make_u16_str("javascript:alert(1)", &r_bad);
+  moonbit_string_t s_page = make_u16_str("<p>hi</p>", &r_page);
+  moonbit_string_t s_site = make_u16_str("/start", &r_site);
+  moonbit_string_t s_br = make_u16_str("https://example.com/", &r_br);
+  moonbit_string_t s_js = make_u16_str("window.__k=1", &r_js);
+  moonbit_string_t s_path = make_u16_str("/next", &r_path);
+  moonbit_string_t s_bg = make_u16_str("305419896", &r_bg);
+  moonbit_string_t s_touch = make_u16_str("vertical 8", &r_touch);
+  moonbit_string_t s_bl = make_u16_str("{\"backlog\":4096}", &r_bl);
+  moonbit_string_t s_cov = make_u16_str("1 2 3 4", &r_cov);
+  moonbit_string_t s_find = make_u16_str("fhello", &r_find);
+  moonbit_string_t s_media = make_u16_str("1:1", &r_media);
+  moonbit_string_t s_url2 = make_u16_str("https://example.org/b", &r_url2);
+
+  // Invalid browser URL still refused synchronously even when deferred.
+  assert(mb_host_view_open(5, s_bad) == 0);
+
+  int32_t vp = mb_host_view_open(2, s_page);
+  int32_t vs = mb_host_view_open(3, s_site);
+  int32_t vb = mb_host_view_open(5, s_br);
+  assert(vp > 0 && vs > 0 && vb > 0);
+
+  View *p = find(vp), *s = find(vs), *b = find(vb);
+  assert(p && s && b);
+  assert(p->make_after_frame && !p->web && !p->box);
+  assert(s->make_after_frame && !s->web && !s->box);
+  assert(b->make_after_frame && !b->web && !b->box);
+
+  // Entry points on deferred views (!v->web) must retain state safely and never crash.
+  mb_host_view_place(vs, 10, 20, 300, 200, 10, 20, 310, 220, 4, 4, 4, 4, 1);
+  assert(s->placed == 1 && s->shown == 1 && s->w == 300 && s->h == 200);
+  mb_host_view_control(vs, 8, 1.5);
+  assert(s->zoom == 1.5);
+  mb_host_view_control(vs, 5, 0);
+  mb_host_view_control(vs, 6, 0);
+  mb_host_view_control(vs, 7, 0);
+  mb_host_view_control(vs, 12, 0);
+  mb_host_view_control(vs, 21, 0);  // grab_page fails cleanly when !v->web
+  assert(s->still_state == -1);
+  mb_host_view_control(vs, 23, 0);
+  mb_host_view_tell(vs, 1, s_js);
+  assert(s->scripts->len == 1);
+  mb_host_view_tell(vs, 2, s_touch);
+  assert(!strcmp(s->touch, "vertical"));
+  mb_host_view_tell(vs, 3, s_bl);
+  assert(s->backlog == 4096.0);
+  mb_host_view_tell(vs, 4, s_cov);
+  assert(s->covers->len == 4);
+  mb_host_view_tell(vb, 8, s_bg);
+  assert(b->opts.has_bg == 1 && b->opts.bg == 305419896u);
+  mb_host_view_tell(vb, 9, s_find);
+  mb_host_view_tell(vs, 10, s_media);
+  mb_host_view_tell(vs, 5, s_path);  // raise moves vs to tail of views
+  assert(s->next == NULL);
+  mb_host_view_site_load(vs, s_path);
+  assert(s->start && !strcmp(s->start, "/next"));
+  mb_host_view_site_load(vb, s_url2);
+  assert(b->start && !strcmp(b->start, "https://example.org/b"));
+
+  double out[10];
+  assert(mb_host_view_info(vp, out) == 0);
+  assert(mb_host_view_info(vs, out) == 0);
+  assert(mb_host_view_info(vb, out) == 0);
+  moonbit_string_t st_site = mb_host_view_site_state(vs);
+  moonbit_string_t st_br = mb_host_view_site_state(vb);
+  assert(st_site != NULL && st_br != NULL);
+  g_free((uint32_t *)st_site - 2);
+  g_free((uint32_t *)st_br - 2);
+
+  // Closing a deferred view before after_first_frame cancels creation cleanly.
+  mb_host_view_close(vp);
+  assert(find(vp) == NULL);
+
+  // After first frame with !wk_here(): remaining views fail asynchronously with state -1 (including kind 5 browser).
+  fake_first_frame_done = 1;
+  mb_views_after_first_frame();
+  assert(!s->make_after_frame && s->failed == 1 && s->loading == 0);
+  assert(!b->make_after_frame && b->failed == 1 && b->loading == 0);
+  assert(mb_host_view_info(vs, out) == -1);
+  assert(mb_host_view_info(vb, out) == -1);
+
+  int failed_ids[4] = {0}, failed_n = 0;
+  while (!g_queue_is_empty(&told)) {
+    int id = GPOINTER_TO_INT(g_queue_pop_head(&told));
+    int st = GPOINTER_TO_INT(g_queue_pop_head(&told));
+    assert(st == -1);
+    if (failed_n < 4) failed_ids[failed_n++] = id;
+  }
+  assert(failed_n == 2);
+  assert((failed_ids[0] == vb && failed_ids[1] == vs) || (failed_ids[0] == vs && failed_ids[1] == vb));
+
+  mb_host_view_close(vs);
+  mb_host_view_close(vb);
+  wk_state = 0;
+  drain_grabs(NULL, NULL);
+  g_free(r_bad);
+  g_free(r_page);
+  g_free(r_site);
+  g_free(r_br);
+  g_free(r_js);
+  g_free(r_path);
+  g_free(r_bg);
+  g_free(r_touch);
+  g_free(r_bl);
+  g_free(r_cov);
+  g_free(r_find);
+  g_free(r_media);
+  g_free(r_url2);
+}
+
 int main(void) {
   test_browser();
   test_page_and_site_grabs();
   test_player_cancel_op23();
   test_linux_async_cookies();
+  test_defer_first_frame();
   printf("linux_grab_page_test: ok\n");
   return 0;
 }

@@ -616,11 +616,11 @@ static gboolean linux_oom_retry_cb(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-// The run's first frame begun, the first window's: a view opened before it (in the app's first tree) is made once that
-// frame is done (linux_views.c mb_views_after_first_frame), on the main loop after it, not inside GL's drawing of it;
-// one opened in it or after (a before-frame hook's, a handler's) at once, as always.
-static int first_frame_begun, first_frame_done;
-int mb_app_first_frame_begun(void) { return first_frame_begun; }
+// The run's first frame done, the first window's: a view opened before or during it (in the app's first tree or first
+// frame) is made once that frame is done (linux_views.c mb_views_after_first_frame), on the main loop after it, not
+// inside GL's drawing of it; one opened after is made at once, as always.
+static int first_frame_done;
+int mb_app_first_frame_done(void) { return first_frame_done; }
 static gboolean after_first_frame_idle(gpointer data) {
   (void)data;
   mb_views_after_first_frame();
@@ -628,7 +628,7 @@ static gboolean after_first_frame_idle(gpointer data) {
 }
 static void after_first_frame(void) {
   if (first_frame_done || win_active != 0) return;
-  first_frame_begun = first_frame_done = 1;
+  first_frame_done = 1;
   g_idle_add(after_first_frame_idle, NULL);
 }
 
@@ -676,7 +676,6 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   double prev_building = building_for;
   building_for = mb_now_ms();
   building++;
-  if (win_active == 0) first_frame_begun = 1;
   mb_cb.frame(w, h, ws->scale, now);
   building--;
   building_for = prev_building;
@@ -784,7 +783,6 @@ static gboolean away_frame(gpointer data) {
     presenting = 0;
     double prev_building = building_for;
     building_for = mb_now_ms();
-    if (win_active == 0) first_frame_begun = 1;
     mb_cb.frame(o->frame_w, o->frame_h, o->scale, building_for);
     building_for = prev_building;
     presenting = was_presenting;
