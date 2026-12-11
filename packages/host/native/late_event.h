@@ -45,4 +45,18 @@ static inline unsigned mb_win_gen_next(unsigned *next) {
   return g;
 }
 
+// Asynchronous window-close notification (MB_OUTSIDE_WINDOW) vs slot reuse ABA guards:
+// - An app-initiated close (op=3) already evicted the window synchronously on the Pion side, so the host must not
+//   post a redundant deferred MB_OUTSIDE_WINDOW that could hit a newly reopened window on the same slot.
+// - An external/user close keeps its slot un-reusable while its deferred MB_OUTSIDE_WINDOW is still queued, and tags
+//   the queued message with a monotonic generation so duplicate or cancelled notifications are dropped.
+static inline int mb_win_close_should_tell(int app_closing) { return !app_closing; }
+static inline int mb_win_slot_can_open(int slot_live, int slot_close_pending) {
+  return !slot_live && !slot_close_pending;
+}
+static inline int mb_win_close_tell_valid(int wid, unsigned msg_gen, int slot_live, int slot_close_pending,
+                                          unsigned slot_close_gen) {
+  return wid > 0 && !slot_live && slot_close_pending && slot_close_gen == msg_gen;
+}
+
 #endif

@@ -37,6 +37,7 @@
 #include "win_pointer_route.h"
 #include "display_capture_math.h"
 #include "win_closing.h"
+#include "late_event.h"
 #include "non_mod_keys.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
@@ -190,6 +191,10 @@ typedef struct WinSlot {
   // the app closed it (mb_host_windows op 3): its tree let go of already, out of sight at once (cloaked), drawn and
   // presented no more, till its WM_CLOSE is taken and it is destroyed (win_slot_fresh clears it)
   int closing;
+  // an external close queued an async MB_OUTSIDE_WINDOW for this slot; held until told_between drains it (or op 3
+  // cancels it) so win_open never reuses this wid before the app clears the previous window's state
+  int close_tell_pending;
+  unsigned close_tell_gen;
   // External-process foreground HWND captured before focusing a floating panel, restored on hide/close if panel still owns focus.
   HWND restore_fg;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
@@ -258,6 +263,8 @@ typedef struct WinSlot {
   MBWinTip tip;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
+typedef char mb_win_key_fits_wid[(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS)) ? 1 : -1];
+static unsigned win_close_gen_next = 1;
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
@@ -583,6 +590,17 @@ static int outside_asked;  // a frame asked for from outside since the last one
 // nothing drawn as it comes, and asks for a frame (as from outside: one built while the window is away) only where
 // something is left for one. Before the app has said who is told: a frame, which takes it.
 static void told_between(int kind, int id) {
+  if (kind == MB_OUTSIDE_WINDOW) {
+    int wid = mb_win_key_wid(id);
+    unsigned gen = mb_win_key_gen(id);
+    if (wid <= 0 || wid >= MB_WINS ||
+        !mb_win_close_tell_valid(wid, gen, win_slot_live(&win_slots[wid]),
+                                 win_slots[wid].close_tell_pending, win_slots[wid].close_tell_gen)) {
+      return;
+    }
+    win_slots[wid].close_tell_pending = 0;
+    id = wid;
+  }
   if (!outside_cb) {
     ws->want_frame = 1;
     outside_asked = 1;
@@ -3228,7 +3246,7 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   if (!embed_mode || !render_ready || !*win_class || !embed_msg_hwnd) return -1;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
-    if (!win_slot_live(&win_slots[k])) {
+    if (mb_win_slot_can_open(win_slot_live(&win_slots[k]), win_slots[k].close_tell_pending)) {
       wid = k;
       break;
     }
@@ -3293,7 +3311,7 @@ int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t cl
   if (!embed_mode || !render_ready || !embed_msg_hwnd) return -1;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
-    if (!win_slot_live(&win_slots[k])) {
+    if (mb_win_slot_can_open(win_slot_live(&win_slots[k]), win_slots[k].close_tell_pending)) {
       wid = k;
       break;
     }
@@ -3721,6 +3739,7 @@ static void win_closed(int wid) {
   mb_a11y_forget(wid);
   mb_render_forget(wid);
   if (closed_h) mb_win_badge_closed(closed_h);
+  int was_app_closing = win_slots[wid].closing;
   win_slot_fresh(&win_slots[wid]);
   win_sync_fg_event_hook();
   (void)win_sync_raw_mouse();
@@ -3728,7 +3747,7 @@ static void win_closed(int wid) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
     // notify Pion synchronously before this wid can be reused so window_trees[wid]
     // is cleanly disposed instead of leaking into the next attach on the same slot.
-    if (wid != embed_detaching_wid && outside_cb) {
+    if (wid != embed_detaching_wid && mb_win_close_should_tell(was_app_closing) && outside_cb) {
       outside_cb(MB_OUTSIDE_WINDOW, wid, 0);
     }
     tell_state();
@@ -3742,8 +3761,15 @@ static void win_closed(int wid) {
   for (int k = 1; k < MB_WINS; k++)
     if (win_slots[k].h) beside = 1;
   if (first_hidden_bare && !beside && !IsWindowVisible(hwnd)) PostQuitMessage(0);
+  if (mb_win_close_should_tell(was_app_closing)) {
+    unsigned cgen = mb_win_gen_next(&win_close_gen_next);
+    win_slots[wid].close_tell_pending = 1;
+    win_slots[wid].close_tell_gen = cgen;
+    if (!post_app(WM_MB_TOLD, (WPARAM)MB_OUTSIDE_WINDOW, (LPARAM)mb_win_key(wid, cgen))) {
+      win_slots[wid].close_tell_pending = 0;
+    }
+  }
   tell_state();
-  post_app(WM_MB_TOLD, (WPARAM)MB_OUTSIDE_WINDOW, (LPARAM)wid);
 }
 
 // UTF-16 `s` (n of its units) as UTF-8, malloc'd (NULL: none)
@@ -3957,7 +3983,7 @@ static int win_open(moonbit_string_t what) {
   if (!hwnd || !*win_class) return 0;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (!win_slot_live(&win_slots[k])) {
+    if (mb_win_slot_can_open(win_slot_live(&win_slots[k]), win_slots[k].close_tell_pending)) {
       wid = k;
       break;
     }
@@ -4148,6 +4174,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         mb_non_mod_keys_clear(&s->phys_non_mod_keys);
         cloak(h, TRUE);
         PostMessageW(h, WM_CLOSE, 0, 0);
+      } else if (wid > 0 && wid < MB_WINS && !win_slot_live(&win_slots[wid]) && win_slots[wid].close_tell_pending) {
+        win_slots[wid].close_tell_pending = 0;
       }
       return 0;
     case 9: {
