@@ -1,0 +1,103 @@
+// headless::Submenu opened again on its way out (its View::show takes the leaving menu back): an open by the keys (→ on
+// its trigger) gives its first item the keys as one after its way out does; its caller's open gives it none, the keys
+// left on the trigger. Each quick (16 ms after ←, the leaving menu taken back) and slow (after its way out).
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn skb_focused(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(n) => n.label
+    None => ""
+  }
+}
+
+fn skb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("submenu keys taken back: " + msg)
+  }
+}
+
+/// A menu "File" with "New" and a submenu trigger "Share" whose menu ("Email") shows while it is open and 100 ms on its
+/// way out, its open told as a transition; opened by → on "Share", closed by ←, then opened again `quick` or not, by
+/// the keys (`by_keys`), the pointer's press on its trigger (`by_pointer`) or its caller: the keys then on `want`.
+fn skb_run(quick : Bool, by_keys : Bool, want : String, refused~ : Bool = false, by_pointer~ : Bool = false) -> Unit {
+  let open = signals::signal(false)
+  // (`refused`: its caller keeps it closed as → asks for it first, and opens it itself after)
+  let refuse = signals::ref_new(refused)
+  let sub = headless::Submenu::new(fn() -> Bool { open.get() }, fn(o : Bool) {
+    if !(o && refuse.v) {
+      open.set(o)
+    }
+  })
+  let first : signals::Ref[Option[headless::Menu]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    headless::menu(root, fn(v : view::View, m : headless::Menu) -> Unit {
+      first.v = Some(m)
+      m.item(v, fn() -> String { "New" }, fn(_n : view::View) { () }, fn(n : view::View, _i : headless::MenuItem) { n.height(24.0) |> ignore })
+      m.sub_trigger(v, sub, fn() -> String { "Share" }, fn(n : view::View, _i : headless::MenuItem) { n.height(24.0) |> ignore })
+      let shown = signals::signal(false)
+      v.reacts(fn() -> Bool { open.get() }, fn(o : Bool) { view::transition(within=v, fn() { shown.set(o) }) }, at_start=false)
+      v.show(fn() -> Bool { shown.get() }, fn(slot : view::View) -> Unit {
+        sub.menu(slot, fn(sv : view::View, sm : headless::Menu) -> Unit {
+          sm.item(sv, fn() -> String { "Email" }, fn(_n : view::View) { () }, fn(n : view::View, _i : headless::MenuItem) { n.height(24.0) |> ignore })
+        })
+      }, leave=100.0)
+    }, label=fn() -> String { "File" })
+  }, w=400.0, h=300.0)
+  t.frame()
+  match first.v {
+    Some(m) => m.focus_first(visible=true) |> ignore
+    None => ()
+  }
+  t.key(ui::key_code_down)
+  t.frame()
+  skb_assert(skb_focused(t) == "Share", "on the trigger")
+  if refused {
+    t.key(ui::key_code_right)
+    t.run_for(160.0)
+    skb_assert(!open.get() && skb_focused(t) == "Share", "→ refused: closed, on the trigger")
+    refuse.v = false
+    open.set(true)
+    t.run_for(160.0)
+    skb_assert(open.get() && skb_focused(t) == "Share", "opened by its caller after → was refused: the keys left on the trigger, got [\{skb_focused(t)}]")
+    t.dispose()
+    return
+  }
+  t.key(ui::key_code_right)
+  t.run_for(160.0)
+  skb_assert(skb_focused(t) == "Email", "→: the first item")
+  t.key(ui::key_code_left)
+  t.run_for(if quick { 16.0 } else { 192.0 })
+  skb_assert(skb_focused(t) == "Share" && !open.get(), "←: closed, back on the trigger")
+  if by_keys {
+    t.key(ui::key_code_right)
+  } else if by_pointer {
+    t.click(view::Role::MenuItem, label="Share")
+  } else {
+    open.set(true)
+  }
+  t.run_for(160.0)
+  skb_assert(open.get(), "open again")
+  if by_pointer {
+    // (the pointer's press gives its first item nothing, wherever the keys are as it is pressed)
+    skb_assert(skb_focused(t) != want, "quick \{quick}, by the pointer: the keys not on \{want}, got [\{skb_focused(t)}]")
+  } else {
+    skb_assert(skb_focused(t) == want, "quick \{quick}, by the keys \{by_keys}: the keys on \{want}, got [\{skb_focused(t)}]")
+  }
+  t.dispose()
+}
+
+test "submenu keys taken back: → again on its way out gives its first item the keys" { skb_run(true, true, "Email") }
+
+test "submenu keys taken back: → again after its way out gives its first item the keys" { skb_run(false, true, "Email") }
+
+test "submenu keys taken back: its caller's open on its way out leaves the keys on the trigger" { skb_run(true, false, "Share") }
+
+test "submenu keys taken back: its caller's open after its way out leaves the keys on the trigger" { skb_run(false, false, "Share") }
+
+test "submenu keys taken back: → its caller refused leaves nothing for its caller's own open after" { skb_run(false, false, "Share", refused=true) }
+
+test "submenu keys taken back: the pointer's press on its trigger on its way out gives its first item nothing" { skb_run(true, false, "Email", by_pointer=true) }

@@ -164,14 +164,17 @@ fn Submenu::later_to(self : Submenu, node : view::View, on : Bool, ms : Double) 
 
 ///|
 /// Opened now; where `keys` (it came by the keys), the keys given to its first enabled item: at once where its menu is
-/// made, else as it is (Submenu::menu).
+/// made and standing, else as it is made or taken back on its way out (Submenu::menu). Opened otherwise (the pointer,
+/// its caller), its first item given nothing.
 fn Submenu::open_now(self : Submenu, keys : Bool) -> Unit {
   self.now_to(true)
-  if !keys {
+  // (opened otherwise, or kept closed by its caller all the same: nothing kept for a menu made after)
+  if !keys || !signals::untracked(self.now) {
+    self.enter.v = false
     return
   }
   match self.inner.v {
-    Some(m) if m.node.alive() => {
+    Some(m) if m.node.alive() && !m.node.leaving_now() => {
       self.enter.v = false
       m.focus_first() |> ignore
     }
@@ -324,18 +327,23 @@ pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Me
     }
     self.now_to(false)
   })
-  // (opened by the keys: they go to its first item once what it holds is made and committed, at this cause's moment)
-  if self.enter.v {
-    v.at_moment(v.cause_at(), fn() {
-      if self.enter.v {
-        self.enter.v = false
-        match self.inner.v {
-          Some(m) => m.focus_first() |> ignore
-          Option::None => ()
+  // (opened by the keys: they go to its first item once what it holds is made and committed, at this cause's moment;
+  // so too as it is taken back on its way out, opened again by the keys before its way out was over)
+  let keys_in = fn() {
+    if self.enter.v {
+      v.at_moment(v.cause_at(), fn() {
+        if self.enter.v {
+          self.enter.v = false
+          match self.inner.v {
+            Some(m) => m.focus_first() |> ignore
+            Option::None => ()
+          }
         }
-      }
-    })
-    |> ignore
+      })
+      |> ignore
+    }
   }
+  keys_in()
+  v.on_back_while(keys_in) |> ignore
   v
 }
