@@ -1,0 +1,182 @@
+// A layer a node's menu opened (View::on_menu: the pointer's secondary press, a finger's long press, the keyboard's
+// ContextMenu or Shift+F10) gives the focus back, where nothing had it as it opened, to the node the menu was handed to
+// (Tree::menu_at keeps it as what a person acted on): as a layer the primary press opened gives it back to what was
+// pressed. The keyboard's way, the focus on the node already, gives it back the same. A node that takes no focus gets
+// none back (the order of where the focus goes back to as ever); a menu asked by code keeps nothing.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn mf_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("menu return focus: " + msg)
+  }
+}
+
+fn mf_focus(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+fn mf_center(t : ui::Tester, role : view::Role, label : String) -> (Double, Double) {
+  let (x, y, w, h) = t.get(role, label=label).rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+/// Buttons A and B whose menus open a dialog (`first`, `second`), and Mark, a node that takes no focus whose menu opens
+/// `first`; the first dialog over a ground that hands a secondary press on it to what is behind it (View::menu_behind),
+/// closing it.
+struct MfTest {
+  t : ui::Tester
+  first : signals::Signal[Bool]
+  second : signals::Signal[Bool]
+  views : Map[String, view::View]
+}
+
+fn mf_make(finger? : Bool) -> MfTest {
+  let finger = finger.unwrap_or(false)
+  let first = signals::signal(false)
+  let second = signals::signal(false)
+  let views : Map[String, view::View] = Map::new()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    views["A"] = headless::button(root, fn() { "A" }, fn(_) { () }, fn(b, _) { b.width(80.0).height(32.0) |> ignore })
+    views["A"].on_menu(fn(_) { first.set(true) }) |> ignore
+    views["B"] = headless::button(root, fn() { "B" }, fn(_) { () }, fn(b, _) { b.width(80.0).height(32.0) |> ignore })
+    views["B"].on_menu(fn(_) { second.set(true) }) |> ignore
+    root.box(fn(m : view::View) {
+      views["Mark"] = m
+      m.width(80.0).height(32.0).says(Some(view::said(view::Role::Text, label="Mark"))).on_menu(fn(_) { first.set(true) }) |> ignore
+    })
+    let layer = fn(open : signals::Signal[Bool], name : String, behind : Bool) {
+      root.show(fn() { open.get() }, fn(slot : view::View) {
+        slot.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))) |> ignore
+        if behind {
+          slot.box(fn(g : view::View) {
+            g.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).presses(fn() { open.get() }).on_press(fn() { () }).says(Some(view::said(view::Role::Group, label="Ground"))).on_menu(fn(m) {
+              open.set(false)
+              g.menu_behind(m)
+            }) |> ignore
+          })
+        }
+        headless::dialog(slot, fn() { name }, fn() { open.get() }, fn() { open.set(false) }, fn(d, _) {
+          d.over_at((Some(200.0), Some(300.0), None, None)).width(150.0).height(100.0)
+          headless::button(d, fn() { "Close \{name}" }, fn(_) { open.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+        }, modal=false, close_on_outside=false) |> ignore
+      })
+    }
+    layer(first, "First", true)
+    layer(second, "Second", false)
+  }, pointing=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse })
+  MfTest::{ t, first, second, views }
+}
+
+fn MfTest::shown(self : MfTest, name : String) -> Bool {
+  match self.views.get(name) {
+    Some(v) => signals::untracked(fn() { v.focus_shown() })
+    None => false
+  }
+}
+
+test "kit menu return focus: a layer a secondary press opened gives the focus back to the node its menu was handed to" {
+  let r = mf_make()
+  let t = r.t
+  mf_assert(t.focused() is None, "the focus nowhere to begin with")
+  let (x, y) = mf_center(t, view::Role::Button, "A")
+  t.right_click(x, y)
+  mf_assert(r.first.get(), "A's menu opens the first")
+  t.click(view::Role::Button, label="Close First")
+  t.run_for(400.0)
+  mf_assert(!r.first.get(), "closed")
+  mf_assert(mf_focus(t) == "A", "back on A, whose menu opened it: \{mf_focus(t)}")
+  mf_assert(!r.shown("A"), "not shown: a press gave it")
+  t.dispose()
+}
+
+test "kit menu return focus: a finger's long press gives it back the same" {
+  let r = mf_make(finger=true)
+  let t = r.t
+  let (x, y) = mf_center(t, view::Role::Button, "A")
+  t.touch(0, x, y)
+  t.run_for(ui::long_press_ms + 100.0)
+  t.touch(2, x, y)
+  t.draw()
+  mf_assert(r.first.get(), "A's menu, held, opens the first")
+  t.click(view::Role::Button, label="Close First")
+  t.run_for(400.0)
+  mf_assert(!r.first.get(), "closed")
+  mf_assert(mf_focus(t) == "A", "back on A, whose menu opened it: \{mf_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu return focus: the keyboard's menu gives it back the same, ContextMenu and Shift+F10" {
+  let r = mf_make()
+  let t = r.t
+  let (x, y) = mf_center(t, view::Role::Button, "A")
+  t.right_click(x, y)
+  t.click(view::Role::Button, label="Close First")
+  t.run_for(400.0)
+  let by_pointer = mf_focus(t)
+  t.key(ui::key_code_context_menu)
+  mf_assert(r.first.get(), "ContextMenu on A opens the first")
+  t.click(view::Role::Button, label="Close First")
+  t.run_for(400.0)
+  mf_assert(mf_focus(t) == "A" && mf_focus(t) == by_pointer, "back on A as by the pointer: \{mf_focus(t)}, \{by_pointer}")
+  t.key(ui::key_code_f10, mods=ui::mod_shift_key)
+  mf_assert(r.first.get(), "Shift+F10 on A opens the first")
+  t.key(ui::key_escape)
+  t.run_for(400.0)
+  mf_assert(!r.first.get() && mf_focus(t) == "A", "Escape: back on A: \{mf_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu return focus: a node that takes no focus whose menu opened it gets none back" {
+  let r = mf_make()
+  let t = r.t
+  let (x, y) = mf_center(t, view::Role::Text, "Mark")
+  t.right_click(x, y)
+  mf_assert(r.first.get(), "Mark's menu opens the first")
+  t.click(view::Role::Button, label="Close First")
+  t.run_for(400.0)
+  mf_assert(!r.first.get(), "closed")
+  mf_assert(t.focused() is None, "Mark takes no focus: the focus nowhere, as before: \{mf_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu return focus: a menu handed on to what is behind gives it back to that one" {
+  let r = mf_make()
+  let t = r.t
+  let (bx, by) = mf_center(t, view::Role::Button, "B")
+  // (the first opened by code: closed, it gives the focus back to nothing)
+  r.first.set(true)
+  t.run_for(400.0)
+  mf_assert(mf_focus(t) == "Close First", "the first open, the focus in it: \{mf_focus(t)}")
+  // (a secondary press on the first's ground, over B: the first closed, the press handed on to B, what is acted on)
+  t.right_click(bx, by)
+  t.run_for(400.0)
+  mf_assert(!r.first.get() && r.second.get(), "the first closed, B's menu opens the second: first \{r.first.get()} second \{r.second.get()}")
+  t.click(view::Role::Button, label="Close Second")
+  t.run_for(400.0)
+  mf_assert(!r.second.get(), "closed")
+  mf_assert(mf_focus(t) == "B", "back on B, the menu handed on to it: \{mf_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu return focus: a menu asked by code keeps nothing" {
+  let r = mf_make()
+  let t = r.t
+  let (x, y) = mf_center(t, view::Role::Button, "A")
+  let a = r.views["A"]
+  mf_assert(a.tree.menu_at(x, y, 10.0), "A's menu asked by code")
+  t.draw()
+  mf_assert(r.first.get(), "it opens the first")
+  t.click(view::Role::Button, label="Close First")
+  t.run_for(400.0)
+  mf_assert(!r.first.get(), "closed")
+  mf_assert(t.focused() is None, "no person's act: the focus nowhere: \{mf_focus(t)}")
+  t.dispose()
+}

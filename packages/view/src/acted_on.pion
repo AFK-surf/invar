@@ -1,17 +1,19 @@
 import "collections"
 
-// What a person acted on: in an input a person gave, handed to the tree by its host (a press of the pointer or a
-// finger let go on what takes it, a key, a screen reader's Activate: Tree::from_person), the first node it was
-// dispatched to (its on_press, its key handler or action ran for it and took it). For a key that is the node that
+// What a person acted on: in an input a person gave, handed to the tree by its host (a press of the pointer or a finger
+// let go on what takes it, a key, a screen reader's Activate, the secondary button's press or a finger's long press
+// asking for a menu: Tree::from_person), the first node it was dispatched to (its on_press, its key handler or action
+// ran for it and took it, its menu was handed to it: Tree::menu_at, View::menu_behind). For a key that is the node that
 // took it, not the one with the focus: where one had the focus as a layer opened, that is what the focus goes back to
-// first anyway (ui's layers' focus), so the node that took the key counts only where the focus was nowhere. It is so from that dispatch till
-// the input is done and the outermost event it is in has ended, what that commits included (the structures a change of
-// state it made mounts as its batch ends: a layer shown for an `open` it set), and none outside: let go in one place
-// (Tree::acted_done), as the last of the two ends. What code does on its own (View::press, Tree::ask_action
-// or Tree::key_at called by an app, a reaction, a moment come due) is no person's act: it is not kept, and in an input
-// it leaves the person's act what is kept (a press's callback pressing another node). A layer that gives the focus takes
-// it as it opens (View::layer_focus): what it gives the focus back to as it goes where nothing had the focus as it
-// opened (ui's layers' focus), a press of the pointer giving none.
+// first anyway (ui's layers' focus), so the node that took the key counts only where the focus was nowhere. It is so
+// from that dispatch till the input is done and the outermost event it is in (or moment come due: a long press's) has
+// ended, what that commits included (the structures a change of state it made mounts as its batch ends: a layer shown
+// for an `open` it set), and none outside: let go in one place (Tree::acted_done), as the last of the two ends. What
+// code does on its own (View::press, Tree::ask_action or Tree::key_at called by an app, a reaction, a moment come due)
+// is no person's act: it is not kept, and in an input it leaves the person's act what is kept (a press's callback
+// pressing another node). A layer that gives the focus takes it as it opens (View::layer_focus): what it gives the
+// focus back to as it goes where nothing had the focus as it opened (ui's layers' focus), a press of the pointer giving
+// none.
 //
 // Where the focus goes back to is not what opened a layer: a layer's opener (Popover::opener, HoverCard::opener, what
 // View::opened_by says) is the part it belongs to, where it goes beside; the focus goes back to where the person's
@@ -62,6 +64,18 @@ fn Tree::acted_not(self : Tree, set : Bool) -> Unit {
       self.layer_acted.remove(layer)
     }
     self.acted_layers.clear()
+  }
+}
+
+///|
+/// What node `id` was handed on from (View::menu_behind: its menu asked of what is behind it) let go of, where it is what
+/// a person acted on: the node it is handed to is, as it is dispatched to, the handing on theirs too. Whether it was.
+fn Tree::acted_handed(self : Tree, id : NodeId) -> Bool {
+  if self.acted_on == Some(id) {
+    self.acted_not(true)
+    true
+  } else {
+    false
   }
 }
 

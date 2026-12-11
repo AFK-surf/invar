@@ -1245,7 +1245,7 @@ fn tree_finger_menu(tree : view::Tree, x : Double, y : Double, words : Option[Se
     .Pressed(id) if tree_fields.contains(id) || tree_field_menu_areas.contains(id) || doc_surface_hook_of_node_some(id) => return false
     _ => ()
   }
-  guard tree.menu_at(x, y, view_moment()) else { return false }
+  guard person_menu_at(tree, x, y, view_moment()) else { return false }
   call_off()
   view_down.v = None
   view_nothing_down.v = None

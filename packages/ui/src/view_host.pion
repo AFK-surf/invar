@@ -7366,7 +7366,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // nobody's)
     // (the secondary button on a node that asks for a menu: its menu, at the press's moment; the rest of the press
     // nobody's)
-    (0, _) if button == 2 && tree.menu_at(x, y, at) => {
+    (0, _) if button == 2 && person_menu_at(tree, x, y, at) => {
       view_held.v = Some(Nowhere)
       h_frame_owed()
       true
@@ -9055,6 +9055,15 @@ fn view_key_facts(c : Ctx, focus : Int) -> Array[String] {
 /// dialog, one the focus is in, one Escape dismisses), theirs; else asked of the tree's
 /// nodes that take keys, at its moment (Tree::key_at). True where one of those took it.
 let in_on_key : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// A person's secondary press, or long press, at (x, y) at `at` asking for a menu there (Tree::menu_at), as their input
+/// (Tree::from_person): the node it is handed to what they acted on. True where one asked for it.
+fn person_menu_at(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
+  let asked = signals::ref_new(false)
+  tree.from_person(fn() { asked.v = tree.menu_at(x, y, at) })
+  asked.v
+}
 
 fn view_key(code : Int, mods : Int) -> Bool {
   if !in_on_key.v {
