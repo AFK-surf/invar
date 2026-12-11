@@ -154,8 +154,17 @@ void mb_stream_route_acks(int (*ack)(double route, double ts));
 void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
 
 // text (apple_text.m)
-// drawn at this many pixels a point; a change draws every glyph again
+// drawn at this many pixels a point; a change draws every glyph again; a frame of the window named begins
 void mb_text_set_scale(double scale);
+// A window's frames as glyphs its queue refused ask a frame for them (put_refused): each window keeps its own, so one
+// refused on frame after frame asks once, while another's frames go by with none refused, and one's first refusal is
+// asked for though another's is waiting. Named by the host as a window's frame begins, before mb_text_set_scale (and
+// NULL after it, where the window may go); a host that names none (one window, film, offscreen) has the text's own.
+typedef struct {
+  int in_frame;  // glyphs refused in the frame being drawn
+  int asked;     // a frame asked for them, and none drawn since with nothing refused
+} mb_text_refusals;
+void mb_text_window(mb_text_refusals *r);
 // flush remaining subpixel phases of glyphs rasterized on the frames' thread during this frame as one batch
 void mb_text_flush_ahead(void);
 // no window shown: the glyphs' keys and tables given back, the atlas generation moved on

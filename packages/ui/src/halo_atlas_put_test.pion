@@ -128,6 +128,34 @@ test "halos refused in a frame: the ones after it take no place in the atlas" {
   t.dispose()
 }
 
+test "halos refused in one frame alone: the ones after it, not asked, drawn as the host takes them again" {
+  let words = signals::signal("Label")
+  let t = halo_labels(words)
+  let h = hostapi::host()
+  let prev_put = h.atlas_put_cover
+  let prev_gen = h.atlas_generation
+  let gen0 = prev_gen()
+  let tries = ref_new(0)
+  h.atlas_put_cover = fn(_x : Int, _y : Int, _w : Int, _h : Int, _px : FixedArray[Byte]) -> Bool {
+    tries.v = tries.v + 1
+    tries.v > 1
+  }
+  let (_, put0) = t.halos_made()
+  // (three new halos, the first refused, the frame after takes them: the words, the host's generation as they were;
+  // drawn in the frame right after the atlases started over (none_short), so the frame after it, short, starts them
+  // over no more: what draws the words that took no halo made again for no other reason)
+  words.set("Other")
+  text_cache.started_over = text_cache.frame + 1
+  for _ in 0..<4 {
+    t.frame()
+  }
+  debug_assert(prev_gen() == gen0, "the host's atlas started over")
+  let put = t.halos_made().1 - put0
+  debug_assert(put == 3, "three halos put after the one refused: \{put} (\{tries.v} asked)")
+  h.atlas_put_cover = prev_put
+  t.dispose()
+}
+
 test "halos refused by a host that has taken none: three frames running, then no more" {
   let words = signals::signal("Label")
   let t = halo_labels(words)

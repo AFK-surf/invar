@@ -982,6 +982,18 @@ static uint8_t *host_bytes(int n, int fill) {
 
 // A halo's cover (A8) put where it lies in the words' atlas, in order with the glyphs; none where it lies outside the
 // pages the atlas has or its bytes are short. A glyph's picture given back as RGBA, its cover in all four.
+// A frame of the window keeping r: the glyph k drawn and put, its queue refusing it or not.
+static void two_windows_frame(mb_text_refusals *r, int32_t k, int refuse) {
+  double o[8] = {0};
+  mb_text_window(r);
+  mb_text_set_scale(text_scale);
+  mb_host_glyph(k, o);
+  up_refuse = refuse;
+  mb_host_glyph_put(k, 0, 0);
+  up_refuse = 0;
+  mb_text_window(NULL);
+}
+
 static void atlas_put_and_picture(void) {
   int side = MB_ATLAS_SIDE;
   uint8_t *px = host_bytes(24, 0);
@@ -1060,6 +1072,23 @@ static void atlas_put_and_picture(void) {
   up_refuse = 0;
   CHECK(frames_asked == asked0 + 2, "refused after a frame with none refused asked %d frames",
         frames_asked - asked0 - 1);
+  mb_text_set_scale(text_scale);
+  mb_text_set_scale(text_scale);
+  // (two windows, each its own: one refused on frame after frame while the other's frames go by with none refused asks
+  // once; each one's first refusal asked for, though the other's is waiting)
+  mb_text_refusals a = {0}, b = {0};
+  asked0 = frames_asked;
+  for (int round = 0; round < 8; round++) {
+    two_windows_frame(&a, k, 1);
+    two_windows_frame(&b, k, 0);
+  }
+  CHECK(frames_asked == asked0 + 1, "one window refused 8 frames between another's asked %d frames",
+        frames_asked - asked0);
+  mb_text_refusals c = {0}, d = {0};
+  asked0 = frames_asked;
+  two_windows_frame(&c, k, 1);
+  two_windows_frame(&d, k, 1);
+  CHECK(frames_asked == asked0 + 2, "two windows' first refusals asked %d frames", frames_asked - asked0);
   mb_text_set_scale(text_scale);
   mb_text_set_scale(text_scale);
 }
