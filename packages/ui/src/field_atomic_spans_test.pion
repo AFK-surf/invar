@@ -327,19 +327,20 @@ test "field_atomic_spans 07: Android explicit edit op shifts spans, deletes whol
   debug_assert(t.ime().1 == "hey hi  ok" && t.ime().2 == 7 && t.ime().3 == 7, "host IME synced to authoritative text and caret")
 
   // 3. Explicit edit op with active composing (ca/cb) whose edit lands inside an atomic span:
-  //    must delete the whole span, clear EditorState.marked (!fld.composing()), and sync host IME cleanly.
+  //    must delete the broken span fragments (retaining the newly inserted "ni"), clear EditorState.marked
+  //    (!fld.composing()), and sync host IME cleanly.
   fld.set("hi @Alice ok", caret=6, spans=[AtomicSpan::new(3, 9, 89)])
   t.frame(ms=16.0)
   let epoch_comp = t.ime_field_session()
   edits.clear()
   // Host replaces [5, 7) ("li") with composing "ni" (ca=5, cb=7, caret=7) inside @Alice (3..9).
   t.ime_state_op("hi @Anice ok", 7, 7, 5, 7, "ni", ca=5, cb=7)
-  debug_assert(fld.text() == "hi  ok", "composing interior edit deleted whole @Alice, got \{fld.text()}")
+  debug_assert(fld.text() == "hi ni ok", "composing interior edit removed broken @Alice fragments and kept newly typed text, got \{fld.text()}")
   debug_assert(!fld.composing(), "EditorState.marked cleared on forced host resync")
   debug_assert(fld.spans().is_empty(), "span 89 removed")
   debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(3, 9, 89)], "removed_spans recorded id 89")
   debug_assert(t.ime_field_session() > epoch_comp, "IME epoch bumped for composing interior edit")
-  debug_assert(t.ime().1 == fld.text() && t.ime().2 == 3 && t.ime().3 == 3, "host IME text/caret match EditorState")
+  debug_assert(t.ime().1 == fld.text() && t.ime().2 == 5 && t.ime().3 == 5, "host IME text/caret match EditorState")
   t.dispose()
 }
 
@@ -688,5 +689,63 @@ test "field_atomic_spans 19: Android multi-op batch left-to-right and subsequent
   debug_assert(fld.selection() == (0, 0), "caret at 0")
   debug_assert(fld.spans().is_empty(), "span 2 removed")
   debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(1, 7, 2)], "original span 1..7 id 2 recorded")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 20: Android max_length trims only newly inserted range without disturbing identical existing spans" {
+  let fld = Field::new()
+  fld.set("@A @A", caret=0, spans=[AtomicSpan::new(0, 2, 1), AtomicSpan::new(3, 5, 2)])
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=5, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  let epoch_before = t.ime_field_session()
+  let undos_before = fld.st.undos.length()
+  edits.clear()
+  // Prepending "@A " at 0 when already at max_length=5 must reject ONLY the prepended "@A ",
+  // preserving both original spans (0..2 id=1, 3..5 id=2), caret=0, and undo stack untouched.
+  t.ime_state_op("@A @A @A", 3, 3, 0, 0, "@A ")
+  debug_assert(fld.text() == "@A @A", "text unchanged when prepend exceeds max_length, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1), AtomicSpan::new(3, 5, 2)], "original spans 1 and 2 preserved at exact ranges")
+  debug_assert(fld.selection() == (0, 0), "caret preserved at 0")
+  debug_assert(fld.st.undos.length() == undos_before, "undo stack untouched on rejected overflow")
+  debug_assert(edits.is_empty(), "no FieldEdit emitted on strict no-op overflow rejection")
+  debug_assert(t.ime_field_session() > epoch_before, "IME epoch bumped to resync host")
+  debug_assert(t.ime().1 == "@A @A" && t.ime().2 == 0 && t.ime().3 == 0, "host IME resynced to authoritative text and caret")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 21: Android broken span deletion does not delete unrelated intact span marked as composing region" {
+  let fld = Field::new()
+  fld.set("@A @B", caret=2, spans=[AtomicSpan::new(0, 2, 1), AtomicSpan::new(3, 5, 2)])
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  let epoch_before = t.ime_field_session()
+  edits.clear()
+  // Host deletes 'A' at [1, 2) from @A while simultaneously marking @B [2, 4) as composing region (ca=2, cb=4).
+  t.ime_state_op("@ @B", 4, 4, 1, 2, "", ca=2, cb=4)
+  debug_assert(fld.text() == " @B", "broken @A deleted while intact @B preserved, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(1, 3, 2)], "intact @B kept original id 2 at 1..3")
+  debug_assert(!fld.composing(), "composing cleared on forced host resync")
+  debug_assert(fld.selection() == (3, 3), "caret shifted cleanly to 3")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(0, 2, 1)], "only broken span 1 reported in removed_spans")
+  debug_assert(t.ime_field_session() > epoch_before, "IME epoch bumped to resync host")
+  debug_assert(t.ime().1 == " @B" && t.ime().2 == 3 && t.ime().3 == 3, "host IME resynced to authoritative text")
   t.dispose()
 }
