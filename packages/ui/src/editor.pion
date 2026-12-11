@@ -3113,11 +3113,10 @@ pub fn Field::replace_with_spans(
   let raw_caret = match caret {
     Some(k) => {
       let shifted_k = if restored_len > 0 {
-        if mark_at < cur_from || (mark_at == cur_from && cur_from == cur_to) {
+        if mark_at <= cur_from {
           if k >= mark_at { k + restored_len } else { k }
-        } else if mark_at > cur_to || (mark_at == cur_to && cur_from < cur_to) {
-          let post_mark_at = mark_at + (ins_len - (eb - ea))
-          if k > ea + ins_len && k >= post_mark_at { k + restored_len } else { k }
+        } else if mark_at >= cur_to {
+          if k > mark_at + (ins_len - (eb - ea)) { k + restored_len } else { k }
         } else {
           k
         }
