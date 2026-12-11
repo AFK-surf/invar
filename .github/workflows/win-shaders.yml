@@ -68,7 +68,6 @@ jobs:
             @{ Name = 'win_a11y_test'; Out = 'build_win_shaders\bin\win_a11y_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp','/Fo:build_win_shaders\obj\win_a11y_test\','/Fe:build_win_shaders\bin\win_a11y_test.exe','/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
             @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c','-o','build_win_shaders/obj/win_app_compile/win_app.obj') },
             @{ Name = 'win_views_cookie_test'; Out = 'build_win_shaders\bin\win_views_cookie_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp','/Fo:build_win_shaders\obj\win_views_cookie_test\','/Fe:build_win_shaders\bin\win_views_cookie_test.exe','/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
-            @{ Name = 'win_views_compile'; Out = $null; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\native\win_views.cpp','/Fo:build_win_shaders\obj\win_views_compile\') },
             @{ Name = 'win_vbuf_test'; Out = 'build_win_shaders\bin\win_vbuf_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_vbuf_test.cpp','/Fo:build_win_shaders\obj\win_vbuf_test\','/Fe:build_win_shaders\bin\win_vbuf_test.exe','/link','d3d11.lib','d3dcompiler.lib','dcomp.lib','dwmapi.lib','dxgi.lib','gdi32.lib','user32.lib','windowscodecs.lib','ole32.lib') },
             @{ Name = 'win_render_test'; Out = 'build_win_shaders\bin\win_render_test.exe'; Args = @('/nologo','/O2','/EHsc','/DMB_NO_MOONBIT_H','/Ipackages\host\native','packages\host\tests\win_render_test.cpp','packages\host\native\win_render.cpp','/Fo:build_win_shaders\obj\win_render_test\','/Fe:build_win_shaders\bin\win_render_test.exe') },
             @{ Name = 'win_image_test'; Out = 'build_win_shaders\bin\win_image_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp','/Fo:build_win_shaders\obj\win_image_test\','/Fe:build_win_shaders\bin\win_image_test.exe','/link','d3d11.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
@@ -350,14 +349,31 @@ jobs:
             $loadSampler = Start-ThreadJob -ArgumentList $loadFlag -ScriptBlock {
               param($flag)
               $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              # Real-time scanning reads every file a compiler opens, and its process (protected) shows no CPU time below.
+              try {
+                $mp = Get-MpComputerStatus -ErrorAction Stop
+                '  defender: real-time protection {0}, on-access {1}' -f $mp.RealTimeProtectionEnabled, $mp.OnAccessProtectionEnabled
+              } catch { '  defender: status not readable ({0})' -f $_.Exception.Message }
               $prev = @{}
               foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $prev["$($p.Id)"] = $p.CPU } }
               while (Test-Path $flag) {
                 # (3 s between samples, but the step is not held up by more than half a second once the builds end)
                 for ($k = 0; $k -lt 6 -and (Test-Path $flag); $k++) { Start-Sleep -Milliseconds 500 }
                 if (-not (Test-Path $flag)) { break }
-                $q = 'n/a'
-                try { $q = [int](Get-Counter '\System\Processor Queue Length' -ErrorAction Stop).CounterSamples[0].CookedValue } catch {}
+                # Queue length, how busy the processors were, and the disk: busy time and queue (a compiler that waits
+                # with the processors idle is waiting on something else).
+                $q = 'n/a'; $cpuPct = 'n/a'; $diskBusy = 'n/a'; $diskQ = 'n/a'
+                try {
+                  $c = (Get-Counter -ErrorAction Stop -Counter @('\System\Processor Queue Length',
+                    '\Processor(_Total)\% Processor Time', '\PhysicalDisk(_Total)\% Idle Time',
+                    '\PhysicalDisk(_Total)\Avg. Disk Queue Length')).CounterSamples
+                  foreach ($x in $c) {
+                    if ($x.Path -like '*\processor queue length') { $q = [int]$x.CookedValue }
+                    elseif ($x.Path -like '*\% processor time') { $cpuPct = '{0:N0}%' -f $x.CookedValue }
+                    elseif ($x.Path -like '*\% idle time') { $diskBusy = '{0:N0}%' -f (100 - [Math]::Min(100, $x.CookedValue)) }
+                    elseif ($x.Path -like '*\avg. disk queue length') { $diskQ = '{0:N1}' -f $x.CookedValue }
+                  }
+                } catch {}
                 $grew = @()
                 $cur = @{}
                 foreach ($p in Get-Process) {
@@ -371,7 +387,8 @@ jobs:
                 $prev = $cur
                 $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
                   ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
-                '  +{0,5:N1}s  queue={1}  cpu grew: {2}' -f $sw.Elapsed.TotalSeconds, $q, $top
+                '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}  cpu grew: {5}' -f $sw.Elapsed.TotalSeconds,
+                  $q, $cpuPct, $diskBusy, $diskQ, $top
               }
             }
             } catch {
