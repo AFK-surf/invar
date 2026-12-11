@@ -2538,6 +2538,9 @@ static int run_warp_smoke(int pass) {
   // V19-GroupRoundedClip: D3D11 WARP pixel parity for rounded-viewport MB_GROUP_HEAD expansion
   // (groups.h / group_clip.h) across rounded viewport scroll, dual nested rounded clips, and
   // rigid-sticky -> same-frame flat fallback transition. Run once on pass=2 atlas=1024.
+  // In the rounded scroll and the sticky transition each frame after the first is drawn in part over the frame
+  // before, as a window's is: only the viewport's box said to differ, one scissor smaller than the target
+  // (invar_win_last_part_rect), the whole target then compared with the same frame drawn flat, whole, from nothing.
   if (pass == 2 && mb_atlas_size == 1024) {
     int v19_ok = 1;
     LARGE_INTEGER freq, t0, t1;
@@ -2570,9 +2573,11 @@ static int run_warp_smoke(int pass) {
           mem[i * INST_SIZE + 17] = -1e9f;
         }
         mb_host_group_set(9201, mem, mv, 4);
-        const float dys[3] = {0.0f, -8.0f, -23.5f};
+        // (scrolled to each in turn, the first drawn whole; off the pixel grid, and back)
+        const float dys[4] = {0.0f, -23.5f, -8.0f, -41.25f};
         int total_diff = 0, corner_clear_ok = 1, drawn_ok = 1, rd_ok = 1;
-        for (int di = 0; di < 3; di++) {
+        int parts_ok = 1, moved_ok = 1, again_diff = 0;
+        for (int di = 0; di < 4; di++) {
           float dy = dys[di];
           float grp[4 * INST_SIZE];
           memset(grp, 0, sizeof grp);
@@ -2580,9 +2585,19 @@ static int run_warp_smoke(int pass) {
           grp[12] = 9201.0f; grp[13] = 0.0f; grp[14] = 4.0f;
           grp[16] = 10.0f; grp[17] = 10.0f; grp[18] = 190.0f; grp[19] = 150.0f;
           for (int j = 0; j < 4; j++) { grp[24 + j] = 26.0f; grp[28 + j] = 0.6f; }
-          invar_win_reset_canvas_kept();
-          mb_host_render_dirty(0, 0, -1, -1);
+          if (di == 0) {
+            invar_win_reset_canvas_kept();
+            mb_host_render_dirty(0, 0, -1, -1);
+          } else {
+            // (over the group's frame at the offset before: the viewport's box, where the rows were and where they are)
+            mb_host_render_dirty(10.0, 10.0, 180.0, 140.0);
+          }
           mb_render_present(grp, 4, 0.96, 0.96, 0.96);
+          if (di > 0) {
+            int sc_w = 0, sc_h = 0;
+            int np = invar_win_last_part_rect(&sc_w, &sc_h);
+            if (np != 1 || sc_w <= 0 || sc_h <= 0 || sc_w >= PW || sc_h >= PH) parts_ok = 0;
+          }
           rd_ok &= invar_win_offscreen_read_rgba(px_a, NBYTES);
 
           float flat[4 * INST_SIZE];
@@ -2608,11 +2623,29 @@ static int run_warp_smoke(int pass) {
             if (abs((int)q[0] - 245) > 5 || abs((int)q[1] - 245) > 5 || abs((int)q[2] - 245) > 5) non_bg++;
           }
           if (non_bg < 5000) drawn_ok = 0;
+          // (and it moved: a frame drawn in part that drew nothing would be the frame before, px_c)
+          if (di > 0) {
+            int moved_px = 0;
+            for (int p = 0; p < PW * PH; p++) {
+              if (memcmp(px_c + 4 * p, px_b + 4 * p, 4) != 0) moved_px++;
+            }
+            if (moved_px <= 2000) moved_ok = 0;
+          }
+          memcpy(px_c, px_b, (size_t)NBYTES);
+          // The target holds the flat frame now: the group's frame over it again, whole, for the next to be drawn in
+          // part over.
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+          mb_render_present(grp, 4, 0.96, 0.96, 0.96);
+          rd_ok &= invar_win_offscreen_read_rgba(px_a, NBYTES);
+          for (int p = 0; p < PW * PH; p++) {
+            if (memcmp(px_a + 4 * p, px_b + 4 * p, 4) != 0) again_diff++;
+          }
         }
         mb_host_group_drop(9201);
-        int s1_ok = rd_ok && total_diff == 0 && corner_clear_ok && drawn_ok;
-        printf("  [%s] V19-GroupClip-rounded: total_diff=%d/%d corner_clear=%d drawn=%d\n",
-               s1_ok ? "PASS" : "FAIL", total_diff, PW * PH, corner_clear_ok, drawn_ok);
+        int s1_ok = rd_ok && total_diff == 0 && corner_clear_ok && drawn_ok && parts_ok && moved_ok && again_diff == 0;
+        printf("  [%s] V19-GroupClip-rounded: total_diff=%d/%d corner_clear=%d drawn=%d parts=%d moved=%d again_diff=%d\n",
+               s1_ok ? "PASS" : "FAIL", total_diff, PW * PH, corner_clear_ok, drawn_ok, parts_ok, moved_ok, again_diff);
         v19_ok &= s1_ok;
       }
 
@@ -2730,9 +2763,20 @@ static int run_warp_smoke(int pass) {
           f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
           for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
         }
-        mb_host_render_dirty(0, 0, -1, -1);
+        // (the fallback drawn in part over the rigid frame: the viewport's box)
+        mb_host_render_dirty(10.0, 10.0, 180.0, 140.0);
         mb_render_present(flat_b, 3, 0.96, 0.96, 0.96);
+        int part_b = 0, part_c = 0;
+        {
+          int sc_w = 0, sc_h = 0;
+          int np = invar_win_last_part_rect(&sc_w, &sc_h);
+          part_b = np == 1 && sc_w > 0 && sc_h > 0 && sc_w < PW && sc_h < PH;
+        }
         rd_ok &= invar_win_offscreen_read_rgba(px_b, NBYTES);
+        int moved_ab = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_a + 4 * p, px_b + 4 * p, 4) != 0) moved_ab++;
+        }
 
         float flat_a[3 * INST_SIZE];
         v19_rect(flat_a + 0 * INST_SIZE, 18.0f, 16.0f, 40.0f, 24.0f, 0.15f, 0.75f, 0.35f, 190.0f, 150.0f);
@@ -2770,10 +2814,46 @@ static int run_warp_smoke(int pass) {
         for (int p = 0; p < PW * PH; p++) {
           if (memcmp(px_b + 4 * p, px_c + 4 * p, 4) != 0) stale_diff++;
         }
+
+        // Frame C (dy=-110, the card's foot at 120 pushing the badge up to -14): kept again, a group of the three as
+        // they lie now, drawn in part over Frame B.
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(flat_b, 3, 0.96, 0.96, 0.96);
+        mem[0 * INST_SIZE + 1] = 96.0f;
+        mb_host_group_set(9203, mem, mv, 3);
+        grp_a[1] = -110.0f;
+        mb_host_render_dirty(10.0, 10.0, 180.0, 140.0);
+        mb_render_present(grp_a, 3, 0.96, 0.96, 0.96);
+        {
+          int sc_w = 0, sc_h = 0;
+          int np = invar_win_last_part_rect(&sc_w, &sc_h);
+          part_c = np == 1 && sc_w > 0 && sc_h > 0 && sc_w < PW && sc_h < PH;
+        }
+        rd_ok &= invar_win_offscreen_read_rgba(px_a, NBYTES);
+        float flat_c[3 * INST_SIZE];
+        v19_rect(flat_c + 0 * INST_SIZE, 18.0f, -14.0f, 40.0f, 24.0f, 0.15f, 0.75f, 0.35f, 190.0f, 150.0f);
+        v19_rect(flat_c + 1 * INST_SIZE, 66.0f, -90.0f, 116.0f, 100.0f, 0.90f, 0.50f, 0.15f, 190.0f, 150.0f);
+        v19_rect(flat_c + 2 * INST_SIZE, 18.0f, 18.0f, 164.0f, 36.0f, 0.25f, 0.45f, 0.88f, 190.0f, 150.0f);
+        for (int i = 0; i < 3; i++) {
+          float *f = flat_c + i * INST_SIZE;
+          f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+          for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
+        }
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(flat_c, 3, 0.96, 0.96, 0.96);
+        rd_ok &= invar_win_offscreen_read_rgba(px_c, NBYTES);
+        int diff_c = 0, moved_bc = 0;
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(px_a + 4 * p, px_c + 4 * p, 4) != 0) diff_c++;
+          if (memcmp(px_b + 4 * p, px_c + 4 * p, 4) != 0) moved_bc++;
+        }
         mb_host_group_drop(9203);
-        int s3_ok = rd_ok && diff_a == 0 && diff_b == 0 && stale_diff > 0;
-        printf("  [%s] V19-GroupClip-sticky: rigid_diff=%d/%d fallback_diff=%d/%d stale_diff=%d\n",
-               s3_ok ? "PASS" : "FAIL", diff_a, PW * PH, diff_b, PW * PH, stale_diff);
+        int s3_ok = rd_ok && diff_a == 0 && diff_b == 0 && stale_diff > 0 && diff_c == 0 && part_b && part_c &&
+                    moved_ab > 2000 && moved_bc > 2000;
+        printf("  [%s] V19-GroupClip-sticky: rigid_diff=%d/%d fallback_diff=%d/%d stale_diff=%d kept_again_diff=%d parts=%d,%d moved=%d,%d\n",
+               s3_ok ? "PASS" : "FAIL", diff_a, PW * PH, diff_b, PW * PH, stale_diff, diff_c, part_b, part_c, moved_ab, moved_bc);
         v19_ok &= s3_ok;
       }
 

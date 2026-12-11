@@ -505,6 +505,30 @@ static unsigned char *pixels_of_fb(GLuint fb) {
   return px;
 }
 
+// Whether the frame about to be given is drawn in one part smaller than the target (`pw` by `ph` pixels) each way:
+// the scissor the renderer itself makes of what was just said of it (take_parts), what was said put back for the
+// frame to take.
+static int part_smaller(int pw, int ph) {
+  double said[MB_PARTS][4];
+  memcpy(said, dirty, sizeof said);
+  int told = dirty_told, whole = dirty_whole, n = dirty_n;
+  int parts[MB_PARTS][4];
+  int k = take_parts(canvas_ok, parts);
+  memcpy(dirty, said, sizeof said);
+  dirty_told = told;
+  dirty_whole = whole;
+  dirty_n = n;
+  return k == 1 && parts[0][2] > 0 && parts[0][3] > 0 && parts[0][2] < pw && parts[0][3] < ph;
+}
+
+// How many pixels of two targets read back (`n` pixels each) differ.
+static int pixels_apart(const unsigned char *a, const unsigned char *b, int n) {
+  int d = 0;
+  for (int p = 0; p < n; p++)
+    if (memcmp(a + 4 * p, b + 4 * p, 4) != 0) d++;
+  return d;
+}
+
 static int max_pixel_diff(const unsigned char *a, const unsigned char *b, size_t nbytes) {
   int md = 0;
   for (size_t i = 0; i < nbytes; i++) {
@@ -6819,6 +6843,9 @@ int main(void) {
   // 14) Rounded-viewport & sticky-transition MB_GROUP_HEAD pixel parity on GLES3 (llvmpipe):
   //     (a) rounded viewport scrolling list, (b) dual nested rounded clips (outer viewport + inner rounded avatar/card),
   //     (c) rigid sticky group -> same-frame flat fallback across the sticky boundary.
+  //     In (a) and (c) each frame after the first is drawn in part over the frame before, as a window's is: only the
+  //     viewport's box said to differ, one scissor smaller than the target (part_smaller), the whole target then
+  //     compared with the same frame drawn flat, whole, from nothing.
   {
     double t0 = now_ms();
     int f0 = failed;
@@ -6853,9 +6880,12 @@ int main(void) {
         mem[i * MB_INST + 17] = -1e9f;
       }
       mb_host_group_set(9201, mem, mv, 4);
-      const double dys[3] = {0.0, -8.0, -23.5};
+      // (scrolled to each in turn, the first drawn whole; off the pixel grid, and back)
+      const double dys[4] = {0.0, -23.5, -8.0, -41.25};
       int max_diff = 0, total_diff = 0, corner_clear_ok = 1, body_drawn_ok = 1;
-      for (int di = 0; di < 3; di++) {
+      int parts_ok = 1, moved_ok = 1, again_diff = 0;
+      unsigned char *px_before = NULL;
+      for (int di = 0; di < 4; di++) {
         double dy = dys[di];
         float grp[4 * MB_INST];
         memset(grp, 0, sizeof grp);
@@ -6863,8 +6893,14 @@ int main(void) {
         grp[12] = 9201.0f; grp[13] = 0.0f; grp[14] = 4.0f; grp[15] = 0.0f;
         grp[16] = 10.0f; grp[17] = 10.0f; grp[18] = 190.0f; grp[19] = 150.0f;
         for (int j = 0; j < 4; j++) { grp[24 + j] = 26.0f; grp[28 + j] = 0.6f; }
-        canvas_lost();
-        gl_dirty_add(0, 0, -1, -1);
+        if (di == 0) {
+          canvas_lost();
+          gl_dirty_add(0, 0, -1, -1);
+        } else {
+          // (over the group's frame at the offset before: the viewport's box, where the rows were and where they are)
+          gl_dirty_add(10.0, 10.0, 180.0, 140.0);
+          if (!part_smaller(PW, PH)) parts_ok = 0;
+        }
         gl_present(grp, 4, 0.96, 0.96, 0.96);
         glFinish();
         unsigned char *px_grp = pixels_of_fb(own_fb);
@@ -6899,13 +6935,27 @@ int main(void) {
           if (abs((int)q[0] - 245) > 5 || abs((int)q[1] - 245) > 5 || abs((int)q[2] - 245) > 5) non_bg++;
         }
         if (non_bg < 5000) body_drawn_ok = 0;
+        // (and it moved: a frame drawn in part that drew nothing would be the frame before)
+        if (px_before && pixels_apart(px_before, px_ref, PW * PH) <= 2000) moved_ok = 0;
+        free(px_before);
+        px_before = px_ref;
         free(px_grp);
-        free(px_ref);
+        // The target holds the flat frame now: the group's frame over it again, whole, for the next to be drawn in
+        // part over.
+        canvas_lost();
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(grp, 4, 0.96, 0.96, 0.96);
+        glFinish();
+        unsigned char *px_again = pixels_of_fb(own_fb);
+        again_diff += pixels_apart(px_again, px_before, PW * PH);
+        free(px_again);
       }
+      free(px_before);
       mb_host_group_drop(9201);
-      printf("gles group_clip rounded_viewport: total_diff=%d max_diff=%d/%d corner_clear=%d drawn=%d\n",
-             total_diff, max_diff, PW * PH, corner_clear_ok, body_drawn_ok);
+      printf("gles group_clip rounded_viewport: total_diff=%d max_diff=%d/%d corner_clear=%d drawn=%d parts=%d moved=%d again_diff=%d\n",
+             total_diff, max_diff, PW * PH, corner_clear_ok, body_drawn_ok, parts_ok, moved_ok, again_diff);
       CHECK(total_diff == 0 && corner_clear_ok && body_drawn_ok);
+      CHECK(parts_ok && moved_ok && again_diff == 0);
     }
 
     // Scene 2: dual nested rounded clips (outer rounded viewport on MB_GROUP_HEAD + inner rounded avatar/card).
@@ -7029,7 +7079,8 @@ int main(void) {
       glFinish();
       unsigned char *px_a_grp = pixels_of_fb(own_fb);
 
-      // Frame B (crossed sticky boundary dy=-24, badge clamped at y=14): immediate flat fallback after Frame A.
+      // Frame B (crossed sticky boundary dy=-24, badge clamped at y=14): immediate flat fallback after Frame A,
+      // drawn in part over it (the viewport's box).
       float flat_b[3 * MB_INST];
       rect_at(flat_b + 0 * MB_INST, 18.0, 14.0, 40.0, 24.0, 0, 0.15, 0.75, 0.35, 0, 190.0, 150.0);
       rect_at(flat_b + 1 * MB_INST, 66.0, -4.0, 116.0, 100.0, 0, 0.90, 0.50, 0.15, 0, 190.0, 150.0);
@@ -7039,7 +7090,8 @@ int main(void) {
         f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
         for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
       }
-      gl_dirty_add(0, 0, -1, -1);
+      gl_dirty_add(10.0, 10.0, 180.0, 140.0);
+      int part_b = part_smaller(PW, PH);
       gl_present(flat_b, 3, 0.96, 0.96, 0.96);
       glFinish();
       unsigned char *px_b_trans = pixels_of_fb(own_fb);
@@ -7079,11 +7131,46 @@ int main(void) {
         if (memcmp(px_b_trans + 4 * p, px_b_cold + 4 * p, 4) != 0) diff_b++;
         if (memcmp(px_b_trans + 4 * p, px_b_stale + 4 * p, 4) != 0) stale_diff++;
       }
+      int moved_ab = pixels_apart(px_a_grp, px_b_cold, PW * PH);
+
+      // Frame C (dy=-110, the card's foot at 120 pushing the badge up to -14): kept again, a group of the three as
+      // they lie now, drawn in part over Frame B.
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(flat_b, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      mem[0 * MB_INST + 1] = 96.0f;
+      mb_host_group_set(9203, mem, mv, 3);
+      grp_a[1] = -110.0f;
+      gl_dirty_add(10.0, 10.0, 180.0, 140.0);
+      int part_c = part_smaller(PW, PH);
+      gl_present(grp_a, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_c_grp = pixels_of_fb(own_fb);
+      float flat_c[3 * MB_INST];
+      rect_at(flat_c + 0 * MB_INST, 18.0, -14.0, 40.0, 24.0, 0, 0.15, 0.75, 0.35, 0, 190.0, 150.0);
+      rect_at(flat_c + 1 * MB_INST, 66.0, -90.0, 116.0, 100.0, 0, 0.90, 0.50, 0.15, 0, 190.0, 150.0);
+      rect_at(flat_c + 2 * MB_INST, 18.0, 18.0, 164.0, 36.0, 0, 0.25, 0.45, 0.88, 0, 190.0, 150.0);
+      for (int i = 0; i < 3; i++) {
+        float *f = flat_c + i * MB_INST;
+        f[16] = 10.0f; f[17] = 10.0f; f[18] = 190.0f; f[19] = 150.0f;
+        for (int j = 0; j < 4; j++) f[24 + j] = 20.0f;
+      }
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(flat_c, 3, 0.96, 0.96, 0.96);
+      glFinish();
+      unsigned char *px_c_cold = pixels_of_fb(own_fb);
+      int diff_c = pixels_apart(px_c_grp, px_c_cold, PW * PH);
+      int moved_bc = pixels_apart(px_b_cold, px_c_cold, PW * PH);
+      free(px_c_grp); free(px_c_cold);
+
       free(px_a_grp); free(px_a_ref); free(px_b_trans); free(px_b_cold); free(px_b_stale);
       mb_host_group_drop(9203);
-      printf("gles group_clip sticky_boundary: rigid_diff=%d/%d fallback_diff=%d/%d stale_diff=%d\n",
-             diff_a, PW * PH, diff_b, PW * PH, stale_diff);
+      printf("gles group_clip sticky_boundary: rigid_diff=%d/%d fallback_diff=%d/%d stale_diff=%d kept_again_diff=%d parts=%d,%d moved=%d,%d\n",
+             diff_a, PW * PH, diff_b, PW * PH, stale_diff, diff_c, part_b, part_c, moved_ab, moved_bc);
       CHECK(diff_a == 0 && diff_b == 0 && stale_diff > 0);
+      CHECK(diff_c == 0 && part_b && part_c && moved_ab > 2000 && moved_bc > 2000);
     }
 
     (void)nbytes;
