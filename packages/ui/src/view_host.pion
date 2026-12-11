@@ -8258,16 +8258,18 @@ fn old_hits_by(h : OldHits, tree : Option[view::Tree]) -> (Double, Double, Bool,
 
 ///|
 /// The node of the window's tree a press at (x, y) goes to, as the tree has things now, when it is one of its own (one
-/// pressed or held; not the old views', not nothing's), what the old frame put over all of it at its root first.
-fn view_presses_at(x : Double, y : Double) -> Option[view::NodeId] {
+/// pressed or held; not the old views', not nothing's), what the old frame put over all of it at its root first. The old
+/// views' targets placed first, as a press is routed (view_pointer_now). Reads only: nothing is pressed (a replay
+/// harness asking what a recorded press would land on).
+pub fn view_presses_at(x : Double, y : Double) -> Option[view::NodeId] {
   let tree = match view_app.v {
     Some(t) => t
     Option::None => return Option::None
   }
+  old_hits_place(g(), Some(tree))
   if old_root_hit(g(), x, y, pressed=true) {
     return Option::None
   }
-  old_hits_place(g(), Some(tree))
   match tree.target_at(x, y) {
     .Dragged(id) | .Pressed(id) => Some(id)
     _ => Option::None
