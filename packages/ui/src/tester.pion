@@ -564,6 +564,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     event_finger: -1,
     event_at: -1.0,
     native: native.unwrap_or(platform_pointing(platform)),
+    pointers: None,
     keyboard: keyboard.unwrap_or(platform_keyboard(platform)),
     reduce_transparency: false,
     increase_contrast: false,
@@ -2914,6 +2915,15 @@ pub fn Tester::press_at(self : Tester, x : Double, y : Double) -> Unit {
 /// A keyboard plugged in from now on, or taken away (@ui.keyboard).
 pub fn Tester::set_keyboard(self : Tester, on : Bool) -> Unit {
   self.fake.keyboard = on
+}
+
+///|
+/// What pointing devices the machine has from now on (@ui.pointers), as its host would say them (None: as a Tester
+/// starts, its host saying nothing and the system's taken): what reads them is built again as the next frame begins.
+pub fn Tester::set_pointers(self : Tester, pointers : Option[Pointers]) -> Unit {
+  host_setting_set("set_pointers")
+  self.fake.pointers = pointers
+  self.fake.wants = true
 }
 
 ///|

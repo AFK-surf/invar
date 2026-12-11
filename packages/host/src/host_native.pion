@@ -294,6 +294,8 @@ extern "C" fn c_set_app_state(f : Ptr) -> Unit = "mb_host_set_app_state"
 extern "C" fn c_system_dark() -> Int = "mb_host_system_dark"
 extern "C" fn c_font_scale() -> Double = "mb_host_font_scale"
 extern "C" fn c_native_pointing() -> Int = "mb_host_native_pointing"
+extern "C" fn c_pointer_kinds() -> Int = "mb_host_pointer_kinds"
+extern "C" fn c_hover_kinds() -> Int = "mb_host_hover_kinds"
 extern "C" fn c_keyboard() -> Int = "mb_host_keyboard"
 extern "C" fn c_a11y_on() -> Int = "mb_host_a11y_on"
 extern "C" fn c_screen_reader_on() -> Int = "mb_host_screen_reader_on"
@@ -1151,6 +1153,8 @@ fn set_app_state(f : (Int) -> Unit) -> Unit {
 fn system_dark() -> Bool { c_system_dark() != 0 }
 fn font_scale() -> Double { c_font_scale() }
 fn native_pointing() -> Int { c_native_pointing() }
+fn pointer_kinds() -> Int { c_pointer_kinds() }
+fn hover_kinds() -> Int { c_hover_kinds() }
 fn keyboard() -> Int { c_keyboard() }
 fn a11y_on() -> Bool { c_a11y_on() != 0 }
 fn screen_reader_on() -> Bool { c_screen_reader_on() != 0 }

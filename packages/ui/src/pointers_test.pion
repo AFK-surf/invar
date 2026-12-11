@@ -1,0 +1,59 @@
+// What pointing devices the machine has (hostread.pion pointers): what its host says made into the CSS interaction
+// media features' answers, the system's where the host says nothing, and what reads them built again as they change.
+
+import "signals"
+import "view"
+
+test "pointers: a host's sets read as a browser's any-pointer, any-hover, pointer and hover" {
+  // (a remote desktop's virtual digitizer beside a mouse, as Windows' host says it: coarse and fine, hovering; the
+  // primary judged as Chromium does, fine)
+  let both = pointers_of(2 + 4, 2, 3)
+  debug_assert(both.coarse && both.fine && both.hovers, "any-pointer: coarse and fine; any-hover: hover")
+  debug_assert(both.primary == Fine && both.primary_hovers, "pointer: fine; hover: hover")
+  // (a touch screen alone)
+  let touch = pointers_of(2, 1, 3)
+  debug_assert(touch.coarse && !touch.fine && !touch.hovers && touch.primary == Coarse && !touch.primary_hovers, "a touch screen alone")
+  // (nothing at all)
+  let none = pointers_of(1, 1, 3)
+  debug_assert(!none.coarse && !none.fine && !none.hovers && none.primary == NoPointer, "none")
+  // (a browser telling its primary apart: a phone's with a mouse plugged in, primary coarse, that does not hover)
+  // (the browser's primary differs from the one judged from the sets, fine and hovering: the browser's is kept)
+  let web = pointers_of(2 + 4 + 2 * 256, 2 + 1 * 256, 4)
+  let judged = pointers_of(2 + 4, 2, 4)
+  debug_assert(judged.primary == Fine && judged.primary_hovers, "judged from the sets alone: fine, hovering")
+  debug_assert(web.coarse && web.fine && web.hovers && web.primary == Coarse && !web.primary_hovers, "the browser's primary kept")
+  // (nothing said: the system's, a Mac's fine pointer that hovers, an iPhone's finger that does not)
+  let mac = pointers_of(-1, -1, 0)
+  debug_assert(!mac.coarse && mac.fine && mac.hovers && mac.primary == Fine && mac.primary_hovers, "a Mac's")
+  let phone = pointers_of(-1, -1, 1)
+  debug_assert(phone.coarse && !phone.fine && !phone.hovers && phone.primary == Coarse && !phone.primary_hovers, "a phone's")
+  // (said as the host says them and read back the same)
+  for p in [both, touch, none, web] {
+    debug_assert(pointers_of(p.pointer_kinds(), p.hover_kinds(), 3) == p, "said and read back")
+  }
+}
+
+test "pointers: what reads them is built again as the host says other ones, and pointing is not changed by them" {
+  let builds = signals::ref_new(0)
+  let t = Tester::new(fn(_c) { () }, w=200.0, h=100.0, platform=3, tree=fn(root : view::View) {
+    root.show(fn() { pointers().coarse }, fn(v : view::View) {
+      builds.v = builds.v + 1
+      let _ = v.words(view::Live::Is("coarse"))
+    })
+  })
+  t.frame(ms=16.0)
+  debug_assert(t.find("coarse") is None, "a Windows Tester's host says nothing: a desktop's, fine")
+  t.set_pointers(Some(pointers_of(2 + 4, 2, 3)))
+  t.frame(ms=16.0)
+  debug_assert(t.find("coarse") is Some(_) && builds.v == 1, "a coarse pointer said: what reads it built")
+  debug_assert(pointing() == Pointing::Mouse, "the hand of the moment stays a mouse's")
+  t.set_pointers(None)
+  t.frame(ms=16.0)
+  debug_assert(!pointers().coarse && pointers().fine, "none said again: the system's, a desktop's fine pointer")
+  // (what showed by them let go, its way out played)
+  for _i in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(t.find("coarse") is None, "what showed by a coarse pointer gone")
+  t.dispose()
+}

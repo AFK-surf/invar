@@ -51,6 +51,7 @@ pub struct FakeHost {
   priv mut event_at : Double
   priv mut event_finger : Int
   priv native : Pointing
+  priv mut pointers : Option[Pointers]
   priv mut keyboard : Bool
   priv mut reduce_transparency : Bool
   priv mut increase_contrast : Bool

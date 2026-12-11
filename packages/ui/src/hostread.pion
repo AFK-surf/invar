@@ -74,6 +74,10 @@ pub enum Pointing {
 /// (Ctx::menu_asked), what shows only to a pointer resting on it, how a press, a drag and Enter work. Never what the
 /// window's size or the system's size classes decide (the layout: how many panes, how wide, how large the words);
 /// never these by them. Read so: what reads it as it is built is built again as it changes (hand.pion).
+///
+/// Not what pointing devices the machine has (pointers: what a browser's interaction media features tell, for what is
+/// shown by them): pointing decides how things answer the person's hand of the moment; pointers tells what the machine
+/// has. Neither changes the other.
 pub fn pointing() -> Pointing {
   hand.pointing.get()
   // (who says it, first to last: the program itself (set_pointing); the system it plays (set_platform), whose hand it
@@ -152,6 +156,101 @@ pub fn set_pointing(p : Option[Pointing]) -> Unit {
   if hand.pointing.untracked() != now {
     hand.pointing.set(now)
   }
+}
+
+///|
+/// A pointer's kind, as the CSS `pointer` tells the primary one: none, coarse (a touch digitizer), fine (a mouse, a
+/// touchpad, a pointing stick).
+#derive(Eq)
+pub enum PointerKind {
+  NoPointer
+  Coarse
+  Fine
+}
+
+///|
+/// What pointing devices the machine has, as the CSS interaction media features tell them (and a browser judges
+/// them): `coarse` and `fine`, `any-pointer`'s set; `hovers`, `any-hover: hover` (its opposite `any-hover: none`);
+/// `primary`, `pointer`; `primary_hovers`, `hover`.
+#derive(Eq)
+pub struct Pointers {
+  coarse : Bool
+  fine : Bool
+  hovers : Bool
+  primary : PointerKind
+  primary_hovers : Bool
+}
+
+///|
+/// The sets the host says them in (@hostapi.pointer_kinds): 1 none, 2 coarse, 4 fine; the primary's, where the host
+/// tells it apart (a browser's `pointer`), in the bits above (1 << 8 none, 2 << 8 coarse, 4 << 8 fine).
+pub fn Pointers::pointer_kinds(self : Pointers) -> Int {
+  let set = (if self.coarse { 2 } else { 0 }) + (if self.fine { 4 } else { 0 })
+  let primary = match self.primary {
+    NoPointer => 1
+    Coarse => 2
+    Fine => 4
+  }
+  (if set == 0 { 1 } else { set }) + primary * 256
+}
+
+///|
+/// Whether they hover as the host says it (@hostapi.hover_kinds): 1 none, 2 hover; the primary's in the bits above
+/// (1 << 8 none, 2 << 8 hover).
+pub fn Pointers::hover_kinds(self : Pointers) -> Int {
+  (if self.hovers { 2 } else { 1 }) + (if self.primary_hovers { 2 } else { 1 }) * 256
+}
+
+///|
+/// What pointing devices a machine has from what its host says (@hostapi.pointer_kinds, hover_kinds; -1 not said)
+/// and its system (`platform`, the system's where the host says nothing: a Mac's, Windows', Linux's a fine pointer
+/// that hovers; a phone's or a tablet's a coarse one that does not, a mouse plugged into one not told apart). The
+/// primary is the host's where it says it in the bits above (a browser's `pointer` and `hover`, its fact, kept as it
+/// is); without them it is judged here alone, as Chromium judges it (pointer_device.cc): the primary pointer is fine
+/// where any pointer is fine, else coarse where any is coarse, else none; it hovers where any pointer hovers.
+pub fn pointers_of(pointer_kinds : Int, hover_kinds : Int, platform : Int) -> Pointers {
+  let finger = platform_pointing(platform) == Pointing::Finger
+  let kinds = if pointer_kinds < 0 { if finger { 2 } else { 4 } } else { pointer_kinds }
+  let hovers_set = if hover_kinds < 0 { if finger { 1 } else { 2 } } else { hover_kinds }
+  let coarse = (kinds & 2) != 0
+  let fine = (kinds & 4) != 0
+  let hovers = (hovers_set & 2) != 0
+  let primary = match (kinds >> 8) & 7 {
+    4 => Fine
+    2 => Coarse
+    1 => NoPointer
+    _ => if fine { Fine } else if coarse { Coarse } else { NoPointer }
+  }
+  let primary_hovers = match (hovers_set >> 8) & 3 {
+    2 => true
+    1 => false
+    _ => hovers
+  }
+  Pointers::{ coarse, fine, hovers, primary, primary_hovers }
+}
+
+///|
+/// What pointing devices the machine has, as its host says them now (pointers_of).
+fn pointers_said() -> Pointers {
+  pointers_of(hostapi::pointer_kinds(), hostapi::hover_kinds(), if said_platform.v >= 0 { said_platform.v } else { platform() })
+}
+
+///|
+/// What pointing devices the machine has, as a browser tells its CSS `pointer`, `hover`, `any-pointer` and `any-hover`:
+/// for what is shown by them where a page shows it by them (a control kept visible where any pointer is coarse, as
+/// `@media (any-pointer: coarse)` keeps it). Its host's (@hostapi.pointer_kinds): Windows' touch digitizer and mouse,
+/// Linux's seat's devices, a browser's own; a coarse pointer is a touch digitizer as the system reports one, a remote
+/// desktop's virtual one included (as the browser counts it: not this package's judgement). The Apple hosts and
+/// Android's say nothing: a Mac's fine pointer that hovers, a phone's or a tablet's finger that does not (a mouse or a
+/// trackpad on an iPad or an Android not told apart: a known limit). Read so: what reads it as it is built is built
+/// again as it changes, the host asked once as each frame begins and the frame's reads asking it nothing (a host
+/// setting's, as system_dark: host_said.pion).
+///
+/// Not the hand of the moment (pointing: a finger or a mouse, by the event it came with): pointing decides how things
+/// answer the person's hand (hovering, a menu asked for, a press's feel); pointers tells what the machine has, for what
+/// is shown as a browser would show it. Neither changes the other.
+pub fn pointers() -> Pointers {
+  pointers_host_said.now()
 }
 
 ///|

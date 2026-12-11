@@ -167,6 +167,8 @@ REQUIRED_SYMS=(
   _mb_host_run
   _mb_host_present
   _mb_host_shape
+  _mb_host_pointer_kinds
+  _mb_host_hover_kinds
   _mb_host_glass_light_angle
   _mb_host_layer_supported
   _mb_host_layer_render
