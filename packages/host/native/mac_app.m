@@ -8656,7 +8656,8 @@ __asm__(".linker_option \"-framework\", \"UserNotifications\"");
 
 static NSMutableArray<NSArray<NSString *> *> *notices;
 static NSString *notice_opened = @"";
-// what the system allows: -1 uninitialized, 0 not known (bare executable), 1 granted, 2 denied, 3 not asked, 5 pending;
+// what the system allows: -1 uninitialized, 0 not known, 1 granted, 2 denied, 3 not asked, 5 pending (a bare
+// executable, with no bundle to post as, is said as 6 by mb_host_notice_state);
 // the answer to an ask: -1 none, 0, 1
 static _Atomic int32_t notice_allowed = -1;
 static _Atomic int32_t notice_answered = -1;
@@ -8822,13 +8823,14 @@ void mb_host_notice_cancel(moonbit_string_t tag) {
   });
 }
 
-// 0: what the system allows (1 granted, 2 denied, 3 not asked, 5 pending initial refresh, 0 not known: always so for a
-// bare executable); 1: ask it (1 when asked: not asked before); 2: its answer to the ask, once (1, 0; -1 none yet);
+// 0: what the system allows (1 granted, 2 denied, 3 not asked, 5 pending initial refresh, 0 not known, 6 no way to
+// post: always so for a bare executable, with no bundle); 1: ask it (1 when asked: not asked before); 2: its answer to the ask, once (1, 0; -1 none yet);
 // 3: System Settings' Notifications opened (1); 4: the app's number shown on its icon (1: the Dock's tile, mb_host_set_badge).
 int32_t mb_host_notice_state(int32_t what) {
   if (what == 0) {
     int32_t a = notice_allowed;
-    return a < 0 ? (notice_system() ? 5 : 0) : a;
+    if (!notice_system()) return 6;
+    return a < 0 ? 5 : a;
   }
   if (what == 4) return 1;
   if (what == 2) {

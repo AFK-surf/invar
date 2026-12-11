@@ -400,9 +400,11 @@ void mb_host_notice_cancel(moonbit_string_t tag_s) {
 
 int32_t mb_host_notice_state(int32_t what) {
   switch (what) {
-    // what the system allows: 5 pending until the first async refresh completes, then 1 granted / 2 denied / 0 unknown
+    // what the system allows: 6 no way to post (no app id: a toast cannot be raised), else 5 pending until the first
+    // async refresh completes, then 1 granted / 2 denied / 0 unknown (the setting not read)
     case 0: {
-      if (!notice_worker || !notice_worker->started) return has_app_id() ? 5 : 0;
+      if (!has_app_id()) return 6;
+      if (!notice_worker || !notice_worker->started) return 5;
       return notice_worker->queue.setting();
     }
     // (nothing to ask on Windows: no answer)

@@ -339,11 +339,11 @@ static int notice_settings(void) {
   return 0;
 }
 
-// 0: what the desktop allows (1 where the program is an app, 0 not known); 1: ask it (nothing to ask here: 0); 2: its
+// 0: what the desktop allows (1 where the program is an app, 6 no way to post where it is none); 1: ask it (nothing to ask here: 0); 2: its
 // answer to an ask (none: -1); 3: its settings of notifications opened (1); 4: the number on the app's icon shown (not
 // drawn here: 0)
 int32_t mb_host_notice_state(int32_t what) {
-  if (what == 0) return life_app ? 1 : 0;
+  if (what == 0) return life_app ? 1 : 6;
   if (what == 2) return -1;
   if (what == 3) return notice_settings();
   return 0;
