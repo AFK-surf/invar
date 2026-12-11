@@ -1,0 +1,155 @@
+import "signals"
+import "view"
+
+// What the app composes in a field (Field::compose): told where it is followed (Field::composing,
+// Field::composed_said), "" letting go of it as the host is told (@hostapi.ime_let_go), nothing told where nothing
+// changed.
+
+///|
+/// The words the last frame drew, a line each.
+fn fc_drawn(t : Tester) -> String {
+  let lines : Array[String] = []
+  for r in t.text_runs() {
+    lines.push(r.text)
+  }
+  lines.join("\n")
+}
+
+///|
+fn fc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_compose_test: " + msg)
+  }
+}
+
+test "field_compose: composing and what is composed follow compose, and a reader of them is told" {
+  let f = Field::new(text="abc")
+  fc_assert(!f.composing(), "not composing at first")
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(f.composing()) })
+  fc_assert(seen.length() == 1 && !seen[0], "the reader read it once: \{seen.length()}")
+  f.compose("ni")
+  fc_assert(f.composing(), "composing after compose(\"ni\")")
+  fc_assert(f.composed_said().contains("ni"), "what is composed shows ni: \{f.composed_said()}")
+  fc_assert(seen.length() == 2 && seen[1], "the reader told it composes: \{seen.length()}")
+  f.compose("")
+  fc_assert(!f.composing(), "not composing after compose(\"\")")
+  fc_assert(f.composed_said() == "abc", "what is composed back to its words: \{f.composed_said()}")
+  fc_assert(seen.length() == 3 && !seen[2], "the reader told it no longer composes: \{seen.length()}")
+  stop()
+}
+
+test "field_compose: compose(\"\") while composing tells the host to let go, once" {
+  let f = Field::new(text="abc")
+  let t = Tester::tree(fn(root : view::View) { field(root, f, max_lines=1, label="IME") |> ignore })
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("ni")
+  fc_assert(f.composing(), "the host composes ni")
+  let before = t.ime_let_go()
+  f.compose("")
+  t.frame(ms=16.0)
+  fc_assert(!f.composing(), "no longer composing")
+  fc_assert(t.ime_let_go() == before + 1, "host told to let go once: \{before} then \{t.ime_let_go()}")
+  t.dispose()
+}
+
+test "field_compose: a reader of what is composed is told on each change" {
+  let f = Field::new(text="abc")
+  fc_assert(f.composed_said() == "abc", "its words at first")
+  let seen : Array[String] = []
+  let stop = signals::effect(fn() { seen.push(f.composed_said()) })
+  f.compose("ni")
+  fc_assert(seen.length() == 2 && seen[1].contains("ni"), "told what is composed: \{seen.length()}")
+  f.compose("")
+  fc_assert(seen.length() == 3 && seen[2] == "abc", "told it let go: \{seen.length()}")
+  stop()
+}
+
+test "field_compose: where nothing changes, nothing is told" {
+  let f = Field::new(text="abc")
+  let t = Tester::tree(fn(root : view::View) { field(root, f, max_lines=1, label="IME") |> ignore })
+  f.focus()
+  t.frame(ms=16.0)
+  let composing_seen = signals::ref_new(0)
+  let composed_seen = signals::ref_new(0)
+  let stop1 = signals::effect(fn() {
+    f.composing() |> ignore
+    composing_seen.v = composing_seen.v + 1
+  })
+  let stop2 = signals::effect(fn() {
+    f.composed_said() |> ignore
+    composed_seen.v = composed_seen.v + 1
+  })
+  let rev = f.st.app_edit_rev
+  let let_go = t.ime_let_go()
+  // not composing: compose("") changes nothing
+  f.compose("")
+  t.frame(ms=16.0)
+  fc_assert(t.ime_let_go() == let_go, "host told to let go of nothing")
+  fc_assert(composing_seen.v == 1 && composed_seen.v == 1, "readers told of nothing: \{composing_seen.v} \{composed_seen.v}")
+  fc_assert(f.st.app_edit_rev == rev, "no edit marked")
+  // compose("ni") twice: the second changes nothing
+  f.compose("ni")
+  t.frame(ms=16.0)
+  fc_assert(composing_seen.v == 2 && composed_seen.v == 2, "readers told once: \{composing_seen.v} \{composed_seen.v}")
+  let rev2 = f.st.app_edit_rev
+  f.compose("ni")
+  t.frame(ms=16.0)
+  fc_assert(composing_seen.v == 2 && composed_seen.v == 2, "the same again told: \{composing_seen.v} \{composed_seen.v}")
+  fc_assert(f.st.app_edit_rev == rev2, "the same again marked an edit")
+  stop1()
+  stop2()
+  t.dispose()
+}
+
+test "field_compose: Escape in a layer lets go of what is composed first, then closes the layer" {
+  let f = Field::new()
+  let open = signals::signal(true)
+  let closed = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(
+        fn() -> Bool { open.get() },
+        fn(layer : view::View) {
+          layer.modal(.Is(true))
+          layer.on_key(fn(e) {
+            if e.code != key_escape {
+              return false
+            }
+            // (as an app's panel does: Escape lets go of what is composed, and only then closes)
+            if f.composing() {
+              f.compose("")
+            } else {
+              open.set(false)
+              closed.v = closed.v + 1
+            }
+            true
+          })
+          |> ignore
+          field(layer, f, max_lines=1, label="Search") |> ignore
+        },
+        at_once=true,
+      )
+    },
+    w=400.0,
+    h=300.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("ni")
+  t.frame(ms=16.0)
+  fc_assert(f.composing(), "composing ni: \{f.st.marked} focus=\{f.focused()}")
+  fc_assert(fc_drawn(t).contains("ni"), "ni shown: \{fc_drawn(t)}")
+  let let_go = t.ime_let_go()
+  t.key(key_escape)
+  t.frame(ms=16.0)
+  fc_assert(open.get() && closed.v == 0, "the first Escape closed the layer")
+  fc_assert(!f.composing(), "the first Escape left it composing")
+  fc_assert(!fc_drawn(t).contains("ni"), "ni still shown: \{fc_drawn(t)}")
+  fc_assert(t.ime_let_go() == let_go + 1, "host told to let go once: \{let_go} then \{t.ime_let_go()}")
+  t.key(key_escape)
+  t.frame(ms=16.0)
+  fc_assert(!open.get() && closed.v == 1, "the second Escape did not close the layer")
+  t.dispose()
+}
