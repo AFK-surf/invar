@@ -3904,6 +3904,9 @@ static int win_fence_poll(RenderWin *w);
 // what the fences saw since last asked (mb_render_flight_counts): frames presented, Presents refused, fences let go of
 // at their limit
 static int flight_presented, flight_refused, flight_released;
+// the same by window, and how long its fences took from marked to read (ms) since last asked (MBUI_FLIGHT_TRACE)
+static int flight_presented_w[MB_WINS], flight_refused_w[MB_WINS], fence_reads_w[MB_WINS];
+static double fence_read_min_w[MB_WINS], fence_read_max_w[MB_WINS];
 
 static void win_fence_free_win(RenderWin *w) {
   if (!w) return;
@@ -8323,7 +8326,15 @@ static int win_fence_poll(RenderWin *w) {
     ID3D11Texture2D *t = w->fence_stg[i];
     D3D11_MAPPED_SUBRESOURCE m;
     HRESULT hr = t ? MB_WIN_FENCE_MAP(ctx, t, &m) : S_OK;
-    if (hr == S_OK && t) ctx->Unmap(t, 0);
+    if (hr == S_OK && t) {
+      ctx->Unmap(t, 0);
+      // (how long it took from marked to read, for the trace)
+      int wi = (int)(w - render_wins);
+      double took = win_now_qpc_ms() - w->fence_at[i];
+      if (!fence_reads_w[wi] || took < fence_read_min_w[wi]) fence_read_min_w[wi] = took;
+      if (!fence_reads_w[wi] || took > fence_read_max_w[wi]) fence_read_max_w[wi] = took;
+      fence_reads_w[wi]++;
+    }
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
       double now = win_now_qpc_ms();
       if (!mb_win_flight_over_limit(w->fence_at[i], now, limit)) break;
@@ -8350,6 +8361,20 @@ extern "C" int mb_render_flight_full(int wid) {
   RenderWin *w = &render_wins[wid];
   if (!(flip_chain || dcomp) || !render_win_chain(w)) return 0;
   return win_fence_poll(w) >= mb_win_flight_cap(render_software);
+}
+
+// Window `wid`'s frames presented and Presents refused since last asked, its frames in flight now, and how many of its
+// fences were read and how long they took from marked to read (min, max ms; 0 none) (win_app.c's trace line).
+extern "C" void mb_render_flight_counts_win(int wid, int *presented, int *refused, int *in_flight, int *reads,
+                                            double *read_min, double *read_max) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  *in_flight = win_fence_poll(&render_wins[wid]);
+  *presented = flight_presented_w[wid];
+  *refused = flight_refused_w[wid];
+  *reads = fence_reads_w[wid];
+  *read_min = fence_reads_w[wid] ? fence_read_min_w[wid] : 0.0;
+  *read_max = fence_reads_w[wid] ? fence_read_max_w[wid] : 0.0;
+  flight_presented_w[wid] = flight_refused_w[wid] = fence_reads_w[wid] = 0;
 }
 
 // Frames presented, Presents refused, fences let go of at their limit since last asked, and the frames in flight now
@@ -8970,7 +8995,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       }
       if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         double drop_now = win_now_qpc_ms();
-        flight_refused++;
+        flight_refused++, flight_refused_w[rw - render_wins]++;
         // (what was drawn for the refused frame still in flight on the device: win_fence_poll)
         int retry_gpu_busy = win_fence_poll(rw) > 0;
         rw->last_presented = 0;
@@ -8983,7 +9008,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       rw->commit_owed = 0;
       win_present_retry_reset(rw);
       // (nothing drawn for it: the frame's own work was fenced as it was refused)
-      flight_presented++;
+      flight_presented++, flight_presented_w[rw - render_wins]++;
       int visible_ok = win_record_present_stats(hr);
       if (visible_ok) {
         rw->swap_needs_full = 0;
@@ -9215,7 +9240,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     rw->present_pending = canvas_ok ? 1 : 0;
     double wake_ms = win_present_record_drop(rw, drop_now, pre_gpu_busy);
     // (its drawing in flight all the same, its fence with it: submitted now, no Present to do it)
-    flight_refused++;
+    flight_refused++, flight_refused_w[rw - render_wins]++;
     ctx->Flush();
     if (canvas_ok) {
       rw->shown_ok = 1;
@@ -9249,7 +9274,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  if (SUCCEEDED(hr)) flight_presented++;
+  if (SUCCEEDED(hr)) flight_presented++, flight_presented_w[rw - render_wins]++;
   if (measure_pres && pres_freq.QuadPart > 0) {
     LARGE_INTEGER pres_t1;
     QueryPerformanceCounter(&pres_t1);
@@ -9518,7 +9543,7 @@ static int render_adaptive_step(int wid) {
     rw->swap_needs_full = 1;
     rw->present_pending = canvas_ok ? 1 : 0;
     double wake_ms = win_present_record_drop(rw, drop_now, ad_gpu_busy);
-    flight_refused++;
+    flight_refused++, flight_refused_w[rw - render_wins]++;
     ctx->Flush();
     pace_owed = 0;
     mb_host_wake_after(wake_ms);
@@ -9530,7 +9555,7 @@ static int render_adaptive_step(int wid) {
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  if (SUCCEEDED(hr)) flight_presented++;
+  if (SUCCEEDED(hr)) flight_presented++, flight_presented_w[rw - render_wins]++;
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;

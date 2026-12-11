@@ -568,6 +568,7 @@ static void frame_counted(void) {
 static int frame_waits_for_flight(void);
 // frames the app built, and frames held to what is in flight (not built), since the last MBUI_FLIGHT_TRACE line
 static int flight_built, flight_held;
+static int flight_built_w[MB_WINS], flight_held_w[MB_WINS];
 static void draw_frame(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
@@ -615,7 +616,7 @@ static void draw_frame(void) {
     frame_late = 0.0;
     ws->last_begin = -1.0;
     presenting = 0;
-    flight_built++;
+    flight_built++, flight_built_w[win_active]++;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     presenting = 1;
     // Defer any motion/redraw asked by the offscreen frame until visible again so frames_round() does not spin DwmFlush.
@@ -627,7 +628,7 @@ static void draw_frame(void) {
   // (as many of its frames in flight as it may have, win_flight.h: this one not built, the app's frame not run for a
   // frame that would not be drawn; asked again a beat on, what changed meanwhile drawn then)
   if (frame_waits_for_flight()) {
-    flight_held++;
+    flight_held++, flight_held_w[win_active]++;
     double at = mb_now_ms() + display_period();
     if (ws->paced_at < 0.0 || at < ws->paced_at) {
       ws->paced_at = at;
@@ -656,7 +657,7 @@ static void draw_frame(void) {
   building_for = begins;
   int orig_wid = win_active;
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
-  flight_built++;
+  flight_built++, flight_built_w[win_active]++;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
@@ -720,6 +721,16 @@ static void flight_trace_say(void) {
   mb_render_flight_counts(&presented, &refused, &released, &in_flight);
   fprintf(stderr, "win: flight built=%d held=%d presented=%d refused=%d released=%d in_flight=%d\n", flight_built,
           flight_held, presented, refused, released, in_flight);
+  // (and by window: which of them built, was held, presented, and how long its fences took to read)
+  for (int k = 0; k < MB_WINS; k++) {
+    if (!win_slot_live(&win_slots[k])) continue;
+    int p = 0, r = 0, n = 0, reads = 0;
+    double lo = 0.0, hi = 0.0;
+    mb_render_flight_counts_win(k, &p, &r, &n, &reads, &lo, &hi);
+    fprintf(stderr, "win: flight wid=%d built=%d held=%d presented=%d refused=%d in_flight=%d reads=%d read_ms=%.0f..%.0f\n", k,
+            flight_built_w[k], flight_held_w[k], p, r, n, reads, lo, hi);
+    flight_built_w[k] = flight_held_w[k] = 0;
+  }
   fflush(stderr);
   flight_built = flight_held = 0;
 }

@@ -157,6 +157,8 @@ void mb_render_pace(void);
 int mb_render_flight_full(int wid);
 // Frames presented, Presents refused, fences let go of at their limit since last asked; frames in flight now.
 void mb_render_flight_counts(int *presented, int *refused, int *released, int *in_flight);
+void mb_render_flight_counts_win(int wid, int *presented, int *refused, int *in_flight, int *reads, double *read_min,
+                                 double *read_max);
 // what closed windows drew with, kept till the device has done with it, let go of where it has (never waiting)
 void mb_render_reap(void);
 // whether any closed window's are kept still (the loop comes back a beat on to let them go)
