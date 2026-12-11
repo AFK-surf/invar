@@ -40,6 +40,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "hotkey_parse.h"
 #include "display_capture_math.h"
 #include "non_mod_keys.h"
+#include "late_event.h"  // an event of a window that has closed: dropped
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
 // own moon.pkg names, which need not be Network)
@@ -346,20 +347,49 @@ static MBWinSlot *slot_of_window(NSWindow *w) {
   int k = w ? win_of(w) : -1;
   return k >= 0 ? win_slots[@(k)] : nil;
 }
+// The windows of the run that have closed (win_closed), as long as AppKit keeps them: an event still coming from one
+// is of no window of the app's now, dropped (late_event.h), never the first window's.
+static NSHashTable<NSWindow *> *closed_wins;
 static int event_wid(void) {
   if (event_wid_override >= 0) return event_wid_override;
+  NSWindow *cur = NSApp.currentEvent.window;
+  if (cur && win_of(cur) < 0 && [closed_wins containsObject:cur]) return -1;
   if (win_slots.count < 2) return win_active;
-  int w = win_of(NSApp.currentEvent.window);
+  int w = win_of(cur);
   if (w < 0) w = win_of(NSApp.keyWindow);
   return w < 0 ? 0 : w;
 }
+// The window an event is handed to the app as: event_wid, or -1 where that window has closed (late_event.h).
+static int event_wid_open(void) {
+  int w = event_wid();
+  return mb_event_window(w, w >= 0 && win_slots[@(w)] != nil);
+}
+
+// The one way in for what a view hands the app (late_event.h): its window's number where the view is the one its
+// window's slot holds now, else -1, handed to no one: its window has closed, or another window has opened under its
+// number since (win_open takes the least number free), so the number alone never says which window a view is of. Every
+// method of MBView that reaches the app asks it first (MB_VIEW_IN), the rest of its way through MB_WITH_SELF_WID (no
+// static check holds a new one to it: review does).
+static int view_wid(MBView *v) {
+  if (!v) return -1;
+  if (!win_slots) return v.wid;  // (no window of the run made yet: the first's)
+  MBWinSlot *s = win_slots[@(v.wid)];
+  return mb_event_window(v.wid, s != nil && s.view == v);
+}
+// (a method of MBView: nothing past here for a view whose window has closed, its value given back)
+#define MB_VIEW_IN(...)                       \
+  do {                                        \
+    if (view_wid(self) < 0) return __VA_ARGS__; \
+  } while (0)
 
 // The app's own callbacks (mb_host_run's): input handed to it as the window it came to, put in place for it.
 static mb_callbacks app_cb;
 #define IN_EVENT_WINDOW(call)          \
   do {                                 \
+    int wid_ = event_wid_open();       \
+    if (wid_ < 0) break;               \
     int back_ = win_active;            \
-    win_use(event_wid());              \
+    win_use(wid_);                     \
     call;                              \
     win_use(back_);                    \
   } while (0)
@@ -404,6 +434,12 @@ static void mac_send_key(int32_t code, int32_t mods) {
 
 // A focus notice names its window explicitly; the current NSEvent may belong to a different one.
 static void window_modifiers(int wid, BOOL active) {
+  // (a window that has closed: nothing told the app of it, what it held gone with it; keys held with no window's slot
+  // let go of, as on any window's leaving)
+  if (mb_event_window(wid, win_slots[@(wid)] != nil) < 0) {
+    if (!active) mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+    return;
+  }
   NSEventModifierFlags m = active ? [NSEvent modifierFlags] : 0;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -832,6 +868,7 @@ static void apply_link_rate(MBView *v) {
   return [self draggingUpdated:info];
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+  MB_VIEW_IN(NSDragOperationNone);
   // (words: nothing said till they are let go, no files held over the window)
   if (!drag_has_files(info)) return drag_has_words(info) ? NSDragOperationCopy : NSDragOperationNone;
   NSPoint p = [self convertPoint:info.draggingLocation fromView:nil];
@@ -839,10 +876,12 @@ static void apply_link_rate(MBView *v) {
   return NSDragOperationCopy;
 }
 - (void)draggingExited:(id<NSDraggingInfo>)info {
+  MB_VIEW_IN();
   (void)info;
   drop_post([NSString stringWithFormat:@"{\"type\":\"left\",\"wid\":%d}", self.wid]);
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+  MB_VIEW_IN(NO);
   NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
                                                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
   NSPoint p = [self convertPoint:info.draggingLocation fromView:nil];
@@ -1009,6 +1048,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 }
 
 - (void)requestFrame {
+  MB_VIEW_IN();  // (a view whose window has closed: no frame of it)
   self.wantFrame = YES;
   if (settle) {
     paced_hz = 0;
@@ -1090,6 +1130,7 @@ static double record_t0 = -1;
 // of sight (win_open) has its first frame presented in the frame's Core Animation transaction, not after it as the GPU
 // gets to it, and is shown once that is committed: the first the window server composes of it is the app's page.
 - (void)drawFrame {
+  MB_VIEW_IN();
   int back = win_active;
   BOOL first = self.held;
   CAMetalLayer *l = (CAMetalLayer *)self.layer;
@@ -1172,6 +1213,7 @@ static double record_t0 = -1;
 // settled or recorded run (their frames are their clock's), nor in the app's own frame (a size it set), nor before the
 // window is shown: a frame asked for, as before.
 - (void)drawWithWindow {
+  MB_VIEW_IN();
   if (settle || record_dir || in_app_frame || !self.window.visible) {
     [self requestFrame];
     return;
@@ -1261,6 +1303,11 @@ static void pump(void) {
 // each one's frame waited for a drawable the two held till the screen's next refresh (CAMetalLayer nextDrawable), and
 // the resize with it.
 - (void)tick:(id<MBDisplayLink>)l {
+  // (a view whose window has closed: its link stopped, nothing drawn)
+  if (view_wid(self) < 0) {
+    [l invalidate];
+    return;
+  }
   if (l != self.link) {
     [l invalidate];
     return;
@@ -1434,11 +1481,12 @@ static void mouse_button(int kind, NSPoint p, NSEvent *e, int button) {
   mb_cb.pointer(kind, p.x, p.y, button);
   event_time = -1;
 }
-#define MB_WITH_SELF_WID(body)            \
+#define MB_WITH_SELF_WID(...)             \
   do {                                    \
+    if (view_wid(self) < 0) break;        \
     int _prev_ov = event_wid_override;    \
     event_wid_override = self.wid;        \
-    body;                                 \
+    __VA_ARGS__;                          \
     event_wid_override = _prev_ov;        \
   } while (0)
 
@@ -1485,6 +1533,11 @@ static void mac_canvas_enter(MBView *v) {
 // non-canvas window chrome, or exited the window). Guards against duplicate leaves and active drags.
 static void mac_canvas_leave(MBView *v, int wid, BOOL force) {
   if (!v || !v.canvasHovered) return;
+  // (its window closed: the pointer's leaving told no one, never the first window nor one opened under its number)
+  if (view_wid(v) < 0) {
+    v.canvasHovered = NO;
+    return;
+  }
   if (!force && NSEvent.pressedMouseButtons != 0) return;
   int back = win_active;
   int prev_ov = event_wid_override;
@@ -1502,7 +1555,7 @@ static void mac_canvas_leave(MBView *v, int wid, BOOL force) {
 // After a canvas drag releases its last mouse button, check whether the release landed outside
 // the canvas (over an embedded native view, titlebar chrome, or outside the window) and sync leave.
 static void mac_canvas_sync_after_up(MBView *v, NSEvent *e) {
-  if (!v || !v.window || NSEvent.pressedMouseButtons != 0) return;
+  if (view_wid(v) < 0 || !v.window || NSEvent.pressedMouseButtons != 0) return;
   NSPoint q = NSZeroPoint;
   BOOL on_canvas_or_page = NO;
   if (!mac_point_on_canvas(v, e.locationInWindow, &q, &on_canvas_or_page, NULL, NULL)) {
@@ -1538,6 +1591,7 @@ void mb_app_sync_canvas_hover(int wid) {
 }
 
 - (void)mouseDown:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     clear_stale_sleep_if_active(self.window);
     mac_canvas_enter(self);
@@ -1557,12 +1611,14 @@ void mb_app_sync_canvas_hover(int wid) {
   });
 }
 - (void)mouseDragged:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     lock_moved(e);
     mouse(1, [self pt:e], e);
   });
 }
 - (void)mouseMoved:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     // AppKit routes NSEventTypeMouseMoved to firstResponder regardless of hitTest:. When MBView is
     // still firstResponder while the pointer moves over an embedded native view or titlebar chrome,
@@ -1577,12 +1633,14 @@ void mb_app_sync_canvas_hover(int wid) {
   });
 }
 - (void)rightMouseDragged:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     lock_moved(e);
     mouse(1, [self pt:e], e);
   });
 }
 - (void)otherMouseDragged:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     lock_moved(e);
     mouse(1, [self pt:e], e);
@@ -1590,6 +1648,7 @@ void mb_app_sync_canvas_hover(int wid) {
 }
 // the middle button (the system's 2): the host's 3, down and up (the back and forward buttons, 3 and 4, as they go up)
 - (void)otherMouseDown:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     if (e.buttonNumber == 2) {
       mac_canvas_enter(self);
@@ -1598,6 +1657,7 @@ void mb_app_sync_canvas_hover(int wid) {
   });
 }
 - (void)mouseUp:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     if (down_secondary) {
       down_secondary = 0;
@@ -1609,6 +1669,7 @@ void mb_app_sync_canvas_hover(int wid) {
   });
 }
 - (void)rightMouseDown:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     clear_stale_sleep_if_active(self.window);
     mac_canvas_enter(self);
@@ -1616,6 +1677,7 @@ void mb_app_sync_canvas_hover(int wid) {
   });
 }
 - (void)rightMouseUp:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     mouse_button(2, [self pt:e], e, 2);
     mac_canvas_sync_after_up(self, e);
@@ -1624,6 +1686,11 @@ void mb_app_sync_canvas_hover(int wid) {
 // the pointer gone out of the window (nothing hovered), and its shape where it comes in
 - (void)mouseExited:(NSEvent *)e {
   (void)e;
+  // (its window closed: no longer over it, told no one; view_wid in mac_canvas_leave)
+  if (view_wid(self) < 0) {
+    self.canvasHovered = NO;
+    return;
+  }
   mac_canvas_leave(self, self.wid, NO);
 }
 static NSCursor *cursor_of(int kind) {
@@ -1660,6 +1727,7 @@ static NSCursor *cursor_of(int kind) {
   [cursor_of(win_slots[@(self.wid)].cursorKind) set];
 }
 - (void)otherMouseUp:(NSEvent *)e {
+  MB_VIEW_IN();
   if (e.buttonNumber == 2) {
     MB_WITH_SELF_WID({
       mouse_button(2, [self pt:e], e, 3);
@@ -1669,10 +1737,11 @@ static NSCursor *cursor_of(int kind) {
     if (!go_back()) [super otherMouseUp:e];
   }
   // the forward button: the app's key (key_forward), read as its forward
-  else if (e.buttonNumber == 4) mb_cb.key(40, 0);
+  else if (e.buttonNumber == 4) MB_WITH_SELF_WID(mb_cb.key(40, 0));
   else [super otherMouseUp:e];
 }
 - (void)scrollWheel:(NSEvent *)e {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     clear_stale_sleep_if_active(self.window);
     NSPoint p = [self pt:e];
@@ -1688,24 +1757,28 @@ static NSCursor *cursor_of(int kind) {
 // a trackpad's pinch: a wheel with ⌃ held and marked a pinch (ui's wheel_mod_pinch), as a browser gives one: a
 // picture zooms by it (its magnification as a hundredth of a wheel's point each way), no list scrolls
 - (void)magnifyWithEvent:(NSEvent *)e {
+  MB_VIEW_IN();
   NSPoint p = [self pt:e];
-  mb_cb.wheel(p.x, p.y, 0, -e.magnification * 100.0, 1 | ((2 | 16) << 4));
+  MB_WITH_SELF_WID(mb_cb.wheel(p.x, p.y, 0, -e.magnification * 100.0, 1 | ((2 | 16) << 4)));
 }
 
 // ---- keys ----
 
 // Modifier changes are input of their own: the app can change a control before another key is pressed.
 - (void)flagsChanged:(NSEvent *)e {
+  MB_VIEW_IN();
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-  mb_cb.key(0, mods);
+  // (this view's window's, as its keys are: one that has closed, dropped, late_event.h)
+  MB_WITH_SELF_WID(mb_cb.key(0, mods));
 }
 
 // A key with ⌘ is the view's first, as it was before the app had a menu bar (the app's shortcuts, a field's editing
 // keys, a key catcher's): only those the menu bar keeps for the system go on to it (⌘Q, ⌘W, ⌘H, ⌥⌘H, ⌘M, ⌃⌘F).
 // The menu first offers ⌘W to the app (mac_menu_keys.h); with no menu bar they come back here as keys (keyDown).
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
+  MB_VIEW_IN(NO);
   if (e.type != NSEventTypeKeyDown || !(e.modifierFlags & NSEventModifierFlagCommand) || self.window.firstResponder != self)
     return [super performKeyEquivalent:e];
   [self frameBeforeKey];
@@ -1768,17 +1841,28 @@ static void mac_tap_key(int32_t code, int32_t mods) {
   mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
 }
 
-- (void)cut:(id)sender { mb_cb.key(14, 8); }
-- (void)copy:(id)sender { mb_cb.key(13, 8); }
+- (void)cut:(id)sender {
+  MB_VIEW_IN();
+  mb_cb.key(14, 8);
+}
+- (void)copy:(id)sender {
+  MB_VIEW_IN();
+  mb_cb.key(13, 8);
+}
 - (void)paste:(id)sender {
+  MB_VIEW_IN();
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
     mac_tap_key(1000 + 'v', 8);
     return;
   }
   paste_now(8);
 }
-- (void)selectAll:(id)sender { mb_cb.key(12, 8); }
+- (void)selectAll:(id)sender {
+  MB_VIEW_IN();
+  mb_cb.key(12, 8);
+}
 - (void)undo:(id)sender {
+  MB_VIEW_IN();
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
     mac_tap_key(1000 + 'z', 8);
     return;
@@ -1786,6 +1870,7 @@ static void mac_tap_key(int32_t code, int32_t mods) {
   mb_cb.key(1000 + 'z', 8);
 }
 - (void)redo:(id)sender {
+  MB_VIEW_IN();
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
     mac_tap_key(1000 + 'z', 9);
     return;
@@ -1839,6 +1924,15 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 }
 
 - (void)keyDown:(NSEvent *)e {
+  // (a view whose window has closed: the key counted held as the key is, in no window's slot (a window opened since
+  // under its number not touched), its own key up letting it go; handed to no window, late_event.h)
+  if (view_wid(self) < 0) {
+    if (!mb_mac_keycode_is_modifier(e.keyCode)) {
+      mb_non_mod_keys_down(&mac_orphan_non_mod_keys, (uint32_t)e.keyCode);
+      (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
+    }
+    return;
+  }
   [self frameBeforeKey];
   MB_WITH_SELF_WID({
     BOOL prevActive = cur_key_down_active;
@@ -1862,6 +1956,11 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
 
 - (void)keyUp:(NSEvent *)e {
+  // (a window that has closed: the key let go of as held, handed to no window)
+  if (view_wid(self) < 0) {
+    mb_non_mod_keys_up(&mac_orphan_non_mod_keys, (uint32_t)e.keyCode);
+    return;
+  }
   mac_handle_key_up_event(e, self.window);
 }
 
@@ -1978,6 +2077,7 @@ static int shift_down(void) {
 // (ui's key_code_word_back…); "…AndModifySelection" is the same with Shift. One the field does nothing with (a scroll,
 // transpose:) is no key.
 - (void)doCommandBySelector:(SEL)sel {
+  MB_VIEW_IN();
   static NSDictionary<NSString *, NSNumber *> *codes;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
@@ -2030,6 +2130,7 @@ static int shift_down(void) {
       stringByAppendingString:[m substringFromIndex:at]];
 }
 - (void)insertText:(id)string replacementRange:(NSRange)r {
+  MB_VIEW_IN();
   (void)r;
   MB_WITH_SELF_WID({
     NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
@@ -2045,6 +2146,7 @@ static int shift_down(void) {
   });
 }
 - (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)r {
+  MB_VIEW_IN();
   (void)r;
   MB_WITH_SELF_WID({
     NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
@@ -2070,6 +2172,7 @@ static int shift_down(void) {
   });
 }
 - (void)unmarkText {
+  MB_VIEW_IN();
   MB_WITH_SELF_WID({
     self.imeHandled = YES;
     if (self.markedLen > 0 && self.markedText.length > 0) {
@@ -2359,7 +2462,9 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
     if (code) mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
     win_use(back);
   }
-  if (!deliveredAny && e.keyCode == 49) {
+  // (a Space let go of in a window that has closed: its slot gone with what it held, never the key window's in its
+  // place)
+  if (!deliveredAny && e.keyCode == 49 && !(e.window && win_of(e.window) < 0)) {
     NSWindow *w = e.window ?: fallbackWin ?: NSApp.keyWindow;
     MBWinSlot *slot = nil;
     if (w && [w.firstResponder isKindOfClass:MBView.class]) {
@@ -3512,6 +3617,8 @@ static void win_closed(int wid) {
     [slot.win setFrameAutosaveName:@""];
   }
   mb_render_set_clear(wid, 0);
+  if (!closed_wins) closed_wins = [NSHashTable weakObjectsHashTable];
+  if (slot.win) [closed_wins addObject:slot.win];
   [win_slots removeObjectForKey:@(wid)];
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
   wake_recount();
@@ -3897,7 +4004,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 3: {
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
       if (slot && slot.embedded) {
-        dispatch_async(dispatch_get_main_queue(), ^{ mb_embed_detach(wid); });
+        // (the surface asked of, never one attached under its number meanwhile: the container may have detached it
+        // first and the number gone to another)
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (win_slots[@(wid)] == slot) mb_embed_detach(wid);
+        });
         return 0;
       }
       // (closed after the frame the app asked it in: never in the middle of drawing it)

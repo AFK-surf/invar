@@ -31,6 +31,7 @@
 #include "win_chain_wait.h"
 #include "win_flight.h"
 #include "pointer_kinds.h"
+#include "late_event.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -939,6 +940,27 @@ int main(void) {
       double ages[4] = {5.0, 9.0, 3.0, 7.0};
       CHECK(mb_win_grave_slot(full, ages, 4) == 2);
     }
+  }
+
+  // An event of a window beside the first that has closed (late_event.h): dropped (-1), never handed to the app as the
+  // first window, which is what the hosts did before (macOS win_use, Linux win_in leaving the first in place); the
+  // first's own, an open window's, and none at all as they were.
+  {
+    CHECK(mb_event_window(3, 0) == -1);  // closed: dropped (was the first's: 0)
+    CHECK(mb_event_window(3, 1) == 3);
+    CHECK(mb_event_window(0, 0) == 0 && mb_event_window(0, 1) == 0);  // the first is always the first
+    CHECK(mb_event_window(-1, 0) == -1 && mb_event_window(-1, 1) == -1);
+    // A window's key (Linux): its number and its slot's opening; a key of one opening never names the next in its slot.
+    unsigned next = 1;
+    unsigned g1 = mb_win_gen_next(&next), g2 = mb_win_gen_next(&next);
+    CHECK(g1 == 1 && g2 == 2);
+    int k1 = mb_win_key(3, g1), k2 = mb_win_key(3, g2);
+    CHECK(k1 != k2 && mb_win_key_wid(k1) == 3 && mb_win_key_wid(k2) == 3);
+    CHECK(mb_win_key_gen(k1) == g1 && mb_win_key_gen(k2) == g2);
+    CHECK(mb_win_key(0, 0) == 0);  // the first's key: 0, as its handlers given NULL have it
+    CHECK(mb_win_key_wid(mb_win_key(15, MB_WIN_KEY_GEN_MASK)) == 15 && mb_win_key(15, MB_WIN_KEY_GEN_MASK) > 0);
+    unsigned wrap = MB_WIN_KEY_GEN_MASK;
+    CHECK(mb_win_gen_next(&wrap) == MB_WIN_KEY_GEN_MASK && mb_win_gen_next(&wrap) == 1);  // never 0, the first's
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".

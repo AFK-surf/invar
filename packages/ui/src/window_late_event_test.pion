@@ -37,7 +37,41 @@ test "window late event: a run of one window takes the host's input as the first
     }) |> ignore
   })
   debug_assert(!windows_ever_beside.v, "no window beside the first ever")
+  // (the host would say another window, one there is not: never asked, so the key is the first's all the same)
+  let back = t.fake.window_at
+  t.fake.window_at = 9
+  let asks = t.fake.window_current_asks
   in_host_window(fn() { on_key(key_escape, 0) })
+  t.fake.window_at = back
   debug_assert(keys.v == 1, "taken, got \{keys.v}")
+  debug_assert(t.fake.window_current_asks == asks, "the host not asked which window, asked \{t.fake.window_current_asks - asks} times")
+  t.dispose()
+}
+
+// A window beside the first opened and closed in the same round (the context let go of as it opened:
+// window_open_register closes it at once): the host asked which window from then on, what it still hands for that
+// window dropped, never the first's.
+test "window late event: a window opened and closed at once still has the host asked" {
+  let first_keys = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.on_key(fn(_k : view::Key) -> Bool {
+      first_keys.v += 1
+      true
+    }) |> ignore
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  debug_assert(!windows_ever_beside.v, "no window beside the first yet")
+  t.fake.window_opening = Some(fn() { ui_ctx_epoch.v = ui_ctx_epoch.v + 1 })
+  let got = window_open_here("panel")
+  t.fake.window_opening = None
+  debug_assert(got == 0, "closed as it opened, got \{got}")
+  let panel = t.fake.window_ids
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  let asks = t.fake.window_current_asks
+  in_host_window(fn() { on_key(key_escape, 0) })
+  t.fake.window_at = back
+  debug_assert(t.fake.window_current_asks > asks, "the host asked which window")
+  debug_assert(first_keys.v == 0, "its key not the first's, got \{first_keys.v}")
   t.dispose()
 }

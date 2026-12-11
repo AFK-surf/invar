@@ -128,6 +128,9 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
     return wid
   }
   if ui_ctx_epoch.v != open_epoch {
+    // (a window beside the first was opened all the same, closed at once: what the host may still hand for it is asked
+    // of the host from here on, as after any window beside the first)
+    windows_ever_beside.v = true
     hostapi::window_close_id(wid)
     return 0
   }

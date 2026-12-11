@@ -109,6 +109,10 @@ pub struct FakeHost {
   priv mut windows_in_process : Bool
   priv mut window_ids : Int
   priv mut window_at : Int
+  // how many times the window in place was asked of it (window_current): what a run of one window never asks
+  priv mut window_current_asks : Int
+  // run as a window opens, its number given it, before window_open_id answers (a test's: the context let go of then)
+  priv mut window_opening : Option[() -> Unit]
   priv window_sizes : collections::OrderedMap[Int, (Double, Double)]
   priv window_insets : collections::OrderedMap[Int, Bool]
   priv window_zooms : collections::OrderedMap[Int, Bool]

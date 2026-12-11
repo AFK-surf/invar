@@ -3058,6 +3058,10 @@ fn FakeHost::window_open_id(self : FakeHost, what : String) -> Int {
   guard self.windows_in_process else { return 0 }
   self.window_ids = self.window_ids + 1
   let wid = self.window_ids
+  match self.window_opening {
+    Some(f) => f()
+    None => ()
+  }
   let parsed = match codec::parse_json(what) { Ok(v) => v, Err(_) => codec::Json::null() }
   let said : collections::OrderedMap[String, codec::Json] = match parsed {
     .Object(m) => m
@@ -3129,6 +3133,7 @@ fn FakeHost::window_close_id(self : FakeHost, wid : Int) -> Unit {
 ///|
 /// The window of the run drawn or handed input now (Tester::in_window).
 fn FakeHost::window_current(self : FakeHost) -> Int {
+  self.window_current_asks += 1
   self.window_at
 }
 
