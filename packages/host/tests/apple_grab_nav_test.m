@@ -891,6 +891,11 @@ static void test_ios_nav_overflow(void) {
       mbo_step_morph(&m, now);
       CGFloat w = mbo_glass_length(&m);
       CHECK(w >= m.barFrame.size.width - 0.001 && w <= menu.size.width + 0.001);
+      // (the chosen slot's pill stays on its slot in the tab row's picture, which pulls in about the glass's middle)
+      CGRect rest = mbo_resting_pill(&m, m.anchorSelectedSlot), pill = mbo_morph_pill(&m);
+      CGFloat onPicture = mbo_glass_bounds(&m).size.width / 2 +
+                          (rest.origin.x - m.barFrame.size.width / 2 - mbo_glass_mid_off(&m)) * mbo_major_scale(&m);
+      CHECK(fabs(pill.origin.x - mbo_glass_shift(&m).x - onPicture) < 0.001);
     }
     CGRect glass = mbo_glass_bounds(&m);
     CGPoint mid = mbo_glass_center(&m);
