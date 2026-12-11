@@ -1399,14 +1399,50 @@ test "field_atomic_spans 43: Field::replace_with_spans preserves committed setCo
   t.key(key_of_char('z'), mods=mod_ctrl)
   debug_assert(fld.text() == "xyz @A" && fld.spans() == [AtomicSpan::new(4, 6, 1)], "Undo restored xyz @A with id 1")
 
-  // 4. Zero-length insertion at exact mark_at with explicit caret: "@A xyz", ca=3, cb=6
+  // 4. Explicit caret boundary table across all 5 relative positions + trailing "!":
+  // (a) mark_at < cur_from: "xyz @A", ca=0, cb=3 -> replace [1,3) with "@B", caret=3 -> "xyz @B", caret=6 -> "xyz @B!"
+  fld.set("xyz @A", caret=3, spans=[AtomicSpan::new(4, 6, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("xyz @A", 3, 3, ca=0, cb=3)
+  fld.replace_with_spans(1, 3, "@B", spans=[AtomicSpan::new(0, 2, 2)], caret=3)
+  debug_assert(fld.text() == "xyz @B" && fld.selection() == (6, 6), "mark_at < cur_from caret shifted to 6")
+  t.type_text("!")
+  debug_assert(fld.text() == "xyz @B!", "mark_at < cur_from typing ! -> xyz @B!, got \{fld.text()}")
+
+  // (b) mark_at == cur_from < cur_to: "xyz@A", ca=0, cb=3 -> replace [0,2) with "@B", caret=2 -> "xyz@B", caret=5 -> "xyz@B!"
+  fld.set("xyz@A", caret=3, spans=[AtomicSpan::new(3, 5, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("xyz@A", 3, 3, ca=0, cb=3)
+  fld.replace_with_spans(0, 2, "@B", spans=[AtomicSpan::new(0, 2, 2)], caret=2)
+  debug_assert(fld.text() == "xyz@B" && fld.selection() == (5, 5), "mark_at == cur_from < cur_to caret shifted to 5")
+  t.type_text("!")
+  debug_assert(fld.text() == "xyz@B!", "mark_at == cur_from < cur_to typing ! -> xyz@B!, got \{fld.text()}")
+
+  // (c) mark_at == cur_from == cur_to: "@A xyz", ca=3, cb=6 -> insert "@B" at [3,3), caret=5 -> "@A xyz@B", caret=8 -> "@A xyz@B!"
   fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
   t.frame(ms=16.0)
   t.ime_state("@A xyz", 6, 6, ca=3, cb=6)
   fld.replace_with_spans(3, 3, "@B", spans=[AtomicSpan::new(0, 2, 2)], caret=5)
-  debug_assert(fld.text() == "@A xyz@B", "zero-length insert at mark_at produced @A xyz@B, got \{fld.text()}")
-  debug_assert(fld.selection() == (8, 8), "explicit caret shifted past restored xyz to 8, got (\{fld.selection().0}, \{fld.selection().1})")
+  debug_assert(fld.text() == "@A xyz@B" && fld.selection() == (8, 8), "zero-length insert at mark_at caret shifted to 8")
   t.type_text("!")
-  debug_assert(fld.text() == "@A xyz@B!", "typing ! after explicit caret appended to end, got \{fld.text()}")
+  debug_assert(fld.text() == "@A xyz@B!", "zero-length insert typing ! -> @A xyz@B!, got \{fld.text()}")
+
+  // (d) cur_from < cur_to == mark_at: "@A xyz", ca=2, cb=6 -> replace [0,2) with "@B", caret=2 -> "@B xyz", caret=2 -> "@B! xyz"
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("@A xyz", 6, 6, ca=2, cb=6)
+  fld.replace_with_spans(0, 2, "@B", spans=[AtomicSpan::new(0, 2, 2)], caret=2)
+  debug_assert(fld.text() == "@B xyz" && fld.selection() == (2, 2), "cur_from < cur_to == mark_at caret stayed at 2")
+  t.type_text("!")
+  debug_assert(fld.text() == "@B! xyz", "cur_from < cur_to == mark_at typing ! -> @B! xyz, got \{fld.text()}")
+
+  // (e) cur_to < mark_at: "@A xyz.", ca=3, cb=6 -> replace [0,2) with "@B", caret=4 (after '.') -> "@B xyz.", caret=7 -> "@B xyz.!"
+  fld.set("@A xyz.", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("@A xyz.", 6, 6, ca=3, cb=6)
+  fld.replace_with_spans(0, 2, "@B", spans=[AtomicSpan::new(0, 2, 2)], caret=4)
+  debug_assert(fld.text() == "@B xyz." && fld.selection() == (7, 7), "cur_to < mark_at caret past mark_at shifted to 7")
+  t.type_text("!")
+  debug_assert(fld.text() == "@B xyz.!", "cur_to < mark_at typing ! -> @B xyz.!, got \{fld.text()}")
   t.dispose()
 }
