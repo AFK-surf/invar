@@ -3044,6 +3044,49 @@ int main(void) {
     CHECK(fence_drain(rw) == 1);
   }
 
+  // 18c3. Dual-scale wide blur (40x40 neutral adaptive glass, blur=2, tint_a=0.404, refract=40 -> wide sigma=14 pt):
+  //       a strip 12 pt right of the glass (past single-scale 3*2+2=8 pt, within wide reach 3*14+8=50 pt) changes its
+  //       sampled backdrop -> settling begun; one moved 60 pt past -> none.
+  {
+    mb_render_adaptive_reset();
+    static float sc[3 * MB_INST];
+    fill_p0_rect(sc + 0 * MB_INST, 0.0, 0.0, 200.0, 120.0, 0.0, 0.9, 0.9, 0.9, 1.0, 0.0);
+    fill_p0_rect(sc + 1 * MB_INST, 72.0, 20.0, 12.0, 40.0, 0.0, 0.05, 0.05, 0.05, 1.0, 0.0);
+    fill_p0_rect(sc + 2 * MB_INST, 20.0, 20.0, 40.0, 40.0, 6.0, 1.0, 1.0, 1.0, 0.404, -532.0);
+    sc[2 * MB_INST + 4] = 16.0;
+    sc[2 * MB_INST + 6] = 1.0;
+    sc[2 * MB_INST + 7] = 2.0;
+    sc[2 * MB_INST + 14] = -1.0;  // adaptive liquid glass
+    sc[2 * MB_INST + 15] = 1.0;
+    sc[2 * MB_INST + 21] = 40.0;  // capture margin covers the 12 pt strip
+    CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+    int sid = -1;
+    for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+      if (rw->ad_slots[i].active) { sid = i; break; }
+    CHECK(sid >= 0);
+    int dual_within = -1, dual_past = -1;
+    if (sid >= 0) {
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.95f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      dual_within = rw->ad_slots[sid].settle_left > 0.0;
+      // (moved 60 pt right of the glass, past wide reach 50 pt, changed again: none)
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 0] = 120.0;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.05f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      dual_past = rw->ad_slots[sid].settle_left > 0.0;
+    }
+    CHECK(dual_within == 1 && dual_past == 0);
+    printf("win_vbuf: dual-scale wide blur reach settles %d, past it %d\n", dual_within, dual_past);
+    CHECK(fence_drain(rw) == 1);
+  }
+
   // 18d. Real mb_render_adaptive_step(0) over a layered video stream:
   //      black frame settled -> white frame + seq++ -> adaptive step updates ad_tex bgL & settle_left > 0;
   //      stale atlas overwrite returns -1 from mb_render_adaptive_step(0).
