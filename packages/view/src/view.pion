@@ -8619,14 +8619,22 @@ pub fn View::on_menu(self : View, f : (Menu) -> Unit) -> View {
 /// The pointer's secondary button pressed at (x, y) in the window at `at`: the menu of the topmost node drawn there that
 /// takes a press, where it asks for one (View::on_menu), else of the first that holds it and does, out from it (a row's,
 /// pressed on its name or a button in it), as one event of that moment; true then. None asks where none out to one
-/// hosting the old view (its own), the edge of a modal layer or the root does, or nothing is there.
+/// hosting the old view (its own), the edge of a modal layer or the root does, or nothing is there. The node its menu is
+/// handed to is what a person acted on where this is their input (Tree::from_person: a secondary press, a long press):
+/// what a layer its menu opens gives the focus back to (Tree::acted_on_now); asked by code, nothing.
 pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double) -> Bool {
+  let took = signals::ref_new(-1)
   self.asked_at(x, y, at, fn(n) { n.input.on_menu is Some(_) }, fn(n, lx, ly, t) {
     match n.input.on_menu {
-      Some(f) => f(Menu::{ x: lx, y: ly, wx: x, wy: y, at: t })
+      Some(f) => {
+        if took.v >= 0 {
+          self.acted(NodeId::{ at: took.v, gen: self.nodes[took.v].gen }) |> ignore
+        }
+        f(Menu::{ x: lx, y: ly, wx: x, wy: y, at: t })
+      }
       Option::None => ()
     }
-  })
+  }, took=took)
 }
 
 ///|
@@ -8694,13 +8702,19 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
 
 ///|
 /// Hand a secondary press on this view to what is now at its place, once the event that closed it is committed. It
-/// goes no further while this view still takes presses; another modal layer remains in the way as usual.
+/// goes no further while this view still takes presses; another modal layer remains in the way as usual. What a person
+/// acted on is then the node it is handed to, not this one (Tree::menu_at).
 pub fn View::menu_behind(self : View, m : Menu) -> Unit {
   let tree = self.tree
   let id = self.id()
   tree.after_event(fn() {
     if !tree.alive_id(id) || tree.pressless_own_at(id.at) {
-      tree.menu_at(m.wx, m.wy, m.at) |> ignore
+      // (a person's press handed on is still theirs, run after their input's own dispatch is done: Tree::acted_handed)
+      if tree.acted_handed(id) {
+        tree.from_person(fn() { tree.menu_at(m.wx, m.wy, m.at) |> ignore })
+      } else {
+        tree.menu_at(m.wx, m.wy, m.at) |> ignore
+      }
     }
   })
 }
@@ -15092,9 +15106,14 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         if o.later {
           self.clock_came_at = next_at
         }
+        // (its batch counted as an event's is (Tree::event_said): what a person did at it (a finger's long press come due,
+        // Tree::from_person) kept till what it mounts as the batch ends is made)
+        self.events_open += 1
         signals::start_batch()
         signals::untracked(fn() { (o.f)() })
         signals::end_batch()
+        self.events_open -= 1
+        self.acted_done()
         // (a change at its moment (View::at_moment's): what the page's lists have in sight owed as of then)
         self.sight_owe(next_at)
       }
