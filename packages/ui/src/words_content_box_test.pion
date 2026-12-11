@@ -1,0 +1,453 @@
+// A node's own words are set in its content box (Tree::words_frame: its box less its padding and border), as a box of
+// words in it would be: wrapped, cut, centred across and drawn from there; View::words_middle stands them in the middle
+// of its height; a row lining them up by their first line puts them where they are drawn; words taller or wider than
+// that box are a fault (Tree::words_beside_faults).
+
+import "collections"
+import "signals"
+import "view"
+
+///|
+/// The glyphs a tree `make` builds draws, where (x, y, w, h), at `font` the size of words the host says.
+fn content_box_glyphs(make : (view::View) -> Unit, font? : Double, over? : Bool) -> Array[(Double, Double, Double, Double)] {
+  let over = over.unwrap_or(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.padding((10.0, 10.0, 10.0, 10.0)).gap(8.0)
+    make(root)
+  }, words_beside_held=!over)
+  match font {
+    Some(f) => {
+      t.set_font_scale(f)
+      t.frame()
+    }
+    None => ()
+  }
+  let glyphs = t.glyphs_shown()
+  debug_assert(over || t.words_beside_faults().length() == 0, "no words fault: " + t.words_beside_faults().join("; "))
+  t.dispose()
+  glyphs
+}
+
+///|
+fn same_glyphs(what : String, a : Array[(Double, Double, Double, Double)], b : Array[(Double, Double, Double, Double)]) -> Unit {
+  debug_assert(a.length() > 0 && a.length() == b.length(), what + ": as many glyphs, \{a.length()} vs \{b.length()}")
+  for i in 0..<a.length() {
+    let (p, q) = (a[i], b[i])
+    debug_assert(p == q, what + ": glyph \{i} where it is in a box of its own: \{p.0},\{p.1},\{p.2},\{p.3} vs \{q.0},\{q.1},\{q.2},\{q.3}")
+  }
+}
+
+///|
+/// A node `w` wide (none: as wide as what holds it) with `pad` and its words `words` set by `look`, on itself (`own`)
+/// or in a box of them in it.
+fn padded_words(root : view::View, own : Bool, words : String, pad : (Double, Double, Double, Double), w? : Double, h? : Double, centered? : Bool, middle? : Bool, wrap? : Bool, kept? : Bool) -> Unit {
+  let centered = centered.unwrap_or(false)
+  let middle = middle.unwrap_or(false)
+  let look = view::WordsLook::{ ..view::words_plain, wrap: wrap.unwrap_or(true) }
+  root.box(fn(b) {
+    b.padding(pad).shrink(0.0)
+    match w {
+      Some(v) => b.width(v) |> ignore
+      None => ()
+    }
+    match h {
+      Some(v) => b.height(v) |> ignore
+      None => ()
+    }
+    if own {
+      b.words(words, look=look).words_centered(centered).words_middle(middle)
+    } else {
+      if middle {
+        b.lies_along(view::Lies::Middle)
+      }
+      // (kept: as tall as its words, not shrunk to the box)
+      b.box(fn(c) { c.shrink(if kept.unwrap_or(false) { 0.0 } else { 1.0 }).words(words, look=look).words_centered(centered) |> ignore })
+    }
+    |> ignore
+  })
+  |> ignore
+}
+
+test "content box: a node's own words are drawn in it, as a box of them in it" {
+  let pad = (12.0, 6.0, 4.0, 2.0)
+  for own_case in [
+    ("plain", fn(r : view::View, own : Bool) { padded_words(r, own, "Hello words", pad) }),
+    ("centred across", fn(r : view::View, own : Bool) { padded_words(r, own, "Hello", pad, w=160.0, centered=true) }),
+    ("wrapped in its content width", fn(r : view::View, own : Bool) { padded_words(r, own, "words that wrap in a narrow box", pad, w=90.0) }),
+    ("cut in its content width", fn(r : view::View, own : Bool) { padded_words(r, own, "one line that is cut short", pad, w=90.0, wrap=false) }),
+  ] {
+    let (what, make) = own_case
+    same_glyphs(what, content_box_glyphs(fn(r) { make(r, true) }), content_box_glyphs(fn(r) { make(r, false) }))
+  }
+}
+
+test "content box: words_middle stands its words in the middle of its content box's height" {
+  let pad = (8.0, 4.0, 8.0, 10.0)
+  let own = fn(r : view::View) { padded_words(r, true, "Middle", pad, w=120.0, h=44.0, middle=true) }
+  let boxed = fn(r : view::View) { padded_words(r, false, "Middle", pad, w=120.0, h=44.0, middle=true) }
+  same_glyphs("in the middle", content_box_glyphs(own), content_box_glyphs(boxed))
+  // (at a larger size of words the host says: the middle of their lines as they are drawn then)
+  same_glyphs("in the middle at 1.5", content_box_glyphs(own, font=1.5), content_box_glyphs(boxed, font=1.5))
+  // (taller than its content box, a fault: as a box of them in the middle, as far past it above as below)
+  let tall = "words on lines taller than the box"
+  same_glyphs(
+    "taller than its box",
+    content_box_glyphs(fn(r) { padded_words(r, true, tall, pad, w=60.0, h=24.0, middle=true) }, over=true),
+    content_box_glyphs(fn(r) { padded_words(r, false, tall, pad, w=60.0, h=24.0, middle=true, kept=true) }, over=true),
+  )
+  same_glyphs(
+    "taller than its box at 1.5",
+    content_box_glyphs(fn(r) { padded_words(r, true, tall, pad, w=60.0, h=24.0, middle=true) }, font=1.5, over=true),
+    content_box_glyphs(fn(r) { padded_words(r, false, tall, pad, w=60.0, h=24.0, middle=true, kept=true) }, font=1.5, over=true),
+  )
+}
+
+///|
+/// The top of the first glyph of each node of the same words in a row lined up by their first line, made by `make`.
+fn baseline_tops(make : (view::View) -> Unit) -> Array[Double] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row) {
+      row.row(true).lines_up_baseline(true).gap(6.0)
+      make(row)
+    })
+    |> ignore
+  })
+  let tops : Array[Double] = []
+  for g in t.glyphs_shown() {
+    tops.push(g.1)
+  }
+  debug_assert(t.words_beside_faults().length() == 0, "no words fault")
+  t.dispose()
+  tops
+}
+
+test "content box: a row lined up by first lines puts a node's own words where they are drawn: padded, in the middle" {
+  let tops = baseline_tops(fn(row) {
+    row.box(fn(a) { a.words("x") |> ignore }) |> ignore
+    row.box(fn(b) { b.padding((4.0, 9.0, 4.0, 1.0)).words("x") |> ignore }) |> ignore
+    row.box(fn(c) { c.height(48.0).padding((0.0, 3.0, 0.0, 0.0)).words("x").words_middle(true) |> ignore }) |> ignore
+    row.box(fn(d) { d.min_height(40.0).words("x").words_middle(true) |> ignore }) |> ignore
+    // (its words taller than it, past it above as below)
+    row.box(fn(e) { e.height(8.0).words("x").words_middle(true) |> ignore }) |> ignore
+  })
+  debug_assert(tops.length() == 5, "five glyphs: \{tops.length()}")
+  for i in 1..<tops.length() {
+    debug_assert((tops[i] - tops[0]).abs() < 0.01, "glyph \{i} on the first's line: \{tops[i]} vs \{tops[0]}")
+  }
+}
+
+test "content box: a node's own words taller than it are a fault" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.height(10.0).padding((8.0, 5.0, 8.0, 5.0)).shrink(0.0).words("Squeezed") |> ignore }) |> ignore
+  }, words_beside_held=false)
+  let faults = t.words_beside_faults()
+  debug_assert(faults.length() == 1 && faults[0].contains("so they are drawn over its padding"), "one fault, its words over its padding: " + faults.join("; "))
+  t.dispose()
+}
+
+test "content box: words_middle set again in a row lined up by first lines lines them up again" {
+  let mid = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row) {
+      row.row(true).lines_up_baseline(true).gap(6.0)
+      row.box(fn(a) { a.words("x") |> ignore }) |> ignore
+      row.box(fn(c) { c.height(48.0).words("x").words_middle(mid) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  for on in [true, false, true] {
+    mid.set(on)
+    t.frame()
+    let g = t.glyphs_shown()
+    debug_assert(g.length() == 2 && (g[0].1 - g[1].1).abs() < 0.01, "on one line with words_middle \{on}")
+  }
+  t.dispose()
+}
+
+test "content box: its padding traded left for right in a box of a fixed width draws its words again where it leaves them" {
+  // (its box and its content box as wide as they were: only where its words stand moves, the next frame)
+  let pad = signals::signal((12.0, 0.0, 0.0, 0.0))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.width(120.0).shrink(0.0).padding(fn() { pad.get() }).words("Hi") |> ignore }) |> ignore
+  })
+  let (bx, _, _, _) = t.rect_of("Hi").unwrap_or((-1.0e9, 0.0, 0.0, 0.0))
+  let first = t.glyphs_shown()
+  debug_assert(first.length() == 2 && (first[0].0 - (bx + 12.0)).abs() < 1.0, "drawn from its left padding: \{first[0].0} vs \{bx + 12.0}")
+  pad.set((0.0, 0.0, 12.0, 0.0))
+  t.frame()
+  let then = t.glyphs_shown()
+  debug_assert(then.length() == 2 && (then[0].0 - first[0].0 + 12.0).abs() < 0.01, "drawn 12 further left: \{then[0].0} vs \{first[0].0}")
+  // (and found where it is drawn)
+  let runs = collections::arr_filter(t.text_runs(), fn(r) { r.text == "Hi" })
+  debug_assert(runs.length() == 1 && (runs[0].x0 - then[0].0).abs() < 1.0, "its run where it is drawn")
+  t.dispose()
+}
+
+test "content box: words cut short in a content box narrower than their ellipsis draw nothing past it, at every size of words" {
+  for font in [1.0, 1.2, 1.5] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(18.0).shrink(0.0).padding((8.0, 2.0, 8.0, 2.0)).words("Overdue 12", look=view::WordsLook::{ ..view::words_plain, wrap: false })
+        |> ignore
+      })
+      |> ignore
+    }, words_beside_held=false)
+    t.set_font_scale(font)
+    t.frame()
+    let (bx, _, _, _) = t.rect_of("Overdue").unwrap_or((-1.0e9, 0.0, 0.0, 0.0))
+    let glyphs = t.glyphs_shown()
+    debug_assert(glyphs.length() > 0, "its ellipsis drawn at \{font}")
+    for g in glyphs {
+      debug_assert(g.0 >= bx + 8.0 - 0.01 && g.2 <= bx + 10.0 + 0.01, "at \{font} a glyph within its content box \{bx + 8.0}..\{bx + 10.0}: \{g.0}..\{g.2}")
+    }
+    let runs = t.text_runs()
+    debug_assert(runs.length() > 0, "its run reported at \{font}")
+    for r in runs {
+      debug_assert(r.x0 >= bx + 8.0 - 0.01 && r.x1 <= bx + 10.0 + 0.01, "at \{font} a run within its content box \{bx + 8.0}..\{bx + 10.0}: \{r.x0}..\{r.x1}")
+    }
+    t.dispose()
+  }
+}
+
+test "content box: shorter words and words cut in the middle are fitted to its content width" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.width(100.0).shrink(0.0).padding((30.0, 0.0, 30.0, 0.0)).words("Wednesday", look=view::WordsLook::{ ..view::words_plain, wrap: false }).shorter(["Wed"]) |> ignore }) |> ignore
+    root.box(fn(b) { b.width(100.0).shrink(0.0).padding((30.0, 0.0, 30.0, 0.0)).words("abcdefghijklmnopqrstuvwxyz", look=view::WordsLook::{ ..view::words_plain, wrap: false }).cut_middle(true) |> ignore })
+    |> ignore
+  })
+  let runs = t.text_runs()
+  debug_assert(collections::arr_filter(runs, fn(r) { r.text == "Wed" }).length() == 1, "the shorter words that fit 40: " + collections::arr_map(runs, fn(r) { r.text }).join("|"))
+  let cut = collections::arr_filter(runs, fn(r) { r.text.contains("…") })
+  debug_assert(cut.length() == 1 && cut[0].x1 - cut[0].x0 <= 40.5 && !cut[0].text.ends_with("…"), "cut in the middle to 40: " + collections::arr_map(runs, fn(r) { r.text }).join("|"))
+  t.dispose()
+}
+
+test "content box: words past it are a fault only on a side that has padding" {
+  let faults = fn(make : (view::View) -> Unit) -> Int {
+    let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { make(b) }) |> ignore }, words_beside_held=false)
+    let n = t.words_beside_faults().length()
+    t.dispose()
+    n
+  }
+  let tall = fn(pad : (Double, Double, Double, Double), mid : Bool) {
+    fn(b : view::View) { b.height(10.0).shrink(0.0).padding(pad).words("Squeezed").words_middle(mid) |> ignore }
+  }
+  // (from its top down: past its foot alone)
+  debug_assert(faults(tall((0.0, 6.0, 0.0, 0.0), false)) == 0, "padding only above, words past its foot: no fault here")
+  debug_assert(faults(tall((0.0, 0.0, 0.0, 6.0), false)) == 1, "padding below, words over it: a fault")
+  // (in its middle: past it above as below)
+  debug_assert(faults(tall((0.0, 6.0, 0.0, 0.0), true)) == 1, "in its middle, padding above: a fault")
+}
+
+test "content box: what the tester reads of words cut short is what is drawn" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(90.0).shrink(0.0).padding((12.0, 0.0, 4.0, 0.0)).words("one line that is cut short", look=view::WordsLook::{ ..view::words_plain, wrap: false })
+      |> ignore
+    })
+    |> ignore
+  })
+  let (bx, _, _, _) = t.rect_of("one line").unwrap_or((-1.0e9, 0.0, 0.0, 0.0))
+  let lines = t.lines_of("one line")
+  debug_assert(lines.length() == 1 && lines[0].ends_with("…") && lines[0].length() < "one line that is cut short…".length(), "its line as drawn: " + lines.join("|"))
+  let runs = collections::arr_filter(t.text_runs(), fn(r) { r.text.contains("one") })
+  debug_assert(runs.length() == 1 && runs[0].text == lines[0], "its run's words as drawn: " + collections::arr_map(runs, fn(r) { r.text }).join("|"))
+  debug_assert(runs[0].x0 >= bx + 12.0 - 0.5 && runs[0].x1 <= bx + 86.0 + 0.5, "its run within its content box: \{runs[0].x0}..\{runs[0].x1}")
+  t.dispose()
+}
+
+test "content box: a glyph wider than a wrapped content box drawn into right padding is a fault across font scales" {
+  // Positive A: outer 20pt, right padding 16pt (content width 4pt), tall enough, wrap=true, single "W" wider than 4pt
+  for font in [1.0, 1.2, 1.5] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(20.0).height(40.0).shrink(0.0).padding((0.0, 0.0, 16.0, 0.0)).words("W", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+        |> ignore
+      })
+      |> ignore
+    }, words_beside_held=false)
+    t.set_font_scale(font)
+    t.frame()
+    let faults = t.words_beside_faults()
+    debug_assert(faults.length() == 1 && faults[0].contains("so they are drawn over its padding"), "at \{font} right padding overflow must fault: " + faults.join("; "))
+    t.dispose()
+  }
+  // Negative: moving the 16pt padding to the left side leaves r=0 so overflowing past the right edge is not over padding
+  for font in [1.0, 1.2, 1.5] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(20.0).height(40.0).shrink(0.0).padding((16.0, 0.0, 0.0, 0.0)).words("W", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+        |> ignore
+      })
+      |> ignore
+    }, words_beside_held=false)
+    t.set_font_scale(font)
+    t.frame()
+    let faults = t.words_beside_faults()
+    debug_assert(faults.length() == 0, "at \{font} left padding only must not fault: " + faults.join("; "))
+    t.dispose()
+  }
+}
+
+test "content box: multi-line non-wrapping rich words drawn into right padding are a fault" {
+  // Positive B: rich, wrap=false, words_breaks(true), multi-line so single-line ellipsize/clip does not run; first line draws into right padding
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(80.0)
+      .height(60.0)
+      .shrink(0.0)
+      .padding((0.0, 0.0, 24.0, 0.0))
+      .words_runs([view::words_run("一个很长的文件名\nOK")], look=view::WordsLook::{ ..view::words_plain, wrap: false })
+      .words_breaks(true)
+      |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  let faults = t.words_beside_faults()
+  debug_assert(faults.length() == 1 && faults[0].contains("so they are drawn over its padding"), "rich multi-line right padding overflow must fault: " + faults.join("; "))
+  t.dispose()
+}
+
+test "content box: single-line tail-cut, cut_middle, and ellipsis_past do not fault horizontally" {
+  let t = Tester::tree(fn(root : view::View) {
+    // Plain tail-cut within content box
+    root.box(fn(b) {
+      b.width(90.0).height(40.0).shrink(0.0).padding((12.0, 0.0, 12.0, 0.0)).words("one long single line that is tail cut", look=view::WordsLook::{ ..view::words_plain, wrap: false })
+      |> ignore
+    })
+    |> ignore
+    // Plain cut_middle within content box
+    root.box(fn(b) {
+      b.width(100.0).height(40.0).shrink(0.0).padding((20.0, 0.0, 20.0, 0.0)).words("abcdefghijklmnopqrstuvwxyz", look=view::WordsLook::{ ..view::words_plain, wrap: false }).cut_middle(true)
+      |> ignore
+    })
+    |> ignore
+    // Explicit ellipsis_past(true) opts in to drawing past content box
+    root.box(fn(b) {
+      b.width(18.0).height(40.0).shrink(0.0).padding((0.0, 0.0, 14.0, 0.0)).words("Overdue 12", look=view::WordsLook::{ ..view::words_plain, wrap: false }).ellipsis_past(true)
+      |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  let faults = t.words_beside_faults()
+  debug_assert(faults.length() == 0, "tail-cut, cut_middle, and ellipsis_past must not fault: " + faults.join("; "))
+  t.dispose()
+}
+
+test "content box: ancestor skeleton bones suppresses words_beside_faults until cleared" {
+  let bone = signals::signal(0xAABBCCFFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p) {
+      p.bones(fn() { bone.get() }).bone_whole(true) |> ignore
+      p.box(fn(b) {
+        b.width(20.0).height(40.0).shrink(0.0).padding((0.0, 0.0, 16.0, 0.0)).words("W", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  let masked = t.words_beside_faults()
+  debug_assert(masked.length() == 0, "skeleton-masked child must not fault: " + masked.join("; "))
+  bone.set(0L)
+  t.frame()
+  let unmasked = t.words_beside_faults()
+  debug_assert(unmasked.length() == 1 && unmasked[0].contains("so they are drawn over its padding"), "clearing skeleton must surface the fault: " + unmasked.join("; "))
+  t.dispose()
+}
+
+test "content box: clipped narrow text_runs also clamp top and bottom to the node height" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(18.0)
+      .height(8.0)
+      .shrink(0.0)
+      .padding((8.0, 0.0, 8.0, 0.0))
+      .words("Overdue 12", look=view::WordsLook::{ ..view::words_plain, wrap: false })
+      .words_middle(true)
+      |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  t.set_font_scale(1.5)
+  t.frame()
+  let (bx, by, _, _) = t.rect_of("Overdue").unwrap_or((-1.0e9, -1.0e9, 0.0, 0.0))
+  let runs = t.text_runs()
+  debug_assert(runs.length() > 0, "clipped narrow run reported at 1.5")
+  for r in runs {
+    debug_assert(r.x0 >= bx + 8.0 - 0.01 && r.x1 <= bx + 10.0 + 0.01, "run x within content box \{bx + 8.0}..\{bx + 10.0}: \{r.x0}..\{r.x1}")
+    debug_assert(r.top >= by - 0.01 && r.bottom <= by + 8.0 + 0.01, "run y within node height \{by}..\{by + 8.0}: \{r.top}..\{r.bottom}")
+  }
+  t.dispose()
+}
+
+test "content box: words_padded tracking covers both orders, padding toggle, and slot reuse" {
+  let pad_on = signals::signal(true)
+  let mode = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    // words set before padding
+    root.box(fn(b) {
+      b.width(20.0)
+      .height(40.0)
+      .shrink(0.0)
+      .words("W", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+      .padding(fn() { if pad_on.get() { (0.0, 0.0, 16.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } })
+      |> ignore
+    })
+    |> ignore
+    // padding set before words
+    root.box(fn(b) {
+      b.width(20.0)
+      .height(40.0)
+      .shrink(0.0)
+      .padding(fn() { if pad_on.get() { (0.0, 0.0, 16.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } })
+      .words("W", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+      |> ignore
+    })
+    |> ignore
+    // Dynamic slot reuse: mode 0 = padded overflow, mode 1 = plain unpadded, mode 2 = padded overflow again
+    root.show(fn() { mode.get() == 0 }, fn(host) {
+      host.box(fn(b) {
+        b.width(20.0).height(40.0).shrink(0.0).padding((0.0, 0.0, 16.0, 0.0)).words("M", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.show(fn() { mode.get() == 1 }, fn(host) {
+      host.box(fn(b) {
+        b.width(20.0).height(40.0).shrink(0.0).words("M", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.show(fn() { mode.get() == 2 }, fn(host) {
+      host.box(fn(b) {
+        b.width(20.0).height(40.0).shrink(0.0).padding((0.0, 0.0, 16.0, 0.0)).words("M", look=view::WordsLook::{ ..view::words_plain, wrap: true })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+
+  // All 3 fault initially
+  let f0 = t.words_beside_faults()
+  debug_assert(f0.length() == 3, "initial 3 faults expected, got \{f0.length()}: " + f0.join("; "))
+
+  // Turn off padding on first two and swap third to plain unpadded -> 0 faults (lazily pruned)
+  pad_on.set(false)
+  mode.set(1)
+  t.frame()
+  let f1 = t.words_beside_faults()
+  debug_assert(f1.length() == 0, "cleared padding and recycled plain slot must not fault: " + f1.join("; "))
+
+  // Turn padding back on for first two and mount padded node in recycled slot -> all 3 fault again
+  pad_on.set(true)
+  mode.set(2)
+  t.frame()
+  let f2 = t.words_beside_faults()
+  debug_assert(f2.length() == 3, "re-enabled padding and recycled padded slot must all fault, got \{f2.length()}: " + f2.join("; "))
+  t.dispose()
+}

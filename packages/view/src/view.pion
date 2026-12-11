@@ -4076,6 +4076,7 @@ enum Prop {
   TakesUnseen
   Rects
   WordsOptical
+  WordsMiddle
   WordsTabular
   ContentLens
   CutMiddle
@@ -4215,6 +4216,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .TakesUnseen => "TakesUnseen"
       .Rects => "Rects"
       .WordsOptical => "WordsOptical"
+      .WordsMiddle => "WordsMiddle"
       .WordsTabular => "WordsTabular"
       .ContentLens => "ContentLens"
       .CutMiddle => "CutMiddle"
@@ -4283,6 +4285,7 @@ fn Prop::affects_sel(self : Prop) -> Bool {
     | .RunsSet
     | .WordsLook
     | .WordsCentered
+    | .WordsMiddle
     | .WordsBreaks
     | .WordsTabular
     | .WordsOptical
@@ -4430,6 +4433,7 @@ fn Prop::ord(self : Prop) -> Int {
     .JoinedMember => 125 // View::joined_member
     .LineBeforeInset => 126 // View::line_before_inset
     .MarginAuto => 127 // View::margin_auto
+    .WordsMiddle => 128 // View::words_middle (past the masks: Node::prop_has looks it up among its props)
   }
 }
 
@@ -4841,8 +4845,23 @@ pub fn View::height(self : View, into h : Live[Option[Double]], loc~ : String = 
 }
 
 fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Double) -> Unit {
-  self.tree.nodes[self.at].flex.style.set_padding_pt(l, t, r, b)
+  let n = self.tree.nodes[self.at]
+  let st = n.flex.style
+  let moved = st.padding_left_value() != l || st.padding_top_value() != t || st.padding_right_value() != r ||
+  st.padding_bottom_value() != b
+  st.set_padding_pt(l, t, r, b)
+  // (whether its words are set in less than its box, Look::words_framed: the one way a node of the tree is padded)
+  let inset = l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0
+  n.set_look_words_inset(inset)
+  if inset && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+    self.tree.words_padded_track(self.at)
+  }
   self.tree.soft_min_applied(self.at)
+  // (its own words drawn where its padding now leaves them, though its box and its content's width stay as they were:
+  // the left and right padding traded in a box of a fixed width)
+  if moved && n.placed && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+    self.tree.look_marked_at(self.at)
+  }
 }
 
 ///|
@@ -5847,6 +5866,72 @@ pub fn View::words_centered(self : View, into on : Live[Bool], loc~ : String = "
     self.words_told()
   })
   self
+}
+
+///|
+/// Whether its own words stand in the middle of its content box's height (true), else at its top (false, by default):
+/// by definition drawn pixel for pixel as a box of them in the middle of it would be (a column of them lying in the
+/// middle, flex's Middle), at any size of words the host says, so as far past it above as below where they take more
+/// than its height. Its words are set in its content box (its laid-out box less its padding and border) either way.
+/// How they are drawn only: measured and wrapped as ever, a change of it drawn again, nothing laid out again (as
+/// View::words_centered across), but in a row lining it up by its first line, where that line is told moved with them
+/// (flex::first_line_moved).
+pub fn View::words_middle(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .WordsMiddle, on, .Paint, fn(on) {
+    let n = self.tree.nodes[self.at]
+    let was = n.look.words_middle()
+    n.set_look_words_middle(on)
+    if on && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+      self.tree.words_padded_track(self.at)
+    }
+    self.words_told()
+    // (where it tells its first line is moves with it, flex::first_line_moved: what lines it up by it laid out again)
+    if was != on && self.tree.lined_up_by_first_line(self.at) {
+      self.tree.layout_marked_at(self.at)
+    }
+  })
+  self
+}
+
+///|
+/// Whether node `at`, or what holds it, is lined up by its first line (Align::Baseline, Align::FirstLineCenter).
+fn Tree::lined_up_by_first_line(self : Tree, at : Int) -> Bool {
+  let by_first = fn(a : flex::Align) { a == .Baseline || a == .FirstLineCenter }
+  let mut q = at
+  while q >= 0 && q < self.nodes.length() {
+    let n = self.nodes[q]
+    let p = n.parent
+    if by_first(n.flex.style.align_self) || (p >= 0 && p < self.nodes.length() && by_first(self.nodes[p].flex.style.align_items)) {
+      return true
+    }
+    q = p
+  }
+  false
+}
+
+///|
+/// Whether node `id`'s own words are set anywhere but its whole box (Look::words_framed): where not, Tree::words_frame
+/// says (0, 0, 0, 0, false), and what reads them may take its whole box without asking it.
+pub fn Tree::words_framed(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && self.nodes[id.at].look.words_framed()
+}
+
+///|
+/// Where node `id`'s own words are set: its content box, its laid-out box less its padding and border (left, top, right,
+/// bottom taken in, against what holds it for percentages), and whether they stand in the middle of its height
+/// (View::words_middle). (0, 0, 0, 0, false) for one gone. Every reading of its words against its box goes through it:
+/// how they are drawn, picked, pointed at and checked.
+pub fn Tree::words_frame(self : Tree, id : NodeId) -> (Double, Double, Double, Double, Bool) {
+  guard self.alive_id(id) else { return (0.0, 0.0, 0.0, 0.0, false) }
+  let n = self.nodes[id.at]
+  // (no padding, no words_middle: its whole box, Look::words_framed)
+  if !n.look.words_framed() {
+    return (0.0, 0.0, 0.0, 0.0, false)
+  }
+  let p = n.parent
+  let cb_w = if p >= 0 && p < self.nodes.length() { self.nodes[p].flex.width } else { n.flex.width }
+  let (l, t, r, b) = n.flex.style.content_inset(cb_w)
+  (l, t, r, b, n.look.words_middle())
 }
 
 ///|
@@ -8603,6 +8688,26 @@ fn Tree::words_measure_of(self : Tree) -> Option[(Int, Double, flex::MeasureMode
         tree.measuring_origin_known = prev_origin_known
         aux.measuring_at = prev_measuring_at
         aux.measuring_ox_ready = prev_measuring_ready
+        // (drawn in the middle of its content box, View::words_middle: their first line told where it is drawn, in the
+        // content box it is given, or, given none, the one it is laid in, at least its least height's)
+        if look.words_middle() {
+          let room = match _hm {
+            .Exactly => _h
+            _ => {
+              let s = nd.flex.style
+              if s.min_height_kind() == flex::LEN_PT {
+                let (_, t, _, b, _) = tree.words_frame(NodeId::{ at: at, gen: nd.gen })
+                // (grown to its words where they take more)
+                dmax(s.min_height_value() - t - b, mh)
+              } else {
+                0.0
+              }
+            }
+          }
+          if room > 0.0 && room != mh {
+            flex::first_line_moved((room - mh) / 2.0)
+          }
+        }
         match wm {
           .Exactly => (w, mh)
           _ => (mw, mh)
@@ -8619,6 +8724,9 @@ fn View::apply_words(self : View, s : String) -> Unit {
   let at = self.at
   let nd = tree.nodes[at]
   nd.set_look_words(s)
+  if nd.look.words_framed() && s != "" {
+    tree.words_padded_track(at)
+  }
   if !nd.look.extra_part.runs.is_empty() {
     nd.set_look_runs(no_text_runs)
   }
@@ -8839,6 +8947,9 @@ pub fn View::words_runs(self : View, into runs : Live[Array[text::Run]], ink? : 
     }
     tree.nodes[at].set_look_words(words.to_string())
     tree.nodes[at].set_look_runs(rs)
+    if tree.nodes[at].look.words_framed() && !rs.is_empty() {
+      tree.words_padded_track(at)
+    }
     tree.capped_applied(at)
     // (in pieces: its shorter words hold of words alone, how it gives way without them, as now)
     if tree.nodes[at].motion.shorter.length() > 0 {
@@ -17270,7 +17381,13 @@ fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
 /// words.
 fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  let w = n.flex.width
+  // (the width its words are set in: its content box's, Tree::words_frame)
+  let w = if n.look.words_framed() {
+    let (l, _, r, _, _) = self.words_frame(NodeId::{ at: at, gen: n.gen })
+    n.flex.width - l - r
+  } else {
+    n.flex.width
+  }
   let fits = fn(s : String) { (self.by_host.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
   let mut shown : Option[String] = Option::None
   // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
@@ -22578,14 +22695,17 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
     // (lines: one that draws only words draws its lines across, not its box: as wide as the widest, at its start or
     // in its middle as its words stand)
     let (x0, x1) = if lines_cap && m.flex.has_measure() && words_alone(m) {
-      let (lw, lh) = m.flex.call_measure(m.flex.width, flex::MeasureMode::AtMost, m.flex.height, flex::MeasureMode::Exactly)
-      let lw = if lw < m.flex.width { lw } else { m.flex.width }
-      let at = if m.look.words_center() { (m.flex.width - lw) / 2.0 } else { 0.0 }
+      // (in its content box, where its words are set: Tree::words_frame)
+      let (il, _, ir, _, _) = self_cap_2.words_frame(NodeId::{ at: i, gen: m.gen })
+      let cw = dmax(m.flex.width - il - ir, 0.0)
+      let (lw, lh) = m.flex.call_measure(cw, flex::MeasureMode::AtMost, m.flex.height, flex::MeasureMode::Exactly)
+      let lw = if lw < cw { lw } else { cw }
+      let at = il + (if m.look.words_center() { (cw - lw) / 2.0 } else { 0.0 })
       // (the widest: how it is laid shows where it is on several lines, or on one shorter than its node by more than
       // a point)
       let line = m.look.words_look.line * (if m.draw_flag(node_words_as_said) { 1.0 } else { (self_cap_2.env.words_scale)() })
       if lw > widest_cap.v.0 {
-        widest_cap.v = (lw, ox + at, ox + at + lw, lw < m.flex.width - 1.0 || lh > line * 1.5, m.look.words_center())
+        widest_cap.v = (lw, ox + at, ox + at + lw, lw < cw - 1.0 || lh > line * 1.5, m.look.words_center())
       }
       (ox + at, ox + at + lw)
     } else {
@@ -22671,6 +22791,8 @@ let look_clips : Int = 2
 let look_words_center : Int = 4
 let look_words_breaks : Int = 8
 let look_words_optical : Int = 16
+let look_words_middle : Int = 32
+let look_words_inset : Int = 64
 
 ///|
 fn Look::owned(self : Look) -> Bool {
@@ -22713,6 +22835,35 @@ pub fn Look::words_breaks(self : Look) -> Bool {
 ///|
 pub fn Look::set_words_breaks(self : Look, value : Bool) -> Unit {
   self.set_bit(look_words_breaks, value)
+}
+
+///|
+/// Whether its own words are set anywhere but its whole box: it has a padding (View::padding, View::pad, View::sides,
+/// none of 0, kept as each says it, View::apply_padding) or stands its words in the middle (View::words_middle). A box
+/// with neither has its words where they always were, read by one test of a bit (Tree::words_frame, ui's view_made).
+pub fn Look::words_framed(self : Look) -> Bool {
+  (self.bits & (look_words_inset | look_words_middle)) != 0
+}
+
+///|
+fn Look::words_inset(self : Look) -> Bool {
+  (self.bits & look_words_inset) != 0
+}
+
+///|
+fn Look::set_words_inset(self : Look, value : Bool) -> Unit {
+  self.set_bit(look_words_inset, value)
+}
+
+///|
+/// Whether its own words stand in the middle of its content box's height (View::words_middle).
+pub fn Look::words_middle(self : Look) -> Bool {
+  (self.bits & look_words_middle) != 0
+}
+
+///|
+pub fn Look::set_words_middle(self : Look, value : Bool) -> Unit {
+  self.set_bit(look_words_middle, value)
 }
 
 ///|

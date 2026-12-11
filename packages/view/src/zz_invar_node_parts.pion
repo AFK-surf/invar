@@ -2636,6 +2636,26 @@ fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_look_words_inset(self : Node, v : Bool) -> Unit {
+  if self.look.words_inset() == v {
+    return
+  }
+  self.preserve_content()
+  self.look_mut().set_words_inset(v)
+}
+
+///|
+fn Node::set_look_words_middle(self : Node, v : Bool) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.set_words_middle(v)
+  } else if v != default_look.words_middle() {
+    self.preserve_content()
+    self.look_mut().set_words_middle(v)
+  }
+}
+
+///|
 fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()

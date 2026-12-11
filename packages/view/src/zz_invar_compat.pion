@@ -1969,6 +1969,9 @@ pub struct PaintNode {
   pub mut edge_color : Int64
   pub mut has_extra_draw : Bool
   pub mut has_words_drawn : Bool
+  /// Whether its own words are set anywhere but its whole box (Look::words_framed): where not, they are read against
+  /// its whole box without asking Tree::words_frame.
+  pub mut words_framed : Bool
 }
 
 fn PaintNode::new() -> PaintNode {
@@ -2003,6 +2006,7 @@ fn PaintNode::new() -> PaintNode {
     edge_color: 0L,
     has_extra_draw: false,
     has_words_drawn: false,
+    words_framed: false,
   }
 }
 
@@ -2040,6 +2044,8 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
     edge_color: c.edge.1,
     has_extra_draw: !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty(),
     has_words_drawn: c.words_drawn is Some(_),
+    // (asked of the tree where it has words: Tree::words_frame)
+    words_framed: true,
   }
 }
 
@@ -2078,6 +2084,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.edge_color = c.edge.1
       p.has_extra_draw = !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()
       p.has_words_drawn = c.words_drawn is Some(_)
+      p.words_framed = n.look.words_framed()
       false
     }
     Option::None => {
@@ -2097,6 +2104,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.edge_w = l.edge.0
       p.edge_color = l.edge.1
       p.has_words_drawn = l.words_drawn is Some(_)
+      p.words_framed = l.words_framed()
       let ext = l.extra_part
       if physical_equal(ext, default_look_extra) {
         if !p_plain {

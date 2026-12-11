@@ -347,6 +347,9 @@ struct ViewBlock {
   ring_count : Int
   cut_from : Int
   cut_to : Int
+  // (what it cuts to across, from its left: its words' box, its content box, Tree::words_frame)
+  cut_l : Double
+  cut_r : Double
   w : Double
   h : Double
   glyphs : UnplacedGlyphs
@@ -1018,6 +1021,24 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     laid_ahead_layout(tl.shaped.keys, tl)
     tl.w
   })
+}
+
+///|
+/// The lines a node's own plain words `shown` (looked `look`, at the host's size of words `scale`) are drawn as in the
+/// box of its words `tw` wide (Tree::words_frame): wrapped in it, or on one line cut to it ending in an ellipsis, as an
+/// old view's words on one line are. Ctx::view_made draws them so; Tester::lines_of and text_runs read them so.
+fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool]) -> TextLayout {
+  let size = view_sp(scale, look.size)
+  let line = view_line(scale, look)
+  let style = view_words_style_for(tabular, look)
+  let spacing = view_spacing(scale, look)
+  let words = view_words_set(shown, look, breaks)
+  let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
+  if !look.wrap && tl.w > tw + 0.5 {
+    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+  } else {
+    tl
+  }
 }
 
 ///|
@@ -3284,9 +3305,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // stretched (Android's list at an end, moved after it is drawn). What it holds each looked at where it is.)
       if p.has_runs && words_ahead_able() {
         let c = tree.paint_content_at(node_at)
+        let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
         for r in c.runs {
           if r.text != "" {
-            words_ahead(r.text, c.words_look, x, s, width=cw * s) |> ignore
+            words_ahead(r.text, c.words_look, x + tx * s, s, width=tw * s) |> ignore
           }
         }
       }
@@ -4844,6 +4866,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let pw_shown = pw_words_drawn.unwrap_or(pw_words)
   // (asked only of what has words)
   let words_scale = if pw_words != "" || pw_words_drawn is Some(_) { tree.words_scale_of(cid) } else { 1.0 }
+  // (its own words set in its content box, its laid-out box less its padding and border, in its middle where it says so:
+  // Tree::words_frame; a box with neither (PaintNode's words_framed, one bit), or saying no words of its own, its whole box)
+  let (tx, ty, tw, th, tmid) = if p.words_framed && (pw_words != "" || pw_words_drawn is Some(_)) { words_box_of(tree, cid, cw, ch) } else { (0.0, 0.0, cw, ch, false) }
   let start = self.ninst
   // (its shapes' pieces, counted from 0 as it is composed (Ctx::view_blit): its words' torn grounds' too, put as its
   // words are drawn (Ctx::paint_run_grounds), before its own shapes)
@@ -5094,31 +5119,31 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         // bar with it)
         if c.words != "" && !c.runs.is_empty() {
           let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular)
-          let lay = layout_rich(r, if r.wrap { cw } else { 1.0e9 })
-          let lay = if runs_over(r, lay, cw) {
-            layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, cw), 1.0e9)
+          let lay = layout_rich(r, if r.wrap { tw } else { 1.0e9 })
+          let lay = if runs_over(r, lay, tw) {
+            layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, tw), 1.0e9)
           } else if runs_past(r, lay) {
-            layout_rich(cut_rich(r, lay, cw), cw)
+            layout_rich(cut_rich(r, lay, tw), tw)
           } else {
             lay
           }
-          self.emit_bone_rich(lay, 0.0, 0.0, view_sp(words_scale, c.words_look.size), bones, 1.0)
+          self.emit_bone_rich(lay, tx, ty + words_mid(th, lay.h, tmid), view_sp(words_scale, c.words_look.size), bones, 1.0)
         } else if pw_shown != "" {
           // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
           let shown = pw_shown
           let k = pw_look
           let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k), view_spacing(words_scale, k))
           let words = view_words_set(shown, k, pw_breaks)
-          let tl = layout_words(words, size, k.weight, if k.wrap { cw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
-          let tl = if !k.wrap && tl.w > cw + 0.5 {
-            ellipsized(words, tl, cw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+          let tl = layout_words(words, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
+          let tl = if !k.wrap && tl.w > tw + 0.5 {
+            ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
           } else {
             tl
           }
           let bone_center = pw_center
-          self.emit_bone_text(tl, 0.0, 0.0, fn(l) {
+          self.emit_bone_text(tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) {
             if bone_center && l < tl.line_w.length() {
-              dmax((cw - tl.line_w[l]) / 2.0, 0.0)
+              dmax((tw - tl.line_w[l]) / 2.0, 0.0)
             } else {
               0.0
             }
@@ -5158,7 +5183,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(c) => {
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
           // ending in an ellipsis, as its plain words are)
-          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, cw, words_scale, kept=c.words_breaks, tabular=c.words_tabular)
+          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular)
+          let (rx, ry) = (tx, ty + words_mid(th, lay.h, tmid))
           // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
           let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
           let colors = r.run_colors(ink)
@@ -5169,7 +5195,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
           let k = clip_top()
           let from = self.ninst - start
-          let center_in = if c.words_center { cw } else { -1.0 }
+          let center_in = if c.words_center { tw } else { -1.0 }
           // (its grounds under its words (code's, a label's), the lines through or under them over them: as an old view's
           // paragraph's, Ctx::paint_rich's)
           // (what of it is marked, under all of it and under what is picked of it: View::runs_marks, each part its ground and
@@ -5203,7 +5229,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                 let rect = if m.round > 0.0 { mark_round_rect(lay, line_rect, mark_size, mark_cjk) } else { line_rect }
                 let dx = rich_shift_at(lay, line_rect.1 + line_rect.3 / 2.0, center_in)
                 if (m.ground & 0xFFL) != 0L {
-                  self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, m.ground, 0.0, 0L, 1.0)
+                  self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, 0.0, m.ground, 0.0, 0L, 1.0)
                   if m.round > 0.0 {
                     let r = dmin(m.round, dmin(rect.2, rect.3) / 2.0)
                     let first = if li == 0 && m.starts { r } else { 0.0 }
@@ -5212,7 +5238,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   }
                 }
                 if (m.line & 0xFFL) != 0L && m.line_w > 0.0 {
-                  self.emit_rect(rect.0 + dx, rect.1 + rect.3 - m.line_w, rect.2, m.line_w, 0.0, m.line, 0.0, 0L, 1.0)
+                  self.emit_rect(rx + rect.0 + dx, ry + rect.1 + rect.3 - m.line_w, rect.2, m.line_w, 0.0, m.line, 0.0, 0L, 1.0)
                 }
               }
             }
@@ -5223,28 +5249,28 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
             let sel_c = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { desk.sel_color }
             for rect in lay.rects(pa, pb) {
               // (each line where it is drawn: in its middle where it stands so)
-              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { cw } else { -1.0 })
-              self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, sel_c, 0.0, 0L, 1.0)
+              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { tw } else { -1.0 })
+              self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, 0.0, sel_c, 0.0, 0L, 1.0)
             }
           }
           // (Cmd-hover quick-pick highlight + underline: words_cmd_pick)
-          paint_cmd_hover(self, c, lay, center_in)
+          paint_cmd_hover(self, c, lay, center_in, ox=rx, oy=ry)
           // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
           let held = c.runs_pressed
-          self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
+          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
           // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
           let halo_at = self.halo_start(c.halo.0, c.halo.1)
           let saved_scale = self.scale
           let saved_zoom = words_zoom.v
           self.scale = glyph_scale
           words_zoom.v = glyph_zoom
-          self.emit_rich_glyphs(r, lay, 0.0, dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
+          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
           self.scale = saved_scale
           words_zoom.v = saved_zoom
           self.halo_fill(halo_at, c.halo.0)
-          self.paint_run_lines(r, lay, 0.0, dy, colors, 1.0, center_in=center_in)
+          self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in)
           // (past its box where it says so, View::ellipsis_past: as its plain words, below)
-          if over && lay.w > cw + 0.5 && !c.ellipsis_past {
+          if over && lay.w > tw + 0.5 && !c.ellipsis_past {
             cut_from = from
             cut_to = self.ninst - start
           }
@@ -5262,13 +5288,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       let style = view_words_style_for(pw_tabular, k)
       let spacing = view_spacing(words_scale, k)
       // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
-      let words = view_words_set(shown, k, pw_breaks)
-      let tl = layout_words(words, size, k.weight, if k.wrap { cw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
-      let tl = if !k.wrap && tl.w > cw + 0.5 {
-        ellipsized(words, tl, cw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
-      } else {
-        tl
-      }
+      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular)
       // (the halo they are drawn on, under them, not cut with them where they are cut short: View::words_halo,
       // halo.pion)
       let mut halo_blur = 0.0
@@ -5306,12 +5326,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         let n_was = glyph_n.v
         for o in words_edge_ways {
           glyph_n.v = n_was
-          self.emit_text(tl, o.0 * edge_out, o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=if pw_center { cw } else { -1.0 }, font?=emit_font)
+          self.emit_text(tl, tx + o.0 * edge_out, ty + words_mid(th, tl.h, tmid) + o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=if pw_center { tw } else { -1.0 }, font?=emit_font)
         }
         glyph_n.v = n_was
       }
       // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
-      self.emit_text(tl, 0.0, dy, ink, 1.0, unplaced=glyphs, center_in=if pw_center { cw } else { -1.0 }, font?=emit_font)
+      self.emit_text(tl, tx, ty + words_mid(th, tl.h, tmid) + dy, ink, 1.0, unplaced=glyphs, center_in=if pw_center { tw } else { -1.0 }, font?=emit_font)
       self.scale = saved_scale
       words_zoom.v = saved_zoom
       if halo_at >= 0 {
@@ -5319,7 +5339,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
       // (cut short to less than its ellipsis: no further than its box, as an old view's line is in the box that clips it;
       // or, said so, its ellipsis drawn past it as an old view's words cut short (`w=Cut`) are: View::ellipsis_past)
-      if !k.wrap && tl.w > cw + 0.5 && !pw_ellipsis_past {
+      if !k.wrap && tl.w > tw + 0.5 && !pw_ellipsis_past {
         cut_from = from
         cut_to = self.ninst - start
       }
@@ -5590,6 +5610,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     ring_count: ring_count,
     cut_from: cut_from,
     cut_to: cut_to,
+    cut_l: tx,
+    cut_r: tx + tw,
     w: cw,
     h: ch,
     glyphs: glyphs,
@@ -5758,19 +5780,21 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
     }
     let c = tree.paint_content_at(node_at)
     let words_scale = tree.words_scale_of(cid)
+    // (where its words are drawn: its content box, view_made's)
+    let (tx, ty, tw, th, tmid) = if tree.words_framed(cid) { words_box_of(tree, cid, c.w, c.h) } else { (0.0, 0.0, c.w, c.h, false) }
     if c.words != "" && !c.runs.is_empty() {
       let (r, lay, _over) = view_runs_laid(
         c.runs,
         c.words_look,
         c.runs_look,
-        c.w,
+        tw,
         words_scale,
         kept=c.words_breaks,
         tabular=c.words_tabular,
       )
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
       let colors = r.run_colors(ink)
-      let center_in = if c.words_center { c.w } else { -1.0 }
+      let center_in = if c.words_center { tw } else { -1.0 }
       words_zoom.v = raster_zoom
       let zoomed = rich_zoomed_keys(r, lay)
       words_zoom.v = zoom
@@ -5784,7 +5808,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
           continue
         }
         let l = lay.line_of[i]
-        let top = y + lay.line_y[l] * s
+        let top = y + (ty + words_mid(th, lay.h, tmid) + lay.line_y[l]) * s
         if top > cy1 || top + lay.line_h[l] * s < cy0 {
           continue
         }
@@ -5797,7 +5821,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
           Some(big) if big[i] >= 0 => (big[i], raster_zoom)
           _ => (key, 1.0)
         }
-        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + lay.xs[i] + lay.pre[i], raster_sc, z))
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + tx + dx + lay.xs[i] + lay.pre[i], raster_sc, z))
       }
     } else if c.words_drawn.unwrap_or(c.words) != "" {
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
@@ -5818,7 +5842,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         words,
         size,
         k.weight,
-        if k.wrap { c.w } else { 1.0e9 },
+        if k.wrap { tw } else { 1.0e9 },
         k.wrap,
         balance=k.balance,
         line=line,
@@ -5826,8 +5850,8 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         spacing=spacing,
         max_lines=k.max_lines,
       )
-      let tl = if !k.wrap && tl.w > c.w + 0.5 {
-        ellipsized(words, tl, c.w, fn(ws, keep_tabular) {
+      let tl = if !k.wrap && tl.w > tw + 0.5 {
+        ellipsized(words, tl, tw, fn(ws, keep_tabular) {
           layout_text(ws, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular)
         })
       } else {
@@ -5841,7 +5865,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         Some(big) => (big, raster_zoom)
         Option::None => (s_shaped.keys, 1.0)
       }
-      let center_in = if c.words_center { c.w } else { -1.0 }
+      let center_in = if c.words_center { tw } else { -1.0 }
       let n = s_shaped.starts.length()
       for i in 0..<n {
         if paint_ahead_buf.length() >= glyphs_ahead_most {
@@ -5852,7 +5876,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
           continue
         }
         let ln = tl.line_of[i]
-        let top = y + ln.to_double() * tl.line_h * s
+        let top = y + (ty + words_mid(th, tl.h, tmid) + ln.to_double() * tl.line_h) * s
         if top > cy1 || top + tl.line_h * s < cy0 {
           continue
         }
@@ -5861,7 +5885,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         } else {
           0.0
         }
-        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + tl.pen_x(i), raster_sc, z))
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + tx + dx + tl.pen_x(i), raster_sc, z))
       }
     }
     false
@@ -6155,9 +6179,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     } else {
       let k_cut = if has_cut {
         push_clip_raw(
-          dmax(x, clip_stack[k]),
+          dmax(x + made.cut_l, clip_stack[k]),
           dmax(y, clip_stack[k + 1]),
-          dmin(x + made.w, clip_stack[k + 2]),
+          dmin(x + made.cut_r, clip_stack[k + 2]),
           dmin(y + made.h, clip_stack[k + 3]),
           0.0,
           0.0,
@@ -12033,4 +12057,20 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
     }
     _ => ()
   }
+}
+
+///|
+/// Where node `id`'s own words are set in its laid-out box of `w` by `h` (Tree::words_frame): its content box's left,
+/// top, width and height, and whether they stand in the middle of its height (words_mid).
+fn words_box_of(tree : view::Tree, id : view::NodeId, w : Double, h : Double) -> (Double, Double, Double, Double, Bool) {
+  let (l, t, r, b, mid) = tree.words_frame(id)
+  (l, t, dmax(w - l - r, 0.0), dmax(h - t - b, 0.0), mid)
+}
+
+///|
+/// How far down words `text_h` tall stand in a content box `box_h` tall: in its middle where `on` (View::words_middle),
+/// as a box of them in the middle of it would, up past its top where they take more than its height; else at its top.
+fn words_mid(box_h : Double, text_h : Double, on : Bool) -> Double {
+  // (as a box of them in the middle of it: as far past it above as below where they take more than its height)
+  if on { (box_h - text_h) / 2.0 } else { 0.0 }
 }

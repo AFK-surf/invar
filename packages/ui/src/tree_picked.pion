@@ -281,7 +281,7 @@ fn picked_now_worked() -> Option[WordsPicked] {
 /// that node is as it is placed, in its own terms. None where its words hold no end of what is picked now (let go, or
 /// another picked).
 pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, Double, Double, Double)] {
-  fn(w, _h) {
+  fn(w, h) {
     guard picked.made == p.made && view_app.v is Some(tree) else { return None }
     // (a document picked whole: the foot of what of it is seen, in its middle)
     if picked.all is Some((scope_, _, _)) && scope_ == p.ends_in {
@@ -296,9 +296,12 @@ pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
     guard picked_in_order() is Some((_, end)) && base == end else { return None }
     let (rs, look, set) = v.runs_set_now()
     guard !rs.is_empty() else { return None }
-    let (_, lay, _) = view_runs_laid(rs, look, set, w, tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
+    // (set in its content box, in its middle where it says so: view_made's)
+    let (tx, ty, tw, th, tmid) = words_box_of(tree, v.id(), w, h)
+    let (_, lay, _) = view_runs_laid(rs, look, set, tw, tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
     let rects = selected_rects(base, lay)
     guard !rects.is_empty() else { return None }
+    let oy = ty + words_mid(th, lay.h, tmid)
     let down = spot_cmp(refresh_spot(picked.from), refresh_spot(picked.to)) <= 0
     let mut r = rects[0]
     for q in rects {
@@ -307,8 +310,8 @@ pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
         r = q
       }
     }
-    let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if v.words_centered_now() { w } else { -1.0 })
-    Some((r.0 + shift + (if down { r.2 } else { 0.0 }), r.1, 0.0, r.3))
+    let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if v.words_centered_now() { tw } else { -1.0 })
+    Some((tx + r.0 + shift + (if down { r.2 } else { 0.0 }), oy + r.1, 0.0, r.3))
   }
 }
 
@@ -350,14 +353,17 @@ pub fn picked_box_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
       if rs.is_empty() {
         continue
       }
-      let (_, lay, _) = view_runs_laid(rs, look, set, pw, tree.words_scale_of(nid), kept=pv.words_breaks_now(), tabular=pv.words_tabular_now())
+      // (set in its content box, in its middle where it says so: view_made's)
+      let (tx, ty, tw, th, tmid) = words_box_of(tree, nid, pw, ph)
+      let (_, lay, _) = view_runs_laid(rs, look, set, tw, tree.words_scale_of(nid), kept=pv.words_breaks_now(), tabular=pv.words_tabular_now())
+      let oy = ty + words_mid(th, lay.h, tmid)
       let rects = selected_rects(key, lay)
       let n_rects = rects.length()
       for j in 0..<n_rects {
         let r = rects[j]
-        let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if pv.words_centered_now() { pw } else { -1.0 })
-        let rx0 = px + (r.0 + shift) * pscale
-        let ry0 = py + r.1 * pscale
+        let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if pv.words_centered_now() { tw } else { -1.0 })
+        let rx0 = px + (tx + r.0 + shift) * pscale
+        let ry0 = py + (oy + r.1) * pscale
         let rx1 = rx0 + r.2 * pscale
         let ry1 = ry0 + r.3 * pscale
         if i == 0 && j == 0 {

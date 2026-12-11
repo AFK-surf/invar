@@ -135,6 +135,8 @@ struct PerfAux {
   target_scratch : TargetScratch
   mut target_scratch_busy : Bool
   mut target_last_from_near : Bool
+  // nodes that have both words/runs and words_framed (padding or words_middle), lazily pruned on audit
+  mut words_padded : Option[collections::OrderedMap[Int, Bool]]
   // cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
   mut cleared : Bool
 }
@@ -209,6 +211,7 @@ fn perf_aux_new() -> PerfAux {
     target_scratch: TargetScratch::new(),
     target_scratch_busy: false,
     target_last_from_near: false,
+    words_padded: Option::None,
     cleared: false,
   }
 }
@@ -283,6 +286,19 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.target_scratch.clear()
   self.target_scratch_busy = false
   self.target_last_from_near = false
+  self.words_padded = Option::None
+}
+
+///|
+fn Tree::words_padded_track(self : Tree, at : Int) -> Unit {
+  match self.perf.words_padded {
+    Some(m) => m.set(at, true)
+    Option::None => {
+      let m : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+      m.set(at, true)
+      self.perf.words_padded = Some(m)
+    }
+  }
 }
 
 ///|
