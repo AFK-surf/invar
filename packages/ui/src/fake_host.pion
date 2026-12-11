@@ -124,6 +124,9 @@ fn fake_present_take() -> Option[hostapi::PresentSample] {
       top_hz: if s.top_hz > 0.0 { s.top_hz } else { out.top_hz },
       stages: out.stages.add(s.stages),
       gpu: out.gpu.add(s.gpu),
+      true_gpu_ms: if s.true_gpu_ms < 0.0 { out.true_gpu_ms } else if out.true_gpu_ms < 0.0 { s.true_gpu_ms } else { out.true_gpu_ms + s.true_gpu_ms },
+      timed_true_gpu_ms: if s.true_gpu_ms < 0.0 { out.timed_true_gpu_ms } else if out.true_gpu_ms < 0.0 { s.timed_true_gpu_ms } else { out.timed_true_gpu_ms + s.timed_true_gpu_ms },
+      timed_true_gpu_frames: if s.true_gpu_ms < 0.0 { out.timed_true_gpu_frames } else if out.true_gpu_ms < 0.0 { s.timed_true_gpu_frames } else { out.timed_true_gpu_frames + s.timed_true_gpu_frames },
     }
   }
   Some(out)

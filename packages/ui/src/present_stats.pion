@@ -27,12 +27,22 @@ pub struct PresentStats {
   pub top_hz : Double
   pub stages : hostapi::PresentStages
   pub gpu : hostapi::GpuStages
+  /// The true GPU time summed over the window's frames (ms), and over those timed by stage and how many (-1 where the
+  /// host never said: hostapi::PresentSample's)
+  pub true_gpu_ms : Double
+  pub timed_true_gpu_ms : Double
+  pub timed_true_gpu_frames : Int
 }
 
 ///|
 /// The window's sums in PresentStats's order (hostapi::present_sample_slots), and whether its host ever said any (a
 /// window with none settled then a known 0, not unknown).
 let present_win_acc : FixedArray[Double] = FixedArray::make(12, 0.0)
+
+///|
+/// The window's true GPU times summed (PresentSample's true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames): -1 till
+/// a host says them.
+let present_win_true : FixedArray[Double] = FixedArray::make(3, -1.0)
 
 ///|
 let present_said : signals::Ref[Bool] = signals::ref_new(false)
@@ -88,6 +98,13 @@ fn present_win_add(s : hostapi::PresentSample) -> Unit {
   }
   present_win_stages.v = present_win_stages.v.add(s.stages)
   present_win_gpu.v = present_win_gpu.v.add(s.gpu)
+  if s.true_gpu_ms >= 0.0 {
+    let t = present_win_true
+    let had = t[0] >= 0.0
+    t[0] = (if had { t[0] } else { 0.0 }) + s.true_gpu_ms
+    t[1] = (if had { t[1] } else { 0.0 }) + s.timed_true_gpu_ms
+    t[2] = (if had { t[2] } else { 0.0 }) + s.timed_true_gpu_frames.to_double()
+  }
 }
 
 ///|
@@ -114,8 +131,12 @@ fn present_window_take() -> Option[PresentStats] {
     top_hz: a[11],
     stages: present_win_stages.v,
     gpu: present_win_gpu.v,
+    true_gpu_ms: present_win_true[0],
+    timed_true_gpu_ms: present_win_true[1],
+    timed_true_gpu_frames: present_win_true[2].to_int(),
   }
   a.fill(0.0)
+  present_win_true.fill(-1.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
   present_win_gpu.v = hostapi::GpuStages::unknown()
   Some(s)
@@ -125,6 +146,7 @@ fn present_window_take() -> Option[PresentStats] {
 /// All of it put back as a run begins (journal_reset): what the host holds now let go of, from the run before.
 fn present_window_reset() -> Unit {
   present_win_acc.fill(0.0)
+  present_win_true.fill(-1.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
   present_win_gpu.v = hostapi::GpuStages::unknown()
   present_said.v = false
@@ -154,9 +176,24 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
   if self.stages.known() {
     o.set("stages", present_stages_json(self.stages))
   }
-  // (the GPU's stages likewise: Android's with GL_EXT_disjoint_timer_query alone)
+  // (the true GPU time summed, where the host says it: Android's)
+  if self.true_gpu_ms >= 0.0 {
+    o.set("true_gpu_ms", codec::Json::number(journal_ms(self.true_gpu_ms)))
+  }
+  // (the GPU's stages likewise: Android's with GL_EXT_disjoint_timer_query alone; with them, the true GPU time of the
+  // frames they timed, against their neighbours')
   if self.gpu.known() {
-    o.set("gpu", present_gpu_json(self.gpu))
+    let g = present_gpu_json(self.gpu)
+    if self.true_gpu_ms >= 0.0 {
+      match g {
+        codec::Json::Object(m) => {
+          m.set("timed_true_gpu_ms", codec::Json::number(journal_ms(self.timed_true_gpu_ms)))
+          m.set("timed_true_gpu_frames", codec::Json::number(self.timed_true_gpu_frames.to_double()))
+        }
+        _ => ()
+      }
+    }
+    o.set("gpu", g)
   }
   codec::Json::object(o)
 }

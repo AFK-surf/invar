@@ -450,13 +450,15 @@ static void *test_gs_proc_no_bits(const char *name) {
 }
 // (the GPU's answers, said by the test: which queries are done, each 1 ms)
 static GLuint test_gs_done_q;
+// (what the done query's pass took, ns; UINT64_MAX: a driver's result gone wrong, as a negative one read unsigned)
+static GLuint64 test_gs_ns = 1000000;
 static void test_gs_avail(GLuint q, GLenum pname, GLuint *v) {
   (void)pname;
   *v = q == test_gs_done_q;
 }
 static void test_gs_result(GLuint q, GLenum pname, GLuint64 *v) {
-  (void)q, (void)pname;
-  *v = 1000000;
+  (void)pname;
+  *v = q == test_gs_done_q ? test_gs_ns : 1000000;
 }
 
 static int chain_on_lv0(void) {
@@ -5754,9 +5756,56 @@ int main(void) {
       test_gs_done_q = gs.q[3][0];
       gs_poll();
       CHECK(gs.pending[3] == 0 && gl_gpu_stages_take(st) == 1 && st[0] == 0.0);
+      // (a pass said to take more than MB_GS_MOST_NS, the driver's UINT64_MAX or a negative read unsigned: that frame
+      // let go, its slot freed, nothing of it in the sums nor the worsts, the next frame's counted)
+      for (int k = 0; k < 2; k++) {
+        test_gs_ns = k == 0 ? UINT64_MAX : MB_GS_MOST_NS + 1;
+        gs.pending[0] = 1;
+        gs.n[0] = 1;
+        gs.stage[0][0] = MB_GS_ADAPTIVE;
+        gs.slot = 0;
+        test_gs_done_q = gs.q[0][0];
+        long absurd_was = gs.absurd;
+        gs_poll();
+        CHECK(gs.pending[0] == 0 && gs.absurd == absurd_was + 1);
+        CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 0.0 && st[2 + MB_GS_ADAPTIVE * 2] == 0.0 &&
+              st[3 + MB_GS_ADAPTIVE * 2] == 0.0 && st[16] == 0.0 && st[17] == 0.0 && st[18] == 0.0);
+      }
+      test_gs_ns = MB_GS_MOST_NS;
+      gs.pending[0] = 1;
+      test_gs_done_q = gs.q[0][0];
+      gs_poll();
+      CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 1.0 && fabs(st[2 + MB_GS_ADAPTIVE * 2] - 10000.0) < 1e-6);
+      test_gs_ns = 1000000;
       memset(gs.pending, 0, sizeof gs.pending);
       gs.getuiv = was_avail;
       gs.getui64v = was_result;
+    }
+    // a capsule's shadow (corners 999, blur 6) counted as its quad is grown, 3 blurs and 2 pt round its rect, never as
+    // the screen its corners' radius would make it
+    {
+      int t_was = gs.timing, c_was = gs.cur, b_was = gs.banding, cut_was = cut_on;
+      double g_was = gs.cover_g, u_was = gs.cover_u, sc_was = cur_scale;
+      int fw_was = fb_w, vh_was = vhp;
+      gs.timing = 1;
+      gs.cur = MB_GS_MAIN;
+      gs.banding = 0;
+      cut_on = 0;
+      cur_scale = 3.0;
+      fb_w = 1053;
+      vhp = 2415;
+      gs.cover_u = 0.0;
+      float sh[MB_INST] = {0};
+      sh[0] = 50.0f; sh[1] = 700.0f; sh[2] = 100.0f; sh[3] = 30.0f;
+      sh[4] = 999.0f;
+      sh[5] = 2.0f;
+      sh[7] = 6.0f;
+      sh[11] = 0.22f;
+      sh[16] = -1e9f; sh[17] = -1e9f; sh[18] = 1e9f; sh[19] = 1e9f;
+      gs_cover_inst(sh, 0);
+      CHECK(fabs(gs.cover_u - 140.0 * 70.0 * 9.0 / 1e6) < 1e-9);
+      gs.timing = t_was; gs.cur = c_was; gs.banding = b_was; cut_on = cut_was;
+      gs.cover_g = g_was; gs.cover_u = u_was; cur_scale = sc_was; fb_w = fw_was; vhp = vh_was;
     }
     // a driver whose timer has no bits: not timing, its reading unknown (never 0 ms)
     {
