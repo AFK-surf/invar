@@ -1,0 +1,104 @@
+import "signals"
+import "view"
+
+// A window open beside the first does not hold frames owed while idle (Tester::frame_unasked: frames_on_seen kept
+// after frames_beside), and a window beside that itself owes a frame (motion, a timer, a signal update) keeps drawing
+// while the first window is idle.
+
+///|
+fn wbu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("windows_beside_unasked_test: " + msg, loc="windows_beside_unasked_test.pion")
+  }
+}
+
+///|
+fn wbu_sees(t : Tester, wid : Int, s : String) -> Bool {
+  let mut seen = false
+  t.in_window(wid, fn() { seen = t.find(s) is Some(_) })
+  seen
+}
+
+test "windows beside unasked: an open, idle window beside draws no frames on run_for or frame_as_host" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.words("main idle") |> ignore
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.words("beside idle") |> ignore
+    }
+  })
+  let w1 = window_open_here("idle")
+  wbu_check(w1 > 0, "secondary window opened")
+  t.draw()
+  wbu_check(wbu_sees(t, w1, "beside idle"), "secondary window drawn")
+  t.set_frame_period(16.0)
+  let frames0 = t.frames
+  let presents0 = t.fake.frames_on
+  wbu_check(!t.frame_as_host(), "idle frame_as_host drew a frame")
+  t.run_for(500.0)
+  wbu_check(t.frames == frames0, "idle run_for drew \{t.frames - frames0} frames")
+  wbu_check(t.fake.frames_on == presents0, "idle run_for presented \{t.fake.frames_on - presents0} frames")
+  t.dispose()
+}
+
+test "windows beside unasked: a window beside with motion, a timer, or a signal update keeps drawing while the first is idle" {
+  let label = signals::signal("start")
+  let pulsing = signals::signal(false)
+  let pulse = Mover::new()
+  pulse.told_as("beside pulse", "windows_beside_unasked_test.pion:48")
+  let t = Tester::tree(fn(root : view::View) {
+    root.words("main idle") |> ignore
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(120.0)).height(Some(30.0)) |> ignore
+        b.words(label) |> ignore
+        b.alpha(fn() {
+          if pulsing.get() {
+            g().shows_motion(pulse, true)
+            0.5
+          } else {
+            1.0
+          }
+        }) |> ignore
+      }) |> ignore
+    }
+  })
+  let w1 = window_open_here("active")
+  wbu_check(w1 > 0, "secondary window opened")
+  t.draw()
+  t.set_frame_period(16.0)
+  wbu_check(!t.frame_as_host(), "idle before changes")
+
+  // 1. Signal update in secondary window only (main window is untouched).
+  label.set("updated")
+  wbu_check(t.frame_as_host(), "signal update in secondary window must draw")
+  wbu_check(wbu_sees(t, w1, "updated"), "secondary window shows updated words")
+  wbu_check(!t.frame_as_host(), "idle after signal update")
+
+  // 2. Motion in secondary window only (main window is idle).
+  pulsing.set(true)
+  wbu_check(t.frame_as_host(), "first frame starting motion must draw")
+  wbu_check(t.frame_as_host(), "second frame during secondary motion must draw")
+  wbu_check(t.frame_as_host(), "third frame during secondary motion must draw")
+  pulsing.set(false)
+  wbu_check(t.frame_as_host(), "frame ending motion must draw")
+  wbu_check(!t.frame_as_host(), "idle after motion stops")
+
+  // 3. Timer in secondary window only (main window is idle).
+  let due = t.fake.time + 50.0
+  t.in_window(w1, fn() {
+    match view_tree() {
+      Some(tree) => tree.root().at_moment(due, fn() { label.set("timer fired") }) |> ignore
+      Option::None => wbu_check(false, "secondary window has a tree")
+    }
+  })
+  let frames_before_timer = t.frames
+  t.run_for(100.0)
+  wbu_check(t.frames > frames_before_timer, "secondary window timer must draw when due")
+  wbu_check(wbu_sees(t, w1, "timer fired"), "secondary window timer callback ran and rendered")
+  wbu_check(!t.frame_as_host(), "idle after timer fired")
+  t.dispose()
+}

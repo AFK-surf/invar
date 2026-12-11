@@ -357,7 +357,34 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
 /// between frames, a message posted that no frame took (Tester::rest_why says which). Where run_for draws the frames
 /// on its way (MBUI_TEST_FPS): none while it asks none.
 fn Tester::asks_frames(self : Tester) -> Bool {
-  !g().frame_unasked || self.fake.wanted() || posted_left() != ""
+  if !g().frame_unasked || self.fake.wanted() || posted_left() != "" {
+    return true
+  }
+  if !windows_beside.is_empty() {
+    let cur = window_now.now
+    if cur != 0 {
+      let mut asks = false
+      as_window(0, fn() { asks = !g().frame_unasked })
+      if asks {
+        return true
+      }
+    }
+    for w in windows_open_here() {
+      let wid = w.0
+      if wid == cur {
+        continue
+      }
+      if !window_slots.contains(wid) {
+        return true
+      }
+      let mut asks = false
+      as_window(wid, fn() { asks = !g().frame_unasked })
+      if asks {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -506,17 +533,39 @@ fn Tester::on_grid(self : Tester, t : Double) -> Double {
 }
 
 ///|
-/// The earliest moment after now that something is due at: a wake the view asked for (Ctx::wake_in, wake_at), or the
-/// declared end of what is said to move (its rest: an event at its moment, as a host's frames show it, where what
-/// waits for it goes on); +inf when none. Where what moves is meanwhile needs no frame: it is a function of the time.
-fn Tester::next_due(self : Tester) -> Double {
+/// The earliest moment after `now` due in the window in place (wake_at or a mover's rest_at), capped by `due`.
+fn window_due_here(now : Double, due : Double) -> Double {
   let c = g()
-  let now = self.fake.time
-  let mut due = if c.wake_at > now { c.wake_at } else { Double::from_bits(0x7ff0000000000000L) }
+  let mut due = due
+  if c.wake_at > now && c.wake_at < due {
+    due = c.wake_at
+  }
   for e in c.movers {
     let r = e.m.rest_at(c.clock, c.frame_no)
     if r > now && r < due {
       due = r
+    }
+  }
+  due
+}
+
+///|
+/// The earliest moment after now that something is due at: a wake the view asked for (Ctx::wake_in, wake_at), or the
+/// declared end of what is said to move (its rest: an event at its moment, as a host's frames show it, where what
+/// waits for it goes on); +inf when none. Where what moves is meanwhile needs no frame: it is a function of the time.
+fn Tester::next_due(self : Tester) -> Double {
+  let now = self.fake.time
+  let mut due = window_due_here(now, Double::from_bits(0x7ff0000000000000L))
+  if !windows_beside.is_empty() {
+    let cur = window_now.now
+    if cur != 0 {
+      as_window(0, fn() { due = window_due_here(now, due) })
+    }
+    for w in windows_open_here() {
+      let wid = w.0
+      if wid != cur && window_slots.contains(wid) {
+        as_window(wid, fn() { due = window_due_here(now, due) })
+      }
     }
   }
   // (and a decode said to take a while, at its moment: Tester::decode_after)
