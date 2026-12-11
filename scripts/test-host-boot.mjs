@@ -70,27 +70,37 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
   let resolveFontFetch = null;
   let resolveInstantiate = null;
 
-  const mkEl = (id, attrMap = bootAttrs) => ({
-    id,
-    className: id === "boot-p" ? "ind" : "",
-    style: {},
-    textContent: id === "boot-s" ? "Loading runtime…" : "",
-    classList: {
-      add: (c) => bootClasses.add(c),
-      remove: (c) => bootClasses.delete(c),
-      contains: (c) => bootClasses.has(c),
-    },
-    setAttribute: (k, v) => attrMap.set(k, v),
-    removeAttribute: (k) => attrMap.delete(k),
-    addEventListener: () => {},
-    querySelector: (sel) => (sel === ".bt-in" ? { __btIn: true } : sel === ".bt-tr" ? barEl : null),
-    append: (...nodes) => {
-      bootErrorText = nodes.map((n) => (typeof n === "string" ? n : n.textContent || "")).join(" | ");
-    },
-    remove: () => {
-      bootRemoved = true;
-    },
-  });
+  const statusWrites = [];
+  const mkEl = (id, attrMap = bootAttrs) => {
+    let text = id === "boot-s" ? "Loading runtime…" : "";
+    return {
+      id,
+      className: id === "boot-p" ? "ind" : "",
+      style: {},
+      get textContent() {
+        return text;
+      },
+      set textContent(v) {
+        text = String(v);
+        if (id === "boot-s") statusWrites.push(text);
+      },
+      classList: {
+        add: (c) => bootClasses.add(c),
+        remove: (c) => bootClasses.delete(c),
+        contains: (c) => bootClasses.has(c),
+      },
+      setAttribute: (k, v) => attrMap.set(k, v),
+      removeAttribute: (k) => attrMap.delete(k),
+      addEventListener: () => {},
+      querySelector: (sel) => (sel === ".bt-in" ? { __btIn: true } : sel === ".bt-tr" ? barEl : null),
+      append: (...nodes) => {
+        bootErrorText = nodes.map((n) => (typeof n === "string" ? n : n.textContent || "")).join(" | ");
+      },
+      remove: () => {
+        bootRemoved = true;
+      },
+    };
+  };
 
   const barEl = mkEl("bt-tr", barAttrs);
   const bootEl = mkEl("boot");
@@ -231,6 +241,7 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     els,
     events,
     entered,
+    statusWrites,
     listeners,
     bootClasses,
     bootAttrs,
@@ -401,11 +412,23 @@ console.log("test-host-boot: base 5/5 PASS");
   h.finishInstantiate();
   await flushMicrotasks();
   cur = check("font (slow inter)", "Loading font…", prev + 1, 45);
+  assert.deepEqual(
+    h.events.map((e) => e.phase),
+    ["fetch", "start"],
+    "external start event fires right after Wasm instantiation even while font is still pending"
+  );
+  assert.equal(h.entered.length, 0, "main() waits for pending font before entering");
   prev = cur;
 
   h.finishFontFetch();
   await flushMicrotasks();
   cur = check("start", "Starting app…", prev + 1, 52);
+  assert.deepEqual(
+    h.events.map((e) => e.phase),
+    ["fetch", "start"],
+    "finishing font does not emit a duplicate start event"
+  );
+  assert.equal(h.entered.length, 1, "main() enters once font completes");
   prev = cur;
 
   h.emitHostStage("graphics");
@@ -424,14 +447,28 @@ console.log("test-host-boot: base 5/5 PASS");
   cur = check("shaders 3/6", "Compiling shaders · 3/6", prev + 1, 85);
   prev = cur;
 
-  // Regression guard: lower shader ready count or earlier stage must be ignored.
+  // Regression guard: lower shader ready count (same denominator) or earlier stage must be ignored.
   h.emitHostStage("shaders", 1, 6);
   h.emitHostStage("fetch");
   assert.equal(h.els["boot-s"].textContent, "Compiling shaders · 3/6", "regressive stage/count ignored");
   assert.equal(Number(h.barAttrs.get("aria-valuenow")), prev, "progress never regresses");
 
-  h.emitHostStage("shaders", 6, 6);
-  cur = check("shaders 6/6", "Compiling shaders · 6/6", 94, 94);
+  h.emitHostStage("shaders", 5, 6);
+  cur = check("shaders 5/6", "Compiling shaders · 5/6", prev + 1, 90);
+  prev = cur;
+
+  // Denominator change (e.g. next frame pending set shrinks 5/6 -> 2/4): reset ready bound, show real 2/4..4/4,
+  // keep bar monotonic (never regresses below 5/6), and still guard same-denominator regression (1/4 ignored).
+  h.emitHostStage("shaders", 2, 4);
+  cur = check("shaders 2/4 after 5/6", "Compiling shaders · 2/4", prev, prev);
+  h.emitHostStage("shaders", 1, 4);
+  assert.equal(h.els["boot-s"].textContent, "Compiling shaders · 2/4", "same-denominator regression 1/4 ignored");
+  assert.equal(Number(h.barAttrs.get("aria-valuenow")), prev);
+  h.emitHostStage("shaders", 3, 4);
+  cur = check("shaders 3/4", "Compiling shaders · 3/4", prev, 90);
+  prev = cur;
+  h.emitHostStage("shaders", 4, 4);
+  cur = check("shaders 4/4", "Compiling shaders · 4/4", 94, 94);
   prev = cur;
 
   h.emitHostStage("draw");
@@ -453,11 +490,11 @@ console.log("test-host-boot: base 5/5 PASS");
 //    fatal boot error stops further stage updates.
 {
   const h = runBootHarness({ bootOpacity: "1", useRealHost: true, deferFont: false, deferInstantiate: false });
-  const seenTexts = [h.els["boot-s"].textContent];
+  await flushMicrotasks();
   h.finishWasmFetch();
   await flushMicrotasks();
-  seenTexts.push(h.els["boot-s"].textContent);
-  assert.ok(!seenTexts.includes("Loading font…"), "fast font skips Loading font…");
+  assert.ok(h.statusWrites.length >= 2, "recorded intermediate status writes");
+  assert.ok(!h.statusWrites.includes("Loading font…"), "fast font never writes Loading font…");
   assert.equal(h.els["boot-s"].textContent, "Starting app…");
 
   h.emitHostStage("shaders", -1, 4);

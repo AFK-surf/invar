@@ -7972,6 +7972,7 @@ void main() {
     let maxOrder = -1;
     let maxPct = -1;
     let maxShaderReady = -1;
+    let lastShaderTotal = 0;
     let lastText = (bs && bs.textContent) || (customLoad ? rawLoad : BOOT_STAGE_TEXT.runtime);
     let lastPc = undefined;
     let lastRun = undefined;
@@ -7984,7 +7985,12 @@ void main() {
       let pct = BOOT_STAGE_PCT[stage];
       let text = '';
       if (stage === 'shaders' && ready >= 0 && total > 0) {
-        if (order === maxOrder && ready < maxShaderReady) return;
+        if (total !== lastShaderTotal) {
+          lastShaderTotal = total;
+          maxShaderReady = -1;
+        } else if (order === maxOrder && ready < maxShaderReady) {
+          return;
+        }
         const clamped = Math.min(ready, total);
         maxShaderReady = Math.max(maxShaderReady, clamped);
         pct = 0.65 + (clamped / total) * 0.29;

@@ -57,7 +57,7 @@ For completely bespoke splash layouts, place a custom `web/index.html` inside yo
 The default boot script emits structured progress events on `window` via both `window.__invarBoot?.(detail)` and `window.addEventListener("invar:boot", e => e.detail)`:
 
 - `{ phase: "fetch", loaded: 0, total: 0, progress: null }` (WASM streaming fetch + `inter.woff2` prefetch started)
-- `{ phase: "start", loaded, total, progress: 1 }` (WASM compiled & `main()` starting WebGL2 shaders; `loaded`/`total` reflect the `Content-Length` header and may be `0` when omitted or compressed)
+- `{ phase: "start", loaded, total, progress: 1 }` (WASM compiled & instantiated, emitted before waiting on `inter.woff2` and `main()`; `loaded`/`total` reflect the `Content-Length` header and may be `0` when omitted or compressed)
 - `{ phase: "ready", firstFrameMs, navToFirstFrameMs }` (first GPU frame painted; `window.__invarReady === true`)
 - `{ phase: "error", message, error }` (boot or pre-first-frame runtime error; `window.__bootError` populated)
 
