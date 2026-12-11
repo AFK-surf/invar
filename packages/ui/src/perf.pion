@@ -352,7 +352,7 @@ pub fn Tester::wanted_why(self : Tester) -> String {
     why.push("an input's frame after")
   }
   if c.motion_left {
-    why.push("moving: " + c.moving_now().join("; "))
+    why.push("moving: " + c.motions_left().join("; "))
   }
   if c.cycling {
     why.push("cycling: " + self.cycles().join("; "))

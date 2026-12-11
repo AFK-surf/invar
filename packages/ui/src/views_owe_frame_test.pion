@@ -19,7 +19,7 @@ fn vof_open(make : () -> NativeView) -> (Tester, NativeView) {
   let t = Tester::tree(fn(root : view::View) {
     let v = make()
     held.push(v)
-    native(root, v).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+    native(root, v).width(200.0).height(120.0)
   })
   t.frame()
   (t, held[0])

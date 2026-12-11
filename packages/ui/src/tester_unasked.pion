@@ -98,7 +98,7 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
     if self.unasked_at(self.at_due(self.tick_after(at))) {
       []
     } else {
-      ["unasked-frame: the screen at rest at \{at.to_int()} ms drawn again at its moment asks for another frame: built whole because \{built_why.v}; what is said to move: \{g().moving_now().join("; ")}"]
+      ["unasked-frame: the screen at rest at \{at.to_int()} ms drawn again at its moment asks for another frame: built whole because \{built_why.v}; what is said to move: \{g().motions_left().join("; ")}"]
     }
   }
 }
