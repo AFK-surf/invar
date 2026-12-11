@@ -161,3 +161,57 @@ test "kit menu handed focus: a menu asked by code handed on gives nothing back" 
   mh_assert(t.focused() is None, "no person's act: the focus nowhere: \{mh_focus(t)}")
   t.dispose()
 }
+
+test "kit menu handed focus: a focus given back in one act is not the next act's: a shortcut's layer gives it back to B" {
+  let d_on = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    // (a shortcut of the window's: K opens D, whatever has the focus)
+    root.on_key(fn(k) {
+      if k.code == 1000 + 'k'.to_int() && !d_on.get() {
+        d_on.set(true)
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+    headless::button(root, fn() { "B" }, fn(_) { d_on.set(true) }, fn(b, _) { b.over_at((Some(155.0), Some(284.0), None, None)).width(80.0).height(32.0) |> ignore }) |> ignore
+    root.show(fn() { d_on.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "D" }, fn() { d_on.get() }, fn() { d_on.set(false) }, fn(d, _) {
+        d.over_at((Some(200.0), Some(400.0), None, None)).width(150.0).height(100.0)
+        headless::button(d, fn() { "Close D" }, fn(_) { d_on.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }, modal=false, close_on_outside=false) |> ignore
+    }, at_once=true)
+  })
+  t.act(view::Role::Button, view::Action::Activate, label="B")
+  t.run_for(100.0)
+  mh_assert(d_on.get(), "B opens D")
+  t.key(ui::key_escape)
+  t.run_for(100.0)
+  mh_assert(!d_on.get() && mh_focus(t) == "B", "Escape: back on B: \{mh_focus(t)}")
+  t.key(1000 + 'k'.to_int())
+  t.run_for(100.0)
+  mh_assert(d_on.get(), "the shortcut opens D")
+  t.key(ui::key_escape)
+  t.run_for(100.0)
+  mh_assert(!d_on.get() && mh_focus(t) == "B", "the shortcut's D closed: back on B, what had the focus as it opened: \{mh_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu handed focus: two right clicks, each its own act: the second's layer gives the focus back to A, what had it" {
+  let d_on = signals::signal(false)
+  let h = mh_make(signals::signal(false), d_on, fn() { d_on.set(true) }, fn() { d_on.set(true) })
+  let t = h.t
+  let (ax, ay) = mh_center(t, view::Role::Button, "A")
+  let (bx, by) = mh_center(t, view::Role::Button, "B")
+  mh_ask(t, ax, ay, false)
+  t.click(view::Role::Button, label="Close D")
+  t.run_for(400.0)
+  mh_assert(mh_focus(t) == "A", "the first closed: back on A")
+  mh_ask(t, bx, by, false)
+  mh_assert(d_on.get(), "B's menu opens D")
+  t.click(view::Role::Button, label="Close D")
+  t.run_for(400.0)
+  mh_assert(mh_focus(t) == "A", "the second closed: back on A, what had the focus as it opened: \{mh_focus(t)}")
+  t.dispose()
+}
