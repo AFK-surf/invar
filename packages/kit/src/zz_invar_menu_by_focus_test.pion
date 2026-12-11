@@ -1,0 +1,118 @@
+// How a node's menu was asked for (view::Menu::by) and where the focus goes back as the layer it opened closes
+// (Tree::from_person, Tree::acted_on_now) are each their own: the pointer's menu says Pointer and gives the focus back
+// to the node, a finger's long press the same, the keyboard's says Keys and gives it back the same, one handed on to
+// what is behind says how it was asked and gives it back to that one.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn mb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("menu by and focus: " + msg)
+  }
+}
+
+fn mb_focus(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+///|
+/// Buttons A and B, each whose menu kept in `got` (its button and how it was asked for) opens a dialog over a ground
+/// that hands a secondary press on it to what is behind (View::menu_behind), closing it.
+fn mb_make(got : Array[(String, view::MenuBy)], finger? : Bool) -> (ui::Tester, signals::Signal[Bool]) {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    for name in ["A", "B"] {
+      headless::button(root, fn() { name }, fn(_) { () }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }).on_menu(fn(m) {
+        got.push((name, m.by))
+        open.set(true)
+      })
+      |> ignore
+    }
+    root.show(fn() { open.get() }, fn(slot : view::View) {
+      slot.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))) |> ignore
+      slot.box(fn(g : view::View) {
+        g.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).presses(fn() { open.get() }).on_press(fn() { () }).says(Some(view::said(view::Role::Group, label="Ground"))).on_menu(fn(m) {
+          open.set(false)
+          g.menu_behind(m)
+        }) |> ignore
+      })
+      headless::dialog(slot, fn() { "Menu" }, fn() { open.get() }, fn() { open.set(false) }, fn(d, _) {
+        d.over_at((Some(200.0), Some(300.0), None, None)).width(150.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+      }, modal=false, close_on_outside=false) |> ignore
+    })
+  }, pointing=if finger.unwrap_or(false) { ui::Pointing::Finger } else { ui::Pointing::Mouse })
+  (t, open)
+}
+
+fn mb_center(t : ui::Tester, label : String) -> (Double, Double) {
+  let (x, y, w, h) = t.get(view::Role::Button, label=label).rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+fn mb_close(t : ui::Tester, open : signals::Signal[Bool]) -> Unit {
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  mb_assert(!open.get(), "closed")
+}
+
+test "kit menu by and focus: the pointer's menu says Pointer and gives the focus back to its node" {
+  let got : Array[(String, view::MenuBy)] = []
+  let (t, open) = mb_make(got)
+  let (x, y) = mb_center(t, "A")
+  t.right_click(x, y)
+  mb_close(t, open)
+  mb_assert(got.length() == 1 && got[0].0 == "A" && got[0].1 == view::MenuBy::Pointer, "A's, by the pointer")
+  mb_assert(mb_focus(t) == "A", "back on A: \{mb_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu by and focus: a finger's long press says Pointer and gives the focus back the same" {
+  let got : Array[(String, view::MenuBy)] = []
+  let (t, open) = mb_make(got, finger=true)
+  let (x, y) = mb_center(t, "A")
+  t.touch(0, x, y)
+  t.run_for(ui::long_press_ms + 100.0)
+  t.touch(2, x, y)
+  t.draw()
+  mb_close(t, open)
+  mb_assert(got.length() == 1 && got[0].0 == "A" && got[0].1 == view::MenuBy::Pointer, "A's, by the pointer")
+  mb_assert(mb_focus(t) == "A", "back on A: \{mb_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu by and focus: the keyboard's menu says Keys and gives the focus back the same" {
+  let got : Array[(String, view::MenuBy)] = []
+  let (t, open) = mb_make(got)
+  t.key(ui::key_tab)
+  t.key(ui::key_code_f10, mods=ui::mod_shift_key)
+  mb_close(t, open)
+  t.key(ui::key_code_context_menu)
+  mb_close(t, open)
+  mb_assert(got.length() == 2 && got[0] == ("A", view::MenuBy::Keys) && got[1] == ("A", view::MenuBy::Keys), "A's twice, by the keyboard: \{got.length()}")
+  mb_assert(mb_focus(t) == "A", "back on A: \{mb_focus(t)}")
+  t.dispose()
+}
+
+test "kit menu by and focus: a menu handed on to what is behind says how it was asked and gives the focus back to that one" {
+  let got : Array[(String, view::MenuBy)] = []
+  let (t, open) = mb_make(got)
+  let (bx, by) = mb_center(t, "B")
+  // (the dialog opened by code, as the return-focus case has it)
+  open.set(true)
+  t.run_for(400.0)
+  // (a secondary press on the ground over B: the dialog closed, the press handed on to B)
+  t.right_click(bx, by)
+  t.run_for(400.0)
+  mb_close(t, open)
+  mb_assert(got.length() == 1 && got[0] == ("B", view::MenuBy::Pointer), "B's, handed on, by the pointer: \{got.length()}")
+  mb_assert(mb_focus(t) == "B", "back on B: \{mb_focus(t)}")
+  t.dispose()
+}

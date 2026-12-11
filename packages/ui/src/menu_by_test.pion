@@ -1,0 +1,119 @@
+// How a node's menu was asked for (view::Menu::by): the pointer's secondary button or a finger held (Pointer), the
+// keyboard's menu key or Shift+F10 (Keys, at the point Tree::menu_for anchors it on the focused node), or code asking
+// for that node's menu (Asked).
+
+import "signals"
+import "view"
+
+///|
+/// A focusable button "Tab" 160x36 at (20, 20) whose menus are kept in `got`: how each was asked for and where, in the
+/// window's terms; `finger`: on a touch screen.
+fn menu_by_tester(got : Array[(view::MenuBy, Double, Double)], id : signals::Ref[view::NodeId], finger? : Bool) -> Tester {
+  let make = fn(root : view::View) {
+    root.pad(20.0)
+    root.box(fn(row : view::View) {
+      id.v = row.id()
+      row
+      .size(160.0, 36.0)
+      .focusable(true)
+      .says(Some(view::said(.Button, label="Tab")))
+      .on_menu(fn(m : view::Menu) { got.push((m.by, m.wx, m.wy)) })
+      |> ignore
+    })
+    |> ignore
+  }
+  if finger.unwrap_or(false) {
+    Tester::tree(make, w=240.0, h=160.0, platform=2, pointing=Pointing::Finger)
+  } else {
+    Tester::tree(make, w=240.0, h=160.0)
+  }
+}
+
+fn menu_by_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.5
+}
+
+test "menu_by: the keyboard's menu key and Shift+F10 say Keys, at the focused node's center" {
+  let got : Array[(view::MenuBy, Double, Double)] = []
+  let t = menu_by_tester(got, signals::ref_new(view::NodeId::{ at: -1, gen: 0 }))
+  t.draw()
+  t.key(key_tab)
+  t.key(key_code_f10, mods=mod_shift_key)
+  t.key(key_code_context_menu)
+  t.dispose()
+  debug_assert(got.length() == 2, "two menus: \{got.length()}")
+  for g in got {
+    let (by, wx, wy) = g
+    debug_assert(by == view::MenuBy::Keys, "by the keyboard")
+    debug_assert(menu_by_near(wx, 100.0) && menu_by_near(wy, 38.0), "at the button's center (100, 38): (\{wx}, \{wy})")
+  }
+}
+
+test "menu_by: the secondary button and a finger held say Pointer, where they were" {
+  let got : Array[(view::MenuBy, Double, Double)] = []
+  let t = menu_by_tester(got, signals::ref_new(view::NodeId::{ at: -1, gen: 0 }))
+  t.draw()
+  t.right_click(40.0, 30.0)
+  t.dispose()
+  // (a finger held as long as a long press, on a touch screen: tree_select.pion's tree_finger_menu)
+  let f = menu_by_tester(got, signals::ref_new(view::NodeId::{ at: -1, gen: 0 }), finger=true)
+  f.draw()
+  f.touch(0, 150.0, 45.0)
+  f.run_for(long_press_ms + 50.0)
+  f.touch(2, 150.0, 45.0)
+  f.draw()
+  f.dispose()
+  debug_assert(got.length() == 2, "two menus: \{got.length()}")
+  let (by0, wx0, wy0) = got[0]
+  debug_assert(by0 == view::MenuBy::Pointer && menu_by_near(wx0, 40.0) && menu_by_near(wy0, 30.0), "the button's, at (40, 30): (\{wx0}, \{wy0})")
+  let (by1, wx1, wy1) = got[1]
+  debug_assert(by1 == view::MenuBy::Pointer && menu_by_near(wx1, 150.0) && menu_by_near(wy1, 45.0), "the finger's, at (150, 45): (\{wx1}, \{wy1})")
+}
+
+test "menu_by: a menu code asks for says Asked" {
+  let got : Array[(view::MenuBy, Double, Double)] = []
+  let id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+  let t = menu_by_tester(got, id)
+  t.draw()
+  let asked = match view_tree() {
+    Some(tr) => tr.menu_for(id.v, t.fake.time, by=view::MenuBy::Asked)
+    Option::None => false
+  }
+  t.dispose()
+  debug_assert(asked && got.length() == 1, "one menu: \{got.length()}")
+  let (by, wx, wy) = got[0]
+  debug_assert(by == view::MenuBy::Asked, "asked")
+  debug_assert(menu_by_near(wx, 100.0) && menu_by_near(wy, 38.0), "at the button's center (100, 38): (\{wx}, \{wy})")
+}
+
+test "menu_by: a menu handed on to what is behind keeps how it was asked for" {
+  // (View::menu_behind: a cover the menu key asked on gone, what is under its point asked as it was)
+  let got : Array[(view::MenuBy, Double, Double)] = []
+  let covered = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(under : view::View) {
+      under.size(240.0, 160.0).on_menu(fn(m : view::Menu) { got.push((m.by, m.wx, m.wy)) }) |> ignore
+      under.show(fn() { covered.get() }, fn(cover : view::View) {
+        cover
+        .over(true)
+        .size(240.0, 160.0)
+        .focusable(true)
+        .says(Some(view::said(.Button, label="Cover")))
+        .on_menu(fn(m : view::Menu) {
+          covered.set(false)
+          cover.menu_behind(m)
+        })
+        |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  }, w=240.0, h=160.0)
+  t.draw()
+  t.key(key_tab)
+  t.key(key_code_f10, mods=mod_shift_key)
+  t.draw()
+  t.dispose()
+  debug_assert(got.length() == 1, "the menu behind: \{got.length()}")
+  let (by, _, _) = got[0]
+  debug_assert(by == view::MenuBy::Keys, "by the keyboard, as asked on the cover")
+}

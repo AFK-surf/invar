@@ -8595,8 +8595,21 @@ pub fn View::words_runs(self : View, into runs : Live[Array[text::Run]], ink? : 
 }
 
 ///|
-/// Where the pointer's secondary button was pressed on a node (View::on_menu): in its own terms as it is drawn then, in
-/// the window's, and when (the event's own moment).
+/// How a node's menu was asked for (Menu::by): by the pointer (its secondary button, a finger held: Tree::menu_at), by
+/// the keyboard (the menu key, Shift+F10: Tree::menu_for), or asked by code or an assistive technology for that node
+/// (Tree::menu_for said `by=Asked`). What opens a menu reads it: one asked for by the keyboard gives its first item the
+/// focus, as native menus do; one the pointer asked for does not.
+
+#derive(Eq)
+pub enum MenuBy {
+  Pointer
+  Keys
+  Asked
+}
+///|
+/// Where a node's menu was asked for (View::on_menu): in its own terms as it is drawn then, in the window's, when (the
+/// event's own moment), and how (`by`). Asked for by the pointer, where it was pressed; else the point Tree::menu_for
+/// anchors it at on the node asked for (the focused node's center, or a field's caret).
 
 #derive(Eq)
 pub struct Menu {
@@ -8605,10 +8618,12 @@ pub struct Menu {
   pub wx : Double
   pub wy : Double
   pub at : Double
+  pub by : MenuBy
 }
 ///|
-/// What the pointer's secondary button pressed on it asks for (its menu, where it was pressed): run as one change at
-/// the press's moment, outside any tracking. Its primary press and a finger are its on_press's and on_drag's, as ever.
+/// What the pointer's secondary button pressed on it asks for (its menu, where it was pressed), or the keyboard's menu
+/// key with it or what it holds focused (Menu::by): run as one change at that moment, outside any tracking. Its primary
+/// press and a finger are its on_press's and on_drag's, as ever.
 pub fn View::on_menu(self : View, f : (Menu) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   n.input_mut().on_menu = Some(f)
@@ -8621,8 +8636,10 @@ pub fn View::on_menu(self : View, f : (Menu) -> Unit) -> View {
 /// pressed on its name or a button in it), as one event of that moment; true then. None asks where none out to one
 /// hosting the old view (its own), the edge of a modal layer or the root does, or nothing is there. The node its menu is
 /// handed to is what a person acted on where this is their input (Tree::from_person: a secondary press, a long press):
-/// what a layer its menu opens gives the focus back to (Tree::acted_on_now); asked by code, nothing.
-pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double) -> Bool {
+/// what a layer its menu opens gives the focus back to (Tree::acted_on_now); asked by code, nothing. `by`: the
+/// pointer's (MenuBy::Pointer) unless said, as View::menu_behind hands on one asked for otherwise.
+pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double, by? : MenuBy) -> Bool {
+  let by = by.unwrap_or(MenuBy::Pointer)
   let took = signals::ref_new(-1)
   self.asked_at(x, y, at, fn(n) { n.input.on_menu is Some(_) }, fn(n, lx, ly, t) {
     match n.input.on_menu {
@@ -8630,7 +8647,7 @@ pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double) -> Bool {
         if took.v >= 0 {
           self.acted(NodeId::{ at: took.v, gen: self.nodes[took.v].gen }) |> ignore
         }
-        f(Menu::{ x: lx, y: ly, wx: x, wy: y, at: t })
+        f(Menu::{ x: lx, y: ly, wx: x, wy: y, at: t, by })
       }
       Option::None => ()
     }
@@ -8643,8 +8660,10 @@ pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double) -> Bool {
 /// firing on a dead, disabled, leaving, or modal-obscured node). When `anchor_pt` is given with finite window
 /// coordinates (e.g. a focused text field's caret), anchors there clamped to the anchor node's laid-out box; otherwise
 /// anchors at `id`'s laid-out center (falling back to the handling node's box if `id` has zero size), converting into
-/// the handler's local coordinates as one event at `at`; returns true when a handler ran.
-pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option[(Double, Double)]) -> Bool {
+/// the handler's local coordinates as one event at `at`; returns true when a handler ran. `by`: the keyboard's
+/// (MenuBy::Keys) unless said; MenuBy::Asked where code or an assistive technology asks for that node's menu.
+pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option[(Double, Double)], by? : MenuBy) -> Bool {
+  let by = by.unwrap_or(MenuBy::Keys)
   let anchor_pt = match anchor_pt { Some(v) => v, Option::None => Option::None }
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
   if self.cause_at < 0.0 {
@@ -8685,7 +8704,7 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
             let (nx, ny, ns) = self.placed(i)
             let lx = if ns > 0.0 { (wx - nx) / ns } else { 0.0 }
             let ly = if ns > 0.0 { (wy - ny) / ns } else { 0.0 }
-            f(Menu::{ x: lx, y: ly, wx: wx, wy: wy, at: t })
+            f(Menu::{ x: lx, y: ly, wx: wx, wy: wy, at: t, by })
             break
           }
           Option::None => ()
@@ -8711,9 +8730,9 @@ pub fn View::menu_behind(self : View, m : Menu) -> Unit {
     if !tree.alive_id(id) || tree.pressless_own_at(id.at) {
       // (a person's press handed on is still theirs, run after their input's own dispatch is done: Tree::acted_handed)
       if tree.acted_handed(id) {
-        tree.from_person(fn() { tree.menu_at(m.wx, m.wy, m.at) |> ignore })
+        tree.from_person(fn() { tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore })
       } else {
-        tree.menu_at(m.wx, m.wy, m.at) |> ignore
+        tree.menu_at(m.wx, m.wy, m.at, by=m.by) |> ignore
       }
     }
   })
