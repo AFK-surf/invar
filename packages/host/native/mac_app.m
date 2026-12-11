@@ -4714,6 +4714,8 @@ static void bring_back(void) {
 static NSStatusItem *tray_item;
 static NSMenu *made_tray_menu;
 static BOOL tray_left_event;
+// (`"right": "event"` beside it: a secondary click (right, Ctrl-click) is the app's too, said as a click; else `items` pop)
+static BOOL tray_right_event;
 
 // tray "show" item: bring main window back to front
 - (void)showWindow:(id)sender {
@@ -4729,7 +4731,7 @@ static BOOL tray_left_event;
   BOOL secondary = ev && (ev.type == NSEventTypeRightMouseUp ||
                           ((ev.type == NSEventTypeLeftMouseUp || ev.type == NSEventTypeLeftMouseDown) &&
                            (ev.modifierFlags & NSEventModifierFlagControl) != 0));
-  if (secondary) {
+  if (secondary && !tray_right_event) {
     if (made_tray_menu && made_tray_menu.numberOfItems > 0) {
       static BOOL tray_popping;
       if (!tray_popping) {
@@ -4749,7 +4751,9 @@ static BOOL tray_left_event;
   NSRect sr = cocoa_to_top_left(sr_cocoa);
   NSRect vf = cocoa_to_top_left(vf_cocoa);
   double scale = (sc && sc.backingScaleFactor > 0) ? sc.backingScaleFactor : 1.0;
-  NSString *kind = (ev && (ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp)) ? @"keyboard" : @"primary";
+  NSString *kind = secondary ? @"secondary"
+                   : (ev && (ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp)) ? @"keyboard"
+                                                                                           : @"primary";
   say_system(@{
     @"tray_activate" : @{
       @"kind" : kind,
@@ -5190,6 +5194,8 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     }
     BOOL want_left_event = [mac_tray[@"left"] isKindOfClass:NSString.class] && [mac_tray[@"left"] isEqualToString:@"event"];
     tray_left_event = want_left_event;
+    tray_right_event = want_left_event && [mac_tray[@"right"] isKindOfClass:NSString.class] &&
+                       [mac_tray[@"right"] isEqualToString:@"event"];
     if (want_left_event) {
       if (!app_delegate) app_delegate = [MBAppDelegate new];
       tray_item.menu = nil;
@@ -5211,6 +5217,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     if (window_hidden) mac_tray_demote();
   } else if (tray_item) {
     tray_left_event = NO;
+    tray_right_event = NO;
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];
     tray_item = nil;
     // (no tray icon to bring the window back by: the app back in the Dock, whose icon does)

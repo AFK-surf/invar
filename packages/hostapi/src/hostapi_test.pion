@@ -538,6 +538,19 @@ test "system_tray_activate and system_window_blur parse system_channel payloads"
     }
     None => panic("hostapi_test: expected Some(TrayActivate) for keyboard")
   }
+  // (a secondary click said as the app's, `"right": "event"`: its kind kept, so an app may tell it apart or not)
+  let right_json = "{\"tray_activate\":{\"kind\":\"secondary\",\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0}}"
+  match system_tray_activate(right_json) {
+    Some(ev) => {
+      ha_assert(ev.kind == "secondary", "kind secondary")
+      ha_assert(ev.x == 1180.0 && ev.w == 28.0 && ev.work_h == 958.0 && ev.scale == 2.0, "secondary: same anchor and work rect")
+    }
+    None => panic("hostapi_test: expected Some(TrayActivate) for secondary")
+  }
+  match system_tray_activate("{\"tray_activate\":{\"kind\":\"middle\",\"x\":1.0}}") {
+    Some(ev) => ha_assert(ev.kind == "primary", "an unknown kind reads as primary")
+    None => panic("hostapi_test: expected Some(TrayActivate) for an unknown kind")
+  }
   ha_assert(system_tray_activate("{\"menu\":\"quit\"}").is_none(), "unrelated system event returns None")
   ha_assert(system_tray_activate("not-json").is_none(), "invalid json returns None")
 

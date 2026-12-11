@@ -1272,7 +1272,9 @@ pub fn set_badge(n : Int) -> Unit {
 /// macOS; and `"left": "event"` to suppress the native primary-click menu/restore and emit `{"tray_activate": {...}}`
 /// on `system_channel` with the tray icon's unified top-left logical screen rect, work area, and scale — parsed via
 /// `system_tray_activate`, paired with `system_window_blur` for custom tray popovers, while secondary/right click still
-/// pops `items` when non-empty). Given again as what it shows changes. Nothing where the system has no menu bar nor such
+/// pops `items` when non-empty; with `"right": "event"` beside it, on macOS and Windows a secondary click (right click,
+/// Ctrl-click, Shift+F10) is said the same way, `kind` `"secondary"`, and `items` never pop there; Linux's tray host
+/// shows `items` itself on a right click either way). Given again as what it shows changes. Nothing where the system has no menu bar nor such
 /// an icon.
 pub fn menu_setup(json : String) -> Unit {
   (current.v.menu_setup)(json)
