@@ -992,6 +992,8 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
       }
       if tf.st.tree_node == Some(id) {
         tf.st.tree_node = Option::None
+        // (a point its caret was to be put at as it is laid out (Field::pick_at): not kept for where it is next held)
+        tf.st.pick_wait = Option::None
         clear_pending_focus_field(tf.st)
         // (what it told of the person's edits, sends and looks let go with it)
         tf.st.clear_handlers()
@@ -1013,6 +1015,8 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
 /// press its own (what holds it takes nothing over). Whether it took it so. Nothing for what is no field.
 fn tree_field_down(id : view::NodeId, x : Double, y : Double, at : Double, pressed_node? : view::NodeId) -> Bool {
   guard tree_fields.get(id) is Some(tf) else { return false }
+  // (a point its caret was to be put at as it is laid out (Field::pick_at): this press after it)
+  tf.st.pick_wait = Option::None
   (tf.hold_off)()
   tf.down = Some((x, y))
   tf.pressed_node = Some(pressed_node.unwrap_or(id))
