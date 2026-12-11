@@ -311,3 +311,116 @@ test "shape_raster: rotation sets non-zero rot.x disabling exact sampling and re
   debug_assert(i2 >= 0 && sc2.inst[i2 * inst_size + 32].abs() < 1.0e-5, "restored to rest rot.x == 0")
   t.dispose()
 }
+
+test "shape_raster: tiled fill + stroke in a ViewBlock preserves exact Z-order (all fill tiles before stroke tiles)" {
+  // 300x300 at 2x = 600x600 px > 512 atlas tile limit, so both fill and stroke split into multiple tiles.
+  let rect_pts = [10.0, 10.0, 310.0, 10.0, 310.0, 310.0, 10.0, 310.0]
+  let shape = paint::shape_of([(rect_pts, true)], fill=0xFF0000FFL, stroke=0x0000FFFFL, width=6.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(320.0, 320.0).shapes(view::Live::Is([shape]))
+      })
+    },
+    w=340.0,
+    h=340.0,
+    scale=2.0,
+  )
+  let sc = t.scene()
+  let mut fill_count = 0
+  let mut stroke_count = 0
+  let mut last_fill_idx = -1
+  let mut first_stroke_idx = 1000000
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 11.0f).abs() < 0.5f {
+      // Fill is red (r > 0.9, b < 0.1), stroke is blue (r < 0.1, b > 0.9).
+      let r = sc.inst[b + 8]
+      let bl = sc.inst[b + 10]
+      if r > 0.9f && bl < 0.1f {
+        fill_count += 1
+        last_fill_idx = i
+      } else if r < 0.1f && bl > 0.9f {
+        stroke_count += 1
+        if i < first_stroke_idx {
+          first_stroke_idx = i
+        }
+      }
+    }
+  }
+  debug_assert(fill_count > 1, "large fill must split into multiple tiles")
+  debug_assert(stroke_count > 1, "large stroke must split into multiple tiles")
+  debug_assert(
+    last_fill_idx < first_stroke_idx,
+    "all fill tiles must precede all stroke tiles in Z-order (last_fill=" +
+    last_fill_idx.to_string() +
+    ", first_stroke=" +
+    first_stroke_idx.to_string() +
+    ")",
+  )
+  t.dispose()
+}
+
+test "shape_raster: cached ViewBlock survives shape_content_intern 2048-entry eviction" {
+  let pos_x = signals::signal(10.0)
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 22.0, 22.0, 2.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .over(view::Live::Is(true))
+        .offset(view::Live::By(fn() { (pos_x.get(), 10.0) }))
+        .size(24.0, 24.0)
+        .shapes(view::Live::Is([icon]))
+      })
+    },
+    w=100.0,
+    h=60.0,
+    scale=2.0,
+  )
+  debug_assert(t.shape_cover(22.0, 22.0) > 0.9, "initial cached ViewBlock shape visible")
+  // Intern 2100 distinct geometries to evict earlier entries from `shapes_cache.content_ids` / `contents`.
+  for k in 0..<2100 {
+    let dk = k.to_double() * 0.01
+    let _ = shape_content_intern([([0.0, 0.0, 10.0 + dk, 0.0, 5.0, 10.0], true)], true, 0.0, false)
+  }
+  // Move the cached ViewBlock so `view_blit_shapes` runs again using its `UnplacedShape.content`.
+  pos_x.set(30.0)
+  t.draw()
+  debug_assert(t.shape_cover(42.0, 22.0) > 0.9, "cached ViewBlock must still draw after content table eviction")
+  t.dispose()
+}
+
+test "shape_raster: multi-contour NonZero hole dynamic shape stays on skia atlas and preserves hole" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(200.0, 200.0).shapes(
+          view::Live::By(fn() {
+            let d = shift.get()
+            // Outer CW square [10,190] + inner CCW square [60,140] -> NonZero hole in center!
+            let outer = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 190.0, 10.0, 190.0]
+            let inner_ccw = [60.0 + d, 60.0, 60.0 + d, 140.0, 140.0, 140.0, 140.0, 60.0]
+            [paint::shape_of([(outer, true), (inner_ccw, true)], fill=0x2244AAFFL, even_odd=false)]
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  // Mutate across 2 consecutive frames so motion hysteresis triggers `use_gpu = true`,
+  // which must still fall back to skia atlas (`kind 11`) for multi-contour NonZero holes.
+  shift.set(2.0)
+  t.draw()
+  shift.set(4.0)
+  t.draw()
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 18.0) == 0, "multi-contour NonZero shape must not use kind=18 GPU fill")
+  debug_assert(sr_count_kind(sc, 11.0) >= 1, "multi-contour NonZero shape falls back to kind=11 atlas")
+  debug_assert(t.shape_cover(100.0, 100.0) < 0.05, "center NonZero hole must remain empty")
+  debug_assert(t.shape_cover(30.0, 100.0) > 0.9, "outer ring must remain filled")
+  t.dispose()
+}

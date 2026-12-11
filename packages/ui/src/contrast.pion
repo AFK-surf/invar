@@ -131,6 +131,28 @@ fn InstOwners::remove_at(self : InstOwners, k : Int) -> Unit {
   }
 }
 
+fn InstOwners::insert_gap(self : InstOwners, at : Int, count : Int) -> Unit {
+  if count <= 0 {
+    return
+  }
+  let old_n = self.owner.length()
+  if at >= old_n {
+    return
+  }
+  self.pad_to(old_n + count)
+  let mut k = old_n - 1
+  while k >= at {
+    let dst = k + count
+    self.owner[dst] = self.owner[k]
+    self.cell_x0[dst] = self.cell_x0[k]
+    self.cell_x1[dst] = self.cell_x1[k]
+    self.tree_at[dst] = self.tree_at[k]
+    self.tree_gen[dst] = self.tree_gen[k]
+    self.mark[dst] = self.mark[k]
+    k -= 1
+  }
+}
+
 ///|
 // moved to 00_init_order.pion: inst_owners
 

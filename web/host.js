@@ -31,7 +31,7 @@
   const MB_KIND_LIQUID_SINGLE = 13;
   const MB_KIND_LIQUID_REG = 20;
   const MB_KIND_LIQUID_CLEAR = 21;
-  const MB_KINDS = 20;
+  const MB_KINDS = 22;
   const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
