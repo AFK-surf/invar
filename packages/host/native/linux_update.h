@@ -767,7 +767,7 @@ static gpointer update_work(gpointer data) {
 
 void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double size, moonbit_string_t name, int32_t now,
                           moonbit_string_t delta) {
-  (void)now;  // (no network here is told apart as costing more)
+  // (no network here is told apart as costing more: `now` only says the person asked)
   if (update_working || mb_host_app_version() <= 0) return;
   update_ask *a = g_new0(update_ask, 1);
   char *n = utf8(name);
@@ -781,6 +781,12 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
                                 a->name, hinted);
     update_log(msg);
     g_free(msg);
+    // (a check of its own stays quiet; the person's press is told why, never a key that does nothing)
+    if (now) {
+      g_free(update_file);
+      update_file = g_strdup(a->name);
+      update_say("failed", -1, "quarantined");
+    }
     g_free(a->url), g_free(a->sha256), g_free(a->name), g_free(a->delta), g_free(a);
     return;
   }

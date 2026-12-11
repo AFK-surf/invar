@@ -860,7 +860,7 @@ static void update_on_quit(void) {
 
 void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double size, moonbit_string_t name, int32_t now,
                           moonbit_string_t delta) {
-  (void)now;  // (no network here is told apart as costing more)
+  // (no network here is told apart as costing more: `now` only says the person asked)
   if (mb_host_app_version() <= 0 || InterlockedCompareExchange(&update_working, 1, 0) != 0) return;
   update_job *j = (update_job *)calloc(1, sizeof *j);
   if (!j) {
@@ -890,6 +890,13 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   long long hinted = update_build_from_filename(j->name);
   if (hinted > 0 && update_is_bad_build(hinted)) {
     update_log(L"skipping fetch of %ls: build %lld was quarantined after a previous failed update", j->name, hinted);
+    // (a check of its own stays quiet; the person's press is told why, never a key that does nothing)
+    if (now) {
+      AcquireSRWLockExclusive(&update_lock);
+      lstrcpynW(update_file, j->name, MAX_PATH);
+      ReleaseSRWLockExclusive(&update_lock);
+      update_say("failed", -1, L"quarantined");
+    }
     free(j->url), free(j->name), free(j);
     InterlockedExchange(&update_working, 0);
     return;

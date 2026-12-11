@@ -6215,7 +6215,6 @@ static long long update_build_from_filename(NSString *name) {
 
 void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, double size, moonbit_string_t name_s,
                           int32_t now, moonbit_string_t delta_s) {
-  (void)now;
   if (update_working || mb_host_app_version() <= 0) return;
   NSURL *url = [NSURL URLWithString:mb_ns_from_string(url_s)];
   NSString *sha256 = mb_ns_from_string(sha256_s), *name = mb_ns_from_string(name_s).lastPathComponent;
@@ -6228,9 +6227,15 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
     update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
                                           name, hintedBuild]);
-    update_phase = @"idle";
+    // (a check of its own stays quiet; the person's press is told why, never a key that does nothing)
+    update_file = now ? name : update_file;
+    update_phase = now ? @"failed" : @"idle";
     update_percent = -1;
-    update_error = @"";
+    update_error = now ? @"quarantined" : @"";
+    if (now) {
+      mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
+      [the_view requestFrame];
+    }
     return;
   }
   NSURL *old_staged = update_staged;
