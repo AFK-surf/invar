@@ -6792,6 +6792,11 @@ fn old_wheel_there(id : view::NodeId, x : Double, y : Double) -> Bool {
 /// told from (Tracker's).
 // moved to 00_init_order.pion: view_down_most
 
+/// Keep an overlapping soft keyboard up while a finger scrolls inside `container` and the focused field is also inside it.
+pub fn keep_keyboard_while_scrolling(container : view::View) -> Unit {
+  container.lends(scroll_keyboard_scope, container.id())
+}
+
 ///|
 /// A finger setting off scrolling with node `id` (it took the hold over, or caught it gliding: view_caught) lets go of
 /// the keyboard, as an old view's list does: Ctx::scroll_lets_go; one taking it over for anything else, not.
@@ -6804,6 +6809,11 @@ fn view_scroll_lets_go(tree : view::Tree, id : view::NodeId) -> Unit {
     editor_node_of(c, c.focus)
   } else {
     None
+  }
+  if focus is Some(field) && tree.view_of(id) is Some(scroller) &&
+  scroller.lent(scroll_keyboard_scope) is Some(owner) && tree.holds(owner, field) &&
+  scroller.keyboard_inset() > 0.0 {
+    return
   }
   if !tree.scroll_keeps_typing(id, focus) {
     c.scroll_lets_go(-1)

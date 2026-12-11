@@ -1,0 +1,96 @@
+import "signals"
+import "ui"
+import "view"
+
+test "liquid_sheet_keyboard_inset_keeps_focus_and_allows_touch_scroll" {
+  let scroll = view::Scroll::new()
+  let viewport : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let name = ui::Field::new()
+  let notes = ui::Field::new()
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      liquid_sheet_node(
+        root,
+        fn() { true },
+        fn() { () },
+        fn() { "Edit group" },
+        fn(body : view::View) -> Unit {
+          let scroller = ui::scroll_box(
+            body,
+            fn(form : view::View) -> Unit {
+              form.gap(12.0).padding((0.0, 0.0, 0.0, 12.0))
+              liquid_text_field_node(form, name, label=fn() { "Name" })
+              form.box(fn(space : view::View) -> Unit { space.height(300.0) })
+              liquid_text_field_node(form, notes, label=fn() { "Notes" })
+            },
+            scroll=scroll,
+            fill=false,
+          )
+          viewport.v = Some(scroller.id())
+        },
+        footer=fn(footer : view::View) -> Unit {
+          liquid_button_node(footer, fn() { "Save" }, fn() { () }, height=ovl_sheet_compact_btn_size, flat=true)
+        },
+        width=390.0,
+        max_height=640.0,
+      )
+    },
+    w=390.0,
+    h=800.0,
+    platform=2,
+    pointing=ui::Pointing::Finger,
+    native=ui::Pointing::Finger,
+    theme=ui_theme,
+  )
+  t.check_looks(false)
+  t.run_shown(springs_out)
+  let field = require_drawn(t, "Name", view::Role::TextField)
+  t.tap(field.x + field.w / 2.0, field.y + field.h / 2.0)
+  debug_assert(name.focused(), "tap must focus the name field")
+  let before = require_drawn(t, "Edit group", view::Role::Dialog)
+  let footer_before = require_drawn(t, "Save", view::Role::Button)
+  let notes_before = require_drawn(t, "Notes", view::Role::TextField)
+  debug_assert(scroll.most() == 0.0, "the form fits before the keyboard appears")
+
+  t.set_ime_inset(320.0)
+  t.frame()
+  let raised = require_drawn(t, "Edit group", view::Role::Dialog)
+  let footer_raised = require_drawn(t, "Save", view::Role::Button)
+  let field_raised = require_drawn(t, "Name", view::Role::TextField)
+  debug_assert(name.focused() && field_raised.id == field.id, "IME preserves the focused field node")
+  debug_assert(scroll.most() > 0.0, "an open keyboard must give the form scroll range, got \{scroll.most()}")
+  let keyboard_top = 480.0
+  debug_assert(raised.y >= ovl_sheet_inset && raised.y + raised.h <= keyboard_top, "the sheet fits above the keyboard")
+  debug_assert(footer_raised.h == footer_before.h && footer_raised.y + footer_raised.h <= keyboard_top, "the footer keeps its height above the keyboard")
+
+  guard ui::view_tree() is Some(tree) && viewport.v is Some(id) && tree.drawn_bounds(id) is Some((left, top, width, height)) else {
+    panic("expected the sheet's scroll viewport")
+  }
+  let bottom = top + height
+  debug_assert(height > 24.0 && bottom <= footer_raised.y, "the scroll viewport is above the footer")
+  let x = left + width / 2.0
+  for _ in 0..<6 {
+    if scroll.drawn_now() >= scroll.most() - 0.5 {
+      break
+    }
+    t.drag(x, bottom - 6.0, x, top + 6.0)
+    t.run_shown(springs_out)
+  }
+  debug_assert(scroll.drawn_now() > 0.0, "a finger drag moves the form")
+  debug_assert(name.focused(), "scrolling the sheet keeps its active field focused")
+  let last = require_drawn(t, "Notes", view::Role::TextField)
+  let footer_scrolled = require_drawn(t, "Save", view::Role::Button)
+  debug_assert(last.y >= top - 0.5 && last.y + last.h <= bottom + 0.5, "the last field [\{last.y}, \{last.y + last.h}] fits viewport [\{top}, \{bottom}], offset \{scroll.drawn_now()} of \{scroll.most()}")
+  debug_assert(footer_scrolled.y == footer_raised.y && footer_scrolled.h == footer_raised.h, "scroll leaves the footer fixed")
+
+  t.set_ime_inset(0.0)
+  t.frame()
+  let restored = require_drawn(t, "Edit group", view::Role::Dialog)
+  let notes_restored = require_drawn(t, "Notes", view::Role::TextField)
+  debug_assert(name.focused() && require_drawn(t, "Name", view::Role::TextField).id == field.id, "focus survives keyboard dismissal")
+  debug_assert(scroll.most() == 0.0 && scroll.drawn_now() == 0.0, "dismissal restores the original scroll range and offset")
+  debug_assert((restored.x, restored.y, restored.w, restored.h) == (before.x, before.y, before.w, before.h), "dismissal restores the original sheet geometry")
+  debug_assert(notes_restored.y == notes_before.y, "dismissal restores the original form geometry")
+  assert_apple_ui(t, label="sheet after keyboard dismissal", allow_large_overlay=true)
+  t.dispose()
+}

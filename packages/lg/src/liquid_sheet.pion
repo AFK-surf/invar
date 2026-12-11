@@ -124,6 +124,7 @@ fn sheet_header_icon_btn(
 /// & `can_back()` show symmetric `44x44pt` `r=22pt` concentric `<` + `×` at `16pt` inset), wide
 /// desktop (`>= 600pt`) `r=27pt` floating card keeping its top-right `×` and optional `<`,
 /// body/footer slots, and `headless::dialog` modal focus trapping + Escape / scrim dismissal.
+/// A soft keyboard covering the window lifts the sheet and shortens its scrollable body in place.
 pub fn liquid_sheet_node(
   parent : view::View,
   open : () -> Bool,
@@ -244,6 +245,11 @@ pub fn liquid_sheet_node(
             ovl_sheet_wide_inset
           }
         }
+        let keyboard_inset = fn() -> Double { dmax(0.0, room.keyboard_inset()) }
+        let vertical_room = fn(ins : Double) -> Double {
+          let (safe_top, _, _, _) = room.clear()
+          dmax(0.0, room.window_h() - ins - dmax(ins, safe_top))
+        }
         room
         .width(view::Live::By(fn() {
           let ww = s.window_w()
@@ -263,7 +269,8 @@ pub fn liquid_sheet_node(
         }), within=true)
         .padding(view::Live::By(fn() {
           let ins = cur_inset()
-          (ins, ins, ins, ins)
+          let covered = keyboard_inset()
+          (ins, ins, ins, ins + if covered > 0.0 { dmin(covered, vertical_room(ins)) } else { 0.0 })
         }))
         let released_by_up = ui::ref_new(false)
         let sheet_snaps : Array[Double] = if detents { [0.52, 1.0] } else { [1.0] }
@@ -298,6 +305,9 @@ pub fn liquid_sheet_node(
           loc=loc,
           fn(card : view::View, dr : headless::Drawer) -> Unit {
             card_id_ref.v = Some(card.id())
+            // Catch presses on the surface while letting a body scroller claim a swipe through empty space.
+            card.gesture(ui::touch_slop(), drag=fn(_) { () })
+            ui::keep_keyboard_while_scrolling(card)
             card.reacts(
               at_start=false,
               fn() { (dr.dragging(), dr.drag_offset()) },
@@ -349,15 +359,31 @@ pub fn liquid_sheet_node(
                 detent_way.go(card, if next { 1.0 } else { 0.0 }, motion::move_damped)
               }
             }
-            if detents {
-              let _ = card.height(view::Live::By(fn() {
+            let height_by = fn() -> Option[Double] {
+              let height = if detents {
                 let (half_h, full_h) = heights()
-                Some(lerp(half_h, full_h, detent_val(card)))
-              }))
+                lerp(half_h, full_h, detent_val(card))
+              } else {
+                max_height
+              }
+              // Hosts with an overlay IME keep reporting the full window height.
+              // Change layout properties so the focused field stays mounted.
+              let covered = keyboard_inset()
+              if covered == 0.0 {
+                return Some(height)
+              }
+              let available = dmax(0.0, vertical_room(cur_inset()) - covered)
+              // Detents already choose an explicit height. Preserve it while it fits.
+              let limit = if detents { height } else { height - covered }
+              Some(clamp(limit, 0.0, available))
+            }
+            if detents {
+              card.height(view::Live::By(height_by))
             } else {
-              let _ = card.max_height(view::Live::Is(Some(max_height)))
+              card.max_height(view::Live::By(height_by))
             }
             card
+            .clips(view::Live::By(fn() { keyboard_inset() > 0.0 }), down=true)
             .radius(view::Live::By(fn() {
               if is_compact() {
                 ovl_sheet_compact_r()
@@ -386,6 +412,7 @@ pub fn liquid_sheet_node(
             card.box(
               loc=loc,
               fn(handle : view::View) -> Unit {
+                handle.shrink(0.0)
                 dr.handle(
                   handle,
                   extent_by=fn() -> Double {
@@ -527,9 +554,11 @@ pub fn liquid_sheet_node(
             // Body slot (grows and clips cleanly when `detents=true` expands/contracts)
             card.box(fn(b : view::View) -> Unit {
               if detents {
-                let _ = b.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
+                b.grow(1.0).clips(true)
               }
               b
+              .shrink(1.0)
+              .min_height(0.0)
               .padding(view::Live::Is((ovl_sheet_pad, 0.0, ovl_sheet_pad, ovl_sheet_pad)))
               .margin(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
               // (the resting corner the body sits in: a compact island's, else a regular sheet's)
@@ -539,6 +568,7 @@ pub fn liquid_sheet_node(
             match footer {
               Some(draw_footer) => {
                 let _ = card.box(fn(f : view::View) -> Unit {
+                  f.shrink(0.0)
                   f.box(fn(sep : view::View) -> Unit {
                     let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                   })
