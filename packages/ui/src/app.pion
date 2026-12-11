@@ -1027,6 +1027,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // what is placed by the clock placed where it is now (Ctx::moved_by: a page sliding), read as it is painted
   c.moved_place()
   c.ninst = 0
+  c.shape_tile_spans.clear()
   c.spans_cut()
   frame_failed_images.clear()
   cycle_looks_begin()
@@ -1105,6 +1106,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_tops = dr.tops.copy()
       let saved_raised_tops = dr.raised_tops.copy()
       ride_spans.clear()
+      c.shape_tile_spans.clear()
       list_heads.clear()
       offsets_flat.clear()
       dr.tops.clear()

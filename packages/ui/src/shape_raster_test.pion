@@ -832,3 +832,74 @@ test "shape_raster: shape_cover stays accurate after L1 eviction while L2 atlas 
   )
   t.dispose()
 }
+
+test "shape_raster: Ctx::shapes + Look dx=400 on oversized (> 8 MiB) square does not double-invert clip" {
+  // 1000x400 window @2x, 2000x2000 solid square shifted right by dx=400pt (crossing the 512px / 256pt tile boundary).
+  // Screen x=900 corresponds to local x=500 (inside the second tile [256..512]pt).
+  let huge_pts = [0.0, 0.0, 2000.0, 0.0, 2000.0, 2000.0, 0.0, 2000.0]
+  let huge = paint::shape_of([(huge_pts, true)], fill=0x336699FFL)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let id = c.shapes([huge], w=Size::Px(2000.0), h=Size::Px(2000.0))
+      c.look(id, Look::{ ..still_look, dx: 400.0 })
+    },
+    w=1000.0,
+    h=400.0,
+    scale=2.0,
+  )
+  debug_assert(
+    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    "translated oversized shape must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+  )
+  debug_assert(
+    t.shape_cover(900.0, 100.0) > 0.9,
+    "screen x=900 (local x=500) must be covered under Look dx=400 without double-inverting clip",
+  )
+  t.dispose()
+}
+
+test "shape_raster: tiled 400x400@2x shape under View::spatial_reveal shares identical alpha and Y shift across all 4 tiles" {
+  // 400x400 pt @2x = 800x800 px -> 2x2 = 4 tiles across the 512px tile limit.
+  let big_pts = [0.0, 0.0, 400.0, 0.0, 400.0, 400.0, 0.0, 400.0]
+  let big = paint::shape_of([(big_pts, true)], fill=0x2266CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .size(400.0, 400.0)
+        .spatial_reveal(view::Live::Is(0.0), glyph_ms=200.0, rise_px=24.0)
+        .shapes(view::Live::Is([big]))
+      })
+    },
+    w=500.0,
+    h=500.0,
+    scale=2.0,
+  )
+  // Advance to mid-reveal (t = 80ms -> p = 0.4 in (0.2, 0.7)).
+  t.frame_at(80.0)
+  let sc = t.scene()
+  let mut count11 = 0
+  let alphas : Array[Double] = []
+  let ys : Array[Double] = []
+  let hs : Array[Double] = []
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 11.0f).abs() < 0.5f {
+      count11 += 1
+      alphas.push(sc.inst[b + 11].to_double())
+      ys.push(sc.inst[b + 1].to_double())
+      hs.push(sc.inst[b + 3].to_double())
+    }
+  }
+  debug_assert(count11 == 4, "400x400@2x shape must split into 4 tiles, got " + count11.to_string())
+  let a0 = alphas[0]
+  debug_assert(a0 > 0.05 && a0 < 0.99, "mid-reveal alpha must be strictly in (0.05, 0.99), got " + a0.to_string())
+  for a in alphas {
+    debug_assert((a - a0).abs() < 1.0e-5, "all 4 tiles must share identical reveal alpha")
+  }
+  // Tiles 0,1 are top row (same y), tiles 2,3 are bottom row (y == top_y + top_h with zero crack).
+  debug_assert((ys[1] - ys[0]).abs() < 1.0e-4, "top row tiles must stay aligned in Y")
+  debug_assert((ys[3] - ys[2]).abs() < 1.0e-4, "bottom row tiles must stay aligned in Y")
+  debug_assert((ys[2] - (ys[0] + hs[0])).abs() < 1.0e-3, "bottom row must meet top row with zero Y crack")
+  t.dispose()
+}
