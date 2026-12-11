@@ -8,13 +8,15 @@ name: macOS on Ready
 # results on that head stay as they are. A run can be re-run only once it has ended, so:
 #   - labelled while the CI run is going: nothing to do yet; the run's end (workflow_run below) re-runs it then;
 #   - labelled after it ended: re-run now.
-# pull_request_target and workflow_run run this workflow from main with a token that may re-run jobs, also for a pull
-# request from a fork (whose own pull_request token is read-only). It checks out nothing and runs no code of the pull
-# request: it reads the head commit, the labels and the run's jobs through the API, and every value from the event
+# The label is taken on `pull_request` (GitHub disallows `pull_request_target` on public repositories by default): a
+# pull request from this repository gets a token that may re-run jobs; one from a fork gets a read-only token, so a
+# label put on after its run ended is said here and left to a maintainer (re-run macos-gate on the run's page), while
+# workflow_run, which runs from main with that token, takes up a label put on while its run was going. It checks out
+# nothing: it reads the head commit, the labels and the run's jobs through the API, and every value from the event
 # reaches the script through env, never spliced into it.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled]
   workflow_run:
     workflows: [CI]
@@ -32,7 +34,7 @@ permissions:
 jobs:
   rerun-macos:
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'ci:macos')
+      (github.event_name == 'pull_request' && github.event.label.name == 'ci:macos')
       || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 1
@@ -49,13 +51,14 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
           RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = pull_request_target ]; then
+          if [ "$EVENT" = pull_request ]; then
             sha=$PR_HEAD_SHA
             run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request&per_page=5" \
               --jq '.workflow_runs | sort_by(.run_number) | last | select(. != null) | "\(.id) \(.status)"')
@@ -87,6 +90,8 @@ jobs:
           # A run already going again (the other event got here first) refuses the re-run: said, not failed.
           if out=$(gh api -X POST "repos/$REPO/actions/jobs/$gate/rerun" 2>&1); then
             echo "re-ran macos-gate (job $gate) of CI run $id on $sha: macos-arm64 follows in that run"
+          elif [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id), or pushes again"
           else
             echo "::notice::CI run $id could not be re-run now ($out): it is likely going again already"
           fi
