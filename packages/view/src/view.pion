@@ -7592,19 +7592,22 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
   let about = match about { Some(v) => v, None => Pivot::At(0.5, 0.5) }
   let max_shift = max_shift.unwrap_or(0.0)
   let moves_besides = moves_besides.unwrap_or(true)
-
-  if self.live() is Some(n) {
-    n.set_look_scale_peak(0.0)
+  // (its widest swing counted from where this binding first sets it, and whether it moves what is beside it, set with
+  // the scale by the binding that has it: one refused, properties set together run again where a later binding took
+  // the scale over, sets none of them)
+  let first = signals::ref_new(true)
+  self.bind(loc=loc, .Scale, s, .Place, fn(s) {
+    let n = self.tree.nodes[self.at]
+    if first.v {
+      first.v = false
+      n.set_look_scale_peak(0.0)
+    }
     if n.look.extra_part.scale_for_beside != moves_besides {
       n.set_look_scale_for_beside(moves_besides)
       self.tree.places_rev = self.tree.places_rev + 1
     }
-  }
-  self.bind(loc=loc, .Scale, s, .Place, fn(s) {
-    let n = self.tree.nodes[self.at]
     n.set_look_scale(s)
     n.set_look_scale_shift(max_shift)
-    n.set_look_scale_for_beside(moves_besides)
     let d = (s - 1.0).abs()
     if d > n.look.extra_part.scale_peak {
       n.set_look_scale_peak(d)
