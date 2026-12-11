@@ -1,0 +1,34 @@
+// Tester::bench on a tree already at rest: its script's first step is taken by a frame asked for it, as a host's start
+// draws one, not left waiting for a frame nothing asks for (the run going on to `max` with nothing done).
+
+import "signals"
+import "view"
+
+fn bfs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("bench_first_step_test: " + msg, loc="bench_first_step_test.pion")
+  }
+}
+
+test "bench: a script on a tree at rest starts, its steps taken and its frames drawn" {
+  let pressed = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(240.0).height(120.0)
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("Go").on_press(fn() { pressed.v = pressed.v + 1 })
+    })
+    |> ignore
+  })
+  t.run_for(400.0)
+  bfs_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "the tree is at rest before the bench: \{t.wanted_after()}")
+  let drawn = signals::ref_new(0)
+  let logs = t.bench("log measure\ntap Go\nwait 100", max=600, each=fn(_t, frame) {
+    if frame {
+      drawn.v = drawn.v + 1
+    }
+  })
+  bfs_check(pressed.v == 1, "the script's tap pressed the button once: \{pressed.v}; \{logs.join(" | ")}")
+  bfs_check(drawn.v > 0, "the measured frames were drawn: \{drawn.v}")
+  bfs_check(collections::arr_iter(logs).any(fn(l) { l.contains("DRIVE PASS") }), "the script ran to its end: \{logs.join(" | ")}")
+  t.dispose()
+}

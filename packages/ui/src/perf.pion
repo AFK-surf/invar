@@ -411,6 +411,10 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
   text_runs.on = false
   text_runs.runs.clear()
   drive_start(script, "")
+  // (a frame asked for the script's first step, as a host's start draws one: its steps are taken by the frames, each
+  // asking for the next it waits for (drive_frame), but nothing asks for the first on a tree already at rest, and the
+  // script would never start. Before its `log measure`: not measured)
+  self.fake.set_wanted(true)
   let step = 1000.0 / fps
   let mut tick = self.fake.time
   let mut n = 0
