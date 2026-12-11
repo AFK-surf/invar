@@ -1133,12 +1133,18 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     self.sel()
   }
 
-  let replay_display_ops = fn(ops : Array[(Int, Int, String)]) -> Bool {
+  let all_live : Array[(AtomicSpan, AtomicSpan)] = []
+  for i in 0..<prev_disp_spans.length() {
+    all_live.push((prev_disp_spans[i], self.spans[i]))
+  }
+
+  let replay_display_ops = fn(
+    ops : Array[(Int, Int, String)],
+    init_live : Array[(AtomicSpan, AtomicSpan)],
+    pre_removed : Array[AtomicSpan],
+  ) -> Bool {
     let mut host_buf = prev_disp
-    let mut live : Array[(AtomicSpan, AtomicSpan)] = []
-    for i in 0..<prev_disp_spans.length() {
-      live.push((prev_disp_spans[i], self.spans[i]))
-    }
+    let mut live : Array[(AtomicSpan, AtomicSpan)] = init_live.copy()
     let mut dead_frags : Array[(Int, Int)] = []
     let mut ins_ranges : Array[(Int, Int)] = []
     if prev_ml > 0 {
@@ -1146,7 +1152,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         ins_ranges.push((r.0 + prev_at, r.1 + prev_at))
       }
     }
-    let batch_removed : Array[AtomicSpan] = []
+    let batch_removed : Array[AtomicSpan] = pre_removed.copy()
     let mut ops_valid = true
     for op in ops {
       let (oa, ob, os) = op
@@ -1408,112 +1414,43 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     false
   }
 
-  if !pending_ops.is_empty() && replay_display_ops(pending_ops) {
+  if !pending_ops.is_empty() && replay_display_ops(pending_ops, all_live, empty_spans) {
     return
   }
 
-  // Synthesize a display-buffer op from `(prev_disp, s)` and route through the exact same 4-step transaction.
+  // Synthesize a display-buffer op from `(prev_disp, s)` and route through the single 4-step transaction.
   match anchored_diff_for_spans(prev_disp, s, prev_disp_sel_a, prev_disp_sel_b, sa, sb, prev_disp_spans) {
-    AnchoredDiff::NoChange => replay_display_ops([]) |> ignore
-    AnchoredDiff::Exact(da, db, drep) => replay_display_ops([(da, db, drep)]) |> ignore
+    AnchoredDiff::NoChange => replay_display_ops([], all_live, empty_spans) |> ignore
+    AnchoredDiff::Exact(da, db, drep) => replay_display_ops([(da, db, drep)], all_live, empty_spans) |> ignore
     AnchoredDiff::Ambiguous(amb_a, amb_b) => {
-      // Ambiguous edit overlapping an atomic span: degrade overlapping spans to plain text.
+      // Degrade spans overlapping the ambiguity window `[amb_a, amb_b)` and route the diff op through
+      // the same 4-step display-buffer transaction.
+      let init_live : Array[(AtomicSpan, AtomicSpan)] = []
+      let pre_removed : Array[AtomicSpan] = []
+      for pair in all_live {
+        let (cur, orig) = pair
+        if cur.end <= amb_a || cur.start >= amb_b {
+          init_live.push(pair)
+        } else {
+          pre_removed.push(orig)
+        }
+      }
       let delta = n - utf16::len(prev_disp)
-      let kept_disp : Array[AtomicSpan] = []
-      for i in 0..<prev_disp_spans.length() {
-        let cur = prev_disp_spans[i]
-        let orig = self.spans[i]
-        if cur.end <= amb_a {
-          kept_disp.push(cur)
-        } else if cur.start >= amb_b {
-          kept_disp.push(AtomicSpan::{ start: cur.start + delta, end: cur.end + delta, id: cur.id })
+      let amb_op = if delta >= 0 {
+        if is_utf16_boundary(prev_disp, amb_b) && is_utf16_boundary(s, amb_b) && is_utf16_boundary(s, amb_b + delta) {
+          (amb_b, amb_b, sub(s, amb_b, amb_b + delta))
         } else {
-          removed.push(orig)
+          (amb_a, amb_a, sub(s, amb_a, amb_a + delta))
         }
-      }
-      let mut committed = s
-      let mut new_marked = ""
-      let mut new_marked_caret = 0
-      let mut new_marked_ins : Array[(Int, Int)] = []
-      let mut sel_a = sa
-      let mut sel_b = sb
-      let mut need_resync = bad_bounds
-      let mut live_spans = kept_disp
-      if has_comp {
-        let mut comp_hits_span = false
-        for sp in live_spans {
-          if sp.start < cb && sp.end > ca {
-            comp_hits_span = true
-            break
-          }
-        }
-        if comp_hits_span {
-          need_resync = true
+      } else {
+        let del = -delta
+        if is_utf16_boundary(prev_disp, amb_a) && is_utf16_boundary(prev_disp, amb_a + del) {
+          (amb_a, amb_a + del, "")
         } else {
-          let comp_len = cb - ca
-          committed = sub(s, 0, ca) + sub(s, cb, n)
-          new_marked = sub(s, ca, cb)
-          new_marked_caret = sa - ca
-          new_marked_ins = [(0, comp_len)]
-          let shifted : Array[AtomicSpan] = []
-          for sp in live_spans {
-            if sp.start >= cb {
-              shifted.push(AtomicSpan::{ start: sp.start - comp_len, end: sp.end - comp_len, id: sp.id })
-            } else {
-              shifted.push(sp)
-            }
-          }
-          live_spans = shifted
-          sel_a = ca
-          sel_b = ca
+          (amb_a, amb_b, sub(s, amb_a, amb_b + delta))
         }
       }
-      if self.max_length > 0 && utf16::len(committed) > self.max_length {
-        let kept_marked = self.committed_slices_of_marked()
-        let cap_base = if kept_marked == "" {
-          self.text
-        } else {
-          sub(self.text, 0, prev_at) + kept_marked + sub(self.text, prev_at, utf16::len(self.text))
-        }
-        let (capped, new_end, cap_end, _) = cap_text_state(cap_base, committed, self.max_length)
-        let del_len = new_end - cap_end
-        let shifted : Array[AtomicSpan] = []
-        for sp in live_spans {
-          if sp.end <= cap_end {
-            shifted.push(sp)
-          } else if sp.start >= new_end {
-            shifted.push(AtomicSpan::{ start: sp.start - del_len, end: sp.end - del_len, id: sp.id })
-          } else {
-            removed.push(sp)
-          }
-        }
-        live_spans = shifted
-        committed = capped
-        sel_a = if sel_a >= new_end { cap_end + (sel_a - new_end) } else { imin(sel_a, cap_end) }
-        sel_b = if sel_b >= new_end { cap_end + (sel_b - new_end) } else { imin(sel_b, cap_end) }
-        new_marked = ""
-        new_marked_caret = 0
-        new_marked_ins = []
-        need_resync = true
-      }
-      self.put_words(committed)
-      self.spans = normalize_spans(live_spans, committed)
-      let (sn_a, sn_b) = self.snap_selection(sel_a, sel_b)
-      if sn_a != sel_a || sn_b != sel_b {
-        need_resync = true
-        new_marked = ""
-        new_marked_caret = 0
-        new_marked_ins = []
-      }
-      self.anchor = sn_a
-      self.caret = sn_b
-      self.marked = new_marked
-      self.marked_caret = new_marked_caret
-      self.marked_ins_ranges = new_marked_ins
-      if need_resync {
-        self.retell = true
-        self.bump_app_edit()
-      }
+      replay_display_ops([amb_op], init_live, pre_removed) |> ignore
     }
   }
 }
