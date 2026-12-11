@@ -2487,6 +2487,7 @@ let text_cache : TextCache = TextCache::{
   colour_atlas: Option::None,
   fresh: [],
   generation: -1,
+  forget_gen: 0,
   frame: 0,
   thinned: -1,
   short: false,
