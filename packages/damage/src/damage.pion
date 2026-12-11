@@ -732,7 +732,15 @@ fn Damage::reach_of(self : Damage, a : FixedArray[Float], k : Int, into : Rect, 
   }
   self.each_group(group_at(a, k), old, [], fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
-      Some(g) => at.add(g.own, into)
+      Some(g) => {
+        at.add(g.own, into)
+        if !g.local_rot.empty() {
+          at.add(g.local_rot, into, cut=false)
+        }
+        for fr in g.fixed_rot {
+          at.add_fixed_rot(fr, into)
+        }
+      }
       None => into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
     }
   })
@@ -1659,10 +1667,8 @@ fn glass_box(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) ->
   }
 }
 
-fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
-  let o = k * inst_size
-  let kind = kind_at(a, k)
-  let grow = if kind == 1 {
+fn reach_grow(a : FixedArray[Float], o : Int, kind : Int) -> Double {
+  if kind == 1 {
     reach_pad
   } else if kind == 0 {
     let s23 = a[o + 23].to_double()
@@ -1671,16 +1677,6 @@ fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Uni
     } else {
       reach_pad
     }
-  } else if kind == 12 {
-    return
-  } else if is_glass(kind) {
-    let m = glass_margin(a, k)
-    let g = Rect::none()
-    glass_box(a, k, g, cut=cut)
-    if !g.empty() {
-      into.add(g.x0 - m, g.y0 - m, g.x1 + m, g.y1 + m)
-    }
-    return
   } else if kind == 2 {
     let b7 = a[o + 7].to_double()
     reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + 2.0
@@ -1693,6 +1689,23 @@ fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Uni
   } else {
     reach_pad
   }
+}
+
+fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
+  let o = k * inst_size
+  let kind = kind_at(a, k)
+  if kind == 12 {
+    return
+  } else if is_glass(kind) {
+    let m = glass_margin(a, k)
+    let g = Rect::none()
+    glass_box(a, k, g, cut=cut)
+    if !g.empty() {
+      into.add(g.x0 - m, g.y0 - m, g.x1 + m, g.y1 + m)
+    }
+    return
+  }
+  let grow = reach_grow(a, o, kind)
   let ax = a[o].to_double()
   let ay = a[o + 1].to_double()
   let mut x0 = ax - grow

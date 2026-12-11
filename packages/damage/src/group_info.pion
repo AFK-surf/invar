@@ -4,12 +4,25 @@
 /// Headers are followed in headers no deeper than this (as groups.h draws them).
 let group_depth : Int = 8
 
+/// A rotated instance whose pivot stays fixed while its box translates with the header (`(m & 256) == 0`).
+struct FixedPivotRot {
+  x0 : Double
+  y0 : Double
+  x1 : Double
+  y1 : Double
+  px : Double
+  py : Double
+  screen_clip : Bool
+}
+
 /// A band (kind 11) a group draws: its place among its instances, its pieces and how far it reaches.
 struct GroupBand {
   at : Int
   first : Int
   n : Int
   reach : Rect
+  local_rot : Bool
+  fixed_rot : Option[FixedPivotRot]
 }
 
 /// Glass of a capture a group draws: its place among its instances, as a box of it.
@@ -31,6 +44,8 @@ struct GroupItem {
 struct GroupInfo {
   n : Int
   own : Rect
+  local_rot : Rect
+  fixed_rot : Array[FixedPivotRot]
   is_glass : Bool
   glass : Array[GroupGlass]
   layers : Array[Rect]
@@ -91,16 +106,74 @@ fn GroupAt::inner(self : GroupAt, h : GroupAt, room : Int) -> GroupAt {
 }
 
 /// Rect `r` of its group where it draws it, added to `into`.
-fn GroupAt::add(self : GroupAt, r : Rect, into : Rect) -> Unit {
+fn GroupAt::add(self : GroupAt, r : Rect, into : Rect, cut~ : Bool = true) -> Unit {
   if r.empty() {
     return
   }
   let m = Rect::{ x0: r.x0 + self.dx, y0: r.y0 + self.dy, x1: r.x1 + self.dx, y1: r.y1 + self.dy }
-  if self.cut {
+  if self.cut && cut {
     let c = self.clip
     m.cut_to(Rect::{ x0: c.x0 - reach_pad, y0: c.y0 - reach_pad, x1: c.x1 + reach_pad, y1: c.y1 + reach_pad })
   }
   into.add(m.x0, m.y0, m.x1, m.y1)
+}
+
+/// Rotated instance with a fixed pivot, translated by `(self.dx, self.dy)` before computing its rotation circle.
+fn GroupAt::add_fixed_rot(self : GroupAt, fr : FixedPivotRot, into : Rect) -> Unit {
+  let bx0 = fr.x0 + self.dx
+  let by0 = fr.y0 + self.dy
+  let bx1 = fr.x1 + self.dx
+  let by1 = fr.y1 + self.dy
+  let rdx = dmax((bx0 - fr.px).abs(), (bx1 - fr.px).abs())
+  let rdy = dmax((by0 - fr.py).abs(), (by1 - fr.py).abs())
+  let rr = (rdx * rdx + rdy * rdy).sqrt()
+  let r = Rect::{ x0: fr.px - rr, y0: fr.py - rr, x1: fr.px + rr, y1: fr.py + rr }
+  if fr.screen_clip && self.cut {
+    let c = self.clip
+    r.cut_to(Rect::{ x0: c.x0 - reach_pad, y0: c.y0 - reach_pad, x1: c.x1 + reach_pad, y1: c.y1 + reach_pad })
+  }
+  if !r.empty() {
+    into.add(r.x0, r.y0, r.x1, r.y1)
+  }
+}
+
+fn fixed_pivot_rot_of(inst : FixedArray[Float], k : Int, o : Int, kind : Int) -> Option[FixedPivotRot] {
+  if is_glass(kind) {
+    let m = glass_margin(inst, k)
+    let g = Rect::none()
+    glass_box(inst, k, g, cut=false)
+    if g.empty() {
+      return None
+    }
+    return Some(FixedPivotRot::{
+      x0: g.x0 - m,
+      y0: g.y0 - m,
+      x1: g.x1 + m,
+      y1: g.y1 + m,
+      px: inst[o + 33].to_double(),
+      py: inst[o + 34].to_double(),
+      screen_clip: inst[o + 35] > f_half,
+    })
+  }
+  let grow = reach_grow(inst, o, kind)
+  let ax = inst[o].to_double()
+  let ay = inst[o + 1].to_double()
+  let ux0 = ax - grow
+  let uy0 = ay - grow
+  let ux1 = ax + inst[o + 2].to_double() + grow
+  let uy1 = ay + inst[o + 3].to_double() + grow
+  if ux1 <= ux0 || uy1 <= uy0 {
+    return None
+  }
+  Some(FixedPivotRot::{
+    x0: ux0,
+    y0: uy0,
+    x1: ux1,
+    y1: uy1,
+    px: inst[o + 33].to_double(),
+    py: inst[o + 34].to_double(),
+    screen_clip: inst[o + 35] > f_half,
+  })
 }
 
 fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> GroupInfo {
@@ -109,6 +182,8 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
   }
   let fixed = ShiftNote::new()
   let own = Rect::none()
+  let local_rot = Rect::none()
+  let fixed_rot : Array[FixedPivotRot] = []
   let mut rx0 = 1.0e18
   let mut ry0 = 1.0e18
   let mut rx1 = -1.0e18
@@ -135,6 +210,10 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
       let mut y0 = ay - reach_pad
       let mut x1 = ax + inst[o + 2].to_double() + reach_pad
       let mut y1 = ay + inst[o + 3].to_double() + reach_pad
+      let ux0 = x0
+      let uy0 = y0
+      let ux1 = x1
+      let uy1 = y1
       if inst[o + 32] != f0 {
         let px = inst[o + 33].to_double()
         let py = inst[o + 34].to_double()
@@ -145,12 +224,18 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
         y0 = py - rr
         x1 = px + rr
         y1 = py + rr
+        if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
+          fixed_rot.push(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: inst[o + 35] > f_half })
+        }
       }
       if x1 > x0 && y1 > y0 {
         if x0 < rx0 { rx0 = x0 }
         if y0 < ry0 { ry0 = y0 }
         if x1 > rx1 { rx1 = x1 }
         if y1 > ry1 { ry1 = y1 }
+        if inst[o + 32] != f0 && (m & 256) != 0 && inst[o + 35] <= f_half {
+          local_rot.add(x0, y0, x1, y1)
+        }
       }
       o = o + inst_size
       continue
@@ -171,6 +256,10 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
       let mut y0 = ay - grow
       let mut x1 = ax + inst[o + 2].to_double() + grow
       let mut y1 = ay + inst[o + 3].to_double() + grow
+      let ux0 = x0
+      let uy0 = y0
+      let ux1 = x1
+      let uy1 = y1
       if inst[o + 32] != f0 {
         let px = inst[o + 33].to_double()
         let py = inst[o + 34].to_double()
@@ -181,12 +270,18 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
         y0 = py - rr
         x1 = px + rr
         y1 = py + rr
+        if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
+          fixed_rot.push(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: inst[o + 35] > f_half })
+        }
       }
       if x1 > x0 && y1 > y0 {
         if x0 < rx0 { rx0 = x0 }
         if y0 < ry0 { ry0 = y0 }
         if x1 > rx1 { rx1 = x1 }
         if y1 > ry1 { ry1 = y1 }
+        if inst[o + 32] != f0 && (m & 256) != 0 && inst[o + 35] <= f_half {
+          local_rot.add(x0, y0, x1, y1)
+        }
       }
       o = o + inst_size
       continue
@@ -211,6 +306,18 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
     ry0 = own.y0
     rx1 = own.x1
     ry1 = own.y1
+    if kind != 17 && inst[o + 32] != f0 {
+      if (m & 256) != 0 {
+        if inst[o + 35] <= f_half {
+          reach(inst, k, local_rot, cut=false)
+        }
+      } else {
+        match fixed_pivot_rot_of(inst, k, o, kind) {
+          Some(fr) => fixed_rot.push(fr)
+          None => ()
+        }
+      }
+    }
     if is_glass(kind) {
       glass_here = true
       let one : Array[GlassBox] = []
@@ -226,7 +333,16 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
     } else if kind == 11 && inst[o + 13] > f0 {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
-      bands.push(GroupBand::{ at: k, first: inst[o + 12].to_int(), n: inst[o + 13].to_int(), reach: r })
+      let turned = inst[o + 32] != f0
+      let pivot_moves = (m & 256) != 0
+      bands.push(GroupBand::{
+        at: k,
+        first: inst[o + 12].to_int(),
+        n: inst[o + 13].to_int(),
+        reach: r,
+        local_rot: turned && pivot_moves && inst[o + 35] <= f_half,
+        fixed_rot: if turned && !pivot_moves { fixed_pivot_rot_of(inst, k, o, kind) } else { None },
+      })
     }
     o = o + inst_size
   }
@@ -238,7 +354,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
   }
-  GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads, band_nums, fixed }
+  GroupInfo::{ n, own, local_rot, fixed_rot, is_glass: glass_here, glass, layers, bands, items, heads, band_nums, fixed }
 }
 
 /// What is known of group `id`; `old`: as the kept frame was drawn.
@@ -411,7 +527,11 @@ fn Damage::bands_changed(
           if drawn && (first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n)) {
             any[0] = true
             match into {
-              Some(r) => at.add(b.reach, r)
+              Some(r) =>
+              match b.fixed_rot {
+                Some(fr) => at.add_fixed_rot(fr, r)
+                None => at.add(b.reach, r, cut=!b.local_rot)
+              }
               None => ()
             }
           }
