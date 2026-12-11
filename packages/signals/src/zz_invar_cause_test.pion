@@ -1,0 +1,303 @@
+// Unit tests for cause token propagation across reactive flushes (`next_cause`, `current_cause`, `with_cause`).
+
+fn cause_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("signals cause: " + msg)
+  }
+}
+
+fn cause_assert_ints(actual : Array[Int], expected : Array[Int], msg : String) -> Unit {
+  if actual != expected {
+    panic("signals cause: " + msg)
+  }
+}
+
+test "signals cause: next_cause monotonic non-zero and with_cause lexical nesting" {
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let c3 = next_cause()
+  cause_assert(c1 != 0 && c2 > c1 && c3 > c2, "monotonic non-zero")
+  cause_assert(current_cause() == 0, "idle cause is 0")
+  let out = with_cause(c1, fn() {
+    cause_assert(current_cause() == c1, "outer cause")
+    let inner = with_cause(c2, fn() {
+      cause_assert(current_cause() == c2, "inner cause")
+      42
+    })
+    cause_assert(current_cause() == c1, "outer restored")
+    inner + 1
+  })
+  cause_assert(out == 43, "return value")
+  cause_assert(current_cause() == 0, "restored to 0")
+}
+
+test "signals cause: propagates across batch, computed diamond, and transitive effects" {
+  let s = signal(0)
+  let c1 = computed(fn(_) { s.get() + 1 })
+  let c2 = computed(fn(_) { s.get() * 2 })
+  let sum = computed(fn(_) { c1.get() + c2.get() })
+  let s2 = signal(0)
+  let seen1 : Array[Int] = []
+  let seen2 : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = sum.get()
+      seen1.push(current_cause())
+      if v > 1 {
+        s2.set(v)
+      }
+    })
+    let _ = effect(fn() {
+      let _ = s2.get()
+      seen2.push(current_cause())
+    })
+  })
+  cause_assert_ints(seen1, [0], "initial seen1")
+  cause_assert_ints(seen2, [0], "initial seen2")
+  let cause_a = next_cause()
+  batch(fn() {
+    with_cause(cause_a, fn() {
+      s.set(5)
+    })
+    cause_assert(current_cause() == 0, "after with_cause before flush")
+  })
+  cause_assert(current_cause() == 0, "after batch")
+  cause_assert_ints(seen1, [0, cause_a], "diamond effect received cause_a")
+  cause_assert_ints(seen2, [0, cause_a], "transitive effect received cause_a")
+  stop()
+}
+
+test "signals cause: same-batch last-write-wins only when value actually changes" {
+  let s = signal(0)
+  let d = computed(fn(_) { s.get() * 10 })
+  let seen : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = d.get()
+      seen.push(current_cause())
+    })
+  })
+  cause_assert_ints(seen, [0], "initial")
+
+  let c1 = next_cause()
+  let c2 = next_cause()
+
+  // 1. Different values in same batch: last write wins (c2)
+  batch(fn() {
+    with_cause(c1, fn() { s.set(1) })
+    with_cause(c2, fn() { s.set(2) })
+  })
+  cause_assert_ints(seen, [0, c2], "last changing write wins")
+
+  // 2. Same-value caused write to an already-dirty signal in the same batch updates cause (last-write-wins),
+  //    while a causeless same-value write or a write to an unrelated clean signal does not overwrite it.
+  let clean_sig = signal(100)
+  let seen_clean : Array[Int] = []
+  let stop_clean = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = d.get()
+      let _ = clean_sig.get()
+      seen_clean.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { s.set(3) })
+    with_cause(c2, fn() { s.set(3) })
+    s.set(3) // causeless same-value write does not overwrite c2
+    with_cause(c1, fn() { clean_sig.set(100) }) // same-value write to clean signal does not overwrite c2
+  })
+  cause_assert_ints(seen, [0, c2, c2], "same-value caused write on dirty signal updates to c2; causeless write keeps c2")
+  cause_assert_ints(seen_clean, [0, c2], "same-value write on clean signal does not overwrite c2")
+  stop_clean()
+
+  // 3. Causeless write that actually changes value clears earlier cause back to 0
+  batch(fn() {
+    with_cause(c1, fn() { s.set(4) })
+    s.set(5)
+  })
+  cause_assert_ints(seen, [0, c2, c2, 0], "changing causeless write clears cause to 0")
+
+  stop()
+}
+
+test "signals cause: causeless queued effect does not inherit outer active_cause on flush" {
+  let a = signal(0)
+  let b = signal(0)
+  let seen_a : Array[Int] = []
+  let seen_b : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = a.get()
+      seen_a.push(current_cause())
+    })
+    let _ = effect(fn() {
+      let _ = b.get()
+      seen_b.push(current_cause())
+    })
+  })
+  let c1 = next_cause()
+  start_batch()
+  a.set(1) // queued with cause 0
+  with_cause(c1, fn() {
+    b.set(1) // queued with cause c1
+    end_batch() // flushes both while active_cause == c1
+  })
+  cause_assert_ints(seen_a, [0, 0], "causeless effect a stays 0")
+  cause_assert_ints(seen_b, [0, c1], "caused effect b gets c1")
+  cause_assert(current_cause() == 0, "restored to 0")
+  stop()
+}
+
+test "signals cause: fast-path flush hands off when an effect triggers with_cause" {
+  let a = signal(0)
+  let b = signal(0)
+  let c1 = next_cause()
+  let seen_a : Array[Int] = []
+  let seen_b : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      seen_a.push(current_cause())
+      if v == 1 {
+        with_cause(c1, fn() { b.set(1) })
+      }
+    })
+    let _ = effect(fn() {
+      let _ = b.get()
+      seen_b.push(current_cause())
+    })
+  })
+  cause_assert_ints(seen_a, [0], "initial a")
+  cause_assert_ints(seen_b, [0], "initial b")
+
+  a.set(1)
+  cause_assert_ints(seen_a, [0, 0], "fast-path effect a sees 0")
+  cause_assert_ints(seen_b, [0, c1], "handed-off effect b sees c1")
+  cause_assert(current_cause() == 0, "restored to 0 after handoff flush")
+
+  a.set(2)
+  cause_assert_ints(seen_a, [0, 0, 0], "subsequent causeless flush stays 0")
+  stop()
+}
+
+test "signals cause: intermediate untracked read inside batch preserves same-value cause update" {
+  let s = signal(false)
+  let seen : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s.get()
+      seen.push(current_cause())
+    })
+  })
+  cause_assert_ints(seen, [0], "initial")
+
+  let c1 = next_cause()
+  let c2 = next_cause()
+  batch(fn() {
+    with_cause(c1, fn() { s.set(true) })
+    cause_assert(s.untracked(), "untracked read sees pending true and clears flag_dirty")
+    with_cause(c2, fn() { s.set(true) })
+  })
+  cause_assert_ints(seen, [0, c2], "second same-value write after untracked read wins with c2")
+
+  // Next batch: clean signal (not dirtied in this batch) must NOT propagate cause on same-value write
+  let c3 = next_cause()
+  let other = signal(0)
+  let seen_both : Array[Int] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s.get()
+      let _ = other.get()
+      seen_both.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { other.set(1) })
+    with_cause(c3, fn() { s.set(true) }) // s was not dirtied in this batch
+  })
+  cause_assert_ints(seen_both, [0, c1], "stale batch_read_dirty from previous batch does not leak")
+  stop2()
+  stop()
+}
+
+test "signals cause: Watch::on_marked nested write wins over outer write cause" {
+  let s = signal(0)
+  let first = next_cause()
+  let second = next_cause()
+  let seen : Array[Int] = []
+  let w = watch(fn() { seen.push(current_cause()) })
+  w.read(fn() { s.get() }) |> ignore
+  w.on_marked(fn() { with_cause(second, fn() { s.set(2) }) })
+  batch(fn() { with_cause(first, fn() { s.set(1) }) })
+  cause_assert(s.untracked() == 2, "expected second value")
+  cause_assert_ints(seen, [second], "watcher sees inner second cause")
+  w.stop()
+
+  // Explicit causeless inner write in on_marked clears outer cause to 0
+  let s2 = signal(0)
+  let seen2 : Array[Int] = []
+  let w2 = watch(fn() { seen2.push(current_cause()) })
+  w2.read(fn() { s2.get() }) |> ignore
+  w2.on_marked(fn() { with_cause(0, fn() { s2.set(2) }) })
+  batch(fn() { with_cause(first, fn() { s2.set(1) }) })
+  cause_assert(s2.untracked() == 2, "expected second value on s2")
+  cause_assert_ints(seen2, [0], "causeless inner write clears outer cause")
+  w2.stop()
+}
+
+test "signals cause: equal reentrant request from on_marked stamps all sibling watchers" {
+  let s = signal(0)
+  let a = next_cause()
+  let b = next_cause()
+  let seen1 : Array[Int] = []
+  let seen2 : Array[Int] = []
+  let w = watch(fn() { seen1.push(current_cause()) })
+  w.read(fn() { s.get() }) |> ignore
+  let v = watch(fn() { seen2.push(current_cause()) })
+  v.read(fn() { s.get() }) |> ignore
+  w.on_marked(fn() { with_cause(b, fn() { s.set(1) }) })
+  batch(fn() { with_cause(a, fn() { s.set(1) }) })
+  cause_assert_ints(seen1, [b], "first watcher sees second cause b")
+  cause_assert_ints(seen2, [b], "second sibling watcher also sees second cause b")
+  v.stop()
+  w.stop()
+}
+
+test "signals cause: sibling watcher stopped during on_marked stays silent" {
+  let s = signal(0)
+  let log : Array[Int] = []
+  let a = watch(fn() { () })
+  let b = watch(fn() { log.push(2) })
+  a.read(fn() { s.get() }) |> ignore
+  b.read(fn() { s.get() }) |> ignore
+  a.on_marked(fn() { b.stop() })
+  b.on_marked(fn() { log.push(1) })
+  s.set(1)
+  cause_assert(log.length() == 0, "stopped sibling watcher must not run on_marked or delivery")
+  a.stop()
+}
+
+test "signals cause: sibling watcher is marked before delivery under reentrant unrelated write" {
+  let s = signal(0)
+  let unrelated = signal(0)
+  let log : Array[Int] = []
+  let a = watch(fn() { () })
+  let b = watch(fn() {
+    cause_assert(log.length() > 0, "delivery ran before sibling on_marked")
+    log.push(2)
+  })
+  let c = watch(fn() { () })
+  a.read(fn() { s.get() }) |> ignore
+  b.read(fn() {
+    let _ = s.get()
+    let _ = unrelated.get()
+  }) |> ignore
+  c.read(fn() { unrelated.get() }) |> ignore
+  a.on_marked(fn() { unrelated.set(1) })
+  b.on_marked(fn() { log.push(1) })
+  s.set(1)
+  cause_assert_ints(log, [1, 2], "sibling on_marked must run before flush delivery")
+  a.stop()
+  b.stop()
+  c.stop()
+}

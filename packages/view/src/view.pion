@@ -545,20 +545,17 @@ pub struct Tree {
   focus_firsts : collections::OrderedSet[NodeId]
   focus_first_takes : collections::OrderedMap[NodeId, (Said) -> Bool]
   layer_openers : collections::OrderedMap[NodeId, Opener]
-  // (the node the activation being handled was dispatched to: Tree::acted_on_now; and, for each layer that gives the
-  // focus, the one it was as the layer opened: Tree::acted_opener_of)
-  mut acted_on : Option[Acted]
+  // (acts started in the current person input/event, keyed by globally unique signals cause ID: Tree::acted_on_now; and,
+  // for each layer that gives the focus, the one it was as the layer opened: Tree::acted_opener_of)
+  mut acts : Option[Array[(Int, Acted)]]
   // (how the press whose callback runs now came: Tree::press_by_now)
   mut press_by : Option[MenuBy]
   mut person_inputs : Int
   // (the menus the person's act under way hands on, each what a layer gone in that act gave the focus back to, written
   // in it as it is given back: View::menu_behind; read by no act but through the layers its hand-on opens: Acted)
   handed_in_act : Array[signals::Ref[Option[NodeId]]]
-  // (how many menus' callbacks are running, one in another (Tree::menu_at_handed): a menu asked in one ran, what is
-  // acted on is the outer one's again; none as the outermost event ends)
-  mut menus_in : Int
-  // (the layers given what is acted on now as they opened: let go of with it where it is let go of, Tree::acted_not)
-  acted_layers : Array[NodeId]
+  // (the layers given what is acted on now as they opened, paired with their cause ID: retracted if that cause is dropped)
+  acted_layers : Array[(Int, NodeId)]
   mut events_open : Int
   layer_acted : collections::OrderedMap[NodeId, Acted]
   // track whether host has registered on_layers_focus
@@ -1019,11 +1016,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     focus_firsts: collections::ordered_set_from_array([]),
     focus_first_takes: collections::ordered_map_new(),
     layer_openers: collections::ordered_map_new(),
-    acted_on: Option::None,
+    acts: Option::None,
     press_by: Option::None,
     person_inputs: 0,
     handed_in_act: [],
-    menus_in: 0,
     acted_layers: [],
     events_open: 0,
     layer_acted: collections::ordered_map_new(),
@@ -2461,7 +2457,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.key_delegates.clear()
   self.focus_within_chain.clear()
   self.has_focus_within_readers = false
-  self.acted_on = Option::None
+  self.acts = Option::None
   self.acted_layers.clear()
   self.layer_acted.clear()
   self.handed_in_act.clear()
@@ -9066,19 +9062,11 @@ fn Tree::menu_at_handed(
   self.asked_at(x, y, at, fn(n) { n.input.on_menu is Some(_) }, fn(n, lx, ly, t) {
     match n.input.on_menu {
       Some(f) => {
-        // (what is acted on as this menu runs, said by its own request (Tree::acted_with); asked in another menu's
-        // callback, the outer one's again as it returns. The outermost keeps its own: the layers its act opens are
-        // told as its event ends, after it returns (Tree::event_said), and read it then)
-        let outer = self.acted_on
-        let nested = self.menus_in > 0
+        let menu = Menu::{ x: lx, y: ly, wx: x, wy: y, at: t, by }
         if took.v >= 0 {
-          self.acted_with(NodeId::{ at: took.v, gen: self.nodes[took.v].gen }, handed) |> ignore
-        }
-        self.menus_in += 1
-        f(Menu::{ x: lx, y: ly, wx: x, wy: y, at: t, by })
-        self.menus_in -= 1
-        if nested {
-          self.acted_on = outer
+          self.with_acted(NodeId::{ at: took.v, gen: self.nodes[took.v].gen }, handed, fn() { f(menu) })
+        } else {
+          f(menu)
         }
       }
       Option::None => ()
@@ -9160,6 +9148,7 @@ pub fn View::menu_behind(self : View, m : Menu) -> Unit {
   let id = self.id()
   // (asked in a person's input (their secondary press, long press or menu key): the handing on theirs too)
   let person = tree.person_inputs > 0
+  let source_cause = signals::current_cause()
   // (what a layer gone in that act gives the focus back to, handed on with it: kept on the node it is handed to as what
   // is acted on, and so on each layer that act opens (Tree::acted_open), read by those layers alone as they are told
   // opened: Tree::acted_given_back_to)
@@ -9169,8 +9158,8 @@ pub fn View::menu_behind(self : View, m : Menu) -> Unit {
   }
   tree.after_event(fn() {
     if !tree.alive_id(id) || tree.pressless_own_at(id.at) {
-      // (a person's press handed on is still theirs, run after their input's own dispatch is done: Tree::acted_handed)
-      if tree.acted_handed(id) || person {
+      // (a person's press handed on is still theirs, run after their input's own dispatch is done: Tree::acted_handed_cause)
+      if tree.acted_handed_cause(source_cause, id) || person {
         tree.from_person(fn() {
           tree.menu_at_handed(m.wx, m.wy, m.at, m.by, if person { Some(given) } else { Option::None }) |> ignore
         })
@@ -9520,14 +9509,12 @@ pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : I
       guard n.live && n.gen == id.gen && n.input.key_said == said && !self.pressless_at(id.at) else {
         continue
       }
-      // (dispatched to it: what a person acted on where it takes it, Tree::acted)
-      let set = self.acted(id)
-      if signals::untracked(fn() { f(Key::{ code: code, mods: mods, at: t }) }) {
+      // (dispatched to it: what a person acted on where it takes it, Tree::with_acted_bool)
+      if self.with_acted_bool(id, fn() { signals::untracked(fn() { f(Key::{ code: code, mods: mods, at: t }) }) }) {
         last_key_taker_id.v = Some(id) // record exact key-down taker for paired key-up
         took.v = true
         break
       }
-      self.acted_not(set)
     }
   })
   took.v
@@ -15190,7 +15177,6 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   self.events_open += 1
   self.event_said_once(at, said, f, brings?=brings, more?=more)
   self.events_open -= 1
-  debug_assert(self.events_open > 0 || self.menus_in == 0, "a menu's callback still counted running as the outermost event ended")
   self.acted_done()
   self.gone_again()
 }
@@ -21102,10 +21088,9 @@ pub fn Tree::reduces_motion(self : Tree, f : () -> Bool) -> Unit {
 /// came `by` told it as it runs (Tree::press_by_now), the one before told again after (a press run in another's).
 fn Tree::press_run(self : Tree, id : NodeId, f : () -> Unit, by : MenuBy, stays~ : Bool = true) -> Unit {
   let held = if stays { self.press_stays(id) } else { fn() { () } }
-  self.acted(id) |> ignore
   let was = self.press_by
   self.press_by = Some(by)
-  f()
+  self.with_acted(id, Option::None, f)
   self.press_by = was
   held()
 }

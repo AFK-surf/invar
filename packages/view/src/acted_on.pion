@@ -29,11 +29,13 @@ import "signals"
 // (Tree::acted_given_back_to). Nothing of it is kept on the tree for an act, a change or an event: so nothing of it
 // outlives what it is about, whichever way the hand-on runs (queued after an event, or at once outside one).
 //
-// Each menu dispatched says what is acted on by its own request: a person's hand-on its node with what it was handed,
-// one by code nothing handed on (Tree::acted_with); one asked in another's callback gives the outer one's back as it
-// returns, as a scope does (Tree::menu_at_handed). Layers are told as the outermost event ends, so they read what the
-// last of its outermost menus said: a layer a menu asked in B's opens is B's hand-on's, as a press's callback pressing
-// another node is the press's.
+// Each person's act (Tree::from_person) allocates a globally unique signals cause token (signals::next_cause) and stores
+// its Acted entry in this tree's `acts` table keyed by that token, running the dispatch inside `signals::with_cause`.
+// Reactive signal writes made during that dispatch tag their dirtied effects with the same cause token (last-write-wins),
+// so both synchronous layer opens (`focus_opens`) and deferred reactive mounts (`View::show` / `on_back`) read the same
+// `signals::current_cause()` in `Tree::acted_open`. Code-driven dispatches (`View::press`, `Tree::menu_at` outside
+// `from_person`, nested `menu_at(..., by=.Asked)`) neither allocate nor overwrite the active cause, and because cause
+// tokens are globally monotonic across all trees, one tree's cause can never collide with another tree's `acts` table.
 
 ///|
 /// What a person acted on (Tree::acted_on_now): the node, and where it was handed a menu on (View::menu_behind), what
@@ -58,64 +60,151 @@ pub fn Tree::from_person(self : Tree, f : () -> Unit) -> Unit {
 /// itself in and out: Tree::from_person, Tree::event_said): the one place it is.
 fn Tree::acted_done(self : Tree) -> Unit {
   if self.person_inputs == 0 && self.events_open == 0 {
-    self.acted_on = Option::None
-    self.acted_layers.clear()
-    self.handed_in_act.clear()
+    if self.acts is Some(_) || self.acted_layers.length() > 0 || self.handed_in_act.length() > 0 {
+      signals::after_flush(fn() {
+        if self.person_inputs == 0 && self.events_open == 0 {
+          self.acts = Option::None
+          self.acted_layers.clear()
+          self.handed_in_act.clear()
+        }
+      })
+    }
+  }
+}
+
+fn Tree::acted_get(self : Tree, cause : Int) -> Option[Acted] {
+  match self.acts {
+    Option::None => Option::None
+    Some(arr) => {
+      for pair in arr {
+        if pair.0 == cause {
+          return Some(pair.1)
+        }
+      }
+      Option::None
+    }
+  }
+}
+
+fn Tree::acted_set(self : Tree, cause : Int, acted : Acted) -> Unit {
+  match self.acts {
+    Option::None => {
+      self.acts = Some([(cause, acted)])
+    }
+    Some(arr) => {
+      let mut i = 0
+      while i < arr.length() {
+        if arr[i].0 == cause {
+          arr[i] = (cause, acted)
+          return
+        }
+        i += 1
+      }
+      arr.push((cause, acted))
+    }
   }
 }
 
 ///|
-/// Node `id` dispatched to: what is acted on where this is a person's input and nothing is yet. Whether it was made so
-/// (to be let go of again where `id` does not take what was dispatched: Tree::acted_not).
-fn Tree::acted(self : Tree, id : NodeId) -> Bool {
-  self.acted_with(id, Option::None)
-}
-
-///|
-/// Tree::acted, `id` a menu was dispatched to (Tree::menu_at_handed): what is acted on said by that request alone,
-/// never by what was before it. A person's hand-on (View::menu_behind, `handed`: what a layer gone in the act that
-/// handed it on gave the focus back to) makes `id` what is acted on, with it. Anything dispatched to by code in the act
-/// (a menu handed on or asked by code, a press's callback pressing a node) leaves the person's node what is acted on
-/// and hands nothing on: a layer opened after reads nothing given back (Tree::acted_open). A menu asked in another's
-/// callback is that one's again as it returns (Tree::menu_at_handed).
-fn Tree::acted_with(self : Tree, id : NodeId, handed : Option[signals::Ref[Option[NodeId]]]) -> Bool {
-  match (self.acted_on, handed) {
-    (Option::None, _) | (Some(_), Some(_)) if self.person_inputs > 0 => {
-      self.acted_on = Some(Acted::{ id, handed })
-      self.acted_layers.clear()
-      true
-    }
-    (Some(a), Option::None) if a.handed is Some(_) => {
-      self.acted_on = Some(Acted::{ id: a.id, handed: Option::None })
-      false
-    }
-    _ => false
+/// Look up the active cause token in this tree's `acts` table (None when no cause is active or it belongs to another tree).
+fn Tree::acted_now_entry(self : Tree) -> Option[Acted] {
+  let cause = signals::current_cause()
+  if cause == 0 {
+    return Option::None
   }
+  self.acted_get(cause)
 }
 
 ///|
-/// What Tree::acted made so let go of again (`set`: it did): the node did not take what was dispatched to it, so it
-/// acted on nothing, and the layers it opened meanwhile (its handler opening one, then not taking the key) were opened
-/// by no person's act either: what they were given let go of with it.
-fn Tree::acted_not(self : Tree, set : Bool) -> Unit {
-  if set {
-    self.acted_on = Option::None
-    for layer in self.acted_layers {
+/// Drop a cause token from this tree's `acts` table and retract any layer provenance recorded under it.
+fn Tree::acted_drop_cause(self : Tree, cause : Int) -> Unit {
+  match self.acts {
+    Option::None => ()
+    Some(arr) => {
+      let kept_acts : Array[(Int, Acted)] = []
+      for pair in arr {
+        if pair.0 != cause {
+          kept_acts.push(pair)
+        }
+      }
+      if kept_acts.length() == 0 {
+        self.acts = Option::None
+      } else {
+        self.acts = Some(kept_acts)
+      }
+    }
+  }
+  let kept : Array[(Int, NodeId)] = []
+  for pair in self.acted_layers {
+    let (c, layer) = pair
+    if c == cause {
       self.layer_acted.remove(layer)
+    } else {
+      kept.push(pair)
     }
-    self.acted_layers.clear()
+  }
+  self.acted_layers.clear()
+  for pair in kept {
+    self.acted_layers.push(pair)
   }
 }
 
 ///|
-/// What node `id` was handed on from (View::menu_behind: its menu asked of what is behind it) let go of, where it is what
-/// a person acted on: the node it is handed to is, as it is dispatched to, the handing on theirs too. Whether it was.
-fn Tree::acted_handed(self : Tree, id : NodeId) -> Bool {
-  if self.acted_on is Some(a) && a.id == id {
-    self.acted_not(true)
-    true
+/// Run `f` dispatched to `id`, binding a fresh cause token when this is a person's input and either no act is active
+/// for this tree yet or a menu hand-on (`handed: Some(...)`) starts a new person act; otherwise preserve the lexical cause.
+fn Tree::with_acted(
+  self : Tree,
+  id : NodeId,
+  handed : Option[signals::Ref[Option[NodeId]]],
+  f : () -> Unit,
+) -> Unit {
+  let start_new = if self.person_inputs > 0 {
+    match (self.acted_now_entry(), handed) {
+      (Option::None, _) | (Some(_), Some(_)) => true
+      _ => false
+    }
   } else {
     false
+  }
+  if start_new {
+    let cause = signals::next_cause()
+    self.acted_set(cause, Acted::{ id, handed })
+    signals::with_cause(cause, f)
+  } else {
+    f()
+  }
+}
+
+///|
+/// Like `Tree::with_acted` for a handler that returns whether it consumed the input: if it declines (`false`), the
+/// cause token allocated for it and any layers opened under it are retracted.
+fn Tree::with_acted_bool(self : Tree, id : NodeId, f : () -> Bool) -> Bool {
+  if self.person_inputs > 0 && self.acted_now_entry() is None {
+    let cause = signals::next_cause()
+    self.acted_set(cause, Acted::{ id, handed: Option::None })
+    let took = signals::with_cause(cause, f)
+    if !took {
+      self.acted_drop_cause(cause)
+    }
+    took
+  } else {
+    f()
+  }
+}
+
+///|
+/// If `cause` belongs to this tree and acted on `id` (View::menu_behind: its menu asked of what is behind it),
+/// drop only that cause so the node it is handed to becomes what is acted on without disturbing other acts in the batch.
+fn Tree::acted_handed_cause(self : Tree, cause : Int, id : NodeId) -> Bool {
+  if cause == 0 {
+    return false
+  }
+  match self.acted_get(cause) {
+    Some(a) if a.id == id => {
+      self.acted_drop_cause(cause)
+      true
+    }
+    _ => false
   }
 }
 
@@ -123,22 +212,61 @@ fn Tree::acted_handed(self : Tree, id : NodeId) -> Bool {
 /// The node a person acted on in the input being handled now (Tree::from_person): the first a press, a key or a screen
 /// reader's Activate was dispatched to and taken by; None outside a person's input, or where it is let go.
 pub fn Tree::acted_on_now(self : Tree) -> Option[NodeId] {
-  match self.acted_on {
+  match self.acted_now_entry() {
     Some(a) if self.alive_id(a.id) => Some(a.id)
     _ => Option::None
   }
 }
 
+fn Tree::acted_layers_set(self : Tree, layer : NodeId, cause : Int) -> Unit {
+  let mut i = 0
+  while i < self.acted_layers.length() {
+    if self.acted_layers[i].1 == layer {
+      self.acted_layers[i] = (cause, layer)
+      return
+    }
+    i += 1
+  }
+  self.acted_layers.push((cause, layer))
+}
+
+fn Tree::acted_layers_remove(self : Tree, layer : NodeId) -> Unit {
+  if self.acted_layers.length() == 0 {
+    return
+  }
+  let kept : Array[(Int, NodeId)] = []
+  for pair in self.acted_layers {
+    if pair.1 != layer {
+      kept.push(pair)
+    }
+  }
+  if kept.length() != self.acted_layers.length() {
+    self.acted_layers.clear()
+    for pair in kept {
+      self.acted_layers.push(pair)
+    }
+  }
+}
+
 ///|
-/// Layer `layer` opening (View::layer_focus): the node acted on now kept as what opened it, where there is one outside
-/// the layer and not holding it (what opened it is no part of it, nor what it is in).
+/// Layer `layer` opening (View::layer_focus): the node acted on under the active cause kept as what opened it, where
+/// there is one in this tree outside the layer and not holding it (what opened it is no part of it, nor what it is in).
 fn Tree::acted_open(self : Tree, layer : NodeId) -> Unit {
-  match self.acted_on {
+  let cause = signals::current_cause()
+  if cause == 0 {
+    self.layer_acted.remove(layer)
+    self.acted_layers_remove(layer)
+    return
+  }
+  match self.acted_get(cause) {
     Some(a) if self.alive_id(a.id) && !self.holds(layer, a.id) && !self.holds(a.id, layer) => {
       self.layer_acted.set(layer, a)
-      self.acted_layers.push(layer)
+      self.acted_layers_set(layer, cause)
     }
-    _ => self.layer_acted.remove(layer)
+    _ => {
+      self.layer_acted.remove(layer)
+      self.acted_layers_remove(layer)
+    }
   }
 }
 
