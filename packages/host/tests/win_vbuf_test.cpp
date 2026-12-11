@@ -154,6 +154,15 @@ void mb_host_wake_after(double ms) {
   test_wake_after_calls++;
   test_last_wake_ms = ms;
 }
+// (a window alone woken: a strict surface's next try for its composed chain, win_chain_wait.h)
+static int test_wake_window_calls = 0;
+static int test_wake_window_last_wid = -1;
+static double test_wake_window_last_ms = -1.0;
+void mb_host_wake_window_after(int wid, double ms) {
+  test_wake_window_calls++;
+  test_wake_window_last_wid = wid;
+  test_wake_window_last_ms = ms;
+}
 void mb_image_device_lost(void) { test_image_lost_calls++; }
 void mb_image_device_restored(void) { test_image_restored_calls++; }
 void mb_stream_device_lost(void) { test_stream_lost_calls++; }
@@ -953,6 +962,142 @@ static void test_win_triple_buffer_headroom(void) {
     DestroyWindow(hw);
   }
   printf("win_vbuf: flip-model triple-buffer ok\n");
+}
+
+// A strict transparent surface (clear_bg) whose composed swap chain cannot be made (DirectComposition gone: a remote
+// session, a driver's reset; here MBUI_NO_DCOMP) as the device is made again: the device stands and every other surface
+// draws again, while it alone waits drawing nothing (never opaque), mb_render_composed 0, its presents 0 with no beat
+// owed; it tries again on its own backoff (100 ms doubling to 30 s, win_chain_wait.h), that surface alone woken, at
+// once on a display change; once DirectComposition is back it makes its chain and draws, the device not made again.
+// Before: the device was torn down and retried while DirectComposition stayed away, no surface drawn at all. Embedded
+// (no first window), strict surfaces only: the device stands, each waits.
+static int strict_present(int wid, double red) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  int ok = -1;
+  if (dev && ctx) {
+    mb_render_set_size(120, 120, 120.0, 120.0, 1.0);
+    float r[MB_INST];
+    fill_p0_rect(r, 0.0, 0.0, 120.0, 120.0, 0.0, red, 0.2, 0.3, 1.0, 0.0);
+    mb_host_render_dirty(0.0, 0.0, 120.0, 120.0);
+    ok = mb_render_present_opts(r, 1, 0.0, 0.0, 0.0, 0);
+  }
+  rw = back;
+  return ok;
+}
+static int strict_has_chain(int wid) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  int has = chain != NULL;
+  rw = back;
+  return has;
+}
+// A surface's frame drawn: a present the device refuses for now (WAS_STILL_DRAWING, counted in its drop streak: a
+// software adapter's frame latency is 1, and the frame another surface presented just before may not be taken yet)
+// tried again till it is drawn; one waiting for its chain (none to present into) is not.
+static int strict_present_drawn(int wid, double red) {
+  int ok = strict_present(wid, red);
+  for (int i = 0; ok == 0 && i < 400 && strict_has_chain(wid) && render_wins[wid].present_drop_streak > 0; i++) {
+    Sleep(5);
+    win_present_retry_reset(&render_wins[wid]);
+    ok = strict_present(wid, red);
+  }
+  if (ok != 1)
+    printf("win_vbuf: strict surface %d not drawn: %d (chain %d, drop streak %d)\n", wid, ok, strict_has_chain(wid),
+           render_wins[wid].present_drop_streak);
+  return ok;
+}
+static void strict_lose_device_no_dcomp(void) {
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+  rw = &render_wins[0];
+  win_handle_device_lost();
+  for (int a = 0; a < 3 && !dev; a++) {
+    dev_lost_until_ms = 0;
+    win_device_rebuild();
+  }
+}
+static void test_strict_surface_waits_for_dcomp(void) {
+  int f0 = failed;
+  win_device_teardown();
+  for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  HWND primary = CreateWindowExW(0, L"STATIC", L"strict primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL, NULL,
+                                 NULL, NULL);
+  HWND side = primary ? CreateWindowExW(0, L"STATIC", L"strict side", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
+                                        NULL, NULL, NULL) : NULL;
+  HWND sibling = primary ? CreateWindowExW(0, L"STATIC", L"opaque sibling", WS_CHILD | WS_VISIBLE, 200, 0, 120, 120,
+                                           primary, NULL, NULL, NULL) : NULL;
+  CHECK(primary && side && sibling);
+  if (!primary || !side || !sibling || mb_render_init(primary) != 1 || !dcomp) {
+    printf("win_vbuf: strict surface: no DirectComposition here, skipped\n");
+  } else {
+    CHECK(mb_render_open_ex(1, side, 1) == 1 && mb_render_open_ex(2, sibling, 0) == 1);
+    CHECK(strict_present_drawn(1, 0.9) == 1 && strict_present_drawn(2, 0.8) == 1);
+    CHECK(mb_render_composed(1) == 1);
+    uint32_t rebuilds0 = dev_rebuild_count;
+    test_present_time_ms = 50000.0;  // (the renderer's clock, win_now_qpc_ms, held still: the backoff counted on it)
+    test_wake_window_calls = 0;
+    strict_lose_device_no_dcomp();
+    CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);  // the device stands (before: 0, torn down again)
+    CHECK(strict_present_drawn(2, 0.35) == 1);  // the opaque one draws again
+    CHECK(!strict_has_chain(1) && mb_render_composed(1) == 0);  // the strict one waits, never opaque
+    CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
+    CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 100.0);  // that one alone woken
+    pace_owed = 0;
+    int req0 = test_request_frame_calls;
+    CHECK(strict_present(1, 0.25) == 0);  // before its time: nothing drawn, no try, woken for the rest
+    CHECK(pace_owed == 0 && test_request_frame_calls == req0 && render_wins[1].chain_wait_n == 1);
+    CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 100.0);
+    // Its tries, each when its time comes: the waits double from 100 ms up to 30 s and stay there.
+    double gaps[14];
+    for (int i = 0; i < 14; i++) {
+      test_present_time_ms = render_wins[1].chain_wait_at;
+      double at = test_present_time_ms;
+      CHECK(strict_present(1, 0.25) == 0);
+      gaps[i] = render_wins[1].chain_wait_at - at;
+    }
+    CHECK(gaps[0] == 200.0 && gaps[1] == 400.0 && gaps[7] == 25600.0);
+    CHECK(gaps[8] == 30000.0 && gaps[12] == 30000.0 && gaps[13] == 30000.0);  // capped at 30 s, not 2 s
+    CHECK(render_wins[1].chain_wait_n == 15 && dev_rebuild_count == rebuilds0 + 1);
+    // A display changed: due at once, that one woken now.
+    mb_render_display_changed();
+    CHECK(render_wins[1].chain_wait_at == 1.0 && test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0);
+    // DirectComposition back: its chain made at its next try, drawn, the device not made again.
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    CHECK(strict_present_drawn(1, 0.6) == 1);
+    CHECK(strict_has_chain(1) && mb_render_composed(1) == 1 && render_wins[1].chain_wait_at == 0.0);
+    CHECK(dev_rebuild_count == rebuilds0 + 1);
+    CHECK(strict_present_drawn(2, 0.4) == 1);
+    test_present_time_ms = 0.0;
+
+    // Embedded: no first window, strict surfaces only, none can be made: the device stands, each waits; back once
+    // DirectComposition is.
+    win_device_teardown();
+    for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
+    rw = &render_wins[0];
+    CHECK(mb_render_init(NULL) == 1);
+    CHECK(mb_render_open_ex(1, side, 1) == 1);
+    CHECK(strict_present_drawn(1, 0.7) == 1);
+    uint32_t rebuilds1 = dev_rebuild_count;
+    strict_lose_device_no_dcomp();
+    CHECK(dev != NULL && dev_rebuild_count == rebuilds1 + 1);
+    CHECK(!strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0);
+    CHECK(strict_present(1, 0.7) == 0);
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    mb_render_chains_retry_now();
+    CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && dev_rebuild_count == rebuilds1 + 1);
+  }
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  test_present_time_ms = 0.0;
+  win_device_teardown();
+  for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  if (sibling) DestroyWindow(sibling);
+  if (side) DestroyWindow(side);
+  if (primary) DestroyWindow(primary);
+  if (failed == f0) printf("win_vbuf: strict surface waits for its composed chain ok\n");
 }
 
 // mb_render_init on a device that answers no IDXGIDevice1 (a driver reset left it half made): 0, everything let go
@@ -4243,6 +4388,7 @@ int main(void) {
   // (last: both tear down the offscreen device)
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
+  test_strict_surface_waits_for_dcomp();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

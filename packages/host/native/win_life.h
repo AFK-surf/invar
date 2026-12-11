@@ -2310,6 +2310,9 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       return 0;
     case WM_WTSSESSION_CHANGE:
       win_on_suspend_edge(mb_win_suspend_on_wts_change(&win_suspend, (unsigned long)wp));
+      // (a session connected, its console's or a remote one's, or unlocked: a composition gone may be back)
+      if (wp == WTS_CONSOLE_CONNECT || wp == WTS_REMOTE_CONNECT || wp == WTS_SESSION_UNLOCK)
+        mb_render_chains_retry_now();
       return 0;
     case WM_QUERYENDSESSION:
       update_mark_powering_off();

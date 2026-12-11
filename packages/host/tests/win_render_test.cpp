@@ -87,6 +87,7 @@ void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 double mb_app_scale(void) { return 1.0; }
 void mb_host_request_frame(void) {}
 void mb_host_wake_after(double) {}
+void mb_host_wake_window_after(int, double) {}
 }
 
 static const int INST_SIZE = 60;

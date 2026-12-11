@@ -2747,6 +2747,20 @@ void mb_host_request_frame(void) {
   if (embed_mode && marked) embed_schedule_wake();
 }
 
+void mb_host_wake_window_after(int wid, double ms) {
+  if (wid < 0 || wid >= MB_WINS || (embed_mode && wid == 0) || !win_slot_live(&win_slots[wid]) ||
+      win_slots[wid].closing)
+    return;
+  if (!isfinite(ms) || ms < 0.0) ms = 0.0;
+  WinSlot *w = &win_slots[wid];
+  double t = mb_now_ms() + ms;
+  if (w->paced_at < 0.0 || t < w->paced_at) {
+    w->paced_at = t;
+    w->paced_margin = 0.0;
+  }
+  if (embed_mode) embed_sync_timer(0);
+}
+
 void mb_host_request_frame_win(int wid) {
   if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) &&
       (wid == 0 || (win_slot_live(&win_slots[wid]) && !win_slots[wid].closing))) {
