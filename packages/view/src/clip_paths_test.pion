@@ -129,3 +129,70 @@ test "position ground queries reuse one linear prefix for a full draw order" {
     tree.dispose()
   }
 }
+
+/// A rounded box that clips, `inside` built in it.
+fn clip_budget_box(v : View, w : Double, h : Double, inside : (View) -> Unit) -> Unit {
+  v.box(fn(mask) {
+    mask.width(w).height(h).clips(true).radius(8.0)
+    inside(mask)
+  }) |> ignore
+}
+
+/// A row of a chat-like column: `shape` 0 a bubble holding a picture (two clips, one in the other), 1 an avatar
+/// beside that (three clips), 2 a bubble holding a picture and a quote (three, two of them in the third), 3 a bubble
+/// holding a card holding a picture (three, each in the last).
+fn clip_budget_row(row : View, shape : Int) -> Unit {
+  let leaf = fn(v : View) { v.box(fn(fill) { fill.width(8.0).height(8.0).ground(0xCC7722FFL) |> ignore }) |> ignore }
+  if shape == 1 { clip_budget_box(row, 20.0, 20.0, leaf) }
+  clip_budget_box(row, 120.0, 30.0, fn(bubble) {
+    if shape == 3 {
+      clip_budget_box(bubble, 100.0, 26.0, fn(card) { clip_budget_box(card, 40.0, 20.0, leaf) })
+    } else {
+      clip_budget_box(bubble, 40.0, 20.0, leaf)
+      if shape == 2 { clip_budget_box(bubble, 40.0, 20.0, leaf) }
+    }
+  })
+}
+
+/// How many entries the nested clip paths of a column of `rows` rows of `shape` come to (None: over the budget).
+fn clip_budget_entries(rows : Int, shape : Int, outer : Bool) -> Option[Int] {
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    held.push(root)
+    for _ in 0..<rows {
+      root.box(fn(row) {
+        row.width(200.0).height(32.0).shrink(0.0)
+        clip_budget_row(row, shape)
+      }) |> ignore
+    }
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let result = match tree.nested_clip_paths(held[0].id(), outer) {
+    Some(paths) => {
+      let mut entries = 0
+      for path in paths { entries += path.length() }
+      Some(entries)
+    }
+    None => None
+  }
+  tree.dispose()
+  result
+}
+
+test "sixty rows of two or three nested clips each stay within the nested clip path budget" {
+  // (entries a row in a viewport with no outer clip, and with one: each clip then a path of its own)
+  let per_row = [(2, 3), (2, 4), (4, 5), (5, 6)]
+  for shape in 0..<per_row.length() {
+    let (bare, with_outer) = per_row[shape]
+    for outer in [false, true] {
+      let per = if outer { with_outer } else { bare }
+      let entries = clip_budget_entries(60, shape, outer)
+      debug_assert(entries == Some(60 * per), "shape \{shape}, outer=\{outer}: \{entries.unwrap_or(-1)} entries for sixty rows, not \{60 * per}")
+      debug_assert(60 * per <= 512, "shape \{shape}, outer=\{outer}: sixty rows over the budget")
+      // The most rows the budget of 512 holds, and one more is over it.
+      let most = 512 / per
+      debug_assert(clip_budget_entries(most, shape, outer) == Some(most * per), "shape \{shape}, outer=\{outer}: \{most} rows fit")
+      debug_assert(clip_budget_entries(most + 1, shape, outer) is None, "shape \{shape}, outer=\{outer}: \{most + 1} rows are over the budget")
+    }
+  }
+}
