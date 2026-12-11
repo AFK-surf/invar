@@ -191,6 +191,8 @@ struct ShapeSlotMotion {
 struct ShapeMotion {
   mut last_frame : Int
   mut next_slot : Int
+  mut ref_seq : Int
+  mut ref_slot : Int
   slots : Array[ShapeSlotMotion]
 }
 
@@ -955,6 +957,26 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
   match cid {
     Some(id) => {
       let f = text_cache.frame
+      if looks_ref_pass.v {
+        // Tester reference rebuild pass: read the main pass's GPU decision without mutating motion hysteresis.
+        let rseq = looks_ref_seq.v
+        return match view_shape_motion.get(id) {
+          Some(m) => {
+            if m.ref_seq != rseq {
+              m.ref_seq = rseq
+              m.ref_slot = 0
+            }
+            let slot = m.ref_slot
+            m.ref_slot += 1
+            if slot < m.slots.length() {
+              m.slots[slot].use_gpu
+            } else {
+              false
+            }
+          }
+          Option::None => false
+        }
+      }
       match view_shape_motion.get(id) {
         Some(m) => {
           if m.last_frame != f {
@@ -996,6 +1018,8 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
             ShapeMotion::{
               last_frame: f,
               next_slot: 1,
+              ref_seq: 0,
+              ref_slot: 0,
               slots: [ShapeSlotMotion::{
                 last_hash: content.geom_hash,
                 changed_streak: 0,
@@ -1162,9 +1186,9 @@ fn segs_intersect_2d(
 ) -> Bool {
   let eps = 1.0e-6
   if dmax(ax, bx) + eps < dmin(cx, dx) ||
-    dmax(cx, dx) + eps < dmin(ax, bx) ||
-    dmax(ay, by) + eps < dmin(cy, dy) ||
-    dmax(cy, dy) + eps < dmin(ay, by) {
+  dmax(cx, dx) + eps < dmin(ax, bx) ||
+  dmax(ay, by) + eps < dmin(cy, dy) ||
+  dmax(cy, dy) + eps < dmin(ay, by) {
     return false
   }
   let d1 = cross2d(ax, ay, bx, by, cx, cy)
@@ -1174,7 +1198,7 @@ fn segs_intersect_2d(
   let tol_ab = eps * dmax(1.0, (bx - ax).abs() + (by - ay).abs())
   let tol_cd = eps * dmax(1.0, (dx - cx).abs() + (dy - cy).abs())
   if ((d1 > tol_ab && d2 < -tol_ab) || (d1 < -tol_ab && d2 > tol_ab)) &&
-    ((d3 > tol_cd && d4 < -tol_cd) || (d3 < -tol_cd && d4 > tol_cd)) {
+  ((d3 > tol_cd && d4 < -tol_cd) || (d3 < -tol_cd && d4 > tol_cd)) {
     return true
   }
   if d1.abs() <= tol_ab && pt_on_seg_bbox(cx, cy, ax, ay, bx, by, eps) {
@@ -1484,7 +1508,23 @@ fn Ctx::emit_shape_content(
       Option::None
     }
   }
+  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))
+  let was_kept = glyphs_kept.v
+  let ride_kept = if track_ride {
+    let k = KeptGlyphs::new()
+    glyphs_kept.v = Some(k)
+    Some(k)
+  } else {
+    Option::None
+  }
   let (ix, iy, tiles, short) = shape_resolve_tiles(content, ox, oy, sc, clip=clip)
+  if track_ride {
+    glyphs_kept.v = was_kept
+    match ride_kept {
+      Some(k) => ride_glyphs_kept(k)
+      Option::None => ()
+    }
+  }
   if short {
     text_cache.short = true
     ride_spoil()
@@ -1666,6 +1706,15 @@ fn Ctx::view_blit_shapes(
   post_unclip~ : Bool = false,
 ) -> Unit {
   let eff_sc = if sc > 0.0 { sc } else { 1.0 }
+  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))
+  let was_kept = glyphs_kept.v
+  let ride_kept = if track_ride {
+    let k = KeptGlyphs::new()
+    glyphs_kept.v = Some(k)
+    Some(k)
+  } else {
+    Option::None
+  }
   let base_inst = base_at / inst_size
   let mut shift = 0
   let mut any_short = false
@@ -1777,6 +1826,13 @@ fn Ctx::view_blit_shapes(
         self.shape_tile_spans.clear()
       }
       self.shape_tile_spans.push((slot, slot + tiles.length()))
+    }
+  }
+  if track_ride {
+    glyphs_kept.v = was_kept
+    match ride_kept {
+      Some(k) => ride_glyphs_kept(k)
+      Option::None => ()
     }
   }
   if any_short {
