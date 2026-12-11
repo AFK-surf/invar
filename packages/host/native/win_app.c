@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "win.h"
+#include "win_render.h"
 #include <dwmapi.h>
 #include "post.h"
 #include "frame_late.h"

@@ -8,9 +8,9 @@
 //
 // Modes:
 //   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 24
-//             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs 5-vector WARP smoke.
+//             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs a 1-frame sanity draw.
 //   --pass2 : expects INVAR_IGNORE_BAKED unset + empty MBUI_SHADERS=<verify_dir>; asserts
-//             baked_hits == 24, disk_hits == 0, runtime_compiles == 0 & runs 5-vector WARP smoke.
+//             baked_hits == 24, disk_hits == 0, runtime_compiles == 0 & runs full WARP numerical smoke.
 
 #ifndef MB_NO_MOONBIT_H
 #define MB_NO_MOONBIT_H
@@ -25,7 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "win.h"
+#include "win_render.h"
 #include "cr_mips.h"
 #include "win_v19_portable_hlsl.h"
 
@@ -2535,6 +2535,39 @@ static int run_warp_smoke(int pass) {
   return ok;
 }
 
+// Lightweight 1-frame draw + pixel readback smoke for --pass1: confirms freshly D3DCompiled
+// bytecode creates pipelines and renders non-empty pixels without duplicating the full WARP
+// numerical suite that --pass2 runs against the exact same baked bytecode (verified 0-diff).
+static int run_pass1_sanity_smoke(void) {
+  const int W = 128, H = 96;
+  uint8_t rgba[128 * 96 * 4];
+  float inst[4 * INST_SIZE];
+  int n = 0;
+  push_inst(inst, &n, 0.0, 0.0, 64.0, 48.0, 0.0, 0.0, 0.0, 0.0,
+            0.12, 0.45, 0.90, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  push_inst(inst, &n, 16.0, 12.0, 32.0, 24.0, 12.0, 6.0, 1.0, -16.0,
+            1.0, 1.0, 1.0, 0.0, 1.0, 6.0, 0.0, 1.0, -1.0, 6.0, 0.0, 0.0);
+  if (!render_rgba(inst, n, 0.95, 0.95, 0.96, 2.0, W, H, rgba)) {
+    fprintf(stderr, "FAIL: pass1 1-frame sanity render_rgba failed\n");
+    return 0;
+  }
+  const uint8_t *rect_px = &rgba[(8 * W + 8) * 4];     // logical (4, 4): blue rect outside glass
+  const uint8_t *glass_px = &rgba[(48 * W + 64) * 4];  // logical (32, 24): center of glass capsule
+  int rect_ok = rect_px[3] > 200 && (int)rect_px[2] > (int)rect_px[0] + 80;
+  int glass_ok = glass_px[3] > 200 && memcmp(glass_px, rect_px, 3) != 0;
+  if (!rect_ok || !glass_ok) {
+    fprintf(stderr,
+            "FAIL: pass1 1-frame sanity pixel check failed: rect=(%u,%u,%u,%u) glass=(%u,%u,%u,%u)\n",
+            rect_px[0], rect_px[1], rect_px[2], rect_px[3],
+            glass_px[0], glass_px[1], glass_px[2], glass_px[3]);
+    return 0;
+  }
+  printf("  [PASS] pass1 1-frame sanity draw: rect=(%u,%u,%u,%u) glass=(%u,%u,%u,%u)\n",
+         rect_px[0], rect_px[1], rect_px[2], rect_px[3],
+         glass_px[0], glass_px[1], glass_px[2], glass_px[3]);
+  return 1;
+}
+
 int main(int argc, char **argv) {
   int pass = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
@@ -2576,7 +2609,12 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (!run_warp_smoke(pass)) {
+  if (pass == 1) {
+    if (!run_pass1_sanity_smoke()) {
+      fprintf(stderr, "FAIL: pass1 sanity smoke failed\n");
+      ok = 0;
+    }
+  } else if (!run_warp_smoke(pass)) {
     fprintf(stderr, "FAIL: WARP numerical smoke tests failed\n");
     ok = 0;
   }
