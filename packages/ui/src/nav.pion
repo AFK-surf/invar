@@ -2201,8 +2201,21 @@ pub fn Ctx::back(self : Ctx) -> Bool {
     }
   }
   match view_app.v {
-    Some(tree) => tree.event(view_moment(), go)
-    Option::None => go()
+    Some(tree) =>
+    if event_depth.v == 0 && tree.moment() is Option::None {
+      // (standalone public Ctx::back / go_back call: route through view_event so event_depth,
+      // turns_said, frame_afters_run, and event metering match system/Tester on_back)
+      view_event(go, what="back")
+    } else {
+      // (already inside an outer event: reuse its moment and leave turns_said / frame_afters_run to it)
+      tree.event(view_moment(), go)
+    }
+    Option::None =>
+    if event_depth.v == 0 {
+      view_event(go, what="back")
+    } else {
+      go()
+    }
   }
   went.v
 }

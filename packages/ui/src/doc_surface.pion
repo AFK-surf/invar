@@ -3609,6 +3609,7 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
   if code == key_tab && (mods | mod_shift_key) == mod_shift_key {
     match view_app.v {
       Some(tree) => {
+        // (already inside on_key's outer view_event; inner tree.event reuses its moment)
         tree.event(view_moment(), fn() { c.tab((mods & mod_shift_key) != 0) })
         h_frame_owed()
         return true
