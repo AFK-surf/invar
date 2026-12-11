@@ -44,6 +44,9 @@ pub fn button_bit(button : Int) -> Int {
 /// secondary `2` and middle `4`). Each runs as one change at its event's moment, outside any tracking; the primary
 /// button and a finger are its on_press's and on_drag's, as ever, held beside these.
 pub fn View::on_buttons(self : View, f : (Buttons) -> Unit, mask? : Int) -> View {
+  if self.no_box_refused("View::on_buttons") {
+    return self
+  }
   let mask = mask.unwrap_or(6)
 
   guard self.live() is Some(n) else { return self }

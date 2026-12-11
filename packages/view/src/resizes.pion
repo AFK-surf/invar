@@ -32,6 +32,9 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   let across = across.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::resizes") {
+    return self
+  }
   let tree = self.tree
   match tree.resizes_never_said(self.at, loc, across=across) {
     // (no boundary's: what it does is only whether a height/width goes its way, nothing to show another part for)

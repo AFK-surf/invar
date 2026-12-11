@@ -225,6 +225,9 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   let while_seen = while_seen.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::beside") {
+    return self
+  }
   n.set_beside_piece(piece)
   // (beside another anchor now, or as wide as what it holds: what it was made as wide as before none of its own; said
   // beside one for the first time, none kept of a node let go before at its index)

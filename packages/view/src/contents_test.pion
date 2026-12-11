@@ -1,0 +1,446 @@
+// View::contents: a node with no box of its own, what it holds laid out by what holds it as though held there itself.
+
+fn ct_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("contents_test: " + msg)
+  }
+}
+
+test "contents: holding nothing between two in a row, it takes no gap" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(10.0) |> ignore
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+      r.contents(fn(_c : View) { () }) |> ignore
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  ct_check(tree.nodes[got[1].at].flex.left == 60.0, "the one after it at 60, one gap: \{tree.nodes[got[1].at].flex.left}")
+}
+
+test "contents: what it holds filling a row's width fills it, as held by the row itself" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).width(Some(300.0)).height(Some(40.0)) |> ignore
+      r.contents(fn(c : View) {
+        got.push(c.box(fn(b : View) { b.grow(1.0).height(Some(20.0)) |> ignore }))
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 100.0, now=0.0)
+  ct_check(tree.nodes[got[0].at].flex.width == 300.0, "300 wide: \{tree.nodes[got[0].at].flex.width}")
+}
+
+/// A row 300 wide, 10 between, at 0, 0: A (50 x 20, order 1), what `held` makes in it, C (50 x 20, order 1), D (50 x
+/// 20): the views made into `got` (A, C, D, then what `held` made).
+fn ct_row(held : (View, Array[View]) -> Unit) -> (Tree, Array[View]) {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(10.0).width(Some(300.0)).height(Some(100.0)) |> ignore
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)).order(1) |> ignore }))
+      held(r, got)
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)).order(1) |> ignore }))
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  (tree, got)
+}
+
+fn ct_left(tree : Tree, v : View) -> Double {
+  tree.nodes[v.at].flex.left
+}
+
+test "contents: what it holds is an item of the row that holds it: its order, its gap, its line" {
+  let (tree, got) = ct_row(fn(r, got) {
+    r.contents(fn(c : View) {
+      got.push(c.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)).order(1) |> ignore }))
+      got.push(c.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)).order(1) |> ignore }))
+    })
+    |> ignore
+  })
+  // (D first, order 0; then A, B, B2, C as held, 60 apart, all on the row's one line)
+  let (a, c, d, b, b2) = (got[0], got[3], got[4], got[1], got[2])
+  ct_check(ct_left(tree, d) == 0.0 && ct_left(tree, a) == 60.0 && ct_left(tree, b) == 120.0 && ct_left(tree, b2) == 180.0 && ct_left(tree, c) == 240.0, "D A B B2 C: \{ct_left(tree, d)} \{ct_left(tree, a)} \{ct_left(tree, b)} \{ct_left(tree, b2)} \{ct_left(tree, c)}")
+  ct_check(tree.nodes[b.at].flex.top == 0.0 && tree.nodes[b2.at].flex.top == 0.0, "on one line")
+}
+
+test "contents: in one with no box, and in what a show holds, and a show in it: all items of the row" {
+  let on = signals::signal(true)
+  let (tree, got) = ct_row(fn(r, got) {
+    r.contents(fn(c : View) {
+      c.contents(fn(cc : View) { got.push(cc.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)).order(1) |> ignore })) }) |> ignore
+      c.show(fn() { on.get() }, fn(s : View) { got.push(s.box(fn(b : View) { b.width(Some(10.0)).height(Some(20.0)) |> ignore })) }, at_once=true)
+    })
+    |> ignore
+  })
+  // (order 0 first as held: the show's branch (a box of its own, 10 wide) at 0, D at 20; then A, the one two deep, C)
+  let (a, deep, shown, c, d) = (got[0], got[1], got[2], got[3], got[4])
+  ct_check(ct_left(tree, shown) == 0.0 && ct_left(tree, d) == 20.0, "the show's then D first: \{ct_left(tree, shown)} \{ct_left(tree, d)}")
+  ct_check(ct_left(tree, deep) > ct_left(tree, a) && ct_left(tree, deep) < ct_left(tree, c), "two deep: between A and C: \{ct_left(tree, a)} \{ct_left(tree, deep)} \{ct_left(tree, c)}")
+  ct_check(tree.nodes[shown.at].flex.width == 10.0, "what the show holds laid out")
+  on.set(false)
+  tree.frame(400.0, 200.0, now=16.0)
+  ct_check(!shown.alive(), "the show's let go")
+}
+
+test "contents: in what a show holds" {
+  let (tree, got) = ct_row(fn(r, got) {
+    r.show(fn() { true }, fn(s : View) {
+      s.contents(fn(c : View) { got.push(c.box(fn(b : View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore })) }) |> ignore
+    }, at_once=true)
+  })
+  ct_check(tree.nodes[got[1].at].flex.width == 30.0 && got[1].rect().2 == 30.0, "laid out in the show's branch")
+}
+
+test "contents: where it stands is where what it holds stands, all of it; nowhere holding nothing" {
+  let held : Array[View] = []
+  let (tree, got) = ct_row(fn(r, got) {
+    held.push(r.contents(fn(c : View) {
+      got.push(c.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+      got.push(c.box(fn(b : View) { b.width(Some(50.0)).height(Some(40.0)) |> ignore }))
+    }))
+    held.push(r.contents(fn(_c : View) { () }))
+  })
+  ignore(tree)
+  let (x, y, w, h) = held[0].rect()
+  let (x1, _, _, _) = got[1].rect()
+  let (x2, _, w2, _) = got[2].rect()
+  ct_check(x == x1 && y == 0.0 && w == x2 + w2 - x1 && h == 40.0, "round what it holds: \{x} \{y} \{w} \{h}")
+  ct_check(held[1].rect() == (0.0, 0.0, 0.0, 0.0) && held[1].seen_place() is None, "holding nothing: nowhere")
+  ct_check(held[0].seen_place() is Some(_), "seen where what it holds is")
+}
+
+test "contents: what lays out, draws or answers a box said of it is a fault, and not done" {
+  faults_stop.v = false
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true) |> ignore
+      held.push(
+        r.contents(fn(c : View) {
+          c.width(Some(80.0)).ground(0xFF0000FFL).on_press(fn() { () }).over_all(true).lays_out_alone().on_wheel(fn(_w) { () }) |> ignore
+          c.box(fn(b : View) { b.width(Some(10.0)).height(Some(10.0)) |> ignore }) |> ignore
+        }),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  faults_stop.v = true
+  let said : Array[String] = []
+  faults_said.each(fn(k, _) { said.push(k) })
+  let mine : Array[String] = []
+  for k in said {
+    if k.contains("said of a node with no box of its own") {
+      mine.push(k)
+    }
+  }
+  let mut width = false
+  let mut press = false
+  let mut over = false
+  let mut alone = false
+  let mut wheel = false
+  let mut where_said = true
+  for k in mine {
+    if k.contains("Width") {
+      width = true
+    }
+    if k.contains("View::on_press") {
+      press = true
+    }
+    if k.contains("View::over_all") {
+      over = true
+    }
+    if k.contains("View::lays_out_alone") {
+      alone = true
+    }
+    if k.contains("View::on_wheel") {
+      wheel = true
+    }
+    if !k.contains("say it of what it holds") {
+      where_said = false
+    }
+  }
+  ct_check(mine.length() >= 6, "six said: \{mine.length()}")
+  ct_check(width && press && over && alone && wheel, "each by its name")
+  ct_check(where_said, "saying where to say it")
+  ct_check(tree.nodes[held[0].at].flex.style.width_kind() != flex::LEN_PT, "its width not set")
+  for s in mine {
+    faults_said.remove(s)
+  }
+}
+
+test "box_holder: past the nodes of no box, the box laying it out; none for the root and one held by nothing" {
+  let got : Array[View] = []
+  let on = signals::signal(true)
+  let tree = Tree::new(fn(root : View) {
+    got.push(
+      root.box(fn(r : View) {
+        r.row(true) |> ignore
+        r.contents(fn(c : View) {
+          got.push(c)
+          c.show(fn() { on.get() }, fn(s : View) { got.push(s.box(fn(_b : View) { () })) }, at_once=true)
+          got.push(c.box(fn(_b : View) { () }))
+        })
+        |> ignore
+      }),
+    )
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let (contents, shown, direct, row) = (got[0], got[1], got[2], got[3])
+  ct_check(direct.box_holder() is Some(h) && h.id() == row.id(), "held in contents: the row lays it out")
+  ct_check(contents.box_holder() is Some(h) && h.id() == row.id(), "the contents itself: the row")
+  // (what a show holds: its branch's box lays it out, the branch the row's item)
+  ct_check(shown.box_holder() is Some(b) && b.id() != row.id() && b.box_holder() is Some(h) && h.id() == row.id(), "in a show: its branch's box, the row's item")
+  ct_check(tree.root().box_holder() is None, "the root: none")
+  on.set(false)
+  tree.frame(200.0, 100.0, now=16.0)
+  ct_check(shown.box_holder() is None, "let go of: none")
+}
+
+test "contents: where it stands leaves out what it holds of no size" {
+  let held : Array[View] = []
+  let (tree, got) = ct_row(fn(r, got) {
+    held.push(
+      r.contents(fn(c : View) {
+        c.box(fn(b : View) { b.width(Some(0.0)).height(Some(0.0)) |> ignore }) |> ignore
+        got.push(c.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+      }),
+    )
+  })
+  ignore(tree)
+  ct_check(held[0].rect() == got[1].rect(), "the one of a size alone")
+}
+
+test "contents: held by the root, seen where what it holds is seen (its layer the window)" {
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    let c = root.contents(fn(c : View) { held.push(c.box(fn(b : View) { b.width(Some(100.0)).height(Some(60.0)) |> ignore })) })
+    held.push(c)
+  })
+  tree.frame(200.0,100.0,now=0.0)
+  let child = held[0].seen_place()
+  let parent = held[1].seen_place()
+  debug_assert(child is Some(ch) && ch.seen is Some(r) && r.2 == 100.0 && r.3 == 60.0, "visible child")
+  debug_assert(parent is Some(p) && p.seen is Some(r) && r.2 == 100.0 && r.3 == 60.0, "seen as what it holds")
+  tree.dispose()
+}
+
+test "contents: a show's slot takes the wheel bubbling up from what its branch holds, as it always has" {
+  let calls = signals::ref_new(0)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { true }, fn(b : View) {
+      b.width(Some(100.0)).height(Some(60.0)).on_press(fn() { () }) |> ignore
+      match b.parent() {
+        Some(p) => p.on_wheel(fn(_) { calls.v += 1 }) |> ignore
+        None => panic("expected parent")
+      }
+    }, at_once=true)
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  tree.wheel_at(20.0,20.0,0.0,5.0,0,16.0) |> ignore
+  tree.dispose()
+  faults_stop.v = true
+  debug_assert(calls.v == 1, "expected one legacy callback, got \{calls.v}")
+}
+
+test "contents: one made by hand refuses a wheel handler that says whether it took it" {
+  let calls = signals::ref_new(0)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    root.contents(fn(c : View) {
+      c.on_wheel_moves(fn(_) { calls.v += 1; true }) |> ignore
+      c.box(fn(b : View) { b.width(Some(100.0)).height(Some(60.0)).on_press(fn() { () }) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  tree.wheel_at(20.0,20.0,0.0,5.0,0,16.0) |> ignore
+  tree.dispose()
+  faults_stop.v = true
+  debug_assert(calls.v == 0, "expected zero contents callbacks, got \{calls.v}")
+}
+
+test "contents: growing words in a row measured through it as held by the row (Room::tall)" {
+  let heights : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    root.by_room(fn(held, room) {
+      for i in 0..<2 {
+        held.box(fn(row : View) {
+          row.row(true) |> ignore
+          row.box(fn(b : View) { b.width(Some(100.0)).height(Some(10.0)) |> ignore }) |> ignore
+          let word = fn(p : View) {
+            let text = p.box(fn(b : View) { b.words("abc").grow(1.0) |> ignore })
+            heights.push(signals::untracked(fn() { room.tall(text) }))
+          }
+          if i == 0 { word(row) } else { row.contents(word) |> ignore }
+        }) |> ignore
+      }
+    }).width(Some(200.0)) |> ignore
+  }, measure=fn(_,_,w,_) { if w <= 110.0 { (100.0, 40.0) } else { (150.0, 20.0) } })
+  tree.frame(200.0, 200.0, now=0.0)
+  debug_assert(heights.length()==2 && heights[0] == 40.0 && heights[1] == heights[0], "direct=\{heights[0]} through=\{heights[1]}")
+  tree.dispose()
+}
+
+test "contents: growing words in a row measured through a slot as held by the row (Room::tall)" {
+  let heights : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    root.by_room(fn(held, room) {
+      for i in 0..<2 {
+        held.box(fn(row : View) {
+          row.row(true) |> ignore
+          row.box(fn(b : View) { b.width(Some(100.0)).height(Some(10.0)) |> ignore }) |> ignore
+          let word = fn(p : View) {
+            let text = p.box(fn(b : View) { b.words("abc").grow(1.0) |> ignore })
+            heights.push(signals::untracked(fn() { room.tall(text) }))
+          }
+          if i == 0 { word(row) } else { word(row.slot("")) }
+        }) |> ignore
+      }
+    }).width(Some(200.0)) |> ignore
+  }, measure=fn(_,_,w,_) { if w <= 110.0 { (100.0, 40.0) } else { (150.0, 20.0) } })
+  tree.frame(200.0, 200.0, now=0.0)
+  debug_assert(heights.length()==2 && heights[0] == 40.0 && heights[1] == heights[0], "direct=\{heights[0]} through=\{heights[1]}")
+  tree.dispose()
+}
+
+test "contents: a show's slot takes what is said of it as it always has, no fault" {
+  let said = signals::ref_new(false)
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { true }, fn(b : View) {
+      b.width(Some(100.0)).height(Some(60.0)) |> ignore
+      match b.parent() {
+        Some(p) => {
+          p.on_press(fn() { () }).on_drag(fn(_d) { () }).alpha(0.5) |> ignore
+          said.v = true
+        }
+        None => ()
+      }
+    }, at_once=true)
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  ct_check(said.v, "said, no fault stopping it")
+  tree.dispose()
+}
+
+test "contents: what it holds of no size one way or the other is not seen, nor is it, nothing put together of them" {
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.contents(fn(c : View) {
+      held.push(c.box(fn(b : View) { b.width(Some(100.0)).height(Some(0.0)) |> ignore }))
+      held.push(c.box(fn(b : View) { b.width(Some(0.0)).height(Some(60.0)) |> ignore }))
+      held.push(c)
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  ct_check(held[0].seen_place() is None && held[1].seen_place() is None, "neither seen")
+  let r = held[2].rect()
+  ct_check(held[2].seen_place() is None, "nor it: \{r.2} x \{r.3}")
+  tree.dispose()
+}
+
+test "contents: the wheel over what it holds, outside what holds it, goes up to what holds it; wheel_passes refused" {
+  let run = fn(pass : Bool) {
+    let calls = signals::ref_new(0)
+    faults_stop.v = false
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(Some(10.0)).height(Some(10.0)).on_wheel(fn(_) { calls.v += 1 }) |> ignore
+        p.contents(fn(c : View) {
+          if pass {
+            c.wheel_passes() |> ignore
+          }
+          c.box(fn(b : View) { b.width(Some(100.0)).height(Some(60.0)).shrink(0.0).on_press(fn() { () }) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    tree.wheel_at(20.0, 20.0, 0.0, 5.0, 0, 16.0) |> ignore
+    faults_stop.v = true
+    tree.dispose()
+    calls.v
+  }
+  let straight = run(false)
+  let passes = run(true)
+  ct_check(straight == 1 && passes == 1, "up to what holds it: \{straight}, with wheel_passes said: \{passes}")
+  let gone : Array[String] = []
+  faults_said.each(fn(k, _) { if k.contains("View::wheel_passes said of a node with no box") { gone.push(k) } })
+  ct_check(gone.length() == 1, "wheel_passes refused: \{gone.length()}")
+  for k in gone {
+    faults_said.remove(k)
+  }
+}
+
+test "contents: what only a box takes or answers, said or read of it, is a fault each, by its name" {
+  faults_stop.v = false
+  let read : Array[Bool] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      let anchor = r.box(fn(b : View) { b.width(Some(10.0)).height(Some(10.0)) |> ignore })
+      r.contents(fn(c : View) {
+        c
+        .wheel_passes()
+        .tab_stop(true)
+        .says_over(fn(s) { s })
+        .gesture(4.0, tap=fn(_) { () })
+        .moves_window(true)
+        .claims(fn(_, _) { true })
+        .scrim_under()
+        .as_ground()
+        .points(true)
+        .beside(anchor.id())
+        .shows(fn(_, _) { 0.0 })
+        |> ignore
+        read.push(c.pointer_within())
+        read.push(c.laid_size_told() is Some(_))
+        read.push(c.pointer_piece(fn(_, _) { 0 }) >= 0)
+        read.push(c.bar_near(4.0))
+        read.push(c.pressed())
+        read.push(c.pointed())
+        read.push(c.focused())
+        read.push(c.focus_shown())
+        read.push(c.grows_now() != (0.0, 0.0))
+        read.push(c.rest_height_now() != (0.0, -1.0))
+        read.push(c.laid_size() != (0.0, 0.0))
+        read.push(c.laid_window_now() != (0.0, 0.0, 0.0, 0.0))
+        read.push(c.laid_place_now() != (0.0, 0.0, 0.0, 0.0))
+        read.push(c.finger_target_local(1.0, 1.0))
+        c.resizes().sought(fn() { None }) |> ignore
+        c.box(fn(b : View) { b.width(Some(10.0)).height(Some(10.0)) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  faults_stop.v = true
+  let mine : Array[String] = []
+  faults_said.each(fn(k, _) { if k.contains("said of a node with no box of its own") { mine.push(k) } })
+  let names = [
+    "wheel_passes", "tab_stop", "says_over", "gesture", "moves_window", "claims", "scrim_under", "as_ground", "points",
+    "beside", "shows", "pointer_within", "laid_size_told", "pointer_piece", "bar_near", "pressed", "pointed", "focused",
+    "focus_shown", "grows_now", "rest_height_now", "laid_size", "laid_window_now", "laid_place_now", "finger_target_local",
+    "resizes", "sought",
+  ]
+  for name in names {
+    ct_check(collections::arr_iter(mine).any(fn(k) { k.contains("View::\{name} said") }), "\{name} refused")
+  }
+  ct_check(collections::arr_iter(read).all(fn(b) { !b }), "each read as of none")
+  for k in mine {
+    faults_said.remove(k)
+  }
+  tree.dispose()
+}
