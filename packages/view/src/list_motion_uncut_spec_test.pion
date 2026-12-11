@@ -529,3 +529,324 @@ test "list_motion: each come_way/go_way still groups with custom spec including 
   lmu_check((tree.nodes[v4.at].flex.style.come_ends() - 420.0).abs() < 1.0e-3, "joined group must end at 160+260=420, got \{tree.nodes[v4.at].flex.style.come_ends()}")
   tree.dispose()
 }
+
+test "list_motion: scrolls_window and scrolls_reused with uncut=true keep child scale at 1.0 and fade alpha smoothly" {
+  // 1. scrolls_window: enter + leave with uncut=true
+  let keys1 = signals::signal([1, 2, 3])
+  let s1 = Scroll::list()
+  let rows1 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree1 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s1,
+        fn() { keys1.get() },
+        fn(r : View, k : Int) {
+          rows1.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((200.0, lmu_linear)) },
+        goes_way=fn(_) { Some((200.0, lmu_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree1.frame(300.0, 400.0, now=100.0)
+  tree1.frame(300.0, 400.0, now=116.0)
+
+  // Enter key 4: child block scale must stay 1.0 and width/x steady across entire animation, while alpha fades 0 -> 1
+  keys1.set([1, 2, 3, 4])
+  tree1.frame(300.0, 400.0, now=116.0)
+  let r4 = lmu_get(rows1, 4)
+  let w4 = lmu_find_coming_at(tree1, r4.at)
+  let base_x4 = tree1.nodes[r4.at].lx
+  let base_w4 = tree1.nodes[r4.at].lw
+  let mut saw_mid_alpha = false
+  let mut prev_enter_a = -1.0
+  for t in [116.0, 156.0, 216.0, 256.0, 276.0, 296.0, 316.0, 340.0] {
+    tree1.frame(300.0, 400.0, now=t)
+    lmu_check((tree1.nodes[r4.at].look.scale - 1.0).abs() < 1.0e-6, "scrolls_window uncut enter scale must stay 1.0 at t=\{t}, got \{tree1.nodes[r4.at].look.scale}")
+    lmu_check((tree1.nodes[r4.at].lx - base_x4).abs() < 1.0e-3, "scrolls_window uncut enter lx must stay steady at t=\{t}, got \{tree1.nodes[r4.at].lx} vs \{base_x4}")
+    lmu_check((tree1.nodes[r4.at].lw - base_w4).abs() < 1.0e-3, "scrolls_window uncut enter lw must stay steady at t=\{t}, got \{tree1.nodes[r4.at].lw} vs \{base_w4}")
+    let a = tree1.nodes[w4].look.alpha
+    lmu_check(a >= prev_enter_a - 1.0e-6, "scrolls_window uncut enter alpha must be non-decreasing at t=\{t}: \{a} < \{prev_enter_a}")
+    prev_enter_a = a
+    if a > 0.05 && a < 0.95 {
+      saw_mid_alpha = true
+    }
+  }
+  lmu_check(saw_mid_alpha, "scrolls_window uncut enter must fade alpha through (0, 1)")
+  lmu_check((tree1.nodes[w4].look.alpha - 1.0).abs() < 1.0e-6, "scrolls_window uncut enter alpha must settle to 1.0, got \{tree1.nodes[w4].look.alpha}")
+
+  // Leave key 2: child block scale stays 1.0 while alpha fades 1 -> 0
+  let r2 = lmu_get(rows1, 2)
+  let base_x2 = tree1.nodes[r2.at].lx
+  let base_w2 = tree1.nodes[r2.at].lw
+  keys1.set([1, 3, 4])
+  tree1.frame(300.0, 400.0, now=340.0)
+  let w2 = lmu_find_coming_at(tree1, r2.at)
+  let mut saw_leave_mid = false
+  let mut prev_leave_a = 2.0
+  for t in [340.0, 360.0, 380.0, 400.0, 440.0, 480.0, 520.0] {
+    tree1.frame(300.0, 400.0, now=t)
+    if r2.alive() {
+      lmu_check((tree1.nodes[r2.at].look.scale - 1.0).abs() < 1.0e-6, "scrolls_window uncut leave scale must stay 1.0 at t=\{t}, got \{tree1.nodes[r2.at].look.scale}")
+      lmu_check((tree1.nodes[r2.at].lx - base_x2).abs() < 1.0e-3, "scrolls_window uncut leave lx must stay steady at t=\{t}")
+      lmu_check((tree1.nodes[r2.at].lw - base_w2).abs() < 1.0e-3, "scrolls_window uncut leave lw must stay steady at t=\{t}")
+      let a = tree1.nodes[w2].look.alpha
+      lmu_check(a <= prev_leave_a + 1.0e-6, "scrolls_window uncut leave alpha must be non-increasing at t=\{t}: \{a} > \{prev_leave_a}")
+      prev_leave_a = a
+      if a > 0.05 && a < 0.95 {
+        saw_leave_mid = true
+      }
+    }
+  }
+  lmu_check(saw_leave_mid, "scrolls_window uncut leave must fade alpha through (0, 1)")
+  tree1.dispose()
+
+  // 2. scrolls_reused: enter + leave with uncut=true, also preserving child's own custom scale across settle
+  let keys2 = signals::signal([10, 20, 30])
+  let s2 = Scroll::list()
+  let rows2 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_reused(
+        s2,
+        fn() { keys2.get() },
+        fn(r : View, key : () -> Int) {
+          let k = signals::untracked(key)
+          rows2.set(k, r)
+          if k == 40 {
+            r.scale(0.85) |> ignore
+          }
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((200.0, lmu_linear)) },
+        goes_way=fn(_) { Some((200.0, lmu_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree2.frame(300.0, 400.0, now=100.0)
+  tree2.frame(300.0, 400.0, now=116.0)
+
+  // Enter key 40: its own scale=0.85 must not be overwritten during animation or on seen_whole settle
+  keys2.set([10, 20, 30, 40])
+  tree2.frame(300.0, 400.0, now=116.0)
+  let r40 = lmu_get(rows2, 40)
+  let w40 = lmu_find_coming_at(tree2, r40.at)
+  for t in [116.0, 176.0, 236.0, 276.0, 340.0] {
+    tree2.frame(300.0, 400.0, now=t)
+    lmu_check((tree2.nodes[r40.at].look.scale - 0.85).abs() < 1.0e-6, "scrolls_reused uncut enter must preserve child's own scale 0.85 at t=\{t}, got \{tree2.nodes[r40.at].look.scale}")
+  }
+  lmu_check((tree2.nodes[w40].look.alpha - 1.0).abs() < 1.0e-6, "scrolls_reused uncut enter alpha must settle to 1.0")
+
+  // Leave key 20: scale stays 1.0 throughout leave
+  let r20 = lmu_get(rows2, 20)
+  keys2.set([10, 30, 40])
+  tree2.frame(300.0, 400.0, now=340.0)
+  for t in [340.0, 380.0, 420.0, 460.0, 500.0] {
+    tree2.frame(300.0, 400.0, now=t)
+    if r20.alive() {
+      lmu_check((tree2.nodes[r20.at].look.scale - 1.0).abs() < 1.0e-6, "scrolls_reused uncut leave scale must stay 1.0 at t=\{t}, got \{tree2.nodes[r20.at].look.scale}")
+    }
+  }
+  tree2.dispose()
+}
+
+test "list_motion: scrolls_window default uncut=false still scales child block during enter and leave" {
+  let keys = signals::signal([1, 2, 3])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s,
+        fn() { keys.get() },
+        fn(r : View, k : Int) {
+          rows.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((200.0, lmu_linear)) },
+        goes_way=fn(_) { Some((200.0, lmu_linear)) },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+
+  // Enter key 4 with default uncut=false -> child block scales down mid-way, then returns to 1.0 on settle
+  keys.set([1, 2, 3, 4])
+  tree.frame(300.0, 400.0, now=116.0)
+  let r4 = lmu_get(rows, 4)
+  let w4 = lmu_find_coming_at(tree, r4.at)
+  tree.frame(300.0, 400.0, now=216.0)
+  lmu_check(tree.nodes[r4.at].look.scale < 0.75, "default uncut=false enter must scale child block at midpoint, got \{tree.nodes[r4.at].look.scale}")
+  tree.frame(300.0, 400.0, now=340.0)
+  lmu_check((tree.nodes[r4.at].look.scale - 1.0).abs() < 1.0e-6, "default uncut=false enter must restore scale to 1.0 on settle, got \{tree.nodes[r4.at].look.scale}")
+  lmu_check((tree.nodes[w4].look.alpha - 1.0).abs() < 1.0e-6, "default uncut=false enter must restore alpha to 1.0 on settle")
+
+  // Leave key 2 with default uncut=false -> child block scales down mid-way
+  let r2 = lmu_get(rows, 2)
+  keys.set([1, 3, 4])
+  tree.frame(300.0, 400.0, now=340.0)
+  tree.frame(300.0, 400.0, now=400.0)
+  lmu_check(tree.nodes[r2.at].look.scale < 0.85, "default uncut=false leave must scale child block mid-way, got \{tree.nodes[r2.at].look.scale}")
+  tree.dispose()
+}
+
+test "list_motion: consecutive leave retarget with come_from < come_whole never flashes alpha back up" {
+  // Case 1: second list removal happens when first leaving row is already faded out (alpha == 0, height < 50% of come_whole)
+  let keys1 = signals::signal([1, 2, 3, 4])
+  let s1 = Scroll::list()
+  let rows1 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree1 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s1,
+        fn() { keys1.get() },
+        fn(r : View, k : Int) {
+          rows1.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        goes_way=fn(_) { Some((200.0, lmu_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree1.frame(300.0, 400.0, now=100.0)
+  tree1.frame(300.0, 400.0, now=116.0)
+
+  // First close: remove key 2 at t=116ms (ends at 316ms)
+  let r2 = lmu_get(rows1, 2)
+  keys1.set([1, 3, 4])
+  tree1.frame(300.0, 400.0, now=116.0)
+  let w2 = lmu_find_coming_at(tree1, r2.at)
+  let mut prev_a = tree1.nodes[w2].look.alpha
+  for t in [136.0, 156.0, 176.0, 196.0, 216.0, 236.0, 256.0, 276.0] {
+    tree1.frame(300.0, 400.0, now=t)
+    let a = tree1.nodes[w2].look.alpha
+    lmu_check(a <= prev_a + 1.0e-6, "leaving row 2 alpha must be monotonic before retarget at t=\{t}: \{a} > \{prev_a}")
+    prev_a = a
+  }
+  // At t=276ms (80% through 200ms), row 2 has ~8pt left (< 40pt come_whole) and alpha == 0
+  lmu_check(r2.alive(), "row 2 must still be alive at t=276ms")
+  lmu_check(tree1.nodes[w2].lh > 1.0 && tree1.nodes[w2].lh < 15.0, "row 2 must have small remaining height at t=276ms, got \{tree1.nodes[w2].lh}")
+  lmu_check(tree1.nodes[w2].look.alpha <= 1.0e-6, "row 2 must be invisible at t=276ms, got \{tree1.nodes[w2].look.alpha}")
+
+  // Second close mid-way: remove key 3 at t=276ms -> retargets/re-measures list ways while row 2 has come_from < come_whole
+  keys1.set([1, 4])
+  for t in [276.0, 284.0, 296.0, 316.0, 356.0, 416.0, 496.0] {
+    tree1.frame(300.0, 400.0, now=t)
+    if r2.alive() {
+      let a = tree1.nodes[w2].look.alpha
+      lmu_check(a <= 1.0e-6, "row 2 alpha must NOT flash back up after second removal at t=\{t}, got \{a}")
+    }
+  }
+  tree1.dispose()
+
+  // Case 2: second list removal happens while first leaving row is mid-fade (alpha in (0, 1), come_from < come_whole)
+  let keys2 = signals::signal([1, 2, 3, 4])
+  let s2 = Scroll::list()
+  let rows2 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s2,
+        fn() { keys2.get() },
+        fn(r : View, k : Int) {
+          rows2.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        goes_way=fn(_) { Some((200.0, lmu_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree2.frame(300.0, 400.0, now=100.0)
+  tree2.frame(300.0, 400.0, now=116.0)
+
+  let r2b = lmu_get(rows2, 2)
+  keys2.set([1, 3, 4])
+  tree2.frame(300.0, 400.0, now=116.0)
+  let w2b = lmu_find_coming_at(tree2, r2b.at)
+  // Advance to t=166ms (25% through 200ms -> ~30pt of 40pt -> shown_share=0.75 -> alpha=0.5)
+  tree2.frame(300.0, 400.0, now=166.0)
+  let mut prev_a2 = tree2.nodes[w2b].look.alpha
+  lmu_check(prev_a2 > 0.2 && prev_a2 < 0.8, "row 2 must be mid-fade at t=166ms, got \{prev_a2}")
+
+  // Trigger second removal at t=166ms: row 2's alpha must remain monotonically non-increasing
+  keys2.set([1, 4])
+  for t in [166.0, 174.0, 190.0, 216.0, 266.0, 340.0, 400.0] {
+    tree2.frame(300.0, 400.0, now=t)
+    if r2b.alive() {
+      let a = tree2.nodes[w2b].look.alpha
+      lmu_check(a <= prev_a2 + 1.0e-6, "mid-fade row 2 alpha must stay monotonically non-increasing at t=\{t}: \{a} > \{prev_a2}")
+      prev_a2 = a
+    }
+  }
+  tree2.dispose()
+}
+
+test "list_motion: seen_on_way cleans stale scale when same row flips come_uncut mid-way" {
+  let keys = signals::signal([1, 2, 3])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s,
+        fn() { keys.get() },
+        fn(r : View, k : Int) {
+          rows.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((200.0, lmu_linear)) },
+        goes_way=fn(_) { Some((200.0, lmu_linear)) },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+
+  // Start leaving key 2 with uncut=false -> child block gets scaled down
+  let r2 = lmu_get(rows, 2)
+  keys.set([1, 3])
+  tree.frame(300.0, 400.0, now=116.0)
+  let w2 = lmu_find_coming_at(tree, r2.at)
+  tree.frame(300.0, 400.0, now=176.0)
+  lmu_check(tree.nodes[w2].coming, "leaving key 2 must be coming at t=176ms")
+  lmu_check(tree.nodes[r2.at].look.scale < 0.85, "leaving key 2 with uncut=false must scale child block, got \{tree.nodes[r2.at].look.scale}")
+
+  // Flip come_uncut on the same live slot mid-way and trigger ways_due via another list change
+  tree.nodes[w2].motion_mut().come_uncut = true
+  keys.set([1])
+  tree.frame(300.0, 400.0, now=176.0)
+  tree.frame(300.0, 400.0, now=196.0)
+  lmu_check(tree.nodes[w2].coming, "key 2 must still be coming at t=196ms")
+  lmu_check((tree.nodes[r2.at].look.scale - 1.0).abs() < 1.0e-6, "flipping come_uncut=true on same slot must clear stale scale to 1.0, got \{tree.nodes[r2.at].look.scale}")
+  tree.dispose()
+}

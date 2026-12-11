@@ -6241,7 +6241,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // fading to invisible around 50% scale). Its way read where it is drawn
   // (View::drawn_while), how far it goes as its column's layout said it (`laid`, read so that it is worked out again once
   // the change's layout has measured it))
-  let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool)] = collections::ordered_map_new()
+  let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool, Bool)] = collections::ordered_map_new()
   // (how much of the block of row `v` on its way shows, 0 to 1, where it is drawn: one number, as the layout puts it,
   // its height then over its height at rest, each as its column lays it out (on the host's pixels where it sets a page's
   // list's rows on them: as flex lays a row on its way, flex's rows_on_way), so that what it holds drawn at it fills what
@@ -6254,8 +6254,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let st = m.flex.style
     let ends = st.come_ends()
     let g = self.tree.rows_grid_now()
-    let whole = rows_slot_on(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), g)
-    guard ends == ends && whole > 0.0 else { return if st.come_from() > 0.0 { 1.0 } else { 0.0 } }
+    let cw = st.come_whole()
+    let whole = rows_slot_on(
+      dmax(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), if cw == cw { cw } else { 0.0 }),
+      g,
+    )
+    guard ends == ends && whole > 0.0 else {
+      return if whole > 0.0 && st.come_from() > 0.0 {
+        dmin(rows_slot_on(st.come_from(), g) / whole, 1.0)
+      } else if st.come_from() > 0.0 {
+        1.0
+      } else {
+        0.0
+      }
+    }
     let t = v.drawn_while(fn(now) { now < ends })
     let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
     let shown = match flex::come_state(st, at) {
@@ -6284,7 +6296,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let seen_whole = fn(at : Int) {
     match collections::ordered_map_get_mapkey(seen_on_way, at) {
-      Some((v, held, is_curtain)) => {
+      Some((v, held, is_curtain, _)) => {
         seen_on_way.remove(at)
         if v.alive() {
           v.alpha(Live::Is(1.0))
@@ -6307,10 +6319,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let seen_from = fn(v : View) {
     let is_curtain = collections::opt_map_or(v.live(), false, fn(m) { m.flex.style.come_curtain() is Some(_) })
+    let is_uncut = collections::opt_map_or(v.live(), false, fn(m) { m.motion.come_uncut })
     // (the same view already seen so: nothing to do; another made at its index since, or one let go, replaced)
     match collections::ordered_map_get_mapkey(seen_on_way, v.at) {
-      Some((o, _, was_c)) if o.alive() && o.id() == v.id() =>
-      if was_c == is_curtain {
+      Some((o, _, was_c, was_u)) if o.alive() && o.id() == v.id() =>
+      if was_c == is_curtain && (is_curtain || was_u == is_uncut) {
         return
       } else {
         seen_whole(v.at)
@@ -6318,7 +6331,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       _ => ()
     }
     if is_curtain {
-      seen_on_way.set(v.at, (v, [], true))
+      seen_on_way.set(v.at, (v, [], true, false))
       v.bounds_input(Live::Is(true))
       v.hides(Live::By(fn() { curtain_slot_h_and_whole(v).0 <= 0.5 }))
       v.alpha(Live::By(fn() {
@@ -6332,16 +6345,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }))
       return
     }
-    // (the blocks it holds: what is drawn as big as it shows)
-    let held = collections::arr_map(collections::arr_filter(blocks, fn(b) {
-      guard b.0.alive() else { return false }
-      let i : collections::Cell[Int] = collections::Cell::{ v: self.tree.nodes[b.0.at].parent }
-      while i.v >= 0 && i.v != v.at {
-        i.v = self.tree.nodes[i.v].parent
-      }
-      i.v == v.at
-    }), fn(b) { b.0 })
-    seen_on_way.set(v.at, (v, held, false))
+    // (the blocks it holds: what is drawn as big as it shows; uncut rows keep child scale intact)
+    let held = if is_uncut {
+      []
+    } else {
+      collections::arr_map(collections::arr_filter(blocks, fn(b) {
+        guard b.0.alive() else { return false }
+        let i : collections::Cell[Int] = collections::Cell::{ v: self.tree.nodes[b.0.at].parent }
+        while i.v >= 0 && i.v != v.at {
+          i.v = self.tree.nodes[i.v].parent
+        }
+        i.v == v.at
+      }), fn(b) { b.0 })
+    }
+    seen_on_way.set(v.at, (v, held, false, is_uncut))
     // (one said to come whole: drawn as at rest all its way)
     if collections::arr_iter(whole_rows).any(fn(r) { r.at == v.at && r.alive() && r.id() == v.id() }) {
       return
@@ -6361,7 +6378,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     // (one let go on its way: its entry with it)
-    let gone = collections::ordered_map_keys_iter(seen_on_way).filter(fn(at) { !(collections::ordered_map_get_mapkey(seen_on_way, at) is Some((o, _, _)) && o.alive()) }).collect()
+    let gone = collections::ordered_map_keys_iter(seen_on_way).filter(fn(at) { !(collections::ordered_map_get_mapkey(seen_on_way, at) is Some((o, _, _, _)) && o.alive()) }).collect()
     for at in gone {
       seen_on_way.remove(at)
     }
