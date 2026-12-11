@@ -1399,9 +1399,10 @@ int32_t mb_host_atlas_pages_now(int32_t colour);
 // nothing put, where it is outside the pages the atlas has or its bytes are short.
 int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
   int side = gl_atlas_side_for(0);
-  if (w <= 0 || h <= 0 || x < 0 || y < 0 || side <= 0) return 0;
+  // (each bound taken apart before any sum, so a place or size near INT_MAX is refused, never wrapped round)
+  if (side <= 0 || w <= 0 || h <= 0 || w > side || h > side || x < 0 || y < 0) return 0;
   int page = y / side, ly = y - page * side;
-  if (page >= mb_host_atlas_pages_now(0) || x + w > side || ly + h > side) return 0;
+  if (page >= mb_host_atlas_pages_now(0) || x > side - w || ly > side - h) return 0;
   if ((size_t)Moonbit_array_length(px) < (size_t)w * h) return 0;
   JNIEnv *env = env_();
   jbyteArray b = (*env)->NewByteArray(env, w * h);

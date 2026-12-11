@@ -5,7 +5,7 @@ import "collections"
 // colour under them, as CSS's text-shadow with no offset. The host gives each glyph's picture back as it draws it
 // (@hostapi.glyph_picture); their cover is added up here where each glyph is drawn, blurred by three boxes each way (a
 // Gaussian's within a few hundredths), brought up till its densest point covers wholly, and put in the words' atlas
-// as a glyph of its own (@hostapi.atlas_put), drawn
+// as a glyph of its own (@hostapi.atlas_put_cover), drawn
 // by an instance of a glyph's kind stretched over it (scene.pion's kind 1: a mask's three the same as its alpha), so it
 // is as opaque, cut, moved and big as its words wherever they are composed. A halo is blurred once for the glyphs,
 // places and pixels a point it is of and kept here, put in the atlas again as the atlas lets it go (its key its own,
@@ -35,6 +35,7 @@ struct Halos {
   mut none : Bool
   mut blurred : Int
   mut put : Int
+  mut refused : Int
   mut gather : Option[Array[Int]]
 }
 
@@ -331,7 +332,8 @@ fn box_line(v : FixedArray[Double], from : Int, step : Int, n : Int, rad : Int, 
 ///|
 /// Halo `key` (`p`) in the words' atlas at `sc` pixels a point: where it is, drawn from in this frame, put there as it
 /// is not (its cover, a byte a pixel, as a glyph's of one colour). None where it is not put: no room while this
-/// frame is drawn (none_short, as a glyph's), or a host that takes none (halos' `none`).
+/// frame is drawn (none_short, as a glyph's), the host refusing it this time (asked again: halos' `refused`), or a host
+/// that takes none (halos' `none`).
 fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
   match text_cache.glyphs.get(key) {
     Some(g) if g.plot >= 0 && !glyph_other_scale(g, sc) => {
@@ -350,10 +352,20 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
   atlas.place(key, p.w, p.h, glyph_gone) {
     Some((plot, x, y)) => {
       // (its cover as it is, a byte a pixel: the words' atlas holds a glyph's cover alone)
-      if !h_atlas_put(x, y, p.w, p.h, p.cover) {
-        halos.none = true
+      // (refused: asked again as the frame after is drawn, as where there was no room (a host's queue short of memory
+      // for a moment); refused halos_refused_most times running, a host that takes none: no halo for the rest of the
+      // run)
+      if !h_atlas_put_cover(x, y, p.w, p.h, p.cover) {
+        halos.refused += 1
+        if halos.refused >= halos_refused_most {
+          halos.none = true
+        } else {
+          atlas_ran_short(key, p.w, p.h)
+          glyph_kept(key, { let base_0 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_0.gw, gh: base_0.gh, ox: base_0.ox, oy: base_0.oy, color: base_0.color, plot: base_0.plot, in_colour: base_0.in_colour, sc: base_0.sc } })
+        }
         return Option::None
       }
+      halos.refused = 0
       halos.put += 1
       let g = Glyph::{
         u: x.to_double(),

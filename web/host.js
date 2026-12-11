@@ -10037,7 +10037,7 @@ void main() {
         faceColorState.set(colorFace, prev | colorBit | (color ? 4 : 0));
       }
     }
-    held = { key: fullKey, img, pw, ph };
+    held = { key: fullKey, img, pw, ph, color };
     e.w = pw / sc;
     e.h = ph / sc;
     e.ox = x0 / sc;
@@ -10100,10 +10100,15 @@ void main() {
     const d = (held.img || rctx.getImageData(0, 0, held.pw, held.ph)).data;
     for (let i = 0; i < n * 4; i += 4) {
       const a = d[i + 3];
-      // (drawn in black: a mask's cover is its alpha; a colour glyph's own colours premultiplied, as the atlas has them)
-      out[i] = Math.round(d[i] * a / 255);
-      out[i + 1] = Math.round(d[i + 1] * a / 255);
-      out[i + 2] = Math.round(d[i + 2] * a / 255);
+      if (held.color) {
+        // (a colour glyph's own colours, premultiplied, as the atlas has them)
+        out[i] = Math.round(d[i] * a / 255);
+        out[i + 1] = Math.round(d[i + 1] * a / 255);
+        out[i + 2] = Math.round(d[i + 2] * a / 255);
+      } else {
+        // (a mask, drawn in black: its colour its cover, as hostapi's glyph_picture says)
+        out[i] = out[i + 1] = out[i + 2] = a;
+      }
       out[i + 3] = a;
     }
     return true;

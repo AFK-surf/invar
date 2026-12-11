@@ -9,6 +9,7 @@
 //   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
 //     -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
 //     -o target/apple_text_test && target/apple_text_test
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -28,10 +29,11 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
 // (what was put last, as apple_render.m's queue would take it; the pages the words' atlas has, as it says them)
 static int up_n, up_color, up_x, up_y, up_w, up_h, up_first, up_last;
 static int pages_now = 1;
-void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
+int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
   up_n++;
   up_color = color, up_x = x, up_y = y, up_w = w, up_h = h;
   up_first = ((const uint8_t *)px)[0], up_last = ((const uint8_t *)px)[color ? w * h * 4 - 1 : w * h - 1];
+  return 1;
 }
 int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : pages_now; }
 void mb_host_request_frame(void) {}
@@ -921,6 +923,10 @@ static void atlas_put_and_picture(void) {
   CHECK(mb_host_atlas_put(side - 5, 0, 6, 4, px) == 0, "a cover past the page's right put");
   CHECK(mb_host_atlas_put(0, side - 3, 6, 4, px) == 0, "a cover across two pages put");
   CHECK(mb_host_atlas_put(-1, 0, 6, 4, px) == 0, "a cover left of the atlas put");
+  CHECK(mb_host_atlas_put(INT_MAX - 2, 0, 6, 4, px) == 0, "a cover at x near INT_MAX put");
+  CHECK(mb_host_atlas_put(0, side - 2, 6, INT_MAX - 1, px) == 0, "a cover INT_MAX tall put");
+  CHECK(mb_host_atlas_put(0, 0, INT_MAX, 4, px) == 0, "a cover INT_MAX wide put");
+  CHECK(mb_host_atlas_put(0, INT_MAX - 2, 6, 4, px) == 0, "a cover at y near INT_MAX put");
   CHECK(mb_host_atlas_put(0, 0, 6, 5, px) == 0, "a cover of 30 pixels put from 24 bytes");
   CHECK(up_n == 0, "%d refused covers put all the same", up_n);
   pages_now = 1;

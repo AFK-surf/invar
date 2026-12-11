@@ -718,9 +718,9 @@ fn FakeHost::glyph_picture(self : FakeHost, key : Int, out : FixedArray[Byte]) -
 
 ///|
 /// Pixels made here put in the atlas (a halo, halo.pion): a live host's; the fake takes them, as it has no pictures.
-fn FakeHost::atlas_put(self : FakeHost, x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
+fn FakeHost::atlas_put_cover(self : FakeHost, x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
   match self.live {
-    Some(l) => (l.host.atlas_put)(x, y, w, h, px)
+    Some(l) => (l.host.atlas_put_cover)(x, y, w, h, px)
     Option::None => true
   }
 }
@@ -4040,7 +4040,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.glyph = fn(a0, a1) { self.glyph(a0, a1) }
   h.glyph_put = fn(a0, a1, a2) { self.glyph_put(a0, a1, a2) }
   h.glyph_picture = fn(a0, a1) { self.glyph_picture(a0, a1) }
-  h.atlas_put = fn(a0, a1, a2, a3, a4) { self.atlas_put(a0, a1, a2, a3, a4) }
+  h.atlas_put_cover = fn(a0, a1, a2, a3, a4) { self.atlas_put_cover(a0, a1, a2, a3, a4) }
   h.atlas_size = fn(a0) { self.atlas_size(a0) }
   h.face_add = fn(a0, a1, a2) { self.face_add(a0, a1, a2) }
   h.face_add_bytes = fn(a0, a1, a2) { self.face_add_bytes(a0, a1, a2) }

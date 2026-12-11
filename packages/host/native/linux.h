@@ -53,7 +53,7 @@ int mb_render_take_gpu_error(void);
 int mb_render_snapshot(const char *path);
 // a glyph's picture put in its atlas (colour: the colour glyphs' RGBA one, else the words' one byte a pixel), uploaded
 // before the next frame is drawn
-void mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px);
+int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px);
 int mb_render_atlas_side(int colour);
 #define MB_ATLAS 4096
 #define MB_ATLAS_COLOR 1024

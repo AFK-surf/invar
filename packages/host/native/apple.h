@@ -81,7 +81,7 @@ void mb_render_set_bands(double top, double bottom, uint32_t ground);
 #define MB_ATLAS_SIDE 4096
 #define MB_ATLAS_COLOR_SIDE 1024
 #define MB_ATLAS_COLOR_U 16384
-void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px);
+int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px);
 void mb_render_atlas_reset(void);
 
 // images (apple_image.m): the texture of a decoded image, nil if not ready

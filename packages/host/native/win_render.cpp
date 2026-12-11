@@ -4028,9 +4028,10 @@ static int atlas_occ_mark(int page, int x, int y, int w, int h) {
 
 // Whether x, y, w × h lies in one page the atlas has (y: page * side + where on it).
 extern "C" int mb_atlas_fits(int x, int y, int w, int h) {
-  if (w <= 0 || h <= 0 || x < 0 || y < 0 || mb_atlas_size <= 0) return 0;
+  // (each bound taken apart before any sum, so a place or size near INT_MAX is refused, never wrapped round)
+  if (mb_atlas_size <= 0 || w <= 0 || h <= 0 || w > mb_atlas_size || h > mb_atlas_size || x < 0 || y < 0) return 0;
   int page = y / mb_atlas_size, ly = y - page * mb_atlas_size;
-  return page < atlas_pages_n && x + w <= mb_atlas_size && ly + h <= mb_atlas_size;
+  return page < atlas_pages_n && x <= mb_atlas_size - w && ly <= mb_atlas_size - h;
 }
 
 // Glyphs put in the atlas before the next draw, queued (atlas_flush puts them in, as encode_rects begins): those on one

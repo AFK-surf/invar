@@ -1,6 +1,6 @@
 // End-to-end 3x GPU offscreen test of words' halo (View::words_halo, ui's halo.pion) on the host it runs on: the host
 // gives each glyph's picture back (@hostapi.glyph_picture) and takes the blurred cover into its words' atlas
-// (@hostapi.atlas_put, a byte a pixel), drawn under the words. White words on white: what is not white is the halo.
+// (@hostapi.atlas_put_cover, a byte a pixel), drawn under the words. White words on white: what is not white is the halo.
 
 import "halt"
 import "host"

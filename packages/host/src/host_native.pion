@@ -603,7 +603,7 @@ fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
   c_glyph_picture(key, array_data_ptr(out), out.length()) == 1
 }
 
-fn atlas_put(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
+fn atlas_put_cover(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
   c_atlas_put(x, y, w, h, array_data_ptr(px), px.length()) == 1
 }
 

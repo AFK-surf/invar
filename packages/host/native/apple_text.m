@@ -1868,15 +1868,15 @@ int32_t mb_host_atlas_pages_now(int32_t colour);
 
 // Cover made by MoonBit (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
 // a page's side each, as a glyph's), in order with the glyphs put before it. 1 when put; 0, nothing put, where it is
-// outside the pages the atlas has or its bytes are short.
+// outside the pages the atlas has, its bytes are short, or there is no memory to queue it (worth asking again).
 int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
   int side = mb_host_atlas_size(0);
-  if (w <= 0 || h <= 0 || x < 0 || y < 0 || side <= 0) return 0;
+  // (each bound taken apart before any sum, so a place or size near INT_MAX is refused, never wrapped round)
+  if (side <= 0 || w <= 0 || h <= 0 || w > side || h > side || x < 0 || y < 0) return 0;
   int page = y / side, ly = y - page * side;
-  if (page >= mb_host_atlas_pages_now(0) || x + w > side || ly + h > side) return 0;
+  if (page >= mb_host_atlas_pages_now(0) || x > side - w || ly > side - h) return 0;
   if ((size_t)Moonbit_array_length(px) < (size_t)w * h) return 0;
-  mb_atlas_upload(0, x, y, w, h, px);
-  return 1;
+  return mb_atlas_upload(0, x, y, w, h, px) ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------
