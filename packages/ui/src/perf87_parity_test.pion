@@ -124,112 +124,7 @@ test "perf87: ride_put with band_ats, e_valid vertical/zero shift, and sub-slice
   }
 }
 
-test "perf87: emit_segs whole-run SegPack caching matches uncached emission for <6, 6k+r, and dirty-tail runs" {
-  // Build a 3-segment run (<6) and a 9-segment run (6+3 tail).
-  let segs3 : Array[Double] = []
-  for i in 0..<12 {
-    segs3.push((i + 1).to_double() * 0.5)
-  }
-  let segs9 : Array[Double] = []
-  for i in 0..<36 {
-    segs9.push((i + 10).to_double() * 0.25)
-  }
-  let pack3 = SegPack::new()
-  let pack9 = SegPack::new()
-  let run_frame = fn(p3 : SegPack, p9 : SegPack, dirty_after : Bool) -> FixedArray[Float] {
-    let c = Ctx::new()
-    seg_runs.clear()
-    c.segs_put(segs3, p3)
-    if dirty_after {
-      // Append raw unpacked segment directly onto `c.segs` (sharing tail instance of segs3!)
-      c.segs_push(99.0)
-      c.segs_push(88.0)
-      c.segs_push(77.0)
-      c.segs_push(66.0)
-    }
-    c.segs_put(segs9, p9)
-    c.emit_segs()
-    let out = collections::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
-    seg_runs.clear()
-    out
-  }
-  // Clean frame: frame 1 sets seen=true, frame 2 builds packed instances, frame 3 blits from packed -> all bit-exact.
-  let f1 = run_frame(pack3, pack9, false)
-  u87_check(pack3.seen && pack3.packed is None, "frame 1 marks seen before caching")
-  let f2 = run_frame(pack3, pack9, false)
-  u87_check(
-    match pack3.packed {
-      Some(p) => p.length() == inst_size
-      None => false
-    },
-    "<6-segment run must cache 1 full instance on frame 2",
-  )
-  u87_check(
-    match pack9.packed {
-      Some(p) => p.length() == 2 * inst_size
-      None => false
-    },
-    "9-segment run must cache 2 full instances on frame 2",
-  )
-  let f3 = run_frame(pack3, pack9, false)
-  let ref_clean = run_frame(SegPack::new(), SegPack::new(), false)
-  u86_assert_same_bits(f1, ref_clean, "emit_segs clean f1")
-  u86_assert_same_bits(f2, ref_clean, "emit_segs clean f2")
-  u86_assert_same_bits(f3, ref_clean, "emit_segs clean f3")
-
-  // Dirty-tail frame: raw segment shares partial tail of segs3 -> must fall back cleanly & match uncached bit-for-bit.
-  let f_dirty = run_frame(pack3, pack9, true)
-  let ref_dirty = run_frame(SegPack::new(), SegPack::new(), true)
-  u86_assert_same_bits(f_dirty, ref_dirty, "emit_segs dirty tail")
-
-  // segs_cut into a previously `segs_whole()`-padded tail must clear `tail_clean` so subsequent raw segments aren't dropped.
-  let c_cut = Ctx::new()
-  seg_runs.clear()
-  c_cut.segs_put(segs3, pack3)
-  c_cut.segs_whole()
-  c_cut.segs_cut(segs3.length())
-  c_cut.segs_push(99.0)
-  c_cut.segs_push(88.0)
-  c_cut.segs_push(77.0)
-  c_cut.segs_push(66.0)
-  c_cut.segs_put(segs9, pack9)
-  c_cut.emit_segs()
-  let f_cut = collections::fixed_array_makei(c_cut.ninst * inst_size, fn(i) { c_cut.inst[i] })
-  seg_runs.clear()
-  u86_assert_same_bits(f_cut, ref_dirty, "emit_segs segs_cut clears tail_clean")
-
-  // Dirty-tail >=6-segment run still caches its full_len prefix on frame 2 and replays bit-exact on frame 3.
-  let pack_dirty9 = SegPack::new()
-  let run_dirty9 = fn(p : SegPack) -> FixedArray[Float] {
-    let c = Ctx::new()
-    seg_runs.clear()
-    c.segs_put(segs9, p)
-    c.segs_push(44.0)
-    c.segs_push(33.0)
-    c.segs_push(22.0)
-    c.segs_push(11.0)
-    c.emit_segs()
-    let out = collections::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
-    seg_runs.clear()
-    out
-  }
-  let d1 = run_dirty9(pack_dirty9)
-  let d2 = run_dirty9(pack_dirty9)
-  u87_check(
-    match pack_dirty9.packed {
-      Some(p) => p.length() == inst_size
-      None => false
-    },
-    "dirty-tail 9-segment run must cache its 1 full-instance prefix on frame 2",
-  )
-  let d3 = run_dirty9(pack_dirty9)
-  let ref_d9 = run_dirty9(SegPack::new())
-  u86_assert_same_bits(d1, ref_d9, "emit_segs dirty9 d1")
-  u86_assert_same_bits(d2, ref_d9, "emit_segs dirty9 d2")
-  u86_assert_same_bits(d3, ref_d9, "emit_segs dirty9 d3")
-}
-
-test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placement match reference bit-for-bit" {
+test "perf87: Ctx::view_blit clip_tier 0/1/2 and hoisted glyph placement match reference bit-for-bit" {
   let n_glyphs = 40
   let inst : FixedArray[Float] = FixedArray::make(n_glyphs * inst_size, 0.0)
   let glyphs = UnplacedGlyphs::new()
@@ -255,13 +150,12 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     )
   }
   let blk : ViewBlock = ViewBlock::{
-    split_strokes: false,
     inst: inst,
     cell_x0: [],
     cell_x1: [],
     marks: [],
-    segs: [],
-    pack: SegPack::new(),
+    shapes: empty_unplaced_shapes,
+    dynamic_shapes: false,
     glass_at: -1,
     glass_layer: 0,
     glass_merge: 0.0,
@@ -361,39 +255,9 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
   let got2 = collections::fixed_array_makei(c2.ninst * inst_size, fn(i) { c2.inst[i] })
   got_pairs.push((got2, want2))
 
-  // Also test tier 0 and tier 1 with seg_base != 0 (kind == 11 band instance).
-  pop_clip()
-  let band_inst : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
-  band_inst[0] = 4.0
-  band_inst[1] = 6.0
-  band_inst[2] = 20.0
-  band_inst[3] = 20.0
-  band_inst[5] = 11.0
-  band_inst[12] = 2.0
-  let band_blk : ViewBlock = ViewBlock::{
-    ..blk,
-    inst: band_inst,
-    segs: [1.0, 2.0, 3.0, 4.0],
-    glyphs: UnplacedGlyphs::new(),
-  }
-  let c_b1 = Ctx::new()
-  seg_runs.clear()
-  c_b1.segs_push(0.0); c_b1.segs_push(0.0); c_b1.segs_push(0.0); c_b1.segs_push(0.0)
-  c_b1.segs_push(0.0); c_b1.segs_push(0.0); c_b1.segs_push(0.0); c_b1.segs_push(0.0)
-  c_b1.view_blit(view::NodeId::{ at: 3, gen: 1 }, band_blk, 10.0, 20.0, 1.0, 10.0, 20.0)
-  let b1_seg = c_b1.inst[12]
-  seg_runs.clear()
-
-  pop_clip()
-  let c_b0 = Ctx::new()
-  seg_runs.clear()
-  c_b0.segs_push(0.0); c_b0.segs_push(0.0); c_b0.segs_push(0.0); c_b0.segs_push(0.0)
-  c_b0.segs_push(0.0); c_b0.segs_push(0.0); c_b0.segs_push(0.0); c_b0.segs_push(0.0)
-  c_b0.view_blit(view::NodeId::{ at: 3, gen: 1 }, band_blk, 10.0, 20.0, 1.0, 10.0, 20.0)
-  let b0_seg = c_b0.inst[12]
-  seg_runs.clear()
-
   // Always pop clips and restore global state before asserting.
+  pop_clip()
+  pop_clip()
   pop_clip()
   glass_paint.ink_r = prev_ink_r
 
@@ -403,9 +267,6 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
   for idx in 0..<got_pairs.length() {
     u86_assert_same_bits(got_pairs[idx].0, got_pairs[idx].1, "view_blit tier/glyph case " + idx.to_string())
   }
-  // 2 prior segments padded to 6 by segs_whole() => seg_base == 6.0 => 2.0 + 6.0 == 8.0.
-  u87_check(b0_seg == 8.0, "tier 0 band seg_base must offset slot 12 to 8.0")
-  u87_check(b1_seg == 8.0, "tier 1 band seg_base must offset slot 12 to 8.0")
 }
 
 test "perf87: ride_put glass_ats remaps frost and liquid captures and updates glass_paint state in order" {

@@ -30,9 +30,6 @@ fn u86_make_ride_kept(
     clip: clip,
     inst: inst,
     moves: moves,
-    segs: [],
-    seg0: 0,
-    pack: SegPack::new(),
     spots: [],
     owners_o: [],
     owners_x0: [],
@@ -209,13 +206,12 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
   inst[b1 + 33] = 42.0
   inst[b1 + 34] = 52.0
   let blk = ViewBlock::{
-    split_strokes: false,
     inst: inst,
     cell_x0: [],
     cell_x1: [],
     marks: [],
-    segs: [],
-    pack: SegPack::new(),
+    shapes: empty_unplaced_shapes,
+    dynamic_shapes: false,
     glass_at: -1,
     glass_layer: 0,
     glass_merge: 0.0,

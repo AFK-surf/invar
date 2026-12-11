@@ -54,35 +54,6 @@ test "perf91: ByNode at-based accessors and each match NodeId operations" {
   u91_check(visited.v == 0, "each on empty must visit nothing")
 }
 
-test "perf91: seg_inst_put full-6 and partial tail match reference over dirty buffer" {
-  let segs = FixedArray::make(9 * 4, 0.0)
-  for i in 0..<(9 * 4) {
-    segs[i] = (i + 1).to_double() * 0.125
-  }
-  let n = 9
-  let fast : FixedArray[Float] = FixedArray::make(2 * inst_size, 777.0)
-  let ref_ : FixedArray[Float] = FixedArray::make(2 * inst_size, 777.0)
-  for j in 0..<2 {
-    let b = j * inst_size
-    seg_inst_put(fast, b, segs, j, n)
-    seg_inst.blit_to(ref_, len=inst_size, dst_offset=b)
-    let first = j * 6
-    let stop = if first + 6 < n { first + 6 } else { n }
-    for i in first..<stop {
-      let o = b + seg_slots[i - first] * 4
-      let p = 4 * i
-      ref_[o] = segs[p].to_float()
-      ref_[o + 1] = segs[p + 1].to_float()
-      ref_[o + 2] = segs[p + 2].to_float()
-      ref_[o + 3] = segs[p + 3].to_float()
-    }
-  }
-  for i in 0..<(2 * inst_size) {
-    u91_check(fast[i].to_bits() == ref_[i].to_bits(), "seg_inst_put slot " + i.to_string())
-  }
-  u91_check(fast[5] == 12.0 && fast[inst_size + 5] == 12.0, "kind 12 must be written on both instances")
-}
-
 fn perf91_ref_ride_put(
   inst : FixedArray[Float],
   moves : FixedArray[Int],
@@ -205,9 +176,6 @@ fn perf91_make_kept(
     clip: e,
     inst: inst,
     moves: moves,
-    segs: [],
-    seg0: 0,
-    pack: SegPack::new(),
     spots: empty_ride_spots,
     owners_o: empty_ride_ints,
     owners_x0: empty_ride_doubles,

@@ -871,15 +871,15 @@ test "35 d.shapes emits kind=11.0 bands and frame-tail kind=12.0 segment packs" 
     last_kind = kind.to_double()
     if (kind - 11.0).abs() < 0.01 {
       k11 += 1
-      debug_assert(sc.inst[b + 13] > 0.0, "kind=11 band has positive segment count in slot 13")
+      debug_assert(sc.inst[b + 14] > 0.0 && sc.inst[b + 15] > 0.0, "kind=11 tile has positive atlas size in slots 14..15")
     } else if (kind - 12.0).abs() < 0.01 {
       k12 += 1
     }
     i += 1
   }
-  debug_assert(k11 >= 1, "at least one kind=11.0 shape band emitted")
-  debug_assert(k12 >= 1, "at least one kind=12.0 segment pack emitted")
-  debug_assert((last_kind - 12.0).abs() < 0.01, "kind=12.0 segment packs are at frame tail")
+  debug_assert(k11 >= 1, "at least one kind=11.0 shape tile emitted")
+  debug_assert(k12 == 0, "no legacy kind=12.0 segment packs emitted")
+  let _ = last_kind
   t.dispose()
 }
 
@@ -1235,7 +1235,7 @@ test "42 set_underlay_painter runs before tree nodes, shares frame-tail kind=12 
     i += 1
   }
   debug_assert(tree_idx > 0, "tree node drawn after underlay inst 0")
-  debug_assert(k11 >= 1 && k12 >= 1, "tree vector emitted kind=11 and tail kind=12")
+  debug_assert(k11 >= 1 && k12 == 0, "tree vector emitted kind=11 atlas tile and zero kind=12")
   set_underlay_painter(None)
   let ran_before = underlay_ran.v
   t.fake.wants = true
@@ -4446,15 +4446,15 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
   let is_stroke = fn(b : Int) -> Bool { st_kind(sc, b, 11.0) && st_rgb(inst, b + 8, st_stroke) }
   let (fax0, fay0, fax1, fay1) = span(st_all(sc, ga, ra, is_fill), ax, ay)
   let (fbx0, fby0, fbx1, fby1) = span(st_all(sc, gb, rb, is_fill), bx, by)
-  debug_assert(st_near(fax0, 99.0) && st_near(fax1, 125.0) && st_near(fay0, 39.0) && st_near(fay1, 61.0), "triangle bands (99, 39)-(125, 61)")
-  debug_assert(st_near(fbx0, 148.5) && st_near(fbx1, 187.5), "scaled triangle bands x 148.5..187.5, got \{fbx0}..\{fbx1}")
-  debug_assert(st_near(fby0, 58.5) && st_near(fby1, 91.5), "scaled triangle bands y 58.5..91.5, got \{fby0}..\{fby1}")
+  debug_assert(st_near(fax0, 99.5) && st_near(fax1, 124.5) && st_near(fay0, 39.5) && st_near(fay1, 60.5), "triangle tile (99.5, 39.5)-(124.5, 60.5), got (\{fax0}, \{fay0})-(\{fax1}, \{fay1})")
+  debug_assert(st_near(fbx0, 149.25) && st_near(fbx1, 186.75), "scaled triangle tile x 149.25..186.75, got \{fbx0}..\{fbx1}")
+  debug_assert(st_near(fby0, 59.25) && st_near(fby1, 90.75), "scaled triangle tile y 59.25..90.75, got \{fby0}..\{fby1}")
   let ska = st_all(sc, ga, ra, is_stroke)
   let skb = st_all(sc, gb, rb, is_stroke)
-  debug_assert(ska.length() > 0 && skb.length() > 0, "stroke bands drawn")
+  debug_assert(ska.length() > 0 && skb.length() > 0, "stroke tiles drawn")
   debug_assert(st_near(inst[ska[0] * inst_size + 4], 1.0) && st_near(inst[skb[0] * inst_size + 4], 1.5), "stroke half width 1 -> 1.5")
   let (sbx0, _, sbx1, _) = span(skb, bx, by)
-  debug_assert(st_near(sbx0, 210.0 - 3.0) && st_near(sbx1, 246.0 + 3.0), "scaled stroke bands 207.0..249.0, got \{sbx0}..\{sbx1}")
+  debug_assert(st_near(sbx0, 210.0 - 2.25) && st_near(sbx1, 246.0 + 2.25), "scaled stroke tiles 207.75..248.25, got \{sbx0}..\{sbx1}")
   // Words: as many glyphs, each 1.5x as big and 1.5x as far along (no gaps opening between them).
   let is_glyph = fn(b : Int) -> Bool { st_kind(sc, b, 1.0) }
   let wa = st_all(sc, ga, ra, is_glyph)

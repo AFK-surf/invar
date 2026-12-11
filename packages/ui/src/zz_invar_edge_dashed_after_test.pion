@@ -43,7 +43,7 @@ test "view_host edge_dashed under edge_after: pill with words emits dashed bands
       }
     } else if (kind - 1.0).abs() < 0.01 || (kind - 7.0).abs() < 0.01 {
       last_glyph_idx = i
-    } else if (kind - 11.0).abs() < 0.01 {
+    } else if (kind - 10.0).abs() < 0.01 {
       if first_dash_idx < 0 {
         first_dash_idx = i
       }
@@ -54,7 +54,7 @@ test "view_host edge_dashed under edge_after: pill with words emits dashed bands
   debug_assert(solid_border_rects == 0, "dashed pill with words must NOT emit a solid border rect")
   debug_assert(fill_idx >= 0, "dashed pill must emit ground fill rect")
   debug_assert(last_glyph_idx > fill_idx, "text glyphs must be drawn after fill")
-  debug_assert(dash_count > 0, "dashed pill with words must emit kind=11 dash band instances")
+  debug_assert(dash_count > 0, "dashed pill with words must emit kind=10 dash segment instances")
   debug_assert(first_dash_idx > last_glyph_idx, "edge_after dashes must be replayed after words glyphs")
   t.dispose()
 }
@@ -102,7 +102,7 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
       if (c1.inst[b + 2] - 200.0).abs() < 0.5 && (c1.inst[b + 3] - 100.0).abs() < 0.5 && c1.inst[b + 6] > 0.1 {
         solid_bw = solid_bw + 1
       }
-    } else if (kind - 11.0).abs() < 0.01 {
+    } else if (kind - 10.0).abs() < 0.01 {
       if first_dash < 0 {
         first_dash = i
       }
@@ -112,9 +112,9 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
   }
   debug_assert(solid_bw == 0, "dashed clipped card must not emit solid edge rect")
   debug_assert(child_idx >= 0, "child banner rect must be emitted")
-  debug_assert(dash_n > 0 && first_dash > child_idx, "dashed card must replay kind=11 dash bands after child")
+  debug_assert(dash_n > 0 && first_dash > child_idx, "dashed card must replay kind=10 dash segments after child")
 
-  // 2. Toggle dashed=false: ViewBlock cache must invalidate and emit solid edge_after ring (zero kind=11).
+  // 2. Toggle dashed=false: ViewBlock cache must invalidate and emit solid edge_after ring (zero kind=10).
   dashed.set(false)
   t.draw()
   let c2 = g()
@@ -124,7 +124,7 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
   while j < c2.ninst {
     let b = j * inst_size
     let kind = c2.inst[b + 5]
-    if (kind - 11.0).abs() < 0.01 {
+    if (kind - 10.0).abs() < 0.01 {
       dash_n2 = dash_n2 + 1
     } else if (kind - 0.0).abs() < 0.01 &&
       (c2.inst[b + 2] - 200.0).abs() < 0.5 &&
@@ -144,7 +144,7 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
   let mut dash_n3 = 0
   let mut k = 0
   while k < c3.ninst {
-    if (c3.inst[k * inst_size + 5] - 11.0).abs() < 0.01 {
+    if (c3.inst[k * inst_size + 5] - 10.0).abs() < 0.01 {
       dash_n3 = dash_n3 + 1
     }
     k = k + 1
@@ -176,12 +176,12 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
   let mut li = 0
   while li < c_leaf.ninst {
     let b = li * inst_size
-    if (c_leaf.inst[b + 5] - 11.0).abs() < 0.01 {
+    if (c_leaf.inst[b + 5] - 10.0).abs() < 0.01 {
       leaf_xy.push((c_leaf.inst[b].to_double(), c_leaf.inst[b + 1].to_double()))
     }
     li = li + 1
   }
-  debug_assert(leaf_xy.length() > 1, "leaf dashed capsule must emit multiple kind=11 bands")
+  debug_assert(leaf_xy.length() > 1, "leaf dashed capsule must emit multiple kind=10 segments")
   t_leaf.dispose()
 
   // 2. Build an edge_after dashed capsule (with words) at the exact same position/size.
@@ -215,7 +215,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
     let kind = c_view.inst[b + 5]
     if (kind - 1.0).abs() < 0.01 || (kind - 7.0).abs() < 0.01 {
       view_last_glyph = vi
-    } else if (kind - 11.0).abs() < 0.01 {
+    } else if (kind - 10.0).abs() < 0.01 {
       view_dash_idx.push(vi)
       view_dash_xy.push((c_view.inst[b].to_double(), c_view.inst[b + 1].to_double()))
     }
@@ -252,7 +252,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
     let kind = ctx.inst[b + 5]
     if (kind - 1.0).abs() < 0.01 || (kind - 7.0).abs() < 0.01 {
       shot_last_glyph = si
-    } else if (kind - 11.0).abs() < 0.01 {
+    } else if (kind - 10.0).abs() < 0.01 {
       shot_dash_idx.push(si)
       shot_dash_xy.push((ctx.inst[b].to_double(), ctx.inst[b + 1].to_double()))
     }
@@ -336,7 +336,7 @@ test "nested edge_after: solid outer card containing dashed inner card preserves
         } else if (w - 180.0).abs() < 0.5 && (h - 24.0).abs() < 0.5 {
           inner_child = i
         }
-      } else if (kind - 11.0).abs() < 0.01 {
+      } else if (kind - 10.0).abs() < 0.01 {
         if first_dash < 0 {
           first_dash = i
         }
