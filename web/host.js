@@ -121,6 +121,7 @@
     cb.frame(cssW, Math.max(1, cssH - keyboardOver()), dpr, t);
     buildingFor = -1;
     inFrame = false;
+    if (stopped) return;
     frames++;
     if (shotAt === -2) {
       const fail = 'shot_at is a moment in ms on the run\'s clock, not ' + JSON.stringify(shotParam);
@@ -140,9 +141,27 @@
   }
   // (no frame before the host knows what it decodes: H.run)
   let known = false;
+  // The app's instance ended by what it threw (pion_host_bridge.mjs's fail-stop): the frame asked for called off, none
+  // asked for after it (a window beside the page's too: H.requestFrame asks for theirs), and no wait still due draws
+  // one. (The bridge enters the instance for none of them either.)
+  let stopped = false;
+  H.stop = () => {
+    stopped = true;
+    if (pendingRaf) cancelAnimationFrame(pendingRaf);
+    pending = false;
+    pendingRaf = 0;
+    if (typeof H.micStop === 'function') H.micStop();
+    if (shotAt >= 0 && window.__shot === undefined) {
+      const fail = 'app stopped after fatal error';
+      const t = buildingFor >= 0 ? buildingFor : clock;
+      window.__shot = { frame: frames, t, fail };
+      H.log('SHOT FAIL: ' + fail);
+    }
+  };
+  H.stopped = () => stopped;
   // (and one of each window open beside the page, at that window's own display frame: tickSlot)
   H.requestFrame = () => {
-    if (!cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
+    if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
     if (!pending) {
       pending = true;
       pendingRaf = requestAnimationFrame(tick);
@@ -176,7 +195,7 @@
   // the display's frame (ms), as two of its frames come apart while a wait is due (60 a second until one has)
   let displayFrame = 1000 / 60, lastDue = -1;
   H.wakeAfter = (ms) => {
-    if (shotAt >= 0) return;
+    if (stopped || shotAt >= 0) return;
     const wid = winActive, slot = wid === 0 ? null : wins[wid];
     const wake = slot ? slot.wake : wakes0;
     const raf = slot ? (f) => { if (!slot.closed) slot.win.requestAnimationFrame(f); } : requestAnimationFrame;
@@ -184,6 +203,7 @@
     if (wake.at >= 0 && wake.at <= at) return;
     wake.at = at;
     const due = (ts) => {
+      if (stopped) { wake.at = -1; lastDue = -1; return; }
       if (lastDue >= 0 && ts - lastDue > 0 && ts - lastDue < 100) displayFrame = ts - lastDue;
       lastDue = ts;
       if (wake.at !== at) return;
@@ -193,7 +213,7 @@
       }
       wake.at = -1;
       lastDue = -1;
-      if (!cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
+      if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
       if (slot) {
         if (!slot.closed && !slot.pending) tickSlot(slot);
       } else if (!pending) {
@@ -202,7 +222,7 @@
       }
     };
     const lead = Math.max(0, at - performance.now() - 2 * displayFrame);
-    setTimeout(() => raf(due), lead);
+    setTimeout(() => { if (!stopped) raf(due); }, lead);
   };
   H.now = () => (shotAt >= 0 ? clock : performance.now());
   H.ownClock = () => shotAt >= 0;
@@ -457,14 +477,14 @@
     return n;
   };
   H.post = (channel, json, bytes) => {
-    if (!channel) return;
+    if (stopped || !channel) return;
     const first = posted.length === 0;
     const ch = String(channel);
     const js = String(json);
     const bs = bytes ? new Uint8Array(bytes) : new Uint8Array(0);
     posted.push([ch, js, bs, postUtf8Len(ch) + postUtf8Len(js) + bs.length]);
     if (!first) return;
-    if (outside) queueMicrotask(() => outside(OUTSIDE_POSTED, 0, 0));
+    if (outside) queueMicrotask(() => { if (!stopped) outside(OUTSIDE_POSTED, 0, 0); });
     else H.requestFrame();
   };
   H.postTake = () => {
@@ -7433,7 +7453,7 @@ void main() {
   }
 
   function micPump(gen) {
-    if (gen !== micGen || micState !== 2 || !micAnalyser) return;
+    if (stopped || gen !== micGen || micState !== 2 || !micAnalyser) return;
     micAnalyser.getFloatTimeDomainData(micTimeBuf);
     let sumSq = 0;
     let peak = 0;
@@ -7467,6 +7487,7 @@ void main() {
   }
 
   H.micStart = (bands) => {
+    if (stopped) return 0;
     const nb = Math.max(1, Math.min(MIC_MAX_BANDS, bands | 0));
     micGen++;
     const gen = micGen;
@@ -7478,18 +7499,19 @@ void main() {
     const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
     if (!md || typeof md.getUserMedia !== 'function') {
       queueMicrotask(() => {
-        if (gen === micGen) micSetState(4); // UNAVAILABLE
+        if (!stopped && gen === micGen) micSetState(4); // UNAVAILABLE
       });
       return 0;
     }
     const openStream = () => md.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     }).catch((err) => {
+      if (stopped || gen !== micGen) throw err;
       if (err && err.name === 'OverconstrainedError') return md.getUserMedia({ audio: true });
       throw err;
     });
     openStream().then((stream) => {
-      if (gen !== micGen) {
+      if (stopped || gen !== micGen) {
         for (const tr of stream.getTracks()) {
           try { tr.stop(); } catch (_) {}
         }
@@ -7574,7 +7596,7 @@ void main() {
         }, { once: true });
       }
       const beginActive = () => {
-        if (gen !== micGen || micState === 2 || !micCtx || micCtx.state !== 'running') return;
+        if (stopped || gen !== micGen || micState === 2 || !micCtx || micCtx.state !== 'running') return;
         if (micGestureCleanup) {
           micGestureCleanup();
           micGestureCleanup = null;
@@ -7603,7 +7625,7 @@ void main() {
         tryResume();
       }
     }).catch((err) => {
-      if (gen !== micGen) return;
+      if (stopped || gen !== micGen) return;
       const name = err && err.name ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         micSetState(3); // DENIED
@@ -8956,13 +8978,17 @@ void main() {
       });
       let going = false;
       const frame = () => {
+        if (stopped) { going = false; return; }
         stood(id);
-        if (!el.paused && !el.ended && views.has(id)) go();
+        if (!stopped && !el.paused && !el.ended && views.has(id)) go();
         else going = false;
       };
-      const go = () => (el.videoWidth && el.requestVideoFrameCallback ? el.requestVideoFrameCallback(frame)
-        : requestAnimationFrame(frame));
-      el.addEventListener('playing', () => { if (!going) { going = true; go(); } });
+      const go = () => {
+        if (stopped) { going = false; return; }
+        return el.videoWidth && el.requestVideoFrameCallback ? el.requestVideoFrameCallback(frame)
+          : requestAnimationFrame(frame);
+      };
+      el.addEventListener('playing', () => { if (!stopped && !going) { going = true; go(); } });
       v.el = el;
       v.type = arg;
       v.scrubbing = false;

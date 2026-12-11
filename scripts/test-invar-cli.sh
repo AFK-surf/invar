@@ -1134,6 +1134,7 @@ open(sys.argv[1], "wb").write(wasm)
   "loadingText": "Fetching",
   "startingText": "Warming GPU…",
   "errorTitle": "Launch failed",
+  "stoppedTitle": "Stopped <here>",
   "retryText": "Try again"
 }
 EOF
@@ -1154,6 +1155,7 @@ assert '<link rel=\"icon\" href=\"./boot-icon.svg\">' in idx, 'favicon updated'
 assert '--ac:#2563EB' in idx and '--b:#FFFFFF' in idx and '--b:#0B0D12' in idx, 'CSS theme vars injected'
 assert '<div id=\"boot-s\">Fetching</div>' in idx and 'Warming GPU…' in idx, 'custom stage labels'
 assert '<button id=\"boot-r\" type=\"button\">Try again</button>' in idx, 'custom retry label'
+assert '\"stoppedTitle\":\"Stopped <here>\"' in idx, 'custom stopped title in the boot config'
 " "$TMP/boot_res.json" "$BOOT_OUT"
 
   # Secondary template injection guard: user title containing internal markers + XSS loadingText must stay escaped (single-pass).

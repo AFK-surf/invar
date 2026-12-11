@@ -4286,7 +4286,7 @@ def _resolve_web_boot(
             return False, f"Invalid boot.{key}: expected string"
         return True, v
 
-    for k in ("title", "bootTitle", "description", "subtitle", "icon", "loadingText", "startingText", "errorTitle", "retryText", "noscriptText"):
+    for k in ("title", "bootTitle", "description", "subtitle", "icon", "loadingText", "startingText", "errorTitle", "stoppedTitle", "retryText", "noscriptText"):
         ok_s, err_s = _str_field(k)
         if not ok_s:
             return False, err_s, None
@@ -4300,6 +4300,7 @@ def _resolve_web_boot(
     loading_text = (cfg.get("loadingText") or "").strip() or "Loading"
     starting_text = (cfg.get("startingText") or "").strip() or "Starting…"
     error_title = (cfg.get("errorTitle") or "").strip() or "Failed to load"
+    stopped_title = (cfg.get("stoppedTitle") or "").strip() or "This page stopped after an error."
     retry_text = (cfg.get("retryText") or "").strip() or "Reload"
     noscript_text = (cfg.get("noscriptText") or "").strip() or f"{boot_title} requires JavaScript and WebGL2."
 
@@ -4360,6 +4361,7 @@ def _resolve_web_boot(
         "loading_text": loading_text,
         "starting_text": starting_text,
         "error_title": error_title,
+        "stopped_title": stopped_title,
         "retry_text": retry_text,
         "noscript_text": noscript_text,
         "colors": colors,
@@ -4441,6 +4443,7 @@ def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
             "loading": boot_cfg["loading_text"],
             "starting": boot_cfg["starting_text"],
             "errorTitle": boot_cfg["error_title"],
+            "stoppedTitle": boot_cfg["stopped_title"],
         },
         ensure_ascii=False,
         separators=(",", ":"),
