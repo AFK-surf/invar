@@ -1398,5 +1398,15 @@ test "field_atomic_spans 43: Field::replace_with_spans preserves committed setCo
   debug_assert(fld.text() == "xyz @B" && fld.spans() == [AtomicSpan::new(4, 6, 2)], "leading committed xyz preserved and span shifted to [4, 6, id=2], got \{fld.text()}")
   t.key(key_of_char('z'), mods=mod_ctrl)
   debug_assert(fld.text() == "xyz @A" && fld.spans() == [AtomicSpan::new(4, 6, 1)], "Undo restored xyz @A with id 1")
+
+  // 4. Zero-length insertion at exact mark_at with explicit caret: "@A xyz", ca=3, cb=6
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  t.frame(ms=16.0)
+  t.ime_state("@A xyz", 6, 6, ca=3, cb=6)
+  fld.replace_with_spans(3, 3, "@B", spans=[AtomicSpan::new(0, 2, 2)], caret=5)
+  debug_assert(fld.text() == "@A xyz@B", "zero-length insert at mark_at produced @A xyz@B, got \{fld.text()}")
+  debug_assert(fld.selection() == (8, 8), "explicit caret shifted past restored xyz to 8, got (\{fld.selection().0}, \{fld.selection().1})")
+  t.type_text("!")
+  debug_assert(fld.text() == "@A xyz@B!", "typing ! after explicit caret appended to end, got \{fld.text()}")
   t.dispose()
 }
