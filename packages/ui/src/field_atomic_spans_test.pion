@@ -1258,3 +1258,49 @@ test "field_atomic_spans 38: snapshot-only fallback routes through unified displ
   debug_assert(t.ime().1 == "@A xyz", "host IME resynced to @A xyz")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 39: Field::set_spans does not expand a span whose right edge touches mark_at" {
+  let fld = Field::new()
+  // "@A xyz": span [0, 2, id=1] immediately precedes composing region [2, 6) (" xyz").
+  fld.set("@A xyz", caret=6, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  t.ime_state("@A xyz", 6, 6, ca=2, cb=6)
+  debug_assert(fld.composing() && fld.spans() == [AtomicSpan::new(0, 2, 1)], "composing starts at exact right edge of span")
+
+  // Swapping span id to 2 restores " xyz" at mark_at=2; span [0, 2) must stay [0, 2), NOT expand to [0, 6).
+  fld.set_spans([AtomicSpan::new(0, 2, 2)])
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(fld.text() == "@A xyz", "committed text intact, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 2)], "span stayed [0, 2, id=2] without expanding into restored composing")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 40: ambiguous snapshot diff under max_length shifts untouched trailing spans back cleanly" {
+  let fld = Field::new()
+  // "@A@A @B" (len 7): [0,2,1], [2,4,2], [5,7,3]
+  fld.set("@A@A @B", caret=7, spans=[AtomicSpan::new(0, 2, 1), AtomicSpan::new(2, 4, 2), AtomicSpan::new(5, 7, 3)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=7, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Ambiguous insertion of "@A" inside "@A@A" exceeding max_length=7 -> trims inserted "@A", keeps untouched @B at [5, 7, id=3].
+  t.ime_state("@A@A@A @B", 9, 9)
+  debug_assert(fld.text() == "@A@A @B", "max_length=7 kept @A@A @B, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(5, 7, 3)], "untouched trailing span @B id 3 preserved at [5, 7)")
+  t.dispose()
+}
