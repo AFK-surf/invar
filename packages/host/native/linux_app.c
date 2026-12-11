@@ -691,6 +691,8 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
     ws->ad_stepping = 1;
     gtk_gl_area_queue_render(a);
   }
+  // (its frame over: what begins a frame outside a window (a film's, an offscreen one) keeps the text's own)
+  mb_text_window(NULL);
   return TRUE;
 }
 
