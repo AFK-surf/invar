@@ -1,0 +1,141 @@
+// chart_decimal read by hand: what decimal.js-light 2.5.1 gives Recharts for each operation (each checked on Node).
+
+///|
+/// `d`'s text: its digits, then its last digit's power of ten ("-15e-1" for −1.5, "0" for 0).
+fn dtext(d : Dec) -> String {
+  if dis_zero(d) {
+    return "0"
+  }
+  let mut s = if d.neg { "-" } else { "" }
+  for x in d.d {
+    s = s + x.to_string()
+  }
+  s + "e" + dlast(d).to_string()
+}
+
+///|
+fn dof(x : Double) -> Dec {
+  match dec(x) {
+    Some(d) => d
+    None => Dec::{ neg: true, d: [9, 9, 9], e: -999 }
+  }
+}
+
+///|
+fn dq(a : Dec, b : Dec) -> String {
+  match ddiv(a, b) {
+    Some(d) => dtext(d)
+    None => "throws"
+  }
+}
+
+test "a Double is the decimal its shortest text reads" {
+  assert(dtext(dof(305.0)) == "305e0", "305")
+  assert(dtext(dof(0.03)) == "3e-2", "0.03")
+  assert(dtext(dof(-1.0e-7)) == "-1e-7", "-1e-7")
+  assert(dtext(dof(1.5e20)) == "15e19", "1.5e+20")
+  assert(dtext(dof(0.1 + 0.2)) == "30000000000000004e-17", "0.30000000000000004")
+  // (the least subnormal: JavaScript's "5e-324", not a longer text that reads back as well)
+  assert(dtext(dof(5.0e-324)) == "5e-324", "5e-324: \{dtext(dof(5.0e-324))}")
+  assert(dtext(dof(-0.0)) == "0" && !dof(-0.0).neg, "no negative zero")
+  assert(dec(1.0 / 0.0) is None && dec(0.0 / 0.0) is None, "no endless or NaN decimal (it throws)")
+  assert(dnum(dof(0.1)) == 0.1, "read back")
+  assert(dnum(dmake(false, [1], 400)) == 1.0 / 0.0 && dnum(dmake(false, [1], -400)) == 0.0, "past a Double: its text's number")
+}
+
+test "plus, minus, times and div cut to 20 digits toward zero" {
+  assert(dq(dint(2), dint(3)) == "66666666666666666666e-20", "2/3: \{dq(dint(2), dint(3))}")
+  assert(dq(dint(1), dint(3)) == "33333333333333333333e-20", "1/3")
+  assert(dq(dint(-2), dint(3)) == "-66666666666666666666e-20", "-2/3 toward 0")
+  assert(dq(dint(305), dint(4)) == "7625e-2", "exact")
+  assert(dq(dint(1), dint(0)) == "throws", "by 0")
+  assert(dtext(dplus(dof(1.0e17), dof(0.6))) == "1000000000000000006e-1", "1e17 + 0.6: 18 digits stay")
+  // (21 digits: the last cut, not rounded)
+  let twenty = dtimes(dof(12345678901234567.0), dint(1000))
+  assert(dtext(dplus(twenty, dof(0.9))) == dtext(twenty), "the 21st digit cut")
+  assert(dtext(dminus(dint(0), dplus(twenty, dof(0.9)))) == "-" + dtext(twenty), "toward zero below 0 too")
+  assert(dtext(dtimes(ddiv(dint(1), dint(3)).unwrap_or(dzero()), dint(3))) == "99999999999999999999e-20", "1/3 × 3")
+  assert(dtext(dplus(dint(1), dmake(false, [1], -25))) == "1e0", "1 + 1e-25")
+}
+
+test "mod takes the whole quotient exactly and its sign from the dividend" {
+  let m = fn(a : Double, b : Double) -> String {
+    match dmod(dof(a), dof(b)) {
+      Some(d) => dtext(d)
+      None => "throws"
+    }
+  }
+  assert(m(7.5, 2.0) == "15e-1", "7.5 mod 2")
+  assert(m(-7.5, 2.0) == "-15e-1", "-7.5 mod 2")
+  assert(m(7.5, -2.0) == "15e-1", "7.5 mod -2")
+  assert(m(0.0, 2.0) == "0", "0 mod 2")
+  assert(m(1.0, 0.0) == "throws", "mod 0")
+  assert(m(1.0e30, 3.0) == "1e0", "1e30 mod 3: the quotient's 30 digits whole")
+}
+
+test "a logarithm's floor reads its 20 digits as a Double" {
+  let f = fn(x : Double) -> Int { log10_floor(x).unwrap_or(-9999) }
+  assert(f(1.0) == 0 && f(10.0) == 1 && f(0.01) == -2 && f(305.0) == 2, "powers and plain")
+  assert(f(1.0e-7) == -7 && f(1.0e300) == 300 && f(-42.0) == 1, "far, and below 0")
+  // (just short of a power of ten: log10 2.99999999999999995657…, to 20 digits, reads as 3)
+  assert(f(999.9999999999999) == 3, "999.9999999999999: \{f(999.9999999999999)}")
+  assert(f(99.99999999999999) == 2, "99.99999999999999")
+  assert(f(0.09999999999999999) == -1, "0.09999999999999999")
+  assert(f(9.999999999999998) == 0, "9.999999999999998: 0.99999999999999991314 stays below 1")
+  assert(f(9.999999999999999e299) == 300, "9.999999999999999e299")
+  assert(log10_floor(0.0) is None && log10_floor(1.0 / 0.0) is None, "0 and endless throw")
+  assert(digit_count(0.0) == Some(1) && digit_count(999.9999999999999) == Some(4), "getDigitCount")
+}
+
+test "Math.round as JavaScript rounds" {
+  let neg0 = fn(x : Double) -> Bool { x == 0.0 && 1.0 / x < 0.0 }
+  assert(js_round(0.49999999999999994) == 0.0, "no sum that rounds up")
+  assert(js_round(2.5) == 3.0 && js_round(-2.5) == -2.0 && js_round(-2.6) == -3.0, "half up")
+  assert(neg0(js_round(-0.25)) && neg0(js_round(-0.5)) && neg0(js_round(-0.0)), "-0 from below")
+  assert(!neg0(js_round(0.25)) && js_round(4503599627370497.0) == 4503599627370497.0, "+0, and whole numbers stay")
+}
+
+test "past a Double's digits: mod, long division, subnormal text" {
+  // (1234567890123456789012345.5, 26 digits, as `new Decimal("…")` keeps it)
+  let long = Dec::{ neg: false, d: [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 5], e: 24 }
+  let m = fn(b : Dec) -> String {
+    match dmod(long, b) {
+      Some(d) => dtext(d)
+      None => "throws"
+    }
+  }
+  assert(m(dpow10(30)) == "1234567890123456789e6", "mod 1e30: the difference cut to 20 digits, \{m(dpow10(30))}")
+  assert(m(dpow10(24)) == "23456789012345678901e4", "mod 1e24: \{m(dpow10(24))}")
+  // (a divisor of 20 digits, past the 64-bit long division)
+  let big = Dec::{ neg: false, d: [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1], e: 19 }
+  assert(dq(dof(5.0), big) == "40500000364500003314e-38", "5 / 12345678901234567891: \{dq(dof(5.0), big)}")
+  // (a dividend shorter than the divisor still gives 20 digits)
+  assert(dq(dof(1.0), dof(7777.0)) == "12858428700012858428e-23", "1 / 7777: \{dq(dof(1.0), dof(7777.0))}")
+  assert(dq(dof(2.0), dof(99999999.0)) == "20000000200000002e-24", "2 / 99999999")
+  // (4.4e-323 and 4.5e-323 both read back as this subnormal: the nearer, as JavaScript writes it)
+  assert(dtext(dof(4.4e-323)) == "44e-324", "4.4e-323: \{dtext(dof(4.4e-323))}")
+}
+
+test "a logarithm just short of a power of ten, to its 20 digits" {
+  let cases : Array[(Double, String)] = [
+    (999999.0, "59999995657053009493e-19"),
+    (99999.9, "49999995657053009493e-19"),
+    (0.0999999, "-10000004342946990506e-19"),
+    (9999999.99, "69999999995657055178e-19"),
+    (999.9999999999999, "29999999999999999565e-19"),
+    (9.999999999999998, "99999999999999991314e-20"),
+    (0.09999999999999999, "-10000000000000000434e-19"),
+    (9.999999999999999e299, "29999999999999999995e-17"),
+    (999999.9999, "59999999999565705518e-19"),
+  ]
+  for c in cases {
+    let (x, want) = c
+    let a = dabs(dof(x))
+    let t = dadd_exact(dint(1), dneg(Dec::{ neg: false, d: a.d, e: -1 }))
+    let got = match log10_close(t, a.e) {
+      Some(d) => dtext(d)
+      None => "none"
+    }
+    assert(got == want, "log10 \{x}: \{got} vs decimal.js-light \{want}")
+  }
+}

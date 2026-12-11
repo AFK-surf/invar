@@ -1,0 +1,464 @@
+// A cartesian chart's axes as Recharts lays them out (recharts 3.8.0, MIT: its formulas restated,
+// THIRD_PARTY_NOTICES.md), so a chart drawn by them is drawn as Recharts draws it: a value axis's nice ticks (its
+// `getNiceTickValues` / `getTickValuesFixedDomain`, worked in decimals as Recharts works them, so 0.1 + 0.2 is 0.3),
+// a category axis's bands (d3-scale's `scaleBand`, which Recharts' category axis is) and where each bar of a group
+// stands in its band (Recharts' `barGap`, `barCategoryGap`, `barSize`, `maxBarSize`).
+
+///|
+/// How a value axis picks its step (Recharts' `niceTicks`): `Auto` (`getAdaptiveStep`: the rough step rounded up to a
+/// twentieth of its order of magnitude, a tenth below 10: 80, 25, 0.3), `Snap125` (1, 2, 2.5 or 5 times a power of ten).
+pub enum NiceTicks {
+  Auto
+  Snap125
+}
+
+///|
+/// A length along a band: points, or a share of the band (`Percent(10.0)` is Recharts' "10%").
+pub enum BandLength {
+  Points(Double)
+  Percent(Double)
+}
+
+///|
+/// Where a bar of a group stands in its band: `offset` from the band's start, `size` across.
+pub struct BarSlot {
+  offset : Double
+  size : Double
+}
+
+// ── Nice ticks ─────────────────────────────────────────────────────────
+
+///|
+/// Recharts' `getAdaptiveStep` (`log` the floor of `rough`'s logarithm, `log10_floor(rough.toNumber())`, as each
+/// widening takes it again). None where Recharts throws.
+fn adaptive_step(rough : Dec, log : Option[Int], allow_decimals : Bool, correction : Int) -> Option[Dec] {
+  if dlte(rough, dzero()) {
+    return Some(dzero())
+  }
+  // (`getDigitCount`: 1 for 0)
+  let digits = if dnum(rough) == 0.0 { 1 } else { log? + 1 }
+  let digit_value = dpow10(digits)
+  let ratio = ddiv(rough, digit_value)?
+  // (`new Decimal(0.05)`, `new Decimal(0.1)`)
+  let scale = if digits != 1 { Dec::{ neg: false, d: [5], e: -2 } } else { dpow10(-1) }
+  let ceiled = dec(dnum(ddiv(ratio, scale)?).ceil())?
+  let amended = dtimes(dplus(ceiled, dint(correction)), scale)
+  let step = dtimes(amended, digit_value)
+  if allow_decimals {
+    dec(dnum(step))
+  } else {
+    dec(dnum(step).ceil())
+  }
+}
+
+///|
+/// Recharts' `getSnap125Step` (`log` as for `adaptive_step`). None where Recharts throws.
+fn snap125_step(rough : Dec, log : Option[Int], allow_decimals : Bool, correction : Int) -> Option[Dec] {
+  if dlte(rough, dzero()) {
+    return Some(dzero())
+  }
+  let nice = [1.0, 2.0, 2.5, 5.0]
+  let mut magnitude = dpow10(log?)
+  let normalized = dnum(ddiv(rough, magnitude)?)
+  let mut idx = -1
+  for i in 0..<nice.length() {
+    if idx < 0 && nice[i] >= normalized - 1.0e-10 {
+      idx = i
+    }
+  }
+  if idx < 0 {
+    magnitude = dtimes(magnitude, dint(10))
+    idx = 0
+  }
+  idx = idx + correction
+  if idx >= nice.length() {
+    magnitude = dtimes(magnitude, dpow10(idx / nice.length()))
+    idx = idx % nice.length()
+  }
+  let step = dtimes(dec(nice[idx])?, magnitude)
+  if allow_decimals {
+    Some(step)
+  } else {
+    dec(dnum(step).ceil())
+  }
+}
+
+///|
+/// How many times `calculate_step` widens its step before it gives up. Recharts widens by recursion and throws once the
+/// stack runs out (some 4000 widenings on Node 24): where no step fits (two ticks either side of 0, until a step grows
+/// so far that the data's share of it reads as 0, as a 1-2-2.5-5 step does in some 1300 widenings).
+let step_tries_most : Int = 4096
+
+///|
+/// Recharts' `calculateStep`: the step and the first and last tick of `count` ticks covering `lo` … `hi`. None where
+/// Recharts throws.
+fn calculate_step(lo : Double, hi : Double, count : Int, allow_decimals : Bool, mode : NiceTicks) -> Option[(Dec, Dec, Dec)] {
+  if !((hi - lo) / (count - 1).to_double()).is_finite() {
+    return Some((dzero(), dzero(), dzero()))
+  }
+  let dlo = dec(lo)?
+  let dhi = dec(hi)?
+  let rough = ddiv(dminus(dhi, dlo), dint(count - 1))?
+  let log = log10_floor(dnum(rough))
+  let spans_zero = lo <= 0.0 && hi >= 0.0
+  let mid = if spans_zero { dzero() } else { ddiv(dplus(dlo, dhi), dint(2))? }
+  for correction in 0..<step_tries_most {
+    let step = match mode {
+      Auto => adaptive_step(rough, log, allow_decimals, correction)?
+      Snap125 => snap125_step(rough, log, allow_decimals, correction)?
+    }
+    let middle = if spans_zero { dzero() } else { dminus(mid, dmod(mid, step)?) }
+    let mut below = dnum(ddiv(dminus(middle, dlo), step)?).ceil()
+    let mut up = dnum(ddiv(dminus(dhi, middle), step)?).ceil()
+    let n = below + up + 1.0
+    let want = count.to_double()
+    if n > want {
+      continue
+    }
+    if n < want {
+      if hi > 0.0 {
+        up = up + (want - n)
+      } else {
+        below = below + (want - n)
+      }
+    }
+    return Some((step, dminus(middle, dtimes(dec(below)?, step)), dplus(middle, dtimes(dec(up)?, step))))
+  }
+  None
+}
+
+///|
+/// Recharts' `rangeStep`: from `start` by `step` while below `end` (at most 100000).
+fn range_step(start : Dec, end : Dec, step : Dec) -> Array[Double] {
+  let out : Array[Double] = []
+  let mut x = start
+  let mut i = 0
+  while dlt(x, end) && i < 100000 {
+    out.push(dnum(x))
+    x = dplus(x, step)
+    i = i + 1
+  }
+  out
+}
+
+///|
+/// Recharts' `getTickOfSingleValue`: `count` ticks about `v`, the domain of one value.
+fn single_value_ticks(v : Double, count : Int, allow_decimals : Bool) -> Option[Array[Double]] {
+  let mut step = dint(1)
+  let mut middle = dec(v)?
+  if !disint(middle) && allow_decimals {
+    let a = if v < 0.0 { -v } else { v }
+    if a < 1.0 {
+      step = dpow10(digit_count(v)? - 1)
+      middle = dtimes(dec(dnum(ddiv(middle, step)?).floor())?, step)
+    } else if a > 1.0 {
+      middle = dec(v.floor())?
+    }
+  } else if v == 0.0 {
+    middle = dec(((count - 1).to_double() / 2.0).floor())?
+  } else if !allow_decimals {
+    middle = dec(v.floor())?
+  }
+  let mid_i = ((count - 1).to_double() / 2.0).floor()
+  let out : Array[Double] = []
+  for i in 0..<count {
+    out.push(dnum(dplus(middle, dtimes(dec(i.to_double() - mid_i)?, step))))
+  }
+  Some(out)
+}
+
+///|
+/// The ticks of a value axis over `lo` … `hi` as Recharts' `getNiceTickValues` gives them (its domain `auto`): about
+/// `count` round ticks (2 or more for a span), as far past the data as it takes to stay round, 0 among them where the
+/// data spans it; `allow_decimals` false keeps the step whole; `mode` picks the step (`Auto`, Recharts' default). `lo`
+/// above `hi`: the same ticks, last first. None at all where Recharts throws: two ticks either side of 0 (its step
+/// widens without end), a step past a Double's range, an endless end with `count` below 1.
+pub fn nice_tick_values(lo : Double, hi : Double, count~ : Int = 5, allow_decimals~ : Bool = true, mode~ : NiceTicks = NiceTicks::Auto) -> Array[Double] {
+  let n = if count < 2 { 2 } else { count }
+  let (a, b) = if lo > hi { (hi, lo) } else { (lo, hi) }
+  let inf = 1.0 / 0.0
+  if a == -inf || b == inf {
+    // (`Array(count - 1)`: a RangeError below 0)
+    if count < 1 {
+      return []
+    }
+    let vals : Array[Double] = []
+    if b == inf {
+      vals.push(a)
+      for _ in 0..<(count - 1) {
+        vals.push(inf)
+      }
+    } else {
+      for _ in 0..<(count - 1) {
+        vals.push(-inf)
+      }
+      vals.push(b)
+    }
+    if lo > hi {
+      reverse(vals)
+    }
+    return vals
+  }
+  if a == b {
+    return match single_value_ticks(a, count, allow_decimals) {
+      Some(t) => t
+      None => []
+    }
+  }
+  let go = fn() -> Option[Array[Double]] {
+    let (step, first, last) = calculate_step(a, b, n, allow_decimals, mode)?
+    Some(range_step(first, dplus(last, dtimes(dec(0.1)?, step)), step))
+  }
+  let vals = match go() {
+    Some(v) => v
+    None => []
+  }
+  if lo > hi {
+    reverse(vals)
+  }
+  vals
+}
+
+///|
+/// The ticks of a value axis whose domain is set to `lo` … `hi` as Recharts' `getTickValuesFixedDomain` gives them:
+/// `lo`, then by a round step (as `nice_tick_values` finds it from `count` ticks) up to `hi`, which ends them; with
+/// `allow_decimals` false each rounded as `Math.round` rounds. `lo` above `hi`: the same, last first. None at all where
+/// Recharts throws (an end that is no number, a step past a Double's range).
+pub fn tick_values_fixed_domain(lo : Double, hi : Double, count~ : Int = 5, allow_decimals~ : Bool = true, mode~ : NiceTicks = NiceTicks::Auto) -> Array[Double] {
+  let (a, b) = if lo > hi { (hi, lo) } else { (lo, hi) }
+  let inf = 1.0 / 0.0
+  if a == -inf || b == inf {
+    return [lo, hi]
+  }
+  if a == b {
+    return [a]
+  }
+  let n = if count < 2 { 2 } else { count }
+  let go = fn() -> Option[Array[Double]] {
+    let da = dec(a)?
+    let db = dec(b)?
+    let rough = ddiv(dminus(db, da), dint(n - 1))?
+    let log = log10_floor(dnum(rough))
+    let step = match mode {
+      Auto => adaptive_step(rough, log, allow_decimals, 0)?
+      Snap125 => snap125_step(rough, log, allow_decimals, 0)?
+    }
+    let vals = range_step(da, db, step)
+    vals.push(b)
+    Some(vals)
+  }
+  let vals = match go() {
+    Some(v) => v
+    None => []
+  }
+  let out : Array[Double] = []
+  for v in vals {
+    out.push(if allow_decimals { v } else { js_round(v) })
+  }
+  if lo > hi {
+    reverse(out)
+  }
+  out
+}
+
+///|
+/// `xs` turned end to end, in place.
+fn reverse(xs : Array[Double]) -> Unit {
+  let n = xs.length()
+  for i in 0..<(n / 2) {
+    let t = xs[i]
+    xs[i] = xs[n - 1 - i]
+    xs[n - 1 - i] = t
+  }
+}
+
+///|
+/// JavaScript's `Math.round`: the nearest whole number, half up (−2.5 to −2), worked without a sum that could round
+/// (0.49999999999999994 to 0); −0 for −0 and for what rounds to 0 from below.
+fn js_round(v : Double) -> Double {
+  if !v.is_finite() || v == v.floor() {
+    return v
+  }
+  let f = v.floor()
+  let r = if v - f >= 0.5 { f + 1.0 } else { f }
+  if r == 0.0 && v < 0.0 {
+    -0.0
+  } else {
+    r
+  }
+}
+
+// ── Bands and bars ─────────────────────────────────────────────────────
+
+///|
+/// A category axis's `n` bands over `start` … `stop` as d3-scale's `scaleBand` lays them (Recharts' category axis):
+/// each band's start, in the domain's order (`stop` before `start`: the first band at `start`'s end, as d3 reverses
+/// them), and the width of every band. `padding_inner`: the share of a step between two bands (d3 holds it to 1 at
+/// most, and lets it go below 0); `padding_outer`: steps from either end, as given; `align`: where the room left goes
+/// (0 at the start, 0.5 either side; held to 0 … 1); `round`: the step and the start whole points (and the width
+/// rounded). No bands: none (the width as d3 gives it). What is no number goes through as d3 carries it.
+pub fn band_layout(start : Double, stop : Double, n : Int, padding_inner~ : Double = 0.0, padding_outer~ : Double = 0.0, align~ : Double = 0.5, round~ : Bool = false) -> (Array[Double], Double) {
+  // (`Math.min(1, paddingInner)`, `Math.max(0, Math.min(1, align))`: NaN stays NaN)
+  let pi = if padding_inner > 1.0 { 1.0 } else { padding_inner }
+  let po = padding_outer
+  let al = if align > 1.0 { 1.0 } else if align < 0.0 || align == 0.0 { 0.0 } else { align }
+  let reverse = stop < start
+  let (r0, r1) = if reverse { (stop, start) } else { (start, stop) }
+  let nn = if n < 0 { 0 } else { n }
+  let d = nn.to_double() - pi + po * 2.0
+  // (`Math.max(1, d)`)
+  let mut step = (r1 - r0) / (if d.is_nan() { d } else if d < 1.0 { 1.0 } else { d })
+  if round {
+    step = step.floor()
+  }
+  let mut first = r0 + (r1 - r0 - step * (nn.to_double() - pi)) * al
+  let mut width = step * (1.0 - pi)
+  if round {
+    first = js_round(first)
+    width = js_round(width)
+  }
+  let out : Array[Double] = []
+  for i in 0..<nn {
+    out.push(first + step * i.to_double())
+  }
+  if reverse {
+    reverse(out)
+  }
+  (out, width)
+}
+
+///|
+/// Recharts' `getPercentValue(len, of, 0, true)`: points as they are, a share of `of` (worked as JavaScript works it,
+/// overflow and all), held to at most `of`; what is no number 0.
+fn band_length(len : BandLength, of : Double) -> Double {
+  let v = match len {
+    Points(p) => p
+    Percent(p) => of * p / 100.0
+  }
+  if v.is_nan() {
+    0.0
+  } else if v > of {
+    of
+  } else {
+    v
+  }
+}
+
+///|
+/// JavaScript's `Math.max(a, b)`: NaN if either is, +0 above −0.
+fn js_max(a : Double, b : Double) -> Double {
+  if a.is_nan() || b.is_nan() {
+    0.0 / 0.0
+  } else if a > b {
+    a
+  } else if b > a {
+    b
+  } else if a == 0.0 && 1.0 / a > 0.0 {
+    a
+  } else {
+    b
+  }
+}
+
+///|
+/// JavaScript's `Math.min(a, b)`: NaN if either is, −0 below +0.
+fn js_min(a : Double, b : Double) -> Double {
+  if a.is_nan() || b.is_nan() {
+    0.0 / 0.0
+  } else if a < b {
+    a
+  } else if b < a {
+    b
+  } else if a == 0.0 && 1.0 / a < 0.0 {
+    a
+  } else {
+    b
+  }
+}
+
+///|
+/// Where each of a group of bars stands in a band `band` across, as Recharts' `getBarPositions` places them: with
+/// `sizes` (each bar's `barSize`, the first set), side by side `bar_gap` apart, centred (or each the band's 0.9 / n
+/// where they do not fit); else `bar_category_gap` in from either end and the rest shared, `bar_gap` apart, each
+/// whole points where above 1 (`>> 0`), no more than `max_bar_size` and centred in its share. `count` bars (`sizes`
+/// as many where given); none for no bars.
+pub fn bar_slots(band : Double, count : Int, bar_gap~ : BandLength = BandLength::Points(4.0), bar_category_gap~ : BandLength = BandLength::Percent(10.0), sizes? : Array[Double], max_bar_size? : Double) -> Array[BarSlot] {
+  if count < 1 {
+    return []
+  }
+  let mut gap = band_length(bar_gap, band)
+  let out : Array[BarSlot] = []
+  match sizes {
+    Some(given) if given.length() > 0 && given[0].is_finite() => {
+      let len = count
+      let mut use_full = false
+      let mut full = band / len.to_double()
+      // (`barSize ?? 0` for a slot, `barSize || 0` in the sum: NaN 0 there only)
+      let size_of = fn(i : Int) -> Double {
+        if i < given.length() {
+          given[i]
+        } else {
+          0.0
+        }
+      }
+      let mut sum = 0.0
+      for i in 0..<len {
+        let v = size_of(i)
+        sum = sum + (if v.is_nan() { 0.0 } else { v })
+      }
+      sum = sum + (len - 1).to_double() * gap
+      if sum >= band {
+        sum = sum - (len - 1).to_double() * gap
+        gap = 0.0
+      }
+      if sum >= band && full > 0.0 {
+        use_full = true
+        full = full * 0.9
+        sum = len.to_double() * full
+      }
+      let mut prev_offset = js_trunc32((band - sum) / 2.0) - gap
+      let mut prev_size = 0.0
+      for i in 0..<len {
+        let offset = prev_offset + prev_size + gap
+        let size = if use_full { full } else { size_of(i) }
+        out.push(BarSlot::{ offset, size })
+        prev_offset = offset
+        prev_size = size
+      }
+    }
+    _ => {
+      let edge = band_length(bar_category_gap, band)
+      if band - 2.0 * edge - (count - 1).to_double() * gap <= 0.0 {
+        gap = 0.0
+      }
+      let mut original = (band - 2.0 * edge - (count - 1).to_double() * gap) / count.to_double()
+      if original > 1.0 {
+        original = js_trunc32(original)
+      }
+      let size = match max_bar_size {
+        Some(m) if m.is_finite() => js_min(original, m)
+        _ => original
+      }
+      for i in 0..<count {
+        out.push(BarSlot::{ offset: edge + (original + gap) * i.to_double() + (original - size) / 2.0, size })
+      }
+    }
+  }
+  out
+}
+
+///|
+/// JavaScript's `x >> 0`: toward 0, as a 32-bit integer.
+fn js_trunc32(x : Double) -> Double {
+  if !x.is_finite() {
+    return 0.0
+  }
+  let t = if x < 0.0 { -((-x).floor()) } else { x.floor() }
+  // (ToInt32: modulo 2^32, into −2^31 … 2^31 − 1)
+  let two32 = 4294967296.0
+  let mut m = t - (t / two32).floor() * two32
+  if m >= 2147483648.0 {
+    m = m - two32
+  }
+  m
+}
