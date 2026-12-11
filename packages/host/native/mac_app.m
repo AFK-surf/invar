@@ -247,6 +247,19 @@ static void win_use(int wid) {
   mb_render_use(wid);
 }
 
+// Snapshot live window slots so re-entrant callbacks / synchronous drawFrame / AppKit
+// notifications that open or close windows cannot mutate win_slots during fast enumeration
+// or dispatch into a slot that was already closed (or replaced at the same wid).
+static void for_each_live_win_slot(void (^fn)(NSNumber *key, MBWinSlot *slot)) {
+  if (!win_slots.count) return;
+  NSDictionary<NSNumber *, MBWinSlot *> *snap = [win_slots copy];
+  for (NSNumber *k in snap) {
+    MBWinSlot *slot = snap[k];
+    if (win_slots[k] != slot) continue;
+    fn(k, slot);
+  }
+}
+
 static int go_back(void) {
   if (!back_cb) return 0;
   int wid = event_wid();
@@ -1286,13 +1299,14 @@ static void pump(void) {
   v.lastTick = -1.0;
   [v drawFrame];
   // (each window of the run beside the first drawn at the same moment, on the same clock)
-  for (NSNumber *k in win_slots)
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     if (k.intValue > 0) {
-      MBView *ov = win_slots[k].view;
+      MBView *ov = slot.view;
       frame_late = 0;
       ov.lastTick = -1.0;
       [ov drawFrame];
     }
+  });
   frames_drawn++;
   run_script_step(frames_drawn);
   if (app_wants || script_wants || settle_wake >= 0) pump_soon();
@@ -1347,9 +1361,16 @@ static void pump(void) {
     wake_met();
     self.wantFrame = YES;
     // (a wake is the run's, not one window's: each window draws its frame for it, and says its own again)
-    for (NSNumber *k in win_slots) {
-      MBView *o = win_slots[k].view;
+    for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+      (void)k;
+      MBView *o = slot.view;
       if (o != self) [o requestFrame];
+    });
+    if ((win_slots && win_slots[@(self.wid)].view != self) || self.link != l) {
+      l.paused = YES;
+      self.linkAskedAt = 0;
+      self.lastTick = -1.0;
+      return;
     }
   }
   if (!self.wantFrame) {
@@ -1386,7 +1407,8 @@ static void pump(void) {
   self.lastSettleMs = -1.0;
   frames_drawn++;
   if (script) run_script_step(frames_drawn);
-  if (!self.wantFrame && (!view_window_shown(self) || !mb_render_adaptive_settling_of(self.wid))) {
+  BOOL still_live = !(win_slots && win_slots[@(self.wid)].view != self);
+  if (!still_live || (!self.wantFrame && (!view_window_shown(self) || !mb_render_adaptive_settling_of(self.wid)))) {
     l.paused = YES;
     self.linkAskedAt = 0;
   }
@@ -2440,28 +2462,28 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
   int back = win_active;
-  BOOL deliveredAny = NO;
+  __block BOOL deliveredAny = NO;
   // Pair keyUp back to EVERY surface slot that recorded this keyDown / Space press
   // so switching firstResponder between two embedded surfaces in the same NSWindow
   // between keyDown and keyUp can never leave the originating surface stuck held.
-  NSArray<NSNumber *> *keys = [win_slots.allKeys copy];
-  for (NSNumber *k in keys) {
-    MBWinSlot *slot = win_slots[k];
-    if (!slot) continue;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     mb_non_mod_keys_up(&slot->physNonModKeys, (uint32_t)e.keyCode);
-    if (!slot.view) continue;
+    if (!slot.view) return;
     BOOL hasSpace = (e.keyCode == 49 && slot.spaceHeld);
     int32_t code = mac_held_take(slot, e.keyCode);
-    if (!hasSpace && !code) continue;
+    if (!hasSpace && !code) return;
     deliveredAny = YES;
     win_use(slot.wid);
     if (hasSpace) {
       slot.spaceHeld = NO;
       mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
     }
-    if (code) mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+    if (code && win_slots[k] == slot && slot.view) {
+      win_use(slot.wid);
+      mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+    }
     win_use(back);
-  }
+  });
   // (a Space let go of in a window that has closed: its slot gone with what it held, never the key window's in its
   // place)
   if (!deliveredAny && e.keyCode == 49 && !(e.window && win_of(e.window) < 0)) {
@@ -2839,12 +2861,11 @@ static void mac_apply_slot_level(MBWinSlot *slot) {
 }
 
 static void sync_resign_levels(BOOL active) {
-  if (!win_slots) return;
-  for (NSNumber *k in win_slots) {
-    MBWinSlot *slot = win_slots[k];
-    if (!slot || !slot.win || slot.embedded || !slot.stepDownOnResign) continue;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (!slot.win || slot.embedded || !slot.stepDownOnResign) return;
     slot.win.level = mac_ns_level(active ? slot.desiredLevel : 0);
-  }
+  });
 }
 
 static void mac_ensure_resign_observers(void) {
@@ -3305,14 +3326,14 @@ static double buttons_way(double t) {
 
 // (every window's spring of its buttons ended where it was going: its link let go with the rest, rebind_all_links)
 static void finish_buttons_move(void) {
-  for (NSNumber *k in win_slots) {
-    MBWinSlot *slot = win_slots[k];
-    if (!slot.buttonsLink) continue;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (!slot.buttonsLink) return;
     slot.buttonsDown = slot.buttonsTo;
     [slot.buttonsLink invalidate];
     slot.buttonsLink = nil;
     buttons_tile(slot);
-  }
+  });
 }
 
 void mb_host_window_buttons_down(double by, double ms) {
@@ -5819,7 +5840,10 @@ void mb_host_request_frame(void) {
     [the_view requestFrame];
     return;
   }
-  for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    [slot.view requestFrame];
+  });
 }
 
 void mb_host_gpu_failed(void) {
@@ -5917,7 +5941,10 @@ static void wake_view_link(MBView *v) {
     wake_met();
     if (win_slots.count < 2) [v requestFrame];
     else
-      for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
+      for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+        (void)k;
+        [slot.view requestFrame];
+      });
     return;
   }
   if (shown) {
@@ -5980,7 +6007,10 @@ static void wake_after_due(double at) {
   }
   if (win_slots.count < 2) wake_view_link(the_view);
   else
-    for (NSNumber *k in win_slots) wake_view_link(win_slots[k].view);
+    for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+      (void)k;
+      wake_view_link(slot.view);
+    });
 }
 
 void mb_host_wake_after(double ms) {
@@ -6861,16 +6891,25 @@ static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids) {
 }
 
 static NSArray *a11y_children_of_view(void) {
+  MBView *orig_view = the_view;
+  int orig_wid = win_active;
   if (!a11y_asked) {
     a11y_asked = YES;
     if (win_slots.count > 0) {
-      for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
+      for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+        (void)k;
+        [slot.view requestFrame];
+      });
     } else {
       [the_view requestFrame];
     }
   } else if (a11y_nodes.count == 0) {
     MBWinSlot *cur = win_slots ? win_slots[@(win_active)] : nil;
     if (!cur || !cur.hiddenByApp) [the_view requestFrame];
+  }
+  if (win_slots) {
+    if (win_slots[@(orig_wid)].view != orig_view) return @[];
+    win_use(orig_wid);
   }
   return a11y_elements_of(a11y_shown_kids(0));
 }
