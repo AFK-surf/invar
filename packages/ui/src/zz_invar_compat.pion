@@ -1328,11 +1328,13 @@ pub fn host_runs_least_measure(runs : Array[text::Run], look : view::WordsLook, 
 }
 
 pub fn set_system_bars(top : Double, bottom : Double, left : Double, right : Double) -> Unit {
-  system_bars_now.set(SystemBars::{ top, bottom, left, right })
-  match view_app.v {
-    Some(tree) => tree.clear_of(top, right, bottom, left)
-    Option::None => ()
-  }
+  signals::batch(fn() {
+    system_bars_now.set(SystemBars::{ top, bottom, left, right })
+    match view_app.v {
+      Some(tree) => tree.clear_of(top, right, clear_foot_above_ime(bottom, ime_said.untracked()), left)
+      Option::None => ()
+    }
+  })
 }
 
 pub fn window_closed_by_host(wid : Int) -> Unit {

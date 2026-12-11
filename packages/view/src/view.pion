@@ -5190,9 +5190,58 @@ pub fn View::window_h(self : View) -> Double {
 
 ///|
 /// How far in from the window's top, right, foot and left the system's bars reach (its safe area: Tree::clear_of), followed:
-/// what is laid out over the window (a dialog in its middle, a panel's most height) keeps clear of it.
+/// what is laid out over the window (a dialog in its middle, a panel's most height) keeps clear of it. The foot is what of
+/// the bars is still over the window above the soft keyboard (0 while the keyboard is up over them).
 pub fn View::clear(self : View) -> (Double, Double, Double, Double) {
   self.tree.clear.get()
+}
+
+///|
+/// Size the root before publishing the window dimensions. A branch mounted by a resize can ask for layout
+/// immediately. The host may include this in a batch with the keyboard and safe area. Tree::frame repeats it
+/// with the actual frame size in case the host announced a different size ahead of time.
+pub fn Tree::room_of(self : Tree, w : Double, h : Double, now? : Double) -> Unit {
+  if self.nodes.length() > 0 && self.nodes[0].live && (w != self.last_w || h != self.last_h) {
+    let w_changed = w != self.last_w
+    let h_changed = h != self.last_h
+    self.last_w = w
+    self.last_h = h
+    let s = self.nodes[0].flex.style
+    if w_changed {
+      s.set_width(.Pt(w))
+    }
+    if h_changed {
+      s.set_height(.Pt(h))
+    }
+    self.layout_marked_at(0)
+    // (the window's new size is the host's change, as of this frame: what a still pointer is over worked out again)
+    let upto = match now {
+      Some(v) => v
+      Option::None => self.clock.untracked()
+    }
+    if !self.hand_owed || upto > self.hand_owed_at {
+      self.hand_owed_at = upto
+    }
+    self.hand_owed = true
+    self.sight_owe(upto)
+  }
+  let w_changed = self.room_w.untracked() != w
+  let h_changed = self.room_h.untracked() != h
+  let pair_changed = self.room.untracked() != (w, h)
+  if !w_changed && !h_changed && !pair_changed {
+    return
+  }
+  signals::batch(fn() {
+    if w_changed {
+      self.room_w.set(w)
+    }
+    if h_changed {
+      self.room_h.set(h)
+    }
+    if pair_changed {
+      self.room.set((w, h))
+    }
+  })
 }
 
 ///|
@@ -16092,36 +16141,7 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
     if self.rooming < 0 {
       self.flush_deferred_fills() |> ignore
     }
-    if w != self.last_w || h != self.last_h {
-      let w_changed = w != self.last_w
-      let h_changed = h != self.last_h
-      self.last_w = w
-      self.last_h = h
-      let s = self.nodes[0].flex.style
-      if w_changed {
-        s.set_width(.Pt(w))
-      }
-      if h_changed {
-        s.set_height(.Pt(h))
-      }
-      self.layout_marked_at(0)
-      // (what follows it changed as of the frame's moment, before it is laid out)
-      signals::start_batch()
-      if w_changed {
-        self.room_w.set(w)
-      }
-      if h_changed {
-        self.room_h.set(h)
-      }
-      self.room.set((w, h))
-      signals::end_batch()
-      // (the window's new size is the host's change, as of this frame: what a still pointer is over worked out again)
-      if !self.hand_owed || upto > self.hand_owed_at {
-        self.hand_owed_at = upto
-      }
-      self.hand_owed = true
-      self.sight_owe(upto)
-    }
+    self.room_of(w, h, now=upto)
     self.brought(upto)
     let drawn = self.drawn_due
     self.drawn_due = false
