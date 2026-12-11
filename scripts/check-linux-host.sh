@@ -279,6 +279,7 @@ REQUIRED_SYMS=(
   mb_linux_launch_context
   mb_host_frames_paced
   mb_host_display_hz
+  mb_host_thread_rusage
   mb_host_present_sample
   mb_host_open_url
   mb_host_reveal_file

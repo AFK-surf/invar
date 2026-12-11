@@ -276,6 +276,7 @@ extern "C" fn c_present_classes(out : Ptr, n : Int) -> Int = "mb_host_present_cl
 extern "C" fn c_present_sample(out : Ptr) -> Int = "mb_host_present_sample"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
+extern "C" fn c_thread_rusage(out : Ptr) -> Int = "mb_host_thread_rusage"
 extern "C" fn c_display_hz() -> Double = "mb_host_display_hz"
 extern "C" fn c_perf_state() -> Int = "mb_host_perf_state"
 extern "C" fn c_set_perf(on : Int) -> Unit = "mb_host_set_perf"
@@ -1132,6 +1133,7 @@ fn present_sample() -> Option[hostapi::PresentSample] {
 }
 fn cpu_ms() -> Double { c_cpu_ms() }
 fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }
+fn thread_rusage(out : FixedArray[Double]) -> Bool { out.length() >= 3 && c_thread_rusage(array_data_ptr(out)) != 0 }
 fn display_hz() -> Double { c_display_hz() }
 fn perf_state() -> Int { c_perf_state() }
 fn set_perf(on : Bool) -> Unit { c_set_perf(if on { 1 } else { 0 }) }

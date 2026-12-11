@@ -1973,6 +1973,18 @@ double mb_host_thread_cpu_ms(void) {
   return -1.0;
 }
 
+// The calling thread's voluntary and involuntary context switches and major page faults so far into out[0..2]
+// (@hostapi.thread_rusage); 0: unsupported or own_clock.
+int mb_host_thread_rusage(double *out) {
+  if (own_clock) return 0;
+  struct rusage u;
+  if (getrusage(RUSAGE_THREAD, &u) != 0) return 0;
+  out[0] = (double)u.ru_nvcsw;
+  out[1] = (double)u.ru_nivcsw;
+  out[2] = (double)u.ru_majflt;
+  return 1;
+}
+
 // The display's refresh rate in Hz (@hostapi.display_hz; 0: unknown or own_clock).
 double mb_host_display_hz(void) {
   if (own_clock) return 0.0;
