@@ -911,6 +911,9 @@ jobs:
       GALLIUM_DRIVER: "llvmpipe"
       # Single-threaded llvmpipe avoids 4-thread per-draw futex barrier convoys on small offscreen FBOs under 4-core CI saturation.
       LP_NUM_THREADS: "1"
+      # Skip LLVM O2 JIT passes on llvmpipe (same setting as Mesa's own llvmpipe CI): cuts cold compile penalty by ~62%
+      # and warm gles_render_test CPU by ~11% with zero pixel/assertion diff.
+      GALLIVM_PERF: "nopt"
     steps:
       - name: Record job start
         id: job-meta
@@ -1170,7 +1173,7 @@ jobs:
           else
             CPU_FP="unknown"
           fi
-          MESA_PREFIX="mesa-shader-v2-${{ steps.job-meta.outputs.os_fp }}-${CPU_FP}"
+          MESA_PREFIX="mesa-shader-v3-${{ steps.job-meta.outputs.os_fp }}-${CPU_FP}"
           echo "Mesa llvmpipe CPU fingerprint: ${CPU_FP}"
           echo "mesa_shader_prefix=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "mesa_shader_base=${MESA_PREFIX}-${MESA_SHADER_HASH}" >> "$GITHUB_OUTPUT"
