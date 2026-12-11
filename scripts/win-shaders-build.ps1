@@ -339,16 +339,21 @@ if ($dirty.Count -gt 0) {
       if (-not (Test-Path $flag)) { break }
       # Queue length, how busy the processors were, and the disk: busy time and queue (a compiler that waits
       # with the processors idle is waiting on something else).
-      $q = 'n/a'; $cpuPct = 'n/a'; $diskBusy = 'n/a'; $diskQ = 'n/a'
+      $q = 'n/a'; $cpuPct = 'n/a'; $diskBusy = 'n/a'; $diskQ = 'n/a'; $vol = ''
       try {
         $c = (Get-Counter -ErrorAction Stop -Counter @('\System\Processor Queue Length',
           '\Processor(_Total)\% Processor Time', '\PhysicalDisk(_Total)\% Idle Time',
-          '\PhysicalDisk(_Total)\Avg. Disk Queue Length')).CounterSamples
+          '\PhysicalDisk(_Total)\Avg. Disk Queue Length', '\LogicalDisk(C:)\% Idle Time', '\LogicalDisk(D:)\% Idle Time',
+          '\LogicalDisk(C:)\Disk Read Bytes/sec', '\LogicalDisk(D:)\Disk Read Bytes/sec',
+          '\LogicalDisk(C:)\Disk Write Bytes/sec', '\LogicalDisk(D:)\Disk Write Bytes/sec')).CounterSamples
         foreach ($x in $c) {
           if ($x.Path -like '*\processor queue length') { $q = [int]$x.CookedValue }
           elseif ($x.Path -like '*\% processor time') { $cpuPct = '{0:N0}%' -f $x.CookedValue }
           elseif ($x.Path -like '*\% idle time') { $diskBusy = '{0:N0}%' -f (100 - [Math]::Min(100, $x.CookedValue)) }
           elseif ($x.Path -like '*\avg. disk queue length') { $diskQ = '{0:N1}' -f $x.CookedValue }
+          elseif ($x.Path -like '*logicaldisk(*)\% idle time') { $vol += ' {0}busy={1:N0}%' -f ($x.InstanceName.ToUpper()), (100 - [Math]::Min(100, $x.CookedValue)) }
+          elseif ($x.Path -like '*logicaldisk(*)\disk read bytes/sec') { $vol += ' {0}r={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
+          elseif ($x.Path -like '*logicaldisk(*)\disk write bytes/sec') { $vol += ' {0}w={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
         }
       } catch {}
       $grew = @()
@@ -364,8 +369,17 @@ if ($dirty.Count -gt 0) {
       $prev = $cur
       $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
         ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
-      '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}  cpu grew: {5}' -f $sw.Elapsed.TotalSeconds,
-        $q, $cpuPct, $diskBusy, $diskQ, $top
+      $io = ''
+      if ($env:MEASURE_BUILD -eq '1') {
+        try {
+          $io = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop |
+            Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and $_.IODataBytesPersec -gt 0 } |
+            Sort-Object IODataBytesPersec -Descending | Select-Object -First 4 |
+            ForEach-Object { '{0} {1:N1}MB/s' -f $_.Name, ($_.IODataBytesPersec / 1MB) }) -join ', '
+        } catch {}
+      }
+      '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}{6}  cpu grew: {5}{7}' -f $sw.Elapsed.TotalSeconds,
+        $q, $cpuPct, $diskBusy, $diskQ, $top, $vol, $(if ($io) { "  io: $io" } else { '' })
     }
   }
   } catch {
