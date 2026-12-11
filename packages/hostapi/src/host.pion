@@ -1274,8 +1274,10 @@ pub fn set_badge(n : Int) -> Unit {
 /// `system_tray_activate`, paired with `system_window_blur` for custom tray popovers, while secondary/right click still
 /// pops `items` when non-empty; with `"right": "event"` beside it, on macOS and Windows a secondary click (right click,
 /// Ctrl-click, Shift+F10) is said the same way, `kind` `"secondary"`, and `items` never pop there; Linux's tray host
-/// shows `items` itself on a right click either way). Given again as what it shows changes. Nothing where the system has no menu bar nor such
-/// an icon.
+/// shows `items` itself on a right click either way; on Windows, optional `"visible": false` explicitly hides/removes
+/// the notification-area icon without auto-readding it on Explorer restart, and optional `"close_without_tray": "quit"`
+/// lets closing the primary window quit cleanly when no tray icon is shown instead of minimizing to the taskbar). Given
+/// again as what it shows changes. Nothing where the system has no menu bar nor such an icon.
 pub fn menu_setup(json : String) -> Unit {
   (current.v.menu_setup)(json)
 }
