@@ -36,9 +36,11 @@ fn spans_eq(a : Array[AtomicSpan], b : Array[AtomicSpan]) -> Bool {
 }
 
 ///|
-/// Normalizes a span list against `text_len`: clamps to `[0, text_len]`, drops empty/inverted spans, sorts by
-/// `(start, end, id)`, and drops any span overlapping a preceding kept span.
-fn normalize_spans(spans : Array[AtomicSpan], text_len : Int) -> Array[AtomicSpan] {
+/// Normalizes a span list against `text`: clamps to `[0, utf16::len(text)]`, drops empty/inverted spans and
+/// any span whose `start` or `end` splits a UTF-16 surrogate pair, sorts by `(start, end, id)`, and drops any
+/// span overlapping a preceding kept span.
+fn normalize_spans(spans : Array[AtomicSpan], text : String) -> Array[AtomicSpan] {
+  let text_len = utf16::len(text)
   if spans.is_empty() || text_len <= 0 {
     return []
   }
@@ -46,7 +48,7 @@ fn normalize_spans(spans : Array[AtomicSpan], text_len : Int) -> Array[AtomicSpa
   for s in spans {
     let a = imin(imax(s.start, 0), text_len)
     let b = imin(imax(s.end, 0), text_len)
-    if a < b {
+    if a < b && is_utf16_boundary(text, a) && is_utf16_boundary(text, b) {
       valid.push(AtomicSpan::{ start: a, end: b, id: s.id })
     }
   }
@@ -252,8 +254,11 @@ fn EditorState::apply_span_replace(
   expand_atomic~ : Bool = true,
 ) -> (Int, Int, Array[AtomicSpan]) {
   let old_len = utf16::len(self.text)
-  let mut a = imin(imax(from, 0), old_len)
-  let mut b = imin(imax(to, a), old_len)
+  let mut a = clamp_utf16_boundary(self.text, from)
+  let mut b = clamp_utf16_boundary(self.text, imax(to, a))
+  if b < a {
+    b = a
+  }
   if expand_atomic && !self.spans.is_empty() {
     let (ea, eb) = self.expand_range_for_spans(a, b)
     a = ea
@@ -277,14 +282,10 @@ fn EditorState::apply_span_replace(
       removed.push(s)
     }
   }
-  for ns in new_spans {
-    let sa = imin(imax(ns.start, 0), ins_len)
-    let sb = imin(imax(ns.end, 0), ins_len)
-    if sa < sb {
-      kept.push(AtomicSpan::{ start: a + sa, end: a + sb, id: ns.id })
-    }
+  for ns in normalize_spans(new_spans, ins) {
+    kept.push(AtomicSpan::{ start: a + ns.start, end: a + ns.end, id: ns.id })
   }
-  self.spans = normalize_spans(kept, utf16::len(next_text))
+  self.spans = normalize_spans(kept, next_text)
   (a, b, removed)
 }
 
@@ -296,7 +297,7 @@ fn EditorState::degrade_spans_in_range(
   amb_a : Int,
   amb_b : Int,
   delta : Int,
-  new_len : Int,
+  new_text : String,
 ) -> Array[AtomicSpan] {
   if self.spans.is_empty() {
     return []
@@ -312,8 +313,25 @@ fn EditorState::degrade_spans_in_range(
       removed.push(s)
     }
   }
-  self.spans = normalize_spans(kept, new_len)
+  self.spans = normalize_spans(kept, new_text)
   removed
+}
+
+///|
+/// Intersects `ranges` with `[ca, cb)` and shifts the resulting sub-ranges by `-ca` into `[0, cb - ca)`.
+fn extract_ins_ranges(ranges : Array[(Int, Int)], ca : Int, cb : Int) -> Array[(Int, Int)] {
+  if ranges.is_empty() || cb <= ca {
+    return []
+  }
+  let out : Array[(Int, Int)] = []
+  for r in ranges {
+    let a = imax(r.0, ca)
+    let b = imin(r.1, cb)
+    if a < b {
+      out.push((a - ca, b - ca))
+    }
+  }
+  merge_ranges(out)
 }
 
 ///|

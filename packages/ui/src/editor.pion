@@ -146,7 +146,7 @@ fn EditorState::delete_selection(self : EditorState) -> Bool {
 fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
   if self.marked != "" {
     self.marked = ""
-    self.marked_from_committed = false
+    self.marked_ins_ranges = []
     self.let_go = true
   }
 }
@@ -912,7 +912,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
       self.delete_selection_into(removed) |> ignore
     }
     self.marked = s
-    self.marked_from_committed = false
+    self.marked_ins_ranges = if s == "" { [] } else { [(0, utf16::len(s))] }
     // Marked-text events carry a UTF-16 location and length. AppKit can select the whole pinyin clause.
     let n = utf16::len(s)
     let start = imin(imax(a, 0), n)
@@ -921,7 +921,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     let m = self.marked
     self.marked = ""
     self.marked_caret = 0
-    self.marked_from_committed = false
+    self.marked_ins_ranges = []
     if m != "" {
       self.insert_into(m, removed)
     }
@@ -978,12 +978,29 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     self.retell = true
     return
   }
-  let prev_from_committed = self.marked_from_committed
+  let prev_at_entry = self.caret
   let prev_ml_entry = utf16::len(self.marked)
+  let prev_marked_ins = self.marked_ins_ranges
   let mut has_comp = ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb
   if has_comp && (!is_utf16_boundary(s, ca) || !is_utf16_boundary(s, cb)) {
     has_comp = false
     bad_bounds = true
+  }
+  let fallback_marked_ins = fn(prev_disp_s : String, m : String) -> Array[(Int, Int)] {
+    if m == "" {
+      return []
+    }
+    if pending_ops.is_empty() && s == prev_disp_s {
+      if prev_ml_entry == 0 {
+        return []
+      }
+      let disp_ins : Array[(Int, Int)] = []
+      for r in prev_marked_ins {
+        disp_ins.push((r.0 + prev_at_entry, r.1 + prev_at_entry))
+      }
+      return extract_ins_ranges(disp_ins, ca, cb)
+    }
+    [(0, utf16::len(m))]
   }
   if self.spans.is_empty() {
     let prev_disp_empty = self.display()
@@ -1001,14 +1018,14 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.anchor = new_ca
       self.marked = sub(s, ca, cb)
       self.marked_caret = sa - ca
-      self.marked_from_committed = (prev_ml_entry == 0 || prev_from_committed) && pending_ops.is_empty() && s == prev_disp_empty
+      self.marked_ins_ranges = fallback_marked_ins(prev_disp_empty, self.marked)
     } else {
       let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, s, self.max_length)
       if truncated {
         self.retell = true
         if capped == self.text {
           self.marked = ""
-          self.marked_from_committed = false
+          self.marked_ins_ranges = []
           if bad_bounds {
             self.bump_app_edit()
           }
@@ -1018,13 +1035,13 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.anchor = if sa >= new_end { cap_end + (sa - new_end) } else { imin(sa, cap_end) }
         self.caret = if sb >= new_end { cap_end + (sb - new_end) } else { imin(sb, cap_end) }
         self.marked = ""
-        self.marked_from_committed = false
+        self.marked_ins_ranges = []
       } else {
         self.put_words(s)
         self.anchor = sa
         self.caret = sb
         self.marked = ""
-        self.marked_from_committed = false
+        self.marked_ins_ranges = []
       }
     }
     if bad_bounds {
@@ -1061,7 +1078,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       let m = self.marked
       self.marked = ""
       self.marked_caret = 0
-      self.marked_from_committed = false
+      self.marked_ins_ranges = []
       if m != "" {
         self.insert_into(m, removed)
       }
@@ -1093,7 +1110,10 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       live.push((disp_sp, sp))
     }
     let mut dead_frags : Array[(Int, Int)] = []
-    let mut ins_ranges : Array[(Int, Int)] = if prev_ml > 0 && !self.marked_from_committed { [(prev_at, prev_at + prev_ml)] } else { [] }
+    let mut ins_ranges : Array[(Int, Int)] = []
+    for r in prev_marked_ins {
+      ins_ranges.push((r.0 + prev_at, r.1 + prev_at))
+    }
     let batch_removed : Array[AtomicSpan] = []
     let mut ops_valid = true
     for op in pending_ops {
@@ -1225,6 +1245,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       let mut committed = host_buf
       let mut new_marked = ""
       let mut new_marked_caret = 0
+      let mut new_marked_ins : Array[(Int, Int)] = []
       if !expanded && has_comp {
         let mut comp_hits_span = false
         for pair in live {
@@ -1241,6 +1262,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
           committed = sub(host_buf, 0, ca) + sub(host_buf, cb, utf16::len(host_buf))
           new_marked = sub(host_buf, ca, cb)
           new_marked_caret = sa - ca
+          new_marked_ins = extract_ins_ranges(ins_ranges, ca, cb)
           let shifted : Array[(AtomicSpan, AtomicSpan)] = []
           for pair in live {
             let (cur, orig) = pair
@@ -1293,6 +1315,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
             need_resync = true
             new_marked = ""
             new_marked_caret = 0
+            new_marked_ins = []
           }
           ii -= 1
         }
@@ -1302,11 +1325,11 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       for pair in live {
         final_spans.push(pair.0)
       }
-      let norm_spans = normalize_spans(final_spans, utf16::len(committed))
+      let norm_spans = normalize_spans(final_spans, committed)
       if need_resync && committed == self.text && batch_removed.is_empty() && spans_eq(norm_spans, self.spans) {
         self.marked = ""
         self.marked_caret = 0
-        self.marked_from_committed = false
+        self.marked_ins_ranges = []
         self.retell = true
         self.bump_app_edit()
         return
@@ -1321,12 +1344,13 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         need_resync = true
         new_marked = ""
         new_marked_caret = 0
+        new_marked_ins = []
       }
       self.anchor = sn_a
       self.caret = sn_b
       self.marked = new_marked
       self.marked_caret = new_marked_caret
-      self.marked_from_committed = false
+      self.marked_ins_ranges = new_marked_ins
       if need_resync || bad_bounds {
         self.retell = true
         self.bump_app_edit()
@@ -1343,7 +1367,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     if !has_comp && capped == self.text {
       self.marked = ""
       self.marked_caret = 0
-      self.marked_from_committed = false
+      self.marked_ins_ranges = []
       if bad_bounds {
         self.bump_app_edit()
       }
@@ -1374,7 +1398,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.caret = snapped
         self.marked = ""
         self.marked_caret = 0
-        self.marked_from_committed = false
+        self.marked_ins_ranges = []
         self.retell = true
         self.bump_app_edit()
       } else {
@@ -1382,7 +1406,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.caret = target_a
         self.marked = sub(s, ca, cb)
         self.marked_caret = sa - ca
-        self.marked_from_committed = (prev_ml == 0 || prev_from_committed) && pending_ops.is_empty() && s == prev_disp
+        self.marked_ins_ranges = fallback_marked_ins(prev_disp, self.marked)
       }
     } else {
       let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
@@ -1390,7 +1414,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.caret = sn_b
       self.marked = ""
       self.marked_caret = 0
-      self.marked_from_committed = false
+      self.marked_ins_ranges = []
       if sn_a != target_a || sn_b != target_b {
         self.retell = true
         self.bump_app_edit()
@@ -1448,7 +1472,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     AnchoredDiff::Exact(da, db, drep) => apply_exact(da, db, drep)
     AnchoredDiff::Ambiguous(amb_a, amb_b) => {
       let delta = utf16::len(capped) - utf16::len(self.text)
-      let rem = self.degrade_spans_in_range(amb_a, amb_b, delta, utf16::len(capped))
+      let rem = self.degrade_spans_in_range(amb_a, amb_b, delta, capped)
       for r in rem {
         removed.push(r)
       }
@@ -1479,7 +1503,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       }
     }
   }
-  self.marked_from_committed = self.marked != "" && (prev_ml == 0 || prev_from_committed) && pending_ops.is_empty() && has_comp && s == prev_disp
+  self.marked_ins_ranges = fallback_marked_ins(prev_disp, self.marked)
   if bad_bounds {
     self.retell = true
     self.bump_app_edit()
@@ -2783,7 +2807,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     anchor: utf16::len(text),
     marked: "",
     marked_caret: 0,
-    marked_from_committed: false,
+    marked_ins_ranges: [],
     handle: false,
     handle_on: false,
     handle_x: 0.0,
@@ -3034,7 +3058,7 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
   st.submitted = Option::None
   let text_changed = st.text != text
   let next_spans = match spans {
-    Some(sp) => normalize_spans(sp, utf16::len(text))
+    Some(sp) => normalize_spans(sp, text)
     Option::None => if text_changed { [] } else { st.spans }
   }
   let spans_changed = !spans_eq(st.spans, next_spans)
@@ -3157,7 +3181,7 @@ pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : 
   let st = self.st
   let record_undo = record_undo.unwrap_or(true)
   let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
-  let next_spans = normalize_spans(spans, utf16::len(old_text))
+  let next_spans = normalize_spans(spans, old_text)
   if spans_eq(old_spans, next_spans) {
     return
   }
