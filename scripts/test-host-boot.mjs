@@ -58,7 +58,7 @@ function makeHostBootApi() {
   return w.__mbhost;
 }
 
-function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost = false, deferFont = false, deferInstantiate = false, bootConfig = null } = {}) {
+function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost = false, deferFont = false, fontMode = "ok", deferInstantiate = false, bootConfig = null } = {}) {
   const listeners = new Map();
   const bootClasses = new Set();
   const bootAttrs = new Map();
@@ -67,8 +67,12 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
   let bootErrorText = "";
   let firstFrameHook = null;
   let resolveWasmFetch = null;
-  let resolveFontFetch = null;
+  let resolveFontAdd = null;
+  let rejectFontAdd = null;
   let resolveInstantiate = null;
+  const faceAddCalls = [];
+  const fetchUrls = [];
+  const timers = [];
 
   const statusWrites = [];
   const mkEl = (id, attrMap = bootAttrs) => {
@@ -119,9 +123,21 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
   const entered = [];
   const realHost = useRealHost ? makeHostBootApi() : null;
   let bootStageListener = null;
+  const faceAddAsync = (...args) => {
+    faceAddCalls.push(args);
+    if (fontMode === "throw") throw new Error("sync font boom");
+    if (fontMode === "reject") return Promise.reject(new Error("async font fail"));
+    if (deferFont) {
+      return new Promise((resolve, reject) => {
+        resolveFontAdd = resolve;
+        rejectFontAdd = reject;
+      });
+    }
+    return Promise.resolve(true);
+  };
   const mbhost = realHost
     ? {
-        faceAddAsync: async () => true,
+        faceAddAsync,
         bootTracker: (opts) => realHost.bootTracker(opts),
         setBootStage: (fn) => {
           bootStageListener = fn;
@@ -131,7 +147,7 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
           if (bootStageListener) bootStageListener(stage, ready, total);
         },
       }
-    : { faceAddAsync: async () => true };
+    : { faceAddAsync };
   if (realHost) {
     const origSet = realHost.setBootStage;
     realHost.setBootStage = (fn) => {
@@ -188,15 +204,15 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     console: { log: () => {}, error: () => {} },
     matchMedia: () => ({ matches: reducedMotion }),
     getComputedStyle: () => ({ opacity: bootOpacity }),
-    setTimeout: (fn) => {
-      ctx.__pendingTimers.push(fn);
-      return ctx.__pendingTimers.length;
+    setTimeout: (fn, ms = 0) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false, ran: false });
+      return id;
     },
     clearTimeout: (id) => {
-      if (id > 0) ctx.__pendingTimers[id - 1] = () => {};
+      if (id > 0 && timers[id - 1]) timers[id - 1].cleared = true;
     },
     queueMicrotask,
-    __pendingTimers: [],
     WebAssembly: {
       RuntimeError: WebAssembly.RuntimeError,
       CompileError: WebAssembly.CompileError,
@@ -212,13 +228,7 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
       }),
     },
     fetch: (url) => {
-      if (String(url).endsWith(".woff2")) {
-        return deferFont
-          ? new Promise((resolve) => {
-              resolveFontFetch = resolve;
-            })
-          : Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) });
-      }
+      fetchUrls.push(String(url));
       return new Promise((resolve) => {
         resolveWasmFetch = resolve;
       });
@@ -242,11 +252,21 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     events,
     entered,
     statusWrites,
+    faceAddCalls,
+    fetchUrls,
+    timers,
     listeners,
     bootClasses,
     bootAttrs,
     barAttrs,
-    runTimers: () => ctx.__pendingTimers.splice(0).forEach((f) => f()),
+    runTimers: () => {
+      for (const t of timers) {
+        if (!t.cleared && !t.ran) {
+          t.ran = true;
+          t.fn();
+        }
+      }
+    },
     get bootAppended() {
       return bootAppended;
     },
@@ -266,7 +286,8 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
         arrayBuffer: async () => new ArrayBuffer(8),
       }),
     finishInstantiate: () => resolveInstantiate({ instance: { exports: { main: () => {} } } }),
-    finishFontFetch: () => resolveFontFetch({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }),
+    finishFontFetch: () => resolveFontAdd(true),
+    failFontFetch: (e = new Error("font load failed")) => rejectFontAdd(e),
     emitHostStage: (stage, ready, total) => mbhost.emitHostStage?.(stage, ready, total),
     triggerFirstFrame: (ms = 12) => firstFrameHook(ms),
     fireError: (ev) => win.dispatchEvent({ type: "error", ...ev }),
@@ -533,4 +554,64 @@ console.log("test-host-boot: base 5/5 PASS");
   assert.ok(Number(h.barAttrs.get("aria-valuenow")) >= 75, "progress bar still advances monotonically");
 }
 
-console.log("test-host-boot: 8/8 PASS");
+// 9. Bounded 180ms Inter font pre-registration via faceAddAsync(1, "./inter.woff2", 0):
+//    - preload uses as="font" type="font/woff2" crossorigin and no duplicate fetch("./inter.woff2")
+//    - fast font skips 180ms timer; slow font within 180ms clears timer; >180ms timeout proceeds and late arrival does not re-enter main
+//    - rejected or synchronously throwing faceAddAsync never blocks boot
+{
+  assert.ok(
+    html.includes('<link rel="preload" href="./inter.woff2" as="font" type="font/woff2" crossorigin>'),
+    'preload uses as="font" type="font/woff2" crossorigin',
+  );
+
+  // 9a. Fast font: pre-registered via URL, no duplicate fetch, no 180ms timer scheduled
+  const hFast = runBootHarness({ bootOpacity: "1", useRealHost: true, deferFont: false });
+  await flushMicrotasks();
+  hFast.finishWasmFetch();
+  await flushMicrotasks();
+  assert.deepEqual(hFast.faceAddCalls, [[1, "./inter.woff2", 0]], "pre-registers Inter directly via URL");
+  assert.ok(!hFast.fetchUrls.some((u) => u.includes("inter.woff2")), "no separate JS fetch for inter.woff2");
+  assert.equal(hFast.timers.filter((t) => t.ms === 180).length, 0, "fast font schedules no 180ms font wait timer");
+  assert.equal(hFast.entered.length, 1, "main entered once");
+
+  // 9b. Slow font finishing within 180ms clears the 180ms timer
+  const hWithin = runBootHarness({ bootOpacity: "1", useRealHost: true, deferFont: true });
+  hWithin.finishWasmFetch();
+  await flushMicrotasks();
+  const fontTimer = hWithin.timers.find((t) => t.ms === 180);
+  assert.ok(fontTimer && !fontTimer.cleared, "180ms font wait timer armed while font pending");
+  assert.equal(hWithin.entered.length, 0);
+  hWithin.finishFontFetch();
+  await flushMicrotasks();
+  assert.equal(fontTimer.cleared, true, "180ms timer cleared when font completes early");
+  assert.equal(hWithin.entered.length, 1, "main entered once");
+
+  // 9c. Slow font exceeding 180ms: timeout proceeds into main once; late font arrival does not re-enter or duplicate start
+  const hSlow = runBootHarness({ bootOpacity: "1", useRealHost: true, deferFont: true });
+  hSlow.finishWasmFetch();
+  await flushMicrotasks();
+  assert.equal(hSlow.els["boot-s"].textContent, "Loading font…");
+  assert.deepEqual(hSlow.events.map((e) => e.phase), ["fetch", "start"]);
+  assert.equal(hSlow.entered.length, 0, "waiting up to 180ms before timeout");
+  hSlow.runTimers();
+  await flushMicrotasks();
+  assert.equal(hSlow.els["boot-s"].textContent, "Starting app…", "proceeds to Starting app… after 180ms timeout");
+  assert.equal(hSlow.entered.length, 1, "main entered once on timeout");
+  hSlow.finishFontFetch();
+  await flushMicrotasks();
+  assert.equal(hSlow.entered.length, 1, "late font resolution never re-enters main");
+  assert.deepEqual(hSlow.events.map((e) => e.phase), ["fetch", "start"], "late font resolution emits no duplicate start");
+
+  // 9d. Rejected and synchronously throwing faceAddAsync never block boot or trip error UI
+  for (const mode of ["reject", "throw"]) {
+    const hErr = runBootHarness({ bootOpacity: "1", useRealHost: true, fontMode: mode });
+    await flushMicrotasks();
+    hErr.finishWasmFetch();
+    await flushMicrotasks();
+    assert.equal(hErr.bootClasses.has("err"), false, `faceAddAsync ${mode} must not trip #boot.err`);
+    assert.equal(hErr.win.__bootError, undefined, `faceAddAsync ${mode} must not set __bootError`);
+    assert.equal(hErr.entered.length, 1, `faceAddAsync ${mode} still enters main once`);
+  }
+}
+
+console.log("test-host-boot: 9/9 PASS");

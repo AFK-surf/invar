@@ -1739,7 +1739,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 at = vec2(v_c2.x, v_c2.y - layer * ${ATLAS}.0);
       vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / ${ATLAS}.0;
       vec4 t = texture(u_atlas, vec3(uv, layer));
-      if (kind == 1 && v_p.w > 0.5) {
+      // Only true kind-1 glyphs support horizontal text gradients; kind-11 icons sharing ONE_KIND=1 may carry a
+      // non-zero offset in v_p.w and must not be mistaken for gradient text.
+      if (kind == 1 && int(v_p.y + 0.5) == 1 && v_p.w > 0.5) {
         float gt = clamp((p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);
         vec4 c0 = vec4(col.rgb * col.a, col.a);
         vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);
@@ -2945,7 +2947,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 16
     float a = clamp(0.5 - d * u_scale, 0.0, 1.0);
     #if ONE_KIND < 0 || ONE_KIND == 16
-    if (kind == 16) {
+    // Plain non-adaptive kind-0 boxes share ONE_KIND=16 on the base VS; gate the gradient path on the instance's
+    // real kind in v_p.y so kind-0 instances fall through to the fill/border/hollow path below.
+    if (kind == 16 && int(v_p.y + 0.5) == 16) {
       // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its
       // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)
       vec2 gd = v_pad.yz / max(length(v_pad.yz), 1e-6);
@@ -2984,7 +2988,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
-    #if ONE_KIND < 0 || ONE_KIND == 0
+    #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 16
     vec4 fill = vec4(col.rgb, 1.0) * col.a;
     if (v_p.z > 0.0) {
       float inner = clamp(0.5 - (d + v_p.z) * u_scale, 0.0, 1.0);
@@ -3831,6 +3835,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return { isContained, isProgressive, isClearLiq, blur, dualW, isDual, dualWsp, sp, k, sg };
   }
 
+  // Routes plain non-adaptive tid===0 instances onto base-VS programs so typical first frames compile only ONE_KIND 1
+  // and 16 instead of also pulling in VS_AD for kinds 0 and 11:
+  //   - kind 11 with slot 23 === 0 (no adaptive ink) shares ONE_KIND 1 (base VS).
+  //   - kind 0 with slots 22 & 23 === 0 (no notch cut, bubble tail, or adaptive ink) shares ONE_KIND 16 (base VS).
+  // Shared by startNeeded and drawFrame so program pre-start and run batching stay in lockstep.
+  function basicKind(k, o) {
+    if (k === 11 && f32[o + 23] === 0) return 1;
+    if (k === 0 && f32[o + 23] === 0 && f32[o + 22] === 0) return 16;
+    return k;
+  }
+
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
   // and returns the list of pending program handles this frame still needs (for non-blocking async polling).
   // Cached per (f32Gen, rtScale) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
@@ -3965,7 +3980,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           track(pendingRect);
         }
       } else {
-        start(kind);
+        start(tid === 0 ? basicKind(kind, o) : kind);
         if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
           seenFlat = true;
           if (!pendingFlat) pendingFlat = startLink(vs, FS_FLAT, 'flat');
@@ -8619,6 +8634,7 @@ void main() {
       // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
       const own = tid >= 0 && kind !== 6 && hasOwnProg(kind);
       const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
+      const pk = tid === 0 && !simple ? basicKind(kind, start * INST) : kind;
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;
@@ -8628,6 +8644,8 @@ void main() {
         if ((k === 9) !== h) break;
         if (tid < 0 ? k !== kind : (own ? k !== kind : (!h && hasOwnProg(k)))) break;
         if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;
+        // Break batch when adjacent kind-0 or kind-11 instances switch between plain base-VS and full VS_AD programs.
+        if (tid === 0 && !simple && (kind === 0 || kind === 11) && basicKind(kind, end * INST) !== pk) break;
         if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
         end++;
       }
@@ -8713,7 +8731,7 @@ void main() {
         gl.uniform1f(urScale, sc);
         gl.uniform1f(urTop, th);
       } else {
-        useProg(own ? kind : -1);
+        useProg(own ? pk : -1);
       }
       // a stream's picture (STREAM_TEX + its id): nothing until a frame of its own shows; a hole's image is its
       // view's (src/hostapi/host.mbt view_tex_base + its id), the element under the canvas here

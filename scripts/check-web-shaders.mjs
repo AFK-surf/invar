@@ -433,6 +433,134 @@ function buildHtmlPage(programs) {
         drawChecks.push({ name: 'draw:FS(ONE_KIND=16)==FS(-1)', ok, startPx, endPx, corner, maxDiff, glErrors: errs });
       }
 
+      // 2d. FS(ONE_KIND=16) drawing plain kind-0 (rounded solid, border, hollow) bit-exact parity with FS(ONE_KIND=0)
+      {
+        const renderBox = (progName, inst) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const mkBox = (fn) => {
+          const inst = new Float32Array(INST);
+          inst.set([2, 2, 12, 12], 0);
+          inst.set([4, 0, 0, 0], 4);
+          inst.set([0.2, 0.5, 0.9, 1.0], 8);
+          inst.set([0, 0, 0, 1], 12);
+          inst.set([0, 0, W, H], 16);
+          inst.set([4, 4, 4, 4], 36);
+          fn(inst);
+          return inst;
+        };
+        const boxCases = [
+          // solid rounded rect
+          mkBox(() => {}),
+          // rounded rect with 2px border
+          mkBox((i) => { i[6] = 2.0; i.set([0.15, 0.7, 0.4, 1.0], 8); i.set([0.95, 0.3, 0.2, 1.0], 12); }),
+          // hollow / border_over inverse compensation (v_c2.a < 0)
+          mkBox((i) => { i[6] = 2.0; i.set([0.8, 0.4, 0.2, 0.9], 8); i.set([0, 0, 0, -0.6], 12); }),
+        ];
+        let maxDiff = 0;
+        const centers = [];
+        for (const inst of boxCases) {
+          const a16 = renderBox('FS(ONE_KIND=16)', inst);
+          const a0 = renderBox('FS(ONE_KIND=0)', inst);
+          for (let k = 0; k < a16.length; k++) maxDiff = Math.max(maxDiff, Math.abs(a16[k] - a0[k]));
+          const ci = ((H - 1 - 8) * W + 8) * 4;
+          centers.push([a16[ci], a16[ci + 1], a16[ci + 2], a16[ci + 3]]);
+        }
+        const errs = drainErr();
+        const nonTrivial = centers[0][2] > 200 && centers[1][1] > 150 && centers[2][0] > 150;
+        const ok = errs.length === 0 && maxDiff === 0 && nonTrivial;
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=16,kind0)==FS(0)', ok, centers, maxDiff, glErrors: errs });
+      }
+
+      // 2e. FS(ONE_KIND=1,ATLAS=8) drawing non-adaptive kind-11 icon (v_p.w > 0.5, non-empty 8x8 atlas) bit-exact parity with FS(ONE_KIND=11,ATLAS=8)
+      {
+        const iconAtlas = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, iconAtlas);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 8, 8, 1);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        const atlasPx = new Uint8Array(8 * 8 * 4);
+        for (let y = 0; y < 8; y++) {
+          for (let x = 0; x < 8; x++) {
+            const idx = (y * 8 + x) * 4;
+            const inner = x >= 1 && x <= 6 && y >= 1 && y <= 6;
+            atlasPx.set([255, 255, 255, inner ? 220 : 80], idx);
+          }
+        }
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 8, 8, 1, gl.RGBA, gl.UNSIGNED_BYTE, atlasPx);
+
+        const renderIcon = (progName) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          const inst = new Float32Array(INST);
+          inst.set([2, 2, 12, 12], 0);
+          inst.set([0, 11, 2.0, 3.5], 4); // kind=11, v_p.w=3.5 (> 0.5) must NOT trigger kind-1 text gradient
+          inst.set([0.9, 0.2, 0.1, 1.0], 8);
+          inst.set([0, 0, 8, 8], 12);
+          inst.set([0, 0, W, H], 16);
+          inst.set([0, 0, 0, 0], 20);
+          inst.set([0.1, 0.9, 0.2, 1.0], 36); // bright green in v_rr: would visibly leak if text gradient misfired
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const px1 = renderIcon('FS(ONE_KIND=1,ATLAS=8)');
+        const px11 = renderIcon('FS(ONE_KIND=11,ATLAS=8)');
+        let maxDiff = 0;
+        for (let i = 0; i < px1.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px1[i] - px11[i]));
+        const pxAt = (buf, x, yTop) => {
+          const idx = ((H - 1 - yTop) * W + x) * 4;
+          return [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
+        };
+        const center = pxAt(px1, 8, 8);
+        const edge = pxAt(px1, 2, 2);
+        const errs = drainErr();
+        const ok = errs.length === 0 && maxDiff === 0 && near(center, [198, 44, 22, 220], 3) && near(edge, [72, 16, 8, 80], 3);
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=1,kind11)==FS(11)', ok, center, edge, maxDiff, glErrors: errs });
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        gl.deleteTexture(iconAtlas);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
       {
         const p = linkProg('FS(ONE_KIND=0)');
@@ -3005,13 +3133,26 @@ async function runCheck() {
   const chromeBin = findChromeBinary();
   const shaders = extractShaders(HOST_JS_PATH);
   const programs = buildTestPrograms(shaders);
-  // the colour-glyph program with 8-texel atlas pages: a glyph a page down drawn from the array's next layer
+  // 8-texel atlas variants: colour glyph multi-page check (kind 3) and non-adaptive icon parity (kind 1 vs kind 11)
   const small = extractShaders(HOST_JS_PATH, 8);
-  programs.push({
-    name: 'FS(ONE_KIND=3,ATLAS=8)',
-    vs: small.VS,
-    fs: `#version 300 es\n#define ONE_KIND 3\n${small.FS.slice('#version 300 es\n'.length)}`,
-  });
+  const smallFsTail = small.FS.slice('#version 300 es\n'.length);
+  programs.push(
+    {
+      name: 'FS(ONE_KIND=3,ATLAS=8)',
+      vs: small.VS,
+      fs: `#version 300 es\n#define ONE_KIND 3\n${smallFsTail}`,
+    },
+    {
+      name: 'FS(ONE_KIND=1,ATLAS=8)',
+      vs: small.VS,
+      fs: `#version 300 es\n#define ONE_KIND 1\n${smallFsTail}`,
+    },
+    {
+      name: 'FS(ONE_KIND=11,ATLAS=8)',
+      vs: small.VS_AD,
+      fs: `#version 300 es\n#define ONE_KIND 11\n${smallFsTail}`,
+    },
+  );
   const html = buildHtmlPage(programs);
 
   let resolveResult;

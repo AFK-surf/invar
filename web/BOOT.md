@@ -2,7 +2,7 @@
 
 `invar web build`, `invar web dev`, and `invar web check` ship with a zero-dependency, light/dark-adaptive boot shell (`web/index.html`) designed for fast cold starts first:
 
-- **Zero-overhead streaming startup**: `<link rel="preload">` + `<link rel="modulepreload">` warm WASM, font, and JS modules together while `WebAssembly.instantiateStreaming` runs natively on V8's streaming pipe with zero JS stream wrapper overhead (and `fontMetrics` caching trims Frame 1 text layout).
+- **Zero-overhead streaming startup**: `<link rel="preload">` (`as="font" type="font/woff2"` for `inter.woff2`) + `<link rel="modulepreload">` warm WASM, font, and JS modules together while `WebAssembly.instantiateStreaming` runs natively on V8's streaming pipe with zero JS stream wrapper overhead (and `fontMetrics` caching trims Frame 1 text layout). `inter.woff2` is pre-registered directly via `host.faceAddAsync(1, "./inter.woff2", 0)` so font-face priority is preserved; after WASM instantiation, boot waits at most `180ms` if the font is still pending and proceeds without cancelling it, allowing late font arrival to refresh automatically.
 - **Zero-flash reveal threshold**: the loading indicator stays hidden for `--boot-delay-ms` (default `180ms`) and removes `#boot` immediately with zero fade delay if Frame 1 paints before the reveal threshold, so fast cold starts paint the first GPU frame directly with no loading screen flash or overlay latency.
 - **Polished fallback & error state**: when startup exceeds the delay threshold (slow network / cold shader compile), it reveals an adaptive boot surface reflecting `--title`, reports real startup stages in the single status line (`Loading runtime…` → `Loading app…` → `Loading & compiling app…` → `Loading font…` if Inter is still loading → `Starting app…` → `Preparing graphics…` → `Preparing first frame…` → `Compiling shaders · N/M` on `KHR_parallel_shader_compile` or `Compiling shaders…` on WebGL2 `fenceSync` → `Drawing first frame…`) with a monotonic progress bar (65%→94% reserved for shader compilation, reaching 100% only on first rendered frame) and synchronized `aria-valuetext`, dissolves smoothly on the first rendered frame (`220ms`, `pointer-events: none`), respects `prefers-reduced-motion`, and presents a clean reloadable error state on failure. Fast stages are naturally skipped with zero artificial delays or timers.
 
@@ -57,7 +57,7 @@ For completely bespoke splash layouts, place a custom `web/index.html` inside yo
 The default boot script emits structured progress events on `window` via both `window.__invarBoot?.(detail)` and `window.addEventListener("invar:boot", e => e.detail)`:
 
 - `{ phase: "fetch", loaded: 0, total: 0, progress: null }` (WASM streaming fetch + `inter.woff2` prefetch started)
-- `{ phase: "start", loaded, total, progress: 1 }` (WASM compiled & instantiated, emitted before waiting on `inter.woff2` and `main()`; `loaded`/`total` reflect the `Content-Length` header and may be `0` when omitted or compressed)
+- `{ phase: "start", loaded, total, progress: 1 }` (WASM compiled & instantiated, emitted before the bounded `180ms` wait on `inter.woff2` and `main()`; `loaded`/`total` reflect the `Content-Length` header and may be `0` when omitted or compressed)
 - `{ phase: "ready", firstFrameMs, navToFirstFrameMs }` (first GPU frame painted; `window.__invarReady === true`)
 - `{ phase: "error", message, error }` (boot or pre-first-frame runtime error; `window.__bootError` populated)
 
