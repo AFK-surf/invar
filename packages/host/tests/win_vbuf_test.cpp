@@ -2561,6 +2561,48 @@ int main(void) {
     CHECK(rw->shown_ok == 0 && canvas_ok == 0 && off_ok == 0);
   }
 
+  // 18c2. An adaptive slot's backdrop changed only past its box, within its glass's blur reach (3 sigma and 2: blur 6,
+  //       20 pt): settling begun (its samples are of that blur). One changed past the reach: none.
+  {
+    mb_render_adaptive_reset();
+    static float sc[3 * MB_INST];
+    fill_p0_rect(sc + 0 * MB_INST, 0.0, 0.0, 200.0, 120.0, 0.0, 0.9, 0.9, 0.9, 1.0, 0.0);
+    fill_p0_rect(sc + 1 * MB_INST, 112.0, 40.0, 6.0, 20.0, 0.0, 0.1, 0.1, 0.1, 1.0, 0.0);
+    fill_p0_rect(sc + 2 * MB_INST, 20.0, 20.0, 88.0, 60.0, 6.0, 1.0, 1.0, 1.0, 103.0 / 255.0, -531.0);
+    sc[2 * MB_INST + 4] = 18.0;
+    sc[2 * MB_INST + 6] = 1.0;
+    sc[2 * MB_INST + 7] = 6.0;
+    sc[2 * MB_INST + 14] = -1.0;  // adaptive liquid glass
+    sc[2 * MB_INST + 15] = 1.0;
+    CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+    int sid = -1;
+    for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+      if (rw->ad_slots[i].active) { sid = i; break; }
+    CHECK(sid >= 0);
+    int within = -1, past = -1;
+    if (sid >= 0) {
+      // (the strip 4 pt right of the glass: in its blur's reach)
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.6f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      within = rw->ad_slots[sid].settle_left > 0.0;
+      // (moved 40 pt past the glass, changed again: past its reach)
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 0] = 148.0;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.2f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      past = rw->ad_slots[sid].settle_left > 0.0;
+    }
+    CHECK(within == 1 && past == 0);
+    printf("win_vbuf: adaptive backdrop changed in the blur's reach settles %d, past it %d\n", within, past);
+    CHECK(fence_drain(rw) == 1);
+  }
+
   // 18d. Real mb_render_adaptive_step(0) over a layered video stream:
   //      black frame settled -> white frame + seq++ -> adaptive step updates ad_tex bgL & settle_left > 0;
   //      stale atlas overwrite returns -1 from mb_render_adaptive_step(0).

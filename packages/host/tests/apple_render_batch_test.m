@@ -795,6 +795,66 @@ static void long_back_run(int readback, int frames, uint8_t **px, int *settling,
   free(s.d);
 }
 
+// Settling begun by a capture made again ends by value: where the slot's state eases to is where it is (a spinner in
+// the capture but far from the slot), its read back taken at once ends it within two steps; where it is not (a strip
+// under the slot turned dark), it eases as before; a read back not waited for (it comes as the GPU gives it) keeps it
+// easing, nothing blocked, the frames it draws the same as the one it began on.
+static void by_value_scene(Scene *s, double spin, double strip) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.9, 0.9, 0.9, 0);
+  add(s, 70, 40, 10, 10, 0, spin, spin, spin, 0);
+  add(s, 104, 32, 112, 36, 0, strip, strip, strip, 0);
+  float *g = liquid(s, 100, 30, 120, 40, 2, 0.404, -1);
+  g[21] = 40;  // (its capture grown 42 pt: the spinner 20 pt left of it is in it)
+}
+
+static int by_value_draw(Scene *s, int wait_rb, uint8_t **px, int *w, int *h) {
+  mb_host_render_dirty(0, 0, 400, 300);
+  double tm[2];
+  mb_render_draw_timed(s->d, s->n, 1, 1, 1, tm);
+  for (int spin = 0; wait_rb && spin < 2000 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
+                                                  atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
+    usleep(100);
+  if (px) *px = read_texture(off_target, w, h);
+  return mb_render_adaptive_settling();
+}
+
+static void test_ad_settle_by_value(void) {
+  int f0 = failed;
+  ad_rb_force_off = 0;
+  glass_free();
+  mb_render_init_offscreen(400, 300, 1);
+  mb_render_set_fixed_dt(1.0 / 60.0);
+  mb_render_adaptive_reset();
+  Scene s = {.W = 400, .H = 300};
+  double spin = 0.1, strip = 0.85;
+  int steps[3] = {0, 0, 0}, w = 0, h = 0;
+  uint8_t *first = NULL, *last = NULL;
+  for (int ph = 0; ph < 4; ph++) {
+    if (ph == 1) spin = 0.7;
+    if (ph == 2) strip = 0.1;
+    if (ph == 3) spin = 0.5;
+    int wait_rb = ph != 3;
+    by_value_scene(&s, spin, strip);
+    int settling = by_value_draw(&s, wait_rb, ph == 3 ? &first : NULL, &w, &h);
+    int n = 0;
+    for (; n < 200 && settling; n++) settling = by_value_draw(&s, wait_rb, NULL, &w, &h);
+    if (ph > 0) steps[ph - 1] = n;
+    CHECK(!settling);
+    if (ph == 3) last = read_texture(off_target, &w, &h);
+  }
+  CHECK(steps[0] <= 2);
+  CHECK(steps[1] > 2);
+  CHECK(first && last && memcmp(first, last, (size_t)w * h * 4) == 0);
+  printf("apple_render_batch_test: ad_settle_by_value: spinner %d steps, strip %d, spinner unwaited %d\n", steps[0],
+         steps[1], steps[2]);
+  free(first);
+  free(last);
+  ad_rb_force_off = -1;
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: ad_settle_by_value ok\n");
+}
+
 static void test_backdrop_back(void) {
   int f0 = failed;
   enum { F = 160 };
@@ -1466,6 +1526,7 @@ int main(void) {
     }
     test_ad_converge();
     test_backdrop_back();
+    test_ad_settle_by_value();
     test_long_run();
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();

@@ -4344,6 +4344,18 @@ static inline uint64_t fnv1a_bytes(uint64_t h, const void *p, size_t n) {
   return h;
 }
 
+static int reaches(const float *f, int32_t i, int32_t run, const float g[4]);
+
+// How far a glass's blur reaches past what it samples (points): its Gaussian's 3 sigma and 2 more, as grab_of grows its
+// capture for it.
+static float ad_blur_reach(const float *a) {
+  int kind = (int)(a[5] + 0.5f);
+  float raw_blur = (kind == 6 && a[7] < 0.0f) ? 0.0f : fabsf(a[7]);
+  int is_clear_liq = (kind == 6 && a[7] >= -0.001f && a[7] <= 0.1f && a[11] < 0.12f);
+  float blur = (is_clear_liq && a[11] > 0.01f && raw_blur < 0.1f) ? 1.2f : raw_blur;
+  return 3.0f * blur + 2.0f;
+}
+
 static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int32_t count, int backdrop_changed,
                                 int under_missing, double dt, uint64_t serial, WinAdPend out[MB_ADAPTIVE_MAX]) {
   if (!w || ad_mode <= 0 || dt < 0.0) return 0;
@@ -4351,7 +4363,7 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
   int kind = (int)(a[5] + 0.5f);
   if (kind != 6) return 0;
   int merged_liquid = a[23] > 0.0f;
-  struct { float cx, cy, hx, hy; int is_dark; int is_inverting; float tint_a; } items[MB_ADAPTIVE_MAX];
+  struct { float cx, cy, hx, hy; int is_dark; int is_inverting; float tint_a, reach; } items[MB_ADAPTIVE_MAX];
   int ni = 0;
   if (merged_liquid) {
     int is_clear = (a[7] <= 0.1f && a[11] < 0.12f);
@@ -4365,6 +4377,7 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
       items[ni].is_dark = (a[11] >= 0.05f && lum < 0.35f) ? (a[11] > 0.42f ? 2 : 1) : 0;
       items[ni].is_inverting = (a[6] < 0.0f) ? 1 : 0;
       items[ni].tint_a = fminf(fmaxf(a[11], 0.0f), 1.0f);
+      items[ni].reach = ad_blur_reach(a);
       ni++;
     }
   } else {
@@ -4384,6 +4397,7 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
       items[ni].is_dark = (b[11] >= 0.05f && lum < 0.35f) ? (b[11] > 0.42f ? 2 : 1) : 0;
       items[ni].is_inverting = (b[6] < 0.0f) ? 1 : 0;
       items[ni].tint_a = fminf(fmaxf(b[11], 0.0f), 1.0f);
+      items[ni].reach = ad_blur_reach(b);
       ni++;
     }
   }
@@ -4456,19 +4470,20 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
     if (!is_new && !mode_changed && s->updated_serial == serial) continue;
     int item_changed = mode_changed;
     if (backdrop_changed) {
-      float gx0 = s->cx - s->hx, gy0 = s->cy - s->hy, gx1 = s->cx + s->hx, gy1 = s->cy + s->hy;
+      // (what it samples: its box grown by what its glass's blur reaches, and every instance whose drawing reaches that)
+      float r = items[k].reach;
+      float g[4] = {s->cx - s->hx - r, s->cy - s->hy - r, s->cx + s->hx + r, s->cy + s->hy + r};
       uint64_t h = 14695981039346656037ULL;
       h = fnv1a_bytes(h, last_bg, sizeof last_bg);
       h = fnv1a_bytes(h, &fb_w, sizeof fb_w);
       h = fnv1a_bytes(h, &fb_h, sizeof fb_h);
       h = fnv1a_bytes(h, &vscale, sizeof vscale);
       int has_stream = under_missing ? 1 : 0;
+      int32_t run = 0;
       for (int32_t i = 0; i < start; i++) {
         const float *b = f + (size_t)i * MB_INST;
-        if (b[32] == 0.0f) {
-          float x0 = b[0], y0 = b[1], x1 = x0 + b[2], y1 = y0 + b[3];
-          if (!(x1 > gx0 && x0 < gx1 && y1 > gy0 && y0 < gy1)) continue;
-        }
+        if (i > 0 && b[20] != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
+        if (!reaches(f, i, run, g)) continue;
         if (b[20] > (float)MB_STREAM_TEX) has_stream = 1;
         h = fnv1a_bytes(h, b, (size_t)MB_INST * sizeof(float));
       }
