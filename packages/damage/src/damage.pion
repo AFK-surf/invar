@@ -194,6 +194,16 @@ fn remove_rect_at(a : Array[Rect], idx : Int) -> Rect {
   r
 }
 
+fn remove_int_at(a : Array[Int], idx : Int) -> Int {
+  let v = a[idx]
+  let last = a.length() - 1
+  for i in idx..<last {
+    a[i] = a[i + 1]
+  }
+  let _ = a.pop()
+  v
+}
+
 /// The frame presented last, as the next is compared with it.
 pub struct Damage {
   mut prev : FixedArray[Float]
@@ -2356,7 +2366,7 @@ fn merge_near(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
         if parts[i].near(parts[j]) {
           if j < orders.length() {
             if orders[j] < orders[i] { orders[i] = orders[j] }
-            let _ = orders.remove(j)
+            let _ = remove_int_at(orders, j)
           }
           let b = remove_rect_at(parts, j)
           parts[i].add(b.x0, b.y0, b.x1, b.y1)
@@ -2391,7 +2401,7 @@ fn fewer(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
     }
     if bj < orders.length() {
       if orders[bj] < orders[bi] { orders[bi] = orders[bj] }
-      let _ = orders.remove(bj)
+      let _ = remove_int_at(orders, bj)
     }
     let b = remove_rect_at(parts, bj)
     parts[bi].add(b.x0, b.y0, b.x1, b.y1)
