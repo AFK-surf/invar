@@ -94,6 +94,7 @@ static int go_back(void);
 // 60 a second, as iOS and Android take them (ios_app.m tick)
 @property(nonatomic) double lastSettleMs;
 @property(nonatomic) int wid;  // its window of the run's (0 the first: win_open)
+@property(nonatomic) mb_text_refusals refusals;  // what its frames asked for glyphs refused (mb_text_window)
 // the wake its window's frame last asked for (mb_host_wake_after, mb_now_ms's clock; -1 none): the run's (wake_for)
 // the earliest of its windows'
 @property(nonatomic) double wakeFor;
@@ -1096,6 +1097,7 @@ static double record_t0 = -1;
   if (first) l.presentsWithTransaction = YES;
   win_use(self.wid);
   [self drawFrameHere];
+  mb_text_window(NULL);
   win_use(back);
   if (first) {
     l.presentsWithTransaction = was;
@@ -1107,6 +1109,7 @@ static double record_t0 = -1;
   NSSize s = self.bounds.size;
   double scale = self.window.backingScaleFactor ?: 2.0;
   ((CAMetalLayer *)self.layer).contentsScale = scale;
+  mb_text_window(&_refusals);
   mb_text_set_scale(scale * window_content_zoom);
   if (view_window_shown(self))
     mb_render_set_size(s.width / window_content_zoom, s.height / window_content_zoom, scale * window_content_zoom);

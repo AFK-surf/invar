@@ -357,8 +357,10 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
   text_cache.glyphs.remove(key)
   // (the host refused a halo in this frame: no more asked of it, nor placed, till the next (the one refused said the
   // frame short, atlas_ran_short, so that next is drawn): a place taken for a halo not put would push the shelves on
-  // for nothing)
+  // for nothing. Told not there (-1, -1) all the same, as the one refused is, so what draws it is made again in that
+  // next frame, not kept without it; the frame said short once, by that one)
   if halos.refused_frame == text_cache.frame {
+    glyph_kept(key, { let base_2 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_2.gw, gh: base_2.gh, ox: base_2.ox, oy: base_2.oy, color: base_2.color, plot: base_2.plot, in_colour: base_2.in_colour, sc: base_2.sc } })
     return Option::None
   }
   let (atlas, _) = atlas_for(false)

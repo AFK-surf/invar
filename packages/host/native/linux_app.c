@@ -126,6 +126,8 @@ typedef struct WinSlot {
   // canvas's points (x, y, w, h), what GTK's query-tooltip is answered with (on_query_tip)
   char *tip_text;
   double tip_box[4];
+  // what its frames asked for glyphs refused (mb_text_window)
+  mb_text_refusals refusals;
 } WinSlot;
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .paced_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
@@ -640,6 +642,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   if (ws->scale != was) mb_views_rescale();
   ws->frame_w = w;
   ws->frame_h = h;
+  mb_text_window(&ws->refusals);
   mb_text_set_scale(ws->scale);
   mb_render_target(ws->fb_pw, ws->fb_ph, w, h, ws->scale);
   GdkFrameClock *clock = gtk_widget_get_frame_clock(GTK_WIDGET(a));
@@ -2278,6 +2281,7 @@ static int win_open(moonbit_string_t what) {
   o->no_activate = no_activate;
   static int opened;
   o->opened = ++opened;
+  o->refusals = (mb_text_refusals){0};
   o->win = gtk_window_new();
   if (panel || borderless) gtk_window_set_decorated(GTK_WINDOW(o->win), FALSE);
   win_use(wid);

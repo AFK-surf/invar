@@ -166,7 +166,16 @@ void mb_players_upload(void);
 void mb_players_lost(void);
 
 // ---- text (linux_text.c) ----
-// drawn at this many pixels per point; a change starts a new atlas
+// drawn at this many pixels per point; a change starts a new atlas; a frame of the window named begins
 void mb_text_set_scale(double scale);
+// A window's frames as glyphs its queue refused ask a frame for them (put_refused): each window keeps its own, so one
+// refused on frame after frame asks once, while another's frames go by with none refused, and one's first refusal is
+// asked for though another's is waiting. Named by the host as a window's frame begins, before mb_text_set_scale (and
+// NULL after it, where the window may go); a host that names none (one window, film, offscreen) has the text's own.
+typedef struct {
+  int in_frame;  // glyphs refused in the frame being drawn
+  int asked;     // a frame asked for them, and none drawn since with nothing refused
+} mb_text_refusals;
+void mb_text_window(mb_text_refusals *r);
 // the system's font for the app's words (GTK's gtk-font-name family), before the first is shaped
 void mb_text_set_family(const char *family);
