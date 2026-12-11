@@ -5621,6 +5621,7 @@ int main(void) {
     canvas_lost();
     glass_forget();
     gl_adaptive_reset();
+    gl_set_fixed_dt(1.0 / 60.0);
     {
       unsigned char cover[16 * 16];
       memset(cover, 255, sizeof cover);
@@ -5682,6 +5683,7 @@ int main(void) {
       same &= surface_as_fresh(test_fb);
     }
     CHECK(same);
+    gl_set_fixed_dt(0.0);
     CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: lens_cull_keeps_adaptive_ink ok\n");
   }
@@ -5716,6 +5718,7 @@ int main(void) {
     static unsigned binds[2][8192][2];
     int nbinds[2] = {0, 0};
     long calls_per_timed = 0;
+    gl_set_fixed_dt(1.0 / 60.0);
     for (int timed = 0; timed < 2; timed++) {
       offscreen = 0;
       fb_w = PW;
@@ -6007,6 +6010,7 @@ int main(void) {
       CHECK(timed == 2 && gs.calls == c0);
     }
     CHECK(glGetError() == GL_NO_ERROR);
+    gl_set_fixed_dt(0.0);
     gl_gpu_stages_enable(0, NULL);
     glass_free();
     mb_render_trim();
@@ -6054,6 +6058,7 @@ int main(void) {
       // (GLES_CHAIN_OFF=1: the lookahead chain off, the frames as they were drawn before it, to compare)
       lookahead_chain_off = getenv("GLES_CHAIN_OFF") != NULL;
       const double target_mb = (double)PW * PH * 4 / 1e6;
+      gl_set_fixed_dt(1.0 / 60.0);
       // (with the spoiler, a blur layer, and without: a chat or a home page scrolled with nothing but its bars' glass)
       for (int spoiler = 1; spoiler >= 0; spoiler--)
       // (light and dark in the long run; dark alone in CI: it draws all light does, and the dark glass's peak pass)
@@ -6179,6 +6184,7 @@ int main(void) {
         CHECK(diff_max <= 1 && diff_bytes <= (long)(bytes / 1000));
       }
       lookahead_chain_off = 0;
+      gl_set_fixed_dt(0.0);
       free(was);
       free(kept_n);
       free(kept);
@@ -6443,6 +6449,7 @@ int main(void) {
       mode7_sg_max = 0.0f;
       unsigned char *px[2];
       int draws[2], blurs[2];
+      gl_set_fixed_dt(1.0 / 60.0);
       for (int off = 1; off >= 0; off--) {
         glass_forget(); canvas_lost();
         blur_fused_off = off;
@@ -6452,6 +6459,7 @@ int main(void) {
         blurs[off] = blurs_made - b0;
         px[off] = pixels_of_fb(target_fb);
       }
+      gl_set_fixed_dt(0.0);
       blur_fused_off = 0;
       int md = max_pixel_diff(px[0], px[1], (size_t)fb_w * (size_t)fb_h * 4u);
       CHECK(blurs[0] == 1 && blurs[1] == 1);
@@ -6806,6 +6814,7 @@ int main(void) {
     rect_at(cursor, 90, 154, 2, 18, 0, 0.06, 0.18, 0.92, 0, W, H);
     sn++;
 
+    gl_set_fixed_dt(1.0 / 60.0);
     for (int mode = 0; mode < 3; mode++) {
       glass_forget();
       gl_adaptive_reset();
@@ -6943,6 +6952,7 @@ int main(void) {
     }
 
     (void)nbytes;
+    gl_set_fixed_dt(0.0);
     CHECK(feedback_loops == 0);
     CHECK(glGetError() == GL_NO_ERROR);
     glass_free();
