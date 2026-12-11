@@ -193,7 +193,19 @@ fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
     } else {
       next_step
     }
-    (if self.node is Some(_) { (sampled % self.period) / self.period } else { p - p.floor() }, next)
+    let phase = if self.node is Some(_) {
+      let mut rem = sampled - start
+      if rem < 0.0 {
+        rem = rem + self.period
+      } else if rem >= self.period {
+        rem = rem - self.period
+      }
+      let frac = rem / self.period
+      if frac < 0.0 || frac >= 1.0 { 0.0 } else { frac }
+    } else {
+      p - p.floor()
+    }
+    (phase, next)
   } else {
     let p = now / self.period
     (p - p.floor(), -1.0)
@@ -282,9 +294,9 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     bounds.y1 = dmax(bounds.y1, y1)
     let kind = a[b + 5]
     let mut pad = if kind == 2.0f { 3.0 * a[b + 7].to_double().abs() + 2.0 }
-      else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
-      else if kind == 16.0f { 1.0 }
-      else { 0.0 } // Line and shape instances already include the stroke.
+    else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
+    else if kind == 16.0f { 1.0 }
+    else { 0.0 } // Line and shape instances already include the stroke.
     let angle = a[b + 32].to_double()
     if angle != 0.0 {
       let px = a[b + 33].to_double()
@@ -301,7 +313,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     // A local clip turns with its instance. Only screen-space clips can
     // narrow the viewport in these coordinates.
     let clip = (angle == 0.0 || a[b + 35] > 0.5f) &&
-      (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
+    (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
     bounds.cx0 = dmin(bounds.cx0, if clip { dmax(0.0, a[b + 16].to_double() - fringe) } else { 0.0 })
     bounds.cy0 = dmin(bounds.cy0, if clip { dmax(0.0, a[b + 17].to_double() - fringe) } else { 0.0 })
     bounds.cx1 = dmax(bounds.cx1, if clip { dmin(self.width, a[b + 18].to_double() + fringe) } else { self.width })

@@ -1476,7 +1476,7 @@ fn tester_diag_emit(line : String) -> Unit {
 ///|
 /// Snapshot of diagnostic lines recorded during this Tester run in the active window.
 pub fn Tester::diag_lines(self : Tester) -> Array[String] {
-  ignore(self)
+  self.reads_own()
   tester_diag_buf.v.copy()
 }
 
