@@ -1,0 +1,209 @@
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+// A list in a rounded viewport with a mark that goes by the clock in one of its
+// rows (cycle_look): its rows stay kept, each by its own header under the
+// viewport's rounded clip, the mark loose among them and cut as they are.
+
+/// A drag of a list in a rounded viewport, the first row holding a small leaf
+/// (`marked`: one that breathes by the clock): of looks alone.
+fn rounded_leaf_drag(marked : Bool) -> Unit {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=160.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).clips(true).radius(26.0)
+      panel.scrolls_window(scroll, fn() { collections::arr_makei(80, fn(k) { k }) }, est=160.0, follows=fn() { false }, fn(row, i) {
+        row.height(160.0).ground(0x2288AAFFL)
+        if i == 0 {
+          row.box(fn(v : view::View) {
+            v.width(12.0).height(12.0).ground(0xFF8833FFL)
+            if marked { cycle_look(v, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true, held=true, same_box=true) }
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  scroll.put(20.0)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  t.hold_drag(80.0, 112.0, 80.0, 100.0, steps=2)
+  let was = scroll.drawn_now()
+  t.hold_move(80.0, 94.0)
+  let now = scroll.drawn_now()
+  if now <= was { panic("the drag did not move the list") }
+  if t.frame_perf().painted || !t.frame_perf().looks {
+    panic("offset \{was} -> \{now}: \{t.painted_why()}")
+  }
+  t.dispose()
+}
+
+test "a rounded list with a still leaf is dragged by its looks alone" { rounded_leaf_drag(false) }
+
+test "a rounded list with a mark that goes by the clock is dragged by its looks alone" { rounded_leaf_drag(true) }
+
+/// far_list_test.pion's column of kind 5 scrolled from `off` on by 19 pixels a
+/// frame, 16 ms apart: each frame kept by its rows' headers, of looks alone but
+/// where a row comes into the rows' window, the marks breathing on, and drawing
+/// what the column laid afresh at that offset and moment draws.
+fn rounded_marks_ride(off : Double) -> Unit {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(5, scroll, true)
+  scroll.put(off)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  if list_heads.is_empty() { panic("at \{off} the column was not kept: \{t.painted_why()}") }
+  let frames : Array[(Double, Double, (FixedArray[Float], Int))] = []
+  let mut looks = 0
+  let mut cut = 0
+  let mut headed = 0
+  let alphas : Array[Float] = []
+  for i in 1..<40 {
+    let at = 32.0 + i.to_double() * 16.0
+    scroll.put(off + i.to_double() * 19.0 / 3.0)
+    t.frame_at(at)
+    let why = t.painted_why()
+    if why == "" && t.built_why() == "" {
+      looks += 1
+    } else if !why.contains("list_window.pion") {
+      panic("frame \{i} at \{scroll.drawn_now()} was painted: \{why} \{t.built_why()}")
+    }
+    if !arr_any(list_heads, fn(h) { h.loose is Some(_) }) || !offsets_flat.is_empty() {
+      panic("frame \{i} at \{scroll.drawn_now()}: its marks are not kept loose (\{list_heads.length()} heads, \{offsets_flat.length()} flat)")
+    }
+    // (a row that holds no mark, drawn a second time, is kept by its own header)
+    if arr_any(list_heads, fn(h) { h.loose is None }) { headed += 1 }
+    let frame = far_frame()
+    // (a mark: 12 points square, orange; one the rounded corner cuts carries the viewport's corners)
+    for q in 0..<frame.1 {
+      let b = q * inst_size
+      if frame.0[b + 2] == 12.0f && frame.0[b + 3] == 12.0f && frame.0[b + 8] == 1.0f {
+        if !alphas.contains(frame.0[b + 11]) { alphas.push(frame.0[b + 11]) }
+        if frame.0[b + 24] == 26.0f || frame.0[b + 27] == 26.0f || frame.0[b + 44] == 26.0f || frame.0[b + 47] == 26.0f { cut += 1 }
+      }
+    }
+    frames.push((scroll.drawn_now(), at, frame))
+  }
+  t.dispose()
+  if looks < 30 { panic("only \{looks} of 39 frames were of looks alone") }
+  if headed < 20 { panic("rows were kept by their own headers in \{headed} frames") }
+  if cut < 1 { panic("no mark was in the viewport's rounded corner") }
+  if alphas.length() < 4 { panic("the marks took \{alphas.length()} looks in 39 frames: not breathing") }
+  for i in 0..<frames.length() {
+    let (here, at, frame) = frames[i]
+    let (unequal, _, where_) = far_differ(frame, far_cold(5, here, true, at~))
+    if unequal != 0 { panic("frame \{i + 1} at \{here}: \{unequal} numbers not those of the column laid afresh (\{where_})") }
+    let (n, worst, flat_at) = far_differ(frame, far_cold(5, here, false, at~))
+    if n < 0 || worst > far_bound { panic("frame \{i + 1} at \{here}: \{worst} from the flat frame (\{flat_at})") }
+  }
+}
+
+test "marks that go by the clock ride a rounded list near its start and 300,000 points down" {
+  rounded_marks_ride(88.0 + 1.0 / 3.0)
+  rounded_marks_ride(far_end - 300.0)
+}
+
+/// A list in a rounded viewport, a GIF playing in two of its rows: each turn of
+/// the GIF and a wheel's scroll after them as the host draws it, how many of
+/// its groups the host was given anew over the turns, how many of those
+/// frames drew the whole window again, and the fewest rows any frame kept by a
+/// header of their own.
+fn rounded_gif_frames(groups : Bool) -> (Array[(FixedArray[Float], Int)], Int, Int, Int) {
+  let gif_a = gif_test_full_rect_frames_gif(8, 6, 6)
+  let gif_b = gif_test_full_rect_frames_gif(8, 6, 6)
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_c) { () }, w=1280.0, h=800.0, scale=3.0, time=0.0)
+  t.set_groups(groups)
+  // What the host is handed, before the Tester's own host draws its headers out: how many of them the frame has.
+  let seen = signals::ref_new(0)
+  let host = hostapi::host()
+  let present = host.present
+  host.present = fn(buf, n, r, g, b) {
+    let mut heads = 0
+    let mut q = 0
+    while q < n {
+      if buf[q * inst_size + 5] == 13.0f {
+        heads += 1
+        let m = buf[q * inst_size + 14].to_int()
+        q += if m < 1 { 1 } else { m }
+      } else {
+        q += 1
+      }
+    }
+    seen.v = heads
+    present(buf, n, r, g, b)
+  }
+  set_view_app(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(960.0).height(760.0).clips(true).radius(26.0)
+      col.scrolls(s, fn(body : view::View) {
+        for i in 0..<12 {
+          body.box(fn(row : view::View) {
+            row.height(140.0).ground(if i % 2 == 0 { 0xF5F5F7FFL } else { 0xFFFFFFFFL }).row(true)
+            row.box(fn(w : view::View) { w.words("message row \{i}") |> ignore }) |> ignore
+            if i == 0 || i == 3 {
+              // (the first in the viewport's rounded corner)
+              row.box(fn(img : view::View) {
+                img.width(160.0).height(120.0).image(Some((if i == 0 { "mem:round-gif-a" } else { "mem:round-gif-b" }, "", 512))).image_fades(false) |> ignore
+              }) |> ignore
+            }
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  add_image("mem:round-gif-a", gif_a)
+  add_image("mem:round-gif-b", gif_b)
+  t.draw()
+  let m_a = collections::opt_unwrap(moving_images.get("mem:round-gif-a"))
+  let frame_ms = m_a.ends[0]
+  t.check_looks(false)
+  t.run_for(frame_ms)
+  t.run_for(frame_ms)
+  t.advance(frame_ms)
+  t.frame()
+  let made = ride_groups_made.v
+  let mut whole = 0
+  let mut headed = 1000
+  let frames : Array[(FixedArray[Float], Int)] = []
+  let took = fn() {
+    if seen.v < headed { headed = seen.v }
+    frames.push(far_frame(w=1280.0, h=800.0))
+  }
+  for _k in 1..<m_a.keys.length() {
+    t.advance(frame_ms)
+    t.frame()
+    if presented.why() == 5 { whole += 1 }
+    took()
+  }
+  let added = ride_groups_made.v - made
+  // Scrolled by whole pixels that are no whole points: the first GIF half under the corner.
+  for by in [37.0 + 1.0 / 3.0, 12.0, 21.0 + 2.0 / 3.0] {
+    s.put(s.drawn_now() + by)
+    t.advance(frame_ms)
+    t.frame()
+    took()
+  }
+  forget_image("mem:round-gif-a")
+  forget_image("mem:round-gif-b")
+  t.dispose()
+  (frames, added, whole, headed)
+}
+
+test "GIFs playing in a rounded list keep its rows' groups and draw what a flat list draws" {
+  let (kept, added, whole, headed) = rounded_gif_frames(true)
+  let (flat, _, _, _) = rounded_gif_frames(false)
+  if added != 0 || whole != 0 { panic("the GIFs' turns gave the host \{added} groups anew and drew the whole window \{whole} times") }
+  // (the rows that hold no GIF, each by its own header in every frame: not drawn out flat)
+  if headed < 3 { panic("a frame kept only \{headed} rows by a header of their own") }
+  if kept.length() != flat.length() || kept.length() < 6 { panic("\{kept.length()} frames against \{flat.length()}") }
+  for i in 0..<kept.length() {
+    let (n, worst, at) = far_differ(kept[i], flat[i])
+    if n < 0 || worst > far_bound { panic("frame \{i}: \{worst} from the flat frame (\{at})") }
+  }
+}

@@ -114,3 +114,46 @@ test "a column drawn whole is laid at its anchor with its stickies where its off
   debug_assert(tree.sticky_scroll_range(id, off) is AlwaysPaint, "and the column is not rigid there")
   tree.dispose()
 }
+
+test "what a column moves across by its offset alone is laid at its anchor, by both walks" {
+  // Only a bar's thumb is moved across so (a list scrolled across is drawn off, not moved by an offset), and no
+  // further than its track is long: a move a window never asks for, said to the node itself.
+  let listed : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(column) {
+      listed.push(column)
+      column.width(150.0).height(100.0)
+      // (270,100 points across it: in the window once it is moved that far)
+      listed.push(column.box(fn(child) { child.width(20.0).height(24.0).offset(Is((270100.3, 5.1))) |> ignore }))
+    }) |> ignore
+  })
+  tree.set_pixel_grid(3.0)
+  tree.frame(150.0, 100.0, now=0.0)
+  let column = listed[0].id()
+  let child = listed[1].id()
+  let off = -(270077.0 + 1.0 / 3.0)
+  tree.nodes[column.at].scroll_off = Some(ScrollOff::{ across: true, by: fn(_) { off } })
+  let (ax, ay) = tree.scroll_anchor_of(column)
+  debug_assert(ay == 0.0 && ax * 3.0 == (off * 3.0 / 8192.0).round() * 8192.0 && (off - ax).abs() * 3.0 <= 4096.0, "the anchor across is the nearest cell to the offset: \{ax}")
+  let place = fn(whole : Bool, full : Bool) {
+    let found : Array[(Double, Double)] = []
+    // (an unrelated shared motion selects the full walk, the scene the same)
+    if full { tree.shared_moving.set("unrelated", 0) }
+    tree.each_drawn_paint_ord(fn(_, _, c, x, y, _, _, _, _) {
+      if c.id == column || c.id == child { found.push((x, y)) }
+      false
+    }, offsets=fn(_) { !whole })
+    tree.shared_moving.clear()
+    found
+  }
+  for full in [false, true] {
+    let flat = place(false, full)
+    let kept = place(true, full)
+    debug_assert(flat.length() == 2 && kept.length() == 2, "the column and its child are drawn")
+    debug_assert(flat[0].0 == off && kept[0].0 == ax, "the column is laid at its anchor: \{kept[0].0}")
+    // What the header adds across is the rest of the offset; down, nothing.
+    debug_assert((kept[1].0 + (off - ax) - flat[1].0).abs() < 1.0e-9 && kept[1].1 == flat[1].1, "its child: kept \{kept[1].0}, flat \{flat[1].0}")
+    debug_assert(kept[1].0.abs() * 3.0 < 8192.0, "kept in window-sized numbers: \{kept[1].0}")
+  }
+  tree.dispose()
+}

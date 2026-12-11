@@ -13,12 +13,13 @@ let far_end : Double = 311600.0 + 1.0 / 3.0
 
 /// The column: `kind` 0 in a square viewport, 1 in a rounded one, 2 with a
 /// second rounded clip nested in each row's, 3 with a sticky avatar a row that
-/// travels 6 points of every 130. Its rows those `rows` says, laid as they come
+/// travels 6 points of every 130, 5 as 1 with a mark in every other row's
+/// corner that breathes by the clock (cycle_look). Its rows those `rows` says, laid as they come
 /// into its window; or (`band` not negative) a hundred of them from that one on
 /// laid at once where they lie in the column, the room of the rest left empty,
 /// so that no row comes or goes as it scrolls.
 fn far_list_tester(kind : Int, scroll : view::Scroll, groups : Bool, scale~ : Double = 3.0, band~ : Int = -1, rows~ : () -> Array[Int] = fn() { collections::arr_makei(far_rows, fn(k) { k }) }) -> Tester {
-  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=160.0, scale=scale)
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=160.0, scale=scale, time=0.0)
   t.set_groups(groups)
   t.check_looks(false)
   let fill = fn(row : view::View, i : Int) {
@@ -29,8 +30,15 @@ fn far_list_tester(kind : Int, scroll : view::Scroll, groups : Bool, scale~ : Do
       }) |> ignore
       return
     }
+    if kind == 5 && i % 2 == 0 {
+      // (in the viewport's rounded corner as its row comes to the top or the foot)
+      row.box(fn(mark : view::View) {
+        mark.over_xy(2.0, 4.0).width(12.0).height(12.0).ground(0xFF8833FFL)
+        cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true, same_box=true)
+      }) |> ignore
+    }
     row.box(fn(avatar : view::View) {
-      avatar.over_xy(3.3, 2.1).width(36.0).height(30.0).clips(true).radius(15.0)
+      avatar.over_xy(if kind == 5 { 43.3 } else { 3.3 }, 2.1).width(36.0).height(30.0).clips(true).radius(15.0)
       avatar.box(fn(tile : view::View) {
         tile.fill()
         if kind == 2 { tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0) |> ignore }
@@ -63,8 +71,8 @@ fn far_list_tester(kind : Int, scroll : view::Scroll, groups : Bool, scale~ : Do
 }
 
 /// The last frame as a host draws it: each header drawn out, what is cut
-/// wholly away or lies off the window left out.
-fn far_frame() -> (FixedArray[Float], Int) {
+/// wholly away or lies off the window (`w` by `h`) left out.
+fn far_frame(w~ : Double = 200.0, h~ : Double = 160.0) -> (FixedArray[Float], Int) {
   let c = g()
   let n = c.ninst
   let copy = FixedArray::make(n * inst_size + 1, 0.0f)
@@ -79,16 +87,17 @@ fn far_frame() -> (FixedArray[Float], Int) {
       q += 1
     }
   }
-  looks_seen(copy, n, 200.0, 160.0)
+  looks_seen(copy, n, w, h)
 }
 
-/// The column laid afresh at `off`, never scrolled there: its frame.
-fn far_cold(kind : Int, off : Double, groups : Bool, scale~ : Double = 3.0, band~ : Int = -1, rows~ : () -> Array[Int] = fn() { collections::arr_makei(far_rows, fn(k) { k }) }) -> (FixedArray[Float], Int) {
+/// The column laid afresh at `off`, never scrolled there: its frame (at the
+/// moment `at` where what it draws goes by the clock).
+fn far_cold(kind : Int, off : Double, groups : Bool, scale~ : Double = 3.0, band~ : Int = -1, at~ : Double = 32.0, rows~ : () -> Array[Int] = fn() { collections::arr_makei(far_rows, fn(k) { k }) }) -> (FixedArray[Float], Int) {
   let scroll = view::Scroll::list()
   let t = far_list_tester(kind, scroll, groups, scale~, band~, rows~)
   scroll.put(off)
-  t.frame_at(t.time() + 16.0)
-  t.frame_at(t.time() + 16.0)
+  t.frame_at(at - 16.0)
+  t.frame_at(at)
   if scroll.drawn_now() != off { panic("laid afresh at \{scroll.drawn_now()}, not \{off}") }
   if groups && list_heads.is_empty() { panic("the column laid afresh at \{off} was not kept") }
   let frame = far_frame()

@@ -2406,9 +2406,26 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       Option::None => ()
     }
   }
+  // (its rows kept each by its own header, below: under a rounded viewport each header takes the viewport's clip as
+  // the list's own header would, which one already cut to a clip of its own has no room for)
+  let mut rows_bare = true
+  if (moving_gif || l.cycle_marks) && rounded is Some(_) {
+    let s = self.inst
+    let mut q = 0
+    while q < n && rows_bare && (l.k0 + q + 1) * inst_size <= s.length() {
+      let b = (l.k0 + q) * inst_size
+      if s[b + 5] == 13.0f {
+        rows_bare = s[b + 16] == 0.0f && s[b + 17] == 0.0f && s[b + 18] == 0.0f && s[b + 19] == 0.0f
+        let c = s[b + 14].to_double().to_int()
+        q = q + (if c < 1 { 1 } else { c })
+      } else {
+        q = q + 1
+      }
+    }
+  }
   // (what is never kept as one group, known before its instances are gathered for it: drawn out at once, none of them
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
-  if l.spoiled || ((moving_gif || l.cycle_marks) && rounded is Some(_)) || !groups_on() || dr.mode != 0 || shooting.v {
+  if l.spoiled || !rows_bare || !groups_on() || dr.mode != 0 || shooting.v {
     flat()
     return
   }
@@ -2418,6 +2435,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // per-tick host group rebuilds and >50% whole-window redraws (plus Liquid Glass backdrop re-blur).
   // A cycle mark also keeps these row groups. Keep the loose instances in
   // their paint order and place both kinds from the list offset in list_looks.
+  // Under a rounded viewport each row's header carries the viewport's clip, as
+  // the header of a list kept whole does, and a loose instance is cut to it as
+  // the host cuts a member of such a group (damage::group_round_cut).
   let scroll_looks = l.cycle_marks && !l.anew
   if moving_gif || l.cycle_marks {
     ride_let_go(l.id)
@@ -2443,7 +2463,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         let by = s[b + 1].to_double()
         s[b] = (bx + l.dx).to_float()
         s[b + 1] = (by + l.dy).to_float()
-        if cut {
+        if rounded is Some(_) {
+          list_head_clip(s, b, l.hc)
+        } else if cut {
           let a16 = s[b + 16].to_double()
           let a17 = s[b + 17].to_double()
           let a18 = s[b + 18].to_double()
@@ -2474,7 +2496,13 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
           s.blit_to(base, len=inst_size, src_offset=b)
           list_heads.push(ListHead::{ hold: l.hold, at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, s: l.s })
         }
-        list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
+        match rounded {
+          Some(header) => {
+            list_move(s, b, moves, l.dx, l.dy)
+            damage::group_round_cut(s, b, header)
+          }
+          None => list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
+        }
         q = q + 1
       }
     }

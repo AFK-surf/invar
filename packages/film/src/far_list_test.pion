@@ -11,7 +11,8 @@ import "view"
 /// The column `kind` (0 square, 1 in a rounded viewport, 2 with a second
 /// rounded clip nested in each row's, 3 with a sticky avatar that travels 6
 /// points of each row's 130; 4 as 1 with rows 40.1 tall, nothing of them on the
-/// pixel grid), `groups` kept by the host or drawn flat: each frame it presents
+/// pixel grid; 5 as 1 with a mark in every other row's corner that breathes by
+/// the clock), `groups` kept by the host or drawn flat: each frame it presents
 /// left in `last`.
 fn far_film_tester(kind : Int, scroll : view::Scroll, groups : Bool, last : signals::Ref[FixedArray[Float]]) -> ui::Tester {
   film_check(init_offscreen(200.0, 160.0, 3.0), "offscreen renderer")
@@ -31,8 +32,15 @@ fn far_film_tester(kind : Int, scroll : view::Scroll, groups : Bool, last : sign
           }) |> ignore
           return
         }
+        if kind == 5 && i % 2 == 0 {
+          // (in the viewport's rounded corner as its row comes to the top or the foot)
+          row.box(fn(mark : view::View) {
+            mark.over_xy(2.0, 4.0).width(12.0).height(12.0).ground(0xFF8833FFL)
+            ui::cycle_look(mark, 1000.0, fn(p) { ui::look(alpha=0.5 + 0.5 * p) }, resident=true, same_box=true)
+          }) |> ignore
+        }
         row.box(fn(avatar : view::View) {
-          avatar.over_xy(3.3, 2.1).width(36.0).height(30.0).clips(true).radius(15.0)
+          avatar.over_xy(if kind == 5 { 43.3 } else { 3.3 }, 2.1).width(36.0).height(30.0).clips(true).radius(15.0)
           avatar.box(fn(tile : view::View) {
             tile.fill()
             if kind == 2 { tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0) |> ignore }
@@ -41,7 +49,7 @@ fn far_film_tester(kind : Int, scroll : view::Scroll, groups : Bool, last : sign
         }) |> ignore
       }) |> ignore
     }) |> ignore
-  }, w=200.0, h=160.0, scale=3.0, platform=2, corners_held=false, begun=fn() {
+  }, w=200.0, h=160.0, scale=3.0, time=0.0, platform=2, corners_held=false, begun=fn() {
     patch_native_text_and_images(hostapi::host())
     let h = hostapi::host()
     h.groups_here = fn() { groups }
@@ -58,22 +66,28 @@ fn far_film_tester(kind : Int, scroll : view::Scroll, groups : Bool, last : sign
 }
 
 /// The frame last presented drawn by the renderer to `path`; whether a header
-/// of a column kept whole is in it.
-fn far_film_shot(last : signals::Ref[FixedArray[Float]], path : String) -> Bool {
+/// of a column kept (whole, or row by row) is in it, and whether a mark 12
+/// points square lies loose in it cut by the viewport's rounded corner.
+fn far_film_shot(last : signals::Ref[FixedArray[Float]], path : String) -> (Bool, Bool) {
   let buf = last.v
   let n = buf.length() / 60
   film_check(n > 0, "received a frame")
   let mut group = false
+  let mut cut = false
   let mut j = 0
   while j < n {
     if buf[j * 60 + 5] == 13.0f {
       if buf[j * 60 + 18] > buf[j * 60 + 16] { group = true }
       let m = buf[j * 60 + 14].to_int()
       j += if m < 1 { 1 } else { m }
-    } else { j += 1 }
+    } else {
+      if buf[j * 60 + 2] == 12.0f && buf[j * 60 + 3] == 12.0f && buf[j * 60 + 18] > buf[j * 60 + 16] &&
+      (buf[j * 60 + 24] == 26.0f || buf[j * 60 + 27] == 26.0f || buf[j * 60 + 44] == 26.0f || buf[j * 60 + 47] == 26.0f) { cut = true }
+      j += 1
+    }
   }
   film_check(save_snapshot_inst(buf, n, 0.0, 0.0, 0.0, path), "draw \{path}")
-  group
+  (group, cut)
 }
 
 /// How many pixels of two 600 x 480 pictures differ and the most any channel does.
@@ -96,11 +110,12 @@ fn far_film_differ(a : String, b : String) -> (Int, Int) {
   (pixels, most)
 }
 
-/// Column `kind` scrolled to each of `offs` in turn, a frame each: every frame
-/// the pixels of one laid afresh there, and within `level` of one drawn flat.
-/// How many frames were of looks alone, how many pixels were not the flat
-/// frame's in all, and the most a channel was off.
-fn far_film_run(kind : Int, offs : Array[Double], level : Int) -> (Int, Int, Int) {
+/// Column `kind` scrolled to each of `offs` in turn, a frame each 16 ms: every
+/// frame the pixels of one laid afresh there at that moment, and within `level`
+/// of one drawn flat. How many frames were of looks alone, how many pixels were
+/// not the flat frame's in all, the most a channel was off, and in how many
+/// frames a loose mark was cut by the viewport's corner.
+fn far_film_run(kind : Int, offs : Array[Double], level : Int) -> (Int, Int, Int, Int) {
   let tag = "/tmp/invar_far_\{process_id()}_\{kind}"
   let paths : Array[String] = []
   let mut looks = 0
@@ -109,17 +124,20 @@ fn far_film_run(kind : Int, offs : Array[Double], level : Int) -> (Int, Int, Int
   let last = ui::ref_new(FixedArray::make(0, 0.0f))
   let t = far_film_tester(kind, scroll, true, last)
   scroll.put(offs[0] - 19.0 / 3.0)
-  t.frame_at(t.time() + 16.0)
-  t.frame_at(t.time() + 16.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
   let kept : Array[Bool] = []
+  let mut cuts = 0
   for i in 0..<offs.length() {
     scroll.put(offs[i])
-    t.frame_at(t.time() + 16.0)
+    t.frame_at(48.0 + i.to_double() * 16.0)
     film_check(scroll.drawn_now() == offs[i], "kind \{kind}: scrolled to \{scroll.drawn_now()}, not \{offs[i]}")
     let path = "\{tag}_kept_\{i}.png"
-    let group = far_film_shot(last, path)
+    let (group, cut) = far_film_shot(last, path)
+    if cut { cuts += 1 }
     kept.push(group)
-    if group && t.painted_why() == "" && t.built_why() == "" { looks += 1 }
+    // (a column of marks has no header till a row is drawn a second time: its marks are loose from the first)
+    if (group || kind == 5) && t.painted_why() == "" && t.built_why() == "" { looks += 1 }
     paths.push(path)
   }
   dispose_keeping_atlas(t, 3.0)
@@ -132,11 +150,11 @@ fn far_film_run(kind : Int, offs : Array[Double], level : Int) -> (Int, Int, Int
       let last = ui::ref_new(FixedArray::make(0, 0.0f))
       let t = far_film_tester(kind, scroll, !flat, last)
       scroll.put(offs[i])
-      t.frame_at(t.time() + 16.0)
-      t.frame_at(t.time() + 16.0)
+      t.frame_at(32.0 + i.to_double() * 16.0)
+      t.frame_at(48.0 + i.to_double() * 16.0)
       film_check(scroll.drawn_now() == offs[i], "kind \{kind}: laid afresh at \{scroll.drawn_now()}, not \{offs[i]}")
       let path = "\{tag}_\{if flat { "flat" } else { "cold" }}_\{i}.png"
-      let group = far_film_shot(last, path)
+      let (group, _) = far_film_shot(last, path)
       dispose_keeping_atlas(t, 3.0)
       let (n, d) = far_film_differ(paths[i], path)
       if flat {
@@ -145,7 +163,8 @@ fn far_film_run(kind : Int, offs : Array[Double], level : Int) -> (Int, Int, Int
         pixels += n
         if d > most { most = d }
       } else {
-        film_check(group == kept[i], "kind \{kind} at \{offs[i]}: kept \{kept[i]} scrolled there, \{group} laid afresh")
+        // (a column of marks keeps each row by its own header once it is drawn a second time: none laid afresh)
+        film_check(kind == 5 || group == kept[i], "kind \{kind} at \{offs[i]}: kept \{kept[i]} scrolled there, \{group} laid afresh")
         film_check(n == 0, "kind \{kind} at \{offs[i]}: \{n} pixels not those of the column laid afresh, by up to \{d} levels")
       }
       remove_file(path) |> ignore
@@ -155,7 +174,7 @@ fn far_film_run(kind : Int, offs : Array[Double], level : Int) -> (Int, Int, Int
   let (moved, _) = far_film_differ(paths[0], paths[3])
   film_check(moved > 0, "kind \{kind}: scrolling changed the picture")
   for name in paths { remove_file(name) |> ignore }
-  (looks, pixels, most)
+  (looks, pixels, most, cuts)
 }
 
 /// Offsets near the end of the column, whole pixels and no whole points: on by
@@ -177,7 +196,7 @@ test "a far column kept draws the pixels of one laid afresh, square, rounded, ne
   if !is_supported() { return }
   let offs = far_film_offsets()
   for kind in 0..<4 {
-    let (looks, _, _) = far_film_run(kind, offs, 1)
+    let (looks, _, _, _) = far_film_run(kind, offs, 1)
     // (rows come into the rows' window on a few frames, the anchor's edge is crossed on two, a sticky avatar
     // travels on some: the rest are of looks alone)
     film_check(looks >= (if kind == 3 { 5 } else { 8 }), "kind \{kind}: only \{looks} of \{offs.length()} frames were of looks alone")
@@ -188,6 +207,15 @@ test "a far column off the pixel grid stays within a level of one drawn flat" {
   if !is_supported() { return }
   let offs : Array[Double] = []
   for k in 0..<6 { offs.push(270077.0 + 1.0 / 3.0 + k.to_double() * 19.0 / 3.0) }
-  let (looks, _, most) = far_film_run(4, offs, 1)
+  let (looks, _, most, _) = far_film_run(4, offs, 1)
   film_check(looks >= 3 && most <= 1, "\{looks} frames of looks alone, \{most} levels off the flat frame")
+}
+
+test "marks that go by the clock in a far rounded column are cut by its corner as a flat column cuts them" {
+  if !is_supported() { return }
+  // (a marked row's top comes to the viewport's foot at the first offsets, and to its top at the anchor's edge)
+  let offs = far_film_offsets()
+  let (looks, _, _, cuts) = far_film_run(5, offs, 1)
+  film_check(looks >= 8, "only \{looks} of \{offs.length()} frames were of looks alone")
+  film_check(cuts >= 2, "a mark lay in the viewport's rounded corner in \{cuts} frames")
 }

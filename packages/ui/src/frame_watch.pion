@@ -1,4 +1,5 @@
 import "view"
+import "damage"
 import "hostapi"
 import "collections"
 import "signals"
@@ -675,6 +676,9 @@ fn list_looks(c : Ctx) -> Unit {
   // All pieces from a mixed list share one offset and glide deadline.
   let mut last = view::NodeId::{ at: -1, gen: -1 }
   let mut offset : Option[(Double, Double)] = None
+  // (the rounded clip a list's loose instances are cut to, as its header: made once for all of them)
+  let mut round_clip : Option[FixedArray[Double]] = None
+  let round_head = FixedArray::make(inst_size, 0.0f)
   for h in list_heads {
     if h.at >= c.ninst {
       continue
@@ -706,7 +710,18 @@ fn list_looks(c : Ctx) -> Unit {
           h.head.blit_to(a, len=2, dst_offset=b)
           h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
           h.head.blit_to(a, len=36, src_offset=24, dst_offset=b + 24)
-          list_put(a, b, moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
+          if ride_clip_square(clip) {
+            list_put(a, b, moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
+          } else {
+            // (under a rounded viewport: moved, then cut as the host cuts a member of a group under it,
+            // Ctx::list_ride_end's)
+            if !(round_clip is Some(c) && physical_equal(c, clip)) {
+              list_head_clip(round_head, 0, clip)
+              round_clip = Some(clip)
+            }
+            list_move(a, b, moves, dx, dy)
+            damage::group_round_cut(a, b, round_head)
+          }
         }
       }
       None => {
