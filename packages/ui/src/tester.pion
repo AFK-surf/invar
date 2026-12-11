@@ -79,35 +79,37 @@ pub fn host_let_go() -> Unit {
 /// End this test run and restore the host that was current before it began. Release its window tree, bindings and the
 /// faces the run gave to its live host, so a later run starts with its own fonts. An older tester cannot close a newer
 /// one. A live host used here must be dedicated to the test: a face the run replaced on it cannot be restored.
+fn end_active_tester_run(restore : hostapi::Host) -> Unit {
+  run_let_go()
+  snapshot_clear_all()
+  perspective_clear_all()
+  shader_clear_all()
+  mic_clear_all()
+  tilt_clear_all()
+  midi_clear_all()
+  let mut had_faces = false
+  for face in 1..<faces_given.length() {
+    if faces_given[face] {
+      h_face_clear(face)
+      faces_given[face] = false
+      had_faces = true
+    }
+  }
+  if had_faces {
+    words_forgotten()
+  }
+  fake.v = None
+  shot_watch.v = None
+  pass_look.v = None
+  corners_look.v = None
+  wait_look.v = None
+  frame_look.v = None
+  hostapi::set_host(restore)
+}
+
 pub fn Tester::end_run(self : Tester, restore : hostapi::Host) -> Unit {
   match fake.v {
-    Some(f) if physical_equal(f, self.fake) => {
-      run_let_go()
-      snapshot_clear_all()
-      perspective_clear_all()
-      shader_clear_all()
-      mic_clear_all()
-      tilt_clear_all()
-      midi_clear_all()
-      let mut had_faces = false
-      for face in 1..<faces_given.length() {
-        if faces_given[face] {
-          h_face_clear(face)
-          faces_given[face] = false
-          had_faces = true
-        }
-      }
-      if had_faces {
-        words_forgotten()
-      }
-      fake.v = None
-      shot_watch.v = None
-      pass_look.v = None
-      corners_look.v = None
-      wait_look.v = None
-      frame_look.v = None
-      hostapi::set_host(restore)
-    }
+    Some(f) if physical_equal(f, self.fake) => end_active_tester_run(restore)
     _ => ()
   }
 }
