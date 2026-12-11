@@ -314,13 +314,13 @@ function Start-BuildItem($entry) {
   if ($env:MEASURE_BUILD -eq '1') {
     # (measuring only: where a build's time goes; the fingerprint is of $t.Args, untouched)
     if ($exe -eq 'clang') {
-      $argv = @('-ftime-trace', '-H') + $argv
+      $argv = @('-ftime-trace') + $(if ($env:MEASURE_INCLUDES -eq '1') { @('-H') } else { @() }) + $argv
     } else {
       $li = [Array]::IndexOf($argv, '/link')
       if ($li -ge 0) {
-        $argv = @($argv[0..($li - 1)]) + @('/Bt+', '/showIncludes') + @($argv[$li..($argv.Count - 1)]) + @('/time')
+        $argv = @($argv[0..($li - 1)]) + @('/Bt+') + $(if ($env:MEASURE_INCLUDES -eq '1') { @('/showIncludes') } else { @() }) + @($argv[$li..($argv.Count - 1)]) + @('/time')
       } else {
-        $argv = $argv + @('/Bt+', '/showIncludes')
+        $argv = $argv + @('/Bt+') + $(if ($env:MEASURE_INCLUDES -eq '1') { @('/showIncludes') } else { @() })
       }
     }
   }
