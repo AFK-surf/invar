@@ -184,7 +184,21 @@ pub struct EditorState {
   priv mut sets_fn : Option[(String) -> Array[WordsSet]]
   priv mut sets_sig : Option[signals::Signal[Int]]
   // (a point in the window its caret is to be put at as it is next laid out where it is drawn: Field::pick_at)
-  priv mut pick_wait : Option[(Double, Double)]
+  priv mut pick_wait : Option[PickWait]
+}
+
+///|
+/// A point in the window a field's caret is to be put at as it is next laid out where it is drawn (Field::pick_at), and
+/// what it held as it was said: done only on those words and that selection, nothing composed, in the frame that
+/// follows (or the one it was said in, said as it was built).
+struct PickWait {
+  x : Double
+  y : Double
+  text : String
+  anchor : Int
+  caret : Int
+  marked : String
+  frame : Int
 }
 
 ///|

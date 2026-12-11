@@ -1985,6 +1985,8 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       // (Compose's tap); a finger that moves on drags what is under it (the list), the field untouched
       Some(_) if field_touch_feel() => c.editor_tap = target
       Some(st) => {
+        // (where it was to be put by a point not yet laid out (Field::pick_at): this press after it)
+        st.pick_wait = Option::None
         c.focus_moved(target)
         c.editor_drag = true
         // a press with Shift: what is picked widened to it; a double click's second the word there, a triple's the
@@ -2228,6 +2230,8 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     (y - c.press_y).abs() <= touch_slop() {
       match c.editors.get(c.editor_tap) {
         Some(st) => {
+          // (where it was to be put by a point not yet laid out (Field::pick_at): this tap after it)
+          st.pick_wait = Option::None
           // (tapped again: said to the host anew, which asks for its keyboard again if none is up)
           let was_focused = c.focus == c.editor_tap
           if was_focused {

@@ -2590,6 +2590,11 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bo
 /// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
 /// words let go of the person's edits kept to undo.
 pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
+  // (a caret said: where it was to be put by a point not yet laid out (Field::pick_at) said after it; none said: the
+  // point kept, read in the new words)
+  if caret is Some(_) {
+    self.st.pick_wait = Option::None
+  }
   self.set_inner(text, caret, true)
 }
 
@@ -2629,20 +2634,26 @@ fn EditorState::ph_shown(self : EditorState) -> Int64 {
 }
 
 ///|
-/// Its caret put where (`x`, `y`) in the window is in its words, as a primary press landing there puts it (what is
-/// composed committed first, its blinking from then, its menu and its selection's handles put away; nearest the point
-/// where it is off its words): the focus left where it is, no press counted (no click in a run, no long press). Not yet
-/// laid out where it is drawn (built this frame on a press to it, say): kept and done as it is first laid out there,
-/// before its caret is drawn, so that the frame that first draws it draws its caret there. Said again before that, the
-/// last said; its caret put otherwise first (Field::pick, a press on it), or let go of: not done.
+/// Its caret put where (`x`, `y`) in the window is in its words, as a primary press landing there puts it (its menu and
+/// its selection's handles put away, its blinking from then; nearest the point where it is off its words): the focus
+/// left where it is, no press counted (no click in a run, no long press). What it is composing is put in as words now.
+/// The caret is put as it is next laid out where it is drawn, in the frame that follows, before its caret is drawn
+/// (Field::selection reads what it was till then): a field built on a press to it draws its caret there in the first
+/// frame that draws it. Said again before that, the last said. Not done where its words, its selection or what it is
+/// composing changed meanwhile (typed, set, put, picked, pressed, whoever changed them), where it was let go of, or
+/// where that frame does not lay it out (not drawn in it).
 pub fn Field::pick_at(self : Field, x : Double, y : Double) -> Unit {
   let st = self.st
-  st.pick_wait = Some((x, y))
-  // (held by a node already: laid out again as it is next drawn, its paint not taken as it was (Ctx::paint_tree_field);
-  // held by none yet: laid out as it is first drawn)
+  // (what is composed put in now, as an event's: what is told of it told here, not while the frame is drawn)
+  if st.marked != "" {
+    self.commit_composing() |> ignore
+  }
+  st.pick_wait = Some(PickWait::{ x, y, text: st.text, anchor: st.anchor, caret: st.caret, marked: st.marked, frame: g().frame_no })
+  // (held by a node: laid out again as it is next drawn, its paint not taken as it was (Ctx::paint_tree_field); held by
+  // none yet, or by an old view (Ctx::editor): a frame asked for, which lays it out)
   match st.tree_node {
     Some(id) => tree_field_redraw_id(id)
-    Option::None => ()
+    Option::None => h_frame_owed()
   }
 }
 

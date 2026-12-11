@@ -18,22 +18,28 @@ fn pick_at_caret_rgba() -> Int64 {
 
 // A field of `text` in a box `w` wide, `max_lines` lines at most, mounted while `shown` says so, in a window a mouse
 // points in.
-fn pick_at_tester(f : Field, shown : signals::Signal[Bool], w : Double, max_lines : Int, min_lines : Int) -> Tester {
-  Tester::tree(
-    fn(root : view::View) {
-      root.box(fn(b : view::View) {
-        b.width(w)
-        b.show(fn() { shown.get() }, fn(s : view::View) {
-          field(s, f, max_lines=max_lines, min_lines=min_lines, font_size=15.0, line=22.0, label="Pick") |> ignore
-        })
+// `moved`: the field drawn away from the window's top left and bigger than laid out (a box at (37, 23) scaled 1.25
+// about its top left), on a screen of 2 pixels a point. `before`: run as each frame begins.
+fn pick_at_tester(f : Field, shown : signals::Signal[Bool], w : Double, max_lines : Int, min_lines : Int, moved? : Bool, before? : () -> Unit) -> Tester {
+  let moved = moved.unwrap_or(false)
+  let tree = fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(w)
+      if moved {
+        b.over_xy(37.0, 23.0).scale(1.25, about=view::Pivot::At(0.0, 0.0)) |> ignore
+      }
+      b.show(fn() { shown.get() }, fn(s : view::View) {
+        field(s, f, max_lines=max_lines, min_lines=min_lines, font_size=15.0, line=22.0, label="Pick") |> ignore
       })
-      |> ignore
-    },
-    w=400.0,
-    h=300.0,
-    platform=0,
-    pointing=Pointing::Mouse,
-  )
+    })
+    |> ignore
+  }
+  let scale = if moved { 2.0 } else { 1.0 }
+  // (a hook as each frame begins is a host's said each frame: none where none is said, so that it comes to rest)
+  match before {
+    Some(hook) => Tester::tree(tree, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse, scale=scale, before=hook)
+    Option::None => Tester::tree(tree, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse, scale=scale)
+  }
 }
 
 // What a frame drew of the caret: its rectangles in the caret's colour, each whole (x, y, w, h).
@@ -85,10 +91,10 @@ fn pick_at_show(s : PickAtSeen) -> String {
 
 // Where the room a field of `text` laid out in this box shows its words in starts (its top left, as drawn, however its
 // words are scrolled), and how high its lines are: (x, y, line height).
-fn pick_at_origin(text : String, w : Double, max_lines : Int, min_lines : Int) -> (Double, Double, Double) {
+fn pick_at_origin(text : String, w : Double, max_lines : Int, min_lines : Int, moved? : Bool) -> (Double, Double, Double) {
   let f = Field::new(text=text)
   let shown = signals::signal(true)
-  let t = pick_at_tester(f, shown, w, max_lines, min_lines)
+  let t = pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false))
   t.frame(ms=16.0)
   let got = match f.lines() {
     Some(fl) => (fl.room.0, fl.room.1, fl.line_h())
@@ -100,14 +106,14 @@ fn pick_at_origin(text : String, w : Double, max_lines : Int, min_lines : Int) -
 
 // The reference: the field mounted and laid out first, its caret where `before` puts it, then a primary press at
 // (`x`, `y`): what the frame drawn with it shows.
-fn pick_at_pressed(text : String, w : Double, max_lines : Int, min_lines : Int, x : Double, y : Double, before? : (Field) -> Unit) -> PickAtSeen {
+fn pick_at_pressed(text : String, w : Double, max_lines : Int, min_lines : Int, x : Double, y : Double, before? : (Field) -> Unit, moved? : Bool) -> PickAtSeen {
   let f = Field::new(text=text)
   match before {
     Some(b) => b(f)
     Option::None => ()
   }
   let shown = signals::signal(true)
-  let t = pick_at_tester(f, shown, w, max_lines, min_lines)
+  let t = pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false))
   t.frame(ms=16.0)
   t.press_at(x, y)
   let seen = pick_at_seen(f, t)
@@ -117,10 +123,22 @@ fn pick_at_pressed(text : String, w : Double, max_lines : Int, min_lines : Int, 
 
 // The case under test: a press on the page (nothing there takes it), the field mounted on it and focused, its caret
 // first where `before` puts it, `pick_at` (`x`, `y`): what the first frame that draws it shows.
-fn pick_at_mounted_on_press(text : String, w : Double, max_lines : Int, min_lines : Int, x : Double, y : Double, before? : (Field) -> Unit) -> PickAtSeen {
+fn pick_at_mounted_on_press(text : String, w : Double, max_lines : Int, min_lines : Int, x : Double, y : Double, before? : (Field) -> Unit, moved? : Bool, clock_lead? : Double) -> PickAtSeen {
   let f = Field::new(text=text)
   let shown = signals::signal(false)
-  let t = pick_at_tester(f, shown, w, max_lines, min_lines)
+  // (the host's clock ahead of the frame's by `clock_lead` as the frame that first draws it is drawn: a real host's, its
+  // frame taking that long to come to the field)
+  let lead = signals::ref_new(0.0)
+  let t = match clock_lead {
+    Some(_) =>
+      pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false), before=fn() {
+        match fake.v {
+          Some(fk) => fk.time = fk.time + lead.v
+          Option::None => ()
+        }
+      })
+    Option::None => pick_at_tester(f, shown, w, max_lines, min_lines, moved=moved.unwrap_or(false))
+  }
   t.frame(ms=16.0)
   finger(0, x, y)
   match before {
@@ -130,20 +148,26 @@ fn pick_at_mounted_on_press(text : String, w : Double, max_lines : Int, min_line
   shown.set(true)
   f.focus()
   f.pick_at(x, y)
+  lead.v = clock_lead.unwrap_or(0.0)
   t.draw()
+  lead.v = 0.0
   let seen = pick_at_seen(f, t)
   t.dispose()
   seen
 }
 
-fn pick_at_equal_case(name : String, text : String, w : Double, max_lines : Int, min_lines : Int, x : Double, y : Double, before? : (Field) -> Unit) -> PickAtSeen {
+fn pick_at_equal_case(name : String, text : String, w : Double, max_lines : Int, min_lines : Int, x : Double, y : Double, before? : (Field) -> Unit, moved? : Bool, clock_lead? : Double) -> PickAtSeen {
+  let moved = moved.unwrap_or(false)
+  let clock_lead = clock_lead.unwrap_or(0.0)
   let want = match before {
-    Some(b) => pick_at_pressed(text, w, max_lines, min_lines, x, y, before=b)
-    Option::None => pick_at_pressed(text, w, max_lines, min_lines, x, y)
+    Some(b) => pick_at_pressed(text, w, max_lines, min_lines, x, y, before=b, moved=moved)
+    Option::None => pick_at_pressed(text, w, max_lines, min_lines, x, y, moved=moved)
   }
-  let got = match before {
-    Some(b) => pick_at_mounted_on_press(text, w, max_lines, min_lines, x, y, before=b)
-    Option::None => pick_at_mounted_on_press(text, w, max_lines, min_lines, x, y)
+  let got = match (before, clock_lead > 0.0) {
+    (Some(b), true) => pick_at_mounted_on_press(text, w, max_lines, min_lines, x, y, before=b, moved=moved, clock_lead=clock_lead)
+    (Some(b), false) => pick_at_mounted_on_press(text, w, max_lines, min_lines, x, y, before=b, moved=moved)
+    (Option::None, true) => pick_at_mounted_on_press(text, w, max_lines, min_lines, x, y, moved=moved, clock_lead=clock_lead)
+    (Option::None, false) => pick_at_mounted_on_press(text, w, max_lines, min_lines, x, y, moved=moved)
   }
   pick_at_assert(want.carets.length() == 1, name + ": the reference press draws one caret: " + pick_at_show(want))
   pick_at_assert(
@@ -345,5 +369,256 @@ test "pick_at 09: no press counted: a press after it is a first click, not a dou
   // (a click at the same point straight after: one click, a caret there, no word picked)
   t.tap_once(ox + 60.0, oy + lh * 0.5)
   pick_at_assert(f.selection() == (a, b), "one click's caret, no word picked: (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+}
+
+// A field mounted on a press to the page and focused, `pick_at` (`x`, `y`) said, then `then` (an app's own step in the
+// same turn), and the frame that first draws it: what it shows.
+fn pick_at_then(text : String, x : Double, y : Double, then : (Field) -> Unit) -> PickAtSeen {
+  let f = Field::new(text=text)
+  let shown = signals::signal(false)
+  let t = pick_at_tester(f, shown, 300.0, 1, 1)
+  t.frame(ms=16.0)
+  finger(0, x, y)
+  shown.set(true)
+  f.focus()
+  f.pick_at(x, y)
+  then(f)
+  t.draw()
+  let seen = pick_at_seen(f, t)
+  // (and a frame on: nothing of the point done late)
+  t.frame(ms=16.0)
+  pick_at_assert(f.selection() == seen.sel, "a frame on, the same: (\{f.selection().0}, \{f.selection().1}) " + pick_at_show(seen))
+  pick_at_assert(f.st.pick_wait is None, "nothing kept: " + pick_at_show(seen))
+  t.dispose()
+  seen
+}
+
+test "pick_at 10: Field::put after it, before it is laid out: put's caret stands, the point is not done" {
+  let text = "one two three four five six"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  let seen = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) { f.put("other words put here", 2) })
+  pick_at_assert(seen.sel == (2, 2), "put's caret: " + pick_at_show(seen))
+  let kept = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) {
+    f.put_kept(FieldKept::{ text: "kept words", anchor: 1, caret: 4, upstream: -1, undos: [], redos: [] })
+  })
+  pick_at_assert(kept.sel == (1, 4), "put_kept's selection: " + pick_at_show(kept))
+}
+
+test "pick_at 11: Field::set with a caret after it: that caret stands, the point is not done" {
+  let text = "one two three four five six"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  let seen = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) { f.set("other words set here", caret=3) })
+  pick_at_assert(seen.sel == (3, 3), "set's caret: " + pick_at_show(seen))
+  // (its own words and the caret it has said again: nothing changes, the caret said stands all the same)
+  let same = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) { f.set(text, caret=27) })
+  pick_at_assert(same.sel == (27, 27), "the same caret said: " + pick_at_show(same))
+}
+
+test "pick_at 12: Field::set without a caret after it (its words changed): set's caret, the point not done" {
+  let text = "one two three four five six"
+  let words = "seven eight nine ten eleven"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  let seen = pick_at_then(text, ox + 60.0, oy + lh * 0.5, fn(f) { f.set(words) })
+  pick_at_assert(seen.sel == (27, 27), "set's caret, at the end of its new words: " + pick_at_show(seen))
+}
+
+test "pick_at 13: Field::follow after it (its words changed by what it follows): the point not done" {
+  let words = "seven eight nine ten eleven"
+  let (ox, oy, lh) = pick_at_origin(words, 300.0, 1, 1)
+  let seen = pick_at_then("", ox + 60.0, oy + lh * 0.5, fn(f) { f.follow(words) })
+  pick_at_assert(seen.sel == (27, 27), "the words followed, the caret at their end: " + pick_at_show(seen))
+}
+
+// Frames drawn until the app is at rest (a host draws none then), at most `most`: whether it came to rest.
+fn pick_at_rest(t : Tester, most : Int) -> Bool {
+  for _ in 0..<most {
+    if !t.frame_as_host() {
+      return true
+    }
+  }
+  false
+}
+
+test "pick_at 14: a tree field laid out and at rest: a frame asked for, the point done in it" {
+  let text = "one two three four five six"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  let want = pick_at_pressed(text, 300.0, 1, 1, ox + 60.0, oy + lh * 0.5)
+  let f = Field::new(text=text)
+  let shown = signals::signal(true)
+  let t = pick_at_tester(f, shown, 300.0, 1, 1)
+  t.frame(ms=16.0)
+  pick_at_assert(pick_at_rest(t, 120), "at rest: \{t.idle_said().unwrap_or("")}")
+  f.pick_at(ox + 60.0, oy + lh * 0.5)
+  pick_at_assert(f.selection() == (27, 27), "till it is laid out, what it was: (\{f.selection().0}, \{f.selection().1})")
+  pick_at_assert(t.frame_as_host(), "a frame asked for")
+  pick_at_assert(f.selection() == want.sel, "done in that frame: (\{f.selection().0}, \{f.selection().1}) " + pick_at_show(want))
+  t.dispose()
+}
+
+test "pick_at 15: an old view's field (Ctx::editor) laid out and at rest: a frame asked for, the point done in it" {
+  let text = "one two three four five six"
+  let old_view = fn(f : Field) {
+    Tester::new(fn(c : Ctx) { c.editor("pick", field=f, max_lines=1, font_size=15.0, line=22.0) |> ignore }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  }
+  // (where its words are, and what a press at the point puts)
+  let f0 = Field::new(text=text)
+  let t0 = old_view(f0)
+  t0.frame(ms=16.0)
+  let (ox, oy, lh) = match f0.lines() {
+    Some(fl) => (fl.room.0, fl.room.1, fl.line_h())
+    Option::None => (0.0, 0.0, 0.0)
+  }
+  pick_at_assert(lh > 0.0, "laid out")
+  t0.press_at(ox + 60.0, oy + lh * 0.5)
+  let want = f0.selection()
+  t0.dispose()
+  pick_at_assert(want.1 > 0 && want.1 < 27, "a press inside its words: (\{want.0}, \{want.1})")
+  let f = Field::new(text=text)
+  let t = old_view(f)
+  t.frame(ms=16.0)
+  pick_at_assert(pick_at_rest(t, 120), "at rest")
+  f.pick_at(ox + 60.0, oy + lh * 0.5)
+  pick_at_assert(t.frame_as_host(), "a frame asked for")
+  pick_at_assert(f.selection() == want, "done in that frame: (\{f.selection().0}, \{f.selection().1}), a press's (\{want.0}, \{want.1})")
+  t.dispose()
+}
+
+test "pick_at 16: the host's clock ahead of the frame's as it draws: its caret drawn in the first frame, as a press's" {
+  // (a real host's: the frame's moment its start, the clock on by the time the field is laid out; the caret's blinking
+  // from the frame's moment, as a press's from its own, shown in it)
+  let (ox, oy, lh) = pick_at_origin(pick_at_lines(), 200.0, 8, 1)
+  pick_at_equal_case("the clock 5 ms ahead", pick_at_lines(), 200.0, 8, 1, ox + 37.0, oy + lh * 1.5, clock_lead=5.0) |> ignore
+}
+
+test "pick_at 17: composing as it is said: put in as words then, told then, the caret put in the first frame as a press's" {
+  let text = "one two three"
+  let all = "one two threeni"
+  let (ox, oy, lh) = pick_at_origin(all, 300.0, 1, 1)
+  let want = pick_at_pressed(all, 300.0, 1, 1, ox + 40.0, oy + lh * 0.5)
+  let f = Field::new(text=text)
+  let shown = signals::signal(true)
+  let changes : Array[String] = []
+  let drawing = signals::ref_new(false)
+  let told_drawing = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(300.0)
+        b.show(fn() { shown.get() }, fn(s : view::View) {
+          field(s, f, max_lines=1, min_lines=1, font_size=15.0, line=22.0, label="Pick") |> ignore
+        })
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.frame(ms=16.0)
+  f.focus()
+  t.frame(ms=16.0)
+  // (the person's edits told as they are made: Ctx::editor's on_change, what a field's `edited` is)
+  f.st.on_change = Some(fn(w) {
+    changes.push(w)
+    if drawing.v {
+      told_drawing.v = told_drawing.v + 1
+    }
+  })
+  t.compose("ni")
+  pick_at_assert(f.composing(), "composing")
+  let told = changes.length()
+  f.pick_at(ox + 40.0, oy + lh * 0.5)
+  pick_at_assert(!f.composing() && f.text() == all, "put in as words as it is said: '\{f.text()}'")
+  pick_at_assert(changes.length() > told && changes[changes.length() - 1] == all, "told as it is said: \{changes.length()} told")
+  pick_at_assert(f.selection() == (15, 15), "the caret where the words put in leave it till it is laid out")
+  drawing.v = true
+  t.draw()
+  drawing.v = false
+  pick_at_assert(told_drawing.v == 0, "nothing told as the frame is drawn: \{told_drawing.v}")
+  let got = pick_at_seen(f, t)
+  t.dispose()
+  pick_at_assert(got.sel == want.sel && got.carets.length() == 1, "the caret as a press's\n  got  " + pick_at_show(got) + "\n  want " + pick_at_show(want))
+}
+
+test "pick_at 18: drawn away from the window's top left, bigger than laid out, on 2 pixels a point: as a press there" {
+  let (ox, oy, lh) = pick_at_origin(pick_at_lines(), 200.0, 8, 1, moved=true)
+  pick_at_assert(ox >= 37.0 && oy >= 23.0 && lh > 22.0, "drawn moved and bigger: (\{ox}, \{oy}) lines \{lh}")
+  let seen = pick_at_equal_case("moved and scaled", pick_at_lines(), 200.0, 8, 1, ox + 37.0 * 1.25, oy + lh * 1.5, moved=true)
+  pick_at_assert(seen.sel.1 > 0 && seen.sel.1 < 40, "on the second line: " + pick_at_show(seen))
+}
+
+test "pick_at 19: not drawn in the frame after it (mounted later, out of sight meanwhile): not done when it is" {
+  let text = "one two three four five six"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  let f = Field::new(text=text)
+  let shown = signals::signal(false)
+  let t = pick_at_tester(f, shown, 300.0, 1, 1)
+  t.frame(ms=16.0)
+  f.pick_at(ox + 10.0, oy + lh * 0.5)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  shown.set(true)
+  t.frame(ms=16.0)
+  pick_at_assert(f.selection() == (27, 27), "its own caret, the point gone stale: (\{f.selection().0}, \{f.selection().1})")
+  pick_at_assert(f.st.pick_wait is None, "nothing kept")
+  t.dispose()
+}
+
+test "pick_at 20: its words or what it composes changed after it (typed, put in, composed): the point not done" {
+  let text = "one two three four five six"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  // (typed by the person, the field focused: a key's words)
+  let typed = pick_at_then(text, ox + 10.0, oy + lh * 0.5, fn(f) { f.insert("x") })
+  pick_at_assert(typed.sel == (28, 28), "after the words put in: " + pick_at_show(typed))
+  // (the input method composing after it)
+  let f = Field::new(text=text)
+  let shown = signals::signal(true)
+  let t = pick_at_tester(f, shown, 300.0, 1, 1)
+  t.frame(ms=16.0)
+  f.focus()
+  t.frame(ms=16.0)
+  f.pick_at(ox + 10.0, oy + lh * 0.5)
+  t.compose("ka")
+  pick_at_assert(f.composing() && f.selection() == (27, 27), "composing at its end")
+  t.frame(ms=16.0)
+  pick_at_assert(f.composing() && f.selection() == (27, 27), "still composing there, the point not done: (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+}
+
+test "pick_at 21: an old view's field pressed after it where its caret already is: the press stands, the point not done" {
+  let text = "one two three four five six"
+  let f = Field::new(text=text)
+  let t = Tester::new(fn(c : Ctx) { c.editor("pick", field=f, max_lines=1, font_size=15.0, line=22.0) |> ignore }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.frame(ms=16.0)
+  let (ox, oy, lh, rw) = match f.lines() {
+    Some(fl) => (fl.room.0, fl.room.1, fl.line_h(), fl.room.2)
+    Option::None => (0.0, 0.0, 0.0, 0.0)
+  }
+  pick_at_assert(lh > 0.0, "laid out")
+  pick_at_assert(f.selection() == (27, 27), "at its end")
+  f.pick_at(ox + 10.0, oy + lh * 0.5)
+  // (past its words' end: the caret where it is, nothing of its words changed)
+  t.press_at(ox + rw - 2.0, oy + lh * 0.5)
+  t.frame(ms=16.0)
+  pick_at_assert(f.selection() == (27, 27), "the press's caret: (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+}
+
+test "pick_at 22: a field of the window's tree pressed after it where its caret already is: the press stands, the point not done" {
+  let text = "one two three four five six"
+  let (ox, oy, lh) = pick_at_origin(text, 300.0, 1, 1)
+  let f = Field::new(text=text)
+  let shown = signals::signal(true)
+  let t = pick_at_tester(f, shown, 300.0, 1, 1)
+  t.frame(ms=16.0)
+  pick_at_assert(f.selection() == (27, 27), "at its end")
+  f.pick_at(ox + 10.0, oy + lh * 0.5)
+  // (past its words' end: the caret where it is, nothing of its words changed)
+  t.press_at(ox + 290.0, oy + lh * 0.5)
+  finger(2, ox + 290.0, oy + lh * 0.5)
+  t.frame(ms=16.0)
+  pick_at_assert(f.selection() == (27, 27), "the press's caret: (\{f.selection().0}, \{f.selection().1})")
   t.dispose()
 }
