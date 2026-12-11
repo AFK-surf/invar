@@ -1455,11 +1455,18 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[Word
   }
   st.placed_in(fb)
   // (its caret to be put at a point as it is laid out where it is drawn (Field::pick_at): put there as a press there
-  // puts it, then laid out again to show it, as the next frame would lay it out after the press)
-  if st.pick_wait is Some((x, y)) {
+  // puts it, its blinking from this frame's moment, then laid out again to show it, as the next frame would lay it out
+  // after the press; not where what it held changed since, nor later than the frame after it was said)
+  if st.pick_wait is Some(w) {
     st.pick_wait = Option::None
-    place_caret_at(st, x, y, h_now())
-    return self.lay_out_field(st, fb)
+    if self.frame_no <= w.frame + 1 &&
+    st.text == w.text &&
+    st.anchor == w.anchor &&
+    st.caret == w.caret &&
+    st.marked == w.marked {
+      place_caret_at(st, w.x, w.y, self.clock)
+      return self.lay_out_field(st, fb)
+    }
   }
   sets
 }
