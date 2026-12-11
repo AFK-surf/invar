@@ -3052,6 +3052,16 @@ fn EditorState::can(self : EditorState) -> Int {
 }
 
 ///|
+/// What an edit menu of the app's or the menu bar's can do to the field's words now: what `can` says, and its last edit
+/// undone or the last undone done again where there is one, none while the input method composes (text_menu_undo,
+/// text_menu_redo). The floating text menu over a field offers `can`'s alone.
+fn EditorState::can_edit(self : EditorState) -> Int {
+  self.can() |
+  (if self.undos.length() > 0 && self.marked == "" { hostapi::text_menu_undo } else { 0 }) |
+  (if self.redos.length() > 0 && self.marked == "" { hostapi::text_menu_redo } else { 0 })
+}
+
+///|
 /// A field right clicked since the last frame (a desktop's secondary button): its id and where, the focus given it (the
 /// edit menu the app puts up there acts on it: field_can, field_edit). None when none was.
 pub fn Ctx::field_right_clicked(self : Ctx) -> Option[(Int, Double, Double)] {
@@ -3069,18 +3079,20 @@ pub fn Ctx::field_right_clicked(self : Ctx) -> Option[(Int, Double, Double)] {
 }
 
 ///|
-/// What can be done to field `id`'s words now (hostapi text_menu_*: cut, copy, paste, select all); 0 for no field.
+/// What can be done to field `id`'s words now (hostapi text_menu_*: cut, copy, paste, select all, undo, redo); 0 for
+/// no field.
 pub fn Ctx::field_can(self : Ctx, id : Int) -> Int {
   match self.editors.get(id) {
-    Some(st) => st.can()
+    Some(st) => st.can_edit()
     Option::None => 0
   }
 }
 
 ///|
-/// Field `id`'s words cut, copied or all picked (text_menu_cut, _copy, _select_all: as ⌘X, ⌘C, ⌘A do them), or
-/// `paste` put in for what is picked (text_menu_paste: as ⌘V puts the clipboard's in); the focus its again (an edit
-/// menu's choice, the menu having had it).
+/// Field `id`'s words cut, copied or all picked (text_menu_cut, _copy, _select_all: as ⌘X, ⌘C, ⌘A do them), its last
+/// edit undone or the last undone done again (text_menu_undo, _redo: as ⌘Z, ⇧⌘Z do them; nothing where there is none
+/// or while the input method composes), or `paste` put in for what is picked (text_menu_paste: as ⌘V puts the
+/// clipboard's in); the focus its again (an edit menu's choice, the menu having had it).
 pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Unit {
   let paste = match paste { Some(v) => v, None => "" }
 
@@ -3103,6 +3115,12 @@ pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Uni
         st.ime_let_go_owed()
         st.key(key_select_all, 0, self.clock)
         edited = true
+      } else if what == hostapi::text_menu_undo || what == hostapi::text_menu_redo {
+        // (as the keys step it: on_key's; none to step, or composing, nothing)
+        if (st.can_edit() & what) != 0 {
+          st.step(if what == hostapi::text_menu_undo { .Undo } else { .Redo }, self.clock)
+          edited = true
+        }
       }
       if edited {
         st.bump_app_edit()
@@ -3136,11 +3154,7 @@ pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Uni
 fn Ctx::sync_edit_can(self : Ctx) -> Unit {
   let pointer = if selected_words() != "" { hostapi::text_menu_copy } else { 0 }
   let can = match self.editors.get(self.focus) {
-    Some(st) =>
-    st.can() |
-    pointer |
-    (if st.undos.length() > 0 && st.marked == "" { hostapi::text_menu_undo } else { 0 }) |
-    (if st.redos.length() > 0 && st.marked == "" { hostapi::text_menu_redo } else { 0 })
+    Some(st) => st.can_edit() | pointer
     Option::None =>
     match doc_surface_hook_can_for_said(self.focus) {
       Some(ds_can) => ds_can | pointer

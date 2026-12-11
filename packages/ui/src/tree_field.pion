@@ -905,7 +905,7 @@ fn tree_field_right_clicked(id : view::NodeId, x : Double, y : Double) -> Unit {
     tree_field_focus(id)
   }
   desk.mutable_menus.push(([said], x, y))
-  notify_field_menu(said, x, y, tf.st.can())
+  notify_field_menu(said, x, y, tf.st.can_edit())
 }
 
 ///|
@@ -925,15 +925,15 @@ pub fn Field::open_menu(self : Field, x : Double, y : Double) -> Unit {
         c.focus_field(self)
       }
       desk.mutable_menus.push(([id], x, y))
-      notify_field_menu(id, x, y, self.st.can())
+      notify_field_menu(id, x, y, self.st.can_edit())
     }
   }
 }
 
 ///|
-/// Performs an editing-menu action (`what`: hostapi text_menu_*) on field `id` at once (without waiting for an old
-/// frame's build): Paste reads the clipboard as ⌘V does (files, picture, or text); Cut, Copy and Select All act on the
-/// editor directly and repaint it.
+/// Performs an editing-menu action (`what`: hostapi text_menu_*) on field `id` at once (not waiting for a build): Paste
+/// reads the clipboard as ⌘V does (files, picture, or text); Cut, Copy, Select All, Undo and Redo act on the editor and
+/// repaint it (Ctx::field_edit: Undo, Redo as ⌘Z, ⇧⌘Z do; nothing with none to step, or while composing).
 pub fn field_edit_now(id : Int, what : Int) -> Unit {
   if doc_surface_hook_edit_now(id, what) {
     return

@@ -1,0 +1,200 @@
+import "hostapi"
+import "view"
+
+// An edit menu of the app's own undoing and doing again a field's edits (Ctx::field_edit, field_edit_now:
+// text_menu_undo, text_menu_redo), and what it is told it can do (EditorState::can_edit: Ctx::field_can,
+// on_field_menu's can, the menu bar's edit_can).
+
+///|
+fn fmu_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_menu_undo_test: " + msg)
+  }
+}
+
+///|
+/// The field as it stands: its words, what is picked, what is kept to undo and to do again, and what it is composing.
+fn fmu_state(fld : Field) -> String {
+  let st = fld.st
+  let mut undos = ""
+  for e in st.undos {
+    undos = undos + "(\{e.0}|\{e.1}|\{e.2})"
+  }
+  let mut redos = ""
+  for e in st.redos {
+    redos = redos + "(\{e.0}|\{e.1}|\{e.2})"
+  }
+  "text=\{st.text} anchor=\{st.anchor} caret=\{st.caret} marked=\{st.marked} undos=[\{undos}] redos=[\{redos}]"
+}
+
+///|
+let fmu_steps : Int = hostapi::text_menu_undo | hostapi::text_menu_redo
+
+///|
+/// A field with three edits kept (two bursts of typing and a cut), then undone twice and done again once, by the keys
+/// (`by_menu` false: ⌘Z, ⇧⌘Z) or by the app's menu (field_edit_now): the field, and the menu bar's items, after each.
+fn fmu_run(by_menu : Bool) -> Array[String] {
+  let fld = Field::new()
+  let t = Tester::tree(fn(root : view::View) { field(root, fld, max_lines=3, label="Draft") |> ignore })
+  fld.focus()
+  t.frame(ms=16.0)
+  t.type_text("hello")
+  t.frame(ms=1200.0)
+  t.type_text(" world")
+  t.frame(ms=1200.0)
+  fld.pick(0, 5)
+  t.key(key_of_char('x'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  let id = g().focus
+  let out = [fmu_state(fld) + " can=\{t.edit_can()}"]
+  let steps = [hostapi::text_menu_undo, hostapi::text_menu_undo, hostapi::text_menu_redo]
+  for what in steps {
+    if by_menu {
+      field_edit_now(id, what)
+    } else if what == hostapi::text_menu_undo {
+      t.key(key_of_char('z'), mods=mod_cmd)
+    } else {
+      t.key(key_of_char('z'), mods=mod_cmd | mod_shift_key)
+    }
+    t.frame(ms=16.0)
+    out.push(fmu_state(fld) + " can=\{t.edit_can()} focus=\{g().focus == id}")
+  }
+  t.dispose()
+  out
+}
+
+test "field_menu_undo: the menu's undo and redo leave the field as ⌘Z and ⇧⌘Z do" {
+  let keys = fmu_run(false)
+  let menu = fmu_run(true)
+  // (the keys did step: each state differs from the one before it)
+  for i in 1..<keys.length() {
+    fmu_assert(keys[i] != keys[i - 1], "key step \{i} changed nothing: \{keys[i]}")
+  }
+  fmu_assert(keys.length() == menu.length(), "as many states")
+  for i in 0..<keys.length() {
+    fmu_assert(keys[i] == menu[i], "state \{i} differs\n keys: \{keys[i]}\n menu: \{menu[i]}")
+  }
+}
+
+test "field_menu_undo: while composing neither is offered and neither changes anything" {
+  let fld = Field::new(text="say ")
+  let t = Tester::tree(fn(root : view::View) { field(root, fld, max_lines=3, label="IME") |> ignore })
+  fld.focus()
+  t.frame(ms=16.0)
+  fld.pick(4, 4)
+  t.type_text("hi")
+  t.frame(ms=1200.0)
+  t.type_text(" there")
+  fmu_assert(fld.text() == "say hi there", "typed")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  let id = g().focus
+  let c = g()
+  fmu_assert((c.field_can(id) & fmu_steps) == fmu_steps, "both offered with edits either way, got \{c.field_can(id)}")
+  t.compose("ni")
+  t.frame(ms=16.0)
+  fmu_assert(fld.composing(), "composing")
+  fmu_assert((c.field_can(id) & fmu_steps) == 0, "neither offered while composing, got \{c.field_can(id)}")
+  fmu_assert((t.edit_can() & fmu_steps) == 0, "nor on the menu bar, got \{t.edit_can()}")
+  let before = fmu_state(fld)
+  let owed = t.ime_owed(id)
+  let rev = fld.st.app_edit_rev
+  field_edit_now(id, hostapi::text_menu_undo)
+  t.frame(ms=16.0)
+  fmu_assert(fmu_state(fld) == before, "undo while composing changed the field:\n was: \{before}\n now: \{fmu_state(fld)}")
+  fmu_assert(t.ime_owed(id) == owed, "undo while composing told the input method to let go")
+  field_edit_now(id, hostapi::text_menu_redo)
+  t.frame(ms=16.0)
+  fmu_assert(fmu_state(fld) == before, "redo while composing changed the field:\n was: \{before}\n now: \{fmu_state(fld)}")
+  fmu_assert(fld.composing() && fld.st.marked == "ni", "still composing what it was")
+  fmu_assert(fld.st.app_edit_rev == rev, "no edit told the input method")
+  t.dispose()
+}
+
+test "field_menu_undo: undone to the first, undo is gone and redo offered; done again to the last, the other way" {
+  let fld = Field::new()
+  let t = Tester::tree(fn(root : view::View) { field(root, fld, max_lines=3, label="Draft") |> ignore })
+  fld.focus()
+  t.frame(ms=16.0)
+  let id = g().focus
+  let c = g()
+  fmu_assert((c.field_can(id) & fmu_steps) == 0, "a field with no edits offers neither, got \{c.field_can(id)}")
+  t.type_text("one")
+  t.frame(ms=1200.0)
+  t.type_text(" two")
+  t.frame(ms=16.0)
+  fmu_assert((c.field_can(id) & fmu_steps) == hostapi::text_menu_undo, "undo alone after edits, got \{c.field_can(id)}")
+  fmu_assert((t.edit_can() & fmu_steps) == hostapi::text_menu_undo, "menu bar: undo alone, got \{t.edit_can()}")
+  field_edit_now(id, hostapi::text_menu_undo)
+  t.frame(ms=16.0)
+  fmu_assert(fld.text() == "one", "first undo, got \{fld.text()}")
+  fmu_assert((c.field_can(id) & fmu_steps) == fmu_steps, "both midway, got \{c.field_can(id)}")
+  field_edit_now(id, hostapi::text_menu_undo)
+  t.frame(ms=16.0)
+  fmu_assert(fld.text() == "", "undone to the first, got \{fld.text()}")
+  fmu_assert((c.field_can(id) & fmu_steps) == hostapi::text_menu_redo, "undo gone, redo offered, got \{c.field_can(id)}")
+  fmu_assert((t.edit_can() & fmu_steps) == hostapi::text_menu_redo, "menu bar: redo alone, got \{t.edit_can()}")
+  // nothing left to undo: nothing changes
+  let bottom = fmu_state(fld)
+  let rev = fld.st.app_edit_rev
+  field_edit_now(id, hostapi::text_menu_undo)
+  t.frame(ms=16.0)
+  fmu_assert(fld.st.app_edit_rev == rev, "undo with none left told the input method of an edit")
+  fmu_assert(fmu_state(fld) == bottom, "undo with none left changed the field:\n was: \{bottom}\n now: \{fmu_state(fld)}")
+  field_edit_now(id, hostapi::text_menu_redo)
+  field_edit_now(id, hostapi::text_menu_redo)
+  t.frame(ms=16.0)
+  fmu_assert(fld.text() == "one two", "done again to the last, got \{fld.text()}")
+  fmu_assert((c.field_can(id) & fmu_steps) == hostapi::text_menu_undo, "redo gone, undo offered, got \{c.field_can(id)}")
+  let top = fmu_state(fld)
+  let rev2 = fld.st.app_edit_rev
+  field_edit_now(id, hostapi::text_menu_redo)
+  t.frame(ms=16.0)
+  fmu_assert(fld.st.app_edit_rev == rev2, "redo with none left told the input method of an edit")
+  fmu_assert(fmu_state(fld) == top, "redo with none left changed the field:\n was: \{top}\n now: \{fmu_state(fld)}")
+  t.dispose()
+}
+
+test "field_menu_undo: on_field_menu's can is field_can's; the floating text menu offers neither" {
+  let fld = Field::new()
+  let told : Array[(Int, Int)] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(.Is(Some(400.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      on_field_menu(root, fn(id, _x, _y, can) { told.push((id, can)) })
+      field(root, fld, max_lines=3, label="Draft").width(.Is(Some(300.0))) |> ignore
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t.frame()
+  fld.focus()
+  t.frame(ms=16.0)
+  t.type_text("one")
+  t.frame(ms=1200.0)
+  t.type_text(" two")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  let id = g().focus
+  let c = g()
+  let want = c.field_can(id)
+  fmu_assert((want & fmu_steps) == fmu_steps, "field_can offers both, got \{want}")
+  // a right click on it (tree_field_right_clicked)
+  t.right_click(40.0, 30.0)
+  fmu_assert(told.length() >= 1, "a right click told the listener")
+  let last = told[told.length() - 1]
+  fmu_assert(last.0 == id && last.1 == want, "right click told (\{last.0}, \{last.1}), field_can (\{id}, \{want})")
+  // the app opening it itself (Field::open_menu)
+  let n = told.length()
+  fld.open_menu(40.0, 30.0)
+  fmu_assert(told.length() == n + 1, "open_menu told the listener")
+  fmu_assert(told[n].0 == id && told[n].1 == want, "open_menu told (\{told[n].0}, \{told[n].1}), field_can (\{id}, \{want})")
+  // the touch floating menu (field_menu_now, what h_text_menu is told) keeps its four
+  fld.st.menu = true
+  t.frame(ms=16.0)
+  match field_menu_now() {
+    Some(m) => fmu_assert((m.can & fmu_steps) == 0, "floating menu offers undo or redo: \{m.can}")
+    None => fmu_assert(false, "floating menu up")
+  }
+  t.dispose()
+}
