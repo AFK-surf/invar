@@ -1,0 +1,161 @@
+// A hover trigger said `within` (the pointer on the node or on what it holds) leaves the node what it takes of the hand:
+// TooltipGroup::trigger, HoverIntent::trigger and tip_node on a button, and on a box that takes no press.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn tw_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("tip within: " + msg)
+  }
+}
+
+/// A 80x24 button "Go" at the root's top left, a tooltip group's trigger (`within` as given); `pressed` counts its
+/// presses, `shown` is the group's open key.
+fn tw_group_tree(within : Bool, pressed : signals::Ref[Int], shown : signals::Signal[Option[Int]]) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let b = headless::button(root, fn() { "Go" }, fn(_) { pressed.v = pressed.v + 1 }, fn(v, _) { v.width(80.0).height(24.0) })
+    g.trigger(b, 1, within=within)
+  })
+}
+
+test "tooltip trigger within on a button: a click presses it, the pointer on it opens its tip" {
+  for within in [false, true] {
+    let pressed = signals::ref_new(0)
+    let shown : signals::Signal[Option[Int]] = signals::signal(None)
+    let t = tw_group_tree(within, pressed, shown)
+    t.move_to(40.0, 12.0)
+    t.run_for(150.0)
+    tw_assert(shown.get() == Some(1), "within=\{within}: the pointer resting on the button opens its tip")
+    t.click(view::Role::Button, label="Go")
+    tw_assert(pressed.v == 1, "within=\{within}: a click presses the button, pressed \{pressed.v}")
+    tw_assert(shown.get() is None, "within=\{within}: the press closes the tip")
+    t.tap(40.0, 12.0)
+    tw_assert(pressed.v == 2, "within=\{within}: a tap at the button presses it, pressed \{pressed.v}")
+    t.dispose()
+  }
+}
+
+test "hover intent trigger within on a button: a click presses it, the pointer on it opens its item" {
+  for within in [false, true] {
+    let pressed = signals::ref_new(0)
+    let shown : signals::Signal[Option[Int]] = signals::signal(None)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      let h = headless::HoverIntent::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+      let b = headless::button(root, fn() { "Go" }, fn(_) { pressed.v = pressed.v + 1 }, fn(v, _) { v.width(80.0).height(24.0) })
+      h.trigger(b, 1, within=within)
+      h.watch(root)
+    })
+    t.move_to(40.0, 12.0)
+    t.run_for(150.0)
+    tw_assert(shown.get() == Some(1), "within=\{within}: the pointer resting on the button opens its item")
+    t.click(view::Role::Button, label="Go")
+    tw_assert(pressed.v == 1, "within=\{within}: a click presses the button, pressed \{pressed.v}")
+    t.dispose()
+  }
+}
+
+test "tip_node within on a button: a click presses it, the mouse resting on it shows its tip" {
+  for within in [false, true] {
+    let pressed = signals::ref_new(0)
+    let tips = TipLayer::new()
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      let b = headless::button(root, fn() { "Go" }, fn(_) { pressed.v = pressed.v + 1 }, fn(v, _) { v.width(80.0).height(24.0) })
+      let _ = tip_node(tips, b, fn() { "Go tip" }, within=within)
+      let _ = tips.mount(root)
+    })
+    t.move_to(40.0, 12.0)
+    t.frame(ms=450.0)
+    t.frame(ms=200.0)
+    tw_assert(t.drawn_by_name("Go tip", role=view::Role::Tooltip) is Some(_), "within=\{within}: the tip shows after the rest")
+    t.click(view::Role::Button, label="Go")
+    tw_assert(pressed.v == 1, "within=\{within}: a click presses the button, pressed \{pressed.v}")
+    t.dispose()
+  }
+}
+
+test "tooltip trigger within on a box that takes no press: the pointer on it or on a button it holds opens its tip, the button pressed as ever" {
+  let pressed = signals::ref_new(0)
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let row = root.box(fn(row : view::View) {
+      row.width(200.0).height(40.0).row(true)
+      let _ = headless::button(row, fn() { "In" }, fn(_) { pressed.v = pressed.v + 1 }, fn(v, _) { v.width(60.0).height(24.0) })
+    })
+    g.trigger(row, 7, within=true)
+  })
+  // (on the row beside its button: x 150 of 0..200, the button at 0..60)
+  t.move_to(150.0, 20.0)
+  t.run_for(150.0)
+  tw_assert(shown.get() == Some(7), "the pointer on the row beside its button opens the tip")
+  t.move_to(300.0, 300.0)
+  t.run_for(50.0)
+  tw_assert(shown.get() is None, "the pointer off the row closes it")
+  t.move_to(30.0, 12.0)
+  t.run_for(150.0)
+  tw_assert(shown.get() == Some(7), "the pointer on the button the row holds opens the tip")
+  t.click(view::Role::Button, label="In")
+  tw_assert(pressed.v == 1, "the button in the row is pressed as ever, pressed \{pressed.v}")
+  t.dispose()
+}
+
+// What a `within` trigger said nothing new of: as it was before the rule that one said to point with its own on_press
+// takes its presses (view's Node::points_only).
+
+test "tooltip trigger within on an opaque box over a button that takes no press: the button under it is pressed" {
+  let pressed = signals::ref_new(0)
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let _ = headless::button(root, fn() { "Under" }, fn(_) { pressed.v = pressed.v + 1 }, fn(v, _) { v.width(80.0).height(24.0) })
+    let lid = root.box(fn(lid : view::View) {
+      lid.over(true).width(80.0).height(24.0).ground(0xFFFFFFFFL)
+    })
+    g.trigger(lid, 3, within=true)
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(150.0)
+  tw_assert(shown.get() == Some(3), "the pointer on the box opens its tip")
+  t.tap(40.0, 12.0)
+  tw_assert(pressed.v == 1, "a tap on the box presses the button under it, pressed \{pressed.v}")
+  t.dispose()
+}
+
+test "tooltip trigger within on a node that answers a hold alone: the pointer resting on it opens its tip" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let b = root.box(fn(b : view::View) {
+      b.width(80.0).height(24.0).gesture(5.0, hold=(100.0, fn(_) { }))
+    })
+    g.trigger(b, 4, within=true)
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(150.0)
+  tw_assert(shown.get() == Some(4), "the pointer resting 100 ms on the hold-only node opens its tip")
+  t.dispose()
+}
+
+test "tooltip trigger within on a box it reads pointed_in of: the pointer on it opens its tip" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let b = root.box(fn(b : view::View) { b.width(80.0).height(24.0) })
+    g.trigger(b, 5, within=true, hovered=fn() { b.pointed_in() })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(150.0)
+  tw_assert(shown.get() == Some(5), "the pointer on the box opens its tip")
+  t.dispose()
+}

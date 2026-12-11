@@ -1432,8 +1432,11 @@ pub fn View::height_share(self : View, into share : Live[Double], loc~ : String 
 ///|
 /// Whether it is pointed at as the pointer is over it or over what it holds that takes the pointer not, as it changes
 /// (an old view's box `points=true, taps=false`): View::pointed and View::pointed_in say so of it there, what holds it
-/// as of what it holds; never pressed nor held for it (what takes a press or a hold under it takes it as ever), not
-/// where something over it takes the pointer. Hit's.
+/// as of what it holds; not where something over it takes the pointer. On a direct hit it is never held nor dragged for
+/// it (an explicit View::claims takeover is unchanged), nor pressed unless it has its own on_press (View::on_press):
+/// one with no on_press is as before and lets what is under it take a press or a hold; one with its own on_press acts
+/// identically to the same node without View::points for presses, cursor, near-touch reach, and hover that follows the
+/// press target (what is under it takes no press). Hit's.
 pub fn View::points(self : View, into on : Live[Bool]) -> View {
   // (what takes the pointer where, as whether it takes presses is (View::presses): said at the moment it changes, its
   // hits found anew, nothing laid out for it; said anew, what was said before let go of)

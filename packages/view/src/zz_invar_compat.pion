@@ -1153,7 +1153,7 @@ pub fn Tree::bones_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::press_or_drag_of(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  if n.hosted || (n.input.bit(input_points) && n.input.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
+  if n.hosted || (n.points_only() && n.input.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
     return false
   }
   n.input.on_press.is_some() || (n.input.on_drag.is_some() && n.input.claims.is_none()) || n.input.hold_only.is_some()
