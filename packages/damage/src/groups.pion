@@ -258,10 +258,8 @@ pub fn group_rect_cut(out : FixedArray[Float], b : Int, h : FixedArray[Float]) -
 
 /// Whether the group viewport carries a rounded intersection.
 pub fn group_clip_round(h : FixedArray[Float], b : Int) -> Bool {
-  for j in 0..<4 {
-    if h[b + 24 + j] > f0 || h[b + 44 + j] > f0 { return true }
-  }
-  false
+  // (asked of every header drawn out: no loop)
+  h[b + 24] > f0 || h[b + 25] > f0 || h[b + 26] > f0 || h[b + 27] > f0 || h[b + 44] > f0 || h[b + 45] > f0 || h[b + 46] > f0 || h[b + 47] > f0
 }
 
 /// Clip a moved instance to a fixed viewport. Preserve a shared corner only once:

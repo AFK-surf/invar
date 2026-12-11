@@ -423,23 +423,22 @@ fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
   match ride_groups.get(id) {
     Some(k) => {
       let n = s[b + 14].to_int()
-      let rounded = damage::group_clip_round(s, b)
-      let header = if rounded {
+      if damage::group_clip_round(s, b) {
+        // (cut to the header's rounded clip once moved, as the host cuts them: the header kept aside, written over)
         let h = FixedArray::make(inst_size, 0.0f)
         s.blit_to(h, len=inst_size, src_offset=b)
-        Some(h)
-      } else { None }
-      let h0 = if rounded { 0.0 } else { s[b + 16].to_double() }
-      let h1 = if rounded { 0.0 } else { s[b + 17].to_double() }
-      let h2 = if rounded { 0.0 } else { s[b + 18].to_double() }
-      let h3 = if rounded { 0.0 } else { s[b + 19].to_double() }
-      if k.heads {
-        ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), h0, h1, h2, h3) |> ignore
-      } else {
-        ride_put(k, s[b + 13].to_int(), n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), h0, h1, h2, h3)
-      }
-      if header is Some(h) {
+        if k.heads {
+          ride_put_out(k, s, at, h[0].to_double(), h[1].to_double(), h[15].to_double(), 0.0, 0.0, 0.0, 0.0) |> ignore
+        } else {
+          ride_put(k, h[13].to_int(), n, s, at, h[0].to_double(), h[1].to_double(), h[15].to_double(), 0.0, 0.0, 0.0, 0.0)
+        }
         for i in 0..<n { damage::group_round_cut(s, b + i * inst_size, h) }
+        return
+      }
+      if k.heads {
+        ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) |> ignore
+      } else {
+        ride_put(k, s[b + 13].to_int(), n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
       }
     }
     _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:378:47") }
