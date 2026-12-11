@@ -141,6 +141,7 @@ extern "C" fn c_request_frame() -> Unit = "mb_host_request_frame"
 extern "C" fn c_wake_now() -> Unit = "mb_host_wake_now"
 extern "C" fn c_wake_now_ptr() -> Ptr = "mb_host_wake_now_ptr"
 extern "C" fn c_log_ptr() -> Ptr = "mb_host_log_ptr"
+extern "C" fn c_system_idle_ptr() -> Ptr = "mb_host_system_idle_ptr"
 extern "C" fn c_picked_read_ptr() -> Ptr = "mb_host_picked_read_ptr"
 extern "C" fn c_picked_release_ptr() -> Ptr = "mb_host_picked_release_ptr"
 extern "C" fn c_frames_paced(hz : Double) -> Unit = "mb_host_frames_paced"
@@ -750,6 +751,7 @@ fn request_frame() -> Unit { c_request_frame() }
 pub fn wake_now() -> Unit { c_wake_now() }
 pub fn wake_now_ptr() -> Ptr { c_wake_now_ptr() }
 pub fn log_ptr() -> Ptr { c_log_ptr() }
+pub fn system_idle_ptr() -> Ptr { c_system_idle_ptr() }
 pub fn picked_read_ptr() -> Ptr { c_picked_read_ptr() }
 pub fn picked_release_ptr() -> Ptr { c_picked_release_ptr() }
 fn frames_paced(hz : Double) -> Unit { c_frames_paced(hz) }

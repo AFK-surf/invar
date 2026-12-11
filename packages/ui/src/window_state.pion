@@ -111,6 +111,18 @@ pub fn window_visible_of(wid : Int) -> Bool {
 }
 
 ///|
+/// Whether window `wid` of the run was closed by its person and put away, the app going on (to the notification
+/// area's icon, the tray, the Dock, or minimized where Windows has none there), not brought back since: only the first
+/// ever is, never while it is shown (@hostapi.window_state_id's 4). A window minimized, covered or hidden by the app
+/// (window_hide) is not; nor any where the host does not tell its windows apart (the Web's, a phone's, a tablet's).
+/// Read again as that changes, as window_visible_of.
+pub fn window_put_away_of(wid : Int) -> Bool {
+  guard wid >= 0 && window_of_run(wid) else { return false }
+  let s = window_state_sig(wid).get()
+  (s & 8) != 0 && (s & 4) != 0
+}
+
+///|
 /// Whether window `wid` of the run is the one in front: the key window of the app in front, the one the keys go to
 /// (at most one window at a time). Read again as that changes, as window_visible_of. Where the host does not tell its
 /// windows apart, the app's (app_focused) for the first; false for any other.

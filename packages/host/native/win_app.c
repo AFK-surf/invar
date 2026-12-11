@@ -1134,6 +1134,10 @@ static int win_take_foreground(HWND h) {
 #include "win_life.h"
 // the app keeping itself current: a newer build's installer downloaded, checked, run
 #include "win_update.h"
+// the system's idle seconds (hostapi::system_idle_seconds)
+#include "win_idle.h"
+// the first closed by its person and put away (hostapi::window_state_id's | 4)
+#include "win_put_away.h"
 
 static void win_held_record(uint16_t vk, int32_t code) {
   if (!vk || !code) return;
@@ -2009,6 +2013,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_SIZE:
       win_sync_scale(h);
+      // (the first, put away minimized, restored from the taskbar: out again, as bring_back has it)
+      if (h == hwnd && mb_win_put_away_sized(&first_put_away, wp == SIZE_MINIMIZED, IsWindowVisible(h) != 0))
+        tell_state();
       if (win_active >= 0)
         mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h) && !win_render_suspended());
       if (wp == SIZE_MINIMIZED) {
@@ -3817,7 +3824,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (what window `wid` is now: 8 | win_state_bits_slot, 0 none such)
     case 8: {
       if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid]) || win_slots[wid].closing) return 0;
-      return 8 | win_state_bits_slot(&win_slots[wid]);
+      // (| 4: the first closed by its person and put away, the app going on: win_put_away.h)
+      int bits = win_state_bits_slot(&win_slots[wid]);
+      return 8 | bits | (wid == 0 ? mb_win_put_away_bit(first_put_away, bits & 1) : 0);
     }
     // (whether what the frame under way presents is dropped, mb_host_present: built while its window is away)
     case 11:
@@ -5319,6 +5328,9 @@ double mb_host_display_hz(void) {
   double period = display_period();
   return period > 0.0 ? 1000.0 / period : 0.0;
 }
+
+// (the system's idle seconds: hostapi::system_idle_seconds, any thread; win_idle.h)
+double mb_host_system_idle_seconds(void) { return mb_win_system_idle_seconds(); }
 
 double mb_host_mem_bytes(void) {
   PROCESS_MEMORY_COUNTERS_EX pmc = {sizeof pmc};

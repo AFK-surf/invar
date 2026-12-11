@@ -72,6 +72,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_keep_stage_test" ] \
   && [ -x "$OUT_DIR/tray_hide_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
+  && [ -x "$OUT_DIR/linux_idle_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
   && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
@@ -254,6 +255,8 @@ REQUIRED_SYMS=(
   invar_hostapi_set_native_picked
   invar_hostapi_call_native_pk_read
   invar_hostapi_call_native_pk_release
+  invar_hostapi_set_native_idle
+  invar_hostapi_call_native_idle
   mbf_supported
   mbf_snapshot
   mbf_open
@@ -386,6 +389,13 @@ PID_GROUPS=$!
   fi
   run_t "$OUT_DIR/linux_keep_awake_test"
   run_t "$OUT_DIR/linux_keep_awake_bus_test"
+  echo "==> the system's idle seconds (linux_idle.h: GNOME's idle monitor, the X screen saver extension) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046
+    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/linux_idle_test.c \
+      -o "$OUT_DIR/linux_idle_test" $(pkg-config --cflags --libs gio-2.0) -ldl
+  fi
+  run_t "$OUT_DIR/linux_idle_test"
   echo "==> a keep's part file made exclusively (keep_stage.h: never over or through a file or link at its name) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -std=c99 -O2 -Wall -Wextra -Werror \

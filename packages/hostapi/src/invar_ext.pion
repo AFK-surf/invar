@@ -68,6 +68,9 @@ extern "C" fn c_get_native_pk_release() -> Ptr = "invar_hostapi_get_native_pk_re
 extern "C" fn c_call_native_pk_read(file : Int, start : Int64, end : Int64, out_meta : Ptr) -> Ptr = "invar_hostapi_call_native_pk_read"
 extern "C" fn c_free_buf(p : Ptr) -> Unit = "invar_hostapi_free_buf"
 extern "C" fn c_call_native_pk_release(file : Int) -> Int = "invar_hostapi_call_native_pk_release"
+extern "C" fn c_set_native_idle(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_idle"
+extern "C" fn c_get_native_idle() -> Ptr = "invar_hostapi_get_native_idle"
+extern "C" fn c_call_native_idle() -> Double = "invar_hostapi_call_native_idle"
 
 struct SavedNativeBridges {
   mut saved : Bool
@@ -75,6 +78,7 @@ struct SavedNativeBridges {
   mut log : Ptr
   mut pk_read : Ptr
   mut pk_release : Ptr
+  mut idle : Ptr
   mut log_capture : Int
 }
 
@@ -238,6 +242,7 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   log: ptr_null(),
   pk_read: ptr_null(),
   pk_release: ptr_null(),
+  idle: ptr_null(),
   log_capture: 0,
 }
 let shader_hooks : ShaderHooks = shader_hooks_noop()
@@ -839,7 +844,28 @@ pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
   c_set_native_picked(read_fn_ptr, release_fn_ptr)
 }
 
-/// Saves the currently installed native cross-thread bridge pointers (`wake`, `log`, `picked`)
+/// Installs a lock-free C function pointer `double (*)(void)` read by `system_idle_seconds()` from any OS thread
+/// without touching Pion closures or biased RC: the host's reading of the system's idle seconds (-1 when it cannot
+/// tell). Pass `ptr_null()` to clear.
+pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
+  c_set_native_idle(fn_ptr)
+}
+
+/// The seconds since the last keyboard or pointing input anywhere on the system (not only in this app's windows), or
+/// -1.0 when the host cannot tell: iOS, Android and the Web never can, nor a desktop whose system does not say (a
+/// Linux session where no reading works), nor a test host. Read from any OS thread, never tied to frames: call it
+/// from a worker, not the render thread, since a reading may wait on the system: on Linux, GNOME's idle monitor is
+/// asked on the session bus bounded to 200 ms (connecting to the bus the first time is not bounded), and on X11 the X
+/// server is asked with no bound of its own (a hung X server holds the reading as it holds the app's windows). No
+/// lock-screen, sleep or wake state, and no subscription.
+/// macOS: `CGEventSourceSecondsSinceLastEventType` (the combined session state, any input); Windows:
+/// `GetLastInputInfo` (its 32-bit tick count's wrap taken care of); Linux: GNOME's idle monitor on the session bus,
+/// then on X11 the screen saver extension.
+pub fn system_idle_seconds() -> Double {
+  c_call_native_idle()
+}
+
+/// Saves the currently installed native cross-thread bridge pointers (`wake`, `log`, `picked`, `idle`)
 /// and test log capture flag so `Tester` / harnesses can restore them in `restore_native_bridges()`.
 pub fn save_native_bridges() -> Unit {
   saved_native_bridges.saved = true
@@ -847,6 +873,7 @@ pub fn save_native_bridges() -> Unit {
   saved_native_bridges.log = c_get_native_log()
   saved_native_bridges.pk_read = c_get_native_pk_read()
   saved_native_bridges.pk_release = c_get_native_pk_release()
+  saved_native_bridges.idle = c_get_native_idle()
   saved_native_bridges.log_capture = test_log_capture.load()
 }
 
@@ -857,6 +884,7 @@ pub fn restore_native_bridges() -> Unit {
     c_set_native_wake(saved_native_bridges.wake)
     c_set_native_log(saved_native_bridges.log)
     c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
+    c_set_native_idle(saved_native_bridges.idle)
     test_log_capture.store(saved_native_bridges.log_capture)
   }
 }
@@ -1017,6 +1045,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
   c_set_native_log(ptr_null())
   c_set_native_picked(ptr_null(), ptr_null())
+  c_set_native_idle(ptr_null())
   reset_shader_hooks()
   reset_mesh_hook()
   reset_mic_hooks()

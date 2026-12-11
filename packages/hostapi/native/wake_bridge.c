@@ -1,5 +1,5 @@
 // Lock-free, zero-RC, cross-OS-thread native bridges for invar/hostapi
-// (runloop wake, host log, and host-held picked file read/release).
+// (runloop wake, host log, host-held picked file read/release, and the system's idle seconds).
 // Compatible with C11 (Clang/GCC on macOS, iOS, Linux, Android) and MSVC (Windows).
 #include <limits.h>
 #include <stddef.h>
@@ -12,6 +12,10 @@ typedef void (*invar_hostapi_log_fn)(const char *s, int64_t len);
 typedef int (*invar_hostapi_pk_read_fn)(
     int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
 typedef void (*invar_hostapi_pk_release_fn)(int32_t file);
+typedef double (*invar_hostapi_idle_fn)(void);
+
+// (a reading of the seconds since the system's last input: a finite non-negative number, else -1)
+static double idle_said(double s) { return (s == s && s >= 0.0 && s < 1e300) ? s : -1.0; }
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <windows.h>
@@ -20,6 +24,7 @@ static void *volatile g_native_wake_fn = NULL;
 static void *volatile g_native_log_fn = NULL;
 static void *volatile g_native_pk_read_fn = NULL;
 static void *volatile g_native_pk_release_fn = NULL;
+static void *volatile g_native_idle_fn = NULL;
 
 static volatile LONG64 g_test_wake_hits = 0;
 static volatile LONG64 g_test_log_hits = 0;
@@ -123,6 +128,21 @@ int32_t invar_hostapi_call_native_pk_release(int32_t file) {
   return 1;
 }
 
+void invar_hostapi_set_native_idle(void *fn_ptr) {
+  InterlockedExchangePointer(&g_native_idle_fn, fn_ptr);
+}
+
+void *invar_hostapi_get_native_idle(void) {
+  return InterlockedCompareExchangePointer(&g_native_idle_fn, NULL, NULL);
+}
+
+double invar_hostapi_call_native_idle(void) {
+  void *p = InterlockedCompareExchangePointer(&g_native_idle_fn, NULL, NULL);
+  if (!p) return -1.0;
+  invar_hostapi_idle_fn fn = (invar_hostapi_idle_fn)(uintptr_t)p;
+  return idle_said(fn());
+}
+
 void invar_hostapi_test_wake_cb(void) { InterlockedIncrement64(&g_test_wake_hits); }
 void *invar_hostapi_test_wake_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_wake_cb; }
 int64_t invar_hostapi_test_wake_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_wake_hits, 0, 0); }
@@ -181,6 +201,7 @@ static _Atomic(uintptr_t) g_native_wake_fn = 0;
 static _Atomic(uintptr_t) g_native_log_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_read_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_release_fn = 0;
+static _Atomic(uintptr_t) g_native_idle_fn = 0;
 
 static _Atomic(int64_t) g_test_wake_hits = 0;
 static _Atomic(int64_t) g_test_log_hits = 0;
@@ -284,6 +305,21 @@ int32_t invar_hostapi_call_native_pk_release(int32_t file) {
   return 1;
 }
 
+void invar_hostapi_set_native_idle(void *fn_ptr) {
+  atomic_store_explicit(&g_native_idle_fn, (uintptr_t)fn_ptr, memory_order_release);
+}
+
+void *invar_hostapi_get_native_idle(void) {
+  return (void *)atomic_load_explicit(&g_native_idle_fn, memory_order_acquire);
+}
+
+double invar_hostapi_call_native_idle(void) {
+  uintptr_t p = atomic_load_explicit(&g_native_idle_fn, memory_order_acquire);
+  if (p == 0) return -1.0;
+  invar_hostapi_idle_fn fn = (invar_hostapi_idle_fn)p;
+  return idle_said(fn());
+}
+
 void invar_hostapi_test_wake_cb(void) {
   atomic_fetch_add_explicit(&g_test_wake_hits, 1, memory_order_acq_rel);
 }
@@ -349,3 +385,9 @@ void invar_hostapi_test_pk_reset(void) {
   atomic_store_explicit(&g_test_pk_release_hits, 0, memory_order_release);
 }
 #endif
+
+// (test readings for hostapi_test.pion: a host that reads 42.5 s, and one that reads a negative number)
+static double invar_hostapi_test_idle_cb(void) { return 42.5; }
+static double invar_hostapi_test_idle_bad_cb(void) { return -3.0; }
+void *invar_hostapi_test_idle_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_idle_cb; }
+void *invar_hostapi_test_idle_bad_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_idle_bad_cb; }

@@ -477,6 +477,12 @@ void mb_host_update_mark_ready(void);
 static int window_seen = 1;
 static BOOL outside_frame_asked;
 static uint64_t put_away_at;  // CLOCK_MONOTONIC's ns as the window was closed (0: it is out)
+// the first closed by its person and put away (op 8's | 4): set as it is ordered out, let go of as it is brought back
+// or seen shown again; apart from put_away_at, whose time is say_shown's (cleared as any window of the run shows)
+static int first_put_away;
+// (the first being ordered out as it is put away: what its going tells meanwhile, synchronously (a resign-key
+// notification), with the window still visible, never reads it as shown again)
+static int first_putting_away;
 static uint64_t asleep_at;    // as the Mac went to sleep (0: awake)
 static uint64_t woke_said_at; // when say_shown was already said on wake (0: none)
 static int screens_asleep;    // 1 while the displays are asleep
@@ -738,6 +744,8 @@ void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { window_key = f; }
 #include "apple_device.h"
 // input to the screen measured (a drive's `latency`, scripts/latency.sh)
 #include "mac_latency.h"
+// the system's idle seconds (hostapi::system_idle_seconds)
+#include "mac_idle.h"
 
 static int32_t drop_pick(NSArray<NSURL *> *urls);
 
@@ -3913,7 +3921,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 8: {
       MBWinSlot *slot = wid >= 0 ? win_slots[@(wid)] : nil;
       NSWindow *w = slot ? slot.win : (wid == 0 ? the_view.window : nil);
-      return w ? 8 | window_state_bits(w) : 0;
+      // (| 4: the first closed by its person and put away, the app going on, not shown again since:
+      // hostapi::window_state_id)
+      if (!w) return 0;
+      int bits = window_state_bits(w);
+      return 8 | bits | (wid == 0 && first_put_away && !(bits & 1) ? 4 : 0);
     }
     // (whether what the frame under way presents is dropped: mb_host_present's own test, its exemptions with it)
     case 11: {
@@ -4128,7 +4140,13 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
     [w close];
     return;
   }
+  // (put away before it goes, so what its going tells already says it: op 8's | 4)
+  if (wid == 0 && record_put_away) {
+    first_put_away = 1;
+    first_putting_away = 1;
+  }
   [w orderOut:nil];
+  first_putting_away = 0;
   // (its link stopped with it, a frame it asked for kept asked for: no tick on its way draws after the window is out)
   MBView *hv = slot ? slot.view : (wid == 0 ? the_view : nil);
   if (hv) {
@@ -4293,6 +4311,7 @@ static void bring_back(void) {
       [ww makeKeyAndOrderFront:nil];
     });
   }
+  first_put_away = 0;
   if (put_away_at) {
     say_shown(put_away_at);
     put_away_at = 0;
@@ -6587,10 +6606,16 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   uint64_t each = 0;
   for (NSNumber *k in win_slots)
     if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(win_slots[k].win) << (2 * k.intValue);
-  BOOL changed = s != told_state || each != told_windows;
+  // (and the first put away or brought back, op 8's | 4: seen shown again by any way, it is out)
+  if (first_put_away && !first_putting_away && win_slots[@0] && (window_state_bits(win_slots[@0].win) & 1))
+    first_put_away = 0;
+  static int told_put_away = -1;
+  int put_away = first_put_away;
+  BOOL changed = s != told_state || each != told_windows || put_away != told_put_away;
   if (changed) {
     told_state = s;
     told_windows = each;
+    told_put_away = put_away;
     state_cb(s);
   }
   // (not shown: given back last, after the app was told and let go of what it holds of the window's (its images, its
@@ -8955,6 +8980,9 @@ double mb_host_display_hz(void) {
   double hz = (double)screen.maximumFramesPerSecond;
   return hz > 0.0 ? hz : 0.0;
 }
+
+// (the system's idle seconds: hostapi::system_idle_seconds, any thread; mac_idle.h)
+double mb_host_system_idle_seconds(void) { return mb_mac_system_idle_seconds(); }
 
 double mb_host_mem_bytes(void) {
   task_vm_info_data_t info;

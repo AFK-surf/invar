@@ -1981,6 +1981,10 @@ double mb_host_display_hz(void) {
   return (double)(*env)->CallStaticDoubleMethod(env, host_cls, m_display_hz);
 }
 
+// (the system's idle seconds: none an Android app may read, so hostapi::system_idle_seconds is -1, never this app's
+// own input passed off as the system's)
+double mb_host_system_idle_seconds(void) { return -1.0; }
+
 double mb_host_mem_bytes(void) {
   FILE *f = fopen("/proc/self/statm", "r");
   if (!f) return 0;
