@@ -762,11 +762,11 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   }
   assert.match(merged, /sd_group\(p \+ vec2\(e, 0\.0\), k\)/, 'merged liquid keeps the group\'s shape');
   assert.ok(merged.split('\n').length < any.split('\n').length - 300, 'merged liquid sheds over 300 lines of GLSL');
-  for (const k of [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 18]) {
+  for (const k of [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 16, 18]) {
     assert.doesNotMatch(preprocess(body, k), /mb_droplet_snell/, `ONE_KIND ${k} has no droplet`);
   }
   // Bubble-tail cubic Bezier SDF only in kinds 0, 5, 13, and -1 (NOT regular 20 or clear 21)
-  for (const k of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 18, 20, 21]) {
+  for (const k of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 16, 18, 20, 21]) {
     assert.doesNotMatch(preprocess(body, k), /mb_cbez_dw|sd_bubble_shape/, `ONE_KIND ${k} has no bubble-tail SDF`);
   }
   for (const k of [-1, 0, 5, 13]) {
@@ -814,6 +814,44 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   const bh = makeBrowser({ parallel: false });
   bh.H.present(frameOf(makeInst(9, 0, 200)), 1, 1, 1, 1);
   assert.deepEqual(bh.gl.oneKinds(), [9], 'drawing a hole compiles ONE_KIND=9, never -1');
+
+  // Linear gradient (kind 16) has its own minimal program on base VS and never triggers ONE_KIND=-1
+  const grad = preprocess(body, 16);
+  assert.match(grad, /if \(kind == 16\)/, 'ONE_KIND 16 contains linear gradient branch');
+  assert.match(grad, /float mb_dither\(/, 'ONE_KIND 16 keeps mb_dither');
+  assert.match(grad, /float a = clamp\(0\.5 - d \* u_scale, 0\.0, 1\.0\);/, 'ONE_KIND 16 keeps coverage a');
+  assert.doesNotMatch(grad, /if \(kind == 5\)|if \(kind == 4\)|if \(kind == 2\)/, 'ONE_KIND 16 strips unrelated kind branches');
+
+  const b16First = makeBrowser({ parallel: false });
+  const round0 = makeInst(0);
+  round0.set([6, 6, 6, 6], 36);
+  const inst1 = makeInst(1);
+  const inst11 = makeInst(11);
+  const grad16 = makeInst(16);
+  grad16.set([0.1, 0.2, 0.8, 1.0], 12);
+  grad16[21] = 0; grad16[22] = 1;
+  grad16.set([4, 4, 4, 4], 36);
+  const opsBefore16 = b16First.gl.ops.length;
+  b16First.H.present(frameOf(round0, inst1, inst11, grad16), 4, 1, 1, 1);
+  assert.deepEqual(b16First.gl.oneKinds(), [0, 1, 11, 16], 'first frame with kinds 0/1/11/16 compiles dedicated shaders without -1');
+  assert.ok(!b16First.gl.oneKinds().includes(-1), 'first frame with kinds 0/1/11/16 must never compile ONE_KIND=-1');
+  const fs16Entry = [...b16First.gl.shaderSrc].find(([, src]) => src.startsWith('#version 300 es\n#define ONE_KIND 16\n'));
+  assert.ok(fs16Entry, 'ONE_KIND=16 fragment shader source submitted');
+  const prog16Entry = [...b16First.gl.progShaders].find(([, ss]) => ss.some((s) => s.id === fs16Entry[0]));
+  assert.ok(prog16Entry, 'ONE_KIND=16 program created and attached');
+  const prog16Id = prog16Entry[0];
+  const ops16 = b16First.gl.ops.slice(opsBefore16);
+  const link16Idx = ops16.findIndex((op) => op[0] === 'linkProgram' && op[1] === prog16Id);
+  const use16Idx = ops16.findIndex((op) => op[0] === 'useProgram' && op[1] === prog16Id);
+  const drawAfterUse16 = ops16.findIndex((op, i) => i > use16Idx && op[0] === 'drawArraysInstanced');
+  assert.ok(link16Idx >= 0, 'ONE_KIND=16 program linked');
+  assert.ok(use16Idx > link16Idx, 'ONE_KIND=16 program bound after link');
+  assert.ok(drawAfterUse16 > use16Idx, 'ONE_KIND=16 program drawn via drawArraysInstanced');
+
+  const b16Only = makeBrowser({ parallel: false });
+  b16Only.H.present(frameOf(grad16), 1, 1, 1, 1);
+  assert.deepEqual(b16Only.gl.oneKinds(), [16], 'gradient-only frame compiles ONE_KIND=16');
+  assert.equal(b16Only.gl.createdVs.size, 1, 'gradient-only frame uses base VS without VS_AD');
 
   // Split PFS modes: only mode 0 and mode 3 include CORNERS / mb_contained_point; mode 1 has no Gaussian loop
   for (const m of [1, 2, 4, 5, 6]) {
