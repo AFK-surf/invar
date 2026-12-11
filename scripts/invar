@@ -143,7 +143,7 @@ WEB_STATIC_ASSETS = ["inter.woff2"]
 
 
 def emit_json(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
 
 
 def run_cmd(cmd, cwd=None, env=None, capture=True):
@@ -640,7 +640,7 @@ def encode_png_rgba(path, w, h, rgba):
 def read_png_ihdr(path):
     with open(path, "rb") as f:
         hdr = f.read(24)
-    if len(hdr) < 24 or hdr[:8] != b"\x89PNG\r\n\x1a\n":
+    if len(hdr) < 24 or hdr[:8] != b"\x89PNG\r\n\x1a\n" or hdr[12:16] != b"IHDR":
         return None
     w, h = struct.unpack(">II", hdr[16:24])
     return w, h
@@ -5419,37 +5419,173 @@ def cmd_shot(args):
 # Subcommand 8: diff
 # ---------------------------------------------------------------------------
 
-def cmd_diff(args):
+def _files_byte_equal(p1, p2):
+    if os.path.getsize(p1) != os.path.getsize(p2):
+        return False
+    buf_size = 65536
+    with open(p1, "rb") as f1, open(p2, "rb") as f2:
+        while True:
+            c1 = f1.read(buf_size)
+            c2 = f2.read(buf_size)
+            if c1 != c2:
+                return False
+            if not c1:
+                return True
+
+
+def _validate_ratio_arg(name, value):
+    if value is None:
+        return None
+    if not math.isfinite(value) or value < 0.0 or value > 1.0:
+        return f"invalid {name}: {value!r} (expected finite number in [0.0, 1.0])"
+    return None
+
+
+def _file_id(path):
     try:
-        w1, h1, b1 = decode_png_rgba(args.before)
-        w2, h2, b2 = decode_png_rgba(args.after)
-    except Exception as e:
-        res = {"ok": False, "error": str(e)}
-        emit_json(res) if args.json else print(res["error"], file=sys.stderr)
-        return 1
+        st = os.stat(path)
+    except OSError:
+        return None
+    if st.st_ino == 0:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _ancestor_ids(path):
+    ids = set()
+    visited = set()
+
+    def _walk_up(p):
+        cur = p
+        while cur and cur not in visited:
+            visited.add(cur)
+            fid = _file_id(cur)
+            if fid is not None:
+                ids.add(fid)
+                rc = os.path.realpath(cur)
+                if rc not in visited:
+                    _walk_up(rc)
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+
+    _walk_up(os.path.realpath(path))
+    return ids
+
+
+def _path_enters_roots(path, root_ids, root_reals):
+    if root_ids and (_ancestor_ids(path) & root_ids):
+        return True
+    real_p = os.path.realpath(path)
+    for r in root_reals:
+        try:
+            if os.path.commonpath([real_p, r]) == r:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def _validate_png_structure(path):
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        file_size = f.tell()
+        if file_size < 33:
+            raise ValueError(f"Not a PNG file: {path}")
+        f.seek(0)
+        if f.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError(f"Not a PNG file: {path}")
+        pos = 8
+        first = True
+        has_idat = False
+        has_iend = False
+        while pos + 8 <= file_size:
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                raise ValueError(f"Not a PNG file: {path}")
+            length, ctype = struct.unpack(">I4s", hdr)
+            next_pos = pos + 8 + length + 4
+            if next_pos > file_size:
+                raise ValueError(f"Not a PNG file: {path}")
+            if first:
+                first = False
+                if ctype != b"IHDR" or length != 13:
+                    raise ValueError(f"Not a PNG file: {path}")
+                ihdr = f.read(13)
+                if len(ihdr) != 13:
+                    raise ValueError(f"Not a PNG file: {path}")
+                w, h, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(">IIBBBBB", ihdr)
+                if w <= 0 or h <= 0:
+                    raise ValueError(f"Not a PNG file: {path}")
+                if bit_depth != 8 or interlace != 0:
+                    raise ValueError(f"Unsupported PNG format (bit_depth={bit_depth}, interlace={interlace})")
+                if color_type not in (0, 2, 4, 6):
+                    raise ValueError(f"Unsupported PNG color_type={color_type}")
+                f.seek(4, os.SEEK_CUR)
+            else:
+                if ctype == b"IDAT":
+                    has_idat = True
+                elif ctype == b"IEND":
+                    if length != 0:
+                        raise ValueError(f"Not a PNG file: {path}")
+                    has_iend = True
+                    break
+                f.seek(length + 4, os.SEEK_CUR)
+            pos = next_pos
+        if first or not has_idat or not has_iend:
+            raise ValueError(f"Not a PNG file: {path}")
+
+
+def _collect_pngs(root_dir):
+    found = {}
+    root_real = os.path.realpath(root_dir)
+
+    def _on_err(err):
+        bad_path = getattr(err, "filename", None) or root_real
+        try:
+            rel = os.path.relpath(bad_path, root_real).replace(os.sep, "/")
+        except ValueError:
+            rel = str(bad_path)
+        raise OSError(err.errno, f"{rel}: {err.strerror or err}", bad_path)
+
+    for dirpath, dirnames, filenames in os.walk(root_real, onerror=_on_err):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            if fn.lower().endswith(".png"):
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, root_real).replace(os.sep, "/")
+                found[rel] = full
+    return found
+
+
+def _diff_png_pair(before_path, after_path, threshold, out_path="", sbs_path=""):
+    w1, h1, b1 = decode_png_rgba(before_path)
+    w2, h2, b2 = decode_png_rgba(after_path)
 
     same_size = (w1 == w2 and h1 == h2)
     if not same_size:
-        res = {
-            "ok": True,
-            "same_size": False,
-            "before_size": [w1, h1],
-            "after_size": [w2, h2],
-            "identical": False,
-        }
-        emit_json(res) if args.json else print(f"Size mismatch: {w1}x{h1} vs {w2}x{h2}")
-        return 0
+        return (
+            {
+                "ok": True,
+                "same_size": False,
+                "before_size": [w1, h1],
+                "after_size": [w2, h2],
+                "identical": False,
+            },
+            None,
+        )
 
     w, h = w1, h1
     total_pixels = w * h
-    thresh = max(0, min(255, args.threshold))
+    thresh = max(0, min(255, threshold))
     changed_pixels = 0
     max_delta = 0
     sum_abs = 0
     sum_sq = 0
     min_x, min_y, max_x, max_y = w, h, -1, -1
 
-    need_diff_img = bool(args.out or args.sbs)
+    need_diff_img = bool(out_path or sbs_path)
     diff_rgba = bytearray(total_pixels * 4) if need_diff_img else None
     tile_size = 64
     tiles_x = (w + tile_size - 1) // tile_size if w > 0 else 0
@@ -5516,10 +5652,10 @@ def cmd_diff(args):
                         tile_max_diff_ratio = ratio
                         worst_tile = [tx0, ty0, tw, th]
 
-    if args.out and diff_rgba is not None:
-        encode_png_rgba(args.out, w, h, diff_rgba)
+    if out_path and diff_rgba is not None:
+        encode_png_rgba(out_path, w, h, diff_rgba)
 
-    if args.sbs and diff_rgba is not None:
+    if sbs_path and diff_rgba is not None:
         sep = 4
         sbs_w = w * 3 + sep * 2
         sbs = bytearray(sbs_w * h * 4)
@@ -5537,7 +5673,7 @@ def cmd_diff(args):
                 sbs[p:p + 4] = b"\x30\x34\x40\xff"
             o3 = d_off + (2 * w + 2 * sep) * 4
             sbs[o3:o3 + w * 4] = diff_rgba[s_off:s_off + w * 4]
-        encode_png_rgba(args.sbs, sbs_w, h, sbs)
+        encode_png_rgba(sbs_path, sbs_w, h, sbs)
 
     res = {
         "ok": True,
@@ -5557,14 +5693,296 @@ def cmd_diff(args):
         "changed_bbox": bbox,
         "identical": identical,
     }
-    if args.out:
-        res["diff_out"] = args.out
+    if out_path:
+        res["diff_out"] = out_path
+    if sbs_path:
+        res["sbs_out"] = sbs_path
+    return res, (changed_ratio, tile_max_diff_ratio, mae)
+
+
+def _cmd_diff_dir(args):
+    thresh = max(0, min(255, args.threshold))
+    ratio_threshold = args.ratio_threshold
+    top_n = max(0, args.top)
+    fail_above = args.fail_above
+
+    real_before = os.path.realpath(args.before)
+    real_after = os.path.realpath(args.after)
+    input_root_ids = {fid for fid in (_file_id(real_before), _file_id(real_after)) if fid is not None}
+    input_root_reals = (real_before, real_after)
     if args.sbs:
-        res["sbs_out"] = args.sbs
+        real_sbs = os.path.realpath(args.sbs)
+        sbs_id = _file_id(args.sbs)
+        input_anc_ids = _ancestor_ids(real_before) | _ancestor_ids(real_after)
+        overlaps = _path_enters_roots(args.sbs, input_root_ids, input_root_reals)
+        if not overlaps and sbs_id is not None and sbs_id in input_anc_ids:
+            overlaps = True
+        if not overlaps:
+            for root_real in input_root_reals:
+                try:
+                    if os.path.commonpath([real_sbs, root_real]) == real_sbs:
+                        overlaps = True
+                        break
+                except ValueError:
+                    pass
+        if overlaps:
+            res = {
+                "ok": False,
+                "error": f"--sbs directory overlaps input directory: {args.sbs}",
+            }
+            emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+            return 1
+
+    try:
+        before_map = _collect_pngs(real_before)
+        after_map = _collect_pngs(real_after)
+    except OSError as e:
+        res = {"ok": False, "error": f"scan dir: {e}"}
+        emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+        return 1
+
+    before_keys = set(before_map.keys())
+    after_keys = set(after_map.keys())
+
+    added = sorted(after_keys - before_keys)
+    removed = sorted(before_keys - after_keys)
+    common = sorted(before_keys & after_keys)
+
+    identical_count = 0
+    changed_count = 0
+    size_mismatch_count = 0
+    above_threshold_count = 0
+    any_exceeded_fail = False
+    drifts = []
+
+    for rel in common:
+        p1 = before_map[rel]
+        p2 = after_map[rel]
+        try:
+            if _files_byte_equal(p1, p2):
+                _validate_png_structure(p1)
+                identical_count += 1
+                if 0.0 >= ratio_threshold:
+                    above_threshold_count += 1
+                continue
+            r, raw_metrics = _diff_png_pair(p1, p2, thresh, out_path="", sbs_path="")
+        except Exception as e:
+            res = {"ok": False, "error": f"{rel}: {e}"}
+            emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+            return 1
+
+        if not r["same_size"]:
+            changed_count += 1
+            size_mismatch_count += 1
+            above_threshold_count += 1
+            entry = {
+                "path": rel,
+                "same_size": False,
+                "before_size": r["before_size"],
+                "after_size": r["after_size"],
+                "changed_pixels": 0,
+                "changed_ratio": 0.0,
+                "max_delta": 0,
+                "mae": 0.0,
+                "psnr": None,
+                "tile_max_ratio": 0.0,
+            }
+            drifts.append((0.0, entry))
+            continue
+
+        if r["identical"]:
+            identical_count += 1
+            if 0.0 >= ratio_threshold:
+                above_threshold_count += 1
+            continue
+
+        changed_count += 1
+        raw_ratio = raw_metrics[0]
+        if raw_ratio >= ratio_threshold:
+            above_threshold_count += 1
+        if fail_above is not None and raw_ratio > fail_above:
+            any_exceeded_fail = True
+
+        entry = {
+            "path": rel,
+            "same_size": True,
+            "changed_pixels": r["changed_pixels"],
+            "changed_ratio": r["changed_ratio"],
+            "max_delta": r["max_delta"],
+            "mae": r["mae"],
+            "psnr": r["psnr"],
+            "tile_max_ratio": r["tile_max_diff_ratio"],
+        }
+        drifts.append((raw_ratio, entry))
+
+    drifts.sort(
+        key=lambda item: (
+            not item[1]["same_size"],
+            item[0],
+            item[1]["max_delta"],
+            item[1]["path"],
+        ),
+        reverse=True,
+    )
+    top_drifts = [entry for _, entry in drifts[:top_n]]
+
+    if args.sbs:
+        input_paths = (*before_map.values(), *after_map.values())
+        input_reals = {os.path.realpath(p) for p in input_paths}
+        input_file_ids = {fid for p in input_paths for fid in (_file_id(p),) if fid is not None}
+        planned_sbs = []
+        for entry in top_drifts:
+            if entry["same_size"]:
+                rel = entry["path"]
+                sbs_out = os.path.join(args.sbs, rel)
+                tid = _file_id(sbs_out)
+                if (
+                    _path_enters_roots(sbs_out, input_root_ids, input_root_reals)
+                    or os.path.realpath(sbs_out) in input_reals
+                    or (tid is not None and tid in input_file_ids)
+                ):
+                    res = {
+                        "ok": False,
+                        "error": f"--sbs output would overwrite or enter input tree: {sbs_out}",
+                    }
+                    emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+                    return 1
+                planned_sbs.append((entry, rel, sbs_out))
+        try:
+            os.makedirs(args.sbs, exist_ok=True)
+        except OSError as e:
+            res = {"ok": False, "error": f"sbs dir: {e}"}
+            emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+            return 1
+        for entry, rel, sbs_out in planned_sbs:
+            try:
+                _diff_png_pair(before_map[rel], after_map[rel], thresh, out_path="", sbs_path=sbs_out)
+            except Exception as e:
+                res = {"ok": False, "error": f"{rel} (sbs): {e}"}
+                emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+                return 1
+            entry["sbs"] = sbs_out
+
+    exceeded_fail_above = False
+    if fail_above is not None:
+        exceeded_fail_above = bool(added or removed or size_mismatch_count > 0 or any_exceeded_fail)
+
+    res = {
+        "ok": not exceeded_fail_above,
+        "mode": "dir",
+        "before": args.before,
+        "after": args.after,
+        "threshold": thresh,
+        "ratio_threshold": ratio_threshold,
+        "total": len(common),
+        "identical": identical_count,
+        "changed": changed_count,
+        "size_mismatch": size_mismatch_count,
+        "above_threshold": above_threshold_count,
+        "added": added,
+        "removed": removed,
+        "top_drifts": top_drifts,
+        "exceeded_fail_above": exceeded_fail_above,
+    }
 
     if args.json:
         emit_json(res)
     else:
+        print(
+            f"diff dir: total={len(common)} identical={identical_count} changed={changed_count} "
+            f">={ratio_threshold*100:.2f}%={above_threshold_count} size_mismatch={size_mismatch_count} "
+            f"added={len(added)} removed={len(removed)}"
+        )
+        if top_drifts:
+            print(f"  top drifts ({len(top_drifts)}/{changed_count} changed):")
+            for e in top_drifts:
+                if not e["same_size"]:
+                    bs = e["before_size"]
+                    as_ = e["after_size"]
+                    print(f"    SIZE_MISMATCH {bs[0]}x{bs[1]}->{as_[0]}x{as_[1]}  {e['path']}")
+                else:
+                    sbs_note = f"  sbs={e['sbs']}" if "sbs" in e else ""
+                    print(
+                        f"    {e['changed_ratio']*100:6.2f}% ({e['changed_pixels']} px) "
+                        f"max={e['max_delta']} mae={e['mae']:.4f} tile={e['tile_max_ratio']*100:.2f}%  "
+                        f"{e['path']}{sbs_note}"
+                    )
+        if exceeded_fail_above:
+            print(f"FAIL: exceeded --fail-above {fail_above}", file=sys.stderr)
+    return 2 if exceeded_fail_above else 0
+
+
+def cmd_diff(args):
+    for flag, val in (
+        ("--ratio-threshold", getattr(args, "ratio_threshold", None)),
+        ("--fail-above", getattr(args, "fail_above", None)),
+    ):
+        err_msg = _validate_ratio_arg(flag, val)
+        if err_msg:
+            res = {"ok": False, "error": err_msg}
+            emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+            return 1
+
+    before_is_dir = os.path.isdir(args.before)
+    after_is_dir = os.path.isdir(args.after)
+    if before_is_dir and after_is_dir:
+        return _cmd_diff_dir(args)
+    if before_is_dir != after_is_dir:
+        res = {
+            "ok": False,
+            "error": f"cannot diff directory against non-directory: {args.before} vs {args.after}",
+        }
+        emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+        return 1
+
+    input_reals = {os.path.realpath(args.before), os.path.realpath(args.after)}
+    input_ids = {fid for fid in (_file_id(args.before), _file_id(args.after)) if fid is not None}
+    for flag, target in (("--out", args.out), ("--sbs", args.sbs)):
+        if target:
+            tid = _file_id(target)
+            if os.path.realpath(target) in input_reals or (tid is not None and tid in input_ids):
+                res = {
+                    "ok": False,
+                    "error": f"{flag} output would overwrite input file: {target}",
+                }
+                emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+                return 1
+
+    try:
+        res, raw_metrics = _diff_png_pair(
+            args.before, args.after, args.threshold, out_path=args.out, sbs_path=args.sbs
+        )
+    except Exception as e:
+        res = {"ok": False, "error": str(e)}
+        emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+        return 1
+
+    fail_above = getattr(args, "fail_above", None)
+    exceeded_fail_above = False
+    if fail_above is not None:
+        if not res["same_size"]:
+            exceeded_fail_above = True
+        else:
+            raw_ratio = raw_metrics[0]
+            exceeded_fail_above = raw_ratio > fail_above
+        res["exceeded_fail_above"] = exceeded_fail_above
+        if exceeded_fail_above:
+            res["ok"] = False
+
+    if not res["same_size"]:
+        w1, h1 = res["before_size"]
+        w2, h2 = res["after_size"]
+        emit_json(res) if args.json else print(f"Size mismatch: {w1}x{h1} vs {w2}x{h2}")
+        return 2 if exceeded_fail_above else 0
+
+    if args.json:
+        emit_json(res)
+    else:
+        w, h = res["width"], res["height"]
+        changed_pixels = res["changed_pixels"]
+        total_pixels = res["total_pixels"]
+        changed_ratio, tile_max_diff_ratio, raw_mae = raw_metrics
+        worst_tile = res["worst_tile"]
         tile_info = (
             f", tile_max={tile_max_diff_ratio*100:.2f}%@{worst_tile}"
             if worst_tile is not None
@@ -5572,9 +5990,9 @@ def cmd_diff(args):
         )
         print(
             f"diff {w}x{h}: changed={changed_pixels}/{total_pixels} ({changed_ratio*100:.2f}%){tile_info}, "
-            f"max_delta={max_delta}, mae={mae:.4f}, psnr={psnr}"
+            f"max_delta={res['max_delta']}, mae={raw_mae:.4f}, psnr={res['psnr']}"
         )
-    return 0
+    return 2 if exceeded_fail_above else 0
 
 
 # ---------------------------------------------------------------------------
@@ -7027,12 +7445,15 @@ def build_parser():
     sp.set_defaults(func=cmd_shot)
 
     # diff
-    sp = sub.add_parser("diff", help="Pixel-diff two PNG images (pure Python stdlib)")
-    sp.add_argument("before", help="Before PNG path")
-    sp.add_argument("after", help="After PNG path")
-    sp.add_argument("--out", default="", help="Write diff heatmap PNG")
-    sp.add_argument("--sbs", default="", help="Write side-by-side [before|after|diff] PNG")
+    sp = sub.add_parser("diff", help="Pixel-diff two PNG images or two PNG directories (pure Python stdlib)")
+    sp.add_argument("before", help="Before PNG path or directory")
+    sp.add_argument("after", help="After PNG path or directory")
+    sp.add_argument("--out", default="", help="Write diff heatmap PNG (single-file mode)")
+    sp.add_argument("--sbs", default="", help="Write side-by-side [before|after|diff] PNG (file mode) or output directory for top drifts (dir mode)")
     sp.add_argument("--threshold", type=int, default=0, help="Per-channel delta threshold (0..255)")
+    sp.add_argument("--ratio-threshold", type=float, default=0.02, help="Changed-pixel ratio threshold for dir-mode above_threshold count (default: 0.02)")
+    sp.add_argument("--top", type=int, default=10, help="Max top drifts to report in dir mode (default: 10)")
+    sp.add_argument("--fail-above", type=float, default=None, help="Exit with code 2 if any image exceeds this changed_ratio or has added/removed/size_mismatch")
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_diff)
 

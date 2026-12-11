@@ -2007,6 +2007,8 @@ assert d['ok'] is True and d['identical'] is True and d['changed_pixels'] == 0 a
 print('OK: diff identical=True')
 " "$IDENT_JSON"
 
+python3 "$ROOT/scripts/test-invar-diff.py"
+
 echo "=== 10. scripts/install.sh symlink verification ==="
 INST_BIN="$TMP/bin"
 INVAR_BIN_DIR="$INST_BIN" bash "$ROOT/scripts/install.sh" >/dev/null
