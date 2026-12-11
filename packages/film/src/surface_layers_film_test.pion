@@ -244,6 +244,7 @@ test "film: keycap sheet before and after (written where INVAR_SURFACE_SHOTS say
     return
   }
   host::install()
+  // invar-allow: INVAR_E016_TEST_PROCESS_ENV — optional PNG shot output directory
   let dir = hostapi::process_env("INVAR_SURFACE_SHOTS")
   if dir == "" {
     return

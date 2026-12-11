@@ -39,6 +39,7 @@ test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
   if !is_supported() {
     return
   }
+  // invar-allow: INVAR_E016_TEST_PROCESS_ENV — optional PNG shot output path
   let env_path = hostapi::process_env("INVAR_GLYPH_LOOK_SHOT")
   let png_path = if env_path != "" {
     env_path

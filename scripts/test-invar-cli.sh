@@ -724,6 +724,189 @@ with tempfile.TemporaryDirectory() as td:
     assert got == expected, f"unexpected E015: got {got}, want {expected}"
 print("OK: INVAR_E015_TREE_DISPOSE_KEEPS audit guard (fields over lines, structs and enums of numbers, let_go of its own, kept list)")
 PY
+
+  # 3f. Verify INVAR_E016_TEST_PROCESS_ENV: block direct process-env reads, World env_get/os::environ & C/OS env FFI
+  python3 -B - "$INVAR" "${PIONC:-$(command -v pionc || true)}" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+pionc = sys.argv[2]
+with tempfile.TemporaryDirectory() as td:
+    ws = os.path.join(td, "ws")
+    for p in (
+        "packages/ui/src",
+        "packages/film/src",
+        "packages/hostapi/src",
+        "packages/host/src",
+        "packages/host_web/src",
+        "packages/halt/src",
+        "packages/other/src",
+        "packages/os/src",
+    ):
+        os.makedirs(os.path.join(ws, p))
+
+    # Minimal valid manifests so _discover_dep_audit_pkgs & pionc check --include-tests both work.
+    open(os.path.join(ws, "packages/hostapi/pion.toml"), "w").write('[package]\nname = "hostapi"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages/host/pion.toml"), "w").write('[package]\nname = "host"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages/host_web/pion.toml"), "w").write('[package]\nname = "host_web"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages/halt/pion.toml"), "w").write('[package]\nname = "halt"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages/other/pion.toml"), "w").write('[package]\nname = "other"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages/os/pion.toml"), "w").write('[package]\nname = "os"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages/film/pion.toml"), "w").write(
+        '[package]\nname = "film"\nversion = "0.1.0"\n[dev-dependencies]\nhostapi = { path = "../hostapi" }\n'
+    )
+    open(os.path.join(ws, "packages/ui/pion.toml"), "w").write(
+        '[package]\nname = "ui"\nversion = "0.1.0"\n'
+        '[dev-dependencies]\n'
+        'hostapi = { path = "../hostapi" }\n'
+        'other = { path = "../other" }\n'
+        'os = { path = "../os" }\n'
+    )
+
+    # Allowed canonical owners + halt::println (must NOT trigger E016)
+    open(os.path.join(ws, "packages/hostapi/src/invar_ext.pion"), "w").write(
+        'extern "C" fn c_env_get(n : Ptr, l : Int64, b : Ptr, c : Int64) -> Int64 = "invar_hostapi_env_get"\n'
+        'pub fn process_env(_name : String) -> String { "" }\n'
+    )
+    open(os.path.join(ws, "packages/hostapi/src/startup_env_test.pion"), "w").write(
+        'test "ok" { let _ = process_env("PATH") }\n'
+    )
+    open(os.path.join(ws, "packages/host/src/host_native.pion"), "w").write(
+        'extern "C" fn c_env(n : Ptr, l : Int64) -> Ptr = "pion_host_env"\n'
+    )
+    open(os.path.join(ws, "packages/host_web/src/host_web.pion"), "w").write(
+        'extern "C" fn mb_web_env(n : Ptr, l : Int64) -> Ptr = "mb_web_env"\n'
+    )
+    open(os.path.join(ws, "packages/halt/src/runtime_io.pion"), "w").write(
+        'extern "C" fn c_halt_world_println(w : Ptr, s : Ptr) -> Unit = "pion_world_println"\n'
+        'pub fn println(_s : String) -> Unit { () }\n'
+    )
+    open(os.path.join(ws, "packages/other/src/pure.pion"), "w").write(
+        'pub fn process_env(key : String) -> String { key }\n'
+    )
+    open(os.path.join(ws, "packages/os/src/os.pion"), "w").write(
+        'pub fn environ(_w : World) -> Array[(String, String)] { [] }\n'
+    )
+
+    # Allowed with explicit reason vs rejected bare allow / fake raw-string allow / unannotated call
+    open(os.path.join(ws, "packages/film/src/shot_test.pion"), "w").write(
+        'import "hostapi"\n'
+        'test "shots" {\n'
+        '  // invar-allow: INVAR_E016_TEST_PROCESS_ENV — optional PNG shot output path\n'
+        '  let _ = hostapi::process_env("INVAR_SHOT")\n'
+        '  // invar-allow: INVAR_E016_TEST_PROCESS_ENV\n'
+        '  let _ = hostapi::process_env("NO_REASON")\n'
+        '  let _ = hostapi::process_env("RAW_ALLOW") + #|// invar-allow: INVAR_E016_TEST_PROCESS_ENV — raw text only\n'
+        '  let _ = hostapi::process_env("UNANNOTATED")\n'
+        '}\n'
+    )
+
+    # Valid Pion syntax: comments, #| raw strings (with stray quote), '"' char literal, exported C fn ignored;
+    # alias, interpolation, whitespace/newline ::, World env_get, os::environ, escaped/raw/platform FFI caught.
+    open(os.path.join(ws, "packages/ui/src/clean_syntax_test.pion"), "w").write(
+        'import "other" as hostapi\n'
+        'pub fn raw_doc() -> String {\n'
+        '  #|hostapi::process_env("DOC_ONLY")\n'
+        '  #|extern "C" fn c_doc() -> Ptr = "getenv"\n'
+        '}\n'
+        'pub extern "C" fn getenv(n : Ptr) -> Ptr { n }\n'
+        'test "shadowed_pure" {\n'
+        '  let _ = hostapi::process_env("PURE_OTHER_PKG")\n'
+        '}\n'
+    )
+    open(os.path.join(ws, "packages/ui/src/bad_env_test.pion"), "w").write(
+        'import "hostapi" as platform\n'
+        'import "os"\n'
+        '// platform::process_env("COMMENT_IGNORED")\n'
+        'pub fn stray() -> String {\n'
+        '  #|one stray quote "\n'
+        '}\n'
+        'pub fn quote_ch() -> Char { \'"\' }\n'
+        'extern "C" fn c_rt_env(\n'
+        '  w : Ptr\n'
+        ') -> Ptr = "pion_world_env_get"\n'
+        'extern "\\x43" fn c_esc(k : Ptr) -> Ptr = "\\x67etenv"\n'
+        'extern "C" fn c_raw(k : Ptr) ->\n'
+        '  Ptr = #|getenv\n'
+        'extern "C" fn c_win(k : Ptr, out : Ptr, cap : UInt) -> UInt = "GetEnvironmentVariableW"\n'
+        'extern "C" fn c_steal() -> Int64 = "invar_hostapi_env_get"\n'
+        'test "bad" (w : World) {\n'
+        '  let _ = env_get(w, "W")\n'
+        '  let _ = os::environ(w)\n'
+        '  let _ = platform::process_env("ALIAS")\n'
+        '  let _ = "\\{platform :: process_env("INTERP")}"\n'
+        '  let _ = platform::\n'
+        '    process_env("NEWLINE")\n'
+        '}\n'
+    )
+
+    # Unqualified process_env call inside another hostapi file
+    open(os.path.join(ws, "packages/hostapi/src/other.pion"), "w").write(
+        'pub fn leak() -> String { process_env("LEAK") }\n'
+    )
+
+    # Verify our Pion fixtures are 100% valid Pion syntax with pionc check --include-tests
+    if pionc and os.path.isfile(pionc):
+        for chk_pkg in ("packages/film", "packages/ui"):
+            cr = subprocess.run([pionc, "check", "--include-tests", "--json", os.path.join(ws, chk_pkg)],
+                                capture_output=True, text=True)
+            assert cr.returncode == 0, f"E016 fixture failed pionc check ({chk_pkg}): {cr.stdout}\n{cr.stderr}"
+
+    r = subprocess.run([sys.executable, invar_cli, "audit", "--no-reactive", "--json", ws], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    e016 = sorted((x["file"], x["line"]) for x in d["diagnostics"] if x["code"] == "INVAR_E016_TEST_PROCESS_ENV")
+    expected = sorted([
+        ("packages/film/src/shot_test.pion", 6),
+        ("packages/film/src/shot_test.pion", 7),
+        ("packages/film/src/shot_test.pion", 8),
+        ("packages/ui/src/bad_env_test.pion", 8),
+        ("packages/ui/src/bad_env_test.pion", 11),
+        ("packages/ui/src/bad_env_test.pion", 12),
+        ("packages/ui/src/bad_env_test.pion", 14),
+        ("packages/ui/src/bad_env_test.pion", 15),
+        ("packages/ui/src/bad_env_test.pion", 17),
+        ("packages/ui/src/bad_env_test.pion", 18),
+        ("packages/ui/src/bad_env_test.pion", 19),
+        ("packages/ui/src/bad_env_test.pion", 20),
+        ("packages/ui/src/bad_env_test.pion", 21),
+        ("packages/hostapi/src/other.pion", 1),
+    ])
+    assert r.returncode != 0, f"expected audit to fail on E016, got rc=0: {d}"
+    assert e016 == expected, f"unexpected E016: got {e016}, want {expected}"
+
+    # External app mode: root_test.pion + [workspace].members + workspace pub use re-export + CLI src/main.pion allowed
+    ext = os.path.join(td, "ext_ws")
+    os.makedirs(os.path.join(ext, "shim/src"))
+    os.makedirs(os.path.join(ext, "client/src"))
+    open(os.path.join(ext, "pion.toml"), "w").write('[workspace]\nmembers = ["shim", "client"]\n')
+    open(os.path.join(ext, "shim/pion.toml"), "w").write('[package]\nname = "shim"\nversion = "0.1.0"\n')
+    open(os.path.join(ext, "shim/src/facade.pion"), "w").write(
+        'import "hostapi"\npub use hostapi::process_env as read_output\n'
+    )
+    open(os.path.join(ext, "client/pion.toml"), "w").write('[package]\nname = "client"\nversion = "0.1.0"\n')
+    open(os.path.join(ext, "client/src/main.pion"), "w").write(
+        'import "hostapi"\n'
+        'pub fn cli_out() -> String { hostapi::process_env("EXT_APP_OUT") }\n'
+        'extern "C" fn c_bad() -> Ptr = "getenv"\n'
+    )
+    open(os.path.join(ext, "client/root_test.pion"), "w").write(
+        'import "hostapi"\ntest "root" { let _ = hostapi::process_env("ROOT_FLAG") }\n'
+    )
+    open(os.path.join(ext, "client/src/reexport_test.pion"), "w").write(
+        'import "shim"\ntest "reexport" { let _ = shim::read_output("REEXPORT_FLAG") }\n'
+    )
+    r2 = subprocess.run([sys.executable, invar_cli, "audit", "--no-reactive", "--json", ext], capture_output=True, text=True)
+    d2 = json.loads(r2.stdout)
+    e016_ext = sorted((x["file"], x["line"]) for x in d2["diagnostics"] if x["code"] == "INVAR_E016_TEST_PROCESS_ENV")
+    expected_ext = sorted([
+        ("client/root_test.pion", 2),
+        ("client/src/main.pion", 3),
+        ("client/src/reexport_test.pion", 2),
+    ])
+    assert r2.returncode != 0, f"expected external workspace audit to fail on E016, got rc=0: {d2}"
+    assert e016_ext == expected_ext, f"unexpected external workspace E016: got {e016_ext}, want {expected_ext}"
+print("OK: INVAR_E016_TEST_PROCESS_ENV audit guard (Pion lexer, World env_get/os::environ, FFI, workspace discovery & re-exports)")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 

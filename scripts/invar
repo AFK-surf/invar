@@ -3199,6 +3199,572 @@ def _run_dep_hygiene_audit(target_dir, add_diag):
                 )
 
 
+# E016: Guard against tests (and package code executed by tests) reading process environment variables directly.
+# Process env C symbols allowed only in their single canonical bridge file; all other C/OS env getters are forbidden in .pion.
+_E016_ENV_FFI_OWNERS = {
+    "pion_world_env_get": None,
+    "getenv": None,
+    "secure_getenv": None,
+    "_getenv": None,
+    "_wgetenv": None,
+    "getenv_s": None,
+    "_dupenv_s": None,
+    "_wdupenv_s": None,
+    "environ": None,
+    "_environ": None,
+    "_wenviron": None,
+    "_NSGetEnviron": None,
+    "GetEnvironmentVariableA": None,
+    "GetEnvironmentVariableW": None,
+    "GetEnvironmentStrings": None,
+    "GetEnvironmentStringsA": None,
+    "GetEnvironmentStringsW": None,
+    "ExpandEnvironmentStringsA": None,
+    "ExpandEnvironmentStringsW": None,
+    "invar_hostapi_env_get": "packages/hostapi/src/invar_ext.pion",
+    "pion_host_env": "packages/host/src/host_native.pion",
+    "mb_web_env": "packages/host_web/src/host_web.pion",
+}
+_E016_FORBIDDEN_QUAL_FUNCS = {
+    ("hostapi", "process_env"): "process_env",
+    ("halt", "get_env"): "halt::get_env",
+    ("os", "environ"): "os::environ",
+    ("os", "env_set"): "os::env_set",
+    ("os", "env_unset"): "os::env_unset",
+    ("builtin", "env_get"): "env_get",
+}
+_E016_NO_ALLOW_QUAL_FUNCS = {
+    ("halt", "get_env"),
+}
+_E016_FAST_NEEDLES = (
+    "extern",
+    "process_env",
+    "get_env",
+    "env_get",
+    "environ",
+    "env_set",
+    "env_unset",
+)
+_E016_EXTERN_STOP_WORDS = {
+    "pub", "fn", "extern", "test", "let", "struct", "enum", "type", "import", "use", "trait", "impl",
+}
+_E016_ALLOW_RE = re.compile(r"invar-allow:\s*INVAR_E016_TEST_PROCESS_ENV\b(.*)$")
+_E016_PKG_NAME_RE = re.compile(r'^\s*name\s*=\s*"([^"]+)"', re.M)
+_E016_PUB_USE_RE = re.compile(r"\bpub\s+use\b")
+
+
+def _e016_decode_escape(src, i):
+    """Decode one Pion string/char escape starting after '\\' at index `i`. Returns (char, next_i)."""
+    n = len(src)
+    if i >= n:
+        return "\\", i
+    c = src[i]
+    simple = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "r": "\r", "t": "\t", "0": "\0"}
+    if c in simple:
+        return simple[c], i + 1
+    if c == "x" and i + 2 < n:
+        hx = src[i + 1 : i + 3]
+        try:
+            return chr(int(hx, 16)), i + 3
+        except ValueError:
+            return c, i + 1
+    if c == "u" and i + 1 < n and src[i + 1] == "{":
+        end = src.find("}", i + 2)
+        if end > i + 2:
+            hx = src[i + 2 : end]
+            try:
+                return chr(int(hx, 16)), end + 1
+            except ValueError:
+                pass
+    return c, i + 1
+
+
+def _e016_lex_pion(src):
+    """Lightweight Pion lexer handling // comments, #| raw strings, char literals, strings with \\{...} interpolation,
+    decoded string values, ::, ->, identifiers and punctuation.
+
+    Returns (tokens, line_comments) where:
+      - tokens: list of (kind, text, line, value)
+      - line_comments: dict[int, (comment_text, is_comment_only_line)]
+    """
+    tokens = []
+    line_comments = {}
+    n = len(src)
+    state = [0, 1, False]  # [index, line_no, line_has_code]
+
+    def lex_until(stop_on_rbrace):
+        brace_depth = 1 if stop_on_rbrace else 0
+        while state[0] < n:
+            i = state[0]
+            ch = src[i]
+            if ch == "\n":
+                state[0] = i + 1
+                state[1] += 1
+                state[2] = False
+                continue
+            if ch in " \t\r":
+                state[0] = i + 1
+                continue
+            # Line comment //
+            if ch == "/" and i + 1 < n and src[i + 1] == "/":
+                nl = src.find("\n", i + 2)
+                end = n if nl < 0 else nl
+                comment_text = src[i + 2 : end]
+                if state[1] not in line_comments:
+                    line_comments[state[1]] = (comment_text, not state[2])
+                state[0] = end
+                continue
+            # Raw string line #|...
+            if ch == "#" and i + 1 < n and src[i + 1] == "|":
+                start_line = state[1]
+                parts = []
+                while True:
+                    nl = src.find("\n", state[0] + 2)
+                    end = n if nl < 0 else nl
+                    parts.append(src[state[0] + 2 : end])
+                    state[0] = end
+                    state[2] = True
+                    if nl < 0:
+                        break
+                    # Peek next line for raw string continuation #|
+                    k = nl + 1
+                    while k < n and src[k] in " \t\r":
+                        k += 1
+                    if k + 1 < n and src[k] == "#" and src[k + 1] == "|":
+                        state[0] = k
+                        state[1] += 1
+                        continue
+                    break
+                val = "\n".join(parts)
+                tokens.append(("STRING", val, start_line, val))
+                continue
+            # Character literal '...'
+            if ch == "'":
+                j = i + 1
+                if j < n and src[j] == "\\":
+                    _, j = _e016_decode_escape(src, j + 1)
+                elif j < n and src[j] not in "\n'":
+                    j += 1
+                if j < n and src[j] == "'":
+                    state[0] = j + 1
+                    state[2] = True
+                    tokens.append(("CHAR", src[i : j + 1], state[1], None))
+                    continue
+                state[0] = i + 1
+                state[2] = True
+                tokens.append(("PUNCT", "'", state[1], "'"))
+                continue
+            # Double-quoted string literal (with \{...} interpolation)
+            if ch == '"':
+                start_line = state[1]
+                state[0] = i + 1
+                state[2] = True
+                chars = []
+                has_interp = False
+                while state[0] < n:
+                    c = src[state[0]]
+                    if c == "\n":
+                        chars.append("\n")
+                        state[0] += 1
+                        state[1] += 1
+                        state[2] = False
+                        continue
+                    if c == '"':
+                        state[0] += 1
+                        break
+                    if c == "\\" and state[0] + 1 < n:
+                        nxt = src[state[0] + 1]
+                        if nxt == "{":
+                            has_interp = True
+                            state[0] += 2
+                            lex_until(stop_on_rbrace=True)
+                            continue
+                        dec, nxt_i = _e016_decode_escape(src, state[0] + 1)
+                        chars.append(dec)
+                        state[0] = nxt_i
+                        continue
+                    chars.append(c)
+                    state[0] += 1
+                if has_interp:
+                    tokens.append(("INTERP_STRING", "", start_line, None))
+                else:
+                    val = "".join(chars)
+                    tokens.append(("STRING", val, start_line, val))
+                continue
+            # Braces inside string interpolation
+            if stop_on_rbrace and ch == "{":
+                brace_depth += 1
+                state[0] = i + 1
+                state[2] = True
+                tokens.append(("PUNCT", "{", state[1], "{"))
+                continue
+            if stop_on_rbrace and ch == "}":
+                brace_depth -= 1
+                state[0] = i + 1
+                state[2] = True
+                if brace_depth == 0:
+                    return
+                tokens.append(("PUNCT", "}", state[1], "}"))
+                continue
+            # Two-char operators :: and ->
+            if ch == ":" and i + 1 < n and src[i + 1] == ":":
+                state[0] = i + 2
+                state[2] = True
+                tokens.append(("COLON2", "::", state[1], "::"))
+                continue
+            if ch == "-" and i + 1 < n and src[i + 1] == ">":
+                state[0] = i + 2
+                state[2] = True
+                tokens.append(("ARROW", "->", state[1], "->"))
+                continue
+            # Identifier / keyword
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (src[j].isalnum() or src[j] == "_"):
+                    j += 1
+                ident = src[i:j]
+                state[0] = j
+                state[2] = True
+                tokens.append(("IDENT", ident, state[1], ident))
+                continue
+            # Single-char punctuation
+            state[0] = i + 1
+            state[2] = True
+            tokens.append(("PUNCT", ch, state[1], ch))
+
+    lex_until(stop_on_rbrace=False)
+    return tokens, line_comments
+
+
+def _e016_comment_has_allow(comment_text):
+    m = _E016_ALLOW_RE.search(comment_text)
+    if not m:
+        return False
+    reason = re.sub(r"[\s\-—–:()]+", "", m.group(1))
+    return len(reason) > 0
+
+
+def _has_e016_allow(line_comments, line_no):
+    cur = line_comments.get(line_no)
+    if cur is not None and _e016_comment_has_allow(cur[0]):
+        return True
+    prev = line_comments.get(line_no - 1)
+    if prev is not None and prev[1] and _e016_comment_has_allow(prev[0]):
+        return True
+    return False
+
+
+def _e016_parse_imports(tokens):
+    """Return dict mapping local module alias -> imported package path for `import "..." [as alias]`."""
+    imports = {}
+    n = len(tokens)
+    i = 0
+    while i < n:
+        if tokens[i][0] == "IDENT" and tokens[i][1] == "import" and i + 1 < n and tokens[i + 1][0] == "STRING":
+            pkg_path = tokens[i + 1][3]
+            alias = pkg_path.rsplit("/", 1)[-1]
+            j = i + 2
+            if j + 1 < n and tokens[j][0] == "IDENT" and tokens[j][1] == "as" and tokens[j + 1][0] == "IDENT":
+                alias = tokens[j + 1][1]
+                j += 2
+            if alias:
+                imports[alias] = pkg_path
+            i = j
+            continue
+        i += 1
+    return imports
+
+
+def _e016_parse_uses(tokens, imports):
+    """Return list of (is_pub, resolved_pkg, orig_sym, local_alias, line) for `use qual::sym [as alias]`."""
+    uses = []
+    n = len(tokens)
+    i = 0
+    while i < n:
+        if tokens[i][0] == "IDENT" and tokens[i][1] == "use":
+            is_pub = i > 0 and tokens[i - 1][0] == "IDENT" and tokens[i - 1][1] == "pub"
+            if (
+                i + 3 < n
+                and tokens[i + 1][0] == "IDENT"
+                and tokens[i + 2][0] == "COLON2"
+                and tokens[i + 3][0] == "IDENT"
+            ):
+                qual = tokens[i + 1][1]
+                sym = tokens[i + 3][1]
+                local = sym
+                j = i + 4
+                if j + 1 < n and tokens[j][0] == "IDENT" and tokens[j][1] == "as" and tokens[j + 1][0] == "IDENT":
+                    local = tokens[j + 1][1]
+                    j += 2
+                resolved_pkg = imports.get(qual, qual)
+                uses.append((is_pub, resolved_pkg, sym, local, tokens[i][2]))
+                i = j
+                continue
+        i += 1
+    return uses
+
+
+def _e016_pkg_name(pkg_dir):
+    toml_path = os.path.join(pkg_dir, "pion.toml")
+    try:
+        txt = open(toml_path, "r", encoding="utf-8", errors="replace").read()
+        m = _E016_PKG_NAME_RE.search(txt)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return os.path.basename(pkg_dir)
+
+
+def _run_process_env_audit(target_dir, is_external_app, add_diag):
+    """E016: Guard against tests or package code regressing to direct process-environment reads."""
+    audit_root = os.path.realpath(target_dir) if target_dir else os.path.realpath(INVAR_ROOT)
+    pkgs = _discover_dep_audit_pkgs(audit_root)
+
+    # Collect (pkg_name, fp, rel, is_test_file, raw) for all pionc-compiled files in discovered packages.
+    # Reuse _discover_dep_audit_pkgs + _collect_pkg_pion_files so root_test.pion, src/, tests/, and
+    # [workspace].members match pionc's exact compilation scope.
+    file_entries = []
+    for pkg_dir in pkgs:
+        pkg_name = _e016_pkg_name(pkg_dir)
+        prod_files, test_files = _collect_pkg_pion_files(pkg_dir)
+        for fp in prod_files:
+            rel = os.path.relpath(fp, audit_root).replace(os.sep, "/")
+            file_entries.append((pkg_name, fp, rel, False))
+        for fp in test_files:
+            rel = os.path.relpath(fp, audit_root).replace(os.sep, "/")
+            file_entries.append((pkg_name, fp, rel, True))
+
+    # Pass 1: collect workspace-internal `pub use` re-exports of forbidden env functions (transitive).
+    ws_reexports = {}  # (pkg_name, exported_name) -> label
+    pending_reexports = []  # (pkg_name, exported_name, resolved_pkg, orig_sym)
+    cached_lex = {}  # fp -> (tokens, line_comments, imports, uses)
+
+    for pkg_name, fp, rel, is_test_file in file_entries:
+        try:
+            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if _E016_PUB_USE_RE.search(raw) or any(tok in raw for tok in _E016_FAST_NEEDLES):
+            tokens, line_comments = _e016_lex_pion(raw)
+            imports = _e016_parse_imports(tokens)
+            uses = _e016_parse_uses(tokens, imports)
+            cached_lex[fp] = (tokens, line_comments, imports, uses)
+            for is_pub, resolved_pkg, orig_sym, local, _ln in uses:
+                if is_pub:
+                    pending_reexports.append((pkg_name, local, resolved_pkg, orig_sym))
+
+    # Fixed-point propagate workspace re-exports (e.g. shim `pub use hostapi::process_env as read_output`).
+    changed = True
+    while changed:
+        changed = False
+        for pkg_name, local, resolved_pkg, orig_sym in pending_reexports:
+            if (pkg_name, local) in ws_reexports:
+                continue
+            target_key = (resolved_pkg, orig_sym)
+            if target_key in _E016_FORBIDDEN_QUAL_FUNCS:
+                ws_reexports[(pkg_name, local)] = _E016_FORBIDDEN_QUAL_FUNCS[target_key]
+                changed = True
+            elif target_key in ws_reexports:
+                ws_reexports[(pkg_name, local)] = ws_reexports[target_key]
+                changed = True
+
+    reexport_names = {sym for (_pkg, sym) in ws_reexports}
+
+    # Pass 2: audit every file (lexing any remaining files that mention a workspace re-export symbol).
+    for pkg_name, fp, rel, is_test_file in file_entries:
+        lexed = cached_lex.get(fp)
+        if lexed is None:
+            if not reexport_names:
+                continue
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                    raw = f.read()
+            except OSError:
+                continue
+            if not any(name in raw for name in reexport_names):
+                continue
+            tokens, line_comments = _e016_lex_pion(raw)
+            imports = _e016_parse_imports(tokens)
+            uses = _e016_parse_uses(tokens, imports)
+        else:
+            tokens, line_comments, imports, uses = lexed
+
+        n = len(tokens)
+
+        # 1. Direct C FFI bindings to process-env symbols (no inline allow).
+        i = 0
+        while i < n:
+            if (
+                tokens[i][0] == "IDENT"
+                and tokens[i][1] == "extern"
+                and i + 3 < n
+                and tokens[i + 1][0] == "STRING"
+                and tokens[i + 2][0] == "IDENT"
+                and tokens[i + 2][1] == "fn"
+                and tokens[i + 3][0] == "IDENT"
+            ):
+                extern_ln = tokens[i][2]
+                fn_name = tokens[i + 3][1]
+                j = i + 4
+                # Skip optional generic parameter list [...]
+                if j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "[":
+                    depth = 1
+                    j += 1
+                    while j < n and depth > 0:
+                        if tokens[j][0] == "PUNCT" and tokens[j][1] == "[":
+                            depth += 1
+                        elif tokens[j][0] == "PUNCT" and tokens[j][1] == "]":
+                            depth -= 1
+                        j += 1
+                # Skip parameter list (...)
+                if j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "(":
+                    depth = 1
+                    j += 1
+                    while j < n and depth > 0:
+                        if tokens[j][0] == "PUNCT" and tokens[j][1] == "(":
+                            depth += 1
+                        elif tokens[j][0] == "PUNCT" and tokens[j][1] == ")":
+                            depth -= 1
+                        j += 1
+                # Skip optional return type `-> ...`
+                if j < n and tokens[j][0] == "ARROW":
+                    j += 1
+                    bdepth = 0
+                    while j < n:
+                        tk, tv = tokens[j][0], tokens[j][1]
+                        if tk == "PUNCT" and tv in "([":
+                            bdepth += 1
+                        elif tk == "PUNCT" and tv in ")]":
+                            if bdepth == 0:
+                                break
+                            bdepth -= 1
+                        elif bdepth == 0 and (
+                            (tk == "PUNCT" and tv in "={;")
+                            or (tk == "IDENT" and tv in _E016_EXTERN_STOP_WORDS)
+                        ):
+                            break
+                        j += 1
+                sym = None
+                if j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "=":
+                    if j + 1 < n and tokens[j + 1][0] == "STRING":
+                        sym = tokens[j + 1][3]
+                elif j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "{":
+                    # Pion function exported to C (`pub extern "C" fn ... { ... }`), not an FFI import.
+                    sym = None
+                else:
+                    sym = fn_name
+
+                if sym in _E016_ENV_FFI_OWNERS:
+                    owner = _E016_ENV_FFI_OWNERS[sym]
+                    if owner is None or rel != owner:
+                        add_diag(
+                            "INVAR_E016_TEST_PROCESS_ENV",
+                            "error",
+                            rel,
+                            extern_ln,
+                            f"Direct process-env C FFI binding `\"{sym}\"` in `{rel}`",
+                            "Use `build_define(...)` for test/build switches or `hostapi::env(...)` after `host::install()`.",
+                        )
+                i = max(j, i + 1)
+                continue
+            i += 1
+
+        # 2. Direct process-env calls/references (`hostapi::process_env`, `halt::get_env`, `env_get`, `os::environ`,
+        #    same-file `use` aliases, and workspace-internal `pub use` re-exports).
+        # Build local `use` aliases for forbidden env functions.
+        local_env_aliases = {}  # local_name -> (label, allow_ok)
+        for _is_pub, resolved_pkg, orig_sym, local, _ln in uses:
+            tkey = (resolved_pkg, orig_sym)
+            if tkey in _E016_FORBIDDEN_QUAL_FUNCS:
+                local_env_aliases[local] = (_E016_FORBIDDEN_QUAL_FUNCS[tkey], tkey not in _E016_NO_ALLOW_QUAL_FUNCS)
+            elif tkey in ws_reexports:
+                local_env_aliases[local] = (ws_reexports[tkey], True)
+
+        in_hostapi_pkg = pkg_name == "hostapi" or rel.startswith("packages/hostapi/")
+        skip_process_env_in_file = (
+            (is_external_app and not is_test_file)
+            or rel == "packages/hostapi/src/startup_env_test.pion"
+        )
+
+        # Track whether a token is part of a `use ...` header so we don't double-report `use` in external prod files
+        use_token_indices = set()
+        k = 0
+        while k < n:
+            if tokens[k][0] == "IDENT" and tokens[k][1] == "use":
+                if (
+                    k + 3 < n
+                    and tokens[k + 1][0] == "IDENT"
+                    and tokens[k + 2][0] == "COLON2"
+                    and tokens[k + 3][0] == "IDENT"
+                ):
+                    use_token_indices.update((k + 1, k + 2, k + 3))
+                    if k + 5 < n and tokens[k + 4][0] == "IDENT" and tokens[k + 4][1] == "as":
+                        use_token_indices.update((k + 4, k + 5))
+            k += 1
+
+        i = 0
+        while i < n:
+            tk, tv, ln, _val = tokens[i]
+            # Qualified reference: `qual :: sym` (with arbitrary whitespace/newlines)
+            if tk == "IDENT" and i + 2 < n and tokens[i + 1][0] == "COLON2" and tokens[i + 2][0] == "IDENT":
+                qual = tv
+                sym = tokens[i + 2][1]
+                resolved_pkg = imports.get(qual, qual)
+                tkey = (resolved_pkg, sym)
+                label = _E016_FORBIDDEN_QUAL_FUNCS.get(tkey) or ws_reexports.get(tkey)
+                if label is not None:
+                    allow_ok = tkey not in _E016_NO_ALLOW_QUAL_FUNCS
+                    is_use_hdr = i in use_token_indices
+                    if not (skip_process_env_in_file and allow_ok):
+                        if not (is_use_hdr and is_external_app and not is_test_file):
+                            if not (allow_ok and _has_e016_allow(line_comments, ln)):
+                                add_diag(
+                                    "INVAR_E016_TEST_PROCESS_ENV",
+                                    "error",
+                                    rel,
+                                    ln,
+                                    f"Direct process-env read `{label}` in `{rel}` (bypasses `Host` and breaks test build determinism)",
+                                    "Use `build_define(...)` for test switches or `hostapi::env(...)` after `host::install()`; "
+                                    "for intentional shot/tool output paths add `// invar-allow: INVAR_E016_TEST_PROCESS_ENV — <reason>`.",
+                                )
+                i += 3
+                continue
+
+            # Unqualified identifier: builtin `env_get`, `process_env` inside `hostapi`, or local `use` alias
+            if tk == "IDENT":
+                prev_tok = tokens[i - 1] if i > 0 else None
+                next_tok = tokens[i + 1] if i + 1 < n else None
+                is_member_or_decl = (
+                    (prev_tok is not None and prev_tok[0] == "PUNCT" and prev_tok[1] == ".")
+                    or (prev_tok is not None and prev_tok[0] == "COLON2")
+                    or (prev_tok is not None and prev_tok[0] == "IDENT" and prev_tok[1] in ("fn", "let", "mut", "struct", "enum", "type", "as"))
+                )
+                if not is_member_or_decl and i not in use_token_indices:
+                    hit_label = None
+                    allow_ok = True
+                    if tv == "env_get" and next_tok is not None and next_tok[0] == "PUNCT" and next_tok[1] == "(":
+                        hit_label = "env_get"
+                    elif in_hostapi_pkg and tv == "process_env":
+                        hit_label = "process_env"
+                    elif tv in local_env_aliases:
+                        hit_label, allow_ok = local_env_aliases[tv]
+
+                    if hit_label is not None and not (skip_process_env_in_file and allow_ok):
+                        if not (allow_ok and _has_e016_allow(line_comments, ln)):
+                            add_diag(
+                                "INVAR_E016_TEST_PROCESS_ENV",
+                                "error",
+                                rel,
+                                ln,
+                                f"Direct process-env read `{hit_label}` in `{rel}` (bypasses `Host` and breaks test build determinism)",
+                                "Use `build_define(...)` for test switches or `hostapi::env(...)` after `host::install()`; "
+                                "for intentional shot/tool output paths add `// invar-allow: INVAR_E016_TEST_PROCESS_ENV — <reason>`.",
+                            )
+            i += 1
+
+
 def cmd_audit(args):
     diags = []
 
@@ -3537,6 +4103,9 @@ def _cmd_audit_body(
     # E015: what a view::Tree keeps that may hold anything let go of by Tree::dispose, or named kept with why
     if not is_external_app:
         _run_tree_dispose_audit(os.path.abspath(target_dir) if target_dir else os.path.abspath(INVAR_ROOT), add_diag)
+
+    # E016: Guard against tests or package code regressing to direct process-environment reads
+    _run_process_env_audit(target_dir, is_external_app, add_diag)
 
     # E014: Non-test UI/lg/glass framework sources MUST use `panic(...)`, never release-elided `debug_assert(...)`
     e014_pkgs = ("ui", "lg", "glass")

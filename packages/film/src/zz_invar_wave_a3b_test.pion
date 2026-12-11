@@ -48,6 +48,7 @@ fn a3b_nest(v : view::View, depth : Int, leaf_alpha : Double) -> Unit {
 
 test "wave_a3b_3x_metal_offscreen_group_alpha_and_focus_rings" {
   debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
+  // invar-allow: INVAR_E016_TEST_PROCESS_ENV — optional PNG shot output path
   let env_path = hostapi::process_env("INVAR_WAVE_A3B_SHOT")
   let png_path = if env_path != "" { env_path } else { a3b_unique_png("3x") }
   let w_pt = 640.0
