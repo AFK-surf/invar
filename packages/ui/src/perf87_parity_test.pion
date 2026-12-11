@@ -283,6 +283,8 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     ring_count: 0,
     cut_from: 0,
     cut_to: 0,
+    cut_l: 0.0,
+    cut_r: 0.0,
     w: 90.0,
     h: 80.0,
     glyphs: glyphs,

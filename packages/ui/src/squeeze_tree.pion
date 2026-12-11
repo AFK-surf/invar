@@ -228,6 +228,13 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
   // (as big as it is laid out, its words laid out in that: as the tree lays them out and draws them)
   w.fw = c.w
   w.fh = c.h
+  // (its words set in its content box, as the tree draws them (Tree::words_frame): its padding and border the old
+  // node's padding, which an old view's words are set inside)
+  let (tx, ty, tw, th, _) = words_box_of(tree, d.id, c.w, c.h)
+  w.pad_l = tx
+  w.pad_t = ty
+  w.pad_r = c.w - tx - tw
+  w.pad_b = c.h - ty - th
   w.opacity = 1.0
   // (whether they may be cut short: the one answer, as said they may be (a) and as said to be cut beside what shares
   // their row (g); words on lines are never cut short, so theirs is no `Cut`: what gives way beside them, and they
@@ -245,13 +252,13 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
   if c.runs.is_empty() {
     let lay = fn(s : String, keep_tabular : Bool) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) }
     let shown = view_words_set(c.words_drawn.unwrap_or(c.words), k, c.words_breaks)
-    let tl = layout_words(shown, size, k.weight, if k.wrap { c.w } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
+    let tl = layout_words(shown, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
     // (cut after the last of the lines it says, as an old view's: Node::text_layout's)
     w.full_cut = k.wrap && k.max_lines > 0 && tl.text != shown
-    let tl = if !k.wrap && tl.w > c.w + 0.5 { ellipsized(shown, tl, c.w, lay) } else { tl }
+    let tl = if !k.wrap && tl.w > tw + 0.5 { ellipsized(shown, tl, tw, lay) } else { tl }
     w.tl = Some(tl)
     w.full = Some(if k.wrap { tl } else { lay(w.text, false) })
-    w.full_max = if k.wrap { c.w } else { 1.0e9 }
+    w.full_max = if k.wrap { tw } else { 1.0e9 }
   } else {
     w.kind = kind_rich
     w.text = c.words
@@ -259,19 +266,19 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
     let whole = layout_rich(rich, 1.0e9)
     w.rich = Some(rich)
     w.rl_whole = if k.wrap { Double::from_bits(0x7ff8000000000000L) } else { whole.w }
-    if runs_over(rich, whole, c.w) {
-      let cut = cut_rich(Rich::{ ..rich, max_lines: 1 }, whole, c.w)
+    if runs_over(rich, whole, tw) {
+      let cut = cut_rich(Rich::{ ..rich, max_lines: 1 }, whole, tw)
       w.rcut = Some(cut)
       w.rl = Some(layout_rich(cut, 1.0e9))
     } else {
-      let lay = layout_rich(rich, if k.wrap { c.w } else { 1.0e9 })
+      let lay = layout_rich(rich, if k.wrap { tw } else { 1.0e9 })
       // (cut after the last of the lines it says it is drawn on, as drawn: view_runs_laid)
       if runs_past(rich, lay) {
-        let cut = cut_rich(rich, lay, c.w)
+        let cut = cut_rich(rich, lay, tw)
         w.rcut = Some(cut)
-        w.rl = Some(layout_rich(cut, c.w))
+        w.rl = Some(layout_rich(cut, tw))
       } else {
-        w.rl = Some(layout_rich(rich, if k.wrap { c.w } else { 1.0e9 }))
+        w.rl = Some(layout_rich(rich, if k.wrap { tw } else { 1.0e9 }))
       }
     }
   }

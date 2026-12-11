@@ -237,6 +237,8 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
     ring_count: 0,
     cut_from: 0,
     cut_to: 0,
+    cut_l: 0.0,
+    cut_r: 0.0,
     w: 100.0,
     h: 100.0,
     glyphs: UnplacedGlyphs::new(),
