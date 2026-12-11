@@ -1997,6 +1997,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   // (the run's life is its first window's: a window beside it only closes, and tells the run its state may have changed)
   if (h != hwnd) {
     switch (msg) {
+      // (the app started again hands over to the window FindWindowW finds first, in Z order: a panel kept hidden above
+      // the first window is one; taken for the run all the same, the first brought back: win_handover.h)
+      case WM_COPYDATA:
+        return life_handed((const COPYDATASTRUCT *)lp);
       case WM_ACTIVATEAPP:
         win_sync_resign_levels(wp != 0);
         if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
