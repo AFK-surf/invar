@@ -115,6 +115,19 @@ pub fn liquid_text_field_node(
       at_once=true,
     )
     col.box(fn(cap : view::View) -> Unit {
+      let want_clear = fn() -> Bool { clearable && !tf.disabled() && !tf.read_only() && field.text() != "" }
+      let init_clear = signals::untracked(want_clear)
+      let clear_shown = signals::signal(init_clear)
+      let clear_pr_way = motion::NodeWay::new(if init_clear { 1.0 } else { 0.0 })
+      cap.reacts(at_start=false, want_clear, fn(on : Bool) -> Unit {
+        let to = if on { 1.0 } else { 0.0 }
+        if ui::reduced_motion() {
+          clear_pr_way.put(to)
+        } else {
+          clear_pr_way.go(cap, to, motion::snappy_damped)
+        }
+        view::transition(within=cap, fn() { clear_shown.set(on) })
+      })
       cap
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -123,8 +136,12 @@ pub fn liquid_text_field_node(
         None => view::Live::Is(Some(ctrl_input_h))
       })
       .padding(view::Live::By(fn() {
-        let has_clear = clearable && !tf.disabled() && !tf.read_only() && field.text() != ""
-        let pr = if has_clear { 7.0 } else { ctrl_input_px }
+        let p = if ui::reduced_motion() {
+          if clear_shown.get() { 1.0 } else { 0.0 }
+        } else {
+          clamp(clear_pr_way.shown(cap), 0.0, 1.0)
+        }
+        let pr = lerp(ctrl_input_px, 7.0, p)
         (ctrl_input_px, 0.0, pr, 0.0)
       }))
       .gap(view::Live::Is(ctrl_input_gap))
@@ -235,11 +252,6 @@ pub fn liquid_text_field_node(
         }
         None => ()
       }
-      let want_clear = fn() -> Bool { clearable && !tf.disabled() && !tf.read_only() && field.text() != "" }
-      let clear_shown = signals::signal(signals::untracked(want_clear))
-      cap.reacts(at_start=false, want_clear, fn(on : Bool) -> Unit {
-        view::transition(within=cap, fn() { clear_shown.set(on) })
-      })
       cap.show(
         fn() { clear_shown.get() },
         fn(cl : view::View) -> Unit { ctrl_clear_button(loc=loc, cl, field, on_clear) },
@@ -306,6 +318,19 @@ pub fn liquid_search_bar_node(
         }
         None => ()
       }
+      let want_clear = fn() -> Bool { !tf.disabled() && field.text() != "" }
+      let init_clear = signals::untracked(want_clear)
+      let clear_shown = signals::signal(init_clear)
+      let clear_pr_way = motion::NodeWay::new(if init_clear { 1.0 } else { 0.0 })
+      cap.reacts(at_start=false, want_clear, fn(on : Bool) -> Unit {
+        let to = if on { 1.0 } else { 0.0 }
+        if ui::reduced_motion() {
+          clear_pr_way.put(to)
+        } else {
+          clear_pr_way.go(cap, to, motion::snappy_damped)
+        }
+        view::transition(within=cap, fn() { clear_shown.set(on) })
+      })
       cap
       .grow(view::Live::Is(1.0))
       .basis(view::Live::Is(Some(0.0)))
@@ -316,8 +341,12 @@ pub fn liquid_search_bar_node(
         None => view::Live::Is(Some(ctrl_input_h))
       })
       .padding(view::Live::By(fn() {
-        let has_clear = !tf.disabled() && field.text() != ""
-        let pr = if has_clear { 7.0 } else { ctrl_input_px }
+        let p = if ui::reduced_motion() {
+          if clear_shown.get() { 1.0 } else { 0.0 }
+        } else {
+          clamp(clear_pr_way.shown(cap), 0.0, 1.0)
+        }
+        let pr = lerp(ctrl_input_px, 7.0, p)
         (ctrl_input_px, 0.0, pr, 0.0)
       }))
       .gap(view::Live::Is(ctrl_input_gap))
@@ -401,11 +430,6 @@ pub fn liquid_search_bar_node(
         .presses(view::Live::By(fn() { !tf.disabled() }))
         .focusable(view::Live::By(fn() { !tf.disabled() }), keys=0)
         tf.control_node(typed)
-      })
-      let want_clear = fn() -> Bool { !tf.disabled() && field.text() != "" }
-      let clear_shown = signals::signal(signals::untracked(want_clear))
-      cap.reacts(at_start=false, want_clear, fn(on : Bool) -> Unit {
-        view::transition(within=cap, fn() { clear_shown.set(on) })
       })
       cap.show(
         fn() { clear_shown.get() },
