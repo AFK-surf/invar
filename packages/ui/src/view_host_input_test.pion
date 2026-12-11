@@ -1,0 +1,98 @@
+// view_host_key / view_host_wheel: what an app is told of keys and wheels handed in through them is what it is told of
+// the same keys and wheels handed in by the stand-in host (ui::Tester), item by item. Assertions panic, so they hold in
+// release builds too.
+
+import "view"
+
+fn host_input_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("view_host_input_test: " + msg)
+  }
+}
+
+// The keys (code, mods) and the wheels (dx, dy, phase) handed in, each at its moment (ms, past 1000: taken as it is).
+fn host_input_keys() -> Array[(Int, Int, Double)] {
+  [(key_enter, 0, 5000.0), (key_of_char('a'), mod_shift, 5016.0), (0, mod_shift, 5020.0), (key_escape, 0, 5032.0)]
+}
+
+fn host_input_wheels() -> Array[(Double, Double, Int, Double)] {
+  [
+    (0.0, -12.0, 1, 6000.0), // fingers down
+    (0.0, -30.0, 2, 6016.0), // moved
+    (4.0, -18.0, 2 + wheel_mod_shift * 16, 6032.0), // moved, shift held
+    (0.0, -9.0, 3, 6048.0), // coasting after they lift
+    (0.0, -40.0, 4, 6064.0), // a notch
+    (0.0, -10.0, 0, 6080.0), // no phase
+  ]
+}
+
+// What the app was told: its keys, and its wheels (where, how far, which keys held, at what moment, in what box).
+fn host_input_run(through_host_entry : Bool) -> (Array[view::Key], Array[view::Wheel]) {
+  let keys : Array[view::Key] = []
+  let wheels : Array[view::Wheel] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.on_key(fn(k : view::Key) {
+        keys.push(k)
+        true
+      })
+      |> ignore
+      root.box(fn(b : view::View) {
+        b.over_xy(20.0, 30.0).size(200.0, 120.0).on_wheel(fn(w : view::Wheel) { wheels.push(w) }) |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=240.0,
+  )
+  t.frame(ms=16.0)
+  for k in host_input_keys() {
+    if through_host_entry {
+      view_host_key(k.0, k.1, k.2)
+    } else if k.0 == 0 {
+      t.fake.event_at = k.2
+      on_key(0, k.1)
+      t.fake.event_at = -1.0
+    } else {
+      t.key_told(k.0, k.1, k.2)
+    }
+  }
+  for w in host_input_wheels() {
+    if through_host_entry {
+      view_host_wheel(100.0, 80.0, w.0, w.1, w.2, w.3)
+    } else {
+      t.fake.event_at = w.3
+      finger_wheel(100.0, 80.0, w.0, w.1, w.2)
+      t.fake.event_at = -1.0
+    }
+  }
+  t.dispose()
+  (keys, wheels)
+}
+
+test "view_host_key and view_host_wheel: the app told what the stand-in host's same keys and wheels tell it, item by item" {
+  let (hk, hw) = host_input_run(true)
+  let (tk, tw) = host_input_run(false)
+  host_input_assert(tk.length() == 3, "the stand-in host's keys: 3 told (the change of keys held is none), got \{tk.length()}")
+  host_input_assert(tw.length() == host_input_wheels().length(), "the stand-in host's wheels: each told, got \{tw.length()}")
+  host_input_assert(hk.length() == tk.length(), "keys told: \{hk.length()} through the entry, \{tk.length()} by the host")
+  for i in 0..<tk.length() {
+    host_input_assert(
+      hk[i] == tk[i],
+      "key \{i}: (\{hk[i].code}, \{hk[i].mods}, \{hk[i].at}) through the entry, (\{tk[i].code}, \{tk[i].mods}, \{tk[i].at}) by the host",
+    )
+  }
+  host_input_assert(hw.length() == tw.length(), "wheels told: \{hw.length()} through the entry, \{tw.length()} by the host")
+  for i in 0..<tw.length() {
+    let a = hw[i]
+    let b = tw[i]
+    host_input_assert(
+      a == b,
+      "wheel \{i}: (\{a.x}, \{a.y}, \{a.dx}, \{a.dy}, mods \{a.mods}, at \{a.at}) through the entry, (\{b.x}, \{b.y}, \{b.dx}, \{b.dy}, mods \{b.mods}, at \{b.at}) by the host",
+    )
+  }
+  // (the moments are the ones handed in, so that the two ways are not the same only by both losing them)
+  host_input_assert(tk[0].at == 5000.0 && tw[0].at == 6000.0, "the moments handed in: key \{tk[0].at}, wheel \{tw[0].at}")
+  // (the shift held in the third wheel's phase told the app)
+  host_input_assert((tw[2].mods & wheel_mod_shift) != 0, "the third wheel's shift: mods \{tw[2].mods}")
+}

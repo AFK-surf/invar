@@ -1742,15 +1742,35 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
 }
 
 pub fn view_host_pointer(host_kind : Int, x : Double, y : Double, btn : Int, now : Double) -> Unit {
+  view_host_at(now, fn() { on_pointer(host_kind, x, y, btn) })
+}
+
+///|
+/// A key (`code`, `mods` held; 0: the keys held changed) at `now`, handed in as a host hands it (on_key: what is held,
+/// ⌘. to Escape under a modal layer, the window's own keys first). For a driver running in an app on a real host: its
+/// keys take the same way as the host's. A test gives its keys through ui::Tester (Tester::key, key_told).
+pub fn view_host_key(code : Int, mods : Int, now : Double) -> Unit {
+  view_host_at(now, fn() { on_key(code, mods) })
+}
+
+///|
+/// A wheel turned (`dx`, `dy`) at (`x`, `y`) in `phase` (the host's, keys held in it as the host puts them) at `now`,
+/// handed in as a host hands it (on_wheel). For a driver running in an app on a real host: its wheels take the same way
+/// as the host's. A test turns its wheels through ui::Tester (Tester::wheel, wheel_phase).
+pub fn view_host_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int, now : Double) -> Unit {
+  view_host_at(now, fn() { on_wheel(x, y, dx, dy, phase) })
+}
+
+// What is handed in at `now`: with a stand-in host, at that moment of its (as view_host_pointer); with none, as it comes.
+fn view_host_at(now : Double, f : () -> Unit) -> Unit {
   match fake.v {
-    Some(f) => {
-      let prev = f.event_at
-      let ev_t = if f.time >= 1000.0 && now < 1000.0 { f.time + now } else { now }
-      f.event_at = ev_t
-      on_pointer(host_kind, x, y, btn)
-      f.event_at = prev
+    Some(fk) => {
+      let prev = fk.event_at
+      fk.event_at = if fk.time >= 1000.0 && now < 1000.0 { fk.time + now } else { now }
+      f()
+      fk.event_at = prev
     }
-    Option::None => on_pointer(host_kind, x, y, btn)
+    Option::None => f()
   }
 }
 
