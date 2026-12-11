@@ -1032,6 +1032,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_handed = view_paint_work.handed
       let saved_blocks = view_blocks_enabled.v
       let saved_spans = ride_spans.copy()
+      let saved_shape_tile_spans = c.shape_tile_spans.copy()
       ride_spans.clear()
       c.shape_tile_spans.clear()
       in_frame_looks_hook.v = Option::None
@@ -1045,6 +1046,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       dry_run_glyphs.v = saved_dry
       ride_spans.clear()
       for sp in saved_spans { ride_spans.push(sp) }
+      c.shape_tile_spans.clear()
+      c.shape_tile_spans.extend(saved_shape_tile_spans)
       view_blocks_enabled.v = saved_blocks
       in_frame_looks_hook.v = Some(hook)
       view_paint_work.made = saved_made

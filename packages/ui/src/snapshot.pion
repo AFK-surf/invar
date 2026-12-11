@@ -270,6 +270,7 @@ fn snapshot_paint_tree_to_layer(
   let saved_inst = c.inst
   let saved_ninst = c.ninst
   let saved_spans = ride_spans.copy()
+  let saved_shape_tile_spans = c.shape_tile_spans.copy()
   let saved_tops = dr.tops.copy()
   let saved_scale = c.scale
   let saved_words_zoom = words_zoom.v
@@ -333,6 +334,8 @@ fn snapshot_paint_tree_to_layer(
   c.ninst = saved_ninst
   ride_spans.clear()
   ride_spans.extend(saved_spans)
+  c.shape_tile_spans.clear()
+  c.shape_tile_spans.extend(saved_shape_tile_spans)
   dr.tops.clear()
   dr.tops.extend(saved_tops)
   c.scale = saved_scale

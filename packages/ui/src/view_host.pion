@@ -3520,6 +3520,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             let tail_snap = FixedArray::make(lifted_count * inst_size, 0.0f)
             self.inst.blit_to(tail_snap, len=lifted_count * inst_size, src_offset=tail_base * inst_size, dst_offset=0)
             self.ninst = tail_base
+            self.trim_shape_tile_spans()
             let mut off = 0
             for i in 0..<tree_over_scrim.length() {
               let len_i = tree_over_scrim[i].1 - tree_over_scrim[i].0
@@ -4317,6 +4318,7 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Float], (Int, (Double
   }
   inst_owners.remove_at(k)
   self.ninst = n - 1
+  self.shift_shape_tile_spans_remove(k)
   (held, by)
 }
 
@@ -5164,6 +5166,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     inst_owners.tree_words.remove(c.id)
   }
   self.ninst = start
+  self.trim_shape_tile_spans()
   self.spans_cut()
   glyphs_kept.v = was_kept
   let gl_meta = glyphs.meta

@@ -995,6 +995,7 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       dr.bypass = -1
       dr.mode = 0
       self.ninst = i0
+      self.trim_shape_tile_spans()
       self.spans_cut()
       glass_paint.run = run
       glass_paint.frost_run = frost_run

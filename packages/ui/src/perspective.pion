@@ -1153,6 +1153,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   let quad = spec.project(at.x, at.y, at.w, at.h)
   if !quad.valid || (!spec.backface_visible && !quad.front_facing) {
     self.ninst = at.k0
+    self.trim_shape_tile_spans()
     trim_inst_owners_to(at.k0)
     return
   }
@@ -1255,6 +1256,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     at.state.last_tex_revs = tex_revs
   }
   self.ninst = at.k0
+  self.trim_shape_tile_spans()
   trim_inst_owners_to(at.k0)
   let rad = if spec.radius >= 0.0 { spec.radius } else { at.node_radius }
   let r4 = match spec.radii {

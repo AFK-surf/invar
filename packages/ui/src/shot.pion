@@ -286,6 +286,7 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   let ninst = self.ninst
   // (the frame's headers where they are in its instances, none in a shot's: Ctx::ride_copy)
   let spans = ride_spans.copy()
+  let saved_shape_tile_spans = self.shape_tile_spans.copy()
   ride_spans.clear()
   let tops = dr.tops.copy()
   let window_scale = self.scale
@@ -332,6 +333,8 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   self.ninst = ninst
   ride_spans.clear()
   ride_spans.extend(spans)
+  self.shape_tile_spans.clear()
+  self.shape_tile_spans.extend(saved_shape_tile_spans)
   dr.tops.clear()
   dr.tops.extend(tops)
 }
@@ -837,6 +840,7 @@ fn Ctx::shot_ring_take(self : Ctx, k : Int) -> FixedArray[Float] {
     self.inst.blit_to(self.inst, len=(n - k - 1) * inst_size, src_offset=(k + 1) * inst_size, dst_offset=k * inst_size)
   }
   self.ninst = n - 1
+  self.shift_shape_tile_spans_remove(k)
   held
 }
 
