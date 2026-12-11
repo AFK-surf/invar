@@ -2928,8 +2928,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_open_url(urlPtr, urlLen) {
       const H = host();
-      const url = rt.readUtf8(urlPtr, urlLen);
+      // (the URL as the app wrote it: a leading U+FEFF kept, so it is no mail or phone link here either)
+      const url = wsTextDecoder.decode(u8Slice(urlPtr, urlLen));
       if (H && H.openUrl) return H.openUrl(url) ? 1 : 0;
+      // (as host.js's H.openUrl: a mail or phone link handed to its app from this page, anything else a tab of its own)
+      if (/^(?:mailto|tel):/i.test(url)) {
+        window.location.assign(url);
+        return 1;
+      }
       window.open(url, "_blank", "noopener");
       return 1;
     },
