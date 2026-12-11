@@ -204,7 +204,7 @@ struct ShapeCache {
   mut raster_bytes : Int
   mut next_glyph_key : Int
   free_glyph_keys : Array[Int]
-  glyph_to_tile : collections::OrderedMap[Int, (ShapeRasterKey, Int, Int, Int, Int)]
+  glyph_to_tile : collections::OrderedMap[Int, (ShapeRasterKey, Int, Int, Int, Int, Int)]
   mut rasterized : Int
   mut lru_hits : Int
   mut put_count : Int
@@ -291,8 +291,10 @@ fn shape_alloc_glyph_key() -> Int {
 
 fn shape_release_tile_keys(keys : Array[Int]) -> Unit {
   for k in keys {
-    shapes_cache.glyph_to_tile.remove(k)
+    // Keep `glyph_to_tile` metadata while the L2 atlas slot is still live so
+    // `shape_tile_snapshot_key` and `shape_tile_cover_at` stay valid through the frame.
     if text_cache.glyphs.get(k) is Option::None {
+      shapes_cache.glyph_to_tile.remove(k)
       shapes_cache.free_glyph_keys.push(k)
     }
   }
@@ -801,7 +803,7 @@ fn shape_tile_cell(
         sc: sc,
       }
       text_cache.glyphs.set(key, g)
-      shapes_cache.glyph_to_tile.set(key, (raster.key, sx, sy, sw, sh))
+      shapes_cache.glyph_to_tile.set(key, (raster.key, raster.geom_hash, sx, sy, sw, sh))
       glyph_kept(key, g)
       Some(g)
     }
@@ -1022,11 +1024,13 @@ fn Ctx::emit_shape_gpu_stroke(
   color : Int64,
   alpha : Double,
   eff_alpha? : Double,
+  in_fade? : Bool,
 ) -> Bool {
   let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let faded = match in_fade { Some(v) => v, None => false }
   let col_a = (color & 0xFFL).to_double() / 255.0
   let total_a = col_a * ea
-  if total_a < 0.999 {
+  if faded || total_a < 0.999 {
     let mut segs = 0
     for o in outlines {
       let (pts, closed) = o
@@ -1151,9 +1155,11 @@ fn Ctx::emit_shape_gpu_fill(
   alpha : Double,
   ink_center? : Option[(Double, Double)],
   eff_alpha? : Double,
+  in_fade? : Bool,
 ) -> Bool {
   let ink_center = match ink_center { Some(v) => v, None => Option::None }
   let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let faded = match in_fade { Some(v) => v, None => false }
   let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
   // Multi-contour shapes (both even-odd and NonZero winding) may contain holes;
   // fall back to the skia atlas path for exact hole handling.
@@ -1233,9 +1239,9 @@ fn Ctx::emit_shape_gpu_fill(
         continue
       }
     }
-    // Multi-triangle ear-clipping shares interior diagonals; translucent fills fall back to Skia atlas
-    // (single A8 composite) to guarantee zero shared-diagonal overdraw across all four backends.
-    if total_a < 0.999 {
+    // Multi-triangle ear-clipping shares interior diagonals; translucent or spatially faded fills fall back
+    // to Skia atlas (single A8 composite) to guarantee zero shared-diagonal overdraw across all four backends.
+    if faded || total_a < 0.999 {
       return false
     }
     // Ear clipping into triangles: each entry stores (i0, i1, i2).
@@ -1403,6 +1409,51 @@ fn Ctx::emit_shape(self : Ctx, ox : Double, oy : Double, outlines : Array[(Array
 }
 
 ///|
+/// Map a screen-space clip rect `[cx0, cy0, cx1, cy1]` back to pre-transform `view_blit` coordinates
+/// by inverting the node's post-blit rotation (`post_r` about `(post_px, post_py)`) and scale (`post_s` about `(post_x, post_y)`).
+fn shape_inv_transform_clip(
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+  post_s : Double,
+  post_x : Double,
+  post_y : Double,
+  post_r : Double,
+  post_px : Double,
+  post_py : Double,
+) -> (Double, Double, Double, Double) {
+  let mut minx = 1.0e18
+  let mut miny = 1.0e18
+  let mut maxx = -1.0e18
+  let mut maxy = -1.0e18
+  let has_r = post_r != 0.0
+  let cr = if has_r { dmath::cos(post_r) } else { 1.0 }
+  let sr = if has_r { dmath::sin(post_r) } else { 0.0 }
+  let inv_s = if post_s != 1.0 { 1.0 / post_s } else { 1.0 }
+  let corners : Array[(Double, Double)] = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+  for pt in corners {
+    let mut px = pt.0
+    let mut py = pt.1
+    if has_r {
+      let dx = px - post_px
+      let dy = py - post_py
+      px = post_px + dx * cr + dy * sr
+      py = post_py - dx * sr + dy * cr
+    }
+    if post_s != 1.0 {
+      px = post_x + (px - post_x) * inv_s
+      py = post_y + (py - post_y) * inv_s
+    }
+    if px < minx { minx = px }
+    if py < miny { miny = py }
+    if px > maxx { maxx = px }
+    if py > maxy { maxy = py }
+  }
+  (minx, miny, maxx, maxy)
+}
+
+///|
 /// Resolve all `UnplacedShape` entries in a `ViewBlock` during `view_blit` at final screen-space `(x, y)` and scale `sc`.
 /// Phase is computed here on final device coordinates and never baked into `ViewBlock`.
 fn Ctx::view_blit_shapes(
@@ -1413,6 +1464,13 @@ fn Ctx::view_blit_shapes(
   x : Double,
   y : Double,
   sc : Double,
+  post_s~ : Double = 1.0,
+  post_x~ : Double = 0.0,
+  post_y~ : Double = 0.0,
+  post_r~ : Double = 0.0,
+  post_px~ : Double = 0.0,
+  post_py~ : Double = 0.0,
+  post_unclip~ : Bool = false,
 ) -> Unit {
   let eff_sc = if sc > 0.0 { sc } else { 1.0 }
   let base_inst = base_at / inst_size
@@ -1422,7 +1480,7 @@ fn Ctx::view_blit_shapes(
     let slot = base_inst + us.inst_idx + shift
     let b = slot * inst_size
     let content = us.content
-    let clip = if self.inst[b + 32] == 0.0f {
+    let clip = if !post_unclip && self.inst[b + 32] == 0.0f && post_s.abs() >= 1.0e-6 {
       let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
       let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
       let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
@@ -1434,7 +1492,11 @@ fn Ctx::view_blit_shapes(
         cy1 = dmin(cy1, self.inst[b + 19].to_double())
       }
       if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
-        Some((cx0, cy0, cx1, cy1))
+        if post_r != 0.0 || post_s != 1.0 {
+          Some(shape_inv_transform_clip(cx0, cy0, cx1, cy1, post_s, post_x, post_y, post_r, post_px, post_py))
+        } else {
+          Some((cx0, cy0, cx1, cy1))
+        }
       } else {
         Option::None
       }
@@ -1530,11 +1592,24 @@ fn Ctx::view_blit_shapes(
 ///|
 /// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
 fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, scale : Double) -> Double {
+  let mut px = x
+  let mut py = y
+  let rot = a[b + 32].to_double()
+  if rot != 0.0 {
+    let rpx = a[b + 33].to_double()
+    let rpy = a[b + 34].to_double()
+    let dx = px - rpx
+    let dy = py - rpy
+    let cr = dmath::cos(rot)
+    let sr = dmath::sin(rot)
+    px = rpx + dx * cr + dy * sr
+    py = rpy - dx * sr + dy * cr
+  }
   let rx = a[b].to_double()
   let ry = a[b + 1].to_double()
   let rw = a[b + 2].to_double()
   let rh = a[b + 3].to_double()
-  if x < rx || x >= rx + rw || y < ry || y >= ry + rh {
+  if px < rx || px >= rx + rw || py < ry || py >= ry + rh {
     return 0.0
   }
   let u = a[b + 12].to_double()
@@ -1548,13 +1623,13 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, s
   let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
   while true {
     match (iter.next)() {
-      Some((gk, (rkey, sx, sy, sw, sh))) =>
+      Some((gk, (rkey, _gh, sx, sy, sw, sh))) =>
       match text_cache.glyphs.get(gk) {
         Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tw.round().to_int() && sh == th.round().to_int() =>
         match shapes_cache.rasters.get(rkey) {
           Some(r) => {
-            let lx = ((x - rx) / rw * sw.to_double()).floor().to_int()
-            let ly = ((y - ry) / rh * sh.to_double()).floor().to_int()
+            let lx = ((px - rx) / rw * sw.to_double()).floor().to_int()
+            let ly = ((py - ry) / rh * sh.to_double()).floor().to_int()
             let cx = if lx < 0 { 0 } else if lx >= sw { sw - 1 } else { lx }
             let cy = if ly < 0 { 0 } else if ly >= sh { sh - 1 } else { ly }
             let _ = scale
@@ -1580,13 +1655,9 @@ fn shape_tile_snapshot_key(u : Double, v : Double, tw : Double, th : Double) -> 
   let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
   while true {
     match (iter.next)() {
-      Some((gk, (rkey, sx, sy, sw, sh))) =>
+      Some((gk, (rkey, gh, sx, sy, sw, sh))) =>
       match text_cache.glyphs.get(gk) {
         Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tiw && sh == tih => {
-          let gh = match shapes_cache.rasters.get(rkey) {
-            Some(r) => r.geom_hash
-            Option::None => rkey.content_id
-          }
           let mut h = 0x811C9DC5
           h = (h ^ gh) * 0x01000193
           h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
@@ -1694,7 +1765,7 @@ pub fn Tester::shape_cover(self : Tester, x : Double, y : Double) -> Double {
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if xf >= a[b] && xf < a[b] + a[b + 2] && yf >= a[b + 1] && yf < a[b + 1] + a[b + 3] {
+    if a[b + 32] != 0.0f || (xf >= a[b] && xf < a[b] + a[b + 2] && yf >= a[b + 1] && yf < a[b + 1] + a[b + 3]) {
       if a[b + 5] == 11.0f {
         most = dmax(most, shape_tile_cover_at(a, b, x, y, c.scale))
       } else if a[b + 5] == 18.0f {
