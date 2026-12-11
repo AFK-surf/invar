@@ -308,8 +308,7 @@ fn UnplacedGlyphs::push(
 let empty_unplaced_glyphs : UnplacedGlyphs = UnplacedGlyphs::new()
 
 let view_paint_words_cur : view::PaintWords = view::PaintWords::new()
-let empty_view_segs : Array[Double] = []
-let empty_seg_pack : SegPack = SegPack::new()
+let empty_unplaced_shapes : Array[UnplacedShape] = []
 let empty_cell_xs : Array[Double] = []
 let empty_view_marks : Array[Int] = []
 let empty_shape_marks : Array[(Int, Int, Int)] = []
@@ -323,9 +322,8 @@ struct ViewBlock {
   cell_x0 : Array[Double]
   cell_x1 : Array[Double]
   marks : Array[Int]
-  split_strokes : Bool
-  segs : Array[Double]
-  pack : SegPack
+  shapes : Array[UnplacedShape]
+  dynamic_shapes : Bool
   glass_at : Int
   glass_layer : Int
   glass_merge : Double
@@ -862,7 +860,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   old_whole.v = true
   old_around.v = false
   view_blocks.clear()
-  view_shape_bands.clear()
+  view_shape_motion.clear()
   ride_let_go_all()
   stretch_painted.clear()
   island_watches_clear()
@@ -875,7 +873,6 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   view_paint_work.handed = 0
   reset_frame_damage()
   view_pictures_cut.v = 0
-  view_bands_made.v = 0
   system_bars_now.set(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 })
   if ui_ctx_epoch.v != my_epoch {
     replacing_app.v = prev_replacing
@@ -1424,7 +1421,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     ride_let_go(id)
     ride_unkept.remove_at(at, gen)
     island_watch_gone(id)
-    view_shape_bands.remove_at(at, gen)
+    view_shape_motion.remove_at(at, gen)
     view_pictures.remove_at(at, gen)
     inst_owners.tree_words.remove(id)
     match tree_said_of.get(id) {
@@ -2569,7 +2566,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         !tree.plain_paint_leaf_at(at, gen) || tree_draws_overlay_at(at, gen) ||
         (has_tree_scrims && tree.scrim_of(view::NodeId::{ at, gen })) ||
         view_blocks.contains_at(at, gen) || view_pictures.contains_at(at, gen) ||
-        view_shape_bands.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
+        view_shape_motion.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
           return false
         }
         view_skip_plain_leaf(x, y, sw, sh, s)
@@ -3044,16 +3041,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             } else {
               Option::None
             }
-            let seg0_raw = self.nsegs
-            self.segs_whole()
-            let seg0 = self.segs_whole_at()
             push_unclipped()
             perspectiving.push(PerspectiveAt::{
               id: cid,
               state: pst,
               k0: self.ninst,
-              seg0,
-              seg0_raw,
               x,
               y,
               w: cw * s,
@@ -3253,7 +3245,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // origin; what it put over all of it at its root (its overlays) after the tree, as where it is in a box: theirs)
         // (in the order the old frame's root holds them in, as painting it would: what goes over its siblings after
         // them)
-        self.segs_whole()
         self.paint_held(self.nodes[root], 1.0, but=fn(ch) { self.nodes[ch].layer || self.nodes[ch].portal })
       } else {
         match old_box_of.get(cid) {
@@ -3323,8 +3314,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if view_pictures.count != 0 {
         view_pictures.remove_at(cat, cgen)
       }
-      if view_shape_bands.count != 0 {
-        view_shape_bands.remove_at(cat, cgen)
+      if view_shape_motion.count != 0 {
+        view_shape_motion.remove_at(cat, cgen)
       }
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
@@ -3965,7 +3956,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   if !view_draws_at(draws_any, cat, cgen) {
     view_blocks.remove_at(cat, cgen)
     view_pictures.remove_at(cat, cgen)
-    view_shape_bands.remove_at(cat, cgen)
+    view_shape_motion.remove_at(cat, cgen)
     return no_view_rings
   }
   // (its edge after what it holds and what it draws of its own over its ground (its picture, its words, its shapes, its
@@ -3985,9 +3976,6 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     words_zoom.v = prev_zoom * s
     self.scale = prev_scale * s
   }
-  // A stroke's AA edge reaches half a device pixel beyond its half width. The one-point margin in the
-  // generated bands covers it at this scale. Keep the original span at smaller projected scales.
-  let split_strokes = prev_scale * s > 0.5
   let mut block_hit = false
   let i0 = self.ninst
   let mut drawn_mid_x = 0.0
@@ -3998,7 +3986,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   if draws_any {
     let has_picture = p.has_picture
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.split_strokes == split_strokes && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
+      Option::Some(b) if (!has_glass || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
         block_hit = true
         b
       }
@@ -4018,7 +4006,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
-        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, split_strokes=split_strokes, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom)
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -4028,7 +4016,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if dropped_glyph {
           ride_spoil()
           list_drawn_anew()
-        } else if view_blocks_enabled.v {
+        } else if view_blocks_enabled.v && !b.dynamic_shapes {
           view_blocks.put(cid, b)
         }
         b
@@ -4812,7 +4800,7 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_runs`, `!p.has_picture`,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, split_strokes~ : Bool, glyph_scale~ : Double, glyph_zoom~ : Double) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double) -> ViewBlock {
   guard content is Some(_) ||
     (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
     halt::saying(
@@ -4870,9 +4858,6 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // Tree::words_frame; a box with neither (PaintNode's words_framed, one bit), or saying no words of its own, its whole box)
   let (tx, ty, tw, th, tmid) = if p.words_framed && (pw_words != "" || pw_words_drawn is Some(_)) { words_box_of(tree, cid, cw, ch) } else { (0.0, 0.0, cw, ch, false) }
   let start = self.ninst
-  // (its shapes' pieces, counted from 0 as it is composed (Ctx::view_blit): its words' torn grounds' too, put as its
-  // words are drawn (Ctx::paint_run_grounds), before its own shapes)
-  let seg_start = self.nsegs
   // (who drew what kept: the node's, each glyph's cell as it is made)
   let was = inst_owners.painting
   let was_tree_at = inst_owners.tree_painting_at
@@ -5364,8 +5349,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // its tint where it has one; their pieces its own, counted from 0)
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
-  let mut reuse_segs : Option[Array[Double]] = Option::None
-  let mut reuse_pack : Option[SegPack] = Option::None
+  let mut unplaced_shapes : Array[UnplacedShape] = empty_unplaced_shapes
+  let mut dynamic_shapes = false
   match content {
     Some(c) => {
       if bones == 0L && !c.rects.is_empty() {
@@ -5383,23 +5368,6 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
       if bones == 0L && shapes.length() > 0 {
         shape_marks = []
-        let bands = match view_shape_bands.get(cid) {
-          Option::Some(b) if b.split_strokes == split_strokes && physical_equal(b.of, shapes) => b
-          // (the same outlines in other colours, an icon's parts breathing: the bands they come to as they were)
-          Option::Some(b) if b.split_strokes == split_strokes && b.fits(shapes) => {
-            let b = ShapeBands::{ ..b, of: shapes }
-            view_shape_bands.put(cid, b)
-            b
-          }
-          _ => {
-            view_bands_made.v = view_bands_made.v + 1
-            let b = shape_bands(shapes, split_strokes=split_strokes)
-            view_shape_bands.put(cid, b)
-            b
-          }
-        }
-        // (in its tint: its shapes all of it; its picture's each with the opacity of its own, as a tinted picture is drawn,
-        // @pixels.tinted)
         let own = c.shapes.length()
         let ink = fn(k : Int, color : Int64) {
           if c.tint == 0L {
@@ -5411,68 +5379,115 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
         }
         let ink_center = if glass_paint.ink_r > 0.0 || glass_paint.ink_line {
-          shape_bands_center(bands)
+          shapes_bbox_center(shapes)
         } else {
-          None
+          Option::None
         }
-        let mut use_bands_segs = self.nsegs == seg_start
-        if use_bands_segs {
-          let mut any_emitted = false
-          for k, s in shapes {
-            if s.fill != 0L {
-              if (ink(k, s.fill) & 0xFFL) == 0L {
-                use_bands_segs = false
-                break
-              }
-              any_emitted = true
-            }
-            if s.stroke != 0L && s.width > 0.0 {
-              if (ink(k, s.stroke) & 0xFFL) == 0L {
-                use_bands_segs = false
-                break
-              }
-              any_emitted = true
-            }
-          }
-          if !any_emitted {
-            use_bands_segs = false
-          }
+        let (has_ic, icx, icy) = match ink_center {
+          Some((cx, cy)) => (true, cx, cy)
+          Option::None => (false, 0.0, 0.0)
         }
-        let mut seg_off = 0
         for k, s in shapes {
           let piece_from = self.ninst
+          let (sw, sh) = shape_extent(s)
+          let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (cw <= icon_most && ch <= icon_most))
+          let mark = if is_icon { 1 } else { 2 }
           if s.fill != 0L {
             let fc = ink(k, s.fill)
             if (fc & 0xFFL) != 0L {
-              if use_bands_segs {
-                seg_off = self.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, fc, 1.0, seg_off, ink_center=ink_center)
-              } else {
-                self.emit_bands(0.0, 0.0, bands.fills[k], 0.0, fc, 1.0, ink_center=ink_center)
+              let sc_content = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
+              if !sc_content.empty {
+                let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
+                if use_gpu {
+                  dynamic_shapes = true
+                }
+                let drew_gpu = if use_gpu {
+                  self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center)
+                } else {
+                  false
+                }
+                if !drew_gpu {
+                  if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+                    unplaced_shapes = []
+                  }
+                  let slot = self.ninst - start
+                  self.push_inst(
+                    sc_content.bx0,
+                    sc_content.by0,
+                    sc_content.bx1 - sc_content.bx0,
+                    sc_content.by1 - sc_content.by0,
+                    0.0,
+                    11.0,
+                    0.0,
+                    0.0,
+                    fc,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                  )
+                  unplaced_shapes.push(UnplacedShape::{
+                    inst_idx: slot,
+                    content_id: sc_content.id,
+                    hw: 0.0,
+                    has_ink_center: has_ic,
+                    ink_cx: icx,
+                    ink_cy: icy,
+                    mark: mark,
+                  })
+                }
               }
             }
           }
           if s.stroke != 0L && s.width > 0.0 {
-            let sc = ink(k, s.stroke)
-            if (sc & 0xFFL) != 0L {
-              if use_bands_segs {
-                seg_off = self.emit_bands_at(0.0, 0.0, bands.strokes[k], s.width / 2.0, sc, 1.0, seg_off, ink_center=ink_center)
-              } else {
-                self.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, sc, 1.0, ink_center=ink_center)
+            let sc_col = ink(k, s.stroke)
+            if (sc_col & 0xFFL) != 0L {
+              let hw = s.width * 0.5
+              let sc_content = shape_content_intern(s.outlines, false, hw, false)
+              if !sc_content.empty {
+                let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
+                if use_gpu {
+                  dynamic_shapes = true
+                  self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0)
+                } else {
+                  if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+                    unplaced_shapes = []
+                  }
+                  let slot = self.ninst - start
+                  self.push_inst(
+                    sc_content.bx0,
+                    sc_content.by0,
+                    sc_content.bx1 - sc_content.bx0,
+                    sc_content.by1 - sc_content.by0,
+                    hw,
+                    11.0,
+                    0.0,
+                    0.0,
+                    sc_col,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                  )
+                  unplaced_shapes.push(UnplacedShape::{
+                    inst_idx: slot,
+                    content_id: sc_content.id,
+                    hw: hw,
+                    has_ink_center: has_ic,
+                    ink_cx: icx,
+                    ink_cy: icy,
+                    mark: mark,
+                  })
+                }
               }
             }
           }
-          // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
-          let (sw, sh) = shape_extent(s)
-          let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (cw <= icon_most && ch <= icon_most))
-          shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
+          shape_marks.push((piece_from - start, self.ninst - start, mark))
         }
-        if use_bands_segs {
-          reuse_segs = Some(bands.segs)
-          reuse_pack = Some(bands.pack)
-        }
-      } else if !view_shape_bands.is_empty() {
-        // (none drawn now: the bands of those it drew before let go)
-        view_shape_bands.remove(cid)
+      } else if !view_shape_motion.is_empty() {
+        view_shape_motion.remove(cid)
       }
       // (its lines over them, as an old view's box draws its own: Ctx::lines)
       if bones == 0L && !c.lines.is_empty() {
@@ -5483,30 +5498,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if !view_pictures.is_empty() {
         view_pictures.remove(cid)
       }
-      if !view_shape_bands.is_empty() {
-        view_shape_bands.remove(cid)
+      if !view_shape_motion.is_empty() {
+        view_shape_motion.remove(cid)
       }
     }
-  }
-  // (every band it drew, its words' grounds' and its shapes', by its own pieces)
-  let mut segs : Array[Double] = empty_view_segs
-  let mut pack : SegPack = empty_seg_pack
-  if reuse_segs is Some(s) && reuse_pack is Some(p) {
-    guard self.nsegs == seg_start else {
-      halt::saying("view_made: unexpected segs appended after ShapeBands reuse", loc="view_host.pion:view_made")
-    }
-    segs = s
-    pack = p
-  } else if self.nsegs > seg_start {
-    let base = (seg_start / 4).to_float()
-    for i in start..<self.ninst {
-      if self.inst[i * inst_size + 5] == 11.0f {
-        self.inst[i * inst_size + 12] = self.inst[i * inst_size + 12] - base
-      }
-    }
-    segs = self.segs_slice(seg_start, self.nsegs)
-    self.segs_cut(seg_start)
-    pack = SegPack::new()
   }
   inst_owners.painting = was
   inst_owners.tree_painting_at = was_tree_at
@@ -5582,13 +5577,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     Option::None => false
   }
   ViewBlock::{
-    split_strokes: split_strokes,
     inst: inst,
     cell_x0: cell_x0,
     cell_x1: cell_x1,
     marks: marks,
-    segs: segs,
-    pack: pack,
+    shapes: unplaced_shapes,
+    dynamic_shapes: dynamic_shapes,
     glass_at: glass_at,
     glass_layer: glass_layer,
     glass_merge: glass_merge,
@@ -6020,15 +6014,6 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
   if made.ground_n == n && made.ground_n > 0 && (ground.dw != 0.0 || ground.dh != 0.0) && (made.w + ground.dw <= 0.0 || made.h + ground.dh <= 0.0) {
     return
   }
-  // (its shapes' pieces after the frame's: its bands told where they are now)
-  let seg_base = if made.segs.is_empty() {
-    0.0
-  } else {
-    self.segs_whole()
-    let base = (self.nsegs / 4).to_double()
-    self.segs_put(made.segs, made.pack)
-    base
-  }
   while (self.ninst + n) * inst_size > self.inst.length() {
     self.grow()
   }
@@ -6060,50 +6045,29 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     let need_frost = made.glass_at >= 0 && !glass_paint.solid && glass_frost_said.v.untracked() > 0.0001
     let xf = x.to_float()
     let yf = y.to_float()
-    let seg_base_f = seg_base.to_float()
     if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 0 {
       let cx0 = clip_stack[k].to_float()
       let cy0 = clip_stack[k + 1].to_float()
       let cx1 = clip_stack[k + 2].to_float()
       let cy1 = clip_stack[k + 3].to_float()
-      if seg_base == 0.0 {
-        let mut b = at
-        if all_glyphs {
-          // Every instance's `x, y` is written unconditionally by the glyph positioning pass below.
-          for _ in 0..<n {
-            if s[b + 32] != 0.0f {
-              s[b + 33] = s[b + 33] + xf
-              s[b + 34] = s[b + 34] + yf
-            }
-            s[b + 16] = cx0
-            s[b + 17] = cy0
-            s[b + 18] = cx1
-            s[b + 19] = cy1
-            b = b + inst_size
+      let mut b = at
+      if all_glyphs {
+        // Every instance's `x, y` is written unconditionally by the glyph positioning pass below.
+        for _ in 0..<n {
+          if s[b + 32] != 0.0f {
+            s[b + 33] = s[b + 33] + xf
+            s[b + 34] = s[b + 34] + yf
           }
-        } else {
-          for _ in 0..<n {
-            s[b] = s[b] + xf
-            s[b + 1] = s[b + 1] + yf
-            if s[b + 32] != 0.0f {
-              s[b + 33] = s[b + 33] + xf
-              s[b + 34] = s[b + 34] + yf
-            }
-            s[b + 16] = cx0
-            s[b + 17] = cy0
-            s[b + 18] = cx1
-            s[b + 19] = cy1
-            b = b + inst_size
-          }
+          s[b + 16] = cx0
+          s[b + 17] = cy0
+          s[b + 18] = cx1
+          s[b + 19] = cy1
+          b = b + inst_size
         }
       } else {
-        let mut b = at
         for _ in 0..<n {
           s[b] = s[b] + xf
           s[b + 1] = s[b + 1] + yf
-          if s[b + 5] == 11.0f {
-            s[b + 12] = s[b + 12] + seg_base_f
-          }
           if s[b + 32] != 0.0f {
             s[b + 33] = s[b + 33] + xf
             s[b + 34] = s[b + 34] + yf
@@ -6130,7 +6094,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let c10 = cs[k + 10].to_float()
       let c11 = cs[k + 11].to_float()
       let mut b = at
-      if all_glyphs && seg_base == 0.0 {
+      if all_glyphs {
         for _ in 0..<n {
           if s[b + 32] != 0.0f {
             s[b + 33] = s[b + 33] + xf
@@ -6154,9 +6118,6 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         for _ in 0..<n {
           s[b] = s[b] + xf
           s[b + 1] = s[b + 1] + yf
-          if seg_base != 0.0 && s[b + 5] == 11.0f {
-            s[b + 12] = s[b + 12] + seg_base_f
-          }
           if s[b + 32] != 0.0f {
             s[b + 33] = s[b + 33] + xf
             s[b + 34] = s[b + 34] + yf
@@ -6220,9 +6181,6 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         if a != 1.0 && kind != 5.0f && kind != 6.0f {
           { s[b + 11] = s[b + 11] * af }
         }
-        if seg_base != 0.0 && kind == 11.0f {
-          { s[b + 12] = s[b + 12] + seg_base_f }
-        }
         if ink_r > 0.0 {
           if kind == 1.0f && !color_locked && glass_paint.ink_bare {
             // (bare: one ink for the whole text, from the box it is drawn in, bare_text_ink)
@@ -6237,7 +6195,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             { s[b + 21] = ink_xf }
             { s[b + 22] = ink_yf }
             { s[b + 23] = ink_rf }
-          } else if kind == 10.0f || kind == 11.0f {
+          } else if kind == 10.0f || kind == 11.0f || kind == 18.0f {
             { s[b + 21] = ink_xf }
             { s[b + 22] = ink_yf }
             { s[b + 23] = if glass_paint.ink_bare { -ink_rf } else { ink_rf } }
@@ -6543,6 +6501,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       }
     }
     self.ninst = self.ninst + n
+    if !made.shapes.is_empty() {
+      self.view_blit_shapes(id, at, made.shapes, x, y, self.scale)
+    }
   } else { halt::saying("view_blit: no clip pushed", loc="view_host.pion:4019:23") }
 }
 

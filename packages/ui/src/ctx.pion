@@ -440,8 +440,6 @@ pub struct Ctx {
   mut press_tree_stack : Int
   mut inst : FixedArray[Float]
   mut ninst : Int
-  mut segs : FixedArray[Double]
-  mut nsegs : Int
   mut ime_sig : String
   // (what the host is to be told of this window's input method left unsaid, the host's window in place another's:
   // Ctx::sync_ime, hostapi::ime_owed)
@@ -699,8 +697,6 @@ fn Ctx::new() -> Ctx {
     press_tree_stack: -2,
     inst: FixedArray::make(inst_size * 4096, 0.0),
     ninst: 0,
-    segs: FixedArray::make(256, 0.0),
-    nsegs: 0,
     ime_sig: "",
     ime_owed: false,
     ime_action_told: 0,
@@ -836,8 +832,6 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.editor_layer.clear()
   self.focus_island.clear()
   self.focus_returned = false
-  self.segs_cut(0)
-  self.segs = FixedArray::make(256, 0.0)
 }
 
 // ---------------------------------------------------------------------------

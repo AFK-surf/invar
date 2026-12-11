@@ -465,7 +465,7 @@ fn clip_out_apply_inst(
   if kind == 12.0 || kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
   }
-  let pad = if kind == 17.0 {
+  let pad = if kind == 17.0 || kind == 18.0 {
     1.0
   } else if blur > 0.0 {
     3.0 * blur + 2.0
@@ -1285,7 +1285,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   // the glyph after it, its line's first: Ctx::glyphs_by)
   // (an ink worked out as what holds it is painted, for its words, lines and shapes: Ctx::ink_by)
   let color = match ink_now.v {
-    Some(ink) if kind == 1.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 => ink
+    Some(ink) if kind == 1.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 18.0 => ink
     _ => color
   }
   let mut y = y

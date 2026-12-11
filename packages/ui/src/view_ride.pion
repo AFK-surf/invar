@@ -49,9 +49,6 @@ struct RideKept {
   clip : FixedArray[Double]
   inst : FixedArray[Float]
   moves : FixedArray[Int]
-  segs : Array[Double]
-  seg0 : Int
-  pack : SegPack
   spots : Array[RideSpot]
   owners_o : Array[Int]
   owners_x0 : Array[Double]
@@ -105,7 +102,6 @@ struct ListRiding {
   by : Int
   rev : Int
   k0 : Int
-  seg0 : Int
   clips0 : Int
   rings0 : Int
   x : Double
@@ -179,7 +175,6 @@ struct Riding {
   id : view::NodeId
   rev : Int
   k0 : Int
-  seg0 : Int
   clips0 : Int
   rings0 : Int
   x : Double
@@ -845,7 +840,6 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
     id: id,
     rev: rev,
     k0: self.ninst,
-    seg0: self.segs_whole_at(),
     clips0: clips,
     rings0: rings,
     x: x,
@@ -975,7 +969,6 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
       }
     }
   }
-  let segs = self.segs_from(r.seg0)
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
   let group = if n > 0 && ridings.is_empty() && groups_on() && groupable {
@@ -1002,9 +995,6 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     clip: e,
     inst: inst,
     moves: moves,
-    segs: segs,
-    seg0: r.seg0,
-    pack: if segs.is_empty() { empty_seg_pack } else { SegPack::new() },
     spots: spots,
     owners_o: owners_o,
     owners_x0: owners_x0,
@@ -1164,14 +1154,7 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
 fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
   ride_drawn.v = ride_drawn.v + 1
   ride_caps.clear()
-  let seg_by = if k.segs.is_empty() {
-    0.0
-  } else {
-    self.segs_whole()
-    let by = (self.nsegs / 4 - k.seg0).to_double()
-    self.segs_put(k.segs, k.pack)
-    by
-  }
+  let seg_by = 0.0
   // (in what is being drawn to be kept, all of it that one's as well, as were it drawn anew: ride_into_outer)
   let outer = match riding_now() {
     Some(r) if !r.spoiled => Some(r)
@@ -2083,16 +2066,8 @@ fn island_still(id : view::NodeId, built : Int) -> Bool {
 /// (as the frame's paint follows what it reads: a frame asked for as it changes, that paint read anew), and the glyphs
 /// it draws from kept for it (held in the atlas while it is drawn again: view_glyphs_held).
 fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Unit {
-  // (its pieces from an instance's first on, whether it is kept or drawn anew: Ctx::segs_whole; rolled back where it
-  // put none, as Ctx::segs_whole_at adds none)
-  let seg_before = self.nsegs
-  self.segs_whole()
-  let seg_padded = self.nsegs
   guard riding_now() is Some(r) && r.island && r.id == c.id else {
     paint()
-    if self.nsegs == seg_padded {
-      self.segs_cut(seg_before)
-    }
     return
   }
   let w = match island_watches.get(c.id) {
@@ -2127,9 +2102,6 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
   self.wake_at = -1.0
   self.cycling = false
   w.watch.read(paint)
-  if self.nsegs == seg_padded {
-    self.segs_cut(seg_before)
-  }
   let asked = self.wants_frame ||
   self.wake_at >= 0.0 ||
   self.cycling ||
@@ -2253,7 +2225,6 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     by: by,
     rev: rev,
     k0: self.ninst,
-    seg0: self.segs_whole_at(),
     clips0: clips,
     rings0: rings,
     x: x,
@@ -2542,7 +2513,6 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       }
     }
   }
-  let segs = self.segs_from(l.seg0)
   // (its pictures where their instances are among its own, as gathered: where one is not found so, drawn again only by
   // going through it)
   let pictures = list_pictures_gathered(l.pictures, list_ride_at)
@@ -2570,9 +2540,6 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     clip: e,
     inst: inst,
     moves: moves,
-    segs: segs,
-    seg0: l.seg0,
-    pack: SegPack::new(),
     spots: empty_ride_spots,
     owners_o: owners_o,
     owners_x0: owners_x0,
@@ -2890,14 +2857,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
 /// as its column has it now, `s` the window's scale of it, cut to `hc`: its shapes' pieces put among the frame's, who
 /// drew what as kept.
 fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
-  let seg_by = if k.segs.is_empty() {
-    0.0
-  } else {
-    self.segs_whole()
-    let by = (self.nsegs / 4 - k.seg0).to_double()
-    self.segs_put(k.segs, k.pack)
-    by
-  }
+  let seg_by = 0.0
   let n = k.out
   let at = self.ninst
   self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)
