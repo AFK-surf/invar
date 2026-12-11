@@ -42,8 +42,8 @@
 // what the host posts that the window takes on its own thread
 enum { WM_MB_TRAY = WM_APP + 1, WM_MB_NETWORK = WM_APP + 2, WM_MB_STATE = WM_APP + 3, WM_MB_QUIT = WM_APP + 5,
        WM_MB_DT_FIRE = WM_APP + 15 };
-// WM_COPYDATA's mark of one of this app's own, started again: what it was started with
-#define MB_HANDED 0x4D42484E
+// WM_COPYDATA's mark of one of this app's own, started again (MB_HANDED), and which window takes it
+#include "win_handover.h"
 
 // ---- the program's own environment ----
 
@@ -1225,7 +1225,7 @@ int32_t mb_host_window_front(moonbit_string_t what) {
 
 // what the app started again handed over: the window to the front, its link to the app
 static LRESULT life_handed(const COPYDATASTRUCT *cd) {
-  if (!cd || cd->dwData != MB_HANDED) return FALSE;
+  if (!mb_win_handover_of(cd)) return FALSE;
   bring_back();
   int n = (int)(cd->cbData / sizeof(WCHAR));
   if (n > 0) {
