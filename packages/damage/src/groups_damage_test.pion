@@ -381,7 +381,7 @@ test "draw_out: part of a group, moved in doubles, its clip by its moves, its pi
   // its room poisoned, then a kind 12 at the tail
   a[3 * 60 + 5] = 12.0
   let out = gs.draw_out(a, 4)
-  debug_assert(out[0] == 0.1 + 0.2 && out[1] == 0.7 + 0.1 && out[12] == 8.0, "moved, its pieces on")
+  debug_assert(out[0] == 0.1 + 0.2 && out[1] == 0.7 + 0.1 && out[12] == 3.0, "moved, kind 11 atlas u untouched")
   debug_assert(out[16] == 10.0 && out[17] == 20.1 && out[18] == 30.0 && out[19] == 40.1, "its clip's y alone")
   debug_assert(out[60] == 5.2 && out[61] == 6.1 && out[60 + 12] == 0.0, "the next")
   for j in 0..<120 {
