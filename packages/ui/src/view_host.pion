@@ -3145,7 +3145,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           a_eff = 1.0
         }
       }
-      let r_at = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0)
+      let mut in_fade = false
+      if (rare_open.v & rm_fading) != 0 {
+        for f in fading {
+          if !tree.drawn_clear_of(c.id, f.0) {
+            in_fade = true
+            break
+          }
+        }
+      }
+      let ancestor_post_xform = (rare_open.v & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
+      let r_at = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, in_fade=in_fade, ancestor_post_xform=ancestor_post_xform)
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, c.id, x, y, c.w * s, c.h * s, a_eff)
       }
@@ -3725,7 +3735,7 @@ fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Doubl
 /// (`ux`, `uy`), as opaque as `a`, turned as far as `turn`, its ground drawn as `ground_drawn` says: its block made or
 /// kept and composed into the frame, its picture and its field over it. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true) -> Int64 {
+fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, in_fade~ : Bool = false, ancestor_post_xform~ : Bool = false) -> Int64 {
   let cid = c.id
   let cat = cid.at
   let cgen = cid.gen
@@ -3786,7 +3796,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
         glass_paint.ink_line = saved_ink_r > 0.0
         let short_before = text_cache.short
         text_cache.short = false
-        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, glyph_raster=view_glyph_raster(prev_scale, prev_zoom, s), alpha=a)
+        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, glyph_raster=view_glyph_raster(prev_scale, prev_zoom, s), alpha=a, in_fade=in_fade)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -3809,7 +3819,23 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     // (drawn bigger or smaller than laid out, what holds it with it: about where it is drawn, as a look's scale is; its
     // glyphs set on the pixels where they would be were nothing grown or shrunk, as an old view's are painted where they
     // are laid out and then its looks)
-    self.view_blit(cid, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink)
+    let about_drawn_pre = if turn != 0.0 { tree.turns_about_drawn(cid) } else { false }
+    let post_unclip = ancestor_post_xform || s.abs() < 1.0e-6 || (turn != 0.0 && about_drawn_pre && c.image is Some(_))
+    let post_px = if turn == 0.0 {
+      0.0
+    } else if !about_drawn_pre {
+      x + c.w / 2.0 * s
+    } else {
+      x + block.drawn_mid_x * s
+    }
+    let post_py = if turn == 0.0 {
+      0.0
+    } else if !about_drawn_pre {
+      y + c.h / 2.0 * s
+    } else {
+      y + block.drawn_mid_y * s
+    }
+    self.view_blit(cid, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
     drawn_mid_x = block.drawn_mid_x
     drawn_mid_y = block.drawn_mid_y
     ring_at = block.ring_at
@@ -4469,10 +4495,11 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, glyph_raster~ : (Double, Double), alpha? : Double) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, glyph_raster~ : (Double, Double), alpha? : Double, in_fade? : Bool) -> ViewBlock {
   let edge_after = edge_after.unwrap_or(false)
   let edge_dashed = edge_dashed.unwrap_or(false)
   let alpha = alpha.unwrap_or(1.0)
+  let in_fade = in_fade.unwrap_or(false)
   view_paint_work.made = view_paint_work.made + 1
   // (asked only of what has words)
   let words_scale = if c.words != "" || c.words_drawn is Some(_) { tree.words_scale_of(c.id) } else { 1.0 }
@@ -4978,7 +5005,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               dynamic_shapes = true
             }
             let drew_gpu = if use_gpu {
-              self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha)
+              self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, in_fade=in_fade)
             } else {
               false
             }
@@ -5027,7 +5054,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               dynamic_shapes = true
             }
             let drew_gpu = if use_gpu {
-              self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0, eff_alpha=alpha)
+              self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0, eff_alpha=alpha, in_fade=in_fade)
             } else {
               false
             }
@@ -5554,7 +5581,7 @@ fn clip_tier(ck : Int) -> Int {
 ///|
 /// A content's instances (`block`, where it is its own) into the frame, composed where the scene draws it: moved to
 /// (x, y), as opaque as `a` (each instance: as the old view fades what it paints), cut by the clip painted in now.
-fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground? : view::GroundShape, adaptive_ink? : Bool) -> Unit {
+fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground? : view::GroundShape, adaptive_ink? : Bool, post_s~ : Double = 1.0, post_x~ : Double = 0.0, post_y~ : Double = 0.0, post_r~ : Double = 0.0, post_px~ : Double = 0.0, post_py~ : Double = 0.0, post_unclip~ : Bool = false) -> Unit {
   let ground = match ground { Some(v) => v, None => view::ground_as_laid }
   let adaptive_ink = adaptive_ink.unwrap_or(false)
 
@@ -6039,7 +6066,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     self.ninst = self.ninst + n
     if !made.shapes.is_empty() {
-      self.view_blit_shapes(id, at, made.shapes, x, y, self.scale)
+      self.view_blit_shapes(id, at, made.shapes, x, y, self.scale, post_s=post_s, post_x=post_x, post_y=post_y, post_r=post_r, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
     }
   } else { halt::saying("view_blit: no clip pushed", loc="view_host.pion:4019:23") }
 }

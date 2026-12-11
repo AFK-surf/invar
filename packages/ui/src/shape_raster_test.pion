@@ -632,3 +632,113 @@ test "shape_raster: small static marker on same node does not reset large dynami
   debug_assert(sr_count_kind(sc, 11.0) >= 1, "small static marker stays on kind=11 atlas")
   t.dispose()
 }
+
+test "shape_raster: oversized (> 8 MiB) shape rotated 180 deg or scaled still renders visible viewport within 8 MiB L1 cap" {
+  // 2000x2000 pt at 2x = 4000x4000 px = 16 MiB > 8 MiB `shape_lru_bytes_max`.
+  // Rotating 180 deg (pi rad) around center (1000, 1000) brings the bottom-right corner [1800..2000]^2 into [0..200]^2.
+  let huge_pts = [0.0, 0.0, 2000.0, 0.0, 2000.0, 2000.0, 0.0, 2000.0]
+  let huge = paint::shape_of([(huge_pts, true)], fill=0x336699FFL)
+  let t_rot = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .size(2000.0, 2000.0)
+        .turn(view::Live::Is(3.141592653589793))
+        .shapes(view::Live::Is([huge]))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  debug_assert(
+    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    "rotated oversized shape must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+  )
+  debug_assert(sr_count_kind(t_rot.scene(), 11.0) >= 1, "rotated oversized shape must emit visible kind=11 tile(s)")
+  let sc_rot = t_rot.scene()
+  let i_rot = sr_first_kind(sc_rot, 11.0)
+  let cov_rot = t_rot.shape_cover(50.0, 50.0)
+  debug_assert(
+    cov_rot > 0.9,
+    "rotated 180 deg oversized shape must cover visible viewport at (50, 50) (cov=" +
+    cov_rot.to_string() +
+    ", n11=" +
+    sr_count_kind(sc_rot, 11.0).to_string() +
+    ", rect=" +
+    sc_rot.inst[i_rot * inst_size].to_string() +
+    "," +
+    sc_rot.inst[i_rot * inst_size + 1].to_string() +
+    "," +
+    sc_rot.inst[i_rot * inst_size + 2].to_string() +
+    "," +
+    sc_rot.inst[i_rot * inst_size + 3].to_string() +
+    ", rot=" +
+    sc_rot.inst[i_rot * inst_size + 32].to_string() +
+    "," +
+    sc_rot.inst[i_rot * inst_size + 33].to_string() +
+    "," +
+    sc_rot.inst[i_rot * inst_size + 34].to_string() +
+    ")",
+  )
+  t_rot.dispose()
+
+  // Ancestor scale 0.5x on a 200x200 container (scales around center (100, 100), so local [0..2000]^2 maps to [50..1050]^2).
+  let t_sc = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(p : view::View) {
+        let _ = p.size(200.0, 200.0).scale(view::Live::Is(0.5)).box(fn(v : view::View) {
+          let _ = v.size(2000.0, 2000.0).shapes(view::Live::Is([huge]))
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  debug_assert(
+    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    "scaled oversized shape must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+  )
+  debug_assert(sr_count_kind(t_sc.scene(), 11.0) >= 1, "scaled oversized shape must emit visible kind=11 tile(s)")
+  debug_assert(t_sc.shape_cover(180.0, 180.0) > 0.9, "scaled 0.5x oversized shape must cover (180, 180) inside viewport")
+  t_sc.dispose()
+}
+
+test "shape_raster: opaque dynamic multi-segment stroke and concave fill under View::fades fall back to skia atlas" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(fader : view::View) {
+        let _ = fader
+        .size(220.0, 220.0)
+        .fades(view::Live::Is((0.0, 32.0, 0.0, 32.0)))
+        .box(fn(v : view::View) {
+          let _ = v.size(200.0, 200.0).shapes(
+            view::Live::By(fn() {
+              let d = shift.get()
+              let lshape = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 60.0, 60.0, 60.0, 60.0, 190.0, 10.0 + d, 190.0]
+              let poly = [10.0 + d, 10.0, 100.0, 190.0, 190.0, 10.0 + d]
+              [
+                paint::shape_of([(lshape, true)], fill=0x2244AAFFL),
+                paint::shape_of([(poly, false)], stroke=0xEE4422FFL, width=6.0),
+              ]
+            }),
+          )
+        })
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  shift.set(4.0)
+  t.draw()
+  shift.set(8.0)
+  t.draw()
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 10.0) == 0, "multi-segment dynamic stroke under View::fades must not split into kind=10")
+  debug_assert(sr_count_kind(sc, 18.0) == 0, "concave dynamic fill under View::fades must not split into kind=18")
+  debug_assert(sr_count_kind(sc, 11.0) >= 2, "both layers under View::fades fall back to kind=11 atlas")
+  t.dispose()
+}

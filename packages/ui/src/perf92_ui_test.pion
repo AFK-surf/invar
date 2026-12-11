@@ -176,9 +176,7 @@ fn u92_ref_scan(inst : FixedArray[Float], i0 : Int, i1 : Int) -> (Array[Int], Ar
     if groupable && (t < 0.0 || kind == 9.0 || t >= stream_base) {
       groupable = false
     }
-    if kind == 11.0 {
-      bands.push(i)
-    } else if t < 0.0 && (kind == 5.0 || kind == 6.0) {
+    if t < 0.0 && (kind == 5.0 || kind == 6.0) {
       glasses.push(i)
     }
   }
