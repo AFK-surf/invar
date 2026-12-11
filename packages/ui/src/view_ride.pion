@@ -802,27 +802,13 @@ fn ride_scan_range(
         } else {
           glass_ats.push(i)
         }
-      } else if kind == 11.0f {
-        if physical_equal(band_ats, empty_ride_ints) {
-          band_ats = [i]
-        } else {
-          band_ats.push(i)
-        }
       }
     } else {
       if groupable && t >= stream_base_f {
         groupable = false
       }
-      if kind != 1.0f && kind != 0.0f {
-        if kind == 11.0f {
-          if physical_equal(band_ats, empty_ride_ints) {
-            band_ats = [i]
-          } else {
-            band_ats.push(i)
-          }
-        } else if kind == 9.0f {
-          groupable = false
-        }
+      if kind == 9.0f {
+        groupable = false
       }
     }
     b = b + inst_size
@@ -1433,7 +1419,7 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let mut has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
-  let has_seg = seg_by != 0.0 && !k.band_ats.is_empty()
+  let has_seg = false
   let has_glass = !k.glass_ats.is_empty()
   let union = k.moves_union
   // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` with no outer clip and lies inside `(h0..h3)`.
