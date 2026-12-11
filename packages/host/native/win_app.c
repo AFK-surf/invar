@@ -224,8 +224,10 @@ typedef struct WinSlot {
   // mb_now_ms() of this window's next paced frame (-1: none) and its idle timer sleep margin (ms)
   double paced_at;
   double paced_margin;
-  // a visual frame or adaptive step deferred while this window was away (hidden/minimized/locked/display-off)
+  // a visual frame or adaptive step deferred while this window was away (hidden/minimized/locked/display-off/occluded)
   int deferred_frame;
+  // whether this top-level window's visible client rect is 100% covered by opaque windows above it in Z-order
+  int occluded;
   // whether this window visibly presented (S_OK) or succeeded in submitting (incl. OCCLUDED) in this frames_round()
   int presented_this;
   int submitted_this;
@@ -355,8 +357,11 @@ static int win_slot_away(const WinSlot *w) {
   }
   RECT rc;
   GetClientRect(w->h, &rc);
-  return mb_win_window_away(rc.right, rc.bottom, IsWindowVisible(w->h) != 0, IsIconic(w->h) != 0,
-                            win_render_suspended());
+  return (mb_win_window_away(rc.right, rc.bottom, IsWindowVisible(w->h) != 0, IsIconic(w->h) != 0,
+                             win_render_suspended()) ||
+          (!looked_at_run() && !w->is_embedded_child && w->occluded))
+             ? 1
+             : 0;
 }
 // Window `wid` put in place: its slot and its drawing.
 static void win_use(int wid) {
@@ -489,7 +494,8 @@ static int win_apply_backdrop(int wid, int kind);
 enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_APP + 8, WM_MB_CALL = WM_APP + 9,
        WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12,
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
-       WM_MB_RESIZE_PACE = WM_APP + 14 };  // (win_life.h has 1 to 5 and 15, win.h 4)
+       WM_MB_RESIZE_PACE = WM_APP + 14,
+       WM_MB_OCC_CHECK = WM_APP + 16 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -725,7 +731,10 @@ static void draw_frame(void) {
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
   mb_midi_tell(outside_cb);
-  int away = mb_win_window_away(pw, ph, visible, iconic, win_render_suspended());
+  int away = (mb_win_window_away(pw, ph, visible, iconic, win_render_suspended()) ||
+              (!looked_at_run() && !ws->is_embedded_texture && !ws->is_embedded_child && ws->occluded))
+                 ? 1
+                 : 0;
   if (away) {
     if (window_hidden) update_commit_health_once();
     // (none drawn yet: nothing to build at)
@@ -1242,6 +1251,11 @@ static void win_sync_resign_levels_inactive(void);
 static void win_sync_resign_levels(int active);
 static void win_sync_fg_event_hook(void);
 static void win_unhook_fg_event_hook(void);
+static void win_sync_occ_event_hook(void);
+static void win_unhook_occ_event_hooks(void);
+static void win_occlusion_schedule_check(void);
+static void win_occlusion_refresh_all(void);
+static void win_occlusion_clear_immediate(WinSlot *w);
 static void secret_off(int quitting);
 
 // ---- the foreground taken for what the user asked for (a hotkey, the tray icon: win_intent_at, win_fg_take.h) ----
@@ -1328,6 +1342,8 @@ static int win_take_foreground(HWND h) {
 }
 
 #include "win_life.h"
+#define MB_WIN_OCCLUSION_WIN32
+#include "win_occlusion.h"
 static int post_same(UINT msg) {
   return msg == WM_APP || msg == WM_MB_POSTED || msg == WM_MB_STATE || msg == WM_MB_NETWORK || msg == WM_MB_PICKED ||
          msg == WM_MB_QUIT;
@@ -1971,6 +1987,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       win_clear_stale_suspend_on_activate();
     }
   }
+  // Zero-latency fail-open recovery from full-occlusion throttling on direct user input or activation.
+  if (msg == WM_MOUSEACTIVATE || msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN ||
+      msg == WM_POINTERDOWN || msg == WM_KEYDOWN || msg == WM_CHAR || msg == WM_MOUSEWHEEL ||
+      msg == WM_MOUSEHWHEEL || msg == WM_SETFOCUS || (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE)) {
+    if (ws->occluded) win_occlusion_clear_immediate(ws);
+  } else if (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) {
+    win_occlusion_schedule_check();
+  }
   // the app's maximize button pressed (snap_held): the mouse the host's till it is let go, there or elsewhere
   if (ws->snap_held && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -2226,12 +2250,16 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
       }
       return 0;
+    case WM_MB_OCC_CHECK:
+      win_occlusion_refresh_all();
+      return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
       if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h) && !win_render_suspended());
       // WM_SHOWWINDOW(FALSE) arrives before Win32 clears WS_VISIBLE, so pass `h` explicitly so mb_render_trim_window
       // treats `h` as hidden immediately without waiting for WS_VISIBLE to clear.
       if (!wp) {
+        ws->occluded = 0;
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
         HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
@@ -2241,14 +2269,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
       } else if (!IsIconic(h) && !win_render_suspended()) {
         // Restore/redraw on show (standalone/top-level windows were trimmed to 16x16; embedded children stay warm).
+        ws->occluded = 0;
         win_sync_scale(h);
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
         if (embed_mode) embed_schedule_wake();
+        win_occlusion_schedule_check();
       } else {
+        ws->occluded = 0;
         ws->deferred_frame = 1;
       }
       break;
     case WM_WINDOWPOSCHANGED:
+      win_occlusion_schedule_check();
       if (win_sync_scale(h)) {
         if (win_slot_away(ws)) ws->deferred_frame = 1;
         else {
@@ -2258,6 +2290,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     case WM_MOVE:
+      win_occlusion_schedule_check();
       if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
       break;
     case WM_SIZE:
@@ -2268,14 +2301,21 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // (the first, put away minimized, restored from the taskbar: out again, as bring_back has it)
       if (h == hwnd && mb_win_put_away_sized(&first_put_away, wp == SIZE_MINIMIZED, IsWindowVisible(h) != 0))
         tell_state();
-      if (win_active >= 0)
-        mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h) && !win_render_suspended());
+      if (win_active >= 0) {
+        int occ_hidden = (!looked_at_run() && !ws->is_embedded_child && ws->occluded) ? 1 : 0;
+        mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h) && !win_render_suspended() &&
+                                                !occ_hidden);
+      }
       if (wp == SIZE_MINIMIZED) {
+        ws->occluded = 0;
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
         mb_render_trim();
       } else if (IsWindowVisible(h) && !win_render_suspended()) {
-        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
+        int occ_hidden = (!looked_at_run() && !ws->is_embedded_child && ws->occluded) ? 1 : 0;
+        if (!occ_hidden) mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
+        else ws->deferred_frame = 1;
+        win_occlusion_schedule_check();
         // Embedded child HWNDs never receive WM_ENTERSIZEMOVE from the host top-level window.
         // Once initial surface registration has completed (`ready_for_sync_resize`), bucket the
         // swap chain for the 180 ms active resize burst, present synchronously so bounds & GPU
@@ -2691,6 +2731,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_DESTROY:
       win_unhook_fg_event_hook();
+      win_unhook_occ_event_hooks();
       win_bg_free(&win_slots[0]);
       mb_hit_rects_free(&win_slots[0].hit_rects);
       (void)win_sync_raw_mouse();
@@ -2890,6 +2931,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   first_said_done(1, show);
   auto_launch_heal();
   drop_start(0);
+  win_sync_occ_event_hook();
   free(given);
   ws->want_frame = 1;
   wake_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -3742,6 +3784,7 @@ static void win_closed(int wid) {
   int was_app_closing = win_slots[wid].closing;
   win_slot_fresh(&win_slots[wid]);
   win_sync_fg_event_hook();
+  win_sync_occ_event_hook();
   (void)win_sync_raw_mouse();
   if (embed_mode) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
@@ -3924,6 +3967,141 @@ static void win_sync_fg_event_hook(void) {
   }
 }
 
+#ifndef EVENT_OBJECT_CLOAKED
+#define EVENT_OBJECT_CLOAKED 0x8017
+#endif
+#ifndef EVENT_OBJECT_UNCLOAKED
+#define EVENT_OBJECT_UNCLOAKED 0x8018
+#endif
+
+static HWINEVENTHOOK win_occ_event_hooks[6];
+static int win_occ_check_pending = 0;
+
+static int win_slot_can_occlude(const WinSlot *w) {
+  if (!w || !w->h || w->closing) return 0;
+  if (looked_at_run() || w->is_embedded_texture || w->is_embedded_child || w->held) return 0;
+  if (w == &win_slots[0] && ((window_held && !window_shown) || win0_reveal)) return 0;
+  if (!IsWindowVisible(w->h) || IsIconic(w->h)) return 0;
+  if (GetForegroundWindow() == w->h) return 0;
+  return 1;
+}
+
+static void win_occlusion_schedule_check(void) {
+  if (looked_at_run() || embed_mode || win_occ_check_pending) return;
+  HWND target = hwnd;
+  if (!target) {
+    for (int k = 0; k < MB_WINS; k++) {
+      WinSlot *s = &win_slots[k];
+      if (s->h && !s->closing && !s->is_embedded_child && !s->is_embedded_texture) {
+        target = s->h;
+        break;
+      }
+    }
+  }
+  if (!target) return;
+  win_occ_check_pending = 1;
+  if (!PostMessageW(target, WM_MB_OCC_CHECK, 0, 0)) win_occ_check_pending = 0;
+}
+
+static void win_occlusion_clear_immediate(WinSlot *w) {
+  if (!w || !w->occluded) return;
+  w->occluded = 0;
+  if (w->h && IsWindowVisible(w->h) && !IsIconic(w->h) && !win_render_suspended()) {
+    mb_win_restore_frame_on_show(&w->want_frame, &w->deferred_frame, 1);
+    if (embed_mode) embed_schedule_wake();
+  }
+  tell_state();
+}
+
+static int win_occlusion_refresh_slot(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  WinSlot *w = &win_slots[wid];
+  if (!win_slot_live(w) || w->closing) return 0;
+  int next = 0;
+  if (win_slot_can_occlude(w)) {
+    HWND skip[MB_WINS];
+    int skip_n = 0;
+    for (int j = 0; j < MB_WINS; j++) {
+      if (win_slots[j].h && !win_slots[j].closing && (win_slots[j].clear || win_slots[j].backdrop != 0)) {
+        skip[skip_n++] = win_slots[j].h;
+      }
+    }
+    next = mb_win_probe_hwnd_occluded_ex(w->h, skip, skip_n);
+  }
+  if (next == w->occluded) return 0;
+  w->occluded = next;
+  if (next) {
+    mb_win_defer_frame_on_away(&w->want_frame, &w->paced_at, &w->paced_margin, &w->deferred_frame,
+                               mb_render_adaptive_settling(wid));
+  } else if (w->h && IsWindowVisible(w->h) && !IsIconic(w->h) && !win_render_suspended()) {
+    mb_win_restore_frame_on_show(&w->want_frame, &w->deferred_frame, 1);
+    if (embed_mode) embed_schedule_wake();
+  }
+  return 1;
+}
+
+static void win_occlusion_refresh_all(void) {
+  win_occ_check_pending = 0;
+  int changed = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (win_occlusion_refresh_slot(k)) changed = 1;
+  }
+  if (changed) tell_state();
+}
+
+static void CALLBACK win_occ_event_proc(
+    HWINEVENTHOOK hook, DWORD event, HWND hwnd_ev, LONG id_obj, LONG id_child,
+    DWORD event_thread, DWORD event_time) {
+  (void)hook;
+  (void)event;
+  (void)event_thread;
+  (void)event_time;
+  if (id_obj != OBJID_WINDOW || id_child != CHILDID_SELF || hwnd_ev == NULL) return;
+  if ((GetWindowLongW(hwnd_ev, GWL_STYLE) & WS_CHILD) != 0) return;
+  win_occlusion_schedule_check();
+}
+
+static void win_unhook_occ_event_hooks(void) {
+  for (int i = 0; i < 6; i++) {
+    if (win_occ_event_hooks[i]) {
+      UnhookWinEvent(win_occ_event_hooks[i]);
+      win_occ_event_hooks[i] = NULL;
+    }
+  }
+  win_occ_check_pending = 0;
+}
+
+static void win_sync_occ_event_hook(void) {
+  static const DWORD ranges[6][2] = {
+      {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
+      {EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND},
+      {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
+      {EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE},
+      {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
+      {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
+  };
+  int need = 0;
+  if (!looked_at_run() && !embed_mode) {
+    for (int i = 0; i < MB_WINS; i++) {
+      WinSlot *s = &win_slots[i];
+      if (s->h && !s->closing && !s->is_embedded_child && !s->is_embedded_texture) {
+        need = 1;
+        break;
+      }
+    }
+  }
+  if (need) {
+    for (int i = 0; i < 6; i++) {
+      if (!win_occ_event_hooks[i]) {
+        win_occ_event_hooks[i] = SetWinEventHook(
+            ranges[i][0], ranges[i][1], NULL, win_occ_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT);
+      }
+    }
+  } else {
+    win_unhook_occ_event_hooks();
+  }
+}
+
 static void win_apply_ignores_mouse(WinSlot *s) {
   if (!s || !s->h) return;
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
@@ -4095,6 +4273,7 @@ static int win_open(moonbit_string_t what) {
   w->ignores_mouse = ignores_mouse;
   w->hidden_by_app = !want_visible;
   win_sync_fg_event_hook();
+  win_sync_occ_event_hook();
   if (!clear && !panel && !borderless) allow_taskbar_button_msg(h);
   w->scale = GetDpiForWindow(h) / 96.0;
   // (an inset window's frame without the title bar, as the first's: WM_NCCALCSIZE)
@@ -4112,6 +4291,7 @@ static int win_open(moonbit_string_t what) {
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
     win_sync_fg_event_hook();
+    win_sync_occ_event_hook();
     DestroyWindow(h);
     return 0;
   }
@@ -4586,6 +4766,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     return;
   }
   s->hidden_by_app = 0;
+  s->occluded = 0;
   // (an activating panel's level waiting for win_front_panel, as op 9's)
   int waits = !s->no_activate && win_level_waits(s);
   if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !waits) win_apply_slot_level(s);
@@ -4602,6 +4783,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (s->hit_rects.active) win_hit_rects_refresh_slot(s);
   (void)win_sync_raw_mouse();
   s->want_frame = 1;
+  win_occlusion_schedule_check();
   tell_state();
 }
 
