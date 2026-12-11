@@ -3360,6 +3360,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let ancestor_post_xform = (rare_open.v & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
       let prev_round = self.corners_round
       self.corners_round = round
+      // (the seam of an opaque ring flush with it sealed under it, the ring still drawn after what it holds:
+      // Ctx::emit_flush_outer_ring_seal; not where it is revealing, nor where an ancestor fades, unveils, scatters,
+      // stretches, tilts or lifts what it draws after: its ground seen through there would show the seal under it)
+      if ring_w != 0.0 &&
+      bones == 0L &&
+      !in_fade &&
+      (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None) &&
+      (rare_open.v & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) == 0 {
+        self.emit_flush_outer_ring_seal(tree, tree.paint_content_at(node_at), x, y, a_eff, s, ground_drawn, turn)
+      }
+      let k_block = self.ninst
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform)
       self.corners_round = prev_round
       if !is_hits && !perspective_strip_nodes.is_empty() {
@@ -3396,7 +3407,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               Some(l) => l.spoiled = true
               Option::None => ()
             }
-            let gi = k0 + b.glass_at
+            let gi = k_block + b.glass_at
             if gi < self.ninst && self.inst[gi * inst_size + 5] == 6.0f && self.inst[gi * inst_size + 15] > 0.001f {
               let si = if gi + 1 < self.ninst && self.inst[(gi + 1) * inst_size + 5] == 2.0f { gi + 1 } else { -1 }
               let off = gi * inst_size
@@ -3518,7 +3529,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // it is drawn, not as it rests)
     if clips && !clips_self {
       let clip_ground = if lens_active { view::ground_as_laid } else { ground_drawn }
-      let clip_h = push_node_clip_at(p, clip_ground, x, y, dmax(0.0, ch + tree.clips_past_of(cid)) * s, s, circular=round)
+      let clips_past = tree.clips_past_of(cid)
+      let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, p.clips_way, clips_past)
+      let clip_h = push_node_clip_at(p, clip_ground, x, y, dmax(0.0, ch + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
       clipping.push(cid)
       // (and across only between where it says, as it is painted, View::cut_across: a second cut, straight, let go with its
       // own as what it holds ends)
@@ -3909,40 +3922,96 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
 }
 
 ///|
+/// Width of node's solid opaque Pass 2 (`edge_after`) border ring when it alone is the node's ring (`ring_count == 1`),
+/// else 0: what may hide the edge of what it holds under it, its clip inset (`opaque_edge_inset`).
+fn opaque_border_ring_w(inst : FixedArray[Float], ring_at : Int, ring_count : Int) -> Double {
+  if ring_count != 1 || ring_at < 0 {
+    return 0.0
+  }
+  let off = ring_at * inst_size
+  if off + 15 >= inst.length() || inst[off + 5] != 0.0f {
+    return 0.0
+  }
+  let ring_w = inst[off + 6].to_double()
+  let ring_a = inst[off + 15].to_double()
+  if ring_w > 0.0 && ring_a >= 0.999 { ring_w } else { 0.0 }
+}
+
+///|
+/// Opaque ring width for a child clip: four-sided clips (`way == 0`) without a downward `clips_past` only.
+fn opaque_border_clip_w(inst : FixedArray[Float], ring_at : Int, ring_count : Int, way : Int, clips_past : Double) -> Double {
+  if way != 0 || clips_past > 0.0 {
+    return 0.0
+  }
+  opaque_border_ring_w(inst, ring_at, ring_count)
+}
+
+///|
+/// Whether a box `w` by `h` with corner radii `r0`..`r3` insets to an exact equidistant offset of itself: square
+/// corners, circles and capsules (a radius at half the shorter side), or circular arcs. A continuous-corner squircle of
+/// a middle radius does not (its 45° diagonal moves ~0.08px off the offset).
+fn is_exact_inset_shape(w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular : Bool) -> Bool {
+  if circular {
+    return true
+  }
+  let room = dmin(w, h) * 0.5
+  let exact = fn(r : Double) -> Bool { r <= 0.0 || r >= room - 1.0e-3 }
+  exact(r0) && exact(r1) && exact(r2) && exact(r3)
+}
+
+///|
+/// Clip inset of what is held under an opaque solid ring `ring_w` wide drawn at `scale`: with physical width
+/// `W = ring_w * scale` and physical inset `I`, the outer edge shows no dark bleed iff `I >= 0.5px` and what is held
+/// past the ring (`sd <= -W`) shows nothing behind iff `I <= W - 0.5px`. The midpoint `ring_w * 0.5` meets both from
+/// `W >= 1px` on exact offset shapes, and from `W >= 1.5px` on squircles (0.25px margin for their diagonal); below
+/// that nothing does: 0. Within the ring's own band, where its inner and the clip's edges both blend, what is behind
+/// mixes in by at most 6.25% at `W = 1px`, 1.56% at `1.5px` and not at all from `2px`.
+fn opaque_edge_inset(ring_w : Double, scale : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular : Bool) -> Double {
+  if ring_w <= 0.0 {
+    return 0.0
+  }
+  let w_px = ring_w * dmax(scale, 1.0)
+  let min_w_px = if is_exact_inset_shape(w, h, r0, r1, r2, r3, circular) { 1.0 } else { 1.5 }
+  let ins = ring_w * 0.5
+  if w_px >= min_w_px && w > 2.0 * ins && h > 2.0 * ins { ins } else { 0.0 }
+}
+
+///|
 /// What node `c`, drawn at (`x`, `y`) as big as `s` and `h` tall (past its foot as far as it says, View::clips_past),
 /// cuts what it holds to as it clips (Content::clips): its box, said down alone (open across, Content::clips_way), its
 /// corners as it says; its ground drawn other than as it is laid out (View::ground_drawn: a shape going to its new one),
 /// to that ground as it is drawn, its corners with it, not to where it rests. The window's tree and a picture's
 /// (Ctx::view_paint, Ctx::tree_shot_paint) cut alike. How tall the box it pushed is, before its ground's change.
-fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false) -> Double {
-  push_node_clip_at(view::PaintNode::of_content(c), ground_drawn, x, y, h, s, circular=circular)
+fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false, edge_w~ : Double = 0.0, edge_scale~ : Double = 1.0) -> Double {
+  push_node_clip_at(view::PaintNode::of_content(c), ground_drawn, x, y, h, s, circular=circular, edge_w=edge_w, edge_scale=edge_scale)
 }
 
 ///|
-/// Zero-Content twin of `push_node_clip` reading clip radius, corners, and way directly from `PaintNode`.
-fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false) -> Double {
+/// Zero-Content twin of `push_node_clip` reading clip radius, corners, and way directly from `PaintNode`. Under an
+/// opaque solid ring `edge_w` wide drawn at `edge_scale`, a four-sided clip is inset as `opaque_edge_inset` says.
+fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false, edge_w~ : Double = 0.0, edge_scale~ : Double = 1.0) -> Double {
   let r = p.radius * s
   let way = p.clips_way
-  let bw = p.w * s
-  if way == 0 && ground_drawn.reshaped() {
-    let g = ground_drawn
-    let gw = dmax(0.0, bw + g.dw * s)
-    let gh = dmax(0.0, h + g.dh * s)
-    match g.corners {
-      Some((tl, tr, br, bl)) => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s, circular=circular)
-      Option::None =>
-      match p.corners {
-        Some((tl, tr, br, bl)) =>
-        push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s, circular=circular)
-        Option::None => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, r, r, r, r, circular=circular)
-      }
-    }
+  let reshaped = way == 0 && ground_drawn.reshaped()
+  let g = ground_drawn
+  let (bx, by, bw, bh) = if reshaped {
+    (x + g.dx * s, y + g.dy * s, dmax(0.0, p.w * s + g.dw * s), dmax(0.0, h + g.dh * s))
+  } else {
+    (x, y, p.w * s, h)
+  }
+  let corners = if reshaped && g.corners is Some(_) { g.corners } else { p.corners }
+  let (r0, r1, r2, r3) = match corners {
+    Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
+    Option::None => (r, r, r, r)
+  }
+  let ins = if way == 0 { opaque_edge_inset(edge_w, edge_scale, bw, bh, r0, r1, r2, r3, circular) } else { 0.0 }
+  let (cx, cy, cw, ch) = (bx + ins, by + ins, bw - 2.0 * ins, bh - 2.0 * ins)
+  let (r0, r1, r2, r3) = (dmax(0.0, r0 - ins), dmax(0.0, r1 - ins), dmax(0.0, r2 - ins), dmax(0.0, r3 - ins))
+  if reshaped {
+    push_box_clip(cx, cy, cw, ch, r0, r1, r2, r3, circular=circular)
     return h
   }
-  match p.corners {
-    Some((tl, tr, br, bl)) => push_clip_way(way, x, y, bw, h, tl * s, tr * s, br * s, bl * s, circular=circular)
-    Option::None => push_clip_way(way, x, y, bw, h, r, r, r, r, circular=circular)
-  }
+  push_clip_way(way, cx, cy, cw, ch, r0, r1, r2, r3, circular=circular)
   if way == 2 {
     h + 2.0 * clip_way_open
   } else if way == 3 {
@@ -4114,7 +4183,61 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       Some(cc) => cc
       Option::None => tree.paint_content_at(node_at)
     }
+    let img_ring_w = opaque_border_ring_w(self.inst, if ring_at >= 0 { i0 + ring_at } else { -1 }, ring_count)
+    let img_clipped = if img_ring_w > 0.0 {
+      let mut ix = x
+      let mut iy = y
+      let mut iw = cw * s
+      let mut ih = ch * s
+      let (r0, r1, r2, r3) = if ground_drawn.reshaped() {
+        ix = x + ground_drawn.dx * s
+        iy = y + ground_drawn.dy * s
+        iw = dmax(0.0, iw + ground_drawn.dw * s)
+        ih = dmax(0.0, ih + ground_drawn.dh * s)
+        match ground_drawn.corners {
+          Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
+          Option::None =>
+          match p.corners {
+            Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
+            Option::None => {
+              let rr = p.radius * s
+              (rr, rr, rr, rr)
+            }
+          }
+        }
+      } else {
+        match p.corners {
+          Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
+          Option::None => {
+            let rr = p.radius * s
+            (rr, rr, rr, rr)
+          }
+        }
+      }
+      let img_inset = opaque_edge_inset(img_ring_w, self.scale, iw, ih, r0, r1, r2, r3, self.corners_round)
+      if img_inset > 0.0 {
+        push_box_clip(
+          ix + img_inset,
+          iy + img_inset,
+          iw - 2.0 * img_inset,
+          ih - 2.0 * img_inset,
+          dmax(0.0, r0 - img_inset),
+          dmax(0.0, r1 - img_inset),
+          dmax(0.0, r2 - img_inset),
+          dmax(0.0, r3 - img_inset),
+          circular=self.corners_round,
+        )
+        true
+      } else {
+        false
+      }
+    } else {
+      false
+    }
     self.ride_spot(c, x, y, s, a, true, ux=ux, uy=uy, allow_snap=allow_snap)
+    if img_clipped {
+      pop_clip()
+    }
   }
   // (a field of its own (ui's field): its words, what is picked or composed, its caret, each frame where it is drawn and
   // as big, as an old view's field is painted; not in its block, kept as it was made. Drawn anew each time, as a picture
@@ -4498,17 +4621,86 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
 }
 
 ///|
-/// Instance `k` of the frame taken out (those after it one back), with who drew it (inst_owners'): a node's edge composed
-/// as the rest of it, held till what it holds is drawn (view_paint's rings).
-fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double) -> (Int, Int) {
-  guard c.bones == 0L else { return (-1, 0) }
-  let (rw, rgap, rc) = if c.ring.0 < 0.0 {
+/// Node `c`'s outer ring as drawn: width, gap and colour, a focus ring's (`ring.0 < 0`) from the theme.
+fn resolve_ring(c : view::Content) -> (Double, Double, Int64) {
+  if c.ring.0 < 0.0 {
     let t = tree_theme()
     let w = if c.ring.0 == -1.0 { t.focus_w } else { -c.ring.0 }
     (w, if c.ring.1 != 0.0 { c.ring.1 } else { t.focus_gap }, t.focus)
   } else {
     c.ring
   }
+}
+
+///|
+/// Corners of an outer ring instance `at` concentric with node `c`'s, `delta` past them (out for a ring round it).
+fn Ctx::outer_ring_corners(self : Ctx, c : view::Content, at : Int, delta : Double, s : Double) -> Unit {
+  let half = dmin(c.w, c.h) / 2.0
+  let cr = fn(r : Double) { if r <= 0.0 { 0.0 } else { dmax(0.0, dmin(r, half) * s + delta) } }
+  match c.corners {
+    Some((tl, tr, br, bl)) => self.corners_each(at, cr(tl), cr(tr), cr(br), cr(bl))
+    Option::None => {
+      let r = cr(c.radius)
+      self.corners_each(at, r, r, r, r)
+    }
+  }
+}
+
+///|
+/// The seam of an opaque outer ring flush with node `c` (no gap), sealed under it: the ring, drawn after what it holds,
+/// meets the node's edge at one radius, both antialiased there, and lets a quarter of what is behind show through
+/// (`0.5 ring + 0.25 node + 0.25 behind`). A band of the ring's colour laid first under that edge, from `seam_in`
+/// inside it to `out` past it, makes the edge blend with the ring alone; `out` stays at least `0.75px` inside the ring's
+/// outer edge, which the ring drawn after keeps whole (over anything held or drawn past the node's edge). Only where
+/// the node itself covers the band inside its edge: an opaque ground, or an opaque solid edge at least `1px` wider than
+/// the band; drawn whole (no fade, shape change, turn, bones, glass, notch or shadow), not inset, `1.5px` wide or more.
+fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ground_drawn : view::GroundShape, turn : Double) -> Unit {
+  guard c.bones == 0L && a >= 0.999 && !ground_drawn.reshaped() && turn == 0.0 else { return }
+  guard !tree.ring_inset_of(c.id) else { return }
+  let (rw, rgap, rc) = resolve_ring(c)
+  guard rw > 0.0 && rgap == 0.0 && (rc & 0xFFL) == 0xFFL else { return }
+  guard c.shadow.0 <= 0.0 || (c.shadow.2 & 0xFFL) == 0L else { return }
+  guard c.glass is Option::None && !tree.has_notch_at(c.id.at) else { return }
+  let px = 1.0 / dmax(self.scale, 1.0)
+  let rw_px = rw * s
+  guard rw_px >= 1.5 * px else { return }
+  let half = dmin(c.w, c.h) / 2.0
+  let edge_px = c.edge.0 * s
+  let opaque_solid_edge = c.edge.0 > 0.0 && (c.edge.1 & 0xFFL) == 0xFFL && !tree.edge_dashed_of(c.id)
+  let seam_in = if (c.ground & 0xFFL) == 0xFFL {
+    dmin(1.25 * px, half * s)
+  } else if opaque_solid_edge && edge_px >= 2.0 * px {
+    dmin(1.25 * px, dmin(edge_px - px, half * s))
+  } else {
+    return
+  }
+  let out = dmin(px, rw_px * 0.5)
+  let ow = c.w * s + 2.0 * out
+  let oh = c.h * s + 2.0 * out
+  guard ow > 0.0 && oh > 0.0 else { return }
+  let was = inst_owners.painting
+  let was_tree_at = inst_owners.tree_painting_at
+  let was_tree_gen = inst_owners.tree_painting_gen
+  inst_owners.painting = -1
+  inst_owners.tree_painting_at = c.id.at
+  inst_owners.tree_painting_gen = c.id.gen
+  if seam_in >= half * s {
+    self.emit_rect(x - out, y - out, ow, oh, 0.0, rc, 0.0, 0L, a)
+  } else {
+    self.emit_rect(x - out, y - out, ow, oh, 0.0, 0L, out + seam_in, rc, a)
+  }
+  self.outer_ring_corners(c, self.ninst - 1, out, s)
+  inst_owners.painting = was
+  inst_owners.tree_painting_at = was_tree_at
+  inst_owners.tree_painting_gen = was_tree_gen
+}
+
+///|
+/// Instance `k` of the frame taken out (those after it one back), with who drew it (inst_owners'): a node's edge composed
+/// as the rest of it, held till what it holds is drawn (view_paint's rings).
+fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double) -> (Int, Int) {
+  guard c.bones == 0L else { return (-1, 0) }
+  let (rw, rgap, rc) = resolve_ring(c)
   guard rw > 0.0 && (rc & 0xFFL) != 0L else { return (-1, 0) }
   let gap_color = tree.ring_gap_color_of(c.id)
   let inset = tree.ring_inset_of(c.id)
@@ -4522,16 +4714,7 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
   let first_at = self.ninst
   let mut count = 0
   let opaque_ring = (rc & 0xFFL) == 0xFFL
-  let apply_corners = fn(at : Int, delta : Double) {
-    let cr = fn(r : Double) { if r <= 0.0 { 0.0 } else { dmax(0.0, dmin(r, half) * s + delta) } }
-    match c.corners {
-      Some((tl, tr, br, bl)) => self.corners_each(at, cr(tl), cr(tr), cr(br), cr(bl))
-      Option::None => {
-        let r = cr(c.radius)
-        self.corners_each(at, r, r, r, r)
-      }
-    }
-  }
+  let apply_corners = fn(at : Int, delta : Double) { self.outer_ring_corners(c, at, delta, s) }
   if inset {
     let gap_px = dmax(0.0, rgap) * s
     let rw_px = rw * s

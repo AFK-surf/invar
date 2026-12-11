@@ -1,0 +1,436 @@
+// Regression tests for opaque solid edge_after border clip inset (view_paint, tree_shot_paint,
+// single-node View::image + edge, and legacy scene.pion push_round_clip).
+
+fn obc_ui_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-3
+}
+
+test "ui: opaque_edge_inset keeps 0.5px <= I <= W - 0.5px: midpoint from 1px on exact shapes, 1.5px on squircles, else 0" {
+  // (circle 48x48 r=24, square r=0, capsule 96x48 r=24, circular arcs: exact; card 96x48 r=12 squircle: not)
+  debug_assert(is_exact_inset_shape(48.0, 48.0, 24.0, 24.0, 24.0, 24.0, false), "circle is exact")
+  debug_assert(is_exact_inset_shape(96.0, 48.0, 0.0, 0.0, 0.0, 0.0, false), "square corners are exact")
+  debug_assert(is_exact_inset_shape(96.0, 48.0, 30.0, 30.0, 30.0, 30.0, false), "capsule (radius past half) is exact")
+  debug_assert(is_exact_inset_shape(96.0, 48.0, 12.0, 12.0, 12.0, 12.0, true), "circular arcs are exact")
+  debug_assert(!is_exact_inset_shape(96.0, 48.0, 12.0, 12.0, 12.0, 12.0, false), "middle-radius squircle is not exact")
+  debug_assert(!is_exact_inset_shape(96.0, 48.0, 0.0, 12.0, 0.0, 0.0, false), "one squircle corner is not exact")
+  // (scale, ring_w, circle inset, squircle card inset): all 8 of {3x, 2x, 1.5x, 1x} x {1pt, 0.5pt}
+  let cases : Array[(Double, Double, Double, Double)] = [
+    (3.0, 1.0, 0.5, 0.5),
+    (3.0, 0.5, 0.25, 0.25),
+    (2.0, 1.0, 0.5, 0.5),
+    (2.0, 0.5, 0.25, 0.0),
+    (1.5, 1.0, 0.5, 0.5),
+    (1.5, 0.5, 0.0, 0.0),
+    (1.0, 1.0, 0.5, 0.0),
+    (1.0, 0.5, 0.0, 0.0),
+  ]
+  for c in cases {
+    let (sc, bw, want_circle, want_card) = c
+    let got_circle = opaque_edge_inset(bw, sc, 48.0, 48.0, 24.0, 24.0, 24.0, 24.0, false)
+    let got_card = opaque_edge_inset(bw, sc, 96.0, 48.0, 12.0, 12.0, 12.0, 12.0, false)
+    debug_assert(obc_ui_near(got_circle, want_circle), "circle scale=\{sc} bw=\{bw}: want \{want_circle}, got \{got_circle}")
+    debug_assert(obc_ui_near(got_card, want_card), "card scale=\{sc} bw=\{bw}: want \{want_card}, got \{got_card}")
+    // (wherever it insets: 0.5px <= I <= W - 0.5px)
+    for got in [got_circle, got_card] {
+      if got > 0.0 {
+        debug_assert(got * sc >= 0.5 - 1.0e-9 && got * sc <= bw * sc - 0.5 + 1.0e-9, "inset \{got} at scale=\{sc} bw=\{bw} out of [0.5px, W-0.5px]")
+      }
+    }
+  }
+  debug_assert(opaque_edge_inset(0.0, 3.0, 48.0, 48.0, 24.0, 24.0, 24.0, 24.0, false) == 0.0, "no ring, no inset")
+  debug_assert(opaque_edge_inset(4.0, 3.0, 3.0, 3.0, 1.5, 1.5, 1.5, 1.5, false) == 0.0, "box too small for the inset stays un-inset")
+}
+
+test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, dashed, clips_past, way!=0 stay un-inset" {
+  // 1. Clipped circular container + opaque 1pt solid border at 1x (W = 1px, exact circle) -> inset 0.5pt, radius 24 -> 23.5
+  let t1 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+      root.box(fn(b : view::View) -> Unit {
+        b.size(48.0, 48.0).radius(24.0).clips(true).edge((1.0, 0xE5E5E5FFL))
+        b.box(fn(inner : view::View) -> Unit {
+          inner.size(48.0, 48.0).bg(0x18181BFFL)
+        })
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=1.0,
+  )
+  let c1 = g()
+  let mut found_child1 = false
+  for i in 0..<c1.ninst {
+    let o = i * inst_size
+    if c1.inst[o + 5] == 0.0f &&
+    obc_ui_near(c1.inst[o].to_double(), 20.0) &&
+    obc_ui_near(c1.inst[o + 1].to_double(), 20.0) &&
+    obc_ui_near(c1.inst[o + 2].to_double(), 48.0) &&
+    obc_ui_near(c1.inst[o + 3].to_double(), 48.0) &&
+    c1.inst[o + 6] == 0.0f &&
+    c1.inst[o + 11] > 0.99f &&
+    c1.inst[o + 8] < 0.2f {
+      found_child1 = true
+      debug_assert(
+        obc_ui_near(c1.inst[o + 16].to_double(), 20.5) &&
+        obc_ui_near(c1.inst[o + 17].to_double(), 20.5) &&
+        obc_ui_near(c1.inst[o + 18].to_double(), 67.5) &&
+        obc_ui_near(c1.inst[o + 19].to_double(), 67.5),
+        "opaque solid edge_after child clip at 1x 1pt must inset by 0.5pt, got (\{c1.inst[o + 16]},\{c1.inst[o + 17]},\{c1.inst[o + 18]},\{c1.inst[o + 19]})",
+      )
+      debug_assert(
+        obc_ui_near(c1.inst[o + 24].to_double(), 23.5),
+        "opaque solid edge_after child clip radius at 1x 1pt must inset to 23.5, got \{c1.inst[o + 24]}",
+      )
+    }
+  }
+  debug_assert(found_child1, "expected dark clipped child instance")
+  t1.dispose()
+
+  // 1b. Circle through the tree: 2x 1pt -> 0.5pt; 2x 0.5pt -> 0.25pt; 3x 1pt -> 0.5pt; 1.5x 0.5pt (0.75px) -> 0
+  let scale_cases : Array[(Double, Double, Double)] = [
+    (2.0, 1.0, 0.5),
+    (2.0, 0.5, 0.25),
+    (3.0, 1.0, 0.5),
+    (1.5, 0.5, 0.0),
+  ]
+  for sc_case in scale_cases {
+    let (sc, bw, want_ins) = sc_case
+    let ts = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).clips(true).edge((bw, 0xE5E5E5FFL))
+          b.box(fn(inner : view::View) -> Unit {
+            inner.size(48.0, 48.0).bg(0x18181BFFL)
+          })
+        })
+      },
+      w=200.0,
+      h=120.0,
+      scale=sc,
+    )
+    let cs = g()
+    let mut found_s = false
+    for i in 0..<cs.ninst {
+      let o = i * inst_size
+      if cs.inst[o + 5] == 0.0f &&
+      obc_ui_near(cs.inst[o].to_double(), 20.0) &&
+      obc_ui_near(cs.inst[o + 1].to_double(), 20.0) &&
+      obc_ui_near(cs.inst[o + 2].to_double(), 48.0) &&
+      cs.inst[o + 6] == 0.0f &&
+      cs.inst[o + 11] > 0.99f &&
+      cs.inst[o + 8] < 0.2f {
+        found_s = true
+        debug_assert(
+          obc_ui_near(cs.inst[o + 16].to_double(), 20.0 + want_ins) &&
+          obc_ui_near(cs.inst[o + 18].to_double(), 68.0 - want_ins) &&
+          obc_ui_near(cs.inst[o + 24].to_double(), 24.0 - want_ins),
+          "scale=\{sc} bw=\{bw} must inset by \{want_ins}, got x0=\{cs.inst[o + 16]} x1=\{cs.inst[o + 18]} r=\{cs.inst[o + 24]}",
+        )
+      }
+    }
+    debug_assert(found_s, "expected dark clipped child at scale=\{sc} bw=\{bw}")
+    ts.dispose()
+  }
+
+  // 2. Controls: translucent border (0x0000001AL), dashed border, clips_past > 0 -> clip stays at exact 20..68 (inset=0)
+  for mode in 0..<3 {
+    let tc = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0).clips(true)
+          if mode == 0 {
+            b.edge((1.0, 0x0000001AL))
+          } else if mode == 1 {
+            b.edge((1.0, 0xE5E5E5FFL)).edge_dashed(true)
+          } else {
+            b.edge((1.0, 0xE5E5E5FFL)).clips_past(4.0)
+          }
+          b.box(fn(inner : view::View) -> Unit {
+            inner.size(48.0, 48.0).bg(0x18181BFFL)
+          })
+        })
+      },
+      w=200.0,
+      h=120.0,
+    )
+    let cc = g()
+    let mut found_c = false
+    for i in 0..<cc.ninst {
+      let o = i * inst_size
+      if cc.inst[o + 5] == 0.0f &&
+      obc_ui_near(cc.inst[o].to_double(), 20.0) &&
+      obc_ui_near(cc.inst[o + 1].to_double(), 20.0) &&
+      obc_ui_near(cc.inst[o + 2].to_double(), 48.0) &&
+      cc.inst[o + 6] == 0.0f &&
+      cc.inst[o + 11] > 0.99f &&
+      cc.inst[o + 8] < 0.2f {
+        found_c = true
+        debug_assert(
+          obc_ui_near(cc.inst[o + 16].to_double(), 20.0) &&
+          obc_ui_near(cc.inst[o + 17].to_double(), 20.0) &&
+          obc_ui_near(cc.inst[o + 18].to_double(), 68.0),
+          "control mode=\{mode} must keep un-inset clip x0=20,y0=20,x1=68, got (\{cc.inst[o + 16]},\{cc.inst[o + 17]},\{cc.inst[o + 18]})",
+        )
+      }
+    }
+    debug_assert(found_c, "expected dark clipped child in control mode=\{mode}")
+    tc.dispose()
+  }
+
+  // 3. Direct push_node_clip with way != 0 ignores inset
+  let tree = view::Tree::new(fn(root) {
+    root.size(200.0, 200.0)
+    root.box(fn(b) { b.size(48.0, 48.0).radius(12.0) })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let mut base_c : Option[view::Content] = Option::None
+  tree.each_drawn_laid(fn(c, _, _, _, _, _, _) {
+    if c.id.at != 0 {
+      base_c = Some(c)
+    }
+  })
+  let c0 = match base_c {
+    Some(c) => view::Content::{ ..c, clips_way: 1 }
+    Option::None => panic("missing child content")
+  }
+  push_unclipped()
+  let _ = push_node_clip(c0, view::ground_as_laid, 20.0, 20.0, 48.0, 1.0, edge_w=4.0, edge_scale=3.0)
+  let ck = clip_top()
+  debug_assert(
+    obc_ui_near(clip_stack[ck + 1], 20.0) && obc_ui_near(clip_stack[ck + 3], 68.0) && obc_ui_near(clip_stack[ck + 4], 12.0),
+    "push_node_clip with way!=0 must not apply inset",
+  )
+  pop_clip()
+  pop_clip()
+}
+
+test "ui: single-node View::image with opaque solid edge insets clip by border_w/2 without shrinking image rect" {
+  let dark_canvas = pixels::Canvas::new(32, 32)
+  dark_canvas.fill(rgba(24, 24, 27, 255))
+  let dark_png = pixels::png(32, 32, dark_canvas.pixels())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      add_image("mem:obc-ui-test-img", dark_png)
+      root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+      root.box(fn(b : view::View) -> Unit {
+        b.size(48.0, 48.0)
+        .radius(24.0)
+        .image(Some(("mem:obc-ui-test-img", "", 256)))
+        .image_fades(false)
+        .edge((2.0, 0xE5E5E5FFL))
+      })
+    },
+    w=200.0,
+    h=120.0,
+    finish=true,
+  )
+  t.draw()
+  t.frame(ms=16.0)
+  let c = g()
+  let mut found_img = false
+  for i in 0..<c.ninst {
+    let o = i * inst_size
+    if c.inst[o + 5] == 4.0f {
+      found_img = true
+      // Image drawing rect must remain exact 20,20,48,48 (zero UV/rect shift)
+      debug_assert(
+        obc_ui_near(c.inst[o].to_double(), 20.0) &&
+        obc_ui_near(c.inst[o + 1].to_double(), 20.0) &&
+        obc_ui_near(c.inst[o + 2].to_double(), 48.0) &&
+        obc_ui_near(c.inst[o + 3].to_double(), 48.0),
+        "image draw rect must stay unshrunk (20,20,48,48), got (\{c.inst[o]},\{c.inst[o + 1]},\{c.inst[o + 2]},\{c.inst[o + 3]})",
+      )
+      // Image clip rect must be inset by border_w * 0.5 = 1.0pt, radius 24 -> 23
+      debug_assert(
+        obc_ui_near(c.inst[o + 16].to_double(), 21.0) &&
+        obc_ui_near(c.inst[o + 17].to_double(), 21.0) &&
+        obc_ui_near(c.inst[o + 18].to_double(), 67.0) &&
+        obc_ui_near(c.inst[o + 19].to_double(), 67.0) &&
+        obc_ui_near(c.inst[o + 24].to_double(), 23.0),
+        "image clip must inset by 1.0pt to (21,21,67,67) r=23, got (\{c.inst[o + 16]},\{c.inst[o + 17]},\{c.inst[o + 18]},\{c.inst[o + 19]}) r=\{c.inst[o + 24]}",
+      )
+    }
+  }
+  debug_assert(found_img, "expected kind=4 image instance")
+  t.dispose()
+}
+
+test "ui: legacy scene push_round_clip insets by border_w/2 for opaque solid border_over only" {
+  let n = Node::new()
+  n.x = 20.0
+  n.y = 20.0
+  n.fw = 48.0
+  n.fh = 48.0
+  n.radius = 24.0
+  push_unclipped()
+  push_round_clip(n, inset=0.5)
+  let k1 = clip_top()
+  debug_assert(
+    obc_ui_near(clip_stack[k1], 20.5) &&
+    obc_ui_near(clip_stack[k1 + 1], 20.5) &&
+    obc_ui_near(clip_stack[k1 + 2], 67.5) &&
+    obc_ui_near(clip_stack[k1 + 3], 67.5) &&
+    obc_ui_near(clip_stack[k1 + 4], 23.5),
+    "push_round_clip(inset=0.5) must inset clip to (20.5,20.5,67.5,67.5) r=23.5",
+  )
+  pop_clip()
+  push_round_clip(n, inset=0.0)
+  let k2 = clip_top()
+  debug_assert(
+    obc_ui_near(clip_stack[k2], 20.0) &&
+    obc_ui_near(clip_stack[k2 + 1], 20.0) &&
+    obc_ui_near(clip_stack[k2 + 2], 68.0) &&
+    obc_ui_near(clip_stack[k2 + 3], 68.0) &&
+    obc_ui_near(clip_stack[k2 + 4], 24.0),
+    "push_round_clip(inset=0.0) must keep un-inset clip",
+  )
+  pop_clip()
+  pop_clip()
+}
+
+///|
+/// Instances `[0, n)` of `inst`: those in `ring_c` with no fill, round the 48pt node at (20, 20) (each its index, x,
+/// width and border), and the index of the node's own first instance.
+fn obc_ring_scan(inst : FixedArray[Float], n : Int, ring_c : Int64) -> (Array[(Int, Double, Double, Double)], Int) {
+  let rr = ((ring_c >> 24) & 0xFFL).to_double() / 255.0
+  let rg = ((ring_c >> 16) & 0xFFL).to_double() / 255.0
+  let rb = ((ring_c >> 8) & 0xFFL).to_double() / 255.0
+  let rings : Array[(Int, Double, Double, Double)] = []
+  let mut node_at = -1
+  for i in 0..<n {
+    let o = i * inst_size
+    let kind = inst[o + 5]
+    let x = inst[o].to_double()
+    let w = inst[o + 2].to_double()
+    let is_ring = kind == 0.0f &&
+    inst[o + 11] == 0.0f &&
+    inst[o + 6] > 0.0f &&
+    inst[o + 15] > 0.0f &&
+    obc_ui_near(inst[o + 12].to_double(), rr) &&
+    obc_ui_near(inst[o + 13].to_double(), rg) &&
+    obc_ui_near(inst[o + 14].to_double(), rb) &&
+    x <= 20.0 + 1.0e-3 &&
+    obc_ui_near(x + w * 0.5, 44.0)
+    if is_ring {
+      rings.push((i, x, w, inst[o + 6].to_double()))
+    } else if node_at < 0 &&
+    (kind == 0.0f || kind == 4.0f) &&
+    obc_ui_near(x, 20.0) &&
+    obc_ui_near(inst[o + 1].to_double(), 20.0) &&
+    obc_ui_near(w, 48.0) {
+      node_at = i
+    }
+  }
+  (rings, node_at)
+}
+
+test "ui: an opaque flush outer ring's seam is sealed under a node covering its edge, the ring still after, in view_paint and tree_shot_paint" {
+  let clear_canvas = pixels::Canvas::new(16, 16)
+  clear_canvas.fill(rgba(0, 0, 0, 0))
+  let clear_png = pixels::png(16, 16, clear_canvas.pixels())
+  let sc = 3.0
+  let px = 1.0 / sc
+  let seam_in = 1.25 * px
+  // (rings expected, in order: x, width, border, under the node (before its own instance) or after it)
+  let seal_then_after = [(20.0 - px, 48.0 + 2.0 * px, px + seam_in, true), (18.0, 52.0, 2.0, false)]
+  let after = [(18.0, 52.0, 2.0, false)]
+  let kid = fn(b : view::View) { b.box(fn(i : view::View) { i.size(48.0, 48.0).bg(0x18181BFFL) }) |> ignore }
+  let cases : Array[(String, (view::View) -> Unit, Int64, Array[(Double, Double, Double, Bool)])] = [
+    ("leaf ground", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0xFFFFFFFFL)) |> ignore }, 0xFFFFFFFFL, seal_then_after),
+    ("clipped ground", fn(b) { b.bg(0xF5F5F5FFL).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)); kid(b) }, 0x0A0A0AFFL, seal_then_after),
+    ("clipped solid edge", fn(b) { b.clips(true).edge((1.0, 0xE5E5E5FFL)).ring((2.0, 0.0, 0xFFFFFFFFL)); kid(b) }, 0xFFFFFFFFL, seal_then_after),
+    ("unclipped ground holding", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0A0A0AFFL)); b.box(fn(i : view::View) { i.size(8.0, 8.0).bg(0xFF0000FFL).offset((-4.0, 20.0)) }) |> ignore }, 0x0A0A0AFFL, seal_then_after),
+    ("empty clip", fn(b) { b.clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("clear image", fn(b) { b.image(Some(("mem:obc-ring-clear", "", 256))).image_fades(false).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("translucent ground clipped", fn(b) { b.bg(0xFF000080L).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("thin solid edge", fn(b) { b.edge((0.25, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("1.5px solid edge", fn(b) { b.edge((0.5, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("thin ring", fn(b) { b.bg(0xF5F5F5FFL).ring((0.25, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.75, 48.5, 0.25, false)]),
+    ("dashed edge", fn(b) { b.edge((1.0, 0xFF0000FFL)).edge_dashed(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("translucent ring", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0000004CL)) |> ignore }, 0x0000004CL, after),
+    ("gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 2.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(16.0, 56.0, 2.0, false)]),
+    ("negative gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, -1.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.0, 50.0, 2.0, false)]),
+    ("ring_inset", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0A0A0AFFL)).ring_inset(true) |> ignore }, 0x0A0A0AFFL, [(20.0, 48.0, 2.0, false)]),
+    ("clear unclipped", fn(b) { b.ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("shadow", fn(b) { b.bg(0xF5F5F5FFL).shadow((4.0, 2.0, 0x000000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+    ("alpha", fn(b) { b.bg(0xF5F5F5FFL).alpha(0.5).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+  ]
+  for case in cases {
+    let (name, build, ring_c, want) = case
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        add_image("mem:obc-ring-clear", clear_png)
+        root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(24.0)
+          build(b)
+        })
+      },
+      w=200.0,
+      h=120.0,
+      scale=sc,
+      finish=true,
+    )
+    t.draw()
+    let check = fn(path : String, inst : FixedArray[Float], n : Int) {
+      let (rings, node_at) = obc_ring_scan(inst, n, ring_c)
+      let mut seen = ""
+      for r in rings {
+        seen = seen + " (at=\{r.0} x=\{r.1} w=\{r.2} border=\{r.3})"
+      }
+      debug_assert(rings.length() == want.length(), "\{path} \{name}: want \{want.length()} ring instances, got\{seen} node at \{node_at}")
+      for k in 0..<rings.length() {
+        if k < want.length() {
+          let (at, rx, rwid, rbw) = rings[k]
+          let (wx, ww, wbw, under) = want[k]
+          debug_assert(
+            obc_ui_near(rx, wx) && obc_ui_near(rwid, ww) && obc_ui_near(rbw, wbw),
+            "\{path} \{name} ring \{k}: x=\{rx} w=\{rwid} border=\{rbw}, want x=\{wx} w=\{ww} border=\{wbw}",
+          )
+          if under {
+            debug_assert(node_at >= 0 && at < node_at, "\{path} \{name} ring \{k} at \{at} must be under the node at \{node_at}")
+          } else if node_at >= 0 {
+            debug_assert(at > node_at, "\{path} \{name} ring \{k} at \{at} must be after the node at \{node_at}")
+          }
+        }
+      }
+    }
+    let c = g()
+    check("view_paint", c.inst, c.ninst)
+    let tr = collections::opt_unwrap(view_tree())
+    c.ninst = 0
+    push_clip(0.0, 0.0, 200.0, 120.0)
+    c.tree_shot_paint(tr)
+    pop_clip()
+    check("tree_shot_paint", c.inst, c.ninst)
+    t.dispose()
+  }
+}
+
+test "ui: no flush outer ring seal under a node whose ancestor fades what it draws (view_paint)" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+      root.box(fn(p : view::View) -> Unit {
+        p.size(160.0, 80.0).bg(0xFFFFFFFFL).fades((0.0, 20.0, 0.0, 0.0))
+        p.box(fn(b : view::View) -> Unit { b.size(48.0, 48.0).radius(24.0).bg(0xFFFFFFFFL).ring((2.0, 0.0, 0x000000FFL)) |> ignore })
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=3.0,
+    finish=true,
+  )
+  t.draw()
+  let c = g()
+  let (rings, node_at) = obc_ring_scan(c.inst, c.ninst, 0x000000FFL)
+  debug_assert(rings.length() == 1, "faded: want only the ring after the node, got \{rings.length()} ring instances")
+  if rings.length() == 1 {
+    let (at, rx, rwid, rbw) = rings[0]
+    debug_assert(obc_ui_near(rx, 18.0) && obc_ui_near(rwid, 52.0) && obc_ui_near(rbw, 2.0), "faded: ring x=\{rx} w=\{rwid} border=\{rbw}")
+    debug_assert(node_at < 0 || at > node_at, "faded: ring at \{at} must be after the node at \{node_at}")
+  }
+  t.dispose()
+}

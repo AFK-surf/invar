@@ -942,8 +942,21 @@ fn push_circle_clip(cx : Double, cy : Double, r : Double) -> Unit {
 
 ///|
 /// Node `n`'s clip pushed: its rect, its corners rounded as it draws them (radius_at), within the clip it is in.
-fn push_round_clip(n : Node) -> Unit {
-  push_box_clip(n.x, n.y, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3))
+fn push_round_clip(n : Node, inset~ : Double = 0.0) -> Unit {
+  if inset > 0.0 && n.fw > 2.0 * inset && n.fh > 2.0 * inset {
+    push_box_clip(
+      n.x + inset,
+      n.y + inset,
+      n.fw - 2.0 * inset,
+      n.fh - 2.0 * inset,
+      dmax(0.0, n.radius_at(0) - inset),
+      dmax(0.0, n.radius_at(1) - inset),
+      dmax(0.0, n.radius_at(2) - inset),
+      dmax(0.0, n.radius_at(3) - inset),
+    )
+  } else {
+    push_box_clip(n.x, n.y, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3))
+  }
 }
 
 ///|
@@ -2178,6 +2191,17 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     bg
   }
   let border_c = if n.bones != 0L { self.bone_ground(n.border_c, n.bones) } else { n.border_c }
+  let border_clip_inset = if border_over && !n.dashed && n.border_w > 0.0 {
+    let eff_c = if (bg & 0xFFL) != 0L { over(bg, border_c) } else { border_c }
+    let eff_a = (eff_c & 0xFFL).to_double() / 255.0 * alpha
+    if eff_a >= 0.999 {
+      opaque_edge_inset(n.border_w, self.scale, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3), false)
+    } else {
+      0.0
+    }
+  } else {
+    0.0
+  }
   if (bg & 0xFFL) != 0L || (n.border_w > 0.0 && !border_over) {
     // (where its border is drawn over what it holds, its ground stops at the border's inside, the border's band left
     // clear: a border seen through is over what is behind the box, as one drawn with its ground is, never over the
@@ -2297,7 +2321,13 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     return
   }
   if n.kind == kind_image {
-    self.paint_image(i, n, alpha)
+    if border_clip_inset > 0.0 {
+      push_round_clip(n, inset=border_clip_inset)
+      self.paint_image(i, n, alpha)
+      pop_clip()
+    } else {
+      self.paint_image(i, n, alpha)
+    }
     line_over()
     return
   }
@@ -2316,7 +2346,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   }
   let clipped = n.clip
   if clipped {
-    push_round_clip(n)
+    push_round_clip(n, inset=border_clip_inset)
   }
   // its scroll bar, where what it holds scrolls past it (scroll_bar.pion): drawn over what it holds, in its clip;
   // the bars of the boxes in its rows scrolled as one, along its foot
