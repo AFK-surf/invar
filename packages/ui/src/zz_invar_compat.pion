@@ -1783,6 +1783,23 @@ pub fn Tester::back_gesture_step(self : Tester, phase : Int, x : Double, progres
   self.draw()
 }
 
+///|
+/// The stand-in host's display scale (pixels a point) `scale` from the next frame on, as a window dragged to a screen of
+/// another density: its size in points as it was (a test of a screen and a size changed together resizes it too), its
+/// glyphs moved on where the scale changed (@hostapi.atlas_generation, as a host draws them again at the new scale),
+/// a frame asked for. A scale that is not a finite number above 0 halts.
+pub fn Tester::set_scale(self : Tester, scale : Double) -> Unit {
+  if !(scale > 0.0 && scale - scale == 0.0) {
+    halt::saying("Tester::set_scale(\{scale}): a display scale is a finite number of pixels a point above 0", loc="zz_invar_compat.pion")
+  }
+  host_setting_set("set_scale")
+  if scale != self.fake.scale {
+    self.fake.scale = scale
+    self.fake.generation = self.fake.generation + 1
+  }
+  self.fake.wants = true
+}
+
 pub fn shape_line_cached(text : String, size : Double, weight : Int, style : Int) -> Shaped {
   shape(text, size, weight, style=style)
 }
