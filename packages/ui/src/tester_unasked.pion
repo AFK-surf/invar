@@ -66,7 +66,7 @@ fn Tester::unasked_at(self : Tester, at : Double) -> Bool {
   !(looks_base.wake >= 0.0 && looks_base.wake <= hair) &&
   !(paint_base.wake >= 0.0 && paint_base.wake <= hair) &&
   !(fake_dues.length() > 0 && fake_dues[0].0 <= hair) &&
-  atlas_said.v == Some(self.fake.generation)
+  atlas_said.v == Some(h_atlas_generation())
 }
 
 ///|
