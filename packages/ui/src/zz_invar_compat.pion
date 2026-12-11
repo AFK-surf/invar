@@ -1729,6 +1729,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
       if kind == 2 {
         st.marked = ""
         st.marked_caret = 0
+        st.marked_ins_ranges = []
         st.retell = true
         st.words_told()
         return
@@ -1745,6 +1746,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
       Some(st) => {
         st.marked = ""
         st.marked_caret = 0
+        st.marked_ins_ranges = []
         st.retell = true
         st.words_told()
         c.sync_ime()
@@ -2098,6 +2100,7 @@ pub fn Field::compose(self : Field, text : String) -> Unit {
   } else {
     st.marked = text
     st.marked_caret = utf16::len(text)
+    st.marked_ins_ranges = [(0, utf16::len(text))]
   }
   self.app_edited()
 }

@@ -248,6 +248,7 @@ fn EditorState::insert_into(self : EditorState, s : String, removed : Array[Atom
   }
   if a == b && utf16::len(ins) == 0 {
     self.marked = ""
+    self.marked_ins_ranges = []
     return
   }
   let (ea, _, rem) = self.apply_span_replace(a, b, ins, [], expand_atomic=true)
@@ -257,6 +258,7 @@ fn EditorState::insert_into(self : EditorState, s : String, removed : Array[Atom
   self.caret = ea + utf16::len(ins)
   self.anchor = self.caret
   self.marked = ""
+  self.marked_ins_ranges = []
 }
 
 ///|
@@ -1133,8 +1135,10 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     }
     let mut dead_frags : Array[(Int, Int)] = []
     let mut ins_ranges : Array[(Int, Int)] = []
-    for r in prev_marked_ins {
-      ins_ranges.push((r.0 + prev_at, r.1 + prev_at))
+    if prev_ml > 0 {
+      for r in prev_marked_ins {
+        ins_ranges.push((r.0 + prev_at, r.1 + prev_at))
+      }
     }
     let batch_removed : Array[AtomicSpan] = []
     let mut ops_valid = true
