@@ -253,7 +253,8 @@ pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
 /// (View::takes), one hosting an old view (whose own are its). Only arithmetic on what the walk gives it, but for one that near.
 // the target made only for one kept (asked of every pressable node the walk passes, far from the point)
 fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Double, cx : Double, cy : Double, s : Double, x : Double, y : Double, least : Double, order : Int, out : Array[Near]) -> Unit {
-  let dragged = n.input.on_drag is Some(_) && n.input.claims is Option::None
+  // (one said to point is reached for its own press alone: Node::points_only)
+  let dragged = n.input.on_drag is Some(_) && n.input.claims is Option::None && !n.input.bit(input_points)
   if !dragged && n.input.on_press is Option::None {
     return
   }
@@ -264,7 +265,7 @@ fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Doub
   if x < x0 - least || x >= x1 + least || y < y0 - least || y >= y1 + least || !press_small(x0, y0, x1, y1, least) {
     return
   }
-  if n.input.bit(input_points) || n.hosted || n.input.takes is Some(_) || n.as_drawn() {
+  if n.hosted || n.input.takes is Some(_) || n.as_drawn() {
     return
   }
   if self.pressless_at(id.at) {

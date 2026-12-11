@@ -5340,7 +5340,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
         let ch = n0.drawn_h()
         let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
         if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=false) {
-          let takes_own = !(n.input.bit(input_points) || n.input.hold_only is Some(_))
+          let takes_own = !(n.points_only() || n.input.hold_only is Some(_))
           if (takes_own && (n.input.on_drag is Some(_) || n.input.on_press is Some(_))) ||
           n.input.bit(input_top_row) ||
           n.input.claims is Some(_) ||
@@ -5368,7 +5368,13 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
       match found.v {
         Some((id, o, box)) => {
           let n = self.nodes[id.at]
-          let top = if n.hosted { Hosted(id) } else if n.input.on_drag is Some(_) { Dragged(id) } else { Pressed(id) }
+          let top = if n.hosted {
+            Hosted(id)
+          } else if n.input.on_drag is Some(_) && !n.input.bit(input_points) {
+            Dragged(id)
+          } else {
+            Pressed(id)
+          }
           match self.reached(top, o, box, near, x, y, least, covered=covered.v) {
             Target::Pressed(r) | Target::Dragged(r) => Some(r)
             _ => Some(id)
@@ -19854,6 +19860,16 @@ fn Tree::inputs_own_said(self : Tree, at : Int) -> Unit {
 }
 
 ///|
+/// Whether it is said to point (View::points) and takes no press of its own: no press nor direct-hit drag goes to it,
+/// what is under it takes them as were it not there. One said to point that has its own on_press acts as the same node
+/// without View::points for presses, cursor, near-touch reach, and hover that follows the press target (and hides what
+/// is under it from them); a plain direct-hit View::on_drag it takes not either way (an explicit View::claims takeover
+/// is unchanged).
+fn Node::points_only(self : Node) -> Bool {
+  self.input.bit(input_points) && self.input.on_press is Option::None
+}
+
+///|
 /// Whether the pointer over it is over it alone, taking no press nor hold there for it: said to point (View::points), or
 /// read as pointed at (View::pointed) where it takes nothing else of the hand and was never said whether it points
 /// (said not to, as the web's `pointer-events: none`, it is not).
@@ -20005,14 +20021,15 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) ->
     if a <= unseen_alpha && !n.input.bit(input_takes_unseen) && self.unseen_at_rest(cid.at) {
       return false
     }
-    // (a gesture answering a hold alone, or one only pointed at, takes no press nor drag: what is under it does, as
-    // were it not there)
-    if n.input.hold_only is Some(_) || n.input.bit(input_points) {
+    // (a gesture answering a hold alone, or one only pointed at that takes no press of its own, takes no press nor
+    // drag: what is under it does, as were it not there (Node::points_only))
+    if n.input.hold_only is Some(_) || n.points_only() {
       return false
     }
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=tracked) {
-      // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves)
-      let t = if n.input.on_drag is Some(_) && n.input.claims is Option::None {
+      // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves; one said to
+      // point takes only its press: Node::points_only)
+      let t = if n.input.on_drag is Some(_) && n.input.claims is Option::None && !n.input.bit(input_points) {
         Dragged(cid)
       } else if n.input.on_press is Some(_) {
         Pressed(cid)

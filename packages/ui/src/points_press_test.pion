@@ -1,0 +1,225 @@
+// A node said to point (View::points) that has its own on_press takes its presses as any pressed one, and hides what
+// is under it from them; one said to point with no on_press of its own lets a press pass to what is under it as ever.
+
+import "signals"
+import "view"
+
+fn pp_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("points press: " + msg)
+  }
+}
+
+/// A 120x40 box "Under" pressed into `under` at the root's top left and, drawn over it, a box of the same size said to
+/// point; it has its own on_press into `over` where `presses`, said before or after it (`press_first`).
+fn pp_tree(presses : Bool, press_first : Bool, under : signals::Ref[Int], over : signals::Ref[Int]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(200.0)
+    root.box(fn(b) {
+      b.width(120.0).height(40.0).on_press(fn() { under.v = under.v + 1 })
+      b.words("Under", look=view::words_plain)
+    })
+    root.box(fn(o) {
+      o.over(true).width(120.0).height(40.0)
+      if presses && press_first {
+        o.on_press(fn() { over.v = over.v + 1 })
+      }
+      o.points(true)
+      if presses && !press_first {
+        o.on_press(fn() { over.v = over.v + 1 })
+      }
+      o.words("Over", look=view::words_plain)
+    })
+  })
+}
+
+test "points press: one said to point with its own on_press is pressed by a tap, said before or after it" {
+  for press_first in [false, true] {
+    let pressed = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(b) {
+        b.width(120.0).height(40.0)
+        if press_first {
+          b.on_press(fn() { pressed.v = pressed.v + 1 })
+        }
+        b.points(true)
+        if !press_first {
+          b.on_press(fn() { pressed.v = pressed.v + 1 })
+        }
+        b.words("Go", look=view::words_plain)
+      })
+    })
+    t.tap(60.0, 20.0)
+    pp_assert(pressed.v == 1, "press_first=\{press_first}: a tap presses it, pressed \{pressed.v}")
+    t.move_to(60.0, 20.0)
+    t.frame(ms=16.0)
+    pp_assert(t.cursor() == view::Cursor::Hand, "press_first=\{press_first}: the pointer over it is the hand")
+    t.dispose()
+  }
+}
+
+test "points press: one said to point with no on_press over a pressed one lets the press through to it" {
+  let under = signals::ref_new(0)
+  let over = signals::ref_new(0)
+  let t = pp_tree(false, false, under, over)
+  t.tap(60.0, 20.0)
+  pp_assert(under.v == 1, "the one under is pressed, under \{under.v}")
+  t.dispose()
+}
+
+test "points press: one said to point with its own on_press over a pressed one takes the press, the one under not" {
+  for press_first in [false, true] {
+    let under = signals::ref_new(0)
+    let over = signals::ref_new(0)
+    let t = pp_tree(true, press_first, under, over)
+    t.tap(60.0, 20.0)
+    pp_assert(over.v == 1, "press_first=\{press_first}: the one over is pressed, over \{over.v}")
+    pp_assert(under.v == 0, "press_first=\{press_first}: the one under is not, under \{under.v}")
+    t.dispose()
+  }
+}
+
+test "points press: one said to point with on_press and on_drag is pressed by a tap, never dragged" {
+  let pressed = signals::ref_new(0)
+  let dragged = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(200.0)
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).points(true)
+      b.on_press(fn() { pressed.v = pressed.v + 1 })
+      b.on_drag(fn(_) { dragged.v = dragged.v + 1 })
+      b.words("Go", look=view::words_plain)
+    })
+  })
+  t.tap(60.0, 20.0)
+  pp_assert(pressed.v == 1, "a tap presses it, pressed \{pressed.v}")
+  t.drag(20.0, 20.0, 180.0, 20.0, steps=6)
+  pp_assert(dragged.v == 0, "a drag on it goes not to its on_drag, dragged \{dragged.v}")
+  t.dispose()
+}
+
+test "points press: one said not to point with its own on_press is pressed as ever, the rule not its" {
+  let pressed = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(200.0)
+    root.box(fn(b) {
+      b.width(120.0).height(40.0).points(false).on_press(fn() { pressed.v = pressed.v + 1 })
+      b.words("Go", look=view::words_plain)
+    })
+  })
+  t.tap(60.0, 20.0)
+  pp_assert(pressed.v == 1, "a tap presses it as before the rule, pressed \{pressed.v}")
+  t.dispose()
+}
+
+test "points press: with on_press and a hold-only gesture, points(true) matches omitting points" {
+  let run_case = fn(with_points : Bool) -> (Int, Int) {
+    let under = signals::ref_new(0)
+    let over = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(b) {
+        b.width(120.0).height(40.0).on_press(fn() { under.v = under.v + 1 })
+        b.words("Under", look=view::words_plain)
+      })
+      root.box(fn(o) {
+        o.over(true).width(120.0).height(40.0)
+        if with_points {
+          o.points(true)
+        }
+        o.on_press(fn() { over.v = over.v + 1 })
+        o.gesture(5.0, hold=(100.0, fn(_) { }))
+        o.words("Over", look=view::words_plain)
+      })
+    })
+    t.tap(60.0, 20.0)
+    t.dispose()
+    (over.v, under.v)
+  }
+  let (o0, u0) = run_case(false)
+  let (o1, u1) = run_case(true)
+  pp_assert(
+    o1 == o0 && u1 == u0,
+    "points(true) matches omitting points: with=(\{o1},\{u1}) without=(\{o0},\{u0})",
+  )
+}
+
+test "points press: near-touch hover, cursor and press on a small button match with or without points(true)" {
+  let run_case = fn(with_points : Bool) -> (Bool, Bool, Bool, Bool, view::Cursor, Int) {
+    let big_box : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let btn_box : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let pressed = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      let big = root.box(fn(big) {
+        big.width(140.0).height(100.0).points(true).cursor(Some(view::Cursor::IBeam))
+        let btn = big.box(fn(btn) {
+          btn
+          .over(true)
+          .offset((50.0, 50.0))
+          .width(10.0)
+          .height(10.0)
+          .says(Some(view::said(view::Role::Button, label="Small")))
+          if with_points {
+            btn.points(true)
+          }
+          btn.on_press(fn() { pressed.v = pressed.v + 1 })
+        })
+        btn_box.v = Some(btn)
+      })
+      big_box.v = Some(big)
+    })
+    t.move_to(62.0, 55.0)
+    t.frame(ms=16.0)
+    let cur = t.cursor()
+    let (big_p, big_pin) = match big_box.v {
+      Some(b) => (signals::untracked(fn() { b.pointed() }), signals::untracked(fn() { b.pointed_in() }))
+      None => (false, false)
+    }
+    let (btn_p, btn_pin) = match btn_box.v {
+      Some(b) => (signals::untracked(fn() { b.pointed() }), signals::untracked(fn() { b.pointed_in() }))
+      None => (false, false)
+    }
+    t.tap(62.0, 55.0)
+    t.dispose()
+    (big_p, big_pin, btn_p, btn_pin, cur, pressed.v)
+  }
+  let (bp0, bpin0, p0, pin0, c0, pr0) = run_case(false)
+  let (bp1, bpin1, p1, pin1, c1, pr1) = run_case(true)
+  pp_assert(bp1 == bp0, "big.pointed matches: with=\{bp1} without=\{bp0}")
+  pp_assert(bpin1 == bpin0, "big.pointed_in matches: with=\{bpin1} without=\{bpin0}")
+  pp_assert(p1 == p0 && p1, "btn.pointed matches and is true: with=\{p1} without=\{p0}")
+  pp_assert(pin1 == pin0 && pin1, "btn.pointed_in matches and is true: with=\{pin1} without=\{pin0}")
+  pp_assert(c1 == c0 && c1 == view::Cursor::Hand, "cursor matches and is Hand: with=\{c1.to_string()} without=\{c0.to_string()}")
+  pp_assert(pr1 == pr0 && pr1 == 1, "press matches and hits btn once: with=\{pr1} without=\{pr0}")
+}
+
+test "points press: explicit claims still takes over a drag on a points(true) node with or without on_press" {
+  for with_press in [false, true] {
+    let moved = signals::ref_new(0)
+    let pressed = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(b) {
+        b.width(200.0).height(40.0).points(true)
+        if with_press {
+          b.on_press(fn() { pressed.v = pressed.v + 1 })
+        }
+        b
+        .on_drag(fn(d) {
+          match d.kind {
+            view::DragIs::Moved => moved.v = moved.v + 1
+            _ => ()
+          }
+        })
+        .claims(fn(dx, _) { dx > 4.0 })
+        b.words("Drag", look=view::words_plain)
+      })
+    })
+    t.drag(20.0, 20.0, 100.0, 20.0, steps=6)
+    pp_assert(moved.v > 0, "with_press=\{with_press}: explicit claims receives Moved, moved \{moved.v}")
+    pp_assert(pressed.v == 0, "with_press=\{with_press}: claimed drag does not fire on_press, pressed \{pressed.v}")
+    t.dispose()
+  }
+}

@@ -113,7 +113,7 @@ fn role_is_interactive(role : Role) -> Bool {
 
 ///|
 /// The pointer's shape over node `id` as it is now: the one it says (View::cursor); else the shape of what is pressed
-/// (Tree::pressed_shape: a hand, unless the app said otherwise) where it takes presses (and is not hover-only) and
+/// (Tree::pressed_shape: a hand, unless the app said otherwise) where it takes presses (and is not only pointed at: Node::points_only) and
 /// either has an on_press handler or declares an interactive control role (and is not a ground); else the arrow (a
 /// plain dragged region, a ground). One gone: the arrow.
 pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
@@ -126,7 +126,7 @@ pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
         Some(s) if !n.input.bit(input_as_ground) => role_is_interactive(s.role)
         _ => false
       }
-      if (n.input.on_press is Some(_) || interactive_role) && !n.input.bit(input_points) && self.takes_presses(id) {
+      if (n.input.on_press is Some(_) || interactive_role) && !n.points_only() && self.takes_presses(id) {
         self.pressed_shape()
       } else {
         Cursor::Arrow
