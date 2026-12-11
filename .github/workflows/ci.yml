@@ -16,7 +16,63 @@ env:
   PION_SHA: 0fdfa5699427b3e9aaa39ac91f7d421e529d51b0
 
 jobs:
+  macos-gate:
+    # Whether macos-arm64 runs: every push to main; on a pull request, when it is labelled ci:macos (its author adds
+    # the label with `Ready for main:`, see MERGING.md, and the macos-ready workflow re-runs this job then), or when it
+    # touches a file only macOS can judge (scripts/ci-macos-relevant.py). The organisation has five hosted macOS
+    # runners in all; every other push of every pull request took one. Labels and files are read here, not from the
+    # event: a re-run sees the label added since. Any error reading them runs macOS.
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-macos-relevant.py
+          sparse-checkout-cone-mode: false
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 scripts/ci-macos-relevant.py --self-test
+          decide() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "macos-arm64: $1 ($2)"; }
+          if [ "$EVENT" != pull_request ]; then decide true "$EVENT"; exit 0; fi
+          if ! labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then decide true "labels unreadable"; exit 0; fi
+          if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
+          if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
+            decide true "changed files unreadable"; exit 0
+          fi
+          if hits=$(printf '%s\n' "$files" | python3 scripts/ci-macos-relevant.py); then
+            decide true "touches $(printf '%s\n' "$hits" | head -3 | paste -sd ' ' -)$([ "$(printf '%s\n' "$hits" | wc -l)" -gt 3 ] && echo ' ...')"
+          else
+            decide false "touches nothing only macOS judges; label ci:macos runs it"
+          fi
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job macos-gate duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::macos-gate took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
+          fi
+
   macos-arm64:
+    needs: macos-gate
+    if: needs.macos-gate.outputs.run == 'true'
     runs-on: macos-15
     timeout-minutes: 3
     outputs:
