@@ -510,6 +510,9 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
   }
   let t = view::Tree::new(fn(root) {
     made.v = Some(root.tree)
+    if boxes_change_track.v {
+      root.tree.keep_boxes_changed(true)
+    }
     view_drawn_by(root.tree)
     root.tree.on_moves(view_moves)
     root.tree.on_hand(fn(at) { view_hand_at(root.tree, at) })

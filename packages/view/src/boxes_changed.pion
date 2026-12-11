@@ -1,0 +1,421 @@
+import "flex"
+import "collections"
+import "signals"
+
+// What changed at once in a box laid out, kept where it changed (one place, not each structure's: what it lays out put
+// again in another order or set (Tree::boxes_put), one box put in or taken out (Tree::box_put_in, Tree::box_taken_out),
+// one laid out nowhere or somewhere again (View::laid_nowhere)): the box, at the moment, where the change is quiet as it
+// is told (an answer's, or one outside a transition where only one moves it: Tree::answer_quiet). What judges how what
+// moves goes from frame to frame (ui's sizes_steady.pion) reads them for the frame that shows them and asks there
+// whether anything in that box is on its way: a step of a box changed so, and of what holds it, is that change's, done
+// at once as it must be; one on a way is said as ever. Nothing is kept in a tree never laid out (its first making) nor
+// in a box never laid out (one made whole in the change: what holds it, laid out, keeps it). A going over a time
+// (View::leave) is quiet or not as it is told; its box changes as it gives its room back at its end, taken as it was
+// told (Tree::leave_quiet_said), its fading meanwhile on its own way; shown again, that is forgotten.
+
+///|
+/// A box whose boxes changed at once, quietly (boxes_changed.pion): which, and when.
+struct BoxChange {
+  id : NodeId
+  at : Double
+  kid : NodeId
+}
+
+///|
+/// Whether the tree keeps box changes and answered property writes for a motion judge (ui's sizes_steady.pion,
+/// rows_steady.pion): off by default so production hosts pay one flag check; turned on by a Tester (or its tests).
+pub fn Tree::keep_boxes_changed(self : Tree, on : Bool) -> Unit {
+  self.boxes_kept = on
+}
+
+///|
+/// Whether the tree currently keeps box changes (Tree::keep_boxes_changed).
+pub fn Tree::keeps_boxes_changed(self : Tree) -> Bool {
+  self.boxes_kept
+}
+
+///|
+/// Snapshot each live node's layout place right before a layout runs, once per frame that has a kept box change:
+/// read by BoxesReach::hang_step to get a sibling box's real layout displacement without depending on drawn order.
+fn Tree::boxes_snapshot_prev(self : Tree) -> Unit {
+  guard self.boxes_kept && !self.boxes_prev_taken && self.boxes_changed.length() > 0 else { return }
+  let n = self.nodes.length()
+  while self.boxes_prev_x.length() < n {
+    self.boxes_prev_x.push(0.0)
+    self.boxes_prev_y.push(0.0)
+    self.boxes_prev_gen.push(-1)
+  }
+  for i in 0..<n {
+    let nd = self.nodes[i]
+    if nd.live {
+      self.boxes_prev_x[i] = nd.flex.left
+      self.boxes_prev_y[i] = nd.flex.top
+      self.boxes_prev_gen[i] = nd.gen
+    } else {
+      self.boxes_prev_gen[i] = -1
+    }
+  }
+  self.boxes_prev_taken = true
+}
+
+///|
+/// Whether a change of the boxes node `h` lays out is kept: keeping turned on, the tree laid out once at least and `h`
+/// too (the first making, or a box made whole in the change, has no frame before it to step from), and `h` no page's
+/// list's own.
+fn Tree::box_change_kept(self : Tree, h : Int) -> Bool {
+  guard self.boxes_kept &&
+  self.nodes[0].flex.laid_out_at() >= 0 &&
+  h >= 0 &&
+  h < self.nodes.length() &&
+  self.nodes[h].live &&
+  self.nodes[h].flex.laid_out_at() >= 0 else {
+    return false
+  }
+  // (what a page's list holds of its blocks, made and let go as they come to show and go as it is scrolled: what its keys
+  // change of it is told by the list, Tree::list_keys_changed, not each block)
+  let p = self.nodes[h].parent
+  !(p >= 0 && self.nodes[p].scroll_held == h && collections::ordered_map_contains_mapkey(self.lists_asked, p))
+}
+
+///|
+/// The boxes node `h` lays out changed now (`kid`: the one put in, where it is one: what it is laid out as is read
+/// as it is judged, what binds it told by then; one laid out nowhere or over the others then took no room): kept where that is quiet (said so by a going told quiet as it is let go,
+/// Tree::quiet_said; else Tree::answer_quiet as it is now), once for `h` at that moment.
+fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
+  let kid = match kid {
+    Some(k) if k >= 0 && k < self.nodes.length() => NodeId::{ at: k, gen: self.nodes[k].gen }
+    _ => NodeId::{ at: -1, gen: 0 }
+  }
+  let quiet = match self.quiet_said {
+    Some(q) => q
+    Option::None => self.binding_answered || self.answer_quiet(h)
+  }
+  guard quiet else { return }
+  let t = self.cause_now()
+  let id = NodeId::{ at: h, gen: self.nodes[h].gen }
+  let all = self.boxes_changed
+  let last = all.length() - 1
+  if last >= 0 && all[last].id == id && all[last].at == t && all[last].kid.at < 0 {
+    return
+  }
+  if all.length() >= 4096 {
+    // (kept no further than the newest half where none were read)
+    let rest = all.copy()
+    all.clear()
+    for i in 2048..<rest.length() {
+      all.push(rest[i])
+    }
+  }
+  all.push(BoxChange::{ id, at: t, kid })
+}
+
+///|
+/// Node `at` starting to leave over a time: whether that is quiet as it is told, kept for its end.
+fn Tree::leave_quiet_said(self : Tree, at : Int) -> Unit {
+  self.leave_quiet.set(at, (self.nodes[at].gen, self.answer_quiet(at)))
+}
+
+///|
+/// Whether node `at`, let go now, left quietly as its going was told (None: it was not leaving, or that was forgotten).
+fn Tree::leave_quiet_taken(self : Tree, at : Int) -> Option[Bool] {
+  match self.leave_quiet.get(at) {
+    Some((gen, q)) => {
+      self.leave_quiet.remove(at)
+      if gen == self.nodes[at].gen { Some(q) } else { Option::None }
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Whether `a` and `b` are the same boxes taking room in the same order (one laid out nowhere, or laid over the others,
+/// takes none: View::laid_nowhere, View::over).
+fn flex_same_order(a : Array[flex::Node], b : Array[flex::Node]) -> Bool {
+  let mut i = 0
+  let mut j = 0
+  while true {
+    while i < a.length() && !flex_takes_room(a[i]) {
+      i = i + 1
+    }
+    while j < b.length() && !flex_takes_room(b[j]) {
+      j = j + 1
+    }
+    if i >= a.length() || j >= b.length() {
+      return i >= a.length() && j >= b.length()
+    }
+    if !physical_equal(a[i], b[j]) {
+      return false
+    }
+    i = i + 1
+    j = j + 1
+  }
+  true
+}
+
+///|
+/// Whether box `b` takes room in the flow of what lays it out.
+fn flex_takes_room(b : flex::Node) -> Bool {
+  b.style.display != flex::DisplayNone && b.style.position != flex::PositionType::Absolute
+}
+
+///|
+/// The boxes changed at once, quietly, at a moment from `from` to `to`, each once, still in the tree and laid out; each
+/// read so let go of, and those before `from` (as Tree::props_answered_between takes what it keeps); what each put in, where it
+/// says, kept for Tree::boxes_reach (`kids_read`).
+pub fn Tree::boxes_changed_between(self : Tree, from : Double, to : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  let all = self.boxes_changed
+  let keep : Array[BoxChange] = []
+  self.kids_read.clear()
+  for c in all {
+    if c.at > to {
+      keep.push(c)
+    } else if c.at >= from {
+      if self.box_change_counts(c) {
+        if !out.contains(c.id.at) {
+          out.push(c.id.at)
+        }
+        if c.kid.at >= 0 && self.alive_id(c.kid) {
+          self.kids_read.push(c.kid.at)
+        }
+      }
+    }
+  }
+  all.clear()
+  for c in keep {
+    all.push(c)
+  }
+  if out.length() == 0 {
+    self.boxes_prev_taken = false
+  }
+  out
+}
+
+///|
+/// The boxes changed at once, quietly, at a moment from `from` to `to`, each once, still in the tree; read, not taken
+/// (as Tree::props_answered_seen: for a judge of the frame before the one that takes them).
+pub fn Tree::boxes_changed_seen(self : Tree, from : Double, to : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  for c in self.boxes_changed {
+    if c.at >= from && c.at <= to && self.box_change_counts(c) && !out.contains(c.id.at) {
+      out.push(c.id.at)
+    }
+  }
+  out
+}
+
+///|
+/// Whether node `at` lies over what holds it (View::over), taking none of its room: what changes in it moves nothing
+/// of what is beside it or holds it.
+pub fn Tree::lies_over(self : Tree, at : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  !n.slot && n.flex.style.position == flex::PositionType::Absolute
+}
+
+///|
+/// What boxes changed at once (Tree::boxes_changed_between) explain of a frame's steps (Tree::boxes_reach): for each
+/// box, the boxes holding it out to the column it is in (up to what scrolls round it, else the outermost but one; no
+/// further out than one laid over what holds it, View::over, which moves nothing beside it). Asked of a node
+/// (BoxesReach::of) as it is judged, each walk up from it kept for those it passed.
+pub struct BoxesReach {
+  priv stamp : Int
+  priv had_prev : Bool
+  priv kids : collections::OrderedSet[Int]
+  priv boxes : Array[Int]
+  priv columns : Array[Int]
+}
+
+///|
+/// What boxes `boxes` changed at once explain at `now`; a box with a way going in it then (Tree::way_in_box) explains
+/// nothing: its step is beside that way, said as ever. What it keeps of each node is kept in the tree's own arrays
+/// (`reach_*`), told apart from what was kept before by a stamp: none made anew for each frame.
+pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> BoxesReach {
+  let had_prev = self.boxes_prev_taken
+  self.boxes_prev_taken = false
+  self.reach_stamp = self.reach_stamp + 1
+  let stamp = self.reach_stamp
+  while self.reach_seen.length() < self.nodes.length() {
+    self.reach_seen.push(0)
+    self.reach_found.push(-1)
+    self.reach_below.push(-1)
+    self.reach_chain.push(0)
+    self.reach_chain_at.push(-1)
+  }
+  let bs : Array[Int] = []
+  let columns : Array[Int] = []
+  for b in boxes {
+    guard b >= 0 && b < self.nodes.length() && self.nodes[b].live && !self.way_in_box(b, now) else { continue }
+    let bi = bs.length()
+    bs.push(b)
+    let mut q = b
+    while true {
+      if self.reach_chain[q] != stamp {
+        self.reach_chain[q] = stamp
+        self.reach_chain_at[q] = bi
+      }
+      if self.lies_over(q) {
+        break
+      }
+      let p = self.box_holder(q)
+      if p < 0 || collections::ordered_map_contains_mapkey(self.scrolls_at, p) || self.box_holder(p) < 0 {
+        break
+      }
+      q = p
+    }
+    columns.push(q)
+  }
+  BoxesReach::{ stamp, had_prev, kids: collections::ordered_set_from_array(self.kids_read.copy()), boxes: bs, columns }
+}
+
+///|
+/// How far box `hang` moved in its layout since before this frame's layout (`dx`, `dy`), where a layout ran after the
+/// change was kept; `(0.0, 0.0)` where none ran; None where `hang` or an ancestor of it is new since then.
+pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Option[(Double, Double)] {
+  guard hang >= 0 && hang < tree.nodes.length() && tree.nodes[hang].live else { return Option::None }
+  if !self.had_prev {
+    return Some((0.0, 0.0))
+  }
+  let mut nx = 0.0
+  let mut ny = 0.0
+  let mut px = 0.0
+  let mut py = 0.0
+  let mut i = hang
+  while i >= 0 {
+    let n = tree.nodes[i]
+    if i >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[i] != n.gen {
+      return Option::None
+    }
+    if !n.slot {
+      nx = nx + n.flex.left
+      ny = ny + n.flex.top
+      px = px + tree.boxes_prev_x[i]
+      py = py + tree.boxes_prev_y[i]
+    }
+    i = n.parent
+  }
+  Some((nx - px, ny - py))
+}
+
+///|
+/// What node `at`'s steps are explained by (Tree::boxes_reach): None, nothing; `(what, column)`: `what` -1 where its
+/// sizes and place may step with the change (one of those boxes, or one put in by the change and what it holds), else
+/// the box held straight in one of those boxes that it is or is under: its place may step as that box's does, its sizes
+/// not (a box beside the one that changed is pushed along by it, no taller nor wider for it); `column` the outermost of
+/// those boxes, what a way is looked for in (Tree::on_way_at's `within`). Each walk up kept for the nodes it passed:
+/// the first of those boxes over each, and the box straight under that.
+pub fn BoxesReach::of(self : BoxesReach, tree : Tree, at : Int) -> Option[(Int, Int)] {
+  guard self.boxes.length() > 0 && at >= 0 && at < tree.reach_seen.length() else { return Option::None }
+  let stamp = self.stamp
+  if tree.reach_chain[at] == stamp {
+    return Some((-1, self.columns[tree.reach_chain_at[at]]))
+  }
+  if tree.reach_seen[at] != stamp {
+    let path : Array[Int] = []
+    let mut x = at
+    let mut c = -1
+    let mut hang = -1
+    while x >= 0 && x < tree.reach_seen.length() {
+      if tree.reach_chain[x] == stamp {
+        c = x
+        break
+      }
+      if tree.reach_seen[x] == stamp {
+        c = tree.reach_found[x]
+        hang = tree.reach_below[x]
+        break
+      }
+      path.push(x)
+      x = tree.nodes[x].parent
+    }
+    // (the box straight under `c` on the way: the last no slot walked, where none was found above)
+    if c >= 0 && hang < 0 {
+      for n in path {
+        if !tree.nodes[n].slot {
+          hang = n
+        }
+      }
+    }
+    // (kept for those from `at` up to that box: a slot over it holds others beside it, each under a box of its own)
+    for n in path {
+      tree.reach_seen[n] = stamp
+      tree.reach_found[n] = c
+      tree.reach_below[n] = hang
+      if n == hang {
+        break
+      }
+    }
+  }
+  let c = tree.reach_found[at]
+  guard c >= 0 else { return Option::None }
+  let hang = tree.reach_below[at]
+  let what = if hang < 0 || self.kids.contains(hang) { -1 } else { hang }
+  Some((what, self.columns[tree.reach_chain_at[c]]))
+}
+
+///|
+/// Whether anything box `b` lays out straight is on its way in or out at `now`, not at its end (its box's come_ends,
+/// as Tree::on_way_at reads it): a change of `b` at once beside it is in the middle of a way.
+pub fn Tree::way_in_box(self : Tree, b : Int, now : Double) -> Bool {
+  for c in self.nodes[b].flex.children {
+    let e = c.style.come_ends()
+    if e == e && e > now {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether change `c` counts as it is read: its box still there, and the one put in, where it says one, still there and
+/// taking room in its flow now (Tree::room_now; one laid out nowhere or over the others moved nothing). One put in and
+/// let go again since counts for nothing here: its going, where it took room, is kept as a change of its own
+/// (Tree::box_taken_out).
+fn Tree::box_change_counts(self : Tree, c : BoxChange) -> Bool {
+  self.alive_id(c.id) && (c.kid.at < 0 || (self.alive_id(c.kid) && self.room_now(c.kid.at)))
+}
+
+///|
+/// A page's list `at` (View::scrolls_window) whose keys came or went at once: the box holding it changed with it (as
+/// tall as its blocks, it steps with them), where it is kept (Tree::box_change_kept) and quiet.
+fn Tree::list_keys_changed(self : Tree, at : Int) -> Unit {
+  guard self.boxes_kept else { return }
+  let h = self.box_holder(at)
+  if self.box_change_kept(h) {
+    self.box_changed(h, kid=at)
+  }
+}
+
+///|
+/// Whether what changes in node `at` now is there at once as an answer's is, marked so where it is (View::comes's
+/// quiet): an answer told it, or it is where only a transition moves it and none holds it (transition.pion).
+fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
+  answered.v || self.answer_holds(at) || !self.transition_gate(at)
+}
+
+///|
+/// Whether node `at` takes room now in the flow of the box that lays it out, down a column or along a row, whether or
+/// not its coming and going make a way there (Tree::makes_way, which asks that, is no part of it): not laid over the
+/// others (View::over), held in a box, in the tree, laid out somewhere (not under one laid out nowhere,
+/// View::laid_nowhere) and not left out of its row (Tree::out_at). What does not moves nothing beside it. One walk up to
+/// the root asks all that holds it (Tree::held_from_root, Tree::nowhere_at, Tree::out_at as one).
+fn Tree::room_now(self : Tree, at : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
+  let n = self.nodes[at]
+  if !n.slot && n.flex.style.position == flex::PositionType::Absolute {
+    return false
+  }
+  let mut boxed = false
+  let mut p = at
+  while p > 0 {
+    let pn = self.nodes[p]
+    if pn.out || (!pn.slot && pn.flex.style.display == flex::DisplayNone) {
+      return false
+    }
+    p = pn.parent
+    if p >= 0 && !self.nodes[p].slot {
+      boxed = true
+    }
+  }
+  p == 0 && boxed && !self.nodes[0].out && self.nodes[0].flex.style.display != flex::DisplayNone
+}

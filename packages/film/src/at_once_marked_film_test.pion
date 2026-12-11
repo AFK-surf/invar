@@ -1,5 +1,5 @@
 // A row added at once by a tap (View::switch_by) offscreen, told outside a transition: marked as an answer's change is
-// (view's transition.pion, answer_marked.pion), what is under it stepping with it is no jolt (ui's sizes_steady.pion).
+// (view's transition.pion, boxes_changed.pion), what is under it stepping with it is no jolt (ui's sizes_steady.pion).
 
 import "signals"
 import "ui"

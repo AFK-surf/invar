@@ -2088,7 +2088,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (its keys there and gone at once, told where only a transition moves it outside one or as an answer: marked so,
       // transition.pion, an `at_once` list's as any other's)
       if !flips && laid_once && (!gate || quiet_answer) && keys_diff && !self.tree.nowhere_at(self.at) {
-        self.tree.answer_mark(self.at)
+        self.tree.list_keys_changed(self.at)
       }
       // (one come at its foot by this change, seen, at its foot: the stretch from the last key there before that stays held
       // as long as it was; not where a key its page lets go, not said to leave its room, is gone at or under that one,
@@ -6926,7 +6926,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   came_once.v = Some(false)
                   flip_came_at_once()
                   moved_now.v = collections::ordered_map_new()
-                  self.tree.answer_mark(self.at)
+                  self.tree.list_keys_changed(self.at)
                   (flip_end_off.v)()
                   flip_items.clear()
                   flip_new.clear()
@@ -7078,7 +7078,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             if came { flip_came.clear() } else { flip_came_at_once() }
             if quiet {
               moved_now.v = collections::ordered_map_new()
-              self.tree.answer_mark(self.at)
+              self.tree.list_keys_changed(self.at)
             }
             guard came else {
               if !inner && flip_goes_on(at, before_showing, was, ks) {

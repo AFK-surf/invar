@@ -1,0 +1,126 @@
+// What changed at once is kept by the box it changed in (boxes_changed.pion): none in a tree's first making; a block
+// made whole in a box laid out kept as that box's change, once; nothing where a box's boxes are put again as they were;
+// a going over a time told quietly kept quiet for its end, forgotten as it is shown again.
+
+///|
+/// A column with a show and a list said `at_once` showing `items`, each row with a show of its own said `at_once`.
+fn bc_block(v : View, items : signals::Signal[Array[Int]]) -> Unit {
+  v.show(fn() { true }, fn(s : View) { s.height(20.0) |> ignore }, at_once=true)
+  v.each(fn() { items.get() }, fn(k : Int) { k }, at_once=true, fn(r : View, _k : signals::Signal[Int]) {
+    r.height(24.0) |> ignore
+    r.show(fn() { true }, fn(i : View) { i.width(16.0).height(16.0) |> ignore }, at_once=true)
+  })
+}
+
+test "boxes changed: a tree's first making keeps nothing, its rows set once what shows them is made" {
+  let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let tree = Tree::new(fn(root : View) {
+    root.tree.keep_boxes_changed(true)
+    root.transitions_only()
+    root.box(fn(page : View) {
+      page.box(fn(list : View) { bc_block(list, items) }) |> ignore
+    })
+    |> ignore
+    items.set([0, 1, 2, 3, 4, 5])
+  })
+  let made = tree.boxes_changed.length()
+  tree.frame(240.0, 400.0, now=16.0)
+  debug_assert(made == 0 && tree.boxes_changed.length() == 0, "none kept: \{made} made, \{tree.boxes_changed.length()} drawn")
+}
+
+test "boxes changed: a block of 500 rows made at once in a box laid out is kept once, as that box's" {
+  let on = signals::signal(false)
+  let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let rows : Array[Int] = []
+  for i in 0..<500 {
+    rows.push(i)
+  }
+  let page_at = ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.tree.keep_boxes_changed(true)
+    root.transitions_only()
+    root.box(fn(page : View) {
+      page_at.v = page.at
+      page.show(fn() { on.get() }, fn(block : View) { bc_block(block, items) }, at_once=true)
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 400.0, now=16.0)
+  on.set(true)
+  items.set(rows)
+  let kept = tree.boxes_changed_seen(-1.0e18, 1.0e18)
+  debug_assert(tree.boxes_changed.length() == 1, "one kept: \{tree.boxes_changed.length()}")
+  debug_assert(kept.length() == 1 && kept[0] == page_at.v, "the page's: \{kept.length()}")
+}
+
+test "boxes changed: a box's boxes put again as they were keep nothing" {
+  let at = ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.tree.keep_boxes_changed(true)
+    root.transitions_only()
+    root.box(fn(page : View) {
+      at.v = page.at
+      for _ in 0..<3 {
+        page.box(fn(r : View) { r.height(24.0) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 400.0, now=16.0)
+  tree.boxes_put(at.v)
+  debug_assert(tree.boxes_changed.length() == 0, "none kept: \{tree.boxes_changed.length()}")
+}
+
+test "boxes changed: a row an each lets go with no way, said at_once or not, is kept as its box's change" {
+  // (its way asked of the key (View::each_by's way_of, as a page's list asks `goes`): none, it is gone at once; told as
+  // an answer, in a tree where all moves)
+  let items = signals::signal_by([0, 1, 2], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let tree = Tree::new(fn(root : View) {
+    root.tree.keep_boxes_changed(true)
+    root.box(fn(page : View) {
+      page.each_by(fn() { items.get() }, fn(k : Int) { k }, way_of=fn(_k : Int, _v : View, _coming : Bool) { false }, fn(r : View, _k : signals::Signal[Int]) {
+        r.height(24.0) |> ignore
+      })
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 400.0, now=16.0)
+  answering(fn() { items.set([0, 2]) })
+  debug_assert(tree.boxes_changed.length() == 1, "kept: \{tree.boxes_changed.length()}")
+}
+
+test "boxes changed: a going told quietly, shown again, is forgotten" {
+  let on = signals::signal(true)
+  let v_at = ref_new(-1)
+  // (told as an answer where all moves: quiet, going over its time)
+  let tree = Tree::new(fn(root : View) {
+    root.tree.keep_boxes_changed(true)
+    root.box(fn(page : View) {
+      page.show(fn() { on.get() }, fn(v : View) {
+        v_at.v = v.at
+        v.height(24.0) |> ignore
+      }, leave=200.0)
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 400.0, now=16.0)
+  answering(fn() { on.set(false) })
+  let said = tree.leave_quiet.get(v_at.v)
+  on.set(true)
+  debug_assert(said is Some((_, true)), "quiet as it was told")
+  debug_assert(tree.leave_quiet.get(v_at.v) is None, "forgotten, shown again")
+}
+
+test "boxes changed: off by default, nothing kept until keep_boxes_changed(true)" {
+  let on = signals::signal(false)
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(page : View) {
+      page.show(fn() { on.get() }, fn(v : View) { v.height(24.0) |> ignore }, at_once=true)
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 400.0, now=16.0)
+  on.set(true)
+  debug_assert(tree.boxes_changed.length() == 0, "off by default: \{tree.boxes_changed.length()}")
+}
