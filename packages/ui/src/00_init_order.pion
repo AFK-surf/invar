@@ -2932,6 +2932,9 @@ let tree_glide_movers : collections::OrderedMap[Int, (Mover, () -> Option[Double
 
 let list_heads : Array[ListHead] = []
 
+// (each column's nested clips as last worked out, a few at most: list_clip_check_kept)
+let list_clips_kept : Array[ListClipKept] = []
+
 let offsets_flat : Array[Int] = []
 
 let stretch_painted : collections::OrderedMap[view::NodeId, Double] = collections::ordered_map_new()

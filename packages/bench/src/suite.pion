@@ -913,6 +913,192 @@ pub fn bench_motion_springs_50x120f(warmup~ : Int = 10, iters~ : Int = 100) -> M
   }
 }
 
+// ── 13. list_scroll_repaint_1k ─────────────────────────────────────────
+
+/// A column of 1000 rows, all laid, kept whole by the host: scrolled a pixel a frame while a dot beside it takes
+/// another colour, so every frame is painted and the column is drawn again by its header.
+pub fn bench_list_scroll_repaint_1k(warmup~ : Int = 5, iters~ : Int = 60) -> BenchResult {
+  ui::set_work_clock(Some(now_ms))
+  let tint = signals::signal(false)
+  let scroll = view::Scroll::list()
+  let tester = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(1280.0))).height(view::Live::Is(Some(800.0)))
+      let _ = root.box(fn(panel : view::View) {
+        let _ = panel.width(view::Live::Is(Some(1280.0))).height(view::Live::Is(Some(780.0))).shrink(view::Live::Is(0.0)).clips(view::Live::Is(true))
+        let _ = panel.scrolls(scroll, fn(held : view::View) {
+          for i in 0..<1000 {
+            let _ = held.box(fn(row : view::View) {
+              let _ = row
+              .height(view::Live::Is(Some(24.0)))
+              .shrink(view::Live::Is(0.0))
+              .ground(view::Live::Is(if i % 2 == 0 { 0x1E222AFFL } else { 0x262B36FFL }))
+              let _ = row.box(fn(mark : view::View) {
+                let _ = mark.width(view::Live::Is(Some(18.0))).height(view::Live::Is(Some(18.0))).ground(view::Live::Is(0xEEEEDDFFL))
+              })
+            })
+          }
+        })
+      })
+      let _ = root.box(fn(dot : view::View) {
+        let _ = dot
+        .width(view::Live::Is(Some(4.0)))
+        .height(view::Live::Is(Some(4.0)))
+        .shrink(view::Live::Is(0.0))
+        .ground(view::Live::By(fn() { if tint.get() { 0x2B4C7EFFL } else { 0x3B5F96FFL } }))
+      })
+    },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=2,
+  )
+  tester.set_groups(true)
+  tester.check_looks(false)
+
+  let mut tick = 1
+  let do_step = fn(step_no : Int) -> Unit {
+    tint.set(step_no % 2 == 0)
+    scroll.put(4000.0 + step_no.to_double() * 0.5)
+    // (the Tester's clock moved on and the frame drawn at it, none of the Tester's own checks of a frame run)
+    tester.advance(16.0)
+    let _ = ui::view_frame(1280.0, 800.0, 2.0, tester.time())
+  }
+  for _ in 0..<warmup {
+    do_step(tick)
+    tick += 1
+  }
+
+  let samples : Array[Double] = []
+  let paint_s : Array[Double] = []
+  let mut last_inst = 0
+  let mut painted = 0
+  let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
+  for _ in 0..<iters {
+    hw.begin()
+    let t0 = now_ms()
+    do_step(tick)
+    let t1 = now_ms()
+    hw.end()
+    let perf = ui::view_scene_last().perf
+    samples.push(t1 - t0)
+    paint_s.push(perf.paint_ms)
+    last_inst = perf.instances
+    if tester.painted_why() != "" { painted += 1 }
+    checksum = mix_hash(checksum, perf.instances.to_int64())
+    tick += 1
+  }
+  tester.dispose()
+
+  sort_doubles(paint_s)
+  let counters = [
+    counter_f("paint_p50_ms", percentile_sorted(paint_s, 50.0)),
+    counter_int("frames_painted", painted),
+    counter_int("instances", last_inst),
+  ]
+  summarize_samples("list_scroll_repaint_1k", samples, checksum, hw.with_counters(counters))
+}
+
+// ── 14. list_scroll_far_2400 ───────────────────────────────────────────
+
+fn p50_i64(v : Array[Int64]) -> Int64 {
+  if v.is_empty() { return 0L }
+  let d : Array[Double] = []
+  for x in v { d.push(x.to_double()) }
+  sort_doubles(d)
+  percentile_sorted(d, 50.0).to_int64()
+}
+
+/// A column of 2400 rows laid as they come into its window, 270,000 points down it at three pixels a point, scrolled
+/// 19 pixels a frame, every frame painted: one draws the column again by its header, one lays the rows that came
+/// into the window, and (where the column is laid at an anchor) one lays the whole column again as it is scrolled
+/// into another anchor's cell. The instructions of each kind of frame, where the machine counts them.
+pub fn bench_list_scroll_far_2400(warmup~ : Int = 10, iters~ : Int = 1400) -> BenchResult {
+  ui::set_work_clock(Some(now_ms))
+  let scroll = view::Scroll::list()
+  let rows : Array[Int] = []
+  for i in 0..<2400 { rows.push(i) }
+  let tester = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+      let _ = root.box(fn(panel : view::View) {
+        let _ = panel.width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0))).clips(view::Live::Is(true))
+        let _ = panel.scrolls_window(scroll, fn() { rows }, est=130.0, follows=fn() { false }, fn(row : view::View, i : Int) {
+          let _ = row.height(view::Live::Is(Some(130.0))).ground(view::Live::Is(if i % 2 == 0 { 0x1E222AFFL } else { 0x262B36FFL }))
+          let _ = row.box(fn(avatar : view::View) {
+            let _ = avatar.width(view::Live::Is(Some(36.0))).height(view::Live::Is(Some(36.0))).ground(view::Live::Is(0xEEEEDDFFL))
+          })
+          let _ = row.box(fn(line : view::View) {
+            let _ = line.words(view::Live::Is("Row " + i.to_string() + " of a long conversation"))
+          })
+        })
+      })
+    },
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=2,
+  )
+  tester.set_groups(true)
+  tester.check_looks(false)
+
+  let mut tick = 1
+  let do_step = fn(step_no : Int) -> Unit {
+    scroll.put(270000.0 + step_no.to_double() * 19.0 / 3.0)
+    // (the Tester's clock moved on and the frame painted at it, none of the Tester's own checks of a frame run)
+    tester.advance(16.0)
+    let _ = ui::view_frame(390.0, 844.0, 3.0, tester.time())
+  }
+  for _ in 0..<warmup {
+    do_step(tick)
+    tick += 1
+  }
+
+  let samples : Array[Double] = []
+  let kept_i : Array[Int64] = []
+  let rows_i : Array[Int64] = []
+  let cell_i : Array[Int64] = []
+  let mut last_inst = 0
+  let mut checksum : Int64 = 1469598103934665603L
+  let counted = hw_counters_ok()
+  let hw = hw_sampler()
+  for _ in 0..<iters {
+    hw.begin()
+    let (i0, _) = if counted { hw_read() } else { (0L, 0L) }
+    let t0 = now_ms()
+    do_step(tick)
+    let t1 = now_ms()
+    let (i1, _) = if counted { hw_read() } else { (0L, 0L) }
+    hw.end()
+    samples.push(t1 - t0)
+    let why = tester.painted_why()
+    let spent = i1 - i0
+    if ui::str_contains(why, "anchor") {
+      cell_i.push(spent)
+    } else if ui::str_contains(why, "list_window") {
+      rows_i.push(spent)
+    } else {
+      kept_i.push(spent)
+    }
+    last_inst = ui::view_scene_last().perf.instances
+    checksum = mix_hash(checksum, last_inst.to_int64())
+    tick += 1
+  }
+  tester.dispose()
+
+  let counters = [
+    counter_int("frames_kept", kept_i.length()),
+    counter_int("frames_rows", rows_i.length()),
+    counter_int("frames_cell", cell_i.length()),
+    counter_i64("kept_p50_instructions", p50_i64(kept_i)),
+    counter_i64("rows_p50_instructions", p50_i64(rows_i)),
+    counter_i64("cell_p50_instructions", p50_i64(cell_i)),
+    counter_int("instances", last_inst),
+  ]
+  summarize_samples("list_scroll_far_2400", samples, checksum, hw.with_counters(counters))
+}
+
 pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   ui::set_work_clock(Some(now_ms))
   let out : Array[BenchResult] = []
@@ -960,6 +1146,12 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   }
   if want("motion_springs_50x120f") {
     out.push(bench_motion_springs_50x120f().result)
+  }
+  if want("list_scroll_repaint_1k") {
+    out.push(bench_list_scroll_repaint_1k())
+  }
+  if want("list_scroll_far_2400") {
+    out.push(bench_list_scroll_far_2400())
   }
   out
 }

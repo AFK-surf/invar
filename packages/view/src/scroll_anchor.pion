@@ -18,6 +18,13 @@ pub fn Tree::scroll_anchor(self : Tree, off : Double) -> Double {
   cells * scroll_anchor_cell / g
 }
 
+/// The anchor the walk lays the column it is asking `offsets` of at, should that say its header moves it: of the
+/// offset the walk itself has just worked out for it, so asked from within `offsets` alone, and the column's
+/// offset not worked out a second time for it.
+pub fn Tree::scroll_anchor_asked(self : Tree) -> (Double, Double) {
+  (self.scroll_anchor(self.asked_sx), self.scroll_anchor(self.asked_sy))
+}
+
 /// The anchor the walk lays node `id` at now where its header moves it
 /// (Tree::scroll_anchor of its column's offset at the tree's clock).
 pub fn Tree::scroll_anchor_of(self : Tree, id : NodeId) -> (Double, Double) {

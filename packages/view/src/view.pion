@@ -710,6 +710,11 @@ pub struct Tree {
   priv mut binding_answered : Bool
   priv mut lifting : Bool
   priv mut laids : Int
+  // How many nodes Tree::nested_clip_paths went through in all: for a test of what asks it.
+  priv mut clip_paths_walked : Int
+  // How far the column the walk is asking `offsets` of is scrolled (Tree::scroll_anchor_asked).
+  priv mut asked_sx : Double
+  priv mut asked_sy : Double
   priv mut held_kept : Array[(Drawn, Int, Bool)]
   priv mut held_kept_for : (Int, Int, Int, Int)
   priv mut held_walked : Int
@@ -1122,6 +1127,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     binding_answered: false,
     lifting: false,
     laids: 0,
+    clip_paths_walked: 0,
+    asked_sx: 0.0,
+    asked_sy: 0.0,
     held_kept: [],
     held_kept_for: (-1, -1, -1, -1),
     held_walked: 0,
@@ -17537,6 +17545,7 @@ pub fn Tree::nested_clip_paths(self : Tree, id : NodeId, viewport_has_outer : Bo
   let mut entries = 0
   let ancestors : Array[(Int, NodeId, Bool)] = []
   while i < self.order_end[first] {
+    self.clip_paths_walked += 1
     while !ancestors.is_empty() && ancestors[ancestors.length() - 1].0 <= i {
       if ancestors[ancestors.length() - 1].2 { rounds -= 1 }
       ancestors.pop()
@@ -17571,6 +17580,26 @@ pub fn Tree::nested_clip_paths(self : Tree, id : NodeId, viewport_has_outer : Bo
     i += 1
   }
   Some(paths)
+}
+
+/// How many nodes Tree::nested_clip_paths has gone through in all.
+pub fn Tree::clip_paths_walked(self : Tree) -> Int {
+  self.clip_paths_walked
+}
+
+/// What nodes are laid out and ordered on, as four counts: of changes to where any is drawn but by the clock
+/// (Tree::places_rev), of layouts, and the drawn order's length and stamp. While they are what they were, and a
+/// node's own count of changes is (Tree::drawn_rev), all it holds is laid out, ordered and clipped as it was.
+pub fn Tree::laid_stamp(self : Tree) -> (Int, Int, Int, Int) {
+  (self.places_rev, self.laids, self.order.length(), self.order_stamp)
+}
+
+/// Where the node that scrolls column `id` by its offset alone is drawn (Tree::drawn_bounds of it): the room the
+/// column moves in, the same wherever the column is scrolled. None for a node no column scrolls so.
+pub fn Tree::scrolled_in(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double)] {
+  let by = self.scroll_off_by(id)
+  guard by >= 0 && by < self.nodes.length() else { return None }
+  self.drawn_bounds(NodeId::{ at: by, gen: self.nodes[by].gen }, drawn=true)
 }
 
 /// Scroll translation used by projected bounds, at the tree's displayed time.
@@ -18115,6 +18144,8 @@ fn Tree::each_drawn_walk_fast(
         rows_at = i
       }
       let (sx, sy) = self.scroll_off_now(n)
+      self.asked_sx = sx
+      self.asked_sy = sy
       if n.walk_scroll_offsets(node_at, offsets, offsets_at) {
         x = x + sx
         y = y + sy
@@ -18344,6 +18375,8 @@ fn Tree::each_drawn_walk_full(
         rows_at = i
       }
       let (sx, sy) = self.scroll_off_now(n)
+      self.asked_sx = sx
+      self.asked_sy = sy
       if n.walk_scroll_offsets(node_at, offsets, offsets_at) {
         x = x + sx
         y = y + sy

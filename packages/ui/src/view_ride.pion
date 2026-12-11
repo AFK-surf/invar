@@ -371,6 +371,7 @@ fn ride_let_go_all() -> Unit {
   }, None => break } } }
   ride_groups.clear()
   ride_kept.clear()
+  list_clips_kept.clear()
 }
 
 ///|
@@ -1192,17 +1193,23 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
   let dx = x - k.x
   let dy = y - k.y
-  let far = view::scroll_anchor_cell - 0.5
-  guard (dx * self.scale).abs() < far && (dy * self.scale).abs() < far else { return Option::None }
-  let (ax, ay) = match list_riding.v {
-    Some(l) => (l.hold.ax, l.hold.ay)
-    None => (0.0, 0.0)
+  // (asked of every row of every paint: nothing worked out for one that has not moved)
+  if dx != 0.0 || dy != 0.0 {
+    let far = view::scroll_anchor_cell - 0.5
+    guard (dx * self.scale).abs() < far && (dy * self.scale).abs() < far else { return Option::None }
   }
-  let (kx, ky) = match k.hold {
-    Some(held) => (held.ax, held.ay)
-    None => (0.0, 0.0)
+  // (no pair made of the two anchors)
+  let anchored = match list_riding.v {
+    Some(l) => match k.hold {
+      Some(held) => held.ax == l.hold.ax && held.ay == l.hold.ay
+      None => l.hold.ax == 0.0 && l.hold.ay == 0.0
+    }
+    None => match k.hold {
+      Some(held) => held.ax == 0.0 && held.ay == 0.0
+      None => true
+    }
   }
-  guard ax == kx && ay == ky else { return Option::None }
+  guard anchored else { return Option::None }
   // (an old view hosted: only where it was, nothing it read as it was painted changed since, nor built anew, nothing
   // said to move)
   if hosted && !(dx == 0.0 && dy == 0.0 && island_still(id, self.build_no) && !self.moves_now()) {

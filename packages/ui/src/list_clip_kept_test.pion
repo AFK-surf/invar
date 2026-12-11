@@ -1,0 +1,163 @@
+import "signals"
+import "view"
+
+// A kept column's nested clips are worked out by going through every node it
+// holds (view::Tree::nested_clip_paths). A paint that changes nothing they
+// stand on asks for none of that again (list_clip_check_kept), however many
+// rows the column holds; one that changes any of it asks again, once.
+
+struct ClipWalk {
+  tint : signals::Signal[Bool]
+  corner : signals::Signal[Double]
+  avatar : signals::Signal[Double]
+  tall : signals::Signal[Double]
+  above : signals::Signal[Double]
+  scroll : view::Scroll
+}
+
+/// A column of `rows` rows in a rounded viewport, a rounded avatar holding a
+/// rounded tile in each (`plain`: a square mark in each, nothing clipped), all
+/// laid at once; under it a dot that takes another colour as `tint` turns.
+fn clip_walk_tester(rows : Int, groups : Bool, plain~ : Bool = false) -> (Tester, ClipWalk) {
+  let w = ClipWalk::{
+    tint: signals::signal(false),
+    corner: signals::signal(26.0),
+    avatar: signals::signal(15.0),
+    tall: signals::signal(40.0),
+    above: signals::signal(0.0),
+    scroll: view::Scroll::list(),
+  }
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=200.0, scale=3.0, time=0.0)
+  t.set_groups(groups)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(gap : view::View) { gap.width(200.0).height(fn() { Some(w.above.get()) }).shrink(0.0) |> ignore }) |> ignore
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).shrink(0.0).clips(true).radius(fn() { w.corner.get() })
+      panel.scrolls(w.scroll, fn(held : view::View) {
+        for i in 0..<rows {
+          held.box(fn(row : view::View) {
+            row.width(200.0).height(fn() { Some(if i == 1 { w.tall.get() } else { 40.0 }) }).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+            if plain {
+              row.box(fn(mark : view::View) { mark.over_xy(3.3, 2.1).width(36.0).height(30.0).ground(0xEEEEDDFFL) |> ignore }) |> ignore
+              return
+            }
+            row.box(fn(avatar : view::View) {
+              avatar.over_xy(3.3, 2.1).width(36.0).height(30.0).clips(true).radius(fn() { if i == 2 { w.avatar.get() } else { 15.0 } })
+              // (a second rounded clip nested in it: the order of the two with the viewport's is what is proved)
+              avatar.box(fn(tile : view::View) {
+                tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0)
+                tile.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(dot : view::View) {
+      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if w.tint.get() { 0x010101FFL } else { 0x020202FFL } }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  (t, w)
+}
+
+/// How many nodes of the tree's columns were gone through for their nested clips.
+fn clip_walked() -> Int {
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  tree.clip_paths_walked()
+}
+
+test "a paint that changes nothing of a kept column goes through none of its nodes, however many it holds" {
+  // In a rounded viewport and in a square one (each row's two rounded clips nest either way), and a square column
+  // that clips nothing: nothing to prove, which is all there is to find out, once.
+  for case in [(64, 26.0, false), (128, 26.0, false), (64, 0.0, false), (128, 0.0, false), (64, 0.0, true), (128, 0.0, true)] {
+    let (rows, corner, plain) = case
+    let (t, w) = clip_walk_tester(rows, true, plain~)
+    w.corner.set(corner)
+    w.scroll.put(88.0 + 1.0 / 3.0)
+    t.frame_at(16.0)
+    w.tint.set(true)
+    t.frame_at(32.0)
+    if list_heads.is_empty() || (list_heads[0].hold.clip_check is Some(Replay(_))) == plain { panic("\{rows} rows in a corner of \{corner}: the column's nested clips were not proved, or were where none nests (\{t.painted_why()})") }
+    // The dot beside it takes another colour ten times: ten paints, the column kept in each.
+    let before = clip_walked()
+    let painted = paints_alone.v
+    for i in 0..<10 {
+      w.tint.set(i % 2 == 1)
+      t.frame_at(48.0 + i.to_double() * 16.0)
+      if list_heads.is_empty() { panic("\{rows} rows in a corner of \{corner}, paint \{i}: the column was not kept (\{t.painted_why()})") }
+    }
+    if paints_alone.v != painted + 10 { panic("\{rows} rows in a corner of \{corner}: \{paints_alone.v - painted} paints of 10") }
+    let still = clip_walked() - before
+    if still != 0 { panic("\{rows} rows in a corner of \{corner}: \{still} nodes gone through in ten paints that changed nothing of the column") }
+    // And as many while it is scrolled too, a pixel or a few a paint: its header alone moves it.
+    for i in 0..<10 {
+      w.tint.set(i % 2 == 1)
+      w.scroll.put(88.0 + (i + 2).to_double() / 3.0)
+      t.frame_at(208.0 + i.to_double() * 16.0)
+      if list_heads.is_empty() { panic("\{rows} rows in a corner of \{corner}, scrolled paint \{i}: the column was not kept (\{t.painted_why()})") }
+    }
+    if paints_alone.v != painted + 20 { panic("\{rows} rows in a corner of \{corner}: \{paints_alone.v - painted} paints of 20") }
+    let scrolled = clip_walked() - before
+    if scrolled != 0 { panic("\{rows} rows in a corner of \{corner}: \{scrolled} nodes gone through in ten paints that scrolled the column") }
+    t.dispose()
+  }
+}
+
+/// The same changes made to a column kept and to one drawn flat, a paint each:
+/// what each paint drew, and how many nodes it went through for nested clips.
+fn clip_walk_changes(groups : Bool) -> (Array[(FixedArray[Float], Int)], Array[Int]) {
+  let (t, w) = clip_walk_tester(96, groups)
+  let frames : Array[(FixedArray[Float], Int)] = []
+  let walked : Array[Int] = []
+  let mut at = 16.0
+  let mut before = 0
+  let step = fn(change : () -> Unit) {
+    change()
+    at += 16.0
+    t.frame_at(at)
+    frames.push(far_frame(w=200.0, h=200.0))
+    walked.push(clip_walked() - before)
+    before = clip_walked()
+  }
+  w.scroll.put(88.0 + 1.0 / 3.0)
+  t.frame_at(at)
+  step(fn() { w.tint.set(true) })
+  before = clip_walked()
+  // 0: nothing of the column: none gone through.
+  step(fn() { w.tint.set(false) })
+  // 1: a nested clip's corner (what the column draws).
+  step(fn() { w.avatar.set(9.0) })
+  // 2: nothing again.
+  step(fn() { w.tint.set(true) })
+  // 3: a row grown (laid out again).
+  step(fn() { w.tall.set(52.0) })
+  // 4: the viewport's corner (the clip it is drawn in).
+  step(fn() { w.corner.set(18.0) })
+  // 5: the viewport moved down the window (the room it scrolls in).
+  step(fn() { w.above.set(12.0) })
+  // 6: nothing again.
+  step(fn() { w.tint.set(false) })
+  // 7: scrolled into another anchor's cell.
+  step(fn() { w.scroll.put(1400.0 + 1.0 / 3.0) })
+  // 8: two pixels a point.
+  step(fn() { t.fake.scale = 2.0 })
+  // 9: nothing again.
+  step(fn() { w.tint.set(true) })
+  t.dispose()
+  (frames, walked)
+}
+
+test "a kept column's nested clips are worked out again, once, as anything they stand on changes" {
+  let (kept, walked) = clip_walk_changes(true)
+  let (flat, _) = clip_walk_changes(false)
+  let again = [false, true, false, true, true, true, false, true, true, false]
+  for i in 0..<again.length() {
+    // (the first paint of each run is the one before the changes)
+    if (walked[i + 1] > 0) != again[i] { panic("change \{i}: \{walked[i + 1]} nodes gone through") }
+    // (and each paint draws what a flat column draws)
+    let (n, worst, at) = far_differ(kept[i + 1], flat[i + 1])
+    if n < 0 || worst > far_bound { panic("change \{i}: \{worst} from the flat frame (\{at})") }
+  }
+}

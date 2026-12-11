@@ -54,13 +54,12 @@ fn ListClipBox::pop(self : ListClipBox) -> Unit {
   pop_clip()
 }
 
-fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double) -> Option[ListClipCheck] {
+fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double, ax : Double, ay : Double) -> Option[ListClipCheck] {
   guard tree.nested_clip_paths(id, clip_has_outer(k)) is Some(paths) else { return Some(OverBudget) }
   if paths.is_empty() { return None }
   let sc = tree.drawn_scale(id)
   // (where each box is drawn now, less what the header moves it by: where the walk lays it)
   let (px, py) = tree.placed_scroll_offset(id)
-  let (ax, ay) = tree.scroll_anchor_of(id)
   let ox = px - ax
   let oy = py - ay
   let viewport = ride_clip_at(k)
@@ -91,6 +90,60 @@ fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : 
     saved.push(ListClipPath::{ boxes, local, moves: ride_moves(local, 0, base) })
   }
   Some(Replay(ListClipReplay::{ pixel_scale: pixel_scale.to_float(), viewport, header, paths: saved, last: None, work: FixedArray::make(inst_size, 0.0f) }))
+}
+
+/// A column's nested clips as last worked out (list_clip_check) and all they were worked out on: the column's count
+/// of changes then, what the tree's nodes were laid out and ordered on, where the room it scrolls in is drawn and
+/// how big, the device's pixels, its anchor, and the clip it is drawn in.
+struct ListClipKept {
+  id : view::NodeId
+  rev : Int
+  laid : (Int, Int, Int, Int)
+  room : Option[(Double, Double, Double, Double)]
+  scale : Double
+  pixel_scale : Double
+  ax : Double
+  ay : Double
+  outer : Bool
+  viewport : FixedArray[Double]
+  check : Option[ListClipCheck]
+}
+
+// How many columns' nested clips are kept at once: those a window repaints frame by frame, a few.
+let list_clips_most : Int = 8
+
+/// list_clip_check of column `id` in the clip at `k`, painted at the tree's count of changes `rev`: what was worked
+/// out for it last, where nothing it was worked out on has changed since (ListClipKept: nothing the column holds
+/// drawn otherwise, nothing laid out or ordered again, its room, scale, anchor (`ax`, `ay`) and clip the same), the
+/// column not gone through again; else worked out anew and kept. A paint that changes nothing of a column then
+/// costs it none of its nodes, however many it holds.
+fn list_clip_check_kept(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : Double, rev : Int, ax : Double, ay : Double) -> Option[ListClipCheck] {
+  let laid = tree.laid_stamp()
+  let room = tree.scrolled_in(id)
+  let scale = tree.drawn_scale(id)
+  let outer = clip_has_outer(k)
+  let mut at = -1
+  for i in 0..<list_clips_kept.length() {
+    if list_clips_kept[i].id == id {
+      at = i
+      break
+    }
+  }
+  if at >= 0 {
+    let e = list_clips_kept[at]
+    let mut same = tree.drawn_rev(id) <= e.rev && e.laid == laid && e.room == room && e.scale == scale &&
+    e.pixel_scale == pixel_scale && e.ax == ax && e.ay == ay && e.outer == outer
+    for j in 0..<clip_n {
+      if !same { break }
+      same = clip_stack[k + j] == e.viewport[j]
+    }
+    if same { return e.check }
+    list_clips_kept.remove(at) |> ignore
+  }
+  let check = list_clip_check(tree, id, k, pixel_scale, ax, ay)
+  if list_clips_kept.length() >= list_clips_most { list_clips_kept.remove(0) |> ignore }
+  list_clips_kept.push(ListClipKept::{ id, rev, laid, room, scale, pixel_scale, ax, ay, outer, viewport: ride_clip_at(k), check })
+  check
 }
 
 /// Whether the clips kept hold where the header moves the column (dx, dy) from its anchor.
@@ -185,7 +238,11 @@ fn ListClipReplay::matches_at(self : ListClipReplay, dx : Double, dy : Double) -
 /// nested clip no longer the one kept.
 fn list_replay_due(t : Double) -> Option[String] {
   guard view_app.v is Some(tree) else { return None }
+  // (a column kept row by row has a header a row and one a loose instance, all of one hold: judged once)
+  let mut last = view::NodeId::{ at: -1, gen: -1 }
   for head in list_heads {
+    if head.id == last { continue }
+    last = head.id
     guard tree.scroll_off_of(head.id, t) is Some((x, y)) else { continue }
     let hold = head.hold
     if tree.scroll_anchor(x) != hold.ax || tree.scroll_anchor(y) != hold.ay {

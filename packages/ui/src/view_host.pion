@@ -2382,15 +2382,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (!has_clip_outs || (clip_stack[k + 4] == 0.0 && clip_stack[k + 5] == 0.0 && clip_stack[k + 6] == 0.0 && clip_stack[k + 7] == 0.0 && !clip_has_outer(k)) ||
       !arr_any(view::clip_outs_kept().keys(), fn(node) { tree.holds_in_order(c.id, node) }))
     if whole {
-      let (x, y) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
       // (where the walk lays it once this says its header moves it: the header the rest of the way)
-      let (ax, ay) = tree.scroll_anchor_of(c.id)
-      let range = if sticks { tree.sticky_scroll_range(c.id, y) } else { view::StickyScrollRange::Free }
+      let (ax, ay) = tree.scroll_anchor_asked()
+      // (how far it is scrolled at the frame's moment: worked out where something of it turns on it alone)
+      let range = if sticks {
+        tree.sticky_scroll_range(c.id, tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0)).1)
+      } else {
+        view::StickyScrollRange::Free
+      }
       if !(range is AlwaysPaint) {
-        let check = list_clip_check(tree, c.id, k, self.scale)
+        let check = list_clip_check_kept(tree, c.id, k, self.scale, paint_rev, ax, ay)
         let safe = match check {
           Some(proof) => {
             let scale = tree.drawn_scale(c.id)
+            let (x, y) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
             proof.matches(scale * (x - ax), scale * (y - ay))
           }
           None => true

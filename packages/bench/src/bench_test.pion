@@ -61,6 +61,19 @@ test "bench: scene_encode_2k_and_damage_1 incremental dirty_rects <= 2" {
   debug_assert(md.dirty_area_pct > 0.0 && md.dirty_area_pct < 5.0, "expected small dirty area pct")
 }
 
+test "bench: list_scroll_repaint_1k and list_scroll_far_2400" {
+  let m1 = bench_list_scroll_repaint_1k(warmup=2, iters=4)
+  debug_assert(m1.checksum != 0L, "list_scroll_repaint_1k checksum non-zero")
+  debug_assert(counter_value(m1, "frames_painted") == Some("4"), "every frame of it is painted")
+  debug_assert(counter_value(m1, "instances") == Some("2001"), "the column and the dot: its rows by one header's room")
+
+  // 430 frames of 19 pixels: a cell of 8192 and its edge.
+  let m2 = bench_list_scroll_far_2400(warmup=2, iters=440)
+  debug_assert(m2.checksum != 0L, "list_scroll_far_2400 checksum non-zero")
+  debug_assert(counter_value(m2, "frames_cell") == Some("1"), "one frame lays the column again at another anchor: " + counter_value(m2, "frames_cell").unwrap_or("-"))
+  debug_assert(counter_value(m2, "frames_kept") != Some("0") && counter_value(m2, "frames_rows") != Some("0"), "the others draw it by its header or lay the rows come into its window")
+}
+
 test "bench: motion_springs_50x120f FPS parity and clock" {
   let mm = bench_motion_springs_50x120f(warmup=1, iters=3)
   debug_assert(mm.result.checksum != 0L, "motion checksum non-zero")
