@@ -328,6 +328,15 @@ let advance_same_moment_most : Int = 256
 // in one advance (-1: no bound, as main); the chain a Once now running is of.
 let catchup_most : signals::Ref[Int] = signals::ref_new(-1)
 let catchup_chain_now : signals::Ref[Int] = signals::ref_new(-1)
+// EXPERIMENT timer-catchup-most: what is over the bound owes nothing (its moment moved to the advance's: true), or
+// runs at its own moment later (false)
+let catchup_drop : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// EXPERIMENT timer-catchup-most: what is over the bound owes nothing (true) or keeps its moment (false).
+pub fn set_timer_catchup_drop(drop : Bool) -> Unit {
+  catchup_drop.v = drop
+}
 
 ///|
 /// EXPERIMENT timer-catchup-most: bound a chain of timers to `k` runs anew in one advance (-1: no bound).

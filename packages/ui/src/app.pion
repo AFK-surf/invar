@@ -305,6 +305,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     if ok {
       view::set_timer_catchup_most(k)
     }
+    view::set_timer_catchup_drop(hostapi::env("MBUI_TIMER_CATCHUP_DROP") == "1")
   }
   frame_moment.v = t
   frame_serial.v += 1

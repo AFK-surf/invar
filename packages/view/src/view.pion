@@ -14930,7 +14930,7 @@ struct Hold {
 ///|
 /// Something to be done once at a moment (View::at_moment): `f`, at `at`, if still `live`.
 struct Once {
-  at : Double
+  mut at : Double
   f : () -> Unit
   live : signals::Ref[Bool]
   later : Bool
@@ -15099,6 +15099,11 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
           .Once(o, _) if o.chain >= 0 =>
             match catchup_runs.get(o.chain) {
               Some(n) if n >= catchup_most.v + 1 => {
+                // (dropping what it owes: its moment moved to this advance's, the ticks between never run; run at the
+                // next advance, as of this moment)
+                if catchup_drop.v && o.at < upto {
+                  o.at = upto
+                }
                 i = i + 1
                 continue
               }

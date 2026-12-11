@@ -1,6 +1,7 @@
 // EXPERIMENT timer-catchup-most: a 16 ms self-renewing timer, a frame 400 ms late: how many ticks one frame runs.
-fn tce_ticks(k : Int) -> (Int, Int) {
+fn tce_ticks(k : Int, drop? : Bool) -> (Int, Int) {
   view::set_timer_catchup_most(k)
+  view::set_timer_catchup_drop(drop.unwrap_or(false))
   let n = ref_new(0)
   let root_ref : Array[Option[view::View]] = [None]
   let t = Tester::tree(fn(root : view::View) {
@@ -21,6 +22,7 @@ fn tce_ticks(k : Int) -> (Int, Int) {
   let second = n.v - first
   t.dispose()
   view::set_timer_catchup_most(-1)
+  view::set_timer_catchup_drop(false)
   (first, second)
 }
 
@@ -30,5 +32,13 @@ test "EXPERIMENT timer-catchup-most: a 16 ms chain, a frame 400 ms late" {
   let (a4, b4) = tce_ticks(4)
   if !(a0 >= 20 && a1 == 2 && a4 == 5 && b1 == 2 && b4 == 5) {
     panic("unexpected: off \{a0} then \{b0}, K=1 \{a1} then \{b1}, K=4 \{a4} then \{b4}")
+  }
+}
+
+test "EXPERIMENT timer-catchup-most, owing nothing: a 16 ms chain, a frame 400 ms late" {
+  let (a1, b1) = tce_ticks(1, drop=true)
+  let (a4, b4) = tce_ticks(4, drop=true)
+  if !(a1 == 2 && b1 == 2 && a4 == 5 && b4 == 2) {
+    panic("unexpected (drop): K=1 \{a1} then \{b1}, K=4 \{a4} then \{b4}")
   }
 }
