@@ -118,6 +118,7 @@ pub struct FakeHost {
   priv window_sizes : collections::OrderedMap[Int, (Double, Double)]
   priv window_insets : collections::OrderedMap[Int, Bool]
   priv window_zooms : collections::OrderedMap[Int, Bool]
+  priv window_hit_rects : collections::OrderedMap[Int, Array[(Double, Double, Double, Double)]]
   priv window_snaps : collections::OrderedMap[Int, Int]
   priv window_acts_by : collections::OrderedMap[Int, Array[Int]]
   priv window_ids_fronted : Array[Int]

@@ -1479,6 +1479,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     window_sizes: collections::ordered_map_new(),
     window_insets: collections::ordered_map_new(),
     window_zooms: collections::ordered_map_new(),
+    window_hit_rects: collections::ordered_map_new(),
     window_snaps: collections::ordered_map_new(),
     window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],

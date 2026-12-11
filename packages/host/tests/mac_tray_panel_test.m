@@ -1647,6 +1647,108 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
         ^BOOL { return win_slots[@(igWid)] == nil && win_slots[@(igHidWid)] == nil && win_slots[@(igTogWid)] == nil; },
         MB_TEST_WAIT_MOST, "the three windows' slots gone as they close",
         ^NSString * { return slots_left(@[ @(igWid), @(igHidWid), @(igTogWid) ]); }));
+
+    // Declarative per-region mouse passthrough (hit_rects.h + macOS NSWindow + monitors):
+    {
+      // Pure math & half-open [x, x+w) x [y, y+h) boundaries
+      MbHitRects hr;
+      memset(&hr, 0, sizeof hr);
+      double mixed[16] = {
+          24.0, 24.0, 100.0, 60.0,     // valid [24, 124) x [24, 84)
+          NAN, 0.0, 10.0, 10.0,        // filtered: NaN
+          0.0, 0.0, 0.0, 10.0,         // filtered: zero width
+          0.0, 0.0, 10.0, -5.0         // filtered: negative height
+      };
+      CHECK(mb_hit_rects_set(&hr, mixed, 4) == 1 && hr.active == 1 && hr.n == 1);
+      CHECK(mb_hit_rects_contains(&hr, 24.0, 24.0) == 1);
+      CHECK(mb_hit_rects_contains(&hr, 123.99, 83.99) == 1);
+      CHECK(mb_hit_rects_contains(&hr, 124.0, 24.0) == 0);
+      CHECK(mb_hit_rects_contains(&hr, 24.0, 84.0) == 0);
+      CHECK(mb_hit_rects_contains(&hr, 10.0, 10.0) == 0);
+      CHECK(mb_hit_rects_contains(&hr, NAN, 30.0) == 0);
+      // All-invalid non-empty array stays in region mode with 0 valid rects (full pass-through)
+      double all_bad[8] = {0.0, 0.0, 0.0, 10.0, INFINITY, 0.0, 10.0, 10.0};
+      CHECK(mb_hit_rects_set(&hr, all_bad, 2) == 1 && hr.active == 1 && hr.n == 0);
+      CHECK(mb_hit_rects_contains(&hr, 5.0, 5.0) == 0);
+      CHECK(mb_hit_rects_effective_ignores(0, hr.active, 0, 0) == 1);
+      CHECK(mb_hit_rects_effective_ignores(0, hr.active, 0, 1) == 0);
+      CHECK(mb_hit_rects_effective_ignores(1, hr.active, 1, 1) == 1);
+      // Empty clears region mode
+      CHECK(mb_hit_rects_set(&hr, NULL, 0) == 1 && hr.active == 0 && hr.n == 0);
+      CHECK(mb_hit_rects_effective_ignores(0, hr.active, 0, 0) == 0);
+      mb_hit_rects_free(&hr);
+
+      // Real NSWindow region passthrough, drag preservation, explicit override, clear & close cleanup
+      int hrWid = mb_host_windows(1, 0, mb_string_from_ns(
+          @"{\"borderless\":true,\"clear\":true,\"visible\":true,\"w\":240,\"h\":160}"));
+      CHECK(hrWid > 0);
+      MBWinSlot *hrSlot = win_slots[@(hrWid)];
+      CHECK(hrSlot != nil && hrSlot.win != nil && hrSlot.view != nil);
+      held_shown(hrSlot.view);
+      CHECK(hrSlot.view.held == NO);
+      CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+
+      double r1[4] = {24.0, 24.0, 100.0, 60.0};
+      mb_host_window_set_hit_rects(hrWid, r1, 1);
+      CHECK(hrSlot->hitRects.active == 1 && hrSlot->hitRects.n == 1);
+      CHECK(mac_hit_global_monitor != nil && mac_hit_local_monitor != nil);
+
+      NSPoint insideWin = [hrSlot.view convertPoint:NSMakePoint(50.0, 40.0) toView:nil];
+      NSPoint insideScr = [hrSlot.win convertPointToScreen:insideWin];
+      NSPoint outsideWin = [hrSlot.view convertPoint:NSMakePoint(8.0, 8.0) toView:nil];
+      NSPoint outsideScr = [hrSlot.win convertPointToScreen:outsideWin];
+
+      mac_apply_slot_mouse_passthrough(hrSlot, outsideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == YES);
+      mac_apply_slot_mouse_passthrough(hrSlot, insideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == NO);
+
+      // Active drag keeps window clickable even after cursor leaves the rect
+      hrSlot.hitDragActive = YES;
+      mac_apply_slot_mouse_passthrough(hrSlot, outsideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == NO);
+      hrSlot.hitDragActive = NO;
+      mac_apply_slot_mouse_passthrough(hrSlot, outsideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == YES);
+
+      // Explicit window_set_ignores_mouse(true) overrides inside cursor and active drag, and unmounts monitors
+      hrSlot.hitDragActive = YES;
+      mb_host_window_set_ignores_mouse(hrWid, 1);
+      CHECK(hrSlot.hitDragActive == NO && hrSlot.win.ignoresMouseEvents == YES);
+      CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+      mac_apply_slot_mouse_passthrough(hrSlot, insideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == YES);
+      // Clearing explicit ignores restores region mode and remounts monitors
+      mb_host_window_set_ignores_mouse(hrWid, 0);
+      CHECK(mac_hit_global_monitor != nil && mac_hit_local_monitor != nil);
+      mac_apply_slot_mouse_passthrough(hrSlot, insideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == NO);
+      mac_apply_slot_mouse_passthrough(hrSlot, outsideScr);
+      CHECK(hrSlot.win.ignoresMouseEvents == YES);
+
+      // Hiding the window unmounts monitors; showing it again remounts them
+      mb_host_window_set_visible(hrWid, 0);
+      CHECK(hrSlot.hiddenByApp == YES);
+      CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+      mb_host_window_set_visible(hrWid, 1);
+      CHECK(hrSlot.hiddenByApp == NO);
+      CHECK(mac_hit_global_monitor != nil && mac_hit_local_monitor != nil);
+
+      // Empty array clears region mode and removes monitors
+      mb_host_window_set_hit_rects(hrWid, NULL, 0);
+      CHECK(hrSlot->hitRects.active == 0 && hrSlot.win.ignoresMouseEvents == NO);
+      CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+
+      // Re-enabling then closing window removes monitors cleanly
+      mb_host_window_set_hit_rects(hrWid, r1, 1);
+      CHECK(mac_hit_global_monitor != nil && mac_hit_local_monitor != nil);
+      mb_host_windows(3, hrWid, mb_string_from_ns(@""));
+      CHECK(wait_until(
+          ^BOOL { return win_slots[@(hrWid)] == nil; },
+          MB_TEST_WAIT_MOST, "hit-rect window slot gone on close",
+          ^NSString * { return slots_left(@[ @(hrWid) ]); }));
+      CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+    }
   }
 
   // 9. Regression: non-activating MBPanel keyboard focus (op=9) works while app is inactive,

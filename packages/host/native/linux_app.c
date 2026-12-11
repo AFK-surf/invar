@@ -40,6 +40,7 @@
 #include "done_watch.h"
 #include "keep_stage.h"  // a keep's part file, made exclusively
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
+#include "hit_rects.h"
 static void lx_pointer_kinds_reread(void);
 
 mb_callbacks mb_cb;
@@ -114,6 +115,8 @@ typedef struct WinSlot {
   int borderless;
   int desired_level;
   int no_activate;
+  int ignores_mouse;
+  MbHitRects hit_rects;
   int back_on;
   // Pending window frame in logical points (one-shot: cleared once applied to a mapped X11 surface
   // so subsequent hide/show cycles never overwrite user drags or resizes).
@@ -542,6 +545,14 @@ static void canvas_realize(GtkWidget *w) {
   ((Canvas *)w)->needs_render = 1;
 }
 
+static void linux_apply_input_region(int wid);
+
+static void canvas_size_allocate(GtkWidget *w, int width, int height, int baseline) {
+  GTK_WIDGET_CLASS(canvas_parent_class)->size_allocate(w, width, height, baseline);
+  int k = win_of_area(w);
+  if (k >= 0 && win_slots[k].hit_rects.active) linux_apply_input_region(k);
+}
+
 // its context let go: what was made in it with it (a texture GTK holds yet is left to GTK's release of it)
 static void canvas_unrealize(GtkWidget *w) {
   Canvas *c = (Canvas *)w;
@@ -565,6 +576,7 @@ static void canvas_class_init(CanvasClass *k) {
   GTK_WIDGET_CLASS(k)->snapshot = canvas_snapshot;
   GTK_WIDGET_CLASS(k)->realize = canvas_realize;
   GTK_WIDGET_CLASS(k)->unrealize = canvas_unrealize;
+  GTK_WIDGET_CLASS(k)->size_allocate = canvas_size_allocate;
 }
 
 static void canvas_init(Canvas *c) { c->texs = g_ptr_array_new(); }
@@ -818,6 +830,7 @@ static void canvas_resized(int pw, int ph) {
   if (pw == ws->fb_pw && ph == ws->fb_ph) return;
   ws->fb_pw = pw;
   ws->fb_ph = ph;
+  if (ws->hit_rects.active) linux_apply_input_region(win_active);
   schedule();
 }
 
@@ -1715,11 +1728,50 @@ static void linux_apply_window_frame(int wid) {
   linux_apply_x11_frame(wid);
 }
 
+static void linux_apply_input_region(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *o = &win_slots[wid];
+  if (!o->win) return;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surf) return;
+  if (o->ignores_mouse) {
+    cairo_region_t *empty = cairo_region_create();
+    gdk_surface_set_input_region(surf, empty);
+    cairo_region_destroy(empty);
+    return;
+  }
+  if (o->hit_rects.active) {
+    double nx = 0.0, ny = 0.0;
+    gtk_native_get_surface_transform(GTK_NATIVE(o->win), &nx, &ny);
+    double ox = nx, oy = ny;
+    if (o->area) {
+      graphene_point_t zero = GRAPHENE_POINT_INIT(0.0f, 0.0f), origin;
+      if (gtk_widget_compute_point(o->area, o->win, &zero, &origin)) {
+        ox = nx + (double)origin.x;
+        oy = ny + (double)origin.y;
+      }
+    }
+    cairo_region_t *reg = cairo_region_create();
+    for (int i = 0; i < o->hit_rects.n; i++) {
+      const double *r = o->hit_rects.rects + (size_t)i * 4;
+      cairo_rectangle_int_t cr;
+      if (mb_hit_rect_to_int_bounds(r[0] + ox, r[1] + oy, r[2], r[3], &cr.x, &cr.y, &cr.width, &cr.height)) {
+        cairo_region_union_rectangle(reg, &cr);
+      }
+    }
+    gdk_surface_set_input_region(surf, reg);
+    cairo_region_destroy(reg);
+    return;
+  }
+  gdk_surface_set_input_region(surf, NULL);
+}
+
 static void on_win_map(GtkWidget *w, gpointer data) {
   (void)w;
   int wid = win_of_key(data);
   if (wid < 0) return;
   linux_apply_window_frame(wid);
+  linux_apply_input_region(wid);
   away_back();
 }
 
@@ -1731,6 +1783,7 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
     g_signal_connect(surf, "notify::state", G_CALLBACK(on_active), data);
   }
   linux_apply_window_frame(wid);
+  linux_apply_input_region(wid);
   on_active(G_OBJECT(w), NULL, data);
 }
 
@@ -2261,6 +2314,7 @@ static void win_closed(GtkWidget *w, gpointer data) {
   mb_linux_wayland_layer_unregister_slot(wid);
   g_free(o->ime_words);
   g_free(o->tip_text);
+  mb_hit_rects_free(&o->hit_rects);
   if (o->im) g_object_unref(o->im);
   unsigned gen = o->gen;
   memset(o, 0, sizeof *o);
@@ -2330,6 +2384,8 @@ static int win_open(moonbit_string_t what) {
   int desired_level = parse_linux_window_level(jget(&spec, "level"), panel ? 3 : 0);
   const jv *no_act_v = jget(&spec, "noActivate");
   int no_activate = (no_act_v && no_act_v->kind == 't') ? 1 : 0;
+  const jv *ign_v = jget(&spec, "ignoresMouseEvents");
+  int ignores_mouse = (ign_v && ign_v->kind == 't') ? 1 : 0;
   const jv *vis_v = jget(&spec, "visible");
   int want_visible = !(vis_v && vis_v->kind == 'f');
   o->inset = (panel || borderless)
@@ -2339,6 +2395,7 @@ static int win_open(moonbit_string_t what) {
   o->borderless = borderless;
   o->desired_level = desired_level;
   o->no_activate = no_activate;
+  o->ignores_mouse = ignores_mouse;
   static int opened;
   o->opened = ++opened;
   o->refusals = (mb_text_refusals){0};
@@ -3425,8 +3482,17 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
-  (void)wid;
-  (void)ignores;
+  if (wid < 0 || wid >= MB_WINS) return;
+  if (wid > 0 && !win_slots[wid].win) return;
+  win_slots[wid].ignores_mouse = ignores ? 1 : 0;
+  linux_apply_input_region(wid);
+}
+
+void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  if (wid > 0 && !win_slots[wid].win) return;
+  (void)mb_hit_rects_set(&win_slots[wid].hit_rects, rects, count);
+  linux_apply_input_region(wid);
 }
 
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {

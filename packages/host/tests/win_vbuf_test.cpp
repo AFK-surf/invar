@@ -26,6 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "hit_rects.h"
+#include "win_backdrop.h"
 
 static size_t test_out_bytes_len = 0;
 
@@ -2827,6 +2829,83 @@ static void test_atlas_flush_and_gpu_time(void) {
   }
 }
 
+static void test_hit_rects_and_ignores_style(void) {
+  int f0 = failed;
+  MbHitRects hr;
+  memset(&hr, 0, sizeof hr);
+
+  // Valid + invalid rects mixed: NaN, Inf, zero/negative dimensions filtered out
+  double mixed[20] = {
+      24.0, 24.0, 120.0, 48.0,
+      NAN, 10.0, 20.0, 20.0,
+      10.0, INFINITY, 20.0, 20.0,
+      0.0, 0.0, 0.0, 30.0,
+      0.0, 0.0, 30.0, -1.0,
+  };
+  CHECK(mb_hit_rects_set(&hr, mixed, 5) == 1);
+  CHECK(hr.active == 1 && hr.n == 1);
+  CHECK(mb_hit_rects_contains(&hr, 24.0, 24.0) == 1);
+  CHECK(mb_hit_rects_contains(&hr, 143.5, 71.5) == 1);
+  CHECK(mb_hit_rects_contains(&hr, 144.0, 24.0) == 0);
+  CHECK(mb_hit_rects_contains(&hr, 24.0, 72.0) == 0);
+  CHECK(mb_hit_rects_contains(&hr, 10.0, 10.0) == 0);
+  CHECK(mb_hit_rects_contains(&hr, NAN, 30.0) == 0);
+
+  // Integer region rounding helper
+  int bx = 0, by = 0, bw = 0, bh = 0;
+  CHECK(mb_hit_rect_to_int_bounds(24.2, 10.7, 100.4, 50.1, &bx, &by, &bw, &bh) == 1);
+  CHECK(bx == 24 && by == 10 && bw == 101 && bh == 51);
+  CHECK(mb_hit_rect_to_int_bounds(0.0, 0.0, 0.0, 10.0, &bx, &by, &bw, &bh) == 0);
+
+  // Combined effective_ignores + mb_win_ignores_mouse_ex_style (no_redir=1: DComp, no LWA)
+  int owned = 0, need_lwa = 0;
+  uint32_t ex = 0x00200000u;  // WS_EX_NOREDIRECTIONBITMAP
+  int eff = mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 5.0, 5.0), 0);
+  CHECK(eff == 1);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+  CHECK(owned == 1 && need_lwa == 0);
+
+  // Cursor moves inside -> clickable, clears owned WS_EX_LAYERED | WS_EX_TRANSPARENT
+  eff = mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 0);
+  CHECK(eff == 0);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == 0u && owned == 0 && need_lwa == 0);
+
+  // Drag active while cursor outside -> stays clickable
+  eff = mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 2.0, 2.0), 1);
+  CHECK(eff == 0);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & MB_WIN_EX_TRANSPARENT) == 0u);
+
+  // Explicit ignores_mouse overrides both inside cursor and active drag
+  eff = mb_hit_rects_effective_ignores(1, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 1);
+  CHECK(eff == 1);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+
+  // GDI-redirected (no_redir=0) requests SetLayeredWindowAttributes when adding WS_EX_LAYERED
+  int owned_gdi = 0, need_lwa_gdi = 0;
+  uint32_t ex_gdi = 0u;
+  ex_gdi = mb_win_ignores_mouse_ex_style(ex_gdi, 1, &owned_gdi, 0, &need_lwa_gdi);
+  CHECK(owned_gdi == 1 && need_lwa_gdi == 1 &&
+        (ex_gdi & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+
+  // Non-empty array of all-invalid rects -> active with 0 rects (full pass-through unless drag)
+  double all_bad[8] = {0.0, 0.0, -5.0, 10.0, NAN, NAN, 10.0, 10.0};
+  CHECK(mb_hit_rects_set(&hr, all_bad, 2) == 1 && hr.active == 1 && hr.n == 0);
+  CHECK(mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 0) == 1);
+  CHECK(mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 1) == 0);
+
+  // Empty array clears region mode -> restores full-window clickability
+  CHECK(mb_hit_rects_set(&hr, NULL, 0) == 1 && hr.active == 0 && hr.n == 0);
+  CHECK(mb_hit_rects_effective_ignores(0, hr.active, 0, 0) == 0);
+  CHECK(mb_hit_rects_effective_ignores(1, hr.active, 1, 1) == 1);
+
+  mb_hit_rects_free(&hr);
+  if (failed == f0) printf("win_vbuf: hit_rects and ignores style ok\n");
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
@@ -5544,6 +5623,7 @@ int main(void) {
   test_strict_surface_waits_for_dcomp();
   test_opaque_fallback_surface();
   test_preferred_adapter_luid();
+  test_hit_rects_and_ignores_style();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

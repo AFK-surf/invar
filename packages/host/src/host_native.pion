@@ -358,6 +358,7 @@ extern "C" fn c_screen_work_area(wid : Int, out : Ptr) -> Int = "mb_host_screen_
 extern "C" fn c_window_set_level(wid : Int, level : Int) -> Unit = "mb_host_window_set_level"
 extern "C" fn c_screen_full_bounds(wid : Int, out : Ptr) -> Int = "mb_host_screen_full_bounds"
 extern "C" fn c_window_set_ignores_mouse(wid : Int, ignores : Int) -> Unit = "mb_host_window_set_ignores_mouse"
+extern "C" fn c_window_set_hit_rects(wid : Int, rects : Ptr, count : Int) -> Unit = "mb_host_window_set_hit_rects"
 extern "C" fn c_display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int = "mb_host_display_capture"
 extern "C" fn c_screen_work_area_at_cursor(out : Ptr) -> Int = "mb_host_screen_work_area_at_cursor"
 extern "C" fn c_screen_full_bounds_at_cursor(out : Ptr) -> Int = "mb_host_screen_full_bounds_at_cursor"
@@ -603,6 +604,23 @@ fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
 }
 fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
   c_window_set_ignores_mouse(wid, if ignores { 1 } else { 0 })
+}
+fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  let n = rects.length()
+  if n <= 0 {
+    c_window_set_hit_rects(wid, ptr_null(), 0)
+    return
+  }
+  let buf : FixedArray[Double] = FixedArray::make(n * 4, 0.0)
+  for i in 0..<n {
+    let (x, y, w, h) = rects[i]
+    let base = i * 4
+    buf[base] = x
+    buf[base + 1] = y
+    buf[base + 2] = w
+    buf[base + 3] = h
+  }
+  c_window_set_hit_rects(wid, array_data_ptr(buf), n)
 }
 fn display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int {
   c_display_capture(wid, layer_id, max_dim)

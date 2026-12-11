@@ -3721,6 +3721,9 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
+void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
+  (void)wid; (void)rects; (void)count;
+}
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
   (void)wid; (void)layer_id; (void)max_dim;
   return 0;
