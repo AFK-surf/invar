@@ -3786,7 +3786,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
         glass_paint.ink_line = saved_ink_r > 0.0
         let short_before = text_cache.short
         text_cache.short = false
-        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, glyph_raster=view_glyph_raster(prev_scale, prev_zoom, s))
+        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, glyph_raster=view_glyph_raster(prev_scale, prev_zoom, s), alpha=a)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -4469,9 +4469,10 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, glyph_raster~ : (Double, Double)) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, glyph_raster~ : (Double, Double), alpha? : Double) -> ViewBlock {
   let edge_after = edge_after.unwrap_or(false)
   let edge_dashed = edge_dashed.unwrap_or(false)
+  let alpha = alpha.unwrap_or(1.0)
   view_paint_work.made = view_paint_work.made + 1
   // (asked only of what has words)
   let words_scale = if c.words != "" || c.words_drawn is Some(_) { tree.words_scale_of(c.id) } else { 1.0 }
@@ -4977,7 +4978,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               dynamic_shapes = true
             }
             let drew_gpu = if use_gpu {
-              self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center)
+              self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha)
             } else {
               false
             }
@@ -5024,8 +5025,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
             let use_gpu = shape_should_use_gpu(Some(c.id), sc_content, self.scale)
             if use_gpu {
               dynamic_shapes = true
-              self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0)
+            }
+            let drew_gpu = if use_gpu {
+              self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0, eff_alpha=alpha)
             } else {
+              false
+            }
+            if !drew_gpu {
               if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
                 unplaced_shapes = []
               }
