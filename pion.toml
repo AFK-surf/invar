@@ -19,7 +19,6 @@ members = [
   "packages/color",
   "packages/codec",
   "packages/zip",
-  "packages/pdftext",
   "packages/signals",
   "packages/machine",
   "packages/headless_core",
@@ -97,7 +96,6 @@ dmath = { path = "packages/dmath" }
 color = { path = "packages/color" }
 codec = { path = "packages/codec" }
 zip = { path = "packages/zip" }
-pdftext = { path = "packages/pdftext" }
 signals = { path = "packages/signals" }
 headless_core = { path = "packages/headless_core" }
 text = { path = "packages/text" }
