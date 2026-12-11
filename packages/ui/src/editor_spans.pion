@@ -317,6 +317,59 @@ fn EditorState::degrade_spans_in_range(
 }
 
 ///|
+/// Sorts and coalesces a list of half-open ranges `[a, b)` (`a < b`) into non-overlapping sorted ranges.
+fn merge_ranges(ranges : Array[(Int, Int)]) -> Array[(Int, Int)] {
+  let valid : Array[(Int, Int)] = []
+  for r in ranges {
+    if r.0 < r.1 {
+      valid.push(r)
+    }
+  }
+  let n = valid.length()
+  if n <= 1 {
+    return valid
+  }
+  let mut i = 1
+  while i < n {
+    let cur = valid[i]
+    let mut j = i - 1
+    while j >= 0 && (valid[j].0 > cur.0 || (valid[j].0 == cur.0 && valid[j].1 > cur.1)) {
+      valid[j + 1] = valid[j]
+      j -= 1
+    }
+    valid[j + 1] = cur
+    i += 1
+  }
+  let out : Array[(Int, Int)] = []
+  for r in valid {
+    if out.is_empty() {
+      out.push(r)
+    } else {
+      let last_idx = out.length() - 1
+      let last = out[last_idx]
+      if r.0 <= last.1 {
+        out[last_idx] = (last.0, imax(last.1, r.1))
+      } else {
+        out.push(r)
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Maps offset `pos` through deletion of `[fa, fb)`.
+fn map_offset_after_delete(pos : Int, fa : Int, fb : Int) -> Int {
+  if pos <= fa {
+    pos
+  } else if pos >= fb {
+    pos - (fb - fa)
+  } else {
+    fa
+  }
+}
+
+///|
 /// Maps a display offset (in `self.display()`, where `self.marked` sits at `[prev_at, prev_at + prev_ml)`)
 /// back to committed-text offset in `self.text`.
 fn display_to_committed(off : Int, prev_at : Int, prev_ml : Int) -> Int {

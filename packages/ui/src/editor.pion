@@ -1059,117 +1059,196 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     }
   }
 
-  // 2. Validate explicit host edit ops sequentially against the untruncated host string `s`.
-  let mut ops_valid = !pending_ops.is_empty()
-  if ops_valid {
-    let mut sim = prev_disp
+  // 2. Unified 4-step display-buffer replay for explicit host edit ops:
+  //    (1) Start in display coordinates (`host_buf = self.display()`, spans shifted by `prev_ml`).
+  //    (2) Replay every `(oa, ob, os)` verbatim onto `host_buf`, tracking surviving spans and dead fragments
+  //        of broken spans by exact position (no global scalar shift).
+  //    (3) Verify `host_buf == s`, delete dead fragments right-to-left, and project `[ca, cb)` composing.
+  //    (4) Apply final single `max_length` budget check once on the post-batch committed text.
+  if !pending_ops.is_empty() {
+    let mut host_buf = prev_disp
+    let mut live : Array[(AtomicSpan, AtomicSpan)] = []
+    for sp in self.spans {
+      let disp_sp = if prev_ml > 0 && sp.start >= prev_at {
+        AtomicSpan::{ start: sp.start + prev_ml, end: sp.end + prev_ml, id: sp.id }
+      } else {
+        sp
+      }
+      live.push((disp_sp, sp))
+    }
+    let mut dead_frags : Array[(Int, Int)] = []
+    let batch_removed : Array[AtomicSpan] = []
+    let mut ops_valid = true
     for op in pending_ops {
       let (oa, ob, os) = op
-      let slen = utf16::len(sim)
-      if oa < 0 || ob < oa || ob > slen {
+      let hlen = utf16::len(host_buf)
+      if oa < 0 || ob < oa || ob > hlen {
         ops_valid = false
         break
       }
-      sim = sub(sim, 0, oa) + os + sub(sim, ob, slen)
-    }
-    if ops_valid && sim != s {
-      ops_valid = false
-    }
-  }
+      let ins_len = utf16::len(os)
+      let delta = ins_len - (ob - oa)
+      host_buf = sub(host_buf, 0, oa) + os + sub(host_buf, ob, hlen)
 
-  if ops_valid {
-    let mut m_start = prev_at
-    let mut m_end = prev_at + prev_ml
-    let mut disp_shift = 0
-    let mut any_expanded = false
-    let mut any_truncated = false
-    let mut last_caret = self.caret
-    let op_count = pending_ops.length()
-    let mut idx = 0
-    while idx < op_count {
-      let (oa_raw, ob_raw, os) = pending_ops[idx]
-      let oa = imax(0, oa_raw + disp_shift)
-      let ob = imax(oa, ob_raw + disp_shift)
-      let is_last = idx == op_count - 1
-      let os_len = utf16::len(os)
-      let c_a = display_to_committed(oa, m_start, m_end - m_start)
-      let c_b = display_to_committed(ob, m_start, m_end - m_start)
-      let c_rep = if is_last && has_comp && ca >= oa_raw && cb <= oa_raw + os_len {
-        sub(os, 0, ca - oa_raw) + sub(os, cb - oa_raw, os_len)
-      } else {
-        os
-      }
-      if ob <= m_start {
-        let d = os_len - (ob - oa)
-        m_start += d
-        m_end += d
-      } else if oa < m_end {
-        m_start = oa
-        m_end = oa
-      }
-      let (ea, eb) = self.expand_range_for_spans(c_a, c_b)
-      if ea != c_a || eb != c_b {
-        any_expanded = true
-      }
-      let mut final_rep = c_rep
-      let mut op_truncated = false
-      if self.max_length > 0 {
-        let base_len = utf16::len(self.text) - (eb - ea)
-        let budget = imax(0, self.max_length - base_len)
-        let clipped = clip_utf16_no_split(c_rep, budget)
-        if utf16::len(clipped) < utf16::len(c_rep) {
-          final_rep = clipped
-          op_truncated = true
-          any_truncated = true
+      let next_dead : Array[(Int, Int)] = []
+      for f in dead_frags {
+        let (fa, fb) = f
+        if fb <= oa {
+          next_dead.push((fa, fb))
+        } else if fa >= ob {
+          next_dead.push((fa + delta, fb + delta))
+        } else {
+          if fa < oa {
+            next_dead.push((fa, oa))
+          }
+          if fb > ob {
+            next_dead.push((oa + ins_len, fb + delta))
+          }
         }
       }
-      if ea == eb && utf16::len(final_rep) == 0 && op_truncated {
-        self.retell = true
-        disp_shift = disp_shift - (os_len - (ob - oa))
-      } else {
-        let (_, _, rem) = self.apply_span_replace(ea, eb, final_rep, [], expand_atomic=false)
-        for r in rem {
-          removed.push(r)
+
+      let next_live : Array[(AtomicSpan, AtomicSpan)] = []
+      for pair in live {
+        let (cur, orig) = pair
+        if cur.end <= oa {
+          next_live.push((cur, orig))
+        } else if cur.start >= ob {
+          next_live.push((AtomicSpan::{ start: cur.start + delta, end: cur.end + delta, id: cur.id }, orig))
+        } else {
+          batch_removed.push(orig)
+          if cur.start < oa {
+            next_dead.push((cur.start, oa))
+          }
+          if cur.end > ob {
+            next_dead.push((oa + ins_len, cur.end + delta))
+          }
         }
-        last_caret = ea + utf16::len(final_rep)
-        let expected_delta = utf16::len(c_rep) - (c_b - c_a)
-        let actual_delta = utf16::len(final_rep) - (eb - ea)
-        disp_shift = disp_shift + (actual_delta - expected_delta)
       }
-      idx += 1
+      live = next_live
+      dead_frags = merge_ranges(next_dead)
     }
-    if any_expanded || any_truncated {
-      self.anchor = last_caret
-      self.caret = last_caret
-      self.marked = ""
-      self.marked_caret = 0
-      self.retell = true
-      self.bump_app_edit()
-    } else if has_comp {
-      let snapped = self.snap_caret_nearest(ca)
-      self.anchor = snapped
-      self.caret = snapped
-      if snapped != ca {
-        self.marked = ""
-        self.marked_caret = 0
-        self.retell = true
-        self.bump_app_edit()
-      } else {
-        self.marked = sub(s, ca, cb)
-        self.marked_caret = sa - ca
+
+    if ops_valid && host_buf == s {
+      let expanded = !dead_frags.is_empty()
+      let mut sel_a = sa
+      let mut sel_b = sb
+      let mut need_resync = expanded
+
+      // If broken spans exist, strip dead fragments (and any uncommitted composing slice) right-to-left.
+      if expanded {
+        if has_comp {
+          dead_frags.push((ca, cb))
+          dead_frags = merge_ranges(dead_frags)
+        }
+        let mut fi = dead_frags.length() - 1
+        while fi >= 0 {
+          let (fa, fb) = dead_frags[fi]
+          let del_len = fb - fa
+          host_buf = sub(host_buf, 0, fa) + sub(host_buf, fb, utf16::len(host_buf))
+          let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+          for pair in live {
+            let (cur, orig) = pair
+            if cur.end <= fa {
+              shifted.push((cur, orig))
+            } else if cur.start >= fb {
+              shifted.push((AtomicSpan::{ start: cur.start - del_len, end: cur.end - del_len, id: cur.id }, orig))
+            } else {
+              batch_removed.push(orig)
+            }
+          }
+          live = shifted
+          sel_a = map_offset_after_delete(sel_a, fa, fb)
+          sel_b = map_offset_after_delete(sel_b, fa, fb)
+          fi -= 1
+        }
       }
-    } else {
-      let (sn_a, sn_b) = self.snap_selection(sa, sb)
+
+      // Project composing region [ca, cb) when no broken-span expansion occurred.
+      let mut committed = host_buf
+      let mut new_marked = ""
+      let mut new_marked_caret = 0
+      if !expanded && has_comp {
+        let mut comp_hits_span = false
+        for pair in live {
+          let cur = pair.0
+          if cur.start < cb && cur.end > ca {
+            comp_hits_span = true
+            break
+          }
+        }
+        if comp_hits_span {
+          need_resync = true
+        } else {
+          let comp_len = cb - ca
+          committed = sub(host_buf, 0, ca) + sub(host_buf, cb, utf16::len(host_buf))
+          new_marked = sub(host_buf, ca, cb)
+          new_marked_caret = sa - ca
+          let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+          for pair in live {
+            let (cur, orig) = pair
+            if cur.start >= cb {
+              shifted.push((AtomicSpan::{ start: cur.start - comp_len, end: cur.end - comp_len, id: cur.id }, orig))
+            } else {
+              shifted.push((cur, orig))
+            }
+          }
+          live = shifted
+          sel_a = ca
+          sel_b = ca
+        }
+      }
+
+      // Final single max_length budget check on the post-batch committed text.
+      if self.max_length > 0 && utf16::len(committed) > self.max_length {
+        let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, committed, self.max_length)
+        if truncated {
+          need_resync = true
+          new_marked = ""
+          new_marked_caret = 0
+          let cap_delta = cap_end - new_end
+          let kept_live : Array[(AtomicSpan, AtomicSpan)] = []
+          for pair in live {
+            let (cur, orig) = pair
+            if cur.end <= cap_end {
+              kept_live.push((cur, orig))
+            } else if cur.start >= new_end {
+              kept_live.push((AtomicSpan::{ start: cur.start + cap_delta, end: cur.end + cap_delta, id: cur.id }, orig))
+            } else {
+              batch_removed.push(orig)
+            }
+          }
+          live = kept_live
+          committed = capped
+          sel_a = if sel_a >= new_end { cap_end + (sel_a - new_end) } else { imin(sel_a, cap_end) }
+          sel_b = if sel_b >= new_end { cap_end + (sel_b - new_end) } else { imin(sel_b, cap_end) }
+        }
+      }
+
+      let final_spans : Array[AtomicSpan] = []
+      for pair in live {
+        final_spans.push(pair.0)
+      }
+      self.put_words(committed)
+      self.spans = normalize_spans(final_spans, utf16::len(committed))
+      for r in batch_removed {
+        removed.push(r)
+      }
+      let (sn_a, sn_b) = self.snap_selection(sel_a, sel_b)
+      if sn_a != sel_a || sn_b != sel_b {
+        need_resync = true
+        new_marked = ""
+        new_marked_caret = 0
+      }
       self.anchor = sn_a
       self.caret = sn_b
-      self.marked = ""
-      self.marked_caret = 0
-      if sn_a != sa || sn_b != sb {
+      self.marked = new_marked
+      self.marked_caret = new_marked_caret
+      if need_resync {
         self.retell = true
         self.bump_app_edit()
       }
+      return
     }
-    return
   }
 
   // 3. Fallback path (no valid explicit edit ops): cap + anchored deterministic diff + ambiguity degradation.
