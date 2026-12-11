@@ -148,3 +148,36 @@ fn Tester::unasked_after(self : Tester, seen : Option[UnaskedSeen], at : Double)
     Option::None => ()
   }
 }
+
+///|
+/// Whether an open native view has what a frame takes as it begins or ends (Tester::frame_unasked), with nothing else
+/// asking for it: what a page's or site's host said not taken yet (its own queue or the views' common one: take_site
+/// takes at most 64 a frame), a script sent to a page that is there now (Tester::fake_pages_run runs it), a player's
+/// reads not taken (take_reads), a video's frames' times asked and not read (views_arrive). All else a view's host
+/// says asks for its frame as it is said (the fake host's `wants`, views_stirred, a ticket or a pending open), and how
+/// it is placed is the paint's. A view open with none of these owes no frame: a host draws none for it.
+fn fake_views_owe(f : FakeHost) -> Bool {
+  if open_views.is_empty() {
+    return false
+  }
+  if !f.reads.is_empty() || !f.site.is_empty() {
+    return true
+  }
+  for v in open_views {
+    if v.closed || v.id == 0 {
+      continue
+    }
+    match f.site_of.get(v.id) {
+      Some(q) if q.length() > 0 => return true
+      _ => ()
+    }
+    match f.scripts_waiting.get(v.id) {
+      Some(q) if q.length() > 0 && fake_page_there(f, v.id) => return true
+      _ => ()
+    }
+    if v.frames_asked && v.frame_times is Option::None {
+      return true
+    }
+  }
+  false
+}
