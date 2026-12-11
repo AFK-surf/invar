@@ -275,7 +275,6 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     view_words_rescaled()
   }
   window_zoom_drawn.v = z
-  tree_window_zoom.v.set(z)
   let (w, h, scale) = (w / z, h / z, scale * z)
   let c = g()
   let fed = inputs_since.v
@@ -328,9 +327,6 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   c.window_w = w
   c.window_h = h
   c.scale = scale
-  if c.scale_sig.untracked() != scale {
-    c.scale_sig.set(scale)
-  }
   c.whole_px = whole_px_layout()
   faces_from_env()
   atlas_said.v = Some(h_atlas_generation())
@@ -344,6 +340,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   !fed &&
   !taken &&
   was_window == (w, h, scale) &&
+  c.dev.ime_inset == ime_said.untracked() &&
+  z == tree_window_zoom.v.untracked() &&
+  c.scale_sig.untracked() == scale &&
   was_atlas == atlas_said.v &&
   events_now == events_seen.v &&
   hand.typed.untracked() == typed_seen.v &&

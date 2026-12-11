@@ -878,6 +878,11 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
     replacing_app.v = prev_replacing
     return false
   }
+  ime_said.set(0.0)
+  if ui_ctx_epoch.v != my_epoch {
+    replacing_app.v = prev_replacing
+    return false
+  }
   glass_light_angle_said.v.set(0.0)
   if ui_ctx_epoch.v != my_epoch {
     replacing_app.v = prev_replacing
@@ -1265,6 +1270,34 @@ fn view_words_rescaled_for_face(face : Int) -> Unit {
 }
 
 ///|
+/// A resize can mount a branch immediately. Set the clock first, then publish the grid, scale, window and
+/// keyboard together so layout and before-frame hooks see the same dimensions.
+fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Double, h : Double, scale : Double, t : Double, z : Double) -> Unit {
+  if initial_tree is Some(tree) {
+    signals::untracked(fn() { tree.at(t) })
+  }
+  signals::batch(fn() {
+    if tree_window_zoom.v.untracked() != z {
+      tree_window_zoom.v.set(z)
+    }
+    if c.scale_sig.untracked() != scale {
+      c.scale_sig.set(scale)
+    }
+    ime_said.set(c.dev.ime_inset)
+    tree_window_size_sig.v.set((w, h))
+    if initial_tree is Some(tree) {
+      // The row grid also has subscribers. Update it before any size-dependent branch runs.
+      tree.set_rows_grid(c.rows_grid_of(scale))
+      tree_theme_said.v.set(Some(c.theme_for(w)))
+      tree_window_corner.v.set(window_corner())
+      tree_inset_said.v.set(Some(window_inset()))
+      tree.room_of(w, h, now=view_logic_at.v)
+      view_clear_of_bars(tree)
+    }
+  })
+}
+
+///|
 /// The tree's frame of the window `w` by `h` at `t` (what was marked done: src/view), the instances it changed to be
 /// made again, where each old view is placed now.
 pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
@@ -1273,6 +1306,13 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     on_frame(w, h, scale, t)
     return
   }
+  let c = g()
+  let z = window_zoom_drawn.v
+  view_window.v = (w, h)
+  // Sample the logic time once, even if a hook installs another tree before layout.
+  view_logic_at.v = h_now()
+  let initial_tree = view_app.v
+  publish_frame_environment(c, initial_tree, w, h, scale, t, z)
   run_before_frame_hooks()
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
@@ -1282,23 +1322,11 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       return
     }
   }
-  // (drawn as at `t`, when the frame is to be shown; its logic advanced only to what the host has come to: no step
-  // or ending taken ahead of an input still to come before `t`)
-  signals::untracked(fn() { tree.at(t) })
-  view_window.v = (w, h)
-  tree_window_size_sig.v.set((w, h))
-  // (the theme for this width, as this frame will pick it, not the one the last frame was built in: what its nodes are
-  // drawn in where the app tells its tree none; the window's corner as of now: what linked corners are worked out
-  // from, with the ranges of the theme its nodes are drawn in, corner_of)
-  tree_theme_said.v.set(Some(g().theme_for(w)))
-  tree_window_corner.v.set(window_corner())
-  tree_inset_said.v.set(Some(window_inset()))
-  // (a page's list's rows on the pixels as this frame draws them, as an old view's list's are, before anything of it is
-  // laid out: Tree::set_rows_grid)
-  tree.set_rows_grid(g().rows_grid_of(scale))
-  // (the logic's moment for all of this frame: what the host has come to as it began; brought again in the frame, the
-  // tree goes no further than that, whatever time its building takes)
-  view_logic_at.v = h_now()
+  // Replacing a tree resets the window signals. The new tree needs this frame before its first layout.
+  match initial_tree {
+    Some(prev) if physical_equal(tree, prev) => ()
+    _ => publish_frame_environment(g(), Some(tree), w, h, scale, t, z)
+  }
   if frame_skip_deferred_fills_for_msgs() {
     tree.set_frame_defer_hydration(true)
   } else {
@@ -1380,9 +1408,9 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
 
   let (w, h) = view_window.v
   let drawn = signals::untracked(fn() {
-    // (the system's bars as the host last said them: what goes over the window keeps clear of them, View::clear)
-    let b = system_bars_now.untracked()
-    tree.clear_of(b.top, b.right, b.bottom, b.left)
+    // (the system's bars as the host last said them, the soft keyboard's top under them as this frame has it: what goes
+    // over the window keeps clear of them, View::clear)
+    view_clear_of_bars(tree)
     tree.frame(w, h, now=view_logic_at.v)
   })
   let taken = view_changes_taken(tree)

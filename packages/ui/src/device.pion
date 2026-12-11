@@ -864,7 +864,6 @@ pub fn Ctx::keyboard_up(self : Ctx) -> Bool {
 /// As a frame begins: the soft keyboard's height, as the host has it now (kept on the tape: envrec.pion).
 fn Ctx::device_frame_start(self : Ctx) -> Unit {
   self.dev.ime_inset = h_ime_inset()
-  ime_said.set(self.dev.ime_inset)
 }
 
 ///|

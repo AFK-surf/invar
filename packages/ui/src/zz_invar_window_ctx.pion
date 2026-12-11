@@ -1350,7 +1350,6 @@ pub fn window_frame(wid : Int, w : Double, h : Double, scale : Double, now : Dou
   let mut ran = false
   in_window(wid, fn() {
     ran = true
-    tree_window_size_sig.v.set((w, h))
     on_frame(w, h, scale, now)
     words_over_record_list_motion_frame(g())
   })
