@@ -180,38 +180,13 @@ fn EditorState::committed_slices_of_marked(self : EditorState) -> String {
 }
 
 ///|
-/// Previews `(text, spans)` as they would appear after restoring any previously-committed slices of
-/// `self.marked`, without mutating `self`.
-fn EditorState::preview_with_committed_marked(self : EditorState) -> (String, Array[AtomicSpan]) {
-  let kept = self.committed_slices_of_marked()
-  if kept == "" {
-    return (self.text, self.spans)
-  }
-  let at = imin(imax(self.caret, 0), utf16::len(self.text))
-  let klen = utf16::len(kept)
-  let next_text = sub(self.text, 0, at) + kept + sub(self.text, at, utf16::len(self.text))
-  if self.spans.is_empty() {
-    return (next_text, self.spans)
-  }
-  let shifted : Array[AtomicSpan] = []
-  for s in self.spans {
-    if s.start >= at {
-      shifted.push(AtomicSpan::{ start: s.start + klen, end: s.end + klen, id: s.id })
-    } else {
-      shifted.push(s)
-    }
-  }
-  (next_text, normalize_spans(shifted, next_text))
-}
-
-///|
 /// Ends active IME composition while preserving any previously-committed slices of `self.marked`
 /// (segments outside `self.marked_ins_ranges`) by re-inserting them into `self.text` at `self.caret`
-/// and shifting spans at/after `self.caret`.
-fn EditorState::drop_composing_keep_committed(self : EditorState) -> Unit {
+/// and shifting spans at/after `self.caret`. Returns `(mark_at, restored_len)`.
+fn EditorState::drop_composing_keep_committed(self : EditorState) -> (Int, Int) {
   if self.marked == "" {
     self.marked_ins_ranges = []
-    return
+    return (0, 0)
   }
   let kept = self.committed_slices_of_marked()
   self.marked = ""
@@ -238,7 +213,9 @@ fn EditorState::drop_composing_keep_committed(self : EditorState) -> Unit {
       self.anchor += klen
     }
     self.caret = at + klen
+    return (at, klen)
   }
+  (0, 0)
 }
 
 ///|
@@ -1098,59 +1075,6 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     has_comp = false
     bad_bounds = true
   }
-  let fallback_marked_ins = fn(prev_disp_s : String, m : String) -> Array[(Int, Int)] {
-    if m == "" {
-      return []
-    }
-    let old_ins : Array[(Int, Int)] = []
-    if prev_ml_entry > 0 {
-      for r in prev_marked_ins {
-        old_ins.push((r.0 + prev_at_entry, r.1 + prev_at_entry))
-      }
-    }
-    if s == prev_disp_s {
-      return extract_ins_ranges(old_ins, ca, cb)
-    }
-    let old_len = utf16::len(prev_disp_s)
-    let new_len = n
-    let most = imin(old_len, new_len)
-    let mut p_max = 0
-    while p_max < most && utf16::code_unit_at(prev_disp_s, p_max).to_int() == utf16::code_unit_at(s, p_max).to_int() {
-      p_max += 1
-    }
-    while p_max > 0 && (splits_surrogate(prev_disp_s, p_max) || splits_surrogate(s, p_max)) {
-      p_max -= 1
-    }
-    let mut s_max = 0
-    let rem_most = most - p_max
-    while s_max < rem_most &&
-    utf16::code_unit_at(prev_disp_s, old_len - 1 - s_max).to_int() == utf16::code_unit_at(s, new_len - 1 - s_max).to_int() {
-      s_max += 1
-    }
-    while s_max > 0 && (splits_surrogate(prev_disp_s, old_len - s_max) || splits_surrogate(s, new_len - s_max)) {
-      s_max -= 1
-    }
-    let s_start = new_len - s_max
-    let old_s_start = old_len - s_max
-    let delta = new_len - old_len
-    let mapped : Array[(Int, Int)] = []
-    for r in old_ins {
-      let pa = imax(r.0, 0)
-      let pb = imin(r.1, p_max)
-      if pa < pb {
-        mapped.push((pa, pb))
-      }
-      let sa0 = imax(r.0, old_s_start)
-      let sb0 = imin(r.1, old_len)
-      if sa0 < sb0 {
-        mapped.push((sa0 + delta, sb0 + delta))
-      }
-    }
-    if p_max < s_start {
-      mapped.push((p_max, s_start))
-    }
-    extract_ins_ranges(merge_ranges(mapped), ca, cb)
-  }
   if self.spans.is_empty() {
     let prev_disp_empty = self.display()
     if has_comp {
@@ -1167,7 +1091,19 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.anchor = new_ca
       self.marked = sub(s, ca, cb)
       self.marked_caret = sa - ca
-      self.marked_ins_ranges = fallback_marked_ins(prev_disp_empty, self.marked)
+      if pending_ops.is_empty() && s == prev_disp_empty {
+        if prev_ml_entry == 0 {
+          self.marked_ins_ranges = []
+        } else {
+          let disp_ins : Array[(Int, Int)] = []
+          for r in prev_marked_ins {
+            disp_ins.push((r.0 + prev_at_entry, r.1 + prev_at_entry))
+          }
+          self.marked_ins_ranges = extract_ins_ranges(disp_ins, ca, cb)
+        }
+      } else {
+        self.marked_ins_ranges = [(0, cb - ca)]
+      }
     } else {
       let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, s, self.max_length)
       if truncated {
@@ -1200,63 +1136,30 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     return
   }
 
-  // Atomic-span-aware path:
-  // 1. Reject pure `setComposingRegion` over an atomic span when the full display text is unchanged.
-  // 2. Validate and replay explicit host edit ops (`pending_ops`) against the untruncated host string `s`
-  //    before `max_length` capping or `capped == self.text` early-out (supports multi-hunk batches and
-  //    same-text replacements).
-  // 3. Fallback to anchored deterministic diff + ambiguity degradation when explicit ops are unavailable.
+  // Atomic-span-aware path: single unified 4-step display-buffer transaction for both explicit
+  // host edit ops (`pending_ops`) and synthesized snapshot diffs (`anchored_diff_for_spans`).
   let prev_disp = self.display()
   let prev_at = self.caret
   let prev_ml = utf16::len(self.marked)
-  let (old_sel_a, old_sel_b) = self.sel()
-
-  // 1. Pure composing-region mark (no edit ops, full display string unchanged) intersecting an atomic span:
-  //    keep text and spans intact, reject composing, snap caret outside span, and resync host.
-  if pending_ops.is_empty() && has_comp && s == prev_disp {
-    let c_ca = display_to_committed(ca, prev_at, prev_ml)
-    let c_cb = display_to_committed(cb, prev_at, prev_ml)
-    let mut hits_span = false
-    for sp in self.spans {
-      if (c_ca < c_cb && sp.start < c_cb && sp.end > c_ca) || (c_ca == c_cb && sp.start < c_ca && c_ca < sp.end) {
-        hits_span = true
-        break
-      }
-    }
-    if hits_span {
-      let m = self.marked
-      self.marked = ""
-      self.marked_caret = 0
-      self.marked_ins_ranges = []
-      if m != "" {
-        self.insert_into(m, removed)
-      }
-      let cur_len = utf16::len(self.text)
-      let (sn_a, sn_b) = self.snap_selection(imin(imax(sa, 0), cur_len), imin(imax(sb, 0), cur_len))
-      self.anchor = sn_a
-      self.caret = sn_b
-      self.retell = true
-      self.bump_app_edit()
-      return
+  let prev_disp_spans : Array[AtomicSpan] = []
+  for sp in self.spans {
+    if prev_ml > 0 && sp.start >= prev_at {
+      prev_disp_spans.push(AtomicSpan::{ start: sp.start + prev_ml, end: sp.end + prev_ml, id: sp.id })
+    } else {
+      prev_disp_spans.push(sp)
     }
   }
+  let (prev_disp_sel_a, prev_disp_sel_b) = if prev_ml > 0 {
+    (prev_at + self.marked_caret, prev_at + self.marked_caret)
+  } else {
+    self.sel()
+  }
 
-  // 2. Unified 4-step display-buffer replay for explicit host edit ops:
-  //    (1) Start in display coordinates (`host_buf = self.display()`, spans shifted by `prev_ml`).
-  //    (2) Replay every `(oa, ob, os)` verbatim onto `host_buf`, tracking surviving spans and dead fragments
-  //        of broken spans by exact position (no global scalar shift).
-  //    (3) Verify `host_buf == s`, delete dead fragments right-to-left, and project `[ca, cb)` composing.
-  //    (4) Apply final single `max_length` budget check once on the post-batch committed text.
-  if !pending_ops.is_empty() {
+  let replay_display_ops = fn(ops : Array[(Int, Int, String)]) -> Bool {
     let mut host_buf = prev_disp
     let mut live : Array[(AtomicSpan, AtomicSpan)] = []
-    for sp in self.spans {
-      let disp_sp = if prev_ml > 0 && sp.start >= prev_at {
-        AtomicSpan::{ start: sp.start + prev_ml, end: sp.end + prev_ml, id: sp.id }
-      } else {
-        sp
-      }
-      live.push((disp_sp, sp))
+    for i in 0..<prev_disp_spans.length() {
+      live.push((prev_disp_spans[i], self.spans[i]))
     }
     let mut dead_frags : Array[(Int, Int)] = []
     let mut ins_ranges : Array[(Int, Int)] = []
@@ -1267,7 +1170,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     }
     let batch_removed : Array[AtomicSpan] = []
     let mut ops_valid = true
-    for op in pending_ops {
+    for op in ops {
       let (oa, ob, os) = op
       let hlen = utf16::len(host_buf)
       if oa < 0 || ob < oa || ob > hlen || !is_utf16_boundary(host_buf, oa) || !is_utf16_boundary(host_buf, ob) {
@@ -1446,6 +1349,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
 
       // Final single max_length budget check: trim ONLY from newly inserted `ins_ranges` right-to-left
       // without splitting surrogate pairs, leaving existing spans and untouched text intact.
+      let mut trimmed_max = false
       if self.max_length > 0 && utf16::len(committed) > self.max_length {
         let mut excess = utf16::len(committed) - self.max_length
         let mut ii = ins_ranges.length() - 1
@@ -1477,6 +1381,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
             sel_a = map_offset_after_delete(sel_a, cut, ib)
             sel_b = map_offset_after_delete(sel_b, cut, ib)
             excess = imax(0, excess - del_len)
+            trimmed_max = true
             need_resync = true
             new_marked = ""
             new_marked_caret = 0
@@ -1491,13 +1396,13 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         final_spans.push(pair.0)
       }
       let norm_spans = normalize_spans(final_spans, committed)
-      if need_resync && committed == self.text && batch_removed.is_empty() && spans_eq(norm_spans, self.spans) {
+      if trimmed_max && committed == self.text && batch_removed.is_empty() && spans_eq(norm_spans, self.spans) {
         self.marked = ""
         self.marked_caret = 0
         self.marked_ins_ranges = []
         self.retell = true
         self.bump_app_edit()
-        return
+        return true
       }
       self.put_words(committed)
       self.spans = norm_spans
@@ -1520,158 +1425,100 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.retell = true
         self.bump_app_edit()
       }
-      return
+      return true
     }
+    false
   }
 
-  // 3. Fallback path (no valid explicit edit ops): cap + anchored deterministic diff + ambiguity degradation.
-  let target_committed = if has_comp { sub(s, 0, ca) + sub(s, cb, n) } else { s }
-  let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, target_committed, self.max_length)
-  if truncated {
-    self.retell = true
-    if !has_comp && capped == self.text {
-      self.marked = ""
-      self.marked_caret = 0
-      self.marked_ins_ranges = []
-      if bad_bounds {
-        self.bump_app_edit()
-      }
-      return
-    }
-  }
-  let target_a = if has_comp {
-    if truncated { if ca >= new_end { cap_end + (ca - new_end) } else { imin(ca, cap_end) } } else { ca }
-  } else if truncated {
-    if sa >= new_end { cap_end + (sa - new_end) } else { imin(sa, cap_end) }
-  } else {
-    sa
-  }
-  let target_b = if has_comp {
-    target_a
-  } else if truncated {
-    if sb >= new_end { cap_end + (sb - new_end) } else { imin(sb, cap_end) }
-  } else {
-    sb
-  }
-
-  // Pure composing / selection update with no committed text change.
-  if capped == self.text {
-    if has_comp {
-      if self.span_containing(target_a) is Some(_) {
-        let snapped = self.snap_caret_nearest(target_a)
-        self.anchor = snapped
-        self.caret = snapped
-        self.marked = ""
-        self.marked_caret = 0
-        self.marked_ins_ranges = []
-        self.retell = true
-        self.bump_app_edit()
-      } else {
-        self.anchor = target_a
-        self.caret = target_a
-        self.marked = sub(s, ca, cb)
-        self.marked_caret = sa - ca
-        self.marked_ins_ranges = fallback_marked_ins(prev_disp, self.marked)
-      }
-    } else {
-      let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
-      self.anchor = sn_a
-      self.caret = sn_b
-      self.marked = ""
-      self.marked_caret = 0
-      self.marked_ins_ranges = []
-      if sn_a != target_a || sn_b != target_b {
-        self.retell = true
-        self.bump_app_edit()
-      }
-    }
-    if bad_bounds {
-      self.retell = true
-      self.bump_app_edit()
-    }
+  if !pending_ops.is_empty() && replay_display_ops(pending_ops) {
     return
   }
 
-  let apply_exact = fn(ea_in : Int, eb_in : Int, rep : String) -> Unit {
-    let (ea, eb, rem) = self.apply_span_replace(ea_in, eb_in, rep, [], expand_atomic=true)
-    for r in rem {
-      removed.push(r)
-    }
-    let expanded = ea != ea_in || eb != eb_in
-    if expanded {
-      let new_caret = ea + utf16::len(rep)
-      self.anchor = new_caret
-      self.caret = new_caret
-      self.marked = ""
-      self.marked_caret = 0
-      self.retell = true
-      self.bump_app_edit()
-    } else if has_comp {
-      let snapped = self.snap_caret_nearest(target_a)
-      self.anchor = snapped
-      self.caret = snapped
-      if snapped != target_a {
-        self.marked = ""
-        self.marked_caret = 0
-        self.retell = true
-        self.bump_app_edit()
-      } else {
-        self.marked = sub(s, ca, cb)
-        self.marked_caret = sa - ca
+  // Synthesize a display-buffer op from `(prev_disp, s)` and route through the exact same 4-step transaction.
+  match anchored_diff_for_spans(prev_disp, s, prev_disp_sel_a, prev_disp_sel_b, sa, sb, prev_disp_spans) {
+    AnchoredDiff::NoChange => replay_display_ops([]) |> ignore
+    AnchoredDiff::Exact(da, db, drep) => replay_display_ops([(da, db, drep)]) |> ignore
+    AnchoredDiff::Ambiguous(amb_a, amb_b) => {
+      // Ambiguous edit overlapping an atomic span: degrade overlapping spans to plain text.
+      let delta = n - utf16::len(prev_disp)
+      let kept_disp : Array[AtomicSpan] = []
+      for i in 0..<prev_disp_spans.length() {
+        let cur = prev_disp_spans[i]
+        let orig = self.spans[i]
+        if cur.end <= amb_a {
+          kept_disp.push(cur)
+        } else if cur.start >= amb_b {
+          kept_disp.push(AtomicSpan::{ start: cur.start + delta, end: cur.end + delta, id: cur.id })
+        } else {
+          removed.push(orig)
+        }
       }
-    } else {
-      let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
+      let mut committed = s
+      let mut new_marked = ""
+      let mut new_marked_caret = 0
+      let mut new_marked_ins : Array[(Int, Int)] = []
+      let mut sel_a = sa
+      let mut sel_b = sb
+      let mut need_resync = bad_bounds
+      let mut live_spans = kept_disp
+      if has_comp {
+        let mut comp_hits_span = false
+        for sp in live_spans {
+          if sp.start < cb && sp.end > ca {
+            comp_hits_span = true
+            break
+          }
+        }
+        if comp_hits_span {
+          need_resync = true
+        } else {
+          let comp_len = cb - ca
+          committed = sub(s, 0, ca) + sub(s, cb, n)
+          new_marked = sub(s, ca, cb)
+          new_marked_caret = sa - ca
+          new_marked_ins = [(0, comp_len)]
+          let shifted : Array[AtomicSpan] = []
+          for sp in live_spans {
+            if sp.start >= cb {
+              shifted.push(AtomicSpan::{ start: sp.start - comp_len, end: sp.end - comp_len, id: sp.id })
+            } else {
+              shifted.push(sp)
+            }
+          }
+          live_spans = shifted
+          sel_a = ca
+          sel_b = ca
+        }
+      }
+      if self.max_length > 0 && utf16::len(committed) > self.max_length {
+        let (capped, new_end, cap_end, _) = cap_text_state(self.text, committed, self.max_length)
+        committed = capped
+        sel_a = if sel_a >= new_end { cap_end + (sel_a - new_end) } else { imin(sel_a, cap_end) }
+        sel_b = if sel_b >= new_end { cap_end + (sel_b - new_end) } else { imin(sel_b, cap_end) }
+        new_marked = ""
+        new_marked_caret = 0
+        new_marked_ins = []
+        need_resync = true
+      }
+      self.put_words(committed)
+      self.spans = normalize_spans(live_spans, committed)
+      let (sn_a, sn_b) = self.snap_selection(sel_a, sel_b)
+      if sn_a != sel_a || sn_b != sel_b {
+        need_resync = true
+        new_marked = ""
+        new_marked_caret = 0
+        new_marked_ins = []
+      }
       self.anchor = sn_a
       self.caret = sn_b
-      self.marked = ""
-      self.marked_caret = 0
-      if sn_a != target_a || sn_b != target_b {
+      self.marked = new_marked
+      self.marked_caret = new_marked_caret
+      self.marked_ins_ranges = new_marked_ins
+      if need_resync {
         self.retell = true
         self.bump_app_edit()
       }
     }
-  }
-
-  match anchored_diff_for_spans(self.text, capped, old_sel_a, old_sel_b, target_a, target_b, self.spans) {
-    AnchoredDiff::NoChange => ()
-    AnchoredDiff::Exact(da, db, drep) => apply_exact(da, db, drep)
-    AnchoredDiff::Ambiguous(amb_a, amb_b) => {
-      let delta = utf16::len(capped) - utf16::len(self.text)
-      let rem = self.degrade_spans_in_range(amb_a, amb_b, delta, capped)
-      for r in rem {
-        removed.push(r)
-      }
-      self.put_words(capped)
-      if has_comp {
-        let snapped = self.snap_caret_nearest(target_a)
-        self.anchor = snapped
-        self.caret = snapped
-        if snapped != target_a {
-          self.marked = ""
-          self.marked_caret = 0
-          self.retell = true
-          self.bump_app_edit()
-        } else {
-          self.marked = sub(s, ca, cb)
-          self.marked_caret = sa - ca
-        }
-      } else {
-        let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
-        self.anchor = sn_a
-        self.caret = sn_b
-        self.marked = ""
-        self.marked_caret = 0
-        if sn_a != target_a || sn_b != target_b {
-          self.retell = true
-          self.bump_app_edit()
-        }
-      }
-    }
-  }
-  self.marked_ins_ranges = fallback_marked_ins(prev_disp, self.marked)
-  if bad_bounds {
-    self.retell = true
-    self.bump_app_edit()
   }
 }
 
@@ -3512,13 +3359,27 @@ pub fn Field::replace_with_spans(
 pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : Bool) -> Unit {
   let st = self.st
   let record_undo = record_undo.unwrap_or(true)
-  let (preview_text, preview_spans) = st.preview_with_committed_marked()
-  let next_spans = normalize_spans(spans, preview_text)
-  if spans_eq(preview_spans, next_spans) {
+  let cur_norm = normalize_spans(spans, st.text)
+  if spans_eq(st.spans, cur_norm) {
     return
   }
-  if st.marked != "" {
+  let (mark_at, restored_len) = if st.marked != "" {
     st.drop_composing_keep_committed()
+  } else {
+    (0, 0)
+  }
+  let next_spans = if restored_len > 0 {
+    let shifted : Array[AtomicSpan] = []
+    for s in cur_norm {
+      shifted.push(AtomicSpan::{
+        start: if s.start >= mark_at { s.start + restored_len } else { s.start },
+        end: if s.end >= mark_at { s.end + restored_len } else { s.end },
+        id: s.id,
+      })
+    }
+    normalize_spans(shifted, st.text)
+  } else {
+    cur_norm
   }
   let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
   if !st.pending_edit_ops.is_empty() {
