@@ -528,8 +528,6 @@ static const char *shader_src =
     "Texture2DArray atlas : register(t0);\n"
     "Texture2D img : register(t1);\n"
     "Texture2D bd : register(t2);\n"
-    "// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), 15 fours each\n"
-    "Buffer<float4> segs : register(t3);\n"
     "Texture2D ad_tex : register(t5);\n"
     "// the state of bare adaptive words over time (fveil), a texel a slot: -(slot + 1) in their p.z; the pass easing it\n"
     "// reads the one before (prev_veil) and its words' box, ink and step (VeilU)\n"
@@ -813,8 +811,6 @@ static const char *shader_src =
     "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
     "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
-    "  // the pieces of shapes (kind 12): nothing drawn\n"
-    "  if (kind == 12) pos = float2(0.0, 0.0);\n"
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (o.cp)\n"
     "  float2 at = pos;\n"
@@ -842,10 +838,10 @@ static const char *shader_src =
     "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
     "      col.rgb = I.pd.w < 0.0 ? mb_bare_ink_held(col.rgb, I.pd.yz, mb_bare_half(-I.pd.w), mb_bare_state(I.p.z))\n"
     "                             : mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
-    "    } else if (kind == 10 || kind == 11) {\n"
+    "    } else if (kind == 10 || kind == 11 || kind == 18) {\n"
     "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
     "      [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
-    "      else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + (kind == 11 ? I.p.zw : float2(0.0, 0.0)), float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
+    "      else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + ((kind == 11 || kind == 18) ? I.p.zw : float2(0.0, 0.0)), float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
     "    } else if (kind == 0 && I.pd.w < 0.0 && !tail_05) {\n"
     "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
     "      float4 cap = ad_sample_ink(I.pd.yz, I.rect.xy + I.rect.zw * 0.5, -I.pd.w * 0.5, false);\n"
@@ -883,9 +879,9 @@ static const char *shader_src =
     "    float ep = 1.0 / max(scale, 0.25) + 0.5;\n"
     "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
     "    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
-    "    if (kind != 12 && ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
-    "                       qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-    "                       qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+    "    if ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
+    "        qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+    "        qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep) {\n"
     "      off_clip = true;\n"
     "    } else {\n"
     "      if (rc_pos && !(kind == 4 && I.pd.z > 0.5) &&\n"
@@ -911,7 +907,7 @@ static const char *shader_src =
     "  }\n"
     "  o.pos = off_clip ? float4(2.0, 2.0, 2.0, 1.0) : float4(ndc * pw, 0.0, pw);\n"
     "  o.rot = vrot; o.rect = I.rect; o.prm = prm_out; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = pd_out; o.rc = rc; o.rs = I.rs; o.rr = I.rr;\n"
-    "  if (kind == 1) o.prm.x = I.rot.x;\n"
+    "  if (kind == 1 || kind == 11) o.prm.x = I.rot.x;\n"
     "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
     "  o.oclip = I.oclip; o.orc = orc; o.ors = I.ors;\n"
     "  if (kind == 17) {\n"
@@ -1312,21 +1308,10 @@ static const char *shader_src =
     "  }\n"
     "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(mb_corner_of(p - I.rect.xy - hh, I.rr), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
     "  float4 col = I.color;\n"
-    "  if (kind == 11) {\n"
-    "    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x; prm.x half its stroke's width (0: a fill,\n"
-    "    // c2.z 1 by the even-odd rule)\n"
-    "    int first = int(I.c2.x + 0.5), n = int(I.c2.y + 0.5);\n"
-    "    float a;\n"
-    "    if (I.prm.x > 0.0) {\n"
-    "      float d = 1e9;\n"
-    "      for (int i = first; i < first + n; i++) d = min(d, mb_seg_dist(segs.Load((i / 6) * 15 + mb_seg_slot(i)), I.rect, p));\n"
-    "      a = saturate(0.5 - (d - I.prm.x) * scale);\n"
-    "    } else {\n"
-    "      float4 w = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "      for (int i = first; i < first + n; i++) w += mb_path_rows(segs.Load((i / 6) * 15 + mb_seg_slot(i)), I.rect, p, scale);\n"
-    "      a = mb_path_cover(w, I.c2.z);\n"
-    "    }\n"
-    "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
+    "  if (kind == 18) {\n"
+    "    float2 lp = p - I.rect.xy;\n"
+    "    float a = mb_quad_cover(lp, I.c2.xy * I.rect.zw, I.c2.zw * I.rect.zw, I.rr.xy * I.rect.zw, I.rr.zw * I.rect.zw, int(I.prm.x + 0.5), scale);\n"
+    "    return (float4(col.rgb, 1.0) * (col.a * a)) * cover;\n"
     "  }\n"
     "  if (kind == 10) {\n"
     "    // a line segment (prm.z == 0) or analytic quadratic Bezier stroke (prm.z > 0.5, control point in rr.xy)\n"
@@ -1348,7 +1333,7 @@ static const char *shader_src =
     "    }\n"
     "    return (float4(col.rgb, 1.0) * col.a * saturate(0.5 - d * scale)) * cover;\n"
     "  }\n"
-    "  if (kind == 1 || kind == 3 || kind == 7) {\n"
+    "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
     "    // within its own cell (c2: where in the atlas, in texels), however its rect is stretched or turned: a sample\n"
     "    // past the cell's edge texels would blend in what lies beside it (another glyph, one left from before the atlas\n"
     "    // started over); an unscaled, unrotated glyph snaps to exact texel centres so float32 rounding at 1.25x/1.5x\n"
@@ -1357,13 +1342,16 @@ static const char *shader_src =
     "    // (exact only where its corner is on a pixel too: one half way between two had a row of its texels taken twice\n"
     "    // and the next not at all, where floor's step fell)\n"
     "    float2 r0 = I.rect.xy * scale, r0i = floor(r0 + 0.5);\n"
-    "    bool exact = kind == 1 && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05 && I.prm.x == 0.0;\n"
+    "    bool exact = (kind == 1 || kind == 11) && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05 && I.prm.x == 0.0;\n"
     "    float2 tex = exact ? floor(p * scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
     "    // (its page, and where it is on it)\n"
     "    float layer = max(floor(I.c2.y * inv_atlas), 0.0);\n"
     "    float2 at = float2(I.c2.x, I.c2.y - layer * atlas_side);\n"
     "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5) * inv_atlas;\n"
     "    float4 t = atlas.SampleLevel(samp, float3(uv, layer), 0);\n"
+    "    if (kind == 11) {\n"
+    "      return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
+    "    }\n"
     "    if (kind == 1) {\n"
     "      // (a mask drawn in gray has its three the same as its alpha: as before; a glyph drawn larger or smaller than\n"
     "      // its picture, its stripes no longer on the screen's: smoothly blend into gray so micro-scales do not snap;\n"
@@ -6345,12 +6333,6 @@ static void win_layers_release(void) {
   }
 }
 
-// The pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), for the pixel
-// shader to read (segs, t3): as they are, 15 fours an instance.
-static ID3D11Buffer *segs_buf;
-static ID3D11ShaderResourceView *segs_srv;
-static size_t segs_cap;
-
 static uint32_t dxgi3_trim_count = 0;
 
 // What drawing holds beyond the frames given back (a window minimized or hidden: win_app.c): glass's levels,
@@ -6375,9 +6357,6 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   glass_free();
   blur_layers_release();
   glass_idle_frames = 0;
-  if (segs_srv) segs_srv->Release(), segs_srv = NULL;
-  if (segs_buf) segs_buf->Release(), segs_buf = NULL;
-  segs_cap = 0;
   if (layer_vbuf) layer_vbuf->Release(), layer_vbuf = NULL;
   layer_vbuf_cap = 0;
   RenderWin *back = rw;
@@ -6738,7 +6717,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       continue;
     }
     if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
-    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
         mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
@@ -7274,7 +7253,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           for (int32_t j = i + 1; j <= i + cn; j++) {
             const float *bj = f + (size_t)j * MB_INST;
             int kj = (int)(bj[5] + 0.5f);
-            int jad = kj == 7 || ((kj == 10 || kj == 11) && bj[23] > 0.0f);
+            int jad = kj == 7 || ((kj == 10 || kj == 11 || kj == 18) && bj[23] > 0.0f);
             if (!jad) continue;
             float ex0, ey0, ex1, ey1;
             if (kj == 7 && bj[23] < 0.0f) {
@@ -7294,7 +7273,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         continue;
       }
       int is_glass = tid < 0.0f;
-      int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
+      int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
@@ -7380,7 +7359,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
             if (!mb_layer_srv(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
           if (bj[20] > 0.0f) has_img = 1;
-          if ((int)(bj[5] + 0.5f) == 11) has_shape = 1;
           memcpy(o, bj, MB_INST * sizeof(float));
           o += MB_INST;
           picked++;
@@ -7404,15 +7382,12 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (!mb_layer_srv(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
     if (tid > 0.0f) has_img = 1;
-    if (k == 11) has_shape = 1;
     memcpy(o, bi, MB_INST * sizeof(float));
     o += MB_INST;
     picked++;
   }
-  if (has_shape && count > pieces) {
-    memcpy(o, f + (size_t)pieces * MB_INST, (size_t)(count - pieces) * MB_INST * sizeof(float));
-    o += (size_t)(count - pieces) * MB_INST;
-  }
+  (void)pieces;
+  (void)has_shape;
   under_now_n = (size_t)(o - under_now);
   under_picked = picked;
   under_has_image = has_img;
@@ -7605,7 +7580,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       } else if (kind == 6 && g_margin > cur_glass_margin) {
         cur_glass_margin = g_margin;
       }
-    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11 || kind == 18) && p[23] < 0.0f && p[32] == 0.0f &&
                cur_glass_kind == 6 && n_elig > 0) {
       float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
                      fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
@@ -7914,63 +7889,6 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
 // counters of the last encode_rects (and of segs uploads), read by the tests
 static int encode_inst_submitted;
 static int encode_lens_drawn;
-static int segs_upload_calls;
-
-// segs_buf / segs_srv / segs_cap declared above mb_render_trim
-
-static void segs_upload(const float *f, int32_t count) {
-  if (!dev || !ctx || count <= 0) return;
-  int32_t d = count;
-  while (d > 0 && (int)(f[(size_t)(d - 1) * MB_INST + 5] + 0.5f) == 12) d--;
-  if (d == count) return;
-  size_t n_seg = (size_t)(count - d);
-  if (n_seg > (size_t)UINT_MAX / ((size_t)MB_INST * sizeof(float))) return;
-  size_t need = n_seg * MB_INST * sizeof(float);
-  if (!segs_buf || !segs_srv || segs_cap < need) {
-    if (segs_srv) {
-      segs_srv->Release();
-      segs_srv = NULL;
-    }
-    if (segs_buf) {
-      segs_buf->Release();
-      segs_buf = NULL;
-    }
-    segs_cap = 0;
-    size_t cap = need <= ((size_t)UINT_MAX / 2) ? need * 2 : need;
-    D3D11_BUFFER_DESC bd = {(UINT)cap, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0};
-    if (FAILED(dev->CreateBuffer(&bd, NULL, &segs_buf)) || !segs_buf) {
-      segs_buf = NULL;
-      if (cap != need) {
-        cap = need;
-        bd.ByteWidth = (UINT)cap;
-        if (FAILED(dev->CreateBuffer(&bd, NULL, &segs_buf)) || !segs_buf) {
-          segs_buf = NULL;
-          return;
-        }
-      } else {
-        return;
-      }
-    }
-    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-    sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    sd.Buffer.FirstElement = 0;
-    sd.Buffer.NumElements = (UINT)(cap / 16);
-    if (FAILED(dev->CreateShaderResourceView(segs_buf, &sd, &segs_srv)) || !segs_srv) {
-      segs_srv = NULL;
-      segs_buf->Release();
-      segs_buf = NULL;
-      return;
-    }
-    segs_cap = cap;
-  }
-  if (!segs_buf || !segs_srv) return;
-  D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(ctx->Map(segs_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-  segs_upload_calls++;
-  memcpy(m.pData, f + (size_t)d * MB_INST, need);
-  ctx->Unmap(segs_buf, 0);
-}
 
 // the main pipeline's state, at the start and after the passes
 static void main_state(ID3D11RenderTargetView *target, int pw, int ph) {
@@ -7993,7 +7911,6 @@ static void main_state(ID3D11RenderTargetView *target, int pw, int ph) {
   ID3D11ShaderResourceView *bd_srv = gsrv ? gsrv : stand_srv;
   ctx->VSSetShaderResources(2, 1, &bd_srv);
   ctx->PSSetShaderResources(2, 1, &bd_srv);
-  ctx->PSSetShaderResources(3, 1, &segs_srv);
   ID3D11ShaderResourceView *ad_srv = (rw && rw->ad_tex[rw->ad_cur].srv) ? rw->ad_tex[rw->ad_cur].srv : stand_srv;
   ctx->VSSetShaderResources(5, 1, &ad_srv);
   ctx->PSSetShaderResources(5, 1, &ad_srv);
@@ -8120,7 +8037,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     ctx->OMSetBlendState(blend, NULL, 0xffffffff);
     return;
   }
-  segs_upload(f, count);
+  // (atlas-sampled shapes: no trailing kind 12 segment upload)
   // (logical points to the target's pixels, as the vertex shader maps them: u.vp over pw × ph)
   float sx = vw > 0.0 ? (float)pw / (float)vw : (float)vscale;
   float sy = vh > 0.0 ? (float)ph / (float)vh : (float)vscale;
@@ -8478,7 +8395,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             cut_changed = 1;
             continue;
           }
-          if ((jk == 1 || jk == 3 || jk == 7 || jk == 10 || jk == 11) && jb[23] > 0.0f &&
+          if ((jk == 1 || jk == 3 || jk == 7 || jk == 10 || jk == 11 || jk == 18) && jb[23] > 0.0f &&
               (cut_changed || inst_in_px_rect(jb, sx, sy, (int)cut.left, (int)cut.top, (int)cut.right,
                                               (int)cut.bottom)))
             can_cull_lens = 0;
@@ -8510,7 +8427,6 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         ctx->PSSetShaderResources(0, 1, &atlas_srv);
         ctx->VSSetShaderResources(2, 1, &stand_srv);
         ctx->PSSetShaderResources(2, 1, &stand_srv);
-        ctx->PSSetShaderResources(3, 1, &segs_srv);
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
           int ctid = (int)f[cs * MB_INST + 20];
@@ -10510,15 +10426,6 @@ static void win_device_teardown(void) {
   glass_idle_frames = 0;
   pace_owed = 0;
   pace_must_flush = 0;
-  if (segs_srv) {
-    segs_srv->Release();
-    segs_srv = NULL;
-  }
-  if (segs_buf) {
-    segs_buf->Release();
-    segs_buf = NULL;
-  }
-  segs_cap = 0;
   if (off_target) {
     off_target->Release();
     off_target = NULL;
