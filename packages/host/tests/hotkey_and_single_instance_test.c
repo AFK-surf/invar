@@ -28,6 +28,7 @@
 #include "win_fg_take.h"
 #include "win_key_trace.h"
 #include "win_closing.h"
+#include "win_flight.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -877,6 +878,35 @@ int main(void) {
     CHECK(mb_win_closing_drops(WM_KILLFOCUS));
     CHECK(!mb_win_closing_drops(WM_CLOSE) && !mb_win_closing_drops(WM_DESTROY) && !mb_win_closing_drops(WM_PAINT));
 #endif
+  }
+
+  // A window's frames in flight (win_flight.h): one on a software adapter, two on a GPU; the next frame not built while
+  // as many are, but one that must be presented, of a window being sized, or drawn into a texture; a fence taken as done
+  // only past its limit (a GPU's a second, a software adapter's 20 s, far past its slowest frame measured, 2.6 s), said
+  // once in 5 s at most; a closed window's grave in a free slot, else the oldest's.
+  {
+    CHECK(mb_win_flight_cap(1) == 1 && mb_win_flight_cap(0) == 2);
+    CHECK(!mb_win_flight_holds(0, 1, 0, 0, 0) && mb_win_flight_holds(1, 1, 0, 0, 0));
+    CHECK(!mb_win_flight_holds(1, 2, 0, 0, 0) && mb_win_flight_holds(2, 2, 0, 0, 0) && mb_win_flight_holds(3, 2, 0, 0, 0));
+    CHECK(!mb_win_flight_holds(1, 1, 1, 0, 0));  // must be presented
+    CHECK(!mb_win_flight_holds(1, 1, 0, 1, 0));  // being sized
+    CHECK(!mb_win_flight_holds(1, 1, 0, 0, 1));  // drawn into a texture
+    CHECK(mb_win_flight_limit_ms(0) == 1000.0 && mb_win_flight_limit_ms(1) == 20000.0);
+    CHECK(mb_win_flight_limit_ms(1) > 2600.0 * 5.0);
+    CHECK(!mb_win_flight_over_limit(1000.0, 1999.9, 1000.0) && mb_win_flight_over_limit(1000.0, 2000.0, 1000.0));
+    CHECK(!mb_win_flight_over_limit(1000.0, 1000.0 + 19999.0, mb_win_flight_limit_ms(1)));
+    CHECK(mb_win_flight_over_limit(1000.0, 1000.0 + 20000.0, mb_win_flight_limit_ms(1)));
+    CHECK(!mb_win_flight_over_limit(0.0, 1e9, 1000.0));  // never marked
+    CHECK(mb_win_flight_say_due(0.0, 1000.0));
+    CHECK(!mb_win_flight_say_due(1000.0, 5999.0) && mb_win_flight_say_due(1000.0, 6000.0));
+    {
+      int used[4] = {1, 0, 1, 0};
+      double at[4] = {5.0, 0.0, 3.0, 0.0};
+      CHECK(mb_win_grave_slot(used, at, 4) == 1);
+      int full[4] = {1, 1, 1, 1};
+      double ages[4] = {5.0, 9.0, 3.0, 7.0};
+      CHECK(mb_win_grave_slot(full, ages, 4) == 2);
+    }
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".

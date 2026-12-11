@@ -96,15 +96,16 @@ static HRESULT test_dcomp_commit(void *) {
 }
 #define MB_WIN_DCOMP_COMMIT(dc) test_dcomp_commit((dc))
 
-static int force_query_busy_count = 0;
-static HRESULT test_query_getdata(ID3D11DeviceContext *c, ID3D11Asynchronous *q, void *data, UINT size, UINT flags) {
-  if (force_query_busy_count > 0) {
-    force_query_busy_count--;
-    return S_FALSE;
+// (a fence asked as many times as this says answers "still drawing" whatever the device has done: win_flight.h)
+static int force_fence_busy_count = 0;
+static HRESULT test_fence_map(ID3D11DeviceContext *c, ID3D11Texture2D *t, D3D11_MAPPED_SUBRESOURCE *m) {
+  if (force_fence_busy_count > 0) {
+    force_fence_busy_count--;
+    return DXGI_ERROR_WAS_STILL_DRAWING;
   }
-  return c->GetData(q, data, size, flags);
+  return c->Map(t, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, m);
 }
-#define MB_WIN_QUERY_GETDATA(c, q, d, s, f) test_query_getdata((c), (q), (d), (s), (f))
+#define MB_WIN_FENCE_MAP(c, t, m) test_fence_map((c), (t), (m))
 
 static int32_t test_atlas_gen = 0;
 static uint64_t test_image_gen = 0;
@@ -209,18 +210,23 @@ static int failed = 0;
     }                                                                    \
   } while (0)
 
-// Poll the flushed D3D11_QUERY_EVENT without issuing a flush (DONOTFLUSH) so a missing ctx->Flush() in
-// win_present_busy_mark() still fails by timeout, and leave rw->present_busy_in_flight set so the subsequent
-// production win_present_busy_still_running() call still exercises DONOTFLUSH -> S_OK and clears it.
-static int wait_present_busy_drain(RenderWin *w) {
-  if (!w || !w->present_busy_q || !ctx) return 0;
-  for (int spin = 0; spin < 2000; spin++) {
-    HRESULT hr = ctx->GetData(w->present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
-    if (hr == S_OK) return 1;
-    if (hr != S_FALSE) return 0;
+// A window's frames in flight (win_flight.h) as a case needs them: none (the device idle as far as the window goes),
+// drawn as the device says (each fence mapped, never flushed here: a fence the renderer left unsubmitted fails by
+// time), or one in flight that answers "still drawing" once.
+static void fence_clear(RenderWin *w) { w->fence_head = w->fence_n = 0; }
+static int fence_drain(RenderWin *w) {
+  for (int spin = 0; spin < 5000; spin++) {
+    if (win_fence_poll(w) == 0) return 1;
     Sleep(1);
   }
   return 0;
+}
+static void fence_busy(RenderWin *w) {
+  RenderWin *back = rw;
+  rw = w;
+  if (!w->fence_n) win_fence_mark(w, 1);
+  rw = back;
+  force_fence_busy_count = 1;
 }
 
 static void fill_rect_instances(float *inst, int count) {
@@ -2767,10 +2773,10 @@ int main(void) {
     int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
     uint32_t submits_before_retry = submit_total_calls;
     CHECK(rw->present_pending == 1 && rw->present_drop_streak == 1);
-    force_query_busy_count = 1;
+    force_fence_busy_count = 1;
     CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
-    CHECK(force_query_busy_count == 1);  // unchanged retry bypasses GPU-busy gate and goes straight to Present
-    force_query_busy_count = 0;
+    CHECK(force_fence_busy_count == 1);  // unchanged retry bypasses GPU-busy gate and goes straight to Present
+    force_fence_busy_count = 0;
     CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
@@ -2853,11 +2859,11 @@ int main(void) {
     // Early wake BEFORE streak-1 deadline while GPU is already idle (gpu_busy == 0):
     // neither unchanged retry nor changed-scene retry may escalate streak 1 -> 2 or inflate drops.
     rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
-    rw->present_busy_in_flight = 0;
+    fence_clear(rw);
     CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);
     CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 1);
-    rw->present_busy_in_flight = 0;
+    fence_clear(rw);
     CHECK(mb_render_present_opts(inst, 4, 0.265, 0.35, 0.45, 0) == 0);
     CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 1);
@@ -2903,30 +2909,30 @@ int main(void) {
       rw->present_drop_streak = 1;
       rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
       rw->present_last_drop_ms = win_now_qpc_ms();
-      rw->present_busy_in_flight = 1;
-      force_query_busy_count = 1;
+      fence_busy(rw);
       CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
       CHECK(submit_total_calls == sd_sub1);
       CHECK(rw->present_drop_streak == 1);
       CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
       rw->present_drop_streak = 2;
     }
-    // Backoff expires while GPU event query returns S_FALSE: gates submit(), +1 drop, escalates to streak 3 (64ms).
+    // Backoff expires while the frame before is still drawing (its fence does not map): gates submit(), +1 drop,
+    // escalates to streak 3 (64ms).
     rw->present_backoff_until_ms = 0.0;
-    rw->present_busy_in_flight = 1;
-    force_query_busy_count = 1;
+    fence_busy(rw);
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
     CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_drop_streak == 3 && test_last_wake_ms == 64.0);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 4);
-    // Backoff expires & GPU drains (real GetData == S_OK): new scene submits once and clears streak/backoff/busy.
+    // Backoff expires & GPU drains (the real fence maps): new scene submits once and clears streak/backoff.
     rw->present_backoff_until_ms = 0.0;
     sc_res.persist_count = 0;
-    CHECK(wait_present_busy_drain(rw) == 1);
+    force_fence_busy_count = 0;
+    CHECK(fence_drain(rw) == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 1);
     CHECK(submit_total_calls == sd_sub1 + 1);
     CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
-    CHECK(rw->present_busy_in_flight == 0 && rw->swap_needs_full == 0 && canvas_ok == 1);
+    CHECK(rw->fence_n == 1 && rw->swap_needs_full == 0 && canvas_ok == 1);  // (the new frame in flight)
 
     test_present_time_ms = 0.0;
     // 23c3. Partial dirty-rect accumulation across gated frames: two consecutive distinct small dirty rects
@@ -2971,7 +2977,7 @@ int main(void) {
 
       // Recovery frame 3: backoff expires & GPU drains; UI emits empty dirty (0,0,0,0) as frame 3 == frame 2.
       rw->present_backoff_until_ms = 0;
-      rw->present_busy_in_flight = 0;
+      fence_clear(rw);
       sc_res.persist_count = 0;
       mb_host_render_dirty(0.0, 0.0, 0.0, 0.0);
       CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 1);
@@ -3003,6 +3009,170 @@ int main(void) {
       free(px_full);
     }
 
+    // 23c8. A window's frames in flight (win_flight.h). Each present marks a fence (one pixel of its swap chain buffer
+    //       copied into a 1x1 staging texture) that maps once the device has drawn the frame; a frame whose Present
+    //       is refused is in flight all the same. mb_render_flight_full: one in flight is full on a software adapter,
+    //       two on a GPU. A fence that never maps is let go of at its limit (counted), and the window's frames go on,
+    //       its next change drawn (liveness). A closed window's resources are kept with a fence and let go of once it
+    //       maps, or at its limit, never waited for.
+    {
+      const int w28 = fb_w, h28 = fb_h;
+      int flip_was = flip_chain, soft_was = render_software;
+      flip_chain = 1;
+      float sc_q[2 * MB_INST];
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.35, 0.35, 0.40, 1.0, 0.0);  // rect A
+      fill_p0_rect(sc_q + 1 * MB_INST, 60.0, 60.0, 20.0, 20.0, 0.0, 0.15, 0.80, 0.25, 1.0, 0.0);  // rect B (static)
+      sc_res.persist_count = 0;
+      win_present_retry_reset(rw);
+      dirty_told = dirty_whole = dirty_n = 0;
+      force_fence_busy_count = 0;
+      CHECK(fence_drain(rw) == 1);
+      int cp = 0, cr = 0, cl = 0, cn = 0;
+      mb_render_flight_counts(&cp, &cr, &cl, &cn);  // (counts since the cases before, put back to none)
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(rw->fence_n == 1 && rw->fence_stg[rw->fence_head] != NULL);
+      render_software = 1;
+      force_fence_busy_count = 1;
+      CHECK(mb_render_flight_full(0) == 1);  // one in flight: full on a software adapter
+      render_software = 0;
+      force_fence_busy_count = 1;
+      CHECK(mb_render_flight_full(0) == 0);  // a GPU's room for a second
+      force_fence_busy_count = 0;
+      CHECK(fence_drain(rw) == 1);  // the real fence maps once drawn
+      render_software = 1;
+      CHECK(mb_render_flight_full(0) == 0);
+      // A GPU's two in flight: full.
+      render_software = 0;
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.36, 0.35, 0.40, 1.0, 0.0);
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.37, 0.35, 0.40, 1.0, 0.0);
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(rw->fence_n == 2);
+      force_fence_busy_count = 1;
+      CHECK(mb_render_flight_full(0) == 1);
+      force_fence_busy_count = 0;
+      CHECK(fence_drain(rw) == 1);
+      // A refused Present: its frame drawn all the same, in flight, and drawn by the device without a Present.
+      sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+      sc_res.persist_count = 10;
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.38, 0.35, 0.40, 1.0, 0.0);
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 0);
+      CHECK(rw->fence_n == 1);
+      CHECK(fence_drain(rw) == 1);
+      sc_res.persist_count = 0;
+      win_present_retry_reset(rw);
+      mb_render_flight_counts(&cp, &cr, &cl, &cn);
+      CHECK(cp == 3 && cr >= 1 && cl == 0 && cn == 0);
+      // Liveness: a fence that never maps is let go of at its limit, and the next change is drawn.
+      win_fence_limit_ms = 50.0;
+      test_present_time_ms = 30000.0;
+      canvas_ok = 0;
+      rw->shown_ok = 0;
+      rw->swap_needs_full = 1;
+      dirty_told = dirty_whole = dirty_n = 0;
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.35, 0.35, 0.40, 1.0, 0.0);
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(rw->fence_n == 1 && rw->fence_at[rw->fence_head] == 30000.0);
+      render_software = 1;
+      force_fence_busy_count = 1000;
+      test_present_time_ms = 30049.0;
+      CHECK(mb_render_flight_full(0) == 1);
+      test_present_time_ms = 30050.0;
+      CHECK(mb_render_flight_full(0) == 0);  // let go of at its limit
+      CHECK(rw->fence_n == 0);
+      mb_render_flight_counts(&cp, &cr, &cl, &cn);
+      CHECK(cl == 1);
+      uint32_t sub_live = submit_total_calls;
+      fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.95, 0.08, 0.08, 1.0, 0.0);  // rect A to red
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(submit_total_calls == sub_live + 1);
+      force_fence_busy_count = 0;
+      uint8_t *px_live = read_offscreen_bgra(w28, h28);
+      CHECK(px_live != NULL);
+      if (px_live) {
+        const uint8_t *pA = px_live + (20 * w28 + 20) * 4;
+        CHECK(pA[2] > 220 && pA[1] < 40 && pA[0] < 40);
+      }
+      free(px_live);
+      // What a fence costs the window's thread on WARP, said (not judged): the 1x1 copy as a frame marks it, and one
+      // ask (Map, DO_NOT_WAIT) of a fence the device has drawn.
+      {
+        test_present_time_ms = 0.0;
+        CHECK(fence_drain(rw) == 1);
+        LARGE_INTEGER qf, q0, q1;
+        QueryPerformanceFrequency(&qf);
+        double copy_ms = 0.0, ask_ms = 0.0;
+        const int reps = 200;
+        for (int i = 0; i < reps; i++) {
+          QueryPerformanceCounter(&q0);
+          win_fence_mark(rw, 1);
+          QueryPerformanceCounter(&q1);
+          copy_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+          for (int k = 0; k < 5000 && rw->fence_n > 0; k++) {
+            QueryPerformanceCounter(&q0);
+            int left = win_fence_poll(rw);
+            QueryPerformanceCounter(&q1);
+            if (left == 0) ask_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+            else Sleep(0);
+          }
+        }
+        printf("win_vbuf: fence cost on WARP: mark (1x1 copy + Flush) %.4f ms, ask that maps (Map + Unmap) %.4f ms, mean of %d\n",
+               copy_ms / reps, ask_ms / reps, reps);
+      }
+      // A closed window's resources: kept while the fence says the device is drawing, let go of once it maps.
+      if (off_target) {
+        ULONG rc0 = off_target->AddRef();
+        off_target->Release();
+        Grave *g = grave_take();
+        off_target->AddRef();
+        grave_put(g, off_target);
+        g->stg = fence_stg_make(off_target);
+        CHECK(g->stg != NULL);
+        if (g->stg) fence_copy(g->stg, off_target);
+        g->stg_dev = dev;
+        g->put_at = win_now_qpc_ms();
+        ctx->Flush();
+        CHECK(mb_render_graves_kept() == 1);
+        force_fence_busy_count = 1;
+        mb_render_reap();
+        CHECK(mb_render_graves_kept() == 1);
+        for (int i = 0; i < 5000 && mb_render_graves_kept(); i++) {
+          mb_render_reap();
+          if (mb_render_graves_kept()) Sleep(1);
+        }
+        CHECK(mb_render_graves_kept() == 0);
+        ULONG rc1 = off_target->AddRef();
+        off_target->Release();
+        CHECK(rc1 == rc0);  // let go of
+        // At its limit (a fence that never maps): let go of all the same.
+        g = grave_take();
+        off_target->AddRef();
+        grave_put(g, off_target);
+        g->stg = fence_stg_make(off_target);
+        if (g->stg) fence_copy(g->stg, off_target);
+        g->stg_dev = dev;
+        g->put_at = 40000.0;
+        test_present_time_ms = 40049.0;
+        force_fence_busy_count = 1;
+        mb_render_reap();
+        CHECK(mb_render_graves_kept() == 1);
+        test_present_time_ms = 40050.0;
+        force_fence_busy_count = 1;
+        mb_render_reap();
+        CHECK(mb_render_graves_kept() == 0);
+        force_fence_busy_count = 0;
+      }
+      test_present_time_ms = 0.0;
+      win_fence_limit_ms = -1.0;
+      CHECK(fence_drain(rw) == 1);
+      render_software = soft_was;
+      flip_chain = flip_was;
+    }
+
     // 23c4. Bare adaptive text (kind == 7, a[23] < 0, a[6] = who > 0) rewritten by veil_assign() to -(slot + 1):
     //       unchanged retry after WAS_STILL_DRAWING must match via win_inst_same_with_veil() with 0 submits.
     {
@@ -3029,17 +3199,17 @@ int main(void) {
       uint32_t v_sub0 = submit_total_calls;
       int v_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
       sc_res.persist_count = 0;
-      force_query_busy_count = 1;
+      force_fence_busy_count = 1;
       CHECK(mb_render_present_opts(sc_v, 2, 0.12, 0.16, 0.22, 0) == 1);
-      CHECK(force_query_busy_count == 1);  // unchanged veil retry also bypasses GPU-busy gate
-      force_query_busy_count = 0;
+      CHECK(force_fence_busy_count == 1);  // unchanged veil retry also bypasses GPU-busy gate
+      force_fence_busy_count = 0;
       CHECK(submit_total_calls == v_sub0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == v_pres0 + 1);
       CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0);
     }
 
     // 23c5. Resize clears present_drop_streak & present_backoff_until_ms on both bucketed and ResizeBuffers paths;
-    //       per-window present_busy_in_flight on window 1 is NOT cleared by window 0's successful Present.
+    //       window 1's drop streak is NOT cleared by window 0's successful Present.
     {
       // Bucketed live-resize path:
       IDCompositionVisual *saved_dcanvas = dcanvas;
@@ -3051,10 +3221,8 @@ int main(void) {
       rw->present_pending = 1;
       rw->present_drop_streak = 3;
       rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
-      rw->present_busy_in_flight = 1;
       mb_render_set_size(120, 120, 120.0, 120.0, 1.0);
-      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
-            rw->present_busy_in_flight == 0);
+      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0);
       dcanvas = saved_dcanvas;
       rw->resizing = saved_resizing;
 
@@ -3064,28 +3232,25 @@ int main(void) {
       rw->present_pending = 1;
       rw->present_drop_streak = 4;
       rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
-      rw->present_busy_in_flight = 1;
       mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
-      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
-            rw->present_busy_in_flight == 0);
+      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0);
       if (!rtv && off_target) CHECK(SUCCEEDED(dev->CreateRenderTargetView(off_target, NULL, &rtv)) && rtv != NULL);
       chain_w = fb_w;
       chain_h = fb_h;
       rw->commit_owed = 0;
       commit_after_present = false;
 
-      // Per-window busy-query isolation: window 0 Present success must not clear window 1's busy flag/streak.
+      // Per-window isolation: window 0 Present success must not clear window 1's streak.
       render_wins[1].present_drop_streak = 2;
-      render_wins[1].present_busy_in_flight = 1;
       dirty_told = dirty_whole = dirty_n = 0;
       sc_res.persist_count = 0;
       CHECK(mb_render_present_opts(inst, 4, 0.28, 0.35, 0.45, 0) == 1);
-      CHECK(render_wins[0].present_busy_in_flight == 0 && render_wins[0].present_drop_streak == 0);
-      CHECK(render_wins[1].present_busy_in_flight == 1 && render_wins[1].present_drop_streak == 2);
+      CHECK(render_wins[0].present_drop_streak == 0);
+      CHECK(render_wins[1].present_drop_streak == 2);
       win_present_retry_reset(&render_wins[1]);
     }
 
-    // 23c6. mb_render_adaptive_step() saturation gate (GetData == S_FALSE + backoff) and clean recovery.
+    // 23c6. mb_render_adaptive_step() saturation gate (the fence not mapping + backoff) and clean recovery.
     {
       rw->ad_settling = 1;
       memset(&rw->ad_slots[0], 0, sizeof rw->ad_slots[0]);
@@ -3099,8 +3264,8 @@ int main(void) {
       cached_refresh_at_ms = GetTickCount64();
       rw->present_drop_streak = 1;
       rw->present_backoff_until_ms = 0.0;
-      win_present_busy_mark(rw);
-      force_query_busy_count = 1;
+      fence_clear(rw);
+      fence_busy(rw);
       int ad_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
       CHECK(mb_render_adaptive_step(0) == 0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
@@ -3113,7 +3278,8 @@ int main(void) {
       CHECK(rw->present_drop_streak == 2 && dirty_n == 1);
       // Once backoff & busy drain with pending dirty rects, adaptive step returns -1 without wiping dirty_n.
       rw->present_backoff_until_ms = 0;
-      rw->present_busy_in_flight = 0;
+      force_fence_busy_count = 0;
+      CHECK(fence_drain(rw) == 1);
       CHECK(mb_render_adaptive_step(0) == -1);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
       CHECK(dirty_n == 1);
@@ -3884,7 +4050,7 @@ int main(void) {
     if (failed == f0) printf("win_vbuf: bands_border_and_tail_parity ok\n");
   }
 
-  // 23c7. Pace idle-wake skip-when-late guard + held-window must_flush + present_busy_q 2-beat cap (24/25/60/144Hz & WARP).
+  // 23c7. Pace idle-wake skip-when-late guard + held-window must_flush (24/25/60/144Hz & WARP).
   {
     int f0 = failed;
     const ULONGLONG beat60 = 166667ULL;  // ~16.67ms at 10 MHz QPC
@@ -3904,49 +4070,7 @@ int main(void) {
     CHECK(win_pace_should_skip_late(beat60, beat60, 0, 0) == 0);
     CHECK(win_pace_should_skip_late(beat60, 0ULL, 1, 0) == 0);
 
-    // Hardware present_busy_q 2-beat cap preserves 24/25Hz displays (<=50ms beat) and falls back to 16ms for >50ms/NaN.
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1033.3, 16.67) == 0);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1033.4, 16.67) == 1);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1013.8, 6.94) == 0);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1013.9, 6.94) == 1);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1079.9, 40.0) == 0);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1080.0, 40.0) == 1);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1083.3, 41.67) == 0);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1083.4, 41.67) == 1);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1031.9, 100.0) == 0);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1032.0, 100.0) == 1);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1007.9, 1.0) == 0);
-    CHECK(win_present_busy_timed_out(0, 1000.0, 1008.0, 1.0) == 1);
-    // WARP software fallback never bypasses the query cap.
-    CHECK(win_present_busy_timed_out(1, 1000.0, 5000.0, 16.67) == 0);
-    CHECK(win_present_busy_timed_out(0, 0.0, 5000.0, 16.67) == 0);
-
-    // Real win_present_busy_still_running() under stuck S_FALSE clears in_flight once elapsed >= 2 beats.
-    if (dev && ctx) {
-      int prev_warp = using_warp_fallback;
-      double prev_ref = cached_refresh_ms;
-      ULONGLONG prev_ref_at = cached_refresh_at_ms;
-      using_warp_fallback = 0;
-      cached_refresh_ms = 16.67;
-      cached_refresh_at_ms = GetTickCount64();
-      test_present_time_ms = 20000.0;
-      win_present_busy_mark(rw);
-      CHECK(rw->present_busy_in_flight == 1 && rw->present_busy_marked_ms == 20000.0);
-      test_present_time_ms = 20020.0;
-      force_query_busy_count = 1;
-      CHECK(win_present_busy_still_running(rw) == 1);
-      CHECK(rw->present_busy_in_flight == 1);
-      test_present_time_ms = 20034.0;
-      force_query_busy_count = 1;
-      CHECK(win_present_busy_still_running(rw) == 0);
-      CHECK(rw->present_busy_in_flight == 0 && rw->present_busy_marked_ms == 0.0);
-      force_query_busy_count = 0;
-      test_present_time_ms = 0.0;
-      using_warp_fallback = prev_warp;
-      cached_refresh_ms = prev_ref;
-      cached_refresh_at_ms = prev_ref_at;
-    }
-    if (failed == f0) printf("win_vbuf: pace_idle_flush_and_busyq_cap ok\n");
+    if (failed == f0) printf("win_vbuf: pace_idle_flush ok\n");
   }
 
   // Headless DXGI shared-texture embed test: render a premultiplied magenta rect

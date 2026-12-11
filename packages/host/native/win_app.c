@@ -51,6 +51,7 @@
 #endif
 #include "term.h"
 #include "tray_hide.h"
+#include "win_flight.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
@@ -564,6 +565,9 @@ static void frame_counted(void) {
   if (script) run_script_step(frames_drawn);
 }
 
+static int frame_waits_for_flight(void);
+// frames the app built, and frames held to what is in flight (not built), since the last MBUI_FLIGHT_TRACE line
+static int flight_built, flight_held;
 static void draw_frame(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
@@ -611,12 +615,24 @@ static void draw_frame(void) {
     frame_late = 0.0;
     ws->last_begin = -1.0;
     presenting = 0;
+    flight_built++;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     presenting = 1;
     // Defer any motion/redraw asked by the offscreen frame until visible again so frames_round() does not spin DwmFlush.
     mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
     ws->deferred_frame = 1;
     frame_counted();
+    return;
+  }
+  // (as many of its frames in flight as it may have, win_flight.h: this one not built, the app's frame not run for a
+  // frame that would not be drawn; asked again a beat on, what changed meanwhile drawn then)
+  if (frame_waits_for_flight()) {
+    flight_held++;
+    double at = mb_now_ms() + display_period();
+    if (ws->paced_at < 0.0 || at < ws->paced_at) {
+      ws->paced_at = at;
+      ws->paced_margin = 0.0;
+    }
     return;
   }
   if (!ws->is_embedded_texture) {
@@ -640,6 +656,7 @@ static void draw_frame(void) {
   building_for = begins;
   int orig_wid = win_active;
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
+  flight_built++;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
@@ -670,6 +687,38 @@ static void draw_frame(void) {
 // its first frame is (win_open: held).
 static int window_held, window_shown, window_to_show;
 static int win0_reveal;
+
+// Whether the window being drawn waits, before its frame is built, for the frames it has in flight on the device
+// (mb_render_flight_full): not a window of a texture (none in flight of its own), nor one the person is sizing (each of
+// its sizes drawn as it goes), nor a frame that must be presented (a held window's, mb_win_must_present).
+static int frame_waits_for_flight(void) {
+  int texture = ws->is_embedded_texture != 0, sizing_it = sizing && win_active == sizing_win;
+  int must = mb_win_must_present(ws->held, win_active == 0, win0_reveal, window_to_show, window_shown);
+  if (texture || sizing_it || must) return 0;
+  return mb_win_flight_holds(mb_render_flight_full(win_active), 1, must, sizing_it, texture);
+}
+
+// MBUI_FLIGHT_TRACE=1: once a second, what the frames did (built, held to what is in flight, presented, Presents
+// refused, fences let go of at their limit, in flight now), for a run on a real machine.
+static void flight_trace_say(void) {
+  static int on = -1;
+  static double at;
+  if (on < 0) {
+    const char *e = getenv("MBUI_FLIGHT_TRACE");
+    on = e && *e && *e != '0';
+    at = mb_now_ms();
+  }
+  if (!on) return;
+  double now = mb_now_ms();
+  if (now - at < 1000.0) return;
+  at = now;
+  int presented = 0, refused = 0, released = 0, in_flight = 0;
+  mb_render_flight_counts(&presented, &refused, &released, &in_flight);
+  fprintf(stderr, "win: flight built=%d held=%d presented=%d refused=%d released=%d in_flight=%d\n", flight_built,
+          flight_held, presented, refused, released, in_flight);
+  fflush(stderr);
+  flight_built = flight_held = 0;
+}
 // window center, hide, and close-interception hooks
 static int window_center_pending = 0;
 typedef int32_t (*mb_window_close_fn)(void);
@@ -2650,6 +2699,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
         win_slots[k].want_frame = 1;
       }
     }
+    // (what closed windows drew with let go of once the device is done with it: win_render.cpp mb_render_reap)
+    mb_render_reap();
+    flight_trace_say();
     // (each window's that wants one, then the display waited for: win_render.cpp mb_render_pace)
     if (frames_round()) continue;
     // drain pending posted callbacks before sleeping
@@ -2660,6 +2712,12 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // (the frames stopped: the next is no later than its time for what the one before took)
     reset_all_last_begin();
     double next_wake = wake_at;
+    // (a closed window's resources kept till the device is done with them: back a beat on to let them go, no frame
+    // asked for it)
+    if (mb_render_graves_kept()) {
+      double g = mb_now_ms() + display_period();
+      if (next_wake < 0.0 || g < next_wake) next_wake = g;
+    }
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
@@ -2825,7 +2883,14 @@ static void embed_sync_timer(int force_rearm) {
   if (any_want && !mb_win_embed_host_pump_active(&embed_sched)) {
     frame_ms = mb_win_embed_frame_cadence_ms(display_period());
   }
-  int action = mb_win_embed_plan_timer_paced(&embed_sched, any_want, now, wake_at, paced, slot_live,
+  // (a closed window's resources kept till the device is done with them: the tick comes back a beat on to let them go,
+  // no frame asked for it)
+  double wake = wake_at;
+  if (mb_render_graves_kept()) {
+    double g = now + display_period();
+    if (wake < 0.0 || g < wake) wake = g;
+  }
+  int action = mb_win_embed_plan_timer_paced(&embed_sched, any_want, now, wake, paced, slot_live,
                                              MB_WINS, force_rearm, frame_ms, &delay_ms);
   if (action > 0) SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, delay_ms, NULL);
   else if (action < 0) KillTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID);
@@ -2837,6 +2902,8 @@ static void embed_tick_internal(int from_host) {
   if (!embed_mode || !render_ready) return;
   if (!mb_win_embed_tick_enter(&embed_sched)) return;
   embed_drain_deferred_releases();
+  // (what closed windows drew with let go of once the device is done with it: win_render.cpp mb_render_reap)
+  mb_render_reap();
   if (mb_post_pending()) {
     told_between(MB_OUTSIDE_POSTED, 0);
   }
@@ -2847,7 +2914,7 @@ static void embed_tick_internal(int from_host) {
       if (win_slot_live(&win_slots[k])) win_slots[k].want_frame = 1;
     }
   }
-  int any_pending_deadline = (wake_at >= 0.0);
+  int any_pending_deadline = (wake_at >= 0.0) || mb_render_graves_kept();
   for (int k = 1; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].embed_resize_reconcile_at >= 0.0) {
