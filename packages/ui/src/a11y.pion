@@ -1,6 +1,7 @@
 import "halt"
 import "codec"
 import "collections"
+import "dmath"
 import "utf16"
 import "view"
 
@@ -1341,36 +1342,9 @@ fn a11y_int(s : String) -> Int {
 /// A place, a size or a range's number as an update writes it (Double's own: sign, digits, a point, digits, an
 /// exponent; 0 where it is none).
 fn a11y_real(s : String) -> Double {
-  let chars = utf16::scalars(s)
-  let mut i = 0
-  let neg = chars.length() > 0 && chars[0] == '-'
-  if neg {
-    i = 1
-  }
-  let mut v = 0.0
-  while i < chars.length() && chars[i] >= '0' && chars[i] <= '9' {
-    v = v * 10.0 + (chars[i].to_int() - '0'.to_int()).to_double()
-    i = i + 1
-  }
-  if i < chars.length() && chars[i] == '.' {
-    i = i + 1
-    let mut scale = 0.1
-    while i < chars.length() && chars[i] >= '0' && chars[i] <= '9' {
-      v = v + (chars[i].to_int() - '0'.to_int()).to_double() * scale
-      scale = scale / 10.0
-      i = i + 1
-    }
-  }
-  if i < chars.length() && (chars[i] == 'e' || chars[i] == 'E') {
-    let e = a11y_int(utf16::replace_first(utf16::from_chars(({ let src_1 = chars; collections::array_slice_clamp(src_1, i + 1, src_1.length()) })), old="+", new=""))
-    for _ in 0..<(if e < 0 { -e } else { e }) {
-      v = if e < 0 { v / 10.0 } else { v * 10.0 }
-    }
-  }
-  if neg {
-    -v
-  } else {
-    v
+  match dmath::parse_double_result(s) {
+    Ok(d) => if dmath::is_nan(d) || dmath::is_inf(d) { 0.0 } else { d }
+    Err(_) => 0.0
   }
 }
 
