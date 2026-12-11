@@ -352,6 +352,10 @@ struct RenderWin {
   int fence_head, fence_n;
   double fence_at[2];
   double fence_said_ms;
+  // whether the frame just drawn was drawn into the canvas (then copied whole into the swap chain's buffer), not
+  // straight into the buffer (a window being sized without a canvas, one over-allocated, a canvas not made): where its
+  // fence reads its pixel from
+  int fence_from_canvas;
   float *next_inst;
   size_t next_cap;
   int stream_glass_n;
@@ -412,6 +416,7 @@ static void win_fence_free_all(void);
 // (a window's own swap chain and its buffer's view, read where `chain` and `rtv` below name the active window's)
 static inline IDXGISwapChain1 *render_win_chain(const RenderWin *w) { return w->chain; }
 static inline ID3D11RenderTargetView *render_win_rtv(const RenderWin *w) { return w->rtv; }
+static inline ID3D11Texture2D *render_win_canvas(const RenderWin *w) { return w->canvas; }
 #define target_hwnd (rw->target_hwnd)
 #define chain (rw->chain)
 #define rtv (rw->rtv)
@@ -3892,6 +3897,7 @@ int mb_render_open(int wid, void *hwnd) {
 // a fence's limit (ms; mb_win_flight_limit_ms unless a test gives one)
 static double win_fence_limit_ms = -1.0;
 static double win_now_qpc_ms(void);
+static int win_fence_poll(RenderWin *w);
 
 // what the fences saw since last asked (mb_render_flight_counts): frames presented, Presents refused, fences let go of
 // at their limit
@@ -4023,21 +4029,14 @@ void mb_render_forget(int wid) {
   rw = &render_wins[wid];
   win_ext_slots_free_all(rw);
   Grave *g = grave_take();
-  // (its fence: one pixel of its swap chain's buffer, written last by its last frame, as its frames' own are)
-  if (rtv && chain && dev && ctx) {
-    ID3D11Resource *res = NULL;
-    rtv->GetResource(&res);
-    ID3D11Texture2D *tex = NULL;
-    if (res && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&tex)) && tex) {
-      g->stg = fence_stg_make(tex);
-      tex->Release();
-    }
-    if (g->stg) {
-      fence_copy(g->stg, res);
-      g->stg_dev = dev;
-      g->put_at = win_now_qpc_ms();
-    }
-    if (res) res->Release();
+  // (its fence: the newest of its frames in flight, handed over with when it was marked; none in flight, none to wait
+  // for: its frames' fences say all it drew is drawn)
+  if (win_fence_poll(rw) > 0) {
+    int i = (rw->fence_head + rw->fence_n - 1) % 2;
+    g->stg = rw->fence_stg[i];
+    g->stg_dev = rw->fence_dev;
+    g->put_at = rw->fence_at[i];
+    rw->fence_stg[i] = NULL;
   }
   grave_put(g, canvas_rtv);
   grave_put(g, canvas);
@@ -4078,12 +4077,12 @@ void mb_render_forget(int wid) {
   free(last_inst);
   free(rw->next_inst);
   win_fence_free_win(rw);
-  // (the device's state left naming none of its views; the fence's copy submitted)
+  // (the device's state left naming none of its views)
   if (ctx) {
     ctx->OMSetRenderTargets(0, NULL, NULL);
     ctx->Flush();
   }
-  // (no fence to tell it by, nothing drawn of it: let go of now, as before)
+  // (nothing of it in flight: let go of now, as before)
   if (!g->stg) grave_release(g);
   render_win_fresh(rw);
   rw = back == &render_wins[wid] ? &render_wins[0] : back;
@@ -8254,13 +8253,16 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 static uint32_t submit_total_calls = 0;
 static int last_submit_parts = -1;
 
-// The frame of `w` just drawn marked in flight: one pixel of its swap chain's buffer (the canvas whole copied into it
-// last: submit) copied into the next fence. `flush`: the copy submitted now, where no Present follows to submit it (a
-// Present refused); a Present submits it otherwise. With both fences in flight (a frame that must be presented, let
-// past the cap) the oldest is taken as done.
+// The frame of `w` just drawn marked in flight: one pixel of what it was drawn into last copied into the next fence.
+// That is its canvas where it was drawn there (all of a frame's drawing lands in the canvas, copied whole into the swap
+// chain's buffer after: the fence never reads a swap chain buffer, nor follows which of them a Present turns to), else
+// the swap chain's buffer it was drawn into straight (fence_from_canvas: a window being sized without a canvas, one
+// over-allocated, a canvas not made), read before that buffer is presented. `flush`: the copy submitted now, where no
+// Present follows to submit it; a Present submits it otherwise. With both fences in flight (a frame that must be
+// presented, let past the cap) the oldest is taken as done.
 static void win_fence_mark(RenderWin *w, int flush) {
   ID3D11RenderTargetView *v = w ? render_win_rtv(w) : NULL;
-  if (!v || !render_win_chain(w) || !dev || !ctx) return;
+  if (!w || !render_win_chain(w) || !dev || !ctx) return;
   if (w->fence_dev != dev) {
     win_fence_free_win(w);
     w->fence_dev = dev;
@@ -8270,16 +8272,32 @@ static void win_fence_mark(RenderWin *w, int flush) {
     w->fence_n--;
   }
   ID3D11Resource *res = NULL;
-  v->GetResource(&res);
+  ID3D11Texture2D *cv = w->fence_from_canvas ? render_win_canvas(w) : NULL;
+  if (cv) {
+    cv->AddRef();
+    res = cv;
+  } else if (v) {
+    v->GetResource(&res);
+  }
   if (!res) return;
+  ID3D11Texture2D *tex = NULL;
+  if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&tex)) || !tex) {
+    res->Release();
+    return;
+  }
   int i = (w->fence_head + w->fence_n) % 2;
-  if (!w->fence_stg[i]) {
-    ID3D11Texture2D *tex = NULL;
-    if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&tex)) && tex) {
-      w->fence_stg[i] = fence_stg_make(tex);
-      tex->Release();
+  // (made like what it reads: a fence of another format, the buffer's after the canvas's, made again)
+  if (w->fence_stg[i]) {
+    D3D11_TEXTURE2D_DESC have, want;
+    w->fence_stg[i]->GetDesc(&have);
+    tex->GetDesc(&want);
+    if (have.Format != want.Format) {
+      w->fence_stg[i]->Release();
+      w->fence_stg[i] = NULL;
     }
   }
+  if (!w->fence_stg[i]) w->fence_stg[i] = fence_stg_make(tex);
+  tex->Release();
   if (w->fence_stg[i]) {
     fence_copy(w->fence_stg[i], res);
     w->fence_at[i] = win_now_qpc_ms();
@@ -8495,6 +8513,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
     // During live resize of a swap-chain window (or while over-allocated), render directly into the swap chain
     // backbuffer: avoids allocating a transient full-screen canvas texture and a redundant full-screen CopyResource.
     if (chain && ((rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw))) {
+      rw->fence_from_canvas = 0;
       dirty_told = dirty_whole = dirty_n = 0;
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
@@ -8510,6 +8529,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
         gpu_q_end(qslot);
         return 0;
       }
+      rw->fence_from_canvas = 0;
       dirty_told = dirty_whole = dirty_n = 0;
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
@@ -8519,6 +8539,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
       return 1;
     }
     target = canvas_rtv;
+    rw->fence_from_canvas = 1;
     kept = &canvas_ok;
   }
   // (the frame's donors once: the damage closed over them below and every part's pass use the same)
@@ -9221,10 +9242,12 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     mb_host_wake_after(wake_ms);
     return 0;
   }
+  // (a Present failed otherwise: the frame's fence submitted all the same)
+  if (FAILED(hr)) ctx->Flush();
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  flight_presented++;
+  if (SUCCEEDED(hr)) flight_presented++;
   if (measure_pres && pres_freq.QuadPart > 0) {
     LARGE_INTEGER pres_t1;
     QueryPerformanceCounter(&pres_t1);
@@ -9408,6 +9431,7 @@ static int render_adaptive_step(int wid) {
     return 0;
   }
   ID3D11RenderTargetView *target = (!direct_rtv && canvas_rtv) ? canvas_rtv : rtv;
+  rw->fence_from_canvas = (!direct_rtv && canvas_rtv) ? 1 : 0;
   D3D11_RECT parts[MB_PARTS];
   int np = (!direct_rtv && canvas_rtv) ? take_parts(fb_w, fb_h, canvas_ok, parts) : -1;
   if (direct_rtv || !canvas_rtv) dirty_told = dirty_whole = dirty_n = 0;
@@ -9499,10 +9523,12 @@ static int render_adaptive_step(int wid) {
     rw = back;
     return 0;
   }
+  // (a Present failed otherwise: the step's fence submitted all the same)
+  if (FAILED(hr)) ctx->Flush();
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  flight_presented++;
+  if (SUCCEEDED(hr)) flight_presented++;
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;

@@ -689,10 +689,14 @@ static int window_held, window_shown, window_to_show;
 static int win0_reveal;
 
 // Whether the window being drawn waits, before its frame is built, for the frames it has in flight on the device
-// (mb_render_flight_full): not a window of a texture (none in flight of its own), nor one the person is sizing (each of
-// its sizes drawn as it goes), nor a frame that must be presented (a held window's, mb_win_must_present).
+// (mb_render_flight_full): not a window of a texture (none in flight of its own), nor one being sized (by the person,
+// or an embedded child's synchronous resize: each of its sizes drawn as it goes), nor a frame that must be presented
+// (a held window's, mb_win_must_present).
 static int frame_waits_for_flight(void) {
-  int texture = ws->is_embedded_texture != 0, sizing_it = sizing && win_active == sizing_win;
+  // (sized: by the person in the move or size loop, or an embedded child in its synchronous resize burst, each size
+  // drawn as it comes: WM_SIZE's draw_frame, embed_resize_reconcile_at)
+  int texture = ws->is_embedded_texture != 0;
+  int sizing_it = (sizing && win_active == sizing_win) || ws->embed_resize_reconcile_at >= 0.0;
   int must = mb_win_must_present(ws->held, win_active == 0, win0_reveal, window_to_show, window_shown);
   if (texture || sizing_it || must) return 0;
   return mb_win_flight_holds(mb_render_flight_full(win_active), 1, must, sizing_it, texture);
@@ -3478,6 +3482,9 @@ static void win_closed(int wid) {
       outside_cb(MB_OUTSIDE_WINDOW, wid, 0);
     }
     tell_state();
+    // (its resources kept till the device is done with them: the tick's timer set to let them go, the host's ticks
+    // maybe over)
+    if (mb_render_graves_kept()) embed_sync_timer(0);
     return;
   }
   // (a bare run whose first was hidden as it closed ends as the last window beside it closes: none is left to be seen)

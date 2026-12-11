@@ -2658,6 +2658,8 @@ int main(void) {
           test_stream_hooks[0].seq = 2ULL;
           mb_render_stream_presented(1);
           CHECK(mb_render_adaptive_settling(0) == 1);
+          // (the frames before drawn: a step is held while the window has as many in flight as it may, win_flight.h)
+          CHECK(fence_drain(rw) == 1);
           CHECK(mb_render_adaptive_step(0) == 1);
           CHECK(rw->ad_slots[ad_slot].settle_left > 0.0);
           CHECK(read_tex_bgra(rw->ad_tex[rw->ad_cur].t, ad_slot, 0, ad_wht) == 1);
@@ -2807,6 +2809,9 @@ int main(void) {
     rw->ad_slots[0].hx = 16.0f;
     rw->ad_slots[0].hy = 16.0f;
     int ad_em_calls0 = sc_res.present_full_calls + sc_res.present1_calls;
+    // (the frames before drawn: a step is held while the window has as many in flight as it may, win_flight.h; this
+    // case is the Present's flags, not the hold)
+    CHECK(fence_drain(rw) == 1);
     sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
     sc_res.persist_count = 5;
     CHECK(mb_render_adaptive_step(0) == 0);
