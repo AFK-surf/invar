@@ -265,7 +265,9 @@ static inline CGRect mbo_resting_pill(const MBOverflow *m, int i) {
 static inline CGRect mbo_morph_pill(const MBOverflow *m) {
   CGRect rest = mbo_resting_pill(m, m->anchorSelectedSlot);
   CGFloat s = mbo_major_scale(m);
-  return CGRectMake(rest.origin.x * s, rest.origin.y, rest.size.width * s, rest.size.height);
+  // (a glass grown past the bar's start pulls in about its own start, not the bar's)
+  CGFloat grown = mbo_more_at_end(m) ? fmin(mbo_shrink(m), 0) : 0;
+  return CGRectMake((rest.origin.x - grown) * s + grown, rest.origin.y, rest.size.width * s, rest.size.height);
 }
 
 static inline void mbo_set_pill_alpha(MBOverflow *m, CGFloat a) { m->pillAlpha = mbo_clamp(a, 0, 1); }
