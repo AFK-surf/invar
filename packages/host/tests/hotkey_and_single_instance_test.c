@@ -29,6 +29,7 @@
 #include "win_key_trace.h"
 #include "win_closing.h"
 #include "win_chain_wait.h"
+#include "win_flight.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -892,6 +893,51 @@ int main(void) {
     CHECK(mb_win_rebuild_stands(1, 1, 1, 0) == 1);
     CHECK(mb_win_rebuild_stands(1, 1, 0, 1) == 1);  // only strict surfaces, all waiting: the device stands
     CHECK(mb_win_rebuild_stands(1, 1, 0, 0) == 0);  // nothing made, none waiting: torn down, retried
+  }
+
+  // A window's frames in flight (win_flight.h): one on a software adapter, two on a GPU; the next frame not built while
+  // as many are, but one that must be presented, of a window being sized, or drawn into a texture; a fence taken as done
+  // only past its limit (a GPU's a second, a software adapter's 20 s, far past its slowest frame measured, 2.6 s), said
+  // once in 5 s at most; a closed window's grave in a free slot, else the oldest's.
+  {
+    CHECK(mb_win_flight_cap(1) == 1 && mb_win_flight_cap(0) == 2);
+    CHECK(!mb_win_flight_holds(0, 1, 0, 0, 0) && mb_win_flight_holds(1, 1, 0, 0, 0));
+    CHECK(!mb_win_flight_holds(1, 2, 0, 0, 0) && mb_win_flight_holds(2, 2, 0, 0, 0) && mb_win_flight_holds(3, 2, 0, 0, 0));
+    CHECK(!mb_win_flight_holds(1, 1, 1, 0, 0));  // must be presented
+    CHECK(!mb_win_flight_holds(1, 1, 0, 1, 0));  // being sized
+    CHECK(!mb_win_flight_holds(1, 1, 0, 0, 1));  // drawn into a texture
+    CHECK(mb_win_flight_limit_ms(0) == 1000.0 && mb_win_flight_limit_ms(1) == 20000.0);
+    CHECK(mb_win_flight_limit_ms(1) > 2600.0 * 5.0);
+    CHECK(!mb_win_flight_over_limit(1000.0, 1999.9, 1000.0) && mb_win_flight_over_limit(1000.0, 2000.0, 1000.0));
+    CHECK(!mb_win_flight_over_limit(1000.0, 1000.0 + 19999.0, mb_win_flight_limit_ms(1)));
+    CHECK(mb_win_flight_over_limit(1000.0, 1000.0 + 20000.0, mb_win_flight_limit_ms(1)));
+    CHECK(!mb_win_flight_over_limit(0.0, 1e9, 1000.0));  // never marked
+    CHECK(mb_win_flight_say_due(0.0, 1000.0));
+    CHECK(!mb_win_flight_say_due(1000.0, 5999.0) && mb_win_flight_say_due(1000.0, 6000.0));
+    // A fence reaching its limit wakes the loop by then: where nothing else would (a window away, its frames deferred:
+    // -1), and before a later wake; never after.
+    CHECK(mb_win_flight_wake_at(-1.0, 5000.0, 100.0) == 5100.0);
+    CHECK(mb_win_flight_wake_at(9000.0, 5000.0, 100.0) == 5100.0);
+    CHECK(mb_win_flight_wake_at(200.0, 5000.0, 100.0) == 200.0);
+    CHECK(mb_win_flight_wake_at(-1.0, 0.0, 100.0) == 100.0);  // (past it already: at once)
+    CHECK(mb_win_flight_wake_at(-1.0, -1.0, 100.0) == -1.0 && mb_win_flight_wake_at(300.0, -1.0, 100.0) == 300.0);
+    // A kept grave's fence asked each beat for its first second, then twice as long each second on, a second at most:
+    // one that never maps wakes a still process once a second, not every beat.
+    {
+      const double kept[] = {0.0, 999.0, 1000.0, 1999.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 3600000.0};
+      const double want[] = {16.0, 16.0, 32.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1000.0, 1000.0};
+      for (int i = 0; i < 10; i++) CHECK(mb_win_grave_ask_in_ms(kept[i], 16.0) == want[i]);
+      CHECK(mb_win_grave_ask_in_ms(3600000.0, 0.0) == 1000.0 && mb_win_grave_ask_in_ms(0.0, 0.0) == 1.0);
+      CHECK(mb_win_grave_ask_in_ms(0.0, 2000.0) == 1000.0);  // (never longer than a second, whatever the beat)
+    }
+    {
+      int used[4] = {1, 0, 1, 0};
+      double at[4] = {5.0, 0.0, 3.0, 0.0};
+      CHECK(mb_win_grave_slot(used, at, 4) == 1);
+      int full[4] = {1, 1, 1, 1};
+      double ages[4] = {5.0, 9.0, 3.0, 7.0};
+      CHECK(mb_win_grave_slot(full, ages, 4) == 2);
+    }
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".

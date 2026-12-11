@@ -41,6 +41,19 @@ static void pump_ms(DWORD ms) {
   }
 }
 
+// Messages pumped till window `wid` has drawn a frame past `after` (frames counted by `frames`), `most` ms at most:
+// its count then. A redraw asked while the window has its frame before still on the device waits for that one to be
+// drawn (the host's frames in flight, win_flight.h), on a software rasterizer up to a frame's time (100-250 ms on the
+// runner's WARP): the redraw must come, not within a fixed beat.
+static int pump_until_frame(frames_fn frames, int wid, int after, DWORD most) {
+  DWORD until = GetTickCount() + most;
+  while ((LONG)(until - GetTickCount()) > 0 && !g_quit_seen) {
+    pump_ms(10);
+    if (frames(wid) > after) break;
+  }
+  return frames(wid);
+}
+
 // Each letter of `chars` typed into `child`: its key down, its character, its key up, sent; no message pumped between.
 static void type_keys(HWND child, const char *chars) {
   for (int i = 0; chars[i]; i++) {
@@ -144,7 +157,7 @@ int main(int argc, const char **argv) {
   HWND childB = (HWND)guest_view(widB);
   SetWindowPos(childB, NULL, 0, 0, 340, 520, SWP_NOMOVE | SWP_NOZORDER);
   pump_ms(200);
-  int fB_after = guest_frames(widB);
+  int fB_after = pump_until_frame(guest_frames, widB, fB_before, 1500);
   if (fB_after <= fB_before) {
     fprintf(stderr, "FAIL: Surface B stopped rendering after detach A (%d -> %d)\n", fB_before, fB_after);
     return 1;
@@ -155,8 +168,9 @@ int main(int argc, const char **argv) {
   // pressed state, 0 bogus click), and L-down + M-down + L-up retains capture for M!
   int fB_pre_dpi = guest_frames(widB);
   SendMessageW(childB, 0x02E3, 0, 0);
-  pump_ms(120);
-  int fB_post_dpi = guest_frames(widB);
+  DWORD dpi_t0 = GetTickCount();
+  int fB_post_dpi = pump_until_frame(guest_frames, widB, fB_pre_dpi, 1500);
+  printf("Gate 6 WM_DPICHANGED_AFTERPARENT redrew Surface B after %lu ms\n", (unsigned long)(GetTickCount() - dpi_t0));
   if (fB_post_dpi <= fB_pre_dpi) {
     fprintf(stderr, "FAIL: Gate 6 WM_DPICHANGED_AFTERPARENT did not redraw Surface B (%d -> %d)\n",
             fB_pre_dpi, fB_post_dpi);
