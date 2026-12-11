@@ -1179,3 +1179,274 @@ test "shape_ride_atlas_keepalive_and_eviction" {
   )
   t.dispose()
 }
+
+///|
+test "shape_ride_l1_eviction_reuses_live_l2_atlas_slot" {
+  // Evicting a shape from the 8 MB L1 A8 raster LRU while its L2 atlas tile is still live
+  // must NOT lose the L2 mapping: on the next frame, painted-alone (Ride replay) and built-whole
+  // (looks_ref_pass) must share the exact same atlas (u, v) with zero re-rasterisation and zero re-upload.
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(holder : view::View) {
+        let _ = holder.size(80.0, 40.0)
+        let _ = holder.box(fn(icon : view::View) {
+          let _ = icon.size(20.0, 20.0).shapes(
+            [paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)],
+          )
+        })
+        let _ = holder.box(fn(pad : view::View) {
+          let _ = pad.size(10.0, 10.0).ground(0xEEEEEEFFL)
+        })
+      })
+      let _ = root.box(fn(mover : view::View) {
+        let _ = mover.size(20.0, 20.0).ground(
+          view::Live::By(fn() { if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL } }),
+        ).shapes(
+          [paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)],
+        )
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.check_looks(true)
+  // Build and stabilize Ride with check_looks enabled.
+  let mut step = 0
+  for _ in 0..<(ride_holder_after + 4) {
+    step += 1
+    tick.set(step)
+    t.frame()
+  }
+  let mut old_u = -1.0
+  let mut old_v = -1.0
+  let sc0 = t.scene()
+  for i in 0..<sc0.ninst {
+    let b = i * inst_size
+    if sc0.inst[b + 5] == 11.0f {
+      old_u = sc0.inst[b + 12].to_double()
+      old_v = sc0.inst[b + 13].to_double()
+    }
+  }
+  debug_assert(old_u >= 0.0 && old_v >= 0.0, "expected kind 11 instance before L1 eviction")
+  // Evict L1 A8 rasters while keeping L2 atlas (`text_cache.glyphs`) live.
+  shapes_cache.rasters.clear()
+  shapes_cache.raster_bytes = 0
+  let (rast_before, _, put_before, _) = t.shape_stats()
+  // Next frame triggers painted-alone (Ride) + looks_ref_pass (built-whole):
+  // must pass check_looks parity, reuse the exact same (u, v), and do zero CPU re-rasterisation / GPU re-upload.
+  step += 1
+  tick.set(step)
+  t.frame()
+  let (rast_after, _, put_after, _) = t.shape_stats()
+  let mut kind11_count = 0
+  let sc1 = t.scene()
+  for i in 0..<sc1.ninst {
+    let b = i * inst_size
+    if sc1.inst[b + 5] == 11.0f {
+      let nu = sc1.inst[b + 12].to_double()
+      let nv = sc1.inst[b + 13].to_double()
+      debug_assert(nu == old_u && nv == old_v, "expected L2 atlas (u, v) to stay identical after L1 eviction")
+      kind11_count += 1
+    }
+  }
+  debug_assert(kind11_count == 2, "expected both Ride and repainted shape instances to be drawn as kind 11")
+  debug_assert(
+    rast_after == rast_before,
+    "expected zero CPU re-rasterisation on L2 hit (before=" + rast_before.to_string() + ", after=" + rast_after.to_string() + ")",
+  )
+  debug_assert(
+    put_after == put_before,
+    "expected zero duplicate GPU atlas upload on L2 hit (before=" + put_before.to_string() + ", after=" + put_after.to_string() + ")",
+  )
+  t.dispose()
+}
+
+///|
+test "shape_atlas_short_sig_stabilizes_on_static_overcapacity" {
+  // On a static over-capacity scene where a shape tile repeatedly fails to upload/place,
+  // `atlas_ran_short` must receive a deterministic key derived from `ShapeTileKey` so `short_sig`
+  // stabilizes across frames and `glyphs_short_owed()` settles to `false` (no infinite redraw loop).
+  let rect_pts = [10.0, 10.0, 310.0, 10.0, 310.0, 310.0, 10.0, 310.0]
+  let big = paint::shape_of([(rect_pts, true)], fill=0x2266CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(320.0, 320.0).shapes([big])
+      })
+    },
+    w=340.0,
+    h=340.0,
+    scale=2.0,
+  )
+  let h = hostapi::host()
+  let orig_put = h.atlas_put_cover
+  h.atlas_put_cover = fn(_x : Int, _y : Int, _w : Int, _h_px : Int, _px : FixedArray[Byte]) -> Bool {
+    false
+  }
+  for _ in 0..<5 {
+    t.frame()
+  }
+  let owed = glyphs_short_owed()
+  h.atlas_put_cover = orig_put
+  debug_assert(!owed, "expected glyphs_short_owed() to settle to false on static over-capacity shape scene")
+  t.dispose()
+}
+
+///|
+test "shape_glyphs_forget_clears_l2_indices_preserves_l1" {
+  // Calling `glyphs_forget()` directly (as atlas recovery and font invalidation do) must clear
+  // both `tile_to_glyph` and `glyph_to_tile` while keeping L1 `shapes_cache.rasters` warm.
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(32.0, 32.0).shapes(
+          [paint::shape_of([([4.0, 4.0, 28.0, 16.0, 4.0, 28.0], true)], fill=0x336699FFL)],
+        )
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+  )
+  t.frame()
+  debug_assert(!shapes_cache.tile_to_glyph.is_empty(), "expected tile_to_glyph populated after first frame")
+  debug_assert(!shapes_cache.glyph_to_tile.is_empty(), "expected glyph_to_tile populated after first frame")
+  debug_assert(!shapes_cache.rasters.is_empty(), "expected L1 rasters populated after first frame")
+  let (rast_before, _, put_before, _) = t.shape_stats()
+  glyphs_forget()
+  debug_assert(shapes_cache.tile_to_glyph.is_empty(), "glyphs_forget() must clear shapes_cache.tile_to_glyph")
+  debug_assert(shapes_cache.glyph_to_tile.is_empty(), "glyphs_forget() must clear shapes_cache.glyph_to_tile")
+  debug_assert(!shapes_cache.rasters.is_empty(), "glyphs_forget() must preserve warm L1 shapes_cache.rasters")
+  // Next frame re-uploads from warm L1 without re-rasterising.
+  t.frame()
+  let (rast_after, _, put_after, _) = t.shape_stats()
+  debug_assert(rast_after == rast_before, "expected zero re-rasterisation after glyphs_forget()")
+  debug_assert(put_after > put_before, "expected re-upload after glyphs_forget()")
+  t.dispose()
+}
+
+///|
+test "shape_alloc_glyph_key_wraparound_forgets_atlas_and_invalidates_ride" {
+  // Reaching the 32-bit lower bound of the reserved shape glyph key range mid-frame must NOT call
+  // `glyphs_forget()` mid-frame (which would wipe tiles already drawn in this frame). Instead, it
+  // defers via `atlas_ran_short` so `glyphs_short_owed()` drives the next frame, where `text_frame()`
+  // safely forgets the atlas, resets `next_glyph_key`, invalidates cached Rides, and draws A + B cleanly.
+  let tick = signals::signal(0)
+  let show_ab = signals::signal(false)
+  // Shape A & B share the exact same [2, 2, 22, 22] bounding box (identical tile dimensions)
+  // but have opposite triangular A8 masks so any atlas slot overwrite is immediately detectable.
+  let shape_a = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 2.0, 22.0], true)], fill=0x2266CCFFL)
+  let shape_b = paint::shape_of([([22.0, 2.0, 22.0, 22.0, 2.0, 22.0], true)], fill=0xCC4422FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(holder : view::View) {
+        let _ = holder.size(80.0, 30.0)
+        let _ = holder.box(fn(icon : view::View) {
+          let _ = icon.size(20.0, 20.0).shapes(
+            [paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)],
+          )
+        })
+        let _ = holder.box(fn(pad : view::View) {
+          let _ = pad.size(10.0, 10.0).ground(0xEEEEEEFFL)
+        })
+      })
+      let _ = root.box(fn(box_a : view::View) {
+        let _ = box_a.size(24.0, 24.0).ground(
+          view::Live::By(fn() { if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL } }),
+        ).shapes(view::Live::By(fn() { if show_ab.get() { [shape_a] } else { [] } }))
+      })
+      let _ = root.box(fn(box_b : view::View) {
+        let _ = box_b.size(24.0, 24.0).shapes(view::Live::By(fn() { if show_ab.get() { [shape_b] } else { [] } }))
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(true)
+  let mut step = 0
+  for _ in 0..<(ride_holder_after + 4) {
+    step += 1
+    tick.set(step)
+    t.frame()
+  }
+  // Leave exactly 1 key slot before the lower bound: shape A consumes -0x7FFFFFFE,
+  // shape B hits `<= -0x7FFFFFFF` and defers without clobbering A's atlas slot.
+  shapes_cache.next_glyph_key = -0x7FFFFFFE
+  show_ab.set(true)
+  step += 1
+  tick.set(step)
+  t.frame()
+  debug_assert(glyphs_short_owed(), "expected glyphs_short_owed() == true when B hits key-space lower bound mid-frame")
+  // Box A sits at y in [30, 54], x in [0, 24]: upper-left (6, 36) covered by A, lower-right (18, 48) empty.
+  debug_assert(t.shape_cover(6.0, 36.0) > 0.9, "expected shape A upper-left intact on wraparound frame")
+  debug_assert(t.shape_cover(18.0, 48.0) < 0.1, "expected shape A lower-right uncorrupted by B on wraparound frame")
+  // Next frame: text_frame() runs glyphs_forget() + resets next_glyph_key at the safe frame boundary,
+  // invalidates the cached Ride, and uploads Ride's icon + A + B cleanly.
+  let (_, _, put_before_recover, _) = t.shape_stats()
+  step += 1
+  tick.set(step)
+  t.frame()
+  let (_, _, put_after_recover, _) = t.shape_stats()
+  debug_assert(!glyphs_short_owed(), "expected glyphs_short_owed() == false after frame-boundary wraparound recovery")
+  debug_assert(
+    shapes_cache.next_glyph_key <= shape_glyph_key_base && shapes_cache.next_glyph_key > shape_glyph_key_base - 16,
+    "expected next_glyph_key reset near shape_glyph_key_base",
+  )
+  debug_assert(
+    put_after_recover >= put_before_recover + 3,
+    "expected invalidated Ride icon plus shapes A and B to upload on recovery frame",
+  )
+  // Both A (y=30..54, upper-left triangle) and B (y=54..78, lower-right triangle) must match their own masks.
+  debug_assert(t.shape_cover(6.0, 36.0) > 0.9 && t.shape_cover(18.0, 48.0) < 0.1, "expected shape A coverage intact after recovery")
+  debug_assert(t.shape_cover(18.0, 72.0) > 0.9 && t.shape_cover(6.0, 60.0) < 0.1, "expected shape B coverage intact after recovery")
+  t.dispose()
+}
+
+///|
+test "shape_kept_glyphs_forget_gen_prevents_aba_after_glyphs_forget" {
+  // Even when `glyphs_forget()` resets `next_glyph_key` and clears the atlas so a new shape B
+  // of the same bbox size lands on the exact same glyph key and `(u, v)` as an older shape A,
+  // A's stale `KeptGlyphs` must fail `glyphs_still` and `glyphs_there` via `forget_gen` (no ABA replay).
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(32.0, 32.0)
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+  )
+  t.frame()
+  let content_a = shape_content_intern([([2.0, 2.0, 22.0, 2.0, 2.0, 22.0], true)], true, 0.0, false)
+  let content_b = shape_content_intern([([22.0, 2.0, 22.0, 22.0, 2.0, 22.0], true)], true, 0.0, false)
+  // Record shape A into `kept_a` on a fresh atlas generation.
+  glyphs_forget()
+  let kept_a = KeptGlyphs::new()
+  let prev_kept = glyphs_kept.v
+  glyphs_kept.v = Some(kept_a)
+  let (_, _, tiles_a, _) = shape_resolve_tiles(content_a, 0.0, 0.0, 2.0)
+  glyphs_kept.v = prev_kept
+  debug_assert(tiles_a.length() == 1 && kept_a.length() == 1, "expected shape A recorded in kept_a")
+  debug_assert(glyphs_there(kept_a, 2.0) && glyphs_still(kept_a, 2.0), "expected kept_a valid before glyphs_forget")
+  let key_a = kept_a.key[0]
+  let u_a = kept_a.uv[0]
+  let v_a = kept_a.uv[1]
+  // Forget atlas (increments `forget_gen`, resets `next_glyph_key` and atlas shelves) and place shape B first.
+  glyphs_forget()
+  let kept_b = KeptGlyphs::new()
+  glyphs_kept.v = Some(kept_b)
+  let (_, _, tiles_b, _) = shape_resolve_tiles(content_b, 0.0, 0.0, 2.0)
+  glyphs_kept.v = prev_kept
+  debug_assert(tiles_b.length() == 1 && kept_b.length() == 1, "expected shape B recorded in kept_b")
+  // Confirm exact ABA setup: shape B reused the same key and `(u, v)` as shape A.
+  debug_assert(kept_b.key[0] == key_a && kept_b.uv[0] == u_a && kept_b.uv[1] == v_a, "expected shape B to occupy same key and (u, v)")
+  // Despite identical key & (u, v), `kept_a` belongs to the previous `forget_gen` and must be rejected.
+  debug_assert(!glyphs_there(kept_a, 2.0), "glyphs_there must reject stale KeptGlyphs across glyphs_forget (ABA)")
+  debug_assert(!glyphs_still(kept_a, 2.0), "glyphs_still must reject stale KeptGlyphs across glyphs_forget (ABA)")
+  debug_assert(glyphs_there(kept_b, 2.0) && glyphs_still(kept_b, 2.0), "current-gen kept_b must remain valid")
+  t.dispose()
+}
