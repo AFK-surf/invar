@@ -814,6 +814,8 @@ static void bring_back(void) {
 }
 
 static int tray_on;
+static int tray_suppressed;
+static int tray_close_without_tray_quit;
 
 // the window closed: put away where the program is an app (to its icon in the notification area; minimized where it
 // has none there, as Explorer is not running), else the program ends. The windows beside it stay as they are: the
@@ -836,9 +838,15 @@ static int put_away(void) {
     return 1;
   }
   place_keep();
+  int close_action = mb_tray_close_action(win_can_hide_to_tray(), tray_close_without_tray_quit);
+  if (close_action == MB_TRAY_CLOSE_QUIT) {
+    fprintf(stdout, "win: closed, quitting (no tray icon, close_without_tray=quit)\n");
+    fflush(stdout);
+    return 0;
+  }
   // (put away either way: set before the window goes, so what its going tells already says it)
   first_put_away = 1;
-  if (!win_can_hide_to_tray()) {
+  if (close_action == MB_TRAY_CLOSE_MINIMIZE) {
     fprintf(stdout, "win: put away, minimized (no notification area)\n");
     fflush(stdout);
     ShowWindow(hwnd, SW_MINIMIZE);
@@ -1311,7 +1319,7 @@ static void tray_tip_put(int held) {
 }
 
 static void tray_put_ex(int force) {
-  if ((!force && !*app_id()) || window_run() || !hwnd) return;
+  if (tray_suppressed || (!force && !*app_id()) || window_run() || !hwnd) return;
   memset(&tray, 0, sizeof tray);
   tray.cbSize = sizeof tray;
   tray.hWnd = hwnd;
@@ -1370,8 +1378,10 @@ static void tray_tip_sync(void) { tray_tip_sync_ex(0); }
 // Whether the first window can go to the icon in the notification area: the icon is there (put again once where it
 // went, Explorer's restart missed), in the run of the app's own (not a window run of its own).
 static int win_can_hide_to_tray(void) {
-  if (window_run() || !hwnd) return 0;
-  if (!tray_on && mb_tray_put_at_start(*app_id() != 0, tray_left_event)) tray_put_ex(tray_left_event);
+  if (window_run() || !hwnd || tray_suppressed) return 0;
+  if (!tray_on && mb_tray_should_readd(*app_id() != 0, tray_left_event, tray_suppressed)) {
+    tray_put_ex(tray_left_event);
+  }
   return tray_on != 0;
 }
 
@@ -1619,12 +1629,28 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
   for (int i = 0; ok && i < menus.n; i++) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
+    const jv *vis = jget(m, "visible");
+    int was_suppressed = tray_suppressed;
+    tray_suppressed = (vis && vis->kind == 'f') ? 1 : 0;
+    tray_close_without_tray_quit = strcmp(jtext(m, "close_without_tray"), "quit") == 0;
+    if (tray_suppressed) {
+      tray_left_event = 0;
+      tray_right_event = 0;
+      tray_gone();
+      if (hwnd && mb_tray_lost_restores(tray_on, tray_hidden, IsWindowVisible(hwnd) != 0)) {
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        window_hidden = 0;
+        tray_hidden = 0;
+        tell_state();
+      }
+      break;
+    }
     tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
     tray_right_event = tray_left_event && strcmp(jtext(m, "right"), "event") == 0;
     // (the icon's hover tip: the app's words where it gives them, {app} its name, else its name, as macOS's; taken
     // before the icon is put, and told it only where they changed)
     int tip_changed = tray_tip_take(jtext(m, "tooltip"));
-    if (tray_left_event && !tray_on) tray_put_ex(1);
+    if ((tray_left_event || (was_suppressed && *app_id())) && !tray_on) tray_put_ex(1);
     else tray_tip_sync_ex(tip_changed);
     const jv *items = jget(m, "items");
     if (!items || items->kind != 'a') break;
@@ -1811,6 +1837,9 @@ static void auto_launch_value_name(WCHAR *out, size_t cap) {
   lstrcpynW(out, base, (int)cap);
 }
 
+static const WCHAR k_startup_approved_run_key[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+
 int32_t mb_host_auto_launch(void) {
   WCHAR name[256];
   auto_launch_value_name(name, 256);
@@ -1823,8 +1852,30 @@ int32_t mb_host_auto_launch(void) {
   DWORD type = 0, sz = sizeof val;
   LSTATUS st = RegQueryValueExW(key, name, NULL, &type, (LPBYTE)val, &sz);
   RegCloseKey(key);
-  return (st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && sz >= sizeof(WCHAR) && val[0] != 0) ? 1
-                                                                                                                  : 0;
+  if (!(st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && sz >= sizeof(WCHAR) && val[0] != 0)) {
+    return 0;
+  }
+  HKEY akey = NULL;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, k_startup_approved_run_key, 0, KEY_READ, &akey) != ERROR_SUCCESS) {
+    return 1;
+  }
+  uint8_t approved[64];
+  DWORD atype = 0, asz = sizeof approved;
+  LSTATUS ast = RegQueryValueExW(akey, name, NULL, &atype, approved, &asz);
+  int enabled = 1;
+  if (ast == ERROR_MORE_DATA && asz > 0) {
+    uint8_t *big = (uint8_t *)malloc(asz);
+    if (big) {
+      DWORD bsz = asz;
+      ast = RegQueryValueExW(akey, name, NULL, &atype, big, &bsz);
+      enabled = mb_win_startup_approved_enabled(ast == ERROR_SUCCESS, (uint32_t)atype, big, (size_t)bsz);
+      free(big);
+    }
+  } else {
+    enabled = mb_win_startup_approved_enabled(ast == ERROR_SUCCESS, (uint32_t)atype, approved, (size_t)asz);
+  }
+  RegCloseKey(akey);
+  return enabled;
 }
 
 int32_t mb_host_set_auto_launch(int32_t enabled) {
@@ -1851,6 +1902,13 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
     if (st == ERROR_FILE_NOT_FOUND) st = ERROR_SUCCESS;
   }
   RegCloseKey(key);
+  if (enabled && st == ERROR_SUCCESS) {
+    HKEY akey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, k_startup_approved_run_key, 0, KEY_SET_VALUE, &akey) == ERROR_SUCCESS) {
+      (void)RegDeleteValueW(akey, name);
+      RegCloseKey(akey);
+    }
+  }
   return st == ERROR_SUCCESS ? 1 : 0;
 }
 
@@ -2266,7 +2324,9 @@ static void life_start(const WCHAR *title) {
   window_title = _wcsdup(title);
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   // (an app id's, or a tray menu's that asked for its left click before the window was made: mb_host_menu_setup)
-  if (!tray_on) tray_put_ex(mb_tray_put_at_start(*app_id() != 0, tray_left_event));
+  if (!tray_on && mb_tray_should_readd(*app_id() != 0, tray_left_event, tray_suppressed)) {
+    tray_put_ex(mb_tray_put_at_start(*app_id() != 0, tray_left_event));
+  }
   atexit(tray_gone);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
@@ -2284,7 +2344,7 @@ static void life_start(const WCHAR *title) {
 // the window's messages of the app's life: 1 when taken (*r its answer)
 static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
   if (taskbar_created && msg == taskbar_created) {
-    tray_put_ex(tray_left_event);
+    if (!tray_suppressed) tray_put_ex(tray_left_event);
     // (the icon not put again while the first is hidden to it: back on the taskbar, minimized, never out of reach)
     if (hwnd && mb_tray_lost_restores(tray_on, tray_hidden, IsWindowVisible(hwnd) != 0)) {
       fprintf(stdout, "win: no icon in the notification area again, minimized to the taskbar\n");
