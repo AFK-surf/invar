@@ -34,6 +34,9 @@
 typedef struct {
   int told, whole, n;
   double r[MB_PARTS][4];
+  int has_shift;
+  double shift_cx, shift_cy, shift_cw, shift_ch;
+  int32_t shift_dx_px, shift_dy_px;
 } said_parts;
 
 typedef struct {
@@ -122,8 +125,31 @@ static void said_add(said_parts *d, double x, double y, double w, double h) {
   }
 }
 
+static void said_shift(said_parts *d, double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  if (dx_px == 0 && dy_px == 0) return;
+  d->told = 1;
+  if (d->has_shift) {
+    d->whole = 1;
+    d->has_shift = 0;
+    return;
+  }
+  d->has_shift = 1;
+  d->shift_cx = cx;
+  d->shift_cy = cy;
+  d->shift_cw = cw;
+  d->shift_ch = ch;
+  d->shift_dx_px = dx_px;
+  d->shift_dy_px = dy_px;
+}
+
 // What frame `d` said differs joined with what the one it takes the place of (`was`, never drawn) said.
 static void said_join(said_parts *d, const said_parts *was) {
+  if (d->has_shift || was->has_shift) {
+    d->told = 1;
+    d->whole = 1;
+    d->has_shift = 0;
+    return;
+  }
   if (!d->told || d->whole) return;
   if (!was->told || was->whole) {
     d->whole = 1;
@@ -134,6 +160,11 @@ static void said_join(said_parts *d, const said_parts *was) {
 
 // (the app's thread) a part of the frame being made said to differ (w or h below 0: all of it)
 static void fm_said(double x, double y, double w, double h) { said_add(&fm_said_now, x, y, w, h); }
+
+// (the app's thread) a scroll shift of the kept canvas for the frame being made
+static void fm_said_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  said_shift(&fm_said_now, cx, cy, cw, ch, dx_px, dy_px);
+}
 
 // (the app's thread) a frame of `count` instances made, laid out at w × h points, `scale` pixels a point: the buffer
 // of at least `need` floats its instances are drawn out into (presented twice in one frame: the second in the first's
@@ -173,7 +204,7 @@ static void fm_shown(int ok) { __atomic_store_n(&fm_shown_ok, ok ? 1 : 0, __ATOM
 // is never older than what is shown.
 static int fm_quiet(int (*settling)(void)) {
   if (!fm_made.has || fm_pending.has || fm_dropped) return 0;
-  if (!fm_made.said.told || fm_made.said.whole || fm_made.said.n != 0) return 0;
+  if (!fm_made.said.told || fm_made.said.whole || fm_made.said.n != 0 || fm_made.said.has_shift) return 0;
   if (fm_made.w != fm_last_w || fm_made.h != fm_last_h || fm_made.scale != fm_last_scale || fm_made.r != fm_last_r ||
       fm_made.g != fm_last_g || fm_made.b != fm_last_b)
     return 0;
@@ -199,11 +230,14 @@ static int fm_publish(void) {
   fm_last_b = fm_made.b;
   if (fm_pending.has) {
     said_join(&fm_made.said, &fm_pending.said);
-    if (fm_pending.w != fm_made.w || fm_pending.h != fm_made.h || fm_pending.scale != fm_made.scale)
+    if (fm_pending.w != fm_made.w || fm_pending.h != fm_made.h || fm_pending.scale != fm_made.scale) {
       fm_made.said.whole = fm_made.said.told = 1;
+      fm_made.said.has_shift = 0;
+    }
   }
   if (fm_dropped) {
     fm_made.said.whole = fm_made.said.told = 1;
+    fm_made.said.has_shift = 0;
     fm_dropped = 0;
   }
   // (the pending one's buffer, never drawn, the next made's)
@@ -257,8 +291,16 @@ static void fm_keep(handed_frame *got, int shown) {
     dirty_whole = got->said.whole;
     dirty_n = got->said.n;
     memcpy(dirty, got->said.r, sizeof dirty);
+    shift_has = got->said.has_shift;
+    shift_cx = got->said.shift_cx;
+    shift_cy = got->said.shift_cy;
+    shift_cw = got->said.shift_cw;
+    shift_ch = got->said.shift_ch;
+    shift_dx_px = got->said.shift_dx_px;
+    shift_dy_px = got->said.shift_dy_px;
   } else {
     dirty_told = dirty_whole = dirty_n = 0;
+    shift_has = 0;
     if (!offscreen) canvas_ok = 0;
   }
   fm_pool_give(was, was_cap);

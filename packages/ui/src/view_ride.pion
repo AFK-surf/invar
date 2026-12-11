@@ -1006,7 +1006,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   ride_keep(r.id, kept)
   if group >= 0 {
     ride_groups.set(group, kept)
-    presented.group_set(group, inst, n)
+    presented.group_set(group, inst, n, moves=moves)
     hostapi::group_set(group, inst, collections::fixed_array_makei(n, fn(i) { moves[i].to_double() }), n)
   }
 }
@@ -2540,7 +2540,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     ride_kept.put(l.id, kept)
   } else {
     ride_keep(l.id, kept)
-    presented.group_set(group, inst, m)
+    presented.group_set(group, inst, m, moves=moves)
     hostapi::group_set(group, inst, collections::fixed_array_makei(m, fn(i) { moves[i].to_double() }), m)
   }
   ride_groups.set(group, kept)

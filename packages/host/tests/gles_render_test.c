@@ -1297,7 +1297,78 @@ static void frame_mail_quiet_test(void) {
   CHECK(fm_quiet(fm_still));
   CHECK(fm_settle_asked == 1 && fm_settle_saw_shown == 1);
   fm_drop_made();
+  // ScrollShift + frame_mail overwrite / drop / glSync fallback tests
+  {
+    fm_shown(1);
+    // 1) A frame with ScrollShift is never quiet, and fm_keep(shown=1) delivers shift fields.
+    fm_said_shift(0, 0, 351, 805, 0, -40);
+    fm_said(0, 765, 351, 40);
+    float *sf = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
+    memset(sf, 0, MB_INST * sizeof(float));
+    CHECK(!fm_quiet(fm_still));
+    CHECK(fm_publish());
+    CHECK(fm_take(&got));
+    fm_keep(&got, 1);
+    CHECK(shift_has == 1 && shift_dx_px == 0 && shift_dy_px == -40);
+    CHECK(shift_cx == 0.0 && shift_cy == 0.0 && shift_cw == 351.0 && shift_ch == 805.0);
+    CHECK(dirty_told && !dirty_whole && dirty_n == 1);
+    shift_has = 0;
+
+    // 2) fm_publish overwriting pending when pending has shift -> whole=1, has_shift=0
+    fm_said_shift(0, 0, 351, 805, 0, -20);
+    fm_said(0, 785, 351, 20);
+    sf = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
+    memset(sf, 0, MB_INST * sizeof(float));
+    CHECK(fm_publish());
+    fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+    CHECK(fm_publish());
+    CHECK(fm_pending.said.whole && !fm_pending.said.has_shift);
+    CHECK(fm_take(&got));
+    fm_keep(&got, 1);
+    CHECK(dirty_whole && !shift_has);
+
+    // 3) fm_publish overwriting pending when new frame has shift -> whole=1, has_shift=0
+    fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+    CHECK(fm_publish());
+    fm_said_shift(0, 0, 351, 805, 0, -24);
+    fm_said(0, 781, 351, 24);
+    sf = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
+    memset(sf, 0, MB_INST * sizeof(float));
+    CHECK(fm_publish());
+    CHECK(fm_pending.said.whole && !fm_pending.said.has_shift);
+    CHECK(fm_take(&got));
+    fm_keep(&got, 1);
+    CHECK(dirty_whole && !shift_has);
+
+    // 4) fm_drop_pending before shift -> whole=1, has_shift=0
+    fm_made_frame(part, 1, 351, 805, 1, 1, 1);
+    CHECK(fm_publish());
+    fm_drop_pending();
+    fm_said_shift(0, 0, 351, 805, 0, -16);
+    fm_said(0, 789, 351, 16);
+    sf = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
+    memset(sf, 0, MB_INST * sizeof(float));
+    CHECK(fm_publish());
+    CHECK(fm_pending.said.whole && !fm_pending.said.has_shift);
+    CHECK(fm_take(&got));
+    fm_keep(&got, 1);
+    CHECK(dirty_whole && !shift_has);
+
+    // 5) glSync readback (shown=0) clears shift_has and canvas_ok
+    fm_said_shift(0, 0, 351, 805, 0, -16);
+    fm_said(0, 789, 351, 16);
+    sf = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
+    memset(sf, 0, MB_INST * sizeof(float));
+    CHECK(fm_publish());
+    CHECK(fm_take(&got));
+    offscreen = 0;
+    canvas_ok = 1;
+    fm_keep(&got, 0);
+    CHECK(!shift_has && canvas_ok == 0);
+    offscreen = 1;
+  }
   dirty_told = dirty_whole = dirty_n = 0;
+  shift_has = 0;
   if (failed == f0) printf("gles_render: frame_mail_quiet ok\n");
 }
 
@@ -6791,6 +6862,319 @@ int main(void) {
     free(px);
     CHECK(glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: shape_atlas_and_quad ok\n");
+  }
+
+  // ScrollShift 0-diff pixel parity test:
+  // Tests scrolled rounded cards inside clip (0, 0, 150, 300) at 2x scale with:
+  // - fixed frosted glass top bar (0..44) and bottom bar (256..300)
+  // - fixed scrollbar (x=144..148) and translucent floating button (alpha=0.72)
+  // Verifies 0-diff vs fresh whole-frame render in BOTH offscreen mode and onscreen canvas_fb ping-pong mode,
+  // plus lazy canvas_fb2 allocation and mb_render_trim cleanup.
+  {
+    int f0 = failed;
+    float sc[32 * MB_INST];
+    int sn = 0;
+    // Helper macro to build the scene at scroll offset `sy` (points)
+    #define BUILD_SCROLL_SCENE(sy) do { \
+      sn = 0; \
+      /* Solid uniform background covering full clip */ \
+      rect_at(sc + sn * MB_INST, 0, 0, 150, 300, 0, 0.94, 0.95, 0.97, 0, 150.0, 300.0); \
+      sn++; \
+      /* 10 scrolled rounded cards with distinct colors & rounded inner clip */ \
+      for (int ci = 0; ci < 10; ci++) { \
+        double cy = 10.0 + ci * 42.0 + (sy); \
+        double r_c = 0.2 + 0.07 * ci; \
+        double g_c = 0.35 + 0.05 * ((ci * 3) % 7); \
+        double b_c = 0.85 - 0.06 * ci; \
+        rect_at(sc + sn * MB_INST, 10, cy, 126, 34, 0, r_c, g_c, b_c, 0, 150.0, 300.0); \
+        sc[sn * MB_INST + 4] = 8.0f; /* rounded corners */ \
+        sn++; \
+        rect_at(sc + sn * MB_INST, 18, cy + 10, 72, 12, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0); \
+        sc[sn * MB_INST + 4] = 3.0f; \
+        sn++; \
+      } \
+      /* Fixed frosted glass top bar (y=0..24, blur=3, capture id -601) */ \
+      rect_at(sc + sn * MB_INST, 0, 0, 150, 24, 5, 1.0, 1.0, 1.0, -601.0, 150.0, 300.0); \
+      sc[sn * MB_INST + 7] = 3.0f; \
+      sc[sn * MB_INST + 11] = 0.25f; \
+      sn++; \
+      /* Fixed frosted glass bottom bar (y=276..300, blur=3, capture id -602) */ \
+      rect_at(sc + sn * MB_INST, 0, 276, 150, 24, 5, 1.0, 1.0, 1.0, -602.0, 150.0, 300.0); \
+      sc[sn * MB_INST + 7] = 3.0f; \
+      sc[sn * MB_INST + 11] = 0.25f; \
+      sn++; \
+      /* Fixed scrollbar */ \
+      rect_at(sc + sn * MB_INST, 144, 80, 4, 48, 0, 0.2, 0.2, 0.25, 0, 150.0, 300.0); \
+      sc[sn * MB_INST + 4] = 2.0f; \
+      sc[sn * MB_INST + 11] = 0.55f; \
+      sn++; \
+      /* Translucent floating overlay button */ \
+      rect_at(sc + sn * MB_INST, 112, 190, 24, 24, 0, 0.12, 0.45, 0.92, 0, 150.0, 300.0); \
+      sc[sn * MB_INST + 4] = 12.0f; \
+      sc[sn * MB_INST + 11] = 0.72f; \
+      sn++; \
+    } while (0)
+
+    // 1) Reference whole-frame render at sy = -16.0 (dy_px = -32 @ 2x)
+    offscreen = 1;
+    canvas_ok = 0;
+    BUILD_SCROLL_SCENE(-16.0);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    unsigned char *ref_up = pixels_of_fb(test_fb);
+
+    // 2) Reference whole-frame render at sy = -4.0 (scrolled back down by +12.0 => dy_px = +24 @ 2x)
+    canvas_ok = 0;
+    BUILD_SCROLL_SCENE(-4.0);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    unsigned char *ref_down = pixels_of_fb(test_fb);
+
+    // 3) Onscreen ping-pong canvas_fb <-> canvas_fb2 path (offscreen = 0, target_fb = test_fb)
+    mb_render_trim();
+    offscreen = 0;
+    CHECK(canvas_fb2 == 0);
+    // Baseline frame at sy = 0.0 (partial dirty < 65% triggers canvas_fb creation + whole draw into canvas_fb since canvas_ok==0)
+    BUILD_SCROLL_SCENE(0.0);
+    mb_host_render_dirty(0, 0, 10, 10);
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    CHECK(canvas_fb != 0 && canvas_ok == 1 && canvas_fb2 == 0);
+    GLuint fb_before = canvas_fb;
+
+    // Scroll up by 16pt (dy_px = -32): dirty = exposed bottom strip + top glass + bottom glass + scrollbar + overlay old/new
+    BUILD_SCROLL_SCENE(-16.0);
+    mb_host_render_scroll_shift(0, 0, 150, 300, 0, -32);
+    mb_host_render_dirty(0, 0, 150, 40);      // top glass + blur margin + corner band
+    mb_host_render_dirty(0, 260, 150, 40);    // bottom glass + blur margin + exposed bottom strip (284..300) + corner band
+    mb_host_render_dirty(142, 62, 8, 68);     // scrollbar current + shifted-old
+    mb_host_render_dirty(110, 172, 28, 44);   // floating button current + shifted-old
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    CHECK(canvas_fb2 != 0 && canvas_fb != fb_before && canvas_ok == 1);
+    unsigned char *got_up = pixels_of_fb(test_fb);
+    int diff_up = 0;
+    for (int i = 0; i < fb_w * fb_h * 4; i++) {
+      if (got_up[i] != ref_up[i]) diff_up++;
+    }
+    CHECK(diff_up == 0);
+    free(got_up);
+
+    // Scroll back down by 12pt (dy_px = +24): ping-pong swaps back to fb_before!
+    BUILD_SCROLL_SCENE(-4.0);
+    mb_host_render_scroll_shift(0, 0, 150, 300, 0, 24);
+    mb_host_render_dirty(0, 0, 150, 40);      // top glass + margin + exposed top strip (0..12) + corner band
+    mb_host_render_dirty(0, 260, 150, 40);    // bottom glass + margin + corner band
+    mb_host_render_dirty(142, 78, 8, 64);     // scrollbar current + shifted-old
+    mb_host_render_dirty(110, 188, 28, 40);   // floating button current + shifted-old
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    CHECK(canvas_fb == fb_before && canvas_ok == 1);
+    unsigned char *got_down = pixels_of_fb(test_fb);
+    int diff_down = 0;
+    for (int i = 0; i < fb_w * fb_h * 4; i++) {
+      if (got_down[i] != ref_down[i]) diff_down++;
+    }
+    CHECK(diff_down == 0);
+    free(got_down);
+
+    // Verify mb_render_trim frees both canvas_fb and canvas_fb2
+    mb_render_trim();
+    CHECK(canvas_fb == 0 && canvas_fb2 == 0 && canvas_ok == 0 && shift_has == 0);
+
+    // 3b) Android tiler mode (gl_parts_whole = 1): frame 1 warms canvas_fb, frame 2 ping-pongs canvas_fb2 with 0-diff
+    {
+      int saved_pw = gl_parts_whole;
+      gl_parts_whole = 1;
+      offscreen = 0;
+      BUILD_SCROLL_SCENE(-16.0);
+      mb_host_render_scroll_shift(0, 0, 150, 300, 0, -32);
+      mb_host_render_dirty(0, 0, 150, 40);
+      mb_host_render_dirty(0, 260, 150, 40);
+      gl_present(sc, sn, 0.94, 0.95, 0.97);
+      CHECK(canvas_fb != 0 && canvas_ok == 1 && canvas_fb2 == 0);
+      GLuint pw_fb0 = canvas_fb;
+      BUILD_SCROLL_SCENE(-4.0);
+      mb_host_render_scroll_shift(0, 0, 150, 300, 0, 24);
+      mb_host_render_dirty(0, 0, 150, 40);
+      mb_host_render_dirty(0, 260, 150, 40);
+      mb_host_render_dirty(142, 78, 8, 64);
+      mb_host_render_dirty(110, 188, 28, 40);
+      gl_present(sc, sn, 0.94, 0.95, 0.97);
+      CHECK(canvas_fb2 != 0 && canvas_fb != pw_fb0 && canvas_ok == 1);
+      unsigned char *got_pw = pixels_of_fb(test_fb);
+      int diff_pw = 0;
+      for (int i = 0; i < fb_w * fb_h * 4; i++) {
+        if (got_pw[i] != ref_down[i]) diff_pw++;
+      }
+      CHECK(diff_pw == 0);
+      free(got_pw);
+      gl_parts_whole = saved_pw;
+      mb_render_trim();
+    }
+
+    // 4) Offscreen ScrollShift path (offscreen = 1)
+    offscreen = 1;
+    canvas_ok = 0;
+    BUILD_SCROLL_SCENE(0.0);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    BUILD_SCROLL_SCENE(-16.0);
+    mb_host_render_scroll_shift(0, 0, 150, 300, 0, -32);
+    mb_host_render_dirty(0, 0, 150, 40);
+    mb_host_render_dirty(0, 260, 150, 40);
+    mb_host_render_dirty(142, 62, 8, 68);
+    mb_host_render_dirty(110, 172, 28, 44);
+    gl_present(sc, sn, 0.94, 0.95, 0.97);
+    unsigned char *got_off = pixels_of_fb(test_fb);
+    int diff_off = 0;
+    for (int i = 0; i < fb_w * fb_h * 4; i++) {
+      if (got_off[i] != ref_up[i]) diff_off++;
+    }
+    CHECK(diff_off == 0);
+    free(got_off);
+
+    #undef BUILD_SCROLL_SCENE
+    free(ref_up);
+    free(ref_down);
+    mb_render_trim();
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: scroll_shift_0diff ok\n");
+  }
+
+  // ScrollShift regression tests for stretched viewport fallback & continuous rounded clip (s = 0 / 0.5 / 1.0):
+  // Verifies 0/180,000 pixel diff in both offscreen=0 and offscreen=1 modes.
+  {
+    int f0 = failed;
+    size_t pixels = (size_t)fb_w * (size_t)fb_h;
+    // (a) Stretched viewport (cur_h=330, scale=2.0, fb_h=600) must fall back to whole-frame redraw with 0-diff
+    for (int mode = 0; mode < 2; mode++) {
+      offscreen = mode;
+      canvas_ok = 0;
+      gl_parts_whole = 0;
+      double saved_h = cur_h;
+      cur_h = 330.0;
+      float sc[2 * MB_INST], *row = sc + MB_INST;
+      rect_at(sc, 0, 0, 150, cur_h, 0, 0.25, 0.25, 0.25, 0, 150, cur_h);
+      rect_at(row, 35, 100.25, 65, 32, 0, 1.0, 1.0, 1.0, 0, 150, cur_h);
+      row[4] = 2.0f;
+      double mask = 0.0;
+      mb_host_group_set(9911, row, &mask, 1);
+      memset(row, 0, MB_INST * sizeof(float));
+      row[5] = 13.0f; row[12] = 9911.0f; row[14] = 1.0f;
+      row[16] = 0.0f; row[17] = 0.0f; row[18] = 150.0f; row[19] = (float)cur_h;
+      unsigned char *ref = NULL;
+      for (int pass = 0; pass < 3; pass++) {
+        row[1] = pass == 1 ? 0.0f : 12.0f;
+        if (pass == 0) mb_host_render_dirty(0, 0, -1, -1);
+        else if (pass == 1) mb_host_render_dirty(0, 0, mode ? -1 : 2, mode ? -1 : 2);
+        else {
+          mb_host_render_scroll_shift(0, 0, 150, cur_h, 0, 24);
+          mb_host_render_dirty(0, 0, 150, 12.0);
+        }
+        gl_present(sc, 2, 0.0, 0.0, 0.0);
+        if (pass == 0) ref = pixels_of_fb(test_fb);
+        if (pass == 2) {
+          unsigned char *got = pixels_of_fb(test_fb);
+          int diff = 0;
+          for (size_t i = 0; i < pixels; i++)
+            if (memcmp(ref + 4 * i, got + 4 * i, 4)) diff++;
+          CHECK(diff == 0);
+          free(ref);
+          free(got);
+        }
+      }
+      cur_h = saved_h;
+      mb_render_trim();
+    }
+
+    // (b) Continuous rounded clip corners (r=55, smoothing=0.0 / 0.5 / 1.0) with corner_sl.h band multiplier => 0-diff
+    for (int mode = 0; mode < 2; mode++) {
+      for (int s_idx = 0; s_idx < 3; s_idx++) {
+        double smooth = s_idx * 0.5;
+        double mult = smooth < 0.0 ? 1.0 : (smooth >= 1.0 ? 1.25 : 1.75);
+        double band = 55.0 * mult + 1.5;
+        offscreen = mode;
+        canvas_ok = 0;
+        gl_parts_whole = 0;
+        cur_h = 300.0;
+        float sc[2 * MB_INST], *row = sc + MB_INST;
+        rect_at(sc, 0, 0, 150, cur_h, 0, 0.25, 0.25, 0.25, 0, 150, cur_h);
+        if (s_idx == 2) sc[8] = sc[9] = sc[10] = 0.0f;
+        rect_at(row, 0, -80.0, 150, 500, 0, 1.0, 1.0, 1.0, 0, 150, cur_h);
+        for (int j = 0; j < 4; j++) {
+          row[24 + j] = 55.0f;
+          row[28 + j] = (float)smooth;
+        }
+        double mask = 0.0;
+        mb_host_group_set(9912, row, &mask, 1);
+        memset(row, 0, MB_INST * sizeof(float));
+        row[5] = 13.0f; row[12] = 9912.0f; row[14] = 1.0f;
+        row[16] = 0.0f; row[17] = 0.0f; row[18] = 150.0f; row[19] = (float)cur_h;
+        unsigned char *ref = NULL;
+        for (int pass = 0; pass < 3; pass++) {
+          row[1] = pass == 1 ? 0.0f : 12.0f;
+          if (pass == 0) mb_host_render_dirty(0, 0, -1, -1);
+          else if (pass == 1) mb_host_render_dirty(0, 0, mode ? -1 : 2, mode ? -1 : 2);
+          else {
+            mb_host_render_scroll_shift(0, 0, 150, cur_h, 0, 24);
+            mb_host_render_dirty(0, 0, 150, 12.0 + band);
+            mb_host_render_dirty(0, cur_h - band, 150, band);
+          }
+          gl_present(sc, 2, 0.0, 0.0, 0.0);
+          if (pass == 0) ref = pixels_of_fb(test_fb);
+          if (pass == 2) {
+            unsigned char *got = pixels_of_fb(test_fb);
+            int diff = 0;
+            for (size_t i = 0; i < pixels; i++)
+              if (memcmp(ref + 4 * i, got + 4 * i, 4)) diff++;
+            CHECK(diff == 0);
+            free(ref);
+            free(got);
+          }
+        }
+        mb_render_trim();
+      }
+    }
+    // (c) Moving hard clip edge without Float32 drift (row[17]=120.25f, moves=2, dy=12, scale=2) => 0/180,000 diff
+    for (int mode = 0; mode < 2; mode++) {
+      offscreen = mode;
+      canvas_ok = 0;
+      gl_parts_whole = 0;
+      cur_h = 300.0;
+      float sc[2 * MB_INST], *row = sc + MB_INST;
+      rect_at(sc, 0, 0, 150, cur_h, 0, 0.25, 0.25, 0.25, 0, 150, cur_h);
+      rect_at(row, 35, 80.0, 65, 80, 0, 1.0, 1.0, 1.0, 0, 150, cur_h);
+      row[4] = 2.0f;
+      row[17] = 120.25f;
+      double mask = 2.0;
+      mb_host_group_set(9913, row, &mask, 1);
+      memset(row, 0, MB_INST * sizeof(float));
+      row[5] = 13.0f; row[12] = 9913.0f; row[14] = 1.0f;
+      row[16] = 0.0f; row[17] = 0.0f; row[18] = 150.0f; row[19] = (float)cur_h;
+      unsigned char *ref = NULL;
+      for (int pass = 0; pass < 3; pass++) {
+        row[1] = pass == 1 ? 0.0f : 12.0f;
+        if (pass == 0) mb_host_render_dirty(0, 0, -1, -1);
+        else if (pass == 1) mb_host_render_dirty(0, 0, mode ? -1 : 2, mode ? -1 : 2);
+        else {
+          mb_host_render_scroll_shift(0, 0, 150, cur_h, 0, 24);
+          mb_host_render_dirty(0, 0, 150, 12.0);
+        }
+        gl_present(sc, 2, 0.0, 0.0, 0.0);
+        if (pass == 0) ref = pixels_of_fb(test_fb);
+        if (pass == 2) {
+          unsigned char *got = pixels_of_fb(test_fb);
+          int diff = 0;
+          for (size_t i = 0; i < pixels; i++)
+            if (memcmp(ref + 4 * i, got + 4 * i, 4)) diff++;
+          CHECK(diff == 0);
+          free(ref);
+          free(got);
+        }
+      }
+      mb_render_trim();
+    }
+    offscreen = 1;
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: scroll_shift_review_regressions ok\n");
   }
 
   glass_free();

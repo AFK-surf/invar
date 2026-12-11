@@ -742,6 +742,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     clock_frame_wanted: false,
     last_shape_style: 0,
     back_enabled_calls: 0,
+    scroll_shifts_log: [],
     wake_count: 0,
     opened_urls: [],
     open_view_ids: [],

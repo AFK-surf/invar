@@ -4258,5 +4258,20 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.tm_mouse = fn(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) { self.tm_mouse(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) }
   h.tm_frame = fn(a0, a1) { self.tm_frame(a0, a1) }
   h.tm_close = fn(a0) { self.tm_close(a0) }
+  h.rn_scroll_shift = Some(fn(cx, cy, cw, ch, dx_px, dy_px) {
+    self.scroll_shifts_log.push((cx, cy, cw, ch, dx_px, dy_px))
+  })
   h
+}
+
+///|
+/// Recorded `render_scroll_shift` calls observed by this `FakeHost`.
+pub fn FakeHost::scroll_shifts(self : FakeHost) -> Array[(Double, Double, Double, Double, Int, Int)] {
+  self.scroll_shifts_log
+}
+
+///|
+/// Clear recorded `render_scroll_shift` calls on this `FakeHost`.
+pub fn FakeHost::clear_scroll_shifts(self : FakeHost) -> Unit {
+  self.scroll_shifts_log.clear()
 }

@@ -293,6 +293,8 @@ pub struct Damage {
   mut asked_first : Int
   mut asked_span : Int
   mut asked_seg_by : Int
+  /// The shift said with the parts of the frame compared last (Damage::shift).
+  mut shift_now : Option[ScrollShift]
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -370,6 +372,7 @@ pub fn Damage::new() -> Damage {
     asked_first: 0,
     asked_span: 0,
     asked_seg_by: 0,
+    shift_now: None,
   }
 }
 
@@ -423,7 +426,9 @@ pub fn Damage::next(
   known? : Array[(Double, Double, Double, Double)],
   light_angle~ : Double = 0.0,
   track_step~ : Bool = true,
+  shift_ok~ : Bool = false,
 ) -> Array[(Double, Double, Double, Double)] {
+  self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
     None => []
@@ -455,9 +460,12 @@ pub fn Damage::next(
   self.diff_whole = false
   self.diff_shapes = false
   let out = if same_frame {
-    self.changed(inst, count, w, h, known_arr, light_changed)
+    self.changed(inst, count, w, h, known_arr, light_changed, scale=scale, shift_ok=shift_ok && known_arr.length() == 0)
   } else {
     [(0.0, 0.0, -1.0, -1.0)]
+  }
+  if out.length() == 0 || (out.length() == 1 && out[0].2 < 0.0) {
+    self.shift_now = None
   }
   let had_stale = self.stale.length() > 0
   self.stale_clear()
@@ -470,10 +478,11 @@ pub fn Damage::next(
   out
 }
 
-/// Group `id` of a host's (`n` instances in `inst`) kept, as far as it reaches wherever it is moved.
-pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Float], n : Int) -> Unit {
+/// Group `id` of a host's (`n` instances in `inst`) kept, as far as it reaches wherever it is moved; `moves`: what of
+/// each instance moves with the header drawing it (the host's bits, groups.h), none known taken as nothing but where it is.
+pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Unit {
   self.set_aside(id)
-  self.groups.set(id, group_info(inst, n))
+  self.groups.set(id, group_info(inst, n, moves?=moves))
   self.occ_ok = false
 }
 
@@ -547,7 +556,9 @@ pub fn Damage::moved(
   known? : Array[(Double, Double, Double, Double)],
   light_angle~ : Double = 0.0,
   track_step~ : Bool = true,
+  shift_ok~ : Bool = false,
 ) -> Option[Array[(Double, Double, Double, Double)]] {
+  self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
     None => []
@@ -572,6 +583,10 @@ pub fn Damage::moved(
     // frame)
     guard inst[k * inst_size + 14] == self.prev[u * inst_size + 14] else { return None }
     let diff = same_pair_diff(prev, u, inst, k)
+    // (a header only moved, where the host can shift what it keeps: compared whole, Damage::changed, to say so)
+    if shift_ok && diff >= 0 && offset_only(prev, u, inst, k) {
+      return None
+    }
     if diff >= 0 || !self.group_same(prev, u) {
       changed.push((k, u, diff))
     }
@@ -1865,6 +1880,8 @@ fn Damage::changed(
   h : Double,
   known : Array[(Double, Double, Double, Double)],
   light_changed : Bool,
+  scale~ : Double = 0.0,
+  shift_ok~ : Bool = false,
 ) -> Array[(Double, Double, Double, Double)] {
   let prev = self.prev
   let n_old = self.n
@@ -1956,6 +1973,9 @@ fn Damage::changed(
       whole[0] = true
     }
   }
+  // (a header only moved, said as a shift where it can be: Damage::shift_try)
+  let mut shift_k = -1
+  let mut shift_diff = 0
   let mut flags_known = false
   let mut any_glass_now = false
   let mut any_layer_now = false
@@ -2038,9 +2058,26 @@ fn Damage::changed(
             any_head_old = true
           }
         }
-        changed(k, k, diff)
+        if shift_ok && shift_k < 0 && diff >= 0 && kv == f13 && offset_only(prev, k, inst, k) {
+          shift_k = k
+          shift_diff = diff
+        } else {
+          changed(k, k, diff)
+        }
       }
       o += inst_size
+    }
+    if shift_k >= 0 && !whole[0] {
+      if self.shift_try(prev, inst, shift_k, seg, scale, window, parts, orders) {
+        if self.step_known {
+          self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
+        }
+        if parts_area(parts) > most_area {
+          whole[0] = true
+        }
+      } else {
+        changed(shift_k, shift_k, shift_diff)
+      }
     }
     flags_known = !whole[0]
     // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
@@ -2588,6 +2625,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     asked_first: 0,
     asked_span: 0,
     asked_seg_by: 0,
+    shift_now: None,
   }
 }
 
@@ -2657,6 +2695,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.step_ink = o.step_ink
   self.step_known = o.step_known
   self.dirty_tids = o.dirty_tids
+  self.shift_now = None
 }
 
 /// Read-only view of the last presented frame (uncompacted instances ready for `hostapi::present` /

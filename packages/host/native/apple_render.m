@@ -5339,6 +5339,14 @@ static int sc_on;
 static MTLScissorRect sc;
 
 void mb_host_render_dirty(double x, double y, double w, double h) { dirty_add(&rw->said, x, y, w, h); }
+void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  (void)cx;
+  (void)cy;
+  (void)cw;
+  (void)ch;
+  // Metal does not implement scroll-blit yet: fail-open to a whole-frame redraw on any non-zero shift.
+  if ((dx_px != 0 || dy_px != 0) && rw) dirty_add(&rw->said, 0.0, 0.0, -1.0, -1.0);
+}
 void mb_host_glass_light_angle(double rad) {
   float a = (float)rad;
   if (a != g_light_angle) { g_light_angle = a; if (rw) shown_ok = 0; }
