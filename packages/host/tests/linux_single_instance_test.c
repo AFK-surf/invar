@@ -427,6 +427,11 @@ static int run_orchestrator(const char *argv0) {
       rc = 8;
       goto cleanup;
     }
+    if (!wait_for_event_count(events_path, "OPEN", 1, 3000)) {
+      fprintf(stderr, "ERROR: primary never completed OPEN signal from duplicate deep-link\n");
+      rc = 16;
+      goto cleanup;
+    }
   }
 
   // 4. MBUI_NO_SINGLE_INSTANCE=1 -> G_APPLICATION_NON_UNIQUE reaches main, keeps life_app + started_link
