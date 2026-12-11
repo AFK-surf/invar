@@ -24,6 +24,7 @@ import "collections"
 import "signals"
 import "text"
 import "view"
+import "utf16"
 
 // --- Basic utility helpers ---
 
@@ -384,6 +385,13 @@ pub fn Field::set_selection(self : Field, from : Int, to : Int) -> Unit {
 
 pub fn Field::insert(self : Field, ins : String) -> Unit {
   self.st.insert(ins)
+  self.app_edited()
+}
+
+///|
+/// An edit of the app's to the field done (Field::insert, Field::compose): marked for the input method, told where its
+/// words and what is composed in them are followed, and the input method told now where the field has the focus.
+fn Field::app_edited(self : Field) -> Unit {
   self.st.bump_app_edit()
   self.st.words_told()
   sync_ime_if_focused_outside_build(self.st)
@@ -2068,9 +2076,22 @@ pub fn Field::set_handles_shown(self : Field, on : Bool) -> Unit {
   self.st.sel_handles = on
 }
 
+///|
+/// What the input method composes in the field set by the app to `text`, the caret at its end; "" lets go of what it
+/// composes, its host told so (@hostapi.ime_let_go). Nothing where it composes `text` already (nothing where it
+/// composes nothing and `text` is ""). Told as an edit of the app's: Field::composing and Field::composed_said follow.
 pub fn Field::compose(self : Field, text : String) -> Unit {
-  self.st.marked = text
-  self.st.said_composed = None
+  let st = self.st
+  if text == st.marked {
+    return
+  }
+  if text == "" {
+    st.ime_let_go_owed()
+  } else {
+    st.marked = text
+    st.marked_caret = utf16::len(text)
+  }
+  self.app_edited()
 }
 
 pub fn EditorState::display_text(self : EditorState) -> String {
