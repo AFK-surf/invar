@@ -265,6 +265,45 @@ else
   echo "SKIP: $CC has no #embed"
 fi
 
+# The scan cache (system headers' __has_include names, by path, size and time) is taken only from this fingerprint
+# version: an entry another version wrote, or one in the unversioned layout, is scanned again.
+SCAN_OUT="$(mktemp -d "${TMPDIR:-/tmp}/native-scan.XXXXXX")"
+printf '#define OUTER 1\n' > "$SCAN_OUT/outer.h"
+if python3 - "$NATIVE_FINGERPRINT" "$SCAN_OUT" <<'PY'
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("nf", sys.argv[1])
+nf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(nf)
+out = sys.argv[2]
+hdr = os.path.join(out, "outer.h")
+st = os.stat(hdr)
+entry = {nf.real_path(hdr): [[st.st_size, st.st_mtime_ns], ["planted.h"], False]}
+cache = os.path.join(out, "scan-cache.json")
+def names_with(data):
+    with open(cache, "w") as f:
+        json.dump(data, f)
+    return nf.scan_files([hdr], os.getcwd(), cache)[0]
+bad = []
+if "planted.h" in names_with({"version": "native-fp-old", "entries": entry}):
+    bad.append("an entry of another version was used")
+with open(cache) as f:
+    if json.load(f).get("version") != nf.VERSION:
+        bad.append("the cache was not rewritten under this version")
+if "planted.h" in names_with(entry):
+    bad.append("an entry in the unversioned layout was used")
+if "planted.h" not in names_with({"version": nf.VERSION, "entries": entry}):
+    bad.append("an entry of this version was not used")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+then
+  echo "OK: the scan cache is taken only from this fingerprint version"
+else
+  echo "FAIL: the scan cache's version" >&2
+  FAILS=$((FAILS + 1))
+fi
+rm -rf "$SCAN_OUT"
+
 # The compiler identity check-ios-host.sh hands the fingerprint must name both clangs and both SDK versions.
 ID_LINE="$(grep -E '^ *COMPILER_ID="\$\(' "$ROOT/scripts/check-ios-host.sh" || true)"
 for part in '"$IOS_CLANG" --version' 'cc --version' 'IOS_SDK_VER' 'xcrun --sdk macosx --show-sdk-version'; do
