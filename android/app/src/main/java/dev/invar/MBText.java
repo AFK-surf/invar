@@ -294,7 +294,7 @@ final class MBText {
 
     /** A font's key: its size's bits, its weight and its style. */
     static long fontKey(float size, int weight, int style) {
-        return ((long) Float.floatToIntBits(size) << 32) | ((long) (weight & 0xFFFF) << 16) | (style & 0xFFFF);
+        return TextFaces.fontKey(size, weight, style);
     }
 
     /** The face of style bits: 2 the monospaced (code) face, 4 the serif one (Noto Serif, its CJK for Han), else the system's. */
@@ -376,7 +376,7 @@ final class MBText {
 
     /** A typeface's key: the faces' generation, the style bits it is chosen by and its weight. */
     static long typefaceKey(int facesGen, int style, int weight) {
-        return ((long) facesGen << 32) | ((long) (style & TYPEFACE_STYLE) << 16) | (weight & 0xFFFF);
+        return TextFaces.typefaceKey(facesGen, style, weight);
     }
 
     /**
@@ -456,22 +456,25 @@ final class MBText {
 
     /**
      * What was measured and drawn before face {@code f} changed: forgotten. A face tried out ({@link #FACE_TRY} to 31):
-     * only what is in it (its slot's generation moves on: its clusters, their keys and piece advances made anew, its
-     * glyphs drawn again, what is asked ahead of it dropped), every other face's glyphs, keys and atlas kept, so trying
-     * a face never lays out and draws every word again. Any other: everything (the faces' generation moves on; the UI
+     * only what is in it (its paints and typefaces let go, {@link TextFaces#forget}; its slot's generation moves on:
+     * its clusters, their keys and piece advances made anew, its glyphs drawn again, what is asked ahead of it
+     * dropped), every other face's paints, typefaces, glyphs, keys and atlas kept, so trying a face never lays out and
+     * draws every word again. Any other: everything (the faces' generation moves on; the UI
      * layer drops its glyphs as the generation moves on).
      * Lock order: {@code MBText.class -> ahead.lock}. Never call {@link #typeface} or {@link #paintIn} while holding
      * {@code ahead.lock}.
      */
     static void faceChanged(int f) {
-        paints.clear();
-        lastPaint = null;
-        typefaces.clear();
-        lastClusters = null;
+        TextFaces.forget(f, paints, typefaces);
         if (TextFaces.isTry(f)) {
+            // (only its own paints, typefaces and clusters: those of every other face kept)
+            if (lastPaint != null && TextFaces.fontKeySlot(lastPaintKey) == f) lastPaint = null;
+            if (lastClusters != null && TextFaces.fontKeySlot(lastClustersKey) == f) lastClusters = null;
             faceGen[f]++;
             return;
         }
+        lastPaint = null;
+        lastClusters = null;
         faces++;
         fgPending.clear();
         aheadPaintActive = false;
@@ -1363,7 +1366,9 @@ final class MBText {
                     paintsFaces = c.faces;
                     paintsSlotGen[slot] = c.slotGen;
                 } else if (c.slotGen != paintsSlotGen[slot]) {
-                    paints.clear();
+                    // (a face tried out changed: its own paints made anew, every other face's kept)
+                    final int changed = slot;
+                    paints.keySet().removeIf(k -> TextFaces.fontKeySlot(k) == changed);
                     paintsSlotGen[slot] = c.slotGen;
                 }
                 d = draw(e, c.scale, subDx(s), paintIn(paints, e.size * c.scale, e.weight, e.style), c.faces, c.slotGen,

@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -111,6 +113,94 @@ public final class TextFacesTest {
         }
     }
 
+    /** 5. The keys a paint and a typeface are kept by name the slot of their style, past the size, weight and generation. */
+    static void keySlots() {
+        for (int f = 0; f < 32; f++) {
+            for (int extra : new int[] {0, 1, 2, 4, 8, 16, 32, 64, 128, 0xFF}) {
+                int style = named(f) | extra;
+                for (float size : new float[] {1f, 17f, 44.5f, -3f, Float.MAX_VALUE}) {
+                    for (int weight : new int[] {0, 100, 400, 700, 1000, 0xFFFF}) {
+                        long k = TextFaces.fontKey(size, weight, style);
+                        check(TextFaces.fontKeySlot(k) == f, "font key of slot " + f + " at " + size + "/" + weight);
+                    }
+                }
+                for (int gen : new int[] {0, 1, 0x7FFFFFFF, -1}) {
+                    for (int weight : new int[] {0, 400, 0xFFFF}) {
+                        long k = TextFaces.typefaceKey(gen, style, weight);
+                        check(TextFaces.typefaceKeySlot(k) == f, "typeface key of slot " + f + " gen " + gen);
+                    }
+                }
+            }
+        }
+        // (one style's paints and typefaces never under another's key)
+        check(TextFaces.fontKey(14f, 400, named(7)) != TextFaces.fontKey(14f, 400, 0), "slot 7's paint apart");
+        check(TextFaces.typefaceKey(3, named(31), 400) != TextFaces.typefaceKey(3, named(15), 400), "slot 31's typeface apart");
+    }
+
+    /** Paints and typefaces of every style at a few sizes and weights, as the app's thread keeps them. */
+    private static void fill(HashMap<Long, Object> paints, ConcurrentHashMap<Long, Object> typefaces, int gen) {
+        int[] styles = {0, 1, 2, 4, 16, 2 | 8, 32 | 64, named(1), named(3), named(6), named(7), named(7) | 1 | 8,
+            named(9), named(16), named(31) | 4};
+        for (int style : styles) {
+            for (int weight : new int[] {400, 700}) {
+                for (float size : new float[] {12f, 34.5f}) paints.put(TextFaces.fontKey(size, weight, style), style);
+                typefaces.put(TextFaces.typefaceKey(gen, style, weight), style);
+            }
+        }
+    }
+
+    /** 6. A face tried out changed: its own paints and typefaces let go, every other face's kept; any other: all. */
+    static void forget() {
+        for (int f = 0; f < 32; f++) {
+            HashMap<Long, Object> paints = new HashMap<>();
+            ConcurrentHashMap<Long, Object> typefaces = new ConcurrentHashMap<>();
+            fill(paints, typefaces, 5);
+            HashMap<Long, Object> paintsBefore = new HashMap<>(paints);
+            HashMap<Long, Object> typefacesBefore = new HashMap<>(typefaces);
+            TextFaces.forget(f, paints, typefaces);
+            if (!TextFaces.isTry(f)) {
+                check(paints.isEmpty() && typefaces.isEmpty(), "face " + f + " changed: every paint and typeface let go");
+                continue;
+            }
+            int gone = 0;
+            for (java.util.Map.Entry<Long, Object> e : paintsBefore.entrySet()) {
+                boolean in = TextFaces.slotOf((Integer) e.getValue()) == f;
+                if (in) gone++;
+                check(paints.containsKey(e.getKey()) != in, "face " + f + " tried: paint of style 0x"
+                        + Integer.toHexString((Integer) e.getValue()) + (in ? " let go" : " kept"));
+                if (!in) check(paints.get(e.getKey()) == e.getValue(), "face " + f + " tried: the same paint kept");
+            }
+            for (java.util.Map.Entry<Long, Object> e : typefacesBefore.entrySet()) {
+                boolean in = TextFaces.slotOf((Integer) e.getValue()) == f;
+                check(typefaces.containsKey(e.getKey()) != in, "face " + f + " tried: typeface of style 0x"
+                        + Integer.toHexString((Integer) e.getValue()) + (in ? " let go" : " kept"));
+            }
+            // (slots 7, 9, 16 and 31 have styles in the fill: something let go; the rest, nothing)
+            boolean filled = f == 7 || f == 9 || f == 16 || f == 31;
+            check((gone > 0) == filled, "face " + f + " tried: " + gone + " paints let go");
+            // (the UI's and words' faces: plain, mono, serif, words, slots 1 to 6, all kept)
+            check(paints.containsKey(TextFaces.fontKey(12f, 400, 0)) && paints.containsKey(TextFaces.fontKey(34.5f, 700, 2 | 8))
+                    && paints.containsKey(TextFaces.fontKey(12f, 400, named(3))), "face " + f + " tried: the UI's paints kept");
+            check(typefaces.containsKey(TextFaces.typefaceKey(5, 16, 400))
+                    && typefaces.containsKey(TextFaces.typefaceKey(5, named(1), 700)), "face " + f + " tried: the UI's typefaces kept");
+        }
+    }
+
+    /** 7. MBText's faceChanged lets go of paints and typefaces only through forget: none cleared before a face tried out. */
+    static void faceChangedForgetsThroughTextFaces() throws IOException {
+        String src = read("android/app/src/main/java/dev/invar/MBText.java");
+        int at = src.indexOf("static void faceChanged(int f) {");
+        check(at >= 0, "MBText.faceChanged found");
+        if (at < 0) return;
+        int end = src.indexOf("\n    }\n", at);
+        String body = src.substring(at, end < 0 ? src.length() : end);
+        check(body.contains("TextFaces.forget(f, paints, typefaces);"), "faceChanged lets go through TextFaces.forget");
+        check(!body.contains("paints.clear()") && !body.contains("typefaces.clear()"), "faceChanged clears no paint or typeface itself");
+        int tryAt = body.indexOf("if (TextFaces.isTry(f))");
+        int lastPaintAt = body.indexOf("lastPaint = null;\n        lastClusters = null;");
+        check(tryAt >= 0 && lastPaintAt > tryAt, "the last paint and clusters dropped outright only past a face tried out");
+    }
+
     private static String read(String path) throws IOException {
         Path p = Paths.get(path);
         check(Files.isRegularFile(p), path + " found (run from the repository root)");
@@ -124,7 +214,7 @@ public final class TextFacesTest {
         return m.group(3) != null ? v << Integer.parseInt(m.group(3)) : v;
     }
 
-    /** 5. The same slots as hostapi says (faces_most, face_try, style_face_bits) and Apple's and Windows' hosts use. */
+    /** 8. The same slots as hostapi says (faces_most, face_try, style_face_bits) and Apple's and Windows' hosts use. */
     static void parityWithHostapiAndHosts() throws IOException {
         String consts = read("packages/hostapi/src/00_init_order.pion");
         String ext = read("packages/hostapi/src/invar_ext.pion");
@@ -156,6 +246,9 @@ public final class TextFacesTest {
         typefaceStyle();
         slotsAndTry();
         faceId();
+        keySlots();
+        forget();
+        faceChangedForgetsThroughTextFaces();
         parityWithHostapiAndHosts();
         if (failed > 0) {
             System.err.println("TextFacesTest: " + failed + " failed");
