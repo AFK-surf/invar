@@ -380,7 +380,9 @@ if ($dirty.Count -gt 0) {
           '\PhysicalDisk(_Total)\Avg. Disk Queue Length', '\LogicalDisk(C:)\% Idle Time', '\LogicalDisk(D:)\% Idle Time',
           '\LogicalDisk(C:)\Disk Read Bytes/sec', '\LogicalDisk(D:)\Disk Read Bytes/sec',
           '\LogicalDisk(C:)\Disk Write Bytes/sec', '\LogicalDisk(D:)\Disk Write Bytes/sec',
-          '\Memory\Available MBytes', '\Memory\Pages/sec', '\Paging File(_Total)\% Usage')).CounterSamples
+          '\Memory\Available MBytes', '\Memory\Pages/sec', '\Paging File(_Total)\% Usage',
+          '\LogicalDisk(D:)\Disk Transfers/sec', '\LogicalDisk(D:)\Avg. Disk Bytes/Transfer',
+          '\LogicalDisk(D:)\Disk Writes/sec', '\LogicalDisk(C:)\Disk Transfers/sec')).CounterSamples
         foreach ($x in $c) {
           if ($x.Path -like '*\processor queue length') { $q = [int]$x.CookedValue }
           elseif ($x.Path -like '*\% processor time') { $cpuPct = '{0:N0}%' -f $x.CookedValue }
@@ -388,6 +390,9 @@ if ($dirty.Count -gt 0) {
           elseif ($x.Path -like '*\avg. disk queue length') { $diskQ = '{0:N1}' -f $x.CookedValue }
           elseif ($x.Path -like '*logicaldisk(*)\% idle time') { $vol += ' {0}busy={1:N0}%' -f ($x.InstanceName.ToUpper()), (100 - [Math]::Min(100, $x.CookedValue)) }
           elseif ($x.Path -like '*logicaldisk(*)\disk read bytes/sec') { $vol += ' {0}r={1:N1}MB/s' -f ($x.InstanceName.ToUpper()), ($x.CookedValue / 1MB) }
+          elseif ($x.Path -like '*logicaldisk(*)\disk transfers/sec') { $vol += ' {0}xfer/s={1:N0}' -f ($x.InstanceName.ToUpper()), $x.CookedValue }
+          elseif ($x.Path -like '*logicaldisk(*)\avg. disk bytes/transfer') { $vol += ' {0}B/xfer={1:N0}' -f ($x.InstanceName.ToUpper()), $x.CookedValue }
+          elseif ($x.Path -like '*logicaldisk(*)\disk writes/sec') { $vol += ' {0}writes/s={1:N0}' -f ($x.InstanceName.ToUpper()), $x.CookedValue }
           elseif ($x.Path -like '*\available mbytes') { $vol += ' free={0:N0}MB' -f $x.CookedValue }
           elseif ($x.Path -like '*\pages/sec') { $vol += ' pages/s={0:N0}' -f $x.CookedValue }
           elseif ($x.Path -like '*paging file(*)\% usage') { $vol += ' pagefile={0:N0}%' -f $x.CookedValue }
@@ -411,9 +416,9 @@ if ($dirty.Count -gt 0) {
       if ($env:MEASURE_BUILD -eq '1') {
         try {
           $io = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop |
-            Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and $_.IODataBytesPersec -gt 0 } |
-            Sort-Object IODataBytesPersec -Descending | Select-Object -First 4 |
-            ForEach-Object { '{0} {1:N1}MB/s' -f $_.Name, ($_.IODataBytesPersec / 1MB) }) -join ', '
+            Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and ($_.IOWriteOperationsPersec -gt 0 -or $_.IODataBytesPersec -gt 0) } |
+            Sort-Object IOWriteOperationsPersec -Descending | Select-Object -First 5 |
+            ForEach-Object { '{0} w{1:N0}/s {2:N1}MB/s' -f $_.Name, $_.IOWriteOperationsPersec, ($_.IODataBytesPersec / 1MB) }) -join ', '
         } catch {}
       }
       '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}{6}  cpu grew: {5}{7}' -f $sw.Elapsed.TotalSeconds,

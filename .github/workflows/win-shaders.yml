@@ -101,7 +101,6 @@ jobs:
           BIN_CACHE_HIT: ${{ steps.bin-cache.outputs.cache-hit }}
           SPLIT_HEAVY: '0' # (measuring run: one job)
           MEASURE_BUILD: '1'
-          MEASURE_OUT_ON_C: '1'
         shell: pwsh
         run: ./scripts/win-shaders-build.ps1
 
