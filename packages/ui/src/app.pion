@@ -959,6 +959,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // what is placed by the clock placed where it is now (Ctx::moved_by: a page sliding), read as it is painted
   c.moved_place()
   c.ninst = 0
+  c.shape_tile_spans.clear()
   c.spans_cut()
   frame_failed_images.clear()
   cycle_looks_begin()
@@ -1032,6 +1033,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_blocks = view_blocks_enabled.v
       let saved_spans = ride_spans.copy()
       ride_spans.clear()
+      c.shape_tile_spans.clear()
       in_frame_looks_hook.v = Option::None
       view_blocks_enabled.v = false
       let saved_dry = dry_run_glyphs.v

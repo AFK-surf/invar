@@ -238,6 +238,7 @@ pub struct Ctx {
   mut next_bars : Array[BarAt]
   mut across_seen : Array[(Int, Double, Double)]
   mut floating : Array[Int]
+  shape_tile_spans : Array[(Int, Int)]
   mut bar_near : Int
   mut bar_drag : Int
   mut px : Double
@@ -488,6 +489,7 @@ fn Ctx::new() -> Ctx {
     next_bars: [],
     across_seen: [],
     floating: [],
+    shape_tile_spans: [],
     bar_near: 0,
     bar_drag: 0,
     px: -1.0,
@@ -688,6 +690,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   // (built into still by what kept it, nothing of that drawn: as a first frame's, from nothing, on as little room)
   self.inst = FixedArray::make(inst_size, 0.0)
   self.ninst = 0
+  self.shape_tile_spans.clear()
   self.spans_cut()
   self.count = 0
   self.cur = -1

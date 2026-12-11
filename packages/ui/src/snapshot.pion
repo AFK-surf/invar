@@ -278,6 +278,7 @@ fn snapshot_paint_tree_to_layer(
 
   c.inst = FixedArray::make(inst_size * 256, 0.0f)
   c.ninst = 0
+  c.shape_tile_spans.clear()
   ride_spans.clear()
   dr.tops.clear()
   shooting.v = true

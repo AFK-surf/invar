@@ -1336,24 +1336,50 @@ fn Ctx::emit_shape_content(
     Option::None
   }
   let ck = clip_top()
-  let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
-  let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
-  let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
-  let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
-  if ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
-    cx0 = dmax(cx0, clip_stack[ck])
-    cy0 = dmax(cy0, clip_stack[ck + 1])
-    cx1 = dmin(cx1, clip_stack[ck + 2])
-    cy1 = dmin(cy1, clip_stack[ck + 3])
-  }
-  let clip = if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
-    if !dr.moves.is_empty() {
-      shape_inv_transform_moves_clip(cx0, cy0, cx1, cy1, dr.moves)
+  let clip = if !dr.moves.is_empty() {
+    if self.width > 0.0 && self.height > 0.0 {
+      match shape_inv_transform_moves_clip(0.0, 0.0, self.width, self.height, dr.moves) {
+        Some((vx0, vy0, vx1, vy1)) => {
+          let mut has_rot = false
+          for m in dr.moves {
+            if m.rot != 0.0 {
+              has_rot = true
+              break
+            }
+          }
+          if !has_rot && ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+            // `draw.pion` already inverse-mapped `clip_stack` for translation/scale (no rotation),
+            // so intersect directly in the same local space without double-inverting.
+            let ix0 = dmax(vx0, clip_stack[ck])
+            let iy0 = dmax(vy0, clip_stack[ck + 1])
+            let ix1 = dmin(vx1, clip_stack[ck + 2])
+            let iy1 = dmin(vy1, clip_stack[ck + 3])
+            if ix1 > ix0 && iy1 > iy0 { Some((ix0, iy0, ix1, iy1)) } else { Some((vx0, vy0, vx1, vy1)) }
+          } else {
+            Some((vx0, vy0, vx1, vy1))
+          }
+        }
+        Option::None => Option::None
+      }
     } else {
-      Some((cx0, cy0, cx1, cy1))
+      Option::None
     }
   } else {
-    Option::None
+    let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+    let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+    let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+    let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+    if ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+      cx0 = dmax(cx0, clip_stack[ck])
+      cy0 = dmax(cy0, clip_stack[ck + 1])
+      cx1 = dmin(cx1, clip_stack[ck + 2])
+      cy1 = dmin(cy1, clip_stack[ck + 3])
+    }
+    if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
+      Some((cx0, cy0, cx1, cy1))
+    } else {
+      Option::None
+    }
   }
   let (ix, iy, tiles, short) = shape_resolve_tiles(content, ox, oy, sc, clip=clip)
   if short {
@@ -1361,6 +1387,7 @@ fn Ctx::emit_shape_content(
     ride_spoil()
     list_drawn_anew()
   }
+  let span_start = self.ninst
   for t in tiles {
     let (sx, sy, sw, sh, g) = t
     let rx = (ix + sx).to_double() / sc
@@ -1379,6 +1406,12 @@ fn Ctx::emit_shape_content(
       self.inst[idx + 22] = glass_paint.ink_y.to_float()
       self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
     }
+  }
+  if self.ninst - span_start > 1 {
+    if !self.shape_tile_spans.is_empty() && span_start < self.shape_tile_spans[self.shape_tile_spans.length() - 1].1 {
+      self.shape_tile_spans.clear()
+    }
+    self.shape_tile_spans.push((span_start, self.ninst))
   }
 }
 
@@ -1637,6 +1670,10 @@ fn Ctx::view_blit_shapes(
       }
       self.ninst += extra
       shift += extra
+      if !self.shape_tile_spans.is_empty() && slot < self.shape_tile_spans[self.shape_tile_spans.length() - 1].1 {
+        self.shape_tile_spans.clear()
+      }
+      self.shape_tile_spans.push((slot, slot + tiles.length()))
     }
   }
   if any_short {
