@@ -9153,9 +9153,14 @@ static void gs_frame_begin(void) {
   gs_last_timed = 1;
 }
 
-// (the host, its drawing thread, after a frame drawn) whether that frame was timed by stage: its true GPU time summed
-// apart (Android's present sample, timed_true_gpu_ms), a timed frame's against its neighbours'
-static int gl_gpu_stages_timed_last(void) { return gs_last_timed; }
+// (the host, its drawing thread, right after a frame drawn) whether that frame was timed by stage: its true GPU time
+// summed apart (Android's present sample, timed_true_gpu_ms), a timed frame's against its neighbours'. Read once: a
+// second read, or one after a turn that drew no frame, says 0, never the frame before's
+static int gl_gpu_stages_timed_last(void) {
+  int t = gs_last_timed;
+  gs_last_timed = 0;
+  return t;
+}
 
 // (as the frame's GL work ends, gl_present_kept) its last stage's query ended; where the host says the swap, the swap
 // stage's begun (a tiler that runs the surface's pass only as it is swapped has that work there, not in main), else
