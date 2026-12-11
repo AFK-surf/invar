@@ -1,0 +1,686 @@
+///|
+test "press_target_at: distinguishes OldOverlay interception from TreePressed at same point" {
+  let show_overlay = signals::signal(true)
+  let tree_clicks = signals::ref_new(0)
+  let overlay_clicks = signals::ref_new(0)
+  let btn_id = signals::ref_new(-1)
+  let overlay_hid = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if show_overlay.get() {
+        let ov = c.overlay("root-overlay", fn() {
+          let hid = c.id("root-overlay-btn")
+          overlay_hid.v = hid
+          c.box(w=Px(120.0), h=Px(60.0), id=hid, taps=true, bg=0x223344FFL, fn() { () }) |> ignore
+          c.on_press(hid, fn() { overlay_clicks.v = overlay_clicks.v + 1 })
+        })
+        ignore(ov)
+      }
+    },
+    w=400.0,
+    h=300.0,
+    tree=fn(root : view::View) {
+      root.box(fn(btn) {
+        btn_id.v = btn.id().at
+        btn
+        .over_xy(0.0, 0.0)
+        .size(120.0, 60.0)
+        .on_press(fn() { tree_clicks.v = tree_clicks.v + 1 })
+        |> ignore
+      })
+      |> ignore
+    },
+  )
+  t.check_looks(false)
+  t.draw()
+
+  // With the old-frame root overlay active above the tree button:
+  // press_lands_at still returns "pressed" (backward compatibility),
+  // while press_target_at precisely reports OldOverlay(hid).
+  debug_assert(overlay_hid.v != 0, "overlay hit id recorded")
+  debug_assert(btn_id.v >= 0, "tree button id recorded")
+  debug_assert(t.press_lands_at(40.0, 30.0) == "pressed", "press_lands_at backward compat")
+  debug_assert(
+    t.press_target_at(40.0, 30.0) == PressTarget::OldOverlay(overlay_hid.v),
+    "expected OldOverlay(\{overlay_hid.v}), got \{t.press_target_at(40.0, 30.0).to_string()}",
+  )
+
+  // Real tap at (40, 30) is intercepted by the old root overlay; tree button does not fire.
+  t.tap(40.0, 30.0)
+  debug_assert(overlay_clicks.v == 1, "overlay received tap")
+  debug_assert(tree_clicks.v == 0, "tree button did not receive tap under overlay")
+
+  // Remove the old root overlay: same coordinate now lands on TreePressed(btn_id).
+  show_overlay.set(false)
+  t.draw()
+  debug_assert(t.press_lands_at(40.0, 30.0) == "pressed", "press_lands_at on tree button")
+  debug_assert(
+    t.press_target_at(40.0, 30.0) == PressTarget::TreePressed(btn_id.v),
+    "expected TreePressed(\{btn_id.v}), got \{t.press_target_at(40.0, 30.0).to_string()}",
+  )
+  t.tap(40.0, 30.0)
+  debug_assert(tree_clicks.v == 1, "tree button fired after overlay removed")
+  t.dispose()
+}
+
+///|
+test "press_target_at: covers TreeTopRow, TreePressed, TreeDragged, HostedOld, and Nothing" {
+  let top_move_id = signals::ref_new(-1)
+  let top_static_id = signals::ref_new(-1)
+  let btn_id = signals::ref_new(-1)
+  let drag_id = signals::ref_new(-1)
+  let island_id = signals::ref_new(-1)
+  let hosted_hid = signals::ref_new(0)
+  let press_count = signals::ref_new(0)
+  let drag_count = signals::ref_new(0)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(top_move) {
+        top_move_id.v = top_move.id().at
+        top_move
+        .over_xy(0.0, 0.0)
+        .size(150.0, 40.0)
+        .moves_window(view::Live::Is(true))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(top_static) {
+        top_static_id.v = top_static.id().at
+        top_static
+        .over_xy(160.0, 0.0)
+        .size(150.0, 40.0)
+        .moves_window(view::Live::Is(false))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(btn) {
+        btn_id.v = btn.id().at
+        btn
+        .over_xy(10.0, 60.0)
+        .size(100.0, 40.0)
+        .says(view::Live::Is(Some(view::said(view::Role::Button, label="PressTargetBtn"))))
+        .on_press(fn() { press_count.v = press_count.v + 1 })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(drg) {
+        drag_id.v = drg.id().at
+        drg
+        .over_xy(130.0, 60.0)
+        .size(100.0, 40.0)
+        .says(view::Live::Is(Some(view::said(view::Role::Button, label="DragTargetBox"))))
+        .on_drag(fn(_d) { drag_count.v = drag_count.v + 1 })
+        |> ignore
+      })
+      |> ignore
+      let host_box = old(root, fn(c : Ctx) {
+        let hid = c.id("hosted-old-btn")
+        hosted_hid.v = hid
+        c.box(w=Px(80.0), h=Px(40.0), id=hid, taps=true, bg=0x334455FFL, fn() { () }) |> ignore
+      })
+      island_id.v = host_box.id().at
+      host_box.over_xy(10.0, 120.0).size(180.0, 80.0) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    window_inset=true,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  // TreeTopRow (moves_window = true / false)
+  debug_assert(
+    t.press_target_at(50.0, 20.0) == PressTarget::TreeTopRow(top_move_id.v, true),
+    "expected TreeTopRow(\{top_move_id.v}, true), got \{t.press_target_at(50.0, 20.0).to_string()}",
+  )
+  debug_assert(
+    t.press_target_at(200.0, 20.0) == PressTarget::TreeTopRow(top_static_id.v, false),
+    "expected TreeTopRow(\{top_static_id.v}, false), got \{t.press_target_at(200.0, 20.0).to_string()}",
+  )
+
+  // TreePressed
+  debug_assert(
+    t.press_target_at(50.0, 80.0) == PressTarget::TreePressed(btn_id.v),
+    "expected TreePressed(\{btn_id.v}), got \{t.press_target_at(50.0, 80.0).to_string()}",
+  )
+
+  // TreeDragged
+  debug_assert(
+    t.press_target_at(170.0, 80.0) == PressTarget::TreeDragged(drag_id.v),
+    "expected TreeDragged(\{drag_id.v}), got \{t.press_target_at(170.0, 80.0).to_string()}",
+  )
+
+  // HostedOld: marked hit target and unmarked area inside the same hosted island
+  debug_assert(hosted_hid.v != 0, "hosted hit id recorded")
+  debug_assert(
+    t.press_target_at(40.0, 140.0) == PressTarget::HostedOld(island_id.v, hosted_hid.v),
+    "expected HostedOld(\{island_id.v}, \{hosted_hid.v}), got \{t.press_target_at(40.0, 140.0).to_string()}",
+  )
+  debug_assert(
+    t.press_target_at(150.0, 175.0) == PressTarget::HostedOld(island_id.v, 0),
+    "expected HostedOld(\{island_id.v}, 0), got \{t.press_target_at(150.0, 175.0).to_string()}",
+  )
+
+  // Nothing: empty area of tree window
+  debug_assert(
+    t.press_target_at(350.0, 260.0) == PressTarget::Nothing,
+    "expected Nothing, got \{t.press_target_at(350.0, 260.0).to_string()}",
+  )
+
+  // Read-only invariant: repeated queries do not mutate focus, fire callbacks, or dirty frames.
+  let _ = t.frame_as_host()
+  let focus_before = match t.focused() {
+    Some(n) => n.id
+    Option::None => -1
+  }
+  for _ in 0..<5 {
+    ignore(t.press_target_at(50.0, 20.0))
+    ignore(t.press_target_at(50.0, 80.0))
+    ignore(t.press_target_at(170.0, 80.0))
+    ignore(t.press_target_at(40.0, 140.0))
+    ignore(t.press_target_at(350.0, 260.0))
+  }
+  let focus_after = match t.focused() {
+    Some(n) => n.id
+    Option::None => -1
+  }
+  debug_assert(!t.frame_as_host(), "press_target_at must not schedule frames")
+  debug_assert(focus_after == focus_before, "press_target_at must not mutate focus")
+  debug_assert(press_count.v == 0, "press_target_at must not trigger on_press")
+  debug_assert(drag_count.v == 0, "press_target_at must not trigger on_drag")
+  t.dispose()
+}
+
+///|
+test "press_target_at: OldWhole and Nothing in pure old-frame window" {
+  let hid_box = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let hid = c.id("whole-old-btn")
+      hid_box.v = hid
+      c.box(w=Px(100.0), h=Px(50.0), id=hid, taps=true, bg=0x445566FFL, fn() { () }) |> ignore
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  debug_assert(hid_box.v != 0, "whole old hit id recorded")
+  debug_assert(
+    t.press_target_at(50.0, 25.0) == PressTarget::OldWhole(hid_box.v),
+    "expected OldWhole(\{hid_box.v}), got \{t.press_target_at(50.0, 25.0).to_string()}",
+  )
+  debug_assert(
+    t.press_target_at(250.0, 150.0) == PressTarget::Nothing,
+    "expected Nothing outside old hit target, got \{t.press_target_at(250.0, 150.0).to_string()}",
+  )
+  debug_assert(
+    PressTarget::OldWhole(hid_box.v).to_string() == "OldWhole(\{hid_box.v})",
+    "to_string format for OldWhole",
+  )
+  debug_assert(PressTarget::Nothing.to_string() == "Nothing", "to_string format for Nothing")
+  t.dispose()
+}
+
+///|
+test "press_target_at: Intercepted(SelectionDismiss) after finger long-press selection" {
+  let btn_id = signals::ref_new(-1)
+  let btn_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(txt) {
+        let _ = picked_of(txt, "para-0", whole=true)
+        txt
+        .over_xy(10.0, 10.0)
+        .width(view::Live::Is(Some(260.0)))
+        .words_runs(
+          view::Live::Is([text::plain("Selectable paragraph text for finger long press")]),
+          ink=0x222222FFL,
+          look=view::WordsLook::of(16.0, line=24.0),
+        )
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(btn) {
+        btn_id.v = btn.id().at
+        btn
+        .over_xy(10.0, 120.0)
+        .size(120.0, 48.0)
+        .says(view::Live::Is(Some(view::said(view::Role::Button, label="ActionBtn"))))
+        .on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=240.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  // Long-press on the selectable text to start finger text selection, then lift.
+  t.press_at(60.0, 22.0)
+  t.frame(ms=600.0)
+  t.release(60.0, 22.0)
+  t.draw()
+  debug_assert(tree_picking() && picked.finger, "finger text selection must be active")
+
+  // Querying the separate button while finger selection is active must report SelectionDismiss.
+  debug_assert(
+    t.press_target_at(50.0, 144.0) == PressTarget::Intercepted(PressIntercept::SelectionDismiss),
+    "expected Intercepted(SelectionDismiss), got \{t.press_target_at(50.0, 144.0).to_string()}",
+  )
+
+  // First tap dismisses the selection without firing the button.
+  t.tap(50.0, 144.0)
+  t.draw()
+  debug_assert(btn_clicks.v == 0, "first tap must only dismiss selection, not click button")
+  debug_assert(!tree_picking(), "selection dismissed after first tap")
+
+  // Querying the same button now reports TreePressed(btn_id), and second tap fires it.
+  debug_assert(
+    t.press_target_at(50.0, 144.0) == PressTarget::TreePressed(btn_id.v),
+    "expected TreePressed(\{btn_id.v}), got \{t.press_target_at(50.0, 144.0).to_string()}",
+  )
+  t.tap(50.0, 144.0)
+  debug_assert(btn_clicks.v == 1, "second tap must fire button")
+  t.dispose()
+}
+
+///|
+test "press_target_at: Intercepted(GlideCatch) while scroll container is gliding" {
+  let row_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.scrolls(view::Scroll::new(), fn(sc : view::View) {
+        sc.over_xy(0.0, 0.0).size(300.0, 200.0) |> ignore
+        for i in 0..<24 {
+          let idx = i
+          sc.box(fn(row) {
+            row
+            .size(280.0, 48.0)
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Row \{idx}"))))
+            .on_press(fn() { row_clicks.v = row_clicks.v + 1 })
+            |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  // Fast finger fling upward to start a scroll glide.
+  t.drag(100.0, 170.0, 100.0, 30.0, steps=4)
+  t.frame(ms=16.0)
+
+  debug_assert(
+    t.press_target_at(100.0, 100.0) == PressTarget::Intercepted(PressIntercept::GlideCatch),
+    "expected Intercepted(GlideCatch), got \{t.press_target_at(100.0, 100.0).to_string()}",
+  )
+
+  // Real tap while gliding catches the scroll and must not fire row on_press.
+  t.tap(100.0, 100.0)
+  debug_assert(row_clicks.v == 0, "glide-catching press must not fire row on_press")
+  t.dispose()
+}
+
+///|
+test "press_target_at: preserves Ctx hit geometry arrays when querying a moved hosted island" {
+  let island_y = signals::signal(20.0)
+  let island_id = signals::ref_new(-1)
+  let hosted_hid = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let host_box = old(root, fn(c : Ctx) {
+        let hid = c.id("moved-island-btn")
+        hosted_hid.v = hid
+        c.box(w=Px(100.0), h=Px(40.0), id=hid, taps=true, bg=0x336699FFL, fn() { () }) |> ignore
+      })
+      island_id.v = host_box.id().at
+      host_box
+      .over(view::Live::Is(true))
+      .over_at(view::Live::By(fn() { (Some(20.0), Some(island_y.get()), Option::None, Option::None) }))
+      .size(120.0, 60.0)
+      |> ignore
+    },
+    w=320.0,
+    h=260.0,
+  )
+  t.check_looks(false)
+  t.draw()
+  debug_assert(hosted_hid.v != 0, "hosted hit id recorded")
+
+  // Move the island via signal and advance tree layout without repainting the old Ctx hit_rects.
+  island_y.set(140.0)
+  match view_tree() {
+    Some(tree) => tree.bring_to(view_moment())
+    Option::None => debug_assert(false, "tree expected")
+  }
+
+  let c = t.ctx()
+  let rects_before = c.hit_rects.copy()
+  let clips_before = c.hit_clips.copy()
+  let scrolls_before = c.scroll_rects.copy()
+  let bars_len_before = c.bars.length()
+
+  // Query at the island's new moved coordinates: must accurately hit HostedOld at the new position.
+  let got = t.press_target_at(50.0, 155.0)
+  debug_assert(
+    got == PressTarget::HostedOld(island_id.v, hosted_hid.v),
+    "expected HostedOld(\{island_id.v}, \{hosted_hid.v}) at moved position, got \{got.to_string()}",
+  )
+
+  // Live Ctx geometry arrays must be completely unchanged after press_target_at.
+  debug_assert(c.hit_rects.length() == rects_before.length(), "hit_rects length unchanged")
+  for i in 0..<rects_before.length() {
+    debug_assert(c.hit_rects[i] == rects_before[i], "hit_rects[\{i}] mutated by press_target_at")
+  }
+  debug_assert(c.hit_clips.length() == clips_before.length(), "hit_clips length unchanged")
+  for i in 0..<clips_before.length() {
+    debug_assert(c.hit_clips[i] == clips_before[i], "hit_clips[\{i}] mutated by press_target_at")
+  }
+  debug_assert(c.scroll_rects.length() == scrolls_before.length(), "scroll_rects length unchanged")
+  for i in 0..<scrolls_before.length() {
+    debug_assert(c.scroll_rects[i] == scrolls_before[i], "scroll_rects[\{i}] mutated by press_target_at")
+  }
+  debug_assert(c.bars.length() == bars_len_before, "bars length unchanged")
+  t.dispose()
+}
+
+///|
+test "press_target_at: HostedOld prioritizes focused old editor handle over overlapping hit target" {
+  let island_id = signals::ref_new(-1)
+  let editor_id = signals::ref_new(0)
+  let cover_hid = signals::ref_new(0)
+  let f = Field::new(text="hello world")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let host_box = old(root, fn(c : Ctx) {
+        let _ = c.editor("hosted-old-editor", field=f, font_size=16.0)
+        editor_id.v = c.id("hosted-old-editor")
+        let cid = c.id("overlapping-hit")
+        cover_hid.v = cid
+        c.box(w=Px(160.0), h=Px(80.0), id=cid, taps=true, bg=0x224466FFL, fn() { () }) |> ignore
+      })
+      island_id.v = host_box.id().at
+      host_box.over_xy(0.0, 0.0).size(200.0, 120.0) |> ignore
+    },
+    w=300.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.draw()
+  let c = t.ctx()
+  c.focus = editor_id.v
+  match c.editors.get(editor_id.v) {
+    Some(st) => {
+      st.handle_on = true
+      st.handle_x = 40.0
+      st.handle_y = 30.0
+    }
+    Option::None => debug_assert(false, "editor state must exist")
+  }
+  // Directly below the caret teardrop handle at (40, 30 + handle_r * sqrt(2)):
+  // overlapping-hit covers the whole box, but the focused editor's handle takes priority.
+  let hy = 30.0 + handle_r * 1.4142135623730951
+  let got = t.press_target_at(40.0, hy)
+  debug_assert(
+    got == PressTarget::HostedOld(island_id.v, editor_id.v),
+    "expected HostedOld(\{island_id.v}, \{editor_id.v}), got \{got.to_string()}",
+  )
+  t.press_at(40.0, hy)
+  debug_assert(t.ctx().handle_drag == editor_id.v, "real press in hosted island must grab focused editor handle")
+  t.release(40.0, hy)
+  t.dispose()
+}
+
+///|
+test "press_target_at: OldWhole prioritizes focused old editor handle over overlapping button" {
+  let editor_id = signals::ref_new(0)
+  let cover_clicks = signals::ref_new(0)
+  let f = Field::new(text="hello world")
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.editor("whole-old-editor", field=f, font_size=16.0)
+      editor_id.v = c.id("whole-old-editor")
+      let cid = c.id("whole-overlapping-btn")
+      c.box(w=Px(180.0), h=Px(100.0), id=cid, taps=true, bg=0x224466FFL, fn() { () }) |> ignore
+      c.on_press(cid, fn() { cover_clicks.v = cover_clicks.v + 1 })
+    },
+    w=300.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.draw()
+  let c = t.ctx()
+  c.focus = editor_id.v
+  match c.editors.get(editor_id.v) {
+    Some(st) => {
+      st.handle_on = true
+      st.handle_x = 40.0
+      st.handle_y = 30.0
+    }
+    Option::None => debug_assert(false, "editor state must exist")
+  }
+  let hy = 30.0 + handle_r * 1.4142135623730951
+  let got = t.press_target_at(40.0, hy)
+  debug_assert(
+    got == PressTarget::OldWhole(editor_id.v),
+    "expected OldWhole(\{editor_id.v}), got \{got.to_string()}",
+  )
+  t.press_at(40.0, hy)
+  debug_assert(t.ctx().handle_drag == editor_id.v, "real press in OldWhole must grab focused editor handle")
+  t.release(40.0, hy)
+  debug_assert(cover_clicks.v == 0, "overlapping button must not fire when editor handle takes press")
+  t.dispose()
+}
+
+///|
+test "press_target_at: OldWhole prioritizes window_drag region over focused old editor handle" {
+  let editor_id = signals::ref_new(0)
+  let drag_cid = signals::ref_new(0)
+  let f = Field::new(text="hello world")
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.editor("whole-drag-editor", field=f, font_size=16.0)
+      editor_id.v = c.id("whole-drag-editor")
+      let cid = c.id("whole-window-drag-cover")
+      drag_cid.v = cid
+      c.box(w=Px(180.0), h=Px(100.0), id=cid, taps=true, bg=0x224466FFL, fn() { () }) |> ignore
+      c.window_drag(cid)
+    },
+    w=300.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.draw()
+  let c = t.ctx()
+  c.focus = editor_id.v
+  match c.editors.get(editor_id.v) {
+    Some(st) => {
+      st.handle_on = true
+      st.handle_x = 40.0
+      st.handle_y = 30.0
+    }
+    Option::None => debug_assert(false, "editor state must exist")
+  }
+  let hy = 30.0 + handle_r * 1.4142135623730951
+  let got = t.press_target_at(40.0, hy)
+  debug_assert(
+    got == PressTarget::OldWhole(drag_cid.v),
+    "expected OldWhole(\{drag_cid.v}) for window_drag ahead of editor handle, got \{got.to_string()}",
+  )
+  t.press_at(40.0, hy)
+  debug_assert(t.window_drags() == 1, "real press must trigger window_drag ahead of editor handle")
+  debug_assert(t.ctx().handle_drag == 0, "editor handle must not grab press under window_drag")
+  t.release(40.0, hy)
+  t.dispose()
+}
+
+///|
+test "press_target_at: Hosted window_drag wins over finger selection handle, while normal button yields SelectionHandle" {
+  let show_cover = signals::signal(false)
+  let cover_is_drag = signals::signal(true)
+  let island_id = signals::ref_new(-1)
+  let cover_hid = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(txt) {
+        let _ = picked_of(txt, "sel-drag-para", whole=true)
+        txt
+        .over_xy(20.0, 20.0)
+        .width(view::Live::Is(Some(260.0)))
+        .words_runs(
+          view::Live::Is([text::plain("Selectable paragraph for handle priority check")]),
+          ink=0x222222FFL,
+          look=view::WordsLook::of(16.0, line=24.0),
+        )
+        |> ignore
+      })
+      |> ignore
+      let host_box = old(root, fn(c : Ctx) {
+        if show_cover.get() {
+          let cid = c.id("hosted-handle-cover")
+          cover_hid.v = cid
+          c.box(w=Px(320.0), h=Px(180.0), id=cid, taps=true, bg=0x22334488L, fn() { () }) |> ignore
+          if cover_is_drag.get() {
+            c.window_drag(cid)
+          }
+        }
+      })
+      island_id.v = host_box.id().at
+      host_box.over_xy(0.0, 0.0).size(320.0, 180.0).presses(view::Live::By(fn() { show_cover.get() })) |> ignore
+    },
+    w=360.0,
+    h=240.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  // Long-press on the selectable text to start finger selection and draw endpoint handles.
+  t.press_at(70.0, 32.0)
+  t.frame(ms=600.0)
+  t.release(70.0, 32.0)
+  t.draw()
+  debug_assert(tree_picking() && picked.finger, "finger text selection must be active")
+
+  let (hx, hy) = match finger_ends[0] {
+    Some(h) => (h.x + h.w * 0.5, h.y + h.h * 0.5)
+    Option::None =>
+    match finger_ends[1] {
+      Some(h) => (h.x + h.w * 0.5, h.y + h.h * 0.5)
+      Option::None => {
+        debug_assert(false, "drawn finger selection endpoint handle expected")
+        (0.0, 0.0)
+      }
+    }
+  }
+
+  // Case 1: Hosted old view with window_drag covering the selection endpoint handle.
+  show_cover.set(true)
+  cover_is_drag.set(true)
+  t.draw()
+  let c = t.ctx()
+  debug_assert(finger_end_at(hx, hy), "point must lie on drawn selection endpoint handle")
+  debug_assert(desk_drags(hit_in(c.hit_ids, c.hit_rects, hx, hy)), "point must also hit hosted window_drag")
+  debug_assert(
+    t.press_target_at(hx, hy) == PressTarget::HostedOld(island_id.v, cover_hid.v),
+    "expected HostedOld(\{island_id.v}, \{cover_hid.v}) for hosted window_drag, got \{t.press_target_at(hx, hy).to_string()}",
+  )
+  let drags0 = t.window_drags()
+  t.press_at(hx, hy)
+  debug_assert(t.window_drags() == drags0 + 1, "live press must trigger window_drag ahead of selection handle")
+  debug_assert(picked.handle == 0, "selection handle must not grab press under hosted window_drag")
+  t.release(hx, hy)
+
+  // Case 2 (control): normal hosted button (no window_drag) covering the same selection endpoint handle.
+  cover_is_drag.set(false)
+  t.draw()
+  debug_assert(finger_end_at(hx, hy), "selection endpoint handle still active for control")
+  debug_assert(
+    t.press_target_at(hx, hy) == PressTarget::Intercepted(PressIntercept::SelectionHandle),
+    "expected Intercepted(SelectionHandle) for normal button, got \{t.press_target_at(hx, hy).to_string()}",
+  )
+  t.press_at(hx, hy)
+  debug_assert(picked.handle != 0, "live press on normal button over handle must grab selection handle")
+  t.release(hx, hy)
+  t.dispose()
+}
+
+///|
+test "press_target_at: TextSelect on mouse-selectable paragraph and Nothing beside it" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(txt) {
+        let _ = picked_of(txt, "mouse-sel-para", whole=true)
+        txt
+        .over_xy(20.0, 20.0)
+        .width(view::Live::Is(Some(240.0)))
+        .words_runs(
+          view::Live::Is([text::plain("Mouse selectable paragraph text")]),
+          ink=0x222222FFL,
+          look=view::WordsLook::of(16.0, line=24.0),
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  debug_assert(tree_sel_at(40.0, 32.0) is Some(_), "mouse point inside paragraph must hit tree_sel_at")
+  debug_assert(
+    t.press_target_at(40.0, 32.0) == PressTarget::TextSelect,
+    "expected TextSelect on selectable paragraph, got \{t.press_target_at(40.0, 32.0).to_string()}",
+  )
+  debug_assert(PressTarget::TextSelect.to_string() == "TextSelect", "to_string format for TextSelect")
+
+  // Blank space beside the paragraph returns Nothing.
+  debug_assert(
+    t.press_target_at(320.0, 160.0) == PressTarget::Nothing,
+    "expected Nothing beside paragraph, got \{t.press_target_at(320.0, 160.0).to_string()}",
+  )
+
+  // Real mouse drag across the paragraph produces a non-empty text selection.
+  t.drag(30.0, 32.0, 140.0, 32.0, steps=4)
+  t.draw()
+  match signals::untracked(picked_now) {
+    Some(p) => debug_assert(p.text.length() > 0, "mouse drag must produce non-empty selection")
+    Option::None => debug_assert(false, "expected non-empty selection after mouse drag")
+  }
+  t.dispose()
+}
