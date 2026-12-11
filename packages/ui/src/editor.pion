@@ -1491,7 +1491,13 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         }
       }
       if self.max_length > 0 && utf16::len(committed) > self.max_length {
-        let (capped, new_end, cap_end, _) = cap_text_state(self.text, committed, self.max_length)
+        let kept_marked = self.committed_slices_of_marked()
+        let cap_base = if kept_marked == "" {
+          self.text
+        } else {
+          sub(self.text, 0, prev_at) + kept_marked + sub(self.text, prev_at, utf16::len(self.text))
+        }
+        let (capped, new_end, cap_end, _) = cap_text_state(cap_base, committed, self.max_length)
         let del_len = new_end - cap_end
         let shifted : Array[AtomicSpan] = []
         for sp in live_spans {
