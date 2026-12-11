@@ -731,6 +731,18 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
 // (`ramp` -1: a light backdrop other under it each of the first 12 frames, its luminance a little other each frame
 // (none kept from before) but light all the while, so the glass's state stays where it is: a scroll over a page of one
 // colour)
+static int ad_rb_busy_sum(void) {
+  int sum = 0;
+  for (int i = 0; i < MB_AD_RB_N; i++) sum += atomic_load(&rw->ad_rb_busy[i]);
+  return sum;
+}
+
+static void wait_ad_rb_idle(void) {
+  double deadline = CACurrentMediaTime() + 2.0;
+  while (ad_rb_busy_sum() > 0 && CACurrentMediaTime() < deadline) usleep(100);
+  CHECK(ad_rb_busy_sum() == 0);
+}
+
 static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {
   ad_rb_force_off = !readback;
   glass_free();
@@ -749,9 +761,7 @@ static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *set
     double tm[2];
     mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
     // (the readback compared as the command buffer completed: its handler may run just after the wait)
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
     px[f] = read_texture(off_target, w, h);
     settling[f] = mb_render_adaptive_settling();
     if (f > 0 && settled_at < 0 && !settling[f]) settled_at = f;
@@ -817,9 +827,7 @@ static int back_run(int readback, int frames, uint8_t **px, int *settling, int *
     mb_host_render_dirty(0, 0, 400, 300);
     double tm[2];
     mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
     px[f] = read_texture(off_target, w, h);
     settling[f] = mb_render_adaptive_settling();
   }
@@ -846,9 +854,7 @@ static void long_back_run(int readback, int frames, uint8_t **px, int *settling,
     } else if (mb_render_adaptive_settling()) {
       p = mb_render_read_step(w, h);
     }
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
     if (!p) {
       p = malloc((size_t)*w * *h * 4);
       memcpy(p, px[f - 1], (size_t)*w * *h * 4);
@@ -873,11 +879,7 @@ static void by_value_scene(Scene *s, double spin, double strip) {
   g[21] = 40;  // (its capture grown 42 pt: the spinner 20 pt left of it is in it)
 }
 
-static void by_value_wait_rb(void) {
-  for (int spin = 0; spin < 2000 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                        atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-    usleep(100);
-}
+static void by_value_wait_rb(void) { wait_ad_rb_idle(); }
 
 static void by_value_present(Scene *s, int wait_rb) {
   mb_host_render_dirty(0, 0, s->W, s->H);
@@ -1930,9 +1932,7 @@ static void test_copy_rect_render_discard_load_action(void) {
     if (f == 1) watch_load_actions = 1;
     double tm[2];
     mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
   }
   watch_load_actions = 0;
   CHECK(n_enc_lv0_load == 0);
