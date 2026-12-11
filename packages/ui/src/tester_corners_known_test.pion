@@ -1,0 +1,162 @@
+import "view"
+
+// A Tester told the corner faults it knows as it is made (Tester::new's and Tester::tree's `corners_known`): passed over
+// from its first frame on, where Tester::corners_known, said once it is made, comes too late for a fault that first
+// frame already draws; any other fault stops the test as ever.
+
+///|
+fn tck_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("tester_corners_known_test: " + msg)
+  }
+}
+
+///|
+/// A theme with a corner ladder: what the corner rule is held to on every frame at rest (Tester::hold_corners).
+fn tck_theme() -> Theme {
+  Theme::{ ..Theme::light(), corner_ladder: [8.0, 16.0] }
+}
+
+///|
+/// A card (corner 16) with a box in it too round for where it stands (corner 14, `pad` from its edges): one fault of
+/// the corner rule, at rest from the first frame. `off`: where the card stands; `inner_w`: the box's width; `label`:
+/// words in the box (another part than a bare box).
+fn tck_tree(off~ : Double = 0.0, inner_w~ : Double = 120.0, pad~ : Double = 8.0, label~ : String = "") -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.pad(.Is(off))
+    root.box(fn(card : view::View) {
+      card.width(.Is(Some(200.0))).height(.Is(Some(120.0))).pad(.Is(pad)).radius(.Is(16.0)).ground(.Is(rgba(30, 30, 36, 255)))
+      card.box(fn(inner : view::View) {
+        inner.width(.Is(Some(inner_w))).height(.Is(Some(48.0))).radius(.Is(14.0)).ground(.Is(rgba(60, 64, 76, 255)))
+        if label != "" {
+          inner.words(.Is(label)) |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+}
+
+///|
+/// The corner faults `tree` draws at rest, as a downstream app reads them to keep: a Tester not held to the rule.
+fn tck_faults(tree : (view::View) -> Unit) -> Array[String] {
+  let t = Tester::tree(tree, theme=tck_theme, corners_held=false)
+  t.frame()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+///|
+/// The halts of making a Tester of `tree` (told `known` where it is Some), then of a frame at rest after it.
+fn tck_make(tree : (view::View) -> Unit, known : Option[Array[String]], by_new~ : Bool = false) -> (Array[String], Array[String]) {
+  let made : Array[Tester] = []
+  let at_make = tester_capture_halts(fn() {
+    let t = if by_new {
+      match known {
+        Some(k) => Tester::new(fn(_c) { () }, tree=tree, theme=tck_theme, corners_known=k)
+        None => Tester::new(fn(_c) { () }, tree=tree, theme=tck_theme)
+      }
+    } else {
+      match known {
+        Some(k) => Tester::tree(tree, theme=tck_theme, corners_known=k)
+        None => Tester::tree(tree, theme=tck_theme)
+      }
+    }
+    made.push(t)
+  })
+  tck_assert(made.length() == 1, "a Tester made")
+  let t = made[0]
+  let at_frame = tester_capture_halts(fn() { t.frame() })
+  t.dispose()
+  (at_make, at_frame)
+}
+
+///|
+fn tck_has(halts : Array[String], fault : String) -> Bool {
+  for h in halts {
+    if h.contains("the corner rule broken") && h.contains(fault) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn tck_one_fault(tree : (view::View) -> Unit, what : String) -> String {
+  let faults = tck_faults(tree)
+  tck_assert(faults.length() == 1, "\{what}: one corner fault at rest, got \{faults.length()}: \{faults.join(" | ")}")
+  faults[0]
+}
+
+test "tester_corners_known: a fault the first frame draws, said as the Tester is made, stops nothing" {
+  let a = tck_one_fault(tck_tree(), "the card")
+  let (at_make, at_frame) = tck_make(tck_tree(), Some([a]))
+  tck_assert(at_make.is_empty(), "made with it known, it stopped: \{at_make.join(" | ")}")
+  tck_assert(at_frame.is_empty(), "a frame at rest after it stopped: \{at_frame.join(" | ")}")
+}
+
+test "tester_corners_known: not said, the same fault stops the Tester as it is made" {
+  let a = tck_one_fault(tck_tree(), "the card")
+  let (at_make, _) = tck_make(tck_tree(), None)
+  tck_assert(tck_has(at_make, a), "made without it known, it did not stop on it: \{at_make.join(" | ")}")
+}
+
+test "tester_corners_known: another part, another size, the rule's other words still stop it; where it stands does not" {
+  let a = tck_one_fault(tck_tree(), "the card")
+  // another part: words in the box, not a bare box
+  let part = tck_one_fault(tck_tree(label="Hi"), "another part")
+  tck_assert(corner_fault_unplaced(part) != corner_fault_unplaced(a), "another part says it otherwise")
+  let (h1, _) = tck_make(tck_tree(label="Hi"), Some([a]))
+  tck_assert(tck_has(h1, part), "another part passed over: \{h1.join(" | ")}")
+  // another size: the box wider
+  let size = tck_one_fault(tck_tree(inner_w=140.0), "another size")
+  tck_assert(corner_fault_unplaced(size) != corner_fault_unplaced(a), "another size says it otherwise")
+  let (h2, _) = tck_make(tck_tree(inner_w=140.0), Some([a]))
+  tck_assert(tck_has(h2, size), "another size passed over: \{h2.join(" | ")}")
+  // the rule's other words: the box nearer the card's edges, wanting another corner
+  let words = tck_one_fault(tck_tree(pad=6.0), "the rule's other words")
+  tck_assert(corner_fault_unplaced(words) != corner_fault_unplaced(a), "the rule's other words say it otherwise")
+  let (h3, _) = tck_make(tck_tree(pad=6.0), Some([a]))
+  tck_assert(tck_has(h3, words), "the rule's other words passed over: \{h3.join(" | ")}")
+  // the same fault standing elsewhere on the window: passed over
+  let moved = tck_one_fault(tck_tree(off=30.0), "moved")
+  tck_assert(moved != a && corner_fault_unplaced(moved) == corner_fault_unplaced(a), "moved, said the same but where")
+  let (h4, f4) = tck_make(tck_tree(off=30.0), Some([a]))
+  tck_assert(h4.is_empty() && f4.is_empty(), "the same fault elsewhere stopped it: \{h4.join(" | ")} \{f4.join(" | ")}")
+}
+
+test "tester_corners_known: what one Tester knows, the next made without it does not" {
+  let a = tck_one_fault(tck_tree(), "the card")
+  let (h1, f1) = tck_make(tck_tree(), Some([a]))
+  tck_assert(h1.is_empty() && f1.is_empty(), "known, it did not stop")
+  let (h2, _) = tck_make(tck_tree(), None)
+  tck_assert(tck_has(h2, a), "the next Tester, told none, passed over it: \{h2.join(" | ")}")
+}
+
+test "tester_corners_known: Tester::new takes it as Tester::tree does" {
+  let a = tck_one_fault(tck_tree(), "the card")
+  let (at_make, at_frame) = tck_make(tck_tree(), Some([a]), by_new=true)
+  tck_assert(at_make.is_empty() && at_frame.is_empty(), "Tester::new with it known stopped: \{at_make.join(" | ")} \{at_frame.join(" | ")}")
+  let (h, _) = tck_make(tck_tree(), None, by_new=true)
+  tck_assert(tck_has(h, a), "Tester::new without it did not stop on it: \{h.join(" | ")}")
+}
+
+test "tester_corners_known: Tester::corners_known puts its list in place of the one said as it was made" {
+  let a = tck_one_fault(tck_tree(), "the card")
+  let b = tck_one_fault(tck_tree(inner_w=140.0), "another size")
+  // told [b] on the way: a no longer known
+  let made : Array[Tester] = []
+  let h0 = tester_capture_halts(fn() { made.push(Tester::tree(tck_tree(), theme=tck_theme, corners_known=[a])) })
+  tck_assert(h0.is_empty(), "made with a known, it stopped")
+  let t = made[0]
+  t.corners_known([b])
+  let h1 = tester_capture_halts(fn() { t.frame() })
+  tck_assert(tck_has(h1, a), "told [b], a frame at rest did not stop on a: \{h1.join(" | ")}")
+  // told [a, b]: both known
+  t.corners_known([a, b])
+  let h2 = tester_capture_halts(fn() { t.frame() })
+  tck_assert(h2.is_empty(), "told [a, b], it stopped: \{h2.join(" | ")}")
+  t.dispose()
+}
