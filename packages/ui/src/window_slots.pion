@@ -256,9 +256,18 @@ pub fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
 
 ///|
 /// Toggles OS-level mouse click-through on window `wid` (`0` = primary window, or a secondary window id;
-/// supported on macOS and Windows, no-op on Linux/mobile/web).
+/// supported on macOS, Windows, and Linux; no-op on mobile/web).
 pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
   hostapi::window_set_ignores_mouse(wid, ignores)
+}
+
+///|
+/// Declares clickable regions `[(x, y, w, h), ...]` in logical points relative to window `wid`'s
+/// content top-left `(0, 0)` without clipping visual shadows. Passing `[]` clears region mode and
+/// restores full-window hit-testing; explicit `window_set_ignores_mouse(wid, true)` always takes
+/// precedence.
+pub fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  hostapi::window_set_hit_rects(wid, rects)
 }
 
 ///|

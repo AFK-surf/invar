@@ -76,9 +76,10 @@ enum {
   MB_SAID_FULL_SCREEN = 3,
   MB_SAID_LEVEL = 4,
   MB_SAID_IGNORES_MOUSE = 5,
-  MB_SAID_CLOSE = 6,
-  MB_SAID_TIP = 7,
-  MB_SAID_KINDS = 8
+  MB_SAID_HIT_RECTS = 6,
+  MB_SAID_CLOSE = 7,
+  MB_SAID_TIP = 8,
+  MB_SAID_KINDS = 9
 };
 
 // How the window is first shown, as said before it was made (window_act's 1 or 2: the last said; a zoom said twice
@@ -91,7 +92,7 @@ typedef struct {
   int shown_as;  // MB_SHOW_AS_PLACED, MB_SHOW_MINIMIZED or MB_SHOW_ZOOMED: window_act's 1 / 2 as said
 } mb_first_said;
 
-static inline int mb_said_before_shown(int kind) { return kind >= MB_SAID_FRAME && kind <= MB_SAID_IGNORES_MOUSE; }
+static inline int mb_said_before_shown(int kind) { return kind >= MB_SAID_FRAME && kind <= MB_SAID_HIT_RECTS; }
 
 // `kind` said (again): the newest of it, last in the order.
 static inline void mb_first_said_put(mb_first_said *s, int kind) {

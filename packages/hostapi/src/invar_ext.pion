@@ -130,6 +130,7 @@ struct WindowOverlayHooks {
   mut window_set_level : (Int, Int) -> Unit
   mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
   mut window_set_ignores_mouse : (Int, Bool) -> Unit
+  mut window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit
   mut screen_work_area_at_cursor : () -> (Double, Double, Double, Double)
   mut screen_full_bounds_at_cursor : () -> (Double, Double, Double, Double)
   mut window_focus_no_activate : (Int) -> Bool
@@ -476,6 +477,7 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
     window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
     screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
+    window_set_hit_rects: fn(_wid : Int, _rects : Array[(Double, Double, Double, Double)]) -> Unit { () },
     screen_work_area_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     screen_full_bounds_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_focus_no_activate: fn(_wid : Int) -> Bool { false },
@@ -504,6 +506,13 @@ pub fn set_window_overlay_ext_hooks(
   window_overlay_hooks.window_set_ignores_mouse = window_set_ignores_mouse
 }
 
+/// Installs the declarative per-region mouse hit-test hook (`window_set_hit_rects`).
+pub fn set_window_overlay_hit_rects_hook(
+  window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit,
+) -> Unit {
+  window_overlay_hooks.window_set_hit_rects = window_set_hit_rects
+}
+
 /// Installs cursor-display and non-activating panel focus overlay hooks
 /// (`screen_work_area_at_cursor`, `screen_full_bounds_at_cursor`, `window_focus_no_activate`,
 /// `window_move_to_cursor_screen`).
@@ -526,6 +535,7 @@ pub fn reset_window_overlay_hooks() -> Unit {
   window_overlay_hooks.window_set_level = d.window_set_level
   window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
   window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
+  window_overlay_hooks.window_set_hit_rects = d.window_set_hit_rects
   window_overlay_hooks.screen_work_area_at_cursor = d.screen_work_area_at_cursor
   window_overlay_hooks.screen_full_bounds_at_cursor = d.screen_full_bounds_at_cursor
   window_overlay_hooks.window_focus_no_activate = d.window_focus_no_activate
@@ -541,6 +551,7 @@ pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
   saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
   saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
+  saved_window_overlay_hooks.window_set_hit_rects = window_overlay_hooks.window_set_hit_rects
   saved_window_overlay_hooks.screen_work_area_at_cursor = window_overlay_hooks.screen_work_area_at_cursor
   saved_window_overlay_hooks.screen_full_bounds_at_cursor = window_overlay_hooks.screen_full_bounds_at_cursor
   saved_window_overlay_hooks.window_focus_no_activate = window_overlay_hooks.window_focus_no_activate
@@ -556,6 +567,7 @@ pub fn restore_window_overlay_hooks() -> Unit {
     window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
     window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
     window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
+    window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
     window_overlay_hooks.screen_work_area_at_cursor = saved_window_overlay_hooks.screen_work_area_at_cursor
     window_overlay_hooks.screen_full_bounds_at_cursor = saved_window_overlay_hooks.screen_full_bounds_at_cursor
     window_overlay_hooks.window_focus_no_activate = saved_window_overlay_hooks.window_focus_no_activate
@@ -1523,12 +1535,32 @@ pub fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
 /// - Windows: toggles `WS_EX_LAYERED | WS_EX_TRANSPARENT` on top-level windows (calling
 ///   `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` when GDI-redirected and preserving any
 ///   pre-existing `WS_EX_LAYERED`; no-op for embedded `WS_CHILD` windows).
-/// - Linux / iOS / Android / Web: currently a no-op. No-op if `wid < 0`.
+/// - Linux: sets an empty or full `cairo_region_t` via `gdk_surface_set_input_region`.
+/// - iOS / Android / Web: currently a no-op. No-op if `wid < 0`.
 pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
   if wid < 0 {
     return
   }
   (window_overlay_hooks.window_set_ignores_mouse)(wid, ignores)
+}
+
+/// Declares clickable regions `[(x, y, w, h), ...]` in logical points relative to window `wid`'s
+/// content top-left `(0, 0)` without clipping visual shadows or transparent edges.
+/// - Passing an empty array `[]` clears region mode and restores full-window hit-testing (still
+///   subject to `window_set_ignores_mouse`).
+/// - Passing a non-empty array enables region hit-testing: points inside any finite rectangle with
+///   `w > 0 && h > 0` (`[x, x + w) x [y, y + h)`) receive mouse input; points outside pass clicks
+///   through to lower applications. If all passed rectangles have non-positive size or non-finite
+///   coordinates, region mode remains active with 0 valid clickable regions (entire window clicks
+///   through).
+/// - Priority: explicit `window_set_ignores_mouse(wid, true)` always wins; active mouse drag/press
+///   on `wid` keeps the window clickable until release; embedded views (`WS_CHILD` / `embedded`)
+///   and `wid < 0` are no-ops.
+pub fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  if wid < 0 {
+    return
+  }
+  (window_overlay_hooks.window_set_hit_rects)(wid, rects)
 }
 
 /// Returns the usable work area `(x, y, w, h)` in top-left logical coordinates for the display

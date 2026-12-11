@@ -202,6 +202,7 @@ REQUIRED_SYMS=(
   _mb_host_picked_release
   _mb_host_window_set_frame
   _mb_host_window_set_visible
+  _mb_host_window_set_hit_rects
   _mb_host_present_sample
   _mb_core_pushed
   _invar_host_app_calls_utf8

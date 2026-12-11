@@ -637,6 +637,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_sizes: collections::ordered_map_new(),
     window_insets: collections::ordered_map_new(),
     window_zooms: collections::ordered_map_new(),
+    window_hit_rects: collections::ordered_map_new(),
     window_snaps: collections::ordered_map_new(),
     window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
@@ -4234,6 +4235,15 @@ pub fn Tester::windows_fronted(self : Tester) -> Array[String] {
 /// Where the app last said it draws the window's maximize button (@hostapi.window_snap): x, y, w, h (w 0: none).
 pub fn Tester::window_snap_rect(self : Tester) -> (Double, Double, Double, Double) {
   self.fake.snap
+}
+
+///|
+/// Clickable hit-test rectangles last declared for window `wid` via `window_set_hit_rects` (empty if unset or cleared).
+pub fn Tester::window_hit_rects(self : Tester, wid : Int) -> Array[(Double, Double, Double, Double)] {
+  match self.fake.window_hit_rects.get(wid) {
+    Some(rects) => rects.copy()
+    None => []
+  }
 }
 
 ///|
