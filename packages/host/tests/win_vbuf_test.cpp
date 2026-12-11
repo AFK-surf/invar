@@ -1120,6 +1120,136 @@ static void test_strict_surface_waits_for_dcomp(void) {
   if (failed == f0) printf("win_vbuf: strict surface waits for its composed chain ok\n");
 }
 
+// A transparent surface opted in to an opaque chain of its own where its composed one cannot be made (clear_bg 2,
+// hostapi embed_attach's opaque_fallback): with DirectComposition it is drawn as a strict one is, pixel for pixel;
+// with DirectComposition gone as the device is made again (here MBUI_NO_DCOMP) it is drawn opaque, mb_render_composed
+// 0, the first frame after the change showing nothing and asking for the next (so what reads mb_render_composed in the
+// next frame's on_before_frame, an embedding host's region, comes before the first opaque frame); its composed chain
+// tried again on the strict one's backoff, its own drawn on meanwhile and kept where a try fails; once one is made,
+// taken back the same way (that frame showing nothing, its own chain kept on screen till a composed frame is drawn),
+// the device not made again. Attached with no DirectComposition at all (embedded), drawn opaque from its first frame.
+static IDXGISwapChain1 *chain_of(int wid) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  IDXGISwapChain1 *c = chain;
+  rw = back;
+  return c;
+}
+static uint8_t *canvas_bgra(int wid, int *out_w, int *out_h) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  ID3D11Texture2D *cv = canvas;
+  rw = back;
+  if (!cv || !ctx) return NULL;
+  D3D11_TEXTURE2D_DESC d;
+  cv->GetDesc(&d);
+  d.Usage = D3D11_USAGE_STAGING;
+  d.BindFlags = 0;
+  d.MiscFlags = 0;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *st = NULL;
+  if (FAILED(dev->CreateTexture2D(&d, NULL, &st)) || !st) return NULL;
+  ctx->CopyResource(st, cv);
+  uint8_t *out = NULL;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+    out = (uint8_t *)malloc((size_t)d.Width * d.Height * 4u);
+    for (UINT y = 0; out && y < d.Height; y++) memcpy(out + (size_t)y * d.Width * 4u, (uint8_t *)m.pData + (size_t)y * m.RowPitch, (size_t)d.Width * 4u);
+    ctx->Unmap(st, 0);
+  }
+  st->Release();
+  *out_w = (int)d.Width;
+  *out_h = (int)d.Height;
+  return out;
+}
+static void test_opaque_fallback_surface(void) {
+  int f0 = failed;
+  win_device_teardown();
+  for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  HWND primary = CreateWindowExW(0, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
+                                 NULL, NULL, NULL);
+  HWND side = primary ? CreateWindowExW(0, L"STATIC", L"opted in", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
+                                        NULL, NULL, NULL) : NULL;
+  HWND strict = primary ? CreateWindowExW(0, L"STATIC", L"strict", WS_CHILD | WS_VISIBLE, 200, 0, 120, 120, primary,
+                                          NULL, NULL, NULL) : NULL;
+  CHECK(primary && side && strict);
+  if (!primary || !side || !strict || mb_render_init(primary) != 1 || !dcomp) {
+    printf("win_vbuf: opaque fallback: no DirectComposition here, skipped\n");
+  } else {
+    CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 1);
+    CHECK(mb_render_composed(1) == 1 && mb_render_composed(3) == 1 && render_wins[1].chain_wait_at == 0.0);
+    // With DirectComposition: drawn as the strict one is, pixel for pixel.
+    CHECK(strict_present_drawn(1, 0.9) == 1 && strict_present_drawn(3, 0.9) == 1);
+    int w1 = 0, h1 = 0, w3 = 0, h3 = 0;
+    uint8_t *p1 = canvas_bgra(1, &w1, &h1), *p3 = canvas_bgra(3, &w3, &h3);
+    CHECK(p1 && p3 && w1 == w3 && h1 == h3 && memcmp(p1, p3, (size_t)w1 * h1 * 4u) == 0);
+    free(p1);
+    free(p3);
+    uint32_t rebuilds0 = dev_rebuild_count;
+    test_present_time_ms = 50000.0;
+    strict_lose_device_no_dcomp();
+    CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);
+    // Composed -> opaque: its own chain made, read 0 at once; the strict one waits (as before).
+    CHECK(strict_has_chain(1) && mb_render_composed(1) == 0 && !render_win_composed(&render_wins[1]));
+    CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
+    CHECK(!strict_has_chain(3) && mb_render_composed(3) == 0);
+    // The first frame after the change shows nothing and asks for the next at once.
+    test_wake_window_last_wid = -1;
+    CHECK(strict_present(1, 0.5) == 0);
+    CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0 && render_wins[1].last_presented == 0);
+    // The next: the first opaque frame, drawn.
+    CHECK(strict_present_drawn(1, 0.5) == 1 && mb_render_composed(1) == 0);
+    // Before its time: drawn opaque, no try.
+    CHECK(strict_present_drawn(1, 0.45) == 1 && render_wins[1].chain_wait_n == 1);
+    // Its time come, DirectComposition still gone: its own chain kept and drawn on, the next try after 200 ms.
+    IDXGISwapChain1 *own = chain_of(1);
+    test_present_time_ms = render_wins[1].chain_wait_at;
+    double at = test_present_time_ms;
+    CHECK(strict_present_drawn(1, 0.4) == 1);
+    CHECK(chain_of(1) == own && mb_render_composed(1) == 0 && render_wins[1].own_held == NULL);
+    CHECK(render_wins[1].chain_wait_n == 2 && render_wins[1].chain_wait_at - at == 200.0);
+    // DirectComposition back: at its next try its composed chain made, that frame showing nothing (its own chain kept
+    // on screen), read 1 already; the next drawn composed, its own let go of, the device not made again.
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    test_present_time_ms = render_wins[1].chain_wait_at;
+    test_wake_window_last_wid = -1;
+    CHECK(strict_present(1, 0.3) == 0);
+    CHECK(mb_render_composed(1) == 1 && render_wins[1].own_held == own && chain_of(1) != own);
+    CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0 && render_wins[1].chain_wait_at == 0.0);
+    CHECK(strict_present_drawn(1, 0.3) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
+    CHECK(dev_rebuild_count == rebuilds0 + 1);
+    test_present_time_ms = 0.0;
+
+    // Embedded, no DirectComposition at all: the opted-in one attached opaque, drawn from its first frame, its composed
+    // chain tried on its backoff; the strict one not attached (as before). DirectComposition back (a display changed):
+    // taken back as above.
+    win_device_teardown();
+    for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+    rw = &render_wins[0];
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
+    CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 0);
+    CHECK(mb_render_composed(1) == 0 && render_wins[1].chain_wait_at > 0.0);
+    CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 0);
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    mb_render_chains_retry_now();
+    CHECK(strict_present(1, 0.7) == 0 && mb_render_composed(1) == 1 && render_wins[1].own_held != NULL);
+    CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
+  }
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  test_present_time_ms = 0.0;
+  win_device_teardown();
+  for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  if (strict) DestroyWindow(strict);
+  if (side) DestroyWindow(side);
+  if (primary) DestroyWindow(primary);
+  if (failed == f0) printf("win_vbuf: opaque fallback surface ok\n");
+}
+
 // mb_render_init on a device that answers no IDXGIDevice1 (a driver reset left it half made): 0, everything let go
 // (no NULL called through), and a device made again after
 static void test_render_init_no_dxgi(void) {
@@ -4652,6 +4782,7 @@ int main(void) {
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
   test_strict_surface_waits_for_dcomp();
+  test_opaque_fallback_surface();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

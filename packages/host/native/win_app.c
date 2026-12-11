@@ -4075,6 +4075,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (the app run again: @hostapi.relaunch, win_life.h)
     case 14:
       return relaunch();
+    // (whether surface `wid` is drawn composed: @hostapi.render_composed; a texture surface's the host composes, 1)
+    case 17:
+      if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
+      if (win_slots[wid].is_embedded_texture) return 1;
+      return mb_render_composed(wid);
     default: return 0;
   }
 }

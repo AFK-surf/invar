@@ -52,8 +52,9 @@ pub fn embed_start(
 ///|
 /// Attaches a new embedded Invar surface inside `parent_view` (NSView* / HWND),
 /// returning its `wid >= 1` (or `-1` if no slots are free or embed mode is inactive).
-pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false) -> Int {
-  let wid = hostapi::embed_attach(parent_view, clear_bg)
+/// `clear_bg` and `opaque_fallback` as `hostapi::embed_attach` says (`opaque_fallback`: Windows only).
+pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false, opaque_fallback~ : Bool = false) -> Int {
+  let wid = hostapi::embed_attach(parent_view, clear_bg, opaque_fallback=opaque_fallback)
   if wid <= 0 {
     return -1
   }
