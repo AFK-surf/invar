@@ -8245,8 +8245,7 @@ static int win_flight_poll(RenderWin *w) {
   }
   while (w->flight_n > 0) {
     int i = w->flight_head;
-    HRESULT hr = w->flight_q[i] ? MB_WIN_QUERY_GETDATA(ctx, w->flight_q[i], NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH)
-                                : S_OK;
+    HRESULT hr = w->flight_q[i] ? ctx->GetData(w->flight_q[i], NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) : S_OK;
     if (hr == S_FALSE &&
         !mb_win_flight_expired(render_software, w->flight_at[i], win_now_qpc_ms(), win_refresh_period_ms()))
       break;
