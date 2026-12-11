@@ -194,6 +194,8 @@ uint32_t mb_render_resize_buffers_count(void);
 double mb_render_last_present_ms(void);
 // pw, ph: the client area in pixels; w, h: the same in points
 void mb_render_set_size(int pw, int ph, double w, double h, double scale);
+// Syncs an opted-in opaque-fallback child HWND (own_hwnd) to target_hwnd's client size on WM_SIZE.
+void mb_render_sync_own_hwnd(int wid, int pw, int ph);
 // 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
 int mb_render_present(const float *inst, int32_t count, double r, double g, double b);
 int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
