@@ -109,7 +109,6 @@ pub fn Look::is_still(self : Look) -> Bool {
 /// instances and its drawn rect, relative to the corner of the node it was kept against.
 pub struct Drawing {
   insts : Array[Float]
-  segs : Array[Double]
   mut x : Double
   mut y : Double
   mut w : Double
@@ -119,13 +118,13 @@ pub struct Drawing {
 
 ///|
 pub fn Drawing::new() -> Drawing {
-  Drawing::{ insts: [], segs: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1 }
+  Drawing::{ insts: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1 }
 }
 
 ///|
 /// A copy of it, kept as it is now.
 pub fn Drawing::copy(self : Drawing) -> Drawing {
-  Drawing::{ insts: self.insts.copy(), segs: self.segs.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame }
+  Drawing::{ insts: self.insts.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame }
 }
 
 ///|
@@ -1174,23 +1173,10 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     Some(d) if e.keep_rel >= 0 => {
       self.flat_from(i0)
       let l = self.nodes[e.keep_rel]
-      d.segs.clear()
       // (copied whole, not a number at a time: every row of a list that may leave is kept so on every frame)
       let len = (self.ninst - i0) * inst_size
       collections::arr_resize(d.insts, len, 0.0f)
       collections::arr_unsafe_blit_fixed(d.insts, 0, self.inst, i0 * inst_size, len)
-      // its shapes' pieces, kept with it (the frame's go with the frame)
-      let mut q = 0
-      while q < d.insts.length() {
-        if d.insts[q + 5] == 11.0f {
-          let first = d.insts[q + 12].to_double().to_int()
-          d.insts[q + 12] = (d.segs.length() / 4).to_double().to_float()
-          for v in (first * 4)..<((first + d.insts[q + 13].to_double().to_int()) * 4) {
-            d.segs.push(self.segs[v])
-          }
-        }
-        q = q + inst_size
-      }
       // relative to its corner
       let lxf = l.x.to_float()
       let lyf = l.y.to_float()
@@ -1797,17 +1783,11 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   for q in 0..<d.insts.length() {
     a[base + q] = d.insts[q]
   }
-  // its shapes' pieces among this frame's
-  let seg0f = (self.nsegs / 4).to_double().to_float()
-  self.segs_append_arr(d.segs)
   let nxf = n.x.to_float()
   let nyf = n.y.to_float()
   let alphaf = look.alpha.to_float()
   for j in 0..<count {
     let b = base + j * inst_size
-    if a[b + 5] == 11.0f {
-      a[b + 12] = a[b + 12] + seg0f
-    }
     a[b] = a[b] + nxf
     a[b + 1] = a[b + 1] + nyf
     inst_fade_moved(a, b, 0.0, 1.0, n.y)

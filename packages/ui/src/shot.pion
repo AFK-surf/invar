@@ -287,12 +287,6 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   // (the frame's headers where they are in its instances, none in a shot's: Ctx::ride_copy)
   let spans = ride_spans.copy()
   ride_spans.clear()
-  let segs_n = self.nsegs
-  let segs = FixedArray::make(if segs_n > 0 { segs_n } else { 1 }, 0.0)
-  if segs_n > 0 {
-    self.segs.blit_to(segs, len=segs_n)
-  }
-  let runs = seg_runs.copy()
   let tops = dr.tops.copy()
   let window_scale = self.scale
   { let iter_3 = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_3.next)() { Some((_, s)) => {
@@ -309,7 +303,7 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     s.rect = (x, y, w, h)
     self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0f) }
     self.ninst = 0
-    self.segs_cut(0)
+    ride_spans.clear()
     dr.tops.clear()
     shooting.v = true
     shot_waits.v = false
@@ -326,7 +320,6 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     pop_clip()
     self.raise_tops()
     self.cycle_looks()
-    self.emit_segs()
     self.scale = window_scale
     words_zoom.v = 1.0
     shooting.v = false
@@ -338,9 +331,6 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   self.ninst = ninst
   ride_spans.clear()
   ride_spans.extend(spans)
-  self.segs_cut(0)
-  self.segs_append_fixed(segs, segs_n)
-  seg_runs.extend(runs)
   dr.tops.clear()
   dr.tops.extend(tops)
 }
@@ -576,10 +566,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   // (what the window's tree keeps of its nodes, by their indexes, put aside while this one's are painted)
   let blocks : ByNode[ViewBlock] = ByNode::new()
   let pictures : ByNode[ViewPicture] = ByNode::new()
-  let bands : ByNode[ShapeBands] = ByNode::new()
+  let motion : ByNode[ShapeMotion] = ByNode::new()
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
-  view_shape_bands.swap(bands)
+  view_shape_motion.swap(motion)
   let fields : ByNode[TreeField] = ByNode::new()
   tree_fields.swap(fields)
   // (the window's native views none of this one's: a picture shows none, NativeView::paint_in)
@@ -817,7 +807,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   close_to(Option::None)
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
-  view_shape_bands.swap(bands)
+  view_shape_motion.swap(motion)
   tree_fields.swap(fields)
   tree_natives.clear()
   { let iter_5 = collections::ordered_map_iter_lazy(natives); while true { match (iter_5.next)() { Some((id, n)) => {

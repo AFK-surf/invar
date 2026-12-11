@@ -1970,7 +1970,6 @@ let reveal : Reveal = Reveal::{
   on: false,
   insts: FixedArray::make(1, 0.0),
   floats: 0,
-  segs: [],
   x: 0.0,
   y: 0.0,
   dark: false,
@@ -2170,19 +2169,7 @@ let bars_hand_kept : signals::Ref[Int] = signals::ref_new(0)
 
 let seen_whole : signals::Ref[String] = signals::ref_new("")
 
-let shape_band : Double = 8.0
-
-let seg_slots : FixedArray[Int] = [0, 2, 3, 4, 6, 7]
-
-let seg_inst : FixedArray[Float] = {
-  let a : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
-  a[5] = 12.0
-  a
-}
-
-let shape_bands_known : collections::OrderedMap[ShapeBandsKey, Array[ShapeBand]] = collections::ordered_map_new()
-
-let seg_runs : Array[SegRun] = []
+let shapes_cache : ShapeCache = ShapeCache::new()
 
 pub let shot_wait_most : Double = 10000.0
 
@@ -2832,13 +2819,11 @@ let old_scrolls_rects : Array[Double] = []
 
 let old_bars : Array[BarAt] = []
 
-let view_shape_bands : ByNode[ShapeBands] = ByNode::new()
+let view_shape_motion : ByNode[ShapeMotion] = ByNode::new()
 
 let view_pictures : ByNode[ViewPicture] = ByNode::new()
 
 let view_pictures_cut : signals::Ref[Int] = signals::ref_new(0)
-
-let view_bands_made : signals::Ref[Int] = signals::ref_new(0)
 
 let view_point : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
 

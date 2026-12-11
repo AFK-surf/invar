@@ -140,14 +140,9 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
 /// among the frame's (shape.pion: what drew before it, kept or built, puts them elsewhere).
 fn shape_pieces_key(c : Ctx, k : Int) -> Double {
   let b = k * inst_size
-  let first = c.inst[b + 12].to_int()
-  let count = c.inst[b + 13].to_int()
   let mut h = 0x811C9DC5
-  for v in (first * 4)..<((first + count) * 4) {
-    if v >= 0 && v < c.nsegs {
-      h = (h ^ (c.segs[v] * 64.0).round().to_int()) * 0x01000193
-    }
-  }
+  h = (h ^ c.inst[b + 14].to_double().round().to_int()) * 0x01000193
+  h = (h ^ c.inst[b + 15].to_double().round().to_int()) * 0x01000193
   (h & 0x3FFFFFFF).to_double()
 }
 

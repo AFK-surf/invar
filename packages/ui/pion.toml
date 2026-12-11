@@ -12,6 +12,7 @@ codec = { path = "../codec" }
 paint = { path = "../paint" }
 pixels = { path = "../pixels" }
 hostapi = { path = "../hostapi" }
+skia = { path = "../skia" }
 text = { path = "../text" }
 flex = { path = "../flex" }
 signals = { path = "../signals" }
