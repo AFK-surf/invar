@@ -4,7 +4,9 @@
 //     generation moved on) and puts them, and no frame comes after it;
 //   - refused on and on: the frame drawn to put them back, refused too, asks nothing more (no frame after frame
 //     drawn for glyphs that cannot be put); the next frame something else asks for puts them, the queue taking them
-//     again.
+//     again;
+//   - refused on and on with a frame begun outside the window after each of its (a film's, in the same run): the
+//     window's count kept its own (linux_app.c names no window once its frame is over), one frame asked still.
 // The app is a stand-in for ui's text (text.pion): each frame it reads the atlas generation, and where it moved on,
 // draws and puts its glyphs again (mb_host_glyph, mb_host_glyph_put). The window shown and drawn by its frame clock,
 // as a run's is (linux_app.c); the queue's refusals made by the test (-Wl,--wrap=mb_atlas_put), the frames the text
@@ -72,6 +74,8 @@ static int g_failed = 0;
 
 int __real_mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px);
 static int refusing;        // the queue has no memory for a copy
+// frames the queue refuses in, as each begins (frame): -1 every one
+static int refuse_frames;
 static int refused, taken;  // glyphs refused, glyphs taken
 // (each glyph taken: where it was put and a sum of its pixels; the pixels of each refused, the same sum)
 static uint32_t taken_sum[2], refused_sum[2];
@@ -110,9 +114,13 @@ void __wrap_mb_host_request_frame(void) {
 static int32_t keys[2];
 static int frames;
 static int32_t seen_generation = -1;
+static double frame_scale = 1.0;  // the window's, as its frames are drawn
 static void frame(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+  (void)w, (void)h, (void)t;
   frames++;
+  frame_scale = scale;
+  refusing = refuse_frames != 0;
+  if (refuse_frames > 0) refuse_frames--;
   int32_t g = mb_host_atlas_generation();
   if (g != seen_generation) {
     // (what the atlas held is gone: every glyph drawn and put again, as text.pion's words_forgotten has it)
@@ -172,15 +180,11 @@ int main(void) {
   memset(refused_sum, 0, sizeof refused_sum);
   memset(taken_sum, 0, sizeof taken_sum);
   mb_text_atlas_lost();
-  refusing = 1;
+  refuse_frames = 1;  // (refusing in that frame alone: taken again once it is drawn)
   __real_mb_host_request_frame();  // (asked by something else: a motion, an input)
-  // (refusing for that frame alone: taken again once it is drawn)
-  for (int i = 0; i < 200 && frames == f0; i++) pump(5);
-  refusing = 0;
-  CHECK(frames == f0 + 1 && refused == 2 && taken == 0, "the refusing frame: %d frames, %d refused, %d taken",
-        frames - f0, refused, taken);
-  CHECK(text_asked == asked0 + 1, "two refused in a frame asked %d frames", text_asked - asked0);
   pump(400);
+  CHECK(refused == 2, "the refusing frame: %d refused", refused);
+  CHECK(text_asked == asked0 + 1, "two refused in a frame asked %d frames", text_asked - asked0);
   CHECK(frames == f0 + 2, "standing words healed in %d frames (2 wanted: the one refused and the one it asked)",
         frames - f0);
   CHECK(taken == 2, "%d glyphs put by the frame the text asked for", taken);
@@ -192,18 +196,47 @@ int main(void) {
   f0 = frames, asked0 = text_asked;
   taken = refused = 0;
   mb_text_atlas_lost();
-  refusing = 1;
+  refuse_frames = -1;
   __real_mb_host_request_frame();  // (asked by something else: a motion, an input)
   pump(600);
   CHECK(frames == f0 + 2, "refused on and on: %d frames drawn (2 wanted)", frames - f0);
   CHECK(refused == 4 && taken == 0, "%d refused, %d taken", refused, taken);
   CHECK(text_asked == asked0 + 1, "refused on and on asked %d frames", text_asked - asked0);
   // (the queue taking again, the next frame something else asks for puts both)
-  refusing = 0;
+  refuse_frames = 0;
   __real_mb_host_request_frame();  // (asked by something else: a motion, an input)
   pump(400);
   CHECK(frames == f0 + 3 && taken == 2, "once taken again: %d frames, %d taken", frames - f0, taken);
   CHECK(text_asked == asked0 + 1, "a frame that took them asked %d", text_asked - asked0 - 1);
+
+  // 3. refused on and on, a frame begun outside the window after each of its (a film's, an offscreen one's: in the same
+  // run, mb_text_set_scale with no window named): the window's count its own still, one frame asked
+  f0 = frames, asked0 = text_asked;
+  taken = refused = 0;
+  mb_text_atlas_lost();
+  refuse_frames = -1;
+  __real_mb_host_request_frame();  // (asked by something else: a motion, an input)
+  int last = frames, outside = 0;
+  gint64 until = g_get_monotonic_time() + 600 * 1000;
+  while (g_get_monotonic_time() < until) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    if (frames != last) {
+      last = frames;
+      mb_text_set_scale(frame_scale);
+      outside++;
+    }
+    g_usleep(2000);
+  }
+  CHECK(outside >= 2, "%d frames begun outside the window", outside);
+  CHECK(frames == f0 + 2, "refused on and on, frames begun outside it between: %d frames drawn (2 wanted)",
+        frames - f0);
+  CHECK(text_asked == asked0 + 1, "refused on and on, frames begun outside it between, asked %d frames",
+        text_asked - asked0);
+  refuse_frames = 0;
+  __real_mb_host_request_frame();
+  pump(400);
+  CHECK(taken == 2, "once taken again: %d taken", taken);
 
   if (g_failed) return 1;
   printf("linux_glyph_heal_test: ok\n");
