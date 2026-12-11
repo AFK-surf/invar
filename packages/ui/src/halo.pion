@@ -147,6 +147,8 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
   a[b + 13] = g.v.to_float()
   a[b + 14] = pic.w.to_float()
   a[b + 15] = pic.h.to_float()
+  // (no words of its own: its cell none across, so what finds words over words (words_over.pion) reads none in it)
+  inst_cell(at, 0.0, 1.0, 0.0, 0.0)
 }
 
 ///|
