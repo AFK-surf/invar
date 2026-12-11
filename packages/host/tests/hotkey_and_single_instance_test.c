@@ -28,6 +28,7 @@
 #include "win_fg_take.h"
 #include "win_key_trace.h"
 #include "win_closing.h"
+#include "win_chain_wait.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -877,6 +878,20 @@ int main(void) {
     CHECK(mb_win_closing_drops(WM_KILLFOCUS));
     CHECK(!mb_win_closing_drops(WM_CLOSE) && !mb_win_closing_drops(WM_DESTROY) && !mb_win_closing_drops(WM_PAINT));
 #endif
+  }
+
+  // A strict surface waiting for its composed chain (win_chain_wait.h): tries again after 100 ms doubling, up to 30 s
+  // and no further; a device made again stands on the first window alone, the others drawn or waiting.
+  {
+    CHECK(mb_win_chain_retry_ms(0) == 100.0 && mb_win_chain_retry_ms(1) == 200.0);
+    CHECK(mb_win_chain_retry_ms(8) == 25600.0);
+    CHECK(mb_win_chain_retry_ms(9) == 30000.0 && mb_win_chain_retry_ms(40) == 30000.0);
+    CHECK(mb_win_chain_retry_ms(1000) == 30000.0);
+    CHECK(mb_win_rebuild_stands(0, 0, 0, 0) == 1);  // nothing open
+    CHECK(mb_win_rebuild_stands(1, 0, 1, 0) == 0);  // the first window not made: torn down, retried
+    CHECK(mb_win_rebuild_stands(1, 1, 1, 0) == 1);
+    CHECK(mb_win_rebuild_stands(1, 1, 0, 1) == 1);  // only strict surfaces, all waiting: the device stands
+    CHECK(mb_win_rebuild_stands(1, 1, 0, 0) == 0);  // nothing made, none waiting: torn down, retried
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".

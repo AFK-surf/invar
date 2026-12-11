@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <new>
+#include "win_chain_wait.h"
 #include "win.h"
 #ifdef MB_NO_MOONBIT_H
 extern "C" size_t invar_test_array_length(const void *p);
@@ -186,10 +187,13 @@ int mb_render_is_software_fallback(void) {
   return 0;
 }
 
+extern "C" void mb_render_chains_retry_now(void);
 void mb_render_display_changed(void) {
   cached_refresh_ms = 0.0;
   cached_refresh_at_ms = 0;
   if (using_warp_fallback) warp_hw_probe_at_ms = 0;
+  // (a display changed: a composition gone may be back)
+  mb_render_chains_retry_now();
 }
 
 static int win_try_recover_hardware(void);
@@ -216,6 +220,8 @@ static double win_refresh_period_ms(void) {
 static void win_device_teardown(void);
 static void win_handle_device_lost(void);
 static int win_device_rebuild(void);
+static int win_chain_try(void);
+static void win_chain_wait_from(double now);
 static ID3D11VertexShader *vs;
 static ID3D11PixelShader *ps;
 // a ground's flat middle (bands.h mb_pieces)
@@ -326,6 +332,10 @@ struct RenderWin {
   // strict premultiplied-alpha DComp requirement (set only for embedded clear_bg surfaces;
   // standalone panels preserve their original opaque swap-chain fallback on DComp failure)
   int strict_clear;
+  // a strict surface waiting for its composed swap chain (win_chain_wait.h): when it tries again (ms, win_now_qpc_ms;
+  // 0 not waiting), and how many tries have failed
+  double chain_wait_at;
+  int chain_wait_n;
   level ad_tex[2];
   level ad_peak_tex;
   int ad_cur;
@@ -8694,6 +8704,11 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       return 0;
     }
   }
+  // (a strict surface waiting for its composed chain: drawn nothing till it is made, no beat owed for it)
+  if (!chain && !rw->external_tex && target_hwnd && rw->chain_wait_at > 0.0 && !win_chain_try()) {
+    rw->last_presented = 0;
+    return 0;
+  }
   int32_t atl_gen = mb_atlas_gen_now();
   uint64_t atl_overwrite = g_atlas_overwrite_seq;
   uint64_t img_gen = mb_image_generation();
@@ -9636,6 +9651,8 @@ static void win_device_teardown(void) {
     rw->last_presented = 0;
     rw->commit_owed = 0;
     rw->has_glass = 0;
+    rw->chain_wait_at = 0.0;  // (no chain waited for with no device: a rebuild starts each one's backoff afresh)
+    rw->chain_wait_n = 0;
     win_present_retry_reset(rw);
     dirty_told = dirty_whole = dirty_n = 0;
   }
@@ -9667,6 +9684,59 @@ static void win_device_teardown(void) {
 
 // Rebuilds the D3D11 device, pipelines, and swap chains (or offscreen WARP target) after DXGI device loss, with
 // bounded exponential backoff (`100ms -> 200ms -> ... -> 2000ms`) so a mid-TDR driver reset never tight-loops.
+// The surface in place (rw), strict and its composed chain not made, tries again after its backoff (win_chain_wait.h):
+// that surface alone woken then (mb_host_wake_window_after), none of the others.
+static void win_chain_wait_from(double now) {
+  double d = mb_win_chain_retry_ms(rw->chain_wait_n);
+  rw->chain_wait_n++;
+  rw->chain_wait_at = now + d;
+  if (rw->chain_wait_at <= 0.0) rw->chain_wait_at = d;  // (0 says not waiting)
+  mb_host_wake_window_after((int)(rw - render_wins), d);
+}
+
+// The surface in place waiting for its composed chain (chain_wait_at), asked to draw: its chain made where its time
+// has come (the composition's device made again too where it is gone: the other surfaces untouched), 1 then and the
+// frame goes on; else 0, nothing drawn, no beat owed, its next try woken for.
+static int win_chain_try(void) {
+  double now = win_now_qpc_ms();
+  int wid = (int)(rw - render_wins);
+  if (now < rw->chain_wait_at) {
+    mb_host_wake_window_after(wid, rw->chain_wait_at - now);
+    return 0;
+  }
+  IDXGIDevice1 *xdev = NULL;
+  if (!dcomp && FAILED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev))) xdev = NULL;
+  int ok = (dcomp || xdev) && make_composed(dcomp ? NULL : xdev, target_hwnd);
+  if (xdev) xdev->Release();
+  if (!ok) {
+    win_chain_wait_from(now);
+    return 0;
+  }
+  dxgi_factory->MakeWindowAssociation(target_hwnd, DXGI_MWA_NO_ALT_ENTER);
+  fb_w = fb_h = 0;
+  RECT rc = {};
+  GetClientRect(target_hwnd, &rc);
+  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > 0 ? (int)rc.bottom : 1;
+  mb_render_set_size(pw, ph, vw, vh, vscale);
+  rw->chain_wait_at = 0.0;
+  rw->chain_wait_n = 0;
+  canvas_ok = 0;
+  rw->shown_ok = 0;
+  rw->swap_needs_full = 1;
+  return rtv != NULL;
+}
+
+// What can bring DirectComposition back has come (a display changed, a session connected or unlocked): every surface
+// waiting for its composed chain tries at once, each woken alone.
+extern "C" void mb_render_chains_retry_now(void) {
+  for (int k = 0; k < MB_WINS; k++) {
+    RenderWin *w = &render_wins[k];
+    if (w->chain_wait_at <= 0.0) continue;
+    w->chain_wait_at = 1.0;  // (due: any time is past it; 0 would say not waiting)
+    mb_host_wake_window_after(k, 0.0);
+  }
+}
+
 static int win_device_rebuild(void) {
   if (dev && ctx) return 1;
   if (dev_rebuilding) return 0;
@@ -9743,17 +9813,16 @@ static int win_device_rebuild(void) {
           (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
         }
         RenderWin *saved_rw = rw;
-        int any_open = 0, any_ok = 0, any_required = 0, required_ok = 1;
+        int any_open = 0, any_ok = 0, first_ok = 1, waiting = 0;
         for (int k = 0; k < MB_WINS; k++) {
           rw = &render_wins[k];
           HWND h = target_hwnd;
           if (!h || !IsWindow(h)) continue;
           any_open = 1;
-          // Primary standalone window (k == 0) and embedded strict transparent
-          // surfaces must rebuild cleanly; standalone secondary panels keep
-          // their original opaque fallback and cannot tear down window 0.
-          int is_required = (k == 0 || rw->strict_clear != 0);
-          if (is_required) any_required = 1;
+          // Only the first window (k == 0) must rebuild for the device to stand. A strict transparent surface whose
+          // composed chain cannot be made waits for it alone (win_chain_wait.h): drawn nothing, never opaque, the
+          // device and the other surfaces going on; standalone secondary panels keep their opaque fallback.
+          int is_required = (k == 0);
           int sw_ok = 0;
           if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
             fb_w = fb_h = 0;
@@ -9768,14 +9837,24 @@ static int win_device_rebuild(void) {
             int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
             int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
             mb_render_set_size(pw, ph, vw, vh, vscale);
-            if (rtv) any_ok = 1;
-            else if (is_required) required_ok = 0;
+            if (rtv) {
+              any_ok = 1;
+              rw->chain_wait_at = 0.0;
+              rw->chain_wait_n = 0;
+            } else if (is_required) {
+              first_ok = 0;
+            }
           } else if (is_required) {
-            required_ok = 0;
+            first_ok = 0;
+          } else if (rw->strict_clear) {
+            // (its composed chain not made: it waits for it, tried again from the start of its backoff)
+            rw->chain_wait_n = 0;
+            win_chain_wait_from(win_now_qpc_ms());
+            waiting++;
           }
         }
         rw = saved_rw;
-        rebuilt = !any_open ? 1 : (any_required ? required_ok : (any_ok ? 1 : 0));
+        rebuilt = mb_win_rebuild_stands(any_open, first_ok, any_ok, waiting);
       }
       if (xdev) xdev->Release();
     }

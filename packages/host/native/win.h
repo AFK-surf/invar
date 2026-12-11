@@ -163,6 +163,12 @@ void mb_render_set_sizing(int on);
 void mb_render_set_embed_mode(int on);
 // Scoped frame request for a single window slot (win_app.c).
 void mb_host_request_frame_win(int wid);
+// Window `wid` alone asked to draw `ms` from now (its own pace, as frames_paced's): a strict surface's next try for its
+// composed chain (win_render.cpp win_chain_try), the other windows not woken.
+void mb_host_wake_window_after(int wid, double ms);
+// Every strict surface waiting for its composed chain tries at once (a display changed, a session connected or
+// unlocked).
+void mb_render_chains_retry_now(void);
 // Active live-resize window index (0..MB_WINS-1) set on first WM_SIZE inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE,
 // or -1 when not resizing (pure window moves keep -1 so glass slot caches remain active).
 void mb_render_set_resizing(int wid);
