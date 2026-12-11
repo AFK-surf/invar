@@ -1199,61 +1199,6 @@ jobs:
             ${{ steps.pion-env.outputs.ccache_prefix }}-
           lookup-only: ${{ steps.native-host-cache.outputs.cache-hit == 'true' }}
 
-      - name: Build Linux native host and tests (native host cache miss)
-        # main only: built alone, before the pipelined step, so main saves the cache right after (next step) and a run
-        # cut off later still leaves it; the pipelined step then runs these programs (--reuse-archive), building none.
-        # A pull request saves nothing, so it builds them inside the pipelined step instead, beside the workspace tests,
-        # rather than holding every check back until they are built (40s in job 149573638178).
-        # It needs the dev packages the background apt install brings, so it waits for that. Also on main when there is
-        # no compiler cache under the prefix at all (the first run after it appears, or after eviction): the programs
-        # are rebuilt once, through ccache, so the next native change finds its objects.
-        id: native-build
-        if: ${{ github.ref == 'refs/heads/main' && (steps.native-host-cache.outputs.cache-hit != 'true' || steps.ccache-cache.outputs.cache-matched-key == '') }}
-        run: |
-          SECONDS=0
-          trap 'rc=$?; echo "linux-native-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
-          APT_PID="$(cat "$RUNNER_TEMP/apt.pid" 2>/dev/null || true)"
-          while [ ! -f "$RUNNER_TEMP/apt.rc" ]; do
-            if [ -z "$APT_PID" ] || ! kill -0 "$APT_PID" 2>/dev/null; then
-              [ -f "$RUNNER_TEMP/apt.rc" ] && break
-              echo "::error::Background Linux apt install exited without writing apt.rc"
-              exit 1
-            fi
-            sleep 0.2
-          done
-          echo "apt ready after ${SECONDS}s (rc=$(cat "$RUNNER_TEMP/apt.rc"))"
-          [ "$(cat "$RUNNER_TEMP/apt.rc")" = "0" ] || { echo "::error::Linux apt dependency install failed"; exit 1; }
-          # Every cc / c++ the script runs goes through ccache (its masquerade directory first on PATH, so the plain
-          # `c++` calls are covered too). content: the compiler is identified by its bytes, not its mtime and size,
-          # so a runner image with another compiler never reuses an object.
-          export PATH="/usr/lib/ccache:$PATH" CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_BASEDIR="$GITHUB_WORKSPACE" \
-            CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
-          mkdir -p "$CCACHE_DIR"
-          ccache --zero-stats > /dev/null || true
-          rc=0
-          INVAR_LINUX_CC_JOBS=4 bash scripts/check-linux-host.sh --build-only --skip-workspace-pion-tests --skip-damage-parity || rc=$?
-          bash scripts/ci-ccache-stats.sh linux-native-build
-          exit "$rc"
-
-      - name: Save native host cache (Linux archive + native C test binaries)
-        # main only (PRs restore main's): right after the build, before anything that could run out of time.
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          # The whole output directory: the script's own reuse check names the files it needs (it once needed one this
-          # list lacked, so every hit rebuilt everything); restore and save name the same path.
-          path: target/linux-host
-          key: ${{ steps.pion-env.outputs.native_host_key }}
-
-      - name: Save compiler cache
-        # main only, as the native host cache, right after the build and before anything that could run out of time.
-        id: ccache-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-build.conclusion == 'success' && steps.ccache-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/ccache
-          key: ${{ steps.pion-env.outputs.ccache_key }}
-
       - name: Restore pion CAS cache
         id: cas-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1400,19 +1345,32 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; cpu_s; echo "linux-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done linux-host (${SECONDS}s, rc=$rc)"' EXIT
               LINUX_HOST_ARGS=(--skip-workspace-pion-tests --skip-damage-parity)
-              # (on main, built by the step before on a cache miss: only run here; a pull request builds them here,
-              # through the compiler cache restored before, see the build step)
-              if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ] || [ "${{ steps.native-build.outcome }}" = "success" ]; then
-                LINUX_HOST_ARGS+=(--reuse-archive)
-                INVAR_LINUX_CC_JOBS=2 nice -n 2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
+              # Both main and PRs build native binaries inside this pipelined step on a native host cache miss
+              # (or on main when no compiler cache exists yet under the prefix), overlapping with ws-test/cli-e2e.
+              # Running --build-only first writes target/linux-host/.build-ok and cache-meta.txt as soon as all
+              # binaries compile, so main saves native-host-v5 and ccache-v1 after this step even if a later test
+              # hits the job timeout.
+              NEED_NATIVE_BUILD=0
+              if [ "${{ steps.native-host-cache.outputs.cache-hit }}" != "true" ]; then
+                NEED_NATIVE_BUILD=1
+              elif [ "${{ github.ref }}" = "refs/heads/main" ] && [ -z "${{ steps.ccache-cache.outputs.cache-matched-key }}" ]; then
+                NEED_NATIVE_BUILD=1
+              fi
+              if [ "$NEED_NATIVE_BUILD" -eq 0 ]; then
+                INVAR_LINUX_CC_JOBS=2 nice -n 2 bash scripts/check-linux-host.sh --reuse-archive "${LINUX_HOST_ARGS[@]}"
               else
                 export PATH="/usr/lib/ccache:$PATH" CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_BASEDIR="$GITHUB_WORKSPACE" \
                   CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
                 mkdir -p "$CCACHE_DIR"
                 ccache --zero-stats > /dev/null || true
                 hrc=0
-                INVAR_LINUX_CC_JOBS=3 nice -n 2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}" || hrc=$?
+                BUILD_T0=$SECONDS
+                INVAR_LINUX_CC_JOBS=3 nice -n 2 bash scripts/check-linux-host.sh --build-only "${LINUX_HOST_ARGS[@]}" || hrc=$?
+                echo "linux-native-build $(( SECONDS - BUILD_T0 ))s rc=$hrc" >> "$RUNNER_TEMP/timings.txt" || true
                 bash scripts/ci-ccache-stats.sh linux-host-build
+                if [ "$hrc" -eq 0 ]; then
+                  INVAR_LINUX_CC_JOBS=2 nice -n 2 bash scripts/check-linux-host.sh --reuse-archive "${LINUX_HOST_ARGS[@]}" || hrc=$?
+                fi
                 exit "$hrc"
               fi
             # (told as it runs, each line marked, as well as kept: a run cut off at the cap still shows it)
@@ -1535,6 +1493,35 @@ jobs:
         with:
           path: /tmp/apt-debs
           key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
+
+      - name: Check if Linux native build artifacts are ready
+        id: native-build-ready
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && (steps.native-host-cache.outputs.cache-hit != 'true' || steps.ccache-cache.outputs.cache-matched-key == '') }}
+        run: |
+          if [ -f target/linux-host/.build-ok ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save native host cache (Linux archive + native C test binaries)
+        # main only (PRs restore main's): runs on success or cancel once --build-only wrote .build-ok.
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-build-ready.outputs.ready == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # The whole output directory: the script's own reuse check names the files it needs (it once needed one this
+          # list lacked, so every hit rebuilt everything); restore and save name the same path.
+          path: target/linux-host
+          key: ${{ steps.pion-env.outputs.native_host_key }}
+
+      - name: Save compiler cache
+        # main only, saved alongside native-host-v5 once --build-only wrote .build-ok.
+        id: ccache-save
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.ccache-cache.outputs.cache-hit != 'true' && steps.native-build-ready.outputs.ready == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.pion-env.outputs.ccache_key }}
 
       - name: Trim pion CAS (pionc LRU)
         # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the
