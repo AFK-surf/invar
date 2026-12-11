@@ -165,7 +165,7 @@ struct ShapeRaster {
 /// `view_blit` resolves the final device-pixel phase, looks up or rasterises the tile(s), and stamps `kind 11` rect/UV.
 struct UnplacedShape {
   inst_idx : Int
-  content_id : Int
+  content : ShapeContent
   hw : Double
   has_ink_center : Bool
   ink_cx : Double
@@ -333,7 +333,13 @@ fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw
   match shapes_cache.content_ids.get(key) {
     Some(id) =>
     match shapes_cache.contents.get(id) {
-      Some(c) => return c
+      Some(c) => {
+        // Touch LRU order using the owned outline copy in `c`.
+        let owned_key = ShapeContentKey::{ outlines: c.outlines, fill: c.fill, hw: c.hw, even_odd: c.even_odd }
+        shapes_cache.content_ids.remove(owned_key)
+        shapes_cache.content_ids.set(owned_key, id)
+        return c
+      }
       Option::None => ()
     }
     Option::None => ()
@@ -956,8 +962,9 @@ fn Ctx::emit_shape_gpu_fill(
   ink_center? : Option[(Double, Double)],
 ) -> Bool {
   let ink_center = match ink_center { Some(v) => v, None => Option::None }
-  // Multi-contour even-odd shapes may have holes; fall back to skia atlas for exact hole handling.
-  if outlines.length() > 1 && even_odd {
+  // Multi-contour shapes (both even-odd and NonZero winding) may contain holes;
+  // fall back to the skia atlas path for exact hole handling.
+  if outlines.length() > 1 {
     return false
   }
   let mut emitted = false
@@ -1191,16 +1198,13 @@ fn Ctx::view_blit_shapes(
   sc : Double,
 ) -> Unit {
   let eff_sc = if sc > 0.0 { sc } else { 1.0 }
+  let base_inst = base_at / inst_size
+  let mut shift = 0
   let mut any_short = false
   for us in shapes {
-    let b = base_at + us.inst_idx * inst_size
-    let content = match shapes_cache.contents.get(us.content_id) {
-      Some(c) => c
-      Option::None => {
-        self.inst[b + 11] = 0.0f
-        continue
-      }
-    }
+    let slot = base_inst + us.inst_idx + shift
+    let b = slot * inst_size
+    let content = us.content
     match shape_resolve_tiles(content, x, y, eff_sc) {
       Option::None => {
         // Atlas full or upload refused: hide this instance and mark frame short so it retries next frame.
@@ -1231,18 +1235,30 @@ fn Ctx::view_blit_shapes(
         s[b + 13] = g0.v.to_float()
         s[b + 14] = sw0.to_float()
         s[b + 15] = sh0.to_float()
-        // Additional tiles (for large static shapes exceeding `atlas.holds`) append after `self.ninst`
-        // cloning the placeholder's color, clip, fade, rotation, and adaptive-ink fields.
+        // Additional tiles (for large static shapes exceeding `atlas.holds`) are inserted immediately after
+        // `slot` by shifting trailing instances (and `inst_owners`), preserving exact Z-order within the ViewBlock.
         if tiles.length() > 1 {
           let extra = tiles.length() - 1
           while (self.ninst + extra) * inst_size > self.inst.length() {
             self.grow()
           }
           let s2 = self.inst
+          let mut k = self.ninst - 1
+          while k > slot {
+            let src_off = k * inst_size
+            let dst_off = (k + extra) * inst_size
+            for j in 0..<inst_size {
+              s2[dst_off + j] = s2[src_off + j]
+            }
+            k -= 1
+          }
           let track_own = inst_owners_kept()
+          if track_own {
+            inst_owners.insert_gap(slot + 1, extra)
+          }
           for ti in 1..<tiles.length() {
             let (sx, sy, sw, sh, g) = tiles[ti]
-            let nk = self.ninst
+            let nk = slot + ti
             let nb = nk * inst_size
             for j in 0..<inst_size {
               s2[nb + j] = s2[b + j]
@@ -1266,8 +1282,9 @@ fn Ctx::view_blit_shapes(
             if track_own {
               inst_owners.set_entry(nk, -1, 0.0, 1.0, id.at, id.gen, us.mark)
             }
-            self.ninst += 1
           }
+          self.ninst += extra
+          shift += extra
         }
       }
     }

@@ -5004,7 +5004,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               )
               unplaced_shapes.push(UnplacedShape::{
                 inst_idx: slot,
-                content_id: sc_content.id,
+                content: sc_content,
                 hw: 0.0,
                 has_ink_center: has_ic,
                 ink_cx: icx,
@@ -5048,7 +5048,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               )
               unplaced_shapes.push(UnplacedShape::{
                 inst_idx: slot,
-                content_id: sc_content.id,
+                content: sc_content,
                 hw: hw,
                 has_ink_center: has_ic,
                 ink_cx: icx,
