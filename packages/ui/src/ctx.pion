@@ -187,7 +187,7 @@ pub struct EditorState {
   priv mut said_spans : Option[signals::Signal[Array[AtomicSpan]]]
   priv mut spans : Array[AtomicSpan]
   priv mut last_raw_off : Int
-  priv mut pending_edit_op : Option[(Int, Int, String)]
+  priv pending_edit_ops : Array[(Int, Int, String)]
   priv written : signals::Signal[Int]
   priv mut sets_fn : Option[(String) -> Array[WordsSet]]
   priv mut sets_sig : Option[signals::Signal[Int]]

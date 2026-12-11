@@ -413,3 +413,174 @@ test "field_atomic_spans 09: coexists cleanly with look display rewriting and Fi
   debug_assert(fld.st.look_shown().0 == "hi @Alice", "look still intact after span swap")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 10: Android setComposingRegion over span preserves text and span and resyncs host" {
+  let fld = Field::new()
+  fld.set("hi @Alice ok", caret=9, spans=[AtomicSpan::new(3, 9, 88)])
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  let epoch_before = t.ime_field_session()
+  edits.clear()
+  // Host sends setComposingRegion(4, 9) with no text change (no text_edit_op).
+  t.ime_state("hi @Alice ok", 9, 9, ca=4, cb=9)
+  debug_assert(fld.text() == "hi @Alice ok", "setComposingRegion must not delete text, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(3, 9, 88)], "setComposingRegion must preserve span id 88")
+  debug_assert(!fld.composing(), "composing over atomic span rejected")
+  debug_assert(fld.selection() == (9, 9), "caret kept at outer boundary 9")
+  debug_assert(t.ime_field_session() > epoch_before, "IME epoch bumped to resync host")
+  debug_assert(t.ime().1 == "hi @Alice ok", "host IME synced to authoritative text")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 11: Android disjoint multi-hunk batch preserves untouched interior span id" {
+  let fld = Field::new()
+  fld.set("L@AliceR", spans=[AtomicSpan::new(1, 7, 42)])
+  fld.pick(1, 7)
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  edits.clear()
+  // deleteSurroundingText(1, 1) around selection [1, 7): deletes 'L' [0, 1) then 'R' [6, 7) in one batch.
+  t.ime_state_ops("@Alice", 0, 6, [(0, 1, ""), (6, 7, "")])
+  debug_assert(fld.text() == "@Alice", "both surrounding chars deleted, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 6, 42)], "interior span @Alice preserved with original id 42 at 0..6")
+  debug_assert(fld.selection() == (0, 6), "selection preserved at 0..6")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans.is_empty(), "no span removed")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 12: Android same-text replacement removes old span id and undo restores it" {
+  let fld = Field::new()
+  fld.set("@Alice", spans=[AtomicSpan::new(0, 6, 42)])
+  fld.pick(0, 6)
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  edits.clear()
+  t.ime_state_op("@Alice", 6, 6, 0, 6, "@Alice")
+  debug_assert(fld.text() == "@Alice", "text stays @Alice")
+  debug_assert(fld.spans().is_empty(), "same-text replacement removed old atomic span")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(0, 6, 42)], "old span id 42 reported in removed_spans")
+
+  // Undo restores the original atomic span id 42.
+  t.key(key_of_char('z'), mods=mod_ctrl)
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 6, 42)], "undo restored original span id 42")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 13: Android max_length truncation applies after explicit edit op validation" {
+  let fld = Field::new()
+  fld.set("@Alice", spans=[AtomicSpan::new(0, 6, 42)])
+  fld.pick(0, 6)
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=6, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  let epoch_before = t.ime_field_session()
+  edits.clear()
+  t.ime_state_op("@Alicia", 7, 7, 0, 6, "@Alicia")
+  debug_assert(fld.text() == "@Alici", "explicit op truncated cleanly to max_length 6, got \{fld.text()}")
+  debug_assert(fld.selection() == (6, 6), "caret at end of truncated replacement")
+  debug_assert(fld.spans().is_empty(), "replaced span removed")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(0, 6, 42)], "old span id 42 reported in removed_spans")
+  debug_assert(t.ime_field_session() > epoch_before, "IME epoch bumped after truncation")
+  debug_assert(t.ime().1 == "@Alici" && t.ime().2 == 6 && t.ime().3 == 6, "host IME resynced to truncated text")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 14: button on_press replace_with_spans same-name swap fires on_change and on_edit once" {
+  let fld = Field::new()
+  fld.set("ping @Alice ", caret=12, spans=[AtomicSpan::new(5, 11, 1)])
+  let changes : Array[String] = []
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(
+      root,
+      fld,
+      max_lines=1,
+      edited=fn(s) { changes.push(s) },
+      edit=fn(e) { edits.push(e) },
+      label="Msg",
+    )
+    root.box(fn(btn) {
+      btn.width(120.0)
+      btn.height(36.0)
+      btn.says(view::said(view::Role::Button, label="SwapTarget"))
+      btn.on_press(fn() {
+        fld.replace_with_spans(5, 11, "@Alice", spans=[AtomicSpan::new(0, 6, 2)], caret=12)
+      })
+    }) |> ignore
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  changes.clear()
+  edits.clear()
+  t.click(view::Role::Button, label="SwapTarget")
+  debug_assert(fld.spans() == [AtomicSpan::new(5, 11, 2)], "button swapped span id 1 -> 2")
+  debug_assert(changes.length() == 1, "on_change fired exactly once, got \{changes.length()}")
+  debug_assert(edits.length() == 1, "on_edit fired exactly once (no duplicate Pointed), got \{edits.length()}")
+  debug_assert(edits[0].by == FieldEditBy::Typed && edits[0].removed_spans == [AtomicSpan::new(5, 11, 1)], "single edit carries old span id 1")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 15: triple-click on multi-line atomic span selects full enclosing paragraph without splitting span" {
+  let fld = Field::new()
+  fld.set("hi @line1\nline2 ok\nb", spans=[AtomicSpan::new(3, 15, 77)])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=5, label="Msg")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  let st = fld.st
+  let (x, y) = match st.tl {
+    Some(tl) => {
+      let (px, line) = st.place_of(tl, 5)
+      (st.ox + px, st.oy + (line.to_double() + 0.5) * tl.line_h)
+    }
+    Option::None => (0.0, 0.0)
+  }
+  t.press_at(x, y)
+  t.press_at(x, y)
+  t.press_at(x, y)
+  debug_assert(
+    fld.selection() == (0, 18),
+    "triple-click on multi-line span selected full enclosing paragraphs (0, 18), got (\{fld.selection().0}, \{fld.selection().1})",
+  )
+  t.dispose()
+}
