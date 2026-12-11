@@ -673,7 +673,7 @@ jobs:
       contents: read
       actions: write # Prune older main caches
     env:
-      PION_SHA: 0fdfa5699427b3e9aaa39ac91f7d421e529d51b0
+      PION_SHA: 6e7ad61826198e88cd52618973110dec19ee6f43
     steps:
       - name: Record job start
         shell: pwsh
