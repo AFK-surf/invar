@@ -1086,6 +1086,7 @@ pub fn Tester::set_fps(self : Tester, rate : Double) -> Unit {
 
 pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
   boxes_change_track.v = false
+  looks_fail_catch.v = Option::None
   image_data.clear()
   image_svg_keys.clear()
   ui_causal_ring_reset()

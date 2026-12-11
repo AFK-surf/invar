@@ -1579,6 +1579,9 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     outside_end(outside_grab, self.id)
     // drop the closed view's native instance on the next frame instead of keeping it across looks-only frames
     paint_watch_of().touch()
+    if self.wid >= 0 && self.wid != window_now.now && (self.wid == 0 || windows_beside.contains(self.wid)) {
+      as_window(self.wid, fn() { paint_watch_of().touch() })
+    }
   }
 }
 

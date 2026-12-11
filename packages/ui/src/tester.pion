@@ -852,6 +852,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     }
   }
   looks_unjudged.v = false
+  looks_fail_catch.v = Option::None
   rows_parted_said.v = ""
   motion_unjudged.v = false
   words_over_begin(loc.to_string(), words_over_held)
