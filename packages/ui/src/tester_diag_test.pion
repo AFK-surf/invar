@@ -11,7 +11,7 @@ test "tester_diag: diag_lines and sink capture diagnostics, assert_idle periodic
       root.fill() |> ignore
       // Register a periodic animation / blink via a focused Field so assert_idle emits a diagnostic line
       let _ = root.box(fn(b : view::View) {
-        b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0))) |> ignore
+        b.width(100.0).height(30.0) |> ignore
       })
     },
     w=200.0,
@@ -47,14 +47,18 @@ test "tester_diag: diag_lines and sink capture diagnostics, assert_idle periodic
   let primary_after = t.diag_lines()
   debug_assert(primary_after.length() == 2 && primary_after[0] == "diag-line-1" && primary_after[1] == "diag-line-2", "primary window diag_lines must stay isolated from secondary window")
 
-  // Real assert_idle diagnostic emission (periodic wake)
+  // Real assert_idle diagnostic emission (active cycle_look)
   let t_idle = Tester::tree(
     fn(root : view::View) {
       root.fill() |> ignore
       let f = Field::new(text="hi")
       let _ = field(root, f, font_size=14.0, min_lines=1, max_lines=1)
-      .width(view::Live::Is(Some(120.0)))
+      .width(120.0)
       f.focus()
+      root.box(fn(mark : view::View) {
+        mark.width(16.0).height(16.0).ground(0xff8800ffL) |> ignore
+        cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+      }) |> ignore
     },
     w=200.0,
     h=100.0,
@@ -66,7 +70,7 @@ test "tester_diag: diag_lines and sink capture diagnostics, assert_idle periodic
   set_tester_diag_sink(Some(fn(line : String) { sink_after_reset.push(line) }))
   t_idle.assert_idle()
   let idle_lines = t_idle.diag_lines()
-  // Blinking caret triggers assert_idle periodic diagnostic (if periodic was recorded) or stays clean
+  debug_assert(idle_lines.length() >= 1, "assert_idle with active cycle_look must emit at least one diagnostic line")
   debug_assert(sink_after_reset.length() == idle_lines.length(), "sink and diag_lines must stay in lockstep")
 
   // Dispose clears both buffer and sink

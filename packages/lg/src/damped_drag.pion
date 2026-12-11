@@ -1,5 +1,6 @@
 // Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): catalog/utils/DampedDragAnimation.kt.
 
+import "dmath"
 import "halt"
 import "motion"
 import "ui"
@@ -191,7 +192,7 @@ fn DampedDrag::aim_speed(self : DampedDrag, n : view::View, to : Double) -> Unit
       0.0
     } else {
       let dt = if self.jelly_at.v < 0.0 { 1000.0 / 60.0 } else { dmax(0.0, now - self.jelly_at.v) }
-      was + (1.0 - (-dt / lg_jelly_smooth_ms).exp()) * (to.abs() - was)
+      was + (1.0 - dmath::exp(-dt / lg_jelly_smooth_ms)) * (to.abs() - was)
     }
     self.jelly_at.v = now
     self.speed_aim.v = smooth

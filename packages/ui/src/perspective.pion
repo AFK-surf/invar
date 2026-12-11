@@ -7,6 +7,7 @@
 
 import "hostapi"
 import "collections"
+import "dmath"
 import "signals"
 import "view"
 
@@ -158,12 +159,12 @@ pub fn PerspectiveQuad::from_transform(
   let oy_local = origin_y * h
   let cx = x + ox_local
   let cy = y + oy_local
-  let cx_r = rotate_x.cos()
-  let sx_r = rotate_x.sin()
-  let cy_r = rotate_y.cos()
-  let sy_r = rotate_y.sin()
-  let cz_r = rotate_z.cos()
-  let sz_r = rotate_z.sin()
+  let cx_r = dmath::cos(rotate_x)
+  let sx_r = dmath::sin(rotate_x)
+  let cy_r = dmath::cos(rotate_y)
+  let sy_r = dmath::sin(rotate_y)
+  let cz_r = dmath::cos(rotate_z)
+  let sz_r = dmath::sin(rotate_z)
   let use_persp = perspective > 1.0
 
   // Transform a local card point (lx, ly) into (screen_x, screen_y, homogeneous_w).
