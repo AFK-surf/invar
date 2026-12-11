@@ -96,7 +96,7 @@ fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : 
   let ends_between = changed_end > start && between_words_at(changed, changed_end - 1)
   let mut prior_size = 0
   let goes_on = match self.typed {
-    Some(last) if typing && !spans_changed && last.text == text && last.anchor == anchor && last.caret == caret && spans_eq(last.spans, before_spans) && last.kind == kind => {
+    Some(last) if typing && (!spans_changed || (composing && last.kind == Composing)) && last.text == text && last.anchor == anchor && last.caret == caret && spans_eq(last.spans, before_spans) && last.kind == kind => {
       prior_size = last.size
       kind == Composing ||
       (now >= last.at && now - last.at <= typing_pause_ms && last.size + size <= typing_run_size &&
@@ -111,7 +111,7 @@ fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : 
     }
   }
   self.redos.clear()
-  self.typed = if typing && !spans_changed {
+  self.typed = if typing && (!spans_changed || composing) {
     Some(TypingRun::{
       text: self.text, anchor: self.anchor, caret: self.caret, spans: self.spans.copy(), kind: kind, at: now,
       size: if goes_on { prior_size + size } else { size }, between: ends_between,
