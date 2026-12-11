@@ -104,6 +104,83 @@ final class ImeSession {
         return activeViewGen == vgen && (targetEpoch == 0 || appImeEpoch == targetEpoch);
     }
 
+    /** A single atomic text replacement `[start, end) -> replacement` in buffer coordinates. */
+    static final class EditOp {
+        int start;
+        int end;
+        String replacement;
+
+        EditOp(int start, int end, String replacement) {
+            this.start = start;
+            this.end = end;
+            this.replacement = replacement == null ? "" : replacement;
+        }
+    }
+
+    /**
+     * Pure-JDK tracker that records text mutations inside an Android InputConnection batch.
+     * Contiguous/overlapping edits coalesce into one op; disjoint multi-hunk edits (such as
+     * deleteSurroundingText(1, 1) around a selection) are preserved in order so untouched
+     * interior atomic spans retain their ids.
+     */
+    static final class EditTracker {
+        private static final int MAX_OPS = 64;
+        private final java.util.ArrayList<EditOp> ops = new java.util.ArrayList<>(4);
+        boolean valid = true;
+
+        void reset() {
+            ops.clear();
+            valid = true;
+        }
+
+        boolean hasEdits() {
+            return valid && !ops.isEmpty();
+        }
+
+        int size() {
+            return valid ? ops.size() : 0;
+        }
+
+        EditOp[] snapshot() {
+            if (!valid || ops.isEmpty()) return null;
+            EditOp[] out = new EditOp[ops.size()];
+            for (int i = 0; i < ops.size(); i++) {
+                EditOp o = ops.get(i);
+                out[i] = new EditOp(o.start, o.end, o.replacement);
+            }
+            return out;
+        }
+
+        void record(int editStart, int deletedLen, String inserted) {
+            if (deletedLen < 0) deletedLen = 0;
+            String ins = inserted == null ? "" : inserted;
+            if (deletedLen == 0 && ins.isEmpty()) return;
+            if (!valid) return;
+            int editEnd = editStart + deletedLen;
+            if (!ops.isEmpty()) {
+                EditOp last = ops.get(ops.size() - 1);
+                int rEnd = last.start + last.replacement.length();
+                if (editStart <= rEnd && editEnd >= last.start) {
+                    int newStart = Math.min(last.start, editStart);
+                    int extraAfter = Math.max(0, editEnd - rEnd);
+                    int newEnd = last.end + extraAfter;
+                    String prefix = editStart > last.start ? last.replacement.substring(0, editStart - last.start) : "";
+                    String suffix = editEnd < rEnd ? last.replacement.substring(editEnd - last.start) : "";
+                    last.start = newStart;
+                    last.end = newEnd;
+                    last.replacement = prefix + ins + suffix;
+                    return;
+                }
+            }
+            if (ops.size() >= MAX_OPS) {
+                valid = false;
+                ops.clear();
+                return;
+            }
+            ops.add(new EditOp(editStart, editEnd, ins));
+        }
+    }
+
     boolean isInFlightInEpoch(int imeSent, int taken) {
         return imeSent != epochSentBase && taken != imeSent;
     }

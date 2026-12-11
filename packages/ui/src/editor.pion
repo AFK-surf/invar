@@ -120,15 +120,24 @@ fn EditorState::sel(self : EditorState) -> (Int, Int) {
 }
 
 ///|
-fn EditorState::delete_selection(self : EditorState) -> Bool {
+fn EditorState::delete_selection_into(self : EditorState, removed : Array[AtomicSpan]) -> Bool {
   let (a, b) = self.sel()
   if a == b {
     return false
   }
-  self.put_words(sub(self.text, 0, a) + sub(self.text, b, utf16::len(self.text)))
-  self.caret = a
-  self.anchor = a
+  let (ea, _, rem) = self.apply_span_replace(a, b, "", [], expand_atomic=true)
+  for s in rem {
+    removed.push(s)
+  }
+  self.caret = ea
+  self.anchor = ea
   true
+}
+
+///|
+fn EditorState::delete_selection(self : EditorState) -> Bool {
+  let removed : Array[AtomicSpan] = []
+  self.delete_selection_into(removed)
 }
 
 ///|
@@ -164,12 +173,93 @@ fn sync_ime_if_focused_outside_build(st : EditorState) -> Unit {
 }
 
 ///|
-fn EditorState::insert(self : EditorState, s : String) -> Unit {
-  self.delete_selection() |> ignore
-  self.put_words(sub(self.text, 0, self.caret) + s + sub(self.text, self.caret, utf16::len(self.text)))
-  self.caret = self.caret + utf16::len(s)
+/// Prefix of `s` fitting within `budget` UTF-16 code units without splitting a surrogate pair.
+fn clip_utf16_no_split(s : String, budget : Int) -> String {
+  if budget <= 0 {
+    return ""
+  }
+  let n = utf16::len(s)
+  if n <= budget {
+    return s
+  }
+  let mut cut = budget
+  let last = utf16::code_unit_at(s, cut - 1).to_int()
+  if last >= 0xD800 && last <= 0xDBFF {
+    cut -= 1
+  }
+  sub(s, 0, cut)
+}
+
+///|
+/// Caps a whole-string replacement (`was` -> `now`, as Android's text_state sends) to `max_len` UTF-16 code units
+/// by clipping only the newly inserted slice without splitting surrogate pairs. Shrinks are always permitted.
+/// Returns `(capped, new_end_in_now, cap_end_in_capped, truncated)`.
+fn cap_text_state(was : String, now : String, max_len : Int) -> (String, Int, Int, Bool) {
+  let n = utf16::len(now)
+  let wn = utf16::len(was)
+  if max_len <= 0 || n <= max_len || n <= wn {
+    return (now, n, n, false)
+  }
+  let most = imin(wn, n)
+  let mut start = 0
+  while start < most && utf16::code_unit_at(was, start).to_int() == utf16::code_unit_at(now, start).to_int() {
+    start += 1
+  }
+  if start > 0 {
+    let cu = utf16::code_unit_at(now, start - 1).to_int()
+    if cu >= 0xD800 && cu <= 0xDBFF {
+      start -= 1
+    }
+  }
+  let mut end = 0
+  while end < most - start &&
+  utf16::code_unit_at(was, wn - 1 - end).to_int() == utf16::code_unit_at(now, n - 1 - end).to_int() {
+    end += 1
+  }
+  if end > 0 {
+    let cu = utf16::code_unit_at(now, n - end).to_int()
+    if cu >= 0xDC00 && cu <= 0xDFFF {
+      end -= 1
+    }
+  }
+  let new_end = n - end
+  let budget = imax(0, max_len - (start + end))
+  let clipped = clip_utf16_no_split(sub(now, start, new_end), budget)
+  let capped = sub(now, 0, start) + clipped + sub(now, new_end, n)
+  (capped, new_end, start + utf16::len(clipped), true)
+}
+
+///|
+fn EditorState::insert_into(self : EditorState, s : String, removed : Array[AtomicSpan]) -> Unit {
+  let (a, b) = self.sel()
+  let ins = if self.max_length > 0 {
+    let base_len = utf16::len(self.text) - (b - a)
+    let budget = imax(0, self.max_length - base_len)
+    let clipped = clip_utf16_no_split(s, budget)
+    if utf16::len(clipped) < utf16::len(s) {
+      self.retell = true
+    }
+    clipped
+  } else {
+    s
+  }
+  if a == b && utf16::len(ins) == 0 {
+    self.marked = ""
+    return
+  }
+  let (ea, _, rem) = self.apply_span_replace(a, b, ins, [], expand_atomic=true)
+  for r in rem {
+    removed.push(r)
+  }
+  self.caret = ea + utf16::len(ins)
   self.anchor = self.caret
   self.marked = ""
+}
+
+///|
+fn EditorState::insert(self : EditorState, s : String) -> Unit {
+  let removed : Array[AtomicSpan] = []
+  self.insert_into(s, removed)
 }
 
 ///|
@@ -428,11 +518,23 @@ fn EditorState::place_of(self : EditorState, tl : TextLayout, off : Int) -> (Dou
 ///|
 /// The caret put nearest to (`x`, `y`) in the window, laid out as `tl` (the anchor left where it is): shown on the line
 /// the point is on, at its end where the point is past it and the line wraps into the next there.
-fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> Unit {
+fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double, widen? : Bool) -> Unit {
+  let widen = widen.unwrap_or(false)
   let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_start.length() - 1, 0))
   let (off, up) = tl.offset_on(x - self.ox, line)
-  self.caret = imin(off, utf16::len(self.text))
-  self.upstream = if up { self.caret } else { -1 }
+  let raw = imin(off, utf16::len(self.text))
+  self.last_raw_off = raw
+  let snapped = if widen {
+    if raw >= self.anchor {
+      self.snap_caret_dir(raw, 1)
+    } else {
+      self.snap_caret_dir(raw, -1)
+    }
+  } else {
+    self.snap_caret_nearest(raw)
+  }
+  self.caret = snapped
+  self.upstream = if up && snapped == raw { self.caret } else { -1 }
 }
 
 ///|
@@ -441,7 +543,7 @@ fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, 
 fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (Int, Bool) {
   let t = self.text
   let n = utf16::len(t)
-  match r {
+  let (raw, raw_up) = match r {
     .Grapheme(d) => (if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, false)
     Reach::Line(d) =>
     match self.tl {
@@ -462,7 +564,6 @@ fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (I
       Option::None => (off, false)
     }
     // (a secret's words are all one, as a password field's: where it has words is not given away)
-    // (a secret's words are all one, as a password field's: where it has words is not given away)
     .Word(_) | .NextWord if self.secret => (if r.dir() < 0 { 0 } else { n }, false)
     .Word(d) => (if d < 0 { word_start_before(t, off) } else { word_end_after(t, off) }, false)
     .NextWord => (next_word_start(t, off), false)
@@ -475,6 +576,14 @@ fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (I
     .ParaOver(d) => (paragraph_end(t, if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, d), false)
     Reach::All(d) => (if d < 0 { 0 } else { n }, false)
   }
+  if self.spans.is_empty() {
+    return (raw, raw_up)
+  }
+  let snapped = match r {
+    Reach::Line(_) => self.snap_caret_nearest(raw)
+    _ => self.snap_caret_dir(raw, r.dir())
+  }
+  (snapped, raw_up && snapped == raw)
 }
 
 ///|
@@ -495,6 +604,15 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
       b
     }
     let (to, to_up) = self.reach(from, r, up && from == self.caret)
+    let to = if widen && r is Reach::Line(_) && !self.spans.is_empty() {
+      if to >= self.anchor {
+        self.snap_caret_dir(to, 1)
+      } else {
+        self.snap_caret_dir(to, -1)
+      }
+    } else {
+      to
+    }
     self.move_to(to, widen)
     if to_up {
       self.upstream = to
@@ -508,12 +626,11 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
 ///|
 /// What lies between the caret and where `r` reaches from it deleted (what is picked instead, when anything is); a
 /// reach that comes to the caret itself (⌘⌫ at a line's start) takes the character that way, as a Mac's fields do.
-fn EditorState::erase(self : EditorState, r : Reach, up : Bool) -> Unit {
+fn EditorState::erase(self : EditorState, r : Reach, up : Bool, removed : Array[AtomicSpan]) -> Unit {
   self.pref_x = -1.0
-  if self.delete_selection() {
+  if self.delete_selection_into(removed) {
     return
   }
-  let t = self.text
   let to = match self.reach(self.caret, r, up) {
     (to, _) if to != self.caret => to
     _ => self.reach(self.caret, Reach::Grapheme(r.dir()), false).0
@@ -521,27 +638,40 @@ fn EditorState::erase(self : EditorState, r : Reach, up : Bool) -> Unit {
   let a = imin(to, self.caret)
   let b = imax(to, self.caret)
   if a < b {
-    self.put_words(sub(t, 0, a) + sub(t, b, utf16::len(t)))
-    self.caret = a
-    self.anchor = a
+    let (ea, _, rem) = self.apply_span_replace(a, b, "", [], expand_atomic=true)
+    for s in rem {
+      removed.push(s)
+    }
+    self.caret = ea
+    self.anchor = ea
   }
 }
 
 ///|
 fn EditorState::key(self : EditorState, code : Int, mods : Int, now : Double) -> Unit {
-  let (before, anchor, caret) = (self.text, self.anchor, self.caret)
-  self.key_edit(code, mods, now)
+  let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, self.spans.copy())
+  let removed : Array[AtomicSpan] = []
+  self.key_edit(code, mods, now, removed)
   self.words_told()
-  self.typed_told(before, anchor, caret, FieldEditBy::Typed)
+  self.typed_told(before, anchor, caret, before_spans, removed, FieldEditBy::Typed)
 }
 
 ///|
 /// The person's edit just made, from words `before` and the selection from `anchor` to `caret` (`by`: typed, pasted,
 /// undone, the pointer's): told what its last build said that does, at once, outside any build: its words where they
 /// changed (Ctx::editor's `on_change`), its words or its selection where either did (`on_edit`).
-fn EditorState::typed_told(self : EditorState, before : String, anchor : Int, caret : Int, by : FieldEditBy) -> Unit {
+fn EditorState::typed_told(
+  self : EditorState,
+  before : String,
+  anchor : Int,
+  caret : Int,
+  before_spans : Array[AtomicSpan],
+  removed_spans : Array[AtomicSpan],
+  by : FieldEditBy,
+) -> Unit {
   let changed = self.text != before
-  guard changed || self.anchor != anchor || self.caret != caret else { return }
+  let spans_changed = !spans_eq(self.spans, before_spans)
+  guard changed || spans_changed || self.anchor != anchor || self.caret != caret else { return }
   let words = self.text
   let edit : FieldEdit = FieldEdit::{
     was: before,
@@ -549,11 +679,12 @@ fn EditorState::typed_told(self : EditorState, before : String, anchor : Int, ca
     now: words,
     selection: (self.anchor, self.caret),
     by: by,
+    removed_spans: removed_spans,
   }
   signals::start_batch()
   signals::untracked(fn() {
     match self.on_change {
-      Some(f) if changed => f(words)
+      Some(f) if changed || spans_changed => f(words)
       _ => ()
     }
     match self.on_edit {
@@ -575,6 +706,7 @@ pub struct FieldEdit {
   pub now : String
   pub selection : (Int, Int)
   pub by : FieldEditBy
+  pub removed_spans : Array[AtomicSpan]
 }
 
 ///|
@@ -614,7 +746,7 @@ pub fn words_changed(was : String, now : String) -> (Int, Int, Int) {
 
 ///|
 /// A key on it (EditorState::key's), what it does done.
-fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Double) -> Unit {
+fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Double, removed : Array[AtomicSpan]) -> Unit {
   // (one the app takes for itself: not the field's)
   if mods == 0 && self.leaves.contains(code) {
     return
@@ -633,6 +765,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   self.upstream = -1
   let t = self.text
   let (anchor, caret) = (self.anchor, self.caret)
+  let before_spans = self.spans.copy()
   // normalize raw platform copy/cut/select-all chords for headless Tester key input
   let is_apple_keys = h_keys() == 0 || h_keys() == 1
   let primary_mod = if is_apple_keys { mod_cmd } else { mod_ctrl }
@@ -652,7 +785,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   }
   match edit_of(code, mods, h_keys()) {
     Some(Edit::Move(r)) => self.move_by(r, shift, up)
-    Some(.Erase(r)) => self.erase(r, up)
+    Some(.Erase(r)) => self.erase(r, up, removed)
     Option::None =>
     if code == key_select_all {
       self.anchor = 0
@@ -666,9 +799,17 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
       let (a, b) = self.sel()
       // (a secret is not copied or cut out)
       if a != b && !self.secret {
-        h_clipboard_set(sub(t, a, b))
+        let sel_text = sub(t, a, b)
+        let copied = match self.resolve_on_copy() {
+          Some(f) => {
+            let rel_spans = self.spans_in_range_relative(a, b)
+            signals::untracked(fn() { f(sel_text, rel_spans) })
+          }
+          Option::None => sel_text
+        }
+        h_clipboard_set(copied)
         if code == key_cut {
-          self.delete_selection() |> ignore
+          self.delete_selection_into(removed) |> ignore
         } else if picked {
           // copied from a finger's menu: let go of, the caret at its end (Compose's copy(cancelSelection))
           self.anchor = b
@@ -680,13 +821,13 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
       let command = (mods & (if h_keys() == 0 { mod_cmd } else { mod_ctrl })) != 0
       if shift || !(self.enter_sends || (self.command_sends && command)) {
         if utf16::len(self.marked) > 0 {
-          self.put_text(2, "", 0, 0, now)
+          self.put_text(2, "", 0, 0, now, removed=removed)
         }
-        self.insert("\n")
+        self.insert_into("\n", removed)
       } else if utf16::len(self.marked) > 0 {
         // (a composition under way: what it chose put in, nothing sent; a host's input method keeps its Enter, this is
         // where one gave it on)
-        self.put_text(2, "", 0, 0, now)
+        self.put_text(2, "", 0, 0, now, removed=removed)
       } else {
         // (the words stay: what is done with them, a message sent and its field emptied, is the app's; empty too,
         // whether there is anything to send is the app's: a picture waiting with no words, the web's form submitted)
@@ -695,7 +836,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
     }
   }
   // kept to undo (editor_undo.pion): a cut a step of its own
-  self.edited(t, anchor, caret, code != key_cut, now)
+  self.edited(t, anchor, caret, before_spans, code != key_cut, now)
 }
 
 ///|
@@ -717,30 +858,36 @@ fn EditorState::submit_told(self : EditorState) -> Unit {
 /// What the host's text event `kind` does to the field (put_text), kept to undo (editor_undo.pion): a paste a step of
 /// its own, all else typing. A composition's first change and its commit are one step; each candidate is its own.
 fn EditorState::text_input(self : EditorState, kind : Int, s : String, a : Int, b : Int, now : Double) -> Unit {
-  let (text, anchor, caret) = (self.text, self.anchor, self.caret)
+  if kind == text_edit_op {
+    self.pending_edit_ops.push((a, b, s))
+    return
+  }
+  let (text, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, self.spans.copy())
+  let removed : Array[AtomicSpan] = []
   let was_marked = self.marked != ""
-  self.put_text(kind, s, a, b, now)
+  self.put_text(kind, s, a, b, now, removed=removed)
   let starts_composing = !was_marked && self.marked != ""
   if starts_composing {
     self.typed = Option::None
   }
-  self.edited(text, anchor, caret, kind != text_paste, now, composing=was_marked || starts_composing)
+  self.edited(text, anchor, caret, before_spans, kind != text_paste, now, composing=was_marked || starts_composing)
   if was_marked && self.marked == "" {
     self.typed = Option::None
   }
   self.words_told()
-  self.typed_told(text, anchor, caret, if kind == text_paste { FieldEditBy::Pasted } else { FieldEditBy::Typed })
+  self.typed_told(text, anchor, caret, before_spans, removed, if kind == text_paste { FieldEditBy::Pasted } else { FieldEditBy::Typed })
 }
 
 ///|
 /// kind 0 commits text (text_paste the same, what the clipboard held), 1 sets the composition (with its selection),
 /// 2 commits the composition as it is.
-fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b : Int, now : Double) -> Unit {
+fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b : Int, now : Double, removed? : Array[AtomicSpan]) -> Unit {
+  let removed = match removed { Some(v) => v, None => [] }
   self.blink0 = now
   self.pref_x = -1.0
   // what is typed lets the handle go (Compose: shown again by the next tap), and the menu and a pick's handles, and
   // the caret's place at a line's end
-  if kind != text_composing {
+  if kind != text_composing && kind != text_edit_op {
     self.handle = false
     self.menu = false
     self.sel_handles = false
@@ -750,10 +897,14 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     if self.limit > 0 && utf16::len(s) >= self.limit {
       self.pasted = Some(s)
     } else {
-      self.insert(s)
+      self.insert_into(s, removed)
     }
   } else if kind == 1 {
-    self.delete_selection() |> ignore
+    // Clearing marked text (`setMarkedText:@""` / `ime_compose(L"", 0, 0)`) must not delete the
+    // committed selection, matching `mac_app.m` which only trims `self.mirror` when `s.length > 0`.
+    if s != "" {
+      self.delete_selection_into(removed) |> ignore
+    }
     self.marked = s
     // Marked-text events carry a UTF-16 location and length. AppKit can select the whole pinyin clause.
     let n = utf16::len(s)
@@ -762,17 +913,29 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
   } else if kind == 2 {
     let m = self.marked
     self.marked = ""
-    self.insert(m)
+    self.marked_caret = 0
+    if m != "" {
+      self.insert_into(m, removed)
+    }
   } else if kind == 3 {
     // the input method moves the selection (iOS)
     let n = utf16::len(self.text)
-    self.anchor = imin(imax(a, 0), n)
-    self.caret = imin(imax(b, 0), n)
+    let raw_a = imin(imax(a, 0), n)
+    let raw_b = imin(imax(b, 0), n)
+    let (sn_a, sn_b) = self.snap_selection(raw_a, raw_b)
+    self.anchor = sn_a
+    self.caret = sn_b
+    if sn_a != raw_a || sn_b != raw_b {
+      self.retell = true
+      self.bump_app_edit()
+    }
   } else if kind == text_composing {
     self.comp_a = a
     self.comp_b = b
+  } else if kind == text_edit_op {
+    self.pending_edit_ops.push((a, b, s))
   } else if kind == text_state {
-    self.text_set(s, a, b)
+    self.text_set(s, a, b, removed)
   }
 }
 
@@ -781,12 +944,14 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
 /// words `s` with the composing region last said (text_composing) in them, the selection from `a` to `b`. A
 /// composition holding the caret is kept apart, at the caret, as the field keeps one; one that does not is let be as
 /// words. As much put in at once as the field's limit or more is a paste, not put in (`pasted`), as kind 0's.
-fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int) -> Unit {
+fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, removed : Array[AtomicSpan]) -> Unit {
   let n = utf16::len(s)
   let ca = self.comp_a
   let cb = self.comp_b
   self.comp_a = -1
   self.comp_b = -1
+  let pending_ops = self.pending_edit_ops.copy()
+  self.pending_edit_ops.clear()
   let sa = imin(imax(a, 0), n)
   let sb = imin(imax(b, 0), n)
   let grown = n - utf16::len(self.display())
@@ -797,17 +962,474 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int) -> Un
     self.retell = true
     return
   }
-  if ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb {
-    self.put_words(sub(s, 0, ca) + sub(s, cb, n))
-    self.caret = ca
-    self.anchor = ca
-    self.marked = sub(s, ca, cb)
-    self.marked_caret = sa - ca
+  let has_comp = ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb
+  if self.spans.is_empty() {
+    if has_comp {
+      let committed = sub(s, 0, ca) + sub(s, cb, n)
+      let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, committed, self.max_length)
+      let new_ca = if truncated {
+        self.retell = true
+        if ca >= new_end { cap_end + (ca - new_end) } else { imin(ca, cap_end) }
+      } else {
+        ca
+      }
+      self.put_words(capped)
+      self.caret = new_ca
+      self.anchor = new_ca
+      self.marked = sub(s, ca, cb)
+      self.marked_caret = sa - ca
+    } else {
+      let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, s, self.max_length)
+      if truncated {
+        self.retell = true
+        if capped == self.text {
+          self.marked = ""
+          return
+        }
+        self.put_words(capped)
+        self.anchor = if sa >= new_end { cap_end + (sa - new_end) } else { imin(sa, cap_end) }
+        self.caret = if sb >= new_end { cap_end + (sb - new_end) } else { imin(sb, cap_end) }
+        self.marked = ""
+      } else {
+        self.put_words(s)
+        self.anchor = sa
+        self.caret = sb
+        self.marked = ""
+      }
+    }
+    return
+  }
+
+  // Atomic-span-aware path:
+  // 1. Reject pure `setComposingRegion` over an atomic span when the full display text is unchanged.
+  // 2. Validate and replay explicit host edit ops (`pending_ops`) against the untruncated host string `s`
+  //    before `max_length` capping or `capped == self.text` early-out (supports multi-hunk batches and
+  //    same-text replacements).
+  // 3. Fallback to anchored deterministic diff + ambiguity degradation when explicit ops are unavailable.
+  let prev_disp = self.display()
+  let prev_at = self.caret
+  let prev_ml = utf16::len(self.marked)
+  let (old_sel_a, old_sel_b) = self.sel()
+
+  // 1. Pure composing-region mark (no edit ops, full display string unchanged) intersecting an atomic span:
+  //    keep text and spans intact, reject composing, snap caret outside span, and resync host.
+  if pending_ops.is_empty() && has_comp && s == prev_disp {
+    let c_ca = display_to_committed(ca, prev_at, prev_ml)
+    let c_cb = display_to_committed(cb, prev_at, prev_ml)
+    let mut hits_span = false
+    for sp in self.spans {
+      if (c_ca < c_cb && sp.start < c_cb && sp.end > c_ca) || (c_ca == c_cb && sp.start < c_ca && c_ca < sp.end) {
+        hits_span = true
+        break
+      }
+    }
+    if hits_span {
+      let m = self.marked
+      self.marked = ""
+      self.marked_caret = 0
+      if m != "" {
+        self.insert_into(m, removed)
+      }
+      let cur_len = utf16::len(self.text)
+      let (sn_a, sn_b) = self.snap_selection(imin(imax(sa, 0), cur_len), imin(imax(sb, 0), cur_len))
+      self.anchor = sn_a
+      self.caret = sn_b
+      self.retell = true
+      self.bump_app_edit()
+      return
+    }
+  }
+
+  // 2. Unified 4-step display-buffer replay for explicit host edit ops:
+  //    (1) Start in display coordinates (`host_buf = self.display()`, spans shifted by `prev_ml`).
+  //    (2) Replay every `(oa, ob, os)` verbatim onto `host_buf`, tracking surviving spans and dead fragments
+  //        of broken spans by exact position (no global scalar shift).
+  //    (3) Verify `host_buf == s`, delete dead fragments right-to-left, and project `[ca, cb)` composing.
+  //    (4) Apply final single `max_length` budget check once on the post-batch committed text.
+  if !pending_ops.is_empty() {
+    let mut host_buf = prev_disp
+    let mut live : Array[(AtomicSpan, AtomicSpan)] = []
+    for sp in self.spans {
+      let disp_sp = if prev_ml > 0 && sp.start >= prev_at {
+        AtomicSpan::{ start: sp.start + prev_ml, end: sp.end + prev_ml, id: sp.id }
+      } else {
+        sp
+      }
+      live.push((disp_sp, sp))
+    }
+    let mut dead_frags : Array[(Int, Int)] = []
+    let mut ins_ranges : Array[(Int, Int)] = []
+    let batch_removed : Array[AtomicSpan] = []
+    let mut ops_valid = true
+    for op in pending_ops {
+      let (oa, ob, os) = op
+      let hlen = utf16::len(host_buf)
+      if oa < 0 || ob < oa || ob > hlen {
+        ops_valid = false
+        break
+      }
+      let ins_len = utf16::len(os)
+      let delta = ins_len - (ob - oa)
+      host_buf = sub(host_buf, 0, oa) + os + sub(host_buf, ob, hlen)
+
+      let next_ins : Array[(Int, Int)] = []
+      for r in ins_ranges {
+        let (ia, ib) = r
+        if ib <= oa {
+          next_ins.push((ia, ib))
+        } else if ia >= ob {
+          next_ins.push((ia + delta, ib + delta))
+        } else {
+          if ia < oa {
+            next_ins.push((ia, oa))
+          }
+          if ib > ob {
+            next_ins.push((oa + ins_len, ib + delta))
+          }
+        }
+      }
+      if ins_len > 0 {
+        next_ins.push((oa, oa + ins_len))
+      }
+
+      let next_dead : Array[(Int, Int)] = []
+      for f in dead_frags {
+        let (fa, fb) = f
+        if fb <= oa {
+          next_dead.push((fa, fb))
+        } else if fa >= ob {
+          next_dead.push((fa + delta, fb + delta))
+        } else {
+          if fa < oa {
+            next_dead.push((fa, oa))
+          }
+          if fb > ob {
+            next_dead.push((oa + ins_len, fb + delta))
+          }
+        }
+      }
+
+      let next_live : Array[(AtomicSpan, AtomicSpan)] = []
+      for pair in live {
+        let (cur, orig) = pair
+        if cur.end <= oa {
+          next_live.push((cur, orig))
+        } else if cur.start >= ob {
+          next_live.push((AtomicSpan::{ start: cur.start + delta, end: cur.end + delta, id: cur.id }, orig))
+        } else {
+          batch_removed.push(orig)
+          if cur.start < oa {
+            next_dead.push((cur.start, oa))
+          }
+          if cur.end > ob {
+            next_dead.push((oa + ins_len, cur.end + delta))
+          }
+        }
+      }
+      live = next_live
+      dead_frags = merge_ranges(next_dead)
+      ins_ranges = merge_ranges(next_ins)
+    }
+
+    if ops_valid && host_buf == s {
+      let expanded = !dead_frags.is_empty()
+      let mut sel_a = sa
+      let mut sel_b = sb
+      let mut need_resync = expanded
+
+      // Helper to remove `[ra, rb)` from `ins_ranges` (shifting ranges after `rb` left by `rb - ra`).
+      let cut_ins_ranges = fn(ranges : Array[(Int, Int)], ra : Int, rb : Int) -> Array[(Int, Int)] {
+        let d = rb - ra
+        let out : Array[(Int, Int)] = []
+        for r in ranges {
+          let (ia, ib) = r
+          if ib <= ra {
+            out.push((ia, ib))
+          } else if ia >= rb {
+            out.push((ia - d, ib - d))
+          } else {
+            if ia < ra {
+              out.push((ia, ra))
+            }
+            if ib > rb {
+              out.push((ra, ib - d))
+            }
+          }
+        }
+        merge_ranges(out)
+      }
+
+      // If broken spans exist, strip ONLY `dead_frags` right-to-left (never strip `[ca, cb)`, which may mark
+      // an unrelated intact span via `setComposingRegion`); when `expanded` is true, clear `marked` and resync.
+      if expanded {
+        let mut fi = dead_frags.length() - 1
+        while fi >= 0 {
+          let (fa, fb) = dead_frags[fi]
+          let del_len = fb - fa
+          host_buf = sub(host_buf, 0, fa) + sub(host_buf, fb, utf16::len(host_buf))
+          let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+          for pair in live {
+            let (cur, orig) = pair
+            if cur.end <= fa {
+              shifted.push((cur, orig))
+            } else if cur.start >= fb {
+              shifted.push((AtomicSpan::{ start: cur.start - del_len, end: cur.end - del_len, id: cur.id }, orig))
+            } else {
+              batch_removed.push(orig)
+            }
+          }
+          live = shifted
+          ins_ranges = cut_ins_ranges(ins_ranges, fa, fb)
+          sel_a = map_offset_after_delete(sel_a, fa, fb)
+          sel_b = map_offset_after_delete(sel_b, fa, fb)
+          fi -= 1
+        }
+      }
+
+      // Project composing region [ca, cb) when no broken-span expansion occurred.
+      let mut committed = host_buf
+      let mut new_marked = ""
+      let mut new_marked_caret = 0
+      if !expanded && has_comp {
+        let mut comp_hits_span = false
+        for pair in live {
+          let cur = pair.0
+          if cur.start < cb && cur.end > ca {
+            comp_hits_span = true
+            break
+          }
+        }
+        if comp_hits_span {
+          need_resync = true
+        } else {
+          let comp_len = cb - ca
+          committed = sub(host_buf, 0, ca) + sub(host_buf, cb, utf16::len(host_buf))
+          new_marked = sub(host_buf, ca, cb)
+          new_marked_caret = sa - ca
+          let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+          for pair in live {
+            let (cur, orig) = pair
+            if cur.start >= cb {
+              shifted.push((AtomicSpan::{ start: cur.start - comp_len, end: cur.end - comp_len, id: cur.id }, orig))
+            } else {
+              shifted.push((cur, orig))
+            }
+          }
+          live = shifted
+          ins_ranges = cut_ins_ranges(ins_ranges, ca, cb)
+          sel_a = ca
+          sel_b = ca
+        }
+      }
+
+      // Final single max_length budget check: trim ONLY from newly inserted `ins_ranges` right-to-left
+      // without splitting surrogate pairs, leaving existing spans and untouched text intact.
+      if self.max_length > 0 && utf16::len(committed) > self.max_length {
+        let mut excess = utf16::len(committed) - self.max_length
+        let mut ii = ins_ranges.length() - 1
+        while excess > 0 && ii >= 0 {
+          let (ia, ib) = ins_ranges[ii]
+          let take = imin(excess, ib - ia)
+          let mut cut = ib - take
+          if cut > ia && cut < ib {
+            let cu = utf16::code_unit_at(committed, cut - 1).to_int()
+            if cu >= 0xD800 && cu <= 0xDBFF {
+              cut -= 1
+            }
+          }
+          let del_len = ib - cut
+          if del_len > 0 {
+            committed = sub(committed, 0, cut) + sub(committed, ib, utf16::len(committed))
+            let shifted : Array[(AtomicSpan, AtomicSpan)] = []
+            for pair in live {
+              let (cur, orig) = pair
+              if cur.end <= cut {
+                shifted.push((cur, orig))
+              } else if cur.start >= ib {
+                shifted.push((AtomicSpan::{ start: cur.start - del_len, end: cur.end - del_len, id: cur.id }, orig))
+              } else {
+                batch_removed.push(orig)
+              }
+            }
+            live = shifted
+            sel_a = map_offset_after_delete(sel_a, cut, ib)
+            sel_b = map_offset_after_delete(sel_b, cut, ib)
+            excess = imax(0, excess - del_len)
+            need_resync = true
+            new_marked = ""
+            new_marked_caret = 0
+          }
+          ii -= 1
+        }
+      }
+
+      let final_spans : Array[AtomicSpan] = []
+      for pair in live {
+        final_spans.push(pair.0)
+      }
+      let norm_spans = normalize_spans(final_spans, utf16::len(committed))
+      if need_resync && committed == self.text && batch_removed.is_empty() && spans_eq(norm_spans, self.spans) {
+        self.marked = ""
+        self.marked_caret = 0
+        self.retell = true
+        self.bump_app_edit()
+        return
+      }
+      self.put_words(committed)
+      self.spans = norm_spans
+      for r in batch_removed {
+        removed.push(r)
+      }
+      let (sn_a, sn_b) = self.snap_selection(sel_a, sel_b)
+      if sn_a != sel_a || sn_b != sel_b {
+        need_resync = true
+        new_marked = ""
+        new_marked_caret = 0
+      }
+      self.anchor = sn_a
+      self.caret = sn_b
+      self.marked = new_marked
+      self.marked_caret = new_marked_caret
+      if need_resync {
+        self.retell = true
+        self.bump_app_edit()
+      }
+      return
+    }
+  }
+
+  // 3. Fallback path (no valid explicit edit ops): cap + anchored deterministic diff + ambiguity degradation.
+  let target_committed = if has_comp { sub(s, 0, ca) + sub(s, cb, n) } else { s }
+  let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, target_committed, self.max_length)
+  if truncated {
+    self.retell = true
+    if !has_comp && capped == self.text {
+      self.marked = ""
+      self.marked_caret = 0
+      return
+    }
+  }
+  let target_a = if has_comp {
+    if truncated { if ca >= new_end { cap_end + (ca - new_end) } else { imin(ca, cap_end) } } else { ca }
+  } else if truncated {
+    if sa >= new_end { cap_end + (sa - new_end) } else { imin(sa, cap_end) }
   } else {
-    self.put_words(s)
-    self.anchor = sa
-    self.caret = sb
-    self.marked = ""
+    sa
+  }
+  let target_b = if has_comp {
+    target_a
+  } else if truncated {
+    if sb >= new_end { cap_end + (sb - new_end) } else { imin(sb, cap_end) }
+  } else {
+    sb
+  }
+
+  // Pure composing / selection update with no committed text change.
+  if capped == self.text {
+    if has_comp {
+      if self.span_containing(target_a) is Some(_) {
+        let snapped = self.snap_caret_nearest(target_a)
+        self.anchor = snapped
+        self.caret = snapped
+        self.marked = ""
+        self.marked_caret = 0
+        self.retell = true
+        self.bump_app_edit()
+      } else {
+        self.anchor = target_a
+        self.caret = target_a
+        self.marked = sub(s, ca, cb)
+        self.marked_caret = sa - ca
+      }
+    } else {
+      let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
+      self.anchor = sn_a
+      self.caret = sn_b
+      self.marked = ""
+      self.marked_caret = 0
+      if sn_a != target_a || sn_b != target_b {
+        self.retell = true
+        self.bump_app_edit()
+      }
+    }
+    return
+  }
+
+  let apply_exact = fn(ea_in : Int, eb_in : Int, rep : String) -> Unit {
+    let (ea, eb, rem) = self.apply_span_replace(ea_in, eb_in, rep, [], expand_atomic=true)
+    for r in rem {
+      removed.push(r)
+    }
+    let expanded = ea != ea_in || eb != eb_in
+    if expanded {
+      let new_caret = ea + utf16::len(rep)
+      self.anchor = new_caret
+      self.caret = new_caret
+      self.marked = ""
+      self.marked_caret = 0
+      self.retell = true
+      self.bump_app_edit()
+    } else if has_comp {
+      let snapped = self.snap_caret_nearest(target_a)
+      self.anchor = snapped
+      self.caret = snapped
+      if snapped != target_a {
+        self.marked = ""
+        self.marked_caret = 0
+        self.retell = true
+        self.bump_app_edit()
+      } else {
+        self.marked = sub(s, ca, cb)
+        self.marked_caret = sa - ca
+      }
+    } else {
+      let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
+      self.anchor = sn_a
+      self.caret = sn_b
+      self.marked = ""
+      self.marked_caret = 0
+      if sn_a != target_a || sn_b != target_b {
+        self.retell = true
+        self.bump_app_edit()
+      }
+    }
+  }
+
+  match anchored_diff_for_spans(self.text, capped, old_sel_a, old_sel_b, target_a, target_b, self.spans) {
+    AnchoredDiff::NoChange => ()
+    AnchoredDiff::Exact(da, db, drep) => apply_exact(da, db, drep)
+    AnchoredDiff::Ambiguous(amb_a, amb_b) => {
+      let delta = utf16::len(capped) - utf16::len(self.text)
+      let rem = self.degrade_spans_in_range(amb_a, amb_b, delta, utf16::len(capped))
+      for r in rem {
+        removed.push(r)
+      }
+      self.put_words(capped)
+      if has_comp {
+        let snapped = self.snap_caret_nearest(target_a)
+        self.anchor = snapped
+        self.caret = snapped
+        if snapped != target_a {
+          self.marked = ""
+          self.marked_caret = 0
+          self.retell = true
+          self.bump_app_edit()
+        } else {
+          self.marked = sub(s, ca, cb)
+          self.marked_caret = sa - ca
+        }
+      } else {
+        let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
+        self.anchor = sn_a
+        self.caret = sn_b
+        self.marked = ""
+        self.marked_caret = 0
+        if sn_a != target_a || sn_b != target_b {
+          self.retell = true
+          self.bump_app_edit()
+        }
+      }
+    }
   }
 }
 
@@ -833,8 +1455,9 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// Enter is taken, outside any build (the result's `submitted` then none); `on_change`: what the person's edit of its
 /// words does (a key, the input method's text, a paste, an undo), given them, as it is made, outside any build (not
 /// what the app puts in it: Field::set); `on_edit`: what the person's edit of its words or its selection does (the
-/// pointer's too: its caret put, words picked), given the edit (FieldEdit), likewise.
-pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit) -> EditorResult {
+/// pointer's too: its caret put, words picked), given the edit (FieldEdit), likewise. `max_length`: at most how many
+/// UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit).
+pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String) -> EditorResult {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => no_words }
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -851,6 +1474,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   let leaves = match leaves { Some(v) => v, None => [] }
   let ime_action = ime_action.unwrap_or(0)
   let paste_limit = paste_limit.unwrap_or(0)
+  let max_length = max_length.unwrap_or(0)
   let secret = secret.unwrap_or(false)
   let words = words.unwrap_or(false)
   let files = files.unwrap_or(false)
@@ -911,11 +1535,13 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   // (what the app wrote in it from outside the hand: a part kept is built again to show it)
   st.written.get() |> ignore
   st.limit = paste_limit
+  st.max_length = max_length
   st.enter_sends = enter_sends.unwrap_or(enter_sends_by(max_lines, ime_action))
   st.command_sends = command_sends
   st.on_submit = collections::opt_map(on_submit, fn(f) { self.in_said_scope_1(f) })
   st.on_change = collections::opt_map(on_change, fn(f) { self.in_said_scope_1(f) })
   st.on_edit = collections::opt_map(on_edit, fn(f) { self.in_said_scope_1(f) })
+  st.on_copy = on_copy
   st.leaves = leaves
   st.ime_action = ime_action
   st.secret = secret
@@ -1871,17 +2497,19 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
       let old_text = st.text
       let old_a = st.anchor
       let old_b = st.caret
+      let old_spans = st.spans.copy()
+      let removed : Array[AtomicSpan] = []
       st.let_go = true
-      st.put_text(2, "", 0, 0, 0.0)
+      st.put_text(2, "", 0, 0, 0.0, removed=removed)
       st.typed = Option::None
       st.bump_app_edit()
-      st.edited(old_text, old_a, old_b, true, 0.0, composing=true)
+      st.edited(old_text, old_a, old_b, old_spans, true, 0.0, composing=true)
       st.typed = Option::None
       signals::start_batch()
       st.words_told()
       st.written.set(st.written.untracked() + 1)
       signals::end_batch()
-      st.typed_told(old_text, old_a, old_b, FieldEditBy::Typed)
+      st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
     }
     _ => ()
   }
@@ -2076,6 +2704,7 @@ fn EditorState::clear_handlers(self : EditorState) -> Unit {
   self.on_submit = Option::None
   self.on_change = Option::None
   self.on_edit = Option::None
+  self.on_copy = Option::None
   self.look = Option::None
   self.looked = Option::None
   self.ph_alpha_by = Option::None
@@ -2124,6 +2753,8 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     on_submit: Option::None,
     on_change: Option::None,
     on_edit: Option::None,
+    on_copy: Option::None,
+    field_on_copy: Option::None,
     pref_x: -1.0,
     upstream: -1,
     floating: Option::None,
@@ -2135,6 +2766,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     let_go: false,
     app_edit_rev: 0,
     limit: 0,
+    max_length: 0,
     enter_sends: true,
     command_sends: false,
     leaves: [],
@@ -2163,6 +2795,10 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     said_words: Option::None,
     said_composed: Option::None,
     said_composing: Option::None,
+    said_spans: Option::None,
+    spans: [],
+    last_raw_off: 0,
+    pending_edit_ops: [],
     written: signals::signal(0),
   }
 }
@@ -2193,6 +2829,10 @@ fn EditorState::words_told(self : EditorState) -> Unit {
   }
   match self.said_composing {
     Some(s) => s.set(self.marked != "")
+    Option::None => ()
+  }
+  match self.said_spans {
+    Some(s) => s.set(self.spans.copy())
     Option::None => ()
   }
   signals::end_batch()
@@ -2303,6 +2943,29 @@ pub fn Field::text(self : Field) -> String {
 }
 
 ///|
+/// Its atomic spans `(start, end, id)` in UTF-16 code units of its committed text, followed reactively
+/// (reading this inside `Field::sets` re-renders automatically whenever spans change).
+pub fn Field::spans(self : Field) -> Array[AtomicSpan] {
+  let st = self.st
+  match st.said_spans {
+    Some(s) => s.get().copy()
+    Option::None => {
+      let s = signals::signal(st.spans.copy(), same=spans_eq)
+      st.said_spans = Some(s)
+      s.get().copy()
+    }
+  }
+}
+
+///|
+/// Sets an optional clipboard formatting hook for copy and cut on this field. Receives the selected text and
+/// any atomic spans inside the selection (with offsets relative to the selected text), and returns the string
+/// to write to the clipboard.
+pub fn Field::on_copy(self : Field, f : (String, Array[AtomicSpan]) -> String) -> Unit {
+  self.st.field_on_copy = Some(f)
+}
+
+///|
 /// Its selection: its anchor and its caret (UTF-16, in its words; the same when nothing is selected).
 pub fn Field::selection(self : Field) -> (Int, Int) {
   (self.st.anchor, self.st.caret)
@@ -2312,25 +2975,40 @@ pub fn Field::selection(self : Field) -> (Int, Int) {
 /// `text` in place of what it holds, the caret at `caret` (its end when not said), nothing selected: an app's own edit
 /// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
 /// words let go of the person's edits kept to undo.
-fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bool) -> Unit {
+fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Option[Array[AtomicSpan]], flush : Bool) -> Unit {
   let st = self.st
   st.submitted = Option::None
-  let at = match caret {
+  let text_changed = st.text != text
+  let next_spans = match spans {
+    Some(sp) => normalize_spans(sp, utf16::len(text))
+    Option::None => if text_changed { [] } else { st.spans }
+  }
+  let spans_changed = !spans_eq(st.spans, next_spans)
+  let raw_at = match caret {
     Some(k) => imin(imax(k, 0), utf16::len(text))
     Option::None => utf16::len(text)
   }
-  if st.text == text && st.marked == "" && st.caret == at && st.anchor == at {
+  // Snap caret against the incoming spans.
+  let mut at = raw_at
+  for s in next_spans {
+    if s.start < at && at < s.end {
+      at = if at - s.start <= s.end - at { s.start } else { s.end }
+      break
+    }
+  }
+  if !text_changed && !spans_changed && st.marked == "" && st.caret == at && st.anchor == at {
     st.bump_app_edit()
     if flush {
       sync_ime_if_focused_outside_build(st)
     }
     return
   }
-  if st.text != text {
+  if text_changed || spans_changed {
     st.forget_edits()
   }
   st.ime_let_go_owed()
   st.put_words(text)
+  st.spans = next_spans
   st.caret = at
   st.anchor = at
   st.pref_x = -1.0
@@ -2347,6 +3025,9 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bo
   st.words_told()
   st.written.set(st.written.untracked() + 1)
   field_written()
+  if st.tree_node is Some(_) {
+    tree_field_redraw()
+  }
   if flush {
     sync_ime_if_focused_outside_build(st)
   }
@@ -2356,8 +3037,89 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bo
 /// `text` in place of what it holds, the caret at `caret` (its end when not said), nothing selected: an app's own edit
 /// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
 /// words let go of the person's edits kept to undo.
-pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
-  self.set_inner(text, caret, true)
+pub fn Field::set(self : Field, text : String, caret? : Int, spans? : Array[AtomicSpan]) -> Unit {
+  self.set_inner(text, caret, spans, true)
+}
+
+///|
+/// Atomically replaces `[from, to)` in the field's committed text with `text` and attaches `spans` (whose
+/// offsets are relative to `text`). Text, atomic spans, and selection commit in a single transaction, push one
+/// undo entry (unless `record_undo=false`), sync IME, and dispatch `on_change` / `on_edit` (even when `text`
+/// and selection are unchanged if the span set/ids changed).
+pub fn Field::replace_with_spans(
+  self : Field,
+  from : Int,
+  to : Int,
+  text : String,
+  spans? : Array[AtomicSpan],
+  caret? : Int,
+  record_undo? : Bool,
+  by? : FieldEditBy,
+) -> Unit {
+  let st = self.st
+  let new_spans = match spans { Some(v) => v, None => [] }
+  let record_undo = record_undo.unwrap_or(true)
+  let by = match by { Some(v) => v, None => FieldEditBy::Typed }
+  st.ime_let_go_owed()
+  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, st.spans.copy())
+  let (ea, _, removed) = st.apply_span_replace(from, to, text, new_spans, expand_atomic=true)
+  let raw_caret = match caret {
+    Some(k) => imin(imax(k, 0), utf16::len(st.text))
+    Option::None => ea + utf16::len(text)
+  }
+  let snapped_caret = st.snap_caret_nearest(raw_caret)
+  st.anchor = snapped_caret
+  st.caret = snapped_caret
+  st.pref_x = -1.0
+  st.upstream = -1
+  st.blink_again = true
+  st.bump_app_edit()
+  if record_undo {
+    st.edited(old_text, old_a, old_b, old_spans, false, 0.0)
+  }
+  signals::start_batch()
+  st.words_told()
+  st.written.set(st.written.untracked() + 1)
+  signals::end_batch()
+  field_written()
+  if st.tree_node is Some(_) {
+    tree_field_redraw()
+  }
+  sync_ime_if_focused_outside_build(st)
+  st.typed_told(old_text, old_a, old_b, old_spans, removed, by)
+}
+
+///|
+/// Updates the field's atomic spans on its current committed text in a single transaction (for example, swapping
+/// a span's target `id` when text and selection stay identical). Records an undo entry (unless
+/// `record_undo=false`) and dispatches `on_change` / `on_edit` whenever the span list changes.
+pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : Bool) -> Unit {
+  let st = self.st
+  let record_undo = record_undo.unwrap_or(true)
+  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, st.spans.copy())
+  let next_spans = normalize_spans(spans, utf16::len(old_text))
+  if spans_eq(old_spans, next_spans) {
+    return
+  }
+  st.spans = next_spans
+  let (sn_a, sn_b) = st.snap_selection(st.anchor, st.caret)
+  st.anchor = sn_a
+  st.caret = sn_b
+  let removed = removed_spans_by_id(old_spans, next_spans)
+  if record_undo {
+    st.edited(old_text, old_a, old_b, old_spans, false, 0.0)
+  }
+  st.bump_app_edit()
+  signals::start_batch()
+  st.words_told()
+  st.written.set(st.written.untracked() + 1)
+  signals::end_batch()
+  field_written()
+  if st.tree_node is Some(_) {
+    tree_field_redraw()
+  }
+  sync_ime_if_focused_outside_build(st)
+  st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
 }
 
 ///|
@@ -2403,26 +3165,28 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let old_text = st.text
   let old_a = st.anchor
   let old_b = st.caret
+  let old_spans = st.spans.copy()
   let cur_len = utf16::len(old_text)
-  let want_a = imin(imax(from, 0), cur_len)
-  let want_b = imin(imax(to, 0), cur_len)
+  let (want_a, want_b) = st.snap_selection(imin(imax(from, 0), cur_len), imin(imax(to, 0), cur_len))
   if want_a == old_a && want_b == old_b {
     return
   }
   let had_marked = utf16::len(st.marked) > 0
+  let removed : Array[AtomicSpan] = []
   if had_marked {
     st.let_go = true
-    st.put_text(2, "", 0, 0, 0.0)
+    st.put_text(2, "", 0, 0, 0.0, removed=removed)
   }
   let new_len = utf16::len(st.text)
-  st.anchor = imin(imax(from, 0), new_len)
-  st.caret = imin(imax(to, 0), new_len)
+  let (sn_a, sn_b) = st.snap_selection(imin(imax(from, 0), new_len), imin(imax(to, 0), new_len))
+  st.anchor = sn_a
+  st.caret = sn_b
   st.pref_x = -1.0
   st.upstream = -1
   st.blink_again = true
   st.bump_app_edit()
   if had_marked {
-    st.edited(old_text, old_a, old_b, true, 0.0, composing=true)
+    st.edited(old_text, old_a, old_b, old_spans, true, 0.0, composing=true)
     st.typed = Option::None
   }
   signals::start_batch()
@@ -2433,7 +3197,7 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   field_written()
   sync_ime_if_focused_outside_build(st)
   if had_marked {
-    st.typed_told(old_text, old_a, old_b, FieldEditBy::Typed)
+    st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
   }
 }
 
@@ -2471,7 +3235,7 @@ pub fn Field::take(self : Field) -> String {
   // (one edit: what was composed put in and all of it taken, told once as it is left)
   signals::start_batch()
   let t = self.commit_composing_inner(false)
-  self.set_inner("", Option::None, false)
+  self.set_inner("", Option::None, Some([]), false)
   signals::end_batch()
   sync_ime_if_focused_outside_build(self.st)
   t
@@ -2486,6 +3250,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
     Some(st) => {
       if st.text != text {
         st.forget_edits()
+        st.spans = []
       }
       st.ime_let_go_owed()
       st.put_words(text)
@@ -2619,7 +3384,13 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
   if char_off < 0 {
     return place_only()
   }
-  let (a, b) = word_at(self.text, char_off)
+  let (a, b) = match self.span_at_char(char_off) {
+    Some(s) => (s.start, s.end)
+    Option::None => {
+      let (wa, wb) = word_at(self.text, char_off)
+      self.expand_range_for_spans(wa, wb)
+    }
+  }
   if b <= a || utf16::len(utf16::trim(sub(self.text, a, b), chars=" \t\n\r\u{3000}\u{200B}")) == 0 {
     return place_only()
   }
@@ -2664,8 +3435,19 @@ enum PickBy {
 fn EditorState::unit_at(self : EditorState, off : Int, by : PickBy) -> (Int, Int) {
   match by {
     PickBy::Words if self.secret => (0, utf16::len(self.text))
-    PickBy::Words => word_at(self.text, off)
-    .Paragraphs => (paragraph_end(self.text, off, -1), paragraph_end(self.text, off, 1))
+    PickBy::Words =>
+    match self.span_at_char(off) {
+      Some(s) => (s.start, s.end)
+      Option::None => {
+        let (wa, wb) = word_at(self.text, off)
+        self.expand_range_for_spans(wa, wb)
+      }
+    }
+    .Paragraphs => {
+      let pa = paragraph_end(self.text, off, -1)
+      let pb = paragraph_end(self.text, off, 1)
+      self.expand_range_for_spans(pa, pb)
+    }
   }
 }
 
@@ -2673,7 +3455,32 @@ fn EditorState::unit_at(self : EditorState, off : Int, by : PickBy) -> (Int, Int
 /// A double click's (`by` Words) or a triple click's (Paragraphs), the caret put where it was pressed: the word or the
 /// paragraph there picked, what a drag on from it widens from (`word_a`, `word_b`).
 fn EditorState::pick_at(self : EditorState, by : PickBy) -> Unit {
-  let (a, b) = self.unit_at(self.caret, by)
+  let (a, b) = match by {
+    PickBy::Words if !self.spans.is_empty() =>
+    match self.span_at_char(self.last_raw_off) {
+      Some(s) => (s.start, s.end)
+      Option::None =>
+      match self.span_containing(self.last_raw_off) {
+        Some(s) => (s.start, s.end)
+        Option::None => self.unit_at(self.caret, by)
+      }
+    }
+    .Paragraphs if !self.spans.is_empty() => {
+      let hit = match self.span_at_char(self.last_raw_off) {
+        Some(s) => Some(s)
+        Option::None => self.span_containing(self.last_raw_off)
+      }
+      match hit {
+        Some(s) => {
+          let pa = paragraph_end(self.text, s.start, -1)
+          let pb = paragraph_end(self.text, s.end, 1)
+          self.expand_range_for_spans(pa, pb)
+        }
+        Option::None => self.unit_at(self.caret, by)
+      }
+    }
+    _ => self.unit_at(self.caret, by)
+  }
   if b > a {
     self.anchor = a
     self.caret = b
@@ -2696,7 +3503,7 @@ fn EditorState::widen_by_pointer(self : EditorState, x : Double, y : Double, t :
       if utf16::len(self.marked) > 0 {
         self.text_input(2, "", 0, 0, t)
       }
-      self.caret_to_point(tl, x, y)
+      self.caret_to_point(tl, x, y, widen=true)
     }
     Option::None => ()
   }
@@ -2721,6 +3528,9 @@ fn EditorState::widen_to(self : EditorState, x : Double, y : Double, by? : PickB
     self.anchor = self.word_b
     self.caret = if b > a { a } else { off }
   }
+  let (sn_a, sn_b) = self.snap_selection(self.anchor, self.caret)
+  self.anchor = sn_a
+  self.caret = sn_b
 }
 
 ///|
@@ -2769,10 +3579,10 @@ fn EditorState::sel_handle_to(self : EditorState, which : Int, x : Double, y : D
   let (a, b) = self.sel()
   if which == 2 {
     self.anchor = b
-    self.caret = imin(off, imax(b - 1, 0))
+    self.caret = self.snap_caret_dir(imin(off, imax(b - 1, 0)), -1)
   } else {
     self.anchor = a
-    self.caret = imax(off, imin(a + 1, utf16::len(self.text)))
+    self.caret = self.snap_caret_dir(imax(off, imin(a + 1, utf16::len(self.text))), 1)
   }
 }
 

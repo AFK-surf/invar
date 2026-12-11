@@ -136,6 +136,8 @@ pub struct EditorState {
   priv mut on_submit : Option[(String) -> Unit]
   priv mut on_change : Option[(String) -> Unit]
   priv mut on_edit : Option[(FieldEdit) -> Unit]
+  priv mut on_copy : Option[(String, Array[AtomicSpan]) -> String]
+  priv mut field_on_copy : Option[(String, Array[AtomicSpan]) -> String]
   priv mut pref_x : Double
   priv mut upstream : Int
   priv mut floating : Option[FloatCaret]
@@ -147,6 +149,7 @@ pub struct EditorState {
   priv mut let_go : Bool
   priv mut app_edit_rev : Int
   priv mut limit : Int
+  priv mut max_length : Int
   priv mut enter_sends : Bool
   priv mut command_sends : Bool
   priv mut leaves : Array[Int]
@@ -161,8 +164,8 @@ pub struct EditorState {
   priv mut look : Option[(String) -> (String, Array[(Int, Int, Int64)])]
   priv mut looked : Option[(String, String, Array[(Int, Int, Int64)])]
   priv mut blink_again : Bool
-  priv undos : Array[(String, Int, Int)]
-  priv redos : Array[(String, Int, Int)]
+  priv undos : Array[UndoEntry]
+  priv redos : Array[UndoEntry]
   priv mut typed : Option[TypingRun]
   priv mut built_frame : Int
   priv mut built_key : String
@@ -175,6 +178,10 @@ pub struct EditorState {
   priv mut said_words : Option[signals::Signal[String]]
   priv mut said_composed : Option[signals::Signal[String]]
   priv mut said_composing : Option[signals::Signal[Bool]]
+  priv mut said_spans : Option[signals::Signal[Array[AtomicSpan]]]
+  priv mut spans : Array[AtomicSpan]
+  priv mut last_raw_off : Int
+  priv pending_edit_ops : Array[(Int, Int, String)]
   priv written : signals::Signal[Int]
 }
 

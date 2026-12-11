@@ -444,6 +444,55 @@ public final class ImeSessionTest {
             expectBool("let go of: nothing to start", s.needsReconnect(false, true), false);
         }
 
+        // 16. EditTracker single edit, contiguous batch composition, and disjoint multi-hunk preservation.
+        {
+            ImeSession.EditTracker tr = new ImeSession.EditTracker();
+            expectBool("fresh tracker hasEdits false", tr.hasEdits(), false);
+
+            // Single insert at offset 5
+            tr.record(5, 0, "abc");
+            expectBool("single insert hasEdits", tr.hasEdits(), true);
+            expectInt("single insert count", tr.size(), 1);
+            ImeSession.EditOp[] snap1 = tr.snapshot();
+            expectInt("single insert start", snap1[0].start, 5);
+            expectInt("single insert end", snap1[0].end, 5);
+            expectEq("single insert replacement", snap1[0].replacement, "abc");
+
+            // Contiguous append in same batch coalesces into 1 op
+            tr.record(8, 0, "!");
+            expectInt("contiguous append stays 1 op", tr.size(), 1);
+            ImeSession.EditOp[] snap2 = tr.snapshot();
+            expectInt("contiguous append start", snap2[0].start, 5);
+            expectInt("contiguous append end", snap2[0].end, 5);
+            expectEq("contiguous append replacement", snap2[0].replacement, "abc!");
+
+            // Overlapping delete crossing before start: "01234abc!56" -> delete [4, 7) ("4ab") -> "0123c!56"
+            tr.record(4, 3, "");
+            expectInt("overlapping delete before start stays 1 op", tr.size(), 1);
+            ImeSession.EditOp[] snap3 = tr.snapshot();
+            expectInt("overlapping delete start", snap3[0].start, 4);
+            expectInt("overlapping delete end", snap3[0].end, 5);
+            expectEq("overlapping delete replacement", snap3[0].replacement, "c!");
+
+            // Disjoint edit in same batch (e.g. deleteSurroundingText(1, 1) around a selection) preserves both ops in order.
+            tr.reset();
+            tr.record(0, 1, ""); // delete 'L' from "L@AliceR" -> "@AliceR"
+            tr.record(6, 1, ""); // delete 'R' from "@AliceR" -> "@Alice"
+            expectBool("disjoint multi-hunk remains valid", tr.hasEdits(), true);
+            expectInt("disjoint multi-hunk count is 2", tr.size(), 2);
+            ImeSession.EditOp[] snapMulti = tr.snapshot();
+            expectInt("op 0 start", snapMulti[0].start, 0);
+            expectInt("op 0 end", snapMulti[0].end, 1);
+            expectEq("op 0 replacement", snapMulti[0].replacement, "");
+            expectInt("op 1 start", snapMulti[1].start, 6);
+            expectInt("op 1 end", snapMulti[1].end, 7);
+            expectEq("op 1 replacement", snapMulti[1].replacement, "");
+
+            // Reset restores clean state.
+            tr.reset();
+            expectBool("reset clears hasEdits", tr.hasEdits(), false);
+        }
+
         if (failures != 0) throw new AssertionError(failures + " ImeSession test(s) failed");
         System.out.println("IME session tests passed");
     }

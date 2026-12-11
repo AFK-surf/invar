@@ -1,0 +1,481 @@
+import "utf16"
+import "signals"
+
+///|
+/// An atomic span attached to a `Field`'s committed text (`start..end` in UTF-16 code units) with a stable
+/// caller-owned instance identifier `id`. Spans carry no built-in visual styling: style them via `Field::sets`
+/// reading `Field::spans()`.
+#derive(Eq)
+pub struct AtomicSpan {
+  pub start : Int
+  pub end : Int
+  pub id : Int
+}
+
+///|
+/// Constructs an atomic span `[start, end)` with instance identifier `id`.
+pub fn AtomicSpan::new(start : Int, end : Int, id : Int) -> AtomicSpan {
+  AtomicSpan::{ start: start, end: end, id: id }
+}
+
+///|
+/// Element-wise equality for two atomic span arrays (fast-paths empty arrays).
+fn spans_eq(a : Array[AtomicSpan], b : Array[AtomicSpan]) -> Bool {
+  let n = a.length()
+  if n != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    if a[i] != b[i] {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+///|
+/// Normalizes a span list against `text_len`: clamps to `[0, text_len]`, drops empty/inverted spans, sorts by
+/// `(start, end, id)`, and drops any span overlapping a preceding kept span.
+fn normalize_spans(spans : Array[AtomicSpan], text_len : Int) -> Array[AtomicSpan] {
+  if spans.is_empty() || text_len <= 0 {
+    return []
+  }
+  let valid : Array[AtomicSpan] = []
+  for s in spans {
+    let a = imin(imax(s.start, 0), text_len)
+    let b = imin(imax(s.end, 0), text_len)
+    if a < b {
+      valid.push(AtomicSpan::{ start: a, end: b, id: s.id })
+    }
+  }
+  let n = valid.length()
+  if n <= 1 {
+    return valid
+  }
+  // Insertion sort (span counts in an editor are small; zero extra allocation).
+  let mut i = 1
+  while i < n {
+    let cur = valid[i]
+    let mut j = i - 1
+    while j >= 0 && (
+      valid[j].start > cur.start ||
+      (valid[j].start == cur.start && (valid[j].end > cur.end || (valid[j].end == cur.end && valid[j].id > cur.id)))
+    ) {
+      valid[j + 1] = valid[j]
+      j -= 1
+    }
+    valid[j + 1] = cur
+    i += 1
+  }
+  let out : Array[AtomicSpan] = []
+  let mut prev_end = 0
+  for s in valid {
+    if s.start >= prev_end {
+      out.push(s)
+      prev_end = s.end
+    }
+  }
+  out
+}
+
+///|
+/// Spans from `before` whose `id` no longer appears in `after` (used for undo/redo `removed_spans`).
+fn removed_spans_by_id(before : Array[AtomicSpan], after : Array[AtomicSpan]) -> Array[AtomicSpan] {
+  if before.is_empty() {
+    return []
+  }
+  let out : Array[AtomicSpan] = []
+  for b in before {
+    let mut found = false
+    for a in after {
+      if a.id == b.id {
+        found = true
+        break
+      }
+    }
+    if !found {
+      out.push(b)
+    }
+  }
+  out
+}
+
+///|
+/// Returns the atomic span strictly containing `off` (`s.start < off < s.end`), if any.
+fn EditorState::span_containing(self : EditorState, off : Int) -> Option[AtomicSpan] {
+  if self.spans.is_empty() {
+    return Option::None
+  }
+  for s in self.spans {
+    if off <= s.start {
+      return Option::None
+    }
+    if off < s.end {
+      return Some(s)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Returns the atomic span covering the character at `off` (`s.start <= off < s.end`), if any.
+fn EditorState::span_at_char(self : EditorState, off : Int) -> Option[AtomicSpan] {
+  if self.spans.is_empty() {
+    return Option::None
+  }
+  for s in self.spans {
+    if off < s.start {
+      return Option::None
+    }
+    if off < s.end {
+      return Some(s)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Snaps a caret offset outside any atomic span to its nearest boundary (`start` on ties).
+fn EditorState::snap_caret_nearest(self : EditorState, off : Int) -> Int {
+  match self.span_containing(off) {
+    Some(s) => if off - s.start <= s.end - off { s.start } else { s.end }
+    Option::None => off
+  }
+}
+
+///|
+/// Snaps a caret offset outside any atomic span in movement direction `dir` (`< 0` -> `start`, `>= 0` -> `end`).
+fn EditorState::snap_caret_dir(self : EditorState, off : Int, dir : Int) -> Int {
+  match self.span_containing(off) {
+    Some(s) => if dir < 0 { s.start } else { s.end }
+    Option::None => off
+  }
+}
+
+///|
+/// Snaps a selection `(anchor, caret)` so neither endpoint lands inside an atomic span and any touched span is
+/// wholly included.
+fn EditorState::snap_selection(self : EditorState, anchor : Int, caret : Int) -> (Int, Int) {
+  if self.spans.is_empty() {
+    return (anchor, caret)
+  }
+  if anchor == caret {
+    let p = self.snap_caret_nearest(caret)
+    return (p, p)
+  }
+  if anchor < caret {
+    let a = match self.span_containing(anchor) {
+      Some(s) => s.start
+      Option::None => anchor
+    }
+    let b = match self.span_containing(caret) {
+      Some(s) => s.end
+      Option::None => caret
+    }
+    (a, b)
+  } else {
+    let a = match self.span_containing(anchor) {
+      Some(s) => s.end
+      Option::None => anchor
+    }
+    let b = match self.span_containing(caret) {
+      Some(s) => s.start
+      Option::None => caret
+    }
+    (a, b)
+  }
+}
+
+///|
+/// Expands `[a, b)` (`a <= b`) to cover any atomic span it intersects (or that strictly contains `a == b`).
+fn EditorState::expand_range_for_spans(self : EditorState, a : Int, b : Int) -> (Int, Int) {
+  if self.spans.is_empty() {
+    return (a, b)
+  }
+  let mut ea = a
+  let mut eb = b
+  for s in self.spans {
+    let hits = if ea == eb {
+      s.start < ea && ea < s.end
+    } else {
+      s.start < eb && s.end > ea
+    }
+    if hits {
+      if s.start < ea {
+        ea = s.start
+      }
+      if s.end > eb {
+        eb = s.end
+      }
+    }
+  }
+  (ea, eb)
+}
+
+///|
+/// Returns atomic spans completely inside `[a, b)` with offsets shifted relative to `a`.
+fn EditorState::spans_in_range_relative(self : EditorState, a : Int, b : Int) -> Array[AtomicSpan] {
+  if self.spans.is_empty() || a >= b {
+    return []
+  }
+  let out : Array[AtomicSpan] = []
+  for s in self.spans {
+    if s.start >= a && s.end <= b {
+      out.push(AtomicSpan::{ start: s.start - a, end: s.end - a, id: s.id })
+    }
+  }
+  out
+}
+
+///|
+/// Resolves the active copy/cut formatting hook (`Ctx::editor`/`ui::field` `on_copy` takes precedence over
+/// `Field::on_copy`).
+fn EditorState::resolve_on_copy(self : EditorState) -> Option[(String, Array[AtomicSpan]) -> String] {
+  match self.on_copy {
+    Some(f) => Some(f)
+    Option::None => self.field_on_copy
+  }
+}
+
+///|
+/// Unified low-level text + atomic span replacement on `self.text`.
+/// Replaces `[from, to)` (expanded to whole atomic spans when `expand_atomic` is true) with `ins` and inserts
+/// `new_spans` (whose offsets are relative to `ins`). Returns `(eff_from, eff_to, removed_spans)`.
+fn EditorState::apply_span_replace(
+  self : EditorState,
+  from : Int,
+  to : Int,
+  ins : String,
+  new_spans : Array[AtomicSpan],
+  expand_atomic~ : Bool = true,
+) -> (Int, Int, Array[AtomicSpan]) {
+  let old_len = utf16::len(self.text)
+  let mut a = imin(imax(from, 0), old_len)
+  let mut b = imin(imax(to, a), old_len)
+  if expand_atomic && !self.spans.is_empty() {
+    let (ea, eb) = self.expand_range_for_spans(a, b)
+    a = ea
+    b = eb
+  }
+  let next_text = sub(self.text, 0, a) + ins + sub(self.text, b, old_len)
+  self.put_words(next_text)
+  let ins_len = utf16::len(ins)
+  let delta = ins_len - (b - a)
+  let removed : Array[AtomicSpan] = []
+  if self.spans.is_empty() && new_spans.is_empty() {
+    return (a, b, removed)
+  }
+  let kept : Array[AtomicSpan] = []
+  for s in self.spans {
+    if s.end <= a {
+      kept.push(s)
+    } else if s.start >= b {
+      kept.push(AtomicSpan::{ start: s.start + delta, end: s.end + delta, id: s.id })
+    } else {
+      removed.push(s)
+    }
+  }
+  for ns in new_spans {
+    let sa = imin(imax(ns.start, 0), ins_len)
+    let sb = imin(imax(ns.end, 0), ins_len)
+    if sa < sb {
+      kept.push(AtomicSpan::{ start: a + sa, end: a + sb, id: ns.id })
+    }
+  }
+  self.spans = normalize_spans(kept, utf16::len(next_text))
+  (a, b, removed)
+}
+
+///|
+/// Degrades any atomic spans overlapping `[amb_a, amb_b)` to plain text while keeping spans before `amb_a`
+/// and shifting spans at/after `amb_b` by `delta`. Returns the degraded (removed) spans.
+fn EditorState::degrade_spans_in_range(
+  self : EditorState,
+  amb_a : Int,
+  amb_b : Int,
+  delta : Int,
+  new_len : Int,
+) -> Array[AtomicSpan] {
+  if self.spans.is_empty() {
+    return []
+  }
+  let removed : Array[AtomicSpan] = []
+  let kept : Array[AtomicSpan] = []
+  for s in self.spans {
+    if s.end <= amb_a {
+      kept.push(s)
+    } else if s.start >= amb_b {
+      kept.push(AtomicSpan::{ start: s.start + delta, end: s.end + delta, id: s.id })
+    } else {
+      removed.push(s)
+    }
+  }
+  self.spans = normalize_spans(kept, new_len)
+  removed
+}
+
+///|
+/// Sorts and coalesces a list of half-open ranges `[a, b)` (`a < b`) into non-overlapping sorted ranges.
+fn merge_ranges(ranges : Array[(Int, Int)]) -> Array[(Int, Int)] {
+  let valid : Array[(Int, Int)] = []
+  for r in ranges {
+    if r.0 < r.1 {
+      valid.push(r)
+    }
+  }
+  let n = valid.length()
+  if n <= 1 {
+    return valid
+  }
+  let mut i = 1
+  while i < n {
+    let cur = valid[i]
+    let mut j = i - 1
+    while j >= 0 && (valid[j].0 > cur.0 || (valid[j].0 == cur.0 && valid[j].1 > cur.1)) {
+      valid[j + 1] = valid[j]
+      j -= 1
+    }
+    valid[j + 1] = cur
+    i += 1
+  }
+  let out : Array[(Int, Int)] = []
+  for r in valid {
+    if out.is_empty() {
+      out.push(r)
+    } else {
+      let last_idx = out.length() - 1
+      let last = out[last_idx]
+      if r.0 <= last.1 {
+        out[last_idx] = (last.0, imax(last.1, r.1))
+      } else {
+        out.push(r)
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Maps offset `pos` through deletion of `[fa, fb)`.
+fn map_offset_after_delete(pos : Int, fa : Int, fb : Int) -> Int {
+  if pos <= fa {
+    pos
+  } else if pos >= fb {
+    pos - (fb - fa)
+  } else {
+    fa
+  }
+}
+
+///|
+/// Maps a display offset (in `self.display()`, where `self.marked` sits at `[prev_at, prev_at + prev_ml)`)
+/// back to committed-text offset in `self.text`.
+fn display_to_committed(off : Int, prev_at : Int, prev_ml : Int) -> Int {
+  if prev_ml <= 0 || off <= prev_at {
+    off
+  } else if off >= prev_at + prev_ml {
+    off - prev_ml
+  } else {
+    prev_at
+  }
+}
+
+///|
+/// Result of deterministic anchored diff when an explicit host edit op is unavailable.
+enum AnchoredDiff {
+  NoChange
+  Exact(Int, Int, String)
+  Ambiguous(Int, Int)
+}
+
+///|
+/// Computes a deterministic diff from `old_text` to `new_text` anchored at old selection `(anchor_a, anchor_b)`
+/// and post-edit selection `(new_a, new_b)`. When multiple edits could explain the change and an atomic span in
+/// `spans` overlaps the ambiguity window, returns `Ambiguous(amb_a, amb_b)` so affected spans degrade cleanly
+/// to plain text rather than misaligning.
+fn anchored_diff_for_spans(
+  old_text : String,
+  new_text : String,
+  anchor_a : Int,
+  anchor_b : Int,
+  new_a : Int,
+  new_b : Int,
+  spans : Array[AtomicSpan],
+) -> AnchoredDiff {
+  if old_text == new_text {
+    return AnchoredDiff::NoChange
+  }
+  let old_len = utf16::len(old_text)
+  let new_len = utf16::len(new_text)
+  let most = imin(old_len, new_len)
+  let mut p_max = 0
+  while p_max < most && utf16::code_unit_at(old_text, p_max).to_int() == utf16::code_unit_at(new_text, p_max).to_int() {
+    p_max += 1
+  }
+  let mut s_max = 0
+  while s_max < most &&
+  utf16::code_unit_at(old_text, old_len - 1 - s_max).to_int() == utf16::code_unit_at(new_text, new_len - 1 - s_max).to_int() {
+    s_max += 1
+  }
+  if p_max + s_max <= most {
+    return AnchoredDiff::Exact(p_max, old_len - s_max, sub(new_text, p_max, new_len - s_max))
+  }
+  let delta = new_len - old_len
+  if delta > 0 {
+    // Pure insertion of `delta` code units at any `k` in `[min_k, max_k]`.
+    let min_k = old_len - s_max
+    let max_k = p_max
+    if anchor_a == anchor_b && anchor_a >= min_k && anchor_a <= max_k &&
+    new_a == new_b && (new_a == anchor_a + delta || new_a == anchor_a) {
+      return AnchoredDiff::Exact(anchor_a, anchor_a, sub(new_text, anchor_a, anchor_a + delta))
+    }
+    let mut hits_span = false
+    for s in spans {
+      if s.start < max_k && s.end > min_k {
+        hits_span = true
+        break
+      }
+    }
+    if !hits_span {
+      return AnchoredDiff::Exact(max_k, max_k, sub(new_text, max_k, max_k + delta))
+    }
+    return AnchoredDiff::Ambiguous(min_k, max_k)
+  } else {
+    // Pure deletion of `del = -delta` code units at `[k, k + del)` for any `k` in `[min_k, max_k]`.
+    let del = -delta
+    let min_k = new_len - s_max
+    let max_k = p_max
+    // Selection deletion `[anchor_a, anchor_b)` of exact length `del`.
+    if anchor_b - anchor_a == del && anchor_a >= min_k && anchor_a <= max_k &&
+    new_a == anchor_a && new_b == anchor_a {
+      return AnchoredDiff::Exact(anchor_a, anchor_b, "")
+    }
+    // Collapsed caret: distinguish Backspace (`k = anchor_b - del`) vs Forward Delete (`k = anchor_a`).
+    if anchor_a == anchor_b && new_a == new_b {
+      let back_k = anchor_b - del
+      let fwd_k = anchor_a
+      let back_ok = back_k >= min_k && back_k <= max_k && new_a == back_k
+      let fwd_ok = fwd_k >= min_k && fwd_k <= max_k && new_a == fwd_k
+      if back_ok && !fwd_ok {
+        return AnchoredDiff::Exact(back_k, back_k + del, "")
+      }
+      if fwd_ok && !back_ok {
+        return AnchoredDiff::Exact(fwd_k, fwd_k + del, "")
+      }
+    }
+    let amb_end = max_k + del
+    let mut hits_span = false
+    for s in spans {
+      if s.start < amb_end && s.end > min_k {
+        hits_span = true
+        break
+      }
+    }
+    if !hits_span {
+      return AnchoredDiff::Exact(min_k, min_k + del, "")
+    }
+    return AnchoredDiff::Ambiguous(min_k, amb_end)
+  }
+}
