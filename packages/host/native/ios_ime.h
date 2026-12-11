@@ -139,3 +139,23 @@ static inline BOOL mb_ime_should_blur_on_keyboard_hide(id<MBImeView> v, BOOL isL
   if (mb_ime_frame_covers_foot(endInRoot, rootBounds, safeBottom)) return NO;
   return CGRectGetMinY(endInRoot) >= CGRectGetMaxY(rootBounds) - 1.0;
 }
+
+// Soft-keyboard overlap over the host view's bottom edge, in points.
+// - In edge-to-edge mode (`edge != 0`), the view extends all the way to the window bottom
+//   (`rootHeight`), so overlap is measured directly from `rootHeight` without subtracting
+//   `safeBottom` (keeping `frame_h + ime_inset() == rootHeight` across portrait and landscape).
+//   `kbSaidY >= 0` guards against a stale keyboardLayoutGuide mark by taking `MIN(kbSaidY, markY)`.
+// - Outside edge-to-edge mode (`edge == 0`), the view stops above `safeBottom`, so overlap is
+//   measured from `rootHeight - safeBottom` against `guideY`.
+static inline double mb_ime_over_pt(
+    int edge, double rootHeight, double safeBottom, double guideY, double markY, double kbSaidY) {
+  if (rootHeight <= 0.0) return 0.0;
+  double over;
+  if (!edge) {
+    over = rootHeight - safeBottom - guideY;
+  } else {
+    double top = kbSaidY >= 0.0 ? (kbSaidY < markY ? kbSaidY : markY) : markY;
+    over = rootHeight - top;
+  }
+  return over > 0.0 ? over : 0.0;
+}

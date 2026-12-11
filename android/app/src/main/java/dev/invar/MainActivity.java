@@ -430,11 +430,14 @@ public class MainActivity extends Activity {
                 bars.top / d, bars.bottom / d, bars.left / d, bars.right / d));
     }
 
-    /** How far the keyboard reaches over the view's foot (past the navigation bar it covers), told to the view. */
+    /**
+     * How far the keyboard reaches over the view's foot, told to the view: measured from the window bottom in
+     * edge-to-edge / {@code over()} mode (where the view has zero bottom margin), or past the navigation bar otherwise.
+     */
     private void keyboardAt(WindowInsets insets) {
         int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
         int bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
-        int over = Math.max(0, ime - bars);
+        int over = ImeRequest.imeOverPx(edge || over(), ime, bars);
         if (over != Host.imeBottom) {
             Host.imeBottom = over;
             // as it moves (onProgress, within the system's frame for it): drawn in this frame, as the keyboard is

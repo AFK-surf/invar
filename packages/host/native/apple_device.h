@@ -167,8 +167,9 @@ static int catch_key_down(NSEvent *e) {
 
 // ---- the soft keyboard ----
 
-// How far the keyboard reaches over the view's foot past the safe area's, in points, where it is on the screen now
-// (ios_app.m's ime_over: its motion followed frame by frame).
+// How far the keyboard reaches over the view's foot, in points, where it is on the screen now
+// (ios_app.m's ime_over: measured from the window bottom in edge-to-edge mode, or past safeAreaInsets.bottom
+// otherwise; its motion followed frame by frame).
 double mb_host_ime_inset(void) {
 #if TARGET_OS_IPHONE
   return ime_over();
