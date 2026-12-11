@@ -3193,3 +3193,28 @@ void mb_host_keep_end(int32_t id) {
   if (k && k->state == 0) keep_fail(k);
   if (k) k->state = -1;
 }
+
+// Test helpers for packages/host/tests/linux_glyph_heal_test.c.
+void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *o = &win_slots[wid];
+  o->win = win;
+  o->scale = 1.0;
+  o->paced_at = -1.0;
+  o->refusals = (mb_text_refusals){0};
+  win_use(wid);
+}
+
+GtkWidget *mb_linux_test_canvas(int32_t wid, double w, double h) {
+  if (wid < 0 || wid >= MB_WINS) return NULL;
+  WinSlot *o = &win_slots[wid];
+  o->area = g_object_new(canvas_get_type(), NULL);
+  g_signal_connect(o->area, "create-context", G_CALLBACK(canvas_context), NULL);
+  gtk_gl_area_set_allowed_apis(GTK_GL_AREA(o->area), GDK_GL_API_GLES);
+  gtk_gl_area_set_required_version(GTK_GL_AREA(o->area), 3, 0);
+  gtk_gl_area_set_auto_render(GTK_GL_AREA(o->area), FALSE);
+  o->scale = 1.0;
+  o->frame_w = w;
+  o->frame_h = h;
+  return o->area;
+}
