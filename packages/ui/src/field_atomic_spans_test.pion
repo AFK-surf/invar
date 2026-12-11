@@ -584,3 +584,109 @@ test "field_atomic_spans 15: triple-click on multi-line atomic span selects full
   )
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 16: Android finishComposingText plus commitText preserves committed composing text" {
+  let fld = Field::new()
+  fld.set("@Alice ", caret=7, spans=[AtomicSpan::new(0, 6, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  t.ime_state_op("@Alice ni", 9, 9, 7, 7, "ni", ca=7, cb=9)
+  debug_assert(fld.composing() && fld.composed_said() == "@Alice ni", "preedit active")
+
+  // finishComposingText() + commitText(" ", 1) in one batch: only the " " insert is recorded as an op.
+  t.ime_state_op("@Alice ni ", 10, 10, 9, 9, " ")
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(fld.text() == "@Alice ni ", "committed composing text preserved, got \{fld.text()}")
+  debug_assert(fld.selection() == (10, 10), "caret at 10, got (\{fld.selection().0}, \{fld.selection().1})")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 6, 1)], "span preserved at 0..6")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 17: Android right-to-left multi-op batch with atomic expansion keeps left edit exact" {
+  let fld = Field::new()
+  fld.set("01234567 @Alice Z", caret=15, spans=[AtomicSpan::new(9, 15, 1)])
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  edits.clear()
+  // Op 1 breaks @Alice at [14, 15); Op 2 deletes '6' at [6, 7) to the left of @Alice.
+  t.ime_state_ops("0123457 @Alic Z", 6, 6, [(14, 15, ""), (6, 7, "")])
+  debug_assert(fld.text() == "0123457  Z", "left delete and atomic expansion both exact, got \{fld.text()}")
+  debug_assert(fld.selection() == (6, 6), "caret stays at 6")
+  debug_assert(fld.spans().is_empty(), "broken span removed")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(9, 15, 1)], "removed_spans recorded original 9..15 id 1")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 18: Android multi-op batch whose final length fits max_length is not prematurely truncated" {
+  let fld = Field::new()
+  fld.set("@A yz", caret=5, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=5, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Op 1 inserts "X" at 0 (temp len 6 > max_length 5); Op 2 deletes "z" at [5, 6) (final len 5 <= 5).
+  t.ime_state_ops("X@A y", 5, 5, [(0, 0, "X"), (5, 6, "")])
+  debug_assert(fld.text() == "X@A y", "final text fits max_length=5 and keeps X, got \{fld.text()}")
+  debug_assert(fld.selection() == (5, 5), "caret at 5")
+  debug_assert(fld.spans() == [AtomicSpan::new(1, 3, 1)], "span shifted to 1..3 keeping id 1")
+  t.dispose()
+}
+
+///|
+test "field_atomic_spans 19: Android multi-op batch left-to-right and subsequent op touching dead fragment" {
+  // Case A: subsequent op deletes inside an already-marked dead fragment of the same broken span.
+  let fld = Field::new()
+  fld.set("hi @Alice ok", caret=9, spans=[AtomicSpan::new(3, 9, 1)])
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  edits.clear()
+  // Op 1 deletes 'e' at [8, 9) -> "hi @Alic ok"; Op 2 deletes 'i' at [6, 7) -> "hi @Alc ok".
+  t.ime_state_ops("hi @Alc ok", 6, 6, [(8, 9, ""), (6, 7, "")])
+  debug_assert(fld.text() == "hi  ok", "dead fragment cleaned completely, got \{fld.text()}")
+  debug_assert(fld.selection() == (3, 3), "caret collapsed to dead fragment start 3")
+  debug_assert(fld.spans().is_empty(), "span removed")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(3, 9, 1)], "span recorded once in removed_spans")
+
+  // Case B: left-to-right batch where Op 1 deletes before span and Op 2 breaks span.
+  fld.set("X@Alice Y", caret=7, spans=[AtomicSpan::new(1, 7, 2)])
+  t.frame(ms=16.0)
+  edits.clear()
+  // Op 1 deletes 'X' at [0, 1) -> "@Alice Y"; Op 2 deletes 'e' at [5, 6) -> "@Alic Y".
+  t.ime_state_ops("@Alic Y", 5, 5, [(0, 1, ""), (5, 6, "")])
+  debug_assert(fld.text() == " Y", "left delete and broken span both cleaned, got \{fld.text()}")
+  debug_assert(fld.selection() == (0, 0), "caret at 0")
+  debug_assert(fld.spans().is_empty(), "span 2 removed")
+  debug_assert(edits.length() == 1 && edits[0].removed_spans == [AtomicSpan::new(1, 7, 2)], "original span 1..7 id 2 recorded")
+  t.dispose()
+}
