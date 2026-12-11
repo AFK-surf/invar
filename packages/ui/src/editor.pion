@@ -494,10 +494,21 @@ fn EditorState::caret_up(self : EditorState) -> Bool {
 }
 
 ///|
+/// Horizontal centering shift for line `line` of `tl` inside `self.center_w` (0.0 when left-aligned or overflowing).
+fn EditorState::line_dx(self : EditorState, tl : TextLayout, line : Int) -> Double {
+  if !self.centered || self.center_w <= 0.0 {
+    return 0.0
+  }
+  let lw = if line >= 0 && line < tl.line_w.length() { tl.line_w[line] } else { 0.0 }
+  dmax((self.center_w - lw) / 2.0, 0.0)
+}
+
+///|
 /// Where offset `off` shows in `tl` (x, line), as the caret there would: at the end of the line before, where it is
 /// the caret's and the caret shows so (EditorState's `upstream`).
 fn EditorState::place_of(self : EditorState, tl : TextLayout, off : Int) -> (Double, Int) {
-  tl.caret_side(off, off == self.caret && self.caret_up())
+  let (x, line) = tl.caret_side(off, off == self.caret && self.caret_up())
+  (x + self.line_dx(tl, line), line)
 }
 
 ///|
@@ -505,7 +516,7 @@ fn EditorState::place_of(self : EditorState, tl : TextLayout, off : Int) -> (Dou
 /// the point is on, at its end where the point is past it and the line wraps into the next there.
 fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> Unit {
   let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_start.length() - 1, 0))
-  let (off, up) = tl.offset_on(x - self.ox, line)
+  let (off, up) = tl.offset_on(x - self.ox - self.line_dx(tl, line), line)
   self.caret = imin(off, utf16::len(self.text))
   self.upstream = if up { self.caret } else { -1 }
 }
@@ -523,7 +534,7 @@ fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (I
       Some(tl) => {
         let (x, line) = tl.caret_side(off, up)
         if self.pref_x < 0.0 {
-          self.pref_x = x
+          self.pref_x = x + self.line_dx(tl, line)
         }
         let target = line + d
         if target < 0 {
@@ -531,7 +542,7 @@ fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (I
         } else if target >= tl.line_start.length() {
           (n, false)
         } else {
-          tl.offset_on(self.pref_x, target)
+          tl.offset_on(self.pref_x - self.line_dx(tl, target), target)
         }
       }
       Option::None => (off, false)
@@ -1680,6 +1691,8 @@ struct FieldBox {
   wrap : Bool
   trim : Bool
   mono : Bool
+  centered : Bool
+  halo : (Double, Int64)
   hint : String
   shorter : Array[String]
 }
@@ -1707,6 +1720,8 @@ fn Node::field_box(self : Node) -> FieldBox {
     wrap: self.wrap,
     trim: self.line_trim,
     mono: mono,
+    centered: false,
+    halo: (0.0, 0L),
     hint: self.text,
     shorter: self.shorter,
   }
@@ -1721,6 +1736,8 @@ fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
   self.room_y = b.y
   self.room_w = b.w
   self.room_h = b.h
+  self.centered = b.centered
+  self.center_w = dmax(b.w - b.pad_l - b.pad_r, 0.0)
 }
 
 ///|
@@ -1814,6 +1831,8 @@ fn Ctx::paint_field(
   }
   let focused = self.has_focus(fb.id)
   let ml = utf16::len(st.marked)
+  let avail_w = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
+  let center_in = if fb.centered { avail_w } else { -1.0 }
   // selection (kept visible while a menu or modal parks the field's focus)
   let a = if st.anchor < st.caret { st.anchor } else { st.caret }
   let b = if st.anchor < st.caret { st.caret } else { st.anchor }
@@ -1823,6 +1842,7 @@ fn Ctx::paint_field(
     let s = tl.shaped
     for l in l0..=l1 {
       let y = st.oy + l.to_double() * tl.line_h
+      let dx = st.line_dx(tl, l)
       if tl.lv.length() > 0 {
         // (some of it right to left: what is picked where it is drawn, a stretch each run of it seen together, never
         // the caret's places at its ends, which may be the wrong way round or hold what is not picked between them;
@@ -1844,24 +1864,53 @@ fn Ctx::paint_field(
         while i < spans.length() {
           let (sx, ex_raw) = spans[i]
           let ex = if past && i == spans.length() - 1 && ex_raw >= ends - 0.01 { ex_raw + 4.0 } else { ex_raw }
-          self.emit_rect(st.ox + sx, y, ex - sx, tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
+          self.emit_rect(st.ox + dx + sx, y, ex - sx, tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
           i = i + 1
         }
         if past && (spans.is_empty() || spans[spans.length() - 1].1 < ends - 0.01) {
-          self.emit_rect(st.ox + ends, y, 4.0, tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
+          self.emit_rect(st.ox + dx + ends, y, 4.0, tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
         }
         continue
       }
-      let sx = if l == l0 { x0 } else { 0.0 }
-      let ex = if l == l1 { x1 } else { tl.line_w[l] + 4.0 }
+      let sx = if l == l0 { x0 } else { dx }
+      let ex = if l == l1 { x1 } else { dx + tl.line_w[l] + 4.0 }
       self.emit_rect(st.ox + sx, y, dmax(ex - sx, 2.0), tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
     }
+  }
+  let start_field_halo = fn(layout_w : Double, layout_h : Double) -> Int {
+    if fb.halo.0 <= 0.0 {
+      return -1
+    }
+    let at = self.halo_start(fb.halo.0, fb.halo.1)
+    if at >= 0 {
+      if alpha < 1.0 {
+        self.inst[at * inst_size + 11] = self.inst[at * inst_size + 11] * alpha.to_float()
+      }
+      let pad = fb.halo.0 * 3.0 + 2.0
+      let h_over = st.scroll_x > 0.0 || layout_w > avail_w + 0.5
+      let v_over = st.scroll > 0.0 || layout_h > dmax(fb.h - fb.pad_t - fb.pad_b, 0.0) + 0.5
+      let hx0 = if h_over { fb.x } else { fb.x - pad }
+      let hy0 = if v_over { fb.y } else { fb.y - pad }
+      let hx1 = if h_over { fb.x + fb.w } else { fb.x + fb.w + pad }
+      let hy1 = if v_over { fb.y + fb.h } else { fb.y + fb.h + pad }
+      let hb = at * inst_size
+      self.inst[hb + 16] = dmax(hx0, clip_stack[k]).to_float()
+      self.inst[hb + 17] = dmax(hy0, clip_stack[k + 1]).to_float()
+      self.inst[hb + 18] = dmin(hx1, clip_stack[k + 2]).to_float()
+      self.inst[hb + 19] = dmin(hy1, clip_stack[k + 3]).to_float()
+    }
+    at
   }
   if utf16::len(st.text) == 0 && ml == 0 && utf16::len(fb.hint) > 0 {
     // (a placeholder in no ink at all, hidden for now, is not drawn: nothing there to be seen or read)
     let ph = st.ph_shown()
     if (ph & 0xFFL) != 0L {
-      self.emit_text(fb.hint_shown(), st.ox, st.oy, ph, alpha)
+      let ph_tl = fb.hint_shown()
+      let halo_at = start_field_halo(ph_tl.w, ph_tl.h)
+      self.emit_text(ph_tl, st.ox, st.oy, ph, alpha, center_in=center_in)
+      if halo_at >= 0 {
+        self.halo_fill(halo_at, fb.halo.0)
+      }
     }
   } else {
     let set = match sets {
@@ -1877,9 +1926,10 @@ fn Ctx::paint_field(
       let (x1, l1) = st.place_of(tl, s.to)
       let inset = dmax(0.0, (tl.line_h - fb.font_size * 1.35) / 2.0)
       for l in l0..=l1 {
+        let dx = st.line_dx(tl, l)
         // (a line after its first from where its words start: hung in where a mark leads the line)
-        let sx = if l == l0 { x0 } else if tl.line_end[l] > tl.line_start[l] { tl.xs[tl.line_start[l]] } else { 0.0 }
-        let ex = if l == l1 { x1 } else { tl.line_w[l] }
+        let sx = if l == l0 { x0 } else { dx + (if tl.line_end[l] > tl.line_start[l] { tl.xs[tl.line_start[l]] } else { 0.0 }) }
+        let ex = if l == l1 { x1 } else { dx + tl.line_w[l] }
         if ex > sx {
           self.emit_rect(st.ox + sx, st.oy + l.to_double() * tl.line_h + inset, ex - sx, tl.line_h - 2.0 * inset, 4.0, s.ground, 0.0, 0L, alpha)
         }
@@ -1899,7 +1949,11 @@ fn Ctx::paint_field(
       }
       spans
     }
-    self.emit_text(tl, st.ox, st.oy, st.color, alpha, spans=spans)
+    let halo_at = start_field_halo(tl.w, tl.h)
+    self.emit_text(tl, st.ox, st.oy, st.color, alpha, center_in=center_in, spans=spans)
+    if halo_at >= 0 {
+      self.halo_fill(halo_at, fb.halo.0)
+    }
     // (the line through a stretch struck out, on each line it is on: as a paragraph's run's, Ctx::paint_run_lines)
     for s in set {
       if !s.strike || s.to <= s.from {
@@ -1910,9 +1964,10 @@ fn Ctx::paint_field(
       let (x0, l0) = st.place_of(tl, s.from)
       let (x1, l1) = st.place_of(tl, s.to)
       for l in l0..=l1 {
+        let dx = st.line_dx(tl, l)
         // (a line after its first from where its words start: hung in where a mark leads the line)
-        let sx = if l == l0 { x0 } else if tl.line_end[l] > tl.line_start[l] { tl.xs[tl.line_start[l]] } else { 0.0 }
-        let ex = if l == l1 { x1 } else { tl.line_w[l] }
+        let sx = if l == l0 { x0 } else { dx + (if tl.line_end[l] > tl.line_start[l] { tl.xs[tl.line_start[l]] } else { 0.0 }) }
+        let ex = if l == l1 { x1 } else { dx + tl.line_w[l] }
         if ex > sx {
           let base = st.oy + l.to_double() * tl.line_h + tl.ascent
           self.emit_rect(st.ox + sx, glyph_y(base - fb.font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if s.color != 0L { s.color } else { st.color }, 0.0, 0L, alpha)
@@ -1925,8 +1980,9 @@ fn Ctx::paint_field(
     let (x0, l0) = tl.caret(st.caret)
     let (x1, l1) = tl.caret(st.caret + ml)
     for l in l0..=l1 {
-      let sx = if l == l0 { x0 } else { 0.0 }
-      let ex = if l == l1 { x1 } else { tl.line_w[l] }
+      let dx = st.line_dx(tl, l)
+      let sx = dx + (if l == l0 { x0 } else { 0.0 })
+      let ex = dx + (if l == l1 { x1 } else { tl.line_w[l] })
       self.emit_rect(st.ox + sx, st.oy + (l + 1).to_double() * tl.line_h - 3.0, dmax(ex - sx, 1.0), 1.5, 0.0, st.color, 0.0, 0L, alpha)
     }
   }
@@ -2396,6 +2452,8 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     room_y: 0.0,
     room_w: 0.0,
     room_h: 0.0,
+    centered: false,
+    center_w: 0.0,
     said_words: Option::None,
     said_composed: Option::None,
     said_composing: Option::None,

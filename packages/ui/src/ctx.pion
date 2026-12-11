@@ -177,6 +177,8 @@ pub struct EditorState {
   priv mut room_y : Double
   priv mut room_w : Double
   priv mut room_h : Double
+  priv mut centered : Bool
+  priv mut center_w : Double
   priv mut said_words : Option[signals::Signal[String]]
   priv mut said_composed : Option[signals::Signal[String]]
   priv mut said_composing : Option[signals::Signal[Bool]]

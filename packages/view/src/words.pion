@@ -657,6 +657,13 @@ pub fn View::words_centered_now(self : View) -> Bool {
 }
 
 ///|
+/// The halo its words are drawn on as it is said now (View::words_halo: `(blur, ink)`).
+pub fn View::words_halo_now(self : View) -> (Double, Int64) {
+  guard self.live() is Some(n) else { return (0.0, 0L) }
+  n.look.extra_part.halo
+}
+
+///|
 /// A piece of words, `text`, in `weight` (0: the words' own) and `ink` (0: the node's), the rest as the words are set
 /// (a run of text's: View::words_runs).
 pub fn words_run(text : String, weight? : Int, ink? : Int64) -> text::Run {

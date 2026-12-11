@@ -1,0 +1,275 @@
+// Unit tests for centered ui::field geometry (glyphs, placeholder, caret, selection,
+// IME composition/anchor, pointer click/drag hit-testing, Up/Down visual column, horizontal overflow)
+// and View::words_halo rendering on ui::field.
+
+import "signals"
+import "view"
+
+fn fah_glyph_bounds(y_min : Double, y_max : Double) -> (Int, Double, Double) {
+  let c = g()
+  let a = c.inst
+  let mut count = 0
+  let mut min_x = 1.0e9
+  let mut max_x = -1.0e9
+  for i in 0..<c.ninst {
+    let b = i * inst_size
+    let w = a[b + 2].to_double()
+    let h = a[b + 3].to_double()
+    let alpha = a[b + 11].to_double()
+    let tw = a[b + 14].to_double()
+    let th = a[b + 15].to_double()
+    if alpha > 0.01 && tw > 0.0 && th > 0.0 && w > 0.0 && h > 0.0 {
+      let x = a[b].to_double()
+      let y = a[b + 1].to_double()
+      let cy = y + h * 0.5
+      if cy >= y_min && cy <= y_max {
+        count += 1
+        if x < min_x {
+          min_x = x
+        }
+        if x + w > max_x {
+          max_x = x + w
+        }
+      }
+    }
+  }
+  (count, min_x, max_x)
+}
+
+fn fah_rect_bounds_by_color(rgb : Int64) -> Array[(Int, Double, Double, Double, Double)] {
+  let tr = ((rgb >> 24) & 0xFFL).to_double() / 255.0
+  let tg = ((rgb >> 16) & 0xFFL).to_double() / 255.0
+  let tb = ((rgb >> 8) & 0xFFL).to_double() / 255.0
+  let c = g()
+  let a = c.inst
+  let out : Array[(Int, Double, Double, Double, Double)] = []
+  for i in 0..<c.ninst {
+    let b = i * inst_size
+    let tw = a[b + 14].to_double()
+    let alpha = a[b + 11].to_double()
+    if tw == 0.0 && alpha > 0.01 {
+      let r = a[b + 8].to_double()
+      let g0 = a[b + 9].to_double()
+      let bl = a[b + 10].to_double()
+      if (r - tr).abs() < 0.02 && (g0 - tg).abs() < 0.02 && (bl - tb).abs() < 0.02 {
+        out.push((i, a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double()))
+      }
+    }
+  }
+  out
+}
+
+fn fah_set_sel(f : Field, a : Int, b : Int) -> Unit {
+  f.st.anchor = a
+  f.st.caret = b
+  f.st.upstream = -1
+  f.st.pref_x = -1.0
+  tree_field_redraw_st(f.st)
+}
+
+test "field_align_halo: centered empty, placeholder, single-line, multiline, selection, IME, and Up/Down" {
+  let f = Field::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().size(240.0, 200.0).pad_all(20.0) |> ignore
+      let _ = field(
+        root,
+        f,
+        placeholder="Type",
+        font_size=16.0,
+        min_lines=1,
+        max_lines=4,
+        caret_color=0xFF0000FFL,
+        centered=true,
+      )
+      .width(view::Live::Is(Some(200.0)))
+    },
+    w=240.0,
+    h=200.0,
+    corners_held=false,
+  )
+  // Field box is at x=20..220 (center x = 120.0), y=20..
+  f.focus()
+  t.frame()
+
+  // 1. Empty field: placeholder glyphs centered around x=120, caret at x=120, IME x at ~120
+  let (ph_n, ph_x0, ph_x1) = fah_glyph_bounds(15.0, 50.0)
+  debug_assert(ph_n >= 4, "placeholder must emit glyphs, got \{ph_n}")
+  let ph_mid = (ph_x0 + ph_x1) * 0.5
+  debug_assert((ph_mid - 120.0).abs() < 3.0, "centered placeholder midpoint must be ~120, got \{ph_mid}")
+
+  let carets = fah_rect_bounds_by_color(0xFF0000FFL)
+  debug_assert(carets.length() >= 1, "focused empty field must draw caret")
+  let caret_mid = carets[0].1 + carets[0].3 * 0.5
+  debug_assert((caret_mid - 120.0).abs() < 2.0, "empty centered caret must be at x~120, got \{caret_mid}")
+  let (ime_on, _, _, _) = t.ime()
+  let (ime_x, _, _, _) = t.ime_rect()
+  debug_assert(ime_on && (ime_x - 120.0).abs() < 2.0, "empty centered IME anchor must be at x~120, got \{ime_x}")
+
+  // 2. Single-line text: glyphs & selection centered around x=120
+  f.set("Hello")
+  fah_set_sel(f, 0, 5)
+  t.frame()
+  let (tx_n, tx_x0, tx_x1) = fah_glyph_bounds(15.0, 50.0)
+  debug_assert(tx_n >= 5, "body text must emit glyphs")
+  let tx_mid = (tx_x0 + tx_x1) * 0.5
+  debug_assert((tx_mid - 120.0).abs() < 3.0, "centered text midpoint must be ~120, got \{tx_mid}")
+  let sels = fah_rect_bounds_by_color(0xFF0000FFL)
+  debug_assert(sels.length() >= 1, "selected text must emit selection rect")
+  let sel_mid = sels[0].1 + sels[0].3 * 0.5
+  debug_assert((sel_mid - 120.0).abs() < 3.0, "centered selection rect must be at x~120, got \{sel_mid}")
+
+  // 3. IME composition underline centered around x=120
+  f.set("")
+  t.frame()
+  t.compose("ab")
+  t.frame()
+  let (_, comp_x0, comp_x1) = fah_glyph_bounds(15.0, 50.0)
+  let comp_mid = (comp_x0 + comp_x1) * 0.5
+  debug_assert((comp_mid - 120.0).abs() < 3.0, "centered composition text must be at x~120, got \{comp_mid}")
+  let (ime_on2, _, _, _) = t.ime()
+  let (ime_x2, _, _, _) = t.ime_rect()
+  debug_assert(ime_on2 && ime_x2 > 120.0 && ime_x2 <= comp_x1 + 4.0, "centered composition IME anchor must follow centered end, got \{ime_x2}")
+  t.type_text("ab")
+  t.frame()
+
+  // 4. Multiline: short line 0 ("Hi") and wider line 1 ("LongerLine") both centered; Down/Up keeps visual center
+  f.set("Hi\nLongerLine")
+  fah_set_sel(f, 1, 1) // middle of "Hi"
+  t.frame()
+  let line_h = match f.st.tl {
+    Some(tl) => tl.line_h
+    Option::None => panic("missing tl")
+  }
+  let (l0_n, l0_x0, l0_x1) = fah_glyph_bounds(18.0, 20.0 + line_h)
+  let (l1_n, l1_x0, l1_x1) = fah_glyph_bounds(20.0 + line_h, 20.0 + 2.0 * line_h + 2.0)
+  debug_assert(l0_n >= 2 && l1_n >= 8, "both lines must emit glyphs")
+  let l0_mid = (l0_x0 + l0_x1) * 0.5
+  let l1_mid = (l1_x0 + l1_x1) * 0.5
+  debug_assert((l0_mid - 120.0).abs() < 3.0 && (l1_mid - 120.0).abs() < 3.0, "both lines must center around 120: \{l0_mid}, \{l1_mid}")
+  debug_assert(l0_x0 > l1_x0 + 10.0, "shorter line 0 must start further right than longer line 1: \{l0_x0} vs \{l1_x0}")
+
+  // Press Down arrow from middle of "Hi" (offset 1) -> must land near middle of "LongerLine" (offsets 6..9, not start 3)
+  t.key(key_down)
+  t.frame()
+  let c_down = f.st.caret
+  debug_assert(c_down >= 6 && c_down <= 9, "Down from centered 'Hi' mid must land near visual mid of 'LongerLine', got \{c_down}")
+  // Press Up arrow -> must return to middle of "Hi" (offset 1)
+  t.key(key_up)
+  t.frame()
+  let c_up = f.st.caret
+  debug_assert(c_up == 1, "Up back to 'Hi' must restore offset 1, got \{c_up}")
+
+  t.dispose()
+}
+
+test "field_align_halo: centered pointer click, drag selection, and overflowing horizontal scroll" {
+  let f = Field::new(text="ABCDEF")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().size(240.0, 120.0).pad_all(20.0) |> ignore
+      let _ = field(root, f, font_size=16.0, min_lines=1, max_lines=1, mono=true)
+      .words_centered(view::Live::Is(true))
+      .width(view::Live::Is(Some(200.0)))
+    },
+    w=240.0,
+    h=120.0,
+    corners_held=false,
+  )
+  f.focus()
+  t.frame()
+
+  let (_, gx0, gx1) = fah_glyph_bounds(15.0, 50.0)
+  let cy = 30.0
+  // Click left blank margin (well left of gx0) -> offset 0
+  t.tap(24.0, cy)
+  debug_assert(f.st.anchor == 0 && f.st.caret == 0, "click left blank must land at 0, got (\{f.st.anchor}, \{f.st.caret})")
+
+  // Click right blank margin (well right of gx1) -> offset 6
+  t.tap(216.0, cy)
+  debug_assert(f.st.anchor == 6 && f.st.caret == 6, "click right blank must land at 6, got (\{f.st.anchor}, \{f.st.caret})")
+
+  // Click exact visual midpoint -> offset 3
+  t.tap(120.0, cy)
+  debug_assert(f.st.anchor == 3 && f.st.caret == 3, "click visual midpoint must land at 3, got (\{f.st.anchor}, \{f.st.caret})")
+
+  // Drag from 25% of text width to 75% of text width -> selects inner characters
+  let drag_x0 = gx0 + (gx1 - gx0) * 0.25
+  let drag_x1 = gx0 + (gx1 - gx0) * 0.75
+  t.drag(drag_x0, cy, drag_x1, cy)
+  let lo = imin(f.st.anchor, f.st.caret)
+  let hi = imax(f.st.anchor, f.st.caret)
+  debug_assert(lo >= 1 && lo <= 2 && hi >= 4 && hi <= 5 && hi > lo, "drag over centered text must select inner span, got (\{f.st.anchor}, \{f.st.caret})")
+
+  // Overflowing single-line text: line_dx must be 0.0 (never negative), scroll_x > 0, caret within field box [20, 220]
+  f.set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+  fah_set_sel(f, 46, 46)
+  t.frame()
+  let tl = match f.st.tl {
+    Some(x) => x
+    Option::None => panic("missing tl")
+  }
+  debug_assert(f.st.line_dx(tl, 0) == 0.0, "overflowing centered line must have line_dx == 0.0")
+  debug_assert(f.st.scroll_x > 0.0, "overflowing single-line field must scroll horizontally")
+  let (ime_on, _, _, _) = t.ime()
+  let (ime_x, _, _, _) = t.ime_rect()
+  debug_assert(ime_on && ime_x >= 20.0 && ime_x <= 222.0, "overflowing caret/IME must stay inside field box, got \{ime_x}")
+
+  t.dispose()
+}
+
+test "field_align_halo: words_halo emits halo under centered and left-aligned ui::field with proper Z-order" {
+  let f_left = Field::new()
+  let f_center = Field::new(text="Halo")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().size(260.0, 160.0).pad_all(20.0).gap(view::Live::Is(20.0)) |> ignore
+      let _ = field(root, f_left, placeholder="Hint", font_size=18.0, min_lines=1, max_lines=1)
+      .width(view::Live::Is(Some(220.0)))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL)))
+      let _ = field(root, f_center, font_size=18.0, min_lines=1, max_lines=1, caret_color=0x00AAFFFFL, centered=true)
+      .width(view::Live::Is(Some(220.0)))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL)))
+    },
+    w=260.0,
+    h=160.0,
+    scale=3.0,
+    corners_held=false,
+  )
+  let (b0, p0) = t.halos_made()
+  debug_assert(b0 >= 2 && p0 >= 2, "both placeholder and centered body fields must emit halos: blurred=\{b0}, put=\{p0}")
+
+  // Focus centered field and select "Ha" -> verify Z-order: selection rect < halo < glyphs
+  f_center.focus()
+  fah_set_sel(f_center, 0, 2)
+  t.frame()
+  let sels = fah_rect_bounds_by_color(0x00AAFFFFL)
+  debug_assert(sels.length() >= 1, "selected centered field with halo must draw selection rect")
+  let sel_idx = sels[0].0
+  let c = g()
+  let a = c.inst
+  let mut halo_idx = -1
+  let mut first_glyph_idx = -1
+  for i in (sel_idx + 1)..<c.ninst {
+    let b = i * inst_size
+    if a[b + 14].to_double() > 0.0 && a[b + 11].to_double() > 0.01 {
+      if halo_idx < 0 {
+        halo_idx = i
+      } else if first_glyph_idx < 0 {
+        first_glyph_idx = i
+        break
+      }
+    }
+  }
+  debug_assert(halo_idx > sel_idx && first_glyph_idx > halo_idx, "Z-order must be selection (\{sel_idx}) < halo (\{halo_idx}) < glyphs (\{first_glyph_idx})")
+
+  // Collapse selection so caret draws -> caret must be after glyphs
+  fah_set_sel(f_center, 2, 2)
+  t.frame()
+  let carets = fah_rect_bounds_by_color(0x00AAFFFFL)
+  debug_assert(carets.length() >= 1, "caret must draw")
+  let caret_idx = carets[carets.length() - 1].0
+  debug_assert(caret_idx > halo_idx, "caret (\{caret_idx}) must draw above halo/glyphs (\{halo_idx})")
+
+  t.dispose()
+}
