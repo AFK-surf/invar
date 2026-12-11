@@ -41,8 +41,35 @@ run_t() {
 CC="${CC:-cc}"
 OUT_DIR="${INVAR_LINUX_OUT:-$ROOT/target/linux-host}"
 OBJ_DIR="$OUT_DIR/obj"
+TEST_OBJ_DIR="$OUT_DIR/.test-obj"
 LIB="$OUT_DIR/libinvar_host_linux.a"
 CACHE_META="$OUT_DIR/cache-meta.txt"
+BUILD_OK="$OUT_DIR/.build-ok"
+
+LD_FAST_FLAGS=()
+if command -v ld.lld >/dev/null 2>&1 && "$CC" -fuse-ld=lld -x c - -o /dev/null <<<'int main(void){return 0;}' 2>/dev/null; then
+  LD_FAST_FLAGS=(-fuse-ld=lld)
+fi
+
+# Compile a single C/C++ source with -c (so ccache can cache the object file) and then link.
+# Usage: cc_link <compiler> <src> <out> [compile_flags...] -- [link_flags...]
+cc_link() {
+  local compiler="$1" src="$2" out="$3"
+  shift 3
+  local cflags=() lflags=() in_link=0 arg
+  for arg in "$@"; do
+    if [ "$arg" = "--" ]; then
+      in_link=1
+    elif [ "$in_link" -eq 0 ]; then
+      cflags+=("$arg")
+    else
+      lflags+=("$arg")
+    fi
+  done
+  local obj="$TEST_OBJ_DIR/$(basename "$out").o"
+  "$compiler" "${cflags[@]}" -c "$src" -o "$obj"
+  "$compiler" "${LD_FAST_FLAGS[@]}" "$obj" "${lflags[@]}" -o "$out"
+}
 
 PKG_LIBS="gtk4 wayland-client epoxy pangocairo pangoft2 fontconfig gdk-pixbuf-2.0 zlib"
 if ! pkg-config --exists $PKG_LIBS; then
@@ -126,16 +153,21 @@ fi
 # gles_render_test is the longest single-core llvmpipe test (~25-33s) and does not link against
 # libinvar_host_linux.a; start it before the 11-file archive build so cache misses overlap both.
 if [ "$REUSE_OK" -ne 1 ]; then
-  EPOXY_ZLIB_FLAGS="$(pkg-config --cflags --libs epoxy zlib)"
+  rm -rf "$TEST_OBJ_DIR"
+  mkdir -p "$TEST_OBJ_DIR"
+  EPOXY_ZLIB_CFLAGS="$(pkg-config --cflags epoxy zlib)"
+  EPOXY_ZLIB_LIBS="$(pkg-config --libs epoxy zlib)"
 fi
 (
   set -euo pipefail
   SECONDS=0
   echo "==> GLES3 renderer (gles_render.h) llvmpipe regression test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
-      -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
+    # shellcheck disable=SC2086
+    cc_link "$CC" packages/host/tests/gles_render_test.c "$OUT_DIR/gles_render_test" \
+      -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $EPOXY_ZLIB_CFLAGS \
+      -- $EPOXY_ZLIB_LIBS -lm
   fi
   run_t env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
   echo "  [timing] gles_render_test: ${SECONDS}s"
@@ -146,7 +178,7 @@ if [ "$REUSE_OK" -eq 1 ]; then
   echo "==> Reusing cached Linux host archive + native C tests ($LIB)"
   OBJS_LABEL="cached archive"
 else
-  rm -f "$OBJ_DIR"/*.o "$LIB" "$CACHE_META"
+  rm -f "$OBJ_DIR"/*.o "$LIB" "$CACHE_META" "$BUILD_OK"
   C_SOURCES=(
     "packages/hostapi/native/wake_bridge.c"
     "packages/host/compat/pion_mb_compat.c"
@@ -340,8 +372,10 @@ fi
   SECONDS=0
   echo "==> Kept groups (groups.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
-      -Ipackages/host/native packages/host/native/groups_test.c -o "$OUT_DIR/groups_test" -lm
+    cc_link "$CC" packages/host/native/groups_test.c "$OUT_DIR/groups_test" \
+      -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/native \
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all -lm
   fi
   run_t "$OUT_DIR/groups_test"
   echo "  [timing] groups_test: ${SECONDS}s"
@@ -352,82 +386,84 @@ PID_GROUPS=$!
   set -euo pipefail
   echo "==> MBRAWPRE (raw_premul.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/raw_premul_test.c -o "$OUT_DIR/raw_premul_test" -lm
+    cc_link "$CC" packages/host/tests/raw_premul_test.c "$OUT_DIR/raw_premul_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
   fi
   run_t "$OUT_DIR/raw_premul_test"
   echo "==> glass damage closure (glass_damage.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/glass_damage_test.c -o "$OUT_DIR/glass_damage_test" -lm
+    cc_link "$CC" packages/host/tests/glass_damage_test.c "$OUT_DIR/glass_damage_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
   fi
   run_t "$OUT_DIR/glass_damage_test"
   echo "==> hotkey parser & single-instance env (hotkey_parse.h / single_instance_env.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
+    cc_link "$CC" packages/host/tests/hotkey_and_single_instance_test.c "$OUT_DIR/hotkey_and_single_instance_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/hotkey_and_single_instance_test"
   echo "==> microphone DSP (mic_dsp.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
+    cc_link "$CC" packages/host/tests/mic_dsp_test.c "$OUT_DIR/mic_dsp_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
   fi
   run_t "$OUT_DIR/mic_dsp_test"
   echo "==> MIDI input core (midi_buf.h) and ALSA sequencer host (linux_midi.h) tests"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -std=c99 -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/midi_buf_test.c -o "$OUT_DIR/midi_buf_test"
-    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/linux_midi_test.c -o "$OUT_DIR/linux_midi_test" -ldl -lpthread
+    cc_link "$CC" packages/host/tests/midi_buf_test.c "$OUT_DIR/midi_buf_test" \
+      -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
+    cc_link "$CC" packages/host/tests/linux_midi_test.c "$OUT_DIR/linux_midi_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/compat -Ipackages/host/native -- -ldl -lpthread
   fi
   run_t "$OUT_DIR/midi_buf_test"
   run_t "$OUT_DIR/linux_midi_test"
   echo "==> display kept on (linux_keep_awake.h / linux_keep_awake_bus.h: the screen saver's Inhibit / UnInhibit) tests"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -std=c99 -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/linux_keep_awake_test.c -o "$OUT_DIR/linux_keep_awake_test"
+    cc_link "$CC" packages/host/tests/linux_keep_awake_test.c "$OUT_DIR/linux_keep_awake_test" \
+      -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
     # shellcheck disable=SC2046
-    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/linux_keep_awake_bus_test.c \
-      -o "$OUT_DIR/linux_keep_awake_bus_test" $(pkg-config --cflags --libs gio-2.0)
+    cc_link "$CC" packages/host/tests/linux_keep_awake_bus_test.c "$OUT_DIR/linux_keep_awake_bus_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native $(pkg-config --cflags gio-2.0) \
+      -- $(pkg-config --libs gio-2.0)
   fi
   run_t "$OUT_DIR/linux_keep_awake_test"
   run_t "$OUT_DIR/linux_keep_awake_bus_test"
   echo "==> the system's idle seconds (linux_idle.h: GNOME's idle monitor, the X screen saver extension) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046
-    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/linux_idle_test.c \
-      -o "$OUT_DIR/linux_idle_test" $(pkg-config --cflags --libs gio-2.0) -ldl
+    cc_link "$CC" packages/host/tests/linux_idle_test.c "$OUT_DIR/linux_idle_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native $(pkg-config --cflags gio-2.0) \
+      -- $(pkg-config --libs gio-2.0) -ldl
   fi
   run_t "$OUT_DIR/linux_idle_test"
   echo "==> a keep's part file made exclusively (keep_stage.h: never over or through a file or link at its name) test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -std=c99 -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/linux_keep_stage_test.c -o "$OUT_DIR/linux_keep_stage_test"
+    cc_link "$CC" packages/host/tests/linux_keep_stage_test.c "$OUT_DIR/linux_keep_stage_test" \
+      -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/linux_keep_stage_test"
   echo "==> hide to tray decisions shared by the Windows and Linux hosts (tray_hide.h) test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -std=c99 -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/tray_hide_test.c -o "$OUT_DIR/tray_hide_test"
+    cc_link "$CC" packages/host/tests/tray_hide_test.c "$OUT_DIR/tray_hide_test" \
+      -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/tray_hide_test"
   echo "==> the Windows host before its first window is made (first_window.h) test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -std=c99 -O2 -Wall -Wextra -Werror \
-      -Ipackages/host/native packages/host/tests/first_window_test.c -o "$OUT_DIR/first_window_test"
+    cc_link "$CC" packages/host/tests/first_window_test.c "$OUT_DIR/first_window_test" \
+      -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/first_window_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
-      -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test"
+    cc_link "$CC" packages/host/tests/browser_settings_test.c "$OUT_DIR/browser_settings_test" \
+      -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/browser_settings_test"
   if command -v c++ >/dev/null 2>&1; then
     if [ "$REUSE_OK" -ne 1 ]; then
-      c++ -x c++ -O2 -Wall -Wextra -Werror -Wno-unused-function \
-        -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test_cpp"
+      cc_link c++ packages/host/tests/browser_settings_test.c "$OUT_DIR/browser_settings_test_cpp" \
+        -x c++ -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/native --
     fi
     run_t "$OUT_DIR/browser_settings_test_cpp"
   fi
@@ -435,36 +471,37 @@ PID_GROUPS=$!
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -ffunction-sections -fdata-sections -Ipackages/host/compat -Ipackages/host/native \
       -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
-    $CC -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-      packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
-      -o "$OUT_DIR/compat_int32_stride_test"
+    cc_link "$CC" packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_test" \
+      -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+      -- "$OUT_DIR/compat_int32_stride_compat.o" -Wl,--gc-sections
   fi
   run_t "$OUT_DIR/compat_int32_stride_test"
   echo "==> Linux grab_page / player op 23 cancel (linux_views.c / linux_player.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_grab_page_test.c "$OUT_DIR/linux_grab_page_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -fsanitize=address,undefined -fno-sanitize-recover=all \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      packages/host/tests/linux_grab_page_test.c -o "$OUT_DIR/linux_grab_page_test" \
-      $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
   fi
   run_t "$OUT_DIR/linux_grab_page_test"
   echo "==> Linux desktop zero-copy file pick (linux_app.c) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_pick_test.c "$OUT_DIR/linux_pick_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      packages/host/tests/linux_pick_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
-      -o "$OUT_DIR/linux_pick_test" \
-      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   run_t "$OUT_DIR/linux_pick_test"
   echo "==> Linux GTK4/X11 window_set_frame & SNI multi-monitor (linux_app.c / linux_life.h) test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_frame_sni_test.c "$OUT_DIR/linux_frame_sni_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      packages/host/tests/linux_frame_sni_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
-      -o "$OUT_DIR/linux_frame_sni_test" \
-      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   if [ -n "${DISPLAY:-}" ]; then
     run_t env GDK_BACKEND=x11 "$OUT_DIR/linux_frame_sni_test"
@@ -475,11 +512,11 @@ PID_GROUPS=$!
   fi
   echo "==> Linux no window on the screen: outside wakes build an unpresented frame (linux_app.c away_frame) test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_away_test.c "$OUT_DIR/linux_away_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      packages/host/tests/linux_away_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
-      -o "$OUT_DIR/linux_away_test" \
-      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   if [ -n "${DISPLAY:-}" ]; then
     run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_away_test"
@@ -490,11 +527,12 @@ PID_GROUPS=$!
   fi
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_glyph_heal_test.c "$OUT_DIR/linux_glyph_heal_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      packages/host/tests/linux_glyph_heal_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
       -Wl,--wrap=mb_atlas_put -Wl,--wrap=mb_host_request_frame \
-      -o "$OUT_DIR/linux_glyph_heal_test" \
       $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   if [ -n "${DISPLAY:-}" ]; then
@@ -506,11 +544,11 @@ PID_GROUPS=$!
   fi
   echo "==> Linux GTK4/Wayland zwlr_layer_shell_v1 overlay positioning (linux_wayland_layer.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_wayland_layer_test.c "$OUT_DIR/linux_wayland_layer_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS $(pkg-config --cflags wayland-server) \
-      packages/host/tests/linux_wayland_layer_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
-      -o "$OUT_DIR/linux_wayland_layer_test" \
-      $(pkg-config --libs $PKG_LIBS wayland-server) -lm -ldl -lpthread
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS wayland-server) -lm -ldl -lpthread
   fi
   run_t "$OUT_DIR/linux_wayland_layer_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
@@ -521,10 +559,11 @@ PID_PREMUL=$!
   SECONDS=0
   echo "==> Linux single-instance D-Bus lifecycle (linux_life.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
+    # shellcheck disable=SC2046
+    cc_link "$CC" packages/host/tests/linux_single_instance_test.c "$OUT_DIR/linux_single_instance_test" \
+      -O2 -Wall -Wextra -Werror -Wno-unused-function \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
-      packages/host/tests/linux_single_instance_test.c -o "$OUT_DIR/linux_single_instance_test" \
-      $(pkg-config --libs gtk4) -lm -ldl
+      -- $(pkg-config --libs gtk4) -lm -ldl
   fi
   if ! command -v dbus-run-session >/dev/null 2>&1; then
     if [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
@@ -554,9 +593,10 @@ PID_SI=$!
   printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
     | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    cc_link "$CC" packages/host/tests/app_calls_post_utf8_test.c "$OUT_DIR/app_calls_post_utf8_test" \
+      -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
       -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test" -pthread
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all -pthread
   fi
   run_t "$OUT_DIR/app_calls_post_utf8_test"
 ) > "$TEST_LOG_DIR/app_calls_post_utf8_test.log" 2>&1 &
@@ -566,10 +606,11 @@ PID_APP_CALLS=$!
   set -euo pipefail
   echo "==> Linux text (linux_text.c) faces 1..31, per-face ligatures, atlas lost, halo cover put and glyph picture, async local font info"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
+    # shellcheck disable=SC2046
+    cc_link "$CC" packages/host/tests/linux_text_test.c "$OUT_DIR/linux_text_test" \
+      -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags pangocairo pangoft2 fontconfig) \
-      packages/host/tests/linux_text_test.c -o "$OUT_DIR/linux_text_test" \
-      $(pkg-config --libs pangocairo pangoft2 fontconfig) -lm -pthread
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs pangocairo pangoft2 fontconfig) -lm -pthread
   fi
   run_t env ASAN_OPTIONS=detect_leaks=0 "$OUT_DIR/linux_text_test"
 ) > "$TEST_LOG_DIR/linux_text_test.log" 2>&1 &
@@ -580,16 +621,17 @@ PID_TEXT=$!
   SECONDS=0
   echo "==> Linux launch (linux_launch.h), updater (linux_update.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
-      packages/host/tests/linux_launch_test.c -o "$OUT_DIR/linux_launch_test"
-    $CC -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
+    cc_link "$CC" packages/host/tests/linux_launch_test.c "$OUT_DIR/linux_launch_test" \
+      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
+    # shellcheck disable=SC2046
+    cc_link "$CC" packages/host/tests/linux_updater_test.c "$OUT_DIR/linux_updater_test" \
+      -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
       $(pkg-config --cflags glib-2.0 gio-2.0 gobject-2.0 zlib) \
-      packages/host/tests/linux_updater_test.c -o "$OUT_DIR/linux_updater_test" \
-      $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
-    $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
-      packages/host/tests/stream_pace_test.c -o "$OUT_DIR/stream_pace_test" -lm
-    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native \
-      packages/host/tests/frame_pace_test.c -o "$OUT_DIR/frame_pace_test" -lm
+      -- $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
+    cc_link "$CC" packages/host/tests/stream_pace_test.c "$OUT_DIR/stream_pace_test" \
+      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
+    cc_link "$CC" packages/host/tests/frame_pace_test.c "$OUT_DIR/frame_pace_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
   fi
   if command -v readelf >/dev/null 2>&1 && readelf -d "$OUT_DIR/linux_updater_test" | grep -q 'libsoup'; then
     echo "ERROR: linux_updater_test unexpectedly has DT_NEEDED on libsoup!" >&2
@@ -672,7 +714,11 @@ cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_L
   "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
 
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
-  printf '%s\n' "$CURRENT_META" > "$CACHE_META"
+  rm -rf "$TEST_OBJ_DIR"
+  printf '%s\n' "$CURRENT_META" > "$CACHE_META.tmp"
+  mv -f "$CACHE_META.tmp" "$CACHE_META"
+  printf 'ok\n' > "$BUILD_OK.tmp"
+  mv -f "$BUILD_OK.tmp" "$BUILD_OK"
 fi
 
 PARITY_FAIL=0
