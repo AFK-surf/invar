@@ -1143,9 +1143,108 @@ fn pt_in_tri_cw(px : Double, py : Double, ax : Double, ay : Double, bx : Double,
 }
 
 ///|
+/// Bounding-box check for whether `(px, py)` lies within the segment `(ax, ay)-(bx, by)` expanded by `eps`.
+fn pt_on_seg_bbox(px : Double, py : Double, ax : Double, ay : Double, bx : Double, by : Double, eps : Double) -> Bool {
+  px >= dmin(ax, bx) - eps && px <= dmax(ax, bx) + eps && py >= dmin(ay, by) - eps && py <= dmax(ay, by) + eps
+}
+
+///|
+/// Returns `true` if closed segments `(ax, ay)-(bx, by)` and `(cx, cy)-(dx, dy)` intersect, touch, or overlap.
+fn segs_intersect_2d(
+  ax : Double,
+  ay : Double,
+  bx : Double,
+  by : Double,
+  cx : Double,
+  cy : Double,
+  dx : Double,
+  dy : Double,
+) -> Bool {
+  let eps = 1.0e-6
+  if dmax(ax, bx) + eps < dmin(cx, dx) ||
+    dmax(cx, dx) + eps < dmin(ax, bx) ||
+    dmax(ay, by) + eps < dmin(cy, dy) ||
+    dmax(cy, dy) + eps < dmin(ay, by) {
+    return false
+  }
+  let d1 = cross2d(ax, ay, bx, by, cx, cy)
+  let d2 = cross2d(ax, ay, bx, by, dx, dy)
+  let d3 = cross2d(cx, cy, dx, dy, ax, ay)
+  let d4 = cross2d(cx, cy, dx, dy, bx, by)
+  let tol_ab = eps * dmax(1.0, (bx - ax).abs() + (by - ay).abs())
+  let tol_cd = eps * dmax(1.0, (dx - cx).abs() + (dy - cy).abs())
+  if ((d1 > tol_ab && d2 < -tol_ab) || (d1 < -tol_ab && d2 > tol_ab)) &&
+    ((d3 > tol_cd && d4 < -tol_cd) || (d3 < -tol_cd && d4 > tol_cd)) {
+    return true
+  }
+  if d1.abs() <= tol_ab && pt_on_seg_bbox(cx, cy, ax, ay, bx, by, eps) {
+    return true
+  }
+  if d2.abs() <= tol_ab && pt_on_seg_bbox(dx, dy, ax, ay, bx, by, eps) {
+    return true
+  }
+  if d3.abs() <= tol_cd && pt_on_seg_bbox(ax, ay, cx, cy, dx, dy, eps) {
+    return true
+  }
+  if d4.abs() <= tol_cd && pt_on_seg_bbox(bx, by, cx, cy, dx, dy, eps) {
+    return true
+  }
+  false
+}
+
+///|
+/// Returns `true` iff the polygon `(xs, ys)` is simple (no non-adjacent edge intersections/touching/overlap and no
+/// 180-degree adjacent edge fold-backs). Self-intersecting contours must fall back to Skia so even-odd / NonZero
+/// winding rules render exact holes.
+fn is_simple_polygon(xs : Array[Double], ys : Array[Double]) -> Bool {
+  let n = xs.length()
+  if n < 3 {
+    return false
+  }
+  if n == 3 {
+    return true
+  }
+  let eps = 1.0e-6
+  // Check adjacent edges for 180-degree collinear fold-backs.
+  for i in 0..<n {
+    let prev = (i + n - 1) % n
+    let next = (i + 1) % n
+    let ux = xs[i] - xs[prev]
+    let uy = ys[i] - ys[prev]
+    let vx = xs[next] - xs[i]
+    let vy = ys[next] - ys[i]
+    let cr = ux * vy - uy * vx
+    let dot = ux * vx + uy * vy
+    let tol = eps * dmax(1.0, (ux.abs() + uy.abs()) * (vx.abs() + vy.abs()))
+    if cr.abs() <= tol && dot < 0.0 {
+      return false
+    }
+  }
+  // Check all non-adjacent edge pairs for intersection, endpoint contact, or collinear overlap.
+  for i in 0..<n {
+    let i1 = (i + 1) % n
+    let ax = xs[i]
+    let ay = ys[i]
+    let bx = xs[i1]
+    let by = ys[i1]
+    let mut j = i + 2
+    while j < n {
+      if !(i == 0 && j == n - 1) {
+        let j1 = (j + 1) % n
+        if segs_intersect_2d(ax, ay, bx, by, xs[j], ys[j], xs[j1], ys[j1]) {
+          return false
+        }
+      }
+      j += 1
+    }
+  }
+  true
+}
+
+///|
 /// Triangulate a simple polygon via ear clipping, merge adjacent triangles into convex quads where possible,
 /// and emit `kind 18` instances with exact exterior-edge AA masks. Returns `false` if unsupported (e.g. multi-contour
-/// even-odd holes), letting the caller fall back to the atlas path.
+/// even-odd holes or self-intersecting contours), letting the caller fall back to the atlas path.
 fn Ctx::emit_shape_gpu_fill(
   self : Ctx,
   ox : Double,
@@ -1234,11 +1333,15 @@ fn Ctx::emit_shape_gpu_fill(
       let c1 = cross2d(xs[1], ys[1], xs[2], ys[2], xs[3], ys[3])
       let c2 = cross2d(xs[2], ys[2], xs[3], ys[3], xs[0], ys[0])
       let c3 = cross2d(xs[3], ys[3], xs[0], ys[0], xs[1], ys[1])
-      if c0 >= 0.0 && c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0 {
+      if c0 > 1.0e-9 && c1 > 1.0e-9 && c2 > 1.0e-9 && c3 > 1.0e-9 {
         self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[3], ys[3], 15, color, alpha, ink_center=ink_center)
         emitted = true
         continue
       }
+    }
+    // Self-intersecting or fold-back contours must fall back to Skia so even-odd / NonZero winding holes stay exact.
+    if !is_simple_polygon(xs, ys) {
+      return false
     }
     // Multi-triangle ear-clipping shares interior diagonals; translucent or post-effect fills fall back
     // to Skia atlas (single A8 composite) to guarantee zero shared-diagonal overdraw across all four backends.
