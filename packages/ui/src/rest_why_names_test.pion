@@ -45,5 +45,9 @@ test "rest why: a node of the window's tree reading its clock is named, and wher
   let why = t.rest_why()
   rwn_check(why.contains("the window's tree's clock read by node ") && why.contains("made at ") && why.contains("rest_why_names_test.pion:fading"), "named: \{why}")
   rwn_check(!why.contains("none named"), "named: \{why}")
+  let idle = t.idle_said().unwrap_or("")
+  rwn_check(idle.contains("the window's tree's clock read by node ") && idle.contains("rest_why_names_test.pion:fading"), "idle_said named: \{idle}")
+  let wanted = t.wanted_why()
+  rwn_check(wanted.contains("the window's tree's clock read by node ") && wanted.contains("rest_why_names_test.pion:fading"), "wanted_why named: \{wanted}")
   t.dispose()
 }
