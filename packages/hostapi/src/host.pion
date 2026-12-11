@@ -2015,9 +2015,15 @@ pub fn increase_contrast() -> Bool {
 }
 
 ///|
-/// Whether the system is slowing the device down for its heat (glass drawn solid till it cools, its blur's passes
-/// left undone): Android's thermal status moderate or worse (API 29 on), macOS's and iOS's thermal state serious or
-/// critical; Windows and Linux say none an app reads (never). The host asks a frame as it changes.
+/// Whether the device cannot afford what costs most to draw now (glass drawn solid till it can, its blur's passes left
+/// undone; an app's own heavy effects are best left out too). macOS and iOS: the thermal state serious or critical.
+/// Android: the thermal status moderate or worse (API 29 on), and for 15 s after a GL_OUT_OF_MEMORY. Linux: running
+/// on the emergency software GLES3 fallback (INVAR_SW_FALLBACK=1), and for 15 s after a GL_OUT_OF_MEMORY. Windows: the
+/// device drawing in software, as a software adapter from the start (a machine with no GPU of its own or a virtual
+/// one: the Basic Render Driver, or WARP made because no GPU device could be), WARP fallen back to after the GPU failed
+/// (false again once a GPU is back), or the device lost and not made again yet; MBUI_GLASS=liquid keeps a software
+/// adapter from the start out of it (WARP fallen back to after the GPU failed is said all the same). The web: never.
+/// Asked as each frame begins; the host asks a frame as it changes.
 pub fn thermal_throttled() -> Bool {
   (current.v.thermal_throttled)()
 }
