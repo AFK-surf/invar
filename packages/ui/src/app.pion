@@ -287,6 +287,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // frame's, not the last's, h_event_time)
   view_logic_at.v = h_now()
   frame_running.v = true
+  // (what was asked of the device for this window's targets between frames, kept: drawn before this frame's own)
+  gpu_out_frame(window_now.now)
   frame_moment.v = t
   frame_serial.v += 1
   paint_phase.v = 0

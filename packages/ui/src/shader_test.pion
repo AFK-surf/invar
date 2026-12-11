@@ -264,6 +264,8 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
   sh_check(run_log[0].1 == tgt.layer_id() && run_log[0].2 == 64 && run_log[0].3 == 48 && run_log[0].4 == 3 && run_log[0].6 == 0, "single target run args")
 
   // Resize updates width/height for next run
+  // (its window's frame begun between: each run below drawn at once, none kept for the next: shader.pion gpu_out)
+  gpu_out_frame(window_now.now)
   tgt.resize(128, 96)
   sh_check(tgt.width() == 128 && tgt.height() == 96, "resize updates dims")
   sh_check(sh.run(tgt), "post-resize run succeeds")
@@ -276,6 +278,8 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
   let id_b = pp.write().layer_id()
   sh_check(id_a != id_b, "ping-pong read and write have distinct layer ids")
 
+  // (its window's frame begun between: each run below drawn at once, none kept for the next: shader.pion gpu_out)
+  gpu_out_frame(window_now.now)
   // Step 1: reads A, writes B, swaps -> read is now B
   sh_check(pp.step(sh, uniforms=[1.0]), "ping-pong step 1 succeeds")
   sh_check(run_log[2].1 == id_b && run_log[2].5 == hostapi::layer_tex_base + id_a && run_log[2].6 == hostapi::shader_flag_float16, "step 1 read A -> wrote B with float16")
@@ -286,6 +290,8 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
   sh_check(!pp.step(sh, uniforms=[2.0]), "failed step returns false")
   sh_check(pp.read().layer_id() == id_b, "failed step must not swap buffers")
 
+  // (its window's frame begun between: each run below drawn at once, none kept for the next: shader.pion gpu_out)
+  gpu_out_frame(window_now.now)
   // Step 2: reads B, writes A, swaps -> read is now A
   sh_check(pp.step(sh, uniforms=[3.0]), "ping-pong step 2 succeeds")
   sh_check(run_log[3].1 == id_a && run_log[3].5 == hostapi::layer_tex_base + id_b, "step 2 read B -> wrote A")

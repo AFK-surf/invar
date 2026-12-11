@@ -163,6 +163,8 @@ test "ui: GpuPass and GpuCanvas compile lazily, cap DPI, reuse target, fallback 
   ck_assert(pass.ready() && canvas.drawn() && compiles.v == 1 && runs.v == 1, "first draw compiles once and runs once")
   let lid1 = ck_some(canvas.target(), "target missing after draw").layer_id()
 
+  // (a frame between: the second draw between frames drawn at once again, not kept for the next: shader.pion gpu_out)
+  t.draw()
   ck_assert(canvas.draw(pass, 80.0, 40.0, uniforms=[2.0]), "second resized draw must succeed")
   ck_assert(compiles.v == 1 && runs.v == 2, "second draw must reuse compiled shader")
   let t2 = ck_some(canvas.target(), "target missing after resize")

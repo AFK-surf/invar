@@ -33,6 +33,170 @@ let shader_target_windows : collections::OrderedMap[String, Int] = collections::
 let shader_targets_by_lid : collections::OrderedMap[Int, ShaderTarget] = collections::ordered_map_new()
 let shader_target_capture_reqs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
+///|
+/// A target's GPU work asked outside a frame (a timer, an event between frames: `frame_running` false), by its layer id,
+/// in the order last asked: the first since its window's last frame begun drawn at once, any after it kept as the
+/// newest alone (`held`) and drawn as that window's next frame begins (gpu_out_frame), before its tree is built. So the
+/// device is given no more for a target than once at once and once at the frame, whatever asks between frames, however
+/// long that frame is held: a host that holds a window's frames while the device draws what it was given (Windows'
+/// frames in flight) holds what is drawn outside them too.
+struct GpuOut {
+  wid : Int
+  held : Option[GpuHeld]
+}
+
+///|
+/// The newest GPU work kept for a target, its arguments copied as they were asked (the caller's buffers its own again).
+enum GpuHeld {
+  Run(CustomShader, ShaderTarget, FixedArray[Double], FixedArray[Int])
+  Mesh(ShaderTarget, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int)
+}
+
+let gpu_out : collections::OrderedMap[Int, GpuOut] = collections::ordered_map_new()
+
+///|
+/// The window `target` is drawn for: the one it was made in, else the one in place.
+fn shader_target_wid(target : ShaderTarget) -> Int {
+  match shader_target_windows.get(shader_target_src_prefix + target.lid.to_string()) {
+    Some(w) => w
+    Option::None => window_now.now
+  }
+}
+
+///|
+/// Whether `target`'s GPU work asked now is drawn now (true: inside a frame, or the first outside one since its window's
+/// last frame began, then marked so), or kept as its newest for that window's next frame (false: `held` set, moved to
+/// the end of the order, a frame asked).
+fn gpu_out_now(target : ShaderTarget, held : () -> GpuHeld) -> Bool {
+  if frame_running.v {
+    return true
+  }
+  match gpu_out.get(target.lid) {
+    Option::None => {
+      gpu_out.set(target.lid, GpuOut::{ wid: shader_target_wid(target), held: Option::None })
+      true
+    }
+    Some(o) => {
+      gpu_out.remove(target.lid)
+      gpu_out.set(target.lid, GpuOut::{ wid: o.wid, held: Some(held()) })
+      hostapi::request_frame()
+      false
+    }
+  }
+}
+
+///|
+/// What is kept for `held`'s target drawn now (a frame of its window begun, or its pixels read back).
+fn gpu_held_draw(held : GpuHeld) -> Unit {
+  match held {
+    Run(sh, target, u, t) =>
+      if sh.alive && sh.pid > 0 && target.alive && target.lid > 0 && gpu_inputs_alive(t) {
+        let _ = shader_run_with(sh, target, u, u.length(), t, t.length())
+      }
+    Mesh(target, clear, verts, nv, indices, ni, cmds, nc) =>
+      if target.alive && target.lid > 0 {
+        let _ = mesh_draw_with(target, clear, verts, nv, indices, ni, cmds, nc)
+      }
+  }
+}
+
+///|
+/// Whether every input texture of a kept run is still there: one of a shader target's, that target alive (others, as
+/// a snapshot's or a picture's, as the host has them).
+fn gpu_inputs_alive(tids : FixedArray[Int]) -> Bool {
+  for i = 0; i < tids.length(); i = i + 1 {
+    let lid = tids[i] - hostapi::layer_tex_base
+    if lid >= shader_layer_id_min && lid <= shader_layer_id_max && !shader_targets_by_lid.contains(lid) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Window `wid`'s frame begun: what was kept for its targets drawn, in the order last asked, and their marks let go, so
+/// the next asked between frames is drawn at once again. Nothing kept: one test.
+fn gpu_out_frame(wid : Int) -> Unit {
+  if gpu_out.is_empty() {
+    return
+  }
+  let mine : Array[(Int, GpuOut)] = []
+  let it = collections::ordered_map_iter_lazy(gpu_out)
+  while true {
+    match (it.next)() {
+      Some((lid, o)) => if o.wid == wid { mine.push((lid, o)) }
+      None => break
+    }
+  }
+  for e in mine {
+    gpu_out.remove(e.0)
+  }
+  for e in mine {
+    match e.1.held {
+      Some(h) => gpu_held_draw(h)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// What is kept for the target of layer `lid` drawn now (its pixels about to be read back), its mark kept.
+fn gpu_out_flush(lid : Int) -> Unit {
+  if gpu_out.is_empty() {
+    return
+  }
+  match gpu_out.get(lid) {
+    Some(o) =>
+      match o.held {
+        Some(h) => {
+          gpu_out.set(lid, GpuOut::{ wid: o.wid, held: Option::None })
+          gpu_held_draw(h)
+        }
+        Option::None => ()
+      }
+    Option::None => ()
+  }
+}
+
+///|
+/// How many targets have GPU work kept for their window's next frame (tests, diagnostics).
+pub fn gpu_held_count() -> Int {
+  let mut n = 0
+  let it = collections::ordered_map_iter_lazy(gpu_out)
+  while true {
+    match (it.next)() {
+      Some((_, o)) => if o.held is Some(_) { n = n + 1 }
+      None => break
+    }
+  }
+  n
+}
+
+fn copy_doubles(a : FixedArray[Double], n : Int) -> FixedArray[Double] {
+  let out = FixedArray::make(n, 0.0)
+  for i = 0; i < n; i = i + 1 {
+    out[i] = a[i]
+  }
+  out
+}
+
+fn copy_ints(a : FixedArray[Int], n : Int) -> FixedArray[Int] {
+  let out = FixedArray::make(n, 0)
+  for i = 0; i < n; i = i + 1 {
+    out[i] = a[i]
+  }
+  out
+}
+
+fn copy_floats(a : FixedArray[Float], n : Int) -> FixedArray[Float] {
+  let m = if n < a.length() { n } else { a.length() }
+  let out = FixedArray::make(m, 0.0f)
+  for i = 0; i < m; i = i + 1 {
+    out[i] = a[i]
+  }
+  out
+}
+
 fn is_shader_target_src(src : String) -> Bool {
   src.starts_with(shader_target_src_prefix)
 }
@@ -127,6 +291,7 @@ pub fn shader_clear_all() -> Unit {
     shader_target_windows.clear()
     shader_targets_by_lid.clear()
     shader_target_capture_reqs.clear()
+    gpu_out.clear()
     for id in ids {
       clear_layer_tex_rev(hostapi::layer_tex_base + id)
       hostapi::layer_destroy(id)
@@ -136,10 +301,25 @@ pub fn shader_clear_all() -> Unit {
     }
   }
   pending_window_dirty_tids.clear()
+  gpu_out.clear()
 }
 
 /// Destroy live shader targets bound to window `wid` (called on `window_gone`).
 fn shader_clear_window(wid : Int) -> Unit {
+  // (what was kept for the window's next frame: none to come)
+  if !gpu_out.is_empty() {
+    let gone : Array[Int] = []
+    let it = collections::ordered_map_iter_lazy(gpu_out)
+    while true {
+      match (it.next)() {
+        Some((lid, o)) => if o.wid == wid { gone.push(lid) }
+        None => break
+      }
+    }
+    for lid in gone {
+      gpu_out.remove(lid)
+    }
+  }
   if shader_target_entries.is_empty() {
     return
   }
@@ -169,6 +349,7 @@ fn shader_clear_window(wid : Int) -> Unit {
   }
   for id in ids {
     shader_targets_by_lid.remove(id)
+    gpu_out.remove(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
   }
@@ -294,6 +475,41 @@ pub fn ShaderTarget::draw_mesh_batch(
   if !self.alive || self.lid <= 0 || self.f16 {
     return false
   }
+  // (asked between frames again since its window's last: kept for that frame, true as it will be drawn: gpu_out_now;
+  // what the host would refuse refused now, never kept)
+  if !frame_running.v &&
+    !hostapi::mesh_draw_batch_valid(self.lid, self.pw, self.ph, verts, n_verts, indices, n_indices, cmds, n_cmds) {
+    return false
+  }
+  let now = gpu_out_now(self, fn() {
+    GpuHeld::Mesh(
+      self,
+      clear,
+      copy_floats(verts, verts.length()),
+      n_verts,
+      copy_ints(indices, indices.length()),
+      n_indices,
+      copy_floats(cmds, cmds.length()),
+      n_cmds,
+    )
+  })
+  if !now {
+    return true
+  }
+  mesh_draw_with(self, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
+}
+
+///|
+fn mesh_draw_with(
+  self : ShaderTarget,
+  clear : Bool,
+  verts : FixedArray[Float],
+  n_verts : Int,
+  indices : FixedArray[Int],
+  n_indices : Int,
+  cmds : FixedArray[Float],
+  n_cmds : Int,
+) -> Bool {
   let ok = hostapi::mesh_draw_batch(
     self.lid,
     self.pw,
@@ -373,6 +589,8 @@ pub fn ShaderTarget::read_rgba(self : ShaderTarget) -> Option[(Int, Int, FixedAr
   if self.pw > 536870911 / self.ph {
     return Option::None
   }
+  // (what was kept for it drawn first: its pixels as asked last)
+  gpu_out_flush(self.lid)
   let need = self.pw * self.ph * 4
   let buf = FixedArray::make(need, 0.to_byte())
   let got = hostapi::layer_read_rgba(self.lid, buf, need)
@@ -407,6 +625,7 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
     shader_target_ids.remove(key)
     shader_target_windows.remove(key)
     shader_targets_by_lid.remove(id)
+    gpu_out.remove(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
     snapshot_notify_gone(key)
@@ -569,6 +788,11 @@ pub fn CustomShader::destroy(self : CustomShader) -> Unit {
 
 /// Execute this shader into `target` with up to 64 scalar `uniforms` (16 `vec4`s) and up to 4 input
 /// GPU texture IDs (`invar_tex0`..`invar_tex3`). Rejects destroyed handles and self-aliasing.
+/// Inside a frame it is drawn at once. Between frames (a timer, an event) the first run into a target since its
+/// window's last frame began is drawn at once; any after it are kept, the newest alone (its uniforms and inputs
+/// copied), true returned, and drawn as that window's next frame begins, before its tree, in the order last asked: the
+/// device is given no more than it can draw however long that frame is held. A ping-pong simulation stepped between
+/// frames loses the steps kept over (it runs slower, never piles up); `read_rgba` draws what is kept first.
 pub fn CustomShader::run(
   self : CustomShader,
   target : ShaderTarget,
@@ -594,8 +818,29 @@ pub fn CustomShader::run(
   for i = 0; i < nt; i = i + 1 {
     self.tbuf[i] = inputs[i]
   }
+  // (asked between frames again since its window's last: kept for that frame, true as it will be drawn: gpu_out_now;
+  // what the host would refuse refused now, never kept)
+  if !frame_running.v && !hostapi::shader_run_valid(self.pid, target.lid, target.pw, target.ph, self.ubuf, nu, self.tbuf, nt) {
+    return false
+  }
+  let now = gpu_out_now(target, fn() { GpuHeld::Run(self, target, copy_doubles(self.ubuf, nu), copy_ints(self.tbuf, nt)) })
+  if !now {
+    return true
+  }
+  shader_run_with(self, target, self.ubuf, nu, self.tbuf, nt)
+}
+
+///|
+fn shader_run_with(
+  self : CustomShader,
+  target : ShaderTarget,
+  ubuf : FixedArray[Double],
+  nu : Int,
+  tbuf : FixedArray[Int],
+  nt : Int,
+) -> Bool {
   let flags = if target.f16 { hostapi::shader_flag_float16 } else { 0 }
-  let ok = hostapi::shader_run(self.pid, target.lid, target.pw, target.ph, self.ubuf, nu, self.tbuf, nt, flags)
+  let ok = hostapi::shader_run(self.pid, target.lid, target.pw, target.ph, ubuf, nu, tbuf, nt, flags)
   if ok {
     target.rev_n = target.rev_n + 1
     target.rev_sig.set(target.rev_n)
@@ -655,7 +900,8 @@ pub fn PingPongTarget::swap(self : PingPongTarget) -> Unit {
 }
 
 /// Run one feedback pass: binds `invar_tex0 = self.read().texture_id()` and `invar_tex1..3 = extra_inputs[0..2]`,
-/// renders into `self.write()`, and atomically swaps buffers if and only if the pass succeeds.
+/// renders into `self.write()`, and atomically swaps buffers if and only if the pass succeeds. Stepped between frames
+/// more often than frames come, the steps kept over are lost, not queued (`CustomShader::run`).
 pub fn PingPongTarget::step(
   self : PingPongTarget,
   shader : CustomShader,
