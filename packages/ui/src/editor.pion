@@ -576,13 +576,10 @@ fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (I
     .ParaOver(d) => (paragraph_end(t, if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, d), false)
     Reach::All(d) => (if d < 0 { 0 } else { n }, false)
   }
-  if self.spans.is_empty() {
+  if self.spans.is_empty() || r is Reach::Line(_) {
     return (raw, raw_up)
   }
-  let snapped = match r {
-    Reach::Line(_) => self.snap_caret_nearest(raw)
-    _ => self.snap_caret_dir(raw, r.dir())
-  }
+  let snapped = self.snap_caret_dir(raw, r.dir())
   (snapped, raw_up && snapped == raw)
 }
 
@@ -604,14 +601,19 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
       b
     }
     let (to, to_up) = self.reach(from, r, up && from == self.caret)
-    let to = if widen && r is Reach::Line(_) && !self.spans.is_empty() {
-      if to >= self.anchor {
-        self.snap_caret_dir(to, 1)
+    let (to, to_up) = if r is Reach::Line(_) && !self.spans.is_empty() {
+      let snapped = if widen {
+        if to >= self.anchor {
+          self.snap_caret_dir(to, 1)
+        } else {
+          self.snap_caret_dir(to, -1)
+        }
       } else {
-        self.snap_caret_dir(to, -1)
+        self.snap_caret_nearest(to)
       }
+      (snapped, to_up && snapped == to)
     } else {
-      to
+      (to, to_up)
     }
     self.move_to(to, widen)
     if to_up {
@@ -649,7 +651,7 @@ fn EditorState::erase(self : EditorState, r : Reach, up : Bool, removed : Array[
 
 ///|
 fn EditorState::key(self : EditorState, code : Int, mods : Int, now : Double) -> Unit {
-  let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, self.spans.copy())
+  let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
   let removed : Array[AtomicSpan] = []
   self.key_edit(code, mods, now, removed)
   self.words_told()
@@ -765,7 +767,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   self.upstream = -1
   let t = self.text
   let (anchor, caret) = (self.anchor, self.caret)
-  let before_spans = self.spans.copy()
+  let before_spans = clone_spans(self.spans)
   // normalize raw platform copy/cut/select-all chords for headless Tester key input
   let is_apple_keys = h_keys() == 0 || h_keys() == 1
   let primary_mod = if is_apple_keys { mod_cmd } else { mod_ctrl }
@@ -862,7 +864,10 @@ fn EditorState::text_input(self : EditorState, kind : Int, s : String, a : Int, 
     self.pending_edit_ops.push((a, b, s))
     return
   }
-  let (text, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, self.spans.copy())
+  if kind != text_composing && kind != text_state && !self.pending_edit_ops.is_empty() {
+    self.pending_edit_ops.clear()
+  }
+  let (text, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
   let removed : Array[AtomicSpan] = []
   let was_marked = self.marked != ""
   self.put_text(kind, s, a, b, now, removed=removed)
@@ -950,8 +955,13 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
   let cb = self.comp_b
   self.comp_a = -1
   self.comp_b = -1
-  let pending_ops = self.pending_edit_ops.copy()
-  self.pending_edit_ops.clear()
+  let pending_ops = if self.pending_edit_ops.is_empty() {
+    empty_edit_ops
+  } else {
+    let ops = self.pending_edit_ops.copy()
+    self.pending_edit_ops.clear()
+    ops
+  }
   let sa = imin(imax(a, 0), n)
   let sb = imin(imax(b, 0), n)
   let grown = n - utf16::len(self.display())
@@ -1058,7 +1068,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       live.push((disp_sp, sp))
     }
     let mut dead_frags : Array[(Int, Int)] = []
-    let mut ins_ranges : Array[(Int, Int)] = []
+    let mut ins_ranges : Array[(Int, Int)] = if prev_ml > 0 { [(prev_at, prev_at + prev_ml)] } else { [] }
     let batch_removed : Array[AtomicSpan] = []
     let mut ops_valid = true
     for op in pending_ops {
@@ -3006,6 +3016,9 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
   if text_changed || spans_changed {
     st.forget_edits()
   }
+  if !st.pending_edit_ops.is_empty() {
+    st.pending_edit_ops.clear()
+  }
   st.ime_let_go_owed()
   st.put_words(text)
   st.spans = next_spans
@@ -3060,8 +3073,11 @@ pub fn Field::replace_with_spans(
   let new_spans = match spans { Some(v) => v, None => [] }
   let record_undo = record_undo.unwrap_or(true)
   let by = match by { Some(v) => v, None => FieldEditBy::Typed }
+  if !st.pending_edit_ops.is_empty() {
+    st.pending_edit_ops.clear()
+  }
   st.ime_let_go_owed()
-  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, st.spans.copy())
+  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
   let (ea, _, removed) = st.apply_span_replace(from, to, text, new_spans, expand_atomic=true)
   let raw_caret = match caret {
     Some(k) => imin(imax(k, 0), utf16::len(st.text))
@@ -3096,11 +3112,15 @@ pub fn Field::replace_with_spans(
 pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : Bool) -> Unit {
   let st = self.st
   let record_undo = record_undo.unwrap_or(true)
-  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, st.spans.copy())
+  let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
   let next_spans = normalize_spans(spans, utf16::len(old_text))
   if spans_eq(old_spans, next_spans) {
     return
   }
+  if !st.pending_edit_ops.is_empty() {
+    st.pending_edit_ops.clear()
+  }
+  st.ime_let_go_owed()
   st.spans = next_spans
   let (sn_a, sn_b) = st.snap_selection(st.anchor, st.caret)
   st.anchor = sn_a
@@ -3459,25 +3479,16 @@ fn EditorState::pick_at(self : EditorState, by : PickBy) -> Unit {
     PickBy::Words if !self.spans.is_empty() =>
     match self.span_at_char(self.last_raw_off) {
       Some(s) => (s.start, s.end)
-      Option::None =>
-      match self.span_containing(self.last_raw_off) {
-        Some(s) => (s.start, s.end)
-        Option::None => self.unit_at(self.caret, by)
-      }
+      Option::None => self.unit_at(self.caret, by)
     }
-    .Paragraphs if !self.spans.is_empty() => {
-      let hit = match self.span_at_char(self.last_raw_off) {
-        Some(s) => Some(s)
-        Option::None => self.span_containing(self.last_raw_off)
+    .Paragraphs if !self.spans.is_empty() =>
+    match self.span_at_char(self.last_raw_off) {
+      Some(s) => {
+        let pa = paragraph_end(self.text, s.start, -1)
+        let pb = paragraph_end(self.text, s.end, 1)
+        self.expand_range_for_spans(pa, pb)
       }
-      match hit {
-        Some(s) => {
-          let pa = paragraph_end(self.text, s.start, -1)
-          let pb = paragraph_end(self.text, s.end, 1)
-          self.expand_range_for_spans(pa, pb)
-        }
-        Option::None => self.unit_at(self.caret, by)
-      }
+      Option::None => self.unit_at(self.caret, by)
     }
     _ => self.unit_at(self.caret, by)
   }

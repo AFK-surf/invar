@@ -1501,7 +1501,7 @@ fn pointed_edits(f : () -> Unit) -> Unit {
   { let iter_1 = collections::ordered_map_iter_lazy(g().editors); while true { match (iter_1.next)() { Some((_, st)) => {
     // (one Field's held by two ids, its old editor's and its node's: once)
     if !collections::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
-      had.push((st, st.text, st.anchor, st.caret, st.spans.copy()))
+      had.push((st, st.text, st.anchor, st.caret, clone_spans(st.spans)))
     }
   }, None => break } } }
   f()
