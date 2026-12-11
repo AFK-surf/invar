@@ -3280,12 +3280,48 @@ pub fn Field::replace_with_spans(
   if !st.pending_edit_ops.is_empty() {
     st.pending_edit_ops.clear()
   }
-  st.ime_let_go_owed()
+  let cur_from = clamp_utf16_boundary(st.text, from)
+  let cur_to = clamp_utf16_boundary(st.text, imax(to, cur_from))
+  let (mark_at, restored_len) = if st.marked != "" {
+    st.drop_composing_keep_committed()
+  } else {
+    (0, 0)
+  }
+  let (from2, to2) = if restored_len > 0 {
+    let f2 = if cur_from >= mark_at { cur_from + restored_len } else { cur_from }
+    let t2 = if cur_to > mark_at || (cur_to == mark_at && cur_from == mark_at) {
+      cur_to + restored_len
+    } else {
+      cur_to
+    }
+    (f2, t2)
+  } else {
+    (cur_from, cur_to)
+  }
   let (old_text, old_a, old_b, old_spans) = (st.text, st.anchor, st.caret, clone_spans(st.spans))
-  let (ea, _, removed) = st.apply_span_replace(from, to, text, new_spans, expand_atomic=true)
+  let (ea, eb, removed) = st.apply_span_replace(from2, to2, text, new_spans, expand_atomic=true)
+  let ins_len = utf16::len(text)
   let raw_caret = match caret {
-    Some(k) => imin(imax(k, 0), utf16::len(st.text))
-    Option::None => ea + utf16::len(text)
+    Some(k) => {
+      let shifted_k = if restored_len > 0 {
+        let post_mark_at = if mark_at <= cur_from {
+          mark_at
+        } else if mark_at >= cur_to {
+          mark_at + (ins_len - (eb - ea))
+        } else {
+          ea + ins_len
+        }
+        if k >= post_mark_at && !(mark_at >= cur_to && k <= ea + ins_len) {
+          k + restored_len
+        } else {
+          k
+        }
+      } else {
+        k
+      }
+      imin(imax(shifted_k, 0), utf16::len(st.text))
+    }
+    Option::None => ea + ins_len
   }
   let snapped_caret = st.snap_caret_nearest(raw_caret)
   st.anchor = snapped_caret
