@@ -3353,8 +3353,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
+      let no_split_shapes = in_fade ||
+      reveals ||
+      (rare_open.v & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_perspectiving | rm_lifting)) != 0
       let ancestor_post_xform = (rare_open.v & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, in_fade=in_fade, ancestor_post_xform=ancestor_post_xform)
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform)
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
       }
@@ -3947,7 +3950,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
 /// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
 /// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, in_fade~ : Bool = false, ancestor_post_xform~ : Bool = false) -> Int64 {
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -4016,7 +4019,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
-        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, in_fade=in_fade)
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -4826,7 +4829,7 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_runs`, `!p.has_picture`,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, in_fade~ : Bool = false) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false) -> ViewBlock {
   guard content is Some(_) ||
     (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
     halt::saying(
@@ -5428,7 +5431,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   dynamic_shapes = true
                 }
                 let drew_gpu = if use_gpu {
-                  self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, in_fade=in_fade)
+                  self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
                 } else {
                   false
                 }
@@ -5477,7 +5480,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   dynamic_shapes = true
                 }
                 let drew_gpu = if use_gpu {
-                  self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0, eff_alpha=alpha, in_fade=in_fade)
+                  self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0, eff_alpha=alpha, no_split=no_split_shapes)
                 } else {
                   false
                 }

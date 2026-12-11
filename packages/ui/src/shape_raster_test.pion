@@ -742,3 +742,93 @@ test "shape_raster: opaque dynamic multi-segment stroke and concave fill under V
   debug_assert(sr_count_kind(sc, 11.0) >= 2, "both layers under View::fades fall back to kind=11 atlas")
   t.dispose()
 }
+
+test "shape_raster: Ctx::shapes + Look rotated pi on oversized (> 8 MiB) square covers viewport within 8 MiB L1 cap" {
+  let huge_pts = [0.0, 0.0, 2000.0, 0.0, 2000.0, 2000.0, 0.0, 2000.0]
+  let huge = paint::shape_of([(huge_pts, true)], fill=0x336699FFL)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let id = c.shapes([huge], w=Size::Px(2000.0), h=Size::Px(2000.0))
+      c.look(id, Look::{ ..still_look, rot: 3.141592653589793 })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  debug_assert(
+    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    "Ctx::shapes + Look rotated oversized shape must stay <= 8 MiB cap (got " +
+    shapes_cache.raster_bytes.to_string() +
+    ")",
+  )
+  debug_assert(sr_count_kind(t.scene(), 11.0) >= 1, "Ctx::shapes + Look rotated oversized shape emits kind=11")
+  debug_assert(t.shape_cover(50.0, 50.0) > 0.9, "Ctx::shapes + Look rotated pi must cover viewport at (50, 50)")
+  t.dispose()
+}
+
+test "shape_raster: dynamic multi-segment stroke and concave fill under View::spatial_reveal fall back to skia atlas" {
+  let shift = signals::signal(0.0)
+  // Both ancestor spatial_reveal and self spatial_reveal must keep dynamic shapes on kind=11.
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(anc : view::View) {
+        let _ = anc.size(220.0, 220.0).spatial_reveal(view::Live::Is(0.0)).box(fn(v : view::View) {
+          let _ = v.size(200.0, 200.0).shapes(
+            view::Live::By(fn() {
+              let d = shift.get()
+              let lshape = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 60.0, 60.0, 60.0, 60.0, 190.0, 10.0 + d, 190.0]
+              let poly = [10.0 + d, 10.0, 100.0, 190.0, 190.0, 10.0 + d]
+              [
+                paint::shape_of([(lshape, true)], fill=0x2244AAFFL),
+                paint::shape_of([(poly, false)], stroke=0xEE4422FFL, width=6.0),
+              ]
+            }),
+          )
+        })
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  shift.set(4.0)
+  t.draw()
+  shift.set(8.0)
+  t.draw()
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 10.0) == 0, "multi-segment dynamic stroke under spatial_reveal must not use kind=10")
+  debug_assert(sr_count_kind(sc, 18.0) == 0, "concave dynamic fill under spatial_reveal must not use kind=18")
+  debug_assert(sr_count_kind(sc, 11.0) >= 2, "both layers under spatial_reveal fall back to kind=11 atlas")
+  t.dispose()
+}
+
+test "shape_raster: shape_cover stays accurate after L1 eviction while L2 atlas tile is still live" {
+  // Draw a small solid square first, then draw enough distinct 250x250@2x (~250 KB each, 40 shapes = ~10 MiB > 8 MiB)
+  // in the same frame to evict the first shape from the 8 MiB L1 LRU while its L2 atlas tile remains live.
+  let shapes : Array[paint::Shape] = []
+  shapes.push(paint::shape_of([([10.0, 10.0, 40.0, 10.0, 40.0, 40.0, 10.0, 40.0], true)], fill=0xFF2244FFL))
+  for k in 0..<40 {
+    let dk = k.to_double() * 0.25
+    let sq = [60.0 + dk, 10.0, 310.0 + dk, 10.0, 310.0 + dk, 260.0, 60.0 + dk, 260.0]
+    shapes.push(paint::shape_of([(sq, true)], fill=0x2244AAFFL))
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(400.0, 300.0).shapes(view::Live::Is(shapes))
+      })
+    },
+    w=400.0,
+    h=300.0,
+    scale=2.0,
+  )
+  debug_assert(
+    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    "L1 must have evicted entries to stay <= 8 MiB cap",
+  )
+  debug_assert(
+    t.shape_cover(25.0, 25.0) > 0.9,
+    "first shape's shape_cover must remain > 0.9 after L1 eviction while its L2 tile is live",
+  )
+  t.dispose()
+}
