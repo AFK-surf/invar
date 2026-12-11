@@ -841,14 +841,19 @@ int main(void) {
     }
     // The notification area icon chosen by the user (a click, Space / Enter on it) notes the same act; hovering it,
     // its balloon, its context menu opening, a mouse button's own message do not.
-    CHECK(mb_win_tray_event_is_intent(0x0400u) && mb_win_tray_event_is_intent(0x0401u));
-    CHECK(!mb_win_tray_event_is_intent(0x007Bu) && !mb_win_tray_event_is_intent(0x0406u));
-    CHECK(!mb_win_tray_event_is_intent(0x0402u) && !mb_win_tray_event_is_intent(0x0405u));
-    CHECK(!mb_win_tray_event_is_intent(0x0200u) && !mb_win_tray_event_is_intent(0x0201u) && !mb_win_tray_event_is_intent(0u));
+    CHECK(mb_win_tray_event_is_intent(0x0400u, 0) && mb_win_tray_event_is_intent(0x0401u, 0));
+    CHECK(!mb_win_tray_event_is_intent(0x007Bu, 0) && !mb_win_tray_event_is_intent(0x0406u, 0));
+    CHECK(!mb_win_tray_event_is_intent(0x0402u, 0) && !mb_win_tray_event_is_intent(0x0405u, 0));
+    // The context menu asked for (a right click, Shift+F10 on it) is the same act where the app takes it as a click
+    // (`"right": "event"`); nothing else changes with it.
+    CHECK(mb_win_tray_event_is_intent(0x007Bu, 1) && mb_win_tray_event_is_intent(0x0400u, 1));
+    CHECK(!mb_win_tray_event_is_intent(0x0406u, 1) && !mb_win_tray_event_is_intent(0x0402u, 1) && !mb_win_tray_event_is_intent(0x0205u, 1));
+    CHECK(!mb_win_tray_event_is_intent(0x0200u, 0) && !mb_win_tray_event_is_intent(0x0201u, 0) && !mb_win_tray_event_is_intent(0u, 0));
 #ifdef _WIN32
-    CHECK(mb_win_tray_event_is_intent(NIN_SELECT) && mb_win_tray_event_is_intent(NIN_KEYSELECT));
-    CHECK(!mb_win_tray_event_is_intent(NIN_POPUPOPEN) && !mb_win_tray_event_is_intent(NIN_BALLOONSHOW));
-    CHECK(!mb_win_tray_event_is_intent(WM_CONTEXTMENU) && !mb_win_tray_event_is_intent(WM_LBUTTONUP));
+    CHECK(mb_win_tray_event_is_intent(NIN_SELECT, 0) && mb_win_tray_event_is_intent(NIN_KEYSELECT, 0));
+    CHECK(!mb_win_tray_event_is_intent(NIN_POPUPOPEN, 0) && !mb_win_tray_event_is_intent(NIN_BALLOONSHOW, 0));
+    CHECK(!mb_win_tray_event_is_intent(WM_CONTEXTMENU, 0) && !mb_win_tray_event_is_intent(WM_LBUTTONUP, 0));
+    CHECK(mb_win_tray_event_is_intent(WM_CONTEXTMENU, 1) && !mb_win_tray_event_is_intent(WM_RBUTTONUP, 1));
 #endif
     // A click on the icon after a hotkey's chance was spent: a fresh act, recent again, the same rules after it.
     {

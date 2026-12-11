@@ -2293,7 +2293,8 @@ pub fn system_display_capture(json : String) -> Option[DisplayCaptureResult] {
 }
 
 /// Tray activation payload delivered on `system_channel` under `"tray_activate"` when a tray menu
-/// configured with `"left": "event"` is activated by primary click or keyboard.
+/// configured with `"left": "event"` is activated by primary click (`kind` `"primary"`) or keyboard (`"keyboard"`), or,
+/// with `"right": "event"` too, by secondary click (`"secondary"`, macOS and Windows).
 /// All coordinates are unified top-left logical screen coordinates (macOS points / Windows DIPs).
 pub struct TrayActivate {
   pub kind : String
@@ -2332,7 +2333,7 @@ pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
   match m.get("tray_activate") {
     Some(.Object(a)) => {
       let raw_kind = ext_json_str(a, "kind")
-      let kind = if raw_kind == "keyboard" { "keyboard" } else { "primary" }
+      let kind = if raw_kind == "keyboard" || raw_kind == "secondary" { raw_kind } else { "primary" }
       let raw_scale = ext_json_num(a, "scale")
       let scale = if raw_scale > 0.0 { raw_scale } else { 1.0 }
       Some(TrayActivate::{

@@ -1261,6 +1261,8 @@ static struct {
 } tray_items[TRAY_MOST];
 static int tray_n;
 static int tray_left_event;
+// (`"right": "event"` beside it: the icon's context menu is the app's too, said as a click; else `items` pop)
+static int tray_right_event;
 static HMONITOR tray_last_mon;
 static double tray_last_scale;
 
@@ -1618,6 +1620,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
     tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
+    tray_right_event = tray_left_event && strcmp(jtext(m, "right"), "event") == 0;
     // (the icon's hover tip: the app's words where it gives them, {app} its name, else its name, as macOS's; taken
     // before the icon is put, and told it only where they changed)
     int tip_changed = tray_tip_take(jtext(m, "tooltip"));
@@ -1667,57 +1670,64 @@ static void tray_chose(int i) {
   say_system(b, o);
 }
 
+// the icon chosen as the app's own (`"left": "event"`): where it is, its screen's work area and scale, said as
+// `tray_activate` of `kind` (`primary`, `keyboard`, or `secondary` for its context menu with `"right": "event"`)
+static void tray_activate_say(WPARAM wp, const char *kind) {
+  NOTIFYICONIDENTIFIER nid;
+  memset(&nid, 0, sizeof nid);
+  nid.cbSize = sizeof nid;
+  nid.hWnd = hwnd;
+  nid.uID = 1;
+  RECT rc = {0, 0, 0, 0};
+  if (FAILED(Shell_NotifyIconGetRect(&nid, &rc)) || (rc.right <= rc.left && rc.bottom <= rc.top)) {
+    int px = GET_X_LPARAM(wp), py = GET_Y_LPARAM(wp);
+    UINT dpi0 = hwnd ? GetDpiForWindow(hwnd) : 96;
+    int smx = GetSystemMetricsForDpi(SM_CXSMICON, dpi0 ? dpi0 : 96);
+    int smy = GetSystemMetricsForDpi(SM_CYSMICON, dpi0 ? dpi0 : 96);
+    rc.left = px - smx / 2;
+    rc.top = py - smy / 2;
+    rc.right = rc.left + smx;
+    rc.bottom = rc.top + smy;
+  }
+  HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi;
+  memset(&mi, 0, sizeof mi);
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) memset(&mi.rcWork, 0, sizeof mi.rcWork);
+  double scale = monitor_scale(mon);
+  if (scale <= 0.0) scale = 1.0;
+  tray_last_mon = mon;
+  tray_last_scale = scale;
+  char b[512];
+  int n = snprintf(
+      b, sizeof b,
+      "{\"tray_activate\":{\"kind\":\"%s\",\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f,"
+      "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
+      kind,
+      rc.left / scale, rc.top / scale, (rc.right - rc.left) / scale, (rc.bottom - rc.top) / scale,
+      mi.rcWork.left / scale, mi.rcWork.top / scale,
+      (mi.rcWork.right - mi.rcWork.left) / scale, (mi.rcWork.bottom - mi.rcWork.top) / scale,
+      scale);
+  if (n > 0 && (size_t)n < sizeof b) say_system(b, (size_t)n);
+}
+
 // what the icon says: clicked (or chosen by the keyboard), the window back; its menu asked for, the app's
 static void tray_said(WPARAM wp, LPARAM lp) {
   // (the icon chosen by the user: what it brings up may take the foreground for a moment, as a hotkey's, win_fg_take.h;
   // whether the shell handed the right or not, the plain try first)
-  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_at = mb_now_ms();
+  if (mb_win_tray_event_is_intent(LOWORD(lp), tray_right_event)) win_intent_at = mb_now_ms();
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
-      if (!tray_left_event) {
-        bring_back();
-      } else {
-        NOTIFYICONIDENTIFIER nid;
-        memset(&nid, 0, sizeof nid);
-        nid.cbSize = sizeof nid;
-        nid.hWnd = hwnd;
-        nid.uID = 1;
-        RECT rc = {0, 0, 0, 0};
-        if (FAILED(Shell_NotifyIconGetRect(&nid, &rc)) || (rc.right <= rc.left && rc.bottom <= rc.top)) {
-          int px = GET_X_LPARAM(wp), py = GET_Y_LPARAM(wp);
-          UINT dpi0 = hwnd ? GetDpiForWindow(hwnd) : 96;
-          int smx = GetSystemMetricsForDpi(SM_CXSMICON, dpi0 ? dpi0 : 96);
-          int smy = GetSystemMetricsForDpi(SM_CYSMICON, dpi0 ? dpi0 : 96);
-          rc.left = px - smx / 2;
-          rc.top = py - smy / 2;
-          rc.right = rc.left + smx;
-          rc.bottom = rc.top + smy;
-        }
-        HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi;
-        memset(&mi, 0, sizeof mi);
-        mi.cbSize = sizeof mi;
-        if (!mon || !GetMonitorInfoW(mon, &mi)) memset(&mi.rcWork, 0, sizeof mi.rcWork);
-        double scale = monitor_scale(mon);
-        if (scale <= 0.0) scale = 1.0;
-        tray_last_mon = mon;
-        tray_last_scale = scale;
-        const char *kind = LOWORD(lp) == NIN_KEYSELECT ? "keyboard" : "primary";
-        char b[512];
-        int n = snprintf(
-            b, sizeof b,
-            "{\"tray_activate\":{\"kind\":\"%s\",\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f,"
-            "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
-            kind,
-            rc.left / scale, rc.top / scale, (rc.right - rc.left) / scale, (rc.bottom - rc.top) / scale,
-            mi.rcWork.left / scale, mi.rcWork.top / scale,
-            (mi.rcWork.right - mi.rcWork.left) / scale, (mi.rcWork.bottom - mi.rcWork.top) / scale,
-            scale);
-        if (n > 0 && (size_t)n < sizeof b) say_system(b, (size_t)n);
-      }
+      if (!tray_left_event) bring_back();
+      else tray_activate_say(wp, LOWORD(lp) == NIN_KEYSELECT ? "keyboard" : "primary");
       break;
     case WM_CONTEXTMENU: {
+      // (the context menu the app's own, as a click: its panel, never `items`)
+      if (tray_right_event) {
+        tray_activate_say(wp, "secondary");
+        break;
+      }
       // (one up already: the menu's own loop took another right click on the icon, nothing more)
       if (tray_n == 0 || tray_menu_tracking) return;
       HMENU m = CreatePopupMenu();
