@@ -18,6 +18,14 @@ function Test-BuildIsHeavy([string[]]$names) {
   return $false
 }
 $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
+if ($env:MEASURE_OBJ_ON_C -eq '1') {
+  # (measuring: the compilers' objects and logs on C:, the programs stay where they are)
+  New-Item -ItemType Directory -Force -Path build_win_shaders, 'C:\wsb\obj', 'C:\wsb\logs' | Out-Null
+  foreach ($d in 'obj', 'logs') {
+    if (-not (Test-Path "build_win_shaders\$d")) { New-Item -ItemType Junction -Path "build_win_shaders\$d" -Target "C:\wsb\$d" | Out-Null }
+  }
+  Write-Host "MEASURE objects and logs on C: ($((Get-Item build_win_shaders\obj).LinkType))"
+}
 New-Item -ItemType Directory -Force -Path build_win_shaders/bin, build_win_shaders/obj, build_win_shaders/logs, build_win_shaders/stamps | Out-Null
 # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
 $targets = @(
