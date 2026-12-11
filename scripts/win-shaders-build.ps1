@@ -299,10 +299,18 @@ function Start-BuildItem($entry) {
   New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
   $outLog = "build_win_shaders\logs\$($t.Name).out.log"
   $errLog = "build_win_shaders\logs\$($t.Name).err.log"
+  if ($env:MEASURE_OUT_ON_C -eq '1') {
+    New-Item -ItemType Directory -Force -Path "C:\wsb\obj\$($t.Name)", 'C:\wsb\bin', 'C:\wsb\logs' | Out-Null
+    $outLog = "C:\wsb\logs\$($t.Name).out.log"; $errLog = "C:\wsb\logs\$($t.Name).err.log"
+  }
   $exe = if ($t.ContainsKey('Exe')) { $t.Exe } else { 'cl.exe' }
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $started = $stepSw.Elapsed.TotalSeconds
   $argv = @($t.Args)
+  if ($env:MEASURE_OUT_ON_C -eq '1') {
+    # (measuring: objects, programs and logs written to C:, the programs copied back once the builds end)
+    $argv = @($argv | ForEach-Object { ([string]$_) -replace '^/Fo:build_win_shaders\\', '/Fo:C:\wsb\' -replace '^/Fe:build_win_shaders\\', '/Fe:C:\wsb\' -replace '^build_win_shaders/obj/', 'C:/wsb/obj/' })
+  }
   if ($env:MEASURE_BUILD -eq '1') {
     # (measuring only: where a build's time goes; the fingerprint is of $t.Args, untouched)
     if ($exe -eq 'clang') {
@@ -536,6 +544,11 @@ if ($env:MEASURE_BUILD -eq '1') {
   $tmpNew = @(Get-ChildItem -File -Path $env:TEMP -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-5) })
   Write-Host ("MEASURE TEMP ({0}): {1} files written in the last 5 min, {2:N1} MB" -f $env:TEMP, $tmpNew.Count, (($tmpNew | Measure-Object Length -Sum).Sum / 1MB))
   $tmpNew | Sort-Object Length -Descending | Select-Object -First 5 | ForEach-Object { Write-Host ("MEASURE TEMP file {0} {1:N1} MB written {2:HH:mm:ss}Z created {3:HH:mm:ss}Z" -f $_.Name, ($_.Length / 1MB), $_.LastWriteTimeUtc, $_.CreationTimeUtc) }
+}
+if ($env:MEASURE_OUT_ON_C -eq '1' -and (Test-Path 'C:\wsb\bin')) {
+  $cp = [System.Diagnostics.Stopwatch]::StartNew()
+  Copy-Item -Path 'C:\wsb\bin\*' -Destination 'build_win_shaders\bin' -Force
+  Write-Host ("MEASURE programs copied from C: to the workspace in {0:N1} s" -f $cp.Elapsed.TotalSeconds)
 }
 "rebuilt=$($completed.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 "split=$(if ($BuildOnly -and $env:SPLIT_HEAVY -eq '1') { 'true' } else { 'false' })" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
