@@ -1214,7 +1214,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   outside_tickets.is_empty() &&
   outside_takers.is_empty() &&
   views_stirred.is_empty() &&
-  open_views.is_empty() &&
+  !fake_views_owe(self.fake) &&
   open_streams.is_empty() &&
   self.fake.notice_opened == "" &&
   fx.v.idle() &&
