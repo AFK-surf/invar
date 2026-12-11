@@ -1,0 +1,34 @@
+// EXPERIMENT timer-catchup-most: a 16 ms self-renewing timer, a frame 400 ms late: how many ticks one frame runs.
+fn tce_ticks(k : Int) -> (Int, Int) {
+  view::set_timer_catchup_most(k)
+  let n = ref_new(0)
+  let root_ref : Array[Option[view::View]] = [None]
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+    root_ref[0] = Some(root)
+  }, w=100.0, h=100.0)
+  t.frame()
+  let root = match root_ref[0] { Some(r) => r; None => panic("no root") }
+  let tick : Array[() -> Unit] = []
+  tick.push(fn() {
+    n.v = n.v + 1
+    let _ = after(root, 16.0, tick[0])
+  })
+  let _ = after(root, 16.0, tick[0])
+  t.frame(ms=400.0)
+  let first = n.v
+  t.frame(ms=16.0)
+  let second = n.v - first
+  t.dispose()
+  view::set_timer_catchup_most(-1)
+  (first, second)
+}
+
+test "EXPERIMENT timer-catchup-most: a 16 ms chain, a frame 400 ms late" {
+  let (a0, b0) = tce_ticks(-1)
+  let (a1, b1) = tce_ticks(1)
+  let (a4, b4) = tce_ticks(4)
+  if !(a0 >= 20 && a1 == 2 && a4 == 5 && b1 == 2 && b4 == 5) {
+    panic("unexpected: off \{a0} then \{b0}, K=1 \{a1} then \{b1}, K=4 \{a4} then \{b4}")
+  }
+}

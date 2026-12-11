@@ -419,6 +419,10 @@ pub struct Tree {
   priv shown_followers : collections::OrderedMap[Int, Array[Int]]
   priv placed_followers : collections::OrderedMap[Int, Array[Int]]
   mut advancing : Bool
+  // (EXPERIMENT timer-catchup-most: the moment advanced to that catchup_runs counts for, and each chain's runs anew
+  // till then: one frame advances to its moment several times, Tree::bring_to, Tree::brought)
+  mut catchup_upto : Double
+  catchup_runs : collections::OrderedMap[Int, Int]
   mut logic : Double
   bindings_due : Array[Bound]
   after_bindings : Array[() -> Unit]
@@ -896,6 +900,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     told: 0,
     clock_came_at: -1.0e9,
     advancing: false,
+    catchup_upto: -1.0,
+    catchup_runs: collections::ordered_map_new(),
     logic: start,
     layout_due: true,
     order_due: true,
@@ -14929,6 +14935,8 @@ struct Once {
   live : signals::Ref[Bool]
   later : Bool
   by : String
+  // (EXPERIMENT timer-catchup-most: the chain it is of, the seq of the first Once that, run, asked it (-1: none))
+  chain : Int
 }
 
 ///|
@@ -15055,6 +15063,11 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
   // the loop ends)
   let mut owed = -1.0
   let loop_start_told = self.told
+  if catchup_most.v >= 0 && upto != self.catchup_upto {
+    self.catchup_upto = upto
+    self.catchup_runs.clear()
+  }
+  let catchup_runs = self.catchup_runs
   let mut last_resched_at = -1.0
   let mut same_resched = 0
   while true {
@@ -15078,6 +15091,21 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
       if d is .Once(_, _) && seq >= loop_start_told && at == last_resched_at && same_resched >= advance_same_moment_most {
         i = i + 1
         continue
+      }
+      // (EXPERIMENT timer-catchup-most: a chain of timers, each asked by the one before as it ran, run at most 1 + K
+      // times in the advances to one moment (a frame's); the rest due at the next moment advanced to)
+      if catchup_most.v >= 0 {
+        match d {
+          .Once(o, _) if o.chain >= 0 =>
+            match catchup_runs.get(o.chain) {
+              Some(n) if n >= catchup_most.v + 1 => {
+                i = i + 1
+                continue
+              }
+              _ => ()
+            }
+          _ => ()
+        }
       }
       if at <= upto && (next < 0 || at < next_at || (at == next_at && seq < next_seq)) {
         next = i
@@ -15137,9 +15165,16 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
           told_going(n)
         }
       }
-      .Once(o, _) => {
+      .Once(o, oseq) => {
         collections::arr_remove(self.timeline, next)
         o.live.v = false
+        // (EXPERIMENT timer-catchup-most)
+        let chain_was = catchup_chain_now.v
+        if catchup_most.v >= 0 {
+          let chain = if o.chain >= 0 { o.chain } else { oseq }
+          catchup_runs.set(chain, catchup_runs.get(chain).unwrap_or(0) + 1)
+          catchup_chain_now.v = chain
+        }
         if o.later {
           self.clock_came_at = next_at
         }
@@ -15149,6 +15184,7 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         signals::start_batch()
         signals::untracked(fn() { (o.f)() })
         signals::end_batch()
+        catchup_chain_now.v = chain_was
         self.events_open -= 1
         self.acted_done()
         // (a change at its moment (View::at_moment's): what the page's lists have in sight owed as of then)
@@ -20559,7 +20595,7 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   // two frames, at its own)
   let at = dmax(when, tree.cause_now())
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at, f: done, live: live, later: later, by: loc.to_string() }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at, f: done, live: live, later: later, by: loc.to_string(), chain: catchup_chain_now.v }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
@@ -20634,7 +20670,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
     }
     let at = dmax(when, tree.cause_now())
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at, f: done, live: live, later: later, by: by }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at, f: done, live: live, later: later, by: by, chain: catchup_chain_now.v }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -21772,6 +21808,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
     live: live,
     later: true,
     by: "",
+    chain: -1,
   }, self.told))
   self.told = self.told + 1
   self.marked()

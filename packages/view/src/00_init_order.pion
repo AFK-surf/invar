@@ -324,6 +324,17 @@ let active_event_tree : signals::Ref[Option[Tree]] = signals::ref_new(Option::No
 
 let advance_same_moment_most : Int = 256
 
+// EXPERIMENT timer-catchup-most: how many times a chain of timers (each asked by the one before it as it ran) runs anew
+// in one advance (-1: no bound, as main); the chain a Once now running is of.
+let catchup_most : signals::Ref[Int] = signals::ref_new(-1)
+let catchup_chain_now : signals::Ref[Int] = signals::ref_new(-1)
+
+///|
+/// EXPERIMENT timer-catchup-most: bound a chain of timers to `k` runs anew in one advance (-1: no bound).
+pub fn set_timer_catchup_most(k : Int) -> Unit {
+  catchup_most.v = k
+}
+
 // wrap in Ref so inner Array stays thread-local and push never freezes closures capturing Tree
 let tree_moment_waits : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
 

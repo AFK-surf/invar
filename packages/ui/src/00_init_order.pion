@@ -3099,3 +3099,6 @@ let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::Browse
 // origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
 let frame_stats_hooks : Array[(Int, (FrameStats) -> Unit)] = []
 let frame_stats_next_id : signals::Ref[Int] = signals::ref_new(1)
+
+// EXPERIMENT timer-catchup-most: whether MBUI_TIMER_CATCHUP_MOST was read (app.pion)
+let timer_catchup_read : signals::Ref[Int] = signals::ref_new(-1)

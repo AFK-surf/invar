@@ -287,6 +287,25 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // frame's, not the last's, h_event_time)
   view_logic_at.v = h_now()
   frame_running.v = true
+  // (EXPERIMENT timer-catchup-most: MBUI_TIMER_CATCHUP_MOST=K bounds a chain of timers to K runs anew in one advance)
+  if timer_catchup_read.v < 0 {
+    timer_catchup_read.v = 1
+    let e = hostapi::env("MBUI_TIMER_CATCHUP_MOST")
+    let mut k = 0
+    let mut ok = e.length() > 0
+    let eb = e.to_bytes()
+    for i = 0; i < eb.length(); i = i + 1 {
+      let d = eb[i].to_int() - 48
+      if d < 0 || d > 9 {
+        ok = false
+      } else {
+        k = k * 10 + d
+      }
+    }
+    if ok {
+      view::set_timer_catchup_most(k)
+    }
+  }
   frame_moment.v = t
   frame_serial.v += 1
   paint_phase.v = 0
