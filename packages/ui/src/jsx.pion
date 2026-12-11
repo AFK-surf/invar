@@ -8,6 +8,10 @@ import "view"
 ///|
 /// Core flex container JSX component. Supports both static props (`bg`, `width`, `alpha`, `blur`, `shown`)
 /// and reactive `*_by` closures (`bg_by`, `width_by`, `alpha_by`, `blur_by`, `shown_by`); `*_by` takes precedence.
+/// Where it stands in what holds it, as View's builders of the same names say: `basis` (View::basis), `fills_across`
+/// (View::fills_across), `lined_up` (View::lined_up), `order` (View::order), `margin_auto` (View::margin_auto), each
+/// with its `*_by`. `fills_across` and `lined_up` both say how it stands across what holds it (one binding, as their
+/// builders share): given both, `lined_up` is set after and says it.
 pub fn Box(
   parent : view::View,
   row~ : Bool = false,
@@ -29,6 +33,16 @@ pub fn Box(
   max_height? : Double,
   grow? : Double,
   shrink? : Double,
+  basis? : Double,
+  basis_by? : () -> Option[Double],
+  into fills_across? : view::Live[Bool],
+  fills_across_by? : () -> Bool,
+  into lined_up? : view::Live[Option[view::Along]],
+  lined_up_by? : () -> Option[view::Along],
+  into order? : view::Live[Int],
+  order_by? : () -> Int,
+  into margin_auto? : view::Live[(Bool, Bool, Bool, Bool)],
+  margin_auto_by? : () -> (Bool, Bool, Bool, Bool),
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
@@ -140,6 +154,46 @@ pub fn Box(
         let _ = v.shrink(view::Live::Is(s), loc=loc)
       }
       None => ()
+    }
+    match basis_by {
+      Some(f) => v.basis(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match basis {
+        Some(b) => v.basis(Some(b), loc=loc) |> ignore
+        None => ()
+      }
+    }
+    match fills_across_by {
+      Some(f) => v.fills_across(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match fills_across {
+        Some(l) => v.fills_across(l, loc=loc) |> ignore
+        None => ()
+      }
+    }
+    match lined_up_by {
+      Some(f) => v.lined_up(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match lined_up {
+        Some(l) => v.lined_up(l, loc=loc) |> ignore
+        None => ()
+      }
+    }
+    match order_by {
+      Some(f) => v.order(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match order {
+        Some(l) => v.order(l, loc=loc) |> ignore
+        None => ()
+      }
+    }
+    match margin_auto_by {
+      Some(f) => v.margin_auto(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match margin_auto {
+        Some(l) => v.margin_auto(l, loc=loc) |> ignore
+        None => ()
+      }
     }
     if pad_x.is_some() || pad_y.is_some() {
       let base = pad.unwrap_or(0.0)
@@ -294,6 +348,16 @@ pub fn Row(
   max_height? : Double,
   grow? : Double,
   shrink? : Double,
+  basis? : Double,
+  basis_by? : () -> Option[Double],
+  into fills_across? : view::Live[Bool],
+  fills_across_by? : () -> Bool,
+  into lined_up? : view::Live[Option[view::Along]],
+  lined_up_by? : () -> Option[view::Along],
+  into order? : view::Live[Int],
+  order_by? : () -> Int,
+  into margin_auto? : view::Live[(Bool, Bool, Bool, Bool)],
+  margin_auto_by? : () -> (Bool, Bool, Bool, Bool),
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
@@ -342,6 +406,16 @@ pub fn Row(
     max_height?=max_height,
     grow?=grow,
     shrink?=shrink,
+    basis?=basis,
+    basis_by?=basis_by,
+    fills_across?=fills_across,
+    fills_across_by?=fills_across_by,
+    lined_up?=lined_up,
+    lined_up_by?=lined_up_by,
+    order?=order,
+    order_by?=order_by,
+    margin_auto?=margin_auto,
+    margin_auto_by?=margin_auto_by,
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
@@ -393,6 +467,16 @@ pub fn Col(
   max_height? : Double,
   grow? : Double,
   shrink? : Double,
+  basis? : Double,
+  basis_by? : () -> Option[Double],
+  into fills_across? : view::Live[Bool],
+  fills_across_by? : () -> Bool,
+  into lined_up? : view::Live[Option[view::Along]],
+  lined_up_by? : () -> Option[view::Along],
+  into order? : view::Live[Int],
+  order_by? : () -> Int,
+  into margin_auto? : view::Live[(Bool, Bool, Bool, Bool)],
+  margin_auto_by? : () -> (Bool, Bool, Bool, Bool),
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
@@ -441,6 +525,16 @@ pub fn Col(
     max_height?=max_height,
     grow?=grow,
     shrink?=shrink,
+    basis?=basis,
+    basis_by?=basis_by,
+    fills_across?=fills_across,
+    fills_across_by?=fills_across_by,
+    lined_up?=lined_up,
+    lined_up_by?=lined_up_by,
+    order?=order,
+    order_by?=order_by,
+    margin_auto?=margin_auto,
+    margin_auto_by?=margin_auto_by,
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,

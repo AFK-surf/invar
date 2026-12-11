@@ -1,0 +1,125 @@
+// A margin of Dim::Auto (CSS's `margin: auto`): along the main axis the room left over shared out among the auto
+// margins of a line before the holder's justify; across, an auto margin taking the room left there, the item no longer
+// stretched; no room left over, every auto margin 0.
+
+fn ma_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("margin_auto_test: " + msg)
+  }
+}
+
+fn ma_box(w : Double, h : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(w))
+  n.style.set_height(Dim::Pt(h))
+  n
+}
+
+test "margin auto: the room left along a row shared out evenly among its auto margins" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = ma_box(50.0, 20.0)
+  let b = ma_box(50.0, 20.0)
+  b.style.set_margin_left(Dim::Auto)
+  let c = ma_box(50.0, 20.0)
+  c.style.set_margin_left(Dim::Auto)
+  c.style.set_margin_right(Dim::Auto)
+  row.add(a)
+  row.add(b)
+  row.add(c)
+  compute(row, width=300.0, height=40.0)
+  // (300 - 150 = 150 left, three auto margins: 50 each)
+  ma_check(a.left == 0.0 && b.left == 100.0 && c.left == 200.0, "a \{a.left}, b \{b.left}, c \{c.left}")
+}
+
+test "margin auto: the auto margins take the room left before the holder's justify does" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.justify = Align::Center
+  let a = ma_box(50.0, 20.0)
+  let b = ma_box(50.0, 20.0)
+  b.style.set_margin_left(Dim::Auto)
+  row.add(a)
+  row.add(b)
+  compute(row, width=300.0, height=40.0)
+  // (centred would put a at 100; the auto margin took all 200 first: a at the start, b at the end)
+  ma_check(a.left == 0.0 && b.left == 250.0, "a \{a.left}, b \{b.left}")
+}
+
+test "margin auto: across, an auto margin takes the room left there and the item is not stretched" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  // (stretched by default: no height of its own, an item takes the row's 100)
+  let plain = Node::new()
+  plain.style.set_width(Dim::Pt(50.0))
+  plain.add(ma_box(50.0, 20.0))
+  let down = Node::new()
+  down.style.set_width(Dim::Pt(50.0))
+  down.style.set_margin_top(Dim::Auto)
+  down.add(ma_box(50.0, 20.0))
+  let mid = Node::new()
+  mid.style.set_width(Dim::Pt(50.0))
+  mid.style.set_margin_top(Dim::Auto)
+  mid.style.set_margin_bottom(Dim::Auto)
+  mid.add(ma_box(50.0, 20.0))
+  row.add(plain)
+  row.add(down)
+  row.add(mid)
+  compute(row, width=300.0, height=100.0)
+  ma_check(plain.top == 0.0 && plain.height == 100.0, "stretched: \{plain.top}, \{plain.height}")
+  ma_check(down.top == 80.0 && down.height == 20.0, "to the foot, its own height: \{down.top}, \{down.height}")
+  ma_check(mid.top == 40.0 && mid.height == 20.0, "in the middle, its own height: \{mid.top}, \{mid.height}")
+}
+
+test "margin auto: no room left over, the auto margins are 0" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = ma_box(80.0, 20.0)
+  a.style.shrink = 0.0
+  let b = ma_box(80.0, 20.0)
+  b.style.shrink = 0.0
+  b.style.set_margin_left(Dim::Auto)
+  b.style.set_margin_right(Dim::Auto)
+  row.add(a)
+  row.add(b)
+  compute(row, width=100.0, height=40.0)
+  ma_check(a.left == 0.0 && b.left == 80.0, "a \{a.left}, b \{b.left}")
+}
+
+test "margin auto: down a column, the same" {
+  let col = Node::new()
+  let a = ma_box(50.0, 20.0)
+  let b = ma_box(50.0, 20.0)
+  b.style.set_margin_top(Dim::Auto)
+  col.add(a)
+  col.add(b)
+  compute(col, width=100.0, height=200.0)
+  ma_check(a.top == 0.0 && b.top == 180.0, "a \{a.top}, b \{b.top}")
+}
+
+test "margin auto: on one laid out over the rest, an auto margin is 0 (no centring between its insets)" {
+  let holder = Node::new()
+  let over = ma_box(50.0, 20.0)
+  over.style.position = PositionType::Absolute
+  over.style.set_inset_left(Dim::Pt(0.0))
+  over.style.set_inset_right(Dim::Pt(0.0))
+  over.style.set_margin_left(Dim::Auto)
+  over.style.set_margin_right(Dim::Auto)
+  holder.add(over)
+  compute(holder, width=300.0, height=100.0)
+  // (CSS would centre it at 125: here its left inset and a margin of 0 put it at 0)
+  ma_check(over.left == 0.0 && over.width == 50.0, "at \{over.left}, \{over.width} wide")
+}
+
+test "margin auto: a side said auto and not again leaves another side's percentage a percentage" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = ma_box(50.0, 20.0)
+  a.style.set_margin_left(Dim::Pct(10.0))
+  row.add(a)
+  a.style.set_margin_auto((false, false, true, false))
+  a.style.set_margin_auto((false, false, false, false))
+  ma_check(a.style.margin_left_kind() == LEN_PCT && a.style.margin_right_kind() == LEN_PT, "left still a percentage, right points again")
+  compute(row, width=300.0, height=40.0)
+  ma_check(a.left == 30.0, "10% of 300: \{a.left}")
+}

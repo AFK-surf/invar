@@ -1,0 +1,217 @@
+// Box / Row / Col's `basis`, `fills_across`, `lined_up`, `order` and `margin_auto` (and each one's `*_by`): a tag
+// laying out as the builder of the same name does, as made and as what it reads changes.
+
+import "signals"
+import "view"
+
+fn jp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("jsx_place_test: " + msg)
+  }
+}
+
+/// Where each of the views `build` hands back stands, as `flip` is false and then true: a tree made with tags against
+/// one made with builders.
+fn jp_rects(build : (view::View, signals::Signal[Bool], Array[view::View]) -> Unit) -> Array[(Double, Double, Double, Double)] {
+  let flip = signals::signal(false)
+  let got : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) { build(root, flip, got) }, w=300.0, h=200.0, scale=1.0)
+  t.frame()
+  let out : Array[(Double, Double, Double, Double)] = []
+  for v in got {
+    out.push(v.rect())
+  }
+  flip.set(true)
+  t.frame()
+  for v in got {
+    out.push(v.rect())
+  }
+  t.dispose()
+  out
+}
+
+fn jp_same(what : String, tags : (view::View, signals::Signal[Bool], Array[view::View]) -> Unit, builders : (view::View, signals::Signal[Bool], Array[view::View]) -> Unit) -> Unit {
+  let a = jp_rects(tags)
+  let b = jp_rects(builders)
+  jp_check(a.length() == b.length() && a.length() > 0, "\{what}: as many")
+  for i in 0..<a.length() {
+    jp_check(a[i] == b[i], "\{what}: \{i} at \{a[i].0}, \{a[i].1}, \{a[i].2} x \{a[i].3}, the builder's \{b[i].0}, \{b[i].1}, \{b[i].2} x \{b[i].3}")
+  }
+  // (and what it reads changed it: the two of each not all as they were)
+  let n = a.length() / 2
+  let mut moved = false
+  for i in 0..<n {
+    if a[i] != a[i + n] {
+      moved = true
+    }
+  }
+  jp_check(moved, "\{what}: what it reads changed where it stands")
+}
+
+test "jsx: Row's basis and basis_by as View::basis" {
+  jp_same(
+    "basis",
+    fn(root, flip, got) {
+      <Row in={root} width={300.0} height={40.0}>
+        <Box basis={50.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box basis_by=>{ if flip.get() { Some(120.0) } else { None } } height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={20.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
+      </Row>
+    },
+    fn(root, flip, got) {
+      root.box(fn(r : view::View) {
+        r.row(true).width(Some(300.0)).height(Some(40.0)) |> ignore
+        got.push(r.box(fn(b : view::View) { b.basis(Some(50.0)).height(Some(10.0)) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.basis(fn() { if flip.get() { Some(120.0) } else { None } }).height(Some(10.0)) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(20.0)).height(Some(10.0)) |> ignore }))
+      })
+      |> ignore
+    },
+  )
+}
+
+test "jsx: Row's fills_across and fills_across_by as View::fills_across" {
+  let on = signals::signal(true)
+  jp_same(
+    "fills_across",
+    fn(root, flip, got) {
+      <Row in={root} width={300.0} height={60.0} align={.Middle}>
+        <Box width={30.0} fills_across={on} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={30.0} fills_across_by=>{ flip.get() } ref_view={fn(v : view::View) { got.push(v) }} />
+      </Row>
+    },
+    fn(root, flip, got) {
+      root.box(fn(r : view::View) {
+        r.row(true).width(Some(300.0)).height(Some(60.0)).lines_up(Some(view::Along::Middle)) |> ignore
+        got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).fills_across(on) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).fills_across(fn() { flip.get() }) |> ignore }))
+      })
+      |> ignore
+    },
+  )
+}
+
+test "jsx: Col's lined_up and lined_up_by as View::lined_up" {
+  jp_same(
+    "lined_up",
+    fn(root, flip, got) {
+      <Col in={root} width={300.0} height={100.0}>
+        <Box width={40.0} height={10.0} lined_up={Some(view::Along::End)} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={40.0} height={10.0} lined_up_by=>{ if flip.get() { Some(view::Along::Middle) } else { None } } ref_view={fn(v : view::View) { got.push(v) }} />
+      </Col>
+    },
+    fn(root, flip, got) {
+      root.box(fn(c : view::View) {
+        c.width(Some(300.0)).height(Some(100.0)) |> ignore
+        got.push(c.box(fn(b : view::View) { b.width(Some(40.0)).height(Some(10.0)).lined_up(Some(view::Along::End)) |> ignore }))
+        got.push(c.box(fn(b : view::View) { b.width(Some(40.0)).height(Some(10.0)).lined_up(fn() { if flip.get() { Some(view::Along::Middle) } else { None } }) |> ignore }))
+      })
+      |> ignore
+    },
+  )
+}
+
+test "jsx: Row's order and order_by as View::order" {
+  jp_same(
+    "order",
+    fn(root, flip, got) {
+      <Row in={root} width={300.0} height={40.0}>
+        <Box width={30.0} height={10.0} order={1} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={40.0} height={10.0} order_by=>{ if flip.get() { 2 } else { 0 } } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={50.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
+      </Row>
+    },
+    fn(root, flip, got) {
+      root.box(fn(r : view::View) {
+        r.row(true).width(Some(300.0)).height(Some(40.0)) |> ignore
+        got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(10.0)).order(1) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(40.0)).height(Some(10.0)).order(fn() { if flip.get() { 2 } else { 0 } }) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(50.0)).height(Some(10.0)) |> ignore }))
+      })
+      |> ignore
+    },
+  )
+}
+
+test "jsx: Row's margin_auto and margin_auto_by as View::margin_auto" {
+  jp_same(
+    "margin_auto",
+    fn(root, flip, got) {
+      <Row in={root} width={300.0} height={40.0}>
+        <Box width={30.0} height={10.0} margin_auto={(false, false, true, false)} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={40.0} height={10.0} margin_auto_by=>{ (false, false, flip.get(), false) } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={50.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
+      </Row>
+    },
+    fn(root, flip, got) {
+      root.box(fn(r : view::View) {
+        r.row(true).width(Some(300.0)).height(Some(40.0)) |> ignore
+        got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(10.0)).margin_auto((false, false, true, false)) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(40.0)).height(Some(10.0)).margin_auto(fn() { (false, false, flip.get(), false) }) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(50.0)).height(Some(10.0)) |> ignore }))
+      })
+      |> ignore
+    },
+  )
+}
+
+test "margin_auto: the numbers View::margin gives a side ignored while it is auto, its own again after" {
+  let auto = signals::signal(true)
+  let got : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).width(Some(300.0)).height(Some(40.0)) |> ignore
+      got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(10.0)).margin((7.0, 0.0, 0.0, 0.0)).margin_auto(fn() { (auto.get(), false, false, false) }) |> ignore }))
+    })
+    |> ignore
+  }, w=300.0, h=200.0, scale=1.0)
+  t.frame()
+  jp_check(got[0].rect().0 == 270.0, "auto: at the end, its 7 ignored: \{got[0].rect().0}")
+  auto.set(false)
+  t.frame()
+  jp_check(got[0].rect().0 == 7.0, "no longer auto: its 7 again: \{got[0].rect().0}")
+  t.dispose()
+}
+
+test "margin_auto: said before View::margin, a side stays auto as the margin is set after it" {
+  let m = signals::signal(3.0)
+  let got : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).width(Some(300.0)).height(Some(40.0)) |> ignore
+      got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(10.0)).margin_auto((true, false, false, false)).margin(fn() { (m.get(), 0.0, m.get(), 0.0) }) |> ignore }))
+    })
+    |> ignore
+  }, w=300.0, h=200.0, scale=1.0)
+  t.frame()
+  // (its left auto, its right 3: at 300 - 30 - 3)
+  jp_check(got[0].rect().0 == 267.0, "auto kept: \{got[0].rect().0}")
+  m.set(10.0)
+  t.frame()
+  jp_check(got[0].rect().0 == 260.0, "the margin changed, the left still auto: \{got[0].rect().0}")
+  t.dispose()
+}
+
+test "jsx: Row and Col pass basis, fills_across, lined_up, order and margin_auto on, each with its *_by" {
+  jp_same(
+    "Row and Col",
+    fn(root, flip, got) {
+      <Row in={root} width={300.0} height={60.0} align={.Start}>
+        <Row basis={40.0} height={10.0} order={1} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Col basis_by=>{ if flip.get() { Some(70.0) } else { None } } width={20.0} fills_across={true} order_by=>{ if flip.get() { 2 } else { 0 } } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Row width={30.0} height={10.0} lined_up={Some(view::Along::End)} margin_auto={(true, false, false, false)} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Col width={30.0} height={10.0} lined_up_by=>{ if flip.get() { Some(view::Along::Middle) } else { None } } fills_across_by=>{ false } margin_auto_by=>{ (false, false, flip.get(), false) } ref_view={fn(v : view::View) { got.push(v) }} />
+      </Row>
+    },
+    fn(root, flip, got) {
+      root.box(fn(r : view::View) {
+        r.row(true).width(Some(300.0)).height(Some(60.0)).lines_up(Some(view::Along::Start)) |> ignore
+        got.push(r.box(fn(b : view::View) { b.row(true).basis(Some(40.0)).height(Some(10.0)).order(1) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.basis(fn() { if flip.get() { Some(70.0) } else { None } }).width(Some(20.0)).fills_across(true).order(fn() { if flip.get() { 2 } else { 0 } }) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.row(true).width(Some(30.0)).height(Some(10.0)).lined_up(Some(view::Along::End)).margin_auto((true, false, false, false)) |> ignore }))
+        got.push(r.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(10.0)).fills_across(fn() { false }).lined_up(fn() { if flip.get() { Some(view::Along::Middle) } else { None } }).margin_auto(fn() { (false, false, flip.get(), false) }) |> ignore }))
+      })
+      |> ignore
+    },
+  )
+}

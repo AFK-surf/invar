@@ -1,6 +1,5 @@
 import "collections"
 
-
 // Style of a flex node, with Yoga's defaults (column, stretch, no shrink),
 // which is also what React Native and the UI framework use.
 
@@ -1336,6 +1335,38 @@ pub fn Style::set_margin(self : Style, d : Dim) -> Unit {
   self.set_margin_bottom(d)
 }
 
+///|
+/// Which sides of its margin are Dim::Auto (left, top, right, bottom): each taking its share of the room left over
+/// (CSS's `margin: auto`).
+pub fn Style::margin_auto(self : Style) -> (Bool, Bool, Bool, Bool) {
+  (
+    self.margin_left_kind() == LEN_AUTO,
+    self.margin_top_kind() == LEN_AUTO,
+    self.margin_right_kind() == LEN_AUTO,
+    self.margin_bottom_kind() == LEN_AUTO,
+  )
+}
+
+///|
+/// Each side of its margin Dim::Auto where `auto` says (left, top, right, bottom). A side not said auto that is auto now
+/// is a length in points again, the number last set for it (kept while it was auto); one not said auto that is not auto
+/// is left as it is (a length in points or a percentage alike).
+pub fn Style::set_margin_auto(self : Style, auto : (Bool, Bool, Bool, Bool)) -> Unit {
+  let k = fn(kinds : Int64, slot : Int, a : Bool) -> Int64 {
+    if a {
+      kinds_with(kinds, slot, LEN_AUTO)
+    } else if kind_at(kinds, slot) == LEN_AUTO {
+      kinds_with(kinds, slot, LEN_PT)
+    } else {
+      kinds
+    }
+  }
+  let k0 = k(self.dim_kinds, DIM_MARGIN_LEFT, auto.0)
+  let k1 = k(k0, DIM_MARGIN_TOP, auto.1)
+  let k2 = k(k1, DIM_MARGIN_RIGHT, auto.2)
+  self.dim_kinds = k(k2, DIM_MARGIN_BOTTOM, auto.3)
+}
+
 pub fn Style::set_padding_pt(self : Style, l : Double, t : Double, r : Double, b : Double) -> Unit {
   let k0 = kinds_with(self.dim_kinds, DIM_PADDING_LEFT, LEN_PT)
   let k1 = kinds_with(k0, DIM_PADDING_TOP, LEN_PT)
@@ -1471,10 +1502,10 @@ pub fn Node::call_measure(self : Node, w : Double, wm : MeasureMode, h : Double,
   match self.measure {
     Some(m) => m(w, wm, h, hm)
     Option::None =>
-      match self.measure_ctx {
-        Some(m) => m(self.measure_tag, w, wm, h, hm)
-        Option::None => (0.0, 0.0)
-      }
+    match self.measure_ctx {
+      Some(m) => m(self.measure_tag, w, wm, h, hm)
+      Option::None => (0.0, 0.0)
+    }
   }
 }
 
