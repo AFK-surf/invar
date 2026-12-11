@@ -12255,8 +12255,26 @@ void main() {
   // the app's end: no frame after it (a page cannot close itself; whoever drives it reads __done)
   H.exit = (code) => { window.__done = code; document.title = 'DONE ' + code; };
   H.eventTime = () => evT;
-  H.reduceTransparency = () => !!(window.matchMedia && matchMedia('(prefers-reduced-transparency: reduce)').matches);
-  H.increaseContrast = () => !!(window.matchMedia && matchMedia('(prefers-contrast: more)').matches);
+  // The page's media queries the host reads as each frame begins (the system's dark, reduced motion and transparency,
+  // contrast; what pointing devices the machine has): each one's MediaQueryList made once, as its change is listened
+  // to, and kept; a read takes only its `matches` (live), never a new list. A query not listened to is made as first
+  // asked and kept too.
+  const mediaLists = new Map();
+  const mediaList = (q) => {
+    if (typeof window === 'undefined' || !window.matchMedia) return null;
+    let mq = mediaLists.get(q);
+    if (!mq) {
+      mq = matchMedia(q);
+      mediaLists.set(q, mq);
+    }
+    return mq;
+  };
+  H.mediaMatches = (q) => {
+    const mq = mediaList(q);
+    return !!(mq && mq.matches);
+  };
+  H.reduceTransparency = () => H.mediaMatches('(prefers-reduced-transparency: reduce)');
+  H.increaseContrast = () => H.mediaMatches('(prefers-contrast: more)');
   if (typeof window !== 'undefined' && window.matchMedia) {
     const onPrefChange = () => H.requestFrame();
     for (const q of [
@@ -12268,11 +12286,12 @@ void main() {
       '(any-pointer: coarse)',
       '(any-pointer: fine)',
       '(any-hover: hover)',
+      '(any-hover: none)',
       '(pointer: fine)',
       '(pointer: coarse)',
       '(hover: hover)',
     ]) {
-      const mq = matchMedia(q);
+      const mq = mediaList(q);
       if (mq && mq.addEventListener) mq.addEventListener('change', onPrefChange);
       else if (mq && mq.addListener) mq.addListener(onPrefChange);
     }
