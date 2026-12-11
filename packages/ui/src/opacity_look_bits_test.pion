@@ -1,0 +1,171 @@
+import "collections"
+import "view"
+
+// A cycle look that changes opacity alone against the drawing it stands for, an opacity bound to View::cycle: the
+// same tree at the same moments, every instance the host is given the same to the bit, all 60 of its numbers. A mark
+// outside a list, one in a list's row, and both again in frames of looks alone once the list has been put a part of a
+// point down; with a host that keeps groups (each header drawn out) and one that keeps none. The marks are of opaque
+// colours under nothing faded: a look multiplies the opacity an instance was drawn with, already rounded to a float,
+// and a bound opacity is multiplied in before that rounding, so where that opacity is not 1 the two may differ in the
+// last bit.
+
+fn olb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+/// What a mark breathes by where its cycle is (0 to 1): no round number at any moment the frames are drawn at.
+fn olb_alpha(p : Double) -> Double {
+  let half = if p < 0.5 { p * 2.0 } else { (1.0 - p) * 2.0 }
+  1.0 - 0.63 * InOut.at(half)
+}
+
+/// The mark `what` draws: 0 a ground, 1 a ground with an edge and round corners, 2 words, 3 a ground with a shadow.
+fn olb_mark(mark : view::View, what : Int) -> Unit {
+  if what == 0 {
+    mark.size(12.0, 12.0).ground(0xff8800ffL)
+  } else if what == 1 {
+    mark.size(14.0, 14.0).radius(7.0).ground(0x2266ccffL).edge((1.5, 0x112233ffL))
+  } else if what == 2 {
+    mark.words("wait", look=view::WordsLook::of(13.0)).ink(0x223344ffL)
+  } else {
+    mark.size(12.0, 12.0).radius(3.0).ground(0xffffffffL).shadow((4.0, 2.0, 0x000000ffL))
+  }
+}
+
+/// The frames a mark of `what` outside a list and one in the list's third row are drawn in, each as the host is given
+/// it (every header drawn out): 8 with the list at rest, then 8 with it put 37.3 points down. `by_look`: each
+/// mark's opacity a cycle look's (`same_box`); else bound to View::cycle. `nudge`: the look moves its mark too, by a
+/// thousandth of a point (never the same drawing: what shows that the frames are compared at all).
+fn olb_frames(by_look : Bool, what : Int, groups : Bool, nudge~ : Bool = false) -> Array[FixedArray[Float]] {
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=600.0, scale=3.0, time=0.0)
+  t.check_looks(false)
+  t.set_groups(groups)
+  let breathe = fn(mark : view::View, period : Double) -> Unit {
+    olb_mark(mark, what)
+    if by_look {
+      cycle_look(mark, period, fn(p) { look(alpha=olb_alpha(p), dx=if nudge { 0.001 } else { 0.0 }) }, same_box=true)
+    } else {
+      mark.alpha(fn() { olb_alpha(mark.cycle(period)) })
+    }
+  }
+  set_view_app(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(400.0).height(600.0)
+      col.box(fn(top : view::View) {
+        top.height(40.0).pad(9.0)
+        top.box(fn(mark : view::View) { breathe(mark, 1400.0) })
+      })
+      col.box(fn(list : view::View) {
+        list.width(400.0).height(560.0)
+        list.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+          row.height(48.0).ground(0x888888ffL)
+          if i == 2 {
+            row.box(fn(mark : view::View) { breathe(mark, 900.0) })
+          }
+        })
+      })
+    })
+  })
+  t.draw()
+  let capture = fn() -> FixedArray[Float] {
+    let c = g()
+    let frame = inst_copy(c.inst, 0, c.ninst * inst_size)
+    for at in ride_spans {
+      ride_draw_out(frame, at)
+    }
+    frame
+  }
+  let frames = []
+  let mut now = 0.0
+  for part in 0..<2 {
+    if part == 1 {
+      s.put(37.3)
+      now += 16.7
+      t.frame_at(now)
+    }
+    // (the first frame after the list is put may build; those after it are of the looks alone)
+    now += 16.7
+    t.frame_at(now)
+    let before = t.looks_alone()
+    for _ in 0..<8 {
+      now += 16.7
+      t.frame_at(now)
+      frames.push(capture())
+      if by_look {
+        olb_check(t.painted_why() == "", "a frame of looks alone was painted: \{t.painted_why()}")
+      }
+    }
+    if by_look {
+      olb_check(t.looks_alone() == before + 8, "8 frames of looks alone, got \{t.looks_alone() - before}")
+    }
+  }
+  t.dispose()
+  frames
+}
+
+/// The first number of `a` that is not `b`'s to the bit, as (frame, instance, slot, a's, b's); None where all are.
+fn olb_differs(a : Array[FixedArray[Float]], b : Array[FixedArray[Float]]) -> Option[(Int, Int, Int, Float, Float)] {
+  olb_check(a.length() == b.length(), "as many frames")
+  for i in 0..<a.length() {
+    olb_check(a[i].length() == b[i].length(), "as many instances in frame \{i}: \{a[i].length() / inst_size} and \{b[i].length() / inst_size}")
+    for j in 0..<a[i].length() {
+      if a[i][j].reinterpret_as_int() != b[i][j].reinterpret_as_int() {
+        return Some((i, j / inst_size, j % inst_size, a[i][j], b[i][j]))
+      }
+    }
+  }
+  None
+}
+
+/// Where the list's first row drawn is, down the window.
+fn olb_row_y(frame : FixedArray[Float]) -> Double {
+  for k in 0..<(frame.length() / inst_size) {
+    if frame[k * inst_size + 2] == 400.0f && frame[k * inst_size + 3] == 48.0f {
+      return frame[k * inst_size + 1].to_double()
+    }
+  }
+  -1.0
+}
+
+/// How many instances of `frames` differ in number `slot` from the frame before theirs.
+fn olb_moving(frames : Array[FixedArray[Float]], slot : Int) -> Int {
+  let mut n = 0
+  for i in 1..<frames.length() {
+    if frames[i].length() != frames[i - 1].length() {
+      continue
+    }
+    for k in 0..<(frames[i].length() / inst_size) {
+      if frames[i][k * inst_size + slot] != frames[i - 1][k * inst_size + slot] {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
+test "opacity look: a cycle look of opacity alone draws what an opacity bound to View::cycle draws, to the bit" {
+  for groups in [true, false] {
+    for what in 0..<4 {
+      let bound = olb_frames(false, what, groups)
+      let by_look = olb_frames(true, what, groups)
+      match olb_differs(bound, by_look) {
+        Some((frame, inst, slot, bound_v, look_v)) =>
+        panic("mark \{what}, groups \{groups}: frame \{frame} instance \{inst} slot \{slot}: \{bound_v.to_double()} bound, \{look_v.to_double()} by its look")
+        None => ()
+      }
+      // (the marks breathe in every frame, and the list is elsewhere in the last 8)
+      olb_check(olb_moving(bound, 11) >= 2 * 14, "mark \{what}: both marks breathe: \{olb_moving(bound, 11)}")
+      let (rest, put) = (olb_row_y(bound[7]), olb_row_y(bound[8]))
+      olb_check(rest == 40.0 && put < rest && put != put.floor() && olb_row_y(bound[15]) == put, "the list put by a part of a point: \{put}")
+    }
+  }
+}
+
+test "opacity look: a look that moves its mark by a thousandth of a point is told apart" {
+  let bound = olb_frames(false, 0, true)
+  let nudged = olb_frames(true, 0, true, nudge=true)
+  olb_check(olb_differs(bound, nudged) is Some((_, _, 0, _, _)), "the mark's x differs")
+}
