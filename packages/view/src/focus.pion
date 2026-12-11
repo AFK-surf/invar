@@ -441,7 +441,7 @@ pub fn Tree::press_focused_at(self : Tree, id : NodeId, at : Double) -> Bool {
       Some(f) => {
         pressed.v = true
         self.acted(id) |> ignore
-        f()
+        self.pressed_by(MenuBy::Keys, f)
       }
       Option::None => ()
     }

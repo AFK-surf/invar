@@ -223,8 +223,9 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
     Option::None => if rtl.unwrap_or(sub.rtl) { group_key_left } else { group_key_right }
   }
   let off = fn() { (self.off)() || disabled() }
-  // (pressed: by Enter or Space the keys go into it, as they came; by the pointer they stay where they are)
-  let node = self.part(parent, .MenuItem, label, Option::None, Some(sub.now), fn(v) { sub.open_now(v.focus_shown()) }, look, disabled, in_node, made_for, loc)
+  // (pressed: by Enter or Space the keys go into it, as they came; by the pointer, or asked, they stay where they are:
+  // as the press came, Tree::press_by_now)
+  let node = self.part(parent, .MenuItem, label, Option::None, Some(sub.now), fn(v) { sub.open_now(v.tree.press_by_now() == Some(view::MenuBy::Keys)) }, look, disabled, in_node, made_for, loc)
   sub.opener.set(Some(node))
   node.on_key(fn(k) {
     if k.mods == 0 && k.code == key_open && !off() && node.focused() {

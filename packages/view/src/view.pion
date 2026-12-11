@@ -536,6 +536,8 @@ pub struct Tree {
   // (the node the activation being handled was dispatched to: Tree::acted_on_now; and, for each layer that gives the
   // focus, the one it was as the layer opened: Tree::acted_opener_of)
   mut acted_on : Option[NodeId]
+  // (how the press whose callback runs now came: Tree::press_by_now)
+  mut press_by : Option[MenuBy]
   mut person_inputs : Int
   // (the layers given what is acted on now as they opened: let go of with it where it is let go of, Tree::acted_not)
   acted_layers : Array[NodeId]
@@ -974,6 +976,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     focus_first_takes: collections::ordered_map_new(),
     layer_openers: collections::ordered_map_new(),
     acted_on: Option::None,
+    press_by: Option::None,
     person_inputs: 0,
     acted_layers: [],
     events_open: 0,
@@ -20311,6 +20314,24 @@ pub fn Tree::reduces_motion(self : Tree, f : () -> Bool) -> Unit {
 
 ///|
 /// Node `id` pressed (Tree::target_at's): its callback run outside any tracking, as one change, if it lives.
+///|
+/// `f`, a press's callback, run as one that came `by` (Tree::press_by_now).
+fn Tree::pressed_by(self : Tree, by : MenuBy, f : () -> Unit) -> Unit {
+  let was = self.press_by
+  self.press_by = Some(by)
+  f()
+  self.press_by = was
+}
+
+///|
+/// How the press whose callback runs now came (View::on_press's): by the pointer or a finger let go on it (`Pointer`),
+/// by the keys that press what has the focus, Enter or Space (`Keys`), or asked, by a screen reader's Activate or by
+/// code (View::press: `Asked`). None outside a press's callback. What a press does that differs by how it came reads
+/// it (a submenu's trigger: the keys into its menu by the keys alone), never the focus's being shown.
+pub fn Tree::press_by_now(self : Tree) -> Option[MenuBy] {
+  self.press_by
+}
+
 pub fn Tree::run_press(self : Tree, id : NodeId) -> Bool {
   self.run_press_at(id, self.time_now())
 }
@@ -20343,7 +20364,7 @@ pub fn Tree::activate_at(self : Tree, id : NodeId, at : Double) -> Bool {
         pressed.v = true
         let held = self.press_stays(id)
         self.acted(id) |> ignore
-        f()
+        self.pressed_by(MenuBy::Asked, f)
         held()
       }
       Option::None => ()
@@ -20495,7 +20516,8 @@ pub fn Tree::run_press_at(self : Tree, id : NodeId, at : Double, place? : (Doubl
         pressed.v = true
         let held = self.press_stays(id)
         self.acted(id) |> ignore
-        f()
+        // (let go somewhere, the pointer's or a finger's; else asked, by code or a screen reader)
+        self.pressed_by(if place is Some(_) { MenuBy::Pointer } else { MenuBy::Asked }, f)
         held()
       }
       _ => ()
