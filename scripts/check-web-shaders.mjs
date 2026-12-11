@@ -20,7 +20,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
-const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13];
+const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13, 18];
 const JSON_MODE = process.argv.includes('--json');
 
 function isExecutable(p) {
@@ -135,7 +135,7 @@ function buildTestPrograms(shaders) {
     throw new Error('FS does not start with #version 300 es');
   }
   const fsTail = shaders.FS.slice(fsHeader.length);
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
@@ -1806,7 +1806,6 @@ function buildHtmlPage(programs) {
           gl.uniform1i(um('u_ad_n'), 0);
           if (um('u_img')) gl.uniform1i(um('u_img'), 1);
           if (um('u_bd')) gl.uniform1i(um('u_bd'), 2);
-          if (um('u_segs')) gl.uniform1i(um('u_segs'), 3);
           if (um('u_ad')) gl.uniform1i(um('u_ad'), 4);
           if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
           if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
@@ -1904,7 +1903,6 @@ function buildHtmlPage(programs) {
           gl.uniform1f(uk2('u_top'), Hs);
           if (uk2('u_img')) gl.uniform1i(uk2('u_img'), 1);
           if (uk2('u_bd')) gl.uniform1i(uk2('u_bd'), 2);
-          if (uk2('u_segs')) gl.uniform1i(uk2('u_segs'), 3);
           if (uk2('u_ad')) gl.uniform1i(uk2('u_ad'), 4);
           if (uk2('u_veil')) gl.uniform1i(uk2('u_veil'), 5);
           if (uk2('u_atlas')) gl.uniform1i(uk2('u_atlas'), 6);

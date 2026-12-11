@@ -1361,20 +1361,29 @@ int main(void) {
       rect_at(scene + n * MB_INST, 4, i * 48.0, 142, 40, 0, 0.2 + 0.1 * i, 0.5, 0.8 - 0.1 * i, 0, 150.0, 300.0);
       n++;
     }
-    // Shape A (under top bar glass, uses segments 0..5 -> kind-12 index 0)
+    // Shape A (under top bar glass, atlas tile at (0, 0, 16, 16))
+    int idx_a = n;
     rect_at(scene + n * MB_INST, 20, 14, 16, 16, 11, 0.9, 0.2, 0.2, 0, 150.0, 300.0);
     scene[n * MB_INST + 12] = 0.0;
-    scene[n * MB_INST + 13] = 6.0;
+    scene[n * MB_INST + 13] = 0.0;
+    scene[n * MB_INST + 14] = 16.0;
+    scene[n * MB_INST + 15] = 16.0;
     n++;
-    // Shape B (mid-screen outside all glass, uses segments 6..11 -> kind-12 index 1)
+    // Shape B (mid-screen outside all glass, atlas tile at (16, 0, 16, 16))
+    int idx_b = n;
     rect_at(scene + n * MB_INST, 20, 140, 16, 16, 11, 0.2, 0.9, 0.2, 0, 150.0, 300.0);
-    scene[n * MB_INST + 12] = 6.0;
-    scene[n * MB_INST + 13] = 6.0;
+    scene[n * MB_INST + 12] = 16.0;
+    scene[n * MB_INST + 13] = 0.0;
+    scene[n * MB_INST + 14] = 16.0;
+    scene[n * MB_INST + 15] = 16.0;
     n++;
-    // Shape C (under top bar glass, uses segments 18..23 -> kind-12 index 3; leaves index 2 unreferenced in between!)
+    // Shape C (under top bar glass, atlas tile at (32, 0, 16, 16))
+    int idx_c = n;
     rect_at(scene + n * MB_INST, 50, 14, 16, 16, 11, 0.2, 0.2, 0.9, 0, 150.0, 300.0);
-    scene[n * MB_INST + 12] = 18.0;
-    scene[n * MB_INST + 13] = 6.0;
+    scene[n * MB_INST + 12] = 32.0;
+    scene[n * MB_INST + 13] = 0.0;
+    scene[n * MB_INST + 14] = 16.0;
+    scene[n * MB_INST + 15] = 16.0;
     n++;
     // Glass 1: float pill (tid=-1, y=180..210)
     rect_at(scene + n * MB_INST, 110, 180, 32, 30, 6, 1.0, 1.0, 1.0, -1, 150.0, 300.0);
@@ -1433,15 +1442,6 @@ int main(void) {
     scene[n * MB_INST + 22] = 0.06;
     n++;
     int drawn_pieces = n;
-    for (int s = 0; s < 10; s++) {
-      memset(scene + n * MB_INST, 0, MB_INST * sizeof(float));
-      scene[n * MB_INST + 5] = 12.0;
-      scene[n * MB_INST + 0] = 2.0;
-      scene[n * MB_INST + 1] = 2.0;
-      scene[n * MB_INST + 2] = 14.0;
-      scene[n * MB_INST + 3] = 14.0;
-      n++;
-    }
 
     // Reference render with lookahead forced off
     glass_forget();
@@ -1497,20 +1497,19 @@ int main(void) {
     free(px_ref);
     free(px_opt);
 
-    // 2) Exact kind-12 segment slicing (including disjoint gap between index 0 and index 3):
-    //    mutating Shape B (index 1) or unreferenced gap (index 2) must NOT invalidate any blur;
-    //    mutating Shape A (index 0) or Shape C (index 3) MUST invalidate and match fresh render.
+    // 2) Exact kind-11 atlas-tile invalidation under glass:
+    //    mutating Shape B (outside all glass) must NOT invalidate any blur;
+    //    mutating Shape A or Shape C (under top bar glass) MUST invalidate and match fresh render.
     int b0 = blurs_made;
-    scene[(drawn_pieces + 1) * MB_INST + 2] = 10.0;
-    scene[(drawn_pieces + 2) * MB_INST + 2] = 11.0;
+    scene[idx_b * MB_INST + 12] = 48.0;
     gl_present(scene, n, 0.95, 0.95, 0.96);
     CHECK(blurs_made == b0);
-    scene[(drawn_pieces + 0) * MB_INST + 2] = 6.0;
+    scene[idx_a * MB_INST + 12] = 64.0;
     gl_present(scene, n, 0.95, 0.95, 0.96);
     CHECK(blurs_made > b0);
     CHECK(surface_as_fresh(test_fb));
     int b1 = blurs_made;
-    scene[(drawn_pieces + 3) * MB_INST + 2] = 8.0;
+    scene[idx_c * MB_INST + 12] = 80.0;
     gl_present(scene, n, 0.95, 0.95, 0.96);
     CHECK(blurs_made > b1);
     CHECK(surface_as_fresh(test_fb));
@@ -2809,8 +2808,8 @@ int main(void) {
     CHECK(progs[MB_PROG_FROSTED].p == 0 && progs[MB_PROG_LIQUID_MERGED].p == 0 && progs[MB_PROG_LIQUID_SINGLE].p == 0 &&
           progs[MB_PROG_LIQUID_PLAIN].p == 0 &&
           progs[MB_PROG_LENS].p == 0 && post == 0 && ad_prog == 0);
-    // (nor the adaptive ink's nor the shapes' bands': a frame that draws none of them never needs them)
-    CHECK(progs[MB_PROG_UI_AD].p == 0 && progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
+    // (nor the adaptive ink's: a frame that draws none of them never needs them)
+    CHECK(progs[MB_PROG_UI_AD].p == 0);
     unsigned char *with_off = pixels_of_fb(test_fb);
     epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
     glass_forget();
@@ -3086,7 +3085,7 @@ int main(void) {
   //     atlas's second page.
   {
     // (a) the groups
-    CHECK(MB_PROGS == 9 && MB_SLOTS == 15 && slots_all() == 0x7fffu);
+    CHECK(MB_PROGS == 7 && MB_SLOTS == 13 && slots_all() == 0x1fffu);
     for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f, 1.0f) == MB_PROG_UI);
     CHECK(prog_group_of(9, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(10, 0.0f, 1.0f) == MB_PROG_UI);
     CHECK(prog_group_of(12, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(14, 3.0f, 1.0f) == MB_PROG_UI &&
@@ -3097,8 +3096,10 @@ int main(void) {
           prog_group_of(7, 40.0f, 1.0f) == MB_PROG_UI_AD);
     CHECK(prog_group_of(10, 40.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(10, -12.0f, 1.0f) == MB_PROG_UI_AD);
     CHECK(prog_group_of(0, -1.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(2, -2.0f, 1.0f) == MB_PROG_UI_AD);
-    CHECK(prog_group_of(11, 0.0f, 1.0f) == MB_PROG_PATH && prog_group_of(11, 30.0f, 1.0f) == MB_PROG_PATH_AD &&
-          prog_group_of(11, -30.0f, 1.0f) == MB_PROG_PATH_AD);
+    CHECK(prog_group_of(11, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(11, 30.0f, 1.0f) == MB_PROG_UI_AD &&
+          prog_group_of(11, -30.0f, 1.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(18, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(18, 30.0f, 1.0f) == MB_PROG_UI_AD &&
+          prog_group_of(18, -30.0f, 1.0f) == MB_PROG_UI_AD);
     CHECK(prog_group_of(5, 0.0f, 1.0f) == MB_PROG_FROSTED && prog_group_of(5, -1.0f, 1.0f) == MB_PROG_FROSTED);
     CHECK(prog_group_of(6, 12.0f, 1.0f) == MB_PROG_LIQUID_MERGED && prog_group_of(6, 0.0f, 1.0f) == MB_PROG_LIQUID_PLAIN &&
           prog_group_of(6, -1.0f, 1.0f) == MB_PROG_LIQUID_PLAIN && prog_group_of(13, 0.0f, 1.0f) == MB_PROG_LIQUID_SINGLE);
@@ -3115,7 +3116,7 @@ int main(void) {
     for (int g = 0; g < MB_PROGS; g++) {
       char head[MB_FS_HEAD];
       prog_src ps = prog_src_of(g, head, sizeof head);
-      int ad = g == MB_PROG_UI_AD || g == MB_PROG_PATH_AD;
+      int ad = g == MB_PROG_UI_AD;
       int gls = g == MB_PROG_LIQUID_SINGLE || g == MB_PROG_LIQUID_PLAIN || g == MB_PROG_LIQUID_MERGED;
       int want_vs = gls ? 3 : (ad ? 1 : 0);
       const char *want_def = gls ? "MB_VS_ADAPTIVE 2" : (ad ? "MB_VS_ADAPTIVE 1" : "MB_VS_ADAPTIVE 0");
@@ -3475,7 +3476,6 @@ int main(void) {
       // (the programs made in the new context: the plain UI's and the adaptive ink's, glass's plain single liquid's (its
       // tint 0x67: never a droplet), not the droplet's; no shapes' bands)
       CHECK(progs[MB_PROG_UI].p && progs[MB_PROG_UI_AD].p && progs[MB_PROG_LIQUID_PLAIN].p && progs[MB_PROG_LIQUID_SINGLE].p == 0);
-      CHECK(progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
       // (what it draws: the glyph of page 1 at its own cover, the dark band's words and tint turned light, the blur
       // layer's edge soft)
       size_t row = (size_t)(fb_h - 1 - 2 * 138) * (size_t)fb_w * 4;
@@ -5251,7 +5251,7 @@ int main(void) {
     CHECK(canvas_fb != 0 && canvas_tex != 0);
     mb_render_trim();
     CHECK(canvas_fb == 0 && canvas_tex == 0 && canvas_ok == 0);
-    CHECK(lv[0].t == 0 && read_fb == 0 && segs_tex == 0);
+    CHECK(lv[0].t == 0 && read_fb == 0);
     GLint vbo_sz = -1;
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &vbo_sz);
@@ -6733,6 +6733,64 @@ int main(void) {
     offscreen = save_off;
     glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
     if (failed == f0) printf("gles_render: nav_exit_slide_profile ok (%.0f ms)\n", now_ms() - profile_t0);
+  }
+
+  // shape_atlas_and_quad: verify kind 11 monochrome A8 atlas tile sampling and kind 18 convex quad
+  // with zero-seam interior diagonal (aa_mask exterior bits=1, shared diagonal bit=0).
+  {
+    int f0 = failed;
+    unsigned char a8[16 * 16];
+    for (int py = 0; py < 16; py++)
+      for (int px = 0; px < 16; px++)
+        a8[py * 16 + px] = (px >= 2 && px < 14 && py >= 2 && py < 14) ? 255 : 0;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+    gl_atlas_sub(0, 64, 64, 16, 16, a8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    float sc[4 * MB_INST];
+    int sn = 0;
+    // kind 11 atlas shape tile at (10, 10) size (8, 8) at 2x (= 16x16 px) in pure red
+    rect_at(sc + sn * MB_INST, 10, 10, 8, 8, 11, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
+    sc[sn * MB_INST + 12] = 64.0f;
+    sc[sn * MB_INST + 13] = 64.0f;
+    sc[sn * MB_INST + 14] = 16.0f;
+    sc[sn * MB_INST + 15] = 16.0f;
+    sn++;
+    // kind 18: square (40, 10)-(80, 50) split into two triangles along diagonal (40,10)-(80,50)
+    // Tri 1 (CW in Y-down): (0,0) -> (1,0) -> (1,1), exterior edges 0,1 (mask = 3), interior edge 2..3 (bit 2,3 = 0)
+    rect_at(sc + sn * MB_INST, 40, 10, 40, 40, 18, 0.0, 0.0, 1.0, 0, 150.0, 300.0);
+    sc[sn * MB_INST + 4] = 3.0f;
+    sc[sn * MB_INST + 12] = 0.0f; sc[sn * MB_INST + 13] = 0.0f;
+    sc[sn * MB_INST + 14] = 1.0f; sc[sn * MB_INST + 15] = 0.0f;
+    sc[sn * MB_INST + 36] = 1.0f; sc[sn * MB_INST + 37] = 1.0f;
+    sc[sn * MB_INST + 38] = 1.0f; sc[sn * MB_INST + 39] = 1.0f;
+    sn++;
+    // Tri 2 (CW in Y-down): (0,0) -> (1,1) -> (0,1), exterior edges 1,2 (mask = 6), interior edge 0 (bit 0 = 0)
+    rect_at(sc + sn * MB_INST, 40, 10, 40, 40, 18, 0.0, 0.0, 1.0, 0, 150.0, 300.0);
+    sc[sn * MB_INST + 4] = 6.0f;
+    sc[sn * MB_INST + 12] = 0.0f; sc[sn * MB_INST + 13] = 0.0f;
+    sc[sn * MB_INST + 14] = 1.0f; sc[sn * MB_INST + 15] = 1.0f;
+    sc[sn * MB_INST + 36] = 0.0f; sc[sn * MB_INST + 37] = 1.0f;
+    sc[sn * MB_INST + 38] = 0.0f; sc[sn * MB_INST + 39] = 1.0f;
+    sn++;
+    gl_present(sc, sn, 1.0, 1.0, 1.0);
+    unsigned char *px = pixels_of_fb(test_fb);
+    // Check kind 11 center at (14, 14) pt = (28, 28) px (remember GL y is flipped in pixels_of_fb)
+    int k11_y = fb_h - 1 - 28;
+    int k11_off = (k11_y * fb_w + 28) * 4;
+    CHECK(px[k11_off + 0] > 245 && px[k11_off + 1] < 10 && px[k11_off + 2] < 10);
+    // Check kind 18 interior diagonal from (45,15) to (75,45) pt = (90,30) to (150,90) px: zero seam (solid blue)
+    int seam_drop = 0;
+    for (int d = 4; d <= 36; d++) {
+      int dx = (40 + d) * 2;
+      int dy = fb_h - 1 - (10 + d) * 2;
+      int off = (dy * fb_w + dx) * 4;
+      if (px[off + 0] > 5 || px[off + 2] < 250) seam_drop++;
+    }
+    CHECK(seam_drop == 0);
+    free(px);
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: shape_atlas_and_quad ok\n");
   }
 
   glass_free();

@@ -757,8 +757,6 @@ static NSString *shader_src = @
 "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pad.w <= 0.0) ? ((I.pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
 "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
 "  if (merged_liquid) pos = mix(g.gb.xy, g.gb.zw, corner);\n"
-"  // the pieces of shapes (kind 12): nothing drawn\n"
-"  if (kind == 12) pos = float2(0.0, 0.0);\n"
 "  // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from in.pos.xy\n"
 "  float2 at = pos;\n"
 "  float2 rot_cs = float2(1.0, 0.0);\n"
@@ -777,16 +775,16 @@ static NSString *shader_src = @
 "  }\n"
 "  float4 col = I.color;\n"
 "  float2 ad_out = float2(0.0, 0.0);\n"
-"  if ((one_kind < 0 || one_kind == 0 || one_kind == 6 || one_kind == 7 || one_kind == 10 || one_kind == 11 || one_kind == 13) && (vid == 0u || vid == 3u)) {\n"
+"  if ((one_kind < 0 || one_kind == 0 || one_kind == 6 || one_kind == 7 || one_kind == 10 || one_kind == 11 || one_kind == 13 || one_kind == 18) && (vid == 0u || vid == 3u)) {\n"
 "    if ((one_kind < 0 || one_kind == 7) && kind == 7) {\n"
 "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
 "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
 "      col.rgb = I.pad.w < 0.0 ? mb_bare_ink_held(bd, g, col.rgb, I.pad.yz, mb_bare_half(-I.pad.w), mb_bare_state(veil_tex, I.p.z))\n"
 "                              : mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
-"    } else if ((one_kind < 0 || one_kind == 10 || one_kind == 11) && (kind == 10 || kind == 11)) {\n"
+"    } else if ((one_kind < 0 || one_kind == 10 || one_kind == 11 || one_kind == 18) && (kind == 10 || kind == 11 || kind == 18)) {\n"
 "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
 "      if (I.pad.w > 0.0) col.rgb = mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
-"      else if (I.pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(bd, g, col.rgb, I.rect.xy + I.rect.zw * 0.5 + (kind == 11 ? I.p.zw : float2(0.0)), float2(max(-I.pad.w * 0.5, 1.0)));\n"
+"      else if (I.pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(bd, g, col.rgb, I.rect.xy + I.rect.zw * 0.5 + ((kind == 11 || kind == 18) ? I.p.zw : float2(0.0)), float2(max(-I.pad.w * 0.5, 1.0)));\n"
 "    } else if ((one_kind < 0 || one_kind == 0) && kind == 0 && I.pad.w < 0.0 && !tail_05) {\n"
 "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
 "      float4 cap = ad_sample_ink(bd, ad_tex, g, I.pad.yz, I.rect.xy + I.rect.zw * 0.5, -I.pad.w * 0.5, false);\n"
@@ -824,9 +822,9 @@ static NSString *shader_src = @
 "    float2 qhi = max(p0, p1);\n"
 "    float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
 "    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
-"    if (kind != 12 && ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
-"                       qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-"                       qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+"    if ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
+"        qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+"        qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep) {\n"
 "      off_clip = true;\n"
 "    } else {\n"
 "      if (rc_pos) {\n"
@@ -1216,13 +1214,13 @@ MB_CORNER_SL
 "    }\n"
 "  }\n"
 "  float4 col = in.color;\n"
-"  if (kind == 1 || kind == 3 || kind == 7) {\n"
+"  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
 "    constexpr sampler s(filter::linear);\n"
 "    // within its own cell (c2: where in the atlas, in texels; a colour glyph's MB_ATLAS_COLOR_U across past its place\n"
 "    // in theirs), however its rect is stretched or turned: a sample past the cell's edge texels would blend in what\n"
 "    // lies beside it (another glyph, one left from before the atlas started over). The words' atlas has a glyph's\n"
 "    // cover alone: white, premultiplied, as the colour one would have it.\n"
-"    bool colour = I.c2.x >= 16384.0;\n"
+"    bool colour = kind != 11 && I.c2.x >= 16384.0;\n"
 "    float2 at = float2(I.c2.x - (colour ? 16384.0 : 0.0), I.c2.y);\n"
 "    // (its page, a page's side of its atlas down for each: atlas_pages.h)\n"
 "    float side = colour ? float(catlas.get_height()) : float(atlas.get_height());\n"
@@ -1238,7 +1236,7 @@ MB_CORNER_SL
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
 "    // (a texel's centre, a power of two over: the same texel as its place in texels)\n"
 "    float4 t = colour ? catlas.sample(s, uv / side, uint(layer)) : float4(atlas.sample(s, uv / side, uint(layer)).r);\n"
-"    if (kind == 1 || kind == 7) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
+"    if (kind == 1 || kind == 7 || kind == 11) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
 "    return (t * col.a) * cover;\n"
 "  }\n"
 "  if (kind == 6) {\n"
@@ -2208,22 +2206,10 @@ MB_CORNER_SL
 "    }\n"
 "    return (float4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u.scale, 0.0, 1.0)) * cover;\n"
 "  }\n"
-"  if (kind == 11) {\n"
-"    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x, among those after every instance drawn\n"
-"    // (kind 12, from instance u.pad on); p.x half its stroke's width (0: a fill, c2.z 1 by the even-odd rule)\n"
-"    const device float4* sg = (const device float4*)inst;\n"
-"    int first = int(I.c2.x + 0.5), n = int(I.c2.y + 0.5), base = int(u.pad + 0.5);\n"
-"    float a;\n"
-"    if (I.p.x > 0.0) {\n"
-"      float d = 1e9;\n"
-"      for (int i = first; i < first + n; i++) d = min(d, mb_seg_dist(sg[(base + i / 6) * 15 + mb_seg_slot(i)], I.rect, p));\n"
-"      a = clamp(0.5 - (d - I.p.x) * u.scale, 0.0, 1.0);\n"
-"    } else {\n"
-"      float4 w = float4(0.0);\n"
-"      for (int i = first; i < first + n; i++) w += mb_path_rows(sg[(base + i / 6) * 15 + mb_seg_slot(i)], I.rect, p, u.scale);\n"
-"      a = mb_path_cover(w, I.c2.z);\n"
-"    }\n"
-"    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
+"  if (kind == 18) {\n"
+"    float2 lp = p - I.rect.xy;\n"
+"    float a = mb_quad_cover(lp, I.c2.xy * I.rect.zw, I.c2.zw * I.rect.zw, I.rr.xy * I.rect.zw, I.rr.zw * I.rect.zw, int(I.p.x + 0.5), u.scale);\n"
+"    return (float4(col.rgb, 1.0) * (col.a * a)) * cover;\n"
 "  }\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
 "  float2 c = I.rect.xy + hs;\n"
@@ -3552,7 +3538,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       continue;
     }
     if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
-    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
         mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
@@ -4750,7 +4736,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           for (int32_t j = i + 1; j <= i + cn; j++) {
             const float *bj = f + (size_t)j * MB_INST;
             int kj = (int)(bj[5] + 0.5f);
-            int jad = kj == 7 || ((kj == 10 || kj == 11) && bj[23] > 0.0f);
+            int jad = kj == 7 || ((kj == 10 || kj == 11 || kj == 18) && bj[23] > 0.0f);
             if (!jad) continue;
             float ex0, ey0, ex1, ey1;
             if (kj == 7 && bj[23] < 0.0f) {
@@ -4770,7 +4756,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         continue;
       }
       int is_glass = tid < 0.0f;
-      int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
+      int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
@@ -4830,8 +4816,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     under_now = realloc(under_now, under_now_cap * sizeof(float));
   }
   int in_blur = 0, blur_hit = 0;
-  int has_vec = 0;
-  int32_t seg_min = INT32_MAX, seg_max = 0;
   size_t off = 0;
   int32_t picked = 0, run = 0;
   for (int32_t i = 0; i < start; i++) {
@@ -4849,16 +4833,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           if (jtid > MB_LAYER_TEX) {
             if (!layer_tex_of(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
-          int kj = (int)(bj[5] + 0.5f);
-          if (kj == 11) {
-            int32_t f0 = (int32_t)lroundf(bj[12]);
-            int32_t fn = (int32_t)lroundf(bj[13]);
-            if (fn > 0 && f0 >= 0) {
-              has_vec = 1;
-              if (f0 < seg_min) seg_min = f0;
-              if (f0 + fn > seg_max) seg_max = f0 + fn;
-            }
-          }
           memcpy(under_now + off, bj, MB_INST * sizeof(float));
           off += MB_INST;
           picked++;
@@ -4881,35 +4855,11 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     if (itid > MB_LAYER_TEX) {
       if (!layer_tex_of(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
-    if (k == 11) {
-      int32_t f0 = (int32_t)lroundf(f[(size_t)i * MB_INST + 12]);
-      int32_t fn = (int32_t)lroundf(f[(size_t)i * MB_INST + 13]);
-      if (fn > 0 && f0 >= 0) {
-        has_vec = 1;
-        if (f0 < seg_min) seg_min = f0;
-        if (f0 + fn > seg_max) seg_max = f0 + fn;
-      }
-    }
     memcpy(under_now + off, f + (size_t)i * MB_INST, MB_INST * sizeof(float));
     off += MB_INST;
     picked++;
   }
-  if (has_vec && count > pieces) {
-    size_t total_seg = (size_t)(count - pieces) * MB_INST;
-    size_t s0 = (size_t)(seg_min / 6) * MB_INST;
-    size_t s1 = (size_t)((seg_max + 5) / 6) * MB_INST;
-    if (s0 > total_seg) s0 = total_seg;
-    if (s1 > total_seg) s1 = total_seg;
-    if (s1 > s0) {
-      size_t plen = s1 - s0;
-      if (under_now_cap < off + plen) {
-        under_now_cap = off + plen;
-        under_now = realloc(under_now, under_now_cap * sizeof(float));
-      }
-      memcpy(under_now + off, f + (size_t)pieces * MB_INST + s0, plen * sizeof(float));
-      off += plen;
-    }
-  }
+  (void)pieces;
   under_now_n = off;
   under_whole = 0;
   under_picked = picked;
@@ -5096,7 +5046,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       } else if (kind == 6 && g_margin > cur_glass_margin) {
         cur_glass_margin = g_margin;
       }
-    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11 || kind == 18) && p[23] < 0.0f && p[32] == 0.0f &&
                cur_glass_kind == 6 && n_elig > 0) {
       float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
                      fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
@@ -5378,9 +5328,6 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->valid = 1;
 }
 
-// where the pieces of the frame's shapes start (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn)
-static int32_t seg_base;
-
 // Partial redraw: a window's frame is drawn into a canvas of its own, kept across frames, and
 // copied into the drawable; where the app says only some parts of it differ from the frame before
 // (@hostapi.render_dirty), only those parts of the canvas are drawn again, a pass each: it loads what the canvas holds,
@@ -5437,7 +5384,7 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
   }
   struct { float vp[2]; float scale; float pad; float origin[2]; float pad2[2]; } u = {
-    {vp_w, vp_h}, (float)at_scale, (float)seg_base, {ox, oy}, {0, 0}};
+    {vp_w, vp_h}, (float)at_scale, 0.0f, {ox, oy}, {0, 0}};
   [enc setRenderPipelineState:p];
   [enc setVertexBuffer:buf offset:0 atIndex:0];
   [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
@@ -5827,7 +5774,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
       }
       if (ad_used + need > MB_ADAPTIVE_MAX) break;
     }
-    int known_j = under_take(f, gg->start, count, seg_base, &gg->gm, tw, th);
+    int known_j = under_take(f, gg->start, count, count, &gg->gm, tw, th);
     int sj = known_j ? slot_same(&gg->gm, key) : -1;
     int rebl = 0;
     if (sj < 0 || !slot_bt[sj]) {
@@ -5906,8 +5853,6 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   MBDonorLive donors[MB_MAX_DONORS];
   int n_donors = 0;
   donor_slot_mask = 0;
-  seg_base = count;
-  while (seg_base > 0 && (int)(f[(seg_base - 1) * MB_INST + 5] + 0.5f) == 12) seg_base--;
   const MTLScissorRect *orig_part = part;
   sc_on = orig_part != NULL;
   if (orig_part) sc = *orig_part;
@@ -5953,7 +5898,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
             if (skind == 5 || skind == 6) {
               Grab gm;
               if (grab_of_with_donors(&gm, f, s0, e0, count, tw, th, donor_of) && grab_in_part(&gm) &&
-                  under_take(f, s0, count, seg_base, &gm, tw, th)) {
+                  under_take(f, s0, count, count, &gm, tw, th)) {
                 int sl = slot_same(&gm, key);
                 if (sl >= 0 && slot_bt[sl]) {
                   if (pre_hits_n < 16) {
@@ -6041,7 +5986,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   if (alpha >= 1.0) {
     float cw = (float)at_w, ch = (float)at_h;
     float cr = (float)r, cg = (float)g, cb = (float)b;
-    while (start < seg_base && is_redundant_clear_rect(f, start, cw, ch, cr, cg, cb)) start++;
+    while (start < count && is_redundant_clear_rect(f, start, cw, ch, cr, cg, cb)) start++;
   }
   int bound = 0, shows = 0;
   unsigned frame_clock = slots_clock;
@@ -6401,7 +6346,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           if (shows && cur_target == target) {
             slot = mb_damage_slot(&damage_pins, start);
             if (slot < 0) {
-              known = under_take(f, start, count, seg_base, &m, tw, th);
+              known = under_take(f, start, count, count, &m, tw, th);
               slot = known ? slot_same(&m, key) : -1;
             }
           }
