@@ -1,4 +1,4 @@
-// Official Invar site controller: bilingual copy, Dark/Light polarity, interactive Signals vs VDOM,
+// Official Invar site controller: bilingual copy, Dark/Light polarity, interactive whole-set diff vs direct update,
 // live packages/lg WebGL2 iPhone demo frame, and scroll choreography.
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
@@ -281,75 +281,176 @@ export async function initSite({ sculpture, brandKey }) {
     else onceVisible(showRoot, () => (window.requestIdleCallback ? requestIdleCallback(ensureShots, { timeout: 3000 }) : setTimeout(ensureShots, 1200)), 0.05);
   }
 
-  // ── Invar 02: one state change, two architectures. Counts are read from the mock's own DOM.
-  const sigRoot = document.getElementById('signals-vs-vdom');
-  if (sigRoot) {
+  // ── Invar 02: one +1, shown twice. One array of values is the only state; both tables render from it, so every
+  // click adds exactly one and the two sides can never disagree. The whole-set diff (left) checks every cell: its rule
+  // sweeps across the set and each checked rule stays mid grey. Invar (right) writes the one cell: only its rule
+  // lights. Both roll that number at the same moment and keep its rule darkest, so the end state still shows the
+  // difference after the motion is gone.
+  const sxRoot = document.getElementById('signals-vs-vdom');
+  if (sxRoot) {
     const values = [12, 48, 7, 96, 31, 5, 64, 20];
-    const mockHtml = () => `<div class="ui-head" data-c><i class="ui-pill" data-c></i><i class="ui-pill" data-c></i><i class="ui-pill" data-c></i></div>
-      <div class="ui-side" data-c>${'<i class="ui-row" data-c></i>'.repeat(4)}</div>
-      <div class="ui-main" data-c>${values.map((v, i) => `<div class="ui-tile" data-c data-tile="${i}"><i class="ui-lbl" data-c></i><b class="ui-val num" data-c>${v}</b></div>`).join('')}</div>`;
-    const panels = ['vdom', 'invar'].map((kind) => {
-      const el = sigRoot.querySelector(`[data-sig="${kind}"]`);
-      const mock = el.querySelector('.ui-mock');
-      mock.setAttribute('data-c', '');
-      mock.innerHTML = mockHtml();
-      const nodes = [mock, ...mock.querySelectorAll('[data-c]')];
-      const meter = el.querySelector('.sig-meter');
-      meter.innerHTML = '<i></i>'.repeat(nodes.length);
-      return { kind, el, mock, nodes, ticks: Array.from(meter.children), count: el.querySelector('[data-sig-count]'), timers: [] };
-    });
-    sigRoot.querySelectorAll('[data-sig-total]').forEach((el) => { el.textContent = String(panels[0].nodes.length); });
-    const [vd, iv] = panels;
-    const valEl = (p, i) => p.mock.querySelector(`[data-tile="${i}"] .ui-val`);
-    const clearTimers = (p) => { p.timers.forEach(clearTimeout); p.timers = []; };
-    const pulse = (i, frozen) => {
-      values[i] += 1;
-      // Invar: the signal writes one retained node. Nothing else runs.
-      clearTimers(iv);
-      iv.mock.querySelectorAll('.is-write').forEach((n) => n.classList.remove('is-write'));
-      const target = valEl(iv, i);
-      target.textContent = String(values[i]);
-      target.classList.add('is-write');
-      iv.ticks.forEach((t, k) => t.classList.toggle('is-lit', k === 0));
-      iv.count.textContent = '1';
-      if (!frozen) iv.timers.push(setTimeout(() => target.classList.remove('is-write'), 900));
-      // Virtual DOM: the owning component re-runs, the whole tree is rebuilt and diffed, then one patch lands.
-      clearTimers(vd);
-      vd.nodes.forEach((n) => n.classList.remove('is-run'));
-      vd.ticks.forEach((t) => t.classList.remove('is-lit'));
-      if (frozen) {
-        vd.nodes.forEach((n) => n.classList.add('is-run'));
-        vd.ticks.forEach((t) => t.classList.add('is-lit'));
-        vd.count.textContent = String(vd.nodes.length);
-        valEl(vd, i).textContent = String(values[i]);
-        return;
-      }
-      vd.count.textContent = '0';
-      vd.nodes.forEach((n, k) => {
-        vd.timers.push(setTimeout(() => {
-          n.classList.add('is-run');
-          vd.ticks[k].classList.add('is-lit');
-          vd.count.textContent = String(k + 1);
-          vd.timers.push(setTimeout(() => n.classList.remove('is-run'), 520));
-        }, k * 20));
-      });
-      vd.timers.push(setTimeout(() => { valEl(vd, i).textContent = String(values[i]); }, vd.nodes.length * 20));
+    const ROLL_MS = 240, STEP_MS = 34, MARK_MS = 220;
+    const ease = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+    // One number as drawn in a cell (rolling or still): from four digits on it shrinks to 3.4 / digits em so that it
+    // fits the cell's width, centred in the cell's unchanged height; up to three digits it is untouched.
+    const numberSpan = (v) => {
+      const span = document.createElement('span');
+      span.className = 'sx-v';
+      span.textContent = String(v);
+      if (span.textContent.length >= 4) span.style.fontSize = `${(3.4 / span.textContent.length).toFixed(4)}em`;
+      return span;
     };
-    let lastTouch = -1e9, visible = false, auto = 0;
-    panels.forEach((p) => p.mock.addEventListener('click', (e) => {
-      const tile = e.target.closest('[data-tile]');
-      if (!tile) return;
-      lastTouch = performance.now();
-      pulse(Number(tile.dataset.tile), false);
+    const sides = Array.from(sxRoot.querySelectorAll('[data-sx]')).map((el) => {
+      const grid = el.querySelector('.sx-grid');
+      grid.innerHTML = values.map((v, i) => `<button type="button" class="sx-cell" data-i="${i}"><span class="sx-num num"></span><i class="sx-mark" aria-hidden="true"></i></button>`).join('');
+      grid.querySelectorAll('.sx-num').forEach((num, i) => num.appendChild(numberSpan(values[i])));
+      const cells = Array.from(grid.children);
+      return { scan: el.dataset.sx === 'scan', grid, cells, marks: cells.map((c) => c.querySelector('.sx-mark')) };
+    });
+    const label = (i) => (lang === 'zh' ? `${values[i]}，加 1` : `${values[i]}, add 1`);
+    const labelAll = () => sides.forEach((sd) => {
+      sd.grid.setAttribute('aria-label', lang === 'zh' ? sd.grid.dataset.ariaZh : sd.grid.dataset.ariaEn);
+      sd.cells.forEach((c, i) => c.setAttribute('aria-label', label(i)));
+    });
+    langHooks.push(labelAll);
+    labelAll();
+    let live = true;
+    // Off screen or in a background tab nothing is left running: every animation jumps to its end state.
+    const settle = () => {
+      sxRoot.getAnimations({ subtree: true }).forEach((a) => a.finish());
+      sxRoot.querySelectorAll('.sx-v:not(:last-child)').forEach((n) => n.remove());
+    };
+    // The digit roll: the old number leaves upwards and the new one arrives from below. A click inside a running roll
+    // starts from where the visible number is, so fast clicks keep moving instead of snapping back.
+    const roll = (cell, i) => {
+      const num = cell.querySelector('.sx-num');
+      num.querySelectorAll('.sx-v:not(:last-child)').forEach((n) => n.remove());
+      const cur = num.lastElementChild;
+      const moving = cur.getAnimations().length > 0;
+      const fromY = moving ? new DOMMatrixReadOnly(getComputedStyle(cur).transform).m42 : 0;
+      const fromO = moving ? Number(getComputedStyle(cur).opacity) : 1;
+      cur.getAnimations().forEach((a) => a.cancel());
+      const next = numberSpan(values[i]);
+      num.appendChild(next);
+      cur.animate([{ transform: `translateY(${fromY}px)`, opacity: fromO }, { transform: 'translateY(-100%)', opacity: 0 }], { duration: ROLL_MS, easing: ease, fill: 'forwards' })
+        .finished.then(() => cur.remove(), () => {});
+      next.animate([{ transform: 'translateY(100%)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1 }], { duration: ROLL_MS, easing: ease });
+    };
+    const draw = (i, animate) => {
+      sides.forEach((sd) => {
+        // Each rule's look right now (mid-animation included), so a new +1 moves on from what is on screen.
+        const from = animate ? sd.marks.map((m) => { const cs = getComputedStyle(m); return { opacity: cs.opacity, transform: cs.transform }; }) : null;
+        if (animate) sd.marks.forEach((m) => m.getAnimations().forEach((a) => a.cancel()));
+        sd.cells.forEach((c, k) => {
+          c.classList.toggle('is-last', k === i);
+          c.classList.toggle('is-seen', sd.scan);
+        });
+        sd.cells[i].setAttribute('aria-label', label(i));
+        if (!animate) {
+          sd.cells[i].querySelector('.sx-num').replaceChildren(numberSpan(values[i]));
+          return;
+        }
+        roll(sd.cells[i], i);
+        sd.marks.forEach((m, k) => {
+          // (the end of every rule animation is its class state: no keyframe at offset 1)
+          const start = { offset: 0, opacity: from[k].opacity, transform: from[k].transform };
+          if (sd.scan) {
+            // The diff checks the whole set in reading order: each rule flashes as it is reached, then settles.
+            m.animate([start, { offset: 0.3, opacity: 1, transform: 'none' }], { duration: MARK_MS, delay: k * STEP_MS, easing: 'ease-out', fill: 'backwards' });
+          } else if (k === i) {
+            m.animate([{ offset: 0, opacity: 1, transform: 'scaleX(0)' }], { duration: MARK_MS, easing: ease });
+          } else if (from[k].opacity !== getComputedStyle(m).opacity) {
+            m.animate([start], { duration: MARK_MS, easing: 'ease-out' });
+          }
+        });
+      });
+    };
+    const bump = (i, animate) => {
+      values[i] += 1;
+      draw(i, animate && live && !reducedMotion && !isSnap);
+    };
+    let touched = false;
+    sides.forEach((sd) => sd.cells.forEach((c, i) => {
+      c.addEventListener('click', () => { touched = true; bump(i, true); });
+      // Arrow keys move between the eight numbers of one table; Enter and Space are the button's own.
+      c.addEventListener('keydown', (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[e.key];
+        if (step === undefined) return;
+        const to = i + step;
+        if (to < 0 || to >= sd.cells.length) return;
+        e.preventDefault();
+        sd.cells[to].focus();
+      });
     }));
-    if (isSnap) pulse(5, true);
+    // One +1 on cell 5 is shown once: played when both tables' cell 5 are fully on screen below the fixed top bar (on a
+    // screen too short for both, the Invar table's alone), or, for snap mode and reduced motion, already applied at
+    // load. Any click by the visitor cancels it; after that only the visitor adds.
+    const DEMO = 5;
+    if (isSnap || reducedMotion) bump(DEMO, false);
     else {
-      whileVisible(sigRoot, (v) => { visible = v; });
-      setInterval(() => {
-        if (!visible || document.hidden || performance.now() - lastTouch < 7000) return;
-        auto = (auto + 3) % values.length;
-        pulse(auto, false);
-      }, 2600);
+      let seen = false, demoTimer = 0, demoDone = false, io = null, ro = null;
+      live = false;
+      const full = new Map();
+      const targets = sides.map((sd) => sd.cells[DEMO]);
+      const topbar = document.querySelector('.topbar');
+      const barH = () => (topbar ? Math.ceil(topbar.getBoundingClientRect().height) : 0);
+      const demoInView = () => {
+        if (targets.every((c) => full.get(c))) return true;
+        // (both cannot be fully in the space below the bar at once: from the top of the upper one to the bottom of the
+        // lower one)
+        const [a, z] = targets.map((c) => c.getBoundingClientRect());
+        const span = Math.max(a.bottom, z.bottom) - Math.min(a.top, z.top);
+        return span > window.innerHeight - barH() && Boolean(full.get(targets[1]));
+      };
+      const release = () => {
+        if (io) { io.disconnect(); io = null; }
+        if (ro) { ro.disconnect(); ro = null; }
+        clearTimeout(demoTimer);
+        demoTimer = 0;
+      };
+      const armDemo = () => {
+        if (demoDone || touched) { release(); return; }
+        const ready = live && demoInView();
+        if (ready && !demoTimer) {
+          demoTimer = setTimeout(() => {
+            demoTimer = 0;
+            if (demoDone || touched || !live || !demoInView()) return;
+            demoDone = true;
+            release();
+            bump(DEMO, true);
+          }, 500);
+        } else if (!ready && demoTimer) { clearTimeout(demoTimer); demoTimer = 0; }
+      };
+      sides.forEach((sd) => sd.cells.forEach((c) => c.addEventListener('click', () => { demoDone = true; armDemo(); })));
+      // The viewing area starts under the top bar: the observer's top edge moves down by the bar's height, and is
+      // rebuilt (its old readings dropped) whenever that height changes.
+      const watch = () => {
+        if (io) io.disconnect();
+        full.clear();
+        if (demoDone || touched) return;
+        io = new IntersectionObserver((es) => {
+          es.forEach((e) => full.set(e.target, e.isIntersecting && e.intersectionRatio >= 0.99));
+          armDemo();
+        }, { rootMargin: `-${barH()}px 0px 0px 0px`, threshold: [0, 0.99, 1] });
+        targets.forEach((c) => io.observe(c));
+        armDemo();
+      };
+      if ('IntersectionObserver' in window) {
+        watch();
+        if (topbar && 'ResizeObserver' in window) {
+          let lastH = barH();
+          ro = new ResizeObserver(() => { const h = barH(); if (h !== lastH) { lastH = h; watch(); } });
+          ro.observe(topbar);
+        }
+      } else targets.forEach((c) => full.set(c, true));
+      // Off screen or in a background tab: everything settles, and a pending demo waits.
+      const setLive = () => {
+        live = seen && !document.hidden;
+        if (!live) settle();
+        armDemo();
+      };
+      whileVisible(sxRoot, (v) => { seen = v; setLive(); });
+      document.addEventListener('visibilitychange', setLive);
     }
   }
 

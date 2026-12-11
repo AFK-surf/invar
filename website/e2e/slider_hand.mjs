@@ -6,91 +6,20 @@
 // and mouse input through the DevTools protocol of a headless Chromium (no npm dependencies).
 //   node website/e2e/slider_hand.mjs <dist dir of `invar web build --pkg packages/lg_web`>
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { openBrowser, sleep } from './cdp.mjs';
 
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('usage: node website/e2e/slider_hand.mjs <lg_web web dist>');
   process.exit(2);
 }
-
-function executable(p) {
-  try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; }
-}
-function findChrome() {
-  if (process.env.CHROME_BIN) {
-    if (executable(process.env.CHROME_BIN)) return process.env.CHROME_BIN;
-    throw new Error(`CHROME_BIN is not executable: ${process.env.CHROME_BIN}`);
-  }
-  for (const cache of [path.join(os.homedir(), '.cache', 'ms-playwright'), path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright')]) {
-    if (!fs.existsSync(cache)) continue;
-    const dirs = fs.readdirSync(cache).filter((d) => d.startsWith('chromium_headless_shell-') || /^chromium-\d+/.test(d))
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-    for (const d of dirs) {
-      for (const rel of ['chrome-headless-shell-linux64/chrome-headless-shell', 'chrome-headless-shell-mac-arm64/chrome-headless-shell',
-        'chrome-linux/chrome', 'chrome-linux64/chrome']) {
-        const p = path.join(cache, d, rel);
-        if (executable(p)) return p;
-      }
-    }
-  }
-  for (const name of ['google-chrome', 'chromium', 'chromium-browser', 'chrome-headless-shell']) {
-    const r = spawnSync('which', [name], { encoding: 'utf8' });
-    if (r.status === 0 && executable(r.stdout.trim())) return r.stdout.trim();
-  }
-  for (const p of ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']) if (executable(p)) return p;
-  throw new Error('No Chromium/Chrome binary found. Set CHROME_BIN.');
-}
-
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
-  '.css': 'text/css', '.woff2': 'font/woff2', '.json': 'application/json', '.png': 'image/png' };
-const server = http.createServer((req, res) => {
-  const rel = decodeURIComponent((req.url || '/').split('?')[0]);
-  const file = path.join(dist, rel === '/' ? 'index.html' : rel);
-  if (!file.startsWith(path.resolve(dist)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
-  fs.createReadStream(file).pipe(res);
+const { origin, send, fail, pass } = await openBrowser({
+  dist, name: 'slider-hand', timeoutMs: Number(process.env.SLIDER_HAND_TIMEOUT_MS || 60000),
+  chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+    '--enable-webgl', '--ignore-gpu-blocklist'],
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = `http://127.0.0.1:${server.address().port}/index.html?cat=controls`;
-
-const chrome = findChrome();
-const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-slider-hand-'));
-const child = spawn(chrome, [
-  ...(path.basename(chrome).includes('headless') ? [] : ['--headless=new']),
-  '--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
-  '--enable-webgl', '--ignore-gpu-blocklist', '--no-first-run', '--no-default-browser-check',
-  '--remote-debugging-port=0', `--user-data-dir=${userDir}`, 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-let stderr = '';
-child.stderr.on('data', (d) => { stderr += d; });
-const cleanup = () => { try { child.kill('SIGKILL'); } catch {} server.close(); try { fs.rmSync(userDir, { recursive: true, force: true }); } catch {} };
-const fail = (msg) => { console.error(`FAIL: ${msg}`); cleanup(); process.exit(1); };
-const timer = setTimeout(() => fail(`timed out\n${stderr.slice(-800)}`), Number(process.env.SLIDER_HAND_TIMEOUT_MS || 60000));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// (the browser's DevTools port, waited for as long as the whole run may take (the timer above: a browser slow to
-// start on a busy machine is no failure), then its page's socket)
-let port = 0;
-while (!port) {
-  const f = path.join(userDir, 'DevToolsActivePort');
-  if (fs.existsSync(f)) port = Number(fs.readFileSync(f, 'utf8').split('\n')[0]) || 0;
-  if (!port) await sleep(50);
-}
-const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const page = targets.find((t) => t.type === 'page');
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-let seq = 0;
-const pending = new Map();
-ws.onmessage = (m) => {
-  const msg = JSON.parse(m.data);
-  if (msg.id && pending.has(msg.id)) { const { r, j } = pending.get(msg.id); pending.delete(msg.id); msg.error ? j(new Error(JSON.stringify(msg.error))) : r(msg.result); }
-};
-const send = (method, params = {}) => new Promise((r, j) => { const id = ++seq; pending.set(id, { r, j }); ws.send(JSON.stringify({ id, method, params })); });
+const url = `${origin}/index.html?cat=controls`;
 
 // A 1280 x 1000 page at 1x (what is read is the value shown, not its pixels' finish) with a touch screen, and a mouse
 // beside it.
@@ -155,7 +84,4 @@ await settle();
 const dragged = await shot();
 if (jumped === afterClick) fail("a mouse's press on the track's right end did not jump the value there");
 if (dragged === jumped) fail('a mouse press on the track did not drag on');
-clearTimeout(timer);
-console.log('PASS: lg::Slider in a browser (lg_web): a finger on the track leaves it; a mouse after it jumps and drags on');
-cleanup();
-process.exit(0);
+pass('lg::Slider in a browser (lg_web): a finger on the track leaves it; a mouse after it jumps and drags on');
