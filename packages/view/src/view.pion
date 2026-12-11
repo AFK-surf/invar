@@ -545,6 +545,9 @@ pub struct Tree {
   // (the menus the person's act under way hands on, each what a layer gone in that act gave the focus back to, written
   // in it as it is given back: View::menu_behind; read by no act but through the layers its hand-on opens: Acted)
   handed_in_act : Array[signals::Ref[Option[NodeId]]]
+  // (how many menus' callbacks are running, one in another (Tree::menu_at_handed): a menu asked in one ran, what is
+  // acted on is the outer one's again; none as the outermost event ends)
+  mut menus_in : Int
   // (the layers given what is acted on now as they opened: let go of with it where it is let go of, Tree::acted_not)
   acted_layers : Array[NodeId]
   mut events_open : Int
@@ -987,6 +990,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     press_by: Option::None,
     person_inputs: 0,
     handed_in_act: [],
+    menus_in: 0,
     acted_layers: [],
     events_open: 0,
     layer_acted: collections::ordered_map_new(),
@@ -8700,10 +8704,20 @@ fn Tree::menu_at_handed(
   self.asked_at(x, y, at, fn(n) { n.input.on_menu is Some(_) }, fn(n, lx, ly, t) {
     match n.input.on_menu {
       Some(f) => {
+        // (what is acted on as this menu runs, said by its own request (Tree::acted_with); asked in another menu's
+        // callback, the outer one's again as it returns. The outermost keeps its own: the layers its act opens are
+        // told as its event ends, after it returns (Tree::event_said), and read it then)
+        let outer = self.acted_on
+        let nested = self.menus_in > 0
         if took.v >= 0 {
           self.acted_with(NodeId::{ at: took.v, gen: self.nodes[took.v].gen }, handed) |> ignore
         }
+        self.menus_in += 1
         f(Menu::{ x: lx, y: ly, wx: x, wy: y, at: t, by })
+        self.menus_in -= 1
+        if nested {
+          self.acted_on = outer
+        }
       }
       Option::None => ()
     }
@@ -14597,6 +14611,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   self.events_open += 1
   self.event_said_once(at, said, f, brings?=brings, more?=more)
   self.events_open -= 1
+  debug_assert(self.events_open > 0 || self.menus_in == 0, "a menu's callback still counted running as the outermost event ended")
   self.acted_done()
   self.gone_again()
 }

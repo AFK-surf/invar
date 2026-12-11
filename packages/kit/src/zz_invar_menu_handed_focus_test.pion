@@ -794,3 +794,110 @@ test "kit menu handed focus: a hand-on closing D, opening E: E read what D gave 
   mh_assert(mh_focus(t) == "B", "E closed: back on B, the menu handed on to it: \{mh_focus(t)}")
   t.dispose()
 }
+
+// (A opens D, D takes the focus; then, in one event, `ask` hands menus on from Ground (gone with D in it: D gives the
+// focus back to A as it goes) to B and C at their places, `b` and `c` their menus; D opened again by one of them, then
+// closed: the focus `back` where it says, `why`)
+fn mh_one_event(
+  b : (view::Tree, (Double, Double), signals::Signal[Bool]) -> Unit,
+  c : (signals::Signal[Bool]) -> Unit,
+  ask : (view::Tree, view::View, (Double, Double), (Double, Double), Double) -> Unit,
+  back : String,
+  why : String,
+) -> Unit {
+  let ground_on = signals::signal(true)
+  let dialog = signals::signal(false)
+  let ground : Array[view::View] = []
+  let c_at = signals::ref_new((0.0, 0.0))
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    headless::button(root, fn() { "A" }, fn(_) { dialog.set(true) }, fn(v, _) { v.width(80.0).height(32.0) |> ignore }) |> ignore
+    headless::button(root, fn() { "B" }, fn(_) { () }, fn(v, _) { v.width(80.0).height(32.0) |> ignore }).on_menu(fn(_) {
+      b(ground[0].tree, c_at.v, dialog)
+    }) |> ignore
+    headless::button(root, fn() { "C" }, fn(_) { () }, fn(v, _) { v.width(80.0).height(32.0) |> ignore }).on_menu(fn(_) {
+      c(dialog)
+    }) |> ignore
+    root.show(fn() { ground_on.get() }, fn(v : view::View) {
+      ground.push(v)
+      v.over_at((Some(0.0), Some(32.0), None, None)).width(80.0).height(32.0).presses(true).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Ground"))) |> ignore
+    }, at_once=true)
+    root.show(fn() { dialog.get() }, fn(slot : view::View) {
+      headless::dialog(slot, fn() { "D" }, fn() { dialog.get() }, fn() { dialog.set(false) }, fn(d, _) {
+        d.over_at((Some(180.0), Some(400.0), None, None)).width(150.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { dialog.set(false) }, fn(v, _) { v.width(100.0).height(32.0) |> ignore }) |> ignore
+      }, modal=false, close_on_outside=false) |> ignore
+    }, at_once=true)
+  })
+  t.act(view::Role::Button, view::Action::Activate, label="A")
+  t.run_for(100.0)
+  mh_assert(mh_focus(t) == "Close", "D from A took the focus: \{mh_focus(t)}")
+  let g = ground[0]
+  let tree = g.tree
+  let b_at = mh_center(t, view::Role::Button, "B")
+  c_at.v = mh_center(t, view::Role::Button, "C")
+  let when = t.time() + 80.0
+  tree.event(when, fn() {
+    ask(tree, g, b_at, c_at.v, when)
+    ground_on.set(false)
+    dialog.set(false)
+  })
+  mh_assert(dialog.get(), "D opened again in that event")
+  t.run_for(300.0)
+  mh_assert(mh_focus(t) == "Close", "D took the focus again: \{mh_focus(t)}")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(300.0)
+  mh_assert(mh_focus(t) == back, why + ": \{mh_focus(t)}")
+  t.dispose()
+}
+
+fn mh_hand_on(g : view::View, at : (Double, Double), when : Double, by : view::MenuBy) -> Unit {
+  g.menu_behind(view::Menu::{ x: 0.0, y: 0.0, wx: at.0, wy: at.1, at: when, by })
+}
+
+test "kit menu handed focus: a person's hand-on to B, then one by code to B, in one event, the code's opening D: nobody's hand-on, back on A" {
+  let asked = signals::ref_new(0)
+  mh_one_event(fn(_, _, dialog) {
+    asked.v += 1
+    if asked.v == 2 {
+      dialog.set(true)
+    }
+  }, fn(_) { () }, fn(tree, g, b, _, when) {
+    tree.from_person(fn() { mh_hand_on(g, b, when, .Pointer) })
+    mh_hand_on(g, b, when, .Asked)
+  }, "A", "D opened by the hand-on by code, though to the node the person's was: back on A, what had the focus")
+  mh_assert(asked.v == 2, "both hand-ons ran: \{asked.v}")
+}
+
+test "kit menu handed focus: B's menu asks C's by code, then opens D itself: B's hand-on again as C's returns, back on B" {
+  let c_asked = signals::ref_new(0)
+  mh_one_event(fn(tree, c, dialog) {
+    tree.menu_at(c.0, c.1, 10.0, by=.Asked) |> ignore
+    dialog.set(true)
+  }, fn(_) { c_asked.v += 1 }, fn(tree, g, b, _, when) {
+    tree.from_person(fn() { mh_hand_on(g, b, when, .Pointer) })
+  }, "B", "D opened by B's menu after C's returned: the person's hand-on to B, back on B")
+  mh_assert(c_asked.v == 1, "C's menu ran in B's: \{c_asked.v}")
+}
+
+test "kit menu handed focus: B's menu asks C's by code, C's opening D: what B's hand-on opens, back on B" {
+  let c_asked = signals::ref_new(0)
+  mh_one_event(fn(tree, c, _) {
+    tree.menu_at(c.0, c.1, 10.0, by=.Asked) |> ignore
+  }, fn(dialog) {
+    c_asked.v += 1
+    dialog.set(true)
+  }, fn(tree, g, b, _, when) {
+    tree.from_person(fn() { mh_hand_on(g, b, when, .Pointer) })
+  }, "B", "D opened by C's menu, asked in B's: the person's act B's hand-on, back on B, as a press's callback pressing another")
+  mh_assert(c_asked.v == 1, "C's menu ran in B's: \{c_asked.v}")
+}
+
+test "kit menu handed focus: two hand-ons by a person in one event, to B then to C, C's opening D: C's own, back on C" {
+  let b_asked = signals::ref_new(0)
+  mh_one_event(fn(_, _, _) { b_asked.v += 1 }, fn(dialog) { dialog.set(true) }, fn(tree, g, b, c, when) {
+    tree.from_person(fn() { mh_hand_on(g, b, when, .Pointer) })
+    tree.from_person(fn() { mh_hand_on(g, c, when, .Pointer) })
+  }, "C", "D opened by the second hand-on, to C: back on C")
+  mh_assert(b_asked.v == 1, "B's hand-on ran: \{b_asked.v}")
+}

@@ -28,6 +28,12 @@ import "signals"
 // on each layer that act opens, as what it opened by: read by those layers alone, once, as they are told opened
 // (Tree::acted_given_back_to). Nothing of it is kept on the tree for an act, a change or an event: so nothing of it
 // outlives what it is about, whichever way the hand-on runs (queued after an event, or at once outside one).
+//
+// Each menu dispatched says what is acted on by its own request: a person's hand-on its node with what it was handed,
+// one by code nothing handed on (Tree::acted_with); one asked in another's callback gives the outer one's back as it
+// returns, as a scope does (Tree::menu_at_handed). Layers are told as the outermost event ends, so they read what the
+// last of its outermost menus said: a layer a menu asked in B's opens is B's hand-on's, as a press's callback pressing
+// another node is the press's.
 
 ///|
 /// What a person acted on (Tree::acted_on_now): the node, and where it was handed a menu on (View::menu_behind), what
@@ -66,18 +72,20 @@ fn Tree::acted(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
-/// Tree::acted, `id` a menu was handed on to (View::menu_behind): `handed`, what a layer gone in the act that handed it
-/// on gave the focus back to, kept with it. Anything else dispatched to in the act after (a menu handed on by code to
-/// another node, a press's callback pressing one) is no part of that hand-on: what is acted on stays, what it was
-/// handed is let go of, so a layer what is dispatched to after opens reads nothing of it (Tree::acted_open).
+/// Tree::acted, `id` a menu was dispatched to (Tree::menu_at_handed): what is acted on said by that request alone,
+/// never by what was before it. A person's hand-on (View::menu_behind, `handed`: what a layer gone in the act that
+/// handed it on gave the focus back to) makes `id` what is acted on, with it. Anything dispatched to by code in the act
+/// (a menu handed on or asked by code, a press's callback pressing a node) leaves the person's node what is acted on
+/// and hands nothing on: a layer opened after reads nothing given back (Tree::acted_open). A menu asked in another's
+/// callback is that one's again as it returns (Tree::menu_at_handed).
 fn Tree::acted_with(self : Tree, id : NodeId, handed : Option[signals::Ref[Option[NodeId]]]) -> Bool {
-  match self.acted_on {
-    Option::None if self.person_inputs > 0 => {
+  match (self.acted_on, handed) {
+    (Option::None, _) | (Some(_), Some(_)) if self.person_inputs > 0 => {
       self.acted_on = Some(Acted::{ id, handed })
       self.acted_layers.clear()
       true
     }
-    Some(a) if a.handed is Some(_) && a.id != id => {
+    (Some(a), Option::None) if a.handed is Some(_) => {
       self.acted_on = Some(Acted::{ id: a.id, handed: Option::None })
       false
     }
