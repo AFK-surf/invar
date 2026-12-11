@@ -550,3 +550,50 @@ test "window state: this_window_focused and this_window_visible in a beside wind
   window_close_here(w1)
   t.dispose()
 }
+
+// The first window closed by its person and put away (window_put_away_of, @hostapi.window_state_id's 4): read again as
+// the host says it, apart from minimized or hidden by the app, kept as focus moves to a window beside it, gone as it is
+// brought back; never another window's, nor a host's that does not tell its windows apart.
+test "window state: the first put away by its person told apart from minimized, read again as it is put away and brought back" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.reacts(fn() { window_put_away_of(0) }, fn(p : Bool) { seen.push(if p { "away" } else { "out" }) }, at_start=true)
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let w1 = window_open_here("panel")
+  t.draw()
+  // (nothing said: not put away)
+  debug_assert(!window_put_away_of(0), "nothing said: out")
+  // (minimized by its person: hidden, not put away)
+  t.set_window_state(0, false, false)
+  debug_assert(!window_put_away_of(0) && !window_visible_of(0), "minimized: hidden, not put away")
+  // (closed and put away: read again, never shown)
+  t.set_window_state(0, false, false, put_away=true)
+  debug_assert(window_put_away_of(0) && !window_visible_of(0), "put away, not shown")
+  // (focus moves to the window beside: still put away)
+  t.set_window_state(w1, true, true)
+  debug_assert(window_put_away_of(0), "still put away as the window beside takes the keys")
+  // (the app shows a window beside it: the first still put away)
+  hostapi::window_set_visible(w1, true)
+  t.draw()
+  debug_assert(window_put_away_of(0), "still put away as the app shows a window beside it")
+  // (a window beside, or a shown one, is never said put away)
+  t.set_window_state(w1, false, false, put_away=true)
+  debug_assert(!window_put_away_of(w1), "only the first is put away")
+  // (brought back)
+  t.set_window_state(0, true, true)
+  debug_assert(!window_put_away_of(0) && window_visible_of(0), "brought back: out, shown")
+  t.set_window_state(0, true, true, put_away=true)
+  debug_assert(!window_put_away_of(0), "a shown window is never put away")
+  debug_assert(!window_put_away_of(99) && !window_put_away_of(-1), "no such window")
+  debug_assert(seen.join(" ") == "out away out", "told as it changed, got \{seen.join(" ")}")
+  window_close_here(w1)
+  t.dispose()
+}
+
+test "window state: a host that does not tell its windows apart never says the first put away" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.app_state(false, false)
+  debug_assert(!window_put_away_of(0), "the app hidden: its state says nothing of put away")
+  t.dispose()
+}

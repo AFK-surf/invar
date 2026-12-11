@@ -280,6 +280,13 @@ void *mb_host_wake_now_ptr(void) {
   return (void *)(uintptr_t)mb_host_wake_now;
 }
 
+// (the system's idle seconds, each host's own: hostapi::system_idle_seconds, read from any thread)
+extern double mb_host_system_idle_seconds(void);
+
+void *mb_host_system_idle_ptr(void) {
+  return (void *)(uintptr_t)mb_host_system_idle_seconds;
+}
+
 extern int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out);
 extern int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
 extern int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out);

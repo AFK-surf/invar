@@ -123,6 +123,7 @@ static void say_link(const char *url) {
 // ---- put away, brought back ----
 
 static double put_away_at = -1;  // boot_ms() as the window was put away (-1: it is out)
+static int first_put_away(void) { return put_away_at >= 0; }
 static double asleep_at = -1;    // as the computer went to sleep (-1: awake)
 static int tray_on;              // the desktop shows the app's icon (its watcher took it)
 
@@ -153,6 +154,7 @@ static void bring_back(void) {
   if (put_away_at >= 0) {
     say_shown(put_away_at);
     put_away_at = -1;
+    app_state();
   }
   first_hidden_bare = 0;
   // (the first's frame, whichever window is in place as it is brought back: a window beside it may ask it)
@@ -191,8 +193,10 @@ static int put_away(void) {
   }
   fprintf(stdout, "linux: put away, to its icon\n");
   fflush(stdout);
-  gtk_widget_set_visible(win_slots[0].win, FALSE);
+  // (put away before it goes, so what its going tells already says it: op 8's | 4)
   if (put_away_at < 0) put_away_at = boot_ms();
+  gtk_widget_set_visible(win_slots[0].win, FALSE);
+  app_state();
   return 1;
 }
 

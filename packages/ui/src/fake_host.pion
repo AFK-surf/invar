@@ -66,7 +66,8 @@ fn FakeHost::window_shown_by_app(self : FakeHost, wid : Int, visible : Bool) -> 
     let ids = collections::arr_map(collections::ordered_map_iter_lazy(self.window_states).collect(), fn(e) { e.0 })
     for k in ids {
       match self.window_states.get(k) {
-        Some(b) if k != wid => self.window_states.set(k, b & 1)
+        // (in front no more; shown, or put away, as it was)
+        Some(b) if k != wid => self.window_states.set(k, b & 5)
         _ => ()
       }
     }
@@ -3128,8 +3129,8 @@ fn FakeHost::window_current(self : FakeHost) -> Int {
 }
 
 ///|
-/// What window `wid` of the run is, as a test said it (Tester::set_window_state: 8 | 1 shown | 2 in front); 0, nothing
-/// said, where it said none (the app's own state stands for the window's, as a host that does not tell them apart) or
+/// What window `wid` of the run is, as a test said it (Tester::set_window_state: 8 | 1 shown | 2 in front | 4 put
+/// away); 0, nothing said, where it said none (the app's own state stands for the window's, as a host that does not tell them apart) or
 /// the window has closed.
 fn FakeHost::window_state_id(self : FakeHost, wid : Int) -> Int {
   if wid < 0 || (wid > 0 && self.window_ids_closed.contains(wid)) {

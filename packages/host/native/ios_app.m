@@ -2395,6 +2395,10 @@ double mb_host_display_hz(void) {
   return hz > 0.0 ? hz : 0.0;
 }
 
+// (the system's idle seconds: none an iOS app may read, so hostapi::system_idle_seconds is -1, never this app's own
+// input passed off as the system's)
+double mb_host_system_idle_seconds(void) { return -1.0; }
+
 double mb_host_mem_bytes(void) {
   task_vm_info_data_t info;
   mach_msg_type_number_t n = TASK_VM_INFO_COUNT;

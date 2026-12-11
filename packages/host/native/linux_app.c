@@ -1356,6 +1356,9 @@ static int win_state_bits(GtkWidget *w) {
   return 1 | (gtk_window_is_active(GTK_WINDOW(w)) ? 2 : 0);
 }
 
+// (whether the first was closed by its person and put away: linux_life.h's put_away_at, op 8's | 4)
+static int first_put_away(void);
+
 // the window shown and in front (is-active) or not: 1 while shown, | 2 while in front
 static void app_state(void) {
   away_back();
@@ -1372,13 +1375,17 @@ static void app_state(void) {
   // (told only as it changes: the same said again tells the app nothing, and draws nothing)
   static int told = -1;
   static unsigned long long told_each = ~0ull;
+  static int told_put_away = -1;
   int s = (shown ? 1 : 0) | (front ? 2 : 0);
   // (and as which of its windows is shown or in front changes, the app's the same: each window's own, op 8)
   unsigned long long each = 0;
   for (int k = 0; k < MB_WINS; k++)
     if (win_slots[k].win) each |= (unsigned long long)win_state_bits(win_slots[k].win) << (2 * k);
-  if (s == told && each == told_each) return;
+  // (and as the first is put away or brought back, op 8's | 4)
+  int put_away = first_put_away();
+  if (s == told && each == told_each && put_away == told_put_away) return;
   told_each = each;
+  told_put_away = put_away;
   // (no window of the run's on the screen any more: what drawing holds beyond its frames given back, in the run's
   // context, made again as a frame is drawn: mb_render_trim)
   if (!shown && told > 0 && (told & 1)) {
@@ -1624,6 +1631,8 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
 #include "linux_life.h"
 #include "linux_update.h"
+// the system's idle seconds (hostapi::system_idle_seconds)
+#include "linux_idle.h"
 
 void mb_host_window_hide(void);
 
@@ -2311,8 +2320,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return 1;
     // (what window `wid` is now: 8 | win_state_bits, 0 none such)
     case 8: {
+      // (| 4: the first closed by its person and put away, the app going on: hostapi::window_state_id)
       GtkWidget *t = wid >= 0 && wid < MB_WINS ? win_slots[wid].win : NULL;
-      return t ? 8 | win_state_bits(t) : 0;
+      if (!t) return 0;
+      int bits = win_state_bits(t);
+      return 8 | bits | (wid == 0 && first_put_away() && !(bits & 1) ? 4 : 0);
     }
     // (the frame being built is put on no screen: one built while no window is shown, away_frame)
     case 11: return !presenting;
@@ -3432,6 +3444,9 @@ double mb_host_display_hz(void) {
   int mhz = gdk_monitor_get_refresh_rate(mon);
   return mhz > 0 ? (double)mhz / 1000.0 : 0.0;
 }
+
+// (the system's idle seconds: hostapi::system_idle_seconds, any thread; linux_idle.h)
+double mb_host_system_idle_seconds(void) { return mb_linux_system_idle_seconds(); }
 
 double mb_host_mem_bytes(void) {
   long pages = 0, resident = 0;

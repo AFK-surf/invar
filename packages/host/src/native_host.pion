@@ -409,6 +409,7 @@ pub fn install() -> Unit {
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_native_wake(wake_now_ptr())
   hostapi::set_native_log(log_ptr())
+  hostapi::set_native_idle(system_idle_ptr())
   hostapi::set_native_picked(picked_read_ptr(), picked_release_ptr())
 }
 

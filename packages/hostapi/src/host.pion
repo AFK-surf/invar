@@ -1171,10 +1171,15 @@ pub fn window_current() -> Int {
 
 ///|
 /// What the host says of window `wid` of this run (0 the first, or one open beside it) now: 8 | (1 while it is shown:
-/// not hidden, minimized or covered) | (2 while it is the key window of the app in front: the one the keys go to);
+/// not hidden, minimized or covered) | (2 while it is the key window of the app in front: the one the keys go to) |
+/// (4 while the first was closed by its person and put away, the app going on: to the notification area's icon, the
+/// tray, the Dock, or minimized where Windows has no notification area; till it is brought back or, put away
+/// minimized, restored. Never with 1; never for a window minimized, covered or hidden by the app (window_hide);
+/// never on the Web, iOS or Android. Not set_app_state's 4, which is the app's as a whole);
 /// 0 where the host says nothing of the window (a host that does not tell its windows apart, a window not open). The
 /// host tells the app as any window's of these changes (set_app_state's callback, even where the app's as a whole is
-/// the same), so what reads it reads it again then (@ui's window_visible_of, window_focused_of, window_focused_id).
+/// the same), so what reads it reads it again then (@ui's window_visible_of, window_focused_of, window_focused_id,
+/// window_put_away_of).
 pub fn window_state_id(wid : Int) -> Int {
   current.v.window_state_id(wid)
 }
@@ -2093,7 +2098,8 @@ pub fn env(name : String) -> String {
 /// Who to tell when the app comes to the front or leaves it: `f` gets 1 while its window is shown, | 2 while it is
 /// also in front (the key window of the active app; Android: the activity resumed with the window's focus), | 4 where
 /// the app goes on with its window not shown (a desktop's app put away to the notification area or minimized: what
-/// comes from outside, the core's words, still runs its frames, though nothing of them is shown: Windows'). Told on
+/// comes from outside, the core's words, still runs its frames, though nothing of them is shown: Windows'; the app's
+/// as a whole, not window_state_id's 4, which is the first window's put away by its person). Told on
 /// each change, on the app's thread (Android: before the GL thread pauses); a desktop's host tells it too as only
 /// which of its windows is shown or in front changes (window_state_id), the same said again. Hosts that never tell
 /// leave the app as shown and in front.

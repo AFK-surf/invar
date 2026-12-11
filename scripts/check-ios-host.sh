@@ -187,6 +187,8 @@ REQUIRED_SYMS=(
   _invar_hostapi_set_native_picked
   _invar_hostapi_call_native_pk_read
   _invar_hostapi_call_native_pk_release
+  _invar_hostapi_set_native_idle
+  _invar_hostapi_call_native_idle
   _pion_host_run
   _pion_host_present
   _pion_host_shape
@@ -365,6 +367,16 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/apple_idle_test.m \
+        -framework Foundation -framework ApplicationServices -o "$OUT_DIR/apple_idle_test"
+    fi
+    run_t "$OUT_DIR/apple_idle_test"
+  ) > "$TEST_LOG_DIR/apple-idle.log" 2>&1 &
+  PID_IDLE=$!
 
   (
     set -euo pipefail
@@ -587,6 +599,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
   wait "$PID_TEXT" || AN_FAIL=1
+  wait "$PID_IDLE" || AN_FAIL=1
   wait "$PID_PREMUL" || AN_FAIL=1
   wait "$PID_IME" || AN_FAIL=1
   wait "$PID_SLEEP" || AN_FAIL=1
@@ -604,7 +617,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
-  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
+  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
     "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"

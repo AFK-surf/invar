@@ -130,18 +130,21 @@ pub fn Tester::set_window_zoomed_of(self : Tester, wid : Int, on : Bool) -> Unit
 /// window minimized, another made the key window: @ui.window_visible_of, window_focused_of), as a desktop's host tells
 /// it, the app's state as a whole told with it (any window shown, any in front; app_visible, app_focused). One window
 /// in front at a time: the one said so takes it from the others. A window none was said of stands as the app does.
-pub fn Tester::set_window_state(self : Tester, wid : Int, visible : Bool, focused : Bool) -> Unit {
+/// `put_away`: the first, not shown, closed by its person and put away (@ui.window_put_away_of); never another window,
+/// nor one shown.
+pub fn Tester::set_window_state(self : Tester, wid : Int, visible : Bool, focused : Bool, put_away~ : Bool = false) -> Unit {
   guard wid >= 0 else { return }
   if visible && focused {
     let ids = collections::arr_map(collections::ordered_map_iter_lazy(self.fake.window_states).collect(), fn(e) { e.0 })
     for k in ids {
       match self.fake.window_states.get(k) {
-        Some(b) if k != wid => self.fake.window_states.set(k, b & 1)
+        // (in front no more; shown, or put away, as it was)
+        Some(b) if k != wid => self.fake.window_states.set(k, b & 5)
         _ => ()
       }
     }
   }
-  self.fake.window_states.set(wid, (if visible { 1 } else { 0 }) | (if visible && focused { 2 } else { 0 }))
+  self.fake.window_states.set(wid, (if visible { 1 } else { 0 }) | (if visible && focused { 2 } else { 0 }) | (if put_away && wid == 0 && !visible { 4 } else { 0 }))
   self.fake.window_state_owed = true
   self.window_states_tell()
   self.draw()

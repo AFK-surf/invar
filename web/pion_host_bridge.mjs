@@ -1232,6 +1232,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
       else console.log(s);
       return 1;
     },
+    // A page cannot read the system's idle time: `hostapi::system_idle_seconds()` is -1 in a browser.
+    invar_hostapi_set_native_idle() {},
+    invar_hostapi_get_native_idle() {
+      return 0;
+    },
+    invar_hostapi_call_native_idle() {
+      return -1;
+    },
     invar_hostapi_set_native_picked() {},
     invar_hostapi_get_native_pk_read() {
       return 0;

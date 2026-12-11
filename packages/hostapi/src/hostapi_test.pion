@@ -346,8 +346,10 @@ extern "C" fn c_test_pk_release_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_pk
 extern "C" fn c_test_pk_read_hits_hostapi() -> Int64 = "invar_hostapi_test_pk_read_hits"
 extern "C" fn c_test_pk_release_hits_hostapi() -> Int64 = "invar_hostapi_test_pk_release_hits"
 extern "C" fn c_test_pk_reset_hostapi() -> Unit = "invar_hostapi_test_pk_reset"
+extern "C" fn c_test_idle_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_idle_cb_ptr"
+extern "C" fn c_test_idle_bad_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_idle_bad_cb_ptr"
 
-test "set_native_wake, set_native_log, set_native_picked fire, save/restore, and clear on set_host_ext" {
+test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, save/restore, and clear on set_host_ext" {
   reset_wake_count()
   c_test_wake_reset_hostapi()
   c_test_log_reset_hostapi()
@@ -360,6 +362,11 @@ test "set_native_wake, set_native_log, set_native_picked fire, save/restore, and
   set_native_wake(c_test_wake_cb_ptr_hostapi())
   set_native_log(c_test_log_cb_ptr_hostapi())
   set_native_picked(c_test_pk_read_cb_ptr_hostapi(), c_test_pk_release_cb_ptr_hostapi())
+  debug_assert(system_idle_seconds() == -1.0, "no idle reader: -1")
+  set_native_idle(c_test_idle_bad_cb_ptr_hostapi())
+  debug_assert(system_idle_seconds() == -1.0, "a negative reading: -1")
+  set_native_idle(c_test_idle_cb_ptr_hostapi())
+  debug_assert(system_idle_seconds() == 42.5, "native idle reading 42.5")
 
   wake_now()
   wake_now()
@@ -394,10 +401,12 @@ test "set_native_wake, set_native_log, set_native_picked fire, save/restore, and
   let captured = take_test_logs()
   debug_assert(captured.length() == 1 && captured[0] == "buffered-line", "test log buffer captured line while native cleared")
   debug_assert(picked_read(77, 0L, 4L) is Option::None, "native picked_read cleared by set_host_ext")
+  debug_assert(system_idle_seconds() == -1.0, "native idle cleared by set_host_ext")
 
   restore_native_bridges()
   log("restored")
   debug_assert(c_test_log_hits_hostapi() == 3.to_int64(), "restore_native_bridges restored native log callback")
+  debug_assert(system_idle_seconds() == 42.5, "restore_native_bridges restored native idle reader")
   set_host_ext(HostExt::noop())
   set_test_log_capture(false)
   clear_test_logs()
