@@ -6685,7 +6685,8 @@ static id<MTLTexture> check_reference(MBRenderWin *win, MBFrame *frame, id<MTLBu
   at_win = win;
   const double clear[3] = {0, 0, 0};
   const double *bg = frame->clear ? clear : frame->bg;
-  encode(cb, target, mpipe, buf, frame->count, bg[0], bg[1], bg[2], frame->clear ? 0 : 1, NULL, -1, 0);
+  // (alpha 1, as draw_parts draws a window's parts, its ground transparent or not)
+  encode(cb, target, mpipe, buf, frame->count, bg[0], bg[1], bg[2], 1, NULL, -1, 0);
   [cb commit];
   [cb waitUntilCompleted];
   at_win = NULL;

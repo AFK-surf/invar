@@ -1313,6 +1313,35 @@ static void test_partial_check_current_frame(CAMetalLayer *layer, int poison) {
   free(s.d);
 }
 
+// A window drawn on a transparent ground (mb_render_set_clear) checked part by part: the reference is drawn as
+// draw_parts draws the parts, so a part drawn right is never told apart from it.
+static void test_clear_window_partial_check(CAMetalLayer *layer) {
+  mb_render_init(layer);
+  mb_render_set_size(320, 230, 2);
+  mb_render_adaptive_reset();
+  slots_invalidate();
+  mb_render_set_clear(0, 1);
+  int saved = partial_check;
+  partial_check = 1;
+  Scene s = {.W = 320, .H = 230};
+  // (no ground drawn: the window's own, transparent, shows where nothing is)
+  frosted(&s, 55, 145, 190, 40, 3, -1);
+  float *cursor = add(&s, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0);
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  int before = partial_frames, failures = partial_check_failures;
+  cursor[8] = 0.95f;
+  mb_host_render_dirty(88, 152, 6, 22);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(partial_frames == before + 1 && partial_check_failures == failures && partial_check_bytes == 0);
+  printf("partial checker, transparent ground: %ld bytes apart\n", partial_check_bytes);
+  partial_check = saved;
+  mb_render_set_clear(0, 0);
+  slots_invalidate();
+  free(s.d);
+}
+
 static void test_shared_glass_binding(int kind) {
   const int W = 320, H = 230;
   mb_render_init_offscreen(W, H, 2);
@@ -1443,6 +1472,7 @@ int main(void) {
     test_next_room_oom();
     test_partial_check_current_frame(layer, 0);
     test_partial_check_current_frame(layer, 1);
+    test_clear_window_partial_check(layer);
     test_shared_glass_binding(4);
     test_shared_glass_binding(8);
     test_shared_glass_binding(14);
