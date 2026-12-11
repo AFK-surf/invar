@@ -115,6 +115,10 @@ static ULONGLONG dev_lost_until_ms = 0;
 static int is_offscreen_mode = 0;
 static int initial_device_is_warp = 0;
 static int using_warp_fallback = 0;
+// Whether the window's device draws in software from the first: WARP made so (initial_device_is_warp), or the adapter
+// the system gave is software (the Microsoft Basic Render Driver of a machine with no GPU of its own, a virtual one, a
+// broken driver's). Said as the device is made and made again (mb_render_init, win_device_rebuild).
+static int device_is_software = 0;
 static int hw_rebuild_fails = 0;
 static ULONGLONG warp_hw_probe_at_ms = 0;
 static int dev_rebuilding = 0;
@@ -161,9 +165,24 @@ static void win_sleep_short_ms(int ms) {
 static double cached_refresh_ms = 0.0;
 static uint64_t cached_refresh_at_ms = 0;
 
+// MBUI_GLASS=liquid: glass drawn as it is on a software adapter all the same (a run on one that checks the glass's
+// real drawing: CI's WARP runners); a fall back to WARP after the GPU failed is still said.
+static int glass_kept = -1;  // (asked once; -1 not yet)
+static int glass_kept_on_software(void) {
+  if (glass_kept < 0) {
+    const wchar_t *v = mb_win_env(L"MBUI_GLASS");
+    glass_kept = v && _wcsicmp(v, L"liquid") == 0;
+  }
+  return glass_kept;
+}
+
+// Whether the device draws in software now (@hostapi.thermal_throttled, as `ui` draws glass solid by it): fallen back
+// to WARP after the GPU failed, the device lost and not made again yet, or a software adapter from the first (unless
+// MBUI_GLASS=liquid). An offscreen run (mbui-render's pictures, on WARP whatever the machine has) is none of these.
 int mb_render_is_software_fallback(void) {
   if (using_warp_fallback) return 1;
   if (!dev && dev_lost_streak > 0) return 1;
+  if (device_is_software && !is_offscreen_mode && !glass_kept_on_software()) return 1;
   return 0;
 }
 
@@ -3489,8 +3508,8 @@ int mb_render_init(void *hwnd) {
     win_device_teardown();
     return 0;
   }
-  xdev->SetMaximumFrameLatency(win_device_max_frame_latency(
-      initial_device_is_warp || using_warp_fallback || win_adapter_is_software(adapter)));
+  device_is_software = initial_device_is_warp || win_adapter_is_software(adapter);
+  xdev->SetMaximumFrameLatency(win_device_max_frame_latency(device_is_software || using_warp_fallback));
   if (FAILED(adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory)) || !dxgi_factory) {
     fprintf(stderr, "win_render: no DXGI factory\n");
     dxgi_factory = NULL;
@@ -9709,8 +9728,8 @@ static int win_device_rebuild(void) {
       IDXGIAdapter *adapter = NULL;
       if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
         if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
-          xdev->SetMaximumFrameLatency(win_device_max_frame_latency(
-              initial_device_is_warp || fell_back_to_warp || win_adapter_is_software(adapter)));
+          device_is_software = initial_device_is_warp || win_adapter_is_software(adapter);
+          xdev->SetMaximumFrameLatency(win_device_max_frame_latency(device_is_software || fell_back_to_warp));
           adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
           adapter->Release();
         } else {
