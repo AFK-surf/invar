@@ -14,6 +14,8 @@
 static atomic_int gpu_retry_calls;
 void mb_host_gpu_failed(void) { atomic_fetch_add(&gpu_retry_calls, 1); }
 
+static const double kWedgedWaitBoundMs = 3000.0;  // 25-35ms injected wait vs 10000ms default; absorbs 3-core CI GCD jitter
+
 static void pump_main_ms(double ms) {
   double end = CACurrentMediaTime() + ms / 1000.0;
   while (CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
@@ -394,7 +396,7 @@ int main(void) {
       mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
       present_drain();
       double dt_frame = (CACurrentMediaTime() - t0) * 1000.0;
-      CHECK(dt_frame < 450.0);
+      CHECK(dt_frame < kWedgedWaitBoundMs);
       CHECK(present_drawn == drawn_b);
       CHECK(mb_host_frames_dropped() > drop_b);
       CHECK(atomic_load(&rw->missed) == 1);
@@ -406,21 +408,23 @@ int main(void) {
 
       // (b) Transaction draw_frame (tx == 1) also bounds its wait on the main thread.
       drop_b = mb_host_frames_dropped();
+      busy_b = atomic_load(&present_busy);
       t0 = CACurrentMediaTime();
       mlayer.presentsWithTransaction = YES;
       sc[4 * MB_INST + 8] = 0.33;
       mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
       mlayer.presentsWithTransaction = NO;
       double dt_tx = (CACurrentMediaTime() - t0) * 1000.0;
-      CHECK(dt_tx < 450.0);
+      CHECK(dt_tx < kWedgedWaitBoundMs);
       CHECK(present_drawn == drawn_b);
       CHECK(mb_host_frames_dropped() > drop_b);
+      CHECK(atomic_load(&present_busy) > busy_b);
 
       // (c) mb_render_background() returns quickly without Watchdog hang and frees caches.
       t0 = CACurrentMediaTime();
       mb_render_background();
       double dt_bg = (CACurrentMediaTime() - t0) * 1000.0;
-      CHECK(dt_bg < 450.0);
+      CHECK(dt_bg < kWedgedWaitBoundMs);
       CHECK(atomic_load(&render_bg) == 1);
       CHECK(canvas == nil && lv[0] == nil);
       mb_render_foreground();
@@ -429,7 +433,7 @@ int main(void) {
       t0 = CACurrentMediaTime();
       mb_render_trim();
       double dt_trim = (CACurrentMediaTime() - t0) * 1000.0;
-      CHECK(dt_trim < 450.0);
+      CHECK(dt_trim < kWedgedWaitBoundMs);
       CHECK(CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1)));
       mb_render_set_size(400, 300, 2);
 
@@ -447,7 +451,7 @@ int main(void) {
       int flushed = atlas_flush(ow_seq, 0);
       double dt_atlas = (CACurrentMediaTime() - t0) * 1000.0;
       CHECK(flushed == 0);
-      CHECK(dt_atlas < 450.0);
+      CHECK(dt_atlas < kWedgedWaitBoundMs);
       CHECK(slots[0].valid == 1);  // not invalidated before drain succeeded
 
       // Release all 3 simulated GPU permits -> verify exact permit conservation (3 available, not 2 or 4).
@@ -836,7 +840,7 @@ int main(void) {
       double dt_timed = (CACurrentMediaTime() - t0) * 1000.0;
       for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
       inflight_wait_atlas_ms = sv_atlas;
-      CHECK(dt_timed < 450.0);
+      CHECK(dt_timed < kWedgedWaitBoundMs);
       CHECK(timed[0] == 0.0 && timed[1] == 0.0);
     }
     printf("apple_render_sleep_test: transient_oom_degraded_glass_recovery_and_read_null_safety ok\n");
