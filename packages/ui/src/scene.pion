@@ -1295,7 +1295,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   if !glyph_pushing.v {
     match glyph_look.v {
       Some(f) => {
-        let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0 })
+        let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0, w: 0.0 })
         y = y + l.dy
         alpha = alpha * l.alpha
         if kind == 0.0 || kind == 16.0 {
@@ -1519,16 +1519,73 @@ fn Ctx::emit_rect(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
 
 ///|
 /// The next glyph's own look, where what is painted says one (Ctx::glyphs_by, View::glyphs_by), counted: its line's
-/// box from (x, y), `h` high; it on line `line` of its words, its middle `cx` along it (GlyphAt's).
-fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double) -> Option[view::GlyphLook] {
+/// box from (x, y), `h` high; it on line `line` of its words, its middle `cx` and advance width `w` along it (GlyphAt's).
+fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double, w : Double) -> Option[view::GlyphLook] {
   match glyph_look.v {
     Some(f) => {
       let gi = glyph_n.v
       glyph_n.v = gi + 1
-      Some(f({ index: gi, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: line, cx: cx }))
+      Some(f({ index: gi, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: line, cx: cx, w: w }))
     }
     Option::None => Option::None
   }
+}
+
+///|
+fn glyph_grad_rgba(cl : Int64, cr : Int64, u : Double, eff_alpha : Double) -> (Float, Float, Float, Float) {
+  let lr = ((cl >> 24) & 0xFFL).to_double() / 255.0
+  let lg = ((cl >> 16) & 0xFFL).to_double() / 255.0
+  let lb = ((cl >> 8) & 0xFFL).to_double() / 255.0
+  let la = (cl & 0xFFL).to_double() / 255.0
+  let rr = ((cr >> 24) & 0xFFL).to_double() / 255.0
+  let rg = ((cr >> 16) & 0xFFL).to_double() / 255.0
+  let rb = ((cr >> 8) & 0xFFL).to_double() / 255.0
+  let ra = (cr & 0xFFL).to_double() / 255.0
+  let pr = lr * la + (rr * ra - lr * la) * u
+  let pg = lg * la + (rg * ra - lg * la) * u
+  let pb = lb * la + (rb * ra - lb * la) * u
+  let pa = la + (ra - la) * u
+  if pa > 1.0e-6 {
+    ((pr / pa).to_float(), (pg / pa).to_float(), (pb / pa).to_float(), (pa * eff_alpha).to_float())
+  } else {
+    (0.0f, 0.0f, 0.0f, 0.0f)
+  }
+}
+
+///|
+/// Projects a horizontal `[cl, cr]` gradient defined over the glyph's advance cell `[cell_x0, cell_x0 + adv]`
+/// onto the rasterized ink quad `[set_x, set_x + gw_raw]` and encodes it into slots `b+4` (flag=1.0),
+/// `b+8..11` (left RGBA), and `b+36..39` (right RGBA) of instance `idx`.
+fn Ctx::apply_glyph_grad(
+  self : Ctx,
+  idx : Int,
+  cl : Int64,
+  cr : Int64,
+  set_x : Double,
+  gw_raw : Double,
+  cell_x0 : Double,
+  adv : Double,
+  ga : Double,
+) -> Unit {
+  let (u0, u1) = if adv > 0.0 {
+    (dclamp((set_x - cell_x0) / adv, 0.0, 1.0), dclamp((set_x + gw_raw - cell_x0) / adv, 0.0, 1.0))
+  } else {
+    (0.0, 1.0)
+  }
+  let eff_a = ga * words_alpha.v
+  let (r0, g0, b0, a0) = glyph_grad_rgba(cl, cr, u0, eff_a)
+  let (r1, g1, b1, a1) = glyph_grad_rgba(cl, cr, u1, eff_a)
+  let bi = idx * inst_size
+  let a = self.inst
+  a[bi + 4] = 1.0f
+  a[bi + 8] = r0
+  a[bi + 9] = g0
+  a[bi + 10] = b0
+  a[bi + 11] = a0
+  a[bi + 36] = r1
+  a[bi + 37] = g1
+  a[bi + 38] = b1
+  a[bi + 39] = a1
 }
 
 ///|
@@ -1668,7 +1725,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let line = tl.line_of[c]
     let top = oy + line.to_double() * tl.line_h
     // (its own look, where what holds it says one: numbered whether or not it shows, Ctx::glyphs_by)
-    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + tl.adv_at(c) / 2.0)
+    let adv = tl.adv_at(c)
+    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + adv / 2.0, adv)
     match own {
       Some(l) if l.alpha <= 0.002 => continue
       _ => ()
@@ -1697,7 +1755,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     if g.gw <= 0.0 {
       continue
     }
-    let mut gw = g.gw / z
+    let gw_raw = g.gw / z
+    let mut gw = gw_raw
     let mut gh = g.gh / z
     let mut gx = glyph_x(ox + dx + tl.pen_x(c), g.ox / z, sc, z=z)
     let mut gy = glyph_row(oy, line.to_double() * tl.line_h + tl.ascent, g.oy / z, sc)
@@ -1709,6 +1768,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let mut ga = alpha
     let mut g_turn = 0.0
     let mut g_color : Option[Int64] = None
+    let mut g_color_right : Option[Int64] = None
     match own {
       Some(l) => {
         let ink_x = gx + gw * (1.0 - l.scale) / 2.0
@@ -1721,6 +1781,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         ga = alpha * l.alpha
         g_turn = l.turn
         g_color = l.color
+        g_color_right = l.color_right
       }
       Option::None => ()
     }
@@ -1742,7 +1803,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)
     glyph_pushing.v = true
-    let has_custom_color = !g.color && g_color is Some(_)
+    let has_custom_color = !g.color && (g_color is Some(_) || g_color_right is Some(_))
     let glyph_kind = if g.color { 3.0 } else if has_custom_color { 1.0 } else if adaptive { 7.0 } else { 1.0 }
     let mut line_dx = 0.0
     let mut line_dy = 0.0
@@ -1754,25 +1815,36 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       }
       line_dy = top + tl.line_h * 0.5 - gcy
     }
+    let saved_ink = ink_now.v
     let glyph_col = if g.color {
       0xFFFFFFFFL
     } else {
       match g_color {
         Some(oc) => oc
-        Option::None =>
-        if spans.is_empty() {
+        Option::None => {
+          let base_col = if spans.is_empty() {
           color
         } else {
           span_color(spans, s.starts[c], color)
         }
+          match saved_ink {
+            Some(ink) => ink
+            Option::None => base_col
+          }
+        }
       }
     }
-    let saved_ink = ink_now.v
     if has_custom_color {
       ink_now.v = None
     }
     self.push_inst(gx, gy, gw, gh, 0.0, glyph_kind, line_dx, line_dy, glyph_col, ga, g.u, g.v, // (its pixels in the atlas: as many as the host made)
     g.gw * (sc / zoom), g.gh * (sc / zoom))
+    if !g.color {
+      match g_color_right {
+        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + dx + tl.xs[c], adv, ga)
+        Option::None => ()
+      }
+    }
     if has_custom_color {
       ink_now.v = saved_ink
       match glyph_color_locks.v {

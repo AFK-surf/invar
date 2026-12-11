@@ -676,7 +676,9 @@ ${makeVSBody('', '')}`;
     gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
     v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
-    // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not)
+    // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not;
+    // for kind 1, preserve horizontal gradient flag a_p.x in v_p.w before overwriting v_p.x)
+    if (kind == 1) v_p.w = a_p.x;
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
     v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
@@ -1736,6 +1738,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 at = vec2(v_c2.x, v_c2.y - layer * ${ATLAS}.0);
       vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / ${ATLAS}.0;
       vec4 t = texture(u_atlas, vec3(uv, layer));
+      if (kind == 1 && v_p.w > 0.5) {
+        float gt = clamp((p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);
+        vec4 c0 = vec4(col.rgb * col.a, col.a);
+        vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);
+        o = mix(c0, c1, gt) * t.a;
+        return;
+      }
       o = (kind == 1 || kind == 7 || kind == 11) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
       return;
     }

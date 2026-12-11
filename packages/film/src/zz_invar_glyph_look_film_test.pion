@@ -194,3 +194,149 @@ test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
     "single-node rainbow wave must render red/green/blue glyphs (r=\{wave_red}, g=\{wave_green}, b=\{wave_blue})",
   )
 }
+
+test "glyph_look_3x_gpu_horizontal_gradient" {
+  if !is_supported() {
+    return
+  }
+  let png_path = "/tmp/invar_glyph_grad_3x_\{process_id()}.png"
+  let w_pt = 420.0
+  let h_pt = 140.0
+  let sc = 3.0
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.as_row().size(w_pt, h_pt).bg(0xFFFFFFFFL).pad_all(20.0).gap(view::Live::Is(20.0))
+      // Box A (left): solid red 'W' (no color_right)
+      let _ = root.box(fn(box_a : view::View) -> Unit {
+        let _ = box_a.size(180.0, 100.0).bg(0xFFFFFFFFL)
+        let _ = box_a.box(fn(t : view::View) -> Unit {
+          let _ = t
+          .over_xy(40.0, 16.0)
+          .words(view::Live::Is("W"), look=view::WordsLook::of(60.0, weight=700))
+          .ink(view::Live::Is(0xFF0000FFL))
+          .glyphs_by(view::Live::Is(0), fn(_, _) {
+            view::GlyphLook::of(color=0xFF0000FFL)
+          })
+        })
+      })
+      // Box B (right): horizontal red -> blue gradient 'W'
+      let _ = root.box(fn(box_b : view::View) -> Unit {
+        let _ = box_b.size(180.0, 100.0).bg(0xFFFFFFFFL)
+        let _ = box_b.box(fn(t : view::View) -> Unit {
+          let _ = t
+          .over_xy(40.0, 16.0)
+          .words(view::Live::Is("W"), look=view::WordsLook::of(60.0, weight=700))
+          .ink(view::Live::Is(0xFF0000FFL))
+          .glyphs_by(view::Live::Is(0), fn(_, _) {
+            view::GlyphLook::of(color=0xFF0000FFL, color_right=0x0000FFFFL)
+          })
+        })
+      })
+    },
+    path=png_path,
+    w=w_pt,
+    h=h_pt,
+    scale=sc,
+  )
+  glf_check(ok, "film::picture for horizontal glyph gradient must succeed")
+  let (pw, ph, px) = glf_load_rgba(png_path)
+  let _ = remove_file(png_path)
+  glf_check(pw == 1260 && ph == 420, "expected 1260x420 3x PNG, got \{pw}x\{ph}")
+
+  // Count strongly blue pixels in Box A ([60..600] x [60..360]): solid red must have 0 blue pixels.
+  let mut a_red_px = 0
+  let mut a_blue_px = 0
+  let mut y = 66
+  while y < 354 {
+    let mut x = 66
+    while x < 594 {
+      let o = (y * pw + x) * 4
+      let r = px[o].to_int()
+      let g = px[o + 1].to_int()
+      let b = px[o + 2].to_int()
+      if r > 200 && g < 80 && b < 80 { a_red_px += 1 }
+      if b > 180 && r < 80 && g < 80 { a_blue_px += 1 }
+      x += 1
+    }
+    y += 1
+  }
+  glf_check(a_red_px > 500 && a_blue_px == 0, "solid red 'W' must have red ink and 0 blue pixels (r=\{a_red_px}, b=\{a_blue_px})")
+
+  // Find ink horizontal bounds of gradient 'W' in Box B ([660..1200] x [60..360]).
+  let mut b_min_x = pw
+  let mut b_max_x = -1
+  let mut b_blue_px = 0
+  let mut by = 66
+  while by < 354 {
+    let mut bx = 666
+    while bx < 1194 {
+      let o = (by * pw + bx) * 4
+      let r = px[o].to_int()
+      let g = px[o + 1].to_int()
+      let b = px[o + 2].to_int()
+      // Non-white ink pixel (white bg has g == 255; red..blue gradient always has g < 180 on covered ink)
+      if g < 160 {
+        if bx < b_min_x { b_min_x = bx }
+        if bx > b_max_x { b_max_x = bx }
+      }
+      if b > 170 && r < 100 && g < 100 { b_blue_px += 1 }
+      bx += 1
+    }
+    by += 1
+  }
+  let bw = b_max_x - b_min_x + 1
+  glf_check(bw > 60 && b_blue_px > 200, "gradient 'W' must span >60px and contain blue ink on right (bw=\{bw}, b=\{b_blue_px})")
+
+  // Compute average R and B across left third, middle third, and right third of the glyph ink.
+  let cut1 = b_min_x + bw / 3
+  let cut2 = b_min_x + (bw * 2) / 3
+  let mut l_r = 0
+  let mut l_b = 0
+  let mut l_n = 0
+  let mut m_r = 0
+  let mut m_b = 0
+  let mut m_n = 0
+  let mut r_r = 0
+  let mut r_b = 0
+  let mut r_n = 0
+  let mut gy = 66
+  while gy < 354 {
+    let mut gx = b_min_x
+    while gx <= b_max_x {
+      let o = (gy * pw + gx) * 4
+      let r = px[o].to_int()
+      let g = px[o + 1].to_int()
+      let b = px[o + 2].to_int()
+      // Strictly interior ink pixels (low green -> high glyph coverage)
+      if g < 80 {
+        if gx < cut1 {
+          l_r += r
+          l_b += b
+          l_n += 1
+        } else if gx < cut2 {
+          m_r += r
+          m_b += b
+          m_n += 1
+        } else {
+          r_r += r
+          r_b += b
+          r_n += 1
+        }
+      }
+      gx += 1
+    }
+    gy += 1
+  }
+  glf_check(l_n > 100 && m_n > 100 && r_n > 100, "expected >100 interior ink pixels per third (l=\{l_n}, m=\{m_n}, r=\{r_n})")
+  let avg_lr = l_r / l_n
+  let avg_lb = l_b / l_n
+  let avg_mr = m_r / m_n
+  let avg_mb = m_b / m_n
+  let avg_rr = r_r / r_n
+  let avg_rb = r_b / r_n
+  glf_check(avg_lr > 170 && avg_lb < 95, "left third must be strongly red (r=\{avg_lr}, b=\{avg_lb})")
+  glf_check(avg_mr > 55 && avg_mb > 55, "middle third must blend red and blue smoothly (r=\{avg_mr}, b=\{avg_mb})")
+  glf_check(avg_rb > 170 && avg_rr < 95, "right third must be strongly blue (r=\{avg_rr}, b=\{avg_rb})")
+  glf_check(avg_lr > avg_mr && avg_mr > avg_rr, "red channel must decrease left-to-right (\{avg_lr} > \{avg_mr} > \{avg_rr})")
+  glf_check(avg_lb < avg_mb && avg_mb < avg_rb, "blue channel must increase left-to-right (\{avg_lb} < \{avg_mb} < \{avg_rb})")
+}

@@ -200,3 +200,241 @@ test "GlyphLook: explicit color is preserved on adaptive glass while None stays 
   gl_check((r1 - 1.0).abs() < 0.01 && (g1 - 45.0 / 255.0).abs() < 0.01 && (b1 - 85.0 / 255.0).abs() < 0.01, "glyph 1 must keep exact accent RGB on adaptive glass")
   t.dispose()
 }
+
+fn gl_collect_grad_glyphs(scene : Scene) -> Array[(Int, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] {
+  let out : Array[(Int, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] = []
+  let mut i = 0
+  while i < scene.ninst {
+    let b = i * inst_size
+    let kind = scene.inst[b + 5].to_double()
+    if kind == 1.0 || kind == 3.0 || kind == 7.0 {
+      out.push((
+        kind.to_int(),
+        scene.inst[b + 0].to_double(),
+        scene.inst[b + 2].to_double(),
+        scene.inst[b + 4].to_double(),
+        scene.inst[b + 8].to_double(),
+        scene.inst[b + 9].to_double(),
+        scene.inst[b + 10].to_double(),
+        scene.inst[b + 11].to_double(),
+        scene.inst[b + 36].to_double(),
+        scene.inst[b + 37].to_double(),
+        scene.inst[b + 38].to_double(),
+        scene.inst[b + 39].to_double(),
+        scene.inst[b + 1].to_double(),
+        scene.inst[b + 3].to_double(),
+      ))
+    }
+    i += 1
+  }
+  out
+}
+
+test "GlyphLook: GlyphAt.w seam accuracy, color_right encoding, bearing projection, and color=None fallback" {
+  let red = 0xFF0000FFL
+  let blue = 0x0000FFFFL
+  let green = 0x00FF00FFL
+  let ats : Array[(Double, Double, Double)] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = root.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::Is("WWII"), look=view::WordsLook::of(28.0))
+        .ink(view::Live::Is(green))
+        .glyphs_by(view::Live::Is(0), fn(_, at) {
+          ats.push((at.x, at.cx, at.w))
+          if at.index == 0 {
+            // Solid glyph: color_right=None must leave slot 4 and 36..39 at 0.0
+            view::GlyphLook::still()
+          } else if at.index == 1 {
+            // Explicit red -> blue horizontal gradient
+            view::GlyphLook::of(color=red, color_right=blue)
+          } else if at.index == 2 {
+            // color=None with color_right=blue -> left edge inherits base ink (green)
+            view::GlyphLook::of(color_right=blue)
+          } else {
+            // Explicit red -> blue with per-glyph alpha=0.5
+            view::GlyphLook::of(color=red, color_right=blue, alpha=0.5)
+          }
+        })
+      })
+    },
+    w=320.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame()
+  gl_check(ats.length() == 4, "expected 4 GlyphAt callbacks, got \{ats.length()}")
+  for i in 0..<4 {
+    let (_, _, w_i) = ats[i]
+    gl_check(w_i > 0.0, "GlyphAt.w must be positive for glyph \{i}, got \{w_i}")
+    if i > 0 {
+      let (_, prev_cx, prev_w) = ats[i - 1]
+      let (_, cur_cx, cur_w) = ats[i]
+      let prev_r = prev_cx + prev_w * 0.5
+      let cur_l = cur_cx - cur_w * 0.5
+      gl_check((prev_r - cur_l).abs() < 1.0e-6, "adjacent glyph advance cells must meet seamlessly: \{prev_r} vs \{cur_l}")
+    }
+  }
+
+  let gs = gl_collect_grad_glyphs(t.scene())
+  gl_check(gs.length() == 4, "expected 4 glyphs, got \{gs.length()}")
+
+  // Glyph 0: color_right=None -> flag 0.0, right slots 0.0
+  let (k0, _, _, fl0, _, g0, _, a0, rr0, rg0, rb0, ra0, _, _) = gs[0]
+  gl_check(k0 == 1 && fl0 == 0.0, "glyph 0 without color_right must keep flag=0.0, got \{fl0}")
+  gl_check(rr0 == 0.0 && rg0 == 0.0 && rb0 == 0.0 && ra0 == 0.0, "glyph 0 without color_right must keep slots 36..39 at 0.0")
+  gl_check((g0 - 1.0).abs() < 0.01 && (a0 - 1.0).abs() < 0.01, "glyph 0 keeps base green ink")
+
+  // Glyph 1 ('W'): red -> blue with bearing projection onto [set_x, set_x + gw] inside [cell_x0, cell_x0 + w]
+  // Note: GlyphAt.x is in node-local coordinates while scene.inst[b+0] is placed at window x = 20.0 (root padding).
+  let (k1, x1, gw1, fl1, lr1, lg1, lb1, la1, rr1, rg1, rb1, ra1, _, _) = gs[1]
+  let (cell1_x0, _, adv1) = ats[1]
+  let exp_u0 = dclamp((x1 - (20.0 + cell1_x0)) / adv1, 0.0, 1.0)
+  let exp_u1 = dclamp((x1 + gw1 - (20.0 + cell1_x0)) / adv1, 0.0, 1.0)
+  gl_check(k1 == 1 && (fl1 - 1.0).abs() < 1.0e-5, "glyph 1 must set kind=1 and flag=1.0, got k=\{k1} fl=\{fl1}")
+  gl_check((lr1 - (1.0 - exp_u0)).abs() < 0.01 && lg1.abs() < 0.01 && (lb1 - exp_u0).abs() < 0.01 && (la1 - 1.0).abs() < 0.01, "glyph 1 left RGBA must match bearing-projected u0=\{exp_u0} (got \{lr1},\{lg1},\{lb1},\{la1})")
+  gl_check((rr1 - (1.0 - exp_u1)).abs() < 0.01 && rg1.abs() < 0.01 && (rb1 - exp_u1).abs() < 0.01 && (ra1 - 1.0).abs() < 0.01, "glyph 1 right RGBA must match bearing-projected u1=\{exp_u1} (got \{rr1},\{rg1},\{rb1},\{ra1})")
+
+  // Glyph 2 ('I'): color=None + color_right=blue -> left inherits green, right is blue, projected by bearings
+  let (k2, x2, gw2, fl2, lr2, lg2, lb2, la2, rr2, rg2, rb2, ra2, _, _) = gs[2]
+  let (cell2_x0, _, adv2) = ats[2]
+  let u2_0 = dclamp((x2 - (20.0 + cell2_x0)) / adv2, 0.0, 1.0)
+  let u2_1 = dclamp((x2 + gw2 - (20.0 + cell2_x0)) / adv2, 0.0, 1.0)
+  gl_check(k2 == 1 && (fl2 - 1.0).abs() < 1.0e-5, "glyph 2 must set flag=1.0")
+  gl_check(lr2.abs() < 0.01 && (lg2 - (1.0 - u2_0)).abs() < 0.01 && (lb2 - u2_0).abs() < 0.01 && (la2 - 1.0).abs() < 0.01, "glyph 2 left RGBA must interpolate base green -> blue at u0=\{u2_0} (got \{lr2},\{lg2},\{lb2},\{la2})")
+  gl_check(rr2.abs() < 0.01 && (rg2 - (1.0 - u2_1)).abs() < 0.01 && (rb2 - u2_1).abs() < 0.01 && (ra2 - 1.0).abs() < 0.01, "glyph 2 right RGBA must interpolate base green -> blue at u1=\{u2_1} (got \{rr2},\{rg2},\{rb2},\{ra2})")
+
+  // Glyph 3 ('I'): per-glyph alpha=0.5 scales both left alpha (b+11) and right alpha (b+39)
+  let (_, _, _, fl3, _, _, _, la3, _, _, _, ra3, _, _) = gs[3]
+  gl_check((fl3 - 1.0).abs() < 1.0e-5, "glyph 3 must set flag=1.0")
+  gl_check((la3 - 0.5).abs() < 0.01 && (ra3 - 0.5).abs() < 0.01, "glyph 3 alpha=0.5 must scale both b+11 (\{la3}) and b+39 (\{ra3})")
+  t.dispose()
+}
+
+test "GlyphLook: outer View::alpha and View::scale preserve horizontal gradient flag and scale right alpha" {
+  let alpha_sig = signals::signal(1.0)
+  let scale_sig = signals::signal(1.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = root.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .alpha(view::Live::By(fn() { alpha_sig.get() }))
+        .scale(view::Live::By(fn() { scale_sig.get() }))
+        .words(view::Live::Is("W"), look=view::WordsLook::of(30.0))
+        .ink(view::Live::Is(0xFF0000FFL))
+        .glyphs_by(view::Live::Is(0), fn(_, _) {
+          view::GlyphLook::of(color=0xFF0000FFL, color_right=0x0000FFFFL)
+        })
+      })
+    },
+    w=260.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame()
+  let gs0 = gl_collect_grad_glyphs(t.scene())
+  gl_check(gs0.length() == 1, "expected 1 glyph")
+  let (_, _, _, fl0, lr0, _, lb0, la0, rr0, _, rb0, ra0, _, _) = gs0[0]
+  gl_check((fl0 - 1.0).abs() < 1.0e-5 && (la0 - 1.0).abs() < 0.01 && (ra0 - 1.0).abs() < 0.01, "baseline gradient alpha must be 1.0")
+
+  // Change outer View::alpha -> triggers view_blit alpha scaling on both b+11 and b+39
+  alpha_sig.set(0.4)
+  t.frame()
+  let gs1 = gl_collect_grad_glyphs(t.scene())
+  let (_, _, _, fl1, _, _, _, la1, _, _, _, ra1, _, _) = gs1[0]
+  gl_check((fl1 - 1.0).abs() < 1.0e-5, "view_blit alpha must keep gradient flag=1.0")
+  gl_check((la1 - 0.4).abs() < 0.01 && (ra1 - 0.4).abs() < 0.01, "view_blit alpha=0.4 must scale both b+11 (\{la1}) and b+39 (\{ra1})")
+
+  // Change outer View::scale(0.5) -> transform_insts_raw must NOT corrupt b+4 flag or b+36..39 right RGBA
+  scale_sig.set(0.5)
+  t.frame()
+  let gs2 = gl_collect_grad_glyphs(t.scene())
+  let (_, _, _, fl2, lr2, _, lb2, la2, rr2, _, rb2, ra2, _, _) = gs2[0]
+  gl_check((fl2 - 1.0).abs() < 1.0e-5, "View::scale(0.5) must preserve b+4=1.0, got \{fl2}")
+  gl_check((lr2 - lr0).abs() < 0.01 && (lb2 - lb0).abs() < 0.01, "View::scale(0.5) must preserve left RGB")
+  gl_check((rr2 - rr0).abs() < 0.01 && (rb2 - rb0).abs() < 0.01, "View::scale(0.5) must preserve right RGB (got rr=\{rr2} rb=\{rb2} vs \{rr0} \{rb0})")
+  gl_check((la2 - 0.4).abs() < 0.01 && (ra2 - 0.4).abs() < 0.01, "View::scale(0.5) must preserve alpha=0.4 on both b+11 (\{la2}) and b+39 (\{ra2})")
+  t.dispose()
+}
+
+test "GlyphLook: rich runs color_right and adaptive glass lock" {
+  let ats : Array[(Double, Double, Double)] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = root.box(fn(glass_box : view::View) -> Unit {
+        glass_box
+        .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+        .radius(view::Live::Is(16.0))
+        .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
+        let _ = glass_box.box(fn(w : view::View) -> Unit {
+          let _ = w
+          .words_runs(
+            view::Live::Is([
+              text::Run::{ ..text::plain("AB"), color: 0xFF0000FFL },
+            ]),
+            look=view::WordsLook::of(24.0),
+          )
+          .glyphs_by(view::Live::Is(0), fn(_, at) {
+            ats.push((at.x, at.cx, at.w))
+            if at.index == 0 {
+              view::GlyphLook::of(color_right=0x0000FFFFL)
+            } else {
+              view::GlyphLook::still()
+            }
+          })
+        })
+      })
+    },
+    w=260.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame()
+  gl_check(ats.length() == 2 && ats[0].2 > 0.0 && ats[1].2 > 0.0, "rich runs must populate positive GlyphAt.w")
+  let gs = gl_collect_grad_glyphs(t.scene())
+  gl_check(gs.length() == 2, "expected 2 rich glyphs")
+  let (k0, _, _, fl0, _, _, lb0, _, _, _, rb0, ra0, _, _) = gs[0]
+  let (k1, _, _, fl1, _, _, _, _, _, _, _, _, _, _) = gs[1]
+  gl_check(k0 == 1 && (fl0 - 1.0).abs() < 1.0e-5 && rb0 > lb0 && rb0 >= 0.45 && (ra0 - 1.0).abs() < 0.01, "rich glyph 0 with color_right must lock kind=1 on adaptive glass and encode blue right edge (got k=\{k0} fl=\{fl0} lb=\{lb0} rb=\{rb0} ra=\{ra0})")
+  gl_check(k1 == 7 && fl1 == 0.0, "rich glyph 1 without color_right must stay adaptive kind=7 with flag=0.0, got k=\{k1} fl=\{fl1}")
+  t.dispose()
+}
+
+test "GlyphLook: bearing projection uses premultiplied interpolation when endpoint alphas differ" {
+  // Direct unit check on glyph_grad_rgba + end-to-end check on opaque red -> transparent blue (0xFF0000FF -> 0x0000FF00):
+  // At any intermediate u in (0, 1), premultiplied mix keeps RGB pure red (1, 0, 0) without leaking transparent blue.
+  let (r_mid, g_mid, b_mid, a_mid) = glyph_grad_rgba(0xFF0000FFL, 0x0000FF00L, 0.5, 1.0)
+  gl_check((r_mid.to_double() - 1.0).abs() < 1.0e-5 && g_mid.to_double().abs() < 1.0e-5 && b_mid.to_double().abs() < 1.0e-5 && (a_mid.to_double() - 0.5).abs() < 1.0e-5, "premultiplied opaque red -> transparent blue at u=0.5 must stay pure red with alpha=0.5 (got \{r_mid},\{g_mid},\{b_mid},\{a_mid})")
+  let (r_end, g_end, b_end, a_end) = glyph_grad_rgba(0xFF0000FFL, 0x0000FF00L, 1.0, 1.0)
+  gl_check(r_end == 0.0f && g_end == 0.0f && b_end == 0.0f && a_end == 0.0f, "transparent endpoint (pa==0) must yield (0,0,0,0)")
+
+  // End-to-end through Tester: bearing-projected endpoints of opaque red -> transparent blue must have zero blue channel.
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = root.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::Is("W"), look=view::WordsLook::of(28.0))
+        .ink(view::Live::Is(0xFF0000FFL))
+        .glyphs_by(view::Live::Is(0), fn(_, _) {
+          view::GlyphLook::of(color=0xFF0000FFL, color_right=0x0000FF00L)
+        })
+      })
+    },
+    w=260.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame()
+  let gs = gl_collect_grad_glyphs(t.scene())
+  gl_check(gs.length() == 1, "expected 1 glyph")
+  let (_, _, _, fl, lr, lg, lb, la, rr, rg, rb, ra, _, _) = gs[0]
+  gl_check((fl - 1.0).abs() < 1.0e-5, "gradient flag must be 1.0")
+  gl_check(lb.abs() < 1.0e-5 && rb.abs() < 1.0e-5 && lg.abs() < 1.0e-5 && rg.abs() < 1.0e-5, "transparent blue endpoint must never leak blue/green into bearing-projected RGB (left=(\{lr},\{lg},\{lb},\{la}), right=(\{rr},\{rg},\{rb},\{ra}))")
+  gl_check(la > ra, "alpha must decrease from left (\{la}) to right (\{ra})")
+  t.dispose()
+}
