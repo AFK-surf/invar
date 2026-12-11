@@ -2461,6 +2461,8 @@ let words_beside_by : collections::OrderedMap[Int, String] = collections::ordere
 
 let words_beside_tree : signals::Ref[Int] = signals::ref_new(-1)
 
+let scroll_keyboard_scope : view::Lent[view::NodeId] = view::Lent::new()
+
 let shadow_on : signals::Ref[Int] = signals::ref_new(-1)
 
 let tree_frames_kept : Array[TreeFrame] = []

@@ -1,0 +1,385 @@
+// Regression tests for `View::keyboard_inset()` consumption in `LiquidSheet` (`detents=false` & `detents=true`),
+// `LiquidDialog`, and `ActionSheet`.
+
+fn oki_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("overlay_keyboard_inset_test: " + msg, loc="overlay_keyboard_inset_test.pion")
+  }
+}
+
+fn oki_bounds(id : signals::Ref[Option[view::NodeId]], label : String) -> (Double, Double, Double, Double) {
+  match (ui::view_tree(), id.v) {
+    (Some(tr), Some(nid)) =>
+    match tr.drawn_bounds(nid, drawn=true) {
+      Some(b) => b
+      None => halt::saying("overlay_keyboard_inset_test: missing drawn_bounds for \{label}", loc="overlay_keyboard_inset_test.pion")
+    }
+    _ => halt::saying("overlay_keyboard_inset_test: missing tree or id for \{label}", loc="overlay_keyboard_inset_test.pion")
+  }
+}
+
+fn oki_find_y(t : ui::Tester, label : String) -> Double {
+  match t.find(label) {
+    Some((_, y)) => y
+    None => halt::saying("overlay_keyboard_inset_test: missing \{label}", loc="overlay_keyboard_inset_test.pion")
+  }
+}
+
+test "overlay_keyboard_inset: LiquidSheet detents=false lifts, shrinks max_height, and unlocks scroll_box when keyboard opens" {
+  let open = signals::signal(true)
+  let body_scroll = view::Scroll::list()
+  let last_row_id : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_sheet_node(
+      root,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() { "Compose" },
+      fn(body : view::View) {
+        let _ = ui::scroll_box(
+          body,
+          fn(inner : view::View) {
+            for i in 0..<10 {
+              let row = inner.box(fn(r : view::View) {
+                r.height(view::Live::Is(Some(42.0))).width(view::Live::Is(Some(320.0))) |> ignore
+                r.words("Row \{i}") |> ignore
+              })
+              if i == 9 {
+                last_row_id.v = Some(row.id())
+              }
+            }
+          },
+          scroll=body_scroll,
+        )
+      },
+      max_height=560.0,
+      detents=false,
+    )
+  }, w=400.0, h=800.0, corners_held=false)
+  t.run_for(500.0)
+
+  // Baseline (ime_inset == 0.0): natural content 420pt < max_height 560pt -> fits without scroll overflow
+  let (_, y0, _, h0) = oki_bounds(last_row_id, "last_row_0")
+  let bot0 = y0 + h0
+  oki_check(bot0 > 700.0 && bot0 <= 800.0, "baseline sheet bottom must sit near window bottom, got \{bot0}")
+  let reach0 = signals::untracked(fn() { body_scroll.most() })
+  oki_check(reach0 <= 1.0, "baseline 420pt content under 560pt max_height must have no overflow, got reach=\{reach0}")
+
+  // Keyboard opens (360pt): sheet bottom lifts <= 800 - 360 = 440, card shrinks, scroll_box gains positive reach
+  t.set_ime_inset(360.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let reach_kb = signals::untracked(fn() { body_scroll.most() })
+  oki_check(reach_kb > 0.0, "with keyboard_inset=360, scroll_box must gain positive scroll reach, got \{reach_kb}")
+  // Scroll to bottom item and verify it sits above the keyboard top (<= 440.0)
+  body_scroll.put(reach_kb)
+  t.frame(ms=16.0)
+  let (_, y_kb, _, h_kb) = oki_bounds(last_row_id, "last_row_kb")
+  let bot_kb = y_kb + h_kb
+  oki_check(bot_kb <= 800.0 - 360.0 + 1.0, "sheet bottom item must sit above keyboard top (<= 440), got \{bot_kb}")
+
+  // Keyboard closes (0.0): sheet returns to baseline position and scroll reach drops back to 0
+  body_scroll.put(0.0)
+  t.set_ime_inset(0.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let (_, y_rest, _, h_rest) = oki_bounds(last_row_id, "last_row_rest")
+  oki_check(((y_rest + h_rest) - bot0).abs() < 1.0, "sheet must restore baseline position after keyboard closes: \{y_rest + h_rest} vs \{bot0}")
+  oki_check(signals::untracked(fn() { body_scroll.most() }) <= 1.0, "scroll reach must return to 0 after keyboard closes")
+  t.dispose()
+}
+
+test "overlay_keyboard_inset: LiquidSheet detents=true half and full detents stay above keyboard top" {
+  let open = signals::signal(true)
+  let expanded = signals::signal(false)
+  let probe_id : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_sheet_node(
+      root,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() { "Detents" },
+      fn(body : view::View) {
+        let p = body.box(fn(b : view::View) {
+          b.fill() |> ignore
+          b.words("Body") |> ignore
+        })
+        probe_id.v = Some(p.id())
+      },
+      max_height=560.0,
+      detents=true,
+      expanded=fn() { expanded.get() },
+      on_expanded=fn(v) { expanded.set(v) },
+    )
+  }, w=400.0, h=800.0, corners_held=false)
+  t.run_for(500.0)
+
+  t.set_ime_inset(320.0)
+  t.run_for(400.0)
+  let (_, y_half, _, h_half) = oki_bounds(probe_id, "detent_half")
+  oki_check(y_half >= 0.0 && y_half + h_half <= 800.0 - 320.0 + 1.0, "half detent must stay in [0, 480], got [\{y_half}, \{y_half + h_half}]")
+
+  expanded.set(true)
+  t.run_for(500.0)
+  let (_, y_full, _, h_full) = oki_bounds(probe_id, "detent_full")
+  oki_check(y_full >= 0.0 && y_full + h_full <= 800.0 - 320.0 + 1.0, "full detent must stay in [0, 480], got [\{y_full}, \{y_full + h_full}]")
+  t.dispose()
+}
+
+test "overlay_keyboard_inset: LiquidDialog and ActionSheet lift above keyboard top and stay unchanged at 0" {
+  // 1. LiquidDialog
+  let d_open = signals::signal(true)
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_dialog_node(
+      root,
+      fn() { d_open.get() },
+      fn() { d_open.set(false) },
+      fn() { "Confirm" },
+      fn() { "Enter details below." },
+      cancel=fn() { "Cancel" },
+      action=fn() { "Save" },
+      on_action=fn() { d_open.set(false) },
+    )
+  }, w=400.0, h=800.0, corners_held=false)
+  t1.run_for(500.0)
+  let y_d0 = oki_find_y(t1, "Save")
+  t1.set_ime_inset(320.0)
+  t1.frame(ms=16.0)
+  t1.frame(ms=16.0)
+  let y_dkb = oki_find_y(t1, "Save")
+  oki_check(y_dkb < y_d0 - 100.0, "LiquidDialog must lift when keyboard opens: \{y_dkb} vs \{y_d0}")
+  oki_check(y_dkb + 16.0 <= 800.0 - 320.0 + 1.0, "LiquidDialog bottom must sit above keyboard top (<= 480), got \{y_dkb + 16.0}")
+  t1.set_ime_inset(0.0)
+  t1.frame(ms=16.0)
+  t1.frame(ms=16.0)
+  let y_drest = oki_find_y(t1, "Save")
+  oki_check((y_drest - y_d0).abs() < 0.5, "LiquidDialog must match baseline y at ime_inset=0: \{y_drest} vs \{y_d0}")
+  t1.dispose()
+
+  // 2. ActionSheet
+  let a_open = signals::signal(true)
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_action_sheet_node(
+      root,
+      fn() { a_open.get() },
+      fn() { a_open.set(false) },
+      fn() {
+        [
+          LiquidActionSheetItem::{ label: "Edit", destructive: false, disabled: false, on_select: fn() { () } },
+          LiquidActionSheetItem::{ label: "Delete", destructive: true, disabled: false, on_select: fn() { () } },
+        ]
+      },
+      title=fn() { "Options" },
+    )
+  }, w=400.0, h=800.0, corners_held=false)
+  t2.run_for(500.0)
+  let y_a0 = oki_find_y(t2, "Cancel")
+  oki_check(y_a0 > 700.0, "ActionSheet baseline Cancel must sit near bottom, got \{y_a0}")
+  t2.set_ime_inset(320.0)
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  let y_akb = oki_find_y(t2, "Cancel")
+  oki_check(y_akb + 20.0 <= 800.0 - 320.0 + 1.0, "ActionSheet Cancel must sit above keyboard top (<= 480), got \{y_akb + 20.0}")
+  t2.set_ime_inset(0.0)
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  let y_arest = oki_find_y(t2, "Cancel")
+  oki_check((y_arest - y_a0).abs() < 0.5, "ActionSheet must match baseline y at ime_inset=0: \{y_arest} vs \{y_a0}")
+  t2.dispose()
+}
+
+test "overlay_keyboard_inset: LiquidSheet detents=true tight viewport (h=400, kb=280) never inverts or exceeds keyboard top" {
+  let open = signals::signal(true)
+  let expanded = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_sheet_node(
+      root,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() { "Tight" },
+      fn(body : view::View) {
+        let _ = body.box(fn(b : view::View) {
+          b.fill() |> ignore
+          b.words("Body") |> ignore
+        })
+      },
+      max_height=560.0,
+      detents=true,
+      expanded=fn() { expanded.get() },
+      on_expanded=fn(v) { expanded.set(v) },
+    )
+  }, w=390.0, h=400.0, corners_held=false)
+  t.run_for(500.0)
+
+  let card_bounds = fn(label : String) -> (Double, Double, Double, Double) {
+    let gs = t.drawn_glass()
+    if gs.length() == 0 {
+      halt::saying("overlay_keyboard_inset_test: missing sheet glass card for \{label}", loc="overlay_keyboard_inset_test.pion")
+    }
+    let g = gs[0]
+    (g.0, g.1, g.2, g.3)
+  }
+
+  t.set_ime_inset(280.0)
+  t.run_for(400.0)
+  let (_, y_half, _, h_half) = card_bounds("tight_half")
+  oki_check(y_half >= 0.0, "tight half detent must stay >= 0, got \{y_half}")
+  oki_check(y_half + h_half <= 120.0 + 1.0, "tight half detent must stay above keyboard top (<= 120), got \{y_half + h_half}")
+
+  expanded.set(true)
+  t.run_for(500.0)
+  let (_, y_full, _, h_full) = card_bounds("tight_full")
+  oki_check(y_full >= 0.0, "tight full detent must stay >= 0, got \{y_full}")
+  oki_check(h_half <= h_full + 0.5, "tight half height must not exceed full height: \{h_half} vs \{h_full}")
+  oki_check(y_full + h_full <= 120.0 + 1.0, "tight full detent must stay above keyboard top (<= 120), got \{y_full + h_full}")
+  t.dispose()
+}
+
+test "overlay_keyboard_inset: 10-item ActionSheet with kb=320 keeps Cancel above keyboard top and scrolls items" {
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_action_sheet_node(
+      root,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() {
+        let out : Array[LiquidActionSheetItem] = []
+        for i in 0..<10 {
+          out.push(LiquidActionSheetItem::{
+            label: "Option \{i}",
+            destructive: false,
+            disabled: false,
+            on_select: fn() { () },
+          })
+        }
+        out
+      },
+      title=fn() { "Many Actions" },
+    )
+  }, w=400.0, h=800.0, corners_held=false)
+  t.run_for(500.0)
+
+  t.set_ime_inset(320.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let cancel_y = oki_find_y(t, "Cancel")
+  let cancel_bot = cancel_y + ovl_action_item_h / 2.0
+  oki_check(cancel_bot <= 800.0 - 320.0 + 1.0, "10-item ActionSheet Cancel bottom must sit <= 480, got \{cancel_bot}")
+  // Verify the options list scrolls when dragged upward
+  let opt0_y0 = oki_find_y(t, "Option 0")
+  t.drag(200.0, 260.0, 200.0, 120.0, steps=10)
+  t.run_for(200.0)
+  let opt0_y1 = match t.find("Option 0") {
+    Some((_, y)) => y
+    None => -100.0
+  }
+  oki_check(opt0_y1 < opt0_y0 - 20.0, "10-item ActionSheet options must scroll under kb=320: \{opt0_y1} vs \{opt0_y0}")
+  t.dispose()
+}
+
+test "overlay_keyboard_inset: touch form LiquidSheet keeps focus while dragging scroll_box and preserves footer" {
+  let open = signals::signal(true)
+  let f1 = ui::Field::new()
+  let f2 = ui::Field::new()
+  let form_scroll = view::Scroll::list()
+  let card_probe : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let footer_probe : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let f1_id : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let f2_id : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_sheet_node(
+      root,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() { "Form Sheet" },
+      fn(body : view::View) {
+        let sb = ui::scroll_box(
+          body,
+          fn(inner : view::View) {
+            inner.gap(view::Live::Is(12.0)) |> ignore
+            let b1 = inner.box(fn(b : view::View) {
+              let _ = liquid_text_field_node(b, f1, placeholder="First field", label=fn() { "First" }, flat=true)
+            })
+            f1_id.v = Some(b1.id())
+            let _ = inner.box(fn(sp : view::View) {
+              sp.height(view::Live::Is(Some(140.0))).width(view::Live::Is(Some(280.0))) |> ignore
+              sp.words("Spacer section") |> ignore
+            })
+            let b2 = inner.box(fn(b : view::View) {
+              let _ = liquid_text_field_node(b, f2, placeholder="Second field", label=fn() { "Second" }, flat=true)
+            })
+            f2_id.v = Some(b2.id())
+          },
+          scroll=form_scroll,
+          fill=false,
+        )
+        let _ = sb.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0)))
+        card_probe.v = Some(body.id())
+      },
+      footer=fn(foot : view::View) {
+        let fb = foot.box(fn(b : view::View) {
+          b.height(view::Live::Is(Some(44.0))) |> ignore
+          let _ = liquid_button_node(b, fn() { "Save" }, fn() { () }, flat=true)
+        })
+        footer_probe.v = Some(fb.id())
+      },
+      max_height=560.0,
+      detents=false,
+    )
+  }, w=400.0, h=800.0, platform=2, pointing=ui::Pointing::Finger, corners_held=false)
+  t.run_for(500.0)
+
+  let (_, fy0, _, fh0) = oki_bounds(footer_probe, "form_footer_0")
+  let (_, _, _, bh0) = oki_bounds(card_probe, "form_body_0")
+  let reach0 = signals::untracked(fn() { form_scroll.most() })
+  oki_check(reach0 <= 1.0, "baseline form sheet must fit without scroll overflow, got \{reach0}")
+
+  // Focus first field by tapping it
+  let (f1x, f1y, f1w, f1h) = oki_bounds(f1_id, "form_f1_0")
+  t.tap(f1x + f1w * 0.5, f1y + f1h * 0.7)
+  t.frame(ms=16.0)
+  oki_check(f1.focused(), "first field must be focused after tap")
+  let f1_nid_before = f1_id.v
+
+  // Keyboard opens (320pt): focus & NodeId stay intact, footer height unchanged & above keyboard, card not doubly deducted
+  t.set_ime_inset(380.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  oki_check(f1.focused(), "first field focus must survive set_ime_inset(380)")
+  oki_check(f1_id.v == f1_nid_before, "first field NodeId must remain stable across keyboard open")
+  let (_, fy_kb, _, fh_kb) = oki_bounds(footer_probe, "form_footer_kb")
+  oki_check((fh_kb - fh0).abs() < 0.5, "footer height must not shrink under keyboard: \{fh_kb} vs \{fh0}")
+  oki_check(fy_kb + fh_kb <= 800.0 - 380.0 + 1.0, "footer must sit above keyboard top (<= 420), got \{fy_kb + fh_kb}")
+  let (_, by_kb, _, bh_kb) = oki_bounds(card_probe, "form_body_kb")
+  // Available height is 800 - 380 - 32 = 388 (not max_height - 380 = 180); body stays well above 180
+  oki_check(bh_kb > 200.0, "sheet body must use available room rather than double-deducted max_height - kb, got \{bh_kb}")
+  let reach_kb = signals::untracked(fn() { form_scroll.most() })
+  oki_check(reach_kb > 20.0, "form scroll_box must gain positive reach under keyboard, got \{reach_kb}")
+
+  // Real finger drag inside scroll_box to bring second field into view: focus must stay open!
+  t.drag(200.0, by_kb + bh_kb * 0.8, 200.0, by_kb + bh_kb * 0.1, steps=10)
+  t.run_for(250.0)
+  oki_check(f1.focused(), "dragging scroll_box inside LiquidSheet with kb > 0 must keep keyboard focus")
+  let (_, f2y_after, _, f2h_after) = oki_bounds(f2_id, "form_f2_after_drag")
+  oki_check(f2y_after + f2h_after <= fy_kb + 4.0, "second field must scroll into view above footer: \{f2y_after + f2h_after} vs \{fy_kb}")
+
+  // Keyboard closes (0.0): restores baseline geometry, reach returns to 0, and passes assert_apple_ui
+  form_scroll.put(0.0)
+  t.set_ime_inset(0.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let (_, fy_rest, _, _) = oki_bounds(footer_probe, "form_footer_rest")
+  let (_, _, _, bh_rest) = oki_bounds(card_probe, "form_body_rest")
+  oki_check((fy_rest - fy0).abs() < 1.0, "footer must restore baseline y after keyboard closes: \{fy_rest} vs \{fy0}")
+  oki_check((bh_rest - bh0).abs() < 1.0, "body must restore baseline height after keyboard closes: \{bh_rest} vs \{bh0}")
+  oki_check(signals::untracked(fn() { form_scroll.most() }) <= 1.0, "scroll reach must return to 0 after keyboard closes")
+  assert_apple_ui(t, label="sheet_form_kb", allow_large_overlay=true)
+  t.dispose()
+}
