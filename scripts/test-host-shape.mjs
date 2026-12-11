@@ -547,7 +547,8 @@ test('H.atlasPut puts a halo cover (A8) as RGBA in the atlas page, refuses one o
   const w = Math.round(out[2] * 2), h = Math.round(out[3] * 2);
   const pic = new Uint8Array(w * h * 4);
   assert.equal(H.glyphPicture(k, pic), true);
-  assert.deepEqual([...pic.slice(0, 8)], [0, 0, 0, 128, 0, 0, 0, 255]);
+  // (a mask: its colour its cover in all four)
+  assert.deepEqual([...pic.slice(0, 8)], [128, 128, 128, 128, 255, 255, 255, 255]);
   assert.equal(H.glyphPicture(k + 1, pic), false);
   assert.equal(H.glyphPicture(k, new Uint8Array(w * h * 4 - 1)), false);
 });

@@ -10,6 +10,7 @@
 // pangoft2 and fontconfig its libraries).
 #include "linux_text.c"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <time.h>
 
@@ -34,10 +35,13 @@ int mb_render_atlas_side(int colour) { return colour ? MB_ATLAS_COLOR : MB_ATLAS
 // (what was put last, as linux_render.c's queue would take it; the pages the words' atlas has, as it says them)
 static int put_n, put_colour, put_x, put_y, put_w, put_h, put_first, put_last;
 static int pages_now = 1;
-void mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
+static int put_refuse;
+int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
+  if (put_refuse) return 0;
   put_n++;
   put_colour = colour, put_x = x, put_y = y, put_w = w, put_h = h;
   put_first = px[0], put_last = px[w * h - 1];
+  return 1;
 }
 int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : pages_now; }
 int mb_render_snapshot(const char *path) {
@@ -186,9 +190,18 @@ static void atlas_put_and_picture(void) {
   check(mb_host_atlas_put(side - 5, 0, 6, 4, px) == 0, "a cover past the page's right put");
   check(mb_host_atlas_put(0, side - 3, 6, 4, px) == 0, "a cover across two pages put");
   check(mb_host_atlas_put(-1, 0, 6, 4, px) == 0, "a cover left of the atlas put");
+  check(mb_host_atlas_put(INT_MAX - 2, 0, 6, 4, px) == 0, "a cover at x near INT_MAX put");
+  check(mb_host_atlas_put(0, side - 2, 6, INT_MAX - 1, px) == 0, "a cover INT_MAX tall put");
+  check(mb_host_atlas_put(0, 0, INT_MAX, 4, px) == 0, "a cover INT_MAX wide put");
+  check(mb_host_atlas_put(0, INT_MAX - 2, 6, 4, px) == 0, "a cover at y near INT_MAX put");
   check(mb_host_atlas_put(0, 0, 0, 4, px) == 0, "an empty cover put");
   check(mb_host_atlas_put(0, 0, 6, 5, px) == 0, "a cover of 30 pixels put from 24 bytes");
   check(put_n == 0, "%d refused covers put all the same", put_n);
+  // (a queue with no memory for it: refused, worth asking again)
+  put_refuse = 1;
+  check(mb_host_atlas_put(5, 7, 6, 4, px) == 0, "a cover the queue could not take said put");
+  put_refuse = 0;
+  check(mb_host_atlas_put(5, 7, 6, 4, px) == 1, "a cover not put once the queue takes it again");
   pages_now = 1;
 
   // a glyph's picture, the one held (mb_host_glyph's), RGBA with its cover in all four; none for another key

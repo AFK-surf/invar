@@ -68,16 +68,22 @@ static atlas_put *puts_;
 static int n_puts, cap_puts;
 static int ready;  // gl_setup done in the context now current
 
-void mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
-  if (w <= 0 || h <= 0) return;
+// 1 when queued; 0, nothing queued and the queue as it was, where there is no memory for the copy or the queue's room.
+int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
+  if (w <= 0 || h <= 0) return 0;
   if (n_puts == cap_puts) {
-    cap_puts = cap_puts ? cap_puts * 2 : 256;
-    puts_ = realloc(puts_, sizeof *puts_ * (size_t)cap_puts);
+    int cap = cap_puts ? cap_puts * 2 : 256;
+    atlas_put *grown = realloc(puts_, sizeof *puts_ * (size_t)cap);
+    if (!grown) return 0;
+    puts_ = grown;
+    cap_puts = cap;
   }
   size_t n = (size_t)w * h * (colour ? 4 : 1);
   uint8_t *copy = malloc(n);
+  if (!copy) return 0;
   memcpy(copy, px, n);
   puts_[n_puts++] = (atlas_put){colour, x, y, w, h, copy, 0};
+  return 1;
 }
 
 // the pages each atlas has for what is put and drawn from now on (the ops kept say it to the context)

@@ -18,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2640,6 +2641,9 @@ int main(void) {
     CHECK(mb_host_atlas_pages(0, 2) == 1 && atlas_pages_n == 2 && mb_host_atlas_pages_now(0) == 2);
     CHECK(g_atlas_overwrite_seq == seq0);  // a page added: nothing overwritten
     CHECK(mb_atlas_fits(0, side, 16, 16) && !mb_atlas_fits(0, 2 * side, 16, 16) && !mb_atlas_fits(side - 8, side, 16, 16));
+    // (a place or size near INT_MAX refused, never wrapped round past the bounds)
+    CHECK(!mb_atlas_fits(INT_MAX - 4, 0, 16, 16) && !mb_atlas_fits(0, 0, INT_MAX, 16) && !mb_atlas_fits(8, 0, 16, INT_MAX) &&
+          !mb_atlas_fits(0, side - 8, 16, INT_MAX - 2));
     mb_atlas_upload(0, side, 16, 16, atlas_blue);
     CHECK(g_atlas_overwrite_seq == seq0);  // fresh texels on page 1
     CHECK(mb_render_present_opts(pages_scene, 2, 0.0, 0.0, 0.0, 1) == 1);
