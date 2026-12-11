@@ -11020,6 +11020,9 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     }
     Option::None => ()
   }
+  if !t.person_act_now() {
+    layer_focus_returned_in_act.v = -1
+  }
   let going = collections::arr_filter(layer_focus_open, fn(l) { gone.contains(l.layer) })
   // (what opened each, where it still takes the focus: given it back in the place of what had it as it opened, and
   // what it is in given back through as what that had is: View::opened_by)
@@ -11096,6 +11099,9 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     Some(b) =>
     if b != 0 {
       c.focus_moved(b, returned=true)
+      if t.person_act_now() {
+        layer_focus_returned_in_act.v = b
+      }
     } else if opened.is_empty() && !waits && !going.is_empty() {
       // If an underlying open layer remains after closing the top modal (e.g. batch-opened dual modals)
       // and focus was inside the closing layer or nowhere (back == Some(0)), focus the topmost remaining
@@ -11134,7 +11140,9 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   if opened.is_empty() {
     return
   }
-  let mut had = c.focus
+  // (what had the focus as these opened: none where a layer gone in the same act of the person's gave it back (closed
+  // as these opened: what it gave the focus back to is no node these opened over, as Tree::acted_opener_of tells))
+  let mut had = if c.focus == layer_focus_returned_in_act.v { 0 } else { c.focus }
   let mut had_in = layer_focus_holding(t, had)
   for o in opened {
     let (layer, to) = o
