@@ -715,8 +715,8 @@ fn embed_start(
   )
 }
 
-fn embed_attach(parent_view : Ptr, clear_bg : Bool) -> Int {
-  c_embed_attach(parent_view, if clear_bg { 1 } else { 0 })
+fn embed_attach(parent_view : Ptr, clear_bg : Int) -> Int {
+  c_embed_attach(parent_view, clear_bg)
 }
 
 fn embed_attach_texture(pw : Int, ph : Int, scale : Double, clear_bg : Bool) -> Int {

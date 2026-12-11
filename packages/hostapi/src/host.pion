@@ -54,7 +54,7 @@ pub struct Host {
   pub mut non_mod_key_down_seq : () -> Int
   pub mut run : (String, (Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit
   pub mut embed_start : Option[((Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit]
-  pub mut embed_attach : Option[(Ptr, Bool) -> Int]
+  pub mut embed_attach : Option[(Ptr, Int) -> Int]
   pub mut embed_attach_texture : Option[(Int, Int, Double, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
   pub mut embed_view : Option[(Int) -> Ptr]
@@ -77,6 +77,7 @@ pub struct Host {
   pub mut frame_unpresented : Option[() -> Bool]
   pub mut ime_owed : Option[(Int, Bool) -> Unit]
   pub mut relaunch : Option[() -> Bool]
+  pub mut render_composed : Option[(Int) -> Bool]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
@@ -431,6 +432,7 @@ pub fn Host::noop() -> Host {
     frame_unpresented: Option::None,
     ime_owed: Option::None,
     relaunch: Option::None,
+    render_composed: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
     shape: fn(_, _, _, _, _) { 0 },
@@ -1353,10 +1355,31 @@ pub fn embed_start(frame : (Double, Double, Double, Double) -> Unit, pointer : (
 
 ///|
 /// Attaches a new embedded Invar surface inside `parent_view` (NSView* / HWND), returning `wid >= 1` or `-1`.
-pub fn embed_attach(parent_view : Ptr, clear_bg : Bool) -> Int {
+/// `clear_bg`: drawn transparent over what is under it. On Windows that takes a DirectComposition chain; where one
+/// cannot be made (a remote session, a driver's reset) such a surface waits for it, drawing nothing, never opaque,
+/// unless `opaque_fallback`: then it is drawn on an opaque chain of its own meanwhile and goes back to a composed one
+/// once that can be made again (`render_composed` says which). Only Windows has this; elsewhere `opaque_fallback`
+/// changes nothing.
+pub fn embed_attach(parent_view : Ptr, clear_bg : Bool, opaque_fallback~ : Bool = false) -> Int {
   match current.v.embed_attach {
-    Some(f) => f(parent_view, clear_bg)
+    Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 })
     None => -1
+  }
+}
+
+///|
+/// Whether surface `wid` is drawn composed (transparent where it draws nothing) rather than on an opaque chain of
+/// its own: on Windows, `false` for a `clear_bg` surface with `opaque_fallback` drawn opaque meanwhile, or one
+/// waiting for its composed chain, or a window with no DirectComposition. Read it in `ui::on_before_frame`: as it
+/// changes for a surface attached with `opaque_fallback`, the frame then shows nothing (what was on screen stays) and
+/// the next is asked for, so the first frame of the other kind is seen only after a frame's `on_before_frame` has read
+/// it (an embedding host's region on its window set to match). `true` on every other
+/// host (macOS, iOS, Android, Linux, a browser, a Tester), none of which draws a surface opaque for want of
+/// composition.
+pub fn render_composed(wid : Int) -> Bool {
+  match current.v.render_composed {
+    Some(f) => f(wid)
+    None => true
   }
 }
 

@@ -227,7 +227,9 @@ static void win_device_teardown(void);
 static void win_handle_device_lost(void);
 static int win_device_rebuild(void);
 static int win_chain_try(void);
+static double win_now_qpc_ms(void);
 static void win_chain_wait_from(double now);
+static int win_chain_back_try(void);
 static ID3D11VertexShader *vs;
 static ID3D11PixelShader *ps;
 // a ground's flat middle (bands.h mb_pieces)
@@ -342,6 +344,16 @@ struct RenderWin {
   // 0 not waiting), and how many tries have failed
   double chain_wait_at;
   int chain_wait_n;
+  // a transparent surface opted in to an opaque chain of its own where its composed chain cannot be made (clear_bg 2,
+  // mb_embed_attach): drawn opaque meanwhile, its composed chain tried again on the same backoff and taken back once made
+  int opaque_ok;
+  // its own chain as its composed one was taken back, kept on screen till a frame of the composed one is drawn, so
+  // the surface is never seen with neither (let go then, win_own_held_release)
+  IDXGISwapChain1 *own_held;
+  // whether the frame it drew last was composed (mb_render_composed), 1 + that, 0 none drawn yet: one opted in
+  // (opaque_ok), the first frame after that changed shows nothing and asks for the next, so what reads it before a
+  // frame (the embedding host's region on its window) is set before the first frame of the other kind is seen
+  int composed_shown;
   level ad_tex[2];
   level ad_peak_tex;
   int ad_cur;
@@ -401,6 +413,8 @@ struct RenderWin {
 };
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
+static int win_composed_changed(RenderWin *w);
+static void win_own_held_release(RenderWin *w);
 static void render_win_fresh(RenderWin *w) {
   memset(w, 0, sizeof *w);
   w->vw = 800, w->vh = 600, w->vscale = 1;
@@ -3602,6 +3616,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
       target_hwnd = (HWND)hwnd;
       rw->clear = clear_bg ? 1 : 0;
       rw->strict_clear = clear_bg ? 1 : 0;
+      rw->opaque_ok = clear_bg == 2;
       rw = back;
       return 1;
     }
@@ -3613,6 +3628,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   target_hwnd = (HWND)hwnd;
   rw->clear = clear_bg ? 1 : 0;
   rw->strict_clear = clear_bg ? 1 : 0;
+  rw->opaque_ok = clear_bg == 2;
   int ok = 0;
   if (dcomp) {
     ok = make_composed(NULL, (HWND)hwnd);
@@ -3621,13 +3637,17 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   if (!ok) {
     // Transparent (clear_bg) surfaces strictly require a DirectComposition
     // premultiplied-alpha swap chain (even on desktop WARP fallback). Only
-    // allow opaque HWND swap-chain fallback when clear_bg == 0 or an explicit
-    // headless test opt-in (`MBUI_ALLOW_OPAQUE_CLEAR=1`) is set.
-    if (!clear_bg || allow_opaque_clear_env()) {
+    // allow opaque HWND swap-chain fallback when clear_bg == 0, the surface
+    // opted in (clear_bg == 2: its composed chain tried again on its backoff
+    // and taken back once made), or an explicit headless test opt-in
+    // (`MBUI_ALLOW_OPAQUE_CLEAR=1`) is set.
+    if (!clear_bg || rw->opaque_ok || allow_opaque_clear_env()) {
       ok = make_own_chain((HWND)hwnd);
+      if (ok && rw->opaque_ok) win_chain_wait_from(win_now_qpc_ms());
     }
   }
   if (ok) dxgi_factory->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);
+  rw->composed_shown = ok ? 1 + render_win_composed(rw) : 0;
   rw = back;
   return ok;
 }
@@ -3928,7 +3948,6 @@ int mb_render_open(int wid, void *hwnd) {
 #endif
 // a fence's limit (ms; mb_win_flight_limit_ms unless a test gives one)
 static double win_fence_limit_ms = -1.0;
-static double win_now_qpc_ms(void);
 static int win_fence_poll(RenderWin *w);
 
 // what the fences saw since last asked (mb_render_flight_counts): frames presented, Presents refused, fences let go of
@@ -4138,6 +4157,8 @@ void mb_render_forget(int wid) {
   }
   if (dcanvas) dcanvas->Release();
   grave_put(g, chain);
+  grave_put(g, rw->own_held);
+  rw->own_held = NULL;
   if (dtarget) dtarget->Release();
   if (dcomp) dcomp->Commit();
   if (vbuf) {
@@ -8988,6 +9009,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   present_slow_call_ms = 0.0;
   int wid = (int)(rw - render_wins);
   int ok = render_present_opts(inst, count, r, g, b, must_present);
+  if (ok == 1 && rw->own_held && dtarget) win_own_held_release(rw);
   present_slow_say("frame", wid, t0);
   return ok;
 }
@@ -9014,6 +9036,18 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // (a strict surface waiting for its composed chain: drawn nothing till it is made, no beat owed for it)
   if (!chain && !rw->external_tex && target_hwnd && rw->chain_wait_at > 0.0 && !win_chain_try()) {
     rw->last_presented = 0;
+    return 0;
+  }
+  // (a surface opted in to an opaque chain meanwhile, drawn on it: its composed chain tried again as its time comes)
+  if (chain && !dtarget && rw->opaque_ok && !rw->external_tex && target_hwnd && rw->chain_wait_at > 0.0) {
+    win_chain_back_try();
+  }
+  // (one opted in, composed or not changed since the frame it drew last: this one shows nothing, the next asked for at
+  // once, so what reads mb_render_composed before a frame, the embedding host's region, is set before the first frame
+  // of the other is seen; what was on screen stays there meanwhile, own_held for the way back)
+  if (rw->opaque_ok && chain && !rw->external_tex && target_hwnd && win_composed_changed(rw)) {
+    rw->last_presented = 0;
+    mb_host_wake_window_after((int)(rw - render_wins), 0.0);
     return 0;
   }
   int32_t atl_gen = mb_atlas_gen_now();
@@ -9978,6 +10012,7 @@ static void win_device_teardown(void) {
     if (dunder) { dunder->RemoveAllVisuals(); dunder->Release(); dunder = NULL; }
     if (dcanvas) { dcanvas->Release(); dcanvas = NULL; }
     if (chain) { chain->Release(); chain = NULL; }
+    win_own_held_release(rw);
     if (dtarget) { dtarget->Release(); dtarget = NULL; }
     if (vbuf) { vbuf->Release(); vbuf = NULL; }
     vbuf_cap = 0;
@@ -9989,6 +10024,7 @@ static void win_device_teardown(void) {
     rw->has_glass = 0;
     rw->chain_wait_at = 0.0;  // (no chain waited for with no device: a rebuild starts each one's backoff afresh)
     rw->chain_wait_n = 0;
+    // (composed_shown kept: the first frame after the device is made again shows nothing where that changed it)
     win_present_retry_reset(rw);
     dirty_told = dirty_whole = dirty_n = 0;
   }
@@ -10060,6 +10096,63 @@ static int win_chain_try(void) {
   rw->shown_ok = 0;
   rw->swap_needs_full = 1;
   return rtv != NULL;
+}
+
+// The surface in place, opted in (opaque_ok) and drawn on an opaque chain of its own meanwhile, its time come: its
+// composed chain made (the composition's device made again too where it is gone, the other surfaces untouched) and
+// taken in place of its own, let go then; else its own kept, drawn on as before, its next try woken for. 1 made.
+static int win_chain_back_try(void) {
+  double now = win_now_qpc_ms();
+  int wid = (int)(rw - render_wins);
+  if (now < rw->chain_wait_at) {
+    mb_host_wake_window_after(wid, rw->chain_wait_at - now);
+    return 0;
+  }
+  IDXGISwapChain1 *own = chain;
+  ID3D11RenderTargetView *own_rtv = rtv;
+  int own_w = chain_w, own_h = chain_h, own_fb_w = fb_w, own_fb_h = fb_h;
+  chain = NULL;
+  rtv = NULL;
+  IDXGIDevice1 *xdev = NULL;
+  if (!dcomp && FAILED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev))) xdev = NULL;
+  int ok = (dcomp || xdev) && make_composed(dcomp ? NULL : xdev, target_hwnd);
+  if (xdev) xdev->Release();
+  if (!ok) {
+    chain = own;
+    rtv = own_rtv;
+    chain_w = own_w, chain_h = own_h, fb_w = own_fb_w, fb_h = own_fb_h;
+    win_chain_wait_from(now);
+    return 0;
+  }
+  if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
+  if (own_rtv) own_rtv->Release();
+  rw->own_held = own;  // (on screen till the composed chain's first frame is drawn over it)
+  fb_w = fb_h = 0;
+  RECT rc = {};
+  GetClientRect(target_hwnd, &rc);
+  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > 0 ? (int)rc.bottom : 1;
+  mb_render_set_size(pw, ph, vw, vh, vscale);
+  rw->chain_wait_at = 0.0;
+  rw->chain_wait_n = 0;
+  canvas_ok = 0;
+  rw->shown_ok = 0;
+  rw->swap_needs_full = 1;
+  return 1;
+}
+
+// Whether the surface (w) is composed or not other than in the frame it drew last (composed_shown), noted as it is now.
+static int win_composed_changed(RenderWin *w) {
+  int now = 1 + render_win_composed(w);
+  int was = w->composed_shown;
+  w->composed_shown = now;
+  return was != 0 && was != now;
+}
+
+// The own chain kept on screen as the surface (w) took its composed one back (own_held), let go of.
+static void win_own_held_release(RenderWin *w) {
+  if (!w->own_held) return;
+  w->own_held->Release();
+  w->own_held = NULL;
 }
 
 // What can bring DirectComposition back has come (a display changed, a session connected or unlocked): every surface
@@ -10165,7 +10258,7 @@ static int win_device_rebuild(void) {
           if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
             fb_w = fb_h = 0;
             sw_ok = 1;
-          } else if ((!rw->strict_clear || allow_opaque_clear_env()) && make_own_chain(h)) {
+          } else if ((!rw->strict_clear || rw->opaque_ok || allow_opaque_clear_env()) && make_own_chain(h)) {
             sw_ok = 1;
           }
           if (sw_ok) {
@@ -10179,6 +10272,8 @@ static int win_device_rebuild(void) {
               any_ok = 1;
               rw->chain_wait_at = 0.0;
               rw->chain_wait_n = 0;
+              // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff)
+              if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
             } else if (is_required) {
               first_ok = 0;
             }
