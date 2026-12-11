@@ -1,0 +1,63 @@
+// Tester::set_scale: the stand-in host's display scale changed while it runs, as a window dragged to a screen of
+// another density. Assertions panic, so they hold in release builds too.
+
+import "view"
+
+fn set_scale_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("tester_set_scale_test: " + msg)
+  }
+}
+
+// Boxes and words placed off the pixel grid at every scale used (a third and a seventh of a point in).
+fn set_scale_tree(root : view::View) -> Unit {
+  root.box(fn(b : view::View) {
+    b.over_xy(10.0 + 1.0 / 3.0, 20.0 + 1.0 / 7.0).size(100.0 + 1.0 / 3.0, 40.0 + 1.0 / 7.0).ground(0x3366CCFFL) |> ignore
+  })
+  |> ignore
+  root.box(fn(b : view::View) {
+    b.over_xy(30.0 + 1.0 / 7.0, 90.0 + 1.0 / 3.0).size(60.0 + 1.0 / 7.0, 24.0 + 1.0 / 3.0).ground(0xCC6633FFL) |> ignore
+  })
+  |> ignore
+  root.box(fn(b : view::View) { b.over_xy(12.0 + 1.0 / 3.0, 140.0 + 1.0 / 7.0).words("Scale moved on") |> ignore }) |> ignore
+}
+
+// What a Tester made at `scale` draws once at rest: its frame's hash.
+fn set_scale_made_at(scale : Double) -> Int64 {
+  let t = Tester::tree(set_scale_tree, w=240.0, h=200.0, scale=scale)
+  t.frame(ms=16.0)
+  t.frames(30, ms=16.0) |> ignore
+  let h = t.frame_hash()
+  t.dispose()
+  h
+}
+
+test "Tester::set_scale: from the next frame on the app's scale and pixels, its glyphs moved on, as made at that scale" {
+  let made_15 = set_scale_made_at(1.5)
+  let made_2 = set_scale_made_at(2.0)
+  set_scale_assert(made_15 != made_2, "the two scales draw apart")
+  let t = Tester::tree(set_scale_tree, w=240.0, h=200.0, scale=2.0)
+  t.frame(ms=16.0)
+  t.frames(30, ms=16.0) |> ignore
+  set_scale_assert(t.frame_hash() == made_2, "at 2 as made at 2")
+  for scale in [1.5, 2.0] {
+    let gen = t.fake.generation
+    t.set_scale(scale)
+    set_scale_assert(t.fake.generation == gen + 1, "at \{scale}: the glyphs moved on")
+    // (a frame asked for, drawn at the new scale)
+    set_scale_assert(t.frame_as_host(), "at \{scale}: a frame asked for")
+    set_scale_assert(g().scale == scale, "at \{scale}: the app's scale \{g().scale}")
+    set_scale_assert(t.drawn_rects().length() >= 2, "at \{scale}: its boxes drawn")
+    let want = if scale == 1.5 { made_15 } else { made_2 }
+    // (its first frame drawn as one made at that scale draws: every instance where, how large, each glyph by its key at
+    // that scale; the stand-in host, as a Mac's, sets nothing on whole pixels but what a host of lines on pixels does)
+    set_scale_assert(t.frame_hash() == want, "at \{scale}, the first frame: as a Tester made at \{scale} draws it")
+    t.frames(30, ms=16.0) |> ignore
+    set_scale_assert(t.frame_hash() == want, "at \{scale}, at rest: as a Tester made at \{scale} draws it")
+  }
+  // (said again as it is: nothing moved on)
+  let gen = t.fake.generation
+  t.set_scale(2.0)
+  set_scale_assert(t.fake.generation == gen, "the same scale said again: the glyphs as they were")
+  t.dispose()
+}
