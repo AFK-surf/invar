@@ -423,3 +423,109 @@ test "list_motion: batch mixed come_way=60ms and go_way=240ms keeps longest 240m
   lmu_check(!v2.alive(), "leaving key 2 must unmount after t=340ms")
   tree.dispose()
 }
+
+test "list_motion: View::resizes(spec=..., foot=true) does not hijack ComeGroup spec in same column" {
+  let tall = signals::signal(false)
+  let show_sib = signals::signal(false)
+  let res_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let sib_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      let _ = col.box(fn(b : View) {
+        res_ref.v = Some(b)
+        b.width(Some(300.0)).height(Live::By(fn() { if tall.get() { Some(120.0) } else { Some(40.0) } })) |> ignore
+      })
+      col.show(
+        fn() { show_sib.get() },
+        fn(s : View) {
+          sib_ref.v = Some(s)
+          s.width(Some(300.0)).height(Some(60.0)) |> ignore
+        },
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+  let res_v = match res_ref.v {
+    Some(v) => v
+    Option::None => panic("missing res_v")
+  }
+
+  // 1. Solo resizes(spec=(80.0, linear), foot=true) still uses its own 80ms spec
+  tree.event(100.0, fn() {
+    res_v.resizes(spec=(80.0, lmu_linear), foot=true) |> ignore
+    tall.set(true)
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+  lmu_check((tree.nodes[res_v.at].flex.style.come_ends() - 180.0).abs() < 1.0e-3, "solo resizes(spec=80ms) must end at 180, got \{tree.nodes[res_v.at].flex.style.come_ends()}")
+  tree.frame(320.0, 420.0, now=250.0)
+
+  // 2. Simultaneous resizes(spec=(80.0, linear), foot=true) + sibling entering in same column:
+  //    ComeGroup must keep g.spec == None (default physics Move group), NOT be hijacked to 80ms!
+  tree.event(300.0, fn() {
+    res_v.resizes(spec=(80.0, lmu_linear), foot=true) |> ignore
+    tall.set(false)
+    show_sib.set(true)
+  })
+  tree.frame(320.0, 420.0, now=300.0)
+  let sib_v = match sib_ref.v {
+    Some(v) => v
+    Option::None => panic("missing sib_v")
+  }
+  let res_group = tree.nodes[res_v.at].flex.style.come_group()
+  let sib_group = tree.nodes[sib_v.at].flex.style.come_group()
+  match res_group {
+    Some(g) => lmu_check(g.spec is Option::None, "ComeGroup must NOT be hijacked by View::resizes(spec=...)")
+    Option::None => lmu_check(false, "expected resizes node to join ComeGroup with sibling")
+  }
+  match sib_group {
+    Some(g) => lmu_check(g.spec is Option::None, "sibling ComeGroup must have g.spec == None")
+    Option::None => lmu_check(false, "expected sibling to join ComeGroup")
+  }
+  // Physics Move duration for 80pt/60pt is well over 80ms (not cut to 300+80=380ms)
+  lmu_check(tree.nodes[sib_v.at].flex.style.come_ends() > 400.0, "grouped sibling must run physics Move (>400), got \{tree.nodes[sib_v.at].flex.style.come_ends()}")
+  tree.dispose()
+}
+
+test "list_motion: each come_way/go_way still groups with custom spec including under_way later join" {
+  let items = signals::signal([1, 2])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(260.0, lmu_linear),
+        go_way=(260.0, lmu_linear),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+
+  // Step 1: enter row 3 with come_way=260ms (ends at 360)
+  tree.event(100.0, fn() { items.set([1, 2, 3]) })
+  tree.frame(320.0, 420.0, now=100.0)
+  let v3 = lmu_get(row_views, 3)
+  lmu_check(tree.nodes[v3.at].input.bit(input_list_key_way), "each come_way must set input_list_key_way")
+  lmu_check((tree.nodes[v3.at].flex.style.come_ends() - 360.0).abs() < 1.0e-3, "row 3 must end at 360")
+
+  // Step 2: while row 3 is under_way at t=160ms, enter row 4 with come_way=260ms -> group uses custom spec (ends at 420)
+  tree.event(160.0, fn() { items.set([1, 2, 3, 4]) })
+  tree.frame(320.0, 420.0, now=160.0)
+  let v4 = lmu_get(row_views, 4)
+  match tree.nodes[v4.at].flex.style.come_group() {
+    Some(g) => lmu_check(g.spec is Some(_), "each come_way group with under_way join must keep custom spec")
+    Option::None => lmu_check(false, "expected row 4 to join ComeGroup with under_way row 3")
+  }
+  lmu_check((tree.nodes[v4.at].flex.style.come_ends() - 420.0).abs() < 1.0e-3, "joined group must end at 160+260=420, got \{tree.nodes[v4.at].flex.style.come_ends()}")
+  tree.dispose()
+}
