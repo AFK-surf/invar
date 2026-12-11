@@ -4734,6 +4734,8 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pointing = fn() { self.pointing() }
   h.native_pointing = fn() { self.native_pointing() }
   h.keyboard = fn() { self.keyboard() }
+  h.pointer_kinds = fn() { match self.pointers { Some(p) => p.pointer_kinds(); None => -1 } }
+  h.hover_kinds = fn() { match self.pointers { Some(p) => p.hover_kinds(); None => -1 } }
   h.window_inset = fn() { self.window_inset() }
   h.full_screen = fn() { self.full_screen() }
   h.set_full_screen = fn(a0) { self.set_full_screen(a0) }

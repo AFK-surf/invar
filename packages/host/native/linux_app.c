@@ -37,6 +37,8 @@
 #include "app_calls.h"  // the app's own calls
 #include "done_watch.h"
 #include "keep_stage.h"  // a keep's part file, made exclusively
+#include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
+static void lx_pointer_kinds_reread(void);
 
 mb_callbacks mb_cb;
 
@@ -1481,6 +1483,8 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   if (GTK_IS_WINDOW(o)) {
     int wid = GPOINTER_TO_INT(data);
     if (gtk_window_is_active(GTK_WINDOW(o))) {
+      // (the app in front again: what pointing devices it has read again, a device may have come while it was away)
+      if (p && !strcmp(p->name, "is-active")) lx_pointer_kinds_reread();
       if (wid > 0 && wid < MB_WINS) {
         win_slots[wid].layer_blur_sent = 0;
         if (p && !strcmp(p->name, "is-active")) mb_linux_wayland_layer_on_focus(wid, 1);
@@ -2732,6 +2736,62 @@ double mb_host_font_scale(void) {
 
 // What the app was started to be used with (@hostapi.native_pointing): keyboard and mouse.
 int32_t mb_host_native_pointing(void) { return 2; }
+
+// What pointing devices the machine has (@hostapi.pointer_kinds, @hostapi.hover_kinds), as Chromium tells the CSS
+// `any-pointer` and `any-hover` (pointer_kinds.h, pointer_device_linux.cc): the default seat's devices by their source,
+// a touch screen coarse, a mouse, a touchpad or a pointing stick fine (the seat's capabilities where it lists none of
+// them); read as first asked, again as a device comes or goes (the seat's device-added, device-removed) and as a
+// window comes to the front, a frame asked where it changed.
+static int lx_pointer_kinds = 0, lx_hover_kinds = 0, lx_seat_watched = 0;
+static void lx_seat_devices_changed(GdkSeat *seat, GdkDevice *dev, gpointer u) {
+  (void)seat; (void)dev; (void)u;
+  lx_pointer_kinds_reread();
+}
+static void lx_pointer_kinds_reread(void) {
+  GdkDisplay *d = gdk_display_get_default();
+  GdkSeat *seat = d ? gdk_display_get_default_seat(d) : NULL;
+  int touch = 0, mice = 0;
+  if (seat) {
+    if (!lx_seat_watched) {
+      lx_seat_watched = 1;
+      g_signal_connect(seat, "device-added", G_CALLBACK(lx_seat_devices_changed), NULL);
+      g_signal_connect(seat, "device-removed", G_CALLBACK(lx_seat_devices_changed), NULL);
+    }
+    GList *devs = gdk_seat_get_devices(seat, GDK_SEAT_CAPABILITY_ALL_POINTING);
+    for (GList *l = devs; l; l = l->next) {
+      switch (gdk_device_get_source(GDK_DEVICE(l->data))) {
+        case GDK_SOURCE_TOUCHSCREEN: touch++; break;
+        case GDK_SOURCE_MOUSE:
+        case GDK_SOURCE_TOUCHPAD:
+        case GDK_SOURCE_TRACKPOINT: mice++; break;
+        default: break;
+      }
+    }
+    g_list_free(devs);
+    if (!touch && !mice) {
+      GdkSeatCapabilities caps = gdk_seat_get_capabilities(seat);
+      touch = (caps & GDK_SEAT_CAPABILITY_TOUCH) != 0;
+      mice = (caps & GDK_SEAT_CAPABILITY_POINTER) != 0;
+    }
+  }
+  int pointer = 0, hover = 0;
+  // (no seat yet: nothing said, nothing kept; read and watched once there is one)
+  if (!mb_linux_pointer_kinds(seat != NULL, touch, mice, &pointer, &hover)) return;
+  int first = lx_pointer_kinds == 0;
+  if (pointer == lx_pointer_kinds && hover == lx_hover_kinds) return;
+  fprintf(stderr, "linux: pointer kinds touch_screens=%d mice=%d -> pointer=%d hover=%d\n", touch, mice, pointer, hover);
+  lx_pointer_kinds = pointer;
+  lx_hover_kinds = hover;
+  if (!first) mb_host_request_frame();
+}
+int32_t mb_host_pointer_kinds(void) {
+  if (!lx_pointer_kinds) lx_pointer_kinds_reread();
+  return lx_pointer_kinds ? lx_pointer_kinds : -1;
+}
+int32_t mb_host_hover_kinds(void) {
+  if (!lx_pointer_kinds) lx_pointer_kinds_reread();
+  return lx_pointer_kinds ? lx_hover_kinds : -1;
+}
 // Whether a keyboard is at hand (@hostapi.keyboard): a computer's, always.
 int32_t mb_host_keyboard(void) { return 1; }
 

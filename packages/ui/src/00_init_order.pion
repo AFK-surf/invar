@@ -1167,6 +1167,7 @@ let motion_reduced_said : HostSaid[Bool] = host_said(false, motion_reduced_asked
 let glass_solid_said : HostSaid[Bool] = host_said(false, h_glass_solid)
 
 let contrast_said : HostSaid[Bool] = host_said(false, h_increase_contrast)
+let pointers_host_said : HostSaid[Pointers] = host_said(pointers_of(-1, -1, 0), fn() { pointers_said() })
 
 let h264_said : HostSaid[Bool] = host_said(false, fn() { hostapi::h264_here() })
 

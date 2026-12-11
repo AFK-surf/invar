@@ -2763,6 +2763,22 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (typeof matchMedia !== "function") return 0;
       return matchMedia("(pointer: coarse)").matches ? 1 : matchMedia("(pointer: fine)").matches ? 2 : 0;
     },
+    // What pointing devices the machine has (@hostapi.pointer_kinds): the browser's `any-pointer` as a set, 1 none, 2
+    // coarse, 4 fine; -1 where media queries cannot be asked.
+    mb_web_pointer_kinds() {
+      if (typeof matchMedia !== "function") return -1;
+      const kinds = (matchMedia("(any-pointer: coarse)").matches ? 2 : 0) | (matchMedia("(any-pointer: fine)").matches ? 4 : 0);
+      // (the primary's, a browser's `pointer`, in the bits above: 1 << 8 none, 2 << 8 coarse, 4 << 8 fine)
+      const primary = matchMedia("(pointer: fine)").matches ? 4 : matchMedia("(pointer: coarse)").matches ? 2 : 1;
+      return (kinds || 1) | (primary << 8);
+    },
+    // Whether they can hover (@hostapi.hover_kinds): the browser's `any-hover` as a set, 1 none, 2 hover.
+    mb_web_hover_kinds() {
+      if (typeof matchMedia !== "function") return -1;
+      const any = (matchMedia("(any-hover: none)").matches ? 1 : 0) | (matchMedia("(any-hover: hover)").matches ? 2 : 0) || 1;
+      // (the primary's, a browser's `hover`, in the bits above: 1 << 8 none, 2 << 8 hover)
+      return any | ((matchMedia("(hover: hover)").matches ? 2 : 1) << 8);
+    },
     mb_web_frame_awaiting(n, whatPtr, whatLen) {
       const H = host();
       if (H && H.frameAwaiting) H.frameAwaiting(n | 0, rt.readUtf8(whatPtr, whatLen));

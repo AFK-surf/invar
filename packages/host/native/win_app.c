@@ -51,6 +51,8 @@
 #endif
 #include "term.h"
 #include "tray_hide.h"
+#include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
+static void win_pointer_kinds_reread(void);
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
@@ -2390,6 +2392,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       char_in((WCHAR)wp);
       return 0;
     case WM_SETFOCUS:
+      // (embedded, the app's window takes no top-level broadcast nor WM_ACTIVATEAPP: what pointing devices the machine
+      // has is read again as its surface takes the focus)
+      if (embed_mode) win_pointer_kinds_reread();
       if (render_ready) mb_cb.key(0, mods_now());
       catch_keys_focus(1);
       ime_sync();
@@ -4716,18 +4721,57 @@ void mb_host_back_enabled_for(int32_t wid, int32_t on) {
 #ifndef NID_READY
 #define NID_READY 0x80
 #endif
+// (the system's facts, judged in pointer_kinds.h: SM_MAXIMUMTOUCHES first, as Chromium asks it, so a machine that cannot
+// be touched is never taken for a tablet)
 static int used_as_tablet(void) {
-  if (GetSystemMetrics(SM_CONVERTIBLESLATEMODE) != 0 || GetSystemMetrics(SM_SYSTEMDOCKED) != 0) return 0;
   AR_STATE turn;
-  if (GetAutoRotationState(&turn) && (turn & (AR_NOT_SUPPORTED | AR_LAPTOP | AR_NOSENSOR))) return 0;
+  int rotation = GetAutoRotationState(&turn) ? (int)turn : -1;
   POWER_PLATFORM_ROLE role = PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2);
-  return role == PlatformRoleMobile || role == PlatformRoleSlate;
+  return mb_win_used_as_tablet(GetSystemMetrics(SM_MAXIMUMTOUCHES), GetSystemMetrics(SM_SYSTEMDOCKED), rotation, (int)role,
+                               GetSystemMetrics(SM_CONVERTIBLESLATEMODE));
 }
 int32_t mb_host_native_pointing(void) {
-  int digitizer = GetSystemMetrics(SM_DIGITIZER);
-  int touch = (digitizer & NID_READY) && (digitizer & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH));
-  if (!touch) return 2;
+  if (!mb_win_touch_ready(GetSystemMetrics(SM_DIGITIZER))) return 2;
   return (!GetSystemMetrics(SM_MOUSEPRESENT) || used_as_tablet()) ? 1 : 2;
+}
+
+// What pointing devices the machine has (@hostapi.pointer_kinds, @hostapi.hover_kinds), as Chromium tells the CSS
+// `any-pointer` and `any-hover` (pointer_kinds.h): read as first asked, and again as a pointing device or a touch
+// digitizer comes or goes (WM_POINTERDEVICECHANGE, WM_DEVICECHANGE), as a convertible folds (WM_SETTINGCHANGE's
+// ConvertibleSlateMode) and as the app comes to the front (WM_ACTIVATEAPP), a frame asked where it changed. A remote
+// desktop's virtual digitizer reports touch and is counted as one, as Chromium counts it.
+#ifndef WM_POINTERDEVICECHANGE
+#define WM_POINTERDEVICECHANGE 0x0238
+#endif
+static int pointer_kinds_now = 0, hover_kinds_now = 0, pointer_devices_told = 0;
+static void win_pointer_kinds_reread(void) {
+  int digitizer = GetSystemMetrics(SM_DIGITIZER), mouse = GetSystemMetrics(SM_MOUSEPRESENT) != 0;
+  int tablet = used_as_tablet(), pointer = 0, hover = 0;
+  mb_win_pointer_kinds(digitizer, mouse, tablet, &pointer, &hover);
+  int first = pointer_kinds_now == 0;
+  if (!pointer_devices_told && hwnd) {
+    // (Windows 8 and on tell a window of a pointing device that comes or goes only where it asks)
+    pointer_devices_told = RegisterPointerDeviceNotifications(hwnd, FALSE) ? 1 : -1;
+  }
+  if (pointer == pointer_kinds_now && hover == hover_kinds_now) return;
+  // (the system's facts and what they made, once and on each change: no one's content in it)
+  fprintf(stderr, "win: pointer kinds digitizer=0x%x max_touches=%d mouse=%d tablet=%d -> pointer=%d hover=%d\n", digitizer,
+          GetSystemMetrics(SM_MAXIMUMTOUCHES), mouse, tablet, pointer, hover);
+  pointer_kinds_now = pointer;
+  hover_kinds_now = hover;
+  if (!first) mb_host_request_frame();
+}
+// (asked before the first window was made, read again once it is, so it asks to be told of devices coming and going)
+static void win_pointer_kinds_fresh(void) {
+  if (mb_win_pointer_kinds_stale(pointer_kinds_now != 0, pointer_devices_told != 0, hwnd != NULL)) win_pointer_kinds_reread();
+}
+int32_t mb_host_pointer_kinds(void) {
+  win_pointer_kinds_fresh();
+  return pointer_kinds_now;
+}
+int32_t mb_host_hover_kinds(void) {
+  win_pointer_kinds_fresh();
+  return hover_kinds_now;
 }
 // Whether a keyboard is at hand (@hostapi.keyboard): a Windows PC's, always.
 int32_t mb_host_keyboard(void) { return 1; }

@@ -304,6 +304,14 @@ extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
 extern moonbit_string_t mb_host_local_font_info(void);
 #endif
 
+// What pointing devices the machine has (@hostapi.pointer_kinds, @hostapi.hover_kinds): Windows' and Linux's hosts
+// read them (pointer_kinds.h); the Apple and Android hosts do not say (-1), the ui taking its system's (a Mac's fine
+// pointer that hovers; a phone's or a tablet's finger that does not).
+#if defined(__APPLE__) || defined(__ANDROID__)
+int32_t mb_host_pointer_kinds(void) { return -1; }
+int32_t mb_host_hover_kinds(void) { return -1; }
+#endif
+
 // Windows text tuning (win_text.cpp, ui::set_win_text_tuning): the other hosts draw text as they always do.
 #if !defined(_WIN32)
 void mb_host_set_win_text_tuning(int32_t on) { (void)on; }

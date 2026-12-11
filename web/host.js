@@ -12227,6 +12227,13 @@ void main() {
       '(prefers-reduced-transparency: reduce)',
       '(prefers-contrast: more)',
       '(prefers-reduced-motion: reduce)',
+      // (what pointing devices the machine has, @hostapi.pointer_kinds and hover_kinds: asked again as one comes or goes)
+      '(any-pointer: coarse)',
+      '(any-pointer: fine)',
+      '(any-hover: hover)',
+      '(pointer: fine)',
+      '(pointer: coarse)',
+      '(hover: hover)',
     ]) {
       const mq = matchMedia(q);
       if (mq && mq.addEventListener) mq.addEventListener('change', onPrefChange);

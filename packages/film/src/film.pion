@@ -350,6 +350,8 @@ fn offscreen_native_host(prev : hostapi::Host) -> hostapi::Host {
   h.keys_platform = prev.keys_platform
   h.pointing = prev.pointing
   h.native_pointing = prev.native_pointing
+  h.pointer_kinds = prev.pointer_kinds
+  h.hover_kinds = prev.hover_kinds
   h.exit = prev.exit
   h
 }
