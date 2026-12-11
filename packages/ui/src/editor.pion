@@ -978,6 +978,8 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     self.retell = true
     return
   }
+  let prev_from_committed = self.marked_from_committed
+  let prev_ml_entry = utf16::len(self.marked)
   let mut has_comp = ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb
   if has_comp && (!is_utf16_boundary(s, ca) || !is_utf16_boundary(s, cb)) {
     has_comp = false
@@ -999,7 +1001,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       self.anchor = new_ca
       self.marked = sub(s, ca, cb)
       self.marked_caret = sa - ca
-      self.marked_from_committed = pending_ops.is_empty() && s == prev_disp_empty
+      self.marked_from_committed = (prev_ml_entry == 0 || prev_from_committed) && pending_ops.is_empty() && s == prev_disp_empty
     } else {
       let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, s, self.max_length)
       if truncated {
@@ -1341,6 +1343,10 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
     if !has_comp && capped == self.text {
       self.marked = ""
       self.marked_caret = 0
+      self.marked_from_committed = false
+      if bad_bounds {
+        self.bump_app_edit()
+      }
       return
     }
   }
@@ -1376,7 +1382,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         self.caret = target_a
         self.marked = sub(s, ca, cb)
         self.marked_caret = sa - ca
-        self.marked_from_committed = pending_ops.is_empty() && s == prev_disp
+        self.marked_from_committed = (prev_ml == 0 || prev_from_committed) && pending_ops.is_empty() && s == prev_disp
       }
     } else {
       let (sn_a, sn_b) = self.snap_selection(target_a, target_b)
@@ -1473,7 +1479,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
       }
     }
   }
-  self.marked_from_committed = self.marked != "" && pending_ops.is_empty() && has_comp && s == prev_disp
+  self.marked_from_committed = self.marked != "" && (prev_ml == 0 || prev_from_committed) && pending_ops.is_empty() && has_comp && s == prev_disp
   if bad_bounds {
     self.retell = true
     self.bump_app_edit()

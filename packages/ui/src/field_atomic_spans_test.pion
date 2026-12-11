@@ -1000,3 +1000,32 @@ test "field_atomic_spans 29: setComposingRegion over committed text does not let
   debug_assert(t.ime().1 == "@A xyz", "host IME resynced to @A xyz")
   t.dispose()
 }
+
+///|
+test "field_atomic_spans 30: moving caret inside newly typed composing text still enforces max_length on commit" {
+  let fld = Field::new()
+  fld.set("@A", caret=2, spans=[AtomicSpan::new(0, 2, 1)])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, max_length=4, label="Msg")
+    },
+    platform=2,
+  )
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Start composing newly typed "hello" after "@A".
+  t.ime_state_op("@Ahello", 7, 7, 2, 2, "hello", ca=2, cb=7)
+  debug_assert(fld.composing(), "composing active")
+
+  // Move caret inside the composing region without changing display text.
+  t.ime_state("@Ahello", 5, 5, ca=2, cb=7)
+  debug_assert(fld.composing(), "still composing after caret move")
+
+  // Finish composing and commit "!" -> must NOT treat "hello" as previously committed; max_length=4 must trim it.
+  t.ime_state_op("@Ahello!", 8, 8, 7, 7, "!")
+  debug_assert(!fld.composing(), "composing ended")
+  debug_assert(utf16::len(fld.text()) <= 4 && fld.text() == "@Ahe", "max_length=4 enforced after composing caret move, got \{fld.text()}")
+  debug_assert(fld.spans() == [AtomicSpan::new(0, 2, 1)], "original span @A id 1 preserved")
+  t.dispose()
+}
