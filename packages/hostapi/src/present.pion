@@ -110,6 +110,12 @@ pub struct PresentSample {
   pub top_hz : Double
   pub stages : PresentStages
   pub gpu : GpuStages
+  /// The true GPU time of all the frames settled (true_gpu_frames), summed (ms), and of those whose GPU time was timed
+  /// by stage (GpuStages) alone, summed (ms), and how many: a timed frame's against its neighbours'. -1 where the host
+  /// does not say (every host but Android's).
+  pub true_gpu_ms : Double
+  pub timed_true_gpu_ms : Double
+  pub timed_true_gpu_frames : Int
 }
 
 ///|
@@ -375,9 +381,10 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 
 ///|
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
-/// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order). A host that fills the twelve
-/// alone has its stages read as unknown, one that leaves the GPU's -1 (Apple's) its GPU stages.
-pub let present_sample_slots : Int = 50
+/// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
+/// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames). A host that fills the twelve alone has its stages
+/// read as unknown, one that leaves the GPU's -1 (Apple's) its GPU stages and sums.
+pub let present_sample_slots : Int = 53
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -427,7 +434,26 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     top_hz: a[11],
     stages,
     gpu: gpu_stages_of_slots(a, 28),
+    true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[50] } else { -1.0 },
+    timed_true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[51] } else { -1.0 },
+    timed_true_gpu_frames: if a.length() >= 53 && a[50] >= 0.0 { a[52].to_int() } else { -1 },
   })
+}
+
+///|
+/// What a host settled since it was last asked (`fill`: mb_host_present_sample, its doubles into `buf` and whether it
+/// said any), read into a PresentSample: every slot past the twelve put back to -1 first, so one the host leaves alone
+/// this time (a host that fills fewer, or the GPU's stages it timed none of since) reads unknown, never what it said
+/// the time before.
+pub fn present_sample_read(buf : FixedArray[Double], fill : (FixedArray[Double]) -> Bool) -> Option[PresentSample] {
+  for i in present_sample_slots_least..<buf.length() {
+    buf[i] = -1.0
+  }
+  if fill(buf) {
+    PresentSample::of_slots(buf)
+  } else {
+    None
+  }
 }
 
 ///|

@@ -214,6 +214,28 @@ public final class PresentTrackerTest {
         check(d[6] == 0, "neither counted: " + d[6]);
     }
 
+    /** True GPU time summed, and that of the frames timed by stage apart: a timed frame's against its neighbours'. */
+    static void timedTrueGpu() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        long base = 1000 * MS;
+        for (int i = 0; i < 4; i++) {
+            long start = base + i * P120;
+            frame(p, i + 1, start, start + 2 * P120, true, i > 0);
+            // (the second frame timed by stage)
+            p.timedLast(i == 1);
+            // (rendering complete 3 ms after its start, the timed one 5)
+            t.say(i + 1, start + (i == 1 ? 5 : 3) * MS, start + 2 * P120);
+        }
+        p.poll(t, base + 10 * P120);
+        double[] d = taken(p);
+        check(d[6] == 4, "four frames' GPU time: " + d[6]);
+        check(Math.abs(d[12] - 14.0) < 1e-6, "summed 3 + 5 + 3 + 3: " + d[12]);
+        check(Math.abs(d[13] - 5.0) < 1e-6 && d[14] == 1, "the timed one apart: " + d[13] + " " + d[14]);
+        double[] e = taken(p);
+        check(e[12] == 0 && e[13] == 0 && e[14] == 0, "put back to none");
+    }
+
     /** LTPO: an interactive frame at a period longer than 1.25x the top rate's counted active at a low rate. */
     static void activeLowHz() {
         PresentTracker p = new PresentTracker();
@@ -417,6 +439,7 @@ public final class PresentTrackerTest {
         unreadRetired();
         pacedStripsSleep();
         gpuBounds();
+        timedTrueGpu();
         activeLowHz();
         resetClears();
         chainRules();

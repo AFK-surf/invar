@@ -1124,10 +1124,7 @@ fn present_classes(out : FixedArray[Double]) -> Int { c_present_classes(array_da
 // (all of a host's slots; one that fills the first twelve alone, Android's, leaves the stages as put here: unknown)
 let present_sample_buf : FixedArray[Double] = FixedArray::make(hostapi::present_sample_slots, -1.0)
 fn present_sample() -> Option[hostapi::PresentSample] {
-  for i in hostapi::present_sample_slots_least..<hostapi::present_sample_slots {
-    present_sample_buf[i] = -1.0
-  }
-  if c_present_sample(array_data_ptr(present_sample_buf)) == 0 { None } else { hostapi::PresentSample::of_slots(present_sample_buf) }
+  hostapi::present_sample_read(present_sample_buf, fn(buf) { c_present_sample(array_data_ptr(buf)) != 0 })
 }
 fn cpu_ms() -> Double { c_cpu_ms() }
 fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }

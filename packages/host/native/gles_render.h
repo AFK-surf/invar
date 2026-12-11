@@ -9122,6 +9122,8 @@ static int gl_parts_whole = 0;
 // asks (gl_gpu_stages_enable); without the extension it never begins, and what it says is unknown, never 0.
 enum { MB_GS_MAIN, MB_GS_CAPTURE, MB_GS_BLUR, MB_GS_ADAPTIVE, MB_GS_LAYER, MB_GS_OTHER, MB_GS_SWAP, MB_GS_N };
 #define MB_GS_QUERIES 48
+// (the most a pass of a frame takes, believed: 10 s; past it the result is the driver's fault, not the frame's)
+#define MB_GS_MOST_NS 10000000000ull
 #define MB_GS_RING 4
 #ifndef GL_TIME_ELAPSED_EXT
 #define GL_TIME_ELAPSED_EXT 0x88BF
@@ -9162,6 +9164,7 @@ static struct {
   int pending[MB_GS_RING];
   // GL calls of the timing in this context (gles_render_test bounds them)
   long calls;
+  long absurd;  // (frames let go for a pass said to take more than MB_GS_MOST_NS)
   // the pixels the frame being timed draws into the surface's pass (gs_cover: glass, the rest; Mpx), and each ring
   // slot's, taken with its results
   double cover_g, cover_u, slot_g[MB_GS_RING], slot_u[MB_GS_RING];
@@ -9179,6 +9182,8 @@ static int gs_frames;
 // how many is timed, as the host last said
 static double gs_cover_g, gs_cover_u;
 static int gs_every_said, gs_swap_said;
+// (the frame drawn last was timed: gl_gpu_stages_timed_last)
+static int gs_last_timed;
 
 // (the host, the drawing thread, its context current) time the frames' stages, one frame drawn in `every`, with the
 // extension's functions as `proc` finds them (eglGetProcAddress); 0 turns it off
@@ -9286,7 +9291,9 @@ static void gs_cover_inst(const float *b, int glass) {
     }
     double x0 = b[0], y0 = b[1], x1 = (double)b[0] + b[2], y1 = (double)b[1] + b[3];
     if (kind == 2) {
-      double e = fabs(b[4]) + fabs(b[7]) * 2.0 + 2.0;
+      // (a shadow's quad grown as the vertex shader grows it: 3 deviations of its blur and 2 pt; b[4], its corners'
+      // radius, none of it: a capsule's 999 would make it the screen)
+      double e = fabs(b[7]) * 3.0 + 2.0;
       x0 -= e; y0 -= e; x1 += e; y1 += e;
     }
     if (b[16] > x0) x0 = b[16];
@@ -9368,12 +9375,21 @@ static void gs_poll(void) {
           continue;
         }
         double ms[MB_GS_N] = {0}, whole = 0.0;
+        int absurd = 0;
         for (int i = 0; i < gs.n[r]; i++) {
           GLuint64 ns = 0;
           gs.getui64v(gs.q[r][i], GL_QUERY_RESULT_EXT, &ns);
           gs.calls++;
+          // (a pass said to have taken more than MB_GS_MOST_NS: no frame does, a driver's result gone wrong, or a
+          // negative one read unsigned; the frame not counted, as one whose timer was disjoint)
+          if (ns > MB_GS_MOST_NS) absurd = 1;
           ms[gs.stage[r][i]] += (double)ns / 1e6;
           whole += (double)ns / 1e6;
+        }
+        if (absurd) {
+          gs.absurd++;
+          gs.pending[r] = 0;
+          continue;
         }
         // (the timer disjoint while they were read: these let go with the rest)
         glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
@@ -9407,6 +9423,7 @@ static void gs_poll(void) {
 // (as a frame is begun, gl_present_kept) what came of the frames timed before taken; this one timed if it is its turn
 // and a slot is free
 static void gs_frame_begin(void) {
+  gs_last_timed = 0;
   if (!gs.on || !gs_ready()) return;
   if (gs.swap_open) {
     // (the frame before never told swapped: a pause, a surface gone; its swap query ended, the frame not counted, its
@@ -9425,7 +9442,12 @@ static void gs_frame_begin(void) {
   gs.n[gs.slot] = 0;
   gs.cover_g = gs.cover_u = 0.0;
   gs.timing = 1;
+  gs_last_timed = 1;
 }
+
+// (the host, its drawing thread, after a frame drawn) whether that frame was timed by stage: its true GPU time summed
+// apart (Android's present sample, timed_true_gpu_ms), a timed frame's against its neighbours'
+static int gl_gpu_stages_timed_last(void) { return gs_last_timed; }
 
 // (as the frame's GL work ends, gl_present_kept) its last stage's query ended; where the host says the swap, the swap
 // stage's begun (a tiler that runs the surface's pass only as it is swapped has that work there, not in main), else
