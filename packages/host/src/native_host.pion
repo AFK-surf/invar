@@ -110,7 +110,7 @@ pub fn native_host() -> hostapi::Host {
   h.glyph = glyph
   h.glyph_put = glyph_put
   h.glyph_picture = glyph_picture
-  h.atlas_put = atlas_put
+  h.atlas_put_cover = atlas_put_cover
   h.atlas_size = atlas_size
   h.glyphs_ahead = glyphs_ahead
   // Linux (`platform == 5`, `linux_text.c`) rasterizes glyphs synchronously on demand (`mb_host_glyphs_ahead` is a no-op).

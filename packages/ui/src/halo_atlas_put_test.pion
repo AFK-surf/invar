@@ -2,7 +2,7 @@ import "hostapi"
 import "signals"
 import "view"
 
-// Words' halo (halo.pion) as the host takes it: its cover put in the words' atlas a byte a pixel (A8, @hostapi.atlas_put),
+// Words' halo (halo.pion) as the host takes it: its cover put in the words' atlas a byte a pixel (A8, @hostapi.atlas_put_cover),
 // put again (blurred again) once the host's atlas starts over (atlas_generation), and none drawn for the rest of the
 // run once the host takes none.
 
@@ -23,12 +23,12 @@ test "halo cover put a byte a pixel, put again as the atlas starts over" {
   let words = signals::signal("Halo")
   let t = halo_tree(words)
   let h = hostapi::host()
-  let prev_put = h.atlas_put
+  let prev_put = h.atlas_put_cover
   let prev_gen = h.atlas_generation
   let g = ref_new(prev_gen())
   h.atlas_generation = fn() { g.v }
   let puts : Array[(Int, Int, Int)] = []
-  h.atlas_put = fn(_x : Int, _y : Int, w : Int, hh : Int, px : FixedArray[Byte]) -> Bool {
+  h.atlas_put_cover = fn(_x : Int, _y : Int, w : Int, hh : Int, px : FixedArray[Byte]) -> Bool {
     puts.push((w, hh, px.length()))
     true
   }
@@ -45,31 +45,41 @@ test "halo cover put a byte a pixel, put again as the atlas starts over" {
   for p in puts {
     debug_assert(p.0 > 0 && p.1 > 0 && p.2 == p.0 * p.1, "a byte a pixel: \{p.0}x\{p.1} in \{p.2} bytes")
   }
-  h.atlas_put = prev_put
+  h.atlas_put_cover = prev_put
   h.atlas_generation = prev_gen
   t.dispose()
 }
 
-test "halo none for the rest of the run once the host takes none" {
+test "halo asked again after a refusal, none once the host refuses it three times running" {
   let words = signals::signal("Halo")
   let t = halo_tree(words)
   let h = hostapi::host()
-  let prev_put = h.atlas_put
+  let prev_put = h.atlas_put_cover
   let tries = ref_new(0)
-  h.atlas_put = fn(_x : Int, _y : Int, _w : Int, _h : Int, _px : FixedArray[Byte]) -> Bool {
+  let take_from = ref_new(2)
+  // (refused once, then taken: a queue short of memory for a moment)
+  h.atlas_put_cover = fn(_x : Int, _y : Int, _w : Int, _h : Int, _px : FixedArray[Byte]) -> Bool {
     tries.v = tries.v + 1
-    false
+    tries.v >= take_from.v
   }
   let (_, put0) = t.halos_made()
   words.set("Other words")
   t.frame()
-  let asked = tries.v
-  debug_assert(asked == 1, "the host asked once: \{asked}")
-  debug_assert(t.halos_made().1 == put0, "nothing more counted put")
-  words.set("Still other words")
+  debug_assert(tries.v == 1 && t.halos_made().1 == put0, "refused the first time: \{tries.v}")
   t.frame()
-  debug_assert(tries.v == asked, "not asked again in this run")
-  h.atlas_put = prev_put
+  debug_assert(tries.v == 2 && t.halos_made().1 == put0 + 1, "asked again the frame after, and put: \{tries.v}")
+  // (refused every time: asked three times, then no more)
+  tries.v = 0
+  take_from.v = 1000
+  words.set("Still other words")
+  for _ in 0..<6 {
+    t.frame()
+  }
+  debug_assert(tries.v == 3, "asked three times running, then none: \{tries.v}")
+  words.set("And more words")
+  t.frame()
+  debug_assert(tries.v == 3, "not asked again in this run")
+  h.atlas_put_cover = prev_put
   t.dispose()
 }
 

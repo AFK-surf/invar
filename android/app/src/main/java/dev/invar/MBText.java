@@ -943,8 +943,11 @@ final class MBText {
                 out[i * 4 + 3] = c;
             }
         } else if (held.getConfig() == Bitmap.Config.ALPHA_8) {
-            ByteBuffer src = coverOf(held);
+            // (its own buffer: coverOf's is the GL thread's too, as it uploads what was put (upload), and the two
+            // would clear and read each other's)
             int rb = held.getRowBytes();
+            ByteBuffer src = ByteBuffer.allocate(rb * heldH);
+            held.copyPixelsToBuffer(src);
             for (int y = 0; y < heldH; y++) {
                 for (int x = 0; x < heldW; x++) {
                     byte c = src.get(y * rb + x);

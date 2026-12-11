@@ -652,7 +652,7 @@ pub fn web_host() -> hostapi::Host {
   h.glyph_picture = fn(key : Int, out : FixedArray[Byte]) -> Bool {
     mb_web_glyph_picture(key, array_data_ptr(out), out.length()) == 1
   }
-  h.atlas_put = fn(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
+  h.atlas_put_cover = fn(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
     mb_web_atlas_put(x, y, w, h, array_data_ptr(px), px.length()) == 1
   }
   // Web has no background glyph rasterizer thread (`glyphs_ahead_able` stays false); keep `h.glyphs_ahead`

@@ -3041,11 +3041,13 @@ void mb_render_atlas_reset(void) {
   os_unfair_lock_unlock(&present_mu);
 }
 
-// A glyph's pixels for an atlas, kept to be put in before the next frame drawn (atlas_puts, above).
-void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
-  if (w <= 0 || h <= 0) return;
+// A glyph's pixels for an atlas, kept to be put in before the next frame drawn (atlas_puts, above). 1 when queued; 0,
+// nothing queued and the queue as it was, where there is no memory for the copy or the queue's room.
+int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
+  if (w <= 0 || h <= 0) return 0;
   size_t n = (size_t)w * h * (color ? 4 : 1);
   uint8_t *copy = malloc(n);
+  if (!copy) return 0;
   memcpy(copy, px, n);
   os_unfair_lock_lock(&present_mu);
   if (atlas_puts_head > 0 && atlas_puts_head == atlas_puts_n) atlas_puts_head = atlas_puts_n = 0;
@@ -3056,8 +3058,15 @@ void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
       atlas_puts_head = 0;
     }
     if (atlas_puts_n == atlas_puts_cap) {
-      atlas_puts_cap = atlas_puts_cap ? atlas_puts_cap * 2 : 64;
-      atlas_puts = realloc(atlas_puts, atlas_puts_cap * sizeof *atlas_puts);
+      int cap = atlas_puts_cap ? atlas_puts_cap * 2 : 64;
+      AtlasPut *grown = realloc(atlas_puts, cap * sizeof *atlas_puts);
+      if (!grown) {
+        os_unfair_lock_unlock(&present_mu);
+        free(copy);
+        return 0;
+      }
+      atlas_puts = grown;
+      atlas_puts_cap = cap;
     }
   }
   int ow = atlas_occ_mark(color, x, y, w, h);
@@ -3068,6 +3077,7 @@ void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
   if (ow) atomic_fetch_add_explicit(&atlas_overwrite_seq, 1, memory_order_relaxed);
   atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, color, x, y, w, h, copy, 0, NULL, ow};
   os_unfair_lock_unlock(&present_mu);
+  return 1;
 }
 
 // The atlas `color` made texture `t`'s pages (a PAGES op, on the thread that draws): the pages both have copied into it,

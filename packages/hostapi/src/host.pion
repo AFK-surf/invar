@@ -86,7 +86,7 @@ pub struct Host {
   pub mut atlas_size : (Bool) -> Int
   pub mut glyphs_ahead : (FixedArray[Int], Int) -> Unit
   pub mut glyph_picture : (Int, FixedArray[Byte]) -> Bool
-  pub mut atlas_put : (Int, Int, Int, Int, FixedArray[Byte]) -> Bool
+  pub mut atlas_put_cover : (Int, Int, Int, Int, FixedArray[Byte]) -> Bool
   pub mut face_add : (Int, String, Int) -> Bool
   pub mut face_add_bytes : (Int, Bytes, Int) -> Bool
   pub mut face_clear : (Int) -> Unit
@@ -440,7 +440,7 @@ pub fn Host::noop() -> Host {
     atlas_size: fn(_) { 0 },
     glyphs_ahead: fn(_, _) { () },
     glyph_picture: fn(_, _) { false },
-    atlas_put: fn(_, _, _, _, _) { false },
+    atlas_put_cover: fn(_, _, _, _, _) { false },
     face_add: fn(_, _, _) { false },
     face_add_bytes: fn(_, _, _) { false },
     face_clear: fn(_) { () },
@@ -1646,10 +1646,11 @@ pub fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
 /// Cover made by the caller (`w` by `h`, a byte a pixel (A8), rows from the top) put in the words' atlas with its top
 /// left at pixel `x`, `y` (`y` down its pages, a page's side each, as a glyph's place), as `glyph_put` puts a glyph's
 /// mask (there before the next frame is drawn, in order with the glyphs put before it): a halo blurred from glyphs
-/// (mbui/ui's halo.pion). False, nothing put, where the place is outside the pages the atlas has or `px` holds fewer
-/// than `w * h` bytes; true once queued (a host short of memory for its queue puts it in at once).
-pub fn atlas_put(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
-  (current.v.atlas_put)(x, y, w, h, px)
+/// (mbui/ui's halo.pion). False, nothing put, where the place is outside the pages the atlas has, `px` holds fewer
+/// than `w * h` bytes, or the host has no memory to queue it for now (worth asking again); true once queued. Named
+/// apart from the RGBA `atlas_put` it was till 2026-12-11, so a caller still handing RGBA fails to build.
+pub fn atlas_put_cover(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
+  (current.v.atlas_put_cover)(x, y, w, h, px)
 }
 
 ///|
