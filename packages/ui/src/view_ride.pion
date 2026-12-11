@@ -2703,6 +2703,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
           } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:1774:56") }
         }
         self.ninst = n0
+        self.trim_shape_tile_spans()
       }
     }
     if !same {
@@ -2710,6 +2711,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
     }
   }
   self.ninst = n0
+  self.trim_shape_tile_spans()
   same
 }
 

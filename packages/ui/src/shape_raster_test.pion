@@ -903,3 +903,64 @@ test "shape_raster: tiled 400x400@2x shape under View::spatial_reveal shares ide
   debug_assert((ys[2] - (ys[0] + hs[0])).abs() < 1.0e-3, "bottom row must meet top row with zero Y crack")
   t.dispose()
 }
+
+test "shape_raster: perspective subtree rollback trims shape_tile_spans so sibling spatial_reveal text is unaffected" {
+  let big_pts = [0.0, 0.0, 400.0, 0.0, 400.0, 400.0, 0.0, 400.0]
+  let big = paint::shape_of([(big_pts, true)], fill=0x2266CCFFL)
+  let run_case = fn(with_persp : Bool) -> Array[(Double, Double)] {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        if with_persp {
+          let _ = root.box(fn(card : view::View) {
+            let _ = card.over_xy(0.0, 0.0).size(400.0, 400.0).shapes(view::Live::Is([big]))
+            perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.4, perspective=500.0) })
+          })
+        }
+        let _ = root.box(fn(txt : view::View) {
+          let _ = txt
+          .over_xy(20.0, 420.0)
+          .size(300.0, 80.0)
+          .spatial_reveal(view::Live::Is(0.0), glyph_ms=200.0, rise_px=24.0)
+          .words(view::Live::Is("Hello World"), look=view::words_plain)
+        })
+      },
+      w=600.0,
+      h=600.0,
+      scale=2.0,
+    )
+    let ext = hostapi::host_ext()
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+    ext.layer_destroy = fn(_id) { () }
+    t.frame_at(80.0)
+    let sc = t.scene()
+    let glyphs : Array[(Double, Double)] = []
+    for i in 0..<sc.ninst {
+      let b = i * inst_size
+      let k = sc.inst[b + 5]
+      if (k - 1.0f).abs() < 0.5f || (k - 3.0f).abs() < 0.5f || (k - 7.0f).abs() < 0.5f {
+        glyphs.push((sc.inst[b + 11].to_double(), sc.inst[b + 1].to_double()))
+      }
+    }
+    t.dispose()
+    glyphs
+  }
+  let with_p = run_case(true)
+  let without_p = run_case(false)
+  debug_assert(with_p.length() >= 5, "expected at least 5 text glyphs, got " + with_p.length().to_string())
+  debug_assert(
+    with_p.length() == without_p.length(),
+    "glyph count must match with/without perspective sibling",
+  )
+  for i in 0..<with_p.length() {
+    let (a1, y1) = with_p[i]
+    let (a2, y2) = without_p[i]
+    debug_assert(
+      (a1 - a2).abs() < 1.0e-5,
+      "glyph " + i.to_string() + " alpha must match control (" + a1.to_string() + " vs " + a2.to_string() + ")",
+    )
+    debug_assert(
+      (y1 - y2).abs() < 1.0e-4,
+      "glyph " + i.to_string() + " Y must match control (" + y1.to_string() + " vs " + y2.to_string() + ")",
+    )
+  }
+}

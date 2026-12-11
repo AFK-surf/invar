@@ -178,6 +178,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
     inst_owners.truncate(from_k)
   }
   self.ninst = from_k
+  self.trim_shape_tile_spans()
   let vx = pf.to_x - pf.from_x
   let vy = pf.to_y - pf.from_y
   let dist = (vx * vx + vy * vy).sqrt()

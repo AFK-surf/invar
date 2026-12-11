@@ -72,7 +72,17 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
   let footf = at.foot.to_float()
   let spans = self.shape_tile_spans
   let n_spans = spans.length()
-  let mut sp_i = 0
+  let mut lo = 0
+  let mut hi = n_spans
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if spans[mid].1 <= from {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  let mut sp_i = lo
   let mut k = from
   while k < till {
     while sp_i < n_spans && spans[sp_i].1 <= k {
