@@ -755,7 +755,11 @@ static void bring_back(void) {
     fprintf(stdout, "win: brought back\n");
     fflush(stdout);
   }
-  ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  // (its first showing, hidden as the run made it: minimized or zoomed as the app said before it was made, win_app.c
+  // first_said_done; once)
+  int first = first_show_cmd;
+  first_show_cmd = 0;
+  ShowWindow(hwnd, first ? first : IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
   win_brought_took = win_take_foreground(hwnd);
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
@@ -1277,8 +1281,6 @@ static void tray_put_ex(int force) {
   }
 }
 
-static void tray_put(void) { tray_put_ex(0); }
-
 // The app's tip words (`said`, UTF-8) kept as the icon is to show them: each {app} the app's name, cut at a
 // character's end where longer than szTip holds (tray_hide.h mb_tray_tip_put_words; a pair of UTF-16 halves never cut).
 // 1 where they changed.
@@ -1320,7 +1322,7 @@ static void tray_tip_sync(void) { tray_tip_sync_ex(0); }
 // went, Explorer's restart missed), in the run of the app's own (not a window run of its own).
 static int win_can_hide_to_tray(void) {
   if (window_run() || !hwnd) return 0;
-  if (!tray_on && (*app_id() || tray_left_event)) tray_put_ex(tray_left_event);
+  if (!tray_on && mb_tray_put_at_start(*app_id() != 0, tray_left_event)) tray_put_ex(tray_left_event);
   return tray_on != 0;
 }
 
@@ -1530,7 +1532,7 @@ static int relaunch(void) {
   InterlockedExchange(&relaunch_asked, 1);
   fprintf(stdout, "win: relaunch: %lu started, this one quits\n", (unsigned long)pi.dwProcessId);
   fflush(stdout);
-  PostMessageW(hwnd, WM_MB_QUIT, 0, 0);
+  post_app(WM_MB_QUIT, 0, 0);
   return 1;
 }
 
@@ -1714,7 +1716,7 @@ static int network_seen;
 // a route changed (NotifyRouteChange2's, on a thread of its own): looked at on the window's
 static void CALLBACK network_changed(PVOID ctx, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE type) {
   (void)ctx, (void)row, (void)type;
-  if (hwnd) PostMessageW(hwnd, WM_MB_NETWORK, 0, 0);
+  post_app(WM_MB_NETWORK, 0, 0);
 }
 
 // another way out than the one before (not the first seen, nor none): said
@@ -2205,7 +2207,8 @@ static void life_start(const WCHAR *title) {
   window_ends_with_opener();
   window_title = _wcsdup(title);
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
-  tray_put();
+  // (an app id's, or a tray menu's that asked for its left click before the window was made: mb_host_menu_setup)
+  if (!tray_on) tray_put_ex(mb_tray_put_at_start(*app_id() != 0, tray_left_event));
   atexit(tray_gone);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
@@ -2264,14 +2267,14 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       return 1;
     case WM_ACTIVATEAPP:
       win_sync_resign_levels(wp != 0);
-      PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+      post_app(WM_MB_STATE, 0, 0);
       if (wp) win_pointer_kinds_reread();
       return 0;
     case WM_ACTIVATE:
     case WM_SHOWWINDOW:
     case WM_SIZE:
       // (told after the window has it: what IsWindowVisible, IsIconic and the foreground say then)
-      PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+      post_app(WM_MB_STATE, 0, 0);
       return 0;
     case WM_MB_STATE:
       tell_state();

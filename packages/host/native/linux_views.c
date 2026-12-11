@@ -461,6 +461,10 @@ typedef struct View {
   int shown, placed, muted;
   double band_x, band_y, zoom;  // where its widget's part of a page too big for one begins (device pixels); its zoom
   int loaded, failed, told, loading, there, load_broke;
+  // opened before the run's first frame was drawn (the app's first tree): its web view made only once that frame is
+  // done (mb_views_after_first_frame), so the window is shown and drawn first; its start, background and scripts the
+  // app gives meanwhile kept for it
+  int make_after_frame;
   // how it stands (mb_host_view_info) as the app was last told, and whether it ever was (mb_views_tell)
   double stood[10];
   int stood_state, stood_told;
@@ -2617,6 +2621,8 @@ static void make_web(View *v) {
   sync_audio_mute(v, 1);
   // over the views opened before it
   gtk_fixed_put(GTK_FIXED(mb_app_under_of(v->wid)), GTK_WIDGET(v->box), 0, 0);
+  // (its zoom as the app said it before the web view was made: mb_host_view_control 8)
+  if ((v->kind == 3 || v->kind == 5) && v->zoom > 0 && v->zoom != 1) wk.webkit_web_view_set_zoom_level(v->web, v->zoom);
   if (v->placed) apply_place(v);
   if (v->kind == 3) {
     char *url = g_strconcat(SITE_ROOT, v->start, NULL);
@@ -2636,7 +2642,11 @@ static void make_web(View *v) {
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
   if (kind != 2 && kind != 3 && kind != 5) return 0;
-  if (!mb_app_under() || !wk_here()) return 0;
+  // (before the run's first frame is begun (the app's first tree, its window not made yet): taken now, WebKitGTK
+  // loaded and its web view made once that frame is done, so loading it holds up no first frame; missing then, the view
+  // fails, as one that could not be made: mb_views_after_first_frame)
+  int later = !mb_app_first_frame_begun();
+  if (!later && !wk_here()) return 0;
   // (a NUL anywhere in a browser's or a site's arg: refused, as its C string would end there and its settings be cut
   // short)
   if (kind == 5 || kind == 3)
@@ -2679,20 +2689,24 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 2) {
     v->html = utf8(arg);
     v->html_len = v->html ? (int)strlen(v->html) : 0;
-    vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
+    if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {
     v->start = first;
-    vlog("view %d: open browser", v->vid);
+    if (!later) vlog("view %d: open browser", v->vid);
   } else {
     v->start = site_start;
     v->opts.media_ask = site_media_ask;
     v->unbridged = !site_bridged;
     if (!v->start || !*v->start) g_free(v->start), v->start = g_strdup("/");
-    vlog("view %d: open site at a path of %lu", v->vid, (unsigned long)strlen(v->start));
+    if (!later) vlog("view %d: open site at a path of %lu", v->vid, (unsigned long)strlen(v->start));
   }
   View **end = &views;
   while (*end) end = &(*end)->next;
   *end = v;
+  if (later) {
+    v->make_after_frame = 1;
+    return v->vid;
+  }
   make_web(v);
   return v->vid;
 }
@@ -2811,6 +2825,11 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
       v->grab_gen++;
       v->still_state = 0;
     }
+    return;
+  }
+  // (its zoom, its web view not made yet: kept for it, put as it is made, make_web)
+  if (v && (v->kind == 3 || v->kind == 5) && !v->web && op == 8) {
+    if (value > 0) v->zoom = value;
     return;
   }
   if (!v || (v->kind != 3 && v->kind != 5) || !v->web) return;
@@ -2949,6 +2968,9 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     size_t n = strlen(t);
     int digits = n > 0 && n <= 10 && strspn(t, "0123456789") == n;
     unsigned long long c = digits ? g_ascii_strtoull(t, NULL, 10) : 0;
+    // (its web view not made yet: kept for it, as its settings' background)
+    if (v->kind == 5 && !v->web && v->make_after_frame && digits && c <= 0xFFFFFFFFull)
+      v->opts.has_bg = 1, v->opts.bg = (uint32_t)c;
     if (v->kind == 5 && v->web && digits && c <= 0xFFFFFFFFull) {
       GdkRGBA bg = {(c >> 24 & 255) / 255.f, (c >> 16 & 255) / 255.f, (c >> 8 & 255) / 255.f, (c & 255) / 255.f};
       wk.webkit_web_view_set_background_color(v->web, &bg);
@@ -3154,6 +3176,18 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
 
 void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   View *v = find(vid);
+  // (its web view not made yet: what it is to load first, as its start)
+  if (v && (v->kind == 3 || v->kind == 5) && !v->web && v->make_after_frame) {
+    char *u = utf8(path);
+    if (v->kind == 3 || browser_addr_ok(u)) {
+      g_free(v->start);
+      v->start = g_strdup(u && *u ? u : "/");
+    } else {
+      vlog("view %d: browser refused a load", vid);
+    }
+    g_free(u);
+    return;
+  }
   if (v && v->kind == 5 && v->web) {
     // (an http(s) address only, as the app checked: refused here too)
     char *u = utf8(path);
@@ -3174,6 +3208,22 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
 // For the window (linux_app.c)
 
 int mb_views_webkit(void) { return wk_state > 0; }
+
+// The run's first frame done (linux_app.c): the views its first tree opened made now, as any opened since is at once,
+// placed where the app last placed them.
+void mb_views_after_first_frame(void) {
+  for (View *v = views; v; v = v->next) {
+    if (!v->make_after_frame) continue;
+    v->make_after_frame = 0;
+    vlog("view %d: opened in the first tree (kind %d), made after its first frame", v->vid, v->kind);
+    if (!wk_here()) {
+      fail(v, "no WebKitGTK 6.0: web views cannot be shown here");
+      continue;
+    }
+    make_web(v);
+    if (v->placed) apply_place(v);
+  }
+}
 
 // whether the app draws something that takes a press over `v` at (x, y) (view_tell 4)
 static int covered_at(View *v, double x, double y) {

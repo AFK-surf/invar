@@ -1645,6 +1645,9 @@ jobs:
       - name: Check that the incremental native build rebuilds on every input change
         run: bash scripts/test-native-incremental.sh
 
+      - name: Check that every Windows host entry touching the first window is classed before it is made
+        run: python3 scripts/check-first-window-entries.py --self-test && python3 scripts/check-first-window-entries.py
+
       # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) run here, beside the Node/Java/Android
       # ones, and not in linux-x86_64. The toolchain comes from the cache linux-x86_64 saves under the same key;
       # on a miss (a PION_SHA bump) this job bootstraps it too (about 16 s on a runner), without saving.

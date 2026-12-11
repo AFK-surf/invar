@@ -1,0 +1,104 @@
+// The Windows host before its first window is made (packages/host/native/first_window.h): what is posted to the app
+// held and handed on in the order it came, a call never let go of; what is said of the window done in the order said.
+//   cc -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/first_window_test.c -o target/first_window_test
+#include <stdio.h>
+#include "first_window.h"
+
+static int failures;
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failures++;                                                     \
+    }                                                                 \
+  } while (0)
+
+// (as win_app.c posts them: a wake (WM_APP) one as good as many, a call (WM_MB_CALL) kept, a word told (by id) neither)
+enum { WAKE = 0x8000, CALL = 0x8009, TOLD = 0x800C };
+static mb_held_msgs q;  // (static: 32 KiB)
+static mb_held_msg out[MB_HELD_MOST];
+
+static int push_wake(void) { return mb_held_push(&q, WAKE, 1, 0, 1, 0); }
+static int push_call(uintptr_t fn) { return mb_held_push(&q, CALL, fn, 7, 0, 1); }
+static int push_told(int id) { return mb_held_push(&q, TOLD, 3, id, 0, 0); }
+
+int main(void) {
+  // a call held, then a thread waking the app a thousand and more times: one wake held, the call never let go of
+  CHECK(push_call(0x1234) == MB_HELD_KEPT);
+  CHECK(push_wake() == MB_HELD_KEPT);
+  for (int k = 0; k < 2000; k++) CHECK(push_wake() == MB_HELD_SAME);
+  CHECK(q.n == 2 && q.dropped == 0);
+  int n = mb_held_take_all(&q, out);
+  CHECK(n == 2 && out[0].msg == CALL && out[0].wp == 0x1234 && out[1].msg == WAKE);
+  CHECK(q.n == 0);
+
+  // held in the order they came, every one up to the bound
+  for (int k = 0; k < MB_HELD_MOST; k++) CHECK(push_told(k) == MB_HELD_KEPT);
+  n = mb_held_take_all(&q, out);
+  CHECK(n == MB_HELD_MOST);
+  for (int k = 0; k < n; k++) CHECK(out[k].msg == TOLD && out[k].lp == k);
+
+  // full: room made by letting the oldest that is not a call go, the calls kept wherever they are
+  CHECK(push_call(1) == MB_HELD_KEPT);
+  for (int k = 0; k < MB_HELD_MOST - 1; k++) CHECK(push_told(k) == MB_HELD_KEPT);
+  CHECK(push_told(5000) == MB_HELD_MADE_ROOM && q.dropped == 1);
+  CHECK(push_call(2) == MB_HELD_MADE_ROOM && q.dropped == 2);
+  n = mb_held_take_all(&q, out);
+  CHECK(n == MB_HELD_MOST);
+  CHECK(out[0].msg == CALL && out[0].wp == 1);         // the first call, kept first
+  CHECK(out[1].msg == TOLD && out[1].lp == 2);         // the told 0 and 1 let go of
+  CHECK(out[n - 2].msg == TOLD && out[n - 2].lp == 5000);
+  CHECK(out[n - 1].msg == CALL && out[n - 1].wp == 2);
+  q.dropped = 0;
+
+  // full of calls alone: another call refused (its caller takes back what it gave), as is anything else
+  for (int k = 0; k < MB_HELD_MOST; k++) CHECK(push_call((uintptr_t)k + 1) == MB_HELD_KEPT);
+  CHECK(push_call(99999) == MB_HELD_REFUSED);
+  CHECK(push_told(1) == MB_HELD_REFUSED);
+  CHECK(q.n == MB_HELD_MOST && q.dropped == 0);
+  n = mb_held_take_all(&q, out);
+  for (int k = 0; k < n; k++) CHECK(out[k].msg == CALL && out[k].wp == (uintptr_t)k + 1);
+
+  // what is said of the window: done in the order said, the last said last; before it is shown or after the start
+  mb_first_said s;
+  memset(&s, 0, sizeof s);
+  int due[MB_SAID_KINDS];
+  CHECK(mb_first_said_due(&s, 0, due) == 0 && mb_first_said_due(&s, 1, due) == 0);
+  mb_first_said_put(&s, MB_SAID_FRAME);
+  mb_first_said_put(&s, MB_SAID_CENTER);
+  CHECK(mb_first_said_due(&s, 0, due) == 2 && due[0] == MB_SAID_FRAME && due[1] == MB_SAID_CENTER);  // centred last
+  mb_first_said_put(&s, MB_SAID_FRAME);                                                              // framed again
+  CHECK(mb_first_said_due(&s, 0, due) == 2 && due[0] == MB_SAID_CENTER && due[1] == MB_SAID_FRAME);  // its frame last
+  mb_first_said_put(&s, MB_SAID_TIP);
+  mb_first_said_act(&s, 1);
+  mb_first_said_put(&s, MB_SAID_FULL_SCREEN);
+  mb_first_said_put(&s, MB_SAID_LEVEL);
+  mb_first_said_put(&s, MB_SAID_IGNORES_MOUSE);
+  CHECK(mb_first_said_due(&s, 0, due) == 5 && due[2] == MB_SAID_FULL_SCREEN && due[3] == MB_SAID_LEVEL &&
+        due[4] == MB_SAID_IGNORES_MOUSE);
+  // (minimized or zoomed: how it is first shown, never done after; its tip once the run's start has its tray, title)
+  CHECK(mb_first_said_due(&s, 1, due) == 1 && due[0] == MB_SAID_TIP);
+  CHECK(mb_first_show(&s, 0) == MB_SHOW_MINIMIZED);
+  mb_first_said_act(&s, 2);
+  CHECK(mb_first_show(&s, 0) == MB_SHOW_ZOOMED);  // the last said
+  CHECK(mb_first_show(&s, 1) == MB_SHOW_NORMAL);  // full screen said: normal, whatever else
+  mb_first_said_act(&s, 2);                      // a zoom said twice: undone, as it was last left
+  CHECK(mb_first_show(&s, 0) == MB_SHOW_AS_PLACED);
+  mb_first_said_act(&s, 3);  // closed: once the run has begun
+  CHECK(mb_first_said_has(&s, MB_SAID_CLOSE) && mb_first_said_due(&s, 1, due) == 2 && due[1] == MB_SAID_CLOSE);
+  mb_first_said_act(&s, 9);  // none such: nothing
+  CHECK(mb_first_show(&s, 0) == MB_SHOW_AS_PLACED && mb_first_said_due(&s, 1, due) == 2);
+
+  // its corner before it is made: rounded on Windows 11, none full screen (said, whatever else) or zoomed
+  memset(&s, 0, sizeof s);
+  CHECK(mb_first_corner(22631, 0, &s) == 8);
+  CHECK(mb_first_corner(19045, 0, &s) == 0);
+  CHECK(mb_first_corner(22631, 1, &s) == 0);  // full screen said: none (not as a normal window's)
+  mb_first_said_act(&s, 2);
+  CHECK(mb_first_corner(22631, 0, &s) == 0);  // zoomed
+  CHECK(mb_first_corner(22631, 1, &s) == 0);
+
+  if (failures) return 1;
+  printf("first_window_test: ok\n");
+  return 0;
+}

@@ -31,6 +31,7 @@ void *mb_app_under_of(int wid) {
   return NULL;
 }
 int mb_app_wid(void) { return 0; }
+int mb_app_first_frame_begun(void) { return 1; }
 void mb_app_scroll(void *ev) { (void)ev; }
 void mb_yuv_draw(const mb_yuv *f, unsigned *tex, int *tw, int *th) {
   (void)f;
