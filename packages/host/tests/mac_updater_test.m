@@ -234,6 +234,7 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
 }
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { (void)fn; }
 void mb_text_set_scale(double scale) { (void)scale; }
+void mb_text_window(mb_text_refusals *r) { (void)r; }
 void mb_text_trim(void) {}
 
 NSView *mb_views_root(CGRect frame) { return [[NSView alloc] initWithFrame:NSRectFromCGRect(frame)]; }
