@@ -3170,6 +3170,66 @@ int main(void) {
         mb_render_reap();
         CHECK(mb_render_graves_kept() == 0);
         force_fence_busy_count = 0;
+        test_present_time_ms = 0.0;
+        // A window closing with a frame in flight hands that frame's fence to its grave (never a fence of its own read
+        // then from a swap chain buffer a Present has turned): its canvas and swap chain kept till the fence maps.
+        RenderWin *w1 = &render_wins[1];
+        ULONG tex_refs = off_target->AddRef();  // (held for the window, as its canvas)
+        sc_res.AddRef();
+        ULONG sc_refs = sc_res.refs;
+        {
+          RenderWin *back = rw;
+          rw = w1;  // (`canvas` and `chain` name the active window's)
+          canvas = off_target;
+          chain = &sc_res;
+          rw = back;
+        }
+        w1->fence_stg[0] = fence_stg_make(off_target);
+        CHECK(w1->fence_stg[0] != NULL);
+        if (w1->fence_stg[0]) fence_copy(w1->fence_stg[0], off_target);
+        ctx->Flush();
+        w1->fence_dev = dev;
+        w1->fence_head = 0;
+        w1->fence_n = 1;
+        w1->fence_at[0] = win_now_qpc_ms();
+        ID3D11Texture2D *handed = w1->fence_stg[0];
+        force_fence_busy_count = 1;
+        mb_render_forget(1);
+        force_fence_busy_count = 0;
+        CHECK(mb_render_graves_kept() == 1);
+        int handed_kept = 0;
+        for (int i = 0; i < MB_GRAVES; i++)
+          if (graves[i].stg && graves[i].stg == handed) handed_kept = 1;
+        CHECK(handed_kept == 1);
+        CHECK(w1->fence_n == 0 && w1->fence_stg[0] == NULL && render_win_chain(w1) == NULL &&
+              render_win_canvas(w1) == NULL);
+        CHECK(off_target->AddRef() == tex_refs + 1);  // (still held, by the grave)
+        off_target->Release();
+        CHECK(sc_res.refs == sc_refs);
+        for (int i = 0; i < 5000 && mb_render_graves_kept(); i++) {
+          mb_render_reap();
+          if (mb_render_graves_kept()) Sleep(1);
+        }
+        CHECK(mb_render_graves_kept() == 0);
+        CHECK(off_target->AddRef() == tex_refs);  // (let go of)
+        off_target->Release();
+        CHECK(sc_res.refs == sc_refs - 1);
+        // None of its frames in flight: nothing to wait for, let go of as it closes.
+        off_target->AddRef();
+        sc_res.AddRef();
+        {
+          RenderWin *back = rw;
+          rw = w1;
+          canvas = off_target;
+          chain = &sc_res;
+          rw = back;
+        }
+        w1->fence_n = 0;
+        mb_render_forget(1);
+        CHECK(mb_render_graves_kept() == 0);
+        CHECK(off_target->AddRef() == tex_refs);
+        off_target->Release();
+        CHECK(sc_res.refs == sc_refs - 1);
       }
       test_present_time_ms = 0.0;
       win_fence_limit_ms = -1.0;

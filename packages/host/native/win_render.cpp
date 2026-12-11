@@ -345,8 +345,9 @@ struct RenderWin {
   double present_backoff_until_ms;
   double present_last_drop_ms;
   // its frames in flight on the device (win_flight.h): a ring of fences, 1x1 staging textures each holding one pixel of
-  // a frame's swap chain buffer, the oldest at fence_head, each marked at fence_at; when one past its limit was last
-  // said (fence_said_ms)
+  // what a frame was drawn into (its canvas, or the swap chain's buffer for a frame drawn straight into it:
+  // win_fence_mark), the oldest at fence_head, each marked at fence_at; when one past its limit was last said
+  // (fence_said_ms)
   ID3D11Texture2D *fence_stg[2];
   ID3D11Device *fence_dev;
   int fence_head, fence_n;
@@ -3888,8 +3889,9 @@ int mb_render_open(int wid, void *hwnd) {
 // What window `wid` kept let go of, as it closes (its views taken off it first: win_views.cpp mb_views_forget): the
 // next window given its number starts as none was drawn.
 // ---- a window's frames in flight (win_flight.h) ----
-// Each frame that submits work ends with one pixel of its swap chain's buffer copied into a 1x1 staging texture, its
-// fence; it is drawn when the texture maps. Asked without waiting (Map, DO_NOT_WAIT), never with GetData: on WARP a
+// Each frame that submits work ends with one pixel of what it was drawn into (its canvas, or the swap chain's buffer
+// for a frame drawn straight into it: win_fence_mark) copied into a 1x1 staging texture, its fence; it is drawn when
+// the texture maps. Asked without waiting (Map, DO_NOT_WAIT), never with GetData: on WARP a
 // GetData asked while the rasterizer is busy yields the thread for as long as 253 ms (measured), a Map under 0.1 ms.
 #ifndef MB_WIN_FENCE_MAP
 #define MB_WIN_FENCE_MAP(c, t, m) ((c)->Map((t), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, (m)))
@@ -3946,8 +3948,8 @@ static void fence_copy(ID3D11Texture2D *stg, ID3D11Resource *res) {
 // A swap chain or a texture released while the device still has frames to draw holds the thread till they are all
 // drawn (WARP: d3d10warp!UMDevice::DestroyResource waits on FlushAllRenderingTasks, 50 s seen behind a queue of
 // full-screen frames). A closed window's (cloaked already, no one sees it) are kept here with a fence (win_flight.h):
-// one pixel of the window's swap chain buffer, written last by its last frame, copied into a 1x1 staging texture; they
-// are let go of once it maps (mb_render_reap: asked only while some are kept, never waiting), or once past the fence's
+// the newest of its frames' own in flight, handed over as it closes (mb_render_forget; none in flight, let go of at
+// once); they are let go of once it maps (mb_render_reap: asked only while some are kept, never waiting), or once past the fence's
 // limit, as before. A process that ends with some kept lets them go with it.
 #define MB_GRAVES 8
 #define MB_GRAVE_OBJS 32

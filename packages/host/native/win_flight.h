@@ -4,8 +4,9 @@
 // How many of a window's frames may be in flight on the device (submitted, not yet drawn), as pure decisions shared
 // with hotkey_and_single_instance_test.c (win_render.cpp win_fence_*, win_app.c draw_frame).
 //
-// Each frame that submits work ends with one pixel of its swap chain's buffer (written last: the canvas whole into it)
-// copied into a 1x1 staging texture, its fence; the frame is drawn when that texture maps
+// Each frame that submits work ends with one pixel of what it was drawn into (its canvas, where all of a frame's drawing
+// lands; the swap chain's buffer only for a frame drawn straight into it, read before it is presented: win_render.cpp
+// win_fence_mark) copied into a 1x1 staging texture, its fence; the frame is drawn when that texture maps
 // (Map(READ, DO_NOT_WAIT): S_OK). A pixel cannot be read before it is drawn, so the fence is never early; and asking
 // it never yields to the device's threads (measured on WARP: under 0.1 ms each time, where GetData on an event query
 // took up to 253 ms with WARP's rasterizer busy). While a window has as many in flight as it may, its next frame is not
