@@ -821,3 +821,210 @@ test "moved skips an unchanged glass header below a moving overlay" {
     None => panic("unexpected fallback")
   }
 }
+
+test "damage: group header with rotated local-clip instances keeps protruding corners" {
+  let set_rot = fn(a : FixedArray[Float], k : Int, angle : Float, px : Float, py : Float, screen_clip : Float) {
+    let o = k * 60
+    a[o + 32] = angle
+    a[o + 33] = px
+    a[o + 34] = py
+    a[o + 35] = screen_clip
+  }
+  let mk_scene = fn(
+    id : Int,
+    n : Int,
+    dx : Double,
+    dy : Double,
+    c0 : Double,
+    c1 : Double,
+    c2 : Double,
+    c3 : Double,
+    with_piece : Bool,
+    piece_v : Double,
+  ) -> (FixedArray[Float], Int) {
+    let count = 1 + n + (if with_piece { 1 } else { 0 })
+    let s = make_floats(count * 60, f0)
+    let bg = mk_frame([(0.0, 0.0, 400.0, 300.0, 0)])
+    blit_floats(bg, 0, s, 0, 60)
+    s[60] = dx.to_float()
+    s[60 + 1] = dy.to_float()
+    s[60 + 5] = 13.0
+    s[60 + 12] = Float::from_int(id)
+    s[60 + 13] = 0.0
+    s[60 + 14] = Float::from_int(n)
+    s[60 + 16] = c0.to_float()
+    s[60 + 17] = c1.to_float()
+    s[60 + 18] = c2.to_float()
+    s[60 + 19] = c3.to_float()
+    if with_piece {
+      let po = (1 + n) * 60
+      s[po + 5] = 12.0
+      s[po] = piece_v.to_float()
+    }
+    (s, count)
+  }
+  let covers_all = fn(got : Array[(Double, Double, Double, Double)], want : Array[(Double, Double, Double, Double)]) -> Bool {
+    if got.length() == 0 || want.length() == 0 {
+      return got.length() == want.length()
+    }
+    for w in want {
+      if !gd_holds(got, w.0 + 1.0e-5, w.1 + 1.0e-5, w.0 + w.2 - 1.0e-5, w.1 + w.3 - 1.0e-5) {
+        return false
+      }
+    }
+    true
+  }
+  let flat_damage = fn(
+    gs : Groups,
+    f0_pair : (FixedArray[Float], Int),
+    f1_pair : (FixedArray[Float], Int),
+  ) -> Array[(Double, Double, Double, Double)] {
+    let d = Damage::new()
+    let e0 = gs.draw_out(f0_pair.0, f0_pair.1)
+    let e1 = gs.draw_out(f1_pair.0, f1_pair.1)
+    let _ = d.next(e0, f0_pair.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+    d.next(e1, f1_pair.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  }
+
+  // 1a. Moving pivot (moves=[256]), local-clip rotated box (slot 35 = 0.0): corners protrude past clip.
+  let g_local = mk_frame([(100.0, 100.0, 60.0, 40.0, 0)])
+  set_rot(g_local, 0, 0.785398f, 130.0f, 120.0f, 0.0f)
+  let m256 : FixedArray[Int] = [256]
+  let m256_d : FixedArray[Double] = [256.0]
+  let d_local = Damage::new()
+  d_local.group_set(1, g_local, 1, moves=m256)
+  let gs_local = Groups::new()
+  gs_local.set(1, g_local, m256_d, 1)
+  let s_l0 = mk_scene(1, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let s_l1 = mk_scene(1, 1, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let _ = d_local.next(s_l0.0, s_l0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_local = d_local.next(s_l1.0, s_l1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_local = flat_damage(gs_local, s_l0, s_l1)
+  debug_assert(rects_eq(got_local, want_local), "local-clip rotated group reach must match draw_out reach")
+  debug_assert(
+    got_local[0].0 < 98.0 && got_local[0].1 < 98.0 && got_local[0].0 + got_local[0].2 > 162.0 && got_local[0].1 + got_local[0].3 > 146.0,
+    "local-clip rotated corners must not be truncated by clip + reach_pad",
+  )
+
+  // 1b. Moving pivot (moves=[256]), screen-clip rotated box (slot 35 = 1.0): strictly clipped to clip +/- reach_pad.
+  let g_screen = mk_frame([(100.0, 100.0, 60.0, 40.0, 0)])
+  set_rot(g_screen, 0, 0.785398f, 130.0f, 120.0f, 1.0f)
+  let d_screen = Damage::new()
+  d_screen.group_set(2, g_screen, 1, moves=m256)
+  let gs_screen = Groups::new()
+  gs_screen.set(2, g_screen, m256_d, 1)
+  let s_s0 = mk_scene(2, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let s_s1 = mk_scene(2, 1, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let _ = d_screen.next(s_s0.0, s_s0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_screen = d_screen.next(s_s1.0, s_s1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_screen = flat_damage(gs_screen, s_s0, s_s1)
+  debug_assert(rects_eq(got_screen, want_screen), "screen-clip rotated group must match draw_out reach")
+  debug_assert(rects_eq(got_screen, [(98.0, 98.0, 64.0, 44.0)]), "screen-clip rotated group must stay clipped")
+
+  // 1c. Mixed group (far unrotated box + moving-pivot rotated local-clip box): unrotated box stays clipped.
+  let g_mixed = mk_frame([(280.0, 220.0, 40.0, 30.0, 0), (100.0, 100.0, 60.0, 40.0, 0)])
+  set_rot(g_mixed, 1, 0.785398f, 130.0f, 120.0f, 0.0f)
+  let m_mixed : FixedArray[Int] = [0, 256]
+  let m_mixed_d : FixedArray[Double] = [0.0, 256.0]
+  let d_mixed = Damage::new()
+  d_mixed.group_set(3, g_mixed, 2, moves=m_mixed)
+  let gs_mixed = Groups::new()
+  gs_mixed.set(3, g_mixed, m_mixed_d, 2)
+  let s_m0 = mk_scene(3, 2, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let s_m1 = mk_scene(3, 2, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let _ = d_mixed.next(s_m0.0, s_m0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_mixed = d_mixed.next(s_m1.0, s_m1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_mixed = flat_damage(gs_mixed, s_m0, s_m1)
+  debug_assert(rects_eq(got_mixed, want_mixed), "mixed group must match draw_out and keep far unrotated box clipped")
+
+  // 1d. Moving-pivot rotated kind == 11 band piece change (local-clip vs screen-clip).
+  let g_band = mk_frame([(100.0, 100.0, 60.0, 40.0, 11)])
+  g_band[13] = 1.0
+  set_rot(g_band, 0, 0.785398f, 130.0f, 120.0f, 0.0f)
+  let d_band = Damage::new()
+  d_band.group_set(4, g_band, 1, moves=m256)
+  let gs_band = Groups::new()
+  gs_band.set(4, g_band, m256_d, 1)
+  let s_b0 = mk_scene(4, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.0)
+  let s_b1 = mk_scene(4, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.25)
+  let _ = d_band.next(s_b0.0, s_b0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_band = d_band.next(s_b1.0, s_b1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_band = flat_damage(gs_band, s_b0, s_b1)
+  debug_assert(rects_eq(got_band, want_band), "rotated local-clip band piece change must match draw_out reach")
+
+  let g_band_screen = mk_frame([(100.0, 100.0, 60.0, 40.0, 11)])
+  g_band_screen[13] = 1.0
+  set_rot(g_band_screen, 0, 0.785398f, 130.0f, 120.0f, 1.0f)
+  let d_band_screen = Damage::new()
+  d_band_screen.group_set(5, g_band_screen, 1, moves=m256)
+  let gs_band_screen = Groups::new()
+  gs_band_screen.set(5, g_band_screen, m256_d, 1)
+  let s_bs0 = mk_scene(5, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.0)
+  let s_bs1 = mk_scene(5, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.25)
+  let _ = d_band_screen.next(s_bs0.0, s_bs0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_band_screen = d_band_screen.next(s_bs1.0, s_bs1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_band_screen = flat_damage(gs_band_screen, s_bs0, s_bs1)
+  debug_assert(rects_eq(got_band_screen, want_band_screen), "screen-clip rotated band piece change must match draw_out reach")
+  debug_assert(rects_eq(got_band_screen, [(98.0, 98.0, 64.0, 44.0)]), "screen-clip rotated band must stay clipped")
+
+  // 2a. Fixed pivot (moves=[0] and default moves=None), single-level counterexample:
+  // rect (100,100,60,40), angle pi, pivot (130,120), slot 35=0, header clip (170,100)-(245,140), dx=75->79.
+  let g_fix = mk_frame([(100.0, 100.0, 60.0, 40.0, 0)])
+  set_rot(g_fix, 0, 3.1415927f, 130.0f, 120.0f, 0.0f)
+  let m0 : FixedArray[Int] = [0]
+  let m0_d : FixedArray[Double] = [0.0]
+  let gs_fix = Groups::new()
+  gs_fix.set(6, g_fix, m0_d, 1)
+  let s_f0 = mk_scene(6, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
+  let s_f1 = mk_scene(6, 1, 79.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
+  let want_fix = flat_damage(gs_fix, s_f0, s_f1)
+  debug_assert(want_fix.length() == 1 && want_fix[0].0 <= 16.85, "expected draw_out left bound <= 16.85")
+  // Explicit moves=[0]
+  let d_fix0 = Damage::new()
+  d_fix0.group_set(6, g_fix, 1, moves=m0)
+  let _ = d_fix0.next(s_f0.0, s_f0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_fix0 = d_fix0.next(s_f1.0, s_f1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  debug_assert(covers_all(got_fix0, want_fix) && got_fix0[0].0 <= 16.85, "fixed-pivot (moves=0) must cover draw_out reach including left <= 16.85")
+  // Default moves=None
+  let d_fix_none = Damage::new()
+  d_fix_none.group_set(6, g_fix, 1)
+  let _ = d_fix_none.next(s_f0.0, s_f0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_fix_none = d_fix_none.next(s_f1.0, s_f1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  debug_assert(covers_all(got_fix_none, want_fix) && got_fix_none[0].0 <= 16.85, "fixed-pivot (moves=None) must cover draw_out reach including left <= 16.85")
+
+  // 2b. Fixed pivot, two-level nested counterexample (outer dx=50->54, inner dx=25, total dx=75->79).
+  let g_outer = make_floats(60, f0)
+  g_outer[0] = 25.0
+  g_outer[5] = 13.0
+  g_outer[12] = 6.0
+  g_outer[13] = 0.0
+  g_outer[14] = 1.0
+  let d_nest = Damage::new()
+  d_nest.group_set(6, g_fix, 1, moves=m0)
+  d_nest.group_set(7, g_outer, 1, moves=m0)
+  let gs_nest = Groups::new()
+  gs_nest.set(6, g_fix, m0_d, 1)
+  gs_nest.set(7, g_outer, m0_d, 1)
+  let s_n0 = mk_scene(7, 1, 50.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
+  let s_n1 = mk_scene(7, 1, 54.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
+  let _ = d_nest.next(s_n0.0, s_n0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_nest = d_nest.next(s_n1.0, s_n1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_nest = flat_damage(gs_nest, s_n0, s_n1)
+  debug_assert(covers_all(got_nest, want_nest) && got_nest[0].0 <= 16.85, "nested fixed-pivot must cover draw_out reach including left <= 16.85")
+
+  // 2c. Fixed pivot kind == 11 band piece change (moves=[0], dx=75).
+  let g_band_fix = mk_frame([(100.0, 100.0, 60.0, 40.0, 11)])
+  g_band_fix[13] = 1.0
+  set_rot(g_band_fix, 0, 3.1415927f, 130.0f, 120.0f, 0.0f)
+  let d_band_fix = Damage::new()
+  d_band_fix.group_set(8, g_band_fix, 1, moves=m0)
+  let gs_band_fix = Groups::new()
+  gs_band_fix.set(8, g_band_fix, m0_d, 1)
+  let s_bf0 = mk_scene(8, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0, true, 0.0)
+  let s_bf1 = mk_scene(8, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0, true, 0.25)
+  let _ = d_band_fix.next(s_bf0.0, s_bf0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let got_band_fix = d_band_fix.next(s_bf1.0, s_bf1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want_band_fix = flat_damage(gs_band_fix, s_bf0, s_bf1)
+  debug_assert(rects_eq(got_band_fix, want_band_fix), "fixed-pivot band piece change must match draw_out reach")
+  debug_assert(got_band_fix[0].0 <= 20.80 && got_band_fix[0].0 + got_band_fix[0].2 >= 239.20, "fixed-pivot band must cover full rotated extent around fixed pivot")
+}
