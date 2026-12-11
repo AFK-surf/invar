@@ -282,6 +282,12 @@ static int clipboard_put_image(UINT f, HGLOBAL h, HGLOBAL dib) {
     h = NULL;
   }
   if (!h && !dib) return 0;
+  // (the clipboard's owner, the first window: with none, what is put there is refused, EmptyClipboard's own remarks)
+  if (first_refused("putting on the clipboard")) {
+    if (h) GlobalFree(h);
+    if (dib) GlobalFree(dib);
+    return 0;
+  }
   if (!OpenClipboard(hwnd)) {
     if (h) GlobalFree(h);
     if (dib) GlobalFree(dib);

@@ -92,4 +92,10 @@ static inline void mb_tray_tip_put_words(char *out, size_t cap, const char *in, 
   }
 }
 
+// The tray icon put as the run starts (win_life.h life_start), as the first window is made: for an app with an identity
+// of its own (an app id), or one whose tray menu asked a left click be its own event (@hostapi.menu_setup, "left":
+// "event"). The menu said before the window was made could not put it then (no window to tell it to); left to the
+// identity alone here, it never came for an app without one.
+static inline int mb_tray_put_at_start(int has_app_id, int left_event) { return has_app_id || left_event; }
+
 #endif

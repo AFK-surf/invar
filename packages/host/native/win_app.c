@@ -55,6 +55,7 @@
 #include "win_flight.h"
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
 static void win_pointer_kinds_reread(void);
+#include "first_window.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
@@ -361,6 +362,77 @@ static int win_making = -1;
 static int render_ready;
 static int embed_mode;
 static HWND embed_msg_hwnd;
+// What is posted to the app (a wake, a call, a word from outside: from any thread) before its first window is made (as
+// mb_host_run makes it, after the app's first tree; or the embedded run's message window): held in order and posted to
+// the window as it is made (pre_hand_on), ahead of all posted after. A wake, a state to tell, a pick read, the network
+// changed, a quit: one held is as good as many (first_window.h's `same`), so a thread waking the app in a loop holds
+// one. A call is never let go of: past MB_HELD_MOST held, it is refused (its 0: the caller takes back what it gave,
+// as for a window there that took no message), and what else comes makes room by letting the oldest that is not a
+// call go, said on stderr once. Made no sooner for any of it: an app that posts nothing starts as it always has.
+static SRWLOCK pre_lock = SRWLOCK_INIT;
+static int pre_open = 1;  // (till the window is made: what is posted is held)
+static mb_held_msgs pre_held;
+static int post_same(UINT msg);  // (one held as good as many: a wake, a state to tell, a pick read, ...)
+static int post_kept(UINT msg);  // (never let go of: a call)
+static int post_app(UINT msg, WPARAM wp, LPARAM lp) {
+  AcquireSRWLockExclusive(&pre_lock);
+  if (pre_open) {
+    int got = mb_held_push(&pre_held, msg, (uintptr_t)wp, (intptr_t)lp, post_same(msg), post_kept(msg));
+    unsigned dropped = pre_held.dropped;
+    ReleaseSRWLockExclusive(&pre_lock);
+    static volatile LONG refused_said;
+    if ((got == MB_HELD_MADE_ROOM && dropped == 1) ||
+        (got == MB_HELD_REFUSED && InterlockedCompareExchange(&refused_said, 1, 0) == 0))
+      fprintf(stderr, "window: more than %d posted to the app before its window was made: %s\n", MB_HELD_MOST,
+              got == MB_HELD_REFUSED ? "refused (all held are calls, kept)" : "the oldest that is not a call let go");
+    return got != MB_HELD_REFUSED;
+  }
+  ReleaseSRWLockExclusive(&pre_lock);
+  return PostMessageW(hwnd, msg, wp, lp) != 0;
+}
+// (the window made, what was held handed to it: what is posted goes to it now)
+static int post_ready(void) {
+  AcquireSRWLockShared(&pre_lock);
+  int ready = !pre_open;
+  ReleaseSRWLockShared(&pre_lock);
+  return ready;
+}
+// An entry that needs the first window itself, asked before mb_host_run has made it (a window opened beside it, the
+// monitor it is on, the clipboard it owns): refused, said on stderr (1); the window there (or an embedded run's), 0.
+static int first_refused(const char *what) {
+  if (hwnd || embed_mode) return 0;
+  fprintf(stderr, "window: %s before the app's window was made: refused\n", what);
+  return 1;
+}
+// What the app says of its first window before it is made (first_held), done as it is shown (first_said_done).
+static mb_first_said first_said;
+static WCHAR *first_title_said;
+static char *first_tip;
+static int64_t first_tip_len;
+static double first_tip_box[4], first_frame_box[4];
+static int first_full_screen_said, first_level_said, first_ignores_said;
+static int first_held(void);
+static int first_said_done(int after, int show);
+// (how the first window is first shown where it was hidden as the run made it: minimized or zoomed as said before it
+// was made; taken by the first bring_back, win_life.h, whichever way it is brought; 0: as ever)
+static int first_show_cmd;
+void mb_host_window_act(int32_t what);
+int32_t mb_host_full_screen(void);
+void mb_host_wake_after(double ms);
+// (the window made, `h`: what is posted goes to it from now on, what was held posted to it first, in order; the window
+// set and the hold emptied under the one lock, so nothing posted meanwhile goes ahead of what was held)
+static mb_held_msg pre_taken[MB_HELD_MOST];
+static void pre_hand_on(HWND h) {
+  AcquireSRWLockExclusive(&pre_lock);
+  hwnd = h;
+  int n = mb_held_take_all(&pre_held, pre_taken);
+  for (int i = 0; i < n; i++) PostMessageW(hwnd, pre_taken[i].msg, (WPARAM)pre_taken[i].wp, (LPARAM)pre_taken[i].lp);
+  unsigned dropped = pre_held.dropped;
+  pre_open = 0;
+  ReleaseSRWLockExclusive(&pre_lock);
+  if (n || dropped)
+    fprintf(stderr, "window: %d posted to the app before its window was made handed to it (%u let go)\n", n, dropped);
+}
 static MbWinEmbedSched embed_sched;
 static volatile LONG embed_outside_wake_posted;
 static volatile LONG embed_rel_wake_posted;
@@ -418,6 +490,7 @@ static double mb_now_ms(void) {
   QueryPerformanceCounter(&t);
   return qpc_ms(t.QuadPart);
 }
+#include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 
 // How much later than its time the frame before reached the screen (mb_host_frame_late, as the Apple hosts and
 // Android say it): a frame begun right after the one before (the frames running on: Present waits for the display's
@@ -572,6 +645,21 @@ static int frame_waits_for_flight(void);
 // frames the app built, and frames held to what is in flight (not built), since the last MBUI_FLIGHT_TRACE line
 static int flight_built, flight_held;
 static int flight_built_w[MB_WINS], flight_held_w[MB_WINS];
+// The run's first frame begun, the first window's: a native view opened before it (in the app's first tree) is made
+// once that frame is done (win_views.cpp mb_views_after_first_frame), after the window is shown and drawn; one opened
+// in it or after (a before-frame hook's, a handler's) at once, as always.
+static int first_frame_begun, first_frame_done;
+int mb_app_first_frame_begun(void) { return first_frame_begun || embed_mode; }
+static void after_first_frame(void) {
+  if (first_frame_done || win_active != 0) return;
+  first_frame_begun = first_frame_done = 1;
+  mb_views_after_first_frame();
+}
+static void after_first_frame_call(void *arg) {
+  (void)arg;
+  after_first_frame();
+}
+
 static void draw_frame(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
@@ -620,8 +708,10 @@ static void draw_frame(void) {
     ws->last_begin = -1.0;
     presenting = 0;
     flight_built++, flight_built_w[win_active]++;
+    if (win_active == 0) first_frame_begun = 1;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     presenting = 1;
+    after_first_frame();
     // Defer any motion/redraw asked by the offscreen frame until visible again so frames_round() does not spin DwmFlush.
     mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
     ws->deferred_frame = 1;
@@ -661,8 +751,10 @@ static void draw_frame(void) {
   int orig_wid = win_active;
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
   flight_built++, flight_built_w[win_active]++;
+  if (win_active == 0) first_frame_begun = 1;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
+  after_first_frame();
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
                       win_slots[orig_wid].live_gen == orig_gen &&
                       (orig_wid == 0 || win_slot_live(&win_slots[orig_wid])))
@@ -780,6 +872,7 @@ void mb_host_window_hold(void) { window_held = 1; }
 
 void mb_host_window_center(void) {
   if (hwnd) center_hwnd(hwnd);
+  else if (first_held()) mb_first_said_put(&first_said, MB_SAID_CENTER);
   else window_center_pending = 1;
 }
 
@@ -1199,6 +1292,11 @@ static int win_take_foreground(HWND h) {
 }
 
 #include "win_life.h"
+static int post_same(UINT msg) {
+  return msg == WM_APP || msg == WM_MB_POSTED || msg == WM_MB_STATE || msg == WM_MB_NETWORK || msg == WM_MB_PICKED ||
+         msg == WM_MB_QUIT;
+}
+static int post_kept(UINT msg) { return msg == WM_MB_CALL; }
 // the app keeping itself current: a newer build's installer downloaded, checked, run
 #include "win_update.h"
 // the system's idle seconds (hostapi::system_idle_seconds)
@@ -1846,7 +1944,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
       case WM_ACTIVATEAPP:
         win_sync_resign_levels(wp != 0);
-        if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+        if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
         break;
       case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE) {
@@ -1873,11 +1971,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
           }
         }
-        if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+        if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
         break;
       case WM_SHOWWINDOW:
       case WM_SIZE:
-        if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+        if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
         break;
       case WM_DESTROY:
         if (lock_win == win_active) lock_set(0);
@@ -2628,8 +2726,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   int n = Moonbit_array_length(title);
   WCHAR *given = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
   memcpy(given, title, (size_t)n * sizeof(WCHAR));
-  // (the app's name, as its identity says it, where it has one: what its taskbar button and Alt+Tab show)
-  const WCHAR *t = app_name(given);
+  // (the app's name, as its identity says it, where it has one: what its taskbar button and Alt+Tab show; or the title
+  // the app gave it before it was made, mb_host_windows' 5)
+  const WCHAR *t = first_title_said ? first_title_said : app_name(given);
   DWORD style = WS_OVERLAPPEDWINDOW;
   // MBUI_WIN=<w>x<h>: the client area's size in points (a phone's, for the narrow layouts); else the app's own
   // (@hostapi.window_setup); 900 x 720 by default
@@ -2648,6 +2747,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   win_making = -1;
   allow_taskbar_button_msg(hwnd);
   win_slots[0].h = hwnd;
+  pre_hand_on(hwnd);
   title_dark_of(hwnd);
   // that client area at the monitor's scale
   UINT dpi = GetDpiForWindow(hwnd);
@@ -2657,6 +2757,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (SWP_FRAMECHANGED: its frame asked for again, an inset window's without the title bar: WM_NCCALCSIZE)
   SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
   ImmAssociateContextEx(hwnd, NULL, 0);  // no input method until an editor has focus
+  // (an editor's said before the window was made, mb_host_set_ime / mb_host_ime_action: given now; none, nothing)
+  ws->ime_associated = 0;
+  ime_sync();
   // (where it was last left, an app's: win_life.h place_put_back)
   int show = place_put_back();
   // apply deferred window centering and hidden startup state
@@ -2664,13 +2767,23 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
+  // (what the app said of where it is before it was made, in the order said: first_said_done)
+  show = first_said_done(0, show);
+  mb_start_mark("window made");
   if (!mb_render_init(hwnd)) exit(1);
   render_ready = 1;
   if (setup_backdrop != 0) win_apply_backdrop(0, setup_backdrop);
+  mb_start_mark("renderer made");
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
   if (!window_hidden) ShowWindow(hwnd, show);
+  mb_start_mark(window_hidden || (window_held && !window_shown) ? "kept out of sight" : "shown");
+  // (a first window kept hidden from the start draws no frame till it is shown: the views its tree opened made as the
+  // loop begins instead)
+  if (window_hidden) mb_app_call(after_first_frame_call, NULL);
   life_start(t);
+  // (minimized / zoomed / closed and its tip, said before: once the run's start has its tray and title)
+  first_said_done(1, show);
   auto_launch_heal();
   drop_start(0);
   free(given);
@@ -2839,6 +2952,11 @@ void mb_host_request_frame(void) {
 }
 
 void mb_host_wake_window_after(int wid, double ms) {
+  // (the first, not made yet: the run's own wake, kept, its loop waking then: mb_host_wake_after)
+  if (wid == 0 && first_held()) {
+    mb_host_wake_after(ms);
+    return;
+  }
   if (wid < 0 || wid >= MB_WINS || (embed_mode && wid == 0) || !win_slot_live(&win_slots[wid]) ||
       win_slots[wid].closing)
     return;
@@ -2861,8 +2979,7 @@ void mb_host_request_frame_win(int wid) {
 }
 
 void mb_app_wake(void) {
-  if (!hwnd) return;
-  if (embed_mode) {
+  if (embed_mode && post_ready()) {
     if (InterlockedCompareExchange(&embed_outside_wake_posted, 1, 0) == 0) {
       if (!PostMessageW(hwnd, WM_APP, 1, 0)) {
         InterlockedExchange(&embed_outside_wake_posted, 0);
@@ -2870,7 +2987,7 @@ void mb_app_wake(void) {
     }
     return;
   }
-  PostMessageW(hwnd, WM_APP, 1, 0);
+  post_app(WM_APP, 1, 0);
 }
 
 // Embedded host mode (Stage 2a): host owns the Win32 message loop and top-level
@@ -2906,7 +3023,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
   }
   if (!embed_msg_hwnd) {
     embed_msg_hwnd = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
-    hwnd = embed_msg_hwnd;
+    pre_hand_on(embed_msg_hwnd);
   }
   if (!render_ready && mb_render_init(NULL)) {
     render_ready = 1;
@@ -3351,13 +3468,13 @@ void mb_host_wake_now(void) { mb_app_wake(); }
 
 // A message posted from outside the frames (post.h), on whatever thread: the app told on the window's thread
 // (told_between), which takes what changes only signals (a remote screen's frame) without a frame.
-static void mb_post_wake(void) { PostMessageW(hwnd, WM_MB_POSTED, 0, 0); }
+static void mb_post_wake(void) { post_app(WM_MB_POSTED, 0, 0); }
 
-void mb_app_streamed(int id) { PostMessageW(hwnd, WM_MB_STREAMED, (WPARAM)id, 0); }
-static void mb_app_picked(void) { PostMessageW(hwnd, WM_MB_PICKED, 0, 0); }
-void mb_app_told(int kind, int id) { PostMessageW(hwnd, WM_MB_TOLD, (WPARAM)kind, (LPARAM)id); }
+void mb_app_streamed(int id) { post_app(WM_MB_STREAMED, (WPARAM)id, 0); }
+static void mb_app_picked(void) { post_app(WM_MB_PICKED, 0, 0); }
+void mb_app_told(int kind, int id) { post_app(WM_MB_TOLD, (WPARAM)kind, (LPARAM)id); }
 
-int mb_app_call(void (*fn)(void *), void *arg) { return PostMessageW(hwnd, WM_MB_CALL, (WPARAM)fn, (LPARAM)arg) != 0; }
+int mb_app_call(void (*fn)(void *), void *arg) { return post_app(WM_MB_CALL, (WPARAM)fn, (LPARAM)arg); }
 
 static void win_sync_canvas_hover_cb(void *arg) {
   int wid = (int)(intptr_t)arg;
@@ -3542,7 +3659,7 @@ static void win_closed(int wid) {
     if (win_slots[k].h) beside = 1;
   if (first_hidden_bare && !beside && !IsWindowVisible(hwnd)) PostQuitMessage(0);
   tell_state();
-  PostMessageW(hwnd, WM_MB_TOLD, (WPARAM)MB_OUTSIDE_WINDOW, (LPARAM)wid);
+  post_app(WM_MB_TOLD, (WPARAM)MB_OUTSIDE_WINDOW, (LPARAM)wid);
 }
 
 // UTF-16 `s` (n of its units) as UTF-8, malloc'd (NULL: none)
@@ -3831,10 +3948,15 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   HWND h = open_slot ? open_slot->h : NULL;
   switch (op) {
     case 0: return !window_run();
-    case 1: return win_open(what);
+    case 1: return first_refused("window_open_here") ? 0 : win_open(what);
     case 2:
       // (1: in front with the keys; 0: closed, or the system kept the window in front where it was, win_take_foreground)
       if (wid == 0) {
+        // (not made yet: shown in front as the run shows it, or as the app shows it where it is held back)
+        if (first_held()) {
+          mb_host_window_show();
+          return 1;
+        }
         if (!hwnd) return 0;
         notice_front_seq++;
         bring_back();
@@ -3902,8 +4024,17 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 5: {
       int target = wid < 0 ? win_active : wid;
       HWND t = target == 0 ? win_slots[0].h : win_slot_open(target) ? win_slots[target].h : NULL;
-      if (!t) return 0;
       int n = what ? Moonbit_array_length(what) : 0;
+      // (the first window's, said before it is made: its title as it is made, mb_host_run)
+      if (!t && target == 0 && first_held()) {
+        WCHAR *said = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
+        if (!said) return 0;
+        if (n) memcpy(said, what, (size_t)n * sizeof(WCHAR));
+        free(first_title_said);
+        first_title_said = said;
+        return 1;
+      }
+      if (!t) return 0;
       WCHAR *title = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
       if (!title) return 0;
       if (n) memcpy(title, what, (size_t)n * sizeof(WCHAR));
@@ -3924,6 +4055,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return !presenting;
     // (what window `wid` is now: 8 | win_state_bits_slot, 0 none such)
     case 8: {
+      // (the first window not made yet: there to be, not shown)
+      if (wid == 0 && first_held()) return 8;
       if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid]) || win_slots[wid].closing) return 0;
       // (| 4: the first closed by its person and put away, the app going on: win_put_away.h)
       int bits = win_state_bits_slot(&win_slots[wid]);
@@ -3947,6 +4080,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
 }
 
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  // (the first's, said before it is made: put there as it is shown)
+  if (wid == 0 && first_held() && isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && w > 0 && h > 0) {
+    first_frame_box[0] = x, first_frame_box[1] = y, first_frame_box[2] = w, first_frame_box[3] = h;
+    mb_first_said_put(&first_said, MB_SAID_FRAME);
+    return;
+  }
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return;
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   WinSlot *s = &win_slots[wid];
@@ -3989,6 +4128,7 @@ static int32_t win_monitor_bounds_of(HMONITOR mon, int work_area, double *out4) 
 static int32_t win_monitor_bounds(int32_t wid, int work_area, double *out4) {
   if (wid < 0 || wid >= MB_WINS || !out4) return 0;
   if (wid > 0 && !win_slots[wid].h) return 0;
+  if (wid == 0 && first_refused("the monitor the window is on")) return 0;
   HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
   HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
                      : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -4012,6 +4152,12 @@ int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
+  // (the first's, said before it is made: put as it is, before it is shown)
+  if (wid == 0 && first_held() && level >= 0 && level <= 3) {
+    first_level_said = level;
+    mb_first_said_put(&first_said, MB_SAID_LEVEL);
+    return;
+  }
   if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3 || !win_slots[wid].h || win_slots[wid].closing) return;
   WinSlot *s = &win_slots[wid];
   s->desired_level = level;
@@ -4019,6 +4165,12 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
+  // (the first's, said before it is made: put as it is, before it is shown)
+  if (wid == 0 && first_held()) {
+    first_ignores_said = ignores ? 1 : 0;
+    mb_first_said_put(&first_said, MB_SAID_IGNORES_MOUSE);
+    return;
+  }
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return;
   WinSlot *s = &win_slots[wid];
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
@@ -4180,6 +4332,7 @@ static int32_t win_display_capture_monitor(HMONITOR mon, int32_t layer_id, int32
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
   if (wid < 0 || wid >= MB_WINS || layer_id <= 0 || max_dim < 0) return 0;
   if (wid > 0 && !win_slot_open(wid)) return 0;
+  if (wid == 0 && first_refused("the monitor the window is on")) return 0;
   HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
   HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
                      : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -4188,6 +4341,8 @@ int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) 
 
 int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
   if (layer_id <= 0 || max_dim < 0) return 0;
+  // (drawn by the first window's renderer: none before it is made)
+  if (first_refused("a capture of the display")) return 0;
   return win_display_capture_monitor(win_monitor_at_cursor(), layer_id, max_dim);
 }
 
@@ -4323,6 +4478,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
   int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
+  static int presented_first;
+  if (presented && !presented_first && orig_wid == 0) {
+    presented_first = 1;
+    mb_start_mark("first frame presented");
+  }
   // Guard against re-entrant detach/reopen inside the texture-ready callback so
   // bookkeeping is never written onto slot 0 or a newly created surface.
   if (orig_wid < 0 || orig_wid >= MB_WINS ||
@@ -4470,6 +4630,8 @@ static int clipboard_words_html_token(moonbit_string_t s, int secret, const char
   int want_html = html && html[0] != 0;
   if (!want_text && !want_html) return 0;
   // other Windows programs expect CR LF
+  // (the clipboard's owner, the first window: with none, what is put there is refused, EmptyClipboard's own remarks)
+  if (first_refused("putting on the clipboard")) return 0;
   HGLOBAL h = want_text ? clipboard_utf16_crlf((const WCHAR *)s, Moonbit_array_length(s)) : NULL;
   if (want_text && !h) return 0;
   if (!OpenClipboard(hwnd)) {
@@ -4971,6 +5133,7 @@ int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
   if (kind == 8) {
     double cw = 0, ch = 0;
     if (swscanf(w, L"%lfx%lf", &cw, &ch) != 2 || cw <= 0 || ch <= 0) return 0;
+    if (first_refused("a resize the runner asked")) return 0;
     UINT dpi = GetDpiForWindow(hwnd);
     RECT r = {0, 0, (LONG)lround(cw * ws->scale), (LONG)lround(ch * ws->scale)};
     window_for_client(&r, dpi, win_slots[0].inset);
@@ -5080,11 +5243,24 @@ int32_t mb_host_set_window_backdrop(int32_t kind) {
 
 // Whether the app's top row is the window's title bar (an inset window, maximized too, not filling its monitor), the
 // window's buttons in it the app's: the window in place's.
-int32_t mb_host_window_inset(void) { return ws->inset && !ws->full_screen; }
+int32_t mb_host_window_inset(void) {
+  // (the first window not made yet: as it is to be, its inset as set up, none full screen)
+  if (first_held()) return setup_inset && !mb_host_full_screen();
+  return ws->inset && !ws->full_screen;
+}
 // The window in place filling its monitor (@hostapi.full_screen), and made to or back: no frame of the system's, its
 // monitor's whole rectangle (the taskbar's too); back to its place, its styles and its frame as they were.
-int32_t mb_host_full_screen(void) { return ws->h && ws->full_screen ? 1 : 0; }
+static int first_held(void) { return !hwnd && !embed_mode && win_active == 0; }
+int32_t mb_host_full_screen(void) {
+  if (first_held()) return first_full_screen_said && mb_first_said_has(&first_said, MB_SAID_FULL_SCREEN);
+  return ws->h && ws->full_screen ? 1 : 0;
+}
 void mb_host_set_full_screen(int32_t on) {
+  if (first_held()) {
+    first_full_screen_said = on != 0;
+    mb_first_said_put(&first_said, MB_SAID_FULL_SCREEN);
+    return;
+  }
   HWND h = ws->h;
   if (!h || (on != 0) == ws->full_screen) return;
   if (on) {
@@ -5131,6 +5307,8 @@ double mb_host_window_corner(void) {
     OSVERSIONINFOW v = {sizeof v};
     if (get && get(&v) == 0) build = (int)v.dwBuildNumber;
   }
+  // (the first window not made yet: as it is to be shown)
+  if (first_held()) return mb_first_corner(build, mb_host_full_screen(), &first_said);
   if (build < 22000 || !ws->h || IsZoomed(ws->h) || ws->full_screen) return 0;
   return 8;
 }
@@ -5177,6 +5355,12 @@ void mb_host_window_drag(void) {
 // The window's own buttons, the app's in an inset window (@hostapi.window_act): minimized, maximized or back as it was,
 // closed as its close button closes it (put away to the notification area: win_life.h).
 void mb_host_window_act(int32_t what) {
+  if (first_held()) {
+    mb_first_said_act(&first_said, what);
+    return;
+  }
+  // (the first's, acted on now: how it was said before it was made to be first shown is past)
+  if (win_active == 0) first_show_cmd = 0;
   if (!ws->h) return;
   if (what == 1 && win_active == 0 && win_minimize_to_tray()) return;
   if (what == 1) ShowWindow(ws->h, SW_MINIMIZE);
@@ -5185,7 +5369,10 @@ void mb_host_window_act(int32_t what) {
 }
 
 // Whether the window is maximized now (@hostapi.window_zoomed).
-int32_t mb_host_window_zoomed(void) { return ws->h && IsZoomed(ws->h) ? 1 : 0; }
+int32_t mb_host_window_zoomed(void) {
+  if (first_held()) return mb_first_show(&first_said, mb_host_full_screen()) == MB_SHOW_ZOOMED;
+  return ws->h && IsZoomed(ws->h) ? 1 : 0;
+}
 
 // Where the app draws the window's maximize button this frame, in points (@hostapi.window_snap): hit there as the
 // title bar's own (WM_NCHITTEST); w 0, none.
@@ -5250,8 +5437,67 @@ void mb_host_set_cursor(int32_t kind) {
 
 // The system's own hover tip (@hostapi.system_tip): the window's tooltip control's tool over the box (win_system_tip.h).
 void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
+  if (first_held()) {
+    free(first_tip);
+    first_tip = NULL;
+    first_tip_len = 0;
+    if (text && len > 0 && (first_tip = (char *)malloc((size_t)len))) {
+      memcpy(first_tip, text, (size_t)len);
+      first_tip_len = len;
+    }
+    first_tip_box[0] = x, first_tip_box[1] = y, first_tip_box[2] = w, first_tip_box[3] = h;
+    mb_first_said_put(&first_said, MB_SAID_TIP);
+    return;
+  }
   if (!ws->h) return;
   mb_win_tip_set(&ws->tip, ws->h, ws->scale > 0 ? ws->scale : 1.0, text, len, x, y, w, h);
+}
+
+// What the app said of its first window before it was made (first_held), done as mb_host_run makes and shows it, in
+// the order it was said (first_window.h): where it is, centred, full screen, its level and whether the mouse goes
+// through it before it is shown (`after` 0: `show` its show command, returned as it is to be: none zoomed or
+// minimized where it is full screen); minimized / zoomed / closed and its tip after the run's start (1), a minimized or
+// zoomed one owed while it is held or hidden till it is first shown (mb_host_window_show).
+static int first_said_done(int after, int show) {
+  // (nothing said before the window was made: nothing done, its show command as the run has it)
+  if (!after && first_said.n == 0 && first_said.shown_as == MB_SHOW_AS_PLACED) return show;
+  int due[MB_SAID_KINDS], n = mb_first_said_due(&first_said, after, due);
+  for (int k = 0; k < n; k++) {
+    switch (due[k]) {
+      case MB_SAID_FRAME:
+        mb_host_window_set_frame(0, first_frame_box[0], first_frame_box[1], first_frame_box[2], first_frame_box[3]);
+        break;
+      case MB_SAID_CENTER: center_hwnd(hwnd); break;
+      case MB_SAID_FULL_SCREEN:
+        if (first_full_screen_said) mb_host_set_full_screen(1);
+        break;
+      case MB_SAID_LEVEL: mb_host_window_set_level(0, first_level_said); break;
+      case MB_SAID_IGNORES_MOUSE: mb_host_window_set_ignores_mouse(0, first_ignores_said); break;
+      case MB_SAID_CLOSE: mb_host_window_act(3); break;
+      case MB_SAID_TIP:
+        mb_host_system_tip(first_tip, first_tip_len, first_tip_box[0], first_tip_box[1], first_tip_box[2],
+                           first_tip_box[3]);
+        break;
+    }
+  }
+  // (how it is first shown, one show command whichever way it is first shown: minimized or zoomed as said, the last
+  // said; full screen said, normal over a zoomed or minimized place; else as it was last left. Hidden as the run makes
+  // it: kept for the first bring_back, win_life.h)
+  if (!after) {
+    int as = mb_first_show(&first_said, first_full_screen_said && mb_first_said_has(&first_said, MB_SAID_FULL_SCREEN));
+    if (as == MB_SHOW_MINIMIZED) show = SW_SHOWMINIMIZED;
+    else if (as == MB_SHOW_ZOOMED) show = SW_SHOWMAXIMIZED;
+    else if (as == MB_SHOW_NORMAL && (show == SW_SHOWMAXIMIZED || show == SW_SHOWMINIMIZED || show == SW_MINIMIZE ||
+                                      show == SW_MAXIMIZE))
+      show = SW_SHOWNORMAL;
+    first_show_cmd = window_hidden && as != MB_SHOW_AS_PLACED ? show : 0;
+  }
+  if (after) {
+    free(first_tip);
+    first_tip = NULL;
+    memset(&first_said, 0, sizeof first_said);
+  }
+  return show;
 }
 
 // Windows' transparency effects (Settings > Personalization > Colors) turned off: glass drawn solid.

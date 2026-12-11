@@ -70,6 +70,8 @@ static const WCHAR *data_root(void) {
   return root;
 }
 static void mb_app_wake(void) { test_wake_calls++; }
+// (what win_update.h posts to the app: win_app.c post_app, posted to the window as it is here)
+static int post_app(UINT msg, WPARAM wp, LPARAM lp) { return PostMessageW(hwnd, msg, wp, lp) != 0; }
 static size_t json_put(char *b, size_t o, size_t cap, const WCHAR *s, int n) {
   for (int i = 0; i < n && o + 1 < cap; i++) b[o++] = (char)(s[i] < 128 ? s[i] : '?');
   b[o] = 0;

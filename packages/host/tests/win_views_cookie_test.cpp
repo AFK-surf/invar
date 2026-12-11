@@ -64,6 +64,8 @@ void *mb_app_hwnd_now(void) { return NULL; }
 void *mb_app_hwnd_of(int) { return NULL; }
 double mb_app_scale(void) { return 1.0; }
 int mb_app_wid(void) { return 0; }
+// (the run's first frame begun: a view opened here is made at once, as one opened after it)
+int mb_app_first_frame_begun(void) { return 1; }
 void *mb_render_device(void) { return NULL; }
 void *mb_render_context(void) { return g_stub_ctx; }
 void *mb_render_dcomp(void) { return g_stub_dcomp; }
