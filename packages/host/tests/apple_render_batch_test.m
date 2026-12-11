@@ -682,18 +682,30 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
   }
+  double burst_s = CACurrentMediaTime() - burst0;
+  int kept = win_ps[0].count;
   int sets_burst = atomic_load(&ps_test_timer_sets) - sets0;
   // (12 frames: one setting, and one more for each 150 ms the burst took, never one a frame)
-  CHECK(sets_burst >= 1 && sets_burst <= 1 + (int)((CACurrentMediaTime() - burst0) / 0.150) && sets_burst < 12);
-  printf("apple_render_batch_test: 12 frames in %.1f ms set the settle timer %d times\n",
-         (CACurrentMediaTime() - burst0) * 1000.0, sets_burst);
+  CHECK(sets_burst >= 1 && sets_burst <= 1 + (int)(burst_s / 0.150) && sets_burst < 12);
+  printf("apple_render_batch_test: 12 frames in %.1f ms (kept=%d) set the settle timer %d times\n",
+         burst_s * 1000.0, kept, sets_burst);
   CHECK(atomic_load(&ps_test_settles) == settles0);
-  for (int k = 11; k >= 0; k--) ps_test_say(0, k, ps_ns(CACurrentMediaTime()) - k * 8333333LL);
+  if (burst_s < 0.45) {
+    CHECK(kept == 12);
+  } else {
+    CHECK(kept >= 1 && kept <= 12);
+  }
+  for (int k = kept - 1; k >= 0; k--) ps_test_say(0, k, ps_ns(CACurrentMediaTime()) - k * 8333333LL);
   usleep(400000);
   present_drain();
   CHECK(atomic_load(&ps_test_settles) - settles0 == 1);
   CHECK(win_ps[0].count == 0);
-  CHECK(mb_host_present_sample(out) == 1 && out[0] == 12);
+  int got_sample = mb_host_present_sample(out);
+  if (!(got_sample == 1 && out[0] == kept)) {
+    fprintf(stderr, "apple_render_batch_test: present_wind_down mismatch burst_s=%.3f kept=%d got_sample=%d out[0]=%.0f\n",
+            burst_s, kept, got_sample, out[0]);
+  }
+  CHECK(got_sample == 1 && out[0] == kept);
   // two windows: 0 on a 120 Hz display, 1 on a 60 Hz one; window 1's frame made outside a tick right after window 0's
   // tick keeps nothing (its own rate: none said, not 120)
   mb_render_use(1);

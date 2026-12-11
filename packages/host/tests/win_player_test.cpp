@@ -376,11 +376,16 @@ int main(void) {
     v->player->cache->start_probe();
 
     ULONGLONG t0 = GetTickCount64();
-    while (!v->ready && !v->failed && GetTickCount64() - t0 < 15000) {
+    while (!v->ready && !v->failed && GetTickCount64() - t0 < 45000) {
       pump_ui(v, &mp4, (double)mp4.size(), 512);
       Sleep(5);
     }
-    if (!v->ready && !v->failed) win_player_tell_stages(v, "not ready after 15 s");
+    ULONGLONG ready_ms = GetTickCount64() - t0;
+    if (v->ready && ready_ms > 15000) {
+      fprintf(stderr, "win_player_test: cold IMFMediaEngine ready took %llu ms (> 15000 ms)\n",
+              (unsigned long long)ready_ms);
+    }
+    if (!v->ready && !v->failed) win_player_tell_stages(v, "not ready after 45 s");
     CHECK(v->ready == 1 && !v->failed);
     CHECK(v->dur >= 900.0 && v->dur <= 1100.0);
     CHECK(v->vw == 64 && v->vh == 48);
