@@ -39,6 +39,8 @@ struct GroupInfo {
   heads : Array[GroupAt]
   /// How many numbers its own bands' pieces are (4 a piece).
   band_nums : Int64
+  /// What of it a pixel shift of the canvas cannot carry (scroll_shift.pion), of its own instances.
+  fixed : ShiftNote
 }
 
 /// A header (its 12 to 15), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
@@ -101,10 +103,11 @@ fn GroupAt::add(self : GroupAt, r : Rect, into : Rect) -> Unit {
   into.add(m.x0, m.y0, m.x1, m.y1)
 }
 
-fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
+fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
   }
+  let fixed = ShiftNote::new()
   let own = Rect::none()
   let mut rx0 = 1.0e18
   let mut ry0 = 1.0e18
@@ -119,6 +122,12 @@ fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
   let mut o = 0
   for k in 0..<n {
     let kind = inst[o + 5].to_int()
+    // (what moves with the header drawing it, by its bits; none known: nothing but where it is)
+    let m = match moves {
+      Some(ms) => if k < ms.length() { ms[k] } else { 0 }
+      None => 0
+    }
+    fixed.note(inst, o, kind, m)
     if kind == 1 {
       let ax = inst[o].to_double()
       let ay = inst[o + 1].to_double()
@@ -229,7 +238,7 @@ fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
   }
-  GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads, band_nums }
+  GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads, band_nums, fixed }
 }
 
 /// What is known of group `id`; `old`: as the kept frame was drawn.

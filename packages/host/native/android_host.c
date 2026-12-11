@@ -663,6 +663,11 @@ void mb_host_render_dirty(double x, double y, double w, double h) {
   else fm_said(x, y, w, h);
 }
 
+void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  if (one_thread) gl_shift_set(cx, cy, cw, ch, dx_px, dy_px);
+  else fm_said_shift(cx, cy, cw, ch, dx_px, dy_px);
+}
+
 void mb_host_glass_light_angle(double rad) {
   gl_set_glass_light_angle(rad);
 }

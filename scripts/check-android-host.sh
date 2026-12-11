@@ -225,6 +225,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_run
     mb_host_present
     mb_host_render_dirty
+    mb_host_render_scroll_shift
     mb_host_layer_supported
     mb_host_layer_render
     mb_host_layer_destroy

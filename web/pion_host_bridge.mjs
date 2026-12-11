@@ -1657,6 +1657,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.renderDirty) H.renderDirty(x, y, w, h);
     },
+    mb_web_scroll_shift(cx, cy, cw, ch, dxPx, dyPx) {
+      const H = host();
+      if (!H) return;
+      if (H.renderScrollShift) {
+        H.renderScrollShift(cx, cy, cw, ch, dxPx | 0, dyPx | 0);
+      } else if (((dxPx | 0) !== 0 || (dyPx | 0) !== 0) && H.renderDirty) {
+        H.renderDirty(0, 0, -1, -1);
+      }
+    },
     mb_web_glass_light_angle(rad) {
       const H = host();
       if (H && H.glassLightAngle) H.glassLightAngle(rad);
