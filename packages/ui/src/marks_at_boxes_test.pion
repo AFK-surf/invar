@@ -643,3 +643,223 @@ test "marks at boxes: a change at once inside what scrolls forgives no height st
   t.dispose()
   debug_assert(found > 0, "holder of scroll box said: \{found}")
 }
+
+///|
+/// Page root holding (`wrap`: x inside a groundless col, else x straight in root) x (no ground, `tall`), then u
+/// (ground); `other` (ground, quiet show at once) above or below. Jump: tall 40->80 in a transition within root (when
+/// `jump` is true).
+fn mb_sibling_page(show : Bool, above : Bool, wrap : Bool, jump~ : Bool = true) -> Int {
+  let tall = signals::signal(40.0)
+  let on = signals::signal(false)
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let other = fn(root : view::View) {
+    root.box(fn(o : view::View) {
+      o.ground(0xDDDDDDFFL) |> ignore
+      o.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+    })
+    |> ignore
+  }
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root_v.v = Some(root)
+      if above {
+        other(root)
+      }
+      if wrap {
+        root.box(fn(col : view::View) {
+          col.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+        })
+        |> ignore
+      } else {
+        root.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+      }
+      root.box(fn(u : view::View) { u.height(30.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+      if !above {
+        other(root)
+      }
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  if jump {
+    match root_v.v {
+      Some(c) => view::transition(fn() { tall.set(80.0) }, within=c)
+      None => ()
+    }
+  }
+  if show {
+    on.set(true)
+  }
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: control, a sibling height jump straight in the page pushes u, said" {
+  let f = mb_sibling_page(false, false, false)
+  debug_assert(f > 0, "E0: \{f}")
+}
+
+test "marks at boxes: a quiet show in a box below u forgives no sibling jump pushing u" {
+  let f = mb_sibling_page(true, false, false)
+  debug_assert(f > 0, "E1: \{f}")
+}
+
+test "marks at boxes: a quiet show in a box above u forgives no extra sibling jump pushing u" {
+  let f = mb_sibling_page(true, true, false)
+  debug_assert(f > 0, "E2: \{f}")
+}
+
+test "marks at boxes: a quiet show in a box above u with no sibling jump pushes u cleanly" {
+  let f = mb_sibling_page(true, true, false, jump=false)
+  debug_assert(f == 0, "E2 clean push: \{f}")
+}
+
+test "marks at boxes: a quiet show below u forgives no jump inside a groundless sibling column" {
+  let f = mb_sibling_page(true, false, true)
+  debug_assert(f > 0, "E3: \{f}")
+}
+
+test "marks at boxes: control, a jump inside a groundless sibling column pushes u, said" {
+  let f = mb_sibling_page(false, false, true)
+  debug_assert(f > 0, "E3c: \{f}")
+}
+
+test "marks at boxes: Tester::dispose resets boxes_change_track so it does not leak" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) { b.height(20.0).ground(0xEEEEEEFFL) |> ignore }) |> ignore
+  })
+  debug_assert(boxes_change_track.v, "boxes_change_track should be true while Tester is active")
+  t.dispose()
+  debug_assert(!boxes_change_track.v, "boxes_change_track should be reset to false on Tester::dispose")
+}
+
+///|
+/// Quiet show in a box placed after `u` in tree order but before `u` by flex `order(-1)`: must push `u` cleanly.
+test "marks at boxes: quiet show in a sibling ordered before u via flex order pushes u cleanly" {
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.box(fn(u : view::View) { u.height(30.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+      root.box(fn(o : view::View) {
+        o.ground(0xDDDDDDFFL).order(-1) |> ignore
+        o.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  on.set(true)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  debug_assert(found == 0, "order fp0: \{found}")
+}
+
+///|
+/// `u` comes before `x` in tree order, but `u.order(1)` puts `x` before `u` in flex layout; a quiet show on `root`
+/// must not forgive `x`'s height jump pushing `u`.
+fn mb_order_sibling_jump(show : Bool, jump : Bool) -> Int {
+  let tall = signals::signal(40.0)
+  let on = signals::signal(false)
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root_v.v = Some(root)
+      root.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+      root.box(fn(u : view::View) { u.height(30.0).order(1).ground(0xAA0000FFL) |> ignore }) |> ignore
+      root.box(fn(x : view::View) { x.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  if jump {
+    match root_v.v {
+      Some(c) => view::transition(fn() { tall.set(80.0) }, within=c)
+      None => ()
+    }
+  }
+  if show {
+    on.set(true)
+  }
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: quiet show forgives no sibling height jump ordered before u via flex order" {
+  let ctrl = mb_order_sibling_jump(false, true)
+  let clean = mb_order_sibling_jump(true, false)
+  let leak = mb_order_sibling_jump(true, true)
+  debug_assert(ctrl > 0, "m0 control: \{ctrl}")
+  debug_assert(clean == 0, "m0 clean: \{clean}")
+  debug_assert(leak > 0, "m0 leak: \{leak}")
+}
+
+///|
+/// Auto-sized parent whose height changes: a `grow(1.0)` sibling shrinking on its own must not be treated as
+/// absorbing a quiet sibling's growth.
+fn mb_grow_sibling_jump(show : Bool, jump : Bool) -> Int {
+  let tall = signals::signal(80.0)
+  let on = signals::signal(false)
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root_v.v = Some(root)
+      root.box(fn(o : view::View) {
+        o.ground(0xDDDDDDFFL) |> ignore
+        o.show(fn() { on.get() }, fn(v) { v.height(52.5).ground(0x0000AAFFL) |> ignore }, at_once=true)
+      })
+      |> ignore
+      root.box(fn(x : view::View) { x.grow(1.0).height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+      root.box(fn(u : view::View) { u.height(30.0).ground(0xAA0000FFL) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  for _ in 0..<20 {
+    t.frame()
+  }
+  if jump {
+    match root_v.v {
+      Some(c) => view::transition(fn() { tall.set(40.0) }, within=c)
+      None => ()
+    }
+  }
+  if show {
+    on.set(true)
+  }
+  for _ in 0..<40 {
+    t.frame()
+  }
+  let found = mb_hang_found()
+  t.dispose()
+  found
+}
+
+test "marks at boxes: grow sibling jump in an auto-sized parent is not treated as absorption" {
+  let ctrl = mb_grow_sibling_jump(false, true)
+  let clean = mb_grow_sibling_jump(true, false)
+  let leak = mb_grow_sibling_jump(true, true)
+  debug_assert(ctrl > 0, "m2 control: \{ctrl}")
+  debug_assert(clean == 0, "m2 clean: \{clean}")
+  debug_assert(leak > 0, "m2 leak: \{leak}")
+}
