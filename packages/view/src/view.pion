@@ -353,6 +353,9 @@ pub struct Node {
   priv mut left_at : Double
   priv mut coming : Bool
   priv mut inert : Bool
+  // The last walk left this column's offset to its header (each_drawn_in_order's `offsets`), laying it at its anchor
+  // (Tree::scroll_anchor).
+  priv mut whole : Bool
   // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads
   priv mut input : NodeInput
@@ -1281,6 +1284,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, has_loc~
       n.leave_told = false
       n.coming = false
       self.inert_set(n, false)
+      n.whole = false
       i
     }
     Option::None => {
@@ -1323,6 +1327,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, has_loc~
         left_at: -1.0,
         coming: false,
         inert: false,
+        whole: false,
         owner: Option::None,
         leave_told: false,
         drag_said: 0,
@@ -18109,12 +18114,22 @@ fn Tree::each_drawn_walk_fast(
       if n.input.bit(input_list_rows) && rg > 0.0 {
         rows_at = i
       }
+      let (sx, sy) = self.scroll_off_now(n)
       if n.walk_scroll_offsets(node_at, offsets, offsets_at) {
-        let (sx, sy) = self.scroll_off_now(n)
         x = x + sx
         y = y + sy
         lx = lx + sx
         ly = ly + sy
+        if n.whole { n.whole = false }
+      } else {
+        // (its header moves it: laid at its anchor, the header the rest of the way)
+        let ax = self.scroll_anchor(sx)
+        let ay = self.scroll_anchor(sy)
+        x = x + ax
+        y = y + ay
+        lx = lx + ax
+        ly = ly + ay
+        n.whole = true
       }
     }
     if h >= 0 {
@@ -18328,12 +18343,22 @@ fn Tree::each_drawn_walk_full(
       if n.input.bit(input_list_rows) && rg > 0.0 {
         rows_at = i
       }
+      let (sx, sy) = self.scroll_off_now(n)
       if n.walk_scroll_offsets(node_at, offsets, offsets_at) {
-        let (sx, sy) = self.scroll_off_now(n)
         x = x + sx
         y = y + sy
         lx = lx + sx
         ly = ly + sy
+        if n.whole { n.whole = false }
+      } else {
+        // (its header moves it: laid at its anchor, the header the rest of the way)
+        let ax = self.scroll_anchor(sx)
+        let ay = self.scroll_anchor(sy)
+        x = x + ax
+        y = y + ay
+        lx = lx + ax
+        ly = ly + ay
+        n.whole = true
       }
     }
     if h >= 0 {

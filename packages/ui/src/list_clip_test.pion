@@ -1,0 +1,108 @@
+// The judgement of a kept column's nested clips (list_clip.pion): an edge the
+// header moves is the walk's edge within the Float roundings of that one sum
+// and no further; every other number is the same or the clip is another.
+
+/// A kept clip and the walk's, the same: a rounded box the header moves down,
+/// in a rounded outer that stays. What `change` does to the pair is then judged.
+fn clip_pair_same(change : (FixedArray[Float], Array[Double], FixedArray[Float]) -> Unit, moves~ : Int = 15) -> Bool {
+  let dyf = -634.3333f
+  let local = FixedArray::make(inst_size, 0.0f)
+  // Its own rect, laid 724 points down at its anchor, and its corners.
+  local[16] = 10.3f
+  local[17] = 724.6667f
+  local[18] = 46.3f
+  local[19] = 754.6667f
+  for j in 0..<4 {
+    local[24 + j] = 15.0f
+    local[28 + j] = 0.6f
+  }
+  let kept = FixedArray::make(inst_size, 0.0f)
+  local.blit_to(kept, len=inst_size)
+  kept[17] = local[17] + dyf
+  kept[19] = local[19] + dyf
+  // The viewport, its outer after the cut: not moved.
+  kept[40] = 0.0f
+  kept[41] = 0.0f
+  kept[42] = 200.0f
+  kept[43] = 160.0f
+  for j in 0..<4 {
+    kept[44 + j] = 26.0f
+    kept[48 + j] = 0.6f
+  }
+  let flat : Array[Double] = []
+  for j in 0..<clip_n {
+    let slot = if j < 4 { 16 + j } else if j < 12 { 20 + j } else { 28 + j }
+    flat.push(kept[slot].to_double())
+  }
+  change(kept, flat, local)
+  list_clip_same(kept, flat, 0, local, moves, 0.0f, dyf)
+}
+
+test "the distance between neighbouring Floats" {
+  debug_assert(float_ulp(0.0f) == 0.0, "zero is reached exactly")
+  debug_assert(float_ulp(1.0f) == 1.1920928955078125e-07, "2^-23 at one")
+  debug_assert(float_ulp(-3.5f) == 2.384185791015625e-07, "2^-22 from two to four, either sign")
+  debug_assert(float_ulp(2048.0f) == 0.000244140625 && float_ulp(2047.9f) == 0.0001220703125, "it doubles at each power of two")
+  debug_assert(float_ulp(270260.1f) == 0.03125, "a thirty-second of a point 270,000 points down a column")
+  // At three pixels a point a cell of anchors keeps every number under 4096 points.
+  debug_assert(moved_sum_bound(2730.6f, 1365.3f, 160.0f, 160.0f) == 0.5 * (0.000244140625 + 0.0001220703125 + 2.0 * 1.52587890625e-05), "half a unit in the last place of each rounding")
+}
+
+test "an edge the header moves is the walk's within its sum's roundings and no further" {
+  debug_assert(clip_pair_same(fn(_, _, _) { () }), "the same numbers are the same clip")
+  // The moved top is 90.333... where units in the last place are 2^-17; its
+  // operands lie between 512 and 1024, where they are 2^-14.
+  let ulp = 7.62939453125e-06
+  let bound = 0.5 * (2.0 * 6.103515625e-05 + 2.0 * ulp)
+  debug_assert(bound == 9.0 * ulp, "nine units in the last place of the sum")
+  for sign in [1.0, -1.0] {
+    debug_assert(clip_pair_same(fn(_, flat, _) { flat[1] = flat[1] + sign * 9.0 * ulp }), "at the bound it is the same edge")
+    debug_assert(!clip_pair_same(fn(_, flat, _) { flat[1] = flat[1] + sign * 10.0 * ulp }), "one unit past the bound it is another")
+    debug_assert(clip_pair_same(fn(_, flat, _) { flat[3] = flat[3] + sign * 9.0 * ulp }), "its foot alike")
+    debug_assert(!clip_pair_same(fn(_, flat, _) { flat[3] = flat[3] + sign * 10.0 * ulp }), "and no further")
+  }
+  // The bound is each edge's own: one whose operands are small is held closer.
+  debug_assert(!clip_pair_same(fn(kept, flat, local) {
+    local[17] = 100.25f
+    kept[17] = 100.25f + -634.3333f
+    flat[1] = kept[17].to_double() + 9.0 * 6.103515625e-05
+  }), "nine units of a smaller operand's are past its bound")
+  // An edge the header does not move (the viewport's, an unmoved side) was never summed.
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[0] = flat[0] + 9.5367431640625e-07 }, moves=10), "an edge not moved is the same number or another edge")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[14] = flat[14] + 1.52587890625e-05 }), "the outer's unmoved side alike")
+}
+
+test "another clip is never the same within any rounding" {
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[4] = flat[4] + 0.5 }), "a corner half a point rounder")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[5] = flat[5] + 1.9073486328125e-06 }), "a corner a unit in the last place rounder")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[8] = 0.0 }), "a corner not as smooth")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { for j in 4..<12 { flat[j] = 0.0 } }), "its own corners square: a rounded level fewer")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { for j in 12..<24 { flat[j] = 0.0 } }), "no outer: a rounded level fewer")
+  debug_assert(!clip_pair_same(fn(kept, _, _) { for j in 40..<52 { kept[j] = 0.0f } }), "the walk's outer lost by what is kept")
+  // The other of two outer curves: the nested box's own in place of the viewport's.
+  debug_assert(!clip_pair_same(fn(_, flat, _) {
+    flat[12] = 3.3
+    flat[13] = 88.2
+    flat[14] = 39.3
+    flat[15] = 118.2
+    for j in 16..<20 { flat[j] = 15.0 }
+  }), "another outer curve")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[19] = 12.0 }), "an outer corner of another radius")
+  debug_assert(!clip_pair_same(fn(_, flat, _) { flat[20] = 0.0 }), "an outer corner not as smooth")
+  // What is cut wholly away is said as one clip: 0 0 -1 -1, no corners.
+  debug_assert(!clip_pair_same(fn(_, flat, _) {
+    flat[0] = 0.0
+    flat[1] = 0.0
+    flat[2] = -1.0
+    flat[3] = -1.0
+    for j in 4..<24 { flat[j] = 0.0 }
+  }), "cut wholly away by the walk, drawn by what is kept")
+  debug_assert(!clip_pair_same(fn(kept, _, _) {
+    kept[16] = 0.0f
+    kept[17] = 0.0f
+    kept[18] = -1.0f
+    kept[19] = -1.0f
+    for j in 24..<32 { kept[j] = 0.0f }
+    for j in 40..<52 { kept[j] = 0.0f }
+  }), "cut wholly away by what is kept, drawn by the walk")
+}

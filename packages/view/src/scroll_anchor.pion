@@ -1,0 +1,27 @@
+/// Device pixels between the anchors a column drawn whole is laid at
+/// (Tree::scroll_anchor). A cell this wide keeps what the walk hands out within
+/// 2^13 pixels of the window, where a Float still resolves under a thousandth
+/// of a pixel, and makes a long glide lay the column again once per cell.
+pub let scroll_anchor_cell : Double = 8192.0
+
+/// The part of a column's offset `off` (points) the walk applies where
+/// `offsets` says its header moves it: the nearest whole cell of device pixels.
+/// What is kept of the column then holds window-sized numbers however far it
+/// is scrolled, and the header carries only the rest. A function of the offset
+/// alone, so a kept column and one laid afresh at the same offset agree bit
+/// for bit. Zero within half a cell of the start.
+pub fn Tree::scroll_anchor(self : Tree, off : Double) -> Double {
+  let g = if self.pixel_grid > 0.0 { self.pixel_grid } else { 1.0 }
+  let cells = (off * g / scroll_anchor_cell).round()
+  // (also where `off` is not a number)
+  if !(cells.abs() >= 1.0) { return 0.0 }
+  cells * scroll_anchor_cell / g
+}
+
+/// The anchor the walk lays node `id` at now where its header moves it
+/// (Tree::scroll_anchor of its column's offset at the tree's clock).
+pub fn Tree::scroll_anchor_of(self : Tree, id : NodeId) -> (Double, Double) {
+  guard self.alive_id(id) else { return (0.0, 0.0) }
+  let (sx, sy) = self.scroll_off_now(self.nodes[id.at])
+  (self.scroll_anchor(sx), self.scroll_anchor(sy))
+}

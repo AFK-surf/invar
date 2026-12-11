@@ -691,7 +691,10 @@ fn list_looks(c : Ctx) -> Unit {
         _ => ()
       }
     }
-    guard offset is Some((ox, oy)) else { continue }
+    guard offset is Some((px, py)) else { continue }
+    // (past the anchor it was laid at: all its header moves it)
+    let ox = px - h.hold.ax
+    let oy = py - h.hold.ay
     let b = h.at * inst_size
     match h.loose {
       Some((moves, clip)) => {

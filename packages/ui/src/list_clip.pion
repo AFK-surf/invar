@@ -4,6 +4,12 @@ import "view"
 // Verify clipping order where the viewport and a retained subtree together
 // can exceed the two mask slots. Applying the viewport after reducing that path to two slots
 // can select a curve that the original outer-to-inner walk discarded.
+//
+// Every number here is in the frame the walk lays the column in: at its anchor
+// (view::Tree::scroll_anchor), the header moving it the rest of its offset. The
+// kept clips are then window-sized however far the column is scrolled, and the
+// Float sum the host makes of one and that rest stays within the bound
+// moved_sum_bound gives of the clip the walk would push.
 struct ListClipBox {
   across : Option[(Double, Double)]
   node : view::PaintNode
@@ -52,7 +58,11 @@ fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : 
   guard tree.nested_clip_paths(id, clip_has_outer(k)) is Some(paths) else { return Some(OverBudget) }
   if paths.is_empty() { return None }
   let sc = tree.drawn_scale(id)
-  let (ox, oy) = tree.placed_scroll_offset(id)
+  // (where each box is drawn now, less what the header moves it by: where the walk lays it)
+  let (px, py) = tree.placed_scroll_offset(id)
+  let (ax, ay) = tree.scroll_anchor_of(id)
+  let ox = px - ax
+  let oy = py - ay
   let viewport = ride_clip_at(k)
   let header = FixedArray::make(inst_size, 0.0f)
   list_head_clip(header, 0, viewport)
@@ -83,6 +93,7 @@ fn list_clip_check(tree : view::Tree, id : view::NodeId, k : Int, pixel_scale : 
   Some(Replay(ListClipReplay::{ pixel_scale: pixel_scale.to_float(), viewport, header, paths: saved, last: None, work: FixedArray::make(inst_size, 0.0f) }))
 }
 
+/// Whether the clips kept hold where the header moves the column (dx, dy) from its anchor.
 fn ListClipCheck::matches(self : ListClipCheck, dx : Double, dy : Double) -> Bool {
   guard self is Replay(proof) else { return false }
   if proof.last is Some((x, y, ok)) && x == dx && y == dy { return ok }
@@ -101,8 +112,45 @@ fn clip_before_pixels(lo : Float, hi : Float, scale : Float) -> Bool {
   hi < first && ((first - half) - half) * scale >= 0.5f
 }
 
+/// The distance between neighbouring Floats at `v` (none at zero, which every route reaches exactly).
+fn float_ulp(v : Float) -> Double {
+  let exponent = ((v.reinterpret_as_uint() >> 23) & 0xffU).reinterpret_as_int()
+  if exponent == 0 { return 0.0 }
+  Float::from_bits((if exponent > 24 { exponent - 23 } else { 1 }) << 23).to_double()
+}
+
+/// The most the host's Float sum `kept = base + by`, each operand already rounded from a Double, can stand from
+/// `flat`, the Float nearest the sum of those Doubles: half a unit in the last place for each of the four roundings
+/// between them (the two operands, the host's sum, and the walk's own). The Doubles' own rounding is 2^29 times finer
+/// and could only tell where every one of the four sits on a tie.
+fn moved_sum_bound(base : Float, by : Float, kept : Float, flat : Float) -> Double {
+  0.5 * (float_ulp(base) + float_ulp(by) + float_ulp(kept) + float_ulp(flat))
+}
+
+/// Whether the clip a header draws out of what is kept (`kept`'s instance at 0: its rect 16-19, corners 24-31 and
+/// outer 40-51, after the host's Float move by (`dxf`, `dyf`) of the edges `moves` says and its cut) is the clip the
+/// walk pushes for the same node (`flat`, a clip_stack level at `k`). Corners, smoothness and an edge the header
+/// does not move are the same numbers or it is another clip. An edge it moves was summed in Float from `local` (the
+/// kept instance before the move) where the walk summed in Double: the same edge where the two stand within what
+/// those roundings allow (moved_sum_bound), not a hair more.
+fn list_clip_same(kept : FixedArray[Float], flat : Array[Double], k : Int, local : FixedArray[Float], moves : Int, dxf : Float, dyf : Float) -> Bool {
+  for j in 0..<clip_n {
+    let slot = if j < 4 { 16 + j } else if j < 12 { 20 + j } else { 28 + j }
+    let want = flat[k + j].to_float()
+    let have = kept[slot]
+    if want == have { continue }
+    let bit = if j < 4 { 1 << j } else if j >= 12 && j < 16 { 16 << (j - 12) } else { 0 }
+    if (moves & bit) == 0 { return false }
+    let by = if j % 2 == 0 { dxf } else { dyf }
+    if (want.to_double() - have.to_double()).abs() > moved_sum_bound(local[slot], by, have, want) { return false }
+  }
+  true
+}
+
 fn ListClipReplay::matches_at(self : ListClipReplay, dx : Double, dy : Double) -> Bool {
   let e = self.work
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
   for path in self.paths {
     path.local.blit_to(e, len=inst_size)
     list_move(e, 0, path.moves, dx, dy)
@@ -118,14 +166,7 @@ fn ListClipReplay::matches_at(self : ListClipReplay, dx : Double, dy : Double) -
     for v in self.viewport { clip_stack.push(v) }
     for box in path.boxes { box.push(dx, dy) }
     let k = clip_top()
-    let mut same = true
-    for j in 0..<clip_n {
-      let slot = if j < 4 { 16 + j } else if j < 12 { 20 + j } else { 28 + j }
-      if clip_stack[k + j].to_float() != e[slot] {
-        same = false
-        break
-      }
-    }
+    let mut same = list_clip_same(e, clip_stack, k, path.local, path.moves, dxf, dyf)
     if !same {
       same = (clip_before_pixels(e[16], e[18], self.pixel_scale) &&
         clip_before_pixels(clip_stack[k].to_float(), clip_stack[k + 2].to_float(), self.pixel_scale)) ||
@@ -139,13 +180,19 @@ fn ListClipReplay::matches_at(self : ListClipReplay, dx : Double, dy : Double) -
   true
 }
 
+/// Why a column drawn whole is to be laid again at `t`, its header no longer enough: scrolled into another anchor's
+/// cell (what is kept holds numbers of the one it was laid at), a sticky descendant begun or ended its travel, or a
+/// nested clip no longer the one kept.
 fn list_replay_due(t : Double) -> Option[String] {
   guard view_app.v is Some(tree) else { return None }
   for head in list_heads {
-    if head.sticky_floor is None && head.clip_check is None { continue }
     guard tree.scroll_off_of(head.id, t) is Some((x, y)) else { continue }
-    if head.sticky_floor is Some(floor) && y < floor { return Some("a retained node reached its sticky boundary") }
-    if head.clip_check is Some(check) && !check.matches(head.s * x, head.s * y) {
+    let hold = head.hold
+    if tree.scroll_anchor(x) != hold.ax || tree.scroll_anchor(y) != hold.ay {
+      return Some("a retained column scrolled past its anchor")
+    }
+    if hold.sticky_span is Some((lo, hi)) && (y < lo || y > hi) { return Some("a retained node reached its sticky boundary") }
+    if hold.clip_check is Some(check) && !check.matches(head.s * (x - hold.ax), head.s * (y - hold.ay)) {
       return Some("a nested rounded clip changed its outer curve")
     }
   }

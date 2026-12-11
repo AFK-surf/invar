@@ -1,4 +1,4 @@
-test "sticky range intersects extended feet and rounds inward on the pixel grid" {
+test "sticky range spans the offsets between travels and rounds outward on the pixel grid" {
   let holders : Array[View] = []
   let rows : Array[View] = []
   let scroll = Scroll::list()
@@ -22,15 +22,95 @@ test "sticky range intersects extended feet and rounds inward on the pixel grid"
   tree.set_pixel_grid(2.0)
   tree.frame(150.0, 100.0, now=0.0)
   let id = holders[0].id()
-  debug_assert(tree.sticky_scroll_range(id) is Free, "full-height avatars have no travel")
+  let unbounded = sticky_unbounded
+  debug_assert(tree.sticky_scroll_range(id, 0.0) is Free, "full-height avatars have no travel")
+  debug_assert(tree.sticky_scroll_range(id, -500.0) is Free, "nor after their holders left the viewport")
   rows[4].sticky_foot_extra(36.0)
   tree.frame(150.0, 100.0, now=16.0)
-  debug_assert(tree.sticky_scroll_range(id) is DownTo(y) && y == -92.5, "extended foot permits sticky travel")
+  // Row 4 lies 96 down: its avatar reaches its top 3.25 under the room's at
+  // -92.75 and its holder's foot stops it 36 further, at -128.75.
+  debug_assert(tree.sticky_scroll_range(id, 0.0) is Rigid(lo, hi) && lo == -92.5 && hi == unbounded, "extended foot permits sticky travel")
+  debug_assert(tree.sticky_scroll_range(id, -92.5) is Rigid(lo, _) && lo == -92.5, "the last offset before its travel is rigid")
+  debug_assert(tree.sticky_scroll_range(id, -93.0) is AlwaysPaint, "travelling")
+  debug_assert(tree.sticky_scroll_range(id, -128.5) is AlwaysPaint, "travelling to within a pixel of its holder's foot")
+  debug_assert(tree.sticky_scroll_range(id, -129.0) is Rigid(lo, hi) && lo == -unbounded && hi == -129.0, "against its holder's foot it moves with the column again")
+  debug_assert(tree.sticky_scroll_range(id, -5000.0) is Rigid(lo, hi) && lo == -unbounded && hi == -129.0, "however far past it")
   rows[2].sticky_foot_extra(12.0)
   tree.frame(150.0, 100.0, now=32.0)
-  debug_assert(tree.sticky_scroll_range(id) is DownTo(y) && y == -44.5, "use the first of the two inward-rounded bounds")
+  // Row 2 lies 48 down: it travels from -44.75 to -56.75.
+  debug_assert(tree.sticky_scroll_range(id, 0.0) is Rigid(lo, hi) && lo == -44.5 && hi == unbounded, "the first of the two outward-rounded travels bounds the start")
+  debug_assert(tree.sticky_scroll_range(id, -50.0) is AlwaysPaint, "the first avatar travels")
+  debug_assert(tree.sticky_scroll_range(id, -60.0) is Rigid(lo, hi) && lo == -92.5 && hi == -57.0, "between the two travels both are rigid")
+  debug_assert(tree.sticky_scroll_range(id, -100.0) is AlwaysPaint, "the second avatar travels")
+  debug_assert(tree.sticky_scroll_range(id, -200.0) is Rigid(lo, hi) && lo == -unbounded && hi == -129.0, "past both")
   rows[2].scale(0.8)
   tree.frame(150.0, 100.0, now=48.0)
-  debug_assert(tree.sticky_scroll_range(id) is AlwaysPaint, "a transformed sticky holder must use original placement")
+  debug_assert(tree.sticky_scroll_range(id, 0.0) is AlwaysPaint, "a transformed sticky holder must use original placement")
+  tree.dispose()
+}
+
+test "a column drawn whole is laid at its anchor with its stickies where its offset has them" {
+  let holders : Array[View] = []
+  let avatars : Array[View] = []
+  let scroll = Scroll::list()
+  let tree = Tree::new(fn(root) {
+    root.box(fn(panel) {
+      panel.width(150.0).height(100.0)
+      panel.scrolls(scroll, fn(held) {
+        holders.push(held)
+        for i in 0..<4000 {
+          held.box(fn(row) {
+            row.height(72.0).shrink(0.0)
+            if i == 1 || i == 3990 || i == 3992 || i == 3995 {
+              row.box(fn(avatar) {
+                avatars.push(avatar)
+                avatar.width(20.0).height(24.0).sticky(Some(3.0)) |> ignore
+              }) |> ignore
+            }
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.set_pixel_grid(3.0)
+  tree.frame(150.0, 100.0, now=0.0)
+  let id = holders[0].id()
+  // Half a cell is 4096 pixels: 1365 points and a third at three pixels a point.
+  debug_assert(tree.scroll_anchor(0.0) == 0.0 && tree.scroll_anchor(-1365.0) == 0.0 && tree.scroll_anchor(1365.0) == 0.0, "within half a cell of the start there is no anchor")
+  debug_assert(tree.scroll_anchor(-1366.0) * 3.0 == -8192.0 && tree.scroll_anchor(1366.0) * 3.0 == 8192.0, "the nearest whole cell of device pixels")
+  debug_assert(tree.scroll_anchor(0.0 / 0.0) == 0.0, "an offset that is no number has no anchor")
+  // Row 3990 is 287,280 down. Scroll it 40 past the top: its avatar travels.
+  scroll.put(287320.0 + 1.0 / 3.0)
+  tree.frame(150.0, 100.0, now=16.0)
+  let off = -(287320.0 + 1.0 / 3.0)
+  let (_, anchor) = tree.scroll_anchor_of(id)
+  debug_assert(anchor * 3.0 == (off * 3.0 / 8192.0).round() * 8192.0 && (off - anchor).abs() * 3.0 <= 4096.0, "the anchor is the nearest cell to the offset")
+  let place = fn(whole : Bool) {
+    let found : Array[(Double, Double)] = []
+    tree.each_drawn_paint_ord(fn(_, _, c, x, y, _, _, _, _) {
+      let mut wanted = c.id == id
+      for a in avatars { wanted = wanted || a.id() == c.id }
+      if wanted { found.push((x, y)) }
+      false
+    }, offsets=fn(_) { !whole })
+    found
+  }
+  let flat = place(false)
+  let kept = place(true)
+  debug_assert(flat.length() == 5 && kept.length() == 5, "the column and its four avatars are drawn")
+  let rest = off - anchor
+  // The column itself: at its anchor, a window-sized number.
+  debug_assert(kept[0].1 == anchor && flat[0].1 == off, "the column is laid at its anchor")
+  for i in 1..<5 {
+    // What the header adds to the kept place is the rest of the offset.
+    let moved = kept[i].1 + rest
+    debug_assert((moved - flat[i].1).abs() < 1.0e-9, "avatar \{i}: kept \{kept[i].1} + \{rest} is not where the offset draws it, \{flat[i].1}")
+    // (the first avatar is 287,000 points up the column: nowhere near the window)
+    debug_assert(i == 1 || kept[i].1.abs() * 3.0 < 8192.0, "avatar \{i} near the window is kept in window-sized numbers: \{kept[i].1}")
+  }
+  // The first avatar was pushed up by its holder's foot long ago, the second
+  // travels at its top, the others have not reached theirs.
+  debug_assert((flat[2].1 - 3.0).abs() < 1.0e-9, "the travelling avatar is held at its top: \{flat[2].1}")
+  debug_assert(tree.sticky_scroll_range(id, off) is AlwaysPaint, "and the column is not rigid there")
   tree.dispose()
 }

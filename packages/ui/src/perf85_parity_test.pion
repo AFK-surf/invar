@@ -77,7 +77,7 @@ test "perf85: ride_put fast square-clip path and shift bits match inst_cut_to in
     moves[0] = 1 | 2 | 4 | 8 | 256 | 512 | 1024 | 2048 | 4096
     moves[1] = 1 | 2 | 4 | 8
     RideKept::{
-      inner_scrolls: [], rev: 0,
+      inner_scrolls: [], hold: None, rev: 0,
       x: 0.0,
       y: 0.0,
       a: 1.0,

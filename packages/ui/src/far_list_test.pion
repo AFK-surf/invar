@@ -1,0 +1,257 @@
+import "collections"
+import "view"
+
+// A column over 300,000 points tall drawn at three pixels a point, its rows'
+// content off the pixel grid: what a kept column draws scrolled to its end.
+
+let far_rows : Int = 2400
+
+let far_row_h : Double = 130.0
+
+// Short of the end by a third of a point: a whole pixel, no whole point.
+let far_end : Double = 311600.0 + 1.0 / 3.0
+
+/// The column: `kind` 0 in a square viewport, 1 in a rounded one, 2 with a
+/// second rounded clip nested in each row's, 3 with a sticky avatar a row that
+/// travels 6 points of every 130. Its rows those `rows` says, laid as they come
+/// into its window; or (`band` not negative) a hundred of them from that one on
+/// laid at once where they lie in the column, the room of the rest left empty,
+/// so that no row comes or goes as it scrolls.
+fn far_list_tester(kind : Int, scroll : view::Scroll, groups : Bool, scale~ : Double = 3.0, band~ : Int = -1, rows~ : () -> Array[Int] = fn() { collections::arr_makei(far_rows, fn(k) { k }) }) -> Tester {
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=160.0, scale=scale)
+  t.set_groups(groups)
+  t.check_looks(false)
+  let fill = fn(row : view::View, i : Int) {
+    row.height(far_row_h).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+    if kind == 3 {
+      row.box(fn(avatar : view::View) {
+        avatar.width(20.0).height(far_row_h - 6.0).sticky(Some(3.5)).ground(0xDD8833FFL) |> ignore
+      }) |> ignore
+      return
+    }
+    row.box(fn(avatar : view::View) {
+      avatar.over_xy(3.3, 2.1).width(36.0).height(30.0).clips(true).radius(15.0)
+      avatar.box(fn(tile : view::View) {
+        tile.fill()
+        if kind == 2 { tile.over_xy(2.0, 3.0).width(30.0).height(20.0).clips(true).radius(9.0) |> ignore }
+        tile.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).clips(true)
+      if kind != 0 { panel.radius(26.0) |> ignore }
+      if band < 0 {
+        panel.scrolls_window(scroll, rows, est=far_row_h, follows=fn() { false }, fill) |> ignore
+      } else {
+        panel.scrolls(scroll, fn(held : view::View) {
+          held.box(fn(above : view::View) { above.width(200.0).height(band.to_double() * far_row_h).shrink(0.0).ground(0x446644FFL) |> ignore }) |> ignore
+          for i in band..<band + 100 {
+            held.box(fn(row : view::View) {
+              row.width(200.0).shrink(0.0)
+              fill(row, i)
+            }) |> ignore
+          }
+          held.box(fn(below : view::View) { below.width(200.0).height((far_rows - band - 100).to_double() * far_row_h).shrink(0.0).ground(0x664444FFL) |> ignore }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  })
+  t.draw()
+  t
+}
+
+/// The last frame as a host draws it: each header drawn out, what is cut
+/// wholly away or lies off the window left out.
+fn far_frame() -> (FixedArray[Float], Int) {
+  let c = g()
+  let n = c.ninst
+  let copy = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(copy, len=n * inst_size)
+  let mut q = 0
+  while q < n {
+    if copy[q * inst_size + 5] == 13.0f {
+      let m = copy[q * inst_size + 14].to_int()
+      ride_draw_out(copy, q)
+      q += if m < 1 { 1 } else { m }
+    } else {
+      q += 1
+    }
+  }
+  looks_seen(copy, n, 200.0, 160.0)
+}
+
+/// The column laid afresh at `off`, never scrolled there: its frame.
+fn far_cold(kind : Int, off : Double, groups : Bool, scale~ : Double = 3.0, band~ : Int = -1, rows~ : () -> Array[Int] = fn() { collections::arr_makei(far_rows, fn(k) { k }) }) -> (FixedArray[Float], Int) {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(kind, scroll, groups, scale~, band~, rows~)
+  scroll.put(off)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  if scroll.drawn_now() != off { panic("laid afresh at \{scroll.drawn_now()}, not \{off}") }
+  if groups && list_heads.is_empty() { panic("the column laid afresh at \{off} was not kept") }
+  let frame = far_frame()
+  t.dispose()
+  frame
+}
+
+/// How many numbers of two frames differ, the most any does and where; -1
+/// where they do not draw the same instances.
+fn far_differ(a : (FixedArray[Float], Int), b : (FixedArray[Float], Int)) -> (Int, Double, String) {
+  if a.1 != b.1 { return (-1, 0.0, "\{a.1} instances against \{b.1}") }
+  let mut unequal = 0
+  let mut worst = 0.0
+  let mut at = ""
+  for i in 0..<a.1 * inst_size {
+    if a.0[i] != b.0[i] {
+      unequal += 1
+      let d = (a.0[i].to_double() - b.0[i].to_double()).abs()
+      if d > worst {
+        worst = d
+        at = "instance \{i / inst_size} number \{i % inst_size}: \{a.0[i].to_double()} against \{b.0[i].to_double()}"
+      }
+    }
+  }
+  (unequal, worst, at)
+}
+
+// What the host's Float move of a kept number may differ by from the walk's
+// own Float (list_clip.pion's moved_sum_bound) where every number stays within
+// a cell of anchors and the window: under 4096 points, half a unit in the last
+// place four times over.
+let far_bound : Double = 2.0 * 0.000244140625
+
+/// A drag and the glide after it from `off`: each frame's offset and what it
+/// drew, how many frames the rows' window laid rows in (the only frames that
+/// may paint) and how many were of looks alone.
+fn far_gesture(kind : Int, off : Double) -> (Array[(Double, (FixedArray[Float], Int))], Int, Int, String) {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(kind, scroll, true)
+  scroll.put(off)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let mut said = if list_heads.is_empty() { "the column at \{off} was not kept: \{t.painted_why()}" } else { "" }
+  let frames : Array[(Double, (FixedArray[Float], Int))] = []
+  let mut windowed = 0
+  let looked = t.looks_alone()
+  let took = fn(label : String) {
+    let why = t.painted_why()
+    if said == "" && list_heads.is_empty() { said = "\{label} at \{scroll.drawn_now()} drew the column flat: \{why}" }
+    // (a row come into the rows' window is laid by the tree: the one paint a scroll may ask for)
+    if why.contains("list_window.pion") {
+      windowed += 1
+    } else if said == "" && (why != "" || t.built_why() != "") {
+      said = "\{label} at \{scroll.drawn_now()} was painted: \{why} \{t.built_why()}"
+    }
+    frames.push((scroll.drawn_now(), far_frame()))
+  }
+  t.touch(0, 80.0, 112.0)
+  for i in 1..<6 {
+    t.advance(12.0)
+    // 19 pixels a move: no whole point.
+    t.touch(1, 80.0, 112.0 - i.to_double() * 19.0 / 3.0)
+    t.frame_at(t.time() + 1.0)
+    took("drag \{i}")
+  }
+  t.advance(8.0)
+  t.touch(2, 80.0, 112.0 - 6.0 * 19.0 / 3.0)
+  match scroll.glides_till() {
+    Some(end) => {
+      let mut i = 0
+      while t.time() + 8.0 < end {
+        t.frame_at(t.time() + 8.0)
+        i += 1
+        took("glide \{i}")
+      }
+    }
+    None => if said == "" { said = "the drag did not start a glide" }
+  }
+  let looks = t.looks_alone() - looked
+  t.dispose()
+  (frames, windowed, looks, said)
+}
+
+/// Column `kind` dragged and let glide from `off`: every frame but those a row
+/// came into the rows' window on of looks alone, each drawing what the column
+/// laid afresh at its offset draws and, within what the host's Float sum
+/// allows, what one drawn flat there does.
+fn far_gesture_holds(kind : Int, off : Double) -> Unit {
+  let (frames, windowed, looks, said) = far_gesture(kind, off)
+  if said != "" { panic("kind \{kind}: \{said}") }
+  if looks + windowed != frames.length() || looks < 20 || windowed > 4 { panic("kind \{kind}: \{windowed} frames laid rows, \{looks} were of looks alone, of \{frames.length()}") }
+  let mut moved = false
+  for i in 0..<frames.length() {
+    let (at, frame) = frames[i]
+    if i > 0 && at != frames[i - 1].0 { moved = true }
+    let (unequal, _, where_) = far_differ(frame, far_cold(kind, at, true))
+    if unequal != 0 { panic("kind \{kind} frame \{i} at \{at}: \{unequal} numbers not those of the column laid afresh (\{where_})") }
+    let (n, worst, flat_at) = far_differ(frame, far_cold(kind, at, false))
+    if n < 0 || worst > far_bound { panic("kind \{kind} frame \{i} at \{at}: \{worst} from the flat frame (\{flat_at})") }
+  }
+  if !moved { panic("kind \{kind}: the gesture did not scroll") }
+}
+
+test "a far column rides its drag and glide and draws what one laid afresh draws" {
+  for kind in 0..<3 {
+    far_gesture_holds(kind, far_end)
+  }
+}
+
+test "rounded and nested rounded clips off the pixel grid ride a drag and glide near the start" {
+  // Where no anchor is: a third of a point off the grid was enough to lay two nested rounded clips flat every
+  // other frame of a glide.
+  for kind in 1..<3 {
+    far_gesture_holds(kind, 88.0 + 1.0 / 3.0)
+  }
+}
+
+test "a far square column is drawn where a flat one is" {
+  // 7600 rows all laid (no window): 0.0229 points off before the column was laid at an anchor.
+  let frame_of = fn(groups : Bool) {
+    let scroll = view::Scroll::list()
+    let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=160.0, scale=3.0)
+    t.set_groups(groups)
+    t.check_looks(false)
+    set_view_app(fn(root : view::View) {
+      root.box(fn(panel : view::View) {
+        panel.width(200.0).height(160.0).clips(true)
+        panel.scrolls(scroll, fn(held : view::View) {
+          for i in 0..<7600 {
+            held.box(fn(row : view::View) {
+              row.width(200.0).height(40.1).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+              row.box(fn(mark : view::View) { mark.over_xy(3.3, 2.1).width(36.0).height(30.0).ground(0xEEEEDDFFL) |> ignore }) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    })
+    t.draw()
+    t.frame_at(t.time() + 16.0)
+    scroll.put(270075.0)
+    t.frame_at(t.time() + 16.0)
+    scroll.put(270077.0 + 1.0 / 3.0)
+    t.frame_at(t.time() + 16.0)
+    if groups && (list_heads.is_empty() || t.painted_why() != "") { panic("the square column was not kept: \{t.painted_why()}") }
+    let frame = far_frame()
+    t.dispose()
+    frame
+  }
+  let (n, worst, at) = far_differ(frame_of(true), frame_of(false))
+  if n < 0 || worst > far_bound { panic("\{worst} from the flat frame (\{at})") }
+}
+
+test "two nested rounded clips stay kept off the pixel grid, near and far" {
+  for off in [88.0 + 1.0 / 3.0, 270077.0 + 1.0 / 3.0] {
+    let scroll = view::Scroll::list()
+    let t = far_list_tester(2, scroll, true)
+    scroll.put(off - 7.0 / 3.0)
+    t.frame_at(t.time() + 16.0)
+    t.frame_at(t.time() + 16.0)
+    scroll.put(off)
+    t.frame_at(t.time() + 16.0)
+    if list_heads.is_empty() || t.painted_why() != "" { panic("at \{off}: \{t.painted_why()}") }
+    if !(list_heads[0].hold.clip_check is Some(Replay(_))) { panic("at \{off}: no nested clip was proved") }
+    t.dispose()
+  }
+}

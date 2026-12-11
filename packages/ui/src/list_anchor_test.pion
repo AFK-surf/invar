@@ -1,0 +1,155 @@
+import "collections"
+import "view"
+
+// A column drawn whole is laid at the anchor nearest its offset
+// (view::Tree::scroll_anchor) and laid again as it is scrolled into another
+// anchor's cell: in that frame, never a frame late, and in no other.
+
+// Where the offset passes from the 113th cell of 8192 pixels to the 114th at
+// three pixels a point.
+let anchor_edge : Double = 113.5 * 8192.0 / 3.0
+
+test "a column scrolled across its anchor's cell is laid again in that frame alone" {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(1, scroll, true, band=2300)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  // Offsets a few whole pixels either side of the edge, there and back.
+  let steps = [-20.0, -10.0 - 1.0 / 3.0, 10.0 + 1.0 / 3.0, 20.0, 30.0 + 2.0 / 3.0, 9.0, -9.0, -30.0, 5.0 + 1.0 / 3.0, -5.0 - 1.0 / 3.0]
+  let offs : Array[Double] = []
+  for step in steps { offs.push(((anchor_edge + step) * 3.0).round() / 3.0) }
+  scroll.put(offs[0])
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  if list_heads.is_empty() { panic("the far column was not kept: \{t.painted_why()}") }
+  let frames : Array[(Double, (FixedArray[Float], Int))] = []
+  let mut crossings = 0
+  let mut was = list_heads[0].hold.ay
+  for i in 1..<offs.length() {
+    let painted = paints_alone.v
+    scroll.put(offs[i])
+    t.frame_at(t.time() + 16.0)
+    if list_heads.is_empty() { panic("step \{i} at \{offs[i]} drew the column flat: \{t.painted_why()}") }
+    let now = list_heads[0].hold.ay
+    // The frame drawn is laid at this offset's own anchor, its header moving it under half a cell.
+    if now != tree.scroll_anchor(-offs[i]) || (list_heads[0].head[1].to_double().abs() * 3.0 > 4096.0 + 160.0 * 3.0) {
+      panic("step \{i} at \{offs[i]}: laid at \{now}, its header at \{list_heads[0].head[1].to_double()}")
+    }
+    if now != was {
+      crossings += 1
+      if paints_alone.v != painted + 1 || !t.painted_why().contains("anchor") { panic("step \{i} crossed to \{now} and painted \{paints_alone.v - painted} times: \{t.painted_why()}") }
+    } else if paints_alone.v != painted || t.painted_why() != "" {
+      panic("step \{i} at \{offs[i]} stayed at \{now} and was painted: \{t.painted_why()}")
+    }
+    was = now
+    frames.push((offs[i], far_frame()))
+  }
+  if crossings != 4 { panic("\{crossings} crossings of 4") }
+  t.dispose()
+  for i in 0..<frames.length() {
+    let (off, frame) = frames[i]
+    let (unequal, _, at) = far_differ(frame, far_cold(1, off, true, band=2300))
+    if unequal != 0 { panic("step \{i + 1} at \{off}: \{unequal} numbers not those of the column laid afresh (\{at})") }
+  }
+}
+
+test "a glide across several cells a frame lays the column once a frame" {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(0, scroll, true, band=2200)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  scroll.put(240000.0)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let frames : Array[(Double, (FixedArray[Float], Int))] = []
+  for i in 1..<8 {
+    // 9000 points a frame: over three cells.
+    let off = 240000.0 + i.to_double() * 9000.0 + 1.0 / 3.0
+    let painted = paints_alone.v
+    scroll.put(off)
+    t.frame_at(t.time() + 16.0)
+    if list_heads.is_empty() || paints_alone.v != painted + 1 { panic("frame \{i}: painted \{paints_alone.v - painted} times, \{t.painted_why()}") }
+    if list_heads[0].hold.ay != tree.scroll_anchor(-off) { panic("frame \{i} is laid at \{list_heads[0].hold.ay}") }
+    frames.push((off, far_frame()))
+  }
+  t.dispose()
+  for i in 0..<frames.length() {
+    let (off, frame) = frames[i]
+    let (unequal, _, at) = far_differ(frame, far_cold(0, off, true, band=2200))
+    if unequal != 0 { panic("frame \{i + 1} at \{off}: \{unequal} numbers not those of the column laid afresh (\{at})") }
+  }
+}
+
+test "rows gone from the window and come again are laid at the anchor they come at" {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(2, scroll, true)
+  let here = 280000.0 + 1.0 / 3.0
+  // Away by more than the rows' window and a cell of anchors, and back.
+  let offs = [here, here + 3000.0, here + 30000.0, here, here - 20.0 / 3.0]
+  let frames : Array[(Double, (FixedArray[Float], Int))] = []
+  for off in offs {
+    scroll.put(off)
+    t.frame_at(t.time() + 16.0)
+    t.frame_at(t.time() + 16.0)
+    if list_heads.is_empty() { panic("at \{off} the column was not kept: \{t.painted_why()}") }
+    frames.push((off, far_frame()))
+  }
+  t.dispose()
+  for i in 0..<frames.length() {
+    let (off, frame) = frames[i]
+    let (unequal, _, at) = far_differ(frame, far_cold(2, off, true))
+    if unequal != 0 { panic("visit \{i} at \{off}: \{unequal} numbers not those of the column laid afresh (\{at})") }
+  }
+}
+
+test "rows put in above a far column lay it again where its offset now is" {
+  let extra = signals::signal(0)
+  let rows = fn() {
+    let more = extra.get()
+    collections::arr_makei(far_rows + more, fn(k) { k - more })
+  }
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(1, scroll, true, rows~)
+  let here = 300000.0 + 1.0 / 3.0
+  scroll.put(here)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  if list_heads.is_empty() { panic("the far column was not kept") }
+  let was = list_heads[0].hold.ay
+  // Forty rows of history above: the column keeps the same rows in sight, 5200 points further down it.
+  extra.set(40)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let there = here + 40.0 * far_row_h
+  if scroll.drawn_now() != there { panic("the grown column is at \{scroll.drawn_now()}") }
+  if list_heads.is_empty() { panic("the grown column was not kept: \{t.painted_why()}") }
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  if list_heads[0].hold.ay == was || list_heads[0].hold.ay != tree.scroll_anchor(-there) { panic("the grown column is laid at \{list_heads[0].hold.ay} after \{was}") }
+  let frame = far_frame()
+  t.dispose()
+  let grown = fn() { collections::arr_makei(far_rows + 40, fn(k) { k - 40 }) }
+  let (unequal, _, at) = far_differ(frame, far_cold(1, there, true, rows=grown))
+  if unequal != 0 { panic("\{unequal} numbers not those of the grown column laid afresh (\{at})") }
+}
+
+test "a far column is laid again as the device's pixels change" {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(1, scroll, true)
+  // A whole pixel at two and at three pixels a point.
+  let here = 300001.0
+  scroll.put(here)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  if list_heads.is_empty() { panic("the far column was not kept") }
+  let was = list_heads[0].hold.ay
+  t.fake.scale = 2.0
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  if list_heads.is_empty() { panic("at two pixels a point the column was not kept: \{t.painted_why()}") }
+  // Cells are of device pixels: 4096 points apart now, not 2730 and two thirds.
+  let now = list_heads[0].hold.ay
+  if now == was || now != tree.scroll_anchor(-here) || now * 2.0 != (now * 2.0 / 8192.0).round() * 8192.0 { panic("laid at \{now} after \{was}") }
+  let frame = far_frame()
+  t.dispose()
+  let (unequal, _, at) = far_differ(frame, far_cold(1, here, true, scale=2.0))
+  if unequal != 0 { panic("\{unequal} numbers not those of the column laid afresh at two pixels a point (\{at})") }
+}

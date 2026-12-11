@@ -82,3 +82,75 @@ test "sticky list retains windowed short rows during drag and glide" {
   debug_assert(frames >= 27 && paints_alone.v == painted && t.looks_alone() > looks, "short avatars must ride the full glide")
   t.dispose()
 }
+
+// far_list_test.pion's column of kind 3: each row 130 tall holds an avatar 124
+// tall held 3.5 under the top, so it travels 6 points as its row's top passes
+// there. Set outward on three pixels a point, row `i`'s travels while the
+// column is scrolled between 130 i - 3 2/3 and 130 i + 2 2/3, both excluded.
+fn far_sticky_travels(off : Double) -> Bool {
+  let row = (off / far_row_h).round()
+  let by = off - row * far_row_h
+  by * 3.0 > -11.0 + 1.0e-6 && by * 3.0 < 8.0 - 1.0e-6
+}
+
+/// The column at each of `offs` in turn, a frame each: painted in the frames an
+/// avatar travels in and the one it stops in, kept in every other, and drawing
+/// in each what a column laid afresh there draws.
+fn far_sticky_run(offs : Array[Double], band : Int) -> Int {
+  let scroll = view::Scroll::list()
+  let t = far_list_tester(3, scroll, true, band~)
+  scroll.put(offs[0])
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let frames : Array[(Double, Bool, (FixedArray[Float], Int))] = []
+  let mut kept_frames = 0
+  for i in 1..<offs.length() {
+    let off = offs[i]
+    let painted = paints_alone.v
+    scroll.put(off)
+    t.frame_at(t.time() + 16.0)
+    let travels = far_sticky_travels(off)
+    let kept = !list_heads.is_empty()
+    if kept == travels { panic("frame \{i} at \{off}: travels=\{travels} kept=\{kept} (\{t.painted_why()})") }
+    // (the frame it stops in is painted too: the column laid whole again)
+    let paints = travels || far_sticky_travels(offs[i - 1])
+    if (paints_alone.v != painted) != paints { panic("frame \{i} at \{off}: painted \{paints_alone.v - painted} times after \{offs[i - 1]} (\{t.painted_why()})") }
+    if kept { kept_frames += 1 }
+    frames.push((off, kept, far_frame()))
+  }
+  t.dispose()
+  for i in 0..<frames.length() {
+    let (off, kept, frame) = frames[i]
+    if kept {
+      let (unequal, _, at) = far_differ(frame, far_cold(3, off, true, band~))
+      if unequal != 0 { panic("frame \{i + 1} at \{off}: \{unequal} numbers not those of the column laid afresh (\{at})") }
+    }
+    // Avatars above pushed up by their rows' feet, the travelling one at its top, the rest in their rows.
+    let (n, worst, where_) = far_differ(frame, far_cold(3, off, false, band~))
+    if n < 0 || worst > far_bound { panic("frame \{i + 1} at \{off}: \{worst} from the flat frame (\{where_})") }
+  }
+  kept_frames
+}
+
+test "a column of sticky avatars is kept between their travels, midway and at its end" {
+  for first in [1150, 2290] {
+    let top = first.to_double() * far_row_h
+    let offs : Array[Double] = [top + 10.0]
+    // On through two rows 19 pixels a frame, back a row, and on again.
+    for k in 1..<44 { offs.push(top + 10.0 + k.to_double() * 19.0 / 3.0) }
+    for k in 1..<22 { offs.push(top + 10.0 + (43 - k).to_double() * 19.0 / 3.0) }
+    for k in 1..<8 { offs.push(top + 10.0 + (22 + k).to_double() * 19.0 / 3.0 + 1.0 / 3.0) }
+    // A travel is 19 pixels of each row's 390: one frame in twenty.
+    let kept = far_sticky_run(offs, first - 4)
+    if kept < 60 { panic("only \{kept} of \{offs.length() - 1} frames kept") }
+  }
+}
+
+test "a sticky avatar's travel is entered and left by the pixel" {
+  let top = 2000.0 * far_row_h
+  // The last kept offset before the travel, each pixel of it, and the first after.
+  let offs : Array[Double] = [top - 20.0]
+  for px in -13..<11 { offs.push(top + px.to_double() / 3.0) }
+  for px in -13..<11 { offs.push(top - (px + 3).to_double() / 3.0) }
+  far_sticky_run(offs, 1990) |> ignore
+}

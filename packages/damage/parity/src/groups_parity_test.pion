@@ -260,6 +260,85 @@ test "rounded viewport replays two clip slots in the same order on both hosts" {
   c_group_drop(id)
 }
 
+/// A rounded tile in a rounded avatar, kept at (`bx`, `by`) off the pixel grid, drawn out by a header that moves it
+/// by each of `moves` under a rounded viewport: every float of both hosts' the same to the bit. How many were compared.
+fn moved_rounded_same(id : Int, bx : Double, by : Double, moves : Array[Double]) -> Int {
+  let groups = damage::Groups::new()
+  let leaf = zeros_f(60)
+  let bits_of = zeros(1)
+  bits_of[0] = 255.0
+  leaf[0] = (bx + 5.3).to_float()
+  leaf[1] = (by + 5.1).to_float()
+  leaf[2] = 30.0f
+  leaf[3] = 20.0f
+  leaf[16] = (bx + 5.3).to_float()
+  leaf[17] = (by + 5.1).to_float()
+  leaf[18] = (bx + 35.3).to_float()
+  leaf[19] = (by + 25.1).to_float()
+  leaf[40] = (bx + 3.3).to_float()
+  leaf[41] = (by + 2.1).to_float()
+  leaf[42] = (bx + 39.3).to_float()
+  leaf[43] = (by + 32.1).to_float()
+  for j in 0..<4 {
+    leaf[24 + j] = 9.0f
+    leaf[28 + j] = 0.6f
+    leaf[44 + j] = 15.0f
+    leaf[48 + j] = 0.6f
+  }
+  groups.set(id, leaf, bits_of, 1)
+  c_group_set(id, array_data_ptr(leaf), array_data_ptr(bits_of), 1)
+  let h = zeros_f(60)
+  h[5] = 13.0f
+  h[12] = id.to_float()
+  h[14] = 1.0f
+  h[18] = 200.0f
+  h[19] = 160.0f
+  for j in 0..<4 {
+    h[24 + j] = 26.0f
+    h[28 + j] = 0.6f
+  }
+  let bits = zeros(60)
+  let mut compared = 0
+  let mut drawn = 0
+  for dy in moves {
+    h[1] = dy.to_float()
+    assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(h), 1) == 1, "drawn out")
+    let out = groups.draw_out(h, 1)
+    for slot in 0..<60 {
+      if out[slot].to_bits().to_double() != bits[slot] {
+        panic("kept at " + by.to_string() + " moved " + dy.to_string() + ": float " + slot.to_string())
+      }
+    }
+    // (not cut wholly away: its clip still a box)
+    if out[18] > out[16] && out[19] > out[17] { drawn += 1 }
+    compared += 60
+  }
+  c_group_drop(id)
+  assert_parity(drawn * 4 > moves.length(), "the tile is in the viewport for a good part of the moves: " + drawn.to_string())
+  compared
+}
+
+test "groups: a rounded clip moved by what a header carries past an anchor, or by a far column's whole offset, is drawn out the same by both" {
+  // A column laid at its anchor (three pixels a point: cells 2730 2/3 points apart) keeps its rows within half a
+  // cell of the window and its header moves them the rest: each third of a point the tile crosses the viewport by.
+  let mut compared = 0
+  for kept in [1291.0 + 2.0 / 3.0, -1302.0 - 1.0 / 3.0, 77.7] {
+    let moves : Array[Double] = []
+    for step in 0..<660 {
+      moves.push(-kept - 40.0 + step.to_double() / 3.0)
+    }
+    compared += moved_rounded_same(921, 3.3, kept, moves)
+  }
+  // The same 270,000 points down a column moved by its whole offset, as one laid at no anchor was: the two hosts
+  // still draw out the same floats, a thirty-second of a point apart there.
+  let far : Array[Double] = []
+  for step in 0..<660 {
+    far.push(-270077.0 - 40.0 + step.to_double() / 3.0)
+  }
+  compared += moved_rounded_same(922, 3.3, 270077.0 + 1.0 / 3.0, far)
+  assert_parity(compared == 4 * 660 * 60, "all compared")
+}
+
 test "zero-sized members and missing groups under nested viewport clips" {
   let gs = damage::Groups::new()
   let moves = zeros(1)

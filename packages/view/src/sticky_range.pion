@@ -1,14 +1,22 @@
 import "collections"
 
-/// Signed vertical offsets at which every ordinary sticky descendant stays at
-/// its natural position. Retained list contents are recorded at offset zero.
+/// Vertical offsets over which every ordinary sticky descendant of a column
+/// moves rigidly with it: at its own place before it reaches its top, or against
+/// its holder's foot once that has pushed it all the way. A column laid whole at
+/// one such offset draws the same at every other offset of the span.
+let sticky_unbounded : Double = Double::from_bits(0x7ff0000000000000UL.reinterpret_as_int64())
+
 pub enum StickyScrollRange {
   Free
-  DownTo(Double)
+  /// From the first offset to the second, both included (either may be infinite).
+  Rigid(Double, Double)
   AlwaysPaint
 }
 
-pub fn Tree::sticky_scroll_range(self : Tree, id : NodeId) -> StickyScrollRange {
+/// The span of offsets around `y` (the column's offset now) over which no
+/// sticky descendant of `id` travels; AlwaysPaint where one travels at `y` or
+/// is placed in a way this does not follow.
+pub fn Tree::sticky_scroll_range(self : Tree, id : NodeId, y : Double) -> StickyScrollRange {
   if !self.sticks_any() { return Free }
   guard !self.order_due && self.alive_id(id) && self.in_order(id.at) else { return AlwaysPaint }
   let root = self.order_of[id.at]
@@ -19,29 +27,39 @@ pub fn Tree::sticky_scroll_range(self : Tree, id : NodeId) -> StickyScrollRange 
     if at >= self.order_of.length() { continue }
     if self.nodes[at].gen == gen && self.order_of[at] >= root && self.order_of[at] < end { return AlwaysPaint }
   }
-  let mut result = StickyScrollRange::Free
+  let mut lo = -sticky_unbounded
+  let mut hi = sticky_unbounded
   let stickies = collections::ordered_map_iter_lazy(self.stickies)
   while (stickies.next)() is Some((at, entry)) {
     if at >= self.order_of.length() { continue }
     let i = self.order_of[at]
     if i < root || i >= end || self.nodes[at].gen != entry.0 { continue }
-    match self.sticky_natural_range(root, i, entry.1) {
-      AlwaysPaint => return AlwaysPaint
-      Free => ()
-      DownTo(floor) => match result {
-        DownTo(prev) => result = DownTo(dmax(prev, floor))
-        _ => result = DownTo(floor)
+    match self.sticky_travel(root, i, entry.1) {
+      None => return AlwaysPaint
+      Some((leave, enter)) => {
+        if y >= enter {
+          lo = dmax(lo, enter)
+        } else if y <= leave {
+          hi = dmin(hi, leave)
+        } else {
+          return AlwaysPaint
+        }
       }
     }
   }
-  result
+  if lo == -sticky_unbounded && hi == sticky_unbounded { Free } else { Rigid(lo, hi) }
 }
 
-fn Tree::sticky_natural_range(self : Tree, root : Int, i : Int, top : Double) -> StickyScrollRange {
+/// The offsets between which the sticky node at `i` in the order travels in
+/// the column at `root`: strictly inside (leave, enter) it is drawn neither at
+/// its own place nor against its holder's foot. An empty span where it never
+/// travels; None where its placement is not a plain sum of laid-out tops.
+fn Tree::sticky_travel(self : Tree, root : Int, i : Int, top : Double) -> Option[(Double, Double)] {
+  let never = Some((sticky_unbounded, -sticky_unbounded))
   let holder = self.order_holder[i]
-  guard holder >= root && self.order_holder[root] >= 0 else { return AlwaysPaint }
+  guard holder >= root && self.order_holder[root] >= 0 else { return None }
   let scroller = self.nodes[self.order[root]]
-  guard scroller.scroll_off is Some(offset) && !offset.across else { return AlwaysPaint }
+  guard scroller.scroll_off is Some(offset) && !offset.across else { return None }
   let n = self.nodes[self.order[i]]
   let held = self.nodes[self.order[holder]]
   let mut extra : Option[Double] = None
@@ -50,11 +68,11 @@ fn Tree::sticky_natural_range(self : Tree, root : Int, i : Int, top : Double) ->
   while j >= root {
     let at = self.order[j]
     let node = self.nodes[at]
-    if node.out { return Free }
+    if node.out { return never }
     if node.ls != 1.0 || node.look.extra_part.drawn_off != (0.0, 0.0) ||
     node.motion.lift is Some(_) || node.motion.flip_in.2 != 1.0 || node.motion.flip_in.1 > 0.0 ||
     (j != root && node.scroll_off is Some(_)) ||
-    (j != i && self.stickies.contains(at)) { return AlwaysPaint }
+    (j != i && self.stickies.contains(at)) { return None }
     if j != i && extra is None {
       if self.sticky_extra.get(at) is Some((gen, amount)) && gen == node.gen { extra = Some(amount) }
     }
@@ -67,12 +85,17 @@ fn Tree::sticky_natural_range(self : Tree, root : Int, i : Int, top : Double) ->
   let margin = if grid_row { 0.5 / self.rows_grid } else { 0.0 }
   let most = held.lh + extra.unwrap_or(0.0) - n.lh - n.ly
   // A sticky row directly under the scroller can snap independently of its holder.
-  if most + (if holder == root { margin } else { 0.0 }) <= 0.0 { return Free }
-  if self.drawn_scale(scroller.draw_id) != 1.0 { return AlwaysPaint }
-  // A virtual row can round its top down by half a row-grid pixel. Move the
-  // lower bound inward before rounding up to a physical pixel.
-  let raw = top - natural + margin
+  if most + (if holder == root { margin } else { 0.0 }) <= 0.0 { return never }
+  if self.drawn_scale(scroller.draw_id) != 1.0 { return None }
+  // A virtual row can round its top by half a row-grid pixel, and the walk
+  // sets the displacement on the pixel grid. Move both ends outward before
+  // rounding them to physical pixels, so each end itself is rigid.
+  let enter = top - natural + margin
+  let leave = top - natural - dmax(most, 0.0) - margin
   let grid = self.pixel_grid
-  let floor = if grid > 0.0 { (raw * grid).ceil() / grid } else { raw }
-  if floor > 0.0 { AlwaysPaint } else { DownTo(floor) }
+  if grid > 0.0 {
+    Some(((leave * grid).floor() / grid, (enter * grid).ceil() / grid))
+  } else {
+    Some((leave, enter))
+  }
 }
