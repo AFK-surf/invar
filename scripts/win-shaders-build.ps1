@@ -484,6 +484,19 @@ if ($env:BIN_CACHE_HIT -ne 'true' -and -not $buildFailed) {
   "built=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 }
 # How many programs this run compiled.
+if ($env:MEASURE_BUILD -eq '1') {
+  # (measuring: what the builds wrote, by kind, and for a few small tests file by file)
+  $all = @(Get-ChildItem -Recurse -File -Path build_win_shaders\obj, build_win_shaders\bin -ErrorAction SilentlyContinue)
+  $all | Group-Object { $_.Extension.ToLowerInvariant() } | Sort-Object Count -Descending | ForEach-Object {
+    Write-Host ("MEASURE written {0}: {1} files, {2:N1} MB" -f $_.Name, $_.Count, (($_.Group | Measure-Object Length -Sum).Sum / 1MB))
+  }
+  foreach ($n in 'win_idle_test', 'win_quit_test', 'win_keep_stage_test', 'win_mic_test') {
+    $f = @(Get-ChildItem -Recurse -File -Path "build_win_shaders\obj\$n", "build_win_shaders\bin\$n*" -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1:N0}KB' -f $_.Name, ($_.Length / 1KB) })
+    Write-Host "MEASURE written by ${n}: $($f -join ', ')"
+  }
+  $tmpNew = @(Get-ChildItem -File -Path $env:TEMP -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-5) })
+  Write-Host ("MEASURE TEMP ({0}): {1} files written in the last 5 min, {2:N1} MB" -f $env:TEMP, $tmpNew.Count, (($tmpNew | Measure-Object Length -Sum).Sum / 1MB))
+}
 "rebuilt=$($completed.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 "split=$(if ($BuildOnly -and $env:SPLIT_HEAVY -eq '1') { 'true' } else { 'false' })" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 # The tests run here are reported here; the test step does not run them again and counts their failures.
