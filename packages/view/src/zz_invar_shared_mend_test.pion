@@ -83,3 +83,33 @@ test "shared defaults: a callback list written into the shared empty one is empt
   on_shared_mended(fn(_s) { () })
   t.dispose()
 }
+
+test "shared defaults: what says_over keeps on the input part (its source, its overs), found written, is put back" {
+  let w = signals::signal(40.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.box(fn(b : View) {
+      let _ = b.width(fn() { Some(w.get()) }).height(Is(Some(20.0)))
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let told : Array[String] = []
+  on_shared_mended(fn(names) { told.push(names) })
+  // written by hand, as a says_over that missed its node's own part would
+  no_node_input.said_source = Some(Is(None))
+  no_node_input.said_overs = Some([fn(s : Said) -> Said { s }])
+  debug_assert(!no_node_input.holds_defaults(), "the writes are seen")
+  w.set(80.0)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(no_node_input.said_source is None && no_node_input.said_overs is None, "both put back")
+  debug_assert(no_node_input.holds_defaults(), "the input part holds its defaults again")
+  debug_assert(told.length() == 1 && told[0] == "input", "told once, by name: " + told.join("|"))
+  // the next frame finds nothing more to put back
+  w.set(90.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(told.length() == 1, "not put back again")
+  shared_mends.v = 0
+  on_shared_mended(fn(_s) { () })
+  debug_assert(shared_defaults_untouched(), "all as made again")
+  t.dispose()
+}
