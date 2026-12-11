@@ -1,0 +1,168 @@
+// End-to-end ui::Tester tests for touch-on-up vs mouse-on-down outside dismissal
+// on LiquidDialog, LiquidSheet, and LiquidPopover.
+
+import "halt"
+import "signals"
+import "ui"
+import "view"
+
+fn otod_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("overlay_touch_outside_dismiss_test: \{msg}", loc="overlay_touch_outside_dismiss_test.pion")
+  }
+}
+
+test "overlay_touch_outside: LiquidDialog mouse closes on down; touch closes on clean up only" {
+  // 1. Mouse pointing: closes immediately on pointer down outside
+  let open_m = signals::signal(true)
+  let tm = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_dialog_node(
+      root,
+      fn() { open_m.get() },
+      fn() { open_m.set(false) },
+      fn() { "Confirm" },
+      fn() { "Body" },
+      action=fn() { "OK" },
+      on_action=fn() { open_m.set(false) },
+    )
+  }, w=400.0, h=700.0, pointing=ui::Pointing::Mouse, corners_held=false)
+  tm.run_for(400.0)
+  otod_check(open_m.get(), "mouse dialog starts open")
+
+  // Top-left (10, 10) is outside centered dialog
+  tm.touch(0, 10.0, 10.0)
+  otod_check(!open_m.get(), "mouse down outside LiquidDialog must close immediately before up")
+  tm.touch(2, 10.0, 10.0)
+  tm.dispose()
+
+  // 2. Finger pointing: stays open on down, drag, out-and-back drag, cancel, multi-touch; closes on clean tap up
+  let open_f = signals::signal(true)
+  let tf = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_dialog_node(
+      root,
+      fn() { open_f.get() },
+      fn() { open_f.set(false) },
+      fn() { "Confirm" },
+      fn() { "Body" },
+      action=fn() { "OK" },
+      on_action=fn() { open_f.set(false) },
+    )
+  }, w=400.0, h=700.0, platform=2, pointing=ui::Pointing::Finger, corners_held=false)
+  tf.run_for(400.0)
+  otod_check(open_f.get(), "touch dialog starts open")
+
+  // Drag outside past touch_slop -> stays open
+  tf.drag(10.0, 10.0, 10.0, 80.0)
+  otod_check(open_f.get(), "touch drag outside LiquidDialog must not dismiss")
+
+  // Move out past touch_slop and return to origin before up -> stays open
+  tf.touch(0, 10.0, 10.0)
+  otod_check(open_f.get(), "touch down outside LiquidDialog must not dismiss on down")
+  tf.touch(1, 10.0, 70.0)
+  tf.touch(1, 10.0, 10.0)
+  tf.touch(2, 10.0, 10.0)
+  otod_check(open_f.get(), "touch moved out past slop and returned must not dismiss")
+
+  // System cancel (kind=3) -> stays open
+  tf.touch(0, 10.0, 10.0)
+  tf.touch(3, 10.0, 10.0)
+  otod_check(open_f.get(), "cancelled touch outside LiquidDialog must not dismiss")
+
+  // Second finger joins (kind=4) -> stays open
+  tf.touch(0, 10.0, 10.0)
+  tf.touch(4, 30.0, 30.0)
+  tf.touch(2, 10.0, 10.0)
+  otod_check(open_f.get(), "multi-touch outside LiquidDialog must not dismiss")
+
+  // Clean tap outside: open after down, closed after up
+  tf.touch(0, 10.0, 10.0)
+  otod_check(open_f.get(), "touch down outside must still be open before up")
+  tf.touch(2, 10.0, 10.0)
+  otod_check(!open_f.get(), "clean touch up outside LiquidDialog must dismiss")
+  tf.dispose()
+}
+
+test "overlay_touch_outside: LiquidSheet touch drag outside stays open; clean tap outside closes on up" {
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = liquid_sheet_node(
+      root,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() { "Sheet" },
+      fn(body : view::View) {
+        let _ = body.box(fn(b : view::View) {
+          b.height(view::Live::Is(Some(180.0))) |> ignore
+          b.words("Content") |> ignore
+        })
+      },
+      max_height=300.0,
+      detents=false,
+    )
+  }, w=400.0, h=800.0, platform=2, pointing=ui::Pointing::Finger, corners_held=false)
+  t.run_for(400.0)
+  otod_check(open.get(), "sheet starts open")
+
+  // Top area (200, 40) is outside bottom sheet
+  t.drag(200.0, 40.0, 200.0, 140.0)
+  otod_check(open.get(), "touch drag outside LiquidSheet must not dismiss")
+
+  // Clean tap outside: open on down, closed on up
+  t.touch(0, 200.0, 40.0)
+  otod_check(open.get(), "touch down outside LiquidSheet must not dismiss on down")
+  t.touch(2, 200.0, 40.0)
+  otod_check(!open.get(), "clean touch up outside LiquidSheet must dismiss")
+  t.dispose()
+}
+
+test "overlay_touch_outside: LiquidPopover switches between host finger and mouse dynamically" {
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    let _ = root.box(fn(box : view::View) {
+      box.over(true).margin(view::Live::Is((20.0, 0.0, 0.0, 20.0))) |> ignore
+      let _ = liquid_popover_node(
+        box,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Open" },
+        fn(trigger : view::View, _d) {
+          trigger.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(36.0))) |> ignore
+          trigger.words("Open") |> ignore
+        },
+        fn() { "Pop" },
+        fn(p : view::View) {
+          p.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))) |> ignore
+          p.words("Pop") |> ignore
+        },
+        width=160.0,
+      )
+    })
+  }, w=400.0, h=600.0, corners_held=false)
+  t.run_for(300.0)
+  otod_check(open.get(), "popover starts open")
+
+  // Switch to finger dynamically via host_says_finger
+  t.host_says_finger(Some(true))
+  t.drag(350.0, 500.0, 350.0, 420.0)
+  otod_check(open.get(), "touch drag outside LiquidPopover must not dismiss")
+
+  t.touch(0, 350.0, 500.0)
+  otod_check(open.get(), "touch down outside LiquidPopover must not dismiss on down")
+  t.touch(2, 350.0, 500.0)
+  otod_check(!open.get(), "clean touch up outside LiquidPopover must dismiss")
+
+  // Reopen and switch to mouse dynamically -> closes immediately on down
+  open.set(true)
+  t.run_for(300.0)
+  otod_check(open.get(), "popover reopened")
+  t.host_says_finger(Some(false))
+  t.touch(0, 350.0, 500.0)
+  otod_check(!open.get(), "mouse down outside LiquidPopover must close immediately before up")
+  t.touch(2, 350.0, 500.0)
+  t.dispose()
+}

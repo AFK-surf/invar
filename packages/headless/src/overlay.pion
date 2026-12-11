@@ -60,6 +60,7 @@ struct OverlayStack {
   mut entries : Array[OverlayEntry]
   changed : signals::Signal[Int]
   mut down : Int
+  mut pending_touch : Option[(Int, view::NodeId)]
 }
 
 ///|
@@ -74,7 +75,7 @@ fn overlay_stack(tree : view::Tree) -> OverlayStack {
       return s
     }
   }
-  let s = OverlayStack::{ tree: tree, entries: [], changed: signals::signal(0), down: -1 }
+  let s = OverlayStack::{ tree: tree, entries: [], changed: signals::signal(0), down: -1, pending_touch: Option::None }
   overlay_stacks.v.push(s)
   s
 }
@@ -82,6 +83,10 @@ fn overlay_stack(tree : view::Tree) -> OverlayStack {
 ///|
 /// Layer `id` taken out of the stack, and the stack let go of once it holds none.
 fn OverlayStack::drop(self : OverlayStack, id : view::NodeId) -> Unit {
+  match self.pending_touch {
+    Some((_, target_id)) if target_id == id => self.pending_touch = Option::None
+    _ => ()
+  }
   for i, e in self.entries {
     if e.id == id {
       collections::arr_remove(self.entries, i) |> ignore
@@ -91,6 +96,7 @@ fn OverlayStack::drop(self : OverlayStack, id : view::NodeId) -> Unit {
   self.changed.set(self.changed.untracked() + 1)
   if self.entries.is_empty() {
     self.entries = []
+    self.pending_touch = Option::None
     for i, s in overlay_stacks.v {
       if physical_equal(s, self) {
         collections::arr_remove(overlay_stacks.v, i) |> ignore
@@ -162,8 +168,16 @@ fn overlay_wire_dismiss(v : view::View, stack : OverlayStack, entry : OverlayEnt
     |> ignore
   }
   if entry.outside {
-    window_downs_while(v, live, fn(x, y) {
-      stack.press(signals::untracked(fn() { v.window_downs() }), x, y)
+    window_downs_raw_while(v, live, fn(x, y) {
+      stack.press(signals::untracked(fn() { v.window_downs() }), x, y, finger=v.window_down_is_finger())
+    })
+    let was_held : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+    v.reacts(fn() { if live() { Some(v.window_held()) } else { Option::None } }, fn(now) {
+      let before = was_held.v
+      was_held.v = now
+      if before == Some(true) && now == Some(false) {
+        stack.release(v)
+      }
     })
   }
 }
@@ -210,9 +224,13 @@ fn press_hits_keep(k : view::View, x : Double, y : Double) -> Bool {
 ///|
 /// Window press `count`, gone down at (`x`, `y`), decided once: the topmost layer a press outside closes told, where
 /// the press is on neither it, nor what is above it, nor its anchor or `keeps`.
-fn OverlayStack::press(self : OverlayStack, count : Int, x : Double, y : Double) -> Unit {
+/// Mouse / non-touch presses (`finger == false`) dismiss immediately on down; touch presses (`finger == true`) record
+/// a pending dismissal candidate that completes in `OverlayStack::release` only if the finger lifts without moving past
+/// touch slop or being cancelled.
+fn OverlayStack::press(self : OverlayStack, count : Int, x : Double, y : Double, finger~ : Bool = false) -> Unit {
   guard self.down != count else { return }
   self.down = count
+  self.pending_touch = Option::None
   let i = self.top_where(fn(e) { e.outside })
   guard i >= 0 else { return }
   let top = self.entries[i]
@@ -231,6 +249,38 @@ fn OverlayStack::press(self : OverlayStack, count : Int, x : Double, y : Double)
   }
   for k in signals::untracked(top.keeps) {
     if press_hits_keep(k, x, y) {
+      return
+    }
+  }
+  if finger {
+    self.pending_touch = Some((count, top.id))
+    return
+  }
+  if signals::untracked(fn() { (top.before_dismiss)(OverlayDismiss::Outside) }) {
+    return
+  }
+  (top.dismiss)(OverlayDismiss::Outside)
+}
+
+///|
+/// Complete a pending touch outside-dismiss candidate when the window press releases without moving past touch slop or
+/// being cancelled, provided the target layer is still live and topmost.
+fn OverlayStack::release(self : OverlayStack, v : view::View) -> Unit {
+  let pending = self.pending_touch
+  self.pending_touch = Option::None
+  guard pending is Some((count, target_id)) else { return }
+  if v.window_called_off() || v.window_up_moved() || self.down != count {
+    return
+  }
+  let i = self.top_where(fn(e) { e.outside })
+  guard i >= 0 else { return }
+  let top = self.entries[i]
+  if top.id != target_id {
+    return
+  }
+  for j in (i + 1)..<self.entries.length() {
+    let e = self.entries[j]
+    if e.modal && !(e.inert)() {
       return
     }
   }
