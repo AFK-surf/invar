@@ -1077,6 +1077,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
                     mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following,
                     t.afterQuiet, swapEnd);
+            present.timedLast(Native.gpuStagesTimedLast());
         }
         swapDropped = mailDropped;
         swapCtx = mine;

@@ -708,6 +708,9 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) 
 // (GL thread, MBView.finishSwap: right after the swap, the context current) a frame timed by stage has its swap stage
 // ended (gles_render.h gl_gpu_stages_swapped)
 JNIEXPORT void JNICALL Java_dev_invar_Native_gpuStagesSwapped(JNIEnv *env, jclass c) { gl_gpu_stages_swapped(); }
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env, jclass c) {
+  return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
+}
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) {
   gl_present_kept(kept_count, kept_r, kept_g, kept_b);
@@ -1870,7 +1873,8 @@ int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATO
 // settled is counted once however the two threads' turns fall. The frames shown late (jank) also kept from the run's
 // start for the frames' classes' `late` (present_late_total; -1 till a delta settles a frame's showing: a device that
 // says none, or only GPU times, stays unknown).
-enum { PRESENT_FIELDS = 12 };
+// (the twelve, then the true GPU time summed, of the frames timed by stage summed, and how many: slots 50..52)
+enum { PRESENT_FIELDS = 15 };
 static double present_acc[PRESENT_FIELDS];
 static int32_t present_has;
 static double present_late_total = -1.0;
@@ -1903,6 +1907,7 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
   (*env)->GetDoubleArrayRegion(env, delta, 0, PRESENT_FIELDS, d);
   pthread_mutex_lock(&gl_drawn_mu);
   for (int i = 0; i < 9; i++) present_acc[i] += d[i];
+  for (int i = 12; i < PRESENT_FIELDS; i++) present_acc[i] += d[i];
   if (d[9] > present_acc[9]) present_acc[9] = d[9];
   if (d[10] > present_acc[10]) present_acc[10] = d[10];
   if (d[11] > 0) present_acc[11] = d[11];
@@ -1915,14 +1920,16 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // (@hostapi.present_sample) What settled since the last taken into `out` (12: present frames, jank, missed beats,
 // active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU ms,
 // the worst miss ms, the top rate Hz; Apple's stages, 12 to 27, not said: -1 as the app's side left them; then from 28
-// the GPU's time by stage, gles_render.h gl_gpu_stages_take's 22, left alone where it times none), put back to none:
+// the GPU's time by stage, gles_render.h gl_gpu_stages_take's 22, left alone where it times none; then from 50 the true
+// GPU time summed, of the frames timed by stage summed and how many, left alone where none settled), put back to none:
 // 1, else 0 (nothing settled or timed since).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
   pthread_mutex_lock(&gl_drawn_mu);
   int32_t had = present_has;
   if (had) {
-    memcpy(out, present_acc, sizeof present_acc);
+    memcpy(out, present_acc, 12 * sizeof(double));
+    memcpy(out + 50, present_acc + 12, (PRESENT_FIELDS - 12) * sizeof(double));
     memset(present_acc, 0, sizeof present_acc);
     present_has = 0;
   }
@@ -1930,7 +1937,7 @@ int32_t mb_host_present_sample(double *out) {
   double gs_out[22];
   if (gl_gpu_stages_take(gs_out) && gs_out[0] > 0) {
     memcpy(out + 28, gs_out, sizeof gs_out);
-    if (!had) memset(out, 0, sizeof present_acc);
+    if (!had) memset(out, 0, 12 * sizeof(double));
     had = 1;
   }
   return had;
