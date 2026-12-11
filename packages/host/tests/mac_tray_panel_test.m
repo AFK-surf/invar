@@ -1560,7 +1560,7 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   // 7. Close both windows and confirm closed wid returns 0 from screen_work_area and screen_full_bounds.
   mb_host_windows(3, owid, mb_string_from_ns(@""));
   mb_host_windows(3, pwid, mb_string_from_ns(@""));
-  CHECK(wait_until(^BOOL { return win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil; }, 10.0,
+  CHECK(wait_until(^BOOL { return win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil; }, MB_TEST_WAIT_MOST,
                    "both windows' slots gone as they close",
                    ^NSString * { return slots_left(@[ @(owid), @(pwid) ]); }));
   CHECK(mb_host_screen_work_area(owid, waBad) == 0);
@@ -2990,6 +2990,256 @@ static void nav_test_pointer_cb(int32_t kind, double x, double y, int32_t button
     // Simulate pointer_left resetting canvas cursor to arrow during kind==7.
     mb_host_set_cursor(0);
   }
+}
+
+// An event of a window beside the first that comes after it closed (a key's release, the pointer's, a click, the
+// modifiers' change, the focus leaving it) is handed to the app as no window: never as the first's, which is the window
+// in place once the closed one's slot is gone (late_event.h). What it held goes with it: the physical keys counted
+// are the open windows' only.
+static int late_calls, late_calls_first;
+static void late_rec(void) {
+  late_calls++;
+  if (win_active == 0) late_calls_first++;
+}
+static void late_pointer(int32_t k, double x, double y, int32_t b) { (void)k, (void)x, (void)y, (void)b; late_rec(); }
+static void late_wheel(double x, double y, double dx, double dy, int32_t ph) {
+  (void)x, (void)y, (void)dx, (void)dy, (void)ph;
+  late_rec();
+}
+static void late_key(int32_t c, int32_t m) { (void)c, (void)m; late_rec(); }
+static void late_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { (void)k, (void)s, (void)a, (void)b; late_rec(); }
+
+static NSEvent *late_key_event(NSEventType t, NSWindow *w, NSString *ch, unsigned short code, NSEventModifierFlags f,
+                               double ts) {
+  return [NSEvent keyEventWithType:t
+                          location:NSZeroPoint
+                     modifierFlags:f
+                         timestamp:ts
+                      windowNumber:w.windowNumber
+                           context:nil
+                        characters:ch
+       charactersIgnoringModifiers:ch
+                         isARepeat:NO
+                           keyCode:code];
+}
+static NSEvent *late_mouse_event(NSEventType t, NSWindow *w, double ts) {
+  return [NSEvent mouseEventWithType:t
+                            location:NSMakePoint(40, 40)
+                       modifierFlags:0
+                           timestamp:ts
+                        windowNumber:w.windowNumber
+                             context:nil
+                         eventNumber:0
+                          clickCount:1
+                            pressure:t == NSEventTypeLeftMouseDown ? 1.0f : 0.0f];
+}
+
+static void test_mac_late_events_of_closed_window(void) {
+  mb_callbacks saved_mb = mb_cb, saved_app = app_cb;
+  int saved_active = win_active;
+  mb_cb = (mb_callbacks){saved_mb.frame, win_pointer, win_wheel, win_key, win_text};
+  app_cb = (mb_callbacks){saved_app.frame, late_pointer, late_wheel, late_key, late_text};
+  win_use(0);
+  // (a window of the run beside the first, wid 7, and another, wid 8, so the run goes on as 7 closes)
+  NSRect r = NSMakeRect(0, 0, 200, 160);
+  NSWindow *w1 = [[MBWindow alloc] initWithContentRect:r
+                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  NSView *box1 = [[NSView alloc] initWithFrame:r];
+  box1.wantsLayer = YES;
+  MBView *v1 = [[MBView alloc] initWithFrame:r];
+  v1.wid = 7;
+  v1.imeActive = NO;
+  [box1 addSubview:v1];
+  w1.contentView = box1;
+  MBWinSlot *s1 = [MBWinSlot new];
+  s1.wid = 7;
+  s1.win = w1;
+  s1.box = box1;
+  s1.view = v1;
+  s1.a11yNodes = [NSMutableDictionary new];
+  s1.a11yElements = [NSMutableDictionary new];
+  win_slots[@7] = s1;
+  MBWinSlot *s2 = [MBWinSlot new];
+  s2.wid = 8;
+  s2.win = [[MBWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+  win_slots[@8] = s2;
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+
+  // (open: a key and a press handed to the app as window 7, the key counted held)
+  late_calls = late_calls_first = 0;
+  [v1 keyDown:late_key_event(NSEventTypeKeyDown, w1, @"a", 0, 0, 20.01)];
+  [v1 flagsChanged:late_key_event(NSEventTypeFlagsChanged, w1, @"", 56, NSEventModifierFlagShift, 20.02)];
+  [v1 mouseDown:late_mouse_event(NSEventTypeLeftMouseDown, w1, 20.03)];
+  CHECK(late_calls > 0 && late_calls_first == 0);
+  CHECK(mb_host_non_mod_keys_held() == 1);
+
+  // Closed, the key, Shift and the button still down.
+  win_closed(7);
+  CHECK(win_slots[@7] == nil);
+  int before = late_calls;
+  late_calls_first = 0;
+  [v1 keyUp:late_key_event(NSEventTypeKeyUp, w1, @"a", 0, 0, 20.04)];
+  [v1 flagsChanged:late_key_event(NSEventTypeFlagsChanged, w1, @"", 56, 0, 20.05)];
+  [v1 mouseUp:late_mouse_event(NSEventTypeLeftMouseUp, w1, 20.06)];
+  [v1 mouseDown:late_mouse_event(NSEventTypeLeftMouseDown, w1, 20.07)];
+  [v1 mouseUp:late_mouse_event(NSEventTypeLeftMouseUp, w1, 20.08)];
+  [v1 keyDown:late_key_event(NSEventTypeKeyDown, w1, @"b", 11, 0, 20.09)];
+  [v1 keyUp:late_key_event(NSEventTypeKeyUp, w1, @"b", 11, 0, 20.10)];
+  [v1 insertText:@"x" replacementRange:NSMakeRange(NSNotFound, 0)];
+  window_modifiers(7, NO);  // (its focus leaving as it goes)
+  CHECK(late_calls == before);  // none handed to the app
+  CHECK(late_calls_first == 0);  // above all, none as the first window's
+  CHECK(mb_host_non_mod_keys_held() == 0);  // what it held went with it
+  CHECK(win_active == 0);
+
+  [win_slots removeObjectForKey:@8];
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+  mb_cb = saved_mb;
+  app_cb = saved_app;
+  win_use(saved_active);
+}
+
+// A window beside the first closed, and another opened under its number (win_open takes the least free): what still
+// comes to the closed one's view (a key, the modifiers, a click, an input method's words, the edit menu's actions, a
+// frame of its link) reaches the app as no window: not as the one opened under its number, nor as the first. The view
+// is known by what it is (view_wid: the view its number's slot holds now), not by its number.
+static int late_outside;
+static void late_outside_cb(int32_t kind, int32_t id, int32_t state) {
+  (void)kind, (void)id, (void)state;
+  late_outside++;
+  late_rec();
+}
+static int late_frames;
+static void late_frame(double w, double h, double scale, double begins) {
+  (void)w, (void)h, (void)scale, (void)begins;
+  late_frames++;
+}
+static MBView *late_window(int wid, NSRect r, NSWindow **out_w, MBWinSlot **out_s) {
+  NSWindow *w = [[MBWindow alloc] initWithContentRect:r
+                                            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  NSView *box = [[NSView alloc] initWithFrame:r];
+  box.wantsLayer = YES;
+  MBView *v = [[MBView alloc] initWithFrame:r];
+  v.wid = wid;
+  v.imeActive = NO;
+  [box addSubview:v];
+  w.contentView = box;
+  MBWinSlot *s = [MBWinSlot new];
+  s.wid = wid;
+  s.win = w;
+  s.box = box;
+  s.view = v;
+  s.a11yNodes = [NSMutableDictionary new];
+  s.a11yElements = [NSMutableDictionary new];
+  win_slots[@(wid)] = s;
+  *out_w = w;
+  *out_s = s;
+  return v;
+}
+static void test_mac_late_events_number_reused(void) {
+  mb_callbacks saved_mb = mb_cb, saved_app = app_cb;
+  mb_outside_fn saved_outside = outside_cb;
+  int saved_active = win_active;
+  mb_cb = (mb_callbacks){late_frame, win_pointer, win_wheel, win_key, win_text};
+  app_cb = (mb_callbacks){late_frame, late_pointer, late_wheel, late_key, late_text};
+  outside_cb = late_outside_cb;
+  win_use(0);
+  NSRect r = NSMakeRect(0, 0, 200, 160);
+  NSWindow *wa = nil, *wb = nil, *wk = nil;
+  MBWinSlot *sa = nil, *sb = nil, *sk = nil;
+  MBView *va = late_window(7, r, &wa, &sa);
+  late_window(9, r, &wk, &sk);  // (one more beside the first: the run goes on as 7 closes)
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+  // A, window 7, closed; B opened as window 7.
+  win_closed(7);
+  CHECK(win_slots[@7] == nil);
+  MBView *vb = late_window(7, r, &wb, &sb);
+  CHECK(win_slots[@7].view == vb && vb != va);
+  late_calls = late_calls_first = late_outside = late_frames = 0;
+  int held_b = mb_non_mod_keys_count(&sb->physNonModKeys);
+  // (1) keys, the modifiers, a click, words to A's view: none to B, none to the first, B's held keys untouched
+  [va keyDown:late_key_event(NSEventTypeKeyDown, wa, @"a", 0, 0, 30.01)];
+  [va flagsChanged:late_key_event(NSEventTypeFlagsChanged, wa, @"", 56, NSEventModifierFlagShift, 30.02)];
+  [va mouseDown:late_mouse_event(NSEventTypeLeftMouseDown, wa, 30.03)];
+  [va insertText:@"x" replacementRange:NSMakeRange(NSNotFound, 0)];
+  CHECK(late_calls == 0 && late_calls_first == 0);
+  CHECK(mb_non_mod_keys_count(&sb->physNonModKeys) == held_b);
+  // (2) the edit menu's actions to A's view: none to anyone
+  [va cut:nil];
+  [va copy:nil];
+  [va paste:nil];
+  [va selectAll:nil];
+  [va undo:nil];
+  [va redo:nil];
+  CHECK(late_calls == 0 && late_outside == 0);
+  // (3) a frame of A's link: none built, as B nor as the first
+  [va drawFrame];
+  CHECK(late_frames == 0);
+  CHECK(win_active == 0);
+  // (and A's key let go of: the key it held counted no window's, gone)
+  [va keyUp:late_key_event(NSEventTypeKeyUp, wa, @"a", 0, 0, 30.04)];
+  CHECK(mb_host_non_mod_keys_held() == 0);
+  CHECK(late_calls == 0);
+  // B's own: handed to the app as window 7 (the gate shuts the closed view out, not the number)
+  [vb keyDown:late_key_event(NSEventTypeKeyDown, wb, @"a", 0, 0, 30.05)];
+  CHECK(late_calls > 0 && late_calls_first == 0);
+  [vb keyUp:late_key_event(NSEventTypeKeyUp, wb, @"a", 0, 0, 30.06)];
+
+  [win_slots removeObjectForKey:@7];
+  [win_slots removeObjectForKey:@9];
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+  mb_cb = saved_mb;
+  app_cb = saved_app;
+  outside_cb = saved_outside;
+  win_use(saved_active);
+}
+
+// A surface's detach put off till the main queue gets to it (mb_host_windows' 3, embedded) detaches that surface, never
+// one attached under its number meanwhile (the container may detach it first and the number go to another).
+static void test_mac_deferred_detach(void) {
+  mb_callbacks saved_mb = mb_cb, saved_app = app_cb;
+  mb_outside_fn saved_outside = outside_cb;
+  int saved_active = win_active;
+  BOOL saved_embed = embed_mode;
+  mb_cb = (mb_callbacks){late_frame, win_pointer, win_wheel, win_key, win_text};
+  app_cb = (mb_callbacks){late_frame, late_pointer, late_wheel, late_key, late_text};
+  outside_cb = late_outside_cb;
+  win_use(0);
+  NSRect r = NSMakeRect(0, 0, 200, 160);
+  NSWindow *wb = nil, *wk = nil;
+  MBWinSlot *sb = nil, *sk = nil;
+  late_window(9, r, &wk, &sk);
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+
+  // B embedded as 7, closed by the app (its detach put off), but the container detaches it first and C is attached
+  // under its number: the put-off detach leaves C alone.
+  late_window(7, r, &wb, &sb);
+  embed_mode = YES;
+  sb.embedded = YES;
+  mb_host_windows(3, 7, NULL);
+  mb_embed_detach(7);
+  CHECK(win_slots[@7] == nil);
+  NSWindow *wc = nil;
+  MBWinSlot *sc = nil;
+  late_window(7, r, &wc, &sc);
+  sc.embedded = YES;
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+  CHECK(wait_until(^BOOL { return drained; }, MB_TEST_WAIT_MOST, "the main queue drained", nil));
+  CHECK(win_slots[@7] == sc);
+  embed_mode = saved_embed;
+  [win_slots removeObjectForKey:@7];
+
+  [win_slots removeObjectForKey:@9];
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+  mb_cb = saved_mb;
+  app_cb = saved_app;
+  outside_cb = saved_outside;
+  win_use(saved_active);
 }
 
 static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
@@ -4698,6 +4948,9 @@ int main(int argc, char **argv) {
       test_reveal_log_path();
       test_desktop_zero_copy_pick();
       test_mac_non_mod_keys_held(v0, s0);
+      test_mac_late_events_of_closed_window();
+      test_mac_late_events_number_reused();
+      test_mac_deferred_detach();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);

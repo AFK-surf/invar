@@ -1471,6 +1471,8 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     windows_in_process: false,
     window_ids: 0,
     window_at: 0,
+    window_current_asks: 0,
+    window_opening: None,
     window_sizes: collections::ordered_map_new(),
     window_insets: collections::ordered_map_new(),
     window_zooms: collections::ordered_map_new(),
