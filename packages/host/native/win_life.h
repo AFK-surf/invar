@@ -2265,6 +2265,7 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_ACTIVATEAPP:
       win_sync_resign_levels(wp != 0);
       PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+      if (wp) win_pointer_kinds_reread();
       return 0;
     case WM_ACTIVATE:
     case WM_SHOWWINDOW:
@@ -2296,7 +2297,14 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       } else if (wp == SPI_SETSCREENREADER || wp == SPI_SETHIGHCONTRAST) {
         win_sr_invalidate();
         mb_host_request_frame();
+      } else if (lp && !wcscmp((const WCHAR *)lp, L"ConvertibleSlateMode")) {
+        win_pointer_kinds_reread();
       }
+      return 0;
+    // (a pointing device or a touch digitizer came or went: what the machine has read again)
+    case WM_POINTERDEVICECHANGE:
+    case WM_DEVICECHANGE:
+      win_pointer_kinds_reread();
       return 0;
     case WM_POWERBROADCAST:
       if (wp == PBT_POWERSETTINGCHANGE && lp) {

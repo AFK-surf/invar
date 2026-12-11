@@ -264,6 +264,8 @@ if [ -n "$NDK_CC" ]; then
     mb_host_clipboard_secret_result
     mb_host_clipboard_image_result
     mb_host_system_dark
+    mb_host_pointer_kinds
+    mb_host_hover_kinds
     mb_host_a11y_on
     mb_host_a11y_tree
     mb_host_app_scheme

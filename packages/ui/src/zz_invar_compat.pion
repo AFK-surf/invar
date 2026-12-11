@@ -1405,6 +1405,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     event_finger: -1,
     event_at: -1.0,
     native: platform_pointing(0),
+    pointers: None,
     keyboard: platform_keyboard(0),
     reduce_transparency: false,
     increase_contrast: false,

@@ -279,6 +279,8 @@ extern "C" fn mb_web_reduce_transparency() -> Int = "mb_web_reduce_transparency"
 extern "C" fn mb_web_increase_contrast() -> Int = "mb_web_increase_contrast"
 extern "C" fn mb_web_keys_platform() -> Int = "mb_web_keys_platform"
 extern "C" fn mb_web_native_pointing() -> Int = "mb_web_native_pointing"
+extern "C" fn mb_web_pointer_kinds() -> Int = "mb_web_pointer_kinds"
+extern "C" fn mb_web_hover_kinds() -> Int = "mb_web_hover_kinds"
 extern "C" fn mb_web_frame_awaiting(n : Int, what : Ptr, what_len : Int64) -> Unit = "mb_web_frame_awaiting"
 extern "C" fn mb_web_set_outside() -> Int = "mb_web_set_outside"
 extern "C" fn mb_web_set_back() -> Unit = "mb_web_set_back"
@@ -521,6 +523,10 @@ pub fn web_host() -> hostapi::Host {
   h.platform = fn() -> Int { 4 }
   h.keys_platform = fn() -> Int { mb_web_keys_platform() }
   h.native_pointing = fn() -> Int { mb_web_native_pointing() }
+  // (what pointing devices the machine has: the browser's own `any-pointer` and `any-hover`, asked as each frame begins;
+  // host.js asks for a frame as they change)
+  h.pointer_kinds = fn() -> Int { mb_web_pointer_kinds() }
+  h.hover_kinds = fn() -> Int { mb_web_hover_kinds() }
   // (the hand before any event says, as @hostapi.pointing has it: 1 a finger, 0 a mouse, -1 not said; the browser's
   // `pointer` media query answers 1 coarse, 2 fine, 0 neither)
   h.pointing = fn() -> Int {

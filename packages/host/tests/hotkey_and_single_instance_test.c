@@ -30,6 +30,7 @@
 #include "win_closing.h"
 #include "win_chain_wait.h"
 #include "win_flight.h"
+#include "pointer_kinds.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -959,6 +960,65 @@ int main(void) {
     CHECK(mb_win_trace_code_named(42) && mb_win_trace_code_named(53) && mb_win_trace_code_named(15));
     CHECK(!mb_win_trace_code_named(0) && !mb_win_trace_code_named(12) && !mb_win_trace_code_named(14));
     CHECK(!mb_win_trace_code_named(54) && !mb_win_trace_code_named(1000 + 'a') && !mb_win_trace_code_named(1032));
+  }
+
+  // What pointing devices the machine has (pointer_kinds.h), as Chromium judges them.
+  {
+    int p = 0, h = 0;
+    // A remote desktop's virtual digitizers beside a mouse (SM_DIGITIZER 0xC1: ready, multi-input, integrated touch;
+    // 10 touches): coarse and fine, hovering; not a tablet (a desktop's power role).
+    mb_win_pointer_kinds(0xC1, 1, mb_win_used_as_tablet(10, 0, -1, 1, 0), &p, &h);
+    CHECK(p == (MB_POINTER_COARSE | MB_POINTER_FINE) && h == MB_HOVER_HOVER);
+    // A mouse alone: fine, hovering.
+    mb_win_pointer_kinds(0, 1, 0, &p, &h);
+    CHECK(p == MB_POINTER_FINE && h == MB_HOVER_HOVER);
+    // A touch screen alone (external, ready): coarse, no hover.
+    mb_win_pointer_kinds(MB_NID_READY | MB_NID_EXTERNAL_TOUCH, 0, 0, &p, &h);
+    CHECK(p == MB_POINTER_COARSE && h == MB_HOVER_NONE);
+    // A digitizer not ready, or ready but with no touch (a pen's), is no touch.
+    mb_win_pointer_kinds(MB_NID_INTEGRATED_TOUCH, 1, 0, &p, &h);
+    CHECK(p == MB_POINTER_FINE && h == MB_HOVER_HOVER);
+    mb_win_pointer_kinds(MB_NID_READY | 0x04, 1, 0, &p, &h);
+    CHECK(p == MB_POINTER_FINE && h == MB_HOVER_HOVER);
+    // Nothing at all: none, no hover.
+    mb_win_pointer_kinds(0, 0, 0, &p, &h);
+    CHECK(p == MB_POINTER_NONE && h == MB_HOVER_NONE);
+    // A tablet in use: coarse and no hover, whatever SM_MOUSEPRESENT says.
+    mb_win_pointer_kinds(0xC1, 1, 1, &p, &h);
+    CHECK(p == MB_POINTER_COARSE && h == MB_HOVER_NONE);
+    // Used as a tablet: a slate's or a mobile's power role, folded flat, able to turn, undocked, touchable.
+    CHECK(mb_win_used_as_tablet(10, 0, 0, MB_ROLE_SLATE, 0));
+    CHECK(mb_win_used_as_tablet(10, 0, -1, MB_ROLE_MOBILE, 0));
+    // ...and not where it cannot be touched (SM_MAXIMUMTOUCHES 0, asked first), is docked, cannot turn (a laptop's, no
+    // sensor, not supported), is a desktop's, or is not folded flat.
+    CHECK(!mb_win_used_as_tablet(0, 0, 0, MB_ROLE_SLATE, 0));
+    CHECK(!mb_win_used_as_tablet(10, 1, 0, MB_ROLE_SLATE, 0));
+    CHECK(!mb_win_used_as_tablet(10, 0, 0x80, MB_ROLE_SLATE, 0));
+    CHECK(!mb_win_used_as_tablet(10, 0, 0x10, MB_ROLE_SLATE, 0));
+    CHECK(!mb_win_used_as_tablet(10, 0, 0x20, MB_ROLE_SLATE, 0));
+    CHECK(!mb_win_used_as_tablet(10, 0, 0, 1, 0));
+    CHECK(!mb_win_used_as_tablet(10, 0, 0, MB_ROLE_SLATE, 1));
+    // Linux: a touch screen and a mouse; a touchpad alone; a touch screen alone; nothing.
+    CHECK(mb_linux_pointer_kinds(1, 1, 1, &p, &h) == 1);
+    CHECK(p == (MB_POINTER_COARSE | MB_POINTER_FINE) && h == MB_HOVER_HOVER);
+    CHECK(mb_linux_pointer_kinds(1, 0, 1, &p, &h) == 1);
+    CHECK(p == MB_POINTER_FINE && h == MB_HOVER_HOVER);
+    CHECK(mb_linux_pointer_kinds(1, 2, 0, &p, &h) == 1);
+    CHECK(p == MB_POINTER_COARSE && h == MB_HOVER_NONE);
+    CHECK(mb_linux_pointer_kinds(1, 0, 0, &p, &h) == 1);
+    CHECK(p == MB_POINTER_NONE && h == MB_HOVER_NONE);
+    // No seat yet: nothing said, the sets left as they were (the host says -1, the ui takes its system's).
+    p = 77;
+    h = 77;
+    CHECK(mb_linux_pointer_kinds(0, 1, 1, &p, &h) == 0 && p == 77 && h == 77);
+    // Windows' sets read again: never read; read before the first window was there to ask to be told (then made);
+    // not again once told, nor while no window is there; a refused ask counts as asked.
+    CHECK(mb_win_pointer_kinds_stale(0, 0, 0));
+    CHECK(mb_win_pointer_kinds_stale(1, 0, 1));
+    CHECK(!mb_win_pointer_kinds_stale(1, 0, 0));
+    CHECK(!mb_win_pointer_kinds_stale(1, 1, 1));
+    // A negative SM_MAXIMUMTOUCHES is no touch either.
+    CHECK(!mb_win_used_as_tablet(-1, 0, 0, MB_ROLE_SLATE, 0));
   }
 
   if (failed) return 1;

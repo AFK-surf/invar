@@ -143,6 +143,8 @@ pub struct Host {
   pub mut font_scale : () -> Double
   pub mut native_pointing : () -> Int
   pub mut pointing : () -> Int
+  pub mut pointer_kinds : () -> Int
+  pub mut hover_kinds : () -> Int
   pub mut keyboard : () -> Int
   pub mut a11y_on : () -> Bool
   pub mut screen_reader_on : () -> Bool
@@ -494,6 +496,8 @@ pub fn Host::noop() -> Host {
     font_scale: fn() { 1.0 },
     native_pointing: fn() { 0 },
     pointing: fn() { -1 },
+    pointer_kinds: fn() { -1 },
+    hover_kinds: fn() { -1 },
     keyboard: fn() { -1 },
     a11y_on: fn() { false },
     screen_reader_on: fn() { false },
@@ -2184,6 +2188,29 @@ pub fn native_pointing() -> Int {
 /// trackpad or a pen; -1 where it does not say (its system's hand then: @ui).
 pub fn pointing() -> Int {
   (current.v.pointing)()
+}
+
+///|
+/// What pointing devices the machine has, as the CSS `any-pointer` tells them and Chromium judges them
+/// (ui/base/pointer/pointer_device_*.cc): a set of 1 none, 2 coarse (a touch digitizer: a touch screen, or a remote
+/// desktop's virtual digitizer, which reports touch as one does; not told apart, as a browser does not), 4 fine (a
+/// mouse, a touchpad, a pointing stick); -1 where the host does not say (its system's then: @ui). Windows reads
+/// SM_DIGITIZER, SM_MOUSEPRESENT and whether it is used as a tablet; Linux its seat's devices; the web the browser's
+/// media queries; the Apple and Android hosts do not say. Where the host tells the primary one apart (a browser's
+/// `pointer`), it says it in the bits above: 1 << 8 none, 2 << 8 coarse, 4 << 8 fine (none said: judged as Chromium
+/// does, @ui). Asked as each frame begins: the host asks for a frame as a device comes or goes. What the machine has,
+/// not what the person points with now (pointing). An app embedded in another's window (Windows' embed) takes none of
+/// the system's broadcasts: it is read again only as its surface takes the focus.
+pub fn pointer_kinds() -> Int {
+  (current.v.pointer_kinds)()
+}
+
+///|
+/// Whether the machine's pointing devices can hover, as the CSS `any-hover` tells it: a set of 1 none, 2 hover; the
+/// primary's, where the host tells it apart (a browser's `hover`), in the bits above (1 << 8 none, 2 << 8 hover); -1
+/// where the host does not say (as pointer_kinds).
+pub fn hover_kinds() -> Int {
+  (current.v.hover_kinds)()
 }
 
 ///|

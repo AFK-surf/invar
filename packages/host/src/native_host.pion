@@ -184,6 +184,8 @@ pub fn native_host() -> hostapi::Host {
   h.system_dark = system_dark
   h.font_scale = font_scale
   h.native_pointing = fn() -> Int { said_once(native_pointing_said, native_pointing) }
+  h.pointer_kinds = pointer_kinds
+  h.hover_kinds = hover_kinds
   h.keyboard = keyboard
   h.a11y_on = a11y_on
   h.screen_reader_on = screen_reader_on
