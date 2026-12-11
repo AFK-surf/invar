@@ -20331,8 +20331,10 @@ fn Tree::press_run(self : Tree, id : NodeId, f : () -> Unit, by : MenuBy, stays~
 ///|
 /// How the press whose callback runs now came (View::on_press's): by the pointer or a finger let go on it (`Pointer`),
 /// by the keys that press what has the focus, Enter or Space (`Keys`), or asked, by a screen reader's Activate or by
-/// code (View::press: `Asked`). None outside a press's callback. What a press does that differs by how it came reads
-/// it (a submenu's trigger: the keys into its menu by the keys alone), never the focus's being shown.
+/// code (View::press: `Asked`). None outside a press's callback, where every callback returned (one that panics or
+/// halts leaves it as it was in it: that is fatal to the tree, and a host given such an end lets the tree go, never
+/// running it again). What a press does that differs by how it came reads it (a submenu's trigger: the keys into its
+/// menu by the keys alone), never the focus's being shown.
 pub fn Tree::press_by_now(self : Tree) -> Option[MenuBy] {
   self.press_by
 }
