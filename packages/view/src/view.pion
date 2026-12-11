@@ -11078,6 +11078,10 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(n)
   n.live = false
+  // (let go as it is parked, not when its garbage is drained: a look at its tree's flow finds it gone from now on)
+  if !self.flow_held_whole {
+    self.flow_held_changed(at)
+  }
   // clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.active && making_box.tree_id == self.phys_id && making_box.at == at && making_box.gen == gen {
     making_box.active = false

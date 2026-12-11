@@ -122,3 +122,22 @@ test "words beside: a shadow run stops where a skipped look finds what it did no
   wbg_check(same is Option::None, "a skip that finds what it kept says nothing")
   wbg_check(off is Option::None, "nothing worked out outside a shadow run")
 }
+
+test "words beside: a fault kept across frames says the words its node has now" {
+  let said = signals::signal("Alpha")
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Start))
+    root.box(fn(c : view::View) {
+      c.words(fn() { said.get() })
+      c.box(fn(b : view::View) { b.width(Some(30.0)).height(Some(20.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, words_beside_held=false)
+  words_beside_hold.v = true
+  let first = t.hold_words_beside_said()
+  wbg_check(wbg_told(first, "\"Alpha\""), "the fault told: \{first.unwrap_or("nothing")}")
+  let next = wbg_after(t, fn() { said.set("Beta") })
+  wbg_check(wbg_told(next, "\"Beta\"") && !wbg_told(next, "\"Alpha\""), "the fault says the words now: \{next.unwrap_or("nothing")}")
+  words_beside_hold.v = false
+  t.dispose()
+}

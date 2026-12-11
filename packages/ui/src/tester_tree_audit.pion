@@ -391,6 +391,7 @@ fn words_beside_looked_at(tree : view::Tree, at : Double) -> Array[String] {
   let changes = view::flow_held_changes()
   let same_tree = tree.phys_id() == words_beside_tree.v
   if same_tree && changes == words_beside_looked.v {
+    words_beside_again(tree)
     let kept = words_beside_said()
     shadow_skipped("hold_words_beside", at, kept, fn() { tree.words_beside_faults() })
     return kept
@@ -399,6 +400,7 @@ fn words_beside_looked_at(tree : view::Tree, at : Double) -> Array[String] {
   let taken = tree.flow_held_taken()
   match taken {
     Some(ats) if same_tree => {
+      words_beside_again(tree)
       for k in ats {
         match tree.words_beside_fault_at(k) {
           Some(f) => words_beside_by.set(k, f)
@@ -421,8 +423,27 @@ fn words_beside_looked_at(tree : view::Tree, at : Double) -> Array[String] {
 }
 
 ///|
+/// The faults found so far said again of each node as it is now: a fault's words are the node's words, and they change
+/// with nothing else Tree::words_beside_faults reads (not counted where words are set, on every text's way). None
+/// found, nothing to say again.
+fn words_beside_again(tree : view::Tree) -> Unit {
+  if words_beside_by.is_empty() {
+    return
+  }
+  for k in collections::ordered_map_keys_iter(words_beside_by).collect() {
+    match tree.words_beside_fault_at(k) {
+      Some(f) => words_beside_by.set(k, f)
+      Option::None => words_beside_by.remove(k) |> ignore
+    }
+  }
+}
+
+///|
 /// What the looks so far found, in the nodes' order.
 fn words_beside_said() -> Array[String] {
+  if words_beside_by.is_empty() {
+    return []
+  }
   let ats = collections::ordered_map_keys_iter(words_beside_by).collect()
   ats.sort()
   collections::arr_map(ats, fn(k) { words_beside_by.get(k).unwrap_or("") })
