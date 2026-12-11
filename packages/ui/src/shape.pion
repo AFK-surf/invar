@@ -1684,6 +1684,34 @@ fn Ctx::view_blit_shapes(
 }
 
 ///|
+/// Drop any recorded multi-tile shape spans past the current `self.ninst` (called whenever `self.ninst` is rolled back
+/// or truncated).
+fn Ctx::trim_shape_tile_spans(self : Ctx) -> Unit {
+  while !self.shape_tile_spans.is_empty() {
+    let last = self.shape_tile_spans[self.shape_tile_spans.length() - 1]
+    if last.1 > self.ninst {
+      let _ = self.shape_tile_spans.pop()
+    } else {
+      break
+    }
+  }
+}
+
+///|
+/// Keep `shape_tile_spans` aligned when a single instance at `k` is removed and `[k + 1 .. n)` shifts left by 1.
+fn Ctx::shift_shape_tile_spans_remove(self : Ctx, k : Int) -> Unit {
+  let mut i = 0
+  while i < self.shape_tile_spans.length() {
+    let (s0, s1) = self.shape_tile_spans[i]
+    if s0 > k {
+      self.shape_tile_spans[i] = (s0 - 1, s1 - 1)
+    }
+    i += 1
+  }
+  self.trim_shape_tile_spans()
+}
+
+///|
 /// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
 fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, scale : Double) -> Double {
   let mut px = x

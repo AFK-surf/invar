@@ -933,6 +933,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   if looks_base.looks {
     looks_base.inst.blit_to(c.inst, len=looks_base.n * inst_size)
     c.ninst = looks_base.n
+    c.trim_shape_tile_spans()
     ride_spans.clear()
     ride_spans.extend(looks_base.spans)
     looks_apply(c)
