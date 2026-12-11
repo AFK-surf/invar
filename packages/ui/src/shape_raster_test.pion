@@ -964,3 +964,72 @@ test "shape_raster: perspective subtree rollback trims shape_tile_spans so sibli
     )
   }
 }
+
+test "shape_raster: self-intersecting even-odd star stays on skia atlas and keeps center hole across rest, motion, and rest" {
+  let dx = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(260.0, 260.0).shapes(
+          view::Live::By(fn() {
+            let d = dx.get()
+            let star = [
+              100.0 + d,
+              0.0,
+              159.0 + d,
+              181.0,
+              5.0 + d,
+              69.0,
+              195.0 + d,
+              69.0,
+              41.0 + d,
+              181.0,
+            ]
+            [paint::shape_of([(star, true)], even_odd=true, fill=0x2266CCFFL)]
+          }),
+        )
+      })
+    },
+    w=260.0,
+    h=260.0,
+    scale=2.0,
+  )
+  let check_star = fn(label : String, d : Double) -> Unit {
+    let sc = t.scene()
+    debug_assert(
+      sr_count_kind(sc, 18.0) == 0,
+      label + ": self-intersecting even-odd star must never emit kind=18",
+    )
+    debug_assert(
+      sr_count_kind(sc, 11.0) >= 1,
+      label + ": self-intersecting even-odd star must stay on kind=11 skia atlas",
+    )
+    let center_cov = t.shape_cover(100.0 + d, 100.0)
+    let tip_cov = t.shape_cover(100.0 + d, 35.0)
+    debug_assert(
+      center_cov < 0.01,
+      label + ": star center hole must stay transparent (< 0.01), got " + center_cov.to_string(),
+    )
+    debug_assert(
+      tip_cov > 0.9,
+      label + ": star top tip interior must stay solid (> 0.9), got " + tip_cov.to_string(),
+    )
+  }
+  // Phase 1: initial rest
+  t.frame()
+  check_star("rest1", 0.0)
+  // Phase 2: continuous vertex animation (past GPU promotion threshold)
+  let mut cur_d = 0.0
+  for step in 1..<7 {
+    cur_d = step.to_double() * 2.0
+    dx.set(cur_d)
+    t.frame()
+  }
+  check_star("motion", cur_d)
+  // Phase 3: return to rest
+  for _ in 0..<4 {
+    t.frame()
+  }
+  check_star("rest2", cur_d)
+  t.dispose()
+}
