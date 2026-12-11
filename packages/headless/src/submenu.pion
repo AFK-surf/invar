@@ -227,6 +227,12 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
   // as the press came, Tree::press_by_now)
   let node = self.part(parent, .MenuItem, label, Option::None, Some(sub.now), fn(v) { sub.open_now(v.tree.press_by_now() == Some(view::MenuBy::Keys)) }, look, disabled, in_node, made_for, loc)
   sub.opener.set(Some(node))
+  // (closed by its caller, whatever closed it: an open by the keys not yet given its menu's first item forgotten)
+  node.reacts(sub.now, at_start=false, fn(on) {
+    if !on {
+      sub.enter.v = false
+    }
+  })
   node.on_key(fn(k) {
     if k.mods == 0 && k.code == key_open && !off() && node.focused() {
       sub.open_now(true)
