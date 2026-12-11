@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 6e7ad61826198e88cd52618973110dec19ee6f43
+  PION_SHA: 413204a153e1511a0d34b83ef392b3a3889d9fbf
 
 jobs:
   macos-gate:
@@ -129,8 +129,13 @@ jobs:
             .pion/runtime/pion_wasm_rt_web.mjs
           key: pion-v6-macos-arm64-${{ env.PION_SHA }}
 
-      - name: Checkout pion
+      - name: Try official prebuilt pion toolchain (ci-toolchains-*)
+        id: pion-prebuilt
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci-fetch-pion-prebuilt.sh darwin-arm64
+
+      - name: Checkout pion
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: AFK-surf/pion
@@ -140,7 +145,7 @@ jobs:
 
       - name: Compute pion tree & QBE/runtime cache keys
         id: qbe-rt-fp
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         run: |
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
@@ -154,7 +159,7 @@ jobs:
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -168,7 +173,7 @@ jobs:
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -179,7 +184,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           SECONDS=0
@@ -242,7 +247,7 @@ jobs:
           "$OUT_DIR/pionc2" --version
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -253,7 +258,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -991,8 +996,13 @@ jobs:
             .pion/runtime/pion_wasm_rt_web.mjs
           key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
 
-      - name: Checkout pion
+      - name: Try official prebuilt pion toolchain (ci-toolchains-*)
+        id: pion-prebuilt
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci-fetch-pion-prebuilt.sh linux-x86_64
+
+      - name: Checkout pion
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: AFK-surf/pion
@@ -1002,7 +1012,7 @@ jobs:
 
       - name: Compute pion tree & QBE/runtime cache keys
         id: qbe-rt-fp
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         run: |
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
@@ -1016,7 +1026,7 @@ jobs:
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1030,7 +1040,7 @@ jobs:
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1042,7 +1052,7 @@ jobs:
 
       - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
         id: linux-boot
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         env:
           # Pin bootstrap linking to system ld so background apt installing lld cannot race Stage 1/2
           # and drift pionc2 bytes / PION_ID across runs (linux-ci still auto-selects ld.lld).
@@ -1050,7 +1060,7 @@ jobs:
         run: bash scripts/ci-bootstrap-pion-linux.sh "${{ steps.qbe-rt-cache.outputs.cache-hit }}"
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1061,7 +1071,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1724,8 +1734,13 @@ jobs:
             .pion/runtime/pion_wasm_rt_web.mjs
           key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
 
-      - name: Checkout pion
+      - name: Try official prebuilt pion toolchain (ci-toolchains-*)
+        id: pion-prebuilt
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci-fetch-pion-prebuilt.sh linux-x86_64
+
+      - name: Checkout pion
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: AFK-surf/pion
@@ -1735,7 +1750,7 @@ jobs:
 
       - name: Compute pion tree & QBE/runtime cache keys
         id: qbe-rt-fp
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         run: |
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
@@ -1749,7 +1764,7 @@ jobs:
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1763,7 +1778,7 @@ jobs:
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1775,7 +1790,7 @@ jobs:
 
       - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
         id: linux-boot
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         env:
           # Pin bootstrap linking to system ld so background apt installing lld cannot race Stage 1/2
           # and drift pionc2 bytes / PION_ID across runs (linux-ci still auto-selects ld.lld).
