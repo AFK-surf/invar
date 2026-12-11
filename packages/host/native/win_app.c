@@ -29,6 +29,7 @@
 #include "win_fg_take.h"
 #include "win_key_trace.h"
 #include "win_backdrop.h"
+#include "win_stepdown.h"
 #include "win_embed_sched.h"
 #include "win_ime.h"
 #include "win_pointer_route.h"
@@ -1204,8 +1205,11 @@ static void keys_set_catching(int on) { ws->key_catching = on != 0; }
 // its log files: what it says on stderr, its performance record
 #include "win_logs.h"
 // the app's life: once for its person, put away to the notification area, links, in front or not, light or dark
-static int win_app_active = -1;
+static void win_sync_resign_levels_live(void);
+static void win_sync_resign_levels_inactive(void);
 static void win_sync_resign_levels(int active);
+static void win_sync_fg_event_hook(void);
+static void win_unhook_fg_event_hook(void);
 static void secret_off(int quitting);
 
 // ---- the foreground taken for what the user asked for (a hotkey, the tray icon: win_intent_at, win_fg_take.h) ----
@@ -1970,6 +1974,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", win_active);
             if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
           }
+          if (lp == 0 && (GetWindowLongW(h, GWL_STYLE) & WS_CHILD) == 0) {
+            win_sync_resign_levels_inactive();
+          }
         }
         if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
         break;
@@ -2591,6 +2598,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
     case WM_DESTROY:
+      win_unhook_fg_event_hook();
       win_bg_free(&win_slots[0]);
       win_quit_clean(0);
       return 0;
@@ -3592,6 +3600,7 @@ static void win_restore_external_fg(WinSlot *s) {
 
 static int win_is_app_active(void);
 static void win_apply_slot_level(WinSlot *s);
+static void win_apply_slot_level_for(WinSlot *s, int active, HWND fg_hint);
 
 // Whether panel `s` is one whose level waits for win_front_panel: it steps down on resign, above normal, the app not
 // active. win_apply_slot_level would put it under the window in front before it is given the foreground; its callers
@@ -3610,18 +3619,13 @@ static int win_front_panel(WinSlot *s, int keep_fg) {
   ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
   int took = win_take_foreground(h);
   if (keep_fg) s->restore_fg = (HWND)mb_win_fg_restore_to(took, before ? before : s->restore_fg);
-  if (waits) {
-    // taken: the app active, its own level (WM_ACTIVATEAPP did it already). Refused: above every normal window,
-    // the one in front included, but not topmost, so the window the user goes to next comes over it as any would.
-    // HWND_NOTOPMOST takes off a topmost it may still have (made WS_EX_TOPMOST, HWND_TOP alone keeps that) and does
-    // nothing to one already stepped down (win_open's win_apply_slot_level put it under the window in front):
-    // HWND_TOP then brings that one up.
-    if (took) {
-      win_apply_slot_level(s);
-    } else {
-      SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-      SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
+  if (took) {
+    if (waits) win_apply_slot_level_for(s, 1, h);
+  } else if (mb_win_stepdown_should_strip_on_refused(took, s->step_down_on_resign, s->desired_level)) {
+    // Refused: unconditionally strip WS_EX_TOPMOST (even if a stale pre-call check saw active==1)
+    // and place above normal windows without topmost so the user's next foreground switch covers it.
+    SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
   return took;
 }
@@ -3642,6 +3646,7 @@ static void win_closed(int wid) {
   mb_render_forget(wid);
   if (closed_h) mb_win_badge_closed(closed_h);
   win_slot_fresh(&win_slots[wid]);
+  win_sync_fg_event_hook();
   if (embed_mode) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
     // notify Pion synchronously before this wid can be reused so window_trees[wid]
@@ -3724,48 +3729,95 @@ static int parse_window_level(const jv *v, int fallback) {
 }
 
 static int win_is_app_active(void) {
-  if (win_app_active >= 0) return win_app_active;
-  HWND fg = GetForegroundWindow();
-  if (!fg) return 0;
-  DWORD fg_pid = 0;
-  GetWindowThreadProcessId(fg, &fg_pid);
-  return fg_pid == GetCurrentProcessId() ? 1 : 0;
+  return mb_win_fg_is_ours(GetForegroundWindow());
 }
 
 static int win_effective_level(const WinSlot *s) {
   if (!s) return 0;
-  return (s->step_down_on_resign && !win_is_app_active()) ? 0 : s->desired_level;
+  return mb_win_stepdown_effective_level(s->desired_level, s->step_down_on_resign, win_is_app_active());
+}
+
+static void win_apply_slot_level_for(WinSlot *s, int active, HWND fg_hint) {
+  if (!s || !s->h) return;
+  (void)mb_win_stepdown_apply_z(s->h, s->desired_level, s->step_down_on_resign, active, fg_hint);
 }
 
 static void win_apply_slot_level(WinSlot *s) {
-  if (!s || !s->h) return;
-  int active = win_is_app_active();
-  int stepped_down = s->step_down_on_resign && s->desired_level > 0 && !active;
-  HWND z = win_effective_level(s) > 0 ? HWND_TOPMOST : HWND_NOTOPMOST;
-  SetWindowPos(s->h, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  if (stepped_down) {
-    // HWND_NOTOPMOST places the window at the top of the non-topmost z-band, which can still
-    // cover a newly-activated external foreground window if WM_ACTIVATEAPP(FALSE) runs after the
-    // other process raises its window. Yield behind that external foreground window (or HWND_BOTTOM
-    // if foreground has not finished switching away from our process).
-    HWND fg = GetForegroundWindow();
-    DWORD fg_pid = 0;
-    if (fg) GetWindowThreadProcessId(fg, &fg_pid);
-    if (fg && fg != s->h && fg_pid != GetCurrentProcessId()) {
-      if ((GetWindowLongW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
-        SetWindowPos(s->h, fg, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-      }
-    } else {
-      SetWindowPos(s->h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
+  win_apply_slot_level_for(s, win_is_app_active(), NULL);
+}
+
+static MbWinStepdownSync win_stepdown_sync;
+
+static int win_stepdown_query_fg_cb(void *ctx, void **out_fg) {
+  (void)ctx;
+  HWND fg = GetForegroundWindow();
+  if (out_fg) *out_fg = (void *)fg;
+  return mb_win_fg_is_ours(fg);
+}
+
+static void win_stepdown_apply_slot_cb(void *ctx, int slot_idx, int active, void *fg_hint) {
+  (void)ctx;
+  if (slot_idx < 0 || slot_idx >= MB_WINS) return;
+  WinSlot *s = &win_slots[slot_idx];
+  if (s->h && !s->closing && s->step_down_on_resign) {
+    win_apply_slot_level_for(s, active, (HWND)fg_hint);
   }
 }
 
+static void win_sync_resign_levels_live(void) {
+  mb_win_stepdown_sync_run(&win_stepdown_sync, 0, 0, MB_WINS,
+                           win_stepdown_query_fg_cb, win_stepdown_apply_slot_cb, NULL);
+}
+
+static void win_sync_resign_levels_inactive(void) {
+  mb_win_stepdown_sync_run(&win_stepdown_sync, 1, 0, MB_WINS,
+                           win_stepdown_query_fg_cb, win_stepdown_apply_slot_cb, NULL);
+}
+
 static void win_sync_resign_levels(int active) {
-  win_app_active = active ? 1 : 0;
+  if (active) win_sync_resign_levels_live();
+  else win_sync_resign_levels_inactive();
+}
+
+static HWINEVENTHOOK win_fg_event_hook = NULL;
+
+static void CALLBACK win_fg_event_proc(
+    HWINEVENTHOOK hook, DWORD event, HWND hwnd_fg, LONG id_obj, LONG id_child,
+    DWORD event_thread, DWORD event_time) {
+  (void)hook;
+  (void)hwnd_fg;  // WINEVENT_OUTOFCONTEXT is async: always query live GetForegroundWindow().
+  (void)id_obj;
+  (void)id_child;
+  (void)event_thread;
+  (void)event_time;
+  if (event != EVENT_SYSTEM_FOREGROUND) return;
+  win_sync_resign_levels_live();
+}
+
+static void win_unhook_fg_event_hook(void) {
+  if (win_fg_event_hook) {
+    UnhookWinEvent(win_fg_event_hook);
+    win_fg_event_hook = NULL;
+  }
+}
+
+static void win_sync_fg_event_hook(void) {
+  int need = 0;
   for (int i = 0; i < MB_WINS; i++) {
     WinSlot *s = &win_slots[i];
-    if (s->h && s->step_down_on_resign) win_apply_slot_level(s);
+    if (s->h && !s->closing && s->step_down_on_resign) {
+      need = 1;
+      break;
+    }
+  }
+  if (need) {
+    if (!win_fg_event_hook) {
+      win_fg_event_hook = SetWinEventHook(
+          EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL,
+          win_fg_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+  } else {
+    win_unhook_fg_event_hook();
   }
 }
 
@@ -3909,6 +3961,7 @@ static int win_open(moonbit_string_t what) {
   w->no_activate = no_activate;
   w->ignores_mouse = ignores_mouse;
   w->hidden_by_app = !want_visible;
+  win_sync_fg_event_hook();
   if (!clear && !panel && !borderless) allow_taskbar_button_msg(h);
   w->scale = GetDpiForWindow(h) / 96.0;
   // (an inset window's frame without the title bar, as the first's: WM_NCCALCSIZE)
@@ -3925,6 +3978,7 @@ static int win_open(moonbit_string_t what) {
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
+    win_sync_fg_event_hook();
     DestroyWindow(h);
     return 0;
   }
