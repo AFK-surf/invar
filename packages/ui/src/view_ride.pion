@@ -1373,19 +1373,8 @@ fn ride_put_bands_glass(
   has_glass : Bool,
 ) -> Unit {
   let end_i = i0 + n
-  let seg_by_f = seg_by.to_float()
-  if has_seg {
-    let bands = k.band_ats
-    let start_bi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(bands, i0) }
-    for let mut bi = start_bi; bi < bands.length(); bi = bi + 1 {
-      let idx = bands[bi]
-      if idx >= end_i {
-        break
-      }
-      let ob = (at + (idx - i0)) * inst_size
-      s[ob + 12] = s[ob + 12] + seg_by_f
-    }
-  }
+  let _ = seg_by
+  let _ = has_seg
   if has_glass {
     let glasses = k.glass_ats
     let start_gi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(glasses, i0) }

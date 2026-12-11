@@ -121,21 +121,25 @@ struct ShapeContent {
 }
 
 ///|
-/// L1 raster cache key: pure integers (content id, quantized scale, 1/4-px subpixel phase on x and y).
+/// L1 raster cache key: content id, exact scale bits, 1/4-px subpixel phase, and tile origin (0,0 for full-shape rasters).
 #derive(Eq)
 struct ShapeRasterKey {
   content_id : Int
-  sc_q : Int
+  sc_bits : Int64
   px_q : Int
   py_q : Int
+  tile_sx : Int
+  tile_sy : Int
 }
 
 impl collections::Hash for ShapeRasterKey {
   fn hash_combine(self : ShapeRasterKey, hasher : collections::Hasher) -> Unit {
     hasher.combine_int(self.content_id)
-    hasher.combine_int(self.sc_q)
+    hasher.combine_int64(self.sc_bits)
     hasher.combine_int(self.px_q)
     hasher.combine_int(self.py_q)
+    hasher.combine_int(self.tile_sx)
+    hasher.combine_int(self.tile_sy)
   }
 }
 
@@ -152,6 +156,7 @@ impl collections::MapKey for ShapeRasterKey {
 /// Cached A8 coverage raster for one `(content_id, scale, phase_x, phase_y)` entry and its L2 atlas tile keys.
 struct ShapeRaster {
   key : ShapeRasterKey
+  geom_hash : Int
   tw : Int
   th : Int
   cover : FixedArray[Byte]
@@ -428,32 +433,30 @@ fn shape_quantize_phase(g : Double) -> (Int, Int) {
 }
 
 ///|
-/// Pure CPU rasterisation of a shape layer via `skia` (Round cap / Round join for strokes, Winding or EvenOdd for fills).
-/// Returns `(tw, th, cover_a8)`. Safe to call from `ui::Worker` for cold-start prewarming.
-pub fn shape_rasterize_pure(
+/// Pure CPU rasterisation of one sub-tile `(sx, sy, sw, sh)` of a shape layer via `skia`
+/// (Round cap / Round join for strokes, Winding or EvenOdd for fills).
+/// Allocates only `sw * sh` bytes so oversized shapes never exceed the L1 LRU budget.
+fn shape_rasterize_subtile_pure(
   outlines : Array[(Array[Double], Bool)],
   fill : Bool,
   hw : Double,
   even_odd : Bool,
   bx0 : Double,
   by0 : Double,
-  bx1 : Double,
-  by1 : Double,
   sc : Double,
   px_q : Int,
   py_q : Int,
-) -> Option[(Int, Int, FixedArray[Byte])] {
-  if sc <= 0.0 {
+  sx : Int,
+  sy : Int,
+  sw : Int,
+  sh : Int,
+) -> Option[FixedArray[Byte]] {
+  if sc <= 0.0 || sw <= 0 || sh <= 0 {
     return Option::None
   }
-  let phx = px_q.to_double() * 0.25
-  let phy = py_q.to_double() * 0.25
-  let tw = ((bx1 - bx0) * sc + 2.0 + phx).ceil().to_int()
-  let th = ((by1 - by0) * sc + 2.0 + phy).ceil().to_int()
-  if tw <= 0 || th <= 0 {
-    return Option::None
-  }
-  let mask = match skia::Mask::new(tw, th) {
+  let phx = px_q.to_double() * 0.25 - sx.to_double()
+  let phy = py_q.to_double() * 0.25 - sy.to_double()
+  let mask = match skia::Mask::new(sw, sh) {
     Some(m) => m
     Option::None => return Option::None
   }
@@ -532,17 +535,83 @@ pub fn shape_rasterize_pure(
       Option::None => ()
     }
   }
-  Some((tw, th, mask.data))
+  Some(mask.data)
 }
 
 ///|
-/// Look up or rasterise into the 8 MB L1 A8 LRU.
+/// Pure CPU rasterisation of a shape layer via `skia` (Round cap / Round join for strokes, Winding or EvenOdd for fills).
+/// Returns `(tw, th, cover_a8)`. Safe to call from `ui::Worker` for cold-start prewarming.
+pub fn shape_rasterize_pure(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  bx1 : Double,
+  by1 : Double,
+  sc : Double,
+  px_q : Int,
+  py_q : Int,
+) -> Option[(Int, Int, FixedArray[Byte])] {
+  if sc <= 0.0 {
+    return Option::None
+  }
+  let phx = px_q.to_double() * 0.25
+  let phy = py_q.to_double() * 0.25
+  let tw = ((bx1 - bx0) * sc + 2.0 + phx).ceil().to_int()
+  let th = ((by1 - by0) * sc + 2.0 + phy).ceil().to_int()
+  if tw <= 0 || th <= 0 {
+    return Option::None
+  }
+  match shape_rasterize_subtile_pure(outlines, fill, hw, even_odd, bx0, by0, sc, px_q, py_q, 0, 0, tw, th) {
+    Some(data) => Some((tw, th, data))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Insert a `ShapeRaster` into the 8 MB L1 A8 LRU, evicting oldest entries so `raster_bytes <= shape_lru_bytes_max`.
+fn shape_lru_insert(key : ShapeRasterKey, r : ShapeRaster) -> Unit {
+  if r.bytes > shape_lru_bytes_max {
+    return
+  }
+  while shapes_cache.raster_bytes + r.bytes > shape_lru_bytes_max && !shapes_cache.rasters.is_empty() {
+    let mut oldest : Option[(ShapeRasterKey, ShapeRaster)] = Option::None
+    let iter = collections::ordered_map_iter_lazy(shapes_cache.rasters)
+    match (iter.next)() {
+      Some((ok, ov)) => oldest = Some((ok, ov))
+      Option::None => ()
+    }
+    match oldest {
+      Some((ok, ov)) => {
+        shapes_cache.rasters.remove(ok)
+        shapes_cache.raster_bytes -= ov.bytes
+        if shapes_cache.raster_bytes < 0 {
+          shapes_cache.raster_bytes = 0
+        }
+        shape_release_tile_keys(ov.tile_keys)
+      }
+      Option::None => break
+    }
+  }
+  shapes_cache.rasters.set(key, r)
+  shapes_cache.raster_bytes += r.bytes
+}
+
+///|
+/// Look up or rasterise a full shape (`tw * th <= shape_lru_bytes_max`) into the 8 MB L1 A8 LRU.
 fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int) -> Option[ShapeRaster] {
-  let sc_q = (sc * 64.0).round().to_int()
-  let key = ShapeRasterKey::{ content_id: content.id, sc_q: sc_q, px_q: px_q, py_q: py_q }
+  let key = ShapeRasterKey::{
+    content_id: content.id,
+    sc_bits: sc.to_bits(),
+    px_q: px_q,
+    py_q: py_q,
+    tile_sx: 0,
+    tile_sy: 0,
+  }
   match shapes_cache.rasters.get(key) {
     Some(r) => {
-      // Touch LRU (move to tail).
       shapes_cache.rasters.remove(key)
       shapes_cache.rasters.set(key, r)
       shapes_cache.lru_hits += 1
@@ -570,6 +639,7 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   let bytes = tw * th
   let r = ShapeRaster::{
     key: key,
+    geom_hash: content.geom_hash,
     tw: tw,
     th: th,
     cover: cover,
@@ -577,28 +647,71 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     tile_lim: 0,
     tile_keys: [],
   }
-  // Evict oldest L1 entries if over the 8 MB cap.
-  while shapes_cache.raster_bytes + bytes > shape_lru_bytes_max && !shapes_cache.rasters.is_empty() {
-    let mut oldest : Option[(ShapeRasterKey, ShapeRaster)] = Option::None
-    let iter = collections::ordered_map_iter_lazy(shapes_cache.rasters)
-    match (iter.next)() {
-      Some((ok, ov)) => oldest = Some((ok, ov))
-      Option::None => ()
-    }
-    match oldest {
-      Some((ok, ov)) => {
-        shapes_cache.rasters.remove(ok)
-        shapes_cache.raster_bytes -= ov.bytes
-        if shapes_cache.raster_bytes < 0 {
-          shapes_cache.raster_bytes = 0
-        }
-        shape_release_tile_keys(ov.tile_keys)
-      }
-      Option::None => break
-    }
+  shape_lru_insert(key, r)
+  Some(r)
+}
+
+///|
+/// Look up or rasterise a single bounded sub-tile (`sw * sh <= 512*512`) for an oversized shape
+/// whose full bounding box exceeds `shape_lru_bytes_max`, keeping L1 strictly within its 8 MB cap.
+fn shape_subtile_raster_get(
+  content : ShapeContent,
+  sc : Double,
+  px_q : Int,
+  py_q : Int,
+  sx : Int,
+  sy : Int,
+  sw : Int,
+  sh : Int,
+) -> Option[ShapeRaster] {
+  let key = ShapeRasterKey::{
+    content_id: content.id,
+    sc_bits: sc.to_bits(),
+    px_q: px_q,
+    py_q: py_q,
+    tile_sx: sx,
+    tile_sy: sy,
   }
-  shapes_cache.rasters.set(key, r)
-  shapes_cache.raster_bytes += bytes
+  match shapes_cache.rasters.get(key) {
+    Some(r) if r.tw == sw && r.th == sh => {
+      shapes_cache.rasters.remove(key)
+      shapes_cache.rasters.set(key, r)
+      shapes_cache.lru_hits += 1
+      return Some(r)
+    }
+    _ => ()
+  }
+  let cover = match shape_rasterize_subtile_pure(
+    content.outlines,
+    content.fill,
+    content.hw,
+    content.even_odd,
+    content.bx0,
+    content.by0,
+    sc,
+    px_q,
+    py_q,
+    sx,
+    sy,
+    sw,
+    sh,
+  ) {
+    Some(d) => d
+    Option::None => return Option::None
+  }
+  shapes_cache.rasterized += 1
+  let bytes = sw * sh
+  let r = ShapeRaster::{
+    key: key,
+    geom_hash: content.geom_hash,
+    tw: sw,
+    th: sh,
+    cover: cover,
+    bytes: bytes,
+    tile_lim: 0,
+    tile_keys: [],
+  }
+  shape_lru_insert(key, r)
   Some(r)
 }
 
@@ -721,31 +834,93 @@ fn shape_prepare_tiles(raster : ShapeRaster, atlas : hostapi::PagedAtlas) -> (In
 
 ///|
 /// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
-/// `(ix, iy, raster, tiles)` where each tile is `(sx, sy, sw, sh, glyph)`.
-/// Returns `None` if any tile failed to place/upload (already marked short via `atlas_ran_short`).
+/// `(ix, iy, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
+///
+/// - Shapes whose full A8 raster exceeds `shape_lru_bytes_max` (8 MiB) are rasterised tile-by-tile
+///   (`<= lim x lim`, skipping tiles outside `clip` when provided) so single-entry allocation and
+///   `shapes_cache.raster_bytes` never exceed `shape_lru_bytes_max`.
+/// - When an individual tile fails to place/upload, `any_short` is set to `true` (already recorded
+///   via `atlas_ran_short`) and all tiles that succeeded are still returned so the layer never vanishes.
 fn shape_resolve_tiles(
   content : ShapeContent,
   ox : Double,
   oy : Double,
   sc : Double,
-) -> Option[(Int, Int, ShapeRaster, Array[(Int, Int, Int, Int, Glyph)])] {
+  clip? : Option[(Double, Double, Double, Double)],
+) -> (Int, Int, Array[(Int, Int, Int, Int, Glyph)], Bool) {
+  let clip = match clip { Some(v) => v, None => Option::None }
   if content.empty || sc <= 0.0 {
-    return Option::None
+    return (0, 0, [], false)
+  }
+  let (atlas, _) = atlas_for(false)
+  if !atlas.sized() {
+    return (0, 0, [], false)
   }
   let gx = (ox + content.bx0) * sc - 1.0
   let gy = (oy + content.by0) * sc - 1.0
   let (ix, px_q) = shape_quantize_phase(gx)
   let (iy, py_q) = shape_quantize_phase(gy)
+  let phx = px_q.to_double() * 0.25
+  let phy = py_q.to_double() * 0.25
+  let tw = ((content.bx1 - content.bx0) * sc + 2.0 + phx).ceil().to_int()
+  let th = ((content.by1 - content.by0) * sc + 2.0 + phy).ceil().to_int()
+  if tw <= 0 || th <= 0 {
+    return (ix, iy, [], false)
+  }
+  // Oversized static shape (> 8 MiB full bitmap): rasterise bounded tiles (`<= lim x lim`) directly,
+  // skipping offscreen tiles when a non-rotated screen clip is available.
+  if tw.to_int64() * th.to_int64() > shape_lru_bytes_max.to_int64() {
+    let lim = shape_atlas_tile_limit(atlas)
+    let nx = (tw + lim - 1) / lim
+    let ny = (th + lim - 1) / lim
+    let (tx0, ty0, tx1, ty1) = match clip {
+      Some((cx0, cy0, cx1, cy1)) if cx1 > cx0 && cy1 > cy0 => {
+        let px0 = (cx0 * sc).floor().to_int() - ix
+        let py0 = (cy0 * sc).floor().to_int() - iy
+        let px1 = (cx1 * sc).ceil().to_int() - ix
+        let py1 = (cy1 * sc).ceil().to_int() - iy
+        let ax0 = if px0 <= 0 { 0 } else { px0 / lim }
+        let ay0 = if py0 <= 0 { 0 } else { py0 / lim }
+        let ax1 = if px1 <= 0 { 0 } else { (px1 + lim - 1) / lim }
+        let ay1 = if py1 <= 0 { 0 } else { (py1 + lim - 1) / lim }
+        (
+          if ax0 < nx { ax0 } else { nx },
+          if ay0 < ny { ay0 } else { ny },
+          if ax1 < nx { ax1 } else { nx },
+          if ay1 < ny { ay1 } else { ny },
+        )
+      }
+      _ => (0, 0, nx, ny)
+    }
+    let out : Array[(Int, Int, Int, Int, Glyph)] = []
+    let mut any_short = false
+    for ty in ty0..<ty1 {
+      let sy = ty * lim
+      let sh = if sy + lim <= th { lim } else { th - sy }
+      for tx in tx0..<tx1 {
+        let sx = tx * lim
+        let sw = if sx + lim <= tw { lim } else { tw - sx }
+        match shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh) {
+          Some(tr) => {
+            let _ = shape_prepare_tiles(tr, atlas)
+            match shape_tile_cell(tr, 0, 0, 0, sw, sh, sc) {
+              Some(g) => out.push((sx, sy, sw, sh, g))
+              Option::None => any_short = true
+            }
+          }
+          Option::None => any_short = true
+        }
+      }
+    }
+    return (ix, iy, out, any_short)
+  }
   let raster = match shape_raster_get(content, sc, px_q, py_q) {
     Some(r) => r
-    Option::None => return Option::None
-  }
-  let (atlas, _) = atlas_for(false)
-  if !atlas.sized() {
-    return Option::None
+    Option::None => return (ix, iy, [], false)
   }
   let (nx, ny, lim) = shape_prepare_tiles(raster, atlas)
   let out : Array[(Int, Int, Int, Int, Glyph)] = Array::with_capacity(nx * ny)
+  let mut any_short = false
   let mut idx = 0
   for ty in 0..<ny {
     let sy = ty * lim
@@ -755,12 +930,12 @@ fn shape_resolve_tiles(
       let sw = if sx + lim <= raster.tw { lim } else { raster.tw - sx }
       match shape_tile_cell(raster, idx, sx, sy, sw, sh, sc) {
         Some(g) => out.push((sx, sy, sw, sh, g))
-        Option::None => return Option::None
+        Option::None => any_short = true
       }
       idx += 1
     }
   }
-  Some((ix, iy, raster, out))
+  (ix, iy, out, any_short)
 }
 
 ///|
@@ -772,13 +947,6 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
   }
   let area_px = (content.bx1 - content.bx0) * sc * (content.by1 - content.by0) * sc
   if area_px <= shape_gpu_area_threshold {
-    match cid {
-      Some(id) =>
-      if view_shape_motion.contains_at(id.at, id.gen) {
-        view_shape_motion.remove(id)
-      }
-      Option::None => ()
-    }
     return false
   }
   match cid {
@@ -843,6 +1011,8 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
 
 ///|
 /// Emit a stroke directly on the GPU as `kind 10` round-capped line segments (O(1) per fragment).
+/// Returns `false` for translucent multi-segment strokes so the caller falls back to the Skia atlas
+/// (single A8 composite with zero joint overdraw).
 fn Ctx::emit_shape_gpu_stroke(
   self : Ctx,
   ox : Double,
@@ -851,7 +1021,26 @@ fn Ctx::emit_shape_gpu_stroke(
   hw : Double,
   color : Int64,
   alpha : Double,
-) -> Unit {
+  eff_alpha? : Double,
+) -> Bool {
+  let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let col_a = (color & 0xFFL).to_double() / 255.0
+  let total_a = col_a * ea
+  if total_a < 0.999 {
+    let mut segs = 0
+    for o in outlines {
+      let (pts, closed) = o
+      let n = pts.length() / 2
+      if n == 1 {
+        segs += 1
+      } else if n >= 2 {
+        segs += n - 1 + (if closed { 1 } else { 0 })
+      }
+      if segs > 1 {
+        return false
+      }
+    }
+  }
   shapes_cache.gpu_emits += 1
   for o in outlines {
     let (pts, closed) = o
@@ -872,6 +1061,7 @@ fn Ctx::emit_shape_gpu_stroke(
       self.emit_line(ox + pts[2 * n - 2], oy + pts[2 * n - 1], ox + pts[0], oy + pts[1], hw, color, alpha)
     }
   }
+  true
 }
 
 ///|
@@ -960,8 +1150,11 @@ fn Ctx::emit_shape_gpu_fill(
   color : Int64,
   alpha : Double,
   ink_center? : Option[(Double, Double)],
+  eff_alpha? : Double,
 ) -> Bool {
   let ink_center = match ink_center { Some(v) => v, None => Option::None }
+  let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
   // Multi-contour shapes (both even-odd and NonZero winding) may contain holes;
   // fall back to the skia atlas path for exact hole handling.
   if outlines.length() > 1 {
@@ -1022,9 +1215,10 @@ fn Ctx::emit_shape_gpu_fill(
         r -= 1
       }
     }
-    // Fast path: 3 or 4 vertices that are already convex.
+    // Fast path: 3 or 4 vertices that are already convex (zero shared diagonals).
+    // For triangles (`v3 == v2`), edge 2 `(v2, v3)` is degenerate and closing edge `(v3, v0)` is bit 3 (8) -> mask 11 (0b1011).
     if n == 3 {
-      self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[2], ys[2], 7, color, alpha, ink_center=ink_center)
+      self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[2], ys[2], 11, color, alpha, ink_center=ink_center)
       emitted = true
       continue
     }
@@ -1038,6 +1232,11 @@ fn Ctx::emit_shape_gpu_fill(
         emitted = true
         continue
       }
+    }
+    // Multi-triangle ear-clipping shares interior diagonals; translucent fills fall back to Skia atlas
+    // (single A8 composite) to guarantee zero shared-diagonal overdraw across all four backends.
+    if total_a < 0.999 {
+      return false
     }
     // Ear clipping into triangles: each entry stores (i0, i1, i2).
     let idx : Array[Int] = Array::with_capacity(n)
@@ -1088,12 +1287,12 @@ fn Ctx::emit_shape_gpu_fill(
     let is_ext = fn(a : Int, b : Int) -> Bool {
       (a + 1) % n == b || (b + 1) % n == a
     }
-    // Emit triangles as kind 18 (p3 == p2), with exterior-edge AA mask so shared diagonals have zero seam.
+    // Emit triangles as kind 18 (p3 == p2), with exterior-edge AA mask (edges 0, 1, 3 -> bits 1, 2, 8).
     for t in tris {
       let (a, b, c) = t
       let m0 = if is_ext(a, b) { 1 } else { 0 }
       let m1 = if is_ext(b, c) { 2 } else { 0 }
-      let m2 = if is_ext(c, a) { 4 } else { 0 }
+      let m2 = if is_ext(c, a) { 8 } else { 0 }
       self.emit_quad(xs[a], ys[a], xs[b], ys[b], xs[c], ys[c], xs[c], ys[c], m0 | m1 | m2, color, alpha, ink_center=ink_center)
       emitted = true
     }
@@ -1129,9 +1328,27 @@ fn Ctx::emit_shape_content(
   } else {
     Option::None
   }
-  let (ix, iy, _, tiles) = match shape_resolve_tiles(content, ox, oy, sc) {
-    Some(v) => v
-    Option::None => return
+  let ck = clip_top()
+  let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+  let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+  let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+  let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+  if ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+    cx0 = dmax(cx0, clip_stack[ck])
+    cy0 = dmax(cy0, clip_stack[ck + 1])
+    cx1 = dmin(cx1, clip_stack[ck + 2])
+    cy1 = dmin(cy1, clip_stack[ck + 3])
+  }
+  let clip = if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
+    Some((cx0, cy0, cx1, cy1))
+  } else {
+    Option::None
+  }
+  let (ix, iy, tiles, short) = shape_resolve_tiles(content, ox, oy, sc, clip=clip)
+  if short {
+    text_cache.short = true
+    ride_spoil()
+    list_drawn_anew()
   }
   for t in tiles {
     let (sx, sy, sw, sh, g) = t
@@ -1205,88 +1422,102 @@ fn Ctx::view_blit_shapes(
     let slot = base_inst + us.inst_idx + shift
     let b = slot * inst_size
     let content = us.content
-    match shape_resolve_tiles(content, x, y, eff_sc) {
-      Option::None => {
-        // Atlas full or upload refused: hide this instance and mark frame short so it retries next frame.
-        self.inst[b + 11] = 0.0f
-        any_short = true
+    let clip = if self.inst[b + 32] == 0.0f {
+      let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+      let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+      let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+      let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+      if self.inst[b + 18] > self.inst[b + 16] && self.inst[b + 19] > self.inst[b + 17] {
+        cx0 = dmax(cx0, self.inst[b + 16].to_double())
+        cy0 = dmax(cy0, self.inst[b + 17].to_double())
+        cx1 = dmin(cx1, self.inst[b + 18].to_double())
+        cy1 = dmin(cy1, self.inst[b + 19].to_double())
       }
-      Some((ix, iy, _, tiles)) => {
-        if tiles.is_empty() {
-          self.inst[b + 11] = 0.0f
-          continue
+      if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
+        Some((cx0, cy0, cx1, cy1))
+      } else {
+        Option::None
+      }
+    } else {
+      Option::None
+    }
+    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x, y, eff_sc, clip=clip)
+    if short {
+      any_short = true
+    }
+    if tiles.is_empty() {
+      self.inst[b + 11] = 0.0f
+      continue
+    }
+    // First tile goes into the placeholder slot `b`.
+    let (sx0, sy0, sw0, sh0, g0) = tiles[0]
+    let rx0 = (ix + sx0).to_double() / eff_sc
+    let ry0 = (iy + sy0).to_double() / eff_sc
+    let rw0 = sw0.to_double() / eff_sc
+    let rh0 = sh0.to_double() / eff_sc
+    let s = self.inst
+    s[b] = rx0.to_float()
+    s[b + 1] = ry0.to_float()
+    s[b + 2] = rw0.to_float()
+    s[b + 3] = rh0.to_float()
+    if us.has_ink_center {
+      s[b + 6] = (x + us.ink_cx - (rx0 + rw0 * 0.5)).to_float()
+      s[b + 7] = (y + us.ink_cy - (ry0 + rh0 * 0.5)).to_float()
+    }
+    s[b + 12] = g0.u.to_float()
+    s[b + 13] = g0.v.to_float()
+    s[b + 14] = sw0.to_float()
+    s[b + 15] = sh0.to_float()
+    // Additional tiles (for large static shapes exceeding `atlas.holds`) are inserted immediately after
+    // `slot` by shifting trailing instances (and `inst_owners`), preserving exact Z-order within the ViewBlock.
+    if tiles.length() > 1 {
+      let extra = tiles.length() - 1
+      while (self.ninst + extra) * inst_size > self.inst.length() {
+        self.grow()
+      }
+      let s2 = self.inst
+      let mut k = self.ninst - 1
+      while k > slot {
+        let src_off = k * inst_size
+        let dst_off = (k + extra) * inst_size
+        for j in 0..<inst_size {
+          s2[dst_off + j] = s2[src_off + j]
         }
-        // First tile goes into the placeholder slot `b`.
-        let (sx0, sy0, sw0, sh0, g0) = tiles[0]
-        let rx0 = (ix + sx0).to_double() / eff_sc
-        let ry0 = (iy + sy0).to_double() / eff_sc
-        let rw0 = sw0.to_double() / eff_sc
-        let rh0 = sh0.to_double() / eff_sc
-        let s = self.inst
-        s[b] = rx0.to_float()
-        s[b + 1] = ry0.to_float()
-        s[b + 2] = rw0.to_float()
-        s[b + 3] = rh0.to_float()
+        k -= 1
+      }
+      let track_own = inst_owners_kept()
+      if track_own {
+        inst_owners.insert_gap(slot + 1, extra)
+      }
+      for ti in 1..<tiles.length() {
+        let (sx, sy, sw, sh, g) = tiles[ti]
+        let nk = slot + ti
+        let nb = nk * inst_size
+        for j in 0..<inst_size {
+          s2[nb + j] = s2[b + j]
+        }
+        let rx = (ix + sx).to_double() / eff_sc
+        let ry = (iy + sy).to_double() / eff_sc
+        let rw = sw.to_double() / eff_sc
+        let rh = sh.to_double() / eff_sc
+        s2[nb] = rx.to_float()
+        s2[nb + 1] = ry.to_float()
+        s2[nb + 2] = rw.to_float()
+        s2[nb + 3] = rh.to_float()
         if us.has_ink_center {
-          s[b + 6] = (x + us.ink_cx - (rx0 + rw0 * 0.5)).to_float()
-          s[b + 7] = (y + us.ink_cy - (ry0 + rh0 * 0.5)).to_float()
+          s2[nb + 6] = (x + us.ink_cx - (rx + rw * 0.5)).to_float()
+          s2[nb + 7] = (y + us.ink_cy - (ry + rh * 0.5)).to_float()
         }
-        s[b + 12] = g0.u.to_float()
-        s[b + 13] = g0.v.to_float()
-        s[b + 14] = sw0.to_float()
-        s[b + 15] = sh0.to_float()
-        // Additional tiles (for large static shapes exceeding `atlas.holds`) are inserted immediately after
-        // `slot` by shifting trailing instances (and `inst_owners`), preserving exact Z-order within the ViewBlock.
-        if tiles.length() > 1 {
-          let extra = tiles.length() - 1
-          while (self.ninst + extra) * inst_size > self.inst.length() {
-            self.grow()
-          }
-          let s2 = self.inst
-          let mut k = self.ninst - 1
-          while k > slot {
-            let src_off = k * inst_size
-            let dst_off = (k + extra) * inst_size
-            for j in 0..<inst_size {
-              s2[dst_off + j] = s2[src_off + j]
-            }
-            k -= 1
-          }
-          let track_own = inst_owners_kept()
-          if track_own {
-            inst_owners.insert_gap(slot + 1, extra)
-          }
-          for ti in 1..<tiles.length() {
-            let (sx, sy, sw, sh, g) = tiles[ti]
-            let nk = slot + ti
-            let nb = nk * inst_size
-            for j in 0..<inst_size {
-              s2[nb + j] = s2[b + j]
-            }
-            let rx = (ix + sx).to_double() / eff_sc
-            let ry = (iy + sy).to_double() / eff_sc
-            let rw = sw.to_double() / eff_sc
-            let rh = sh.to_double() / eff_sc
-            s2[nb] = rx.to_float()
-            s2[nb + 1] = ry.to_float()
-            s2[nb + 2] = rw.to_float()
-            s2[nb + 3] = rh.to_float()
-            if us.has_ink_center {
-              s2[nb + 6] = (x + us.ink_cx - (rx + rw * 0.5)).to_float()
-              s2[nb + 7] = (y + us.ink_cy - (ry + rh * 0.5)).to_float()
-            }
-            s2[nb + 12] = g.u.to_float()
-            s2[nb + 13] = g.v.to_float()
-            s2[nb + 14] = sw.to_float()
-            s2[nb + 15] = sh.to_float()
-            if track_own {
-              inst_owners.set_entry(nk, -1, 0.0, 1.0, id.at, id.gen, us.mark)
-            }
-          }
-          self.ninst += extra
-          shift += extra
+        s2[nb + 12] = g.u.to_float()
+        s2[nb + 13] = g.v.to_float()
+        s2[nb + 14] = sw.to_float()
+        s2[nb + 15] = sh.to_float()
+        if track_own {
+          inst_owners.set_entry(nk, -1, 0.0, 1.0, id.at, id.gen, us.mark)
         }
       }
+      self.ninst += extra
+      shift += extra
     }
   }
   if any_short {
@@ -1337,6 +1568,44 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, s
     }
   }
   0.0
+}
+
+///|
+/// Content-based snapshot key for a `kind 11` atlas tile at `(u, v, tw, th)`:
+/// hashes `(geom_hash, tile_sx + sx, tile_sy + sy, sw, sh, px_q, py_q)` so keyed snapshots
+/// distinguish distinct outlines of the same size and stay invariant across atlas relocation.
+fn shape_tile_snapshot_key(u : Double, v : Double, tw : Double, th : Double) -> Double {
+  let tiw = tw.round().to_int()
+  let tih = th.round().to_int()
+  let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
+  while true {
+    match (iter.next)() {
+      Some((gk, (rkey, sx, sy, sw, sh))) =>
+      match text_cache.glyphs.get(gk) {
+        Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tiw && sh == tih => {
+          let gh = match shapes_cache.rasters.get(rkey) {
+            Some(r) => r.geom_hash
+            Option::None => rkey.content_id
+          }
+          let mut h = 0x811C9DC5
+          h = (h ^ gh) * 0x01000193
+          h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
+          h = (h ^ (rkey.tile_sy + sy)) * 0x01000193
+          h = (h ^ sw) * 0x01000193
+          h = (h ^ sh) * 0x01000193
+          h = (h ^ rkey.px_q) * 0x01000193
+          h = (h ^ rkey.py_q) * 0x01000193
+          return (h & 0x3FFFFFFF).to_double()
+        }
+        _ => ()
+      }
+      Option::None => break
+    }
+  }
+  let mut h = 0x811C9DC5
+  h = (h ^ tiw) * 0x01000193
+  h = (h ^ tih) * 0x01000193
+  (h & 0x3FFFFFFF).to_double()
 }
 
 ///|
