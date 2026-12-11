@@ -241,6 +241,7 @@ int mb_render_snapshot(const char *path) {
   return 1;
 }
 void mb_text_set_scale(double scale) { (void)scale; }
+void mb_text_window(mb_text_refusals *r) { (void)r; }
 
 NSView *mb_views_root(CGRect frame) { return [[NSView alloc] initWithFrame:NSRectFromCGRect(frame)]; }
 NSView *mb_views_root_of(int wid, CGRect frame) {
