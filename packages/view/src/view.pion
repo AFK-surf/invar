@@ -727,6 +727,8 @@ pub struct Tree {
   priv mut boxes_prev_taken : Bool
   priv boxes_prev_x : Array[Double]
   priv boxes_prev_y : Array[Double]
+  priv boxes_prev_w : Array[Double]
+  priv boxes_prev_h : Array[Double]
   priv boxes_prev_gen : Array[Int]
   priv leave_quiet : collections::OrderedMap[Int, (Int, Bool)]
   priv mut quiet_said : Option[Bool]
@@ -1163,6 +1165,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     boxes_prev_taken: false,
     boxes_prev_x: [],
     boxes_prev_y: [],
+    boxes_prev_w: [],
+    boxes_prev_h: [],
     boxes_prev_gen: [],
     leave_quiet: collections::ordered_map_new(),
     quiet_said: None,
