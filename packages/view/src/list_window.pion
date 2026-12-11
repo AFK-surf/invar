@@ -5057,6 +5057,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut foot_arrival = false
     while again {
       again = false
+      // (each pass judged as the fill began, following its foot or not, not as the pass before left it: a limit that
+      // bound in it binds again in this one, held still as the fill ends (Scroll::follows_now), or lets go of it,
+      // measured, all from its key down fitting, at its foot again)
+      follows_foot = followed_foot
       fill_passes.v = fill_passes.v + 1
       // (its head and its foot measured once per fill at its width: the head's height where its
       // keys start, the foot's the room under them. The head grown or shrunk where what shows starts in it or at its
@@ -5220,13 +5224,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       match from {
         Some((i, margin)) if (follows_foot || was_capped || glide_landed) && !asked && i < all.length() && all.top(i) - from_edge(margin) < most => {
-          top = dmax(0.0, all.top(i) - from_edge(margin))
-          follows_foot = false
-          // (held by it while it binds, as it is measured anew in this fill too)
-          ai = i
-          ak = Some(all.key(ai))
-          aoff = -from_edge(margin)
-          binds = true
+          let lim = dmax(0.0, all.top(i) - from_edge(margin))
+          if !pressed_holds {
+            top = lim
+            follows_foot = false
+            // (held by it while it binds, as it is measured anew in this fill too)
+            ai = i
+            ak = Some(all.key(ai))
+            aoff = -from_edge(margin)
+            binds = true
+          } else if (top - lim).abs() <= 0.5 {
+            binds = true
+          }
         }
         _ => ()
       }
@@ -5799,6 +5808,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // (keys come in or gone since its last pass, or yielded mid-fill after measuring new row heights:
     // recompute `top` with the exact same post-measurement anchor decision used inside the fill loop)
     if (column.refills != refills_at || budget_yielded) && all.length() > 0 {
+      // (judged as the fill began, as each pass is)
+      follows_foot = followed_foot
       if column.refills != refills_at {
         match ak {
           Some(k) =>
@@ -5900,12 +5911,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       match from {
         Some((i, margin)) if (follows_foot || was_capped || glide_landed) && !asked && i < all.length() && all.top(i) - from_edge(margin) < most => {
-          top = dmax(0.0, all.top(i) - from_edge(margin))
-          follows_foot = false
-          ai = i
-          ak = Some(all.key(ai))
-          aoff = -from_edge(margin)
-          binds = true
+          let lim = dmax(0.0, all.top(i) - from_edge(margin))
+          if !pressed_holds {
+            top = lim
+            follows_foot = false
+            ai = i
+            ak = Some(all.key(ai))
+            aoff = -from_edge(margin)
+            binds = true
+          } else if (top - lim).abs() <= 0.5 {
+            binds = true
+          }
         }
         _ => ()
       }
