@@ -72,3 +72,24 @@ test "halo none for the rest of the run once the host takes none" {
   h.atlas_put = prev_put
   t.dispose()
 }
+
+test "a halo spread over another node's words is no words over words" {
+  // (two lines one under the other: the first's halo (sigma 3, three of it each way) over the second's words)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(t : view::View) {
+        let _ = t.words(view::Live::Is("Integrations")).words_halo(view::Live::Is((3.0, 0x000000FFL)))
+      })
+      let _ = root.box(fn(t : view::View) {
+        let _ = t.over_xy(0.0, 15.0).words(view::Live::Is("Bugs"))
+      })
+    },
+    w=300.0,
+    h=200.0,
+    scale=3.0,
+  )
+  debug_assert(t.halos_made().1 >= 1, "the halo drawn")
+  let over = t.words_over_now()
+  debug_assert(over.is_empty(), "words over words found: \{over.length()}")
+  t.dispose()
+}
