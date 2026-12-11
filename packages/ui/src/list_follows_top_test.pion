@@ -1,0 +1,255 @@
+import "signals"
+import "view"
+
+// A page's list that follows its top (View::scrolls_window's `follows_top`): at its top, what comes over its first block
+// shows at its top and the list stays there, as the browser anchors nothing at a scroll of 0; moved off its top, what
+// is read is held as ever; none said, what is read is held at its top too.
+
+///|
+/// Rows 60 tall, drawn (so what is measured of them is seen), in a list 200 tall, 300 wide, its keys `keys`; `top` its follows_top, `comes` whether a key comes its way.
+fn lft_list(keys : signals::Signal[Array[Int]], s : view::Scroll, top? : () -> Bool, comes? : Bool, at_once? : Bool, est? : Double, platform? : Int) -> Tester {
+  let comes = comes.unwrap_or(false)
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+        p.scrolls_window(s, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            b.bg(0x119950FFL).height(view::Live::Is(Some(60.0))).says(view::Live::Is(Some(view::said(view::Role::Button, label="row\{k}")))) |> ignore
+          }) |> ignore
+        }, est=est.unwrap_or(60.0), follows_top?=top, comes=fn(_) { comes }, goes=fn(_) { comes }, at_once?=at_once) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=200.0,
+    platform?=platform,
+  )
+}
+
+///|
+/// Where row `k` is drawn down the list, -1 where it is not made (out of sight).
+fn lft_y(t : Tester, k : Int) -> Double {
+  match t.query(view::Role::Button, label="row\{k}") {
+    Some(n) => n.rect.1
+    Option::None => -1.0
+  }
+}
+
+///|
+fn lft_frames(t : Tester, n : Int) -> Unit {
+  for _ in 0..<n {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+test "follows_top: at its top, a key put in over the first shows at the top, the list still at its top" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true })
+  lft_frames(t, 10)
+  keys.set([0, 1, 2, 3, 4, 5, 6])
+  lft_frames(t, 30)
+  let said = "row0 \{lft_y(t, 0)} row1 \{lft_y(t, 1)} offset \{s.drawn_now()}"
+  debug_assert(lft_y(t, 0) == 0.0 && lft_y(t, 1) == 60.0 && s.drawn_now() == 0.0, "the new key at the top, the list at its top: " + said)
+  t.dispose()
+}
+
+///|
+test "follows_top none: at its top, what is read is held as a key comes over it" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s)
+  lft_frames(t, 10)
+  keys.set([0, 1, 2, 3, 4, 5, 6])
+  lft_frames(t, 30)
+  let said = "row0 \{lft_y(t, 0)} row1 \{lft_y(t, 1)} offset \{s.drawn_now()}"
+  debug_assert(lft_y(t, 1) == 0.0 && s.drawn_now() == 60.0, "row1 held where it was read: " + said)
+  t.dispose()
+}
+
+///|
+test "follows_top: moved off its top more than half a point, what is read is held as a key comes over it" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true })
+  lft_frames(t, 10)
+  t.wheel(150.0, 100.0, 30.0)
+  lft_frames(t, 30)
+  let off = s.drawn_now()
+  debug_assert(off > 0.5, "moved off its top: \{off}")
+  keys.set([0, 1, 2, 3, 4, 5, 6])
+  lft_frames(t, 30)
+  let said = "row1 \{lft_y(t, 1)} offset \{s.drawn_now()} (was \{off})"
+  debug_assert(lft_y(t, 1) == -off && s.drawn_now() == off + 60.0, "row1 held where it was read: " + said)
+  t.dispose()
+}
+
+///|
+test "follows_top: at its top, its first block gone, it stays at its top" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true })
+  lft_frames(t, 10)
+  keys.set([2, 3, 4, 5, 6])
+  lft_frames(t, 30)
+  let said = "row2 \{lft_y(t, 2)} offset \{s.drawn_now()}"
+  debug_assert(lft_y(t, 2) == 0.0 && s.drawn_now() == 0.0, "the next block at the top, the list at its top: " + said)
+  t.dispose()
+}
+
+///|
+test "follows_top: at its top, blocks counted shorter than they are measured keep it at 0" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true }, est=20.0)
+  lft_frames(t, 10)
+  keys.set([-2, -1, 0, 1, 2, 3, 4, 5, 6])
+  lft_frames(t, 30)
+  let said = "row-2 \{lft_y(t, -2)} row-1 \{lft_y(t, -1)} offset \{s.drawn_now()}"
+  debug_assert(lft_y(t, -2) == 0.0 && lft_y(t, -1) == 60.0 && s.drawn_now() == 0.0, "measured 60 against 20 counted, the list at 0: " + said)
+  t.dispose()
+}
+
+///|
+test "follows_top: a key coming its way at the top comes in from it, what is under moving down, no size faulted" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true }, comes=true)
+  lft_frames(t, 10)
+  view::transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6]) })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let mid1 = lft_y(t, 1)
+  debug_assert(mid1 > 0.0 && mid1 < 60.0, "on its way, row1 moving down from the top: \{mid1}")
+  debug_assert(s.drawn_now() == 0.0, "the list at its top on the way: \{s.drawn_now()}")
+  lft_frames(t, 60)
+  debug_assert(lft_y(t, 0) == 0.0 && lft_y(t, 1) == 60.0 && s.drawn_now() == 0.0, "at rest: row0 \{lft_y(t, 0)} row1 \{lft_y(t, 1)} offset \{s.drawn_now()}")
+  debug_assert(sizes_steady.found.length() == 0, "no size faulted: \{sizes_steady.found.length()}")
+  t.dispose()
+}
+
+///|
+test "follows_top: a key said at once at the top is there at once, the list at its top, no size faulted" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true }, comes=true, at_once=true)
+  lft_frames(t, 10)
+  view::transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6]) })
+  t.frame(ms=16.0)
+  debug_assert(lft_y(t, 0) == 0.0 && lft_y(t, 1) == 60.0 && s.drawn_now() == 0.0, "there at once: row0 \{lft_y(t, 0)} row1 \{lft_y(t, 1)} offset \{s.drawn_now()}")
+  lft_frames(t, 30)
+  debug_assert(sizes_steady.found.length() == 0, "no size faulted: \{sizes_steady.found.length()}")
+  t.dispose()
+}
+
+///|
+test "follows_top: pulled down past its top by a finger, a key comes in at the top, and it settles at 0" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = lft_list(keys, s, top=fn() { true }, platform=1)
+  lft_frames(t, 10)
+  t.touch(0, 150.0, 40.0)
+  t.frame(ms=16.0)
+  for i in 1..=8 {
+    t.touch(1, 150.0, 40.0 + 10.0 * i.to_double())
+    t.frame(ms=16.0)
+  }
+  // (pulled past its top: its offset at 0, what shows past it the rubber band's, Scroll::past)
+  let past = t.list_overscroll()
+  debug_assert(past > 0.0 && s.drawn_now() == 0.0, "pulled past its top: past \{past}, offset \{s.drawn_now()}")
+  keys.set([0, 1, 2, 3, 4, 5, 6])
+  t.frame(ms=16.0)
+  debug_assert(lft_y(t, 0) >= 0.0 && lft_y(t, 0) < 200.0 && s.drawn_now() == 0.0, "the new key in sight at its top as it is pulled: row0 \{lft_y(t, 0)} offset \{s.drawn_now()}")
+  t.touch(2, 150.0, 120.0)
+  lft_frames(t, 120)
+  debug_assert(lft_y(t, 0) == 0.0 && lft_y(t, 1) == 60.0 && s.drawn_now() == 0.0, "let go, at its top: row0 \{lft_y(t, 0)} row1 \{lft_y(t, 1)} offset \{s.drawn_now()}")
+  t.dispose()
+}
+
+///|
+/// A list as lft_list's with a head `head` tall over its first block (at once), scrolled to `at`, a key put over its
+/// first: where it is scrolled to after, each frame.
+fn lft_headed(head : Double, at : Double) -> (Double, Array[Double]) {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.scrolls_window(s, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+      slot.box(fn(b : view::View) { b.bg(0x119950FFL).height(view::Live::Is(Some(60.0))).says(view::Live::Is(Some(view::said(view::Role::Button, label="row\{k}")))) |> ignore }) |> ignore
+    }, est=60.0, at_once=true, follows_top=fn() { true }, head=fn(h : view::View) { h.bg(0x335599FFL).height(view::Live::Is(Some(head))) |> ignore }) |> ignore
+  }, w=300.0, h=200.0)
+  lft_frames(t, 8)
+  s.put(at)
+  lft_frames(t, 3)
+  let before = s.drawn_now()
+  keys.set([0, 1, 2, 3, 4, 5, 6])
+  let xs : Array[Double] = []
+  for _ in 0..<15 {
+    t.frame(ms=16.0)
+    xs.push(s.drawn_now())
+  }
+  t.dispose()
+  (before, xs)
+}
+
+///|
+test "follows_top: with a head over its first block, at its top is where the list is scrolled to, the head's height aside" {
+  for at in [0.0, 0.5, 1.0, 40.0, 41.0] {
+    let (before, xs) = lft_headed(40.0, at)
+    // (at its top (0.5 or less): kept there; else what is read held, the key's 60 over it)
+    let want = if before <= 0.5 { before } else { before + 60.0 }
+    for x in xs {
+      debug_assert((x - want).abs() < 0.001, "head 40, scrolled to \{at}: \{x}, want \{want}")
+    }
+  }
+}
+
+///|
+test "follows_top: at its foot as follows stops, a key over its first holds what is read, not its top" {
+  let keys = signals::signal([1, 2, 3, 4, 5, 6])
+  let s = view::Scroll::list()
+  let foot = signals::ref_new(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.scrolls_window(s, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+      slot.box(fn(b : view::View) { b.bg(0x119950FFL).height(view::Live::Is(Some(60.0))).says(view::Live::Is(Some(view::said(view::Role::Button, label="row\{k}")))) |> ignore }) |> ignore
+    }, est=60.0, at_once=true, follows=fn() { foot.v }, follows_top=fn() { true }) |> ignore
+  }, w=300.0, h=200.0)
+  lft_frames(t, 10)
+  debug_assert(s.drawn_now() == 160.0, "at its foot: \{s.drawn_now()}")
+  foot.v = false
+  keys.set([0, 1, 2, 3, 4, 5, 6])
+  lft_frames(t, 4)
+  debug_assert(s.drawn_now() == 220.0, "what was read held, the key's 60 over it: \{s.drawn_now()}")
+  t.dispose()
+}
+
+///|
+test "follows_top: a hundred keys coming their way over its first make only what shows of them" {
+  let keys = signals::signal([1000, 1001, 1002, 1003, 1004, 1005])
+  let s = view::Scroll::list()
+  let made = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+      p.scrolls_window(s, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+        made.v = made.v + 1
+        slot.box(fn(b : view::View) { b.bg(0x119950FFL).height(view::Live::Is(Some(60.0))).says(view::Live::Is(Some(view::said(view::Role::Button, label="row\{k}")))) |> ignore }) |> ignore
+      }, est=60.0, follows_top=fn() { true }, comes=fn(_) { true }, goes=fn(_) { true }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0)
+  lft_frames(t, 10)
+  let made0 = made.v
+  let ks : Array[Int] = []
+  for i in 0..<100 {
+    ks.push(i)
+  }
+  for k in [1000, 1001, 1002, 1003, 1004, 1005] {
+    ks.push(k)
+  }
+  view::transition(fn() { keys.set(ks) })
+  lft_frames(t, 60)
+  debug_assert(made.v - made0 <= 12, "made of the hundred: \{made.v - made0}")
+  debug_assert(lft_y(t, 0) == 0.0 && s.drawn_now() == 0.0, "the first come at its top: row0 \{lft_y(t, 0)} offset \{s.drawn_now()}")
+  t.dispose()
+}
