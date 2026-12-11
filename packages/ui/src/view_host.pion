@@ -6793,6 +6793,13 @@ fn old_wheel_there(id : view::NodeId, x : Double, y : Double) -> Bool {
 // moved to 00_init_order.pion: view_down_most
 
 ///|
+/// Marks `container` so scrolling any descendant scroll view inside `container` keeps the software keyboard open
+/// while a focused text field inside `container` is active and `keyboard_inset() > 0.0`.
+pub fn keep_keyboard_while_scrolling(container : view::View) -> Unit {
+  container.lends(scroll_keyboard_scope, container.id())
+}
+
+///|
 /// A finger setting off scrolling with node `id` (it took the hold over, or caught it gliding: view_caught) lets go of
 /// the keyboard, as an old view's list does: Ctx::scroll_lets_go; one taking it over for anything else, not.
 fn view_scroll_lets_go(tree : view::Tree, id : view::NodeId) -> Unit {
@@ -6804,6 +6811,14 @@ fn view_scroll_lets_go(tree : view::Tree, id : view::NodeId) -> Unit {
     editor_node_of(c, c.focus)
   } else {
     None
+  }
+  match (focus, tree.view_of(id)) {
+    (Some(field), Some(scroller)) =>
+      match scroller.lent(scroll_keyboard_scope) {
+        Some(owner) if tree.holds(owner, field) && scroller.keyboard_inset() > 0.0 => return
+        _ => ()
+      }
+    _ => ()
   }
   if !tree.scroll_keeps_typing(id, focus) {
     c.scroll_lets_go(-1)

@@ -181,8 +181,19 @@ pub fn liquid_dialog_node(
         room
         .width(view::Live::Is(Some(width + 2.0 * dialog_inset)))
         .max_width(view::Live::Is(Some(width + 2.0 * dialog_inset)), within=true)
-        .padding(view::Live::Is((dialog_inset, dialog_inset, dialog_inset, dialog_inset)))
+        .padding(view::Live::By(fn() {
+          let kb = dmax(0.0, s.keyboard_inset())
+          if kb > 0.0 {
+            let wh = s.window_h()
+            let (safe_top, _, _, _) = room.clear()
+            let vertical_room = if wh > 0.0 { dmax(0.0, wh - dialog_inset - dmax(dialog_inset, safe_top)) } else { kb }
+            (dialog_inset, dmax(dialog_inset, safe_top), dialog_inset, dialog_inset + dmin(kb, vertical_room))
+          } else {
+            (dialog_inset, dialog_inset, dialog_inset, dialog_inset)
+          }
+        }))
         let _ = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
+          ui::keep_keyboard_while_scrolling(card)
           card
           .radius(view::Live::Is(dialog_radius))
           .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
