@@ -90,6 +90,10 @@ static HRESULT test_qi_dxgi(ID3D11Device *d, IDXGIDevice1 **out) {
 }
 #define MB_WIN_QI_DXGI_DEVICE(d, out) test_qi_dxgi((d), (out))
 
+// a window's own chain refused on purpose for this one window while set (make_own_chain)
+static HWND own_chain_refused = NULL;
+#define MB_WIN_OWN_CHAIN_REFUSED(hwnd) (own_chain_refused && (hwnd) == own_chain_refused)
+
 static int dcomp_commit_calls = 0;
 static HRESULT test_dcomp_commit(void *) {
   dcomp_commit_calls++;
@@ -1135,6 +1139,17 @@ static IDXGISwapChain1 *chain_of(int wid) {
   rw = back;
   return c;
 }
+// A surface's frame presented as the host does, whether or not there is a device (its present may make it again).
+static int present_raw(int wid, double red) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  float r[MB_INST];
+  fill_p0_rect(r, 0.0, 0.0, 120.0, 120.0, 0.0, red, 0.2, 0.3, 1.0, 0.0);
+  mb_host_render_dirty(0.0, 0.0, 120.0, 120.0);
+  int ok = mb_render_present_opts(r, 1, 0.0, 0.0, 0.0, 0);
+  rw = back;
+  return ok;
+}
 static uint8_t *canvas_bgra(int wid, int *out_w, int *out_h) {
   RenderWin *back = rw;
   rw = &render_wins[wid];
@@ -1222,6 +1237,53 @@ static void test_opaque_fallback_surface(void) {
     CHECK(strict_present_drawn(1, 0.3) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
     CHECK(dev_rebuild_count == rebuilds0 + 1);
     test_present_time_ms = 0.0;
+
+    // Changed back within one present, against what mb_render_composed said as the frame came, not the frame drawn
+    // last. (1) The device lost and not made again at once (its backoff), drawn composed before: read 0 meanwhile; the
+    // surface's own frame makes it again, composed: that frame shows nothing, the next asked for at once, the one
+    // after drawn composed. (2) One opened opted in during the backoff (no frame drawn yet), its frame making the device
+    // again: the same. (3) Its own chain refused as the device is made again (it waits, nothing drawn), its composed
+    // chain made by the try in its frame: the same, the next asked for (else nothing would ask for it).
+    HWND late = CreateWindowExW(0, L"STATIC", L"opted in late", WS_CHILD | WS_VISIBLE, 0, 130, 120, 120, primary,
+                                NULL, NULL, NULL);
+    CHECK(late != NULL);
+    for (int path = 1; late && path <= 2; path++) {
+      int wid = path == 1 ? 1 : 2;
+      dev_lost_until_ms = GetTickCount64() + 600000;
+      win_handle_device_lost();
+      CHECK(dev == NULL && mb_render_composed(wid) == 0);
+      if (path == 2) CHECK(mb_render_open_ex(2, late, 2) == 1 && render_wins[2].composed_shown == 0);
+      dev_lost_until_ms = 0;
+      test_wake_window_last_wid = -1;
+      int before = mb_render_composed(wid);
+      CHECK(before == 0 && present_raw(wid, 0.25) == 0);
+      CHECK(dev != NULL && mb_render_composed(wid) == 1);
+      CHECK(test_wake_window_last_wid == wid && test_wake_window_last_ms == 0.0 && render_wins[wid].last_presented == 0);
+      CHECK(strict_present_drawn(wid, 0.25) == 1 && mb_render_composed(wid) == 1);
+      if (failed != f0) printf("win_vbuf: opaque fallback: changed back within a present, path %d failed\n", path);
+    }
+    if (late) {
+      dev_lost_until_ms = GetTickCount64() + 600000;
+      win_handle_device_lost();
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      own_chain_refused = side;
+      dev_lost_until_ms = 0;
+      win_device_rebuild();
+      own_chain_refused = NULL;
+      CHECK(dev != NULL && !strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      mb_render_chains_retry_now();
+      test_wake_window_last_wid = -1;
+      CHECK(present_raw(1, 0.2) == 0 && mb_render_composed(1) == 1);
+      CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0);
+      CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 1);
+      if (failed != f0) printf("win_vbuf: opaque fallback: changed back within a present, path 3 failed\n");
+    }
+
+    if (late) {
+      mb_render_forget(2);
+      DestroyWindow(late);
+    }
 
     // Embedded, no DirectComposition at all: the opted-in one attached opaque, drawn from its first frame, its composed
     // chain tried on its backoff; the strict one not attached (as before). DirectComposition back (a display changed):
