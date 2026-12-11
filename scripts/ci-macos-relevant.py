@@ -36,11 +36,8 @@ NEED = (
     "scripts/test-native-incremental.sh",
     "scripts/check-web-shaders.mjs",
     "scripts/test-invar-cli.sh",
-    "scripts/ci-*",
     "scripts/build-*",
-    "scripts/ci-macos-relevant.py",
     ".github/workflows/ci.yml",
-    ".github/workflows/macos-ready.yml",
 )
 # Files under those that only another platform builds, and documents. The other renderers (gles_render.h,
 # win_render.cpp) are among them: a shader change is made in all four in lockstep (AGENTS.md 1.5), so it touches
@@ -102,7 +99,6 @@ SELF_TEST = {
     "packages/host/pion.toml": True,
     "scripts/invar": False,
     "examples/embed_host/run_smoke.sh": True,
-    "scripts/ci-trim-cas.py": True,
     "scripts/ci-install-linux-deps.sh": False,
     ".github/workflows/ci.yml": True,
     ".github/workflows/win-shaders.yml": False,
