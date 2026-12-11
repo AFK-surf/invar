@@ -56,6 +56,22 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
+      - name: Read the SDK and compiler headers once (measuring whether a cold disk is what the front ends wait on)
+        if: steps.bin-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $dirs = @($env:INCLUDE -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+          $files = [System.Collections.Generic.List[string]]::new()
+          foreach ($d in $dirs) {
+            # (cppwinrt and the like are not read by these programs: only the directories' own headers, one level)
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($d, '*', [System.IO.SearchOption]::TopDirectoryOnly)) { $files.Add($f) }
+          }
+          $bytes = ($files | ForEach-Object -ThrottleLimit 16 -Parallel {
+            try { [System.IO.File]::ReadAllBytes($_).Length } catch { 0 }
+          } | Measure-Object -Sum).Sum
+          Write-Host ("MEASURE prewarm: {0} files in {1} directories, {2:N1} MB, {3:N1} s" -f $files.Count, $dirs.Count, ($bytes / 1MB), $sw.Elapsed.TotalSeconds)
+
       - name: Build changed Windows binaries, running the tests on cached programs beside them
         id: build
         env:
