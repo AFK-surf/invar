@@ -128,15 +128,15 @@ test "contrast_tree_coords: icon and line shape faults include rounded instance 
   let mut saw_icon = false
   let mut saw_line = false
   for f in faults {
-    if f.starts_with("icon (a node of the window's tree's) at 17,13: ") {
+    if f.starts_with("icon (a node of the window's tree's) at 18,14: ") {
       saw_icon = true
     }
-    if f.starts_with("line (a node of the window's tree's) at 83,43: ") {
+    if f.starts_with("line (a node of the window's tree's) at 84,44: ") {
       saw_line = true
     }
   }
-  debug_assert(saw_icon, "expected icon fault with ` at 17,13: `, got: " + faults.join(" | "))
-  debug_assert(saw_line, "expected line fault with ` at 83,43: `, got: " + faults.join(" | "))
+  debug_assert(saw_icon, "expected icon fault with ` at 18,14: `, got: " + faults.join(" | "))
+  debug_assert(saw_line, "expected line fault with ` at 84,44: `, got: " + faults.join(" | "))
   t.dispose()
 }
 

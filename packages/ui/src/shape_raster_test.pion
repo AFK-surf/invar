@@ -1,0 +1,313 @@
+// Comprehensive tests for CPU Skia atlas-sampled shapes (kind 11), large static tiling,
+// subpixel phase resolution at view_blit time, atlas reset / upload refusal recovery,
+// multi-window scale isolation, and large dynamic GPU shapes (kind 10 / kind 18).
+
+fn sr_count_kind(sc : Scene, target : Double) -> Int {
+  let mut n = 0
+  for i in 0..<sc.ninst {
+    if (sc.inst[i * inst_size + 5].to_double() - target).abs() < 0.01 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn sr_first_kind(sc : Scene, target : Double) -> Int {
+  for i in 0..<sc.ninst {
+    if (sc.inst[i * inst_size + 5].to_double() - target).abs() < 0.01 {
+      return i
+    }
+  }
+  -1
+}
+
+test "shape_raster: static icon emits kind 11 atlas tile, zero kind 12, and hits L2 cache on frame 2" {
+  let tri = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 12.0, 22.0], true)], fill=0x112233FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(24.0, 24.0).shapes(view::Live::Is([tri]))
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=2.0,
+  )
+  let sc1 = t.scene()
+  debug_assert(sr_count_kind(sc1, 11.0) == 1, "static icon must emit 1 kind=11 atlas tile")
+  debug_assert(sr_count_kind(sc1, 12.0) == 0, "must emit zero legacy kind=12 instances")
+  let idx1 = sr_first_kind(sc1, 11.0)
+  debug_assert(sc1.inst[idx1 * inst_size + 14] > 0.0 && sc1.inst[idx1 * inst_size + 15] > 0.0, "atlas cell w/h > 0")
+  let (r1, _l1_1, _l2_1, g1) = t.shape_stats()
+  debug_assert(r1 >= 1 && g1 == 0, "frame 1 rasterized static icon once and used 0 GPU shapes")
+  let cov1 = t.shape_cover(12.0, 10.0)
+  debug_assert(cov1 > 0.9, "center of triangle has high coverage, got \{cov1}")
+  let cov_out = t.shape_cover(1.0, 20.0)
+  debug_assert(cov_out < 0.05, "outside triangle has near-zero coverage, got \{cov_out}")
+
+  // Second frame with identical tree: zero new rasterizations, L2 hit.
+  t.draw()
+  let (r2, _l1_2, _l2_2, _g2) = t.shape_stats()
+  debug_assert(r2 == r1, "frame 2 must reuse cached atlas tile without re-rasterizing (r1=\{r1}, r2=\{r2})")
+  t.dispose()
+}
+
+test "shape_raster: subpixel phase parity across ViewBlock vs view_blocks_enabled=false" {
+  let icon = paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0x224488FFL)
+  let dx = signals::signal(10.0)
+  let dy = signals::signal(10.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .over(view::Live::Is(true))
+        .offset(view::Live::By(fn() { (dx.get(), dy.get()) }))
+        .size(20.0, 20.0)
+        .shapes(view::Live::Is([icon]))
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=2.0,
+  )
+  // 4 subpixel phase cases: +0.3px x, +0.3px y, crossing integer boundary, whole-pixel shift
+  let shifts : Array[(Double, Double)] = [
+    (10.15, 10.0),
+    (10.15, 10.15),
+    (10.45, 10.45),
+    (15.45, 13.45),
+  ]
+  let cached_rects : Array[(Float, Float, Float, Float, Float, Float)] = []
+  for sh in shifts {
+    dx.set(sh.0)
+    dy.set(sh.1)
+    t.draw()
+    let sc_cached = t.scene()
+    let i_cached = sr_first_kind(sc_cached, 11.0)
+    debug_assert(i_cached >= 0, "cached block emitted kind=11")
+    cached_rects.push((
+      sc_cached.inst[i_cached * inst_size + 0],
+      sc_cached.inst[i_cached * inst_size + 1],
+      sc_cached.inst[i_cached * inst_size + 2],
+      sc_cached.inst[i_cached * inst_size + 3],
+      sc_cached.inst[i_cached * inst_size + 14],
+      sc_cached.inst[i_cached * inst_size + 15],
+    ))
+  }
+  t.dispose()
+
+  for idx in 0..<shifts.length() {
+    let sh = shifts[idx]
+    let (cx, cy, cw, ch, ca_w, ca_h) = cached_rects[idx]
+    let t_ref = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.box(fn(v : view::View) {
+          let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is(sh))
+          .size(20.0, 20.0)
+          .shapes(view::Live::Is([icon]))
+        })
+      },
+      w=120.0,
+      h=120.0,
+      scale=2.0,
+    )
+    let sc_ref = t_ref.scene()
+    let i_ref = sr_first_kind(sc_ref, 11.0)
+    debug_assert(i_ref >= 0, "ref emitted kind=11")
+    debug_assert((cx - sc_ref.inst[i_ref * inst_size + 0]).abs() < 1.0e-4, "phase x parity at (\{sh.0},\{sh.1})")
+    debug_assert((cy - sc_ref.inst[i_ref * inst_size + 1]).abs() < 1.0e-4, "phase y parity at (\{sh.0},\{sh.1})")
+    debug_assert((cw - sc_ref.inst[i_ref * inst_size + 2]).abs() < 1.0e-4, "phase w parity at (\{sh.0},\{sh.1})")
+    debug_assert((ch - sc_ref.inst[i_ref * inst_size + 3]).abs() < 1.0e-4, "phase h parity at (\{sh.0},\{sh.1})")
+    debug_assert((ca_w - sc_ref.inst[i_ref * inst_size + 14]).abs() < 1.0e-4, "atlas w parity at (\{sh.0},\{sh.1})")
+    debug_assert((ca_h - sc_ref.inst[i_ref * inst_size + 15]).abs() < 1.0e-4, "atlas h parity at (\{sh.0},\{sh.1})")
+    t_ref.dispose()
+  }
+}
+
+test "shape_raster: color-only change reuses raster cache, outline change creates new key" {
+  let col = signals::signal(0x112233FFL)
+  let wide = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(30.0, 30.0).shapes(
+          view::Live::By(fn() {
+            let pts = if wide.get() {
+              [2.0, 2.0, 28.0, 2.0, 28.0, 26.0, 2.0, 26.0]
+            } else {
+              [2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0]
+            }
+            [paint::shape_of([(pts, true)], fill=col.get())]
+          }),
+        )
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=2.0,
+  )
+  let (r0, _, _, _) = t.shape_stats()
+  col.set(0xEE3344FFL)
+  t.draw()
+  let (r1, _, _, _) = t.shape_stats()
+  debug_assert(r1 == r0, "color-only change must NOT re-rasterize (r0=\{r0}, r1=\{r1})")
+
+  wide.set(true)
+  t.draw()
+  let (r2, _, _, _) = t.shape_stats()
+  debug_assert(r2 > r1, "outline change must rasterize a new A8 bitmap (r1=\{r1}, r2=\{r2})")
+  t.dispose()
+}
+
+test "shape_raster: atlas generation reset re-uploads from warm L1 LRU without re-rasterizing" {
+  let icon = paint::shape_of([([2.0, 2.0, 20.0, 10.0, 2.0, 20.0], true)], fill=0x336699FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(24.0, 24.0).shapes(view::Live::Is([icon]))
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=2.0,
+  )
+  let (r0, l1_0, _, _) = t.shape_stats()
+  debug_assert(r0 >= 1, "initial rasterization happened")
+
+  // Simulate host atlas generation reset: L2 atlas slots cleared, L1 A8 LRU preserved.
+  t.glyphs_moved_on()
+  t.draw()
+  let (r1, l1_1, _, _) = t.shape_stats()
+  debug_assert(r1 == r0, "atlas reset must hit L1 LRU without calling Skia again (r0=\{r0}, r1=\{r1})")
+  debug_assert(l1_1 > l1_0, "atlas reset must record L1 hit (l1_0=\{l1_0}, l1_1=\{l1_1})")
+  debug_assert(sr_count_kind(t.scene(), 11.0) == 1, "shape still drawn intact after atlas reset")
+  t.dispose()
+}
+
+test "shape_raster: large static shapes tile seamlessly beyond atlas tile limit" {
+  // 513pt wide at 1x -> 515px exceeds 512px tile limit, must split into >= 2 tiles.
+  let pts : Array[Double] = [0.0, 0.0, 513.0, 0.0, 513.0, 20.0, 0.0, 20.0]
+  let big = paint::shape_of([(pts, true)], fill=0x223344FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(520.0, 30.0).shapes(view::Live::Is([big]))
+      })
+    },
+    w=600.0,
+    h=100.0,
+    scale=1.0,
+  )
+  let sc = t.scene()
+  let k11 = sr_count_kind(sc, 11.0)
+  debug_assert(k11 >= 2, "513px wide static shape must split into >= 2 atlas tiles, got \{k11}")
+  debug_assert(sr_count_kind(sc, 12.0) == 0, "tiled shape emits zero kind 12")
+  t.dispose()
+}
+
+test "shape_raster: mixed text, shape, and single-point dot stroke render cleanly" {
+  let dot = paint::shape_of([([10.0, 10.0], false)], stroke=0xCC2222FFL, width=6.0)
+  let tri = paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0x2266CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(row : view::View) {
+        let _ = row.box(fn(w : view::View) {
+          let _ = w.words(view::Live::Is("Hi"), look=view::words_plain)
+        })
+        let _ = row.box(fn(v : view::View) {
+          let _ = v.size(24.0, 24.0).shapes(view::Live::Is([dot, tri]))
+        })
+      })
+    },
+    w=160.0,
+    h=80.0,
+    scale=2.0,
+  )
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 1.0) >= 2, "text glyphs emitted")
+  debug_assert(sr_count_kind(sc, 11.0) >= 2, "dot stroke and triangle both emitted as kind 11")
+  debug_assert(sr_count_kind(sc, 12.0) == 0, "zero kind 12")
+  t.dispose()
+}
+
+test "shape_raster: large dynamic shape switches to GPU (kind 10/18) and returns to atlas (kind 11) at rest" {
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(200.0, 200.0).shapes(
+          view::Live::By(fn() {
+            let d = shift.get()
+            // 180x180 at 2x = 360x360 = 129600 px^2 > 16384 threshold
+            let poly = [10.0 + d, 10.0, 190.0, 10.0, 190.0, 190.0, 10.0, 190.0]
+            let line = [10.0, 20.0 + d, 190.0, 180.0]
+            [
+              paint::shape_of([(poly, true)], fill=0x2244AAFFL),
+              paint::shape_of([(line, false)], stroke=0xEE4422FFL, width=3.0),
+            ]
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=220.0,
+    scale=2.0,
+  )
+  // Frame 1 (initial): static atlas (kind 11)
+  debug_assert(sr_count_kind(t.scene(), 11.0) >= 2, "frame 1 starts on atlas kind=11")
+
+  // Change 2 consecutive frames -> hysteresis promotes large dynamic shapes to GPU (kind 18 fill + kind 10 stroke)
+  shift.set(4.0)
+  t.draw()
+  shift.set(8.0)
+  t.draw()
+  let sc_dyn = t.scene()
+  debug_assert(sr_count_kind(sc_dyn, 18.0) >= 1, "large dynamic fill must promote to kind=18 GPU quads")
+  debug_assert(sr_count_kind(sc_dyn, 10.0) >= 1, "large dynamic stroke must promote to kind=10 GPU segments")
+  // Verify shape_cover works analytically on kind 18
+  debug_assert(t.shape_cover(100.0, 100.0) > 0.9, "kind 18 quad cover at center must be ~1.0")
+
+  // 2 still frames -> hysteresis demotes back to atlas (kind 11)
+  t.draw()
+  t.draw()
+  let sc_rest = t.scene()
+  debug_assert(sr_count_kind(sc_rest, 18.0) == 0, "after 2 still frames must return from kind=18 to atlas")
+  debug_assert(sr_count_kind(sc_rest, 11.0) >= 2, "restored to kind=11 atlas tiles")
+  t.dispose()
+}
+
+test "shape_raster: rotation sets non-zero rot.x disabling exact sampling and restores on rest" {
+  let deg = signals::signal(0.0)
+  let icon = paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0x112233FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .size(24.0, 24.0)
+        .turn(view::Live::By(fn() { deg.get() }))
+        .shapes(view::Live::Is([icon]))
+      })
+    },
+    w=100.0,
+    h=100.0,
+    scale=2.0,
+  )
+  let sc0 = t.scene()
+  let i0 = sr_first_kind(sc0, 11.0)
+  debug_assert(i0 >= 0 && sc0.inst[i0 * inst_size + 32].abs() < 1.0e-5, "at rest rot.x == 0 (exact sampling enabled)")
+
+  deg.set(0.35)
+  t.draw()
+  let sc1 = t.scene()
+  let i1 = sr_first_kind(sc1, 11.0)
+  debug_assert(i1 >= 0 && sc1.inst[i1 * inst_size + 32].abs() > 0.1, "rotated shape has non-zero rot.x")
+
+  deg.set(0.0)
+  t.draw()
+  let sc2 = t.scene()
+  let i2 = sr_first_kind(sc2, 11.0)
+  debug_assert(i2 >= 0 && sc2.inst[i2 * inst_size + 32].abs() < 1.0e-5, "restored to rest rot.x == 0")
+  t.dispose()
+}
