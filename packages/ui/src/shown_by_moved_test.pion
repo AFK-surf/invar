@@ -1,0 +1,43 @@
+import "signals"
+import "view"
+
+// A node placed by the clock (View::moved_by) whose place stops changing before the end it says, and a ground drawn
+// by its height (View::shown_by) that reads the frame's moment up to that end: every frame till then draws the
+// ground anew, though a cycle's look elsewhere would let a frame be of its looks alone.
+test "a ground shown by a node moved by the clock is drawn anew each frame till the move's end, its place unchanged" {
+  let fps = 120.0
+  let step = 1000.0 / fps
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(20.0)
+    root.box(fn(sheet : view::View) {
+      sheet.width(200.0).height(100.0)
+      // (placed by the clock till 300, at rest after it, its end said at 400)
+      sheet.moved_by(fn(_, _, now) { (0.0, if now < 300.0 { (300.0 - now) * 0.1 } else { 0.0 }) }, fn(_, _) { 400.0 })
+      |> ignore
+      sheet.box(fn(g : view::View) {
+        g.over(true).ground(0x3366ccffL)
+        g.shown_by(sheet, fn(_) {
+          // (shorter by what is left of the way to 400, as the frame is drawn)
+          let at = signals::untracked(fn() { g.drawn_at() })
+          view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: if at < 400.0 { -(400.0 - at) * 0.05 } else { 0.0 }, corners: None }
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    root.box(fn(mark : view::View) {
+      mark.width(20.0).height(12.0).ground(0xff8800ffL)
+      cycle_look(mark, 800.0, fn(p) { look(rot=p * 6.0) }, held=false)
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.frame_at(0.0)
+  let looks_before = t.looks_alone()
+  // (each frame of its looks alone drawn whole after it as well, the two held the same: Tester::check_looks)
+  for i in 1..<72 {
+    t.frame_at(i.to_double() * step)
+  }
+  if !(t.looks_alone() > looks_before) {
+    panic("no frame of its looks alone: the cycle drove none, the case shows nothing")
+  }
+  t.dispose()
+}
