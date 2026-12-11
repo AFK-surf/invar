@@ -1127,13 +1127,17 @@ static void test_live_webview2_e2e(void) {
       CHECK(SUCCEEDED(site_web->get_Settings(&site_settings)) && site_settings != NULL &&
             SUCCEEDED(site_settings->get_IsWebMessageEnabled(&web_msg_enabled)) && web_msg_enabled == FALSE);
 
-      EventRegistrationToken req_tok = {}, frame_tok = {};
+      EventRegistrationToken req_tok = {}, frame_tok = {}, nav_tok = {};
       bool saw_shell = false, saw_doc = false;
+      // When each step of the page's load happened (0: not yet), and how the top-level navigation ended.
+      ULONGLONG t_shell = 0, t_doc = 0, t_sub = 0, t_nav = 0;
+      bool nav_done = false, nav_ok = false;
+      COREWEBVIEW2_WEB_ERROR_STATUS nav_status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
       ComPtr<ICoreWebView2Frame2> sub_frame;
       bool sub_loaded = false;
       site_web->add_WebResourceRequested(
           Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-              [sv, &saw_shell, &saw_doc](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
+              [sv, &saw_shell, &saw_doc, &t_shell, &t_doc](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
                 on_request(sv, a);
                 // Answer the queued request synchronously with the exact two-layer shell & sandboxed HTML game probe.
                 for (auto it = sv->reqs.begin(); it != sv->reqs.end(); ) {
@@ -1142,6 +1146,7 @@ static void test_live_webview2_e2e(void) {
                   // Parse path from the last sv->said request message
                   bool is_doc = !sv->said.empty() && sv->said.back().find(L"\"path\":\"/document\"") != std::wstring::npos;
                   if (is_doc) {
+                    if (!saw_doc) t_doc = GetTickCount64();
                     saw_doc = true;
                     static const char kDoc[] =
                         "<!doctype html><html><body>"
@@ -1164,6 +1169,7 @@ static void test_live_webview2_e2e(void) {
                         L"Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
                     q->data.assign(kDoc, kDoc + sizeof(kDoc) - 1);
                   } else {
+                    if (!saw_shell) t_shell = GetTickCount64();
                     saw_shell = true;
                     static const char kShell[] =
                         "<!doctype html><html><body style=\"margin:0\"><iframe sandbox=\"allow-scripts\" "
@@ -1184,7 +1190,7 @@ static void test_live_webview2_e2e(void) {
       if (SUCCEEDED(site_web.As(&w4)) && w4) {
         w4->add_FrameCreated(
             Callback<ICoreWebView2FrameCreatedEventHandler>(
-                [&sub_frame, &sub_loaded](ICoreWebView2 *, ICoreWebView2FrameCreatedEventArgs *a) -> HRESULT {
+                [&sub_frame, &sub_loaded, &t_sub](ICoreWebView2 *, ICoreWebView2FrameCreatedEventArgs *a) -> HRESULT {
                   ComPtr<ICoreWebView2Frame> f;
                   ComPtr<ICoreWebView2Frame2> f2;
                   if (SUCCEEDED(a->get_Frame(&f)) && f && SUCCEEDED(f.As(&f2)) && f2) {
@@ -1192,7 +1198,8 @@ static void test_live_webview2_e2e(void) {
                     EventRegistrationToken nav_tok = {};
                     f2->add_NavigationCompleted(
                         Callback<ICoreWebView2FrameNavigationCompletedEventHandler>(
-                            [&sub_loaded](ICoreWebView2Frame *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+                            [&sub_loaded, &t_sub](ICoreWebView2Frame *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+                              if (!sub_loaded) t_sub = GetTickCount64();
                               sub_loaded = true;
                               return S_OK;
                             }).Get(),
@@ -1203,14 +1210,45 @@ static void test_live_webview2_e2e(void) {
             &frame_tok);
       }
 
+      site_web->add_NavigationCompleted(
+          Callback<ICoreWebView2NavigationCompletedEventHandler>(
+              [&nav_done, &nav_ok, &nav_status, &t_nav](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *a) -> HRESULT {
+                BOOL ok = FALSE;
+                if (a) {
+                  a->get_IsSuccess(&ok);
+                  a->get_WebErrorStatus(&nav_status);
+                }
+                nav_ok = ok != FALSE;
+                nav_done = true;
+                t_nav = GetTickCount64();
+                return S_OK;
+              }).Get(),
+          &nav_tok);
+
       std::wstring root_url = std::wstring(kSite) + L"/";
+      ULONGLONG t_go = GetTickCount64();
       CHECK(SUCCEEDED(site_web->Navigate(root_url.c_str())));
-      dl = GetTickCount64() + 15000;
-      while (!(saw_shell && saw_doc && sub_loaded) && GetTickCount64() < dl) {
+      // Wait for the page, its sandboxed document and the subframe's load, as long as the load moves: 15 s with no
+      // step done gives up, and so does 45 s in all. A top-level navigation that ended in failure ends the wait at once
+      // (the page will not come, and its error says why). Each step's time is printed, so a slow runner shows as slow.
+      ULONGLONG last_step = t_go, all_dl = t_go + 45000;
+      int steps_seen = 0;
+      for (;;) {
+        int steps = (saw_shell ? 1 : 0) + (saw_doc ? 1 : 0) + (sub_loaded ? 1 : 0);
+        ULONGLONG now = GetTickCount64();
+        if (steps != steps_seen) {
+          steps_seen = steps;
+          last_step = now;
+        }
+        if (steps == 3 || (nav_done && !nav_ok) || now >= all_dl || now - last_step >= 15000) break;
         drain_calls_and_messages();
         Sleep(10);
       }
-      printf("  live unbridged site: saw_shell=%d saw_doc=%d sub_loaded=%d\n", saw_shell, saw_doc, sub_loaded);
+      auto since_go = [t_go](ULONGLONG t) -> long long { return t ? (long long)(t - t_go) : -1; };
+      printf("  live unbridged site: saw_shell=%d saw_doc=%d sub_loaded=%d (ms after Navigate: shell %lld, document %lld, "
+             "subframe loaded %lld; top navigation %s at %lld ms, web error status %d)\n",
+             saw_shell, saw_doc, sub_loaded, since_go(t_shell), since_go(t_doc), since_go(t_sub),
+             nav_done ? (nav_ok ? "succeeded" : "failed") : "not finished", since_go(t_nav), (int)nav_status);
       CHECK(saw_shell && saw_doc && sub_loaded);
 
       // Verify host-side view_tell(1) script is refused on unbridged site.
@@ -1273,6 +1311,7 @@ static void test_live_webview2_e2e(void) {
       sv->web.Reset();
       sv->ctl.Reset();
       delete sv;
+      site_web->remove_NavigationCompleted(nav_tok);
       site_web.Reset();
       site_ctrl->Close();
       site_ctrl.Reset();
