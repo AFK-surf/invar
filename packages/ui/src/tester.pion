@@ -190,6 +190,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   halos.blurred = 0
   halos.put = 0
   halos.refused = 0
+  halos.refused_frame = -1
+  halos.ever_put = false
   text_cache.generation = -1
   text_cache.frame = 0
   text_cache.thinned = -1

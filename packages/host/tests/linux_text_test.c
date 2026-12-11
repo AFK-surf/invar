@@ -225,6 +225,23 @@ static void atlas_put_and_picture(void) {
     check(mb_host_glyph_picture(key, small) == 0, "a picture given into too few bytes");
     check(mb_host_glyph_picture(key + 1, pic) == 0, "a picture given for a glyph not held");
   }
+  // (a glyph the queue could not take: the generation moves on, so it is drawn and put again, not drawn from an empty
+  // place; one it takes moves nothing)
+  {
+    int gen0 = mb_host_atlas_generation();
+    double o[8] = {0};
+    mb_host_glyph(key, o);
+    put_refuse = 1;
+    mb_host_glyph_put(key, 0, 0);
+    put_refuse = 0;
+    int gen1 = mb_host_atlas_generation();
+    check(gen1 != gen0, "a glyph the queue refused left the generation as it was");
+    mb_host_glyph(key, o);
+    put_n = 0;
+    mb_host_glyph_put(key, 0, 0);
+    check(put_n == 1 && mb_host_atlas_generation() == gen1, "a glyph put again: %d puts, generation moved %d", put_n,
+          mb_host_atlas_generation() != gen1);
+  }
   printf("atlas_put_and_picture: %s\n", failures == before ? "ok" : "FAILED");
 }
 

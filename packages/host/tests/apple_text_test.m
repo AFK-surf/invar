@@ -29,7 +29,9 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
 // (what was put last, as apple_render.m's queue would take it; the pages the words' atlas has, as it says them)
 static int up_n, up_color, up_x, up_y, up_w, up_h, up_first, up_last;
 static int pages_now = 1;
+static int up_refuse;
 int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
+  if (up_refuse) return 0;
   up_n++;
   up_color = color, up_x = x, up_y = y, up_w = w, up_h = h;
   up_first = ((const uint8_t *)px)[0], up_last = ((const uint8_t *)px)[color ? w * h * 4 - 1 : w * h - 1];
@@ -1018,6 +1020,18 @@ static void atlas_put_and_picture(void) {
     CHECK(mb_host_glyph_picture(k, host_bytes(n * 4 - 1, 0)) == 0, "a picture given into too few bytes");
     CHECK(mb_host_glyph_picture(k + 1, pic) == 0, "a picture given for a glyph not held");
   }
+  // (a glyph the queue could not take: the generation moves on, so it is drawn and put again; one it takes moves nothing)
+  int gen0 = mb_host_atlas_generation();
+  mb_host_glyph(k, out);
+  up_refuse = 1;
+  mb_host_glyph_put(k, 0, 0);
+  up_refuse = 0;
+  int gen1 = mb_host_atlas_generation();
+  CHECK(gen1 != gen0, "a glyph the queue refused left the generation as it was");
+  mb_host_glyph(k, out);
+  up_n = 0;
+  mb_host_glyph_put(k, 0, 0);
+  CHECK(up_n == 1 && mb_host_atlas_generation() == gen1, "a glyph put again: %d puts", up_n);
 }
 
 int main(void) {

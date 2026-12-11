@@ -1165,12 +1165,15 @@ let halos : Halos = Halos::{
   blurred: 0,
   put: 0,
   refused: 0,
+  refused_frame: -1,
+  ever_put: false,
   gather: Option::None,
 }
 
 let halos_kept : Int = 256
 
-// How many times running a host may refuse a halo's cover (halo.pion halo_cell) before none is asked of it again.
+// On how many frames running a host that has taken no halo's cover may refuse one (halo.pion halo_cell) before none
+// is asked of it again.
 let halos_refused_most : Int = 3
 
 let hand : Hand = Hand::{
