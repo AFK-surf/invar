@@ -47,7 +47,7 @@ final class PresentTracker {
     /** Gaps this long or longer are a rest, not a motion's stale refreshes. */
     static final long GAP_MOST_NS = 2_000_000_000L;
     /** The fields of {@link #take}: counts, then the worst GPU time and miss (ms), then the display's top rate (Hz). */
-    static final int FIELDS = 12;
+    static final int FIELDS = 15;
 
     // the frames in flight, a ring oldest first (head, count)
     private final long[] id = new long[SLOTS];
@@ -65,6 +65,7 @@ final class PresentTracker {
     private final boolean[] askedNext = new boolean[SLOTS];
     private final boolean[] following = new boolean[SLOTS];
     private final boolean[] afterQuiet = new boolean[SLOTS];
+    private final boolean[] timed = new boolean[SLOTS];
     private int head, count;
     private final long[] t = new long[4];
 
@@ -79,6 +80,8 @@ final class PresentTracker {
     private int presentFrames, presentJank, presentMissedBeats, activeFrames, activeJank, activeLowHz;
     private int trueGpuFrames, trueGpuOver8, trueGpuOver16;
     private double trueGpuWorstMs, worstMissMs, topHz;
+    private double trueGpuMs, timedTrueGpuMs;
+    private int timedTrueGpuFrames;
     private boolean changed;
 
     /**
@@ -123,6 +126,7 @@ final class PresentTracker {
             count++;
         }
         id[i] = frameId;
+        if (!again) timed[i] = false;
         drawStart[i] = drawStartNs;
         drawEnd[i] = drawEndNs;
         cpuDelta[i] = cpuDeltaNs;
@@ -183,9 +187,18 @@ final class PresentTracker {
     }
 
     /**
+     * The frame submitted last was timed by stage (gles_render.h's GPU stages, Native.gpuStagesTimedLast): its true GPU
+     * time summed apart as well, a timed frame's against its neighbours'.
+     */
+    void timedLast(boolean isTimed) {
+        if (count > 0) timed[slot(count - 1)] = isTimed;
+    }
+
+    /**
      * What settled since the last read into {@code out} ({@link #FIELDS} long): present frames, jank, missed beats,
      * active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU
-     * time (ms), the worst miss (ms), the display's top rate (Hz, 0 not known); then put back to none. Whether
+     * time (ms), the worst miss (ms), the display's top rate (Hz, 0 not known), the true GPU time summed (ms), that of
+     * the frames timed by stage summed (ms) and how many; then put back to none. Whether
      * anything settled.
      */
     boolean take(double[] out) {
@@ -202,9 +215,14 @@ final class PresentTracker {
         out[9] = trueGpuWorstMs;
         out[10] = worstMissMs;
         out[11] = topHz;
+        out[12] = trueGpuMs;
+        out[13] = timedTrueGpuMs;
+        out[14] = timedTrueGpuFrames;
         presentFrames = presentJank = presentMissedBeats = activeFrames = activeJank = activeLowHz = 0;
         trueGpuFrames = trueGpuOver8 = trueGpuOver16 = 0;
         trueGpuWorstMs = worstMissMs = topHz = 0;
+        trueGpuMs = timedTrueGpuMs = 0;
+        timedTrueGpuFrames = 0;
         changed = false;
         return true;
     }
@@ -234,6 +252,11 @@ final class PresentTracker {
         if (ns > GPU_OVER_16_NS) trueGpuOver16++;
         double ms = ns / 1e6;
         if (ms > trueGpuWorstMs) trueGpuWorstMs = ms;
+        trueGpuMs += ms;
+        if (timed[i]) {
+            timedTrueGpuMs += ms;
+            timedTrueGpuFrames++;
+        }
         topRate(i);
         changed = true;
     }

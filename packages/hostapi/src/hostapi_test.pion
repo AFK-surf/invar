@@ -865,9 +865,9 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
       debug_assert(g.link_min_ms == 24.0 && g.link_max_ms == 25.0 && g.fallback_frames == 26, "link, fallback")
       debug_assert(g.windows == 27 && g.screens == 28, "windows, screens")
     }
-    None => debug_assert(false, "50 slots read")
+    None => debug_assert(false, "53 slots read")
   }
-  // (all 50: the GPU's stages from 28, in GpuStages' order)
+  // (all 53: the GPU's stages from 28, in GpuStages' order)
   match PresentSample::of_slots(all) {
     Some(s) => {
       let p = s.gpu
@@ -902,6 +902,43 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
     Some(s) => debug_assert(!s.stages.known() && s.gpu.known() && s.gpu.frames == 2 && s.gpu.total_ms == 2.0, "Android's")
     None => debug_assert(false, "Android's read")
   }
+  // (the true GPU times summed from 50: Android's; -1 there or a shorter buffer, unknown)
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(s.true_gpu_ms == 51.0 && s.timed_true_gpu_ms == 52.0 && s.timed_true_gpu_frames == 53, "50..52")
+    None => debug_assert(false, "53 slots read")
+  }
+  match PresentSample::of_slots(apple) {
+    Some(s) => debug_assert(s.true_gpu_ms == -1.0 && s.timed_true_gpu_ms == -1.0 && s.timed_true_gpu_frames == -1, "Apple's: sums unknown")
+    None => debug_assert(false, "Apple's read")
+  }
+  match PresentSample::of_slots(FixedArray::make(50, 1.0)) {
+    Some(s) => debug_assert(s.true_gpu_ms == -1.0 && s.gpu.known(), "50 slots: the sums unknown")
+    None => debug_assert(false, "50 slots read")
+  }
+  // (present_sample_read: every slot past the twelve put back to -1 before the host fills it, so a host that filled
+  // them all once and then the 28 alone has the GPU's stages and sums unknown the second time, never the first's)
+  let buf = FixedArray::make(present_sample_slots, -1.0)
+  let first = present_sample_read(buf, fn(b) {
+    for i in 0..<present_sample_slots {
+      b[i] = 2.0
+    }
+    true
+  })
+  match first {
+    Some(s) => debug_assert(s.gpu.known() && s.true_gpu_ms == 2.0 && s.stages.known(), "all filled: known")
+    None => debug_assert(false, "first read")
+  }
+  let second = present_sample_read(buf, fn(b) {
+    for i in 0..<28 {
+      b[i] = 3.0
+    }
+    true
+  })
+  match second {
+    Some(s) => debug_assert(s.stages.known() && !s.gpu.known() && s.true_gpu_ms == -1.0, "the 28 alone: the rest unknown")
+    None => debug_assert(false, "second read")
+  }
+  debug_assert(present_sample_read(buf, fn(_b) { false }) is None, "nothing settled: None")
   // (summed: counts and ms added, a frame's most the most, unknown where neither said)
   let one = { ..GpuStages::unknown(), frames: 2, every: 4, main_ms: 3.0, main_worst_ms: 2.0, total_ms: 5.0, total_worst_ms: 3.0, passes: 10, passes_worst: 6, glass_mpx: 1.5 }
   let two = { ..GpuStages::unknown(), frames: 1, every: 4, main_ms: 4.0, main_worst_ms: 4.0, total_ms: 4.0, total_worst_ms: 4.0, passes: 4, passes_worst: 4, glass_mpx: 0.5 }
