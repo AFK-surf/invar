@@ -1153,6 +1153,24 @@ pub fn shader_run(
   n_tex : Int,
   flags : Int,
 ) -> Bool {
+  if !shader_run_valid(shader_id, target_layer_id, phys_w, phys_h, uniforms, n_uniforms, tex_ids, n_tex) {
+    return false
+  }
+  (shader_hooks.run)(shader_id, target_layer_id, phys_w, phys_h, uniforms, n_uniforms, tex_ids, n_tex, flags)
+}
+
+/// Whether `shader_run` with these arguments goes to the host at all (ids and sizes positive, counts within their
+/// buffers, no input the target itself): what it refuses before asking the host.
+pub fn shader_run_valid(
+  shader_id : Int,
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  uniforms : FixedArray[Double],
+  n_uniforms : Int,
+  tex_ids : FixedArray[Int],
+  n_tex : Int,
+) -> Bool {
   if shader_id <= 0 || target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 {
     return false
   }
@@ -1166,7 +1184,7 @@ pub fn shader_run(
       return false
     }
   }
-  (shader_hooks.run)(shader_id, target_layer_id, phys_w, phys_h, uniforms, n_uniforms, tex_ids, n_tex, flags)
+  true
 }
 
 /// Writes one 24-float mesh draw command at slot `cmd_idx` (`cmd_idx * mesh_cmd_stride`) in `cmds`.
@@ -1265,6 +1283,25 @@ pub fn mesh_draw_batch(
   cmds : FixedArray[Float],
   n_cmds : Int,
 ) -> Bool {
+  if !mesh_draw_batch_valid(target_layer_id, phys_w, phys_h, verts, n_verts, indices, n_indices, cmds, n_cmds) {
+    return false
+  }
+  (mesh_hooks.draw_batch)(target_layer_id, phys_w, phys_h, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
+}
+
+/// Whether `mesh_draw_batch` with these arguments goes to the host at all: what it refuses before asking the host
+/// (sizes, counts within their buffers, each command's descriptor and indices, no texture the target itself).
+pub fn mesh_draw_batch_valid(
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  verts : FixedArray[Float],
+  n_verts : Int,
+  indices : FixedArray[Int],
+  n_indices : Int,
+  cmds : FixedArray[Float],
+  n_cmds : Int,
+) -> Bool {
   if target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 {
     return false
   }
@@ -1301,7 +1338,7 @@ pub fn mesh_draw_batch(
       }
     }
   }
-  (mesh_hooks.draw_batch)(target_layer_id, phys_w, phys_h, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
+  true
 }
 
 /// Starts live microphone amplitude and frequency-band capture with `bands` log-spaced bands

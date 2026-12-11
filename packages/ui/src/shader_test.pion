@@ -254,6 +254,9 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
   sh_check(tgt.texture_id() == hostapi::layer_tex_base + tgt.layer_id(), "texture_id = layer_tex_base + layer_id")
   sh_check(shader_target_live_count() == 1, "1 live target")
 
+  // (asked in its window's frame, as a frame's own stage does: each run drawn at once, a failure said as it comes;
+  // between frames it would be kept for the next frame, shader.pion gpu_out)
+  frame_running.v = true
   // Self-aliasing rejected cleanly
   sh_check(!sh.run(tgt, uniforms=[1.0, 2.0], inputs=[tgt.texture_id()]), "self-aliasing rejected")
   sh_check(run_log.length() == 0 && tgt.rev() == 0, "rejected run does not bump rev")
@@ -299,6 +302,7 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
   sh.destroy()
   sh_check(shader_live_count() == 0 && shader_target_live_count() == 0, "all shaders & targets freed with 0 leaks")
   sh_check(destroyed_ids.length() == 1 && destroyed_layers.length() == 3, "destroy called exactly once per resource")
+  frame_running.v = false
 
   hostapi::set_host_ext(hostapi::HostExt::noop())
 }
@@ -630,6 +634,8 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
 
   // Switch back to window 2 -> queued dirty tid must drain and produce ONLY tgt2's scoped rect.
   window_put_in(2)
+  // (its frame begins: the run asked in window 0's for window 2's target drawn now, shader.pion gpu_out)
+  gpu_out_frame(2)
   let w2_dirty = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   sh_check(w2_dirty.length() == 1, "window 2 must drain queued dirty tid into 1 scoped rect (got len=\{w2_dirty.length()})")
   sh_check(
@@ -773,6 +779,9 @@ test "shader_target_draw_mesh_batch_bumps_rev_and_forwards" {
     calls[0] = calls[0] + 1
     true
   })
+  // (asked in its window's frame, as a frame's own stage does: drawn at once; between frames it would be kept for the
+  // next frame, shader.pion gpu_out)
+  frame_running.v = true
   let tgt = ShaderTarget::new(64, 64)
   let verts = FixedArray::make(4 * 4, Float::from_double(0.0))
   let idx : FixedArray[Int] = [0, 1, 2, 0, 2, 3]
@@ -796,5 +805,6 @@ test "shader_target_draw_mesh_batch_bumps_rev_and_forwards" {
   f16_tgt.destroy()
   tgt.destroy()
   sh_check(!tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "destroyed target returns false")
+  frame_running.v = false
   hostapi::set_host_ext(prev)
 }

@@ -160,10 +160,13 @@ test "ui: GpuPass and GpuCanvas compile lazily, cap DPI, reuse target, fallback 
   ck_assert(pw == 100 && ph == 60, "cap=2.0 on scale=3.0 must clamp 50x30 to 100x60, got \{pw}x\{ph}")
 
   ck_assert(canvas.draw(pass, 50.0, 30.0, uniforms=[1.0]), "first draw must succeed")
+  // (drawn between frames: kept, reaching the host as the window's next frame begins: shader.pion gpu_out)
+  t.draw()
   ck_assert(pass.ready() && canvas.drawn() && compiles.v == 1 && runs.v == 1, "first draw compiles once and runs once")
   let lid1 = ck_some(canvas.target(), "target missing after draw").layer_id()
 
   ck_assert(canvas.draw(pass, 80.0, 40.0, uniforms=[2.0]), "second resized draw must succeed")
+  t.draw()
   ck_assert(compiles.v == 1 && runs.v == 2, "second draw must reuse compiled shader")
   let t2 = ck_some(canvas.target(), "target missing after resize")
   ck_assert(t2.layer_id() == lid1 && t2.width() == 160 && t2.height() == 80, "resize must reuse target id and update pixel dimensions")
@@ -218,6 +221,8 @@ test "ui: GpuCanvas auto-recovers on GPU context reset and pure DPR change witho
   let pass = ck_some(pass_ref.v, "pass missing")
   let canvas = ck_some(canvas_ref.v, "canvas missing")
   ck_assert(canvas.draw(pass, 391.0, 844.0, uniforms=[391.0, 844.0]), "initial draw succeeds")
+  // (drawn between frames: kept, reaching the host as the window's next frame begins: shader.pion gpu_out)
+  t.draw()
   ck_assert(runs.v == 1 && last_pw.v == 782 && last_ph.v == 1688, "initial 2x draw must be 782x1688")
 
   // 1. Ordinary font/atlas generation bump must NOT re-run static GpuCanvas

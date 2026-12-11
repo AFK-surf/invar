@@ -286,7 +286,15 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // (the frame's logic's moment from its start, before view_frame says it again: what is told before it reads this
   // frame's, not the last's, h_event_time)
   view_logic_at.v = h_now()
+  // (one the host puts nothing of on the screen (hostapi::frame_unpresented: a window put away, minimized, covered),
+  // asked once as it begins: its GPU work kept as between frames, shader.pion gpu_out_now)
+  frame_unpresented_now.v = hostapi::frame_unpresented()
   frame_running.v = true
+  // (what was asked of the device for this window's targets between frames, kept: drawn before this frame's own, in a
+  // frame the host presents)
+  if !frame_unpresented_now.v {
+    gpu_out_frame(window_now.now)
+  }
   frame_moment.v = t
   frame_serial.v += 1
   paint_phase.v = 0
@@ -374,7 +382,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // own: a host's text scale is the last shown window's), nothing handed to the host. What it owes is painted whole
   // by its next presented frame: what only a paint reads was not read since, and the host's picture is still the one it
   // presented last, what the next is compared with)
-  frame_unseen.v = presented_once.v && c.shots.is_empty() && hostapi::frame_unpresented()
+  frame_unseen.v = presented_once.v && c.shots.is_empty() && frame_unpresented_now.v
   if !frame_unseen.v && unseen_owed.v {
     unseen_owed.v = false
     if paint_said.v == "" {
@@ -641,6 +649,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // (as many as were set by its end: what is set after, a cause of the next: frame_quiet)
   frame_end_sets.v = signals::sets_said()
   frame_running.v = false
+  frame_unpresented_now.v = false
   in_frame.v = false
   frame_moment.v = -1.0
   frame_built.v = false

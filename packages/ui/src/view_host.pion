@@ -1355,7 +1355,19 @@ fn view_arrived() -> Unit {
 /// Brought outside a paint (`told`), what it changed of what is drawn or found told the paint (view_due): nothing of it,
 /// nothing told, what set it going said no more. In a paint, what it brings is the paint's already.
 fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
-  let told = told.unwrap_or(true)
+  // (the timers and callbacks due by now run as the tree is brought: the GPU work they ask kept, drawn as it ends,
+  // before the tree is built and painted: shader.pion gpu_bringing)
+  let was = gpu_bringing.v
+  gpu_bringing.v = true
+  view_brought_now(tree, told.unwrap_or(true))
+  gpu_bringing.v = was
+  if !was {
+    gpu_out_brought()
+  }
+}
+
+///|
+fn view_brought_now(tree : view::Tree, told : Bool) -> Unit {
 
   let (w, h) = view_window.v
   let drawn = signals::untracked(fn() {

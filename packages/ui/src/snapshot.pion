@@ -203,6 +203,8 @@ fn register_snapshot_layer(
 ///
 /// Returns `None` if no frame has been presented yet or if the active host does not support offscreen
 /// GPU layers (`hostapi::layer_render` returns `false`).
+/// Drawn at once, inside a frame or not (its answer is returned now): not one to call on a timer between frames, whose
+/// work is not held to what the device can draw (unlike `CustomShader::run`'s).
 pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
   let (prev, n, w, h, scale, r, gg, b) = match presented.last_frame() {
     Some(f) => f

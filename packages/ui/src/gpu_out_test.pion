@@ -1,0 +1,367 @@
+import "shader_source"
+
+// A target's GPU work reaches the device only in its own window's presented frames and as its pixels are read back
+// (shader.pion gpu_out_now): asked anywhere else, or while a frame brings its tree (the timers due by then running),
+// kept, the newest alone, drawn as the next frame begins or as the bringing ends; asked in a frame's own stages, drawn
+// at once, each pass. The shape of a timer-driven effect: a 16 ms timer, two blur passes and a canvas pass on each tick.
+
+fn go_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("gpu_out_test failed: " + msg)
+  }
+}
+
+// (what the host was asked: each run's target layer, its size and its first uniform)
+struct GoRun {
+  lid : Int
+  pw : Int
+  u0 : Double
+  nt : Int
+}
+
+fn go_hooks(runs : Array[GoRun]) -> Unit {
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, lid : Int, pw : Int, _ph : Int, u : FixedArray[Double], nu : Int, _tids : FixedArray[Int], nt : Int, _flags : Int) -> Bool {
+      runs.push(GoRun::{ lid, pw, u0: if nu > 0 { u[0] } else { -1.0 }, nt })
+      true
+    },
+  )
+}
+
+fn go_shader() -> CustomShader {
+  match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+    Some(s) => s
+    None => panic("compile failed")
+  }
+}
+
+fn go_setup(runs : Array[GoRun]) -> (Tester, CustomShader) {
+  shader_clear_all()
+  let t = Tester::tree(fn(root : view::View) { let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0))) }, w=400.0, h=300.0)
+  go_hooks(runs)
+  let sh = go_shader()
+  t.frame()
+  (t, sh)
+}
+
+test "gpu_out: a timer's three passes between frames reach the host at the next frame alone, the newest" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let a = ShaderTarget::new(64, 64)
+  let c = ShaderTarget::new(64, 64)
+  let d = ShaderTarget::new(128, 128)
+  // (4 s of a 16 ms timer, no frame built: as a host holding the window's frames while its device draws)
+  for k = 1; k <= 250; k = k + 1 {
+    let kd = k.to_double()
+    go_check(sh.run(a, uniforms=[kd], inputs=[]), "the blur pass into a says it is done")
+    go_check(sh.run(c, uniforms=[kd + 0.5], inputs=[a.texture_id()]), "the blur pass into c says it is done")
+    go_check(sh.run(d, uniforms=[kd * 2.0], inputs=[c.texture_id()]), "the canvas pass says it is done")
+    go_check(gpu_held_count() == 3, "kept: one per target, never more (beat \{k})")
+  }
+  go_check(runs.length() == 0, "nothing reached the host between frames, got \{runs.length()}")
+  t.frame()
+  go_check(runs.length() == 3, "the frame drew the three kept, got \{runs.length()}")
+  go_check(runs[0].lid == a.layer_id() && runs[0].u0 == 250.0, "a's newest first")
+  go_check(runs[1].lid == c.layer_id() && runs[1].u0 == 250.5 && runs[1].nt == 1, "then c's, its input kept")
+  go_check(runs[2].lid == d.layer_id() && runs[2].u0 == 500.0, "then d's")
+  go_check(gpu_held_count() == 0, "nothing kept after the frame")
+  t.dispose()
+}
+
+test "gpu_out: a slow frame catching up on a 16 ms timer draws each target once, the last tick's" {
+  let runs : Array[GoRun] = []
+  shader_clear_all()
+  let tick = signals::signal(0)
+  let ts : Array[Option[(CustomShader, ShaderTarget, ShaderTarget, ShaderTarget)]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let step : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+      step.v = fn() {
+        tick.set(tick.untracked() + 1)
+        let _ = after(root, 16.0, fn() { (step.v)() }, later=true)
+      }
+      // (the effect: each tick, the two blur passes and the canvas pass, from a reacts)
+      root.reacts(fn() { tick.get() }, fn(k : Int) {
+        match ts[0] {
+          Some((sh, a, c, d)) if k > 0 => {
+            let kd = k.to_double()
+            let _ = sh.run(a, uniforms=[kd])
+            let _ = sh.run(c, uniforms=[kd + 0.5], inputs=[a.texture_id()])
+            let _ = sh.run(d, uniforms=[kd * 2.0], inputs=[c.texture_id()])
+          }
+          _ => ()
+        }
+      })
+      let _ = after(root, 16.0, fn() { (step.v)() }, later=true)
+    },
+    w=400.0,
+    h=300.0,
+  )
+  go_hooks(runs)
+  let sh = go_shader()
+  let a = ShaderTarget::new(32, 32)
+  let c = ShaderTarget::new(32, 32)
+  let d = ShaderTarget::new(32, 32)
+  ts[0] = Some((sh, a, c, d))
+  t.frame()
+  let before = runs.length()
+  let tick_before = tick.untracked()
+  // (a frame 400 ms after the last: some 25 ticks due, run as the frame brings its tree)
+  t.frame(ms=400.0)
+  let ticks = tick.untracked() - tick_before
+  go_check(ticks >= 20, "the frame caught up on the ticks due, got \{ticks}")
+  go_check(runs.length() - before == 3, "one per target this frame, got \{runs.length() - before} for \{ticks} ticks")
+  let last = tick.untracked().to_double()
+  go_check(runs[before].u0 == last && runs[before + 1].u0 == last + 0.5 && runs[before + 2].u0 == last * 2.0, "the last tick's")
+  go_check(gpu_held_count() == 0, "drawn in this frame, none kept for the next")
+  t.dispose()
+}
+
+test "gpu_out: a frame's own stages draw every pass, a separable blur's back and forth one by one" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let a = ShaderTarget::new(16, 16)
+  let c = ShaderTarget::new(16, 16)
+  let on = ref_new(true)
+  let _ = on_before_frame(fn() {
+    if on.v {
+      // (two iterations of a separable blur: a -> c -> a -> c)
+      let _ = sh.run(c, uniforms=[1.0], inputs=[a.texture_id()])
+      let _ = sh.run(a, uniforms=[2.0], inputs=[c.texture_id()])
+      let _ = sh.run(c, uniforms=[3.0], inputs=[a.texture_id()])
+      let _ = sh.run(a, uniforms=[4.0], inputs=[c.texture_id()])
+    }
+  })
+  t.frame()
+  on.v = false
+  go_check(runs.length() == 4, "four passes in the frame's own stage, four drawn, got \{runs.length()}")
+  go_check(runs[0].u0 == 1.0 && runs[1].u0 == 2.0 && runs[2].u0 == 3.0 && runs[3].u0 == 4.0, "in order")
+  go_check(gpu_held_count() == 0, "none kept")
+  t.dispose()
+}
+
+test "gpu_out: another window's frame draws nothing of a target of this one's; its next frame draws the newest" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let b = ShaderTarget::new(16, 16)
+  // (b made for window 2, as one made in its tree is)
+  shader_target_windows.set(shader_target_src_prefix + b.layer_id().to_string(), 2)
+  let k = ref_new(0)
+  let _ = on_before_frame(fn() {
+    if k.v < 1000 {
+      for i = 0; i < 1000; i = i + 1 {
+        k.v = k.v + 1
+        let _ = sh.run(b, uniforms=[k.v.to_double()])
+      }
+    }
+  })
+  t.frame()
+  go_check(runs.length() == 0, "window 0's frame drew none of window 2's target, got \{runs.length()}")
+  go_check(gpu_held_count() == 1, "one kept for window 2")
+  t.frame()
+  go_check(runs.length() == 0, "nor its next")
+  // (window 2's presented frame begins)
+  gpu_out_frame(2)
+  go_check(runs.length() == 1 && runs[0].u0 == 1000.0, "window 2's frame drew the newest, once")
+  t.dispose()
+}
+
+test "gpu_out: kept between frames, asked again as the frame brings its tree: drawn twice, the old first" {
+  let runs : Array[GoRun] = []
+  shader_clear_all()
+  let fire = signals::signal(0)
+  let root_ref : Array[Option[view::View]] = [None]
+  let ts : Array[Option[(CustomShader, ShaderTarget)]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      root_ref[0] = Some(root)
+      root.reacts(fn() { fire.get() }, fn(n : Int) {
+        match ts[0] {
+          Some((sh, a)) if n > 0 => { let _ = sh.run(a, uniforms=[n.to_double()]) }
+          _ => ()
+        }
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  go_hooks(runs)
+  let sh = go_shader()
+  let a = ShaderTarget::new(16, 16)
+  ts[0] = Some((sh, a))
+  t.frame()
+  // (between frames: kept)
+  let _ = sh.run(a, uniforms=[1.0])
+  go_check(runs.length() == 0 && gpu_held_count() == 1, "kept between frames")
+  // (a timer due before the next frame asks it again: run as that frame brings its tree)
+  match root_ref[0] {
+    Some(root) => { let _ = after(root, 8.0, fn() { fire.set(2) }) }
+    None => panic("no root")
+  }
+  t.frame(ms=16.0)
+  go_check(runs.length() == 2, "the frame drew both, got \{runs.length()}")
+  go_check(runs[0].u0 == 1.0 && runs[1].u0 == 2.0, "the old as the frame began, the new as its bringing ended")
+  t.dispose()
+}
+
+test "gpu_out: a ping-pong step kept says done and swaps, drawn at the frame into its buffer" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let p = PingPongTarget::new(16, 16, float16=false)
+  let r0 = p.read().layer_id()
+  go_check(p.step(sh, uniforms=[1.0]), "a step between frames says done")
+  go_check(p.read().layer_id() != r0, "and swaps")
+  go_check(runs.length() == 0 && gpu_held_count() == 1, "kept")
+  t.frame()
+  go_check(runs.length() == 1 && runs[0].u0 == 1.0 && runs[0].lid == p.read().layer_id(), "drawn into the buffer now read")
+  t.dispose()
+}
+
+test "gpu_out: reading a target back draws what is kept for it first" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let order : Array[String] = []
+  hostapi::set_layer_read_hook(fn(_id : Int, _out : FixedArray[Byte], max_len : Int) -> Int {
+    order.push("read after \{runs.length()}")
+    max_len
+  })
+  let a = ShaderTarget::new(2, 2)
+  let _ = sh.run(a, uniforms=[1.0])
+  let _ = sh.run(a, uniforms=[2.0])
+  go_check(runs.length() == 0, "kept")
+  go_check(a.read_rgba() is Some(_), "read back")
+  go_check(order.length() == 1 && order[0] == "read after 1", "the kept drawn before the read, got \{order.join(",")}")
+  go_check(runs[0].u0 == 2.0 && gpu_held_count() == 0, "the newest drawn, none kept")
+  t.dispose()
+}
+
+test "gpu_out: what is kept for a target, shader or input that goes is let go of" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let a = ShaderTarget::new(8, 8)
+  let b = ShaderTarget::new(8, 8)
+  let src = ShaderTarget::new(8, 8)
+  let c = ShaderTarget::new(8, 8)
+  let sh2 = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 1.0, 1.0); }")) {
+    Some(s) => s
+    None => panic("compile failed")
+  }
+  let _ = sh.run(a, uniforms=[1.0])
+  let _ = sh.run(b, uniforms=[1.0], inputs=[src.texture_id()])
+  let _ = sh2.run(c, uniforms=[1.0])
+  go_check(gpu_held_count() == 3, "three kept")
+  a.destroy()
+  go_check(gpu_held_count() == 2, "a's let go of as it is destroyed")
+  src.destroy()
+  sh2.destroy()
+  t.frame()
+  go_check(runs.length() == 0, "b's (its input gone) and c's (its shader gone) not drawn, got \{runs.length()}")
+  go_check(gpu_held_count() == 0, "none kept")
+  t.dispose()
+}
+
+test "gpu_out: a target resized before the frame is drawn at its new size; its window closed, let go of" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  let a = ShaderTarget::new(8, 8)
+  let _ = sh.run(a)
+  a.resize(20, 20)
+  t.frame()
+  go_check(runs.length() == 1 && runs[0].pw == 20, "drawn at 20")
+  let b = ShaderTarget::new(8, 8)
+  let _ = sh.run(b)
+  go_check(gpu_held_count() == 1, "kept")
+  shader_clear_window(window_now.now)
+  go_check(gpu_held_count() == 0, "the window gone: let go of")
+  t.dispose()
+}
+
+test "gpu_out: a mesh batch kept is drawn from a copy of its buffers" {
+  let runs : Array[GoRun] = []
+  let (t, _sh) = go_setup(runs)
+  let seen : Array[Double] = []
+  hostapi::set_mesh_hook(fn(
+    _lid : Int,
+    _pw : Int,
+    _ph : Int,
+    _clear : Bool,
+    v : FixedArray[Float],
+    _nv : Int,
+    _i : FixedArray[Int],
+    _ni : Int,
+    _c : FixedArray[Float],
+    _nc : Int,
+  ) -> Bool {
+    seen.push(v[0].to_double())
+    true
+  })
+  let a = ShaderTarget::new(8, 8)
+  let verts = FixedArray::make(4 * hostapi::mesh_vert_stride, Float::from_double(0.0))
+  let idx = FixedArray::make(6, 0)
+  let cmds = FixedArray::make(hostapi::mesh_cmd_stride, Float::from_double(0.0))
+  let _ = hostapi::mesh_write_cmd(cmds, 0, 0, 6, 0, 0, 0, hostapi::mesh_blend_premul, hostapi::mesh_mode_normal, 1.0, 0.0, 0.0, 1.0, 1.0)
+  verts[0] = Float::from_double(2.0)
+  go_check(a.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "kept, says done")
+  verts[0] = Float::from_double(9.0)
+  go_check(seen.length() == 0 && gpu_held_count() == 1, "none drawn, one kept")
+  t.frame()
+  go_check(seen.length() == 1 && seen[0] == 2.0, "the kept drawn as it was asked, not as the buffer is now")
+  t.dispose()
+}
+
+test "gpu_out: a frame the host presents nothing of draws nothing; the next shown draws the newest" {
+  let runs : Array[GoRun] = []
+  let tick = signals::signal(0)
+  let (t, sh) = go_setup(runs)
+  let a = ShaderTarget::new(16, 16)
+  let _ = on_before_frame(fn() {
+    let k = tick.untracked()
+    if k > 0 {
+      let _ = sh.run(a, uniforms=[k.to_double()])
+    }
+  })
+  let h = hostapi::host()
+  let hidden = ref_new(true)
+  let was = h.frame_unpresented
+  h.frame_unpresented = Some(fn() { hidden.v })
+  // (a thousand events on a window put away, each building a frame the host presents nothing of, each drawing)
+  for k = 1; k <= 1000; k = k + 1 {
+    tick.set(k)
+    t.frame()
+    go_check(gpu_held_count() == 1, "one kept for the target, never more (event \{k})")
+  }
+  go_check(runs.length() == 0, "the host drew none, got \{runs.length()}")
+  hidden.v = false
+  tick.set(0)
+  t.frame()
+  go_check(runs.length() == 1 && runs[0].u0 == 1000.0, "the first shown frame drew the newest tick")
+  go_check(gpu_held_count() == 0, "none kept")
+  h.frame_unpresented = was
+  t.dispose()
+}
+
+test "gpu_out: MBUI_FLIGHT_TRACE counts what each window asked of the device" {
+  let runs : Array[GoRun] = []
+  let (t, sh) = go_setup(runs)
+  gpu_trace_on.v = 1
+  gpu_trace_counts.clear()
+  gpu_trace_at.v = hostapi::now()
+  let a = ShaderTarget::new(8, 8)
+  let wid = window_now.now
+  for _ in 0..<5 {
+    let _ = sh.run(a)
+  }
+  let _ = on_before_frame(fn() { let _ = sh.run(a) })
+  t.frame()
+  let n = match gpu_trace_counts.get(wid) { Some(n) => n, None => panic("no counts") }
+  go_check(n[0] == 1 && n[1] == 0 && n[2] == 5 && n[3] == 1 && n[4] == 0, "frame 1, out_now 0, kept 5, replay_start 1: got \{n[0]} \{n[1]} \{n[2]} \{n[3]} \{n[4]}")
+  gpu_trace_on.v = -1
+  gpu_trace_counts.clear()
+  t.dispose()
+}
