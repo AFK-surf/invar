@@ -2285,9 +2285,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what a column scrolls by its offset alone (@view.Tree::scroll_off_of: a page's list's held, its bar's thumb) drawn
   // whole as one where it is placed in the column, a header moving it as the column scrolls (ListRiding): where it is
   // in no row nor list drawn so, nothing round it faded, stretched (Android's list at an end) or over a scrim, its clip
-  // square, the host keeping groups and the frame drawn for it; found as the walk comes to it, before what draws it,
-  // `grouping` till then. Else drawn where the column has it, its column's offset moving it painted anew
-  // (offsets_flat).)
+  // square, it drawn as big as what holds it (no scale of its own: its column's offset moves it in its holder's terms,
+  // its rows set on the pixels by how big it is drawn), the host keeping groups and the frame drawn for it; found as
+  // the walk comes to it, before what draws it, `grouping` till then. Else drawn where the column has it, its
+  // column's offset moving it painted anew (offsets_flat).)
   offsets_flat.clear()
   // (a page's list's block on its way whole (View::scrolls_window's `comes_whole`, Tree::raised_blocks): what it draws
   // moved, as the walk leaves its list, to after all the list draws (its keys under it, its pinned foot), cut as where
@@ -2380,7 +2381,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     groups_on() &&
     c.bones == 0L &&
     !c.hosted &&
-    square
+    square &&
+    tree.scale_own(c.id) == 1.0
     if whole {
       grouping.v = Some(c.id)
       false
