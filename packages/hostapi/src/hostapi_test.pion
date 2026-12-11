@@ -1824,3 +1824,33 @@ test "clipboard_set_image_then: requires explicit confirmation hook, noop report
   debug_assert(told.length() == 3 && told[1] && !told[2], "own image_then answers passed on")
   set_host(Host::noop())
 }
+
+test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed true unless a host says" {
+  let previous = host()
+  let h = Host::noop()
+  set_host(h)
+  ha_assert(embed_attach(ptr_null(), true, opaque_fallback=true) == -1, "no embed_attach: -1")
+  ha_assert(render_composed(1), "no render_composed: true")
+  let said : Array[Int] = []
+  h.embed_attach = Some(fn(_p, clear_bg) {
+    said.push(clear_bg)
+    7
+  })
+  let composed : Array[Int] = []
+  h.render_composed = Some(fn(wid) {
+    composed.push(wid)
+    wid != 2
+  })
+  let got = [
+    embed_attach(ptr_null(), false),
+    embed_attach(ptr_null(), false, opaque_fallback=true),
+    embed_attach(ptr_null(), true),
+    embed_attach(ptr_null(), true, opaque_fallback=true),
+  ]
+  let one = render_composed(1)
+  let two = render_composed(2)
+  set_host(previous)
+  ha_assert(got == [7, 7, 7, 7], "the host's wid handed back")
+  ha_assert(said == [0, 0, 1, 2], "opaque surface 0 (opaque_fallback changes nothing), clear 1, clear opted in 2")
+  ha_assert(one && !two && composed == [1, 2], "render_composed asks the host for that surface")
+}

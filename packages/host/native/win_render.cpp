@@ -3438,7 +3438,12 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
 
 // The window in place's swap chain, its own where there is no composition: a flip model's, or before Windows 10 a
 // blit model's (flip_chain says which, the first window's for all)
+// (the tests fail it on purpose: a window's own chain the system will not make)
+#ifndef MB_WIN_OWN_CHAIN_REFUSED
+#define MB_WIN_OWN_CHAIN_REFUSED(hwnd) 0
+#endif
 static int make_own_chain(HWND hwnd) {
+  if (MB_WIN_OWN_CHAIN_REFUSED(hwnd)) return 0;
   DXGI_SWAP_CHAIN_DESC1 sd = win_own_chain_desc(1);
   if (flip_chain && SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
     return 1;
@@ -9018,6 +9023,9 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
+  // (whether it is composed as this frame comes, as mb_render_composed said it to the frame's on_before_frame: before
+  // the device or its composed chain may be made again below)
+  int composed_at_entry = mb_render_composed((int)(rw - render_wins));
   if (using_warp_fallback && !dev_rebuilding && dev &&
       GetTickCount64() >= warp_hw_probe_at_ms && win_try_recover_hardware()) {
     // Hardware GPU recovered and tore down/rebuilt the atlas & image SRVs: skip presenting `inst` built against the
@@ -9042,13 +9050,17 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   if (chain && !dtarget && rw->opaque_ok && !rw->external_tex && target_hwnd && rw->chain_wait_at > 0.0) {
     win_chain_back_try();
   }
-  // (one opted in, composed or not changed since the frame it drew last: this one shows nothing, the next asked for at
-  // once, so what reads mb_render_composed before a frame, the embedding host's region, is set before the first frame
-  // of the other is seen; what was on screen stays there meanwhile, own_held for the way back)
-  if (rw->opaque_ok && chain && !rw->external_tex && target_hwnd && win_composed_changed(rw)) {
-    rw->last_presented = 0;
-    mb_host_wake_window_after((int)(rw - render_wins), 0.0);
-    return 0;
+  // (one opted in, composed or not other than in the frame it drew last, or than mb_render_composed said as this frame
+  // came (the device or its composed chain made again in this very present): this one shows nothing, the next asked
+  // for at once, so what reads mb_render_composed before a frame, the embedding host's region, is set before the first
+  // frame of the other is seen; what was on screen stays there meanwhile, own_held for the way back)
+  if (rw->opaque_ok && chain && !rw->external_tex && target_hwnd) {
+    int changed = win_composed_changed(rw);
+    if (changed || mb_render_composed((int)(rw - render_wins)) != composed_at_entry) {
+      rw->last_presented = 0;
+      mb_host_wake_window_after((int)(rw - render_wins), 0.0);
+      return 0;
+    }
   }
   int32_t atl_gen = mb_atlas_gen_now();
   uint64_t atl_overwrite = g_atlas_overwrite_seq;
@@ -10268,12 +10280,13 @@ static int win_device_rebuild(void) {
             int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
             int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
             mb_render_set_size(pw, ph, vw, vh, vscale);
+            rw->chain_wait_at = 0.0;
+            rw->chain_wait_n = 0;
+            // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff, its
+            // views made here or, where they were not, in a frame after)
+            if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
             if (rtv) {
               any_ok = 1;
-              rw->chain_wait_at = 0.0;
-              rw->chain_wait_n = 0;
-              // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff)
-              if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
             } else if (is_required) {
               first_ok = 0;
             }
