@@ -4297,8 +4297,8 @@ def _resolve_web_boot(
     boot_title = cli_title or cfg_boot_title or cfg_title or ("Invar" if pkg_name == "lg_web" else pkg_name)
     description = (cfg.get("description") or "").strip() or ("Invar GPU UI" if pkg_name == "lg_web" and not cli_title and not cfg_title else doc_title)
     subtitle = cli_subtitle if cli_subtitle != "" else (cfg.get("subtitle") or "").strip()
-    loading_text = (cfg.get("loadingText") or "").strip() or "Loading"
-    starting_text = (cfg.get("startingText") or "").strip() or "Starting…"
+    loading_text = (cfg.get("loadingText") or "").strip() or "Loading runtime…"
+    starting_text = (cfg.get("startingText") or "").strip() or "Starting app…"
     error_title = (cfg.get("errorTitle") or "").strip() or "Failed to load"
     stopped_title = (cfg.get("stoppedTitle") or "").strip() or "This page stopped after an error."
     retry_text = (cfg.get("retryText") or "").strip() or "Reload"
@@ -4464,6 +4464,7 @@ def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
         ("desc", r'<meta\s+name="description"\s+content="[^"]*">', f'<meta name="description" content="{esc_desc}">'),
         ("boot_t", r'<div id="boot-t">[^<]*</div>', f'<div id="boot-t">{esc_boot_title}</div>'),
         ("boot_sub", r'<div id="boot-sub">[^<]*</div>', f'<div id="boot-sub">{esc_sub}</div>'),
+        ("boot_vt", r'aria-valuetext="[^"]*"', f'aria-valuetext="{esc_loading}"'),
         ("boot_s", r'<div id="boot-s">[^<]*</div>', f'<div id="boot-s">{esc_loading}</div>'),
         ("boot_r", r'<button id="boot-r" type="button">[^<]*</button>', f'<button id="boot-r" type="button">{esc_retry}</button>'),
         ("noscript", r"<noscript>[^<]*</noscript>", f"<noscript>{esc_noscript}</noscript>"),

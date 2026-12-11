@@ -15,36 +15,75 @@ import path from "node:path";
 import vm from "node:vm";
 
 const htmlPath = path.resolve(import.meta.dirname, "..", "web", "index.html");
+const hostPath = path.resolve(import.meta.dirname, "..", "web", "host.js");
 const html = fs.readFileSync(htmlPath, "utf8");
+const hostSrc = fs.readFileSync(hostPath, "utf8");
 const m = html.match(/<script type="module">([\s\S]*?)<\/script>/);
 assert.ok(m, "web/index.html must contain <script type=\"module\">");
 const bootBody = m[1]
   .replace(/^\s*import\{[^}]+\}from"[^"]+";import\{[^}]+\}from"[^"]+";\s*/m, "")
   .replace("/*__INVAR_BOOT_CONFIG__*/{},", "");
 
-function runBootHarness({ bootOpacity = "0", reducedMotion = false } = {}) {
+function makeHostBootApi() {
+  const noopEl = {
+    style: {},
+    addEventListener() {},
+    removeEventListener() {},
+    getContext: () => null,
+    getBoundingClientRect: () => ({ width: 100, height: 100, left: 0, top: 0 }),
+  };
+  const w = {
+    document: {
+      title: "",
+      body: noopEl,
+      head: noopEl,
+      documentElement: noopEl,
+      getElementById: () => noopEl,
+      createElement: () => noopEl,
+      addEventListener() {},
+    },
+    navigator: { platform: "MacIntel", webdriver: false },
+    location: { search: "" },
+    URLSearchParams,
+    Intl,
+    Blob,
+    devicePixelRatio: 1,
+    performance: { now: () => 0 },
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ backgroundColor: "" }),
+  };
+  w.window = w;
+  vm.runInNewContext(hostSrc, w, { filename: "web/host.js" });
+  return w.__mbhost;
+}
+
+function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost = false, deferFont = false, deferInstantiate = false, bootConfig = null } = {}) {
   const listeners = new Map();
   const bootClasses = new Set();
   const bootAttrs = new Map();
+  const barAttrs = new Map();
   let bootRemoved = false;
   let bootErrorText = "";
   let firstFrameHook = null;
   let resolveWasmFetch = null;
+  let resolveFontFetch = null;
+  let resolveInstantiate = null;
 
-  const mkEl = (id) => ({
+  const mkEl = (id, attrMap = bootAttrs) => ({
     id,
-    className: "",
+    className: id === "boot-p" ? "ind" : "",
     style: {},
-    textContent: "",
+    textContent: id === "boot-s" ? "Loading runtime…" : "",
     classList: {
       add: (c) => bootClasses.add(c),
       remove: (c) => bootClasses.delete(c),
       contains: (c) => bootClasses.has(c),
     },
-    setAttribute: (k, v) => bootAttrs.set(k, v),
-    removeAttribute: (k) => bootAttrs.delete(k),
+    setAttribute: (k, v) => attrMap.set(k, v),
+    removeAttribute: (k) => attrMap.delete(k),
     addEventListener: () => {},
-    querySelector: (sel) => (sel === ".bt-in" ? { __btIn: true } : sel === ".bt-tr" ? mkEl("bt-tr") : null),
+    querySelector: (sel) => (sel === ".bt-in" ? { __btIn: true } : sel === ".bt-tr" ? barEl : null),
     append: (...nodes) => {
       bootErrorText = nodes.map((n) => (typeof n === "string" ? n : n.textContent || "")).join(" | ");
     },
@@ -53,6 +92,7 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false } = {}) {
     },
   });
 
+  const barEl = mkEl("bt-tr", barAttrs);
   const bootEl = mkEl("boot");
   Object.defineProperty(bootEl, "isConnected", { get: () => !bootRemoved });
   let bootAppended = 0;
@@ -67,9 +107,32 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false } = {}) {
 
   const events = [];
   const entered = [];
+  const realHost = useRealHost ? makeHostBootApi() : null;
+  let bootStageListener = null;
+  const mbhost = realHost
+    ? {
+        faceAddAsync: async () => true,
+        bootTracker: (opts) => realHost.bootTracker(opts),
+        setBootStage: (fn) => {
+          bootStageListener = fn;
+          realHost.setBootStage(fn);
+        },
+        emitHostStage: (stage, ready, total) => {
+          if (bootStageListener) bootStageListener(stage, ready, total);
+        },
+      }
+    : { faceAddAsync: async () => true };
+  if (realHost) {
+    const origSet = realHost.setBootStage;
+    realHost.setBootStage = (fn) => {
+      bootStageListener = fn;
+      origSet(fn);
+    };
+  }
   const win = {
     __invarBoot: (d) => events.push(d),
-    __mbhost: { faceAddAsync: async () => true },
+    ...(bootConfig ? { __invarBootConfig: bootConfig } : {}),
+    __mbhost: mbhost,
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type).add(fn);
@@ -128,16 +191,23 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false } = {}) {
       RuntimeError: WebAssembly.RuntimeError,
       CompileError: WebAssembly.CompileError,
       LinkError: WebAssembly.LinkError,
-      instantiateStreaming: async () => ({
-        instance: { exports: { main: () => {} } },
-      }),
+      instantiateStreaming: () =>
+        deferInstantiate
+          ? new Promise((resolve) => {
+              resolveInstantiate = resolve;
+            })
+          : Promise.resolve({ instance: { exports: { main: () => {} } } }),
       instantiate: async () => ({
         instance: { exports: { main: () => {} } },
       }),
     },
     fetch: (url) => {
       if (String(url).endsWith(".woff2")) {
-        return Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) });
+        return deferFont
+          ? new Promise((resolve) => {
+              resolveFontFetch = resolve;
+            })
+          : Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) });
       }
       return new Promise((resolve) => {
         resolveWasmFetch = resolve;
@@ -158,11 +228,13 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false } = {}) {
   vm.runInNewContext(bootBody, ctx, { filename: "web/index.html" });
   return {
     win,
+    els,
     events,
     entered,
     listeners,
     bootClasses,
     bootAttrs,
+    barAttrs,
     runTimers: () => ctx.__pendingTimers.splice(0).forEach((f) => f()),
     get bootAppended() {
       return bootAppended;
@@ -182,6 +254,9 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false } = {}) {
         body: { cancel: () => Promise.resolve() },
         arrayBuffer: async () => new ArrayBuffer(8),
       }),
+    finishInstantiate: () => resolveInstantiate({ instance: { exports: { main: () => {} } } }),
+    finishFontFetch: () => resolveFontFetch({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }),
+    emitHostStage: (stage, ready, total) => mbhost.emitHostStage?.(stage, ready, total),
     triggerFirstFrame: (ms = 12) => firstFrameHook(ms),
     fireError: (ev) => win.dispatchEvent({ type: "error", ...ev }),
     fireRejection: (reason) => win.dispatchEvent({ type: "unhandledrejection", reason }),
@@ -300,4 +375,125 @@ for (const [opacity, takeOver] of [["0", false], ["0", true], ["1", false]]) {
   assert.equal(h.bootErrorText, "This page stopped after an error. | late", label);
 }
 
-console.log("test-host-boot: 5/5 PASS");
+console.log("test-host-boot: base 5/5 PASS");
+
+// 6. Real subdivided boot stages via host.js bootTracker: monotonic progress, aria-valuetext parity,
+//    shader N/M progression (65->94%), anti-regression, and stop-on-ready.
+{
+  assert.ok(html.includes('<div id="boot-s">Loading runtime…</div>'), "initial HTML shows Loading runtime…");
+  assert.ok(html.includes('aria-valuetext="Loading runtime…"'), "initial HTML aria-valuetext matches status");
+  const h = runBootHarness({ bootOpacity: "1", useRealHost: true, deferFont: true, deferInstantiate: true });
+  const check = (label, expectedText, minPct, maxPct, expectedRun = true) => {
+    assert.equal(h.els["boot-s"].textContent, expectedText, `${label}: #boot-s text`);
+    assert.equal(h.barAttrs.get("aria-valuetext"), expectedText, `${label}: aria-valuetext matches #boot-s`);
+    const now = Number(h.barAttrs.get("aria-valuenow"));
+    assert.ok(now >= minPct && now <= maxPct, `${label}: aria-valuenow ${now} in [${minPct}..${maxPct}]`);
+    assert.equal(h.els["boot-p"].style.width, `${now}%`, `${label}: width matches aria-valuenow`);
+    assert.equal(h.els["boot-p"].className, expectedRun ? "run" : "", `${label}: shimmer class`);
+    return now;
+  };
+  let prev = check("fetch", "Loading app…", 10, 15);
+  h.finishWasmFetch();
+  await flushMicrotasks();
+  let cur = check("compile", "Loading & compiling app…", prev + 1, 35);
+  prev = cur;
+
+  h.finishInstantiate();
+  await flushMicrotasks();
+  cur = check("font (slow inter)", "Loading font…", prev + 1, 45);
+  prev = cur;
+
+  h.finishFontFetch();
+  await flushMicrotasks();
+  cur = check("start", "Starting app…", prev + 1, 52);
+  prev = cur;
+
+  h.emitHostStage("graphics");
+  cur = check("graphics", "Preparing graphics…", prev + 1, 60);
+  prev = cur;
+
+  h.emitHostStage("firstFrame");
+  cur = check("firstFrame", "Preparing first frame…", prev + 1, 64);
+  prev = cur;
+
+  h.emitHostStage("shaders", 0, 6);
+  cur = check("shaders 0/6", "Compiling shaders · 0/6", 65, 65);
+  prev = cur;
+
+  h.emitHostStage("shaders", 3, 6);
+  cur = check("shaders 3/6", "Compiling shaders · 3/6", prev + 1, 85);
+  prev = cur;
+
+  // Regression guard: lower shader ready count or earlier stage must be ignored.
+  h.emitHostStage("shaders", 1, 6);
+  h.emitHostStage("fetch");
+  assert.equal(h.els["boot-s"].textContent, "Compiling shaders · 3/6", "regressive stage/count ignored");
+  assert.equal(Number(h.barAttrs.get("aria-valuenow")), prev, "progress never regresses");
+
+  h.emitHostStage("shaders", 6, 6);
+  cur = check("shaders 6/6", "Compiling shaders · 6/6", 94, 94);
+  prev = cur;
+
+  h.emitHostStage("draw");
+  cur = check("draw", "Drawing first frame…", 95, 99);
+  assert.ok(cur < 100, "only ready reaches 100%");
+
+  h.triggerFirstFrame(14);
+  assert.equal(h.barAttrs.get("aria-valuenow"), "100", "ready reaches 100%");
+  assert.equal(h.els["boot-p"].style.width, "100%");
+  assert.equal(h.els["boot-p"].className, "", "shimmer stops on ready");
+
+  // Post-ready host reports must be ignored.
+  h.emitHostStage("shaders", 1, 2);
+  assert.equal(h.barAttrs.get("aria-valuenow"), "100", "post-ready reports ignored");
+  assert.equal(h.els["boot-s"].textContent, "Drawing first frame…", "post-ready text unchanged");
+}
+
+// 7. Fast Inter font naturally skips "Loading font…"; fenceSync shows "Compiling shaders…" without fake counts;
+//    fatal boot error stops further stage updates.
+{
+  const h = runBootHarness({ bootOpacity: "1", useRealHost: true, deferFont: false, deferInstantiate: false });
+  const seenTexts = [h.els["boot-s"].textContent];
+  h.finishWasmFetch();
+  await flushMicrotasks();
+  seenTexts.push(h.els["boot-s"].textContent);
+  assert.ok(!seenTexts.includes("Loading font…"), "fast font skips Loading font…");
+  assert.equal(h.els["boot-s"].textContent, "Starting app…");
+
+  h.emitHostStage("shaders", -1, 4);
+  assert.equal(h.els["boot-s"].textContent, "Compiling shaders…", "fenceSync path omits fake N/M count");
+  assert.equal(h.barAttrs.get("aria-valuetext"), "Compiling shaders…");
+
+  h.fireError({ filename: "https://app.example/demo/host.js", error: new Error("shader failed") });
+  h.emitHostStage("draw");
+  assert.equal(h.els["boot-s"].textContent, "Compiling shaders…", "error stops further stage updates");
+}
+
+// 8. Custom localized loadingText / startingText via __invarBootConfig is never overwritten by English sub-stages.
+{
+  const h = runBootHarness({
+    bootOpacity: "1",
+    useRealHost: true,
+    deferFont: true,
+    deferInstantiate: true,
+    bootConfig: { loading: "正在加载…", starting: "正在启动…" },
+  });
+  assert.equal(h.els["boot-s"].textContent, "正在加载…");
+  assert.equal(h.barAttrs.get("aria-valuetext"), "正在加载…");
+  h.finishWasmFetch();
+  await flushMicrotasks();
+  assert.equal(h.els["boot-s"].textContent, "正在加载…", "compile sub-stage preserves localized loadingText");
+  h.finishInstantiate();
+  await flushMicrotasks();
+  assert.equal(h.els["boot-s"].textContent, "正在加载…", "font sub-stage preserves localized loadingText");
+  h.finishFontFetch();
+  await flushMicrotasks();
+  assert.equal(h.els["boot-s"].textContent, "正在启动…", "start uses localized startingText");
+  h.emitHostStage("graphics");
+  assert.equal(h.els["boot-s"].textContent, "正在启动…", "graphics preserves localized startingText");
+  h.emitHostStage("shaders", 2, 5);
+  assert.equal(h.els["boot-s"].textContent, "正在启动…", "shaders preserves localized startingText");
+  assert.ok(Number(h.barAttrs.get("aria-valuenow")) >= 75, "progress bar still advances monotonically");
+}
+
+console.log("test-host-boot: 8/8 PASS");

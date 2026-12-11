@@ -4,7 +4,7 @@
 
 - **Zero-overhead streaming startup**: `<link rel="preload">` + `<link rel="modulepreload">` warm WASM, font, and JS modules together while `WebAssembly.instantiateStreaming` runs natively on V8's streaming pipe with zero JS stream wrapper overhead (and `fontMetrics` caching trims Frame 1 text layout).
 - **Zero-flash reveal threshold**: the loading indicator stays hidden for `--boot-delay-ms` (default `180ms`) and removes `#boot` immediately with zero fade delay if Frame 1 paints before the reveal threshold, so fast cold starts paint the first GPU frame directly with no loading screen flash or overlay latency.
-- **Polished fallback & error state**: when startup exceeds the delay threshold (slow network / cold shader compile), it reveals an adaptive boot surface reflecting `--title`, dissolves smoothly on the first rendered frame (`220ms`, `pointer-events: none`), respects `prefers-reduced-motion`, and presents a clean reloadable error state on failure.
+- **Polished fallback & error state**: when startup exceeds the delay threshold (slow network / cold shader compile), it reveals an adaptive boot surface reflecting `--title`, reports real startup stages in the single status line (`Loading runtime…` → `Loading app…` → `Loading & compiling app…` → `Loading font…` if Inter is still loading → `Starting app…` → `Preparing graphics…` → `Preparing first frame…` → `Compiling shaders · N/M` on `KHR_parallel_shader_compile` or `Compiling shaders…` on WebGL2 `fenceSync` → `Drawing first frame…`) with a monotonic progress bar (65%→94% reserved for shader compilation, reaching 100% only on first rendered frame) and synchronized `aria-valuetext`, dissolves smoothly on the first rendered frame (`220ms`, `pointer-events: none`), respects `prefers-reduced-motion`, and presents a clean reloadable error state on failure. Fast stages are naturally skipped with zero artificial delays or timers.
 
 Downstream applications can customize the boot screen at two levels without post-processing `dist/index.html`.
 
@@ -20,8 +20,8 @@ Place `web/boot.json` inside your application package directory (next to `pion.t
   "accent": "#2563EB",
   "bgLight": "#FFFFFF",
   "bgDark": "#0B0D12",
-  "loadingText": "Loading",
-  "startingText": "Starting…",
+  "loadingText": "Loading runtime…",
+  "startingText": "Starting app…",
   "errorTitle": "Failed to load",
   "stoppedTitle": "This page stopped after an error.",
   "retryText": "Reload"
@@ -39,7 +39,7 @@ Place `web/boot.json` inside your application package directory (next to `pion.t
 | `bgLight` / `bgDark` | `--boot-bg-light` / `--boot-bg-dark` | Canvas & boot backdrop colors (match your app's first-frame background to avoid any flash on dissolve) |
 | `showDelayMs` | `--boot-delay-ms` | Delay in ms (`0..5000`, default `180`) before revealing the loading indicator so fast loads never flash a loading screen |
 | `fgLight` / `fgDark` | — | Primary text CSS color override |
-| `loadingText` / `startingText` / `errorTitle` / `stoppedTitle` / `retryText` / `noscriptText` | — | Custom stage & error copy (e.g. localization) |
+| `loadingText` / `startingText` / `errorTitle` / `stoppedTitle` / `retryText` / `noscriptText` | — | Custom stage & error copy (e.g. localization); setting custom `loadingText` or `startingText` overrides the built-in English sub-stage copy for loading or startup phases so localized strings are never overwritten |
 
 All text values are HTML-escaped and all CSS color values are validated against a strict safe color syntax.
 
@@ -60,6 +60,8 @@ The default boot script emits structured progress events on `window` via both `w
 - `{ phase: "start", loaded, total, progress: 1 }` (WASM compiled & `main()` starting WebGL2 shaders; `loaded`/`total` reflect the `Content-Length` header and may be `0` when omitted or compressed)
 - `{ phase: "ready", firstFrameMs, navToFirstFrameMs }` (first GPU frame painted; `window.__invarReady === true`)
 - `{ phase: "error", message, error }` (boot or pre-first-frame runtime error; `window.__bootError` populated)
+
+Stage tracking and monotonic progress bar updates live in `web/host.js` (`window.__mbhost.bootTracker` / `window.__mbhost.setBootStage`), keeping the boot HTML shell compact (< 9 KB raw). Host stage callbacks report only from the main window prior to the first presented frame and stop automatically on `ready` or fatal error, leaving custom Tier 2 shells unaffected.
 
 ### When the app's instance throws (`invar:fatal`)
 Whatever is thrown out of a call into the Wasm instance (a trap, a Pion panic or halt) ends it: `web/pion_host_bridge.mjs` routes every call into it (frames, input, messages, wakes, answers to what it asked of the browser, and the page's own `main` through `hb.enter`) through one guard. On the first throw it stops the host's frames and waits, makes every later call return without entering the instance, drops answers still on their way, and tells the page once:
