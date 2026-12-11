@@ -127,7 +127,7 @@ test "quiet frame: class 3 unregistered clock read is caught at quiet frames 1, 
   for target in 1..<4 {
     let gate = signals::ref_new(false)
     let t = Tester::new(fn(c : Ctx) {
-      let w = if gate.v { 20.0 + (c.clock % 50.0) } else { 40.0 }
+      let w = if gate.v { 20.0 + (c.clock - (c.clock / 50.0).floor() * 50.0) } else { 40.0 }
       c.box(w=Px(w), h=Px(20.0), bg=0xCC6600FFL, fn() { () }) |> ignore
     })
     t.frame()
