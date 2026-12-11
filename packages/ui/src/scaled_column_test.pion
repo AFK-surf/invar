@@ -1,0 +1,250 @@
+import "signals"
+import "view"
+
+// A column's offset moves what it scrolls in the terms of what holds that: the walk adds it before the holder's
+// scale, and sets a list's rows on the pixels by how big they are drawn. A column whose scrolled node has a scale of
+// its own is not kept whole and moved by its header: it is painted where its column has it, as on a host that keeps
+// nothing. One with none is kept as before, under a holder drawn bigger or smaller too.
+
+/// The frame's instances, a kept column's header drawn out in its place.
+fn scaled_column_frame() -> (FixedArray[Float], Int) {
+  let c = g()
+  let n = c.ninst
+  let copy = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(copy, len=n * inst_size)
+  let mut q = 0
+  while q < n {
+    if copy[q * inst_size + 5] == 13.0f {
+      let m = copy[q * inst_size + 14].to_int()
+      ride_draw_out(copy, q)
+      q += if m < 1 { 1 } else { m }
+    } else {
+      q += 1
+    }
+  }
+  looks_seen(copy, n, 200.0, 200.0)
+}
+
+/// Where the frame shows the mark (the one square 20 or more a side: its top and its side), and whether a column is
+/// kept whole in it.
+fn scaled_column_seen() -> (Double, Double, Bool) {
+  let frame = scaled_column_frame()
+  let mut top = -1000.0
+  let mut side = 0.0
+  for i in 0..<frame.1 {
+    let b = i * inst_size
+    if frame.0[b + 2] == frame.0[b + 3] && frame.0[b + 2] >= 20.0f {
+      top = frame.0[b + 1].to_double()
+      side = frame.0[b + 2].to_double()
+    }
+  }
+  (top, side, !list_heads.is_empty())
+}
+
+/// On a host that keeps groups (`groups`) or none, a square viewport in a holder drawn `holder` times as big, its
+/// scrolled node drawn `own` (of it) times as big, both about their top left, a 40 x 40 mark at (40, 30) in its one row;
+/// a dot beside it that `tint` recolours. A list's rows set on the host's pixels where `on_pixels`.
+fn scaled_column(groups : Bool, holder : Double, own : (view::View) -> Double, scroll : view::Scroll, tint : signals::Signal[Bool], on_pixels~ : Bool = false) -> Tester {
+  let t = Tester::new(fn(_) { () }, platform=2, w=200.0, h=200.0, scale=1.0, time=0.0)
+  t.set_groups(groups)
+  t.set_rows_on_pixels(on_pixels)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(outer : view::View) {
+      outer.scale(holder, about=view::Pivot::At(0.0, 0.0))
+      outer.box(fn(panel : view::View) {
+        panel.width(200.0).height(160.0).shrink(0.0).clips(true)
+        panel.scrolls(scroll, fn(held : view::View) {
+          held.scale(fn() { own(held) }, about=view::Pivot::At(0.0, 0.0))
+          held.box(fn(row : view::View) {
+            row.width(200.0).height(4300.0).shrink(0.0)
+            row.box(fn(mark : view::View) { mark.over_xy(40.0, 30.0).width(40.0).height(40.0).ground(0xFF0000FFL) })
+          })
+        })
+      })
+    })
+    root.box(fn(dot : view::View) {
+      dot.width(4.0).height(4.0).shrink(0.0).ground(fn() { if tint.get() { 0x010101FFL } else { 0x020202FFL } })
+    })
+  })
+  t.draw()
+  t
+}
+
+/// The same column at a fixed scale of its own: what the frame shows after each of: scrolled to 10 (painted), scrolled
+/// to 17 (a kept column's header moved, nothing painted), the dot recoloured (painted, a kept column drawn again by its
+/// header), scrolled to 23.
+fn scaled_column_steps(groups : Bool, holder : Double, own : Double) -> Array[(Double, Double, Bool)] {
+  let scroll = view::Scroll::list()
+  let tint = signals::signal(false)
+  let t = scaled_column(groups, holder, fn(_) { own }, scroll, tint)
+  let seen : Array[(Double, Double, Bool)] = []
+  scroll.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  seen.push(scaled_column_seen())
+  scroll.put(17.0)
+  t.frame_at(48.0)
+  seen.push(scaled_column_seen())
+  tint.set(true)
+  t.frame_at(64.0)
+  seen.push(scaled_column_seen())
+  scroll.put(23.0)
+  t.frame_at(80.0)
+  seen.push(scaled_column_seen())
+  t.dispose()
+  seen
+}
+
+let scaled_column_offsets : Array[Double] = [10.0, 17.0, 17.0, 23.0]
+
+test "a column whose scrolled node is scaled itself is painted where its column has it, not kept whole" {
+  for own in [2.0, 0.5] {
+    for groups in [true, false] {
+      let seen = scaled_column_steps(groups, 1.0, own)
+      for i in 0..<scaled_column_offsets.length() {
+        let name = "scale \{own}, groups \{groups}, step \{i}"
+        // (the mark 30 down the node, drawn `own` times as far from its top; the offset as it is)
+        let want = 30.0 * own - scaled_column_offsets[i]
+        if (seen[i].0 - want).abs() > 0.001 { panic("\{name}: kept \{seen[i].2}, shown at \{seen[i].0}, not \{want}") }
+        if seen[i].2 { panic("\{name}: the column was kept whole") }
+      }
+    }
+  }
+}
+
+test "a column whose scrolled node has no scale of its own is kept whole, its holder drawn smaller or not" {
+  for holder in [1.0, 0.5] {
+    for groups in [true, false] {
+      let seen = scaled_column_steps(groups, holder, 1.0)
+      for i in 0..<scaled_column_offsets.length() {
+        let name = "holder \{holder}, groups \{groups}, step \{i}"
+        // (the offset drawn as big as the holder is)
+        let want = holder * (30.0 - scaled_column_offsets[i])
+        if (seen[i].0 - want).abs() > 0.001 { panic("\{name}: kept \{seen[i].2}, shown at \{seen[i].0}, not \{want}") }
+        if seen[i].2 != groups { panic("\{name}: kept whole \{seen[i].2} on a host that keeps groups \{groups}") }
+      }
+    }
+  }
+}
+
+test "a column kept whole whose scrolled node is then scaled is painted anew where its column has it" {
+  for groups in [true, false] {
+    let scroll = view::Scroll::list()
+    let tint = signals::signal(false)
+    let own = signals::signal(1.0)
+    let t = scaled_column(groups, 1.0, fn(_) { own.get() }, scroll, tint)
+    let see = fn(step : String, scale : Double, offset : Double, kept : Bool) {
+      let (top, side, was) = scaled_column_seen()
+      let name = "groups \{groups}, \{step}"
+      if side != 40.0 * scale { panic("\{name}: the mark \{side} a side, not \{40.0 * scale}") }
+      if (top - (30.0 * scale - offset)).abs() > 0.001 { panic("\{name}: kept \{was}, shown at \{top}, not \{30.0 * scale - offset}") }
+      if was != kept { panic("\{name}: kept whole \{was}") }
+    }
+    scroll.put(10.0)
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    see("not scaled", 1.0, 10.0, groups)
+    // (scaled at once, as an answer's change is: the next frame paints it, none moves the header of what was kept)
+    view::answering(fn() { own.set(2.0) })
+    t.frame_at(48.0)
+    see("scaled to 2", 2.0, 10.0, false)
+    scroll.put(17.0)
+    t.frame_at(64.0)
+    see("scaled to 2, scrolled", 2.0, 17.0, false)
+    view::answering(fn() { own.set(0.5) })
+    t.frame_at(80.0)
+    see("scaled to 0.5", 0.5, 17.0, false)
+    // (and back: kept whole again, drawn anew for it)
+    view::answering(fn() { own.set(1.0) })
+    t.frame_at(96.0)
+    see("not scaled again", 1.0, 17.0, groups)
+    scroll.put(23.0)
+    t.frame_at(112.0)
+    see("not scaled again, scrolled", 1.0, 23.0, groups)
+    t.dispose()
+  }
+}
+
+test "a column kept whole whose scrolled node grows on the clock is painted at each frame of the way" {
+  let tops : Array[Array[(Double, Double)]] = []
+  for groups in [true, false] {
+    let scroll = view::Scroll::list()
+    let tint = signals::signal(false)
+    // (the moment it sets out at, none yet: twice as big 200 ms later, by the clock what is drawn is drawn at)
+    let from = signals::signal(-1.0)
+    let t = scaled_column(groups, 1.0, fn(held) {
+      let at = from.get()
+      if at < 0.0 {
+        1.0
+      } else {
+        1.0 + dclamp((held.drawn_while(fn(now) { now < at + 200.0 }) - at) / 200.0, 0.0, 1.0)
+      }
+    }, scroll, tint)
+    scroll.put(10.0)
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let (top, _, was) = scaled_column_seen()
+    if top != 20.0 || was != groups { panic("groups \{groups}, before the way: kept \{was}, shown at \{top}") }
+    from.set(32.0)
+    let seen : Array[(Double, Double)] = []
+    let mut scrolled = 10.0
+    for k in 1..=16 {
+      // (scrolled on as it grows, every third frame)
+      if k % 3 == 0 {
+        scrolled += 3.0
+        scroll.put(scrolled)
+      }
+      t.frame_at(32.0 + 16.0 * k.to_double())
+      let (top, side, was) = scaled_column_seen()
+      let name = "groups \{groups}, frame \{k} of the way"
+      let scale = side / 40.0
+      if was && scale != 1.0 { panic("\{name}: kept whole at a scale of \{scale}") }
+      // (where the walk draws it: 30 down the node as big as the mark shows it is, the offset as it is)
+      if (top - (30.0 * scale - scrolled)).abs() > 0.001 { panic("\{name}: kept \{was}, scale \{scale}, shown at \{top}, not \{30.0 * scale - scrolled}") }
+      seen.push((top, side))
+    }
+    if seen[15].1 != 80.0 { panic("groups \{groups}: the way ended with the mark \{seen[15].1} a side") }
+    if seen[3].1 <= 40.0 || seen[3].1 >= 80.0 { panic("groups \{groups}: frame 4 of the way not on the way, the mark \{seen[3].1} a side") }
+    tops.push(seen)
+    t.dispose()
+  }
+  for k in 0..<16 {
+    let (kept, flat) = (tops[0][k], tops[1][k])
+    if kept != flat { panic("frame \{k + 1} of the way: at \{kept.0}, \{kept.1} a side on a host that keeps groups; at \{flat.0}, \{flat.1} a side on one that keeps none") }
+  }
+}
+
+test "a column whose scrolled node is scaled back to the pixels' size under a smaller holder has its rows set on the pixels as it scrolls" {
+  // (its holder half as big, its scrolled node twice: its rows drawn as big as they are laid out, each set on the
+  // host's pixels where the offset, half as far, has it: at 17, 8.5 up, on a pixel from there)
+  let seen : Array[Array[(Double, Double, Bool)]] = []
+  for groups in [true, false] {
+    let scroll = view::Scroll::list()
+    let tint = signals::signal(false)
+    let t = scaled_column(groups, 0.5, fn(_) { 2.0 }, scroll, tint, on_pixels=true)
+    let steps : Array[(Double, Double, Bool)] = []
+    steps.push(scaled_column_seen())
+    scroll.put(17.0)
+    t.frame_at(16.0)
+    steps.push(scaled_column_seen())
+    tint.set(true)
+    t.frame_at(32.0)
+    steps.push(scaled_column_seen())
+    t.dispose()
+    seen.push(steps)
+  }
+  let names = ["first painted", "scrolled to 17", "painted again"]
+  let want = [30.0, view::row_on_grid(0.5 * -17.0, 1.0) + 30.0, view::row_on_grid(0.5 * -17.0, 1.0) + 30.0]
+  for i in 0..<3 {
+    for k in 0..<2 {
+      let (top, side, kept) = seen[k][i]
+      let name = "\{names[i]}, groups \{k == 0}"
+      if side != 40.0 { panic("\{name}: the mark \{side} a side") }
+      if top != want[i] { panic("\{name}: kept \{kept}, shown at \{top}, not \{want[i]}") }
+    }
+  }
+  for i in 0..<3 {
+    if seen[0][i].2 || seen[1][i].2 { panic("\{names[i]}: the column was kept whole") }
+  }
+}

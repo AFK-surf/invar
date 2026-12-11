@@ -20331,6 +20331,18 @@ pub fn Tree::scroll_off_of(self : Tree, id : NodeId, t : Double) -> Option[(Doub
 }
 
 ///|
+/// How big node `id` is drawn by its own scale alone, as it is placed now (View::scale, what grows it on its way in
+/// with it; 1 where it has none or is let go): what the window draws it at over what it draws its holder at. What
+/// moves the node in its holder's terms (a column's offset: Tree::scroll_off_of) is drawn as big as the holder.
+pub fn Tree::scale_own(self : Tree, id : NodeId) -> Double {
+  if self.alive_id(id) {
+    self.nodes[id.at].ls
+  } else {
+    1.0
+  }
+}
+
+///|
 /// The column that scrolls node `id` by its offset alone (Node's scroll_off): -1 where none does.
 pub fn Tree::scroll_off_by(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return -1 }
