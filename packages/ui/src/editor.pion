@@ -2590,8 +2590,8 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bo
 /// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
 /// words let go of the person's edits kept to undo.
 pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
-  // (a caret said: where it was to be put by a point not yet laid out (Field::pick_at) said after it; none said: the
-  // point kept, read in the new words)
+  // (a caret said: where it was to be put by a point not yet laid out (Field::pick_at) said after it, the same words
+  // and caret too; none said: dropped as it is next laid out where its words or caret changed, as any change drops it)
   if caret is Some(_) {
     self.st.pick_wait = Option::None
   }
