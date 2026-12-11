@@ -28,6 +28,7 @@
 #include <wchar.h>
 #include "hit_rects.h"
 #include "win_backdrop.h"
+#include "win_display_change.h"
 
 static size_t test_out_bytes_len = 0;
 
@@ -2906,6 +2907,39 @@ static void test_hit_rects_and_ignores_style(void) {
   if (failed == f0) printf("win_vbuf: hit_rects and ignores style ok\n");
 }
 
+static void test_win_display_change_filter(void) {
+  int f0 = failed;
+  CHECK(MB_DISPLAY_CHANGED_JSON_LEN == 24);
+  CHECK(strcmp(MB_DISPLAY_CHANGED_JSON, "{\"display_changed\":true}") == 0);
+
+  // WM_DISPLAYCHANGE emits on primary window only (never duplicated on secondary windows).
+  CHECK(mb_win_should_emit_display_changed(
+            WM_DISPLAYCHANGE, 0, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA) == 1);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_DISPLAYCHANGE, 0, 0, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA) == 0);
+
+  // WM_SETTINGCHANGE emits only for SPI_SETWORKAREA on primary window; unrelated settings never emit.
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 1);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA, 0, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, 0, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETSCREENREADER, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETHIGHCONTRAST, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SIZE, (uintptr_t)SPI_SETWORKAREA, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+
+  if (failed == f0) printf("win_vbuf: display_changed filter ok\n");
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
@@ -5624,6 +5658,7 @@ int main(void) {
   test_opaque_fallback_surface();
   test_preferred_adapter_luid();
   test_hit_rects_and_ignores_style();
+  test_win_display_change_filter();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

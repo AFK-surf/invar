@@ -4878,6 +4878,24 @@ int main(int argc, char **argv) {
     CHECK(ps.hiddenByApp == NO);
     CHECK(render_forget_calls == 0);
 
+    // 5b. Display topology / work area change: NSApplicationDidChangeScreenParametersNotification emits
+    //     {"display_changed": true} on system_channel, while per-window NSWindowDidChangeScreenNotification does not.
+    mac_install_screen_parameters_observer();
+    drain_system_posts();
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                      object:NSApp];
+    posts = drain_system_posts();
+    CHECK(posts.count == 1);
+    CHECK(posts.count && [posts[0][@"display_changed"] isEqual:@YES]);
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeScreenNotification object:panelPtr];
+    posts = drain_system_posts();
+    CHECK(posts.count == 0);
+    if (mac_screen_params_observer) {
+      [[NSNotificationCenter defaultCenter] removeObserver:mac_screen_params_observer];
+      mac_screen_params_observer = nil;
+    }
+
     // Clean up panel window cleanly (prevent bare-run win_closed exit(0) before our final CHECK summary).
     crash_stage = 5;
     setenv("MBUI_WINDOW", "1", 1);

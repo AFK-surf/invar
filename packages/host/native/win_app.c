@@ -31,6 +31,7 @@
 #include "win_backdrop.h"
 #include "win_stepdown.h"
 #include "hit_rects.h"
+#include "win_display_change.h"
 #include "win_embed_sched.h"
 #include "win_ime.h"
 #include "win_pointer_route.h"
@@ -2406,6 +2407,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_DISPLAYCHANGE:
       mb_render_display_changed();
+      if (mb_win_should_emit_display_changed(
+              msg, (uintptr_t)wp, (h == hwnd || (!hwnd && ws == &win_slots[0])) ? 1 : 0,
+              WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA)) {
+        mb_post("system", MB_DISPLAY_CHANGED_JSON, MB_DISPLAY_CHANGED_JSON_LEN, NULL, 0);
+      }
       if (win_slot_away(ws)) ws->deferred_frame = 1;
       else ws->want_frame = 1;
       break;

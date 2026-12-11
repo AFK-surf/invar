@@ -548,6 +548,17 @@ test "system_tray_activate and system_window_blur parse system_channel payloads"
   ha_assert(system_window_blur("{").is_none(), "malformed json returns None")
 }
 
+test "system_display_changed parses system_channel display_changed payloads" {
+  ha_assert(system_display_changed("{\"display_changed\":true}"), "display_changed true")
+  ha_assert(!system_display_changed("{\"display_changed\":false}"), "display_changed false rejected")
+  ha_assert(!system_display_changed("{\"display_changed\":1}"), "non-bool number rejected")
+  ha_assert(!system_display_changed("{\"display_changed\":\"true\"}"), "non-bool string rejected")
+  ha_assert(!system_display_changed("{\"display_changed\":null}"), "null rejected")
+  ha_assert(!system_display_changed("{\"network\":true}"), "missing field rejected")
+  ha_assert(!system_display_changed("[true]"), "non-object json rejected")
+  ha_assert(!system_display_changed("not-json"), "invalid json rejected")
+}
+
 test "system_menu_window parses the key window a menu item was chosen in" {
   ha_assert(system_menu_window("{\"menu\":\"close\",\"wid\":2}") == Some(2), "menu with wid 2")
   ha_assert(system_menu_window("{\"menu\":\"new\",\"wid\":0}") == Some(0), "menu with wid 0 (the first)")
