@@ -16,7 +16,6 @@ pub fn said(msg : String, loc : String) -> String {
 /// Stops the run, its words and the caller's place printed first (on wasm-gc an abort's own words are lost).
 
 pub fn saying[T](msg : String, loc~ : String = "") -> T {
-  println((said(msg, loc)).to_string())
   flush_out()
-  abort(msg) // det-ok(abort-unsaid): the one abort, its words printed on the line above
+  abort(said(msg, loc)) // det-ok(abort-unsaid): the one abort, carrying msg and caller location
 }

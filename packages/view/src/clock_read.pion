@@ -107,7 +107,6 @@ fn Tree::clock_read_in_binding(self : Tree, how : String) -> Unit {
     return
   }
   clock_reads_said.set(key, true)
-  halt::println(("CLOCKREAD " + key).to_string())
   let bar_key = how + " " + place_file(first.made)
   let found = collections::ordered_map_get_mapkey(clock_read_places, bar_key).unwrap_or([])
   if clock_read_fault(how, first.made, found) is Some(said) {

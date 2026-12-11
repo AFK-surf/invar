@@ -598,7 +598,7 @@ fn Tester::hold_rows_steady(self : Tester) -> Unit {
     let bar = rows_steady_bars.get(rows_steady.file).unwrap_or(0)
     motion_known_said("rows_steady", rows_steady.file, rows_steady.found.length(), bar, f)
     if self.motion == MotionJudged::Count {
-      halt::println(("MOTION rows_steady \{rows_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
+      tester_diag_emit(("MOTION rows_steady \{rows_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if rows_steady.found.length() > bar {

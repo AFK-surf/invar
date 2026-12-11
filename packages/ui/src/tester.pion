@@ -139,6 +139,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   the_ctx.v.let_go()
   the_ctx.v = Ctx::new()
   looks_reset()
+  tester_diag_buf.v = []
+  tester_diag_sink.v = Option::None
   view_cycle_looks.clear()
   pace_none()
   notices_reset()
@@ -850,11 +852,11 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
       Some(i) => utf16::substr(at, start=0, end=i)
       None => at
     }
-    halt::println(("MOTION made \{file}").to_string())
+    tester_diag_emit(("MOTION made \{file}").to_string())
     // (and counted here, a run at a rate counting its file (motion_counted): what may say it leaves the list, a file
     // never run so, a sweep of the default rate's alone, says nothing of it)
     if test_motion_judged(at) == Count {
-      halt::println(("MOTION counting \{file}").to_string())
+      tester_diag_emit(("MOTION counting \{file}").to_string())
     }
   }
   looks_unjudged.v = false
@@ -1118,7 +1120,7 @@ pub enum MotionJudged {
 pub fn motion_counted(files : Array[String]) -> Unit {
   if motion_runs() {
     for f in files {
-      halt::println(("MOTION counted \{f}").to_string())
+      tester_diag_emit(("MOTION counted \{f}").to_string())
     }
   }
   for f in files {
@@ -1458,7 +1460,31 @@ pub fn Tester::set_frame_times(self : Tester, times : Array[Double]) -> Unit {
 /// The waits asked without their own `since` that count from no cause, from the frame's moment as it began, or from
 /// the latest of several (Ctx::held, wait_look): said as MOTION lines, each a place to give its `since` or to make a node.
 fn wait_looked(kind : String, loc : String, causes : Array[(Double, String)]) -> Unit {
-  halt::println(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{collections::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
+  tester_diag_emit(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{collections::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
+}
+
+///|
+/// Record a diagnostic line into the active window's in-memory Tester buffer and forward to the optional sink.
+fn tester_diag_emit(line : String) -> Unit {
+  tester_diag_buf.v.push(line)
+  match tester_diag_sink.v {
+    Some(sink) => sink(line)
+    Option::None => ()
+  }
+}
+
+///|
+/// Snapshot of diagnostic lines recorded during this Tester run in the active window.
+pub fn Tester::diag_lines(self : Tester) -> Array[String] {
+  ignore(self)
+  tester_diag_buf.v.copy()
+}
+
+///|
+/// Install or clear an optional diagnostic line sink (called synchronously on each `tester_diag_emit`).
+/// Cleared automatically on `Tester::dispose()` and when a new `Tester` starts (`reset_globals`).
+pub fn set_tester_diag_sink(sink : Option[(String) -> Unit]) -> Unit {
+  tester_diag_sink.v = sink
 }
 
 ///|

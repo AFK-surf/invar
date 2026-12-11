@@ -312,7 +312,7 @@ pub fn Tester::motion_unjudged(self : Tester, on : Bool) -> Unit {
   // (its file's bars not set beside what it found, none of it looked for: motion_runs, `MOTION unjudged <file>`)
   if on && motion_runs() {
     let at = looks_made_at.v
-    halt::println(("MOTION unjudged \{match utf16::find(at, ":") { Some(i) => utf16::substr(at, start=0, end=i); None => at }}").to_string())
+    tester_diag_emit(("MOTION unjudged \{match utf16::find(at, ":") { Some(i) => utf16::substr(at, start=0, end=i); None => at }}").to_string())
   }
 }
 
