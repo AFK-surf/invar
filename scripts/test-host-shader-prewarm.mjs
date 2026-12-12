@@ -657,6 +657,121 @@ test('plain clips use the base vertex shader and leave kind 16 on the any-kind p
   }
 });
 
+function clippedBasic(kind, inset = 5) {
+  const item = makeInst(kind);
+  item.set([inset, inset, 64 - 2 * inset, 64 - 2 * inset]);
+  item.set([0, 0, 64, 64], 16);
+  item.fill(8, 24, 28);
+  item.fill(1, 28, 32);
+  return item;
+}
+
+test('smooth clip interiors use the plain links on the first frame and reuse them at a straight edge', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const box = clippedBasic(0, 6), glyph = clippedBasic(1);
+  const items = [box, box, glyph, glyph, clippedBasic(11)];
+  b.H.present(frameOf(...items), items.length, 1, 1, 1);
+  assertDeferred(b);
+  assert.deepEqual(kindDraws(b), []);
+  ready = true;
+  assert.equal(b.runNextRaf(), true);
+  assert.deepEqual(kindDraws(b), [['0:plain', 2], ['1:plain', 2], ['1:plain', 1]]);
+  ready = false;
+  glyph.set([20, 52, 24, 14]);
+  box.set([20, 52, 24, 14]);
+  b.H.present(frameOf(glyph, box), 2, 1, 1, 1);
+  assert.equal(linkChecks(b).length, 2);
+  assert.deepEqual(kindDraws(b).slice(-2), [['1:plain', 1], ['0:plain', 1]]);
+  assert.deepEqual(b.gl.oneKinds(), [0, 1]);
+  ready = true;
+  b.H.present(clippedBasic(16, 6), 1, 1, 1, 1);
+  assert.deepEqual(kindDraws(b).at(-1), ['-1', 1], 'kind 16 still uses the any-kind program');
+});
+
+test('plain clip proof bounds the expanded quad at each corner and rejects uncertain inputs', () => {
+  const fn = source.match(/  function plainClip\([\s\S]*?\n  }/)[0];
+  const plain = new Function('f32', 'sc', fn + '\nreturn plainClip(0, sc);');
+  for (const kind of [0, 1, 11]) {
+    const grow = kind === 0 ? 1 : 0;
+    for (let i = 0; i < 4; i++) {
+      const item = clippedBasic(kind);
+      item.fill(0, 24, 28);
+      item[24 + i] = 8; // R = 10, band = 2 at 2x
+      const at = (a, b) => {
+        item.set([i === 0 || i === 3 ? a : 60 - a, i < 2 ? b : 60 - b, 4, 4]);
+        return plain(item, 2);
+      };
+      assert.equal(at(5 + grow, 5 + grow), true);
+      assert.equal(at(4.5 + grow, 4.5 + grow), false, 'near the inner circle');
+      assert.equal(at(10 + grow, 0), false, 'just at the extent');
+      assert.equal(at(10.5 + grow, 0), true);
+      assert.equal(at(0, 10.5 + grow), true);
+      item[24 + i] = 1;
+      assert.equal(at(1 + grow, 1 + grow), false, 'R < band');
+    }
+    const item = clippedBasic(kind, 5 + grow);
+    for (const [slot, value] of [
+      [0, NaN], [1, Infinity], [2, -1], [3, 0], [5, 2], [5, 17], [5, 1.25],
+      [16, -1e9], [17, 65], [18, 0], [19, Infinity], [20, 1], [23, -1], [23, 1],
+      [24, -8], [25, NaN], [26, 1e9], [27, Infinity], [28, -1], [29, 0.5], [30, 1.1],
+      [31, NaN], [32, 0.01], [35, 1], [44, 1], [47, -1],
+    ]) {
+      const bad = item.slice();
+      bad[slot] = value;
+      assert.equal(plain(bad, 2), false, 'kind ' + kind + ' slot ' + slot + ' = ' + value);
+    }
+    for (const scale of [0, -1, 0.01, 100, NaN, Infinity]) assert.equal(plain(item, scale), false);
+  }
+});
+
+test('one unsafe corner promotes the entire run and separate runs to full, even after plain draws', () => {
+  for (const kind of [0, 1, 11]) {
+    const b = makeBrowser({ parallel: false });
+    const box = kind === 0;
+    const key = box ? '0' : '1';
+    const safe = clippedBasic(kind, box ? 6 : 5);
+    const other = clippedBasic(box ? 1 : 0, 6);
+    const corner = safe.slice();
+    corner.set([0, 0, 8, 8]);
+    b.H.present(frameOf(safe, other), 2, 1, 1, 1);
+    assert.deepEqual(kindDraws(b)[0], [key + ':plain', 1]);
+    const mixed = frameOf(safe, corner, safe, other, safe, safe);
+    b.H.present(mixed, 6, 1, 1, 1);
+    assert.deepEqual(kindDraws(b).slice(-3), [[key, 3], [box ? '1:plain' : '0:plain', 1], [key, 2]]);
+    b.H.present(frameOf(safe), 1, 1, 1, 1);
+    assert.deepEqual(kindDraws(b).at(-1), [key, 1]);
+    assert.deepEqual(b.gl.oneKinds(), [0, 1, Number(key)]);
+  }
+});
+
+test('layerRender classifies smooth clips at the layer scale independently of the screen', () => {
+  const b = makeBrowser({ parallel: false });
+  const frame = frameOf(clippedBasic(1), clippedBasic(0, 6));
+  assert.equal(b.H.layerRender(1, 192, 192, 3, frame, 2), 1);
+  assert.deepEqual(kindDraws(b), [['1:plain', 1], ['0:plain', 1]]);
+  assert.equal(b.H.layerRender(2, 64, 64, 1, frame, 2), 1);
+  assert.deepEqual(kindDraws(b).slice(-2), [['1', 1], ['0', 1]]);
+  assert.deepEqual(b.gl.oneKinds(), [0, 1, 1, 0]);
+});
+
+test('lens children classify the whole run at the layer scale and retain outer exclusions', () => {
+  const b = makeBrowser({ parallel: false });
+  const lens = makeInst(8);
+  lens[12] = 4;
+  const box = clippedBasic(0, 6), icon = clippedBasic(11);
+  const frame = frameOf(lens, box, box, icon, icon);
+  assert.equal(b.H.layerRender(1, 192, 192, 3, frame, 5), 1);
+  assert.deepEqual(kindDraws(b), [['0:plain', 2], ['1:plain', 2], ['8', 1]]);
+  const excluded = icon.slice();
+  excluded[47] = -3;
+  assert.equal(b.H.layerRender(2, 192, 192, 3, frameOf(lens, box, box, icon, excluded), 5), 1);
+  assert.deepEqual(kindDraws(b).slice(-3), [['0:plain', 2], ['1', 2], ['8', 1]]);
+  assert.equal(b.H.layerRender(3, 64, 64, 1, frame, 5), 1);
+  assert.deepEqual(kindDraws(b).slice(-3), [['0', 2], ['1', 2], ['8', 1]]);
+  assert.deepEqual(b.gl.oneKinds(), [8, 0, 1, 1, 0]);
+});
+
 for (const mixed of [true, false]) {
   test(`cold ${mixed ? 'mixed' : 'separate'} runs link only full clips and reuse them on the next frame`, () => {
     let ready = false;

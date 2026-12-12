@@ -2887,14 +2887,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cp = rl > 2.0 ? at_p : p;
     }
     float cover = 1.0;
-  #ifndef MB_PLAIN_CLIP
+  #ifdef MB_PLAIN_CLIP
+    bool rounded = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0;
+    if (!rounded && (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w)) discard;
+    // The VS may have cleared all four radii. Where one remains, even a straight side has coverage.
+    if (rounded) {
+      float d = mb_sd_clip(cp, v_clip, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
+      cover = clamp(0.5 - d * u_scale, 0.0, 1.0);
+      if (cover <= 0.0) discard;
+    }
+  #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
       cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
       if (cover <= 0.0) discard;
     } else
-  #endif
     if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
-  #ifndef MB_PLAIN_CLIP
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {
       cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);
@@ -3554,9 +3561,40 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // The VS can only clear clip radii. Shape corners (36..39) are independent of these two clips.
-  function plainClip(o) {
-    return f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0 &&
-      f32[o + 44] === 0 && f32[o + 45] === 0 && f32[o + 46] === 0 && f32[o + 47] === 0;
+  function plainClip(o, sc) {
+    if (f32[o + 44] !== 0 || f32[o + 45] !== 0 || f32[o + 46] !== 0 || f32[o + 47] !== 0) return false;
+    if (f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0) return true;
+
+    const kind = f32[o + 5];
+    const box = kind === 0 || kind === 16;
+    if ((!box && kind !== 1 && kind !== 11) || f32[o + 20] !== 0 || f32[o + 23] !== 0 ||
+        (kind === 0 && f32[o + 22] !== 0) || f32[o + 32] !== 0 || f32[o + 35] !== 0 ||
+        !(sc >= 0.25 && sc <= 16)) return false;
+    const x = f32[o], y = f32[o + 1], w = f32[o + 2], h = f32[o + 3];
+    const x0 = f32[o + 16], y0 = f32[o + 17], x1 = f32[o + 18], y1 = f32[o + 19];
+    if (!(w > 0 && h > 0 && x0 < x1 && y0 < y1 &&
+          x >= -32768 && y >= -32768 && x + w <= 32768 && y + h <= 32768 &&
+          x0 >= -32768 && y0 >= -32768 && x1 <= 32768 && y1 <= 32768)) return false;
+
+    // Bound every fragment by the VS quad plus half a pixel and room for highp rounding
+    // at the coordinate limits above. Measure inward from each of the four clip edges.
+    const grow = (box ? 1 : 0) + 0.5 / sc + 0.125;
+    const left = x - x0 - grow, top = y - y0 - grow;
+    const right = x1 - (x + w) - grow, bottom = y1 - (y + h) - grow;
+    const band = 1 + 2 / sc;
+    for (let i = 0; i < 4; i++) {
+      const r = f32[o + 24 + i];
+      if (r === 0) continue;
+      const R = 1.25 * r;
+      if (!(R > 0 && R <= 32768 && f32[o + 28 + i] === 1)) return false;
+      const a = i === 0 || i === 3 ? left : right, b = i < 2 ? top : bottom;
+      if (a > R || b > R) continue; // outside mb_sd_clip's corner test
+      // For s == 1 there is no capsule tail. Inside this circle mb_clip_corner returns
+      // at most -band, so taking its max with the rectangle cannot change coverage.
+      const dx = Math.max(R - a, 0), dy = Math.max(R - b, 0);
+      if (!(R > band && dx * dx + dy * dy < (R - band) * (R - band))) return false;
+    }
+    return true;
   }
 
   // A ready plain program needn't wait for another frame's full link. A synchronous layer,
@@ -3588,8 +3626,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let plainBox = false, plainGlyph = false;
     const startBasic = (kind, o) => {
       const base = basicKind(kind, o);
-      if (base === 1 && plainClip(o)) plainGlyph = true;
-      else if (base === BASE_BOX && plainClip(o)) plainBox = true;
+      if (base === 1 && plainClip(o, sc)) plainGlyph = true;
+      else if (base === BASE_BOX && plainClip(o, sc)) plainBox = true;
       else start(base);
     };
     const startPost = () => {
@@ -7054,8 +7092,8 @@ void main() {
     const boxProgram = clipProgram(BASE_BOX, PLAIN_BOX, needed);
     const glyphProgram = clipProgram(1, PLAIN_GLYPH, needed);
     const basicProgram = (base, o) => {
-      if (base === 1 && plainClip(o)) return glyphProgram;
-      if (base === BASE_BOX && plainClip(o)) return boxProgram;
+      if (base === 1 && plainClip(o, sc)) return glyphProgram;
+      if (base === BASE_BOX && plainClip(o, sc)) return boxProgram;
       return base;
     };
     bdTex = null;
@@ -7325,7 +7363,7 @@ void main() {
             if (kk === 5 || kk === 6 || kk === 8 || kk === 9 || kk === 12 || kk === 14 || kk === 15) break;
             if (cown ? kk !== ck : hasOwnProg(kk)) break;
             if (ctid === 0 && (ck === 0 || ck === 11) && basicKind(ck, ce * INST) !== childBase) break;
-            if (childProg !== childBase && !plainClip(ce * INST)) childProg = childBase;
+            if (childProg !== childBase && !plainClip(ce * INST, sc)) childProg = childBase;
             ce++;
           }
           let ct = standTex, cmips = 1;
@@ -7404,7 +7442,7 @@ void main() {
         if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;
         if (basic && (kind === 0 || kind === 11) && basicKind(kind, end * INST) !== base) break;
         if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
-        if (pk !== base && !plainClip(end * INST)) pk = base;
+        if (pk !== base && !plainClip(end * INST, sc)) pk = base;
         end++;
       }
       if (tid < 0) {

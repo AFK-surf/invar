@@ -157,6 +157,8 @@ function buildTestPrograms(shaders) {
 }
 
 function buildHtmlPage(programs) {
+  const plainClip = fs.readFileSync(HOST_JS_PATH, 'utf8').match(/  function plainClip\([\s\S]*?\n  }/);
+  if (!plainClip) throw new Error('Cannot locate plainClip in web/host.js');
   const payload = JSON.stringify(programs).replace(/<\//g, '<\\/');
   return `<!doctype html>
 <html>
@@ -169,6 +171,10 @@ function buildHtmlPage(programs) {
 <script>
 (async () => {
   const programs = ${payload};
+  const canUsePlain = (f32, sc) => {
+    ${plainClip[0]}
+    return plainClip(0, sc);
+  };
   const canvas = document.getElementById('shader_c');
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
   let report;
@@ -400,6 +406,46 @@ function buildHtmlPage(programs) {
             const ok = !glErrors.length && maxDiff === 0 && alpha(3) === 0 && alpha(8) > 0;
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:plain clip kind ' + kind + ' @' + scale + 'x maxDiff=' + maxDiff, ok, maxDiff, glErrors });
+          }
+          // Only send quads admitted by the host to the plain program. Keep the full
+          // shader as the byte-for-byte reference, including straight sides with AA.
+          for (const kind of [0, 1, 11]) {
+            const box = kind === 0;
+            const sample = new Float32Array(INST);
+            sample.set([5, 5, 6, 6, 0, kind, 0, 0, 0.9, 0.2, 0.1, 0.8]);
+            sample.set(box ? [0.1, 0.3, 0.9, 0.8] : [0, 0, 8, 8], 12);
+            sample.set([0, 0, W, H], 16);
+            sample.fill(2, 24, 28);
+            sample.fill(1, 28, 32);
+            const compare = (label, edge = false) => {
+              const name = 'draw:plain clip ' + label + ' kind ' + kind + ' @' + scale + 'x';
+              if (!canUsePlain(sample, scale)) {
+                drawChecks.push({ name, ok: false, error: 'host requires full program' });
+                return;
+              }
+              const full = render(box ? 'FS(ONE_KIND=0,base)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
+              const plain = render(box ? 'FS(ONE_KIND=0,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
+              let maxDiff = 0;
+              for (let i = 0; i < full.length; i++) maxDiff = Math.max(maxDiff, Math.abs(full[i] - plain[i]));
+              const alpha = (y) => full[((H * scale - 1 - y) * W * scale + 8 * scale) * 4 + 3];
+              const center = alpha(8 * scale), row = 11 * scale;
+              const straightAA = !edge || (alpha(row - 1) > alpha(row) && alpha(row) > 0 && alpha(row + 1) === 0);
+              const glErrors = drainErr();
+              const ok = !glErrors.length && maxDiff === 0 && center > 0 && center < 255 && straightAA;
+              if (ok) drawPassed++;
+              drawChecks.push({ name, ok, maxDiff, center, straightAA, glErrors });
+            };
+            compare('interior');
+            // Just inside the conservative circle on its diagonal (r = 8, R = 10).
+            const grow = (box ? 1 : 0) + 0.5 / scale + 0.125;
+            const inset = grow + 10 - (10 - (1 + 2 / scale)) / Math.SQRT2 + 1 / 64;
+            sample.set([inset, inset, W - 2 * inset, H - 2 * inset]);
+            sample.fill(8, 24, 28);
+            compare('near corner');
+            sample.set([6, 2, 4, 12]);
+            sample[19] = 11 + 0.5 / scale;
+            sample.fill(3, 24, 28);
+            compare('straight edge', true);
           }
         }
         canvas.width = W;
