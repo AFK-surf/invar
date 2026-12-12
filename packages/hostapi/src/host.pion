@@ -794,7 +794,9 @@ pub fn Host::clipboard_gen(self : Host) -> Int64 {
 ///|
 /// Copy local regular files by reference. Pass absolute paths so changes to the working directory
 /// cannot affect background validation. Keep the files available for paste. A nonnegative expected_gen
-/// must still match just before publication. Without it the write is unconditional.
+/// must still match just before publication. Omitting it skips only the generation check.
+/// On Wayland an app window must be active on the clipboard's display at publication,
+/// or the request answers false without changing the clipboard.
 /// The answer may arrive later on the host thread. A new desktop file request supersedes
 /// one still being prepared, which answers false. Windows checks under the clipboard lock.
 /// AppKit and GTK cannot exclude other processes between the last observed change and publication.
