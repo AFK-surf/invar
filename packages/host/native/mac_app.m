@@ -76,6 +76,17 @@ static int go_back(void);
 - (void)invalidate;
 @end
 
+// Only a frame on the current display link establishes a refresh interval for a wake from idle.
+typedef struct {
+  CFTimeInterval finished, period;
+  CFTimeInterval earlyBegan;  // start of an early pointer frame (0 otherwise)
+} MBLinkFrame;
+
+// Interactive display periods, allowing rounding at 24 and 240 Hz.
+static BOOL pointer_frame_period(CFTimeInterval interval) {
+  return interval >= 0.004 && interval <= 0.042;
+}
+
 @interface MBView : NSView <NSTextInputClient>
 @property(nonatomic) BOOL imeActive;
 @property(nonatomic) int keyCatching;
@@ -91,6 +102,7 @@ static int go_back(void);
 @property(nonatomic) NSInteger linkAppliedMaxHz;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
+@property(nonatomic) MBLinkFrame linkFrame;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
 @property(nonatomic) double lastTick;  // when this view's previous continuous frame began (-1: none)
 // when this view's last adaptive glass settle step was taken (the link's target time, ms; -1: none): steps at most
@@ -1035,6 +1047,11 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (o == self.window && self.window.visible) [self requestFrame];
 }
 
+- (void)setLink:(id<MBDisplayLink>)link {
+  _link = link;
+  _linkFrame = (MBLinkFrame){0};
+}
+
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   [self.link invalidate];
@@ -1174,6 +1191,8 @@ static double record_t0 = -1;
 }
 
 - (void)drawFrameHere {
+  // A synchronous frame (resize, IME, watchdog) also consumes any queued pointer request.
+  _linkFrame = (MBLinkFrame){0};
   NSSize s = self.bounds.size;
   double scale = self.window.backingScaleFactor ?: 2.0;
   ((CAMetalLayer *)self.layer).contentsScale = scale;
@@ -1326,7 +1345,7 @@ static void pump(void) {
   if (app_wants || script_wants || settle_wake >= 0) pump_soon();
 }
 
-// One frame a refresh: none of the display link's in a refresh whose frame was drawn with the window's change of size
+// One frame a refresh: none of the display link's in a refresh already drawn for a pointer or a window resize
 // (drawWithWindow); the frame asked for is drawn at the next. Drawn beside the change's, in a resize's run of changes
 // each one's frame waited for a drawable the two held till the screen's next refresh (CAMetalLayer nextDrawable), and
 // the resize with it.
@@ -1359,8 +1378,19 @@ static void pump(void) {
   }
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   if (self.wantFrame) self.linkAskedAt = now;
-  if (now - self.drawnWithWindowAt < l.targetTimestamp - l.timestamp) return;
-  link_period = (l.targetTimestamp - l.timestamp) * 1000.0;
+  CFTimeInterval stamp = l.timestamp, interval = l.targetTimestamp - stamp;
+  if (_linkFrame.earlyBegan > 0) {
+    // The link's timestamp marks a refresh, not delivery of its callback. The first refresh
+    // after a pointer frame may be only a few ms away. A stale tick can defer at most one
+    // period; without usable timing keep the last known interval as that bound.
+    BOOL valid = stamp > 0 && stamp <= now && pointer_frame_period(interval);
+    if (!valid) interval = _linkFrame.period;
+    if ((!valid || stamp <= _linkFrame.earlyBegan) && now - _linkFrame.earlyBegan < interval) return;
+    _linkFrame.earlyBegan = 0;
+  }
+  _linkFrame.period = interval;
+  if (now - self.drawnWithWindowAt < interval) return;
+  link_period = interval * 1000.0;
   // the rate the frames want told the display link where it changed: explicit (60, maxHz, maxHz) on >60 Hz
   // ProMotion/high-refresh displays during active motion, or paced_hz for clock-paced cycles (ios_app.m's link_rate)
   apply_link_rate(self);
@@ -1405,24 +1435,35 @@ static void pump(void) {
     self.lastSettleMs = -1.0;
     return;
   }
+  [self drawLinkFrame:l interval:interval early:NO];
+}
+
+// The first pointer frame after a rest and the link's own frames share timing, motion reporting and suspension.
+- (void)drawLinkFrame:(id<MBDisplayLink>)l interval:(CFTimeInterval)interval early:(BOOL)early {
   // a frame's time is when it begins (drawFrame): one begun more than the display's frame after the one before, that
   // one was late by as much (it took longer than the display's frame to build); a settled or recorded run's never is
-  double begins = mb_now_ms(), period = (l.targetTimestamp - l.timestamp) * 1000.0;
+  CFTimeInterval start = MB_HOST_MEDIA_TIME();
+  double begins = start * 1000.0, period = interval * 1000.0;
   frame_late = mb_frame_late_from_begin(self.lastTick, begins, period, settle || record_dir != NULL);
   // how this frame is made, for what the screen does with it (apple_render.m, present_settle.h): the link's frame, the
   // display's top rate, whether the frame before asked for this one (lastTick kept), paced on purpose, and whether the
   // tick is a timer standing in for the display's link (macOS 13)
   NSScreen *on = self.window.screen ?: NSScreen.mainScreen;
-  mb_render_frame_motion(self.wid, l.targetTimestamp - l.timestamp, on ? (double)on.maximumFramesPerSecond : 0,
+  mb_render_frame_motion(self.wid, interval, on ? (double)on.maximumFramesPerSecond : 0,
                          self.lastTick >= 0, paced_hz > 0, [(id)l isKindOfClass:MBFallbackDisplayLink.class]);
   said_windows();
   [self drawFrame];
-  self.lastTick = mb_frame_late_next(self.wantFrame, begins);
-  self.lastSettleMs = -1.0;
+  // The app may have closed this window or rebound its link while building the frame.
+  if (self.link == l) {
+    _linkFrame = (MBLinkFrame){MB_HOST_MEDIA_TIME(), interval, early ? start : 0};
+    self.lastTick = mb_frame_late_next(self.wantFrame, begins);
+    self.lastSettleMs = -1.0;
+  }
   frames_drawn++;
   if (script) run_script_step(frames_drawn);
-  BOOL still_live = !(win_slots && win_slots[@(self.wid)].view != self);
-  if (!still_live || (!self.wantFrame && (!view_window_shown(self) || !mb_render_adaptive_settling_of(self.wid)))) {
+  if (self.link != l) return;
+  if (view_wid(self) < 0 ||
+      (!self.wantFrame && (!view_window_shown(self) || !mb_render_adaptive_settling_of(self.wid)))) {
     l.paused = YES;
     self.linkAskedAt = 0;
   }
@@ -6118,18 +6159,59 @@ double mb_host_frame_late(void) { return frame_late; }
 
 int32_t mb_host_platform(void) { return 0; }
 
+// A genuine idle window, without the exceptions allowed for drawing a held or scripted frame.
+static BOOL pointer_frame_ready(MBView *v, MBWinSlot *slot) {
+  return slot && slot.view == v && slot.win == v.window && !slot.closing && !slot.hiddenByApp &&
+         !slot.revealing && !slot.embedded && !embed_mode && !mac_slot_held_hidden(slot) &&
+         !in_app_frame && !cur_key_down_active && building_for < 0 && paced_hz == 0 && wake_for < 0 && !looked_at_run() &&
+         v.lastTick < 0 && !v.inLiveResize && view_window_shown(v) && !mb_render_adaptive_settling_of(v.wid);
+}
+
+static void queue_pointer_frame(MBView *view, id<MBDisplayLink> link, MBWinSlot *slot, MBLinkFrame last) {
+  CFTimeInterval asked = view.linkAskedAt;
+  if (asked <= 0) return;
+  __weak MBView *wv = view;
+  __weak id<MBDisplayLink> wl = link;
+  __weak MBWinSlot *ws = slot;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MBView *v = wv;
+    id<MBDisplayLink> l = wl;
+    MBWinSlot *s = ws;
+    if (!v || !l || !s || win_slots[@(v.wid)] != s || v.link != l || l.paused || !v.wantFrame ||
+        v.linkAskedAt != asked || v.linkFrame.finished != last.finished || event_time >= 0 ||
+        !pointer_frame_ready(v, s)) return;
+    link_period = last.period * 1000.0;
+    [v drawLinkFrame:l interval:last.period early:YES];
+  });
+}
+
 // A frame asked for: of every window of the run where there are several (what changed may be any's: each draws only
 // what changed of its own), else the one.
 void mb_host_request_frame(void) {
   outside_frame_asked = YES;
+  // Snapshot before the broadcast: the first visible window clears paced_hz. Only mouse/mouse_button
+  // set event_time, and only the window handling that callback can advance its first request.
+  MBView *v = the_view;
+  id<MBDisplayLink> link = nil;
+  MBWinSlot *slot = nil;
+  MBLinkFrame last = {0};
+  if (NSThread.isMainThread && event_time >= 0 && event_wid_override == v.wid && !v.wantFrame &&
+      v.link.paused && v.linkAskedAt <= 0) {
+    last = v.linkFrame;
+    slot = win_slots[@(v.wid)];
+    if (last.finished > 0 && pointer_frame_period(last.period) &&
+        MB_HOST_MEDIA_TIME() - last.finished >= 2 * last.period &&
+        ![(id)v.link isKindOfClass:MBFallbackDisplayLink.class] && pointer_frame_ready(v, slot)) link = v.link;
+  }
   if (win_slots.count < 2) {
     [the_view requestFrame];
-    return;
+  } else {
+    for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+      (void)k;
+      [slot.view requestFrame];
+    });
   }
-  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
-    (void)k;
-    [slot.view requestFrame];
-  });
+  if (link) queue_pointer_frame(v, link, slot, last);
 }
 
 void mb_host_gpu_failed(void) {

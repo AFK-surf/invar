@@ -4643,6 +4643,307 @@ static void drain_main_queue_once(void) {
   CHECK(drained);
 }
 
+// A display link that ticks only when the test advances the host clock. Draining the main queue alone
+// cannot deliver a display tick, even on a busy runner.
+@interface ManualLink : NSObject <MBDisplayLink>
+@property(getter=isPaused) BOOL paused;
+@property CFTimeInterval timestamp, targetTimestamp;
+@property CAFrameRateRange preferredFrameRateRange;
+@end
+@implementation ManualLink
+- (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode {}
+- (void)invalidate { self.paused = YES; }
+@end
+
+// AppKit can deliver a tick well after the refresh its timestamp describes.
+static void display_refresh(MBView *v, double after, double age, double interval) {
+  ManualLink *l = (ManualLink *)v.link;
+  test_media_held += after;
+  l.timestamp = test_media_held - age;
+  l.targetTimestamp = l.timestamp + interval;
+  [v tick:l];
+}
+
+static void display_tick(MBView *v, double after) {
+  display_refresh(v, after, 0, 0.016);
+}
+
+static int pointer_calls, pointer_button;
+static void ask_from_pointer(int32_t kind, double x, double y, int32_t button) {
+  CHECK(event_time >= 0 && event_wid_override == win_active);
+  pointer_calls++;
+  pointer_button = button;
+  mb_host_request_frame();
+}
+
+static void (^during_frame)(void);
+static void pointer_frame(double w, double h, double scale, double t) {
+  CHECK(event_time < 0);
+  if (during_frame) during_frame();
+}
+
+static void test_idle_pointer_frame(void) {
+  mb_callbacks saved = mb_cb, saved_app = app_cb;
+  int saved_frames = frames_drawn;
+  double saved_period = link_period;
+  mb_cb.pointer = win_pointer;
+  app_cb.pointer = ask_from_pointer;
+  mb_cb.frame = pointer_frame;
+  test_media_held = 100;
+  win_slots = [NSMutableDictionary new];
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+  MockReentryView *v;
+  MBWinSlot *slot = make_reentry_slot(0, r, &v);
+  MockStateWindow *w = (MockStateWindow *)slot.win;
+  win_slots[@0] = slot;
+  the_view = v;
+  [v.link invalidate];
+  v.link = [ManualLink new];
+  v.link.paused = YES;
+  v.wantFrame = NO;
+  v.linkAskedAt = 0;
+  NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(40, 40)
+                               modifierFlags:0 timestamp:100 windowNumber:w.windowNumber
+                                     context:nil eventNumber:1 clickCount:0 pressure:0];
+  NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:move.locationInWindow
+                                modifierFlags:0 timestamp:100 windowNumber:w.windowNumber
+                                      context:nil eventNumber:2 clickCount:1 pressure:1];
+  // No known refresh yet. Only a real tick can draw this one.
+  [v mouseMoved:move];
+  drain_main_queue_once();
+  CHECK(pointer_calls == 1 && v.wantFrame && !v.link.paused && !v.drawFrameCalls);
+  display_tick(v, 0.016);
+  CHECK(v.drawFrameCalls == 1 && !v.wantFrame && v.link.paused);
+
+  // The first input after a rest, coalesced with the rest of the batch, before the next tick.
+  test_media_held += 0.040;
+  int frames = frames_drawn, motions = render_frame_motion_calls;
+  [v mouseMoved:move];
+  [v mouseMoved:move];
+  CHECK(pointer_calls == 3 && v.drawFrameCalls == 1 && v.wantFrame && !v.link.paused);
+  drain_main_queue_once();
+  CHECK(v.drawFrameCalls == 2 && !v.wantFrame && v.link.paused);
+  CHECK(frames_drawn == frames + 1 && render_frame_motion_calls == motions + 1);
+  CHECK(frame_late == 0 && v.lastTick < 0 && v.linkAskedAt == 0);
+  [v mouseMoved:move];
+  drain_main_queue_once();
+  display_refresh(v, 0.005, 0.006, 0.016);  // still the refresh the early frame belongs to
+  CHECK(v.drawFrameCalls == 2 && v.wantFrame && !v.link.paused);
+  display_tick(v, 0.016);
+  CHECK(v.drawFrameCalls == 3 && !v.wantFrame && v.link.paused);
+  test_media_held += 0.020;  // more than one refresh, less than two
+  [v mouseMoved:move];
+  drain_main_queue_once();
+  CHECK(v.drawFrameCalls == 3 && v.wantFrame);
+  display_tick(v, 0.016);
+
+  // The next refresh is only 4 ms away. Skipping it delays the second frame to +20 ms
+  // and reports 4 ms of lateness even though the app kept up.
+  test_media_held += 0.060;
+  double start = mb_now_ms();
+  frames = frames_drawn;
+  during_frame = ^{ mb_host_request_frame(); };
+  [v rightMouseDown:click];
+  drain_main_queue_once();
+  CHECK(pointer_button == 2 && v.drawFrameCalls == 5 && v.wantFrame && !v.link.paused);
+  CHECK(v.lastTick == start && frame_late == 0);
+  display_refresh(v, 0.001, 0.013, 0.016);  // timestamp at -12 ms
+  CHECK(v.drawFrameCalls == 5 && v.lastTick == start && v.wantFrame && !v.link.paused);
+  display_tick(v, 0.003);  // timestamp at +4 ms
+  CHECK(v.drawFrameCalls == 6 && v.wantFrame && !v.link.paused);
+  CHECK(frame_late == 0 && fabs(v.lastTick - start - 4.0) < 1e-6);
+  during_frame = nil;
+  display_tick(v, 0.016);
+  CHECK(frame_late < 1e-6 && frames_drawn == frames + 3);
+  CHECK(v.drawFrameCalls == 7 && v.link.paused && !v.wantFrame && v.lastTick < 0);
+
+  int prior = v.drawFrameCalls;
+  // Wake again. A genuinely late frame still counts, even with a stale timestamp.
+  test_media_held += 0.060;
+  during_frame = ^{ mb_host_request_frame(); };
+  [v mouseMoved:move];
+  drain_main_queue_once();
+  during_frame = nil;
+  CHECK(v.drawFrameCalls == prior + 1 && v.wantFrame && v.lastTick == mb_now_ms() && frame_late == 0);
+  display_refresh(v, 0.020, 0.021, 0.016);
+  CHECK(v.drawFrameCalls == prior + 2 && v.link.paused && fabs(frame_late - 4.0) < 1e-6);
+
+  prior = v.drawFrameCalls;
+  // At 120 Hz an invalid tick gives no evidence that a refresh passed. A valid one
+  // whose timestamp crossed the early frame can still take the request immediately.
+  [v requestFrame];
+  display_refresh(v, 0.020, 0, 1.0 / 120);
+  test_media_held += 0.020;
+  during_frame = ^{ mb_host_request_frame(); };
+  [v mouseMoved:move];
+  drain_main_queue_once();
+  during_frame = nil;
+  CHECK(v.drawFrameCalls == prior + 2 && v.wantFrame && !v.link.paused);
+  display_refresh(v, 0.001, 0, 0);
+  CHECK(v.drawFrameCalls == prior + 2 && v.wantFrame && !v.link.paused);
+  display_refresh(v, 0.002, 0, 1.0 / 120);
+  CHECK(v.drawFrameCalls == prior + 3 && v.link.paused && !v.wantFrame && frame_late == 0);
+
+  // A tick, IME flush or resize consumed the request. Even another request at the very
+  // same clock reading must not be taken by the old block.
+  for (int i = 0; i < 3; i++) {
+    int before = v.drawFrameCalls;
+    test_media_held += 0.060;
+    [v mouseMoved:move];
+    if (i == 0) display_tick(v, 0);
+    if (i == 1) {
+      v.imeOwed = YES;
+      [v frameBeforeKey];
+      v.imeOwed = NO;
+    }
+    if (i == 2) [v drawWithWindow];
+    CHECK(v.drawFrameCalls == before + 1 && !v.wantFrame);
+    [v requestFrame];
+    drain_main_queue_once();
+    CHECK(v.drawFrameCalls == before + 1 && v.wantFrame);
+    if (i == 2) display_tick(v, 0.005);
+    CHECK(v.wantFrame);
+    display_tick(v, 0.020);
+    CHECK(v.drawFrameCalls == before + 2 && v.link.paused);
+  }
+
+  void (^deferred)(void) = ^{
+    int before = v.drawFrameCalls;
+    drain_main_queue_once();
+    CHECK(v.drawFrameCalls == before && v.wantFrame && !v.link.paused);
+  };
+  test_media_held += 0.060;
+  [v mouseMoved:move];
+  w.mockCovered = YES;
+  deferred();
+  w.mockCovered = NO;
+  display_tick(v, 0.020);
+  test_media_held += 0.060;
+  [v mouseMoved:move];
+  screens_asleep = 1;
+  deferred();
+  screens_asleep = 0;
+  display_tick(v, 0.020);
+  test_media_held += 0.060;
+  event_wid_override = v.wid;  // a stale override alone is not a pointer callback
+  mb_host_request_frame();
+  event_wid_override = -1;
+  deferred();
+  display_tick(v, 0.020);
+  test_media_held += 0.060;
+  [v mouseMoved:move];
+  id<MBDisplayLink> old = v.link;
+  v.link = [ManualLink new];
+  deferred();
+  CHECK(v.link != old && !old.paused);
+  display_tick(v, 0.020);
+
+  // Becoming busy while queued leaves the link in charge, as does a scripted run.
+  test_media_held += 0.060;
+  [v mouseMoved:move];
+  in_app_frame = YES;
+  deferred();
+  in_app_frame = NO;
+  display_tick(v, 0.020);
+  test_media_held += 0.060;
+  [v mouseMoved:move];
+  event_time = mb_now_ms();
+  deferred();
+  event_time = -1;
+  display_tick(v, 0.020);
+  test_media_held += 0.060;
+  script = "test";
+  [v mouseMoved:move];
+  script = NULL;
+  deferred();
+  display_tick(v, 0.020);
+
+  // The early frame can start adaptive settling. The link runs until it is done.
+  test_media_held += 0.060;
+  [v mouseMoved:move];
+  during_frame = ^{ render_adaptive_settling_result = 1; };
+  drain_main_queue_once();
+  during_frame = nil;
+  CHECK(!v.wantFrame && !v.link.paused);
+  int steps = render_adaptive_step_calls;
+  display_tick(v, 0.020);
+  CHECK(render_adaptive_step_calls == steps + 1 && !v.link.paused);
+  render_adaptive_settling_result = 0;
+  display_tick(v, 0.020);
+  CHECK(v.link.paused);
+
+  // Only the input view can advance, though the app requests all windows.
+  MockReentryView *other;
+  win_slots[@5] = make_reentry_slot(5, r, &other);
+  [other.link invalidate];
+  other.link = [ManualLink new];
+  [other requestFrame];
+  display_tick(other, 0.016);
+  test_media_held += 0.060;
+  paced_hz = 30;
+  [v mouseMoved:move];
+  deferred();
+  CHECK(paced_hz == 0 && other.wantFrame);
+  display_tick(v, 0.020);
+  display_tick(other, 0);
+  test_media_held += 0.060;
+  wake_for = mb_now_ms() + 100;
+  [v mouseMoved:move];
+  deferred();
+  wake_for = -1;
+  display_tick(v, 0.020);
+  display_tick(other, 0);
+  test_media_held += 0.060;
+  [other rightMouseDown:click];
+  deferred();
+  CHECK(!other.wantFrame && other.link.paused && win_active == 0);
+  display_tick(v, 0.020);
+  // A secondary slot can go away while its old view still holds the link.
+  MBWinSlot *otherSlot = win_slots[@5];
+  test_media_held += 0.060;
+  during_frame = ^{ [win_slots removeObjectForKey:@5]; };
+  [other rightMouseDown:click];
+  drain_main_queue_once();
+  during_frame = nil;
+  CHECK(view_wid(other) < 0 && other.link.paused && other.linkAskedAt == 0);
+  win_slots[@5] = otherSlot;
+  [other requestFrame];
+  display_tick(v, 0.020);
+  display_tick(other, 0);
+  test_media_held += 0.060;
+  [other rightMouseDown:click];
+  int drawn = other.drawFrameCalls;
+  win_slots[@5].closing = YES;
+  reentry_win_closed(5);
+  win_slots[@5] = make_reentry_slot(5, r, NULL);
+  [win_slots[@5].view.link invalidate];
+  deferred();
+  CHECK(other.drawFrameCalls == drawn);
+  [win_slots removeObjectForKey:@5];
+  display_tick(v, 0.020);
+
+  // Rebinding while the app builds must not disarm the replacement's watchdog.
+  test_media_held += 0.060;
+  ManualLink *replacement = [ManualLink new];
+  during_frame = ^{
+    v.link = replacement;
+    [v requestFrame];
+  };
+  [v mouseMoved:move];
+  drain_main_queue_once();
+  during_frame = nil;
+  CHECK(v.link == replacement && v.wantFrame && !replacement.paused && v.linkAskedAt == test_media_held);
+  [v.link invalidate];
+  win_slots = nil;
+  the_view = nil;
+  mb_cb = saved;
+  app_cb = saved_app;
+  test_media_held = -1;
+  frames_drawn = saved_frames;
+  link_period = saved_period;
+  outside_frame_asked = NO;
+}
+
 static void test_mac_window_close_aba_guard(void) {
   void (*saved_outside)(int32_t, int32_t, int32_t) = outside_cb;
   BOOL saved_in_bundle = fake_in_bundle;
@@ -4957,6 +5258,7 @@ int main(int argc, char **argv) {
     mb_cb.frame = dummy_frame;
     mb_cb.key = dummy_key;
     app_cb.key = dummy_key;
+    if (argc == 1) test_idle_pointer_frame();
     // Set up primary slot 0 so win_open / win_use / win_slots operate identically to a live run.
     win_slots = [NSMutableDictionary new];
     NSRect r0 = NSMakeRect(0, 0, 800, 600);
