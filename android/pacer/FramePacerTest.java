@@ -2549,14 +2549,54 @@ public final class FramePacerTest {
     }
 
     private static void solidGlassWake() {
-        long now = 100_000_000L;
-        FramePacer.SolidWake wake = new FramePacer.SolidWake(4, 7, now);
-        check("glass failure requests one frame now and permits another recovery at 15 seconds",
-                wake.pending(4, 7, now) && wake.pending(4, 7, now + 14_999_999_999L)
-                        && !wake.pending(4, 7, now + 15_000_000_000L), "");
-        check("a replaced view or context ignores the old wake and can arm its own",
-                !wake.current(5, 7) && !wake.current(4, 8) && !wake.pending(5, 7, now)
-                        && !wake.pending(4, 8, now), "");
+        Phone ph = new Phone(60, 3, true, 0);
+        class View extends FramePacer.SolidWake {
+            int context = 4, gen = 7, requests, posts, callbacks;
+            boolean active = true;
+
+            @Override void postDelayed(Runnable wake, long delayMs) {
+                posts++;
+                ph.main(ph.now + delayMs * 1_000_000L, () -> { callbacks++; wake.run(); });
+            }
+
+            @Override int currentContext() { return context; }
+            @Override int currentGeneration() { return gen; }
+            @Override void requestIfActive() { if (active) requests++; }
+        }
+        View v = new View();
+        int started = FramePacer.SolidWake.STARTED;
+        // Native opened at 0. Java saw it 100 ms later. A new native window starts before the
+        // first callback runs, less than 15 seconds after the first Java notification.
+        ph.runUntil(100_000_000L);
+        v.onError(2 | started, 4, 7);
+        v.onError(1, 4, 7);
+        v.onError(2, 4, 7);
+        check("one immediate request and one timer for repeated errors", v.requests == 1 && v.posts == 1, "");
+        ph.runUntil(15_010_000_000L);
+        v.onError(1 | started, 4, 7);
+        check("second native window immediately requests its own frame", v.requests == 2 && v.posts == 2, "");
+        ph.runUntil(30_009_999_999L);
+        check("old callback runs without waking or cancelling the new window", v.requests == 2 && v.callbacks == 1, "");
+        ph.runUntil(30_100_000_000L);
+        check("second expiry still requests a frame on an idle view", v.requests == 3 && v.callbacks == 2, "");
+
+        v.onError(2 | started, 4, 7);
+        v.gen++;
+        ph.runUntil(46_000_000_000L);
+        check("detached generation cannot wake a view", v.requests == 4, "");
+        v.onError(2 | started, 4, 8);
+        v.context++;
+        ph.runUntil(62_000_000_000L);
+        check("replaced context cannot wake a view", v.requests == 5, "");
+        v.onError(2 | started, 5, 8);
+        v.gen++;
+        v.resume(v.gen);
+        ph.runUntil(78_000_000_000L);
+        check("reattached view keeps its original context's expiry", v.requests == 7 && v.posts == 5, "");
+        v.onError(2 | started, 5, 9);
+        v.active = false;
+        ph.runUntil(94_000_000_000L);
+        check("expiry does not request a frame while paused", v.requests == 8, "");
     }
 
     public static void main(String[] args) throws IOException {
