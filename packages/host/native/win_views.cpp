@@ -2286,7 +2286,7 @@ extern "C" int32_t mb_host_view_info(int32_t vid, double *out) {
     out[7] = v->buffering;
     out[8] = v->ahead;
     out[9] = v->ended;
-    return v->failed ? v->player_failure : v->ready ? 1 : 0;
+    return win_player_state(v);
   }
   if (v->kind == 2) out[5] = v->html_len;
   out[6] = v->loaded ? 1 : 0;
@@ -2695,7 +2695,8 @@ extern "C" void mb_views_tell(mb_outside_fn f) {
   while (!stoods.empty()) {
     int id = stoods.front();
     stoods.pop_front();
-    if (f) f(MB_OUTSIDE_STOOD, id, 0);
+    View *v = find(id);
+    if (f) f(MB_OUTSIDE_STOOD, id, v && v->stood_state == 2 ? 2 : 0);
   }
 }
 
