@@ -452,7 +452,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     set -euo pipefail
     build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_veil_test"
     run_t "$OUT_DIR/apple_render_veil_test"
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &

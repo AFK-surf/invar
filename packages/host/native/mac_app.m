@@ -50,6 +50,7 @@ __asm__(".linker_option \"-framework\", \"Network\"");
 // (game controllers, mb_host_gamepads: GameController's, asked of the linker the same way)
 __asm__(".linker_option \"-framework\", \"GameController\"");
 __asm__(".linker_option \"-framework\", \"AVFoundation\"");
+__asm__(".linker_option \"-framework\", \"CoreMedia\"");
 __asm__(".linker_option \"-framework\", \"ApplicationServices\"");
 
 mb_callbacks mb_cb;
@@ -3171,6 +3172,8 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
   mac_hit_rects_sync_monitors();
 }
 
+#import "mac_display_stream.h"
+
 // Runtime-loaded ScreenCaptureKit protocols (zero link-time ScreenCaptureKit.framework dependency;
 // compiles cleanly with -mmacosx-version-min=13.0 and runs single-frame capture on macOS 14.0+).
 @protocol MBSCDisplay <NSObject>
@@ -3211,14 +3214,26 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
              completionHandler:(void (^)(CGImageRef image, NSError *error))handler;
 @end
 
-static mb_capture_inflight mac_captures;
-static int mac_captures_inited;
-
-static void mac_display_capture_on_layer_destroy(int32_t layer_id) {
-  if (mac_captures_inited) mb_capture_inflight_cancel_layer(&mac_captures, layer_id);
+int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  if (wid < -1 || layer <= 0 || fps <= 0 || dim < 0) return 0;
+  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  int32_t owner = wid < 0 ? win_active : wid;
+  if (!win_slots[@(owner)].win) return 0;
+  if (!mb_host_layer_supported()) return 0;
+  NSScreen *screen = wid < 0 ? mac_screen_at_cursor() : mac_screen_for_wid(wid);
+  CGDirectDisplayID did = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+  if (!did) return 0;
+  CGFloat scale = screen.backingScaleFactor;
+  int32_t w = 0, h = 0;
+  if (!mb_capture_fit_dims((int)llround(screen.frame.size.width * scale),
+                           (int)llround(screen.frame.size.height * scale), dim, &w, &h)) return 0;
+  mac_capture_init();
+  for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; i++) {
+    mb_capture_slot *slot = &mac_captures.slots[i];
+    if (slot->active && !slot->cancelled && slot->layer_id == layer) return 0;
+  }
+  return mac_stream_begin(owner, layer, did, w, h, fps, mips);
 }
-
-static void say_system(NSDictionary *said);
 
 static void mac_display_capture_post_result(int32_t req_id, int32_t layer_id, int ok, int32_t w, int32_t h) {
   say_system(@{
@@ -3233,7 +3248,7 @@ static void mac_display_capture_post_result(int32_t req_id, int32_t layer_id, in
 }
 
 static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32_t max_dim) {
-  if (!scr || layer_id <= 0 || max_dim < 0) return 0;
+  if (!scr || layer_id <= 0 || max_dim < 0 || mac_stream_for_layer(layer_id)) return 0;
   if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   if (!mb_host_layer_supported()) return 0;
   if (!CGPreflightScreenCaptureAccess()) return 0;
@@ -3281,11 +3296,7 @@ static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32
     return 0;
   }
 
-  if (!mac_captures_inited) {
-    mb_capture_inflight_reset(&mac_captures);
-    mb_render_set_layer_destroy_hook(mac_display_capture_on_layer_destroy);
-    mac_captures_inited = 1;
-  }
+  mac_capture_init();
   int32_t req_id = mb_capture_inflight_begin(&mac_captures, layer_id);
   if (req_id <= 0) return 0;
 
@@ -3896,6 +3907,7 @@ static void win_closed(int wid) {
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
   BOOL was_app_closing = slot.closing;
+  mac_stream_window_closed(wid);
   [win_slots removeObjectForKey:@(wid)];
   mac_hit_rects_sync_monitors();
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
@@ -5848,6 +5860,7 @@ void mb_embed_detach(int32_t wid) {
   [slot.box removeFromSuperview];
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
+  mac_stream_window_closed(wid);
   [win_slots removeObjectForKey:@(wid)];
   mac_hit_rects_sync_monitors();
   if (win_active == wid) {
@@ -6051,7 +6064,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                       object:w
                                                        queue:nil
-                                                  usingBlock:^(NSNotification *n) { exit(0); }];
+                                                  usingBlock:^(NSNotification *n) { mac_stream_window_closed(0); exit(0); }];
     watch_sleep();
     network_start();
     for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,

@@ -8855,6 +8855,52 @@ int32_t mb_host_layer_supported(void) {
   return dev != nil ? 1 : 0;
 }
 
+static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
+  if (!layer_texs) layer_texs = [NSMutableDictionary new];
+  NSNumber *key = @(layer);
+  id<MTLTexture> tex = layer_texs[key];
+  mips = mips && (w > 1 || h > 1);
+  if (tex && (int)tex.width == w && (int)tex.height == h && tex.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+      (tex.mipmapLevelCount > 1) == mips) return tex;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                              width:w height:h mipmapped:mips];
+  td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  td.storageMode = MTLStorageModePrivate;
+  tex = mb_new_tex(td);
+  if (tex) layer_texs[key] = tex;
+  return tex;
+}
+
+#if TARGET_OS_OSX
+// Keep the capture pool independent of the displayed texture. The submitter
+// retains the pixel buffer until this blit completes on the renderer's queue.
+BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
+  if (!surface || layer <= 0 || w <= 0 || h <= 0 || !done || !prepared ||
+      dispatch_group_wait(prepared, DISPATCH_TIME_NOW) || !dev || !queue) return NO;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                              width:w height:h mipmapped:NO];
+  td.storageMode = [dev supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
+  td.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> src = [dev newTextureWithDescriptor:td iosurface:surface plane:0];
+  if (!src) return NO;
+  id<MTLTexture> dst = layer_bgra(layer, w, h, mips);
+  if (!dst) return NO;
+  id<MTLCommandBuffer> cb = [queue commandBuffer];
+  id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+  if (!blit) return NO;
+  [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(w, h, 1) toTexture:dst destinationSlice:0 destinationLevel:0
+      destinationOrigin:MTLOriginMake(0, 0, 0)];
+  if (dst.mipmapLevelCount > 1) [blit generateMipmapsForTexture:dst];
+  [blit endEncoding];
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) { done(buffer.status == MTLCommandBufferStatusCompleted); }];
+  [cb commit];
+  slots_invalidate_layer(layer);
+  if (rw) shown_ok = 0;
+  return YES;
+}
+#endif
+
 int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst,
                              int32_t count) {
   if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !(scale > 0.0) || count < 0 || (count > 0 && !inst)) return 0;
@@ -8863,21 +8909,8 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
   @autoreleasepool {
     present_drain();
     if (!atlas_flush(UINT64_MAX, 0)) return 0;
-    if (!layer_texs) layer_texs = [NSMutableDictionary new];
-    NSNumber *key = @(layer_id);
-    id<MTLTexture> tex = layer_texs[key];
-    if (!tex || (int)tex.width != phys_w || (int)tex.height != phys_h || tex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor
-          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                       width:(NSUInteger)phys_w
-                                      height:(NSUInteger)phys_h
-                                   mipmapped:NO];
-      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-      td.storageMode = MTLStorageModePrivate;
-      tex = mb_new_tex(td);
-      if (!tex) return 0;
-      layer_texs[key] = tex;
-    }
+    id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
+    if (!tex) return 0;
     double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
     NSDictionary<NSNumber *, id> *saved_texs = at_texs;
     int saved_through_n = at_through_n;
@@ -8956,21 +8989,8 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
   if (!dev || !queue) return 0;
   @autoreleasepool {
     present_drain();
-    if (!layer_texs) layer_texs = [NSMutableDictionary new];
-    NSNumber *key = @(layer_id);
-    id<MTLTexture> tex = layer_texs[key];
-    if (!tex || (int)tex.width != phys_w || (int)tex.height != phys_h || tex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor
-          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                       width:(NSUInteger)phys_w
-                                      height:(NSUInteger)phys_h
-                                   mipmapped:NO];
-      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-      td.storageMode = MTLStorageModePrivate;
-      tex = mb_new_tex(td);
-      if (!tex) return 0;
-      layer_texs[key] = tex;
-    }
+    id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
+    if (!tex) return 0;
     size_t dst_bpr = (size_t)phys_w * 4u;
     size_t total_bytes = dst_bpr * (size_t)phys_h;
     id<MTLBuffer> staging = nil;
@@ -9134,16 +9154,16 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
         @"  texture2d<float> _t1;\n"
         @"  texture2d<float> _t2;\n"
         @"  texture2d<float> _t3;\n"
-        @"  sampler _s;\n"
+        @"  sampler _s, _s_lod;\n"
         @"  float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
-        @"  float4 invar_tex0(float2 uv) { return _t0.sample(_s, uv); }\n"
-        @"  float4 invar_tex0_lod(float2 uv, float lod) { return _t0.sample(_s, uv, level(lod)); }\n"
-        @"  float4 invar_tex1(float2 uv) { return _t1.sample(_s, uv); }\n"
-        @"  float4 invar_tex1_lod(float2 uv, float lod) { return _t1.sample(_s, uv, level(lod)); }\n"
-        @"  float4 invar_tex2(float2 uv) { return _t2.sample(_s, uv); }\n"
-        @"  float4 invar_tex2_lod(float2 uv, float lod) { return _t2.sample(_s, uv, level(lod)); }\n"
-        @"  float4 invar_tex3(float2 uv) { return _t3.sample(_s, uv); }\n"
-        @"  float4 invar_tex3_lod(float2 uv, float lod) { return _t3.sample(_s, uv, level(lod)); }\n"
+        @"  float4 invar_tex0(float2 uv) { return _t0.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex0_lod(float2 uv, float lod) { return _t0.sample(_s_lod, uv, level(lod)); }\n"
+        @"  float4 invar_tex1(float2 uv) { return _t1.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex1_lod(float2 uv, float lod) { return _t1.sample(_s_lod, uv, level(lod)); }\n"
+        @"  float4 invar_tex2(float2 uv) { return _t2.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex2_lod(float2 uv, float lod) { return _t2.sample(_s_lod, uv, level(lod)); }\n"
+        @"  float4 invar_tex3(float2 uv) { return _t3.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex3_lod(float2 uv, float lod) { return _t3.sample(_s_lod, uv, level(lod)); }\n"
         @"  float invar_mod(float x, float y) { return x - y * floor(x / y); }\n"
         @"  float2 invar_mod(float2 x, float y) { return x - y * floor(x / y); }\n"
         @"  float2 invar_mod(float2 x, float2 y) { return x - y * floor(x / y); }\n"
@@ -9159,8 +9179,9 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
         @"    texture2d<float> _t1 [[texture(1)]],\n"
         @"    texture2d<float> _t2 [[texture(2)]],\n"
         @"    texture2d<float> _t3 [[texture(3)]]) {\n"
-        @"  constexpr sampler _s(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
-        @"  _InvarCtx _ctx { _iu.res.xy, _iu.u, _t0, _t1, _t2, _t3, _s };\n"
+        @"  constexpr sampler _s(filter::linear, address::clamp_to_edge);\n"
+        @"  constexpr sampler _s_lod(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
+        @"  _InvarCtx _ctx { _iu.res.xy, _iu.u, _t0, _t1, _t2, _t3, _s, _s_lod };\n"
         @"  return _ctx.invar_frag(pos.xy / _iu.res.xy);\n"
         @"}\n";
     NSString *body = [NSString stringWithUTF8String:msl];
