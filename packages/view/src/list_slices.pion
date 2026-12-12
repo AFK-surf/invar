@@ -19,14 +19,15 @@ struct SliceIds {
   sids : collections::OrderedMap[(Int, Int), Int]
   kid : Array[Int]
   slice : Array[Int]
-  counts : collections::OrderedMap[Int, Int]
-  mut last : Option[(Array[Int], Array[Int])]
+  // A count lives at the sid of slice zero. Only allocated sids take space.
+  counts : Array[Int]
+  mut last : Array[Int]
   shown : collections::OrderedMap[Int, signals::Signal[Array[View]]]
 }
 
 ///|
 fn SliceIds::new() -> SliceIds {
-  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), kid: [], slice: [], counts: collections::ordered_map_new(), last: Option::None, shown: collections::ordered_map_new() }
+  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), kid: [], slice: [], counts: [], last: [], shown: collections::ordered_map_new() }
 }
 
 ///|
@@ -42,6 +43,7 @@ fn SliceIds::sid(self : SliceIds, kid : Int, b : Int) -> Int {
       self.sids.set((kid, b), i)
       self.kid.push(kid)
       self.slice.push(b)
+      self.counts.push(1)
       i
     }
   }
@@ -70,7 +72,10 @@ fn SliceIds::slice_of(self : SliceIds, sid : Int) -> Int {
 ///|
 /// How many slices the key numbered `kid` was in as its keys were last worked out (1 at least).
 fn SliceIds::count_of(self : SliceIds, kid : Int) -> Int {
-  collections::ordered_map_get_mapkey(self.counts, kid).unwrap_or(1)
+  match self.sids.get((kid, 0)) {
+    Some(first) => self.counts[first]
+    None => 1
+  }
 }
 
 ///|
@@ -85,31 +90,42 @@ fn SliceIds::ends_of(self : SliceIds, sid : Int) -> (Int, Int) {
 /// (read: what follows the list's keys follows each key's slices too); the same array as last time where they come
 /// out the same.
 fn SliceIds::all(self : SliceIds, kids : Array[Int], count : (Int) -> Int) -> Array[Int] {
-  let out : Array[Int] = []
-  for kid in kids {
+  let was = self.last
+  let mut out = was
+  let mut p = 0
+  let mut same = true
+  for i, kid in kids {
     let n = count(kid)
     let n = if n < 1 { 1 } else { n }
-    self.counts.set(kid, n)
-    for b in 0..<n {
+    if same {
+      // p starts at slice zero. Ending at n - 1 after n slices rules out crossing
+      // any key boundary. The next slice must start a new run, even for equal keys.
+      if n <= was.length() - p {
+        let end = p + n
+        let last = was[end - 1]
+        if self.kid[last] == kid && self.slice[last] == n - 1 && (end == was.length() || self.slice[was[end]] == 0) {
+          let first = was[p]
+          if self.counts[first] != n {
+            self.counts[first] = n
+          }
+          p = end
+          continue
+        }
+      }
+      out = list_ids_prefix(was, p, p + (kids.length() - i))
+      same = false
+    }
+    let first = self.sid(kid, 0)
+    self.counts[first] = n
+    out.push(first)
+    for b in 1..<n {
       out.push(self.sid(kid, b))
     }
   }
-  match self.last {
-    Some((_, was)) if was.length() == out.length() => {
-      let mut same = true
-      for j, i in out {
-        if was[j] != i {
-          same = false
-          break
-        }
-      }
-      if same {
-        return was
-      }
-    }
-    _ => ()
+  if same && p < was.length() {
+    out = list_ids_prefix(was, p, p)
   }
-  self.last = Some((kids, out))
+  self.last = out
   out
 }
 

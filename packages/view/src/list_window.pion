@@ -8443,12 +8443,12 @@ struct PlaceAt {
 struct ListKeys[K] {
   ids : collections::OrderedMap[K, Int]
   keys : Array[K]
-  mut last : Option[(Array[K], Array[Int])]
+  mut last : Array[Int]
 }
 
 ///|
 fn ListKeys::new[K : collections::Hash + Eq + collections::MapKey]() -> ListKeys[K] {
-  ListKeys::{ ids: collections::ordered_map_new(), keys: [], last: Option::None }
+  ListKeys::{ ids: collections::ordered_map_new(), keys: [], last: [] }
 }
 
 ///|
@@ -8470,21 +8470,36 @@ fn ListKeys::key[K](self : ListKeys[K], i : Int) -> K {
 }
 
 ///|
-fn ListKeys::all[K : collections::Hash + Eq + collections::MapKey](self : ListKeys[K], ks : Array[K]) -> Array[Int] {
-  if self.last is Some((was, nums)) && physical_equal(was, ks) && nums.length() == ks.length() {
-    let mut same = true
-    for j, k in ks {
-      if self.id(k) != nums[j] {
-        same = false
-        break
-      }
-    }
-    if same {
-      return nums
+/// Copy only after a change. A previous frame can still hold the old numbers.
+fn list_ids_prefix(was : Array[Int], n : Int, capacity : Int) -> Array[Int] {
+  let out : Array[Int] = Array::with_capacity(capacity)
+  if n == was.length() {
+    out.extend(was)
+  } else {
+    for i in 0..<n {
+      out.push(was[i])
     }
   }
-  let nums = collections::arr_map(ks, fn(k) { self.id(k) })
-  self.last = Some((ks, nums))
+  out
+}
+
+///|
+fn ListKeys::all[K : collections::Hash + Eq + collections::MapKey](self : ListKeys[K], ks : Array[K]) -> Array[Int] {
+  // The caller can edit its array in place. Only the numbers are a snapshot.
+  let was = self.last
+  let n = ks.length()
+  let mut p = 0
+  while p < n && p < was.length() && self.keys[was[p]].key_eq(ks[p]) {
+    p = p + 1
+  }
+  if p == n && p == was.length() {
+    return was
+  }
+  let nums = list_ids_prefix(was, p, n)
+  for i in p..<n {
+    nums.push(self.id(ks[i]))
+  }
+  self.last = nums
   nums
 }
 
