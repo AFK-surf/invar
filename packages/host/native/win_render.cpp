@@ -225,6 +225,7 @@ static double win_refresh_period_ms(void) {
 }
 
 static void win_device_teardown(void);
+static void (*capture_device_changed)(int);
 static void win_handle_device_lost(void);
 static int win_device_rebuild(void);
 static int win_chain_try(void);
@@ -6310,7 +6311,7 @@ struct MBWinLayer {
   ID3D11RenderTargetView *rt;
   ID3D11ShaderResourceView *srv;
   int pw, ph;
-  int is_f16;
+  int is_f16, mipmaps;
 };
 static MBWinLayer *win_layers;
 static int win_layers_n, win_layers_cap;
@@ -6320,6 +6321,16 @@ struct MBWinCustomShader {
   char *src;
   ID3D11PixelShader *ps;
 };
+// The conversion is a runtime pass, independent of the baked startup shaders.
+static char capture_source[] =
+    "float4 invar_frag(float2 uv) {\n"
+    "  float3 v = saturate(invar_tex0(uv).rgb * invar_u(0).x);\n"
+    "  float3 hi = 1.055 * pow(v, 1.0 / 2.4) - 0.055;\n"
+    "  return float4(lerp(v * 12.92, hi, step(0.0031308, v)), 1.0);\n"
+    "}\n";
+static MBWinCustomShader capture_shader = {0, capture_source, NULL};
+extern "C" void mb_render_set_capture_device_hook(void (*fn)(int)) { capture_device_changed = fn; }
+
 static MBWinCustomShader *win_shaders;
 static int win_shaders_n, win_shaders_cap;
 
@@ -6341,6 +6352,10 @@ static ID3D11ShaderResourceView *mb_layer_srv(int id) {
 }
 
 static void win_layers_release(void) {
+  if (capture_shader.ps) {
+    capture_shader.ps->Release();
+    capture_shader.ps = NULL;
+  }
   if (ctx) {
     ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
     ctx->PSSetShaderResources(0, 4, none);
@@ -10465,6 +10480,7 @@ static void win_device_teardown(void) {
   mb_views_device_lost();
   mb_image_device_lost();
   mb_stream_device_lost();
+  if (capture_device_changed) capture_device_changed(0);
   mb_atlas_lost();
   win_layers_release();
   blur_layers_release();
@@ -10833,6 +10849,7 @@ static int win_device_rebuild_ex(bool force_warp) {
   dev_rebuild_count++;
   mb_views_device_restored();
   mb_stream_device_restored();
+  if (capture_device_changed) capture_device_changed(1);
   mb_image_device_restored();
   mb_host_request_frame();
   return 1;
@@ -11465,7 +11482,7 @@ extern "C" int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max
   ID3D11Texture2D *staging = NULL;
   if (FAILED(dev->CreateTexture2D(&td, NULL, &staging)) || !staging) return 0;
 
-  ctx->CopyResource(staging, L->t);
+  ctx->CopySubresourceRegion(staging, 0, 0, 0, 0, L->t, 0, NULL);
   int ok = 0;
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
@@ -11516,7 +11533,7 @@ static MBWinLayer *win_layer_ensure_bgra(int32_t id, int32_t pw, int32_t ph) {
   }
   ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 4, none);
-  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != 0) {
+  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -11524,7 +11541,7 @@ static MBWinLayer *win_layer_ensure_bgra(int32_t id, int32_t pw, int32_t ph) {
     L->rt = NULL;
     L->t = NULL;
     L->pw = L->ph = 0;
-    L->is_f16 = 0;
+    L->is_f16 = L->mipmaps = 0;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;
@@ -11638,9 +11655,13 @@ static int win_custom_build_ps(MBWinCustomShader *sh) {
       "#define invar_res (_invar_res.xy)\n"
       "float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
       "float4 invar_tex0(float2 uv) { return _t0.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex0_lod(float2 uv, float lod) { return _t0.SampleLevel(_s, uv, lod); }\n"
       "float4 invar_tex1(float2 uv) { return _t1.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex1_lod(float2 uv, float lod) { return _t1.SampleLevel(_s, uv, lod); }\n"
       "float4 invar_tex2(float2 uv) { return _t2.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex2_lod(float2 uv, float lod) { return _t2.SampleLevel(_s, uv, lod); }\n"
       "float4 invar_tex3(float2 uv) { return _t3.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex3_lod(float2 uv, float lod) { return _t3.SampleLevel(_s, uv, lod); }\n"
       "float2 _iv_v2(float x) { return float2(x, x); }\n"
       "float2 _iv_v2(float x, float y) { return float2(x, y); }\n"
       "float2 _iv_v2(float2 v) { return v; }\n"
@@ -11757,25 +11778,9 @@ extern "C" void mb_host_shader_destroy(int32_t id) {
   }
 }
 
-extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
-                                      const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
-                                      int32_t flags) {
-  if (!dev || !ctx || !pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
-  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
-  if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
-  int32_t nt = n_tex > 4 ? 4 : n_tex;
-  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
-  for (int32_t i = 0; i < nt; i++) {
-    if (tex_ids[i] == target_tid) return 0;
-  }
-  MBWinCustomShader *sh = NULL;
-  for (int i = 0; i < win_shaders_n; i++) {
-    if (win_shaders[i].id == shader_id) {
-      sh = &win_shaders[i];
-      break;
-    }
-  }
-  if (!sh) return 0;
+static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32_t pw, int32_t ph,
+                           const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t nt,
+                           int32_t flags, ID3D11ShaderResourceView *capture) {
   if (!sh->ps && !win_custom_build_ps(sh)) return 0;
 
   if (!custom_cb) {
@@ -11813,7 +11818,8 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   ID3D11ShaderResourceView *nulls[4] = {NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 4, nulls);
 
-  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != want_f16) {
+  int mips = (flags & 2) != 0;
+  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != want_f16 || L->mipmaps != mips) {
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -11825,7 +11831,9 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;
-    td.MipLevels = td.ArraySize = 1;
+    td.ArraySize = 1;
+    td.MipLevels = mips ? 0 : 1;
+    if (mips) td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     td.Format = want_f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
@@ -11857,6 +11865,7 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     L->pw = pw;
     L->ph = ph;
     L->is_f16 = want_f16;
+    L->mipmaps = mips;
   }
 
   float udata[4 + 64];
@@ -11877,6 +11886,7 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     if (s) in_srv[i] = s;
   }
 
+  if (capture) in_srv[0] = capture;
   D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)pw, (float)ph, 0.0f, 1.0f};
   ctx->OMSetRenderTargets(1, &L->rt, NULL);
   ctx->RSSetViewports(1, &vp);
@@ -11893,10 +11903,39 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   ctx->PSSetShaderResources(0, 4, nulls);
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
+  if (mips) ctx->GenerateMips(L->srv);
   slots_invalidate_layer(target_layer_id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
   return 1;
+}
+
+extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                                      const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                                      int32_t flags) {
+  if (!dev || !ctx || !pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
+  if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
+  int32_t nt = n_tex > 4 ? 4 : n_tex;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < nt; i++) {
+    if (tex_ids[i] == target_tid) return 0;
+  }
+  MBWinCustomShader *sh = NULL;
+  for (int i = 0; i < win_shaders_n; i++) {
+    if (win_shaders[i].id == shader_id) {
+      sh = &win_shaders[i];
+      break;
+    }
+  }
+  if (!sh) return 0;
+  return win_custom_draw(sh, target_layer_id, pw, ph, uniforms, n_uniforms, tex_ids, nt, flags, NULL);
+}
+
+extern "C" int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view) {
+  if (!dev || !ctx || !pvs || !view || layer <= 0 || w <= 0 || h <= 0) return 0;
+  return win_custom_draw(&capture_shader, layer, w, h, &gain, 1, NULL, 0, mipmaps ? 2 : 0,
+                         static_cast<ID3D11ShaderResourceView *>(view));
 }
 
 static int win_mesh_ensure_pipeline(void) {

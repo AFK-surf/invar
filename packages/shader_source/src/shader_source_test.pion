@@ -57,3 +57,10 @@ test "shader_source: lint_portable and try_portable catch cross-backend hazards 
   let lit = ShaderSource::{ msl_src: "m", glsl_src: "g", hlsl_src: "h" }
   ss_check(lit.msl() == "m" && lit.glsl() == "g" && lit.hlsl() == "h", "3-field struct literal preserved")
 }
+
+test "explicit mip level helpers keep slot and scalar expression" {
+  let body = "vec4 invar_frag(vec2 uv) { return invar_tex0_lod(uv, 0.5) + invar_tex1_lod(uv, 1.0) + invar_tex2_lod(uv, 2.0) + invar_tex3_lod(uv, invar_u(0).x); }"
+  guard ShaderSource::try_portable(body) is Ok(src) else { panic("portable mip sampling") }
+  ss_check(src.glsl() == body && src.hlsl().contains("invar_tex0_lod(uv, 0.5)") && src.msl().contains("invar_tex3_lod(uv, invar_u(0).x)"), "LOD translation")
+  ss_check(ShaderSource::try_portable("vec4 invar_frag(vec2 uv) { return invar_tex1_lod(vec2(uv.x, uv.y)); }") is Err(_), "missing level")
+}

@@ -415,6 +415,7 @@ pub fn install() -> Unit {
   hostapi::set_hide_to_tray_hook(set_hide_to_tray)
   hostapi::set_browser_cookie_hooks(browser_set_cookies)
   hostapi::set_browser_cookie_async_hooks(browser_get_cookies, browser_set_cookies_async)
+  hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { c_capture_stream_start(w, l, f, d, m) }, fn(h) { c_capture_stream_stop(h) })
   hostapi::set_display_capture_hook(display_capture)
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_native_wake(wake_now_ptr())

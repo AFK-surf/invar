@@ -121,6 +121,7 @@ TABLE = {
     "mb_host_clipboard_image_result": ("refuse", "the clipboard's owner"),
     "mb_host_clipboard_files_publish": ("refuse", "the clipboard's owner"),
     "mb_host_clip_set": ("refuse", "the clipboard's owner"),
+    "mb_host_display_capture_stream_start": ("refuse", "the source window and its renderer"),
     "mb_host_display_capture": ("refuse", "the monitor it is on"),
     "mb_host_screen_work_area": ("refuse", "the monitor it is on"),
     "mb_host_screen_full_bounds": ("refuse", "the monitor it is on"),

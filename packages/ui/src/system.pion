@@ -74,6 +74,12 @@ fn system_took(json : String) -> Unit {
       _ => ()
     }
   }
+  if json.contains("\"display_capture_stream\"") {
+    match hostapi::system_display_capture_stream(json) {
+      Some(res) => shader_target_stream_frame(res)
+      Option::None => ()
+    }
+  }
   if json.contains("\"display_capture\"") {
     match hostapi::system_display_capture(json) {
       Some(res) => shader_target_apply_display_capture(res)

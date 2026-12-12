@@ -3773,3 +3773,24 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
     )
   }
 }
+
+test "custom shader mip chain and trilinear sampling" {
+  host::install()
+  film_check(init_offscreen(80.0, 40.0, 2.0), "init_offscreen")
+  guard ui::CustomShader::compile_portable("vec4 invar_frag(vec2 uv) { return vec4(step(0.5, uv.y), 0.0, 0.0, 1.0); }") is Ok(fill) else { panic("mip source") }
+  guard ui::CustomShader::compile_portable(
+    "vec4 invar_frag(vec2 uv) { vec2 p = vec2(0.25, 0.0); return vec4(invar_tex0_lod(p, 0.0).r, invar_tex1_lod(p, 2.0).r, invar_tex2_lod(p, 1.5).r, invar_tex3_lod(p, 2.0).a); }",
+  ) is Ok(probe) else { panic("mip probe") }
+  let out = ui::ShaderTarget::new(1, 1)
+  for half in [false, true] {
+    let src = ui::ShaderTarget::new(2, 4, mipmaps=true, float16=half)
+    let tid = src.texture_id()
+    film_check(fill.run(src) && probe.run(out, inputs=[tid, tid, tid, tid]), "draw")
+    guard out.read_rgba() is Some((_, _, px)) else { panic("probe readback") }
+    film_check(px[0].to_int() == 0 && px[1].to_int() >= 126 && px[1].to_int() <= 129 && px[2].to_int() >= 62 && px[2].to_int() <= 66 && px[3].to_int() == 255, "base, final and interpolated levels")
+    src.destroy()
+  }
+  out.destroy()
+  fill.destroy()
+  probe.destroy()
+}

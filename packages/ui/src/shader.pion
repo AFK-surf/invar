@@ -125,7 +125,9 @@ pub fn shader_clear_all() -> Unit {
     shader_target_entries.clear()
     shader_target_ids.clear()
     shader_target_windows.clear()
-    shader_targets_by_lid.clear()
+    for id in ids {
+      retire_shader_target(id)
+    }
     shader_target_capture_reqs.clear()
     for id in ids {
       clear_layer_tex_rev(hostapi::layer_tex_base + id)
@@ -140,6 +142,17 @@ pub fn shader_clear_all() -> Unit {
 
 /// Destroy live shader targets bound to window `wid` (called on `window_gone`).
 fn shader_clear_window(wid : Int) -> Unit {
+  if !capture_streams.is_empty() {
+    let handles : Array[Int] = []
+    let streams = collections::ordered_map_iter_lazy(capture_streams)
+    while true {
+      match (streams.next)() {
+        Some((handle, (source, _))) => if source == wid { handles.push(handle) }
+        None => break
+      }
+    }
+    for handle in handles { display_capture_stream_stop(handle) }
+  }
   if shader_target_entries.is_empty() {
     return
   }
@@ -168,7 +181,7 @@ fn shader_clear_window(wid : Int) -> Unit {
     shader_target_windows.remove(k)
   }
   for id in ids {
-    shader_targets_by_lid.remove(id)
+    retire_shader_target(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
   }
@@ -195,6 +208,8 @@ pub struct ShaderTarget {
   mut pw : Int
   mut ph : Int
   f16 : Bool
+  mipmaps : Bool
+  mut stream : Int
   mut rev_n : Int
   rev_sig : signals::Signal[Int]
   mut alive : Bool
@@ -203,7 +218,8 @@ pub struct ShaderTarget {
 /// Allocate a new offscreen `ShaderTarget` of physical dimensions `phys_w x phys_h`.
 /// Set `float16=true` to request an `RGBA16F` half-float target for signed simulation state
 /// (gracefully falls back to `RGBA8` if the GPU does not support float render targets).
-pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false) -> ShaderTarget {
+/// Set `mipmaps=true` to generate all levels after each custom shader pass or stream update.
+pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mipmaps~ : Bool = false) -> ShaderTarget {
   let w = if phys_w > 0 { phys_w } else { 1 }
   let h = if phys_h > 0 { phys_h } else { 1 }
   let lid = match alloc_shader_layer_id() {
@@ -238,6 +254,8 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false) ->
     pw: w,
     ph: h,
     f16: float16,
+    mipmaps,
+    stream: 0,
     rev_n: 0,
     rev_sig: signals::signal(0, same=fn(a, b) { a == b }),
     alive,
@@ -399,17 +417,78 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
     return
   }
   let id = self.lid
-  self.alive = false
-  self.lid = 0
   if id > 0 {
     let key = shader_target_src_prefix + id.to_string()
     shader_target_entries.remove(key)
     shader_target_ids.remove(key)
     shader_target_windows.remove(key)
-    shader_targets_by_lid.remove(id)
+    retire_shader_target(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
     snapshot_notify_gone(key)
+  }
+}
+
+// Streams also end when their source window closes, even if another window owns the target.
+let capture_streams : collections::OrderedMap[Int, (Int, ShaderTarget)] = collections::ordered_map_new()
+
+fn retire_shader_target(id : Int) -> Unit {
+  match shader_targets_by_lid.get(id) {
+    Some(t) => {
+      if t.stream > 0 { display_capture_stream_stop(t.stream) }
+      t.alive = false
+      t.lid = 0
+      shader_targets_by_lid.remove(id)
+    }
+    None => ()
+  }
+}
+
+fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, mips : Bool) -> Int {
+  if !target.alive || target.f16 || target.stream > 0 { return 0 }
+  let handle = if wid == -1 {
+    hostapi::display_capture_stream_at_cursor(target.lid, max_fps=fps, max_dim=dim, mipmaps=mips || target.mipmaps)
+  } else {
+    hostapi::display_capture_stream_start(wid, target.lid, max_fps=fps, max_dim=dim, mipmaps=mips || target.mipmaps)
+  }
+  if handle > 0 {
+    capture_streams.set(handle, (wid, target))
+    target.stream = handle
+  }
+  handle
+}
+
+/// Stream the display containing window `wid` to a live 8-bit target. Returns zero on
+/// unsupported hosts or failure. The target follows frame size and revision until stopped.
+pub fn display_capture_stream_start(wid : Int, target : ShaderTarget, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
+  if wid < 0 { return 0 }
+  start_target_stream(wid, target, max_fps, max_dim, mipmaps)
+}
+
+/// Select the display under the pointer at start. Destroying the target stops the stream.
+pub fn display_capture_stream_at_cursor(target : ShaderTarget, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
+  start_target_stream(-1, target, max_fps, max_dim, mipmaps)
+}
+
+/// Stop a live stream. Already stopped handles are harmless.
+pub fn display_capture_stream_stop(handle : Int) -> Unit {
+  match capture_streams.get(handle) {
+    Some((_, t)) => {
+      capture_streams.remove(handle)
+      t.stream = 0
+      hostapi::display_capture_stream_stop(handle)
+    }
+    None => ()
+  }
+}
+
+fn shader_target_stream_frame(res : hostapi::DisplayCaptureResult) -> Unit {
+  guard capture_streams.get(res.id) is Some((_, t)) else { return }
+  if t.lid != res.layer_id { return }
+  if res.ok {
+    t.apply_capture(res)
+  } else {
+    display_capture_stream_stop(res.id)
   }
 }
 
@@ -473,18 +552,7 @@ fn shader_target_apply_display_capture(res : hostapi::DisplayCaptureResult) -> U
     Some(target) =>
     if target.alive && target.lid == res.layer_id {
       if res.ok && res.width > 0 && res.height > 0 {
-        target.resize(res.width, res.height)
-        target.rev_n = target.rev_n + 1
-        target.rev_sig.set(target.rev_n)
-        let key = shader_target_src_prefix + target.lid.to_string()
-        shader_target_notify_changed(key)
-        let tid = hostapi::layer_tex_base + target.lid
-        bump_layer_tex_rev(tid)
-        let owner_wid = match shader_target_windows.get(key) {
-          Some(w) => w
-          Option::None => window_now.now
-        }
-        mark_window_tex_dirty(owner_wid, tid)
+        target.apply_capture(res)
       }
     } else if res.ok && res.layer_id > 0 {
       hostapi::layer_destroy(res.layer_id)
@@ -494,6 +562,21 @@ fn shader_target_apply_display_capture(res : hostapi::DisplayCaptureResult) -> U
       hostapi::layer_destroy(res.layer_id)
     }
   }
+}
+
+fn ShaderTarget::apply_capture(target : ShaderTarget, res : hostapi::DisplayCaptureResult) -> Unit {
+  target.resize(res.width, res.height)
+  target.rev_n = target.rev_n + 1
+  target.rev_sig.set(target.rev_n)
+  let key = shader_target_src_prefix + target.lid.to_string()
+  shader_target_notify_changed(key)
+  let tid = hostapi::layer_tex_base + target.lid
+  bump_layer_tex_rev(tid)
+  let owner_wid = match shader_target_windows.get(key) {
+    Some(w) => w
+    Option::None => window_now.now
+  }
+  mark_window_tex_dirty(owner_wid, tid)
 }
 
 /// Compiled custom GPU fragment shader handle.
@@ -594,7 +677,8 @@ pub fn CustomShader::run(
   for i = 0; i < nt; i = i + 1 {
     self.tbuf[i] = inputs[i]
   }
-  let flags = if target.f16 { hostapi::shader_flag_float16 } else { 0 }
+  let format = if target.f16 { hostapi::shader_flag_float16 } else { 0 }
+  let flags = if target.mipmaps { format + hostapi::shader_flag_mipmaps } else { format }
   let ok = hostapi::shader_run(self.pid, target.lid, target.pw, target.ph, self.ubuf, nu, self.tbuf, nt, flags)
   if ok {
     target.rev_n = target.rev_n + 1

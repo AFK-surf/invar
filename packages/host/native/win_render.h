@@ -35,6 +35,9 @@ void mb_render_finish(void);
 int mb_render_snap_win(int wid, const wchar_t *path);
 // Internal BGRA8 texture upload & single-consumer layer-destroy hook for host display backdrop capture (win_render.cpp).
 int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t ph, const uint8_t *bgra, int32_t row_bytes);
+// A borrowed RGBA16F view on the renderer device. Consumed on the render thread.
+int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view);
+void mb_render_set_capture_device_hook(void (*fn)(int restored));
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
 // optional startup knobs (call before mb_render_init, or set MBUI_ATLAS_SIZE / MBUI_NO_VIDEO)
 void mb_render_set_atlas_size(int size);

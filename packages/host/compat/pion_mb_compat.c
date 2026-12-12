@@ -1815,3 +1815,13 @@ int32_t mb_host_present_sample(double *out) {
   return 0;
 }
 #endif
+
+
+#ifndef _WIN32
+// Desktop streaming is optional. Web uses the default hostapi hooks.
+int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  (void)wid; (void)layer; (void)fps; (void)dim; (void)mips;
+  return 0;
+}
+void mb_host_display_capture_stream_stop(int32_t handle) { (void)handle; }
+#endif

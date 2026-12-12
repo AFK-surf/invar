@@ -164,6 +164,7 @@ libs = [
 c_sources = [
   "compat/pion_mb_compat.c",
   "native/win_render.cpp",
+  "native/win_display_capture_stream.cpp",
   "native/win_text.cpp",
   "native/win_image.cpp",
   "native/win_listen.c",
