@@ -222,6 +222,18 @@ static int sim_rgba8_2d_calls;
 static int sim_rgb10a2_2d_calls;
 static GLenum sim_gl_err;
 
+// Leave a real texture without storage. Track deletion before the driver can recycle either name.
+static int storage_at, storage_n, storage_lost, storage_persistent, storage_oom, incomplete, storage_leaks;
+static GLuint lost_tex, lost_fb;
+static void checked_delete_textures(GLsizei n, const GLuint *names) {
+  for (int i = 0; i < n; i++) if (names[i] == lost_tex) lost_tex = 0;
+  epoxy_glDeleteTextures(n, names);
+}
+static void checked_delete_fbs(GLsizei n, const GLuint *names) {
+  for (int i = 0; i < n; i++) if (names[i] == lost_fb) lost_fb = 0;
+  epoxy_glDeleteFramebuffers(n, names);
+}
+
 static void checked_get_integerv(GLenum pname, GLint *params) {
   if (pname == GL_MAX_TEXTURE_SIZE && sim_max_2d > 0) {
     *params = sim_max_2d;
@@ -245,6 +257,15 @@ static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum interna
     sim_rgba8_2d_calls++;
   } else if (internalformat == GL_RGB10_A2) {
     sim_rgb10a2_2d_calls++;
+  }
+  if (storage_at && ++storage_n >= storage_at && (!storage_lost || storage_persistent)) {
+    GLint t = 0;
+    epoxy_glGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
+    if (t && !lost_tex && !lost_fb) lost_tex = (GLuint)t;
+    else storage_leaks++;
+    storage_lost++;
+    if (storage_oom) sim_gl_err = GL_OUT_OF_MEMORY;
+    return;
   }
   epoxy_glTexStorage2D(target, levels, internalformat, width, height);
 }
@@ -272,10 +293,21 @@ static GLenum checked_get_error(void) {
   return epoxy_glGetError();
 }
 
+static int tex_level_checks;
+static void checked_tex_level(GLenum target, GLint level, GLenum pname, GLint *value) {
+  tex_level_checks++;
+  epoxy_glGetTexLevelParameteriv(target, level, pname, value);
+}
+
 static int fb_status_checks;
 static GLenum checked_check_fb_status(GLenum target) {
   fb_status_checks++;
-  return epoxy_glCheckFramebufferStatus(target);
+  GLenum status = epoxy_glCheckFramebufferStatus(target);
+  if (storage_at && lost_tex && status != GL_FRAMEBUFFER_COMPLETE) {
+    incomplete++;
+    lost_fb = current_draw_fb;
+  }
+  return status;
 }
 
 static int uniform4fv_calls;
@@ -380,12 +412,18 @@ static void checked_clear(GLbitfield mask) {
 #define glDrawArraysInstanced checked_draw_arrays_instanced
 #undef glGetIntegerv
 #define glGetIntegerv checked_get_integerv
+#undef glDeleteTextures
+#define glDeleteTextures checked_delete_textures
+#undef glDeleteFramebuffers
+#define glDeleteFramebuffers checked_delete_fbs
 #undef glTexStorage2D
 #define glTexStorage2D checked_tex_storage_2d
 #undef glTexStorage3D
 #define glTexStorage3D checked_tex_storage_3d
 #undef glGetError
 #define glGetError checked_get_error
+#undef glGetTexLevelParameteriv
+#define glGetTexLevelParameteriv checked_tex_level
 #undef glCheckFramebufferStatus
 #define glCheckFramebufferStatus checked_check_fb_status
 #undef glUniform4fv
@@ -1665,7 +1703,108 @@ static void scroll_density_test(double scale, int keyboard) {
   CHECK(glGetError() == GL_NO_ERROR);
 }
 
-// A progressive header and a plain liquid capsule over fine strokes. Each case gets a new, unshared context.
+// A progressive header and a plain liquid capsule over fine strokes.
+static int recovery_scene(float *scene, int frame, int W, int H) {
+  int n = 0;
+  for (int x = 30; x < 130; x += 5)
+    rect_at(scene + n++ * MB_INST, x + frame, 247, 2, 14, 0, .08, .09, .1, 0, W, H);
+  float *d = scene + n++ * MB_INST;
+  rect_at(d, 0, 0, W, 76, 5, .96, .96, .94, -1, W, H);
+  d[6] = 1; d[7] = 8.5; d[11] = .96; d[15] = 1; d[22] = -1; d[54] = 76; d[55] = 46;
+  d = scene + n++ * MB_INST;
+  liquid_at(d, 10, 226, 140, 56, 28, -2, W, H, 0);
+  d[6] = 1; d[7] = .60; d[12] = .65; d[13] = 20; d[14] = 0; d[15] = 1; d[21] = 32;
+  return n;
+}
+
+static void layer_scene(float *a, int W, int H) {
+  rect_at(a, 10, 10, 40, 40, 14, 0, 0, 0, 0, W, H);
+  a[7] = 6;
+  rect_at(a + MB_INST, 20, 20, 10, 10, 0, 0, 1, 0, 0, W, H);
+  rect_at(a + 2 * MB_INST, 10, 10, 40, 40, 15, 0, 0, 0, 0, W, H);
+  rect_at(a + 3 * MB_INST, 60, 10, 40, 40, 8, 1, 1, 1, 0, W, H);
+  a[3 * MB_INST + 7] = 6;
+  a[3 * MB_INST + 12] = 1;
+  rect_at(a + 4 * MB_INST, 70, 20, 10, 10, 0, 0, 0, 1, 0, W, H);
+}
+
+// Fail the first or an intermediate scratch level, the first slot, or the second (lookahead) slot.
+// A failed frame must be redrawn whole even when the next damage only touches the bottom.
+static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
+  const struct { int at, persist, oom; } cases[] = {
+      {1, 0, 0}, {3, 0, 0}, {6, 0, 0}, {7, 0, 0}, {1, 1, 0}, {3, 1, 0}, {6, 1, 0}, {7, 1, 0}, {3, 1, 1}};
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    mb_render_trim();
+    gl_adaptive_reset();
+    storage_at = cases[i].at;
+    storage_persistent = cases[i].persist;
+    storage_oom = cases[i].oom;
+    storage_n = storage_lost = incomplete = storage_leaks = 0;
+    lost_tex = lost_fb = 0;
+    for (int frame = -storage_persistent; frame < 2; frame++) {
+      float scene[24 * MB_INST];
+      int n = recovery_scene(scene, frame > 0, W, H);
+      if (!storage_at) {
+        cut[2] = cut[3] = 0;
+        gl_dirty_add(30, 247, 100, 14);
+      }
+      gl_present(scene, n, .96, .96, .94);
+      storage_at = 0;
+      unsigned char *px = pixels_of_fb(target_fb);
+      int top = px[4 * ((fb_h - 1 - 71 * scale) * fb_w + 12 * scale)];
+      int valid = 0;
+      for (int j = 0; j < MB_GLASS_SLOTS; j++) valid += !!slots[j].valid;
+      int equal = frame >= 0 && !memcmp(px, ref[frame], (size_t)fb_w * fb_h * 4);
+      GLenum err = glGetError();
+      printf("gles storage: at=%d persistent=%d oom=%d frame=%d lost=%d incomplete=%d valid=%d top=%d err=%x equal=%d\n",
+             cases[i].at, storage_persistent, storage_oom, frame, storage_lost, incomplete, valid, top, err, equal);
+      CHECK(storage_lost == 1 + (storage_persistent && !storage_oom));
+      CHECK(incomplete == storage_lost && !storage_leaks && !lost_tex && !lost_fb);
+      CHECK(err == GL_NO_ERROR && !feedback_loops && top > 210);
+      CHECK(!blur_chain && !lookahead_slot_mask && pictures_missing == (frame < 0));
+      CHECK(mb_render_take_gpu_error() == (frame < 0 && storage_oom));
+      if (frame < 0) {
+        CHECK(valid == (cases[i].at == 7));
+        if (cases[i].at <= 5) {
+          CHECK(!lv_w && !lv_h);
+          for (int j = 0; j < 5; j++) CHECK(!lv[j].t && !lv[j].fb);
+        }
+      } else {
+        CHECK(equal && valid == 2 + frame);
+        if (frame) CHECK(cut[2] > 0 && cut[3] > 0 && cut[3] < fb_h);
+      }
+      free(px);
+    }
+  }
+
+  // The layer target, its scratch pyramid and the lens all use the same allocator.
+  float a[5 * MB_INST];
+  layer_scene(a, W, H);
+  mb_render_trim();
+  gl_present(a, 5, 1, 1, 1);
+  unsigned char *full = pixels_of_fb(target_fb);
+  for (int at = 1; at <= 9; at += 4) {
+    mb_render_trim();
+    storage_at = at;
+    storage_persistent = 1;
+    storage_oom = storage_n = storage_lost = incomplete = storage_leaks = 0;
+    gl_present(a, 5, 1, 1, 1);
+    storage_at = 0;
+    CHECK(storage_lost == 2 && incomplete == 2 && !storage_leaks && !lost_tex && !lost_fb);
+    CHECK(pictures_missing && !mb_render_take_gpu_error() && glGetError() == GL_NO_ERROR && !feedback_loops);
+    if (at == 1) CHECK(!bl_lv[0].t);
+    if (at == 5) CHECK(!bl_py_w && !bl_py_h && !bl_py[0].t);
+    if (at == 9) CHECK(!lens_w && !lens_h && !lens_lv[0].t);
+    gl_dirty_add(70, 20, 1, 1);
+    gl_present(a, 5, 1, 1, 1);
+    unsigned char *px = pixels_of_fb(target_fb);
+    CHECK(!memcmp(px, full, (size_t)fb_w * fb_h * 4) && !pictures_missing && glGetError() == GL_NO_ERROR);
+    free(px);
+  }
+  free(full);
+}
+
+// Each case gets a new, unshared context.
 // The second frame changes just the strokes under the capsule; compare both to independent cold full frames.
 static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs) {
   const int W = 160, H = 300, scale = 3;
@@ -1691,15 +1830,7 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
     int compiles = 0;
     for (int frame = 0; frame < 2; frame++) {
       float scene[24 * MB_INST];
-      int n = 0;
-      for (int x = 30; x < 130; x += 5)
-        rect_at(scene + n++ * MB_INST, x + frame, 247, 2, 14, 0, .08, .09, .1, 0, W, H);
-      float *d = scene + n++ * MB_INST;
-      rect_at(d, 0, 0, W, 76, 5, .96, .96, .94, -1, W, H);
-      d[6] = 1; d[7] = 8.5; d[11] = .96; d[15] = 1; d[22] = -1; d[54] = 76; d[55] = 46;
-      d = scene + n++ * MB_INST;
-      liquid_at(d, 10, 226, 140, 56, 28, -2, W, H, 0);
-      d[6] = 1; d[7] = .60; d[12] = .65; d[13] = 20; d[14] = 0; d[15] = 1; d[21] = 32;
+      int n = recovery_scene(scene, frame, W, H);
       if (cold) {
         glass_forget();
         gl_adaptive_reset();
@@ -1737,17 +1868,11 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
       compiles = glass_compiles;
       if (!cold) free(px);
     }
+    if (!cold && fault == NO_FAULT) storage_recovery(ref[0], W, H, scale);
     if (raw) {
       // Post is still unavailable. Both a layer and a lens must composite their original children.
       float a[5 * MB_INST];
-      rect_at(a, 10, 10, 40, 40, 14, 0, 0, 0, 0, W, H);
-      a[7] = 6;
-      rect_at(a + MB_INST, 20, 20, 10, 10, 0, 0, 1, 0, 0, W, H);
-      rect_at(a + 2 * MB_INST, 10, 10, 40, 40, 15, 0, 0, 0, 0, W, H);
-      rect_at(a + 3 * MB_INST, 60, 10, 40, 40, 8, 1, 1, 1, 0, W, H);
-      a[3 * MB_INST + 7] = 6;
-      a[3 * MB_INST + 12] = 1;
-      rect_at(a + 4 * MB_INST, 70, 20, 10, 10, 0, 0, 0, 1, 0, W, H);
+      layer_scene(a, W, H);
       gl_present(a, 5, 1, 1, 1);
       unsigned char *px = pixels_of_fb(target_fb);
       unsigned char *row = px + 4 * (fb_h - 1 - 25 * scale) * fb_w;
@@ -4206,9 +4331,21 @@ int main(void) {
           ssc[5 * MB_INST + 12] = 0.1; ssc[5 * MB_INST + 13] = 0.5;
           ssc[5 * MB_INST + 14] = 0.9; ssc[5 * MB_INST + 15] = 0.5;
           ssc[5 * MB_INST + 21] = 75.0; ssc[5 * MB_INST + 22] = 160.0; ssc[5 * MB_INST + 23] = 40.0;
-          // Warm up levels, slot textures, canvas_fb, and programs first
+          // Cold pyramid and two slots, then two more pairs of slots before the LRU starts reusing them.
+          mb_render_trim();
+          int rgb0 = sim_rgb10a2_2d_calls, rgba0 = sim_rgba8_2d_calls, tl0 = tex_level_checks;
+          int cold_fb = fb_status_checks, cold_err = gl_error_checks;
           gl_dirty_add(0, 0, 150, 300);
           gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          for (int k = 1; k <= 2; k++) {
+            ssc[MB_INST] = 10.0 + k * 2.0;
+            gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          }
+          printf("gles scroll cold: rgb10=%d rgba8=%d fb=%d err=%d\n", sim_rgb10a2_2d_calls - rgb0,
+                 sim_rgba8_2d_calls - rgba0, fb_status_checks - cold_fb, gl_error_checks - cold_err);
+          CHECK(sim_rgb10a2_2d_calls - rgb0 == 10 && sim_rgba8_2d_calls - rgba0 == 4);
+          CHECK(fb_status_checks - cold_fb == 3 + 5 + 6 && gl_error_checks == cold_err);
+          int alloc0 = sim_rgb10a2_2d_calls + sim_rgba8_2d_calls;
           // 1a) Full-frame scroll on external FBO: 2 glasses x 4 frames = 8 blurs, <= 4 pre-pass fb checks, 0 glGetError
           int bl0 = blurs_made, fb0 = fb_status_checks, err0 = gl_error_checks;
           for (int k = 1; k <= 4; k++) {
@@ -4219,9 +4356,15 @@ int main(void) {
           int d_fb = fb_status_checks - fb0;
           int d_err = gl_error_checks - err0;
           CHECK(d_bl >= 8 && d_fb <= 4 && d_err == 0);
+          CHECK(sim_rgb10a2_2d_calls + sim_rgba8_2d_calls == alloc0);
+          cold_fb = fb_status_checks;
+          rgba0 = sim_rgba8_2d_calls;
           // 1b) Partial-redraw scroll on canvas_fb (<65% viewport area): 2 glasses x 4 frames = 8 blurs, 0 fb checks, 0 glGetError
           gl_dirty_add(0, 35, 150, 150);
           gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          printf("gles scroll canvas creation: rgba8=%d fb=%d err=%d\n", sim_rgba8_2d_calls - rgba0,
+                 fb_status_checks - cold_fb, gl_error_checks - cold_err);
+          CHECK(sim_rgba8_2d_calls - rgba0 == 1 && fb_status_checks - cold_fb == 1 && gl_error_checks == cold_err);
           int cbl0 = blurs_made, cfb0 = fb_status_checks, cerr0 = gl_error_checks;
           for (int k = 5; k <= 8; k++) {
             ssc[1 * MB_INST + 0] = 10.0 + k * 8.0;
@@ -4232,6 +4375,9 @@ int main(void) {
           int cd_fb = fb_status_checks - cfb0;
           int cd_err = gl_error_checks - cerr0;
           CHECK(cd_bl >= 8 && cd_fb == 0 && cd_err == 0);
+          CHECK(sim_rgb10a2_2d_calls + sim_rgba8_2d_calls == alloc0 + 1 && tex_level_checks == tl0);
+          printf("gles scroll hot: full=%d/%d/%d canvas=%d/%d/%d (blurs/fb/err) tex_level=%d\n",
+                 d_bl, d_fb, d_err, cd_bl, cd_fb, cd_err, tex_level_checks - tl0);
 
           // 2) Targeted u_ad_cur update: changing ad_cur_mask alone must not trigger glUniform4fv
           use_prog(MB_PROG_UI_AD);
@@ -4564,6 +4710,22 @@ int main(void) {
         CHECK(levels_rebuilt == reb_after_shrink);
         ensure_levels(720, 360);
         CHECK(levels_rebuilt == reb_after_shrink);
+
+        // A shrink runs after the frame was drawn. An OOM there must trim at that same boundary.
+        ensure_levels(1080, 2400);
+        storage_at = 3;
+        storage_oom = storage_persistent = 1;
+        storage_n = storage_lost = incomplete = storage_leaks = 0;
+        glass_drawn = 1;
+        lv_shrink_frames = MB_GLASS_IDLE - 1;
+        lv_frame_max_w = lv_frame_max_h = 100;
+        glass_idle_tick();
+        storage_at = storage_oom = storage_persistent = 0;
+        CHECK(storage_lost == 1 && incomplete == 1 && !lost_tex && !lost_fb);
+        CHECK(!lv_w && !lv_h && !gl_oom_trim_pending);
+        CHECK(mb_render_take_gpu_error() == 1);
+        CHECK(!mb_render_take_gpu_error());
+        CHECK(glGetError() == GL_NO_ERROR);
 
         glass_free();
         fb_w = prev_fb_w;
@@ -6519,7 +6681,8 @@ int main(void) {
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
       CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
       static float sc[CHAT_MAX * MB_INST];
-      const int WARM = long_run ? 3 : 2, SCROLL = long_run ? 24 : 2, PARTS = long_run ? 12 : 2;
+      // Each scrolling group fills three slots before reusing the oldest.
+      const int WARM = 3, SCROLL = long_run ? 24 : 2, PARTS = long_run ? 12 : 2;
       const int FRAMES = WARM + SCROLL + PARTS;
       size_t bytes = (size_t)PW * PH * 4;
       unsigned char **kept = calloc((size_t)FRAMES, sizeof *kept);
@@ -6584,10 +6747,23 @@ int main(void) {
             // (GLES_PASS_LOG=1: the first scrolled frame's post passes and blits, each, on framebuffer 0)
             pass_log = getenv("GLES_PASS_LOG") && t == 1 && fi == WARM;
             if (pass_log) printf("gles_render_test: chat_profile %s pass log (scrolled frame):\n", lab);
+            int rgb0 = sim_rgb10a2_2d_calls, rgba0 = sim_rgba8_2d_calls;
+            int fb0 = fb_status_checks, err0 = gl_error_checks;
             double t0 = now_ms();
             gl_present(sc, n, bgc, bgc, bgc);
             glFinish();
             ms += now_ms() - t0;
+            if (!long_run && fi == WARM - 1) {
+              printf("gles profile %s %s third frame: rgb10=%d rgba8=%d fb=%d err=%d\n",
+                     lab, t ? "fb0" : "fbo", sim_rgb10a2_2d_calls - rgb0, sim_rgba8_2d_calls - rgba0,
+                     fb_status_checks - fb0, gl_error_checks - err0);
+              CHECK(sim_rgb10a2_2d_calls - rgb0 == 6 && sim_rgba8_2d_calls == rgba0);
+              CHECK(fb_status_checks - fb0 == 6 + (t == 0) && gl_error_checks == err0);
+            }
+            if (fi >= WARM && fi < WARM + SCROLL) {
+              CHECK(sim_rgba8_2d_calls == rgba0 && sim_rgb10a2_2d_calls == rgb0);
+              CHECK(fb_status_checks - fb0 == (t == 0) && gl_error_checks == err0);
+            }
             pass_log = 0;
             int on = pass_ops_on;
             pass_ops_on = 0;
