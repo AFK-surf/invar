@@ -1603,6 +1603,20 @@ fn Tree::logic_said(self : Tree) -> Double {
 }
 
 ///|
+/// Moment `at` (an input's own time), no earlier than the last frame's (for when it is shown: Tree::at, whatever an
+/// event set the clock to since): when what the input does to something that goes on by the time is done. What was drawn for a later
+/// moment was drawn with that not yet done; done as of the earlier one, the next frame would show all that lay between
+/// the two gone by at once.
+fn Tree::shown_by(self : Tree, at : Double) -> Double {
+  let shown = self.frame_ms
+  if at > shown {
+    at
+  } else {
+    shown
+  }
+}
+
+///|
 /// The moment what is drawn is drawn at (a frame's, to be shown then; an input's, as it is pressed), followed: for a
 /// look worked out from the time (a fade, a place by the time), worked out again as it goes. Never for what is done.
 pub fn Tree::drawn_at(self : Tree) -> Double {
