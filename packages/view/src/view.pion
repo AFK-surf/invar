@@ -2457,6 +2457,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
+  self.step_cycles.clear()
   self.room_opt = Option::None
   self.owner_maker_opt = Option::None
   self.words_measure_opt = Option::None

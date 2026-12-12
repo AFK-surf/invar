@@ -19,12 +19,17 @@ fn step_at(ms : Double) -> Double {
   (ms * 60.0 / 1000.0 + 1.0e-7).floor()
 }
 
+// A signal or an input can start a cycle long after the last displayed frame.
+fn Tree::step_now(self : Tree) -> Double {
+  step_at(dmax(self.frame_ms, dmax(self.clock.untracked(), self.time_now())))
+}
+
 /// A local loop starting now. Its optional static tail starts at active_ms.
 /// It wakes only while phase is watched and the decoration is visible.
 pub fn View::cycle_step(self : View, period : Double, active_ms? : Double) -> StepCycle {
   let ticks = dmax(1.0, (period * 60.0 / 1000.0).round())
   let active = dmin(ticks, dmax(0.0, (active_ms.unwrap_or(period) * 60.0 / 1000.0).round()))
-  let now = step_at(self.tree.frame_ms)
+  let now = self.tree.step_now()
   let cycle = StepCycle::{
     owner: self,
     ticks,
@@ -69,14 +74,18 @@ fn StepCycle::sample(self : StepCycle, now : Double) -> Unit {
 /// Hold the last displayed phase, including the unexpired part of a static tail.
 pub fn StepCycle::pause(self : StepCycle) -> Unit {
   if self.held is None {
-    self.held = Some(self.elapsed(step_at(self.owner.tree.frame_ms)))
+    let shown = (self.value.untracked() * self.ticks).round()
+    let now = self.owner.tree.step_now()
+    self.held = Some(if shown == self.active && now < self.due {
+      self.ticks - (self.due - now)
+    } else { shown })
     if self.owner.alive() { self.owner.tree.marked() }
   }
 }
 
 pub fn StepCycle::resume(self : StepCycle) -> Unit {
   guard self.held is Some(elapsed) else { return }
-  let now = step_at(self.owner.tree.frame_ms)
+  let now = self.owner.tree.step_now()
   self.held = None
   self.origin = now - elapsed
   self.sample(now)
@@ -85,7 +94,7 @@ pub fn StepCycle::resume(self : StepCycle) -> Unit {
 
 pub fn StepCycle::restart(self : StepCycle) -> Unit {
   self.held = None
-  self.origin = step_at(self.owner.tree.frame_ms)
+  self.origin = self.owner.tree.step_now()
   self.sample(self.origin)
   if self.owner.alive() { self.owner.tree.marked() }
 }
@@ -96,11 +105,14 @@ fn Tree::step_needed(self : Tree, c : StepCycle) -> Bool {
 
 fn Tree::advance_steps(self : Tree, ms : Double) -> Unit {
   let now = step_at(ms)
-  for c in self.step_cycles {
+  // Set all phases before running effects. A notification can unmount a reader.
+  signals::start_batch()
+  for c in self.step_cycles.copy() {
     if now >= c.due && self.step_needed(c) {
       c.sample(now)
     }
   }
+  signals::end_batch()
 }
 
 fn Tree::step_deadline(self : Tree) -> Double {
@@ -111,5 +123,5 @@ fn Tree::step_deadline(self : Tree) -> Double {
     }
   }
   if first < 0.0 { return -1.0 }
-  dmax(first, step_at(self.frame_ms) + 1.0) * 1000.0 / 60.0
+  dmax(first, step_at(dmax(self.frame_ms, self.clock.untracked())) + 1.0) * 1000.0 / 60.0
 }
