@@ -153,6 +153,8 @@ struct BrowserCookieHooks {
 }
 
 struct DisplayCaptureHooks {
+  mut start : (Int, Int, Int, Int, Int) -> Int
+  mut stop : (Int) -> Unit
   mut capture : (Int, Int, Int) -> Int
   mut capture_at_cursor : (Int, Int) -> Int
 }
@@ -291,6 +293,9 @@ pub let layer_tex_base : Int = 12582912
 /// Flag bit for `shader_run`: request an `RGBA16F` half-float offscreen target texture
 /// when supported by the GPU (falling back gracefully to 8-bit RGBA when unavailable).
 pub let shader_flag_float16 : Int = 1
+
+/// Generate a complete mip chain after writing the custom shader target.
+pub let shader_flag_mipmaps : Int = 2
 
 /// Maximum scalar float uniforms accepted by `shader_run` (16 `vec4` slots = 64 floats).
 pub let shader_max_uniforms : Int = 64
@@ -732,12 +737,20 @@ pub fn restore_browser_cookie_hooks() -> Unit {
 
 fn display_capture_hooks_noop() -> DisplayCaptureHooks {
   DisplayCaptureHooks::{
+    start: fn(_, _, _, _, _) { 0 },
+    stop: fn(_) { () },
     capture: fn(_wid : Int, _layer_id : Int, _max_dim : Int) -> Int { 0 },
     capture_at_cursor: fn(_layer_id : Int, _max_dim : Int) -> Int { 0 },
   }
 }
 
 let display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
+
+/// A stream source of -1 selects the monitor under the cursor at start.
+pub fn set_display_capture_stream_hooks(start : (Int, Int, Int, Int, Int) -> Int, stop : (Int) -> Unit) -> Unit {
+  display_capture_hooks.start = start
+  display_capture_hooks.stop = stop
+}
 
 /// Installs the desktop display single-frame GPU backdrop capture hook (`display_capture_to_layer`) alongside `HostExt`.
 pub fn set_display_capture_hook(capture : (Int, Int, Int) -> Int) -> Unit {
@@ -753,6 +766,8 @@ pub fn set_display_capture_cursor_hook(capture_at_cursor : (Int, Int) -> Int) ->
 pub fn reset_display_capture_hook() -> Unit {
   let d = display_capture_hooks_noop()
   display_capture_hooks.capture = d.capture
+  display_capture_hooks.start = d.start
+  display_capture_hooks.stop = d.stop
   display_capture_hooks.capture_at_cursor = d.capture_at_cursor
 }
 
@@ -762,6 +777,8 @@ let has_saved_display_capture_hooks : Array[Bool] = [false]
 /// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
 pub fn save_display_capture_hook() -> Unit {
   saved_display_capture_hooks.capture = display_capture_hooks.capture
+  saved_display_capture_hooks.start = display_capture_hooks.start
+  saved_display_capture_hooks.stop = display_capture_hooks.stop
   saved_display_capture_hooks.capture_at_cursor = display_capture_hooks.capture_at_cursor
   has_saved_display_capture_hooks[0] = true
 }
@@ -771,6 +788,8 @@ pub fn restore_display_capture_hook() -> Unit {
   if has_saved_display_capture_hooks[0] {
     has_saved_display_capture_hooks[0] = false
     display_capture_hooks.capture = saved_display_capture_hooks.capture
+    display_capture_hooks.start = saved_display_capture_hooks.start
+    display_capture_hooks.stop = saved_display_capture_hooks.stop
     display_capture_hooks.capture_at_cursor = saved_display_capture_hooks.capture_at_cursor
   }
 }
@@ -2381,14 +2400,48 @@ pub fn display_capture_at_cursor_to_layer(layer_id : Int, max_dim~ : Int = 0) ->
   if req_id > 0 { req_id } else { 0 }
 }
 
+fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Bool) -> Int {
+  if layer <= 0 || fps <= 0 || dim < 0 {
+    return 0
+  }
+  let id = (display_capture_hooks.start)(wid, layer, fps, dim, if mips { 1 } else { 0 })
+  if id > 0 { id } else { 0 }
+}
+
+/// Stream the display containing window `wid` to a retained layer. Zero means unavailable.
+/// Each GPU update posts a `display_capture_stream` result. An error ends the stream.
+pub fn display_capture_stream_start(wid : Int, target : Int, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
+  if wid < 0 { return 0 }
+  start_capture_stream(wid, target, max_fps, max_dim, mipmaps)
+}
+
+/// Select the display under the pointer once, when starting the stream.
+pub fn display_capture_stream_at_cursor(target : Int, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
+  start_capture_stream(-1, target, max_fps, max_dim, mipmaps)
+}
+
+pub fn display_capture_stream_stop(handle : Int) -> Unit {
+  if handle > 0 {
+    (display_capture_hooks.stop)(handle)
+  }
+}
+
 /// Parses a `"display_capture"` completion event from a `system_channel` JSON payload, if present.
 pub fn system_display_capture(json : String) -> Option[DisplayCaptureResult] {
+  capture_result(json, "display_capture")
+}
+
+pub fn system_display_capture_stream(json : String) -> Option[DisplayCaptureResult] {
+  capture_result(json, "display_capture_stream")
+}
+
+fn capture_result(json : String, key : String) -> Option[DisplayCaptureResult] {
   let v = match codec::parse_json(json) {
     Ok(parsed) => parsed
     Err(_) => return None
   }
   guard v is .Object(m) else { return None }
-  match m.get("display_capture") {
+  match m.get(key) {
     Some(.Object(o)) => {
       let id = ext_json_num(o, "id").to_int()
       let layer_id = ext_json_num(o, "layer").to_int()

@@ -8239,7 +8239,7 @@ typedef struct {
   GLuint tex;
   GLuint fb;
   int pw, ph;
-  int is_f16;
+  int is_f16, mipmaps;
   int f16_oom;
 } MBOffLayer;
 static MBOffLayer *gl_layers;
@@ -8419,10 +8419,11 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   }
   GLint prev_fb = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
-  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0) {
+  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
+    L->mipmaps = 0;
     L->f16_oom = 0;
     L->pw = L->ph = 0;
     L->is_f16 = 0;
@@ -8536,9 +8537,13 @@ static int gl_custom_build_prog(MBGlCustomShader *sh) {
       "vec4 invar_u(int i) { return u_data[clamp(i, 0, 15)]; }\n"
       "vec2 _iv_uv(vec2 uv, float fl) { return vec2(uv.x, mix(uv.y, 1.0 - uv.y, fl)); }\n"
       "vec4 invar_tex0(vec2 uv) { return texture(u_tex0, _iv_uv(uv, u_flip.x)); }\n"
+      "vec4 invar_tex0_lod(vec2 uv, float lod) { return textureLod(u_tex0, _iv_uv(uv, u_flip.x), lod); }\n"
       "vec4 invar_tex1(vec2 uv) { return texture(u_tex1, _iv_uv(uv, u_flip.y)); }\n"
+      "vec4 invar_tex1_lod(vec2 uv, float lod) { return textureLod(u_tex1, _iv_uv(uv, u_flip.y), lod); }\n"
       "vec4 invar_tex2(vec2 uv) { return texture(u_tex2, _iv_uv(uv, u_flip.z)); }\n"
-      "vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }\n";
+      "vec4 invar_tex2_lod(vec2 uv, float lod) { return textureLod(u_tex2, _iv_uv(uv, u_flip.z), lod); }\n"
+      "vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }\n"
+      "vec4 invar_tex3_lod(vec2 uv, float lod) { return textureLod(u_tex3, _iv_uv(uv, u_flip.w), lod); }\n";
   static const char *kFSSuf =
       "\nout vec4 _invar_out;\n"
       "void main() {\n"
@@ -8683,7 +8688,13 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
   glGetIntegerv(GL_VIEWPORT, prev_vp);
 
-  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != want_f16) {
+  int mips = (flags & 2) != 0;
+  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != want_f16 || L->mipmaps != mips) {
+    int levels = 1;
+    if (mips) {
+      for (int d = pw > ph ? pw : ph; d > 1; d >>= 1) levels++;
+    }
+    L->mipmaps = mips;
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
@@ -8694,7 +8705,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       gl_drain_errors();
       glGenTextures(1, &L->tex);
       glBindTexture(GL_TEXTURE_2D, L->tex);
-      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, pw, ph);
+      glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA16F, pw, ph);
       int f16_saw_oom = 0;
       int f16_saw_err = 0;
       GLenum e;
@@ -8704,7 +8715,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       }
       GLenum f16_status = GL_FRAMEBUFFER_UNSUPPORTED;
       if (!f16_saw_oom && !f16_saw_err) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8742,8 +8753,8 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     if (!got_ok) {
       glGenTextures(1, &L->tex);
       glBindTexture(GL_TEXTURE_2D, L->tex);
-      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, pw, ph);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8796,6 +8807,10 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   }
   glBindVertexArray(gl_shader_vao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+  if (mips) {
+    glBindTexture(GL_TEXTURE_2D, L->tex);
+    glGenerateMipmap(GL_TEXTURE_2D);
+  }
   for (int i = 0; i < 4; i++) {
     glActiveTexture(GL_TEXTURE0 + (GLenum)i);
     glBindTexture(GL_TEXTURE_2D, stand_tex);

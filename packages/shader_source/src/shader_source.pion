@@ -703,6 +703,10 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
           Option::None => ()
         }
         match tok {
+          "invar_tex0_lod" | "invar_tex1_lod" | "invar_tex2_lod" | "invar_tex3_lod" =>
+          if followed_by_lparen && !sh_call_has_top_comma(bytes, next_ns) {
+            push_diag(line, tok, "expected a UV and a scalar mip level")
+          }
           "ivec2" | "ivec3" | "ivec4" | "uvec2" | "uvec3" | "uvec4" | "bvec2" | "bvec3" | "bvec4" =>
           if followed_by_lparen && !sh_call_has_top_comma(bytes, next_ns) && sh_is_single_scalar_literal_arg(bytes, next_ns) {
             push_diag(
@@ -730,7 +734,7 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
 ///
 /// Every shader defines `vec4 invar_frag(vec2 uv)` (GLSL) / `float4 invar_frag(float2 uv)` (MSL/HLSL)
 /// using unified top-left `(0, 0) -> (1, 1)` UVs and the standard preamble helpers:
-/// `invar_res`, `invar_u(i)` (`0..15`), and `invar_tex0(uv)`..`invar_tex3(uv)`.
+/// `invar_res`, `invar_u(i)` (`0..15`), `invar_tex0(uv)`..`invar_tex3(uv)` and explicit mip levels via `invar_tex0_lod(uv, lod)`..`invar_tex3_lod(uv, lod)`.
 pub struct ShaderSource {
   msl_src : String
   glsl_src : String

@@ -7077,9 +7077,13 @@ uniform sampler2D u_tex3;
 vec4 invar_u(int i) { return u_data[clamp(i, 0, 15)]; }
 vec2 _iv_uv(vec2 uv, float fl) { return vec2(uv.x, mix(uv.y, 1.0 - uv.y, fl)); }
 vec4 invar_tex0(vec2 uv) { return texture(u_tex0, _iv_uv(uv, u_flip.x)); }
+vec4 invar_tex0_lod(vec2 uv, float lod) { return textureLod(u_tex0, _iv_uv(uv, u_flip.x), lod); }
 vec4 invar_tex1(vec2 uv) { return texture(u_tex1, _iv_uv(uv, u_flip.y)); }
+vec4 invar_tex1_lod(vec2 uv, float lod) { return textureLod(u_tex1, _iv_uv(uv, u_flip.y), lod); }
 vec4 invar_tex2(vec2 uv) { return texture(u_tex2, _iv_uv(uv, u_flip.z)); }
+vec4 invar_tex2_lod(vec2 uv, float lod) { return textureLod(u_tex2, _iv_uv(uv, u_flip.z), lod); }
 vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }
+vec4 invar_tex3_lod(vec2 uv, float lod) { return textureLod(u_tex3, _iv_uv(uv, u_flip.w), lod); }
 `;
   const CUSTOM_FS_SUF = `
 out vec4 _invar_out;
@@ -7168,7 +7172,9 @@ void main() {
     const resized = !L || L.w !== physW || L.h !== physH;
     const f16Oom = !resized && !!L.f16Oom;
     const wantF16 = ((flags & 1) !== 0) && shaderF16Ok && !f16Oom;
-    if (resized || L.isF16 !== wantF16) {
+    const mipmaps = (flags & 2) !== 0;
+    if (resized || L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps) {
+      const levels = mipmaps ? 32 - Math.clz32(Math.max(physW, physH)) : 1;
       if (L) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
@@ -7180,7 +7186,7 @@ void main() {
         while (gl.getError() !== gl.NO_ERROR) {}
         tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, physW, physH);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, physW, physH);
         let sawOom = false, sawErr = false, e;
         while ((e = gl.getError()) !== gl.NO_ERROR) {
           if (e === gl.OUT_OF_MEMORY) sawOom = true;
@@ -7188,7 +7194,7 @@ void main() {
         }
         let status = gl.FRAMEBUFFER_UNSUPPORTED;
         if (!sawOom && !sawErr) {
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -7215,8 +7221,8 @@ void main() {
       if (!tex) {
         tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, physW, physH);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -7230,7 +7236,7 @@ void main() {
           return 0;
         }
       }
-      L = { tex, fb, w: physW, h: physH, isF16: useF16, f16Oom: hitF16Oom };
+      L = { tex, fb, w: physW, h: physH, isF16: useF16, mipmaps, f16Oom: hitF16Oom };
       layers.set(targetLayerId, L);
     }
 
@@ -7265,6 +7271,10 @@ void main() {
     }
     gl.bindVertexArray(shaderVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (mipmaps) {
+      gl.bindTexture(gl.TEXTURE_2D, L.tex);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
     for (let i = 0; i < 4; i++) {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, standTex);

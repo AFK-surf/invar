@@ -617,3 +617,41 @@ test "window state: a host that does not tell its windows apart never says the f
   debug_assert(!window_put_away_of(0), "the app hidden: its state says nothing of put away")
   t.dispose()
 }
+
+test "display capture stream tracks frames and expires on either owner closing" {
+  let t = Tester::tree(fn(root : view::View) { root.fill(); () })
+  let target = ShaderTarget::new(1, 1, mipmaps=true)
+  let layer = target.layer_id()
+  let starts : Array[Int] = []
+  let stopped : Array[Int] = []
+  hostapi::reset_display_capture_hook()
+  debug_assert(display_capture_stream_start(0, target) == 0, "unsupported host")
+  hostapi::set_display_capture_stream_hooks(
+    fn(wid, lid, fps, dim, mips) {
+      debug_assert(lid == layer && fps == 30 && dim == 640 && mips == 1, "stream options")
+      starts.push(wid)
+      starts.length()
+    },
+    fn(id) { stopped.push(id) },
+  )
+  debug_assert(display_capture_stream_start(-1, target) == 0 && display_capture_stream_at_cursor(target, max_fps=0) == 0, "invalid source or rate")
+  let id = display_capture_stream_start(7, target, max_fps=30, max_dim=640)
+  debug_assert(id == 1 && starts[0] == 7 && display_capture_stream_at_cursor(target) == 0, "single stream per target")
+  let frame = "{\"display_capture_stream\":{\"id\":1,\"layer\":" + layer.to_string() + ",\"ok\":true,\"w\":640,\"h\":360}}"
+  for i = 1; i <= 2; i = i + 1 {
+    t.post(hostapi::system_channel, frame)
+    t.draw()
+    debug_assert(target.rev() == i && target.width() == 640 && target.height() == 360, "each frame updates damage")
+  }
+  shader_clear_window(7)
+  display_capture_stream_stop(id)
+  t.post(hostapi::system_channel, frame)
+  t.draw()
+  debug_assert(target.rev() == 2 && stopped.length() == 1 && stopped[0] == 1, "late frame and duplicate stop ignored")
+  let next = display_capture_stream_at_cursor(target, max_fps=30, max_dim=640)
+  debug_assert(next == 2 && starts[1] == -1, "cursor stream")
+  target.destroy()
+  display_capture_stream_stop(next)
+  debug_assert(stopped.length() == 2 && stopped[1] == 2 && display_capture_stream_start(0, target) == 0, "destroy stops once")
+  t.dispose()
+}

@@ -3091,6 +3091,26 @@ function buildHtmlPage(programs) {
           hostChecks.push({ name: 'host:layerRender_liquid_glass_donor', ok, corner, top, bot, glErrors: errs });
         }
 
+        // A 2x4 black-over-red source has 0 at the top, 1/2 at the last
+        // level, and 1/4 halfway from level 1 to 2. Include the GL Y flip.
+        {
+          const src = H.shaderCreate(102, 'vec4 invar_frag(vec2 uv) { return vec4(step(0.5, uv.y), 0.0, 0.0, 1.0); }');
+          const probe = H.shaderCreate(103, 'vec4 invar_frag(vec2 uv) { vec2 p = vec2(0.25, 0.0); return vec4(invar_tex0_lod(p, 0.0).r, invar_tex1_lod(p, 2.0).r, invar_tex2_lod(p, 1.5).r, invar_tex3_lod(p, 2.0).a); }');
+          const inputs = new Int32Array(4).fill(LAYER_TEX + 6);
+          const rgba = new Uint8Array(4);
+          const passed = src && probe && H.shaderRun(102, 6, 2, 4, [], 0, [], 0, 2) &&
+            H.shaderRun(103, 7, 1, 1, [], 0, inputs, 4, 0) && H.layerReadRgba(7, rgba) === 4 &&
+            nearRgba(rgba, [0, 128, 64, 255]);
+          H.layerDestroy(6);
+          H.layerDestroy(7);
+          H.shaderDestroy(102);
+          H.shaderDestroy(103);
+          const errs = drainHostErr();
+          const ok = !!passed && !errs.length;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:shader_explicit_lod', ok, rgba: [...rgba], glErrors: errs });
+        }
+
         // H5: H.shaderCreate + H.shaderRun sampling Layer 1 via invar_tex0/invar_u + main-canvas H.present + destroy cleanup
         {
           const shOk = H.shaderCreate(
@@ -3505,7 +3525,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 11,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 12,
       passed,
       total: programs.length,
       drawPassed,

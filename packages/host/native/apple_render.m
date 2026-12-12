@@ -9137,9 +9137,13 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
         @"  sampler _s;\n"
         @"  float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
         @"  float4 invar_tex0(float2 uv) { return _t0.sample(_s, uv); }\n"
+        @"  float4 invar_tex0_lod(float2 uv, float lod) { return _t0.sample(_s, uv, level(lod)); }\n"
         @"  float4 invar_tex1(float2 uv) { return _t1.sample(_s, uv); }\n"
+        @"  float4 invar_tex1_lod(float2 uv, float lod) { return _t1.sample(_s, uv, level(lod)); }\n"
         @"  float4 invar_tex2(float2 uv) { return _t2.sample(_s, uv); }\n"
+        @"  float4 invar_tex2_lod(float2 uv, float lod) { return _t2.sample(_s, uv, level(lod)); }\n"
         @"  float4 invar_tex3(float2 uv) { return _t3.sample(_s, uv); }\n"
+        @"  float4 invar_tex3_lod(float2 uv, float lod) { return _t3.sample(_s, uv, level(lod)); }\n"
         @"  float invar_mod(float x, float y) { return x - y * floor(x / y); }\n"
         @"  float2 invar_mod(float2 x, float y) { return x - y * floor(x / y); }\n"
         @"  float2 invar_mod(float2 x, float2 y) { return x - y * floor(x / y); }\n"
@@ -9155,7 +9159,7 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
         @"    texture2d<float> _t1 [[texture(1)]],\n"
         @"    texture2d<float> _t2 [[texture(2)]],\n"
         @"    texture2d<float> _t3 [[texture(3)]]) {\n"
-        @"  constexpr sampler _s(filter::linear, address::clamp_to_edge);\n"
+        @"  constexpr sampler _s(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
         @"  _InvarCtx _ctx { _iu.res.xy, _iu.u, _t0, _t1, _t2, _t3, _s };\n"
         @"  return _ctx.invar_frag(pos.xy / _iu.res.xy);\n"
         @"}\n";
@@ -9218,12 +9222,14 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     if (!layer_texs) layer_texs = [NSMutableDictionary new];
     NSNumber *key = @(target_layer_id);
     id<MTLTexture> dst = layer_texs[key];
-    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt) {
+    BOOL mips = (flags & 2) && (phys_w > 1 || phys_h > 1);
+    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
+        (dst.mipmapLevelCount > 1) != mips) {
       MTLTextureDescriptor *td = [MTLTextureDescriptor
           texture2DDescriptorWithPixelFormat:fmt
                                        width:(NSUInteger)phys_w
                                       height:(NSUInteger)phys_h
-                                   mipmapped:NO];
+                                   mipmapped:mips];
       td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
       td.storageMode = MTLStorageModePrivate;
       dst = mb_new_tex(td);
@@ -9264,6 +9270,12 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     }
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
+    if (mips) {
+      id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+      if (!blit) return 0;
+      [blit generateMipmapsForTexture:dst];
+      [blit endEncoding];
+    }
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;

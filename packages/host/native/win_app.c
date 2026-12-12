@@ -37,6 +37,7 @@
 #include "win_ime.h"
 #include "win_pointer_route.h"
 #include "display_capture_math.h"
+#include "win_display_capture_stream.h"
 #include "win_closing.h"
 #include "late_event.h"
 #include "non_mod_keys.h"
@@ -2727,6 +2728,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
     case WM_DESTROY:
+      mb_capture_window_closed(NULL);
       win_unhook_fg_event_hook();
       win_unhook_occ_event_hooks();
       win_bg_free(&win_slots[0]);
@@ -3737,6 +3739,7 @@ static void win_closed(int wid) {
   }
   win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
+  if (closed_h) mb_capture_window_closed(closed_h);
   if (win_active == wid) win_use(0);
   if (closed_h) role_keep(&win_slots[wid], 0);
   drop_stop(wid);
@@ -4551,7 +4554,33 @@ static mb_capture_inflight win_captures;
 static int win_captures_inited;
 
 static void win_display_capture_on_layer_destroy(int32_t layer_id) {
+  mb_capture_layer_destroyed(layer_id);
   if (win_captures_inited) mb_capture_inflight_cancel_layer(&win_captures, layer_id);
+}
+
+static void win_capture_init(void) {
+  if (!win_captures_inited) {
+    mb_capture_inflight_reset(&win_captures);
+    mb_render_set_layer_destroy_hook(win_display_capture_on_layer_destroy);
+    win_captures_inited = 1;
+  }
+}
+
+// -1 selects the pointer's monitor once. Its backdrop belongs to the active window.
+int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  if (wid < -1 || wid >= MB_WINS || layer <= 0 || fps <= 0 || dim < 0) return 0;
+  if (first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
+  int owner = wid < 0 ? win_active : wid;
+  if (owner < 0 || owner >= MB_WINS || (owner && !win_slot_open(owner))) return 0;
+  HWND h = win_slots[owner].h;
+  if (!h) return 0;
+  win_capture_init();
+  for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; ++i) {
+    mb_capture_slot *slot = &win_captures.slots[i];
+    if (slot->active && !slot->cancelled && slot->layer_id == layer) return 0;
+  }
+  HMONITOR mon = wid < 0 ? win_monitor_at_cursor() : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+  return mb_capture_start(h, mon, layer, fps, dim, mips);
 }
 
 static void win_display_capture_finish(void *arg) {
@@ -4635,11 +4664,8 @@ static int32_t win_display_capture_monitor(HMONITOR mon, int32_t layer_id, int32
   int32_t dw = 0, dh = 0;
   if (!mb_capture_fit_dims(sw, sh, max_dim, &dw, &dh)) return 0;
 
-  if (!win_captures_inited) {
-    mb_capture_inflight_reset(&win_captures);
-    mb_render_set_layer_destroy_hook(win_display_capture_on_layer_destroy);
-    win_captures_inited = 1;
-  }
+  if (mb_capture_streaming(layer_id)) return 0;
+  win_capture_init();
   int32_t req_id = mb_capture_inflight_begin(&win_captures, layer_id);
   if (req_id <= 0) return 0;
 
