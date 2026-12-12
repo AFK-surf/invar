@@ -1,0 +1,111 @@
+// A hand's let go and catch on View::scrolls where the host's frames are for when they are shown and the touches come
+// at their own times, behind that (Tree::shown_by): nothing gone by at once as it is let go, nothing gone back as it
+// is caught.
+
+import "signals"
+
+/// A column 300 tall holding 60000, a finger dragging it up 16 points a frame for 12 frames of 16 ms: the host at
+/// `now`, each frame drawn for `ahead` ms later, each touch's own time `late` ms before the host's. Where it is drawn
+/// frame by frame from the last frame held on (the hand let go after it), then where it is drawn once caught again
+/// after the last of those, before any frame. A page's list as on `feel` (the desktop's, iOS's, Android's at 3 pixels
+/// a point).
+fn hand_moment_run(ahead : Double, late : Double, feel : ListFeel, plain? : Bool) -> (Array[Double], Double) {
+  let scroll = if plain.unwrap_or(false) { Scroll::plain() } else { Scroll::new() }
+  let host_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(300.0).scrolls(scroll, fn(held : View) {
+      held.width(300.0).height(60000.0)
+    })
+    host_id.v = Some(root.id())
+  })
+  tree.lists_feel(fn() { (feel, if feel == Desktop { 1.0 } else { 3.0 }) })
+  let id = match host_id.v {
+    Some(x) => x
+    None => { debug_assert(false, "host_id must be set"); NodeId::{ at: 0, gen: 0 } }
+  }
+  let drawn = fn(now : Double) -> Double {
+    tree.at(now + ahead)
+    tree.frame(300.0, 300.0, now=now)
+    signals::untracked(fn() { scroll.where_at(now + ahead) })
+  }
+  let mut now = 1000.0
+  drawn(now)
+  let mut y = 280.0
+  tree.drag_at(id, Down, 150.0, y, now - late, finger=0)
+  let seen : Array[Double] = []
+  for let mut i = 0; i < 12; i = i + 1 {
+    // (two samples a frame, as a 120 Hz digitizer's coalesced into a move)
+    y = y - 8.0
+    tree.drag_at(id, Moved, 150.0, y, now + 8.0 - late, finger=0)
+    y = y - 8.0
+    tree.drag_at(id, Moved, 150.0, y, now + 16.0 - late, finger=0)
+    now = now + 16.0
+    let x = drawn(now)
+    if i == 11 {
+      seen.push(x)
+    }
+  }
+  // (two last moves after the last frame, then let go: the events between two frames set the clock back to their own
+  // times, the last frame's is kept apart)
+  y = y - 2.0
+  tree.drag_at(id, Moved, 150.0, y, now + 2.0 - late, finger=0)
+  y = y - 2.0
+  tree.drag_at(id, Moved, 150.0, y, now + 4.0 - late, finger=0)
+  tree.drag_at(id, Up, 150.0, y, now + 4.0 - late, finger=0)
+  // (read before the next frame, at the logic's moment, before the fling set out: where it was let go, nothing gone
+  // back)
+  let let_go = seen[0] + 4.0
+  let read = scroll.at(tree)
+  debug_assert((read - let_go).abs() < 0.01, "late \{late.to_string()}: let go at \{let_go.to_string()}, read at \{read.to_string()} before the next frame")
+  for let mut i = 0; i < 6; i = i + 1 {
+    now = now + 16.0
+    seen.push(drawn(now))
+  }
+  tree.drag_at(id, Down, 150.0, y, now + 4.0 - late, finger=0)
+  let caught = signals::untracked(fn() { scroll.where_at(now + ahead) })
+  tree.drag_at(id, Up, 150.0, y, now + 8.0 - late, finger=0)
+  (seen, caught)
+}
+
+test "scrolls: let go, the first frame after carries it on by a frame's way, whatever the touches' times are behind the frames'" {
+  // (a host's frames 16 ms ahead; touches on its clock, a frame behind what is shown, and 80 ms behind that again)
+  for feel in [ListFeel::Desktop, ListFeel::Ios, ListFeel::Android] {
+    for late in [0.0, 16.0, 80.0] {
+      let (seen, caught) = hand_moment_run(16.0, late, feel)
+      // (held, 16 points a frame: 1 point a ms as it is let go)
+      for let mut i = 1; i < seen.length(); i = i + 1 {
+        let step = seen[i] - seen[i - 1]
+        // (the first: the 4 points the hand moved it since the last frame, and a frame's way of the fling at most)
+        let most = if i == 1 { 20.5 } else { 16.5 }
+        debug_assert(step > 8.0 && step <= most, "late \{late.to_string()}: frame \{i.to_string()} after the last held moved \{step.to_string()}, \{most.to_string()} at most")
+        if i > 1 {
+          debug_assert(step <= seen[i - 1] - seen[i - 2] + 0.01, "late \{late.to_string()}: frame \{i.to_string()} moved \{step.to_string()}, more than the one before")
+        }
+      }
+      // (caught: where the last frame drew it, not where it was at the touch's own time)
+      let last = seen[seen.length() - 1]
+      debug_assert((caught - last).abs() < 0.01, "late \{late.to_string()}: caught at \{caught.to_string()}, drawn last at \{last.to_string()}")
+    }
+  }
+}
+
+test "scrolls: let go at the frames' own moments, flung from the touch's as ever" {
+  // (no frame ahead, no touch behind: a test's clock, and a host whose frames are for now)
+  let (seen, _) = hand_moment_run(0.0, 0.0, Desktop)
+  let step = seen[1] - seen[0]
+  // (moved 4 points and let go 4 ms after the last frame, the next 12 ms on: 12 ms of a fling at 1 point a ms)
+  debug_assert(step > 15.0 && step < 16.1, "moved \{step.to_string()} by the frame 12 ms after it was let go")
+}
+
+test "scrolls: a box kept to a height let go with its touches behind the frames: read before the next frame where it was let go, then on by a frame's way" {
+  for late in [0.0, 16.0, 80.0] {
+    let (seen, caught) = hand_moment_run(16.0, late, Desktop, plain=true)
+    for let mut i = 1; i < seen.length(); i = i + 1 {
+      let step = seen[i] - seen[i - 1]
+      let most = if i == 1 { 20.5 } else { 16.5 }
+      debug_assert(step > 8.0 && step <= most, "late \{late.to_string()}: frame \{i.to_string()} after the last held moved \{step.to_string()}, \{most.to_string()} at most")
+    }
+    let last = seen[seen.length() - 1]
+    debug_assert((caught - last).abs() < 0.01, "late \{late.to_string()}: caught at \{caught.to_string()}, drawn last at \{last.to_string()}")
+  }
+}
