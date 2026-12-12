@@ -2772,17 +2772,50 @@ static GLuint target_fb;
 // a round trip to the driver, a stall frame after frame as a list scrolls), again as a host tells of a surface made,
 // changed or let go (gl_surface_told: Android's Native.surfaceCreated / resize / trim, Linux's mb_render_target).
 static int fb0_ok_w = -1, fb0_ok_h = -1;
+// the parts of a frame that differ from the one before it (points: x, y, w, h), at most this many
+#define MB_PARTS 8
+// The surface's buffers a frame drawn straight onto it can repair in part (buffer age 1 to 4): what each of the frames
+// swapped last changed against the one before it, the newest at `hist_head`. A record `partial` holds its parts; one
+// `full` was drawn whole and only starts the run (what it changed is not known). `shown` records are good: those of
+// the frames swapped since the run began, each against the same surface and ground (`key`).
+#define SURFACE_HIST_MAX 4
+enum { SURFACE_HIST_NONE, SURFACE_HIST_PARTIAL, SURFACE_HIST_FULL };
+typedef struct {
+  int valid, n;
+  double rects[MB_PARTS][4];
+} surface_hist;
 // An old view's GL thread can report its swap after another view has drawn.
 // Count only swaps reported on the drawing thread. A missing report breaks the run.
 static _Thread_local struct {
-  int shown, pending, last_view, rect[4];
+  int shown, pending, last_view;
   double key[9];
+  int hist_head;
+  surface_hist hist[SURFACE_HIST_MAX];
+  // (the frame drawn, recorded as its swap is reported: `pend_reset` starts the run again at it, under `pend_key`)
+  int pend_valid, pend_reset, pend_n;
+  double pend_rects[MB_PARTS][4];
+  double pend_key[9];
 } surface_run;
 
-static void surface_forget(void) { surface_run.shown = surface_run.pending = 0; }
+static void surface_forget(void) {
+  surface_run.shown = surface_run.pending = 0;
+  surface_run.pend_valid = surface_run.pend_reset = 0;
+}
 static inline void surface_swapped(void) {
+  if (surface_run.pend_valid) {
+    if (surface_run.pend_reset) {
+      memcpy(surface_run.key, surface_run.pend_key, sizeof surface_run.key);
+      surface_run.hist_head = 0;
+    } else {
+      surface_run.hist_head = (surface_run.hist_head + 1) % SURFACE_HIST_MAX;
+    }
+    surface_hist *h = &surface_run.hist[surface_run.hist_head];
+    h->valid = surface_run.pend_valid;
+    h->n = surface_run.pend_n;
+    memcpy(h->rects, surface_run.pend_rects, sizeof h->rects);
+  }
   surface_run.shown = surface_run.pending;
-  surface_run.pending = 0;
+  surface_run.pending = surface_run.pend_valid = surface_run.pend_reset = 0;
 }
 static void gl_surface_told(void) {
   surface_forget();
@@ -3998,7 +4031,6 @@ static void canvas_invalidate(void) {
 }
 
 // the parts of the next frame that differ (points: x, y, w, h), all of it (`dirty_whole`), and whether any was said
-#define MB_PARTS 8
 static double dirty[MB_PARTS][4];
 static int dirty_n, dirty_whole, dirty_told;
 // optional pixel-aligned scroll shift of the kept canvas inside clip (points) by (dx_px, dy_px) top-left physical px
@@ -9061,7 +9093,8 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
 
 // The frame in fbuf (`count` instances as floats, its groups drawn out: gl_present's, or Android's made on the app's
 // thread and handed over) kept and drawn, as gl_present says.
-static void gl_present_drawn(int32_t count, double r, double g, double b, int direct);
+static void gl_present_drawn(int32_t count, double r, double g, double b, const int (*direct)[4], int direct_n,
+                             void (*set_damage)(const int (*)[4], int));
 // Exact union area (in points^2) of dirty[0..n) clamped to [0, cw] x [0, ch], for MB_PARTS <= 8.
 static double gl_dirty_union_area(const double r[][4], int n, double cw, double ch) {
   if (n <= 0 || !(cw > 0.0) || !(ch > 0.0)) return 0.0;
@@ -9566,43 +9599,125 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   return s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 
-// A run of one small, identical pixel rectangle. Even a warm-up draws the whole surface directly.
-// Age a means the buffer holds frame t-a. Its pixels outside the rectangle are current only if
-// that frame and every intervening swap belong to this same run. Never assume a fixed rotation.
-static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, int *pending) {
-  if (!dirty_told || dirty_whole || dirty_n != 1 || shift_warm_ttl || pictures_missing || cut_on ||
-      over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed || fb_w <= 0 || fb_h <= 0 ||
-      vhp != gl_view_height() || vy0 != fb_h - vhp || !isfinite(cur_scale) ||
-      !(dirty[0][0] >= 0 && dirty[0][1] >= 0 && dirty[0][0] + dirty[0][2] <= cur_w &&
-        dirty[0][1] + dirty[0][3] <= cur_h && dirty[0][2] * dirty[0][3] <= 0.01 * cur_w * cur_h)) return 0;
+// Where the frame drawn straight onto the surface can repair only the parts the buffer it is given lacks: their pixels
+// (GL's way up, as `cut`) into `parts`, how many (0: drawn whole). Age a means the buffer holds frame t-a: what differs
+// from it is what this frame changed and what each frame swapped after t-a did, all known only while those frames
+// (and t-a itself) belong to the run (surface_run). Never assume a fixed rotation. `inc` (its count in `*inc_n`, 0: not
+// known) is what this frame changes against the frame swapped last, recorded once it is swapped (gl_present_surface),
+// whether or not it is drawn in part. All it checks without the run (the glass's captures too) before the age is asked.
+// An age below 0 (`*age_failed`): the surface could not say, or is not the one the run was drawn on: nothing recorded.
+#define SURFACE_PART_MAX_AREA 0.25
+static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, const double state[9],
+                        double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed) {
+  *inc_n = 0;
+  *age_failed = 0;
+  if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || shift_warm_ttl || canvas_ok ||
+      pictures_missing || cut_on || over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed ||
+      views_drawn_in() || fb_w <= 0 || fb_h <= 0 || vhp != gl_view_height() || vy0 != fb_h - vhp ||
+      !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0))
+    return 0;
+  for (int i = 0; i < dirty_n; i++) {
+    const double *d = dirty[i];
+    if (!isfinite(d[0]) || !isfinite(d[1]) || !isfinite(d[2]) || !isfinite(d[3]) || !(d[2] > 0.0) || !(d[3] > 0.0) ||
+        !(d[0] >= 0.0 && d[1] >= 0.0 && d[0] + d[2] <= cur_w && d[1] + d[3] <= cur_h))
+      return 0;
+  }
   for (int32_t i = 0; i < count; i++) {
     const float *a = fbuf + (size_t)i * MB_INST;
     int k = (int)(a[5] + 0.5f), tid = (int)a[20];
     if (k == 12) continue;
     if (mb_glass_binding_boundary(k) || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return 0;
   }
+  const double most = SURFACE_PART_MAX_AREA * cur_w * cur_h;
+  double cur[MB_PARTS][4];
+  int cur_n = dirty_n;
+  memcpy(cur, dirty, sizeof cur);
+  if (gl_dirty_union_area(cur, cur_n, cur_w, cur_h) > most) return 0;
+  // (every capture the frame shows kept exactly as it is: one made anew would read the old buffer)
   double key[9] = {fb_w, fb_h, cur_scale, r, g, b, 0, 0, 0};
   MBGlassDamage scratch[MB_GLASS_GROUPS_MAX];
-  if (!mb_glass_damage_plan_in(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
-                               cur_scale, active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX))
+  if (!mb_glass_damage_plan_in(fbuf, count, cur, &cur_n, fb_w / cur_scale, fb_h / cur_scale, cur_scale,
+                               active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX) ||
+      cur_n <= 0)
     return 0;
-  int parts[MB_PARTS][4];
-  if (take_parts(1, parts) != 1 || parts[0][1] < vy0 ||
-      (double)parts[0][2] * parts[0][3] > 0.01 * fb_w * vhp) return 0;
+  int shown = surface_run.shown;
+  if (shown <= 0 || memcmp(state, surface_run.key, sizeof surface_run.key)) return 0;
+  memcpy(inc, cur, sizeof cur);
+  *inc_n = cur_n;
   int a = age();
-  if (a < 1 || a > 4) return 0;
-  double state[] = {fb_w, fb_h, cur_w, cur_h, cur_scale, r, g, b, g_light_angle};
-  int n = surface_run.shown;
-  if (memcmp(state, surface_run.key, sizeof state) || memcmp(parts[0], surface_run.rect, sizeof parts[0])) n = 0;
-  memcpy(surface_run.key, state, sizeof state);
-  memcpy(surface_run.rect, parts[0], sizeof parts[0]);
-  *pending = n < 4 ? n + 1 : 4;
-  if (n < a) return 0;
-  memcpy(cut, parts[0], sizeof cut);
-  return 1;
+  if (a < 0) {
+    *age_failed = 1;
+    *inc_n = 0;
+    return 0;
+  }
+  if (a < 1 || a > SURFACE_HIST_MAX || a > shown) return 0;
+  // (frame t-a, what the buffer holds, any record; those after it what each changed)
+  double u[MB_PARTS][4];
+  int u_n = cur_n;
+  memcpy(u, cur, sizeof u);
+  for (int o = 0; o < a; o++) {
+    const surface_hist *h = &surface_run.hist[(surface_run.hist_head - o + SURFACE_HIST_MAX) % SURFACE_HIST_MAX];
+    if (o == a - 1 ? h->valid == SURFACE_HIST_NONE : h->valid != SURFACE_HIST_PARTIAL) return 0;
+    if (o == a - 1) break;
+    for (int i = 0; i < h->n; i++) mb_dirty_part_add(u, &u_n, MB_PARTS, h->rects[i][0], h->rects[i][1],
+                                                     h->rects[i][2], h->rects[i][3]);
+  }
+  if (gl_dirty_union_area(u, u_n, cur_w, cur_h) > most) return 0;
+  // (parts that overlap merged where little is wasted: each is a pass drawing the scene again within it)
+  for (int i = 0; i < u_n; i++) {
+    u[i][2] += u[i][0];
+    u[i][3] += u[i][1];
+  }
+  for (int merged = 1; merged;) {
+    merged = 0;
+    for (int i = 0; i < u_n && !merged; i++) {
+      for (int j = i + 1; j < u_n; j++) {
+        if (!mb_damage_mergeable(u[i], u[j])) continue;
+        u[i][0] = fmin(u[i][0], u[j][0]);
+        u[i][1] = fmin(u[i][1], u[j][1]);
+        u[i][2] = fmax(u[i][2], u[j][2]);
+        u[i][3] = fmax(u[i][3], u[j][3]);
+        memmove(u[j], u[j + 1], sizeof u[0] * (size_t)(u_n - j - 1));
+        u_n--;
+        merged = 1;
+        break;
+      }
+    }
+  }
+  for (int i = 0; i < u_n; i++) {
+    u[i][2] -= u[i][0];
+    u[i][3] -= u[i][1];
+  }
+  // (as take_parts: whole pixels round it, and one more; never under the soft keyboard)
+  int n = 0;
+  double drawn = 0.0;
+  for (int i = 0; i < u_n; i++) {
+    int x0 = (int)floor(u[i][0] * cur_scale) - 1, y0 = (int)floor(u[i][1] * cur_scale) - 1;
+    int x1 = (int)ceil((u[i][0] + u[i][2]) * cur_scale) + 1;
+    int y1 = (int)ceil((u[i][1] + u[i][3]) * cur_scale) + 1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > fb_w) x1 = fb_w;
+    if (y1 > fb_h) y1 = fb_h;
+    if (x1 <= x0 || y1 <= y0) continue;
+    parts[n][0] = x0;
+    parts[n][1] = fb_h - y1;
+    parts[n][2] = x1 - x0;
+    parts[n][3] = y1 - y0;
+    if (parts[n][1] < vy0) return 0;
+    drawn += (double)parts[n][2] * parts[n][3];
+    n++;
+  }
+  // (what the passes write all told, overlaps counted each time, held to the same share of what shows with room for
+  // the pixel added round each part)
+  if (n <= 0 || drawn > (SURFACE_PART_MAX_AREA + 0.05) * fb_w * vhp) return 0;
+  return n;
 }
 
-static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void)) {
+// `age` (NULL: no buffer of the surface's is known) as surface_part asks it; `set_damage` (NULL: none) told the parts a
+// frame drawn in part repairs before anything is drawn onto the surface (EGL_KHR_partial_update), never for one whole.
+static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void),
+                               void (*set_damage)(const int (*)[4], int)) {
   gs_frame_begin();
   ad_poll_readbacks();
   ad_settle_read();
@@ -9648,8 +9763,14 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
     }
   }
   damage_pins.mask = 0;
-  int pending = 0;
-  int direct = age && !offscreen && parts_whole_now && !stretched && surface_part(age, count, r, g, b, &pending);
+  // (read before surface_forget: a swap not reported after this frame leaves nothing of the run to the next)
+  const int prev_shown = surface_run.shown;
+  const double state[9] = {fb_w, fb_h, cur_w, cur_h, cur_scale, r, g, b, g_light_angle};
+  double inc[MB_PARTS][4];
+  int inc_n = 0, direct_parts[MB_PARTS][4], age_failed = 0;
+  int direct = age && !offscreen && parts_whole_now && !stretched
+                   ? surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed)
+                   : 0;
   if (!direct) damage_pins.mask = 0;
   surface_forget();
   if (!whole && !dirty_whole && dirty_n) {
@@ -9670,7 +9791,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
     shift_has = 0;
   }
   if (direct) whole = 0;
-  gl_present_drawn(count, r, g, b, direct);
+  gl_present_drawn(count, r, g, b, (const int (*)[4])direct_parts, direct, set_damage);
   gs_frame_end();
   damage_pins.mask = 0;
   donor_plan_ready = 0;
@@ -9678,9 +9799,26 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   ad_finalize_frame(whole, ad_frame_serial);
   veil_finalize_frame(whole, ad_frame_serial);
   glass_idle_tick();
-  if (pending && !encode_missing && !level_failed && !gl_oom_seen && !gl_glass_failed && !gl_adaptive_settling() &&
-      !over_other && g_light_angle == surface_run.key[8])
-    surface_run.pending = pending;
+  // (the frame drawn exactly as a whole one would be, straight onto the surface: the next can build on it, as the run's
+  // next frame where what it changed is known (inc), else the first of a new one)
+  if (age && !age_failed && !offscreen && parts_whole_now && !stretched && !encode_missing && !level_failed && !gl_oom_seen &&
+      !gl_glass_failed && !gl_adaptive_settling() && !over_other && !views_drawn_in() && !cut_on && !shift_warm_ttl &&
+      !canvas_ok && !pictures_missing && fb_w > 0 && fb_h > 0 && vhp == gl_view_height() && vy0 == fb_h - vhp &&
+      isfinite(cur_scale) && g_light_angle == state[8]) {
+    if (inc_n > 0) {
+      surface_run.pend_valid = SURFACE_HIST_PARTIAL;
+      surface_run.pend_reset = 0;
+      surface_run.pend_n = inc_n;
+      memcpy(surface_run.pend_rects, inc, sizeof inc);
+      surface_run.pending = prev_shown < SURFACE_HIST_MAX ? prev_shown + 1 : SURFACE_HIST_MAX;
+    } else {
+      surface_run.pend_valid = SURFACE_HIST_FULL;
+      surface_run.pend_reset = 1;
+      surface_run.pend_n = 0;
+      memcpy(surface_run.pend_key, state, sizeof state);
+      surface_run.pending = 1;
+    }
+  }
   // (the surface's context's first frame drawn: what it has no program of yet made ahead, not in a frame that first
   // needs it; never offscreen, which has no binary cache set: an offscreen renderer's draws stay all on its thread)
   if (!offscreen && __atomic_exchange_n(&ahead_rearm, 0, __ATOMIC_ACQ_REL)) ahead_due = 1;
@@ -9697,16 +9835,19 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
 }
 
 static void gl_present_kept(int32_t count, double r, double g, double b) {
-  gl_present_surface(count, r, g, b, NULL);
+  gl_present_surface(count, r, g, b, NULL, NULL);
 }
 
 // An inactive view's skipped draw still swaps. The view generation changes even if the same
 // window returns with its context intact. Zero means the frame must also service a redraw.
-static inline void gl_present_window(int view_gen, int (*age)(void)) {
+// `set_damage` (NULL: the surface has no EGL_KHR_partial_update) as gl_present_surface tells it.
+static inline void gl_present_window_damage(int view_gen, int (*age)(void),
+                                            void (*set_damage)(const int (*)[4], int)) {
   if (surface_run.last_view != view_gen) surface_forget();
   surface_run.last_view = view_gen;
-  gl_present_surface(kept_count, kept_r, kept_g, kept_b, view_gen ? age : NULL);
+  gl_present_surface(kept_count, kept_r, kept_g, kept_b, view_gen ? age : NULL, view_gen ? set_damage : NULL);
 }
+static inline void gl_present_window(int view_gen, int (*age)(void)) { gl_present_window_damage(view_gen, age, NULL); }
 
 static int gl_adaptive_step(void) {
   if (!gl_adaptive_settling() || kept_count <= 0 || !fbuf) return 0;
@@ -9737,7 +9878,10 @@ static int gl_adaptive_step(void) {
   return 1;
 }
 
-static void gl_present_drawn(int32_t count, double r, double g, double b, int direct) {
+// `direct_n` > 0: the frame drawn straight onto the surface only within `direct` (surface_part), the surface told of
+// them first (`set_damage`, NULL: not).
+static void gl_present_drawn(int32_t count, double r, double g, double b, const int (*direct)[4], int direct_n,
+                             void (*set_damage)(const int (*)[4], int)) {
   kept_count = count;
   kept_r = r;
   kept_g = g;
@@ -9778,9 +9922,15 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, int di
       draw_into_rects(canvas_fb, NULL, -1);
       pictures_missing = encode_missing;
       canvas_shown();
+    } else if (direct_n > 0) {
+      // (the buffer holds the frame it was swapped with, never discarded nor copied over whole: #1114, #1118)
+      canvas_invalidate();
+      if (set_damage) set_damage(direct, direct_n);
+      draw_into_rects(target_fb, direct, direct_n);
+      pictures_missing = encode_missing;
     } else {
       canvas_invalidate();
-      draw_into(target_fb, direct);
+      draw_into(target_fb, 0);
       pictures_missing = encode_missing;
     }
   } else {
