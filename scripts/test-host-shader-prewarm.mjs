@@ -1456,9 +1456,44 @@ test('synchronous layers and child windows leave the main first-use wait alone',
   assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
 });
 
+function instanceShaders() {
+  const constants = source.match(/const (?:ATLAS|MB_KIND_LIQUID_\w+) = \d+;/g);
+  const shaders = source.slice(source.indexOf('const VS = `#version 300 es'), source.indexOf('function compileRaw('));
+  return new Function(constants.join('\n') + '\n' + shaders +
+    '\nreturn { FS, vertexKind, vertexSource, fragmentSource };')();
+}
+
+test('instance varyings leave one of 15 vectors for gl_FragCoord', () => {
+  const { vertexKind, vertexSource, fragmentSource } = instanceShaders();
+  const check = (src, direction, label) => {
+    const qualifier = new RegExp('^(?:flat )?' + direction + ' ');
+    const declarations = src.split(/[;\n]/).map(line => line.trim()).filter(line => qualifier.test(line));
+    for (const line of declarations) assert.match(line, /^(?:flat )?(?:in|out) vec4 \w+$/, label);
+    assert.ok(declarations.length <= 14, label + ' uses ' + declarations.length + ' vectors');
+    assert.ok(declarations.includes(direction + ' vec4 v_ramp'), label);
+    return declarations.map(line => line.replace(direction + ' ', '')).sort();
+  };
+  const variants = (kind, box = false) => {
+    const vs = vertexSource(box ? null : vertexKind(kind));
+    const outputs = check(vs, 'out', 'VS ' + kind + ' box=' + box);
+    for (const short of [false, true]) {
+      for (const compact of [false, true]) {
+        const label = 'FS ' + kind + ' short=' + short + ' box=' + box + ' compact=' + compact;
+        const fs = fragmentSource(kind, short, box, compact);
+        assert.match(fs, /\bgl_FragCoord\b/, label);
+        assert.equal(fs.includes('#define MB_BASIC_BOX 1\n'), box, label);
+        assert.equal(fs.includes('#define MB_COMPACT 1\n'), compact, label);
+        assert.equal(/^#define MB_(PLAIN|ROUND)_CLIP 1$/m.test(fs), short, label);
+        assert.deepEqual(check(fs, 'in', label), outputs, label);
+      }
+    }
+  };
+  for (const kind of [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13, 18]) variants(kind);
+  variants(0, true);
+});
+
 test('the merged liquid program carries no droplet GLSL; the single liquid and any-kind programs keep all of it', () => {
-  const fs = new Function(`${source.match(/const\s+ATLAS\s*=\s*\d+\s*;/)[0]}\n` +
-    `${source.slice(source.indexOf('const VS = `#version 300 es'), source.indexOf('function compileRaw('))}\nreturn FS;`)();
+  const fs = instanceShaders().FS;
   const body = fs.slice('#version 300 es\n'.length);
   const merged = preprocess(body, 6);
   const single = preprocess(body, 13);

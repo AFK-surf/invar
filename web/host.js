@@ -550,12 +550,11 @@ ${makeVSBody('', '')}`;
   uniform vec2 u_origin;
   uniform vec4 u_gb;${adDecls}
   flat out vec4 v_rot;
-  flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
+  flat out vec4 v_rect; flat out vec4 v_packed; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
   flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;
   // how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
-  flat out vec4 v_fade_lengths;
   void main() {
     int vid = gl_VertexID;
     vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
@@ -627,13 +626,18 @@ ${makeVSBody('', '')}`;
     }
     gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
-    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
+    vec4 v_p = a_p;
+    v_rect = a_rect; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
     // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not)
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
     v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
-    // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.
-    v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);
+    // Leave a varying slot for gl_FragCoord. Kinds are below 32, so adding the four
+    // fade flags after the adaptive rewrite preserves even 6.25 exactly.
+    float fade_mask = (a_fadex.y < 0.0 ? 1.0 : 0.0) + (a_fade.y < 0.0 ? 2.0 : 0.0)
+                    + (a_fadex.w < 0.0 ? 4.0 : 0.0) + (a_fade.w < 0.0 ? 8.0 : 0.0);
+    v_packed = v_p;
+    v_packed.y += fade_mask * 32.0;
     if (kind == 17) {
       v_rr = a_fadex;
       v_ramp = vec4(pq, 0.0, 0.0);
@@ -1271,10 +1275,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #define MB_HAS_DROPLET 0
   #endif
   flat in vec4 v_rot;
-  flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
+  flat in vec4 v_rect; flat in vec4 v_packed; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
   flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;
   in vec4 v_ramp;
-  flat in vec4 v_fade_lengths;
+  vec4 v_p;
   uniform float u_scale;
   uniform float u_top;
   uniform vec2 u_origin;
@@ -2969,6 +2973,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // cut to its clip: a rect's, hard; a rounded one's, covered as edges are
   void main() {
+    v_p = v_packed;
+    float fade_mask = floor(v_packed.y / 32.0);
+    v_p.y -= fade_mask * 32.0;
     vec2 at_p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale + u_origin;
     vec2 p = at_p, cp = at_p;
     float rl = dot(v_rot.xy, v_rot.xy);
@@ -3027,7 +3034,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float fade_r = 1.0;
     if (kind != 17) {
       vec4 ramp = clamp(v_ramp, 0.0, 1.0);
-      bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));
+      bvec4 eased = notEqual(ivec4(int(fade_mask)) & ivec4(1, 2, 4, 8), ivec4(0));
       bool in_smooth = false;
       if (!prog_glass && any(eased)) {
         // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.
