@@ -64,6 +64,10 @@ extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
 extern void mb_linux_test_bind_window_slot_opts(
     int32_t wid, GtkWidget *win, int32_t panel, int32_t borderless, int32_t level, int32_t no_activate);
 extern void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth);
+extern int64_t mb_host_clipboard_gen(void);
+extern void *mb_host_clipboard_files_prepare(const char *paths);
+extern int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected);
+extern void mb_host_clipboard_files_free(void *prepared);
 
 // ---- Server-side xdg-shell & wlr-layer-shell protocol definitions ----
 static const struct wl_interface srv_xdg_positioner_iface;
@@ -221,6 +225,7 @@ typedef struct SharedLog {
   int trigger_kb_blur;   // child sets 1 -> server sends wl_keyboard.leave on active layer surface
   int kb_blur_sent;      // server sets 1 once leave sent
   int kb_enter_count;    // how many times server sent wl_keyboard.enter upon EXCLUSIVE grab
+  int selections;        // wl_data_device.set_selection requests
   int protocol_errors;   // wlroots-equivalent invalid-state errors raised by mock compositor
   int stale_buffer_detached;  // count of attach(NULL)+commit transitions that cleared a committed buffer
   int roleless_frame_requests;  // wl_surface.frame() requests received while surface had no role
@@ -464,26 +469,33 @@ static void srv_dd_noop_drag(struct wl_client *c, struct wl_resource *r, struct 
                              struct wl_resource *b, struct wl_resource *d, uint32_t ser) {
   (void)c; (void)r; (void)a; (void)b; (void)d; (void)ser;
 }
-static void srv_dd_noop_sel(struct wl_client *c, struct wl_resource *r, struct wl_resource *s, uint32_t ser) {
-  (void)c; (void)r; (void)s; (void)ser;
+static void srv_dd_selection(struct wl_client *c, struct wl_resource *r, struct wl_resource *s, uint32_t ser) {
+  (void)c; (void)s; (void)ser;
+  SrvState *st = wl_resource_get_user_data(r);
+  st->log->selections++;
 }
 static void srv_dd_release(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
-static const struct wl_data_device_interface srv_dd_impl = {srv_dd_noop_drag, srv_dd_noop_sel, srv_dd_release};
+static const struct wl_data_device_interface srv_dd_impl = {srv_dd_noop_drag, srv_dd_selection, srv_dd_release};
+static void srv_source_offer(struct wl_client *c, struct wl_resource *r, const char *mime) {
+  (void)c; (void)r; (void)mime;
+}
+static const struct wl_data_source_interface srv_source_impl = {
+    .offer = srv_source_offer, .destroy = srv_dd_release,
+};
 static void srv_ddm_create_src(struct wl_client *c, struct wl_resource *r, uint32_t id) {
   (void)r;
   struct wl_resource *sr = wl_resource_create(c, &wl_data_source_interface, 1, id);
-  wl_resource_set_implementation(sr, NULL, NULL, NULL);
+  wl_resource_set_implementation(sr, &srv_source_impl, NULL, NULL);
 }
 static void srv_ddm_get_dd(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *seat) {
   (void)seat;
   struct wl_resource *dr = wl_resource_create(c, &wl_data_device_interface, wl_resource_get_version(r), id);
-  wl_resource_set_implementation(dr, &srv_dd_impl, NULL, NULL);
+  wl_resource_set_implementation(dr, &srv_dd_impl, wl_resource_get_user_data(r), NULL);
 }
 static const struct wl_data_device_manager_interface srv_ddm_impl = {srv_ddm_create_src, srv_ddm_get_dd};
 static void srv_bind_ddm(struct wl_client *c, void *data, uint32_t ver, uint32_t id) {
-  (void)data;
   struct wl_resource *r = wl_resource_create(c, &wl_data_device_manager_interface, ver < 3 ? ver : 3, id);
-  wl_resource_set_implementation(r, &srv_ddm_impl, NULL, NULL);
+  wl_resource_set_implementation(r, &srv_ddm_impl, data, NULL);
 }
 
 // ---- wl_shm / wl_shm_pool / wl_buffer ----
@@ -916,7 +928,15 @@ static int run_wayland_scenario(const char *label, int advertise_layer_ver, Chil
   }
 
   pid_t pid = fork();
+  if (pid < 0) {
+    perror("fork");
+    wl_display_destroy(st.display);
+    munmap(log, sizeof *log);
+    rmdir(rdir);
+    return 1;
+  }
   if (pid == 0) {
+    unsetenv("WAYLAND_SOCKET");
     setenv("GDK_BACKEND", "wayland", 1);
     setenv("WAYLAND_DISPLAY", sock, 1);
     setenv("GSK_RENDERER", "cairo", 1);
@@ -1289,16 +1309,33 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(drain_blur_count(1) == 0);  // internal output-hop remap must NOT emit spurious window_blur
 
   // Case F: if compositor sends wl_keyboard.leave while visible -> emits {"window_blur":1}.
+  // Prepare while active. Focus must be checked at publication, even for an unconditional copy.
+  void *files = mb_host_clipboard_files_prepare("/proc/self/exe\0");
+  CHECK(files != NULL);
   __atomic_store_n(&log->trigger_kb_blur, 1, __ATOMIC_RELEASE);
   pump_gtk(120);
   CHECK(__atomic_load_n(&log->kb_blur_sent, __ATOMIC_ACQUIRE) == 1);
   CHECK(drain_blur_count(1) == 1);
+  CHECK(!gtk_window_is_active(GTK_WINDOW(main_win)) && !gtk_window_is_active(GTK_WINDOW(pop)));
+  int64_t gen = mb_host_clipboard_gen();
+  CHECK(!mb_host_clipboard_files_publish(files, gen));
+  CHECK(!mb_host_clipboard_files_publish(files, -1));
+  gdk_display_sync(disp);
+  CHECK(mb_host_clipboard_gen() == gen && log->selections == 0);
 
   // Case G: window_front_here (op=2) on mapped overlay re-commits EXCLUSIVE keyboard interactivity.
   int enters_before_g = log->kb_enter_count;
   mb_host_windows(2, 1, NULL);
   pump_gtk(120);
   CHECK(log->kb_enter_count > enters_before_g);
+  // Only the second window has focus. A fresh request may now publish exactly once.
+  CHECK(!gtk_window_is_active(GTK_WINDOW(main_win)) && gtk_window_is_active(GTK_WINDOW(pop)));
+  gen = mb_host_clipboard_gen();
+  CHECK(mb_host_clipboard_files_publish(files, gen));
+  CHECK(!mb_host_clipboard_files_publish(files, gen));
+  gdk_display_sync(disp);
+  CHECK(mb_host_clipboard_gen() > gen && log->selections == 1);
+  if (files) mb_host_clipboard_files_free(files);
   if (log->commit_count >= 1) {
     CHECK(log->commits[log->commit_count - 1].kb_mode == 1);
   }
