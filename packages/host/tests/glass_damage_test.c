@@ -125,6 +125,30 @@ static void test_dirty_parts(void) {
   CHECK(memcmp(parts[1], separate[8], sizeof(parts[1])) == 0);
   check_dirty_coverage(separate, 9, parts, n);
 
+  const double invalid[][4] = {
+    {NAN, 0, 1, 1}, {0, NAN, 1, 1}, {0, 0, INFINITY, 1}, {-INFINITY, 0, 1, 1},
+    {1e308, 0, 1e308, 1}, {0, 1e308, 1, 1e308}
+  };
+  for (int used = 0; used <= 8; used += 8) {
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+      n = used;
+      memcpy(parts, separate, sizeof(parts));
+      const double *r = invalid[i];
+      mb_dirty_part_add(parts, &n, 8, r[0], r[1], r[2], r[3]);
+      CHECK(n == used && memcmp(parts, separate, sizeof(parts)) == 0);
+    }
+  }
+
+  // Joining adjacent parts also absorbs the rectangle crossing their shared edge.
+  const double crossing[][4] = {{0, 0, 10, 10}, {10, 0, 10, 10}, {8, 2, 4, 6}, {500, 500, 10, 10}};
+  n = 0;
+  for (int i = 0; i < 4; i++) {
+    const double *r = crossing[i];
+    mb_dirty_part_add(parts, &n, 3, r[0], r[1], r[2], r[3]);
+  }
+  CHECK(n == 2);
+  check_dirty_coverage(crossing, 4, parts, n);
+
   // Both touching pairs waste zero. Prefer the smaller box with the incoming part.
   const double touching[][4] = {{0, 0, 20, 2}, {20, 0, 4, 2}, {24, 0, 1, 2}};
   n = 0;
