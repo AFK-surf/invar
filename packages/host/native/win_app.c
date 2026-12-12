@@ -5148,6 +5148,7 @@ void mb_host_clipboard_files_free(void *prepared) {
 }
 
 int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+  if (first_refused("putting files on the clipboard")) return 0;
   if (!win_publish_drop(hwnd, (HGLOBAL *)prepared, expected)) return 0;
   secret_has_token = 0;
   if (secret_off_pending) {

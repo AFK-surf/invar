@@ -119,6 +119,7 @@ TABLE = {
     "mb_host_clipboard_secret_off": ("as-is", "a secret put since: none before the window"),
     "mb_host_clipboard_image": ("refuse", "the clipboard's owner"),
     "mb_host_clipboard_image_result": ("refuse", "the clipboard's owner"),
+    "mb_host_clipboard_files_publish": ("refuse", "the clipboard's owner"),
     "mb_host_clip_set": ("refuse", "the clipboard's owner"),
     "mb_host_display_capture": ("refuse", "the monitor it is on"),
     "mb_host_screen_work_area": ("refuse", "the monitor it is on"),
