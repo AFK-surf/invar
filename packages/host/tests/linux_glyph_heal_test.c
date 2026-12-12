@@ -220,11 +220,11 @@ int main(void) {
   gint64 until = g_get_monotonic_time() + 600 * 1000;
   while (g_get_monotonic_time() < until) {
     while (g_main_context_iteration(NULL, FALSE)) {
-    }
-    if (frames != last) {
-      last = frames;
-      mb_text_set_scale(frame_scale);
-      outside++;
+      if (frames != last) {
+        last = frames;
+        mb_text_set_scale(frame_scale);
+        outside++;
+      }
     }
     g_usleep(2000);
   }

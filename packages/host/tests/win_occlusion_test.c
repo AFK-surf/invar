@@ -137,8 +137,9 @@ static void test_win32_hwnd_probe(void) {
     }
   }
 
+  // (never the foreground window, which the probe holds as not occluded, whatever another test's windows do)
   HWND bot_h = CreateWindowExW(
-      0, wc.lpszClassName, L"OccBot", WS_POPUP,
+      WS_EX_NOACTIVATE, wc.lpszClassName, L"OccBot", WS_POPUP,
       base_x, base_y, 200, 200, NULL, NULL, wc.hInstance, NULL);
   HWND top_h = CreateWindowExW(
       0, wc.lpszClassName, L"OccTop", WS_POPUP,

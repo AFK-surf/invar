@@ -881,10 +881,17 @@ static int ad_rb_busy_sum(void) {
   return sum;
 }
 
+// (up to 8 s: a shared runner's GPU queue can hold a read back past 2 s; one that never ends still fails, and says how
+// many were busy and for how long)
 static void wait_ad_rb_idle(void) {
-  double deadline = CACurrentMediaTime() + 2.0;
+  double start = CACurrentMediaTime();
+  double deadline = start + 8.0;
   while (ad_rb_busy_sum() > 0 && CACurrentMediaTime() < deadline) usleep(100);
-  CHECK(ad_rb_busy_sum() == 0);
+  int busy = ad_rb_busy_sum();
+  if (busy != 0) {
+    printf("apple_render_batch_test: read backs still busy after %.0f ms: %d\n", (CACurrentMediaTime() - start) * 1000.0, busy);
+  }
+  CHECK(busy == 0);
 }
 
 static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {

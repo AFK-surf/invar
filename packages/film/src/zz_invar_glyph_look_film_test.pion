@@ -43,7 +43,7 @@ test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
   let png_path = if env_path != "" {
     env_path
   } else {
-    "/tmp/invar_glyph_look_3x_\{process_id()}.png"
+    film_test_tmp("invar_glyph_look_3x_\{process_id()}.png")
   }
   let palette : Array[Int64] = [
     0xFF3B30FFL,
@@ -199,7 +199,7 @@ test "glyph_look_3x_gpu_horizontal_gradient" {
   if !is_supported() {
     return
   }
-  let png_path = "/tmp/invar_glyph_grad_3x_\{process_id()}.png"
+  let png_path = film_test_tmp("invar_glyph_grad_3x_\{process_id()}.png")
   let w_pt = 420.0
   let h_pt = 140.0
   let sc = 3.0

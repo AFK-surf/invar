@@ -591,7 +591,11 @@ pub fn picture_bytes(
   solid_glass~ : Bool = false,
 ) -> Option[Bytes] {
   picture_bytes_seq.v = picture_bytes_seq.v + 1
-  let tmp_path = "/tmp/invar_film_bytes_\{process_id()}_\{picture_bytes_seq.v}.png"
+  let dir = run_dir()
+  if dir == "" {
+    return None
+  }
+  let tmp_path = dir + "/invar_film_bytes_\{picture_bytes_seq.v}.png"
   let ok = picture(
     tree,
     path=tmp_path,
