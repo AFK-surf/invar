@@ -87,45 +87,11 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
   u86_assert_same_bits(got_b, want_b, "group_b")
 }
 
-test "perf88: ShapeBands segs/pack reuse matches emit_bands including alpha-0 fill skip and tint animation" {
+test "perf88: view_made tint animation through Tester including alpha-0 fill skip" {
   let shapes : Array[paint::Shape] = [
     paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0xFF3366FFL),
     paint::shape_of([([3.0, 10.0, 17.0, 10.0], false)], stroke=0x33AA44FFL, width=2.0),
   ]
-  let bands = shape_bands(shapes)
-  u88_check(bands.segs.length() > 0, "bands.segs must be non-empty")
-
-  let c_ref = Ctx::new()
-  let c_fast = Ctx::new()
-  let tint = 0xAA22CCFFL
-  for k, s in shapes {
-    if s.fill != 0L {
-      c_ref.emit_bands(0.0, 0.0, bands.fills[k], 0.0, tint, 1.0)
-    }
-    if s.stroke != 0L && s.width > 0.0 {
-      c_ref.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, tint, 1.0)
-    }
-  }
-  let mut off = 0
-  for k, s in shapes {
-    if s.fill != 0L {
-      off = c_fast.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, tint, 1.0, off)
-    }
-    if s.stroke != 0L && s.width > 0.0 {
-      off = c_fast.emit_bands_at(0.0, 0.0, bands.strokes[k], s.width / 2.0, tint, 1.0, off)
-    }
-  }
-  u88_check(c_fast.ninst == c_ref.ninst, "ninst mismatch")
-  u88_check(off * 4 == bands.segs.length(), "seg_off end mismatch")
-  u88_check(c_ref.segs_slice(0, c_ref.nsegs) == bands.segs, "bands.segs content mismatch")
-  u88_check(c_fast.nsegs == 0, "emit_bands_at must not append to ctx.segs")
-  for i in 0..<(c_ref.ninst * inst_size) {
-    u88_check(
-      c_fast.inst[i].to_bits() == c_ref.inst[i].to_bits(),
-      "inst[" + i.to_string() + "] bitwise mismatch",
-    )
-  }
-
   // End-to-end view_made tint animation through Tester (including alpha-0 first shape + opaque second shape).
   let shapes_mixed : Array[paint::Shape] = [
     paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0xFF336600L),

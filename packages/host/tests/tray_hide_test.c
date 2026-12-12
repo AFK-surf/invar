@@ -92,6 +92,36 @@ int main(void) {
   CHECK(mb_tray_put_at_start(0, 1) == 1);
   CHECK(mb_tray_put_at_start(0, 0) == 0);
 
+  // Re-adding the tray icon (Explorer restart / win_can_hide_to_tray): suppressed strictly blocks re-adding.
+  CHECK(mb_tray_should_readd(1, 0, 0) == 1);
+  CHECK(mb_tray_should_readd(0, 1, 0) == 1);
+  CHECK(mb_tray_should_readd(0, 0, 0) == 0);
+  CHECK(mb_tray_should_readd(1, 0, 1) == 0);
+  CHECK(mb_tray_should_readd(1, 1, 1) == 0);
+  CHECK(mb_tray_should_readd(0, 1, 1) == 0);
+
+  // Primary window close policy: tray present always hides to tray; without tray, default minimizes and opt-in quits.
+  CHECK(mb_tray_close_action(1, 0) == MB_TRAY_CLOSE_HIDE_TO_TRAY);
+  CHECK(mb_tray_close_action(1, 1) == MB_TRAY_CLOSE_HIDE_TO_TRAY);
+  CHECK(mb_tray_close_action(0, 0) == MB_TRAY_CLOSE_MINIMIZE);
+  CHECK(mb_tray_close_action(0, 1) == MB_TRAY_CLOSE_QUIT);
+
+  // Windows StartupApproved\Run status decoding:
+  {
+    const uint8_t en02[12] = {0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t en06[12] = {0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t dis03[12] = {0x03, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const uint8_t dis07[12] = {0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(mb_win_startup_approved_enabled(0, MB_WIN_REG_BINARY, dis03, sizeof dis03) == 1);  // absent -> enabled
+    CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, en02, sizeof en02) == 1);
+    CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, en06, sizeof en06) == 1);
+    CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, dis03, sizeof dis03) == 0);
+    CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, dis07, sizeof dis07) == 0);
+    CHECK(mb_win_startup_approved_enabled(1, 1u /* REG_SZ */, dis03, sizeof dis03) == 1);   // non-binary -> enabled
+    CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, dis03, 0) == 1);            // empty -> enabled
+    CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, NULL, 12) == 1);            // NULL -> enabled
+  }
+
   if (failures) return 1;
   printf("tray_hide_test: ok\n");
   return 0;

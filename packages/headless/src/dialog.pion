@@ -75,16 +75,60 @@ fn press_on(v : view::View, x : Double, y : Double) -> Bool {
 }
 
 ///|
-/// `v` told `f` as a press goes down anywhere in the window while `on` says so (View::window_downs), given where it went
-/// down; a press already down as `on` came to hold is none of these.
-fn window_downs_while(v : view::View, on : () -> Bool, f : (Double, Double) -> Unit) -> Unit {
+/// `v` told `f` immediately as each press goes down anywhere in the window while `on` says so (View::window_downs),
+/// given where it went down; a press already down as `on` came to hold is none of these.
+fn window_downs_raw_while(v : view::View, on : () -> Bool, f : (Double, Double) -> Unit) -> Unit {
   let was : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
-  v.reacts(fn() { if on() { Some(v.window_downs()) } else { None } }, fn(now) {
+  v.reacts(fn() { if on() { Some(v.window_downs()) } else { Option::None } }, fn(now) {
     let before = was.v
     was.v = now
     guard before is Some(_) && now is Some(_) else { return }
     let (x, y) = v.window_down_point()
     f(x, y)
+  })
+}
+
+///|
+/// `v` told `f` on an outside press while `on` says so:
+/// - Mouse / non-touch (`!v.window_down_is_finger()`): fires immediately on `went_down` (`View::window_downs`).
+/// - Touch (`v.window_down_is_finger()`): defers until `went_up` (`View::window_held` transitions `true -> false`)
+///   and fires only if the touch was neither cancelled (`!window_called_off()`) nor dragged past touch slop
+///   (`!window_up_moved()`) while `on()` still holds.
+/// A press already down as `on` came to hold is ignored.
+fn window_downs_while(v : view::View, on : () -> Bool, f : (Double, Double) -> Unit) -> Unit {
+  let was_down : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let pending_touch : signals::Ref[Option[(Int, Double, Double)]] = signals::ref_new(Option::None)
+  v.reacts(fn() { if on() { Some(v.window_downs()) } else { Option::None } }, fn(now) {
+    let before = was_down.v
+    was_down.v = now
+    guard before is Some(_) && now is Some(count) else {
+      pending_touch.v = Option::None
+      return
+    }
+    let (x, y) = v.window_down_point()
+    if v.window_down_is_finger() {
+      pending_touch.v = Some((count, x, y))
+    } else {
+      pending_touch.v = Option::None
+      f(x, y)
+    }
+  })
+  let was_held : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+  v.reacts(fn() { if on() { Some(v.window_held()) } else { Option::None } }, fn(now) {
+    let before = was_held.v
+    was_held.v = now
+    guard before == Some(true) && now == Some(false) else { return }
+    match pending_touch.v {
+      Some((count, x, y)) => {
+        pending_touch.v = Option::None
+        if !v.window_called_off() &&
+          !v.window_up_moved() &&
+          signals::untracked(fn() { v.window_downs() }) == count {
+          f(x, y)
+        }
+      }
+      Option::None => ()
+    }
   })
 }
 

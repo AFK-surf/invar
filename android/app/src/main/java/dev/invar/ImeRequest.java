@@ -56,4 +56,16 @@ final class ImeRequest {
     static boolean retryOnTap(boolean lifted, boolean visible) {
         return lifted && !visible;
     }
+
+    /**
+     * How far the soft keyboard reaches over the host view's bottom edge, in pixels.
+     * In edge-to-edge mode ({@code edgeToEdge == true}, including {@code over()}), the view extends to the window's
+     * bottom edge (zero bottom margin), so the inset is measured directly from the window bottom without subtracting
+     * {@code barsBottom} (keeping {@code frame_h + ime_inset() == full_h}). Outside edge-to-edge mode, the view is
+     * already inset above {@code barsBottom}.
+     */
+    static int imeOverPx(boolean edgeToEdge, int imeBottom, int barsBottom) {
+        int over = edgeToEdge ? imeBottom : imeBottom - barsBottom;
+        return Math.max(0, over);
+    }
 }

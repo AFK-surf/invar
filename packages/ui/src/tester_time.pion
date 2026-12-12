@@ -658,11 +658,11 @@ pub fn Tester::assert_idle(self : Tester) -> Unit {
   }
   let cycles = self.cycles()
   if cycles.length() > 0 {
-    halt::println(("Tester::assert_idle: idle, but for what never ends while shown: " + cycles.join("; ")).to_string())
+    tester_diag_emit(("Tester::assert_idle: idle, but for what never ends while shown: " + cycles.join("; ")).to_string())
   }
   let periodic = self.periodic()
   if periodic.length() > 0 {
-    halt::println(("Tester::assert_idle: idle, but for what comes again while shown: " + periodic.join("; ")).to_string())
+    tester_diag_emit(("Tester::assert_idle: idle, but for what comes again while shown: " + periodic.join("; ")).to_string())
   }
 }
 

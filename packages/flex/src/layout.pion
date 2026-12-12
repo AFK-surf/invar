@@ -4074,6 +4074,19 @@ pub fn first_line_told(baseline : Double, middle : Double) -> Unit {
 }
 
 ///|
+/// What a measure just told of its first line (first_line_told) moved `dy` down: words drawn lower in the node's content
+/// box than at its top (view's View::words_middle, the room over them there), so a row lining them up by their first
+/// line puts them where they are drawn.
+pub fn first_line_moved(dy : Double) -> Unit {
+  if known(first_told_base.v) {
+    first_told_base.v = first_told_base.v + dy
+  }
+  if known(first_told_mid.v) {
+    first_told_mid.v = first_told_mid.v + dy
+  }
+}
+
+///|
 /// What a leaf's measure just told of its first line (first_line_told) kept on it (`b` its box), from its own top; none,
 /// none kept.
 fn first_kept(node : Node, b : Box) -> Unit {
@@ -4264,4 +4277,39 @@ pub fn Node::laid_flow(self : Node) -> Array[Node] {
 /// that does not wrap), -1 left out by its row.
 pub fn Node::line_laid(self : Node) -> Int {
   (self.marks >> 32).to_int()
+}
+
+///|
+/// What a node's padding and border take in from its sides, left, top, right and bottom (`cb_w` the width of what holds
+/// it, for percentages, as its layout reads them, box_fill): where its own content box lies inside its laid-out box,
+/// what its own words are set in. All four 0 for the common box of point paddings all 0, read from one word.
+pub fn Style::content_inset(self : Style, cb_w : Double) -> (Double, Double, Double, Double) {
+  let kinds = self.dim_kinds
+  let extra = self.extra_dims
+  let default_edges = physical_equal(extra, no_extra_dims)
+  if (kinds & BOX_SIMPLE_MASK) == BOX_SIMPLE_DEFAULT && default_edges {
+    return (or_else(self.padding_left_v, 0.0), or_else(self.padding_top_v, 0.0), or_else(self.padding_right_v, 0.0), or_else(self.padding_bottom_v, 0.0))
+  }
+  let pad_lk = kind_at(kinds, DIM_PADDING_LEFT)
+  let pad_tk = kind_at(kinds, DIM_PADDING_TOP)
+  let pad_rk = kind_at(kinds, DIM_PADDING_RIGHT)
+  let pad_bk = kind_at(kinds, DIM_PADDING_BOTTOM)
+  let pad_l = if pad_lk == LEN_AUTO { 0.0 } else { edge_of(pad_lk, self.padding_left_v, cb_w) }
+  let pad_t = if pad_tk == LEN_AUTO { 0.0 } else { edge_of(pad_tk, self.padding_top_v, cb_w) }
+  let pad_r = if pad_rk == LEN_AUTO { 0.0 } else { edge_of(pad_rk, self.padding_right_v, cb_w) }
+  let pad_b = if pad_bk == LEN_AUTO { 0.0 } else { edge_of(pad_bk, self.padding_bottom_v, cb_w) }
+  let bor_lk = kind_at(kinds, DIM_BORDER_LEFT)
+  let bor_tk = kind_at(kinds, DIM_BORDER_TOP)
+  let bor_rk = kind_at(kinds, DIM_BORDER_RIGHT)
+  let bor_bk = kind_at(kinds, DIM_BORDER_BOTTOM)
+  let bor_k = bor_lk | bor_rk | bor_tk | bor_bk
+  if bor_k == 0 || (default_edges && (bor_k & 2) == 0) {
+    return (pad_l, pad_t, pad_r, pad_b)
+  }
+  (
+    pad_l + (if bor_lk == LEN_AUTO { 0.0 } else { edge_of(bor_lk, extra.border_left_v, cb_w) }),
+    pad_t + (if bor_tk == LEN_AUTO { 0.0 } else { edge_of(bor_tk, extra.border_top_v, cb_w) }),
+    pad_r + (if bor_rk == LEN_AUTO { 0.0 } else { edge_of(bor_rk, extra.border_right_v, cb_w) }),
+    pad_b + (if bor_bk == LEN_AUTO { 0.0 } else { edge_of(bor_bk, extra.border_bottom_v, cb_w) }),
+  )
 }

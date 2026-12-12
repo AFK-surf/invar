@@ -1,0 +1,157 @@
+import "signals"
+import "view"
+
+///|
+/// Fixed 40pt rows. Follow a visible row through a head resize, optionally growing
+/// the preceding row by the very same amount as the head.
+fn rows_head_change(before : Double, after : Double, offset : Double, row : Int, dy : Double, foot~ : Bool = false, jump~ : Bool = false, viewport~ : Double = 200.0, count~ : Int = 10, from_end~ : Bool = false) -> Unit {
+  let keys : Array[Int] = []
+  for k in 0..<count {
+    keys.push(k)
+  }
+  let head = signals::signal(before)
+  let height = signals::signal(40.0)
+  let s = view::Scroll::list()
+  // Judge the height changes as motion. An immediate answer resets row history.
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.scrolls_window(s, fn() { keys }, fn(slot, k) {
+      slot.box(fn(b) {
+        b.ground(0x119950FFL).says(view::said(view::Role::Button, label="row\{k}"))
+        if k == row - 1 {
+          b.height(height)
+        } else {
+          b.height(40.0)
+        }
+      })
+    }, est=40.0, from_end=from_end, follows=fn() { foot }, head=fn(h) { h.height(head) })
+  }, w=300.0, h=viewport)
+  t.motion = MotionJudged::Count
+  t.frame(ms=16.0)
+  if !foot {
+    s.put(offset)
+  }
+  for _ in 0..<12 {
+    t.frame(ms=16.0)
+  }
+  let y = fn() {
+    match t.query(view::Role::Button, label="row\{row}") {
+      Some(n) => n.rect.1
+      Option::None => panic("expected a visible row")
+    }
+  }
+  let was = y()
+  let first = if from_end { dmax(before, viewport - count.to_double() * 40.0) } else { before }
+  debug_assert(s.drawn_now() == offset && was == first + row.to_double() * 40.0 - offset, "initial offset \{s.drawn_now()}, row at \{was}")
+  debug_assert(rows_steady.found.length() == 0, "steady before resizing the head")
+  // Identify the tracked row by its position before the change. A false alarm
+  // on its stationary predecessor must not satisfy the jump case.
+  let target = signals::ref_new("")
+  rows_steady.seen.each(fn(key, samples) {
+    if samples.length() == 4 && samples[3].2 == was {
+      target.v = key
+    }
+  })
+  debug_assert(target.v != "", "the visible row has a full history")
+  head.set(after)
+  if jump {
+    height.set(80.0)
+  }
+  t.frame(ms=16.0)
+  // A second judgement of the same frame must not shift the samples twice.
+  t.hold_rows_steady()
+  for _ in 0..<3 {
+    debug_assert(y() == was + dy, "head \{before} to \{after} at \{offset}: row \{row} moved \{y() - was}, expected \{dy}")
+    t.frame(ms=16.0)
+  }
+  let faults = rows_steady.found.length()
+  if jump {
+    rows_steady.found.each(fn(f) { debug_assert(f.starts_with("row " + target.v + " "), "wrong row: \{f}, wanted \{target.v}") })
+  }
+  t.dispose()
+  debug_assert(faults == (if jump { 1 } else { 0 }), "head \{before} to \{after} at \{offset}: \{faults} row faults")
+}
+
+test "rows_steady: a head appears above the reading position" {
+  rows_head_change(0.0, 40.0, 120.0, 4, 0.0)
+}
+
+test "rows_steady: a head grows above the reading position" {
+  rows_head_change(40.0, 80.0, 160.0, 4, 0.0)
+}
+
+test "rows_steady: a head shrinks above the reading position" {
+  rows_head_change(80.0, 40.0, 200.0, 4, 0.0)
+}
+
+test "rows_steady: a head disappears above the reading position" {
+  rows_head_change(40.0, 0.0, 160.0, 4, 0.0)
+}
+
+test "rows_steady: exactly at the first row the head is already out of sight" {
+  rows_head_change(40.0, 80.0, 40.0, 1, 0.0)
+  rows_head_change(40.0, 0.0, 40.0, 1, 0.0)
+}
+
+test "rows_steady: rows move with the head at scroll zero" {
+  rows_head_change(0.0, 40.0, 0.0, 1, 40.0)
+  rows_head_change(40.0, 0.0, 0.0, 1, -40.0)
+}
+
+test "rows_steady: rows move with the head while scrolled inside it" {
+  rows_head_change(40.0, 80.0, 20.0, 1, 40.0)
+  rows_head_change(80.0, 40.0, 20.0, 1, -40.0)
+  rows_head_change(40.0, 0.0, 20.0, 1, -40.0)
+}
+
+test "rows_steady: shrinking the head until the list fits clamps scrolling to zero" {
+  rows_head_change(40.0, 0.0, 20.0, 1, -20.0, viewport=400.0)
+}
+
+test "rows_steady: shrinking the head can leave a smaller nonzero scroll range" {
+  rows_head_change(40.0, 0.0, 20.0, 1, -30.0, viewport=390.0)
+}
+
+test "rows_steady: following the foot holds the rows through head changes" {
+  rows_head_change(40.0, 80.0, 240.0, 7, 0.0, foot=true)
+  rows_head_change(80.0, 40.0, 280.0, 7, 0.0, foot=true)
+}
+
+test "rows_steady: a real row step as high as the hidden head change is still caught" {
+  rows_head_change(40.0, 80.0, 160.0, 4, 40.0, jump=true)
+}
+
+test "rows_steady: at the limit without following the foot" {
+  rows_head_change(40.0, 0.0, 20.0, 1, -20.0, viewport=420.0)
+}
+
+test "rows_steady: within half a point of the limit without following the foot" {
+  rows_head_change(40.0, 0.0, 20.0, 1, -20.0, viewport=419.6)
+}
+
+test "rows_steady: a short list moves with its head" {
+  rows_head_change(0.0, 40.0, 0.0, 1, 40.0, count=4, viewport=300.0)
+  rows_head_change(40.0, 80.0, 0.0, 1, 40.0, count=4, viewport=300.0)
+  rows_head_change(40.0, 0.0, 0.0, 1, -40.0, count=4, viewport=300.0)
+}
+
+test "rows_steady: a short list following its foot still moves with the head" {
+  rows_head_change(40.0, 0.0, 0.0, 1, -40.0, count=4, viewport=300.0, foot=true)
+  rows_head_change(0.0, 40.0, 0.0, 1, 40.0, count=4, viewport=300.0, foot=true)
+  rows_head_change(40.0, 80.0, 0.0, 1, 40.0, count=4, viewport=300.0, foot=true)
+}
+
+test "rows_steady: a list following its foot becomes shorter than the viewport" {
+  rows_head_change(80.0, 0.0, 20.0, 1, -60.0, count=4, viewport=220.0, foot=true)
+}
+
+test "rows_steady: a list following its foot grows beyond the viewport" {
+  rows_head_change(40.0, 100.0, 0.0, 1, 20.0, count=4, viewport=220.0, foot=true)
+}
+
+test "rows_steady: a growing head consumes the space above bottom-aligned rows first" {
+  rows_head_change(160.0, 200.0, 0.0, 1, 20.0, count=4, viewport=340.0, from_end=true)
+}
+
+test "rows_steady: a shrinking head restores the space above bottom-aligned rows" {
+  rows_head_change(200.0, 160.0, 0.0, 1, -20.0, count=4, viewport=340.0, from_end=true)
+}

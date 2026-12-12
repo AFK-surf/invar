@@ -50,6 +50,7 @@ void mb_render_forget(int wid);
 // textures, the read back's framebuffer (gles_render.h). Made again as a frame needs them.
 void mb_render_trim(void);
 int mb_render_take_gpu_error(void);
+int64_t mb_render_solid_step(int64_t until, int64_t now, int flags);
 // the frame presented last drawn again and written as a PNG: 1 when written
 int mb_render_snapshot(const char *path);
 // a glyph's picture put in its atlas (colour: the colour glyphs' RGBA one, else the words' one byte a pixel), uploaded

@@ -657,6 +657,13 @@ pub fn View::words_centered_now(self : View) -> Bool {
 }
 
 ///|
+/// The halo its words are drawn on as it is said now (View::words_halo: `(blur, ink)`).
+pub fn View::words_halo_now(self : View) -> (Double, Int64) {
+  guard self.live() is Some(n) else { return (0.0, 0L) }
+  n.look.extra_part.halo
+}
+
+///|
 /// A piece of words, `text`, in `weight` (0: the words' own) and `ink` (0: the node's), the rest as the words are set
 /// (a run of text's: View::words_runs).
 pub fn words_run(text : String, weight? : Int, ink? : Int64) -> text::Run {
@@ -1525,12 +1532,13 @@ pub struct GlyphLook {
   pub sx : Double
   pub turn : Double
   pub color : Option[Int64]
+  pub color_right : Option[Int64]
 }
 
 ///|
 /// A glyph drawn as laid out, with no offset, scale, rotation, or ink override.
 pub fn GlyphLook::still() -> GlyphLook {
-  GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0, turn: 0.0, color: None }
+  GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0, turn: 0.0, color: None, color_right: None }
 }
 
 ///|
@@ -1543,8 +1551,9 @@ pub fn GlyphLook::of(
   sx~ : Double = 1.0,
   turn~ : Double = 0.0,
   color? : Int64,
+  color_right? : Int64,
 ) -> GlyphLook {
-  GlyphLook::{ alpha, dx, dy, scale, sx, turn, color }
+  GlyphLook::{ alpha, dx, dy, scale, sx, turn, color, color_right }
 }
 ///|
 /// A glyph as it is painted, for its own look (View::glyphs_by; an old view's Ctx::glyphs_by):
@@ -1560,6 +1569,9 @@ pub fn GlyphLook::of(
 ///   nor a centred line's shift). What it is in the cells its words are cut into (ui's glyph_cells). 0 for what is not
 ///   a glyph.
 
+/// - `w`: its advance width along that line, in the same points as `cx` (`[cx - w * 0.5, cx + w * 0.5]` spans its
+///   advance cell). 0 for what is not a glyph.
+
 #derive(Eq)
 pub struct GlyphAt {
   pub index : Int
@@ -1570,6 +1582,7 @@ pub struct GlyphAt {
   pub foot : Double
   pub line : Int
   pub cx : Double
+  pub w : Double
 }
 ///|
 /// Each glyph of its words drawn with what `f` gives for `state` as it is said now and that glyph (GlyphAt): words

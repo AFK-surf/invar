@@ -200,6 +200,8 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
 }
 
 test "ground_kind flat Double encoding and words_over_hides preserve exact semantics across all kinds" {
+  // (no instance's owner known, whatever an earlier test painted last)
+  inst_owners_clear()
   let a : FixedArray[Float] = FixedArray::make(11 * inst_size, 0.0)
   // Helper: fill bounding box [0..100, 0..40] with matching clip rect
   let set_box = fn(j : Int, kind : Double, alpha : Double, tint_a : Double, shape_mode : Double) {

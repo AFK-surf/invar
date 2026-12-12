@@ -355,7 +355,8 @@ fn apple_chat_scene(root : view::View, pre_scroll : Double) -> Unit {
                 let _ = top_r.box(fn(tm : view::View) -> Unit {
                   let _ = tm
                   .shrink(view::Live::Is(0.0))
-                  .padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
+                  // (2 of room under its words, the box as tall as it was, its words where they were drawn: at its top)
+                  .padding(view::Live::Is((0.0, 0.0, 0.0, 2.0)))
                   .words(view::Live::Is(stamp), look=lg::words_at(11.0, lines=1))
                   .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
                 })
@@ -1415,8 +1416,9 @@ fn ios27_parity_scene(root : view::View) -> Unit {
   let dd_tab = lg::DampedDrag::new(0.0, lo=0.0, hi=3.0, held_scale=1.16)
   let sec_hdr = fn(p : view::View, text : String) -> Unit {
     let _ = p.box(fn(h : view::View) -> Unit {
+      // (12 of room after its words, the box as wide as it was, its words where they were drawn: at its left)
       let _ = h
-      .padding(view::Live::Is((12.0, 0.0, 0.0, 0.0)))
+      .padding(view::Live::Is((0.0, 0.0, 12.0, 0.0)))
       .words(
         view::Live::Is(text),
         look=view::WordsLook::{ ..lg::words_at(13.5, weight=600), tracking: view::Spacing::Points(0.35) },

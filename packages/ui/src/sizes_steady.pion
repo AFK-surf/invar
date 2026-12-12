@@ -42,6 +42,169 @@ import "signals"
 // what it holds: there and back is that way's; its top and its sizes are, and its left edge once it is over.
 
 ///|
+struct SizesScratch {
+  mut cap : Int
+  mut fids : Array[view::NodeId]
+  mut ya : Array[Double]
+  mut sx_at : Array[Double]
+  mut sy_at : Array[Double]
+  mut drawn_pos_x : Array[Double]
+  mut drawn_pos_y : Array[Double]
+  mut scale_ratio_x : Array[Double]
+  mut scale_ratio_y : Array[Double]
+  mut yb : Array[Double]
+  mut al : Array[Double]
+  mut c_top : Array[Double]
+  mut c_bot : Array[Double]
+  mut xb : Array[Double]
+  mut c_left : Array[Double]
+  mut c_right : Array[Double]
+  mut row_at : Array[Double]
+  mut col_at : Array[Double]
+  mut set_out : Array[Double]
+  mut rev_at : Array[Double]
+  mut in_row : Array[Bool]
+  mut by_scroll : Array[Bool]
+  mut put_now : Array[Bool]
+  mut shaken : Array[Bool]
+  mut stuck : Array[Bool]
+  mut ordered : Array[Bool]
+  mut reused_ep : Array[Int]
+  mut answered_in : Array[Int]
+  order : Array[Int]
+  up : Array[Int]
+  gone : Array[Int]
+  rehead : Array[(Int, SizesSeen)]
+  count : Map[Int, Int]
+  puts_now : collections::OrderedMap[Int, (Double, Double)]
+  laids_now : collections::OrderedMap[Int, Double]
+}
+
+///|
+fn SizesScratch::new() -> SizesScratch {
+  SizesScratch::{
+    cap: 0,
+    fids: [],
+    ya: [],
+    sx_at: [],
+    sy_at: [],
+    drawn_pos_x: [],
+    drawn_pos_y: [],
+    scale_ratio_x: [],
+    scale_ratio_y: [],
+    yb: [],
+    al: [],
+    c_top: [],
+    c_bot: [],
+    xb: [],
+    c_left: [],
+    c_right: [],
+    row_at: [],
+    col_at: [],
+    set_out: [],
+    rev_at: [],
+    in_row: [],
+    by_scroll: [],
+    put_now: [],
+    shaken: [],
+    stuck: [],
+    ordered: [],
+    reused_ep: [],
+    answered_in: [],
+    order: [],
+    up: [],
+    gone: [],
+    rehead: [],
+    count: Map::new(),
+    puts_now: collections::ordered_map_new(),
+    laids_now: collections::ordered_map_new(),
+  }
+}
+
+///|
+fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
+  if self.cap < k {
+    let n = if k > self.cap * 2 { k } else { self.cap * 2 }
+    self.cap = n
+    self.fids = Array::make(n, no_frame_id)
+    self.ya = Array::make(n, 1.0)
+    self.sx_at = Array::make(n, 1.0)
+    self.sy_at = Array::make(n, 1.0)
+    self.drawn_pos_x = Array::make(n, 0.0)
+    self.drawn_pos_y = Array::make(n, 0.0)
+    self.scale_ratio_x = Array::make(n, 1.0)
+    self.scale_ratio_y = Array::make(n, 1.0)
+    self.yb = Array::make(n, 0.0)
+    self.al = Array::make(n, 1.0)
+    self.c_top = Array::make(n, -1.0e9)
+    self.c_bot = Array::make(n, 1.0e9)
+    self.xb = Array::make(n, 0.0)
+    self.c_left = Array::make(n, -1.0e9)
+    self.c_right = Array::make(n, 1.0e9)
+    self.row_at = Array::make(n, 0.0)
+    self.col_at = Array::make(n, 0.0)
+    self.set_out = Array::make(n, -1.0)
+    self.rev_at = Array::make(n, -1.0)
+    self.in_row = Array::make(n, false)
+    self.by_scroll = Array::make(n, false)
+    self.put_now = Array::make(n, false)
+    self.shaken = Array::make(n, false)
+    self.stuck = Array::make(n, false)
+    self.ordered = Array::make(n, false)
+    self.reused_ep = Array::make(n, 0)
+    self.answered_in = Array::make(n, -1)
+  } else {
+    for i in 0..<k {
+      self.fids[i] = no_frame_id
+      self.ya[i] = 1.0
+      self.sx_at[i] = 1.0
+      self.sy_at[i] = 1.0
+      self.drawn_pos_x[i] = 0.0
+      self.drawn_pos_y[i] = 0.0
+      self.scale_ratio_x[i] = 1.0
+      self.scale_ratio_y[i] = 1.0
+      self.yb[i] = 0.0
+      self.al[i] = 1.0
+      self.c_top[i] = -1.0e9
+      self.c_bot[i] = 1.0e9
+      self.xb[i] = 0.0
+      self.c_left[i] = -1.0e9
+      self.c_right[i] = 1.0e9
+      self.row_at[i] = 0.0
+      self.col_at[i] = 0.0
+      self.set_out[i] = -1.0
+      self.rev_at[i] = -1.0
+      self.in_row[i] = false
+      self.by_scroll[i] = false
+      self.put_now[i] = false
+      self.shaken[i] = false
+      self.stuck[i] = false
+      self.ordered[i] = false
+      self.reused_ep[i] = 0
+      self.answered_in[i] = -1
+    }
+  }
+  self.order.clear()
+  self.up.clear()
+  self.gone.clear()
+  self.rehead.clear()
+  self.count.clear()
+  self.puts_now.clear()
+  self.laids_now.clear()
+}
+
+///|
+fn SizesScratch::reset(self : SizesScratch) -> Unit {
+  self.order.clear()
+  self.up.clear()
+  self.gone.clear()
+  self.rehead.clear()
+  self.count.clear()
+  self.puts_now.clear()
+  self.laids_now.clear()
+}
+
+///|
 struct SizesSteady {
   mut held : Bool
   mut file : String
@@ -55,6 +218,37 @@ struct SizesSteady {
   mut puts : collections::OrderedMap[Int, (Double, Double)]
   mut laids : collections::OrderedMap[Int, Double]
   mut judged : Double
+  mut skip_enabled : Bool
+  mut steady_armed : Bool
+  mut steady_scale : Double
+  mut steady_period : Double
+  mut steady_tree_id : Int
+  mut steady_ctx_count : Int
+  mut steady_view_due : Int
+  mut steady_offset_rev : Int
+  mut steady_paint_made : Int
+  mut steady_paint_copied : Int
+  mut steady_paint_handed : Int
+  mut steady_looks_frames : Int
+  mut steady_paints_alone : Int
+  mut sw_made : Int
+  mut sw_let_go : Int
+  mut sw_laid : Int
+  mut sw_measured : Int
+  mut sw_composed : Int
+  mut sw_changes : Int
+  mut sw_orders : Int
+  mut sw_structure : Int
+  mut sw_bindings_run : Int
+  mut sw_passes : Int
+  mut sw_computes : Int
+  mut skip_ts : FixedArray[Double]
+  mut skip_count : Int
+  mut skip_head : Int
+  mut ran : Int
+  mut steady_skipped : Int
+  mut unheld_skipped : Int
+  mut scratch : SizesScratch
 }
 
 ///|
@@ -214,6 +408,36 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.puts.clear()
   sizes_steady.laids.clear()
   sizes_steady.judged = -1.0e9
+  sizes_steady.skip_enabled = true
+  sizes_steady.steady_armed = false
+  sizes_steady.steady_scale = -1.0
+  sizes_steady.steady_period = -1.0
+  sizes_steady.steady_tree_id = -1
+  sizes_steady.steady_ctx_count = -1
+  sizes_steady.steady_view_due = -1
+  sizes_steady.steady_offset_rev = -1
+  sizes_steady.steady_paint_made = -1
+  sizes_steady.steady_paint_copied = -1
+  sizes_steady.steady_paint_handed = -1
+  sizes_steady.steady_looks_frames = -1
+  sizes_steady.steady_paints_alone = -1
+  sizes_steady.sw_made = -1
+  sizes_steady.sw_let_go = -1
+  sizes_steady.sw_laid = -1
+  sizes_steady.sw_measured = -1
+  sizes_steady.sw_composed = -1
+  sizes_steady.sw_changes = -1
+  sizes_steady.sw_orders = -1
+  sizes_steady.sw_structure = -1
+  sizes_steady.sw_bindings_run = -1
+  sizes_steady.sw_passes = -1
+  sizes_steady.sw_computes = -1
+  sizes_steady.skip_count = 0
+  sizes_steady.skip_head = 0
+  sizes_steady.ran = 0
+  sizes_steady.steady_skipped = 0
+  sizes_steady.unheld_skipped = 0
+  sizes_steady.scratch.reset()
   sizes_steady.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -508,10 +732,158 @@ fn Ctx::sizes_steady_faults(self : Ctx, now : Double, period : Double) -> Array[
 }
 
 ///|
+/// Replay any steady-skipped frame timestamps back into `sizes_steady.seen` before a full `sizes_faults` pass,
+/// preserving exact 5-sample timestamp history and `scale_at`/`scale_end` so skipping 1 or N steady frames before
+/// a sudden jump produces byte-identical fault reports and timestamps without false `gap > 2.5 * period` resets.
+fn sizes_steady_replay_skipped() -> Unit {
+  let m = sizes_steady.skip_count
+  if m <= 0 {
+    return
+  }
+  let head = sizes_steady.skip_head
+  let skip_ts = sizes_steady.skip_ts
+  let last_ts = if m < 5 { skip_ts[m - 1] } else { skip_ts[(head + 4) % 5] }
+  sizes_steady.seen.each(fn(_, entry) {
+    let mut cur_opt : Option[SizesSeen] = Some(entry)
+    while cur_opt is Some(ns) {
+      ns.at = last_ts
+      if ns.scale_at > -1.0e8 {
+        ns.scale_at = last_ts
+        ns.scale_end = last_ts
+      }
+      for s in 0..<6 {
+        if ns.seen_len[s] == 5 {
+          let base = s * 5
+          if m == 5 {
+            for j in 0..<5 {
+              let tj = skip_ts[(head + j) % 5]
+              ns.seen_t0[base + j] = tj
+              ns.seen_t1[base + j] = tj
+            }
+          } else {
+            let keep = 5 - m
+            for j in 0..<keep {
+              ns.seen_t0[base + j] = ns.seen_t0[base + j + m]
+              ns.seen_t1[base + j] = ns.seen_t1[base + j + m]
+            }
+            for j in 0..<m {
+              let tj = skip_ts[j]
+              ns.seen_t0[base + keep + j] = tj
+              ns.seen_t1[base + keep + j] = tj
+            }
+          }
+        }
+      }
+      cur_opt = ns.next
+    }
+  })
+  sizes_steady.skip_count = 0
+  sizes_steady.skip_head = 0
+}
+
+///|
+/// O(1) lossless steady-state skip check. Returns `true` only when every geometry, tree, scroll, look, input,
+/// and timing invariant matches the armed steady frame identically; fails open to full `sizes_faults` on any doubt.
+fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool {
+  if !sizes_steady.skip_enabled || !sizes_steady.steady_armed {
+    return false
+  }
+  let dt = now - sizes_steady.judged
+  if dt < 0.5 * period || dt > 2.5 * period {
+    return false
+  }
+  if period != sizes_steady.steady_period || self.scale != sizes_steady.steady_scale {
+    return false
+  }
+  if sizes_steady.window != (self.width, self.height) {
+    return false
+  }
+  if sizes_steady.words != signals::untracked(font_scale) {
+    return false
+  }
+  let b = signals::untracked(system_bars)
+  if sizes_steady.bars != (b.top, b.bottom, b.left, b.right) {
+    return false
+  }
+  if rows_steady.hand != sizes_steady.hand {
+    return false
+  }
+  if self.down || view_holds() {
+    return false
+  }
+  if self.cycling || looks_own.cycling || self.motion_left || !cycle_frame.is_empty() || !view_cycle_looks.is_empty() {
+    return false
+  }
+  if built_why.v != "" ||
+  painted_why.v != "" ||
+  frame_unseen.v ||
+  looks_frames.v != sizes_steady.steady_looks_frames + 1 ||
+  paints_alone.v != sizes_steady.steady_paints_alone {
+    return false
+  }
+  if old_whole.v || !old_islands.is_empty() || self.count != sizes_steady.steady_ctx_count {
+    return false
+  }
+  guard view_app.v is Some(tr) else { return false }
+  if tr.phys_id() != sizes_steady.steady_tree_id {
+    return false
+  }
+  if view_resident_read() {
+    return false
+  }
+  if view_due.v.untracked() != sizes_steady.steady_view_due || view_offset_rev.v != sizes_steady.steady_offset_rev {
+    return false
+  }
+  if view_paint_work.made != sizes_steady.steady_paint_made ||
+  view_paint_work.copied != sizes_steady.steady_paint_copied ||
+  view_paint_work.handed != sizes_steady.steady_paint_handed {
+    return false
+  }
+  let w = tr.work()
+  if w.made != sizes_steady.sw_made ||
+  w.let_go != sizes_steady.sw_let_go ||
+  w.laid != sizes_steady.sw_laid ||
+  w.measured != sizes_steady.sw_measured ||
+  w.composed != sizes_steady.sw_composed ||
+  w.changes != sizes_steady.sw_changes ||
+  w.orders != sizes_steady.sw_orders ||
+  w.structure != sizes_steady.sw_structure ||
+  w.bindings_run != sizes_steady.sw_bindings_run ||
+  w.passes != sizes_steady.sw_passes ||
+  w.computes != sizes_steady.sw_computes {
+    return false
+  }
+  if tr.has_particle_flights() || tr.has_way_reversed() || tr.has_shakes() {
+    return false
+  }
+  if !tr.boxes_changed_seen(sizes_steady.judged, now).is_empty() || !tr.props_answered_seen(sizes_steady.judged, now).is_empty() {
+    return false
+  }
+  let m = sizes_steady.skip_count
+  if m < 5 {
+    sizes_steady.skip_ts[m] = now
+    sizes_steady.skip_count = m + 1
+  } else {
+    let head = sizes_steady.skip_head
+    sizes_steady.skip_ts[head] = now
+    sizes_steady.skip_head = (head + 1) % 5
+  }
+  sizes_steady.steady_looks_frames = looks_frames.v
+  sizes_steady.judged = now
+  sizes_steady.steady_skipped = sizes_steady.steady_skipped + 1
+  true
+}
+
+///|
 /// The faults the frame just drawn (at `now`, the display's frames `period` apart) shows, each said once: whether it is
 /// along a row (measure_across), of whom, how.
 fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, String)] {
+  sizes_steady_replay_skipped()
+  sizes_steady.steady_armed = false
+  sizes_steady.ran = sizes_steady.ran + 1
   let out : Array[(Bool, String)] = []
+  let steady_flags = FixedArray::make(6, false)
+  let base_ctx_count = self.count
   let words = signals::untracked(font_scale)
   // (the system's bars said otherwise: the room they leave the window laid out anew at once, no motion of anything in
   // it, as the window made another size is)
@@ -528,9 +900,12 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   let cur_visit_seq = sizes_visit_seq.v
   self.with_tree_nodes(ground_drawn=false, fn() {
     let tree = view_tree()
+    let k = self.count
+    let scratch = sizes_steady.scratch
+    scratch.prepare(k)
     // (one ident twice in the frame: who either is, unsaid)
-    let count : Map[Int, Int] = Map::with_capacity(self.count)
-    for i in 0..<self.count {
+    let count = scratch.count
+    for i in 0..<k {
       let id = self.nodes[i].ident
       count.set(id, count.get(id).unwrap_or(0) + 1)
     }
@@ -542,52 +917,51 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // scrolled alone (Node's scroll_off), so what is in it measured from that node's top has the scroll taken out, but
     // for where a page's list's scroll was put for what came out another height over what shows (Tree::scroll_corrected),
     // what shows held where it was by it: worked out from what holds it)
-    let k = self.count
     // (which of the window's tree's nodes each of the frame's is, looked up once for all that asks it below)
-    let fids : Array[view::NodeId] = Array::make(k, no_frame_id)
+    let fids = scratch.fids
     for i in 0..<k {
       fids[i] = tree_frame_ids.get_or_default(i, no_frame_id)
     }
-    let ya = Array::make(k, 1.0)
+    let ya = scratch.ya
     // (and how big it is drawn across and down, its holders' scales and its own (corner_scale_at for a node of the
     // window's tree, as the tree's walk worked it out; else its holder's by its look's); its drawn edges, left and top, in
     // the window's terms; and how big it was drawn in the frame before over how big now, across and down)
-    let sx_at = Array::make(k, 1.0)
-    let sy_at = Array::make(k, 1.0)
-    let drawn_pos_x : Array[Double] = Array::make(k, 0.0)
-    let drawn_pos_y : Array[Double] = Array::make(k, 0.0)
-    let scale_ratio_x : Array[Double] = Array::make(k, 1.0)
-    let scale_ratio_y : Array[Double] = Array::make(k, 1.0)
-    let yb = Array::make(k, 0.0)
-    let al = Array::make(k, 1.0)
-    let c_top = Array::make(k, -1.0e9)
-    let c_bot = Array::make(k, 1.0e9)
+    let sx_at = scratch.sx_at
+    let sy_at = scratch.sy_at
+    let drawn_pos_x = scratch.drawn_pos_x
+    let drawn_pos_y = scratch.drawn_pos_y
+    let scale_ratio_x = scratch.scale_ratio_x
+    let scale_ratio_y = scratch.scale_ratio_y
+    let yb = scratch.yb
+    let al = scratch.al
+    let c_top = scratch.c_top
+    let c_bot = scratch.c_bot
     // (and across: how far its looks put it off where it is laid out, and what clips it there, so what is cut off to a
     // side, a page slid off out of its column, shows as little as what is cut off above or below)
-    let xb = Array::make(k, 0.0)
-    let c_left = Array::make(k, -1.0e9)
-    let c_right = Array::make(k, 1.0e9)
-    let row_at = Array::make(k, 0.0)
+    let xb = scratch.xb
+    let c_left = scratch.c_left
+    let c_right = scratch.c_right
+    let row_at = scratch.row_at
     // (and its row's left edge as drawn, where it is in one: what is in it measured from there across)
-    let col_at = Array::make(k, 0.0)
-    let in_row = Array::make(k, false)
+    let col_at = scratch.col_at
+    let in_row = scratch.in_row
     // (and when the rows' way of the list it is in last set out: list_size.pion's RowCauses, -1 none)
-    let set_out = Array::make(k, -1.0)
+    let set_out = scratch.set_out
     // (and whether it is moved by how far a column of the tree's is scrolled, by its offset alone (Node's scroll_off,
     // Tree::scroll_off_by), other than as the one node the column holds: its bar's thumb and what that holds, along its
     // track as the column goes, so in a frame the hand scrolled it as far in one frame as the hand did)
-    let by_scroll = Array::make(k, false)
+    let by_scroll = scratch.by_scroll
     // (and whether that column was put at once since the frame before (Scroll::put: a page's list brought to a block or
     // its foot), or its list's keys changed by data since (what it holds another length): what it moves by its offset
     // alone goes there with it in this frame, as far as the put took it, its thumb as long as what the column holds came
     // to in that frame's layout, as it does in a frame the hand scrolled it (design invariant,
     // 2026-11-13: a thumb says where the reader is in what the column holds, which the keys changing changes at once))
-    let put_now = Array::make(k, false)
+    let put_now = scratch.put_now
     // (and whether it shakes across now, itself or what holds it (View::shakes_while, motion's ShakeWay::shakes): where
     // its left edge is drawn is that way's while it goes, turning back on purpose; its top and its sizes judged as ever)
-    let shaken = Array::make(k, false)
+    let shaken = scratch.shaken
     // Latest C1 velocity-preserving spring reversal timestamp on this node or an ancestor (-1.0 if none).
-    let rev_at = Array::make(k, -1.0)
+    let rev_at = scratch.rev_at
     let has_way_rev = match tree {
       Some(tr) => tr.has_way_reversed()
       Option::None => false
@@ -595,17 +969,17 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // (and whether it is held at a top as what scrolls it moves, itself or what holds it in its row (View::sticky):
     // where it is down its row is the hold's, stopping as it is caught and going on as it is let go on purpose; its
     // sizes, where it is across and where it is down out of a row judged as ever)
-    let stuck = Array::make(k, false)
+    let stuck = scratch.stuck
     // (and how many times the block of a page's list it is in was taken for another key (Tree::reused_epoch_of), one
     // more; 0 in none: what is drawn in a block taken for another key is that key's, never the one before stepping, even
     // where the block was out of sight between, put by)
-    let reused_ep = Array::make(k, 0)
-    let puts_now : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
-    let laids_now : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+    let reused_ep = scratch.reused_ep
+    let puts_now = scratch.puts_now
+    let laids_now = scratch.laids_now
     // (what holds each before it: a node of the window's tree put among the frame's may come after what it holds)
-    let order : Array[Int] = []
-    let ordered = Array::make(k, false)
-    let up : Array[Int] = []
+    let order = scratch.order
+    let ordered = scratch.ordered
+    let up = scratch.up
     for i in 0..<k {
       up.clear()
       let mut q = i
@@ -715,6 +1089,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       if p >= 0 && p < k && put_now[p] {
         put_now[i] = true
       }
+      if put_now[i] {
+        steady_flags[0] = true
+      }
       if has_fid {
         match tree {
           Some(tr) if tr.sticks_any() && tr.is_sticky(fid) => stuck[i] = true
@@ -730,6 +1107,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       } else {
         false
       })
+      if shaken[i] {
+        steady_flags[2] = true
+      }
       let parent_rev = if p >= 0 && p < k { rev_at[p] } else { -1.0 }
       let own_rev = if has_way_rev && has_fid {
         match tree {
@@ -787,6 +1167,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           in_row[i] = in_row[p]
           set_out[i] = set_out[p]
           stuck[i] = stuck[i] || stuck[p]
+        }
+        if stuck[i] {
+          steady_flags[3] = true
         }
         // (on a flight's way: drawn in the window's terms, in no row of what it is drawn among (shared.pion), what it
         // holds measured from it as ever)
@@ -847,11 +1230,12 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       }
       Option::None => None
     }
-    let answered_in = Array::make(k, -1)
+    let answered_in = scratch.answered_in
     match tree {
       Some(tr) => {
         let marked = tr.props_answered_between(sizes_steady.judged, now)
         if marked.length() > 0 {
+          steady_flags[1] = true
           let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
           for i in 0..<k {
             let id = fids[i]
@@ -924,6 +1308,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
             })
             if !on {
               put_now[i] = true
+              steady_flags[0] = true
             }
           }
         }
@@ -944,6 +1329,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       let base = slot * 5
       let slen = ns.seen_len[slot]
       let gap = slen > 0 && now - ns.seen_t1[base + slen - 1] > 2.5 * period
+      if gap {
+        steady_flags[4] = true
+      }
       if gap || resized || !shows || holds_now || (hand_now && by_scroll[i]) || put_now[i] {
         if shows && holds_now {
           ns.ever = ns.ever | (1 << slot)
@@ -1304,10 +1692,25 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         out.push((measure_across(f.2), self.sizes_steady_said(f.0) + ": " + f.1 + self.sizes_steady_made(f.0)))
       }
     }
+    if !faults.is_empty() || reach_on || has_particles || has_way_rev || holds_now {
+      steady_flags[5] = true
+    }
   })
   sizes_steady.judged = now
-  let gone : Array[Int] = []
-  let rehead : Array[(Int, SizesSeen)] = []
+  let gone = sizes_steady.scratch.gone
+  let rehead = sizes_steady.scratch.rehead
+  let steady_ok = FixedArray::make(1,
+    sizes_steady.skip_enabled &&
+    !resized &&
+    !hand_now &&
+    !steady_flags[0] &&
+    !steady_flags[1] &&
+    !steady_flags[2] &&
+    !steady_flags[3] &&
+    !steady_flags[4] &&
+    !steady_flags[5] &&
+    out.is_empty(),
+  )
   sizes_steady.seen.each(fn(k, head) {
     let mut new_head : Option[SizesSeen] = Option::None
     let mut prev : Option[SizesSeen] = Option::None
@@ -1315,17 +1718,49 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     while cur_opt is Some(ns) {
       let nxt = ns.next
       if ns.visit_seq != cur_visit_seq {
+        steady_ok[0] = false
         match prev {
           Some(p) => p.next = nxt
           Option::None => ()
         }
       } else {
         // (a measure not taken this frame is let go, as one never seen)
+        let mut any_visible = false
         for s in 0..<6 {
           if (ns.touched & (1 << s)) == 0 {
             ns.seen_len[s] = 0
             ns.turned[s] = -1.0e9
             ns.first_unasked[s] = false
+          } else if steady_ok[0] {
+            let slen = ns.seen_len[s]
+            if slen == 5 {
+              any_visible = true
+              let base = s * 5
+              let v0 = ns.seen_val[base]
+              if ns.first_unasked[s] ||
+              (ns.turned[s] > -1.0e8 && now < ns.turned[s] + rows_turn_ms) ||
+              ns.seen_val[base + 1] != v0 ||
+              ns.seen_val[base + 2] != v0 ||
+              ns.seen_val[base + 3] != v0 ||
+              ns.seen_val[base + 4] != v0 ||
+              ns.seen_t1[base + 4] != now {
+                steady_ok[0] = false
+              }
+            } else if slen != 0 || ns.first_unasked[s] {
+              steady_ok[0] = false
+            }
+          }
+        }
+        if steady_ok[0] {
+          if any_visible {
+            if ns.scale_at <= -1.0e8 ||
+            ns.scale_end != now ||
+            ns.scale_prev_x != ns.scale_now_x ||
+            ns.scale_prev_y != ns.scale_now_y {
+              steady_ok[0] = false
+            }
+          } else if ns.scale_at > -1.0e8 {
+            steady_ok[0] = false
           }
         }
         if new_head is Option::None {
@@ -1346,14 +1781,75 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   for k in gone {
     sizes_steady.seen.remove(k)
   }
+  let had_pruned = !rehead.is_empty() || !gone.is_empty()
+  rehead.clear()
+  gone.clear()
+  if steady_ok[0] &&
+  !had_pruned &&
+  !old_whole.v &&
+  old_islands.is_empty() &&
+  !self.cycling &&
+  !looks_own.cycling &&
+  !self.motion_left &&
+  cycle_frame.is_empty() &&
+  view_cycle_looks.is_empty() &&
+  !view_resident_read() {
+    match view_app.v {
+      Some(tr) if !tr.has_shakes() => {
+        let w = tr.work()
+        sizes_steady.steady_scale = self.scale
+        sizes_steady.steady_period = period
+        sizes_steady.steady_tree_id = tr.phys_id()
+        sizes_steady.steady_ctx_count = base_ctx_count
+        sizes_steady.steady_view_due = view_due.v.untracked()
+        sizes_steady.steady_offset_rev = view_offset_rev.v
+        sizes_steady.steady_paint_made = view_paint_work.made
+        sizes_steady.steady_paint_copied = view_paint_work.copied
+        sizes_steady.steady_paint_handed = view_paint_work.handed
+        sizes_steady.steady_looks_frames = looks_frames.v
+        sizes_steady.steady_paints_alone = paints_alone.v
+        sizes_steady.sw_made = w.made
+        sizes_steady.sw_let_go = w.let_go
+        sizes_steady.sw_laid = w.laid
+        sizes_steady.sw_measured = w.measured
+        sizes_steady.sw_composed = w.composed
+        sizes_steady.sw_changes = w.changes
+        sizes_steady.sw_orders = w.orders
+        sizes_steady.sw_structure = w.structure
+        sizes_steady.sw_bindings_run = w.bindings_run
+        sizes_steady.sw_passes = w.passes
+        sizes_steady.sw_computes = w.computes
+        sizes_steady.skip_count = 0
+        sizes_steady.skip_head = 0
+        sizes_steady.steady_armed = true
+      }
+      _ => ()
+    }
+  }
   out
+}
+
+///|
+/// Read-only counts of `sizes_steady` checks over this `Tester`'s lifecycle:
+/// `(ran, steady_skipped, unheld_skipped)`.
+pub fn Tester::sizes_steady_stats(self : Tester) -> (Int, Int, Int) {
+  self.reads_own()
+  (sizes_steady.ran, sizes_steady.steady_skipped, sizes_steady.unheld_skipped)
 }
 
 ///|
 /// The rule held on the frame just drawn: a fault not found before by this Tester, past its file's bar, fails the test
 /// at once, with what and where.
 fn Tester::hold_sizes_steady(self : Tester) -> Unit {
-  self.report_sizes_steady(g().sizes_faults(self.fake.time, self.motion_period()))
+  if !sizes_steady.held {
+    sizes_steady.unheld_skipped = sizes_steady.unheld_skipped + 1
+    return
+  }
+  let c = g()
+  if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
+    return
+  }
+  self.report_sizes_steady(c.sizes_faults(self.fake.time, self.motion_period()))
 }
 
 ///|
@@ -1380,7 +1876,7 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
     let bar = bars.get(sizes_steady.file).unwrap_or(0)
     motion_known_said(check, sizes_steady.file, found.length(), bar, f)
     if self.motion == MotionJudged::Count {
-      halt::println(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
+      tester_diag_emit(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if found.length() > bar {

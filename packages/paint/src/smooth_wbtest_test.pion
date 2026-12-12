@@ -361,3 +361,37 @@ test "sd_clip_raw matches sd_clip bit-for-bit across square, asymmetric rounded,
     }
   }
 }
+
+///|
+test "circular_corners: negative sd_box radius and s=-1.0 clip smoothness use exact circular arcs" {
+  // 100x100 box (hx=50, hy=50), r=24: at (x=8, y=5.5) from top-left -> px=42, py=44.5 from center
+  // Smooth superellipse is inside (< 0), circular arc is outside (> 0).
+  let d_smooth = sd_box(42.0, 44.5, 50.0, 50.0, 24.0)
+  let d_circ = sd_box(42.0, 44.5, 50.0, 50.0, -24.0)
+  let d_exact = corner_shape(42.0, 44.5, 50.0, 50.0, 24.0, 0.0, 1.0e30)
+  if !(d_smooth < 0.0) {
+    panic("expected smooth superellipse inside at (42, 44.5), got \{d_smooth}")
+  }
+  if !(d_circ > 0.0) {
+    panic("expected circular arc outside at (42, 44.5), got \{d_circ}")
+  }
+  if (d_circ - d_exact).abs() > 1.0e-12 {
+    panic("negative sd_box must match exact circular arc: got \{d_circ}, want \{d_exact}")
+  }
+  // Capsule 120x40 (hx=60, hy=20), r=20: circular arc skips capsule_tail easing along long edge
+  let d_cap_smooth = sd_box(38.0, 19.5, 60.0, 20.0, 20.0)
+  let d_cap_circ = sd_box(38.0, 19.5, 60.0, 20.0, -20.0)
+  let d_cap_exact = corner_shape(38.0, 19.5, 60.0, 20.0, 20.0, 0.0, 1.0e30)
+  if (d_cap_circ - d_cap_exact).abs() > 1.0e-12 {
+    panic("negative capsule sd_box must match exact circular arc without capsule tail")
+  }
+  if !(d_cap_smooth > d_cap_circ) {
+    panic("smooth capsule should ease inward past circular arc at shoulder")
+  }
+  // sd_clip with s=-1.0 matches circular arc clip
+  let c_smooth = sd_clip(8.0, 5.5, 0.0, 0.0, 100.0, 100.0, (24.0, 24.0, 24.0, 24.0), (1.0, 1.0, 1.0, 1.0))
+  let c_circ = sd_clip(8.0, 5.5, 0.0, 0.0, 100.0, 100.0, (24.0, 24.0, 24.0, 24.0), (-1.0, -1.0, -1.0, -1.0))
+  if !(c_smooth < 0.0 && c_circ > 0.0) {
+    panic("expected smooth clip inside and circular clip outside at (8, 5.5): smooth=\{c_smooth}, circ=\{c_circ}")
+  }
+}

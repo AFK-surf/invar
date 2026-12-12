@@ -118,6 +118,14 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
       }
     },
   )
+  hostapi::set_window_overlay_hit_rects_hook(
+    fn(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+      if wid >= 0 {
+        self.window_hit_rects.set(wid, rects.copy())
+        self.lifecycle_log.push("window_hit_rects:" + wid.to_string() + ":" + rects.length().to_string())
+      }
+    },
+  )
   let cursor_rect = fn() -> (Double, Double, Double, Double) {
     if work_w > 0.0 && work_h > 0.0 {
       (0.0, 0.0, work_w, work_h)
@@ -1876,7 +1884,7 @@ fn host_image_bytes_held(f : FakeHost) -> Unit {
   // (the most each file's Testers held, said as it grows: motion_runs, `MOTION held host_image_bytes <file> <bytes>`)
   if motion_runs() && f.image_bytes_now > host_image_bytes_most.get(file).unwrap_or(0) {
     host_image_bytes_most.set(file, f.image_bytes_now)
-    halt::println(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
+    tester_diag_emit(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
   }
   if f.image_bytes_now.to_int64() * 10L > bar.to_int64() * 11L {
     halt::saying("the host holds \{f.image_bytes_now} bytes handed over for decodes at once (fake_host.pion: host_image_bytes_known), " +
@@ -2355,7 +2363,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
 fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw : Double, ph : Double, pcx0 : Double, pcy0 : Double, pcx1 : Double, pcy1 : Double, pr0 : Double, pr1 : Double, pr2 : Double, pr3 : Double, shown : Bool) -> Unit {
   self.views.push("place \{id} \{px.to_string()} \{py.to_string()} \{pw.to_string()} \{ph.to_string()} in \{pcx0.to_string()} \{pcy0.to_string()} \{pcx1.to_string()} \{pcy1.to_string()}" +
     (if pr0 == pr1 && pr1 == pr2 && pr2 == pr3 {
-      if pr0 > 0.0 {
+      if pr0 != 0.0 {
         " round \{pr0.to_string()}"
       } else {
         ""
@@ -4857,5 +4865,20 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.tm_mouse = fn(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) { self.tm_mouse(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) }
   h.tm_frame = fn(a0, a1) { self.tm_frame(a0, a1) }
   h.tm_close = fn(a0) { self.tm_close(a0) }
+  h.rn_scroll_shift = Some(fn(cx, cy, cw, ch, dx_px, dy_px) {
+    self.scroll_shifts_log.push((cx, cy, cw, ch, dx_px, dy_px))
+  })
   h
+}
+
+///|
+/// Recorded `render_scroll_shift` calls observed by this `FakeHost`.
+pub fn FakeHost::scroll_shifts(self : FakeHost) -> Array[(Double, Double, Double, Double, Int, Int)] {
+  self.scroll_shifts_log
+}
+
+///|
+/// Clear recorded `render_scroll_shift` calls on this `FakeHost`.
+pub fn FakeHost::clear_scroll_shifts(self : FakeHost) -> Unit {
+  self.scroll_shifts_log.clear()
 }

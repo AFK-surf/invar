@@ -82,10 +82,8 @@ test "ui: TiltStream lifecycle, refcounting, EMA smoothing, norm_x/norm_y, and b
 }
 
 test "ui: TiltStream saves/restores hostapi tilt hooks around Tester and clamps NaN/extreme angles" {
+  tester_restore_outer_host()
   tilt_clear_all()
-  // Ensure any unclosed Tester from an earlier test in a shared batch is closed before installing sentinel.
-  let t0 = Tester::tree(fn(_r : view::View) { () }, w=64.0, h=64.0)
-  t0.dispose()
   let sentinel = [0]
   hostapi::set_tilt_hooks(
     fn() -> Bool {

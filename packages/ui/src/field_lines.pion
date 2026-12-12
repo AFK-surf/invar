@@ -172,14 +172,15 @@ pub fn Field::first_line_end(self : Field, text : String) -> (Int, Bool) {
 
 ///|
 /// What a field holds, kept whole (Field::kept), to be put back as it was (Field::put_kept): its words, what is picked,
-/// its caret's side of a wrap, and its edits to undo and to do again.
+/// its caret's side of a wrap, its atomic spans, and its edits to undo and to do again.
 pub struct FieldKept {
   text : String
   anchor : Int
   caret : Int
   upstream : Int
-  undos : Array[(String, Int, Int)]
-  redos : Array[(String, Int, Int)]
+  spans : Array[AtomicSpan]
+  undos : Array[UndoEntry]
+  redos : Array[UndoEntry]
 }
 
 ///|
@@ -191,23 +192,36 @@ pub fn Field::kept(self : Field) -> FieldKept {
     anchor: st.anchor,
     caret: st.caret,
     upstream: st.upstream,
+    spans: st.spans.copy(),
     undos: st.undos.copy(),
     redos: st.redos.copy(),
   }
 }
 
 ///|
-/// `k` put back in it as it was kept (Field::kept): its words, what was picked, its caret's side of a wrap, and its
-/// edits to undo and to do again in place of what it had. What the input method was composing is let go.
+/// `k` put back in it as it was kept (Field::kept): its words, what was picked, its caret's side of a wrap, its
+/// atomic spans, and its edits to undo and to do again in place of what it had. What the input method was composing is
+/// let go.
 pub fn Field::put_kept(self : Field, k : FieldKept) -> Unit {
-  self.put(
-    k.text,
-    k.caret,
-    upstream=k.upstream == k.caret,
-    undos=k.undos,
-    redos=k.redos,
-    anchor=k.anchor,
-  )
+  let st = self.st
+  signals::start_batch()
+  self.set(k.text, caret=k.caret, spans=k.spans)
+  let at = st.caret
+  let (sn_a, sn_b) = st.snap_selection(imin(imax(k.anchor, 0), utf16::len(st.text)), at)
+  st.anchor = sn_a
+  st.caret = sn_b
+  st.upstream = if k.upstream == k.caret && sn_b == at { sn_b } else { -1 }
+  st.undos.clear()
+  st.undos.extend(k.undos)
+  st.redos.clear()
+  st.redos.extend(k.redos)
+  st.typed = Option::None
+  st.pref_x = -1.0
+  st.blink_again = true
+  st.words_told()
+  st.written.set(st.written.untracked() + 1)
+  field_written()
+  signals::end_batch()
 }
 
 ///|
@@ -222,6 +236,7 @@ pub fn Field::put(
   undos? : Array[(String, Int, Int)],
   redos? : Array[(String, Int, Int)],
   anchor? : Int,
+  spans? : Array[AtomicSpan],
 ) -> Unit {
   let upstream = match upstream {
     Some(v) => v
@@ -237,17 +252,24 @@ pub fn Field::put(
   }
   let st = self.st
   signals::start_batch()
-  self.set(text, caret=caret)
+  self.set(text, caret=caret, spans?=spans)
   let at = st.caret
-  st.anchor = match anchor {
+  let raw_anchor = match anchor {
     Some(a) => imin(imax(a, 0), utf16::len(st.text))
     Option::None => at
   }
-  st.upstream = if upstream { at } else { -1 }
+  let (sn_a, sn_b) = st.snap_selection(raw_anchor, at)
+  st.anchor = sn_a
+  st.caret = sn_b
+  st.upstream = if upstream && sn_b == at { sn_b } else { -1 }
   st.undos.clear()
-  st.undos.extend(undos)
+  for u in undos {
+    st.undos.push(UndoEntry::{ text: u.0, anchor: u.1, caret: u.2, spans: [] })
+  }
   st.redos.clear()
-  st.redos.extend(redos)
+  for r in redos {
+    st.redos.push(UndoEntry::{ text: r.0, anchor: r.1, caret: r.2, spans: [] })
+  }
   st.typed = Option::None
   st.pref_x = -1.0
   st.blink_again = true

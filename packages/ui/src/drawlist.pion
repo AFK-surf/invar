@@ -245,10 +245,10 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
     if inst_has_outer(c.inst, o) {
       outer = true
     }
-    if c.inst[o + 53] > 0.0f || c.inst[o + 55] > 0.0f {
+    if c.inst[o + 53] != 0.0f || c.inst[o + 55] != 0.0f {
       fades = true
     }
-    if c.inst[o + 57] > 0.0f || c.inst[o + 59] > 0.0f {
+    if c.inst[o + 57] != 0.0f || c.inst[o + 59] != 0.0f {
       across = true
     }
   }

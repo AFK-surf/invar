@@ -1,6 +1,7 @@
 // Liquid Glass bottom tab bar with per-tab gesture routing, distance-adaptive spring,
 // speed-stretch capsule physics, and lifted clear refraction loupe.
 
+import "dmath"
 import "headless"
 import "motion"
 import "signals"
@@ -45,7 +46,7 @@ fn tab_bar_smoothstep(e0 : Double, e1 : Double, x : Double) -> Double {
 
 fn tab_bar_tanh(x : Double) -> Double {
   let c = clamp(x, -20.0, 20.0)
-  let e2 = (2.0 * c).exp()
+  let e2 = dmath::exp(2.0 * c)
   (e2 - 1.0) / (e2 + 1.0)
 }
 
@@ -325,7 +326,7 @@ fn TabLensCtrl::track_drag(
       let v_new = if spd <= 1.0 {
         0.0
       } else {
-        let alpha = 1.0 - (-dt_s / 0.02).exp()
+        let alpha = 1.0 - dmath::exp(-dt_s / 0.02)
         self.drag_speed_ref + alpha * (spd - self.drag_speed_ref)
       }
       let delta_v = v_new - self.drag_speed_ref
@@ -401,7 +402,7 @@ fn TabLensCtrl::end_hold(self : TabLensCtrl, n : view::View, dist : Double, last
   }
   let lvx = if self.drag_last_vx != 0.0 {
     let dt_s = if self.drag_last_t >= 0.0 { dmax(0.0, (at - self.drag_last_t) / 1000.0) } else { 0.0 }
-    self.drag_last_vx * (-dt_s / 0.08).exp()
+    self.drag_last_vx * dmath::exp(-dt_s / 0.08)
   } else {
     last_vx * 1000.0
   }

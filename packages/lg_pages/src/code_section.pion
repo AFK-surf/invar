@@ -400,7 +400,9 @@ fn lib_code_section(
                     let _ = list_slot.box(fn(row_v) {
                       let _ = row_v
                       .height(view::Live::Is(Some(row_h)))
-                      .padding(view::Live::Is((8.0, 0.0, 8.0, 0.0)))
+                      // (16 of room after its words, the row as wide as it was, its words where they were drawn: from its
+                      // left)
+                      .padding(view::Live::Is((0.0, 0.0, 16.0, 0.0)))
                       .radius(view::Live::Is(4.0))
                       .ground(view::Live::Is(row_bg))
                       .words_runs(

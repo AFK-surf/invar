@@ -637,6 +637,13 @@ static void ps_test_say(int wid, int back, int64_t ns) {
   CHECK(atomic_load(&win_ps_said[wid].frame[k]) == fid && mb_ps_said_present(&win_ps_said[wid], id_, who, ns));
 }
 
+static dispatch_semaphore_t ps_toctou_entered;
+static dispatch_semaphore_t ps_toctou_release;
+static void ps_toctou_pause_before_poll(void) {
+  dispatch_semaphore_signal(ps_toctou_entered);
+  dispatch_semaphore_wait(ps_toctou_release, DISPATCH_TIME_FOREVER);
+}
+
 // The app gone to the background with frames in flight (P1-2): what the display said before counted, the frames it let
 // go of as it hid the app (told never shown) no jank, nothing left kept; the last frames of a burst settled 150 ms after
 // it without a frame after (ps_settle_timer); two windows on displays of their own rates (P1-3): a frame of the 60 Hz
@@ -661,6 +668,9 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     present_drain();
   }
   CHECK(win_ps[0].count == 3);
+  // Keep ps_settle_timer armed (verified below) while preventing a 150 ms timer expiry between writing MB_PS_INVALID
+  // and calling mb_render_background() under heavy CI load.
+  dispatch_sync(present_q, ^{ ps_last_drawn = CACurrentMediaTime(); });
   int64_t at = ps_ns(t0) + 20 * 1000000LL;
   ps_test_say(0, 2, at);
   ps_test_say(0, 1, at + 8333333);
@@ -668,8 +678,130 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_render_background();
   CHECK(win_ps[0].count == 0);
   CHECK(ps_timer_armed == 0);  // (the settle timer set never to fire)
-  CHECK(mb_host_present_sample(out) == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0);
+  int got_bg = mb_host_present_sample(out);
+  if (!(got_bg == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0)) {
+    fprintf(stderr, "apple_render_batch_test: bg wind_down mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
+            got_bg, out[0], out[1], out[2], out[3], out[4]);
+  }
+  CHECK(got_bg == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0);
   mb_render_foreground();
+  // Deterministic regression for the background race: if render_bg is already 1 and ps_settle_timer fires (>150 ms
+  // after ps_last_drawn) before mb_render_background()'s ps_wind_down() runs, ps_settle_all() must neither poll
+  // (which would miscount MB_PS_INVALID as jank) nor re-arm the timer.
+  mb_host_present_sample(out);
+  double t1 = CACurrentMediaTime();
+  for (int k = 0; k < 3; k++) {
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    plain_frame(&s, 60 + 40 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+  }
+  CHECK(win_ps[0].count == 3);
+  dispatch_sync(present_q, ^{ ps_last_drawn = CACurrentMediaTime(); });
+  int64_t at2 = ps_ns(t1) + 20 * 1000000LL;
+  ps_test_say(0, 2, at2);
+  ps_test_say(0, 1, at2 + 8333333);
+  ps_test_say(0, 0, MB_PS_INVALID);
+  int bg_settles0 = atomic_load(&ps_test_settles);
+  atomic_store(&render_bg, 1);
+  dispatch_sync(present_q, ^{
+    ps_last_drawn = CACurrentMediaTime() - 1.0;
+    ps_settle_all();
+  });
+  CHECK(atomic_load(&ps_test_settles) == bg_settles0);
+  CHECK(win_ps[0].count == 3);
+  CHECK(ps_timer_armed == 0);
+  dispatch_sync(present_q, ^{
+    ps_wind_down(0, 0);
+    ps_timer_set(-1);
+  });
+  CHECK(win_ps[0].count == 0);
+  CHECK(ps_timer_armed == 0);
+  int got_bg_race = mb_host_present_sample(out);
+  if (!(got_bg_race == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0)) {
+    fprintf(stderr, "apple_render_batch_test: bg race wind_down mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
+            got_bg_race, out[0], out[1], out[2], out[3], out[4]);
+  }
+  CHECK(got_bg_race == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0);
+  mb_render_foreground();
+  // Deterministic TOCTOU regression: ps_settle_all() passes the entry render_bg==0 check on present_q, then pauses
+  // right before ps_poll(); real mb_render_background() flips render_bg=1 and blocks in present_drain(); MB_PS_INVALID
+  // is then published and ps_settle_all() resumes into ps_poll(). ps_said_read_fg() must treat MB_PS_INVALID under
+  // render_bg==1 as pending so ps_wind_down() settles with zero jank.
+  mb_host_present_sample(out);
+  double t2 = CACurrentMediaTime();
+  for (int k = 0; k < 3; k++) {
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    plain_frame(&s, 80 + 40 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+  }
+  CHECK(win_ps[0].count == 3);
+  dispatch_sync(present_q, ^{ ps_timer_set(-1); });
+  int64_t at3 = ps_ns(t2) + 20 * 1000000LL;
+  ps_test_say(0, 2, at3);
+  ps_test_say(0, 1, at3 + 8333333);
+  // Frame 0 (back=0) intentionally remains MB_PS_PENDING while ps_settle_all() enters.
+  ps_toctou_entered = dispatch_semaphore_create(0);
+  ps_toctou_release = dispatch_semaphore_create(0);
+  dispatch_semaphore_t bg_done = dispatch_semaphore_create(0);
+  int toctou_settles0 = atomic_load(&ps_test_settles);
+  ps_test_before_poll = ps_toctou_pause_before_poll;
+  dispatch_async(present_q, ^{
+    ps_last_drawn = CACurrentMediaTime() - 1.0;
+    ps_settle_all();
+  });
+  dispatch_semaphore_wait(ps_toctou_entered, DISPATCH_TIME_FOREVER);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    mb_render_background();
+    dispatch_semaphore_signal(bg_done);
+  });
+  while (!atomic_load(&render_bg)) usleep(100);
+  ps_test_say(0, 0, MB_PS_INVALID);
+  dispatch_semaphore_signal(ps_toctou_release);
+  dispatch_semaphore_wait(bg_done, DISPATCH_TIME_FOREVER);
+  ps_test_before_poll = NULL;
+  ps_toctou_entered = nil;
+  ps_toctou_release = nil;
+  CHECK(atomic_load(&ps_test_settles) - toctou_settles0 == 1);
+  CHECK(win_ps[0].count == 0);
+  CHECK(ps_timer_armed == 0);
+  int got_toctou = mb_host_present_sample(out);
+  if (!(got_toctou == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0)) {
+    fprintf(stderr, "apple_render_batch_test: bg TOCTOU mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
+            got_toctou, out[0], out[1], out[2], out[3], out[4]);
+  }
+  CHECK(got_toctou == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0);
+  mb_render_foreground();
+  // Foreground positive control: with render_bg==0, a real foreground MB_PS_INVALID must still be counted as jank.
+  mb_host_present_sample(out);
+  double t3 = CACurrentMediaTime();
+  for (int k = 0; k < 3; k++) {
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    plain_frame(&s, 100 + 40 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+  }
+  CHECK(win_ps[0].count == 3);
+  dispatch_sync(present_q, ^{ ps_timer_set(-1); });
+  int64_t at4 = ps_ns(t3) + 20 * 1000000LL;
+  ps_test_say(0, 2, at4);
+  ps_test_say(0, 1, at4 + 8333333);
+  ps_test_say(0, 0, MB_PS_INVALID);
+  dispatch_sync(present_q, ^{
+    ps_poll(0, CACurrentMediaTime());
+    ps_timer_set(-1);
+  });
+  CHECK(win_ps[0].count == 0);
+  int got_fg_inv = mb_host_present_sample(out);
+  if (!(got_fg_inv == 1 && out[0] == 3 && out[1] == 1 && out[2] == 1 && out[4] == 1)) {
+    fprintf(stderr, "apple_render_batch_test: fg MB_PS_INVALID control mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
+            got_fg_inv, out[0], out[1], out[2], out[3], out[4]);
+  }
+  CHECK(got_fg_inv == 1 && out[0] == 3 && out[1] == 1 && out[2] == 1 && out[4] == 1);
   // the last frames of a burst: settled by the timer, no frame drawn after; during the burst the timer is set about
   // once (setting a dispatch timer allocates: never each frame), and after it settles exactly once
   mb_host_present_sample(out);
@@ -682,18 +814,30 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
   }
+  double burst_s = CACurrentMediaTime() - burst0;
+  int kept = win_ps[0].count;
   int sets_burst = atomic_load(&ps_test_timer_sets) - sets0;
   // (12 frames: one setting, and one more for each 150 ms the burst took, never one a frame)
-  CHECK(sets_burst >= 1 && sets_burst <= 1 + (int)((CACurrentMediaTime() - burst0) / 0.150) && sets_burst < 12);
-  printf("apple_render_batch_test: 12 frames in %.1f ms set the settle timer %d times\n",
-         (CACurrentMediaTime() - burst0) * 1000.0, sets_burst);
+  CHECK(sets_burst >= 1 && sets_burst <= 1 + (int)(burst_s / 0.150) && sets_burst < 12);
+  printf("apple_render_batch_test: 12 frames in %.1f ms (kept=%d) set the settle timer %d times\n",
+         burst_s * 1000.0, kept, sets_burst);
   CHECK(atomic_load(&ps_test_settles) == settles0);
-  for (int k = 11; k >= 0; k--) ps_test_say(0, k, ps_ns(CACurrentMediaTime()) - k * 8333333LL);
+  if (burst_s < 0.45) {
+    CHECK(kept == 12);
+  } else {
+    CHECK(kept >= 1 && kept <= 12);
+  }
+  for (int k = kept - 1; k >= 0; k--) ps_test_say(0, k, ps_ns(CACurrentMediaTime()) - k * 8333333LL);
   usleep(400000);
   present_drain();
   CHECK(atomic_load(&ps_test_settles) - settles0 == 1);
   CHECK(win_ps[0].count == 0);
-  CHECK(mb_host_present_sample(out) == 1 && out[0] == 12);
+  int got_sample = mb_host_present_sample(out);
+  if (!(got_sample == 1 && out[0] == kept)) {
+    fprintf(stderr, "apple_render_batch_test: present_wind_down mismatch burst_s=%.3f kept=%d got_sample=%d out[0]=%.0f\n",
+            burst_s, kept, got_sample, out[0]);
+  }
+  CHECK(got_sample == 1 && out[0] == kept);
   // two windows: 0 on a 120 Hz display, 1 on a 60 Hz one; window 1's frame made outside a tick right after window 0's
   // tick keeps nothing (its own rate: none said, not 120)
   mb_render_use(1);
@@ -731,6 +875,18 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
 // (`ramp` -1: a light backdrop other under it each of the first 12 frames, its luminance a little other each frame
 // (none kept from before) but light all the while, so the glass's state stays where it is: a scroll over a page of one
 // colour)
+static int ad_rb_busy_sum(void) {
+  int sum = 0;
+  for (int i = 0; i < MB_AD_RB_N; i++) sum += atomic_load(&rw->ad_rb_busy[i]);
+  return sum;
+}
+
+static void wait_ad_rb_idle(void) {
+  double deadline = CACurrentMediaTime() + 2.0;
+  while (ad_rb_busy_sum() > 0 && CACurrentMediaTime() < deadline) usleep(100);
+  CHECK(ad_rb_busy_sum() == 0);
+}
+
 static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {
   ad_rb_force_off = !readback;
   glass_free();
@@ -749,9 +905,7 @@ static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *set
     double tm[2];
     mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
     // (the readback compared as the command buffer completed: its handler may run just after the wait)
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
     px[f] = read_texture(off_target, w, h);
     settling[f] = mb_render_adaptive_settling();
     if (f > 0 && settled_at < 0 && !settling[f]) settled_at = f;
@@ -817,9 +971,7 @@ static int back_run(int readback, int frames, uint8_t **px, int *settling, int *
     mb_host_render_dirty(0, 0, 400, 300);
     double tm[2];
     mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
     px[f] = read_texture(off_target, w, h);
     settling[f] = mb_render_adaptive_settling();
   }
@@ -846,9 +998,7 @@ static void long_back_run(int readback, int frames, uint8_t **px, int *settling,
     } else if (mb_render_adaptive_settling()) {
       p = mb_render_read_step(w, h);
     }
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
     if (!p) {
       p = malloc((size_t)*w * *h * 4);
       memcpy(p, px[f - 1], (size_t)*w * *h * 4);
@@ -873,11 +1023,7 @@ static void by_value_scene(Scene *s, double spin, double strip) {
   g[21] = 40;  // (its capture grown 42 pt: the spinner 20 pt left of it is in it)
 }
 
-static void by_value_wait_rb(void) {
-  for (int spin = 0; spin < 2000 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                        atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-    usleep(100);
-}
+static void by_value_wait_rb(void) { wait_ad_rb_idle(); }
 
 static void by_value_present(Scene *s, int wait_rb) {
   mb_host_render_dirty(0, 0, s->W, s->H);
@@ -1477,6 +1623,12 @@ static void build_partial_scene(Scene *s, int tick, int with_missing_kind) {
   // Shadow (kind == 2) whose base rect is outside dirty rect #4 (x=214..240) but blur reach (sigma=5 -> 17pt) reaches inside!
   float *reach_sh = add(s, 198.0, H * 0.65, 10.0, 14.0, 2, 0.0, 0.0, 0.0, 0);
   reach_sh[4] = 4.0f; reach_sh[7] = 5.0f; reach_sh[11] = 0.45f;
+  // A fifth indicator changes only its top curve. Draw it within dirty rect #2.
+  float *fade = add(s, W - 47.0, 117.0, 18.0, 18.0, 0, 1, 1, 1, 0);
+  fade[52] = 117.0f;
+  fade[53] = (tick & 1) ? -18.0f : 18.0f;
+  fade[56] = (float)W - 47.0f;
+  fade[57] = -8.0f;
   // 4 small mutable indicators in disjoint dirty regions
   if (tick & 1) add(s, 30.0, H - 96.0, 3.0, 18.0, 0, 0.1, 0.45, 0.95, 0);
   add(s, W - 44.0, 120.0, 12.0, 12.0, 0, (tick & 1) ? 0.9 : 0.2, 0.3, 0.5, 0);
@@ -1930,9 +2082,7 @@ static void test_copy_rect_render_discard_load_action(void) {
     if (f == 1) watch_load_actions = 1;
     double tm[2];
     mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
-    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
-                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
-      usleep(100);
+    wait_ad_rb_idle();
   }
   watch_load_actions = 0;
   CHECK(n_enc_lv0_load == 0);

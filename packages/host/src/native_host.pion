@@ -293,6 +293,7 @@ pub fn native_host() -> hostapi::Host {
   h.nt_show = nt_show
   h.nt_cancel = nt_cancel
   h.rn_dirty = rn_dirty
+  h.rn_scroll_shift = Some(rn_scroll_shift)
   h.rn_glass_light_angle = fn(rad : Double) -> Unit { rn_glass_light_angle(rad) }
   h.nv_bar = nv_bar
   h.nv_able = fn() -> Bool { nv_able() != 0 }
@@ -400,6 +401,7 @@ pub fn install() -> Unit {
   hostapi::set_midi_hooks(midi_start, midi_stop, midi_inputs, midi_open, midi_close, midi_poll)
   hostapi::set_window_overlay_hooks(screen_work_area, window_set_level)
   hostapi::set_window_overlay_ext_hooks(screen_full_bounds, window_set_ignores_mouse)
+  hostapi::set_window_overlay_hit_rects_hook(window_set_hit_rects)
   hostapi::set_window_overlay_cursor_hooks(
     screen_work_area_at_cursor,
     screen_full_bounds_at_cursor,
@@ -414,6 +416,7 @@ pub fn install() -> Unit {
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_native_wake(wake_now_ptr())
   hostapi::set_native_log(log_ptr())
+  hostapi::set_render_log_hook(fn(s : String) -> Unit { hostapi::log(s) })
   hostapi::set_native_idle(system_idle_ptr())
   hostapi::set_native_picked(picked_read_ptr(), picked_release_ptr())
 }

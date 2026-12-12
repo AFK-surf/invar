@@ -127,3 +127,103 @@ fn Tree::words_beside_said(self : Tree, at : Int) -> Option[String] {
     },
   )
 }
+
+///|
+/// Nodes whose own words are drawn past their content box on a side with padding or border: vertically here, and
+/// horizontally via `check_across` on live, settled, visible `words_framed` nodes (where vertical overflow did not
+/// already fire), scanning only tracked `words_padded` candidates (lazily pruning dead/unframed/empty entries) so
+/// trees without framed text nodes pay zero full-tree scans. Kept separate from `Tree::words_beside_faults` so the
+/// flow-only incremental cache (`flow_held_changes` / `words_beside_looked_at`) stays strictly flow-scoped.
+pub fn Tree::words_over_padding_faults_with(self : Tree, check_across : (Content, Array[String]) -> Unit) -> Array[String] {
+  guard self.perf.words_padded is Some(tracked) else { return [] }
+  if tracked.is_empty() {
+    return []
+  }
+  let out : Array[String] = []
+  let dead : Array[Int] = []
+  for at in collections::ordered_map_keys_iter(tracked).collect() {
+    if at < 0 || at >= self.nodes.length() {
+      dead.push(at)
+      continue
+    }
+    let n = self.nodes[at]
+    if !n.live || !n.look.words_framed() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+      dead.push(at)
+      continue
+    }
+    self.words_over_padding(at, n, out, check_across)
+  }
+  for at in dead {
+    tracked.remove(at) |> ignore
+  }
+  out
+}
+
+///|
+/// Whether node `id` is live, measured from its own words, non-empty in layout, and not on a transition/enter/leave way
+/// (Tree::words_over_padding, ui's words_over_padding_across).
+pub fn Tree::words_padding_settled(self : Tree, id : NodeId) -> Bool {
+  if id.at < 0 || id.at >= self.nodes.length() {
+    return false
+  }
+  let n = self.nodes[id.at]
+  if !n.live || n.gen != id.gen || !n.flex.has_measure() || n.flex.room || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+    return false
+  }
+  // (as it stands: not carried by a way that grows it (Tree::on_way_at), nor skeleton-masked, nor leaving or coming)
+  if n.flex.width <= 0.0 || n.flex.height <= 0.0 || self.bones_of_at(id.at) != 0L || self.on_way_at(id.at, self.cause_now()) {
+    return false
+  }
+  let mut q = id.at
+  while q >= 0 && q < self.nodes.length() {
+    let m = self.nodes[q]
+    if m.left_at >= 0.0 || m.coming {
+      return false
+    }
+    q = m.parent
+  }
+  true
+}
+
+///|
+/// Node `at` (`n`, its words set in less than its box, Look::words_framed) said into `out` where its own words are drawn
+/// past its content box vertically on a side that has padding or a border: over that padding
+/// (Tree::words_over_padding_faults_with; horizontal overflow is checked against the lines as drawn via `check_across`
+/// in ui's words_over_padding_across). Words are set in its content box (Tree::words_frame); drawn past it on a side
+/// with no padding or border they are past the node itself, as words in a box of their own as tall would be, which
+/// Tester::fixed_outgrown says.
+fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String], check_across : (Content, Array[String]) -> Unit) -> Unit {
+  let id = NodeId::{ at: at, gen: n.gen }
+  if !self.words_padding_settled(id) {
+    return
+  }
+  let (l, t, r, b, _) = self.words_frame(id)
+  if l == 0.0 && t == 0.0 && r == 0.0 && b == 0.0 {
+    return
+  }
+  let cw = dmax(n.flex.width - l - r, 0.0)
+  let ch = dmax(n.flex.height - t - b, 0.0)
+  let (mw, mh) = n.flex.call_measure(cw, flex::MeasureMode::AtMost, ch, flex::MeasureMode::AtMost)
+  // (where they are drawn past it vertically, against the padding on that side: from its content box's top down, past
+  // its foot; in its middle (View::words_middle) as far past it above as below)
+  let tall = mh > ch + 0.5 && (b > 0.0 || (n.look.words_middle() && t > 0.0))
+  if tall {
+    let (made, part) = self.source_of(id)
+    let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
+    out.push(
+      "words \"\{n.look.words}\" (node \{at}\{where_made}) take \{mw}×\{mh} in a content box of \{cw}×\{ch} (its padding and border taken in: \{l}, \{t}, \{r}, \{b}), so they are drawn over its padding: give it the room, or less padding",
+    )
+    return
+  }
+  if (l > 0.0 || r > 0.0) && !n.look.extra_part.ellipsis_past {
+    let mut q = at
+    while q >= 0 && q < self.nodes.length() {
+      let m = self.nodes[q]
+      if !m.live || m.out || m.flex.style.display == flex::DisplayNone || m.look.alpha <= 0.0 || m.look.extra_part.group_alpha <= 0.0 {
+        return
+      }
+      q = m.parent
+    }
+    check_across(Content::{ ..n.read_content(), id, w: n.flex.width, h: n.flex.height }, out)
+  }
+}

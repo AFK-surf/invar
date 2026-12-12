@@ -92,6 +92,7 @@
   "// The signed distance of p (from a box's middle) from that box (mb_corner_shape's), a capsule's end easing into its\n" \
   "// long edges.\n" \
   "float mb_sd_corner(float2 p, float2 hs, float r, float s, float band) {\n" \
+  "  if (s < 0.0) return mb_corner_shape(p, hs, r, 0.0, band);\n" \
   "  float d = mb_corner_shape(p, hs, r, s, band);\n" \
   "  float rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));\n" \
   "  if (s >= 1.0 || rr <= 0.0) return d;\n" \
@@ -109,7 +110,7 @@
   "// few points high sharing a frame's corner is cut by the frame's very curve, not by one flattened to its half height.\n" \
   "// Each corner against its own corner point; the rect's edges straight.\n" \
   "float mb_clip_corner(float2 p, float2 k, float2 inward, float2 hs, float r, float s, float band) {\n" \
-  "  float R = r * (1.0 + 0.25 * s);\n" \
+  "  float R = r * (1.0 + 0.25 * max(s, 0.0));\n" \
   "  float2 hv = max(hs, float2(R, R));\n" \
   "  return mb_sd_corner(max(hv - (p - k) * inward, float2(0.0, 0.0)), hv, r, s, band);\n" \
   "}\n" \
@@ -120,26 +121,28 @@
   "  float2 tl = p - c.xy;\n" \
   "  float2 br = c.zw - p;\n" \
   "  if (r.x > 0.0) {\n" \
-  "    float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float lx = r.x * (s.x < 0.0 ? 1.0 : (s.x >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));\n" \
   "  }\n" \
   "  if (r.y > 0.0) {\n" \
-  "    float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float ly = r.y * (s.y < 0.0 ? 1.0 : (s.y >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));\n" \
   "  }\n" \
   "  if (r.z > 0.0) {\n" \
-  "    float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float lz = r.z * (s.z < 0.0 ? 1.0 : (s.z >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));\n" \
   "  }\n" \
   "  if (r.w > 0.0) {\n" \
-  "    float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);\n" \
+  "    float lw = r.w * (s.w < 0.0 ? 1.0 : (s.w >= 1.0 ? 1.25 : 1.75));\n" \
   "    if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));\n" \
   "  }\n" \
   "  return d;\n" \
   "}\n" \
   "// A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).\n" \
+  "// Negative r encodes a circular-arc corner of radius -r (View::circular_corners).\n" \
   "float mb_sd_box(float2 p, float2 hs, float r, float band) {\n" \
   "  float room = min(hs.x, hs.y);\n" \
+  "  if (r < 0.0) return mb_sd_corner(p, hs, min(-r, room), -1.0, band);\n" \
   "  float rr = min(r, room);\n" \
   "  return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);\n" \
   "}\n" \
@@ -180,11 +183,12 @@
   "// Skip the distance and search entirely along the straight parts of the edges and in the middle of the picture.\n" \
   "bool mb_contained_corner(float2 p, float4 c, float4 r, float pad) {\n" \
   "  // A capsule's easing can reach two radii along its long edge.\n" \
-  "  float4 R = r * 2.5 + float4(pad, pad, pad, pad);\n" \
-  "  return (r.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||\n" \
-  "         (r.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||\n" \
-  "         (r.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||\n" \
-  "         (r.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);\n" \
+  "  float4 ar = abs(r);\n" \
+  "  float4 R = ar * 2.5 + float4(pad, pad, pad, pad);\n" \
+  "  return (ar.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||\n" \
+  "         (ar.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||\n" \
+  "         (ar.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||\n" \
+  "         (ar.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);\n" \
   "}\n" \
   "float2 mb_contained_point(float2 p, float4 box, float4 rr, float4 clip, float4 rc, float4 rs,\n" \
   "                          float4 outer, float4 orc, float4 ors, float pixel) {\n" \
@@ -240,7 +244,7 @@
   "  return 0.5 * (mb_erf((x + curved) * k) - mb_erf((x - curved) * k));\n" \
   "}\n" \
   "float mb_shadow(float2 p, float2 hs, float r, float sigma) {\n" \
-  "  float rr = min(r, min(hs.x, hs.y));\n" \
+  "  float rr = min(abs(r), min(hs.x, hs.y));\n" \
   "  float lo = clamp(-3.0 * sigma, p.y - hs.y, p.y + hs.y);\n" \
   "  float hi = clamp(3.0 * sigma, p.y - hs.y, p.y + hs.y);\n" \
   "  float st = (hi - lo) / 4.0;\n" \
@@ -253,41 +257,22 @@
   "  }\n" \
   "  return v;\n" \
   "}\n" \
-  "// A shape (packages/ui/src/shape.pion, scene.pion's kind 11): its pieces s (x0 y0 x1 y1 as shares of its band's rect r) worked\n" \
-  "// into the pixel about p, scale its pixels a point. A fill's: each piece's crossings of 4 rows across the pixel, each\n" \
-  "// counted by how much of the row lies left of it (+ going down, - going up); their sums over every piece, the rows'\n" \
-  "// winding numbers across the pixel, make its cover (even_odd 1: by the even-odd rule, else the nonzero one).\n" \
-  "// (mb4: v in all four; Direct3D's float4 takes no single number)\n" \
-  "float4 mb4(float v) {\n" \
-  "  return float4(v, v, v, v);\n" \
+  "// A convex quad or triangle (kind 18, packages/ui/src/shape.pion): vertices v0..v3 in clockwise order (Y-down),\n" \
+  "// local to the instance's rect; mask bits 0..3 enable analytic AA on exterior edges while interior shared\n" \
+  "// triangulation diagonals clip hard (d <= 0) with zero seam.\n" \
+  "float mb_quad_edge(float2 lp, float2 a, float2 b, int aa, float scale) {\n" \
+  "  float2 e = b - a;\n" \
+  "  float len = length(e);\n" \
+  "  if (len < 1e-6) return 1.0;\n" \
+  "  float d = dot(lp - a, float2(e.y, -e.x)) / len;\n" \
+  "  return aa != 0 ? clamp(0.5 - d * scale, 0.0, 1.0) : (d <= 0.0 ? 1.0 : 0.0);\n" \
   "}\n" \
-  "float4 mb_path_rows(float4 s, float4 r, float2 p, float scale) {\n" \
-  "  float2 a = r.xy + s.xy * r.zw;\n" \
-  "  float2 b = r.xy + s.zw * r.zw;\n" \
-  "  if (a.y == b.y) return mb4(0.0);\n" \
-  "  float dir = b.y > a.y ? 1.0 : -1.0;\n" \
-  "  float4 ys = mb4(p.y) + float4(-0.375, -0.125, 0.125, 0.375) / scale;\n" \
-  "  float4 in_ = step(mb4(min(a.y, b.y)), ys) * (mb4(1.0) - step(mb4(max(a.y, b.y)), ys));\n" \
-  "  float4 xs = mb4(a.x) + (ys - mb4(a.y)) * ((b.x - a.x) / (b.y - a.y));\n" \
-  "  return in_ * dir * clamp((xs - mb4(p.x)) * scale + mb4(0.5), mb4(0.0), mb4(1.0));\n" \
-  "}\n" \
-  "float mb_path_cover(float4 w, float even_odd) {\n" \
-  "  float4 a = abs(w);\n" \
-  "  float4 f = a - floor(a * 0.5) * 2.0;\n" \
-  "  float4 c = even_odd > 0.5 ? mb4(1.0) - abs(mb4(1.0) - f) : min(a, mb4(1.0));\n" \
-  "  return dot(c, mb4(0.25));\n" \
-  "}\n" \
-  "// A stroke's: how far p is from a piece (its ends round).\n" \
-  "float mb_seg_dist(float4 s, float4 r, float2 p) {\n" \
-  "  float2 a = r.xy + s.xy * r.zw;\n" \
-  "  float2 ab = r.xy + s.zw * r.zw - a;\n" \
-  "  float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);\n" \
-  "  return length(p - a - ab * h);\n" \
-  "}\n" \
-  "// Which of a data instance's (kind 12) fours piece i is in: 0, 2, 3, 4, 6, 7 (shape.pion seg_slots), six to an instance.\n" \
-  "int mb_seg_slot(int i) {\n" \
-  "  int s = i - (i / 6) * 6;\n" \
-  "  return s + (s >= 1 ? 1 : 0) + (s >= 4 ? 1 : 0);\n" \
+  "float mb_quad_cover(float2 lp, float2 v0, float2 v1, float2 v2, float2 v3, int mask, float scale) {\n" \
+  "  float c = mb_quad_edge(lp, v0, v1, mask & 1, scale);\n" \
+  "  c = min(c, mb_quad_edge(lp, v1, v2, mask & 2, scale));\n" \
+  "  c = min(c, mb_quad_edge(lp, v2, v3, mask & 4, scale));\n" \
+  "  c = min(c, mb_quad_edge(lp, v3, v0, mask & 8, scale));\n" \
+  "  return c;\n" \
   "}\n" \
   "// How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a\n" \
   "// channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never\n" \
@@ -300,5 +285,4 @@
   "  int m = ((y & 1) << 5) | ((x & 1) << 4) | ((y & 2) << 2) | ((x & 2) << 1) | ((y & 4) >> 1) | ((x & 4) >> 2);\n" \
   "  return float(m) / 64.0 - 63.0 / 128.0;\n" \
   "}\n" \
-  "#endif\n" \
-  ""
+  "#endif\n"

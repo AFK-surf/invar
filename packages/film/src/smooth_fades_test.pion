@@ -1,0 +1,78 @@
+import "host"
+import "hostapi"
+import "paint"
+import "view"
+
+// At 3x a 42pt fade spans 126 pixels. Pixel centers 31.5 and 94.5 are exactly a quarter and three quarters in.
+fn fade_picture(smooth : Bool, glass : Bool, name : String) -> FixedArray[Byte] {
+  let dir = hostapi::process_env("INVAR_FADE_SHOTS")
+  let path = if dir == "" { "/tmp/invar_fade_\{process_id()}_\{name}.png" } else { dir + "/" + name + ".png" }
+  let ok = picture(fn(root : view::View) {
+    root.bg(0x000000FFL)
+    if glass {
+      for i in 0..<8 {
+        root.box(fn(stripe) {
+          stripe.over_xy(i.to_double() * 16.0, 0.0).size(8.0, 96.0).bg(0x3070C0FFL)
+        })
+      }
+    }
+    root.box(fn(mask) {
+      mask.over_xy(0.0, 0.0).size(128.0, 96.0).fades((42.0, 42.0, 42.0, 42.0), smooth=smooth)
+      mask.box(fn(fill) {
+        fill.size(128.0, 96.0)
+        if glass {
+          fill.glass(Some(paint::Glass::frosted(blur=6.0, tint=0xFFFFFFCCL, solid=0xFFFFFFFFL, progressive=true))) |> ignore
+        } else {
+          fill.bg(0xFFFFFFFFL) |> ignore
+        }
+      })
+    })
+  }, path=path, w=128.0, h=96.0, scale=3.0, dark=false)
+  debug_assert(ok, "fade picture must render")
+  let (w, h, px) = png_rgba(path)
+  if dir == "" { let _ = remove_file(path) }
+  debug_assert(w == 384 && h == 288, "3x render dimensions")
+  px
+}
+
+test "smooth fades on GPU ease each edge once and leave progressive glass unchanged" {
+  if !is_supported() { return }
+  host::install()
+  let linear = fade_picture(false, false, "linear")
+  let smooth = fade_picture(true, false, "smooth")
+  for sample in [(192, 31), (31, 144), (352, 144), (192, 256), (192, 94), (31, 94)] {
+    let (x, y) = sample
+    let i = (y * 384 + x) * 4
+    let a = if y == 94 { if x == 31 { 48 } else { 191 } } else { 64 }
+    let b = if y == 94 { if x == 31 { 34 } else { 215 } } else { 40 }
+    debug_assert((linear[i].to_int() - a).abs() <= 1 && (smooth[i].to_int() - b).abs() <= 1, "edge at \{x},\{y} linear \{linear[i].to_int()} smooth \{smooth[i].to_int()}")
+  }
+  let original = fade_picture(false, true, "progressive")
+  let opted = fade_picture(true, true, "progressive_smooth")
+  debug_assert(original[(144 * 384 + 192) * 4].to_int() > 128, "glass was drawn")
+  for i in 0..<original.length() {
+    if original[i] != opted[i] { panic("progressive glass changed at byte \{i}") }
+  }
+}
+
+test "smooth fades distribute adjacent levels across both axes without moving endpoints" {
+  if !is_supported() { return }
+  host::install()
+  let px = fade_picture(true, false, "smooth_axes")
+  // One 16px period at t=1/4. The ideal byte is 255 * 5/32, or 637.5 summed over the period.
+  for horizontal in [true, false] {
+    let mut sum = 0
+    let mut low = 255
+    let mut high = 0
+    for j in 128..<144 {
+      let at = if horizontal { 31 * 384 + j } else { j * 384 + 31 }
+      let v = px[at * 4].to_int()
+      sum += v
+      if v < low { low = v }
+      if v > high { high = v }
+      let edge = if horizontal { j } else { j * 384 }
+      debug_assert(px[edge * 4].to_int() == 0 && px[(j * 384 + j) * 4].to_int() == 255, "fade endpoints")
+    }
+    debug_assert(low == 39 && high == 41 && (sum * 2 - 1275).abs() <= 4, "fade levels horizontal=\{horizontal} min=\{low} max=\{high} sum=\{sum}")
+  }
+}

@@ -259,6 +259,7 @@ pub struct Host {
   pub mut mk_png : (Int) -> Bytes
   pub mut nt_show : (String, String, String, String, String) -> Unit
   pub mut rn_dirty : (Double, Double, Double, Double) -> Unit
+  pub mut rn_scroll_shift : Option[(Double, Double, Double, Double, Int, Int) -> Unit]
   pub mut rn_glass_light_angle : (Double) -> Unit
   pub mut nv_bar : (String) -> Int
   pub mut nv_able : () -> Bool
@@ -614,6 +615,7 @@ pub fn Host::noop() -> Host {
     mk_png: fn(_) { "".to_bytes() },
     nt_show: fn(_, _, _, _, _) { () },
     rn_dirty: fn(_, _, _, _) { () },
+    rn_scroll_shift: None,
     rn_glass_light_angle: fn(_) { () },
     nv_bar: fn(_) { 0 },
     nv_able: fn() { false },
@@ -1272,8 +1274,12 @@ pub fn set_badge(n : Int) -> Unit {
 /// macOS; and `"left": "event"` to suppress the native primary-click menu/restore and emit `{"tray_activate": {...}}`
 /// on `system_channel` with the tray icon's unified top-left logical screen rect, work area, and scale — parsed via
 /// `system_tray_activate`, paired with `system_window_blur` for custom tray popovers, while secondary/right click still
-/// pops `items` when non-empty). Given again as what it shows changes. Nothing where the system has no menu bar nor such
-/// an icon.
+/// pops `items` when non-empty; with `"right": "event"` beside it, on macOS and Windows a secondary click (right click,
+/// Ctrl-click, Shift+F10) is said the same way, `kind` `"secondary"`, and `items` never pop there; Linux's tray host
+/// shows `items` itself on a right click either way; on Windows, optional `"visible": false` explicitly hides/removes
+/// the notification-area icon without auto-readding it on Explorer restart, and optional `"close_without_tray": "quit"`
+/// lets closing the primary window quit cleanly when no tray icon is shown instead of minimizing to the taskbar). Given
+/// again as what it shows changes. Nothing where the system has no menu bar nor such an icon.
 pub fn menu_setup(json : String) -> Unit {
   (current.v.menu_setup)(json)
 }
@@ -3295,6 +3301,20 @@ fn ncall_end(id : Int) -> Unit {
 /// `present`; `w` < 0, all of it; once with `w` 0, none. A frame nothing was said for is drawn whole.
 pub fn render_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit {
   (current.v.rn_dirty)(x, y, w, h)
+}
+
+///|
+/// A pixel-aligned scroll shift of the kept canvas inside `(cx, cy, cw, ch)` (points) by `(dx_px, dy_px)` physical
+/// pixels (top-left origin: scrolling content up has `dy_px < 0`), paired with `render_dirty` rects for exposed and
+/// compensated regions. Backends without scroll-blit support must fall back to a whole-frame redraw on non-zero shift.
+pub fn render_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit {
+  match current.v.rn_scroll_shift {
+    Some(f) => f(cx, cy, cw, ch, dx_px, dy_px)
+    None =>
+      if dx_px != 0 || dy_px != 0 {
+        (current.v.rn_dirty)(0.0, 0.0, -1.0, -1.0)
+      }
+  }
 }
 
 ///|

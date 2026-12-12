@@ -58,6 +58,8 @@ pub struct TableModel[R, K] {
   priv key : (R) -> K
   priv compare : (String, R, R) -> Int
   priv filter : signals::Signal[Option[(R) -> Bool]]
+  priv column_filter : signals::Signal[Option[(R) -> Bool]]
+  priv stop_column_reset : signals::Ref[Option[() -> Unit]]
   priv sorts : TableHeld[Array[GridSortEntry]]
   priv selected : TableHeld[Array[K]]
   priv chosen : signals::Keyed[K]
@@ -153,15 +155,27 @@ pub fn TableModel::new[R, K : Eq](
   let (kg, ks) = table_pair(selected, on_selected)
   let (pg, ps) = table_pair(page, on_page)
   let filter_sig : signals::Signal[Option[(R) -> Bool]] = signals::signal_by(filter, same=fn(_a, _b) { false })
+  let column_filter_sig : signals::Signal[Option[(R) -> Bool]] = signals::signal_by(None, same=fn(_a, _b) { false })
   let sorts_own : signals::Signal[Array[GridSortEntry]] = signals::signal_by([], same=table_sorts_same)
   let shown = signals::computed_ref(fn(_was : Option[Array[R]]) -> Array[R] {
     let all = rows()
     let pass = filter_sig.get()
+    let col_pass = column_filter_sig.get()
     let idx : Array[Int] = []
     for i in 0..<all.length() {
-      match pass {
-        Some(f) => if f(all[i]) { idx.push(i) }
-        None => idx.push(i)
+      let row = all[i]
+      let ok_global = match pass {
+        Some(f) => f(row)
+        None => true
+      }
+      if ok_global {
+        let ok_col = match col_pass {
+          Some(f) => f(row)
+          None => true
+        }
+        if ok_col {
+          idx.push(i)
+        }
       }
     }
     let stack = match sg {
@@ -196,6 +210,8 @@ pub fn TableModel::new[R, K : Eq](
     key,
     compare,
     filter: filter_sig,
+    column_filter: column_filter_sig,
+    stop_column_reset: signals::ref_new(None),
     sorts: TableHeld::{ own: sorts_own, get: sg, put: ss },
     selected: TableHeld::new([], table_keys_same, kg, ks),
     chosen,
@@ -251,6 +267,21 @@ pub fn TableModel::set_filter[R, K](self : TableModel[R, K], pass : Option[(R) -
     self.filter.set(pass)
     self.page.write(0)
   })
+}
+
+/// Package-private column-filter slot combined with `self.filter` without touching `self.filter` or `self.page`.
+/// Automatically stops any previously installed column model's page-reset effect when replaced.
+fn TableModel::set_column_filter[R, K](
+  self : TableModel[R, K],
+  pass : Option[(R) -> Bool],
+  on_replace~ : Option[() -> Unit] = None,
+) -> Unit {
+  match self.stop_column_reset.v {
+    Some(stop) => stop()
+    None => ()
+  }
+  self.stop_column_reset.v = on_replace
+  self.column_filter.set(pass)
 }
 
 ///|

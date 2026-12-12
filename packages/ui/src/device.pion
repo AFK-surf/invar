@@ -546,6 +546,9 @@ pub fn Tester::haptics(self : Tester) -> Array[Haptic] {
 ///|
 /// The soft keyboard reaching `h` points over the window's foot (0: down), from the next frame on, as a host says it
 /// while it moves (the window's own size is the test's: a host lays the app out above the keyboard).
+/// When simulating a real Android/iOS soft keyboard opening in a test, also call `t.resize(w, full_h - kb)` so
+/// `window_h()` reflects the host-shortened viewport above the keyboard (real mobile hosts already subtract IME height
+/// from `window_h()`).
 pub fn Tester::set_ime_inset(self : Tester, h : Double) -> Unit {
   self.fake.dev.ime_inset = h
   self.fake.wants = true
@@ -564,6 +567,34 @@ pub fn Tester::ime_state(self : Tester, s : String, a : Int, b : Int, ca? : Int,
   let ca = ca.unwrap_or(-1)
   let cb = cb.unwrap_or(-1)
 
+  on_text(text_composing, "", ca, cb)
+  on_text(text_state, s, a, b)
+  self.draw()
+}
+
+///|
+/// Same as `Tester::ime_state`, preceded by an explicit host edit operation (`text_edit_op`: replacing
+/// `[op_a, op_b)` in the previous display buffer with `op_s`), as Android's `MBInput` sends.
+pub fn Tester::ime_state_op(self : Tester, s : String, a : Int, b : Int, op_a : Int, op_b : Int, op_s : String, ca? : Int, cb? : Int) -> Unit {
+  let ca = ca.unwrap_or(-1)
+  let cb = cb.unwrap_or(-1)
+
+  on_text(text_edit_op, op_s, op_a, op_b)
+  on_text(text_composing, "", ca, cb)
+  on_text(text_state, s, a, b)
+  self.draw()
+}
+
+///|
+/// Same as `Tester::ime_state`, preceded by multiple explicit host edit operations (`text_edit_op`) emitted
+/// in batch order, as Android's `MBInput` sends for disjoint multi-hunk batch edits.
+pub fn Tester::ime_state_ops(self : Tester, s : String, a : Int, b : Int, ops : Array[(Int, Int, String)], ca? : Int, cb? : Int) -> Unit {
+  let ca = ca.unwrap_or(-1)
+  let cb = cb.unwrap_or(-1)
+
+  for op in ops {
+    on_text(text_edit_op, op.2, op.0, op.1)
+  }
   on_text(text_composing, "", ca, cb)
   on_text(text_state, s, a, b)
   self.draw()
@@ -833,7 +864,6 @@ pub fn Ctx::keyboard_up(self : Ctx) -> Bool {
 /// As a frame begins: the soft keyboard's height, as the host has it now (kept on the tape: envrec.pion).
 fn Ctx::device_frame_start(self : Ctx) -> Unit {
   self.dev.ime_inset = h_ime_inset()
-  ime_said.set(self.dev.ime_inset)
 }
 
 ///|

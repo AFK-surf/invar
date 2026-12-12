@@ -332,6 +332,7 @@ static const char *VS =
     "// how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked\n"
     "// out where it is drawn at its corners and taken across it as it goes straight\n"
     "out vec4 v_ramp;\n"
+    "flat out vec4 v_fade_lengths;\n"
     "void main() {\n"
     "  int vid = gl_VertexID;\n"
     "  vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
@@ -341,8 +342,6 @@ static const char *VS =
     "  float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
     "  vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);\n"
-    "  // the pieces of shapes (kind 12): nothing drawn\n"
-    "  if (kind == 12) pos = vec2(0.0);\n"
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (v_pos), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (v_cpos)\n"
     "  vec2 at = pos;\n"
@@ -374,9 +373,9 @@ static const char *VS =
     "    float ep = 1.0 / max(u_scale, 0.25) + 0.5;\n"
     "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
     "    vec2 c_hi = rc_pos ? max(a_clip.zw, a_clip.xy) : a_clip.zw;\n"
-    "    if (kind != 12 && ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||\n"
-    "                       qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-    "                       qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+    "    if ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||\n"
+    "        qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+    "        qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep) {\n"
     "      off_clip = true;\n"
     "    } else {\n"
     "      if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&\n"
@@ -409,11 +408,11 @@ static const char *VS =
     "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
     "      v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))\n"
     "                                  : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
-    "    } else if (kind == 10 || kind == 11) {\n"
+    "    } else if (kind == 10 || kind == 11 || kind == 18) {\n"
     "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
     "      if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
     "      else if (a_pad.w < 0.0)\n"
-    "        v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),\n"
+    "        v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + ((kind == 11 || kind == 18) ? a_p.zw : vec2(0.0)),\n"
     "                                              vec2(max(-a_pad.w * 0.5, 1.0)));\n"
     "    } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {\n"
     "      vec4 col = a_color;\n"
@@ -445,16 +444,20 @@ static const char *VS =
     "  }\n"
     "#endif\n"
     "  if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;\n"
-    "  // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)\n"
-    "  if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;\n"
+    "  // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not;\n"
+    "  // for kind 1, preserve horizontal gradient flag a_p.x in v_p.w before overwriting v_p.x)\n"
+    "  if (kind == 1) v_p.w = a_p.x;\n"
+    "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;\n"
     "  v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;\n"
+    "  // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.\n"
+    "  v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);\n"
     "  if (kind == 17) {\n"
     "    v_rr = a_fadex;\n"
     "    v_ramp = vec4(pq, 0.0, 0.0);\n"
     "  } else {\n"
     "    vec2 cq = a_rot.w > 0.5 ? at : pos;\n"
-    "    v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,\n"
-    "      a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);\n"
+    "    v_ramp = vec4(a_fadex.y != 0.0 ? (cq.x - a_fadex.x) / abs(a_fadex.y) : 2.0, a_fade.y != 0.0 ? (cq.y - a_fade.x) / abs(a_fade.y) : 2.0,\n"
+    "      a_fadex.w != 0.0 ? (a_fadex.z - cq.x) / abs(a_fadex.w) : 2.0, a_fade.w != 0.0 ? (a_fade.z - cq.y) / abs(a_fade.w) : 2.0);\n"
     "  }\n"
     "}\n";
 
@@ -470,6 +473,7 @@ static const char *FS =
     "flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;\n"
     "flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;\n"
     "in vec4 v_ramp;\n"
+    "flat in vec4 v_fade_lengths;\n"
     "uniform float u_scale;\n"
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
@@ -495,9 +499,6 @@ static const char *FS =
     "uniform highp sampler2D u_ad;\n"
     "uniform vec4 u_ad_box[16];\n"
     "uniform int u_ad_n;\n"
-    "// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), 2040 fours\n"
-    "// (136 instances) a row\n"
-    "uniform highp sampler2D u_segs;\n"
     "out vec4 o;\n"
     "#define float2 vec2\n"
     "#define float4 vec4\n"
@@ -825,26 +826,14 @@ static const char *FS =
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  // where a native view shows: its picture (NativeViews.Picture), the part of it c2 says, cut to its corners\n"
     "#if MB_HAS(9)\n"
-    "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; float a = clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
+    "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - v_rect.xy - hh, v_rr)), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; float a = clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
     "#endif\n"
     "  vec4 col = v_color;\n"
-    "#if MB_HAS(11)\n"
-    "  if (kind == 11) {\n"
-    "    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x; p.x half its stroke's width (0: a fill,\n"
-    "    // c2.z 1 by the even-odd rule)\n"
-    "    int first = int(v_c2.x + 0.5), n = int(v_c2.y + 0.5);\n"
-    "    float hw = v_p.x;\n"
-    "    float d = 1e9;\n"
-    "    vec4 w = vec4(0.0);\n"
-    "    for (int i = first; i < first + n; i++) {\n"
-    "      int t = (i / 6) * 15 + mb_seg_slot(i);\n"
-    "      vec4 seg = texelFetch(u_segs, ivec2(t % 2040, t / 2040), 0);\n"
-    "      if (hw > 0.0) d = min(d, mb_seg_dist(seg, v_rect, p));\n"
-    "      else w += mb_path_rows(seg, v_rect, p, u_scale);\n"
-    "    }\n"
-    "    float a = hw > 0.0 ? clamp(0.5 - (d - hw) * u_scale, 0.0, 1.0) : mb_path_cover(w, v_c2.z);\n"
-    "    // (adaptive: inked once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
-    "    o = vec4(col.rgb, 1.0) * col.a * a;\n"
+    "#if MB_HAS(18)\n"
+    "  if (kind == 18) {\n"
+    "    vec2 lp = p - v_rect.xy;\n"
+    "    float a = mb_quad_cover(lp, v_c2.xy * v_rect.zw, v_c2.zw * v_rect.zw, v_rr.xy * v_rect.zw, v_rr.zw * v_rect.zw, int(v_p.x + 0.5), u_scale);\n"
+    "    o = vec4(col.rgb, 1.0) * (col.a * a);\n"
     "    return;\n"
     "  }\n"
     "#endif\n"
@@ -868,13 +857,13 @@ static const char *FS =
     "    return;\n"
     "  }\n"
     "#endif\n"
-    "#if MB_HAS(1) || MB_HAS(3) || MB_HAS(7)\n"
-    "  if (kind == 1 || kind == 3 || kind == 7) {\n"
+    "#if MB_HAS(1) || MB_HAS(3) || MB_HAS(7) || MB_HAS(11)\n"
+    "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
     "    // within its own cell (c2: where in the atlas, in texels; a colour glyph's 16384 across past its place in theirs),\n"
     "    // however its rect is stretched or turned: a sample past the cell's edge texels would blend in what lies beside\n"
     "    // it (another glyph, one left there before). The words' atlas has a glyph's cover alone: white, premultiplied, as\n"
     "    // the colour one would have it\n"
-    "    bool colour = v_c2.x >= 16384.0;\n"
+    "    bool colour = kind != 11 && v_c2.x >= 16384.0;\n"
     "    vec2 at = vec2(v_c2.x - (colour ? 16384.0 : 0.0), v_c2.y);\n"
     "    // (its page, a page's side of its atlas down for each)\n"
     "    float side = colour ? float(textureSize(u_catlas, 0).y) : float(textureSize(u_atlas, 0).y);\n"
@@ -890,7 +879,14 @@ static const char *FS =
     "    vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5);\n"
     "    vec4 t = colour ? textureLod(u_catlas, vec3(uv / side, layer), 0.0)\n"
     "                    : vec4(textureLod(u_atlas, vec3(uv / side, layer), 0.0).r);\n"
-    "    // (kind 7: its ink worked out once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
+    "    // (kind 7/11: its ink worked out once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
+    "    if (kind == 1 && v_p.w > 0.5) {\n"
+    "      float gt = clamp((p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);\n"
+    "      vec4 c0 = vec4(col.rgb * col.a, col.a);\n"
+    "      vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);\n"
+    "      o = mix(c0, c1, gt) * t.a;\n"
+    "      return;\n"
+    "    }\n"
     "    o = kind == 3 ? t * col.a : vec4(col.rgb, 1.0) * (t.a * col.a);\n"
     "    return;\n"
     "  }\n"
@@ -901,7 +897,7 @@ static const char *FS =
     "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
     "    float k = v_pad.w;\n"
     "#if ONE_KIND != 6\n"
-    "    vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "#endif\n"
     "    float d;\n"
     "    float halfMinor = 1e9;\n"
@@ -1884,7 +1880,7 @@ static const char *FS =
     "#endif\n"
     "#if MB_HAS(8)\n"
     "  if (kind == 8) {\n"
-    "    vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "    float d = sd_rr(p, v_rect, s_rr);\n"
     "    float materialAlpha = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "    if (materialAlpha < 0.005) discard;\n"
@@ -1927,7 +1923,7 @@ static const char *FS =
     "  float rad = mb_corner_of(p - c, v_rr);\n"
     "  float d = mb_sd_box(p - c, hs, rad, band);\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;\n"
-    "  vec4 s_rr0 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "  vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "  if (tail_05) {\n"
     "    d = sd_bubble_shape(p, v_rect, s_rr0, v_pad.w);\n"
     "  } else if ((kind == 0 && v_pad.w >= 0.0) || kind == 5) {\n"
@@ -1950,7 +1946,7 @@ static const char *FS =
     "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "      pic *= v_pad.w * clamp(0.5 - pd * u_scale, 0.0, 1.0);\n"
     "      pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);\n"
-    "      if (v_pad.x < 0.5 && max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) <= 0.0 &&\n"
+    "      if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&\n"
     "          max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&\n"
     "          all(greaterThanEqual(v_clip.xy, v_rect.xy)) && all(lessThanEqual(v_clip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;\n"
     "    } else if (v_pad.z < -0.5) {\n"
@@ -1969,7 +1965,7 @@ static const char *FS =
     "    vec2 sz = max(v_p.zw, vec2(1e-6));\n"
     "    vec2 lhs = sz * 0.5;\n"
     "    vec2 lq = lp - lhs;\n"
-    "    vec4 r4 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    vec4 r4 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "    float kband = v_pad.z > 0.0 ? v_pad.z : 1e9;\n"
     "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
     "    float fw = max(length(vec2(dFdx(ld), dFdy(ld))), 1e-4);\n"
@@ -1992,7 +1988,7 @@ static const char *FS =
     "    if (v_c2.x < -0.5) {\n"
     "      vec2 q = p - c - v_c2.yz;\n"
     "      vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));\n"
-    "      float hr = max(mb_corner_of(q, v_rr) - v_c2.w, 0.0);\n"
+    "      float r0 = mb_corner_of(q, v_rr); float hr_abs = max(abs(r0) - v_c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
     "      float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "      float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))\n"
     "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);\n"
@@ -2096,8 +2092,21 @@ static const char *FS =
     "  float fade_r = 1.0;\n"
     "  if (kind != 17) {\n"
     "    vec4 ramp = clamp(v_ramp, 0.0, 1.0);\n"
+    "    bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));\n"
+    "    bool in_smooth = false;\n"
+    "    if (!prog_glass && any(eased)) {\n"
+    "      // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.\n"
+    "      in_smooth = any(lessThan(mix(vec4(1.0), ramp, eased), vec4(1.0)));\n"
+    "      ramp = mix(ramp, ramp * ramp * (3.0 - 2.0 * ramp), eased);\n"
+    "    }\n"
     "    fade_r = ramp.x * ramp.y * ramp.z * ramp.w;\n"
     "    if (fade_r <= 0.0) discard;\n"
+    "    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
+    "    if (kind == 0 && in_smooth) {\n"
+    "      vec2 px = at_p * u_scale;\n"
+    "      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
+    "      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
+    "    }\n"
     "    if (!prog_glass) {\n"
     "      cover *= fade_r;\n"
     "      if (cover <= 0.0) discard;\n"
@@ -2288,10 +2297,10 @@ static const char *PFS =
     "  if (u_a.z > 3.5) {\n"
     "    vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;\n"
     "    float ramp = 1.0;\n"
-    "    if (u_c[1].y > 0.0) ramp *= clamp((p.y - u_c[1].x) / u_c[1].y, 0.0, 1.0);\n"
-    "    if (u_c[1].w > 0.0) ramp *= clamp((u_c[1].z - p.y) / u_c[1].w, 0.0, 1.0);\n"
-    "    if (u_c[2].y > 0.0) ramp *= clamp((p.x - u_c[2].x) / u_c[2].y, 0.0, 1.0);\n"
-    "    if (u_c[2].w > 0.0) ramp *= clamp((u_c[2].z - p.x) / u_c[2].w, 0.0, 1.0);\n"
+    "    if (u_c[1].y != 0.0) ramp *= clamp((p.y - u_c[1].x) / abs(u_c[1].y), 0.0, 1.0);\n"
+    "    if (u_c[1].w != 0.0) ramp *= clamp((u_c[1].z - p.y) / abs(u_c[1].w), 0.0, 1.0);\n"
+    "    if (u_c[2].y != 0.0) ramp *= clamp((p.x - u_c[2].x) / abs(u_c[2].y), 0.0, 1.0);\n"
+    "    if (u_c[2].w != 0.0) ramp *= clamp((u_c[2].z - p.x) / abs(u_c[2].w), 0.0, 1.0);\n"
     "    float sp = max(u_c[3].x, 1.0);\n"
     "    float kf = u_c[3].y;\n"
     "    vec4 m0 = u_c[4], m1 = u_c[5], m2 = u_c[6], m3 = u_c[7];\n"
@@ -2658,8 +2667,8 @@ static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-        b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+        b[32] == 0.0f && b[4] == 0.0f && b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
@@ -2689,32 +2698,22 @@ static int is_redundant_clear_rect(const float *f, int32_t i, float vw, float vh
 enum {
   MB_PROG_UI = 0,
   MB_PROG_UI_AD = 1,
-  MB_PROG_PATH = 2,
-  MB_PROG_PATH_AD = 3,
-  MB_PROG_FROSTED = 4,
-  MB_PROG_LIQUID_MERGED = 5,
-  MB_PROG_LIQUID_SINGLE = 6,
-  MB_PROG_LENS = 7,
-  MB_PROG_LIQUID_PLAIN = 8,
-  MB_PROGS = 9
+  MB_PROG_FROSTED = 2,
+  MB_PROG_LIQUID_MERGED = 3,
+  MB_PROG_LIQUID_SINGLE = 4,
+  MB_PROG_LENS = 5,
+  MB_PROG_LIQUID_PLAIN = 6,
+  MB_PROGS = 7
 };
 
-// The group of the program that draws an instance of `kind` whose slot 23 (pad.w) is `pad_w` and slot 11 (its colour's
-// alpha) `col_a`: adaptive ink (kind 7;
-// lines and shapes' bands with pad.w not 0; rects and shadows below 0: bare adaptive tints, bubbles' tails) in the
-// programs with MB_VS_ADAPTIVE, glass in its own, the rest (kinds 0..4, 9, 10, and any other: what is not drawn as
-// an instance at all, 12..15, never drawn with it) in the plain UI program.
-// (tests: every single liquid drawn with the droplet's program, as before the plain one was: what the plain must draw
-// the same to the byte)
 static int gl_liquid_plain_off;
 static int prog_group_of(int kind, float pad_w, float col_a) {
-  if (kind == 11) return pad_w != 0.0f ? MB_PROG_PATH_AD : MB_PROG_PATH;
   if (kind == 5) return MB_PROG_FROSTED;
   // (a single liquid not clear, its alpha past the shader's smoothstep(0.105, ..) floor: never a droplet)
   if (kind == 6) return pad_w > 0.0f ? MB_PROG_LIQUID_MERGED : (col_a > 0.105f && !gl_liquid_plain_off ? MB_PROG_LIQUID_PLAIN : MB_PROG_LIQUID_SINGLE);
   if (kind == 13) return MB_PROG_LIQUID_SINGLE;
   if (kind == 8) return MB_PROG_LENS;
-  if (kind == 7 || (kind == 10 && pad_w != 0.0f) || ((kind == 0 || kind == 2) && pad_w < 0.0f)) return MB_PROG_UI_AD;
+  if (kind == 7 || ((kind == 10 || kind == 11 || kind == 18) && pad_w != 0.0f) || ((kind == 0 || kind == 2) && pad_w < 0.0f)) return MB_PROG_UI_AD;
   return MB_PROG_UI;
 }
 
@@ -2757,22 +2756,13 @@ static void set_img_mips(int mips) {
   if (prog_cur && prog_cur->img_mips >= 0) glUniform1i(prog_cur->img_mips, mips > 0 ? mips : 1);
 }
 static float *fbuf;
-// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), for the shader
-// to read (u_segs): a float texture of SEGS_ROW fours a row (136 instances' 15), as many rows as they take
-#define SEGS_ROW 2040
-static GLuint segs_tex;
-static int gl_oom_seen;
+static int gl_oom_seen, gl_glass_failed;
 static int gl_oom_trim_pending;
 
 static void gl_record_oom(void);
 static void gl_finish_oom_trim(void);
 static void gl_drain_errors(void);
 int mb_render_take_gpu_error(void);
-static int segs_rows;
-// the pieces segs_tex holds (as they were uploaded): a frame whose pieces are the same (a part drawn again, a mark's
-// look moving on) uploads none, the texture the GPU may still be drawing the last frame from not written again
-static float *segs_had;
-static size_t segs_had_n, segs_had_cap;
 static size_t fcap;
 static int fb_w, fb_h;
 static double cur_w, cur_h, cur_scale;
@@ -2811,8 +2801,8 @@ static volatile int over_other;
 #define MB_SLOTS (MB_PROGS + 6)
 // (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 VS with MB_VS_ADAPTIVE, 2 PVS)
 static GLuint vs_main, vs_main_ad, vs_main_glass, vs_post;
-// (the plain rect's program failed to link in this context: drawn by kind 0's own from then on)
-static int prog_rect_failed;
+// (GL thread) a slot that exhausted its source builds stays unavailable until trim or a new context.
+static unsigned char prog_failed[MB_SLOTS];
 
 // (every slot there is, as a mask: what the programs made ahead stop at)
 static unsigned slots_all(void) { return (1u << MB_SLOTS) - 1u; }
@@ -2972,7 +2962,7 @@ static void prog_cache_path(char *out, size_t out_sz, const char *dir, const cha
   snprintf(out, out_sz, "%s/%s.glbin", dir, digest);
 }
 
-static GLuint prog_cache_load(const char *path) {
+static GLuint prog_cache_load(const char *path, const char *tag) {
   FILE *f = fopen(path, "rb");
   if (!f) return 0;
   uint32_t hdr[3] = {0, 0, 0};
@@ -2996,12 +2986,18 @@ static GLuint prog_cache_load(const char *path) {
     return 0;
   }
   GLuint p = glCreateProgram();
+  if (!p) {
+    LOG("program %s: create for binary failed", tag);
+    free(buf);
+    return 0;
+  }
   glProgramBinary(p, (GLenum)hdr[1], buf, (GLsizei)hdr[2]);
   free(buf);
   GLint ok = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &ok);
   for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
   if (ok != GL_TRUE) {
+    LOG("program %s: binary link failed", tag);
     glDeleteProgram(p);
     unlink(path);
     return 0;
@@ -3042,7 +3038,12 @@ static int prog_cache_save(const char *dir, const char *path, GLuint p) {
 }
 
 static GLuint compile2(GLenum type, const char *head, const char *body, const char *label) {
+  const char *stage = type == GL_VERTEX_SHADER ? "vertex" : "fragment";
   GLuint s = glCreateShader(type);
+  if (!s) {
+    LOG("program %s: create %s shader failed", label, stage);
+    return 0;
+  }
   if (head) {
     const char *srcs[2] = {head, body + strlen("#version 300 es\n")};
     glShaderSource(s, 2, srcs, NULL);
@@ -3053,9 +3054,11 @@ static GLuint compile2(GLenum type, const char *head, const char *body, const ch
   GLint ok = 0;
   glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
   if (!ok) {
-    char log[2048];
+    char log[2048] = {0};
     glGetShaderInfoLog(s, sizeof log, NULL, log);
-    LOG("shader (%s): %s", label, log);
+    LOG("program %s: %s compile failed: %s", label, stage, log);
+    glDeleteShader(s);
+    return 0;
   }
   return s;
 }
@@ -3110,10 +3113,8 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
     int one_kind, vs_ad, droplet;
     const char *has;
   } groups[MB_PROGS] = {
-      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 16 || (K) == 17"},
-      [MB_PROG_UI_AD] = {"ui_ad", -2, 1, 0, "(K) == 0 || (K) == 2 || (K) == 7 || (K) == 10"},
-      [MB_PROG_PATH] = {"path", 11, 0, 0, "(K) == 11"},
-      [MB_PROG_PATH_AD] = {"path_ad", 11, 1, 0, "(K) == 11"},
+      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 11 || (K) == 16 || (K) == 17 || (K) == 18"},
+      [MB_PROG_UI_AD] = {"ui_ad", -2, 1, 0, "(K) == 0 || (K) == 2 || (K) == 7 || (K) == 10 || (K) == 11 || (K) == 18"},
       [MB_PROG_FROSTED] = {"frosted", 5, 0, 0, "(K) == 5"},
       [MB_PROG_LIQUID_MERGED] = {"liquid_merged", 6, 2, 0, "(K) == 6"},
       [MB_PROG_LIQUID_SINGLE] = {"liquid_single", 13, 2, 1, "(K) == 6"},
@@ -3203,32 +3204,51 @@ static GLuint ahead_take_if_ready(int slot) {
   return p;
 }
 
-static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_head, const char *vs_body,
-                             const char *fs_head, const char *fs_body, int cache_only) {
-  char path[640], dir[512];
-  int use_cache = prog_cache_dir_copy(dir) && prog_bin_capable();
-  if (use_cache) {
-    prog_cache_path(path, sizeof path, dir, tag, vs_head, vs_body, fs_head, fs_body);
-    GLuint cached = prog_cache_load(path);
-    if (cached) return cached;
-    if (cache_only) return 0;
-    prog_cache_misses++;
-  } else if (cache_only) {
+// Both contexts publish only linked programs. Each owns its own set of shared vertex shaders.
+static GLuint link_source(const prog_src *s, GLuint *vs, int retrievable) {
+  if (!*vs) *vs = compile2(GL_VERTEX_SHADER, s->vs_head, s->vs_body, s->tag);
+  if (!*vs) return 0;
+  GLuint fs = compile2(GL_FRAGMENT_SHADER, s->fs_head, s->fs_body, s->tag);
+  if (!fs) return 0;
+  GLuint p = glCreateProgram();
+  if (!p) {
+    LOG("program %s: create failed", s->tag);
+    glDeleteShader(fs);
     return 0;
   }
-  if (!*vs_slot) *vs_slot = compile2(GL_VERTEX_SHADER, vs_head, vs_body, tag);
-  GLuint fs = compile2(GL_FRAGMENT_SHADER, fs_head, fs_body, tag);
-  GLuint p = glCreateProgram();
-  if (use_cache) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-  glAttachShader(p, *vs_slot);
+  if (retrievable) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+  glAttachShader(p, *vs);
   glAttachShader(p, fs);
   glLinkProgram(p);
   glDeleteShader(fs);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (ok == GL_TRUE) return p;
+  char log[2048] = {0};
+  glGetProgramInfoLog(p, sizeof log, NULL, log);
+  LOG("program %s: link failed: %s", s->tag, log);
+  glDeleteProgram(p);
+  return 0;
+}
+
+static GLuint link_prog_impl(const prog_src *s, GLuint *vs, int cache_only) {
+  char path[640], dir[512];
+  int use_cache = prog_cache_dir_copy(dir) && prog_bin_capable();
   if (use_cache) {
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (ok == GL_TRUE && prog_cache_save(dir, path, p)) prog_cache_stores++;
+    prog_cache_path(path, sizeof path, dir, s->tag, s->vs_head, s->vs_body, s->fs_head, s->fs_body);
+    GLuint cached = prog_cache_load(path, s->tag);
+    if (cached) return cached;
+    if (!cache_only) prog_cache_misses++;
   }
+  if (cache_only) return 0;
+  GLuint p = link_source(s, vs, use_cache);
+  if (!p) {
+    // One clean source build on the drawing thread only, without a binary hint or either old shader.
+    if (*vs) glDeleteShader(*vs);
+    *vs = 0;
+    return link_source(s, vs, 0);
+  }
+  if (use_cache && prog_cache_save(dir, path, p)) prog_cache_stores++;
   return p;
 }
 
@@ -3237,6 +3257,7 @@ static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_he
 // - mode 1 (gl_setup preload): binary cache only, never compiled
 // - mode 2 (tiny-frame fast path): already-linked ahead program only (zero disk I/O, zero SHA-256)
 static GLuint slot_prog(int slot, int mode) {
+  if (prog_failed[slot]) return 0;
   if (mode == 2) {
     GLuint p = ahead_take_if_ready(slot);
     if (p) {
@@ -3258,7 +3279,8 @@ static GLuint slot_prog(int slot, int mode) {
   GLuint *vs_slots[4] = {&vs_main, &vs_main_ad, &vs_post, &vs_main_glass};
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
-  GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, mode != 0);
+  GLuint p = link_prog_impl(&s, vs_slots[s.vs], mode != 0);
+  if (!p && mode == 0) prog_failed[slot] = 1;
   if (p && mode != 0) ahead_take(slot);
   // (what a frame waited for a program, in the host's log: a stall to be found there, not guessed at)
   if (p && mode == 0) {
@@ -3270,14 +3292,14 @@ static GLuint slot_prog(int slot, int mode) {
 }
 
 // The program of group `slot` (MB_PROG_*), made (or loaded from the binary cache, or taken as made ahead) on first use,
-// its textures' units set; none (p 0) where `cache_only` and it is not in the cache.
+// its textures' units set; none (p 0) on failure or a cache-only miss.
 static kprog make_prog_impl(int slot, int cache_only) {
   GLuint p = slot_prog(slot, cache_only);
   if (!p) {
     kprog empty = {0};
     return empty;
   }
-  kprog k = {p};
+  kprog k = {.p = p};
   k.vp = glGetUniformLocation(k.p, "u_vp");
   k.origin = glGetUniformLocation(k.p, "u_origin");
   k.scale = glGetUniformLocation(k.p, "u_scale");
@@ -3304,7 +3326,6 @@ static kprog make_prog_impl(int slot, int cache_only) {
   if ((loc = glGetUniformLocation(k.p, "u_atlas")) >= 0) glUniform1i(loc, 0);
   if ((loc = glGetUniformLocation(k.p, "u_img")) >= 0) glUniform1i(loc, 1);
   if ((loc = glGetUniformLocation(k.p, "u_bd")) >= 0) glUniform1i(loc, 2);
-  if ((loc = glGetUniformLocation(k.p, "u_segs")) >= 0) glUniform1i(loc, 3);
   if ((loc = glGetUniformLocation(k.p, "u_catlas")) >= 0) glUniform1i(loc, 4);
   if ((loc = glGetUniformLocation(k.p, "u_ad")) >= 0) glUniform1i(loc, 5);
   if ((loc = glGetUniformLocation(k.p, "u_veil")) >= 0) glUniform1i(loc, 6);
@@ -3325,16 +3346,9 @@ static void ensure_prog_flat_impl(int cache_only) {
 static void ensure_prog_flat(void) { ensure_prog_flat_impl(0); }
 
 static void ensure_prog_rect_impl(int cache_only) {
-  if (prog_rect || prog_rect_failed) return;
+  if (prog_rect) return;
   GLuint p = slot_prog(MB_SLOT_RECT, cache_only);
   if (!p) return;
-  GLint ok = 0;
-  glGetProgramiv(p, GL_LINK_STATUS, &ok);
-  if (!ok) {
-    glDeleteProgram(p);
-    prog_rect_failed = 1;
-    return;
-  }
   prog_rect = p;
   ur_vp = glGetUniformLocation(prog_rect, "u_vp");
   ur_scale = glGetUniformLocation(prog_rect, "u_scale");
@@ -3369,7 +3383,10 @@ static void ensure_post_impl(int cache_only) {
   pu_c = glGetUniformLocation(post, "u_c");
 }
 
-static void ensure_post(void) { ensure_post_impl(0); }
+static int ensure_post(void) {
+  ensure_post_impl(0);
+  return post != 0;
+}
 
 static void ensure_ad_prog_impl(int cache_only) {
   if (ad_prog) return;
@@ -3425,9 +3442,9 @@ static int gl_progs_ahead(unsigned gen) {
   // Prioritize first-screen exit & Home programs (path, single liquid glass, blur post, adaptive ink, fast rect/flat)
   // before heavier/deferred panels (frosted, veil, lens, multi-pill merged liquid glass) so cold-start frames get
   // pre-linked programs first without starving the main GL thread behind giant merged-glass compilation.
-  static const int order[MB_SLOTS] = {MB_PROG_PATH,          MB_PROG_LIQUID_PLAIN,  MB_SLOT_POST,  MB_SLOT_ADAPTIVE,
-                                      MB_SLOT_AD_PEAK,       MB_PROG_UI_AD,         MB_SLOT_RECT,  MB_SLOT_FLAT,
-                                      MB_PROG_LIQUID_SINGLE, MB_PROG_PATH_AD,       MB_PROG_FROSTED, MB_SLOT_VEIL,
+  static const int order[MB_SLOTS] = {MB_PROG_LIQUID_PLAIN,  MB_SLOT_POST,  MB_SLOT_ADAPTIVE,
+                                      MB_SLOT_AD_PEAK,       MB_PROG_UI_AD, MB_SLOT_RECT,     MB_SLOT_FLAT,
+                                      MB_PROG_LIQUID_SINGLE, MB_PROG_FROSTED, MB_SLOT_VEIL,
                                       MB_PROG_LENS,          MB_PROG_LIQUID_MERGED, MB_PROG_UI};
   GLint nfmt = 0;
   glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
@@ -3444,20 +3461,8 @@ static int gl_progs_ahead(unsigned gen) {
     if (claimed) continue;
     char fs_head[MB_FS_HEAD];
     prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
-    if (!vs[s.vs]) vs[s.vs] = compile2(GL_VERTEX_SHADER, s.vs_head, s.vs_body, s.tag);
-    GLuint fs = compile2(GL_FRAGMENT_SHADER, s.fs_head, s.fs_body, s.tag);
-    GLuint p = glCreateProgram();
-    if (use_cache) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-    glAttachShader(p, vs[s.vs]);
-    glAttachShader(p, fs);
-    glLinkProgram(p);
-    glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (ok != GL_TRUE) {
-      glDeleteProgram(p);
-      continue;
-    }
+    GLuint p = link_source(&s, &vs[s.vs], use_cache);
+    if (!p) continue;
     if (use_cache) {
       char path[640];
       prog_cache_path(path, sizeof path, dir, s.tag, s.vs_head, s.vs_body, s.fs_head, s.fs_body);
@@ -3645,7 +3650,7 @@ static void gl_setup(void) {
   prog_flat = 0;
   uf_vp = -1;
   prog_rect = 0;
-  prog_rect_failed = 0;
+  memset(prog_failed, 0, sizeof prog_failed);
   ur_vp = ur_scale = ur_top = ur_fc = -1;
   post = 0;
   ad_prog = 0;
@@ -3655,10 +3660,7 @@ static void gl_setup(void) {
   prog_bin_checked = 0;
   prog_bin_ok = 0;
   prog_gen++;
-  segs_tex = 0;
-  segs_rows = 0;
-  segs_had_n = 0;
-  gl_oom_seen = 0;
+  gl_oom_seen = gl_glass_failed = 0;
   gl_oom_trim_pending = 0;
   glass_lost();
   canvas_lost();
@@ -3728,26 +3730,70 @@ static void slots_invalidate(void);
 static void slots_drop_textures(void);
 static void glass_forget(void);
 
+// After a failed retry, let the next frame try again, not each capture in this one.
+static int level_failed;
+
+static void drop_levels(level *a, int n) {
+  for (int i = 0; i < n; i++) {
+    if (a[i].fb) glDeleteFramebuffers(1, &a[i].fb);
+    if (a[i].t) glDeleteTextures(1, &a[i].t);
+    a[i] = (level){0};
+  }
+}
+
 static level level_tex(GLenum format, int w, int h) {
-  level l = {0, 0, w > 0 ? w : 1, h > 0 ? h : 1, format};
-  glGenTextures(1, &l.t);
-  glBindTexture(GL_TEXTURE_2D, l.t);
-  glTexStorage2D(GL_TEXTURE_2D, 1, format, l.w, l.h);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  glGenFramebuffers(1, &l.fb);
-  gl_bind_fb(GL_FRAMEBUFFER, l.fb);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.t, 0);
-  // Initialize newly allocated storage once with scissor off (avoiding glCheckFramebufferStatus here so
-  // scroll_blur stays flush-free) so unwritten padding in bucketed textures starts cleanly zeroed.
-  GLboolean sc_was = glIsEnabled(GL_SCISSOR_TEST);
-  if (sc_was) glDisable(GL_SCISSOR_TEST);
-  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-  glClear(GL_COLOR_BUFFER_BIT);
-  if (sc_was) glEnable(GL_SCISSOR_TEST);
-  return l;
+  if (level_failed) return (level){0};
+  for (int attempt = 0; attempt < 2; attempt++) {
+    level l = {0, 0, w > 0 ? w : 1, h > 0 ? h : 1, format};
+    glGenTextures(1, &l.t);
+    if (l.t) {
+      glBindTexture(GL_TEXTURE_2D, l.t);
+      glTexStorage2D(GL_TEXTURE_2D, 1, format, l.w, l.h);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glGenFramebuffers(1, &l.fb);
+    }
+    if (l.fb) {
+      gl_bind_fb(GL_FRAMEBUFFER, l.fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.t, 0);
+      // A name alone does not imply storage. Check only on creation, before clearing the padding.
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        GLboolean sc_was = glIsEnabled(GL_SCISSOR_TEST);
+        if (sc_was) glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (sc_was) glEnable(GL_SCISSOR_TEST);
+        return l;
+      }
+    }
+    gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+    drop_levels(&l, 1);
+    gl_drain_errors();
+    if (gl_oom_trim_pending) break;
+  }
+  level_failed = 1;
+  return (level){0};
+}
+
+// The last level is full size. Publish dimensions only once every attachment is usable.
+static int rebuild_levels(level *a, int n, int *aw, int *ah, int w, int h, GLenum format) {
+  if (level_failed) return 0;
+  drop_levels(a, n);
+  *aw = *ah = 0;
+  for (int j = 0; j < n; j++) {
+    int k = j == n - 1 ? 0 : j;
+    a[j] = level_tex(j ? format : GL_RGBA8, (w + (1 << k) - 1) >> k, (h + (1 << k) - 1) >> k);
+    if (!a[j].t) {
+      drop_levels(a, j);
+      return 0;
+    }
+  }
+  *aw = w;
+  *ah = h;
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  return 1;
 }
 
 static void level_target_size(int w, int h, int *out_w, int *out_h) {
@@ -3765,36 +3811,25 @@ static void level_target_size(int w, int h, int *out_w, int *out_h) {
   *out_h = nh;
 }
 
-static void ensure_levels(int w, int h) {
-  if (lv[0].t && lv_w >= w && lv_h >= h) return;
-  for (int j = 0; j < 5; j++)
-    if (lv[j].t) {
-      glDeleteTextures(1, &lv[j].t);
-      glDeleteFramebuffers(1, &lv[j].fb);
-    }
+static int ensure_levels(int w, int h) {
+  if (lv[0].t && lv_w >= w && lv_h >= h) return 1;
+  if (level_failed) return 0;
   int nw = 0, nh = 0;
   level_target_size(w, h, &nw, &nh);
-  lv_w = nw > lv_w ? nw : lv_w;
-  lv_h = nh > lv_h ? nh : lv_h;
+  if (nw < lv_w) nw = lv_w;
+  if (nh < lv_h) nh = lv_h;
   levels_rebuilt++;
   lv_shrink_frames = 0;
   lv_win_max_w = lv_win_max_h = 0;
   lv_frame_max_w = lv_frame_max_h = 0;
   // Each cached slot owns its own texture (`bt` + `bw`/`bh`) and `show_blur` reads `bw`/`bh` directly,
   // so growing the shared scratch pyramid must not invalidate cached glass slots.
-  for (int j = 0; j < 4; j++)
-    lv[j] = level_tex(j == 0 ? GL_RGBA8 : GL_RGB10_A2, (lv_w + (1 << j) - 1) >> j, (lv_h + (1 << j) - 1) >> j);
-  lv[4] = level_tex(GL_RGB10_A2, lv_w, lv_h);
-  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  return rebuild_levels(lv, 5, &lv_w, &lv_h, nw, nh, GL_RGB10_A2);
 }
 
-static void ensure_lens_levels(int w, int h) {
-  if (lens_lv[0].t && lens_w >= w && lens_h >= h) return;
-  for (int j = 0; j < 4; j++)
-    if (lens_lv[j].t) {
-      glDeleteTextures(1, &lens_lv[j].t);
-      glDeleteFramebuffers(1, &lens_lv[j].fb);
-    }
+static int ensure_lens_levels(int w, int h) {
+  if (lens_lv[0].t && lens_w >= w && lens_h >= h) return 1;
+  if (level_failed) return 0;
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   int max_w = fb_w > 2048 ? fb_w : 2048;
@@ -3803,13 +3838,10 @@ static void ensure_lens_levels(int w, int h) {
   if (nh > max_h) nh = max_h;
   if (nw < w) nw = w;
   if (nh < h) nh = h;
-  lens_w = nw > lens_w ? nw : lens_w;
-  lens_h = nh > lens_h ? nh : lens_h;
+  if (nw < lens_w) nw = lens_w;
+  if (nh < lens_h) nh = lens_h;
   lens_levels_rebuilt++;
-  for (int j = 0; j < 3; j++)
-    lens_lv[j] = level_tex(GL_RGBA8, (lens_w + (1 << j) - 1) >> j, (lens_h + (1 << j) - 1) >> j);
-  lens_lv[3] = level_tex(GL_RGBA8, lens_w, lens_h);
-  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  return rebuild_levels(lens_lv, 4, &lens_w, &lens_h, nw, nh, GL_RGBA8);
 }
 
 static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
@@ -3902,13 +3934,27 @@ static void unbind_post_extra(void) {
 // to it (the scissor, `cut`: x, y from the foot, w, h; while `cut_on`), the frame's ground over it first (the instance
 // after the frame's, gl_present's), then every instance. Without the surface the offscreen framebuffer is the canvas.
 static GLuint canvas_fb, canvas_tex;
-static int canvas_w, canvas_h, offscreen;
+static GLuint canvas_fb2, canvas_tex2;
+static int canvas_w, canvas_h, canvas2_w, canvas2_h, offscreen;
 // what the canvas (or the offscreen framebuffer) holds is the last frame given
 static int canvas_ok;
+// On a tiler, bridge brief interruptions in a scroll without keeping a
+// second full-frame copy indefinitely once scrolling stops.
+static int shift_warm_ttl;
+
+static void canvas_invalidate(void) {
+  canvas_ok = 0;
+  shift_warm_ttl = 0;
+}
+
 // the parts of the next frame that differ (points: x, y, w, h), all of it (`dirty_whole`), and whether any was said
 #define MB_PARTS 8
 static double dirty[MB_PARTS][4];
 static int dirty_n, dirty_whole, dirty_told;
+// optional pixel-aligned scroll shift of the kept canvas inside clip (points) by (dx_px, dy_px) top-left physical px
+static int shift_has;
+static double shift_cx, shift_cy, shift_cw, shift_ch;
+static int32_t shift_dx_px, shift_dy_px;
 // a picture the frame drawn last had none of yet (drawn without it): the next drawn whole
 static int pictures_missing, encode_missing;
 static int cut_on;
@@ -3934,11 +3980,31 @@ static void gl_dirty_add(double x, double y, double w, double h) {
   }
 }
 
+static void gl_shift_set(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  if (dx_px == 0 && dy_px == 0) return;
+  dirty_told = 1;
+  if (shift_has) {
+    dirty_whole = 1;
+    shift_has = 0;
+    return;
+  }
+  shift_has = 1;
+  shift_cx = cx;
+  shift_cy = cy;
+  shift_cw = cw;
+  shift_ch = ch;
+  shift_dx_px = dx_px;
+  shift_dy_px = dy_px;
+}
+
 static volatile float g_light_angle = 0.0f;
 static void gl_set_glass_light_angle(double rad) { g_light_angle = (float)rad; }
 
 #ifndef MB_HOST_THREADS
 void mb_host_render_dirty(double x, double y, double w, double h) { gl_dirty_add(x, y, w, h); }
+void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  gl_shift_set(cx, cy, cw, ch, dx_px, dy_px);
+}
 void mb_host_glass_light_angle(double rad) { gl_set_glass_light_angle(rad); }
 // (each frame drawn as it is made, on the app's thread: none dropped. A host whose app runs on another thread counts
 // those a newer one took the place of: android_host.c)
@@ -4002,65 +4068,42 @@ static void blur_layers_lost(void) {
 }
 
 static void blur_layers_free(void) {
-  for (int j = 0; j < MB_BLUR_LAYERS; j++)
-    if (bl_lv[j].t) {
-      glDeleteTextures(1, &bl_lv[j].t);
-      glDeleteFramebuffers(1, &bl_lv[j].fb);
-    }
-  for (int j = 0; j < 5; j++)
-    if (bl_py[j].t) {
-      glDeleteTextures(1, &bl_py[j].t);
-      glDeleteFramebuffers(1, &bl_py[j].fb);
-    }
+  drop_levels(bl_lv, MB_BLUR_LAYERS);
+  drop_levels(bl_py, 5);
   blur_layers_lost();
 }
 
 static int ensure_blur_layer(int depth, int tw, int th) {
   if (depth < 0 || depth >= MB_BLUR_LAYERS || tw <= 0 || th <= 0) return 0;
   if (bl_w != tw || bl_h != th) {
-    for (int j = 0; j < MB_BLUR_LAYERS; j++)
-      if (bl_lv[j].t) {
-        glDeleteTextures(1, &bl_lv[j].t);
-        glDeleteFramebuffers(1, &bl_lv[j].fb);
-      }
-    memset(bl_lv, 0, sizeof bl_lv);
+    drop_levels(bl_lv, MB_BLUR_LAYERS);
     bl_w = tw;
     bl_h = th;
   }
-  if (!bl_lv[depth].t) {
-    bl_lv[depth] = level_tex(GL_RGBA8, tw, th);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-      glDeleteTextures(1, &bl_lv[depth].t);
-      glDeleteFramebuffers(1, &bl_lv[depth].fb);
-      bl_lv[depth] = (level){0};
-      gl_drain_errors();
-    }
-  }
-  return bl_lv[depth].t != 0 && bl_lv[depth].fb != 0;
+  if (!bl_lv[depth].t) bl_lv[depth] = level_tex(GL_RGBA8, tw, th);
+  return bl_lv[depth].t != 0;
 }
 
-static int ensure_blur_py(int w, int h) {
+static int ensure_blur_py(int w, int h, float full_w, float full_h) {
   if (w <= 0 || h <= 0) return 0;
   if (bl_py[0].t && bl_py_w >= w && bl_py_h >= h) return 1;
-  for (int j = 0; j < 5; j++)
-    if (bl_py[j].t) {
-      glDeleteTextures(1, &bl_py[j].t);
-      glDeleteFramebuffers(1, &bl_py[j].fb);
-    }
-  memset(bl_py, 0, sizeof bl_py);
-  bl_py_w = w > bl_py_w ? w : bl_py_w;
-  bl_py_h = h > bl_py_h ? h : bl_py_h;
-  for (int j = 0; j < 4; j++)
-    bl_py[j] = level_tex(GL_RGBA8, (bl_py_w + (1 << j) - 1) >> j, (bl_py_h + (1 << j) - 1) >> j);
-  bl_py[4] = level_tex(GL_RGBA8, bl_py_w, bl_py_h);
-  return bl_py[0].t != 0 && bl_py[4].t != 0;
+  // A layer entering the viewport grows every frame. Reserve its full bounds once, allowing for
+  // the two edges rounding outwards at fractional offsets. Keep all passes at the clipped size.
+  if (w < full_w) w = (int)fminf(ceilf(full_w) + 1.0f, (float)fb_w);
+  if (h < full_h) h = (int)fminf(ceilf(full_h) + 1.0f, (float)fb_h);
+  if (w < bl_py_w) w = bl_py_w;
+  if (h < bl_py_h) h = bl_py_h;
+  return rebuild_levels(bl_py, 5, &bl_py_w, &bl_py_h, w, h, GL_RGBA8);
 }
 
 // The canvas gone with the context it was made in (a new one: gl_setup), nothing of it given back.
 static void canvas_lost(void) {
   canvas_fb = canvas_tex = 0;
+  canvas_fb2 = canvas_tex2 = 0;
   canvas_w = canvas_h = 0;
-  canvas_ok = 0;
+  canvas2_w = canvas2_h = 0;
+  canvas_invalidate();
+  shift_has = 0;
   blur_layers_lost();
   gl_layers_lost();
   offscreen_lost();
@@ -4074,14 +4117,21 @@ static void ensure_canvas(void) {
     glDeleteFramebuffers(1, &canvas_fb);
     glDeleteTextures(1, &canvas_tex);
   }
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+  }
   canvas_fb = canvas_tex = 0;
-  canvas_ok = 0;
+  canvas_fb2 = canvas_tex2 = 0;
+  canvas2_w = canvas2_h = 0;
+  canvas_invalidate();
   canvas_w = fb_w;
   canvas_h = fb_h;
   if (fb_w <= 0 || fb_h <= 0) return;
   glGenTextures(1, &canvas_tex);
   glBindTexture(GL_TEXTURE_2D, canvas_tex);
   glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glBindTexture(GL_TEXTURE_2D, 0);
   glGenFramebuffers(1, &canvas_fb);
   gl_bind_fb(GL_FRAMEBUFFER, canvas_fb);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvas_tex, 0);
@@ -4091,6 +4141,94 @@ static void ensure_canvas(void) {
     canvas_fb = canvas_tex = 0;
     gl_drain_errors();
   }
+}
+
+// Second ping-pong canvas, lazily allocated only on the first ScrollShift frame.
+static void ensure_canvas2(void) {
+  if (canvas_fb2 && canvas2_w == fb_w && canvas2_h == fb_h) return;
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+  }
+  canvas_fb2 = canvas_tex2 = 0;
+  canvas2_w = fb_w;
+  canvas2_h = fb_h;
+  if (fb_w <= 0 || fb_h <= 0) return;
+  glGenTextures(1, &canvas_tex2);
+  glBindTexture(GL_TEXTURE_2D, canvas_tex2);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glGenFramebuffers(1, &canvas_fb2);
+  gl_bind_fb(GL_FRAMEBUFFER, canvas_fb2);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvas_tex2, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+    canvas_fb2 = canvas_tex2 = 0;
+    canvas2_w = canvas2_h = 0;
+    gl_drain_errors();
+  }
+}
+
+// The app occupies the top of the surface above the soft keyboard. Compute
+// this before drawing as vhp still describes the preceding frame.
+static int gl_view_height(void) {
+  double height = cur_h * cur_scale;
+  if (!(height >= 0.5 && height < (double)fb_h)) return fb_h;
+  return (int)(height + 0.5);
+}
+
+static int shift_stretched(void) {
+  return !(cur_w > 0.0) || !(cur_h > 0.0) || !(cur_scale > 0.0) ||
+         fabs(cur_w * cur_scale - fb_w) >= 0.5 || fabs(cur_h * cur_scale - gl_view_height()) >= 0.5;
+}
+
+// Ping-pong scroll-blit: copy unchanged outer margins (up to 4 non-overlapping strips) plus the shifted interior of
+// `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST). Returns 1 on success, 0 to fall back
+// to a whole-frame redraw.
+static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
+  if (fb_w <= 0 || fb_h <= 0 || shift_stretched()) return 0;
+  int bx0 = (int)ceil(shift_cx * cur_scale - 1.0e-6);
+  int by0 = (int)ceil(shift_cy * cur_scale - 1.0e-6);
+  int bx1 = (int)floor((shift_cx + shift_cw) * cur_scale + 1.0e-6);
+  int by1 = (int)floor((shift_cy + shift_ch) * cur_scale + 1.0e-6);
+  if (bx0 < 0) bx0 = 0;
+  if (by0 < 0) by0 = 0;
+  if (bx1 > fb_w) bx1 = fb_w;
+  if (by1 > gl_view_height()) by1 = gl_view_height();
+  int bw = bx1 - bx0;
+  int bh = by1 - by0;
+  int64_t adx = llabs((long long)shift_dx_px), ady = llabs((long long)shift_dy_px);
+  if (bw <= 0 || bh <= 0 || (adx == 0 && ady == 0) || adx >= bw || ady >= bh) return 0;
+  int by0_gl = fb_h - by1;
+  int by1_gl = fb_h - by0;
+  int dx_gl = shift_dx_px;
+  int dy_gl = -shift_dy_px;
+  glDisable(GL_SCISSOR_TEST);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
+#ifdef GL_ES_VERSION_3_0
+  {
+    const GLenum att = GL_COLOR_ATTACHMENT0;
+    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  }
+#endif
+  // Up to 4 non-overlapping outer strips around the clip box
+  if (by0_gl > 0) glBlitFramebuffer(0, 0, fb_w, by0_gl, 0, 0, fb_w, by0_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (by1_gl < fb_h) glBlitFramebuffer(0, by1_gl, fb_w, fb_h, 0, by1_gl, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (bx0 > 0) glBlitFramebuffer(0, by0_gl, bx0, by1_gl, 0, by0_gl, bx0, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (bx1 < fb_w) glBlitFramebuffer(bx1, by0_gl, fb_w, by1_gl, bx1, by0_gl, fb_w, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  // Shifted interior inside the clip box
+  int dx0 = bx0 + dx_gl > bx0 ? bx0 + dx_gl : bx0;
+  int dx1 = bx1 + dx_gl < bx1 ? bx1 + dx_gl : bx1;
+  int dy0 = by0_gl + dy_gl > by0_gl ? by0_gl + dy_gl : by0_gl;
+  int dy1 = by1_gl + dy_gl < by1_gl ? by1_gl + dy_gl : by1_gl;
+  if (dx1 > dx0 && dy1 > dy0) {
+    glBlitFramebuffer(dx0 - dx_gl, dy0 - dy_gl, dx1 - dx_gl, dy1 - dy_gl, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT,
+                      GL_NEAREST);
+  }
+  gl_bind_fb(GL_FRAMEBUFFER, dst_fb);
+  return 1;
 }
 
 // What a capture of glass is of, worked out before any of the GPU's work: its rectangle in the surface's pixels from its
@@ -4203,7 +4341,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && m->n < 8) {
         for (int k = 0; k < 4; k++) m->shape[m->n * 4 + k] = b[k];
-        if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
+        if (fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f) {
           for (int k = 0; k < 4; k++) m->rad[m->n * 4 + k] = b[36 + k];
         } else {
           for (int k = 0; k < 4; k++) m->rad[m->n * 4 + k] = b[4];
@@ -4261,7 +4399,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       continue;
     }
     if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
-    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
         mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
@@ -4444,7 +4582,7 @@ static const gl_chain_draw *blur_chain;
 // (runs of instances other than glass drawn into lv[0] by chains, more of a capture bound so drawn, and instances drawn
 // there in strips: chat_scroll_profile, plain_chain)
 static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
-static void use_prog(int group);
+static int use_prog(int group);
 static void draw_run(int32_t first, int32_t n);
 static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
 static void main_bindings(void);
@@ -4499,7 +4637,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       // (as the frame draws a run of the capture bound again: no capture made, the mask advanced on)
       ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
       if (o->drawn) {
-        use_prog(glass_run_prog(fbuf, o->start, o->end));
+        if (!use_prog(glass_run_prog(fbuf, o->start, o->end))) continue;
         draw_run(o->start, kind == 6 && a[23] > 0.0f ? 1 : o->end - o->start);
         lookahead_chain_more++;
       }
@@ -4514,7 +4652,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       prog_gen++;
       ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
       if (o->type == MB_CHAIN_GLASS) {
-        use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]));
+        if (!use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]))) continue;
         draw_run(c->start[g], merged_liquid ? 1 : c->end[g] - c->start[g]);
       }
       continue;
@@ -4533,7 +4671,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       glUniform1f(ur_top, (float)(vy0 + vhp));
       glUniform2f(ur_fc, cur_fcx, cur_fcy);
     } else {
-      use_prog(prog_group_of(kind, a[23], a[11]));
+      if (!use_prog(prog_group_of(kind, a[23], a[11]))) continue;
     }
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, t);
@@ -4594,16 +4732,15 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
 // (1: every level drawn and every Gaussian in two passes, as before modes 7 and 8: gles_render_test's, to compare)
 static int blur_fused_off;
 static int blur_into(const Grab *m, level *out) {
+  if (!out->fb || !lv[0].fb) return 0;
   blurs_made++;
   int w = m->w, h = m->h, k = m->k, contained = m->contained;
-  ensure_levels(w, h);
   glDisable(GL_BLEND);
   // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
   glDisable(GL_SCISSOR_TEST);
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
   const gl_chain_draw *chain = blur_chain && blur_chain->n > 0 ? blur_chain : NULL;
   level *blit_dst = raw_copy && !chain ? out : &lv[0];
-  if (!out->fb || (!(raw_copy && !chain) && !lv[0].fb)) return 0;
   gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
   gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
 #ifdef GL_ES_VERSION_3_0
@@ -4653,7 +4790,18 @@ static int blur_into(const Grab *m, level *out) {
     }
   }
   if (raw_copy) return 1;
-  ensure_post();
+  if (!ensure_post()) {
+    gl_glass_failed = 1;
+    // Keep the unfiltered capture until recovery. The slot may be padded, and progressive
+    // glass samples level zero even when the blur pyramid would have reached a smaller level.
+    int lw[4], lh[4];
+    grab_levels(m, lw, lh);
+    int sk = m->progressive ? 0 : k;
+    gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, lw[sk], lh[sk], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    return 1;
+  }
   glUseProgram(post);
   prog_now = post;
   prog_cur = NULL;
@@ -4823,8 +4971,6 @@ typedef struct {
   // (the first instance of the glass it was made for, and the pieces of the shapes' bands under it in the order they are
   // (kind 11: 4 numbers a piece): what slot_match_shifted compares where it has moved)
   float ginst[MB_INST];
-  float *kseg;
-  size_t kseg_cap, kseg_n;
 } glass_slot;
 static glass_slot slots[MB_GLASS_SLOTS];
 static unsigned slots_clock;
@@ -4861,9 +5007,6 @@ static void slots_drop_textures(void) {
 static float *under_now;
 static size_t under_now_cap, under_now_n;
 static int32_t under_whole, under_picked;
-// (and the pieces of its shapes' bands, in their order: 4 numbers a piece; where it is of, in points)
-static float *under_kseg;
-static size_t under_kseg_cap, under_kseg_n;
 static float under_dep[4];
 
 #define MB_ADAPTIVE_MAX 16
@@ -5655,6 +5798,7 @@ static void glass_forget(void) {
 
 // a new context has none of the old textures
 static void glass_lost(void) {
+  level_failed = 0;
   memset(lv, 0, sizeof lv);
   lv_w = lv_h = 0;
   memset(lens_lv, 0, sizeof lens_lv);
@@ -5681,18 +5825,9 @@ static void glass_lost(void) {
 }
 
 static void shrink_levels(int w, int h) {
-  for (int j = 0; j < 5; j++)
-    if (lv[j].t) {
-      glDeleteTextures(1, &lv[j].t);
-      glDeleteFramebuffers(1, &lv[j].fb);
-    }
-  lv_w = w > 0 ? w : 1;
-  lv_h = h > 0 ? h : 1;
+  if (level_failed) return;
   levels_rebuilt++;
-  for (int j = 0; j < 4; j++)
-    lv[j] = level_tex(j == 0 ? GL_RGBA8 : GL_RGB10_A2, (lv_w + (1 << j) - 1) >> j, (lv_h + (1 << j) - 1) >> j);
-  lv[4] = level_tex(GL_RGB10_A2, lv_w, lv_h);
-  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  if (!rebuild_levels(lv, 5, &lv_w, &lv_h, w, h, GL_RGB10_A2)) return;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (!s->bt) continue;
@@ -5711,16 +5846,8 @@ static void shrink_levels(int w, int h) {
 // the same to the byte (a blur is of what is drawn under it, not of what was kept).
 static void under_scratch_free(void);
 static void glass_free(void) {
-  for (int j = 0; j < 5; j++)
-    if (lv[j].t) {
-      glDeleteTextures(1, &lv[j].t);
-      glDeleteFramebuffers(1, &lv[j].fb);
-    }
-  for (int j = 0; j < 4; j++)
-    if (lens_lv[j].t) {
-      glDeleteTextures(1, &lens_lv[j].t);
-      glDeleteFramebuffers(1, &lens_lv[j].fb);
-    }
+  drop_levels(lv, 5);
+  drop_levels(lens_lv, 4);
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (s->bt) {
@@ -5730,9 +5857,6 @@ static void glass_free(void) {
     free(s->under);
     s->under = NULL;
     s->under_cap = s->under_n = 0;
-    free(s->kseg);
-    s->kseg = NULL;
-    s->kseg_cap = s->kseg_n = 0;
   }
   under_scratch_free();
   for (int i = 0; i < 2; i++) {
@@ -5770,6 +5894,8 @@ static void glass_idle_tick(void) {
         level_target_size(lv_win_max_w, lv_win_max_h, &tw, &th);
         if ((size_t)tw * (size_t)th * 2 < (size_t)lv_w * (size_t)lv_h) {
           shrink_levels(tw, th);
+          // This allocation runs after gl_present_drawn has already handled any OOM from drawing.
+          gl_finish_oom_trim();
         }
         lv_shrink_frames = 0;
         lv_win_max_w = lv_win_max_h = 0;
@@ -5886,7 +6012,7 @@ static int inst_inked(const float *b) {
   if (k == 7) return 1;
   if (b[23] == 0.0f) return 0;
   if ((k == 0 || k == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) return 0;
-  return k == 0 || k == 1 || k == 2 || k == 3 || k == 10 || k == 11;
+  return k == 0 || k == 1 || k == 2 || k == 3 || k == 10 || k == 11 || k == 18;
 }
 
 // The bounds (points) of the merged liquid glass of capture id tid in [from, to) (its group's, m->gb's: each capsule
@@ -5957,7 +6083,7 @@ static int floor_reads_before(const float *f, int32_t fl, int32_t start, int32_t
   if (inst_inked(b)) {
     if (k == 7 && b[23] < 0.0f) return 1;
     if (!glass_since) return 1;
-    if ((k == 10 || k == 11) && b[23] < 0.0f) return 0;
+    if ((k == 10 || k == 11 || k == 18) && b[23] < 0.0f) return 0;
     x = b[21];
     y = b[22];
   } else if (k == 6 && b[20] < 0.0f && b[14] < -0.5f) {
@@ -6071,7 +6197,7 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
           for (int32_t j = i + 1; j <= i + cn; j++) {
             const float *bj = f + (size_t)j * MB_INST;
             int kj = (int)(bj[5] + 0.5f);
-            int jad = kj == 7 || ((kj == 10 || kj == 11) && bj[23] > 0.0f);
+            int jad = kj == 7 || ((kj == 10 || kj == 11 || kj == 18) && bj[23] > 0.0f);
             if (!jad) continue;
             float ex0, ey0, ex1, ey1;
             if (kj == 7 && bj[23] < 0.0f) {
@@ -6091,7 +6217,7 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
         continue;
       }
       int is_glass = tid < 0.0f;
-      int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
+      int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
@@ -6154,76 +6280,16 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
   return converged;
 }
 
-#define MB_SEG_BITS_WORDS 64
-#define MB_SEG_BITS_MAX (MB_SEG_BITS_WORDS * 64)
-
-// Records the exact kind-12 data instances (relative to `pieces`) read by a reaching kind-11 path band.
-static void under_mark_shape_segs(const float *bi, int32_t seg_insts, uint64_t seg_bits[MB_SEG_BITS_WORDS],
-                                  int *seg_overflow, int32_t *min_seg, int32_t *max_seg) {
-  if (*seg_overflow || seg_insts <= 0) return;
-  int32_t first = (int32_t)(bi[12] + 0.5f);
-  int32_t sn = (int32_t)(bi[13] + 0.5f);
-  if (first < 0 || sn <= 0) return;
-  int32_t d0 = first / 6;
-  int32_t d1 = (first + sn - 1) / 6;
-  if (d0 >= seg_insts) return;
-  if (d1 >= seg_insts) d1 = seg_insts - 1;
-  if (d1 >= MB_SEG_BITS_MAX) {
-    *seg_overflow = 1;
-    return;
-  }
-  for (int32_t d = d0; d <= d1; d++) seg_bits[d >> 6] |= (1ULL << (d & 63));
-  if (d0 < *min_seg) *min_seg = d0;
-  if (d1 > *max_seg) *max_seg = d1;
-}
-
-// The 4 numbers of piece p of the frame's shapes (kind 12 data from `pieces` on: six to an instance, in its fours 0, 2, 3,
-// 4, 6 and 7, mb_seg_slot), or NULL past them.
-static const float *seg_piece(const float *f, int32_t count, int32_t pieces, int32_t p) {
-  if (p < 0) return NULL;
-  int32_t d = pieces + p / 6;
-  if (d >= count) return NULL;
-  int q = p % 6;
-  q = q + (q >= 1 ? 1 : 0) + (q >= 4 ? 1 : 0);
-  return f + (size_t)d * MB_INST + (size_t)q * 4;
-}
-
-// (0: out of memory, what the capture is of not known)
-static int under_kseg_add(const float *f, int32_t count, int32_t pieces, const float *bi) {
-  int32_t first = (int32_t)(bi[12] + 0.5f), sn = (int32_t)(bi[13] + 0.5f);
-  if (sn <= 0) return 1;
-  size_t need = under_kseg_n + (size_t)sn * 4;
-  if (need > under_kseg_cap) {
-    float *nk = (float *)realloc(under_kseg, need * 2 * sizeof(float));
-    if (!nk) return 0;
-    under_kseg = nk;
-    under_kseg_cap = need * 2;
-  }
-  for (int32_t q = 0; q < sn; q++) {
-    const float *pc = seg_piece(f, count, pieces, first + q);
-    float *o = under_kseg + under_kseg_n + (size_t)q * 4;
-    if (pc) memcpy(o, pc, 4 * sizeof(float));
-    else o[0] = o[1] = o[2] = o[3] = NAN;
-  }
-  under_kseg_n = need;
-  return 1;
-}
-
 // What the capture of the run at start is of (under_now): exact spatial dependency closure of every instance before
 // start whose pixels (directly, or transitively through an earlier glass capture or adaptive ink sample) reach into
-// the capture's rectangle (from the floor on: under_floor_of, `slack` its), plus only the kind-12 segment data
-// instances referenced by reaching kind-11 shapes, and those shapes' pieces in their order (under_kseg); where it is of
-// (under_dep). 0 when a stream or a native view's picture is among them.
+// the capture's rectangle (from the floor on: under_floor_of, `slack` its); where it is of (under_dep). 0 when a
+// stream or a native view's picture is among them.
 static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m, float slack) {
+  (void)pieces;
   float dep[4];
   int32_t fl = 0;
-  under_kseg_n = 0;
   if (!under_dep_rect(f, start, count, m, dep, slack, &fl)) return 0;
   memcpy(under_dep, dep, sizeof dep);
-  int32_t seg_insts = count > pieces ? (count - pieces) : 0;
-  uint64_t seg_bits[MB_SEG_BITS_WORDS];
-  int seg_bits_init = 0, seg_overflow = 0;
-  int32_t min_seg = seg_insts, max_seg = -1;
   size_t need_base = (size_t)start * MB_INST;
   if (under_now_cap < need_base) {
     under_now_cap = need_base;
@@ -6248,15 +6314,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           if (jtid > MB_LAYER_TEX) {
             if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
-          int kj = (int)(bj[5] + 0.5f);
-          if (kj == 11 && !under_kseg_add(f, count, pieces, bj)) return 0;
-          if (kj == 11 && seg_insts > 0) {
-            if (!seg_bits_init) {
-              memset(seg_bits, 0, sizeof seg_bits);
-              seg_bits_init = 1;
-            }
-            under_mark_shape_segs(bj, seg_insts, seg_bits, &seg_overflow, &min_seg, &max_seg);
-          }
           memcpy(o, bj, MB_INST * sizeof(float));
           o += MB_INST;
           picked++;
@@ -6286,47 +6343,9 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
     const float *bi = f + (size_t)i * MB_INST;
-    if (k == 11 && !under_kseg_add(f, count, pieces, bi)) return 0;
-    if (k == 11 && seg_insts > 0) {
-      if (!seg_bits_init) {
-        memset(seg_bits, 0, sizeof seg_bits);
-        seg_bits_init = 1;
-      }
-      under_mark_shape_segs(bi, seg_insts, seg_bits, &seg_overflow, &min_seg, &max_seg);
-    }
     memcpy(o, bi, MB_INST * sizeof(float));
     o += MB_INST;
     picked++;
-  }
-  if (seg_bits_init && seg_insts > 0) {
-    if (seg_overflow) {
-      size_t total_need = ((size_t)picked + (size_t)seg_insts) * MB_INST;
-      if (under_now_cap < total_need) {
-        under_now_cap = total_need;
-        under_now = (float *)realloc(under_now, under_now_cap * sizeof(float));
-        o = under_now + (size_t)picked * MB_INST;
-      }
-      memcpy(o, f + (size_t)pieces * MB_INST, (size_t)seg_insts * MB_INST * sizeof(float));
-      o += (size_t)seg_insts * MB_INST;
-    } else if (max_seg >= min_seg) {
-      int32_t seg_count = 0;
-      for (int32_t w = min_seg >> 6; w <= (max_seg >> 6); w++) {
-        uint64_t v = seg_bits[w];
-        while (v) { v &= v - 1; seg_count++; }
-      }
-      size_t total_need = ((size_t)picked + (size_t)seg_count) * MB_INST;
-      if (under_now_cap < total_need) {
-        under_now_cap = total_need;
-        under_now = (float *)realloc(under_now, under_now_cap * sizeof(float));
-        o = under_now + (size_t)picked * MB_INST;
-      }
-      for (int32_t d = min_seg; d <= max_seg; d++) {
-        if (seg_bits[d >> 6] & (1ULL << (d & 63))) {
-          memcpy(o, f + (size_t)(pieces + d) * MB_INST, MB_INST * sizeof(float));
-          o += MB_INST;
-        }
-      }
-    }
   }
   under_now_n = (size_t)(o - under_now);
   under_whole = 0;
@@ -6338,6 +6357,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
 // (and slot->gen > min_gen). Exits on the first differing reaching instance on scroll misses without copying into under_now.
 static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m,
                                     const double key[9], uint64_t min_gen) {
+  (void)pieces;
   glass_slot *cands[MB_GLASS_SLOTS];
   int cand_n = 0;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
@@ -6351,10 +6371,6 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   float dep[4];
   int32_t fl = 0;
   if (!under_dep_rect(f, start, count, m, dep, 0.0f, &fl)) return NULL;
-  int32_t seg_insts = count > pieces ? (count - pieces) : 0;
-  uint64_t seg_bits[MB_SEG_BITS_WORDS];
-  int seg_bits_init = 0, seg_overflow = 0;
-  int32_t min_seg = seg_insts, max_seg = -1;
   uint32_t alive = (cand_n == 32) ? ~0u : ((1u << cand_n) - 1u);
   int in_blur = 0, blur_hit = 0;
   int32_t matched = 0, run = fl;
@@ -6383,14 +6399,6 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
             }
           }
           if (!alive) return NULL;
-          int kj = (int)(bj[5] + 0.5f);
-          if (kj == 11 && seg_insts > 0) {
-            if (!seg_bits_init) {
-              memset(seg_bits, 0, sizeof seg_bits);
-              seg_bits_init = 1;
-            }
-            under_mark_shape_segs(bj, seg_insts, seg_bits, &seg_overflow, &min_seg, &max_seg);
-          }
           matched++;
         }
       }
@@ -6427,53 +6435,13 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       }
     }
     if (!alive) return NULL;
-    if (k == 11 && seg_insts > 0) {
-      if (!seg_bits_init) {
-        memset(seg_bits, 0, sizeof seg_bits);
-        seg_bits_init = 1;
-      }
-      under_mark_shape_segs(bi, seg_insts, seg_bits, &seg_overflow, &min_seg, &max_seg);
-    }
     matched++;
   }
-  int32_t seg_count = 0;
-  if (seg_bits_init && seg_insts > 0) {
-    if (seg_overflow) {
-      seg_count = seg_insts;
-    } else if (max_seg >= min_seg) {
-      for (int32_t w = min_seg >> 6; w <= (max_seg >> 6); w++) {
-        uint64_t v = seg_bits[w];
-        while (v) { v &= v - 1; seg_count++; }
-      }
-    }
-  }
-  size_t expect_n = ((size_t)matched + (size_t)seg_count) * MB_INST;
+  size_t expect_n = (size_t)matched * MB_INST;
   for (int c = 0; c < cand_n; c++) {
     if (!(alive & (1u << c))) continue;
     glass_slot *s = cands[c];
     if (s->picked != matched || s->under_n != expect_n) alive &= ~(1u << c);
-  }
-  if (!alive) return NULL;
-  if (seg_count > 0) {
-    if (seg_overflow) {
-      const float *src = f + (size_t)pieces * MB_INST;
-      size_t seg_bytes = (size_t)seg_insts * MB_INST * sizeof(float);
-      for (int c = 0; c < cand_n; c++) {
-        if (!(alive & (1u << c))) continue;
-        if (memcmp(cands[c]->under + (size_t)matched * MB_INST, src, seg_bytes) != 0) alive &= ~(1u << c);
-      }
-    } else {
-      size_t off = (size_t)matched * MB_INST;
-      for (int32_t d = min_seg; d <= max_seg && alive; d++) {
-        if (!(seg_bits[d >> 6] & (1ULL << (d & 63)))) continue;
-        const float *sd = f + (size_t)(pieces + d) * MB_INST;
-        for (int c = 0; c < cand_n; c++) {
-          if (!(alive & (1u << c))) continue;
-          if (memcmp(cands[c]->under + off, sd, MB_INST * sizeof(float)) != 0) alive &= ~(1u << c);
-        }
-        off += MB_INST;
-      }
-    }
   }
   if (!alive) return NULL;
   for (int c = 0; c < cand_n; c++) {
@@ -6619,7 +6587,7 @@ static int inst_shift_eq(const float *u, const float *s, float dx, float dy, con
       case 52: case 54: case 56: case 58: {
         // (where a fade starts, in the window: moved with it where it fades; as it was where it does not)
         float d = (i == 56 || i == 58) ? dx : dy;
-        if (u[i + 1] > 0.0f || s[i + 1] > 0.0f ? !shift_near(u[i], s[i] + d) : !bits_eq(u[i], s[i])) return 0;
+        if (u[i + 1] != 0.0f || s[i + 1] != 0.0f ? !shift_near(u[i], s[i] + d) : !bits_eq(u[i], s[i])) return 0;
         break;
       }
       default:
@@ -6647,20 +6615,14 @@ static float *shift_t;
 static size_t shift_t_cap;
 static int32_t *shift_pick;
 static size_t shift_pick_cap;
-static size_t *shift_koff;
 
 // (what working out captures keeps between them given back: glass_free)
 static void under_scratch_free(void) {
-  free(under_kseg);
-  under_kseg = NULL;
-  under_kseg_cap = under_kseg_n = 0;
   free(shift_t);
   shift_t = NULL;
   shift_t_cap = 0;
   free(shift_pick);
   shift_pick = NULL;
-  free(shift_koff);
-  shift_koff = NULL;
   shift_pick_cap = 0;
 }
 
@@ -6728,10 +6690,10 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
       int fades_ok = 1;
       for (int q = 0; q < 4 && fades_ok; q += 2) {
         if (!bits_eq(m->fade[q + 1], g->fade[q + 1]) || !bits_eq(m->fadex[q + 1], g->fadex[q + 1])) fades_ok = 0;
-        else if (m->fade[q + 1] > 0.0f && !shift_near(m->fade[q], g->fade[q] + dy)) fades_ok = 0;
-        else if (m->fade[q + 1] <= 0.0f && !bits_eq(m->fade[q], g->fade[q])) fades_ok = 0;
-        else if (m->fadex[q + 1] > 0.0f && !shift_near(m->fadex[q], g->fadex[q] + dx)) fades_ok = 0;
-        else if (m->fadex[q + 1] <= 0.0f && !bits_eq(m->fadex[q], g->fadex[q])) fades_ok = 0;
+        else if (m->fade[q + 1] != 0.0f && !shift_near(m->fade[q], g->fade[q] + dy)) fades_ok = 0;
+        else if (m->fade[q + 1] == 0.0f && !bits_eq(m->fade[q], g->fade[q])) fades_ok = 0;
+        else if (m->fadex[q + 1] != 0.0f && !shift_near(m->fadex[q], g->fadex[q] + dx)) fades_ok = 0;
+        else if (m->fadex[q + 1] == 0.0f && !bits_eq(m->fadex[q], g->fadex[q])) fades_ok = 0;
       }
       if (!fades_ok) continue;
     }
@@ -6779,14 +6741,10 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
       int32_t *np = (int32_t *)realloc(shift_pick, (size_t)tn * 2 * sizeof(int32_t));
       if (!np) return NULL;
       shift_pick = np;
-      size_t *nk = (size_t *)realloc(shift_koff, (size_t)tn * 2 * sizeof(size_t));
-      if (!nk) return NULL;
-      shift_koff = nk;
       shift_pick_cap = (size_t)tn * 2;
     }
-    if (tn > 0 && (!shift_t || !shift_pick || !shift_koff)) return NULL;
+    if (tn > 0 && (!shift_t || !shift_pick)) return NULL;
     // (the slot's instances moved: where they are and what cuts them, so the same selection reaches what it reached)
-    size_t koff = 0;
     int has17 = 0;
     for (int32_t i = 0; i < tn && !has17; i++) has17 = (int)(s->under[(size_t)i * MB_INST + 5] + 0.5f) == 17;
     if (has17) continue;
@@ -6799,13 +6757,7 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
         t[40] += dx; t[41] += dy; t[42] += dx; t[43] += dy;
         if (t[32] != 0.0f) { t[33] += dx; t[34] += dy; }
       }
-      shift_koff[i] = koff;
-      if ((int)(t[5] + 0.5f) == 11) {
-        int32_t sn = (int32_t)(t[13] + 0.5f);
-        if (sn > 0) koff += (size_t)sn * 4;
-      }
     }
-    if (koff != s->kseg_n) continue;
     // (the same selection as under_take's, of the slot's instances moved, against what this capture is of)
     int32_t fl = under_floor_off ? 0 : under_floor_of(shift_t, tn, dep, slack);
     if (fl > 0 && !under_floor_ok(shift_t, fl, tn, NULL)) fl = 0;
@@ -6849,22 +6801,11 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
       shift_pick[pn++] = i;
     }
     if (!ok || pn != un) continue;
-    size_t ukoff = 0;
     for (int32_t j = 0; j < un && ok; j++) {
       int32_t i = shift_pick[j];
       const float *u = under_now + (size_t)j * MB_INST;
       const float *sv = s->under + (size_t)i * MB_INST;
       if (!(still && j == 0 && i == 0) && !inst_shift_eq(u, sv, dx, dy, dep, slack, &tm)) { ok = 0; break; }
-      if ((int)(u[5] + 0.5f) == 11) {
-        int32_t sn = (int32_t)(u[13] + 0.5f);
-        if (sn > 0) {
-          size_t nb = (size_t)sn * 4;
-          if (ukoff + nb > under_kseg_n || shift_koff[i] + nb > s->kseg_n ||
-              memcmp(under_kseg + ukoff, s->kseg + shift_koff[i], nb * sizeof(float)) != 0)
-            ok = 0;
-          ukoff += nb;
-        }
-      }
     }
     if (!ok) continue;
     *show = *m;
@@ -7073,7 +7014,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       } else if (kind == 6 && g_margin > cur_glass_margin) {
         cur_glass_margin = g_margin;
       }
-    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11 || kind == 18) && p[23] < 0.0f && p[32] == 0.0f &&
                cur_glass_kind == 6 && n_elig > 0) {
       float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
                      fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
@@ -7209,8 +7150,8 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
 // Picks and prepares the cache slot least lately shown (reusing a compact 128-px-aligned texture when sized cleanly;
 // GLES3 uses 128px buckets rather than Metal/D3D11's 64px to avoid mid-spring FBO reallocations on Android GPUs)
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
-static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *blur_ok) {
-  ensure_levels(m->w, m->h);
+static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid) {
+  if (!ensure_levels(m->w, m->h)) return NULL;
   level *L = grab_blurred(m);
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
@@ -7283,6 +7224,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
         (size_t)s->bw * (size_t)s->bh <= 2 * b_area)) {
     slot_drop_tex(s);
     level nl = level_tex(fmt, bw, bh);
+    if (!nl.t) return NULL;
     s->bt = nl.t;
     s->bfb = nl.fb;
     s->bw = nl.w;
@@ -7291,8 +7233,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
   }
   s->tid = tid;
   level out = {s->bt, s->bfb, s->bw, s->bh, s->bf};
-  int ok = blur_into(m, &out);
-  if (blur_ok) *blur_ok = ok;
+  if (!blur_into(m, &out)) return NULL;
   slots_evict_budget(idx, frame_clock, 0);
   return s;
 }
@@ -7304,15 +7245,6 @@ static void slot_show(const Grab *m, glass_slot *s) {
 
 static void slot_keep(glass_slot *s, const Grab *m, const double key[9], const float *ginst) {
   memcpy(s->ginst, ginst, sizeof s->ginst);
-  if (s->kseg_cap < under_kseg_n) {
-    float *nk = (float *)realloc(s->kseg, under_kseg_n * sizeof(float));
-    // (out of memory: not kept, blurred anew next time)
-    if (!nk) return;
-    s->kseg = nk;
-    s->kseg_cap = under_kseg_n;
-  }
-  if (under_kseg_n) memcpy(s->kseg, under_kseg, under_kseg_n * sizeof(float));
-  s->kseg_n = under_kseg_n;
   if (s->under_cap < under_now_n) {
     float *nu = (float *)realloc(s->under, under_now_n * sizeof(float));
     if (!nu) return;
@@ -7701,7 +7633,7 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       int k = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
       if (k == 8 || k == 14 || k == 15) break;
       if (prog_group_of(k, f[(size_t)e * MB_INST + 23], f[(size_t)e * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind)) break;
-      if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_rect_failed)) && fast_rect_enabled() &&
+      if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
           is_simple_rect(f, e) != fast)
         break;
       if ((donor_of ? donor_of[e] : 0) != run_donor) break;
@@ -7788,8 +7720,8 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
   for (int gi = 0; gi < groups_n; gi++) {
     if (groups[gi].tid == tid && groups[gi].start == start) { g_idx = gi; break; }
   }
-  double stretch_w = ((int)(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
-  double stretch_h = (vhp == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
+  double stretch_w = (floor(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
+  double stretch_h = (vhp == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
   double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
   int switched = 0;
   if (!s) {
@@ -7828,10 +7760,18 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         }
         uint32_t prev_pre_mask = lookahead_slot_mask;
         lookahead_slot_mask |= pre_pins;
-        int blur_ok = 0;
-        s = slot_blur(&m, frame_clock, tid, &blur_ok);
-        if (!blur_ok) encode_missing = 1;
-        int known = blur_ok && !encode_missing ? under_take(f, start, count, pieces, &m, 0.0f) : 0;
+        s = slot_blur(&m, frame_clock, tid);
+        if (!s) {
+          lookahead_slot_mask = prev_pre_mask;
+          // A speculative miss alone need not affect the frame. Only report a missing visible capture.
+          if (!gl_oom_trim_pending) gl_glass_failed = 1;
+          encode_missing = 1;
+          kept_ok = 0;
+          bd_tex = 0;
+          main_state();
+          return 0;
+        }
+        int known = !encode_missing ? under_take(f, start, count, pieces, &m, 0.0f) : 0;
         // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
         // to be shown again as theirs)
         if (known && !encode_missing) slot_keep(s, &m, key, f + (size_t)start * MB_INST);
@@ -7958,7 +7898,6 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             if (!sj) gshow = gg->gm;
             if (!sj) {
               sj_rebl = 1;
-              int blur_okj = 0;
               // (liquid glass and adaptive ink drawn in the chain read the adaptive state: the updates gathered so far,
               // the glass's own among them, made first; each slot's row is its own, so the batch split is the same as
               // one)
@@ -7967,11 +7906,11 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
                 la_ad_n = 0;
               }
               blur_chain = chain.n > 0 ? &chain : NULL;
-              sj = slot_blur(&gg->gm, frame_clock, gg->tid, &blur_okj);
+              sj = slot_blur(&gg->gm, frame_clock, gg->tid);
               blur_chain = NULL;
+              if (!sj) break;  // leave this group to capture in draw order, releasing temporary pins below
               if (chain.n > 0) lookahead_chained++;
-              if (!blur_okj) encode_missing = 1;
-              int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm, 0.0f) : 0;
+              int knownj = !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm, 0.0f) : 0;
               if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key, f + (size_t)gg->start * MB_INST);
               sj->used = ++slots_clock;
               lookahead_batched++;
@@ -8103,15 +8042,28 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
 
 // The program of `group` (MB_PROG_*: prog_group_of) used, made on first use, its uniforms set if they changed since it
 // was last.
-static void use_prog(int group) {
+static int use_prog(int group) {
   int g = group >= 0 && group < MB_PROGS ? group : MB_PROG_UI;
   kprog *k = &progs[g];
   // (made on first use: gl_setup compiles none)
-  if (!k->p) *k = make_prog(g);
+  if (!k->p) {
+    *k = make_prog(g);
+    if (!k->p && g == MB_PROG_LIQUID_PLAIN) {
+      // The general single-liquid program also draws every non-droplet.
+      k = &progs[MB_PROG_LIQUID_SINGLE];
+      if (!k->p) *k = make_prog(MB_PROG_LIQUID_SINGLE);
+    }
+    if (!k->p) {
+      if (g == MB_PROG_FROSTED || g == MB_PROG_LIQUID_MERGED || g == MB_PROG_LIQUID_SINGLE ||
+          g == MB_PROG_LIQUID_PLAIN) gl_glass_failed = 1;
+      encode_missing = 1;
+      return 0;
+    }
+  }
   prog_cur = k;
   int need_all = (k->gen != prog_gen);
   int need_ad_cur = (k->ad_cur >= 0 && k->ad_cur_sent != ad_cur_mask);
-  if (prog_now == k->p && !need_all && !need_ad_cur) return;
+  if (prog_now == k->p && !need_all && !need_ad_cur) return 1;
   if (prog_now != k->p) {
     prog_now = k->p;
     glUseProgram(k->p);
@@ -8121,7 +8073,7 @@ static void use_prog(int group) {
       k->ad_cur_sent = ad_cur_mask;
       glUniform1i(k->ad_cur, (int)ad_cur_mask);
     }
-    return;
+    return 1;
   }
   k->gen = prog_gen;
   if (k->vp >= 0) glUniform2f(k->vp, cur_vpw > 0.0f ? cur_vpw : (float)cur_w, cur_vph > 0.0f ? cur_vph : (float)cur_h);
@@ -8146,6 +8098,7 @@ static void use_prog(int group) {
     k->ad_cur_sent = ad_cur_mask;
     glUniform1i(k->ad_cur, (int)ad_cur_mask);
   }
+  return 1;
 }
 
 static void main_bindings(void);
@@ -8176,10 +8129,6 @@ static void main_bindings(void) {
   glBindTexture(GL_TEXTURE_2D_ARRAY, catlas);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
-  // (the shapes' pieces before the backdrop: the unit left active as it was, 2, which a stream's SurfaceTexture is
-  // latched on as its picture is asked for: Streams.show)
-  glActiveTexture(GL_TEXTURE3);
-  glBindTexture(GL_TEXTURE_2D, segs_tex ? segs_tex : stand_tex);
   glActiveTexture(GL_TEXTURE2);
   glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
   // (the programs' uniforms as they are now: each set again as it is next used; none made here: each run uses its own
@@ -8188,37 +8137,6 @@ static void main_bindings(void) {
   prog_cur = NULL;
   prog_now = 0;
   glUseProgram(0);
-}
-
-// The pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn) into segs_tex.
-
-static void segs_upload(int32_t count) {
-  int32_t d = count;
-  while (d > 0 && (int)(fbuf[(d - 1) * MB_INST + 5] + 0.5f) == 12) d--;
-  if (d == count) return;
-  int rows = (int)(((size_t)(count - d) * (MB_INST / 4) + SEGS_ROW - 1) / SEGS_ROW);
-  const float *pieces = fbuf + (size_t)d * MB_INST;
-  size_t n = (size_t)(count - d) * MB_INST;
-  // (the same as the texture holds: nothing to upload)
-  if (segs_tex && rows <= segs_rows && n == segs_had_n && memcmp(segs_had, pieces, n * sizeof(float)) == 0) return;
-  if (n > segs_had_cap) {
-    segs_had_cap = n * 2;
-    segs_had = realloc(segs_had, segs_had_cap * sizeof(float));
-  }
-  memcpy(segs_had, pieces, n * sizeof(float));
-  segs_had_n = n;
-  glActiveTexture(GL_TEXTURE3);
-  if (!segs_tex || rows > segs_rows) {
-    if (segs_tex) glDeleteTextures(1, &segs_tex);
-    glGenTextures(1, &segs_tex);
-    glBindTexture(GL_TEXTURE_2D, segs_tex);
-    segs_rows = rows * 2;
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, SEGS_ROW, segs_rows);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-  }
-  glBindTexture(GL_TEXTURE_2D, segs_tex);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SEGS_ROW, rows, GL_RGBA, GL_FLOAT, fbuf + (size_t)d * MB_INST);
 }
 
 // The frame presented last, kept (in fbuf): its instances and its ground, drawn again as a native view's picture
@@ -8297,7 +8215,7 @@ static void gl_layer_destroy(int32_t id) {
     if (gl_layers[i].tex) glDeleteTextures(1, &gl_layers[i].tex);
     gl_layers[i] = gl_layers[--gl_layers_n];
     slots_invalidate_layer(id);
-    canvas_ok = 0;
+    canvas_invalidate();
     return;
   }
 }
@@ -8392,7 +8310,7 @@ static void gl_present_kept(int32_t count, double r, double g, double b);
 // The floats a frame of `count` instances needs (`fbuf`'s room): its instances, its ground after them, and a row of
 // the shapes' pieces more (segs_upload reads whole rows).
 static size_t gl_frame_floats(int32_t count) {
-  return (size_t)(count > 0 ? count : 0) * MB_INST + 2 * MB_INST + SEGS_ROW * 4;
+  return (size_t)(count > 0 ? count : 0) * MB_INST + 2 * MB_INST;
 }
 
 static void gl_present(const float *buf, int32_t count, double r, double g, double b) {
@@ -8503,7 +8421,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   free(lf);
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   slots_invalidate_layer(id);
-  canvas_ok = 0;
+  canvas_invalidate();
   return 1;
 }
 
@@ -8819,7 +8737,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   prog_now = 0;
   prog_cur = NULL;
   slots_invalidate_layer(target_layer_id);
-  canvas_ok = 0;
+  canvas_invalidate();
   return 1;
 }
 
@@ -9097,7 +9015,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
   prog_now = 0;
   prog_cur = NULL;
   slots_invalidate_layer(target_layer_id);
-  canvas_ok = 0;
+  canvas_invalidate();
   return 1;
 }
 
@@ -9332,7 +9250,7 @@ static int gs_stage_of(GLuint fb) {
     if (bl_py[j].fb && fb == bl_py[j].fb) return MB_GS_LAYER;
   for (int j = 0; j < gl_layers_n; j++)
     if (gl_layers[j].fb && fb == gl_layers[j].fb) return MB_GS_LAYER;
-  if (fb == target_fb || (canvas_fb && fb == canvas_fb)) return MB_GS_MAIN;
+  if (fb == target_fb || (canvas_fb && fb == canvas_fb) || (canvas_fb2 && fb == canvas_fb2)) return MB_GS_MAIN;
   return MB_GS_OTHER;
 }
 
@@ -9628,8 +9546,18 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
                      (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
   donor_plan_ready = 1;
-  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of)
-  int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in() || (!offscreen && gl_parts_whole);
+  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of;
+  // ScrollShift frames bypass gl_parts_whole so Android tilers warm canvas_fb on frame 1 and ping-pong blit thereafter)
+  int stretched = shift_stretched();
+  int parts_whole_now = gl_parts_whole && !shift_has;
+  int shift_warm = shift_has && !offscreen && !canvas_ok && !stretched;
+  if (shift_has && !shift_warm &&
+      (!canvas_ok || (!offscreen && (!canvas_fb || canvas_w != fb_w || canvas_h != fb_h)) || stretched)) {
+    shift_has = 0;
+    dirty_whole = 1;
+  }
+  int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in() || (!offscreen && parts_whole_now);
+  if (whole) shift_has = 0;
   if (!whole && gl_adaptive_settling()) {
     for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
       if (ad_slots[i].active && ad_slots[i].settle_left > 0.0)
@@ -9645,10 +9573,9 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   }
   damage_pins.mask = 0;
   if (!whole && !dirty_whole && dirty_n) {
-    int vh = (int)(cur_h * cur_scale + 0.5);
-    int height = vh > 0 && vh < fb_h ? vh : fb_h;
-    double stretch_w = (int)(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
-    double stretch_h = height == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
+    int height = gl_view_height();
+    double stretch_w = floor(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
+    double stretch_h = height == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
     double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
     int probe = !cut_on && vhp == height && vy0 == fb_h - height && !gl_adaptive_settling();
     if (!mb_glass_damage_plan(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
@@ -9658,7 +9585,10 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   if (!offscreen && !whole && dirty_told && !dirty_whole && dirty_n > 0 && cur_w > 0.0 && cur_h > 0.0) {
     if (gl_dirty_union_area(dirty, dirty_n, cur_w, cur_h) >= 0.65 * cur_w * cur_h) dirty_whole = 1;
   }
-  if (dirty_whole) whole = 1;
+  if (dirty_whole) {
+    whole = 1;
+    shift_has = 0;
+  }
   gl_present_drawn(count, r, g, b);
   gs_frame_end();
   damage_pins.mask = 0;
@@ -9706,6 +9636,7 @@ static int gl_adaptive_step(void) {
   }
   dirty_told = 1;
   dirty_whole = dirty_n = 0;
+  shift_has = 0;
   gl_present_kept(kept_count, kept_r, kept_g, kept_b);
   return 1;
 }
@@ -9715,26 +9646,76 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   kept_r = r;
   kept_g = g;
   kept_b = b;
-  if (views_drawn_in()) dirty_told = 0;
+  int do_shift = shift_has;
+  shift_has = 0;
+  if (views_drawn_in()) {
+    canvas_invalidate();
+    dirty_told = 0;
+    do_shift = 0;
+  }
   if (offscreen) {
-    draw_parts(target_fb, canvas_ok);
+    if (do_shift && canvas_ok && dirty_told && !dirty_whole && !pictures_missing) {
+      ensure_canvas2();
+      if (canvas_fb2 && canvas_shift_blit(target_fb, canvas_fb2)) {
+        draw_parts(canvas_fb2, 1);
+        glDisable(GL_SCISSOR_TEST);
+        gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb2);
+        gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
+        glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+      } else {
+        dirty_whole = 1;
+        draw_parts(target_fb, 0);
+      }
+    } else {
+      draw_parts(target_fb, canvas_ok);
+    }
     canvas_ok = 1;
-  } else if (!dirty_told || dirty_whole || pictures_missing || gl_parts_whole) {
+    shift_warm_ttl = 0;
+  } else if (!dirty_told || dirty_whole || pictures_missing || (gl_parts_whole && !do_shift)) {
     dirty_told = dirty_whole = dirty_n = 0;
-    canvas_ok = 0;
-    draw_into(target_fb, 0);
-    pictures_missing = encode_missing;
+    // Redraw the entire current frame. Only a fresh canvas may source
+    // the next shift, even when the previous frame was a full repaint.
+    if (gl_parts_whole && !do_shift && shift_warm_ttl > 0 && canvas_ok && canvas_fb &&
+        canvas_w == fb_w && canvas_h == fb_h && !pictures_missing && !shift_stretched()) {
+      shift_warm_ttl--;
+      draw_into_rects(canvas_fb, NULL, -1);
+      pictures_missing = encode_missing;
+      canvas_shown();
+    } else {
+      canvas_invalidate();
+      draw_into(target_fb, 0);
+      pictures_missing = encode_missing;
+    }
   } else {
     ensure_canvas();
     if (!canvas_fb) {
       dirty_told = dirty_whole = dirty_n = 0;
       draw_into(target_fb, 0);
+      pictures_missing = encode_missing;
+    } else if (do_shift && canvas_ok) {
+      ensure_canvas2();
+      if (canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2)) {
+        draw_parts(canvas_fb2, 1);
+        GLuint tmp_fb = canvas_fb, tmp_tex = canvas_tex;
+        canvas_fb = canvas_fb2;
+        canvas_tex = canvas_tex2;
+        canvas_fb2 = tmp_fb;
+        canvas_tex2 = tmp_tex;
+      } else {
+        dirty_whole = 1;
+        draw_parts(canvas_fb, 0);
+      }
     } else {
       draw_parts(canvas_fb, canvas_ok);
+    }
+    if (canvas_fb) {
       canvas_ok = 1;
+      if (gl_parts_whole && do_shift) shift_warm_ttl = 4;
       canvas_shown();
     }
   }
+  if (pictures_missing) canvas_invalidate();
   gl_finish_oom_trim();
 }
 
@@ -9796,7 +9777,14 @@ static void gl_finish_oom_trim(void) {
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
-  canvas_ok = 0;
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+    canvas_fb2 = canvas_tex2 = 0;
+    canvas2_w = canvas2_h = 0;
+  }
+  canvas_invalidate();
+  shift_has = 0;
 }
 
 // Drains GLES error queue on allocation/FBO failure paths only (never called on healthy per-frame draws, keeping
@@ -9811,12 +9799,30 @@ static void gl_drain_errors(void) {
   if (saw_oom) gl_record_oom();
 }
 
-// Reads and clears sticky allocation-site OOM flag (1 = GL_OUT_OF_MEMORY seen) without calling glGetError().
+// Sticky, independent flags: an actual GL_OUT_OF_MEMORY (1), or no usable glass after recovery (2).
 int mb_render_take_gpu_error(void) {
   gl_finish_oom_trim();
-  int oom = gl_oom_seen ? 1 : 0;
-  gl_oom_seen = 0;
-  return oom;
+  int flags = (gl_oom_seen ? 1 : 0) | (gl_glass_failed ? 2 : 0);
+  gl_oom_seen = gl_glass_failed = 0;
+  return flags;
+}
+
+// GL thread only. The host also reads this deadline when choosing solid glass for the app frame.
+// Repeated glass failures while drawing a queued frame must not move the deadline.
+static int64_t gl_solid_step(int64_t until, int64_t now, int flags) {
+  if (until > now) return until;
+  if (flags) return now + 15000000000LL;
+  if (until) {
+    prog_failed[MB_SLOT_POST] = 0;
+    prog_failed[MB_PROG_FROSTED] = 0;
+    prog_failed[MB_PROG_LIQUID_PLAIN] = 0;
+    prog_failed[MB_PROG_LIQUID_SINGLE] = 0;
+    prog_failed[MB_PROG_LIQUID_MERGED] = 0;
+    slots_invalidate();
+    canvas_invalidate();
+    pictures_missing = 1;
+  }
+  return 0;
 }
 
 // What drawing holds beyond what frames need given back (the window hidden, the app put away; its context current):
@@ -9824,21 +9830,27 @@ int mb_render_take_gpu_error(void) {
 void mb_render_trim(void) {
   gl_oom_trim_pending = 0;
   gl_surface_told();
+  // Allow a fresh attempt after dropping all fallback captures. Redraw even an offscreen canvas in full.
+  for (int i = 0; i < MB_SLOTS; i++) {
+    if (prog_failed[i]) canvas_invalidate();
+    prog_failed[i] = 0;
+  }
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
-  if (segs_tex) {
-    glDeleteTextures(1, &segs_tex);
-    segs_tex = 0;
-    segs_rows = 0;
-    segs_had_n = 0;
-  }
   if (read_fb) {
     glDeleteFramebuffers(1, &read_fb);
     glDeleteTextures(1, &read_tex);
     read_fb = read_tex = 0;
     read_w = read_h = 0;
   }
+  if (canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+    canvas_fb2 = canvas_tex2 = 0;
+    canvas2_w = canvas2_h = 0;
+  }
+  shift_has = shift_warm_ttl = 0;
   if (!offscreen) {
     if (canvas_fb) {
       glDeleteFramebuffers(1, &canvas_fb);
@@ -9846,7 +9858,7 @@ void mb_render_trim(void) {
     }
     canvas_fb = canvas_tex = 0;
     canvas_w = canvas_h = 0;
-    canvas_ok = 0;
+    canvas_invalidate();
     dirty_told = dirty_whole = dirty_n = 0;
   }
   if (vbo) {
@@ -9895,7 +9907,7 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
   double kw = cur_w, kh = cur_h, ks = cur_scale;
   size_t n = (size_t)count * MB_INST;
   // (two extra slots for ground + blur-layer composite, plus a row of the shapes' pieces: segs_upload reads whole rows)
-  fcap = n + 2 * MB_INST + SEGS_ROW * 4;
+  fcap = n + 2 * MB_INST;
   fbuf = malloc(fcap * sizeof(float));
   memcpy(fbuf, inst, n * sizeof(float));
   kept_count = count;
@@ -9941,7 +9953,7 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 // straight onto it as a frame presented whole is (gl_present): the canvas then holds no frame.
 static void draw_kept(void) {
   draw_into(target_fb, 0);
-  if (!offscreen) canvas_ok = 0;
+  if (!offscreen) canvas_invalidate();
 }
 
 // The frame kept drawn into framebuffer `fb` (the surface's size): `part` 1, only the part `cut` over what it holds
@@ -10034,11 +10046,13 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   GLuint was = target_fb;
   target_fb = fb;
   encode_missing = 0;
+  level_failed = 0;
   cut_on = 0;
   // Validate external/default targets once pre-pass (before any draws) instead of per-blur mid-pass in blur_into;
   // canvas_fb and offscreen FBOs are already verified complete at creation time, the surface's own (0) once a surface
   // at its size (fb0_ok_w).
-  if (fb == 0 ? (fb0_ok_w != fb_w || fb0_ok_h != fb_h) : (fb != canvas_fb && !(offscreen && fb == was))) {
+  if (fb == 0 ? (fb0_ok_w != fb_w || fb0_ok_h != fb_h)
+              : (fb != canvas_fb && fb != canvas_fb2 && !(offscreen && fb == was))) {
     gl_bind_fb(GL_FRAMEBUFFER, fb);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
       encode_missing = 1;
@@ -10051,13 +10065,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     }
   }
   // the app drawn in the surface's top part, as tall as it was told (the soft keyboard over the rest)
-  int vh = (int)(cur_h * cur_scale + 0.5);
-  vy0 = 0;
-  vhp = fb_h;
-  if (vh > 0 && vh < fb_h) {
-    vy0 = fb_h - vh;
-    vhp = vh;
-  }
+  vhp = gl_view_height();
+  vy0 = fb_h - vhp;
   // (where the pieces of the frame's shapes start: what a capture is of, with what is before it)
   int32_t pieces = count;
   while (pieces > 0 && (int)(fbuf[(pieces - 1) * MB_INST + 5] + 0.5f) == 12) pieces--;
@@ -10143,8 +10152,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       if (ad_mode > 0 && ad_cur_dt >= 0.0 && groups_n > 0) {
         gl_ad_batch pre_batch[MB_ADAPTIVE_MAX];
         int pre_n = 0;
-        double stretch_w = ((int)(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
-        double stretch_h = (vhp == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
+        double stretch_w = (floor(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
+        double stretch_h = (vhp == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
         double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
         for (int gi = 0; gi < groups_n; gi++) {
           gl_glass_group *gg = &groups[gi];
@@ -10203,9 +10212,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     target_fb = was;
     return;
   }
-  // Upload shape segments (trailing kind-12 instances) to segs_tex, and only drawn instances [0, pieces) to the VBO.
   size_t n = (size_t)pieces * MB_INST;
-  segs_upload(count);
   glBindVertexArray(vao);
   glBindBuffer(GL_ARRAY_BUFFER, vbo);
   if (!is_partial && !has_blur_layer) {
@@ -10244,7 +10251,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     main_state();
     if (cut_on) {
       // (the ground a rect: the UI program's)
-      use_prog(MB_PROG_UI);
+      if (!use_prog(MB_PROG_UI)) continue;
       for (int i = 0; i < MB_INST / 4; i++)
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
       glDisable(GL_BLEND);
@@ -10256,7 +10263,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     // capture of glass (negative); GLES has no base instance, so the attributes start at the run instead
     typedef struct {
       int px0, pb0, w, h, top, active;
-      float sigma;
+      float sigma, full_w, full_h;
       GLuint prev_fb;
       int prev_cut_on;
       int prev_cut[4];
@@ -10299,8 +10306,11 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (pb0 < vy0) pb0 = vy0;
         if (pb1 > top) pb1 = top;
         int bw = px1 - px0, bh = pb1 - pb0;
-        BlurLayer L = {px0, pb0, bw, bh, top, 0, passthrough ? -1.0f : sigma, target_fb, cut_on, {cut[0], cut[1], cut[2], cut[3]}};
-        if ((passthrough || sigma > 0.0f) && bw > 0 && bh > 0 && ensure_blur_layer(bdepth, fb_w, fb_h)) {
+        BlurLayer L = {px0, pb0, bw, bh, top, 0, passthrough ? -1.0f : sigma,
+                       (a[2] + 2 * margin) * sc, (a[3] + 2 * margin) * sc,
+                       target_fb, cut_on, {cut[0], cut[1], cut[2], cut[3]}};
+        int visible = (passthrough || sigma > 0.0f) && bw > 0 && bh > 0;
+        if (visible && ensure_blur_layer(bdepth, fb_w, fb_h)) {
           L.active = 1;
           target_fb = bl_lv[bdepth].fb;
           cut_on = 1;
@@ -10312,6 +10322,10 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
           glClear(GL_COLOR_BUFFER_BIT);
         } else {
+          if (visible) {
+            encode_missing = 1;
+            main_state();
+          }
           cut_on = 1;
           cut[0] = 0; cut[1] = 0; cut[2] = 0; cut[3] = 0;
           glEnable(GL_SCISSOR_TEST);
@@ -10340,7 +10354,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           start++;
           continue;
         }
-        if (L.sigma < 0.0f) {
+        int blur = L.sigma >= 0.0f && ensure_post();
+        if (blur && !ensure_blur_py(L.w, L.h, L.full_w, L.full_h)) {
+          encode_missing = 1;
+          blur = 0;
+        }
+        if (!blur) {
           float sc = (float)cur_scale;
           target_fb = L.prev_fb;
           cut_on = L.prev_cut_on;
@@ -10367,7 +10386,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          use_prog(MB_PROG_UI);
+          if (!use_prog(MB_PROG_UI)) { start++; continue; }
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_lv[bdepth].t);
@@ -10378,7 +10397,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
-        } else if (ensure_blur_py(L.w, L.h)) {
+        } else {
           glDisable(GL_BLEND);
           // Each level cleared only where it is written and the texel past it (the layer drawn back samples a level
           // halved k times with LINEAR across its last texel: that column and row stay clear, as the whole level was),
@@ -10400,7 +10419,6 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             lw[j] = (lw[j - 1] + 1) / 2;
             lh[j] = (lh[j - 1] + 1) / 2;
           }
-          ensure_post();
           glUseProgram(post);
           prog_now = post;
           prog_cur = NULL;
@@ -10444,7 +10462,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          use_prog(MB_PROG_UI);
+          if (!use_prog(MB_PROG_UI)) { start++; continue; }
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_py[k].t);
@@ -10455,11 +10473,6 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
-        } else {
-          target_fb = L.prev_fb;
-          cut_on = L.prev_cut_on;
-          memcpy(cut, L.prev_cut, sizeof cut);
-          main_state();
         }
         start++;
         continue;
@@ -10557,7 +10570,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               cut_changed = 1;
               continue;
             }
-            if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11) && jb[23] != 0.0f)) &&
+            if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11 || jk == 18) && jb[23] != 0.0f)) &&
                 (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
               can_cull = 0;
           }
@@ -10576,7 +10589,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             continue;
           }
         }
-        ensure_lens_levels(pw, ph);
+        if (!ensure_lens_levels(pw, ph)) {
+          encode_missing = 1;
+          main_state();
+          start += 1 + child_n;
+          continue;
+        }
         GLuint prev_bd = bd_tex;
         // Pass 1: render children into lens_lv[0]
         gl_bind_fb(GL_FRAMEBUFFER, lens_lv[0].fb);
@@ -10619,7 +10637,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (ctid > 0 && ctid <= MB_STREAM_TEX && !ct) encode_missing = 1;
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, ct ? ct : stand_tex);
-          use_prog(cgrp);
+          if (!use_prog(cgrp)) { cs = ce; continue; }
           set_img_mips(ct ? image_mips(ctid) : 1);
           draw_run(cs, ce - cs);
           cs = ce;
@@ -10635,9 +10653,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         float sk_f = sp / (float)(1 << lk);
         float pre = lk > 0 ? 0.75f * (1.0f - powf(0.25f, (float)lk)) / 3.0f + 1.0f / 6.0f : 0.0f;
         float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));
-        if (sp > 0.25f) {
+        if (sp > 0.25f && ensure_post()) {
           glDisable(GL_BLEND);
-          ensure_post();
           glUseProgram(post);
           prog_now = post;
           prog_cur = NULL;
@@ -10661,8 +10678,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         guvc[0] = 0.5f / W; guvc[1] = 0.5f / H;
         guvc[2] = ((float)lw[lk] - 0.5f) / W; guvc[3] = ((float)lh[lk] - 0.5f) / H;
         main_state();
-        use_prog(MB_PROG_LENS);
-        draw_run(start, 1);
+        if (use_prog(MB_PROG_LENS)) draw_run(start, 1);
         bd_tex = prev_bd;
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
@@ -10680,7 +10696,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23], fbuf[end * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind))) break;
-        if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_rect_failed)) && fast_rect_enabled() &&
+        if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
             is_simple_rect(fbuf, end) != fast_rect) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
@@ -10770,7 +10786,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (bdepth == 0) ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
-          use_prog(glass_run_prog(fbuf, start, end));
+          if (!use_prog(glass_run_prog(fbuf, start, end))) { start = end; continue; }
           for (int i = 0; i < MB_INST / 4; i++)
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
           // (a merged group drawn as one: its pieces' rects, what it covers)
@@ -10821,8 +10837,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glUniform1f(ur_scale, (float)cur_scale);
             glUniform1f(ur_top, (float)(vy0 + vhp));
             glUniform2f(ur_fc, cur_fcx, cur_fcy);
-          } else {
-            use_prog(grp);
+          } else if (!use_prog(grp)) {
+            goto restore_donor;
           }
           if (is_view) view_parts_in(tid, start, end);
           glActiveTexture(GL_TEXTURE1);
@@ -10863,6 +10879,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
 #ifdef MB_VIEWS_UNDER
           if (under) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 #endif
+        restore_donor:
           if (swapped_donor) {
             bd_tex = prev_bd_d;
             memcpy(gmap, prev_gmap_d, sizeof gmap);
@@ -10922,7 +10939,7 @@ static int gl_offscreen(double w, double h, double scale) {
   if (ph <= 0) ph = 1;
   fb_w = pw;
   fb_h = ph;
-  canvas_ok = 0;
+  canvas_invalidate();
   slots_invalidate();
   gl_adaptive_reset();
   if (!off_fb || pw != off_pw || ph != off_ph) {

@@ -168,6 +168,7 @@ test "mic_stream_view_bind_auto_cleanup_and_denied_transition" {
 }
 
 test "mic_hooks_saved_and_restored_across_tester_dispose" {
+  tester_restore_outer_host()
   let prev = hostapi::host_ext()
   let sentinel = [0]
   hostapi::set_mic_hooks(
@@ -190,6 +191,7 @@ test "mic_hooks_saved_and_restored_across_tester_dispose" {
 }
 
 test "mic_stream_read_pcm_and_hook_restore" {
+  tester_restore_outer_host()
   let prev = hostapi::host_ext()
   let pcm_sentinel = [0]
   hostapi::set_mic_pcm_hook(fn(_out : FixedArray[Byte], _max_len : Int) -> Int {

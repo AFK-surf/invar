@@ -364,7 +364,10 @@ fn Tester::hold_effect_in_view(self : Tester) -> Unit {
 pub fn Tester::words_beside_faults(self : Tester) -> Array[String] {
   self.reads_own()
   guard view_tree() is Some(tree) else { return [] }
-  tree.words_beside_faults()
+  collections::arr_concat(
+    tree.words_beside_faults(),
+    tree.words_over_padding_faults_with(fn(c, out) { words_over_padding_across(tree, c, out) }),
+  )
 }
 
 ///|
@@ -373,7 +376,10 @@ fn Tester::hold_words_beside_said(self : Tester) -> Option[String] {
     return Option::None
   }
   guard view_tree() is Some(tree) else { return Option::None }
-  let faults = words_beside_looked_at(tree, self.fake.time)
+  let faults = collections::arr_concat(
+    words_beside_looked_at(tree, self.fake.time),
+    tree.words_over_padding_faults_with(fn(c, out) { words_over_padding_across(tree, c, out) }),
+  )
   if faults.is_empty() {
     Option::None
   } else {

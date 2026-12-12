@@ -22,8 +22,6 @@ struct RowDrawing {
   mut tree_owner : Option[view::NodeId]
   mut inst : FixedArray[Float]
   klass : Array[Int]
-  segs : Array[Double]
-  mut seg_from : Int
   clip : Array[Double]
   mut whole : Bool
   mut held_off : Bool
@@ -82,8 +80,6 @@ fn row_drawing_new() -> RowDrawing {
     tree_owner: Option::None,
     inst: FixedArray::make(0, 0.0f),
     klass: [],
-    segs: [],
-    seg_from: 0,
     clip: [],
     whole: false,
     held_off: false,
@@ -466,14 +462,6 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     if a[b + 55] != 0.0f { a[b + 54] += dyf }
     if a[b + 57] != 0.0f { a[b + 56] += dxf }
     if a[b + 59] != 0.0f { a[b + 58] += dxf }
-    // (a band of a shape: its pieces put now among the frame's)
-    if a[b + 5] == 11.0f {
-      let first = (a[b + 12].to_int() - d.seg_from) * 4
-      a[b + 12] = (self.nsegs / 4).to_float()
-      for v in first..<(first + a[b + 13].to_int() * 4) {
-        self.segs_push(d.segs[v])
-      }
-    }
     if d.tracks_owners {
       let owner = d.owners_o[q]
       inst_owners.set_entry(
@@ -601,7 +589,6 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   // (its targets kept with what it drew: found again with it)
   d.hits_valid = false
   let start = self.ninst
-  let segs = self.nsegs
   // (what of it lay outside what cuts it and was not painted: shown once moved, so not kept as drawn)
   let culled = paint_culled.v
   // (and what read the clock as it was painted, or waits for a moment: drawn as the clock goes)
@@ -706,11 +693,6 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
     let floats = (self.ninst - start) * inst_size
     d.inst = FixedArray::make(floats, 0.0f)
     self.inst.blit_to(d.inst, len=floats, src_offset=start * inst_size)
-    d.seg_from = segs / 4
-    d.segs.clear()
-    for q in segs..<self.nsegs {
-      d.segs.push(self.segs[q])
-    }
     if plain {
       row_marks_of(d, start, self.ninst, i)
     }
@@ -719,8 +701,8 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
     // (what it painted whole taken back: drawn again where it is, in the list's clip; a row it could not keep, painted
     // as it is)
     self.ninst = start
+    self.trim_shape_tile_spans()
     self.spans_cut()
-    self.segs_cut(segs)
     self.paint_cut(marks)
     if !(d.valid && self.row_replay(d, i, 0.0, 0.0, k)) {
       d.valid = false

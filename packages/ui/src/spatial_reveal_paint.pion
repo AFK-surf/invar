@@ -70,15 +70,89 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
   let line_ms = dmin(r.line_ms, r.screen_most_ms / lines)
   let topf = at.top.to_float()
   let footf = at.foot.to_float()
-  for k in from..<till {
+  let spans = self.shape_tile_spans
+  let n_spans = spans.length()
+  let mut lo = 0
+  let mut hi = n_spans
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if spans[mid].1 <= from {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  let mut sp_i = lo
+  let mut k = from
+  while k < till {
+    while sp_i < n_spans && spans[sp_i].1 <= k {
+      sp_i += 1
+    }
+    // Tiled single shape (`kind 11` split across >512px atlas tiles): reveal the whole span with one shared
+    // union-bbox progress, alpha, and Y rise so adjacent tiles never crack or fade unevenly.
+    if sp_i < n_spans && spans[sp_i].0 <= k && k < spans[sp_i].1 {
+      let g0 = if spans[sp_i].0 > from { spans[sp_i].0 } else { from }
+      let g1 = if spans[sp_i].1 < till { spans[sp_i].1 } else { till }
+      let mut min_x = 1.0e18
+      let mut min_y = 1.0e18
+      let mut max_y = -1.0e18
+      for m in g0..<g1 {
+        let mb = m * inst_size
+        let mx = a[mb].to_double()
+        let my = a[mb + 1].to_double()
+        let my1 = my + a[mb + 3].to_double()
+        if mx < min_x { min_x = mx }
+        if my < min_y { min_y = my }
+        if my1 > max_y { max_y = my1 }
+      }
+      if max_y > at.top && min_y < at.foot {
+        let read = dmax(min_y - at.top, 0.0) / line +
+        (if at.w > 0.0 { dclamp((min_x - at.x0) / at.w, 0.0, 1.0) } else { 0.0 })
+        let start = dmax(read * line_ms, 0.0)
+        let p = (ms - start) / r.glyph_ms
+        if p <= 0.0 {
+          for m in g0..<g1 {
+            let mb = m * inst_size
+            a[mb + 11] = 0.0f
+            if a[mb + 5] == 1.0f && a[mb + 4] > 0.5f {
+              a[mb + 39] = 0.0f
+            }
+          }
+        } else if p < 1.0 {
+          let k_in = Ease::Out.at(dmin(p / 0.7, 1.0)).to_float()
+          let dyf = (r.rise_px * s * (1.0 - Ease::Out.at(p))).to_float()
+          for m in g0..<g1 {
+            let mb = m * inst_size
+            a[mb + 11] = a[mb + 11] * k_in
+            if a[mb + 5] == 1.0f && a[mb + 4] > 0.5f {
+              a[mb + 39] = a[mb + 39] * k_in
+            }
+            a[mb + 1] = a[mb + 1] + dyf
+            if a[mb + 32] != 0.0f {
+              a[mb + 34] = a[mb + 34] + dyf
+            }
+            if a[mb + 53] != 0.0f {
+              a[mb + 52] = a[mb + 52] + dyf
+            }
+            if a[mb + 55] != 0.0f {
+              a[mb + 54] = a[mb + 54] + dyf
+            }
+          }
+        }
+      }
+      k = g1
+      continue
+    }
     let b = k * inst_size
     let kind = a[b + 5]
     if kind == 12.0f || kind == 13.0f {
+      k += 1
       continue
     }
     let iyf = a[b + 1]
     // (out of what shows: there as it rests)
     if iyf + a[b + 3] <= topf || iyf >= footf {
+      k += 1
       continue
     }
     let iy = iyf.to_double()
@@ -94,30 +168,37 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
     let start = dmax(read * line_ms + (j0 - 0.5) * r.jitter_ms, 0.0)
     let p = (ms - start) / r.glyph_ms
     if p >= 1.0 {
+      k += 1
       continue
     }
     if p <= 0.0 {
       a[b + 11] = 0.0f
       if (kind == 0.0f && a[b + 6] > 0.0f) || kind == 16.0f {
         a[b + 15] = 0.0f
+      } else if kind == 1.0f && a[b + 4] > 0.5f {
+        a[b + 39] = 0.0f
       }
+      k += 1
       continue
     }
     let k_in = Ease::Out.at(dmin(p / 0.7, 1.0)).to_float()
     a[b + 11] = a[b + 11] * k_in
     if (kind == 0.0f && a[b + 6] > 0.0f) || kind == 16.0f {
       a[b + 15] = a[b + 15] * k_in
+    } else if kind == 1.0f && a[b + 4] > 0.5f {
+      a[b + 39] = a[b + 39] * k_in
     }
     let dyf = (r.rise_px * s * (0.7 + 0.6 * j1) * (1.0 - Ease::Out.at(p))).to_float()
     a[b + 1] = iyf + dyf
     if a[b + 32] != 0.0f {
       a[b + 34] = a[b + 34] + dyf
     }
-    if a[b + 53] > 0.0f {
+    if kind != 17.0f && a[b + 53] != 0.0f {
       a[b + 52] = a[b + 52] + dyf
     }
-    if a[b + 55] > 0.0f {
+    if kind != 17.0f && a[b + 55] != 0.0f {
       a[b + 54] = a[b + 54] + dyf
     }
+    k += 1
   }
 }

@@ -24,7 +24,7 @@
 #include <string.h>
 #include <new>
 #include "win_chain_wait.h"
-#include "win.h"
+#include "win_render.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
 extern "C" size_t invar_test_array_length(const void *p);
@@ -45,6 +45,7 @@ extern "C" size_t invar_test_array_length(const void *p);
 #include "win_shared_tex.h"
 
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "dcomp.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -528,8 +529,6 @@ static const char *shader_src =
     "Texture2DArray atlas : register(t0);\n"
     "Texture2D img : register(t1);\n"
     "Texture2D bd : register(t2);\n"
-    "// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), 15 fours each\n"
-    "Buffer<float4> segs : register(t3);\n"
     "Texture2D ad_tex : register(t5);\n"
     "// the state of bare adaptive words over time (fveil), a texel a slot: -(slot + 1) in their p.z; the pass easing it\n"
     "// reads the one before (prev_veil) and its words' box, ink and step (VeilU)\n"
@@ -547,7 +546,7 @@ static const char *shader_src =
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
     "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
     "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  float4 ramp : INST12; };\n"
+    "  float4 ramp : INST12; nointerpolation float4 fade_lengths : INST13; };\n"
     "float4 backdrop4(float2 p) {\n"
     "  return bd.SampleLevel(samp, clamp(p * gmap.xy + gmap.zw, guvc.xy, guvc.zw), 0);\n"
     "}\n"
@@ -813,8 +812,6 @@ static const char *shader_src =
     "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
     "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
-    "  // the pieces of shapes (kind 12): nothing drawn\n"
-    "  if (kind == 12) pos = float2(0.0, 0.0);\n"
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (o.cp)\n"
     "  float2 at = pos;\n"
@@ -842,10 +839,10 @@ static const char *shader_src =
     "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
     "      col.rgb = I.pd.w < 0.0 ? mb_bare_ink_held(col.rgb, I.pd.yz, mb_bare_half(-I.pd.w), mb_bare_state(I.p.z))\n"
     "                             : mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
-    "    } else if (kind == 10 || kind == 11) {\n"
+    "    } else if (kind == 10 || kind == 11 || kind == 18) {\n"
     "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
     "      [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
-    "      else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + (kind == 11 ? I.p.zw : float2(0.0, 0.0)), float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
+    "      else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + ((kind == 11 || kind == 18) ? I.p.zw : float2(0.0, 0.0)), float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
     "    } else if (kind == 0 && I.pd.w < 0.0 && !tail_05) {\n"
     "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
     "      float4 cap = ad_sample_ink(I.pd.yz, I.rect.xy + I.rect.zw * 0.5, -I.pd.w * 0.5, false);\n"
@@ -883,9 +880,9 @@ static const char *shader_src =
     "    float ep = 1.0 / max(scale, 0.25) + 0.5;\n"
     "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
     "    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
-    "    if (kind != 12 && ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
-    "                       qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-    "                       qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+    "    if ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
+    "        qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+    "        qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep) {\n"
     "      off_clip = true;\n"
     "    } else {\n"
     "      if (rc_pos && !(kind == 4 && I.pd.z > 0.5) &&\n"
@@ -911,19 +908,21 @@ static const char *shader_src =
     "  }\n"
     "  o.pos = off_clip ? float4(2.0, 2.0, 2.0, 1.0) : float4(ndc * pw, 0.0, pw);\n"
     "  o.rot = vrot; o.rect = I.rect; o.prm = prm_out; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = pd_out; o.rc = rc; o.rs = I.rs; o.rr = I.rr;\n"
-    "  if (kind == 1) o.prm.x = I.rot.x;\n"
+    "  if (kind == 1) o.prm.w = I.p.x;\n"
+    "  if (kind == 1 || kind == 11) o.prm.x = I.rot.x;\n"
     "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
     "  o.oclip = I.oclip; o.orc = orc; o.ors = I.ors;\n"
+    "  o.fade_lengths = float4(I.fadex.y, I.fade.y, I.fadex.w, I.fade.w);\n"
     "  if (kind == 17) {\n"
     "    o.rr = I.fadex;\n"
     "    o.ramp = float4(pq, 0.0, 0.0);\n"
     "  } else {\n"
     "    float2 cq = I.rot.w > 0.5 ? at : pos;\n"
     "    o.ramp = float4(\n"
-    "      I.fadex.y > 0.0 ? (cq.x - I.fadex.x) / I.fadex.y : 2.0,\n"
-    "      I.fade.y > 0.0 ? (cq.y - I.fade.x) / I.fade.y : 2.0,\n"
-    "      I.fadex.w > 0.0 ? (I.fadex.z - cq.x) / I.fadex.w : 2.0,\n"
-    "      I.fade.w > 0.0 ? (I.fade.z - cq.y) / I.fade.w : 2.0);\n"
+    "      I.fadex.y != 0.0 ? (cq.x - I.fadex.x) / abs(I.fadex.y) : 2.0,\n"
+    "      I.fade.y != 0.0 ? (cq.y - I.fade.x) / abs(I.fade.y) : 2.0,\n"
+    "      I.fadex.w != 0.0 ? (I.fadex.z - cq.x) / abs(I.fadex.w) : 2.0,\n"
+    "      I.fade.w != 0.0 ? (I.fade.z - cq.y) / abs(I.fade.w) : 2.0);\n"
     "  }\n"
     "  return o;\n"
     "}\n"
@@ -1303,30 +1302,32 @@ static const char *shader_src =
     "  float fade_r = 1.0;\n"
     "  if (kind != 17) {\n"
     "    float4 rmp = saturate(I.ramp);\n"
+    "    bool in_smooth = false;\n"
+    "    if (!prog_glass && any(I.fade_lengths < 0.0)) {\n"
+    "      // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.\n"
+    "      in_smooth = any(((I.fade_lengths < 0.0) ? rmp : 1.0) < 1.0);\n"
+    "      float4 eased = rmp * rmp * (3.0 - 2.0 * rmp);\n"
+    "      rmp = (I.fade_lengths < 0.0) ? eased : rmp;\n"
+    "    }\n"
     "    fade_r = rmp.x * rmp.y * rmp.z * rmp.w;\n"
     "    if (fade_r <= 0.0) discard;\n"
+    "    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
+    "    [branch] if (kind == 0 && in_smooth) {\n"
+    "      float2 px = at_p * scale;\n"
+    "      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
+    "      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
+    "    }\n"
     "    if (!prog_glass) {\n"
     "      cover *= fade_r;\n"
     "      if (cover <= 0.0) discard;\n"
     "    }\n"
     "  }\n"
-    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(mb_corner_of(p - I.rect.xy - hh, I.rr), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
+    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - I.rect.xy - hh, I.rr)), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
     "  float4 col = I.color;\n"
-    "  if (kind == 11) {\n"
-    "    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x; prm.x half its stroke's width (0: a fill,\n"
-    "    // c2.z 1 by the even-odd rule)\n"
-    "    int first = int(I.c2.x + 0.5), n = int(I.c2.y + 0.5);\n"
-    "    float a;\n"
-    "    if (I.prm.x > 0.0) {\n"
-    "      float d = 1e9;\n"
-    "      for (int i = first; i < first + n; i++) d = min(d, mb_seg_dist(segs.Load((i / 6) * 15 + mb_seg_slot(i)), I.rect, p));\n"
-    "      a = saturate(0.5 - (d - I.prm.x) * scale);\n"
-    "    } else {\n"
-    "      float4 w = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "      for (int i = first; i < first + n; i++) w += mb_path_rows(segs.Load((i / 6) * 15 + mb_seg_slot(i)), I.rect, p, scale);\n"
-    "      a = mb_path_cover(w, I.c2.z);\n"
-    "    }\n"
-    "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
+    "  if (kind == 18) {\n"
+    "    float2 lp = p - I.rect.xy;\n"
+    "    float a = mb_quad_cover(lp, I.c2.xy * I.rect.zw, I.c2.zw * I.rect.zw, I.rr.xy * I.rect.zw, I.rr.zw * I.rect.zw, int(I.prm.x + 0.5), scale);\n"
+    "    return (float4(col.rgb, 1.0) * (col.a * a)) * cover;\n"
     "  }\n"
     "  if (kind == 10) {\n"
     "    // a line segment (prm.z == 0) or analytic quadratic Bezier stroke (prm.z > 0.5, control point in rr.xy)\n"
@@ -1348,7 +1349,7 @@ static const char *shader_src =
     "    }\n"
     "    return (float4(col.rgb, 1.0) * col.a * saturate(0.5 - d * scale)) * cover;\n"
     "  }\n"
-    "  if (kind == 1 || kind == 3 || kind == 7) {\n"
+    "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
     "    // within its own cell (c2: where in the atlas, in texels), however its rect is stretched or turned: a sample\n"
     "    // past the cell's edge texels would blend in what lies beside it (another glyph, one left from before the atlas\n"
     "    // started over); an unscaled, unrotated glyph snaps to exact texel centres so float32 rounding at 1.25x/1.5x\n"
@@ -1357,22 +1358,33 @@ static const char *shader_src =
     "    // (exact only where its corner is on a pixel too: one half way between two had a row of its texels taken twice\n"
     "    // and the next not at all, where floor's step fell)\n"
     "    float2 r0 = I.rect.xy * scale, r0i = floor(r0 + 0.5);\n"
-    "    bool exact = kind == 1 && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05 && I.prm.x == 0.0;\n"
+    "    bool exact = (kind == 1 || kind == 11) && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05 && I.prm.x == 0.0;\n"
     "    float2 tex = exact ? floor(p * scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
     "    // (its page, and where it is on it)\n"
     "    float layer = max(floor(I.c2.y * inv_atlas), 0.0);\n"
     "    float2 at = float2(I.c2.x, I.c2.y - layer * atlas_side);\n"
     "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5) * inv_atlas;\n"
     "    float4 t = atlas.SampleLevel(samp, float3(uv, layer), 0);\n"
+    "    if (kind == 11) {\n"
+    "      return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
+    "    }\n"
     "    if (kind == 1) {\n"
+    "      float4 gc = col;\n"
+    "      if (I.prm.w > 0.5) {\n"
+    "        float gt = saturate((p.x - I.rect.x) / max(I.rect.z, 1e-6));\n"
+    "        float4 c0 = float4(col.rgb * col.a, col.a);\n"
+    "        float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
+    "        float4 cm = lerp(c0, c1, gt);\n"
+    "        gc = float4(cm.a > 1e-6 ? cm.rgb / cm.a : float3(0.0, 0.0, 0.0), cm.a);\n"
+    "      }\n"
     "      // (a mask drawn in gray has its three the same as its alpha: as before; a glyph drawn larger or smaller than\n"
     "      // its picture, its stripes no longer on the screen's: smoothly blend into gray so micro-scales do not snap;\n"
     "      // then polarity-aware gamma, mb_text_gamma: under 125% DPI, or at every scale with text tuning on)\n"
     "      float3 cov = lerp(t.rgb, t.aaa, smoothstep(0.05, 0.20, max(off.x, off.y)));\n"
-    "      if (text_tuning >= 0.5 || scale < 1.25) cov = mb_text_gamma(cov, col.rgb);\n"
-    "      stripes = cov * (col.a * cover);\n"
+    "      if (text_tuning >= 0.5 || scale < 1.25) cov = mb_text_gamma(cov, gc.rgb);\n"
+    "      stripes = cov * (gc.a * cover);\n"
     "      striped = true;\n"
-    "      return float4(col.rgb * stripes, dot(stripes, float3(1.0, 1.0, 1.0) / 3.0));\n"
+    "      return float4(gc.rgb * stripes, dot(stripes, float3(1.0, 1.0, 1.0) / 3.0));\n"
     "    }\n"
     "    if (kind == 7) {\n"
     "      // (inked by what is under it: with text tuning on, the same gamma by the ink it took)\n"
@@ -1385,7 +1397,7 @@ static const char *shader_src =
     "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
     "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
     "    float k = I.pd.w;\n"
-    "    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "    float d;\n"
     "    float halfMinor = 1e9;\n"
     "    float2 extSpineVec = float2(0.0, 0.0);\n"
@@ -2366,7 +2378,7 @@ static const char *shader_src =
     "    return float4(result * visA, saturate(visA * ga + extA)) * cover;\n"
     "  }\n"
     "  if (kind == 8) {\n"
-    "    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : I.prm.xxxx;\n"
+    "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : I.prm.xxxx;\n"
     "    float d = sd_rr(p, I.rect, s_rr);\n"
     "    float materialAlpha = saturate(0.5 - d * scale);\n"
     "    if (materialAlpha < 0.005) discard;\n"
@@ -2407,7 +2419,7 @@ static const char *shader_src =
     "  float rad = mb_corner_of(p - c, I.rr);\n"
     "  float d = mb_sd_box(p - c, hs, rad, band);\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float4 s_rr0 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "  if (tail_05) {\n"
     "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pd.w);\n"
     "  } else if ((kind == 0 && I.pd.w >= 0.0) || kind == 5) {\n"
@@ -2429,7 +2441,7 @@ static const char *shader_src =
     "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "      pic *= I.pd.w * saturate(0.5 - pd * scale);\n"
     "      pic += float4(col.rgb * I.pd.y, I.pd.y) * (1.0 - pic.a);\n"
-    "      if (I.pd.x < 0.5 && max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) <= 0.0 &&\n"
+    "      if (I.pd.x < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
     "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
     "          all(I.clip.xy >= I.rect.xy) && all(I.clip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
     "    } else if (I.pd.z < -0.5) {\n"
@@ -2446,7 +2458,7 @@ static const char *shader_src =
     "    float2 sz = max(I.prm.zw, float2(1e-6, 1e-6));\n"
     "    float2 lhs = sz * 0.5;\n"
     "    float2 lq = lp - lhs;\n"
-    "    float4 r4 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "    float4 r4 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "    float kband = I.pd.z > 0.0 ? I.pd.z : 1e9;\n"
     "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
     "    float fw = max(length(float2(ddx(ld), ddy(ld))), 1e-4);\n"
@@ -2467,7 +2479,7 @@ static const char *shader_src =
     "    if (I.c2.x < -0.5) {\n"
     "      float2 q = p - c - I.c2.yz;\n"
     "      float2 hh = max(hs - float2(I.c2.w, I.c2.w), float2(0.0, 0.0));\n"
-    "      float hr = max(mb_corner_of(q, I.rr) - I.c2.w, 0.0);\n"
+    "      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
     "      float inb = saturate(0.5 - d * scale);\n"
     "      float sa = I.prm.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.prm.w))\n"
     "                               : max(inb - saturate(0.5 - mb_sd_box(q, hh, hr, band) * scale), 0.0);\n"
@@ -2770,7 +2782,7 @@ static const char *under_src =
     "float4 funder(float4 pos : SV_Position) : SV_Target {\n"
     "  float2 p = (pos.xy + pa.xy) / pa.z;\n"
     "  float2 hh = box.zw * 0.5;\n"
-    "  float r = min(mb_corner_of(p - box.xy - hh, rr), min(hh.x, hh.y));\n"
+    "  float r = min(abs(mb_corner_of(p - box.xy - hh, rr)), min(hh.x, hh.y));\n"
     "  float2 q = abs(p - box.xy - hh) - hh + r;\n"
     "  if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r > 0.0) discard;\n"
     "  float2 uv = map.xy + saturate((p - box.xy) / max(box.zw, float2(1e-4, 1e-4))) * map.zw;\n"
@@ -2819,10 +2831,10 @@ static const char *prog_src =
     "  }\n"
     "  float2 p = pc[0].xy + pos.xy * pc[0].zw;\n"
     "  float ramp = 1.0;\n"
-    "  if (pc[1].y > 0.0) ramp *= saturate((p.y - pc[1].x) / pc[1].y);\n"
-    "  if (pc[1].w > 0.0) ramp *= saturate((pc[1].z - p.y) / pc[1].w);\n"
-    "  if (pc[2].y > 0.0) ramp *= saturate((p.x - pc[2].x) / pc[2].y);\n"
-    "  if (pc[2].w > 0.0) ramp *= saturate((pc[2].z - p.x) / pc[2].w);\n"
+    "  if (pc[1].y != 0.0) ramp *= saturate((p.y - pc[1].x) / abs(pc[1].y));\n"
+    "  if (pc[1].w != 0.0) ramp *= saturate((pc[1].z - p.y) / abs(pc[1].w));\n"
+    "  if (pc[2].y != 0.0) ramp *= saturate((p.x - pc[2].x) / abs(pc[2].y));\n"
+    "  if (pc[2].w != 0.0) ramp *= saturate((pc[2].z - p.x) / abs(pc[2].w));\n"
     "  float sp = max(pc[3].x, 1.0);\n"
     "  float kf = pc[3].y;\n"
     "  float4 m0 = pc[4], m1 = pc[5], m2 = pc[6], m3 = pc[7];\n"
@@ -2918,7 +2930,7 @@ static const char *rect_src =
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
     "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
     "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  float4 ramp : INST12; };\n"
+    "  float4 ramp : INST12; nointerpolation float4 fade_lengths : INST13; };\n"
     "struct FOut { float4 c : SV_Target0; float4 w : SV_Target1; };\n"
     "FOut frect(VOut I) {\n"
     "  float2 p = I.pos.xy / scale + origin;\n"
@@ -2970,8 +2982,8 @@ static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-        b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+        b[32] == 0.0f && b[4] == 0.0f && b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
@@ -3196,8 +3208,22 @@ static ID3DBlob *shader_from_baked(UINT64 key) {
   return NULL;
 }
 
+#ifdef MB_NO_MOONBIT_H
+// Some specialized shaders are optional in the host. A baked-only test must fail on those misses too.
+static volatile LONG test_baked_miss = 0;
+#endif
+
 static ID3DBlob *compile_uncached(const char *entry, const char *target, const char *src,
                                   const D3D_SHADER_MACRO *defines, UINT64 key) {
+#ifdef MB_NO_MOONBIT_H
+  // Workers cannot use the test hosts' shared mb_win_env buffer.
+  wchar_t require_baked[2];
+  if (GetEnvironmentVariableW(L"INVAR_REQUIRE_BAKED", require_baked, 2) == 1 && require_baked[0] == L'1') {
+    fprintf(stderr, "missing baked shader: %s %s key=%016llx\n", entry, target, (unsigned long long)key);
+    InterlockedExchange(&test_baked_miss, 1);
+    return NULL;
+  }
+#endif
   wchar_t path[MAX_PATH * 2 + 32];
   bool kept = shader_path(path, MAX_PATH * 2, key);
   if (kept) {
@@ -3310,16 +3336,198 @@ static void win_adapter_say(ID3D11Device *d, D3D_DRIVER_TYPE type) {
   int software = type == D3D_DRIVER_TYPE_WARP || (known && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) ||
                  (known && desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
   if (known) wcsncpy_s(adapter_said, 128, desc.Description, _TRUNCATE);
-  fprintf(stderr, "win: adapter \"%ls\" vendor=0x%04x device=0x%04x software=%d\n", known ? desc.Description : L"?",
-          known ? desc.VendorId : 0u, known ? desc.DeviceId : 0u, software);
+  fprintf(stderr, "win: adapter \"%ls\" vendor=0x%04x device=0x%04x luid=0x%08lx:0x%08lx software=%d\n",
+          known ? desc.Description : L"?", known ? desc.VendorId : 0u, known ? desc.DeviceId : 0u,
+          known ? (unsigned long)(uint32_t)desc.AdapterLuid.HighPart : 0ul,
+          known ? (unsigned long)desc.AdapterLuid.LowPart : 0ul, software);
   fflush(stderr);
 }
 
-static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
+static int win_adapter_is_software(IDXGIAdapter *adapter);
+
+static const uint64_t MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS = 300000ULL;
+static SRWLOCK preferred_luid_lock = SRWLOCK_INIT;
+static uint32_t preferred_luid_low = 0;
+static int32_t preferred_luid_high = 0;
+static int preferred_luid_set = 0;
+static uint32_t preferred_degraded_low = 0;
+static int32_t preferred_degraded_high = 0;
+static int preferred_degraded_set = 0;
+static uint64_t preferred_degraded_until_ms = 0;
+
+#ifdef MB_NO_MOONBIT_H
+static uint64_t (*test_preferred_now_ms_fn)(void) = NULL;
+#endif
+
+static uint64_t win_preferred_now_ms(void) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_preferred_now_ms_fn) return test_preferred_now_ms_fn();
+#endif
+  return (uint64_t)GetTickCount64();
+}
+
+extern "C" void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part) {
+  AcquireSRWLockExclusive(&preferred_luid_lock);
+  preferred_luid_low = low_part;
+  preferred_luid_high = high_part;
+  preferred_luid_set = (low_part != 0u || high_part != 0) ? 1 : 0;
+  preferred_degraded_set = 0;
+  preferred_degraded_until_ms = 0;
+  ReleaseSRWLockExclusive(&preferred_luid_lock);
+}
+
+static bool preferred_luid_get(uint32_t *low_out, int32_t *high_out) {
+  AcquireSRWLockShared(&preferred_luid_lock);
+  bool on = preferred_luid_set != 0;
+  if (low_out) *low_out = preferred_luid_low;
+  if (high_out) *high_out = preferred_luid_high;
+  ReleaseSRWLockShared(&preferred_luid_lock);
+  return on;
+}
+
+static void preferred_luid_mark_degraded(uint32_t low_part, int32_t high_part) {
+  uint64_t now = win_preferred_now_ms();
+  AcquireSRWLockExclusive(&preferred_luid_lock);
+  if (preferred_luid_set && preferred_luid_low == low_part && preferred_luid_high == high_part) {
+    preferred_degraded_low = low_part;
+    preferred_degraded_high = high_part;
+    preferred_degraded_set = 1;
+    preferred_degraded_until_ms = now + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  }
+  ReleaseSRWLockExclusive(&preferred_luid_lock);
+}
+
+static void preferred_luid_clear_degraded(uint32_t low_part, int32_t high_part) {
+  AcquireSRWLockExclusive(&preferred_luid_lock);
+  if (preferred_degraded_set && preferred_degraded_low == low_part && preferred_degraded_high == high_part) {
+    preferred_degraded_set = 0;
+    preferred_degraded_until_ms = 0;
+  }
+  ReleaseSRWLockExclusive(&preferred_luid_lock);
+}
+
+static bool preferred_luid_is_degraded(uint32_t low_part, int32_t high_part) {
+  uint64_t now = win_preferred_now_ms();
+  AcquireSRWLockShared(&preferred_luid_lock);
+  bool degraded = preferred_degraded_set != 0 &&
+                  preferred_degraded_low == low_part &&
+                  preferred_degraded_high == high_part &&
+                  now < preferred_degraded_until_ms;
+  ReleaseSRWLockShared(&preferred_luid_lock);
+  return degraded;
+}
+
+#ifdef MB_NO_MOONBIT_H
+static int test_fail_preferred_create_device = 0;
+static int test_fail_default_hardware_device = 0;
+static int test_force_warm_luid_mismatch = 0;
+static int test_force_default_luid_mismatch = 0;
+static int test_treat_adapter_as_hardware = 0;
+static int test_force_adapter_software = 0;
+static int test_fail_pipeline_count = 0;
+static void (*test_probe_log_fn)(int is_preferred, int ok) = NULL;
+#endif
+
+static int win_device_is_software(ID3D11Device *d) {
+  if (!d) return 1;
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  int sw = 1;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd &&
+      SUCCEEDED(xd->GetAdapter(&a)) && a) {
+    sw = win_adapter_is_software(a);
+  }
+  if (a) a->Release();
+  if (xd) xd->Release();
+  return sw;
+}
+
+// Finds a hardware DXGI adapter matching (low_part, high_part). Software adapters (such as Microsoft Basic Render
+// Driver) are rejected so they can never preempt a real hardware GPU or pass hardware recovery probes.
+static IDXGIAdapter1 *find_hardware_adapter_by_luid(uint32_t low_part, int32_t high_part, int *rejected_software_out) {
+  if (rejected_software_out) *rejected_software_out = 0;
+  IDXGIFactory1 *factory = NULL;
+  HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
+  if (FAILED(hr) || !factory) return NULL;
+  IDXGIAdapter1 *found = NULL;
+  for (UINT i = 0;; i++) {
+    IDXGIAdapter1 *cand = NULL;
+    if (FAILED(factory->EnumAdapters1(i, &cand)) || !cand) break;
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(cand->GetDesc1(&desc)) &&
+        desc.AdapterLuid.LowPart == (DWORD)low_part &&
+        desc.AdapterLuid.HighPart == (LONG)high_part) {
+      if (win_adapter_is_software(cand)) {
+        if (rejected_software_out) *rejected_software_out = 1;
+        cand->Release();
+        break;
+      }
+      found = cand;
+      break;
+    }
+    cand->Release();
+  }
+  factory->Release();
+  return found;
+}
+
+static bool default_adapter_matches_luid(uint32_t low_part, int32_t high_part) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_force_default_luid_mismatch) return false;
+#endif
+  IDXGIFactory1 *factory = NULL;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory)) || !factory) return false;
+  IDXGIAdapter1 *def = NULL;
+  bool match = false;
+  if (SUCCEEDED(factory->EnumAdapters1(0, &def)) && def) {
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(def->GetDesc1(&desc))) {
+      match = (desc.AdapterLuid.LowPart == (DWORD)low_part &&
+               desc.AdapterLuid.HighPart == (LONG)high_part);
+    }
+    def->Release();
+  }
+  factory->Release();
+  return match;
+}
+
+static bool device_matches_luid(ID3D11Device *d, uint32_t low_part, int32_t high_part) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_force_warm_luid_mismatch) {
+    test_force_warm_luid_mismatch = 0;
+    return false;
+  }
+#endif
+  if (!d) return false;
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  DXGI_ADAPTER_DESC desc = {};
+  bool match = false;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd &&
+      SUCCEEDED(xd->GetAdapter(&a)) && a && SUCCEEDED(a->GetDesc(&desc))) {
+    match = (desc.AdapterLuid.LowPart == (DWORD)low_part &&
+             desc.AdapterLuid.HighPart == (LONG)high_part);
+  }
+  if (a) a->Release();
+  if (xd) xd->Release();
+  return match;
+}
+
+static HRESULT make_device_on(IDXGIAdapter *adapter, D3D_DRIVER_TYPE type, UINT flags) {
+#ifdef MB_NO_MOONBIT_H
+  if (adapter && test_fail_preferred_create_device > 0) {
+    test_fail_preferred_create_device--;
+    return DXGI_ERROR_UNSUPPORTED;
+  }
+  if (!adapter && type == D3D_DRIVER_TYPE_HARDWARE && test_fail_default_hardware_device) {
+    return DXGI_ERROR_UNSUPPORTED;
+  }
+#endif
   D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
   ID3D11Device *new_dev = NULL;
   ID3D11DeviceContext *new_ctx = NULL;
-  HRESULT hr = D3D11CreateDevice(NULL, type, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags, levels, 3,
+  D3D_DRIVER_TYPE use_type = adapter ? D3D_DRIVER_TYPE_UNKNOWN : type;
+  HRESULT hr = D3D11CreateDevice(adapter, use_type, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT | flags, levels, 3,
                                  D3D11_SDK_VERSION, &new_dev, NULL, &new_ctx);
   if (SUCCEEDED(hr) && new_dev && new_ctx) {
     AcquireSRWLockExclusive(&dev_lock);
@@ -3327,12 +3535,16 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
     ctx = new_ctx;
     InterlockedIncrement64(&g_device_gen);
     ReleaseSRWLockExclusive(&dev_lock);
-    win_adapter_say(new_dev, type);
+    win_adapter_say(new_dev, use_type);
     return hr;
   }
   if (new_ctx) new_ctx->Release();
   if (new_dev) new_dev->Release();
   return FAILED(hr) ? hr : E_FAIL;
+}
+
+static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
+  return make_device_on(NULL, type, flags);
 }
 
 // Flip-model triple buffering: DWM holds the scanned-out/composing front buffer during VSync, leaving 2 writable
@@ -3347,6 +3559,10 @@ static UINT win_device_max_frame_latency(int is_software) {
   return is_software ? 1u : 2u;
 }
 static int win_adapter_is_software(IDXGIAdapter *adapter) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_force_adapter_software) return 1;
+  if (test_treat_adapter_as_hardware) return 0;
+#endif
   if (!adapter) return 1;
   IDXGIAdapter1 *a1 = NULL;
   if (SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter1), (void **)&a1)) && a1) {
@@ -3541,16 +3757,72 @@ static int make_own_chain(HWND hwnd) {
 static bool make_pipeline(void);
 static void release_pipeline(void);
 
-static bool make_hardware_device(void) {
+static bool make_default_hardware_device(void) {
   init_render_knobs();
   if (video_support && SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT))) return true;
   return SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, 0));
 }
 
+static bool make_hardware_device_ex(bool use_preferred, bool *used_preferred_out,
+                                    uint32_t *attempted_low_out, int32_t *attempted_high_out) {
+  if (used_preferred_out) *used_preferred_out = false;
+  if (attempted_low_out) *attempted_low_out = 0;
+  if (attempted_high_out) *attempted_high_out = 0;
+  init_render_knobs();
+  uint32_t pref_low = 0;
+  int32_t pref_high = 0;
+  if (use_preferred && preferred_luid_get(&pref_low, &pref_high)) {
+    if (preferred_luid_is_degraded(pref_low, pref_high)) {
+      fprintf(stderr,
+              "win_render: skipping degraded preferred adapter luid=0x%08lx:0x%08lx; "
+              "using default hardware adapter\n",
+              (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+      fflush(stderr);
+    } else {
+      int rejected_sw = 0;
+      IDXGIAdapter1 *adapter = find_hardware_adapter_by_luid(pref_low, pref_high, &rejected_sw);
+      if (adapter) {
+        HRESULT hr = E_FAIL;
+        if (video_support) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+        }
+        if (FAILED(hr)) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, 0);
+        }
+        adapter->Release();
+        if (SUCCEEDED(hr)) {
+          if (used_preferred_out) *used_preferred_out = true;
+          if (attempted_low_out) *attempted_low_out = pref_low;
+          if (attempted_high_out) *attempted_high_out = pref_high;
+          return true;
+        }
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx D3D11CreateDevice failed (hr=0x%08lx); "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low, (unsigned long)hr);
+        fflush(stderr);
+      } else if (rejected_sw) {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx is a software adapter; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+      } else {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx not found; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+      }
+    }
+  }
+  return make_default_hardware_device();
+}
+
 // The device, with its video side where the GPU has one (a remote screen decoded and shown by the GPU, win_stream.cpp),
-// else without, else WARP's.
-static bool make_any_device(void) {
-  if (make_hardware_device()) {
+// else without, else WARP's. Used by WarmStart; mb_render_init runs its own 3-stage atomic sequence.
+static bool make_default_or_warp_device(void) {
+  if (make_default_hardware_device()) {
     initial_device_is_warp = 0;
     return true;
   }
@@ -3566,10 +3838,12 @@ static bool make_any_device(void) {
 // made after it, the driver loaded and the shaders handed to it (an RTX 4080's, 2026-11-22). mb_render_init waits for
 // it and makes only what is of the window (its swap chain, the composition); a program that draws without a window
 // (mb_render_init_offscreen: WARP's) lets what it made go. MBUI_NO_WARM=1: made in mb_render_init, as before.
+// Always warms the default adapter so a subsequent clear/missing preferred LUID before mb_render_init() never
+// inherits a stale non-default adapter.
 static HANDLE warm_thread;
 static bool warm_made;
 static DWORD WINAPI warm_make(LPVOID) {
-  if (make_any_device()) {
+  if (make_default_or_warp_device()) {
     if (make_pipeline()) {
       warm_made = true;
     } else {
@@ -3607,7 +3881,9 @@ static bool warm_taken(void) {
   WaitForSingleObject(warm_thread, INFINITE);
   CloseHandle(warm_thread);
   warm_thread = NULL;
-  return warm_made;
+  bool got = warm_made;
+  warm_made = false;
+  return got;
 }
 
 // (the tests fail it on purpose: a device that is not a DXGI one)
@@ -3615,13 +3891,7 @@ static bool warm_taken(void) {
 #define MB_WIN_QI_DXGI_DEVICE(d, out) ((d)->QueryInterface(__uuidof(IDXGIDevice1), (void **)(out)))
 #endif
 
-int mb_render_init(void *hwnd) {
-  is_offscreen_mode = 0;
-  bool warm = warm_taken();
-  if (!warm && !make_any_device()) {
-    fprintf(stderr, "no Direct3D 11 device\n");
-    return 0;
-  }
+static int win_finish_device_and_surface(void *hwnd, bool warm) {
   IDXGIDevice1 *xdev = NULL;
   IDXGIAdapter *adapter = NULL;
   // (each step checked, as win_device_rebuild does: a device a driver reset left half made answers none of them, and
@@ -3683,6 +3953,164 @@ int mb_render_init(void *hwnd) {
     return 0;
   }
   return 1;
+}
+
+int mb_render_init(void *hwnd) {
+  is_offscreen_mode = 0;
+  using_warp_fallback = 0;
+  warp_hw_probe_at_ms = 0;
+  bool warm = warm_taken();
+  init_render_knobs();
+  uint32_t pref_low = 0;
+  int32_t pref_high = 0;
+  bool pref_set = preferred_luid_get(&pref_low, &pref_high);
+  bool pref_want_hw = false;
+  bool saw_hw_device = false;
+  bool tried_pref_luid = false;
+  uint32_t tried_low = 0;
+  int32_t tried_high = 0;
+  bool did_teardown = false;
+  int ok = 0;
+
+  if (warm && dev) {
+    if (pref_set) {
+      if (preferred_luid_is_degraded(pref_low, pref_high)) {
+        pref_want_hw = true;
+      } else if (device_matches_luid(dev, pref_low, pref_high)) {
+        pref_want_hw = !win_device_is_software(dev);
+      } else {
+        int rejected_sw = 0;
+        IDXGIAdapter1 *want = find_hardware_adapter_by_luid(pref_low, pref_high, &rejected_sw);
+        if (want) {
+          want->Release();
+          win_device_teardown();
+          warm = false;
+          did_teardown = true;
+          pref_want_hw = true;
+        } else if (rejected_sw) {
+          fprintf(stderr,
+                  "win_render: preferred adapter luid=0x%08lx:0x%08lx is a software adapter; "
+                  "keeping warmed default adapter\n",
+                  (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+          fflush(stderr);
+          pref_want_hw = false;
+        } else {
+          fprintf(stderr,
+                  "win_render: preferred adapter luid=0x%08lx:0x%08lx not found; "
+                  "keeping warmed default adapter\n",
+                  (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+          fflush(stderr);
+          pref_want_hw = true;
+        }
+      }
+    }
+    if (warm) {
+      ok = win_finish_device_and_surface(hwnd, true);
+      if (!ok) {
+        did_teardown = true;
+        warm = false;
+      }
+    }
+  }
+
+  // Cold-start 3-stage atomic sequence (preferred hardware -> default hardware -> WARP).
+  if (!ok && pref_set) {
+    if (preferred_luid_is_degraded(pref_low, pref_high)) {
+      fprintf(stderr,
+              "win_render: skipping degraded preferred adapter luid=0x%08lx:0x%08lx; "
+              "using default hardware adapter\n",
+              (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+      fflush(stderr);
+      pref_want_hw = true;
+    } else {
+      int rejected_sw = 0;
+      IDXGIAdapter1 *adapter = find_hardware_adapter_by_luid(pref_low, pref_high, &rejected_sw);
+      if (adapter) {
+        pref_want_hw = true;
+        HRESULT hr = E_FAIL;
+        if (video_support) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+        }
+        if (FAILED(hr)) {
+          hr = make_device_on(adapter, D3D_DRIVER_TYPE_UNKNOWN, 0);
+        }
+        adapter->Release();
+        if (SUCCEEDED(hr)) {
+          saw_hw_device = true;
+          initial_device_is_warp = 0;
+          tried_pref_luid = true;
+          tried_low = pref_low;
+          tried_high = pref_high;
+          ok = win_finish_device_and_surface(hwnd, false);
+          if (ok) {
+            preferred_luid_clear_degraded(pref_low, pref_high);
+          } else {
+            did_teardown = true;
+            preferred_luid_mark_degraded(pref_low, pref_high);
+            fprintf(stderr,
+                    "win_render: preferred adapter luid=0x%08lx:0x%08lx failed pipeline/surface init; "
+                    "falling back to default hardware adapter\n",
+                    (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+            fflush(stderr);
+          }
+        } else {
+          fprintf(stderr,
+                  "win_render: preferred adapter luid=0x%08lx:0x%08lx D3D11CreateDevice failed (hr=0x%08lx); "
+                  "falling back to default hardware adapter\n",
+                  (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low, (unsigned long)hr);
+          fflush(stderr);
+        }
+      } else if (rejected_sw) {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx is a software adapter; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+        pref_want_hw = false;
+      } else {
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx not found; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)pref_high, (unsigned long)pref_low);
+        fflush(stderr);
+        pref_want_hw = true;
+      }
+    }
+  }
+
+  if (!ok && !(tried_pref_luid && default_adapter_matches_luid(tried_low, tried_high))) {
+    if (make_default_hardware_device()) {
+      if (!win_device_is_software(dev)) saw_hw_device = true;
+      initial_device_is_warp = 0;
+      ok = win_finish_device_and_surface(hwnd, false);
+      if (!ok) did_teardown = true;
+    }
+  }
+
+  if (!ok) {
+    if (SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0))) {
+      initial_device_is_warp = 1;
+      ok = win_finish_device_and_surface(hwnd, false);
+      if (!ok) did_teardown = true;
+    } else {
+      fprintf(stderr, "no Direct3D 11 device\n");
+    }
+  }
+
+  if (ok && device_is_software && (pref_want_hw || saw_hw_device)) {
+    initial_device_is_warp = 0;
+    device_is_software = 0;
+    using_warp_fallback = 1;
+    render_software = 1;
+    warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
+  }
+
+  if (ok && did_teardown) {
+    mb_views_device_restored();
+    mb_stream_device_restored();
+    mb_image_device_restored();
+  }
+  return ok;
 }
 
 // Window `wid` of the run beside the first (win_app.c win_open), its HWND made: its swap chain as the first's is (in the
@@ -4485,6 +4913,12 @@ extern "C" void mb_image_device_lost(void);
 extern "C" void mb_stream_device_lost(void);
 
 static bool make_pipeline(void) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_fail_pipeline_count > 0) {
+    test_fail_pipeline_count--;
+    return false;
+  }
+#endif
   // (those of a device before, if there was one, let go once made)
   release_pipeline();
   const ShaderSpec specs[12] = {
@@ -5942,12 +6376,6 @@ static void win_layers_release(void) {
   }
 }
 
-// The pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), for the pixel
-// shader to read (segs, t3): as they are, 15 fours an instance.
-static ID3D11Buffer *segs_buf;
-static ID3D11ShaderResourceView *segs_srv;
-static size_t segs_cap;
-
 static uint32_t dxgi3_trim_count = 0;
 
 // What drawing holds beyond the frames given back (a window minimized or hidden: win_app.c): glass's levels,
@@ -5972,9 +6400,6 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   glass_free();
   blur_layers_release();
   glass_idle_frames = 0;
-  if (segs_srv) segs_srv->Release(), segs_srv = NULL;
-  if (segs_buf) segs_buf->Release(), segs_buf = NULL;
-  segs_cap = 0;
   if (layer_vbuf) layer_vbuf->Release(), layer_vbuf = NULL;
   layer_vbuf_cap = 0;
   RenderWin *back = rw;
@@ -6105,6 +6530,18 @@ static float g_light_angle = 0.0f;
 
 extern "C" void mb_host_glass_light_angle(double rad) {
   g_light_angle = (float)rad;
+}
+
+extern "C" void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  (void)cx;
+  (void)cy;
+  (void)cw;
+  (void)ch;
+  // D3D11 does not implement scroll-blit yet: fail-open to a whole-frame redraw on any non-zero shift.
+  if (dx_px != 0 || dy_px != 0) {
+    dirty_told = 1;
+    dirty_whole = 1;
+  }
 }
 
 extern "C" void mb_host_render_dirty(double x, double y, double w, double h) {
@@ -6278,7 +6715,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
         for (int k = 0; k < 4; k++) g->shape[n][k] = b[k];
-        if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
+        if (fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f) {
           for (int k = 0; k < 4; k++) g->rad[n][k] = b[36 + k];
         } else {
           for (int k = 0; k < 4; k++) g->rad[n][k] = b[4];
@@ -6335,7 +6772,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       continue;
     }
     if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
-    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
         mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
@@ -6871,7 +7308,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           for (int32_t j = i + 1; j <= i + cn; j++) {
             const float *bj = f + (size_t)j * MB_INST;
             int kj = (int)(bj[5] + 0.5f);
-            int jad = kj == 7 || ((kj == 10 || kj == 11) && bj[23] > 0.0f);
+            int jad = kj == 7 || ((kj == 10 || kj == 11 || kj == 18) && bj[23] > 0.0f);
             if (!jad) continue;
             float ex0, ey0, ex1, ey1;
             if (kj == 7 && bj[23] < 0.0f) {
@@ -6891,7 +7328,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         continue;
       }
       int is_glass = tid < 0.0f;
-      int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
+      int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
@@ -6977,7 +7414,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
             if (!mb_layer_srv(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
           if (bj[20] > 0.0f) has_img = 1;
-          if ((int)(bj[5] + 0.5f) == 11) has_shape = 1;
           memcpy(o, bj, MB_INST * sizeof(float));
           o += MB_INST;
           picked++;
@@ -7001,15 +7437,12 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (!mb_layer_srv(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
     if (tid > 0.0f) has_img = 1;
-    if (k == 11) has_shape = 1;
     memcpy(o, bi, MB_INST * sizeof(float));
     o += MB_INST;
     picked++;
   }
-  if (has_shape && count > pieces) {
-    memcpy(o, f + (size_t)pieces * MB_INST, (size_t)(count - pieces) * MB_INST * sizeof(float));
-    o += (size_t)(count - pieces) * MB_INST;
-  }
+  (void)pieces;
+  (void)has_shape;
   under_now_n = (size_t)(o - under_now);
   under_picked = picked;
   under_has_image = has_img;
@@ -7202,7 +7635,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       } else if (kind == 6 && g_margin > cur_glass_margin) {
         cur_glass_margin = g_margin;
       }
-    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11 || kind == 18) && p[23] < 0.0f && p[32] == 0.0f &&
                cur_glass_kind == 6 && n_elig > 0) {
       float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
                      fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
@@ -7511,63 +7944,6 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
 // counters of the last encode_rects (and of segs uploads), read by the tests
 static int encode_inst_submitted;
 static int encode_lens_drawn;
-static int segs_upload_calls;
-
-// segs_buf / segs_srv / segs_cap declared above mb_render_trim
-
-static void segs_upload(const float *f, int32_t count) {
-  if (!dev || !ctx || count <= 0) return;
-  int32_t d = count;
-  while (d > 0 && (int)(f[(size_t)(d - 1) * MB_INST + 5] + 0.5f) == 12) d--;
-  if (d == count) return;
-  size_t n_seg = (size_t)(count - d);
-  if (n_seg > (size_t)UINT_MAX / ((size_t)MB_INST * sizeof(float))) return;
-  size_t need = n_seg * MB_INST * sizeof(float);
-  if (!segs_buf || !segs_srv || segs_cap < need) {
-    if (segs_srv) {
-      segs_srv->Release();
-      segs_srv = NULL;
-    }
-    if (segs_buf) {
-      segs_buf->Release();
-      segs_buf = NULL;
-    }
-    segs_cap = 0;
-    size_t cap = need <= ((size_t)UINT_MAX / 2) ? need * 2 : need;
-    D3D11_BUFFER_DESC bd = {(UINT)cap, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0};
-    if (FAILED(dev->CreateBuffer(&bd, NULL, &segs_buf)) || !segs_buf) {
-      segs_buf = NULL;
-      if (cap != need) {
-        cap = need;
-        bd.ByteWidth = (UINT)cap;
-        if (FAILED(dev->CreateBuffer(&bd, NULL, &segs_buf)) || !segs_buf) {
-          segs_buf = NULL;
-          return;
-        }
-      } else {
-        return;
-      }
-    }
-    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-    sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    sd.Buffer.FirstElement = 0;
-    sd.Buffer.NumElements = (UINT)(cap / 16);
-    if (FAILED(dev->CreateShaderResourceView(segs_buf, &sd, &segs_srv)) || !segs_srv) {
-      segs_srv = NULL;
-      segs_buf->Release();
-      segs_buf = NULL;
-      return;
-    }
-    segs_cap = cap;
-  }
-  if (!segs_buf || !segs_srv) return;
-  D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(ctx->Map(segs_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-  segs_upload_calls++;
-  memcpy(m.pData, f + (size_t)d * MB_INST, need);
-  ctx->Unmap(segs_buf, 0);
-}
 
 // the main pipeline's state, at the start and after the passes
 static void main_state(ID3D11RenderTargetView *target, int pw, int ph) {
@@ -7590,7 +7966,6 @@ static void main_state(ID3D11RenderTargetView *target, int pw, int ph) {
   ID3D11ShaderResourceView *bd_srv = gsrv ? gsrv : stand_srv;
   ctx->VSSetShaderResources(2, 1, &bd_srv);
   ctx->PSSetShaderResources(2, 1, &bd_srv);
-  ctx->PSSetShaderResources(3, 1, &segs_srv);
   ID3D11ShaderResourceView *ad_srv = (rw && rw->ad_tex[rw->ad_cur].srv) ? rw->ad_tex[rw->ad_cur].srv : stand_srv;
   ctx->VSSetShaderResources(5, 1, &ad_srv);
   ctx->PSSetShaderResources(5, 1, &ad_srv);
@@ -7717,7 +8092,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     ctx->OMSetBlendState(blend, NULL, 0xffffffff);
     return;
   }
-  segs_upload(f, count);
+  // (atlas-sampled shapes: no trailing kind 12 segment upload)
   // (logical points to the target's pixels, as the vertex shader maps them: u.vp over pw × ph)
   float sx = vw > 0.0 ? (float)pw / (float)vw : (float)vscale;
   float sy = vh > 0.0 ? (float)ph / (float)vh : (float)vscale;
@@ -8075,7 +8450,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             cut_changed = 1;
             continue;
           }
-          if ((jk == 1 || jk == 3 || jk == 7 || jk == 10 || jk == 11) && jb[23] > 0.0f &&
+          if ((jk == 1 || jk == 3 || jk == 7 || jk == 10 || jk == 11 || jk == 18) && jb[23] > 0.0f &&
               (cut_changed || inst_in_px_rect(jb, sx, sy, (int)cut.left, (int)cut.top, (int)cut.right,
                                               (int)cut.bottom)))
             can_cull_lens = 0;
@@ -8107,7 +8482,6 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         ctx->PSSetShaderResources(0, 1, &atlas_srv);
         ctx->VSSetShaderResources(2, 1, &stand_srv);
         ctx->PSSetShaderResources(2, 1, &stand_srv);
-        ctx->PSSetShaderResources(3, 1, &segs_srv);
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
           int ctid = (int)f[cs * MB_INST + 20];
@@ -9161,12 +9535,16 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // the device or its composed chain may be made again below)
   int composed_at_entry = mb_render_composed((int)(rw - render_wins));
   if (using_warp_fallback && !dev_rebuilding && dev &&
-      GetTickCount64() >= warp_hw_probe_at_ms && win_try_recover_hardware()) {
-    // Hardware GPU recovered and tore down/rebuilt the atlas & image SRVs: skip presenting `inst` built against the
-    // old atlas and let win_device_rebuild()'s mb_host_request_frame() paint a clean frame on the new device.
-    rw->last_presented = 0;
-    pace_owed = 0;
-    return 0;
+      win_preferred_now_ms() >= warp_hw_probe_at_ms) {
+    uint64_t gen0 = mb_render_device_gen();
+    if (win_try_recover_hardware() || mb_render_device_gen() != gen0) {
+      // Hardware GPU recovery tore down/rebuilt the atlas & image SRVs (including synchronous fallback to a fresh WARP
+      // device if rebuild failed): skip presenting `inst` built against the old atlas and let win_device_rebuild()'s
+      // mb_host_request_frame() paint a clean frame on the new device.
+      rw->last_presented = 0;
+      pace_owed = 0;
+      return 0;
+    }
   }
   if (!dev || !ctx) {
     if (!win_device_rebuild()) {
@@ -10049,6 +10427,10 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   }
   // (with every kind's pixel shader: what is drawn here is what a window draws once they are made)
   if (kinds_thread) WaitForSingleObject(kinds_thread, INFINITE);
+#ifdef MB_NO_MOONBIT_H
+  // A missing specialized shader can otherwise fall back to the general pixel shader.
+  if (InterlockedCompareExchange(&test_baked_miss, 0, 0)) return 0;
+#endif
   vw = w;
   vh = h;
   vscale = scale;
@@ -10125,15 +10507,6 @@ static void win_device_teardown(void) {
   glass_idle_frames = 0;
   pace_owed = 0;
   pace_must_flush = 0;
-  if (segs_srv) {
-    segs_srv->Release();
-    segs_srv = NULL;
-  }
-  if (segs_buf) {
-    segs_buf->Release();
-    segs_buf = NULL;
-  }
-  segs_cap = 0;
   if (off_target) {
     off_target->Release();
     off_target = NULL;
@@ -10319,7 +10692,7 @@ extern "C" void mb_render_chains_retry_now(void) {
   }
 }
 
-static int win_device_rebuild(void) {
+static int win_device_rebuild_ex(bool force_warp) {
   if (dev && ctx) return 1;
   if (dev_rebuilding) return 0;
   ULONGLONG now = GetTickCount64();
@@ -10360,105 +10733,132 @@ static int win_device_rebuild(void) {
       rw = saved_rw;
     }
   } else {
-    bool made_dev = false;
-    if (initial_device_is_warp) {
-      made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
-    } else if (hw_rebuild_fails >= 3) {
-      // Whole hardware rebuild failed 3 consecutive times (CreateDevice, pipeline, or swapchain): fall back to WARP
-      // instead of leaving the window permanently black, and arm a 60s hardware recovery probe.
-      made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
-      if (made_dev) fell_back_to_warp = 1;
-    } else {
-      made_dev = make_hardware_device();
-      if (!made_dev && dev_lost_streak >= 4) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      bool allow_pref = (attempt == 0);
+      bool used_preferred = false;
+      uint32_t attempted_low = 0;
+      int32_t attempted_high = 0;
+      bool made_dev = false;
+      fell_back_to_warp = 0;
+      if (initial_device_is_warp) {
+        made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+      } else if (force_warp || hw_rebuild_fails >= 3) {
+        // Whole hardware rebuild failed 3 consecutive times (or caller requested a single synchronous WARP restore):
+        // fall back to WARP instead of leaving the window permanently black, and arm a 60s hardware recovery probe.
         made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
         if (made_dev) fell_back_to_warp = 1;
-      }
-    }
-    if (made_dev && dev && ctx) {
-      IDXGIDevice1 *xdev = NULL;
-      IDXGIAdapter *adapter = NULL;
-      if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
-        if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
-          device_is_software = initial_device_is_warp || win_adapter_is_software(adapter);
-          render_software = device_is_software || fell_back_to_warp;
-          xdev->SetMaximumFrameLatency(win_device_max_frame_latency(render_software));
-          adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
-          adapter->Release();
-        } else {
-          render_software = 1;
-          xdev->SetMaximumFrameLatency(1);
+      } else {
+        made_dev = make_hardware_device_ex(allow_pref, &used_preferred, &attempted_low, &attempted_high);
+        if (!made_dev && dev_lost_streak >= 4) {
+          made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+          if (made_dev) fell_back_to_warp = 1;
         }
       }
-      if (dxgi_factory && make_pipeline()) {
-        flip_chain = 1;
-        const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
-        if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp && xdev) {
-          (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
-        }
-        RenderWin *saved_rw = rw;
-        int any_open = 0, any_ok = 0, first_ok = 1, waiting = 0;
-        for (int k = 0; k < MB_WINS; k++) {
-          rw = &render_wins[k];
-          HWND h = target_hwnd;
-          if (!h || !IsWindow(h)) continue;
-          any_open = 1;
-          // Only the first window (k == 0) must rebuild for the device to stand. A strict transparent surface whose
-          // composed chain cannot be made waits for it alone (win_chain_wait.h): drawn nothing, never opaque, the
-          // device and the other surfaces going on; standalone secondary panels keep their opaque fallback.
-          int is_required = (k == 0);
-          int sw_ok = 0;
-          if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
-            fb_w = fb_h = 0;
-            sw_ok = 1;
-          } else if ((!rw->strict_clear || rw->opaque_ok || allow_opaque_clear_env()) && make_own_chain(h)) {
-            sw_ok = 1;
+      if (made_dev && dev && ctx) {
+        device_is_software = initial_device_is_warp || fell_back_to_warp;
+        render_software = device_is_software;
+        IDXGIDevice1 *xdev = NULL;
+        IDXGIAdapter *adapter = NULL;
+        if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
+          if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
+            device_is_software = initial_device_is_warp || win_adapter_is_software(adapter);
+            render_software = device_is_software || fell_back_to_warp;
+            xdev->SetMaximumFrameLatency(win_device_max_frame_latency(render_software));
+            adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
+            adapter->Release();
+          } else {
+            device_is_software = 1;
+            render_software = 1;
+            xdev->SetMaximumFrameLatency(1);
           }
-          if (sw_ok) {
-            dxgi_factory->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER);
-            RECT rc = {};
-            GetClientRect(h, &rc);
-            int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
-            int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
-            mb_render_set_size(pw, ph, vw, vh, vscale);
-            rw->chain_wait_at = 0.0;
-            rw->chain_wait_n = 0;
-            // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff, its
-            // views made here or, where they were not, in a frame after)
-            if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
-            if (rtv) {
-              any_ok = 1;
+        }
+        if (dxgi_factory && make_pipeline()) {
+          flip_chain = 1;
+          const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
+          if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp && xdev) {
+            (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
+          }
+          RenderWin *saved_rw = rw;
+          int any_open = 0, any_ok = 0, first_ok = 1, waiting = 0;
+          for (int k = 0; k < MB_WINS; k++) {
+            rw = &render_wins[k];
+            HWND h = target_hwnd;
+            if (!h || !IsWindow(h)) continue;
+            any_open = 1;
+            // Only the first window (k == 0) must rebuild for the device to stand. A strict transparent surface whose
+            // composed chain cannot be made waits for it alone (win_chain_wait.h): drawn nothing, never opaque, the
+            // device and the other surfaces going on; standalone secondary panels keep their opaque fallback.
+            int is_required = (k == 0);
+            int sw_ok = 0;
+            if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
+              fb_w = fb_h = 0;
+              sw_ok = 1;
+            } else if ((!rw->strict_clear || rw->opaque_ok || allow_opaque_clear_env()) && make_own_chain(h)) {
+              sw_ok = 1;
+            }
+            if (sw_ok) {
+              dxgi_factory->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER);
+              RECT rc = {};
+              GetClientRect(h, &rc);
+              int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
+              int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
+              mb_render_set_size(pw, ph, vw, vh, vscale);
+              rw->chain_wait_at = 0.0;
+              rw->chain_wait_n = 0;
+              // (one opted in drawn opaque meanwhile: its composed chain tried again from the start of its backoff, its
+              // views made here or, where they were not, in a frame after)
+              if (rw->opaque_ok && !dtarget) win_chain_wait_from(win_now_qpc_ms());
+              if (rtv) {
+                any_ok = 1;
+              } else if (is_required) {
+                first_ok = 0;
+              }
             } else if (is_required) {
               first_ok = 0;
+            } else if (rw->strict_clear) {
+              // (its composed chain not made: it waits for it, tried again from the start of its backoff)
+              rw->chain_wait_n = 0;
+              win_chain_wait_from(win_now_qpc_ms());
+              waiting++;
             }
-          } else if (is_required) {
-            first_ok = 0;
-          } else if (rw->strict_clear) {
-            // (its composed chain not made: it waits for it, tried again from the start of its backoff)
-            rw->chain_wait_n = 0;
-            win_chain_wait_from(win_now_qpc_ms());
-            waiting++;
           }
+          rw = saved_rw;
+          rebuilt = mb_win_rebuild_stands(any_open, first_ok, any_ok, waiting);
         }
-        rw = saved_rw;
-        rebuilt = mb_win_rebuild_stands(any_open, first_ok, any_ok, waiting);
+        if (xdev) xdev->Release();
       }
-      if (xdev) xdev->Release();
+      if (!rebuilt && used_preferred && attempt == 0) {
+        preferred_luid_mark_degraded(attempted_low, attempted_high);
+        if (default_adapter_matches_luid(attempted_low, attempted_high)) {
+          break;
+        }
+        fprintf(stderr,
+                "win_render: preferred adapter luid=0x%08lx:0x%08lx failed pipeline/swapchain rebuild; "
+                "falling back to default hardware adapter\n",
+                (unsigned long)(uint32_t)attempted_high, (unsigned long)attempted_low);
+        fflush(stderr);
+        win_device_teardown();
+        continue;
+      }
+      if (rebuilt && used_preferred && !device_is_software) {
+        preferred_luid_clear_degraded(attempted_low, attempted_high);
+      }
+      break;
     }
   }
   dev_rebuilding = 0;
   if (!rebuilt) {
-    if (!initial_device_is_warp && !fell_back_to_warp) hw_rebuild_fails++;
+    if (!initial_device_is_warp && !fell_back_to_warp && !force_warp) hw_rebuild_fails++;
     win_device_teardown();
     uint64_t backoff = win_dev_backoff_ms(dev_lost_streak);
     dev_lost_until_ms = GetTickCount64() + backoff;
     mb_host_wake_after((double)backoff);
     return 0;
   }
-  if (fell_back_to_warp) {
+  if (!initial_device_is_warp && (fell_back_to_warp || device_is_software)) {
     using_warp_fallback = 1;
     hw_rebuild_fails = 0;
-    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
   } else if (!initial_device_is_warp) {
     using_warp_fallback = 0;
     hw_rebuild_fails = 0;
@@ -10474,6 +10874,10 @@ static int win_device_rebuild(void) {
   return 1;
 }
 
+static int win_device_rebuild(void) {
+  return win_device_rebuild_ex(false);
+}
+
 static int win_try_recover_hardware(void) {
   if (!using_warp_fallback || dev_rebuilding) return 0;
   int probe_ok = 0;
@@ -10487,14 +10891,51 @@ static int win_try_recover_hardware(void) {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     ID3D11Device *probe_dev = NULL;
     ID3D11DeviceContext *probe_ctx = NULL;
-    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3,
-                                   D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
-    if (SUCCEEDED(hr) && probe_dev) probe_ok = 1;
-    if (probe_ctx) probe_ctx->Release();
-    if (probe_dev) probe_dev->Release();
+    uint32_t pref_low = 0;
+    int32_t pref_high = 0;
+    bool pref_set = preferred_luid_get(&pref_low, &pref_high);
+    bool pref_degraded = pref_set && preferred_luid_is_degraded(pref_low, pref_high);
+    bool probed_pref = false;
+    if (pref_set && !pref_degraded) {
+      IDXGIAdapter1 *adapter = find_hardware_adapter_by_luid(pref_low, pref_high, NULL);
+      if (adapter) {
+        probed_pref = true;
+        HRESULT hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                       levels, 3, D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
+        adapter->Release();
+        if (SUCCEEDED(hr) && probe_dev && !win_device_is_software(probe_dev)) probe_ok = 1;
+#ifdef MB_NO_MOONBIT_H
+        if (test_probe_log_fn) test_probe_log_fn(1, probe_ok);
+#endif
+        if (probe_ctx) {
+          probe_ctx->Release();
+          probe_ctx = NULL;
+        }
+        if (probe_dev) {
+          probe_dev->Release();
+          probe_dev = NULL;
+        }
+      }
+    }
+    bool skip_default_probe =
+        pref_set && default_adapter_matches_luid(pref_low, pref_high) && (pref_degraded || probed_pref);
+    if (!probe_ok && !skip_default_probe) {
+      HRESULT hr =
+#ifdef MB_NO_MOONBIT_H
+          test_fail_default_hardware_device ? DXGI_ERROR_UNSUPPORTED :
+#endif
+          D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3,
+                            D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
+      if (SUCCEEDED(hr) && probe_dev && !win_device_is_software(probe_dev)) probe_ok = 1;
+#ifdef MB_NO_MOONBIT_H
+      if (test_probe_log_fn) test_probe_log_fn(0, probe_ok);
+#endif
+      if (probe_ctx) probe_ctx->Release();
+      if (probe_dev) probe_dev->Release();
+    }
   }
   if (!probe_ok) {
-    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
     return 0;
   }
   // Hardware D3D11 is available again: tear down WARP and rebuild onto the hardware GPU cleanly.
@@ -10504,8 +10945,15 @@ static int win_try_recover_hardware(void) {
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
   win_device_teardown();
-  win_device_rebuild();
-  return 1;
+  int rebuilt = win_device_rebuild();
+  if (!rebuilt || !dev) {
+    // Hardware rebuild failed after probe succeeded: attempt a single synchronous WARP restore
+    // without poisoning hw_rebuild_fails so future retries still consider hardware if WARP also fails.
+    dev_lost_until_ms = 0;
+    (void)win_device_rebuild_ex(true);
+    return 0;
+  }
+  return (dev && !using_warp_fallback) ? 1 : 0;
 }
 
 static void win_handle_device_lost(void) {

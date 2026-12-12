@@ -234,7 +234,6 @@ pub struct Node {
   priv mut rich : Option[Rich]
   priv mut lines : Array[paint::Line]
   priv mut shapes : Array[paint::Shape]
-  priv mut shape_bands : Option[ShapeBands]
   priv mut rcut : Option[Rich]
   priv mut rl : Option[RichLayout]
   priv mut rl_max : Double
@@ -422,7 +421,6 @@ fn Node::new() -> Node {
     said_of: "",
     said_hash: stable_hash(""),
     shapes: no_shapes,
-    shape_bands: Option::None,
     rcut: Option::None,
     rl: Option::None,
     rl_max: 0.0,
@@ -592,7 +590,6 @@ fn Node::reset_new(self : Node) -> Unit {
   self.full_cut = false
   self.said_of = ""
   self.said_hash = no_words_said
-  self.shape_bands = Option::None
   self.rcut = Option::None
   self.rl = Option::None
   self.rl_max = 0.0

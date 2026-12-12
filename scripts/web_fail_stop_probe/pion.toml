@@ -1,0 +1,10 @@
+[package]
+name = "web_fail_stop_probe"
+version = "0.1.0"
+license = "MIT"
+edition = "2026"
+
+[dependencies]
+halt = { path = "../../packages/halt" }
+signals = { path = "../../packages/signals" }
+view = { path = "../../packages/view" }

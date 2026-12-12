@@ -35,6 +35,23 @@ pub fn system_bars() -> SystemBars {
 }
 
 ///|
+/// How far the bars at the window's foot (`bottom`, as the host said them) still reach over the window above the soft
+/// keyboard: the window's foot is the keyboard's top while it is up (edge to edge, iOS and Android), so what of the bars
+/// lies under the keyboard keeps nothing clear. What the window's tree keeps clear of at its foot (Tree::clear_of,
+/// View::clear), never system_bars, which stays what the host said.
+fn clear_foot_above_ime(bottom : Double, ime : Double) -> Double {
+  dmax(0.0, bottom - dmax(0.0, ime))
+}
+
+///|
+/// The window's tree keeps clear of the bars as the host last said them, the soft keyboard's top under them as it is
+/// now (clear_foot_above_ime).
+fn view_clear_of_bars(tree : view::Tree) -> Unit {
+  let b = system_bars_now.untracked()
+  tree.clear_of(b.top, b.right, clear_foot_above_ime(b.bottom, ime_said.untracked()), b.left)
+}
+
+///|
 /// A message on the system's channel, as it comes: the bars, the size classes and the fold it says kept.
 fn system_took(json : String) -> Unit {
   if json.contains("\"memory_warning\"") {
@@ -78,12 +95,15 @@ fn system_took(json : String) -> Unit {
   for said in hostapi::system_said(json) {
     match said {
       hostapi::SystemSaid::Bars(top, bottom, left, right) => {
-        system_bars_now.set(SystemBars::{ top: top, bottom: bottom, left: left, right: right })
-        // (the window's tree keeps what goes over it clear of them, placed again by them now: View::clear)
-        match view_app.v {
-          Some(tree) => tree.clear_of(top, right, bottom, left)
-          Option::None => ()
-        }
+        // (the window's tree keeps what goes over it clear of them, placed again by them now, one change with them:
+        // View::clear)
+        signals::batch(fn() {
+          system_bars_now.set(SystemBars::{ top: top, bottom: bottom, left: left, right: right })
+          match view_app.v {
+            Some(tree) => tree.clear_of(top, right, clear_foot_above_ime(bottom, ime_said.untracked()), left)
+            Option::None => ()
+          }
+        })
       }
       .SizeClasses(width, height) => system_size_class_now.set(Some(SystemSizeClass::{ width: width, height: height }))
       .Fold(hinge, divisions) => system_fold_now.set(SystemFold::{ hinge: hinge, divisions: divisions })

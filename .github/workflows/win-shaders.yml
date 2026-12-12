@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
-      - name: Build changed Windows binaries, running the tests on cached programs beside them
+      - name: Build changed Windows binaries, starting long tests as their programs become ready
         id: build
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
@@ -68,7 +68,7 @@ jobs:
           # program runs the test it is named (`small_tests_a.exe win_idle_test`), one process per test as before. Each process
           # that starts a compiler or a linker costs seconds of waiting on a slow runner's disk whatever it compiles.
           $smallGroups = [ordered]@{
-            'small_tests_a' = @{ Tests = @('win_ime_test','win_pointer_route_test','win_keep_stage_test','win_idle_test','win_put_away_test','first_window_test','win_logs_test'); Flags = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @('user32.lib','shell32.lib','ole32.lib') }
+            'small_tests_a' = @{ Tests = @('win_ime_test','win_pointer_route_test','win_keep_stage_test','win_idle_test','win_put_away_test','first_window_test','win_logs_test','win_stepdown_test','win_handover_test','win_occlusion_test'); Flags = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @('user32.lib','shell32.lib','ole32.lib','dwmapi.lib') }
             'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
           }
           $smallTargets = @()
@@ -117,6 +117,7 @@ jobs:
             @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-fsyntax-only','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c') },
             @{ Name = 'win_midi_test'; Out = 'build_win_shaders\bin\win_midi_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_midi_test.cpp','/Fo:build_win_shaders\obj\win_midi_test\','/Fe:build_win_shaders\bin\win_midi_test.exe','/link','winmm.lib','user32.lib') },
             @{ Name = 'win_embed_sched_test'; Out = 'build_win_shaders\bin\win_embed_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_embed_sched_test.cpp','/Fo:build_win_shaders\obj\win_embed_sched_test\','/Fe:build_win_shaders\bin\win_embed_sched_test.exe') },
+            @{ Name = 'win_role_size_test'; Out = 'build_win_shaders\bin\win_role_size_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_role_size_test.c','/Fo:build_win_shaders\obj\win_role_size_test\','/Fe:build_win_shaders\bin\win_role_size_test.exe','/link','user32.lib') },
             @{ Name = 'win_quit_test'; Out = 'build_win_shaders\bin\win_quit_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_quit_test.c','/Fo:build_win_shaders\obj\win_quit_test\','/Fe:build_win_shaders\bin\win_quit_test.exe') }
           )
           $targets = @($targets) + $smallTargets
@@ -270,6 +271,14 @@ jobs:
             }
           }
 
+          function Write-TestResult($r, $context = '') {
+            $out = $r.OutTask.GetAwaiter().GetResult()
+            $err = $r.ErrTask.GetAwaiter().GetResult()
+            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s{5}) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended, $context)
+            if ($out) { Write-Host $out.TrimEnd() }
+            if ($err) { Write-Host $err.TrimEnd() }
+          }
+
           # Ordered longest-first (LPT from CI measurements) so win_views_cookie_test (47s) runs alongside pass1_warp_smoke (62s).
           $specs = @(
             @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Env = @{
@@ -278,15 +287,17 @@ jobs:
               MBUI_SHADERS = "$root\build_win_shaders\gen_cso"
             }},
             @{ Name = 'win_views_cookie_test'; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }},
-            @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1' }},
+            @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
             @{ Name = 'pass2_baked_default'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
               MBUI_NO_WARM = '1'
               INVAR_IGNORE_BAKED = $null
+              INVAR_REQUIRE_BAKED = '1'
               MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
             }},
             @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
               MBUI_NO_WARM = '1'
               INVAR_IGNORE_BAKED = $null
+              INVAR_REQUIRE_BAKED = '1'
               MBUI_ATLAS_SIZE = '1024'
               MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
             }},
@@ -310,11 +321,15 @@ jobs:
             @{ Name = 'win_ime_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} },
             @{ Name = 'win_pointer_route_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} },
             @{ Name = 'win_keep_stage_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_keep_stage_test'); Env = @{} },
+            @{ Name = 'win_role_size_test'; Exe = "$binDir\win_role_size_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_quit_test'; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_idle_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_idle_test'); Env = @{} },
             @{ Name = 'win_put_away_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_put_away_test'); Env = @{} },
             @{ Name = 'first_window_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('first_window_test'); Env = @{} },
             @{ Name = 'win_logs_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_logs_test'); Env = @{} },
+            @{ Name = 'win_stepdown_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{} },
+            @{ Name = 'win_handover_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{} },
+            @{ Name = 'win_occlusion_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{} },
             @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
@@ -322,12 +337,6 @@ jobs:
           '@
           . .\build_win_shaders\tests.ps1
 
-          # The builds share the runner with the two longest tests (pass1_warp_smoke and win_views_cookie_test, ~50 s
-          # each) when their programs are cached: they start with the builds and nothing else starts here, so they run
-          # side by side, as on a run with nothing to build, instead of one here and one in the test step. A long test
-          # whose program is being rebuilt runs in the test step and no shorter test takes its place (a few seconds of
-          # gain for a build slot). The step ends when all of them have; the cache is saved (next step) and the test
-          # step runs the rest.
           function Start-BuildItem($entry) {
             $t = $entry.Target
             New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
@@ -352,14 +361,7 @@ jobs:
           $completed = [System.Collections.Generic.List[object]]::new()
           $done = [System.Collections.Generic.List[object]]::new()
           $nextIdx = 0
-          $early = @()
-          if ($dirty.Count -gt 0) {
-            # (specs are listed longest first)
-            $early = @($specs | Select-Object -First 2 | Where-Object {
-              -not $dirtyOut.ContainsKey([System.IO.Path]::GetFullPath($_.Exe).ToLowerInvariant())
-            })
-            foreach ($spec in $early) { $running.Add((Start-TestProc $spec)) }
-          }
+          $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
           # --- Runner load while the builds run (only when there is something to build) ---------------------------------
           # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
           # Started before the builds, stopped after them; printed at the end of this step.
@@ -456,6 +458,15 @@ jobs:
             }
           }
           while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
+            # Only the two longest tests can overlap builds. A dirty program may still have a stale executable.
+            # Check before filling build slots, including on the first iteration and after each batch of exits.
+            foreach ($spec in $specs[0..1]) {
+              if ($running.Count -ge $maxProcs) { break }
+              if ($running.Name -contains $spec.Name -or $done.Name -contains $spec.Name) { continue }
+              $exeKey = [System.IO.Path]::GetFullPath($spec.Exe).ToLowerInvariant()
+              if ($dirtyOut.ContainsKey($exeKey) -and $buildState[$dirtyOut[$exeKey]] -ne 'ok') { continue }
+              $running.Add((Start-TestProc $spec))
+            }
             # Tests still running count against the cores, so builds that compute do not crowd tests that have time
             # limits; their slots go back to the builds as each ends (job 149401728568 built 13 programs two at a time
             # for 79 s after its two tests beside them had ended at +10 s).
@@ -475,6 +486,7 @@ jobs:
                   $buildState[$r.Name] = if ($r.Proc.ExitCode -eq 0) { 'ok' } else { 'failed' }
                   $completed.Add($r)
                 } else {
+                  Write-TestResult $r ', beside the builds'
                   $done.Add($r)
                 }
                 $running.RemoveAt($i)
@@ -528,11 +540,6 @@ jobs:
           # The tests run here are reported here; the test step does not run them again and counts their failures.
           $earlyFailedNames = [System.Collections.Generic.List[string]]::new()
           foreach ($r in $done) {
-            $out = $r.OutTask.GetAwaiter().GetResult()
-            $err = $r.ErrTask.GetAwaiter().GetResult()
-            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s, beside the builds) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
-            if ($out) { Write-Host $out.TrimEnd() }
-            if ($err) { Write-Host $err.TrimEnd() }
             if ($r.Proc.ExitCode -ne 0) { $earlyFailedNames.Add($r.Name) }
           }
           $earlyFailed = $earlyFailedNames.Count
@@ -586,7 +593,7 @@ jobs:
           Write-Host "win-shaders: $($early.Count) tests ran beside the builds ($earlyFailed failed); running the other $($rest.Count)"
           $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
           $running = [System.Collections.Generic.List[object]]::new()
-          $done = [System.Collections.Generic.List[object]]::new()
+          $failed = $earlyFailed -gt 0
           $nextIdx = 0
           while ($nextIdx -lt $rest.Count -or $running.Count -gt 0) {
             while ($nextIdx -lt $rest.Count -and $running.Count -lt $maxProcs) {
@@ -596,9 +603,11 @@ jobs:
             $exited = $false
             for ($i = $running.Count - 1; $i -ge 0; $i--) {
               if ($running[$i].Proc.HasExited) {
-                $running[$i].Sw.Stop()
-                $running[$i].Ended = $stepSw.Elapsed.TotalSeconds
-                $done.Add($running[$i])
+                $r = $running[$i]
+                $r.Sw.Stop()
+                $r.Ended = $stepSw.Elapsed.TotalSeconds
+                Write-TestResult $r
+                if ($r.Proc.ExitCode -ne 0) { $failed = $true }
                 $running.RemoveAt($i)
                 $exited = $true
               }
@@ -606,15 +615,6 @@ jobs:
             if (-not $exited -and $running.Count -gt 0) {
               Start-Sleep -Milliseconds 25
             }
-          }
-          $failed = $earlyFailed -gt 0
-          foreach ($r in $done) {
-            $out = $r.OutTask.GetAwaiter().GetResult()
-            $err = $r.ErrTask.GetAwaiter().GetResult()
-            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
-            if ($out) { Write-Host $out.TrimEnd() }
-            if ($err) { Write-Host $err.TrimEnd() }
-            if ($r.Proc.ExitCode -ne 0) { $failed = $true }
           }
           if ($earlyFailed -gt 0) {
             Write-Host "::error::Run beside the builds and failed (output in the build step's log): $($earlyFailedNames -join ', ')"
@@ -719,7 +719,7 @@ jobs:
       contents: read
       actions: write # Prune older main caches
     env:
-      PION_SHA: 6e7ad61826198e88cd52618973110dec19ee6f43
+      PION_SHA: 413204a153e1511a0d34b83ef392b3a3889d9fbf
     steps:
       - name: Record job start
         shell: pwsh
@@ -736,8 +736,20 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
-      - name: Restore bootstrapped Windows pionc toolchain
+      - name: Restore bootstrapped Windows pionc toolchain and runtime
         id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .pion/out/pionc_win_s3.exe
+            .pion/out/qbe.exe
+            .pion/runtime
+          key: invar-pion-windows-x64-rt-v1-${{ env.PION_SHA }}
+
+      # Read-only fallback to the entry saved before the runtime joined the toolchain cache (same pin, old paths).
+      - name: Restore bootstrapped Windows pionc toolchain (pre-runtime key)
+        id: pion-cache-old
+        if: steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -746,7 +758,7 @@ jobs:
           key: invar-pion-windows-x64-${{ env.PION_SHA }}
 
       - name: Checkout pinned AFK-surf/pion (bootstrap only)
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: AFK-surf/pion
@@ -754,8 +766,8 @@ jobs:
           path: .pion
           persist-credentials: false
 
-      - name: Checkout pinned AFK-surf/pion runtime headers (cached toolchain)
-        if: steps.pion-cache.outputs.cache-hit == 'true'
+      - name: Checkout pinned AFK-surf/pion runtime headers (pre-runtime cached toolchain)
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: AFK-surf/pion
@@ -765,8 +777,18 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: Place pinned runtime beside the cached toolchain
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -eu
+          rm -rf .pion/runtime
+          cp -R .pion-rt/runtime .pion/runtime
+          test -f .pion/runtime/pion_rt.c
+          test ! -e .pion/runtime/.git
+
       - name: Setup MSYS2 for pion bootstrap
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -779,7 +801,7 @@ jobs:
             diffutils
 
       - name: Bootstrap pinned pionc_win_s3.exe (Windows amd64_win)
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -eu
@@ -800,14 +822,15 @@ jobs:
           gcc "$TMP_DIR/s3.o" "$OUT_DIR/libpionrt_cli.a" -lm -lws2_32 -Wl,--stack,16777216 -o "$OUT_DIR/pionc_win_s3.exe"
           "$OUT_DIR/pionc_win_s3.exe" --version
 
-      - name: Save bootstrapped Windows pionc toolchain
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+      - name: Save bootstrapped Windows pionc toolchain and runtime
+        if: github.ref == 'refs/heads/main' && steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             .pion/out/pionc_win_s3.exe
             .pion/out/qbe.exe
-          key: invar-pion-windows-x64-${{ env.PION_SHA }}
+            .pion/runtime
+          key: ${{ steps.pion-cache.outputs.cache-primary-key }}
 
       - name: Setup MSVC Developer Environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
@@ -830,10 +853,7 @@ jobs:
           set "PIONC=%CD%\.pion\out\pionc_win_s3.exe"
           set "PION_QBE=%CD%\.pion\out\qbe.exe"
           set "PION_RT_LIB="
-          if not exist "%CD%\.pion\runtime\pion_rt.c" (
-            xcopy /E /I /Y "%CD%\.pion-rt\runtime" "%CD%\.pion\runtime" >nul
-            if errorlevel 1 exit /b 1
-          )
+          if not exist "%CD%\.pion\runtime\pion_rt.c" (echo missing .pion\runtime\pion_rt.c & exit /b 1)
           set "CPATH=%CD%\.pion\runtime"
           set "PION_CACHE_DIR=%RUNNER_TEMP%\pion-cas"
           mkdir build_win_embed 2>nul

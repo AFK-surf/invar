@@ -1,0 +1,78 @@
+// Unit tests for `ui::keep_keyboard_while_scrolling`: scrolling inside a marked container keeps the
+// focused field's keyboard open while `keyboard_inset() > 0.0`, whereas scrolling outside the container
+// or when `keyboard_inset() == 0.0` still dismisses the keyboard.
+
+fn sks_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("scroll_keyboard_scope_test: " + msg, loc="scroll_keyboard_scope_test.pion")
+  }
+}
+
+test "scroll_keyboard_scope: inside container with kb > 0 keeps focus; outside or kb == 0 dismisses" {
+  let f_in = Field::new()
+  let sc_in = view::Scroll::list()
+  let sc_out = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    root.box(fn(scoped : view::View) {
+      keep_keyboard_while_scrolling(scoped)
+      scoped.height(Some(220.0)).width(Some(360.0)) |> ignore
+      let _ = scroll_box(
+        scoped,
+        fn(inner : view::View) {
+          let _ = field(inner, f_in, placeholder="Inside")
+          for i in 0..<12 {
+            let _ = inner.box(fn(r : view::View) {
+              r.height(Some(32.0)).width(Some(320.0)) |> ignore
+              r.words("InRow \{i}") |> ignore
+            })
+          }
+        },
+        scroll=sc_in,
+      )
+    })
+    |> ignore
+    root.box(fn(outside : view::View) {
+      outside.height(Some(220.0)).width(Some(360.0)) |> ignore
+      let _ = scroll_box(
+        outside,
+        fn(inner : view::View) {
+          for i in 0..<12 {
+            let _ = inner.box(fn(r : view::View) {
+              r.height(Some(32.0)).width(Some(320.0)) |> ignore
+              r.words("OutRow \{i}") |> ignore
+            })
+          }
+        },
+        scroll=sc_out,
+      )
+    })
+    |> ignore
+  }, w=400.0, h=600.0, platform=2, pointing=Pointing::Finger, corners_held=false)
+  t.frame(ms=16.0)
+
+  // 1. Focus field inside marked container, open keyboard (kb=260), drag inside scroll_box -> focus MUST stay
+  f_in.focus()
+  t.set_ime_inset(260.0)
+  t.frame(ms=16.0)
+  sks_check(f_in.focused(), "field inside marked container must be focused")
+  t.drag(180.0, 180.0, 180.0, 80.0, steps=8)
+  t.run_for(120.0)
+  sks_check(f_in.focused(), "scrolling inside marked container with kb > 0 must keep keyboard focus")
+
+  // 2. Drag scroll_box OUTSIDE marked container (still kb=260) -> MUST dismiss keyboard
+  t.drag(180.0, 380.0, 180.0, 280.0, steps=8)
+  t.run_for(120.0)
+  sks_check(!f_in.focused(), "scrolling outside marked container must dismiss keyboard")
+
+  // 3. Re-focus field inside marked container with kb == 0 -> dragging inside scroll_box MUST dismiss keyboard
+  sc_in.put(0.0)
+  t.set_ime_inset(0.0)
+  f_in.focus()
+  t.frame(ms=16.0)
+  sks_check(f_in.focused(), "field must re-focus at kb == 0")
+  t.drag(180.0, 180.0, 180.0, 80.0, steps=8)
+  t.run_for(120.0)
+  sks_check(!f_in.focused(), "scrolling inside marked container with kb == 0 must still dismiss keyboard")
+  t.dispose()
+}

@@ -345,7 +345,6 @@ test "perf95: pieces asked only where a header needs them, the kept frame copied
   t95_check(lazy_skipped > 200, "pieces never asked in " + lazy_skipped.to_string())
   t95_check(lazy_asked > 100, "pieces asked in " + lazy_asked.to_string())
   t95_check(copied_whole_tail > 10, "pieces copied whole in " + copied_whole_tail.to_string())
-  halt::println("perf95: pieces never asked " + lazy_skipped.to_string() + ", asked " + lazy_asked.to_string() + ", copied whole " + copied_whole_tail.to_string() + ", alike not to the bit " + tail_moved.to_string() + ", asked and drawn in part " + asked_in_part.to_string())
   t95_check(tail_moved > 5, "pieces alike but not to the bit in " + tail_moved.to_string())
 }
 

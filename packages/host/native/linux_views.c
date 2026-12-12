@@ -692,7 +692,7 @@ static void apply_place(View *v) {
   Box *b = v->box;
   b->w = bw / s, b->h = bh / s;
   b->px = (px0 - bx) / s, b->py = (py0 - by) / s, b->pw = pw / s, b->ph = ph / s;
-  for (int i = 0; i < 4; i++) b->r[i] = fmax(0, v->r[i]);
+  for (int i = 0; i < 4; i++) b->r[i] = fabs(v->r[i]);
   // (a page too big for one widget: the part of it seen and around it, the page scrolled to it)
   if (v->shown) {
     double ox = band(px0, px0 + pw, fmax(bx, px0), fmin(bx + bw, px0 + pw), v->band_x);
@@ -2721,7 +2721,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
     // (drawn in the canvas where the app paints it: placed as told, on the same device pixels)
     double s = mb_app_scale() > 0 ? mb_app_scale() : 1, px0 = round(x * s), py0 = round(y * s);
     double bx = round(cx0 * s), by = round(cy0 * s);
-    double k0 = fmax(0, r0) * s, k1 = fmax(0, r1) * s, k2 = fmax(0, r2) * s, k3 = fmax(0, r3) * s;
+    double k0 = fabs(r0) * s, k1 = fabs(r1) * s, k2 = fabs(r2) * s, k3 = fabs(r3) * s;
     if (shown)
       vlog("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", vid, px0, py0,
            round((x + fmax(0, w)) * s) - px0, round((y + fmax(0, h)) * s) - py0, bx, by, round(cx1 * s),

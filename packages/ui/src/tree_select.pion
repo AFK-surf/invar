@@ -696,7 +696,9 @@ fn sel_target_of(
   boxes : (Double, Double, Double, Double, Double, Double, Double, Double),
 ) -> SelTarget {
   let (x0, y0, x1, y1, hx0, hy0, hx1, hy1) = boxes
-  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular)
+  // (set in its content box, in its middle where it says so: view_made's)
+  let (tx, ty, tw, th, tmid) = words_box_of(tree, cid, c.w, c.h)
+  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular)
   let of = v.lent(picked_ofs)
   let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
   ignore(r)
@@ -708,8 +710,8 @@ fn sel_target_of(
     row_depth: row_depth,
     lay: lay,
     text: lay.text,
-    ox: x,
-    oy: y,
+    ox: x + tx * s,
+    oy: y + (ty + words_mid(th, lay.h, tmid)) * s,
     x0: x0,
     y0: y0,
     x1: x1,
@@ -719,7 +721,7 @@ fn sel_target_of(
     hx1: hx1,
     hy1: hy1,
     sc: s,
-    center: if c.words_center { c.w } else { -1.0 },
+    center: if c.words_center { tw } else { -1.0 },
     node: Some(c.id),
     of: of,
     shape: shape,

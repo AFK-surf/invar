@@ -1,6 +1,6 @@
 # Working on `AFK-surf/invar` (for agents)
 
-Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**zero MoonBit runtime, zero DOM widgets**), targeting six native/web hosts (58 packages across core layers, `editor`, `nav`, `code_field`, `terminal`, `player`, `media`, `figure`, `webpage`, `updater`, `textdiff`, `runfs`, `lg`, and automated UI craft audit gates including `corner_clearance_faults` + `InputTape` replay in `ui`):
+Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**zero MoonBit runtime, zero DOM widgets**), targeting six native/web hosts (57 packages across core layers, `editor`, `nav`, `code_field`, `terminal`, `player`, `media`, `figure`, `webpage`, `updater`, `textdiff`, `runfs`, `lg`, and automated UI craft audit gates including `corner_clearance_faults` + `InputTape` replay in `ui`):
 
 - **macOS** — Apple Metal + CoreText (`packages/host/native/apple_*.m`, `mac_app.m`)
 - **iOS** — Apple Metal + CoreText (`packages/host/native/apple_*.m`, `ios_app.m`, `ios_share.m`)
@@ -119,7 +119,7 @@ PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] 
 
 ## 3. Key References
 
-- [`README.md`](README.md) — 58-package architecture overview, unified `invar` CLI, and 6-platform host matrix.
+- [`README.md`](README.md) — 57-package architecture overview, unified `invar` CLI, and 6-platform host matrix.
 - [`packages/lg/DESIGN.md`](packages/lg/DESIGN.md) — The 5 optical and architectural laws of Invar Liquid Glass.
 - [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) — One-page quick-reference catalog of all `lg::*` components and audit gates.
 - [`examples/jsx_app/`](examples/jsx_app/) — Recommended Pion-JSX + Leading-Dot `.Enum` + `ui::Worker` + `packages/lg` showcase app.

@@ -719,7 +719,7 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 /// past the viewport and margin, so focused editors / IME sessions survive scrolling out of view and seamlessly rejoin
 /// normal flex flow when scrolled back in; keys not present in `keys()` are ignored, and removing a key from
 /// `keep_alive()` or `keys()` unmounts/parks it cleanly.
-pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
+pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
@@ -732,6 +732,8 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
   let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
   let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
+  let goes_way = match goes_way { Some(v) => v, None => fn(_) { Option::None } }
+  let uncut = match uncut { Some(v) => v, None => fn(_) { false } }
   // (no `reorders` said: none of its keys reorders, so no move among them is worked out at all)
   let has_reorders = reorders is Some(_)
   let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
@@ -768,7 +770,7 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
     _ => fn(v, i) { make(v, k(i)) }
-  }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, follows_top?=follows_top, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
+  }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, follows_top?=follows_top, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, goes_way=fn(i) { goes_way(k(i)) }, uncut=fn(i) { uncut(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
     (true, Some(rs)) => Some(fn(i) { rs(k(i), sl.slice_of(i)) })
     _ => collections::opt_map(reused, fn(f) { fn(i) { f(k(i)) } })
   }, make_reused?=match (sliced, make_reused_slice, make_reused) {
@@ -831,7 +833,7 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// more shows. So a list's rows are the same make put by and taken, never made and let go as the list is scrolled, and
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys.
-pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), keep_alive? : () -> Array[K]) -> View {
+pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), keep_alive? : () -> Array[K]) -> View {
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
   let reuses = match reuses { Some(v) => v, None => fn(_) { true } }
   let est = est.unwrap_or(80.0)
@@ -846,6 +848,8 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
   let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
   let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
   let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
+  let goes_way = match goes_way { Some(v) => v, None => fn(_) { Option::None } }
+  let uncut = match uncut { Some(v) => v, None => fn(_) { false } }
   // (no `reorders` said: none of its keys reorders, so no move among them is worked out at all)
   let has_reorders = reorders is Some(_)
   let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
@@ -868,7 +872,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
-    }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, follows_top?=follows_top, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
+    }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, follows_top?=follows_top, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, goes_way=fn(i) { goes_way(k(i)) }, uncut=fn(i) { uncut(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
       let key = k(i)
       if reuses(key) {
         Some(shape(key))
@@ -898,7 +902,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
 /// remaining flex room without overflowing its parent. Optional `gap` / `gap_by` sets vertical spacing between adjacent
 /// item blocks (zero before the first item and zero after the last). Rows all of one height: View::list_uniform, which
 /// keeps nothing for a row out of sight.
-pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, gap? : Double, gap_by? : () -> Double, shape? : (K) -> Int, bar? : ScrollBar, bar_by_hand? : Bool, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], keep_alive? : () -> Array[K], loc~ : String = "") -> View {
+pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, gap? : Double, gap_by? : () -> Double, shape? : (K) -> Int, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], keep_alive? : () -> Array[K], loc~ : String = "") -> View {
   let est = est.unwrap_or(44.0)
   let gap = gap.unwrap_or(0.0)
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
@@ -913,13 +917,13 @@ pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self 
     Some(s) => s
     Option::None => Scroll::list()
   }
-  self.scrolls_reused(s, keys, make, shape=shape, est=est, gap=gap, gap_by?=gap_by, bar?=bar, bar_by_hand?=bar_by_hand, at_once=at_once, place?=place, head?=head, foot?=foot, keep_alive?=keep_alive)
+  self.scrolls_reused(s, keys, make, shape=shape, est=est, gap=gap, gap_by?=gap_by, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, at_once=at_once, place?=place, head?=head, foot?=foot, keep_alive?=keep_alive)
 }
 
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), keep_alive? : () -> Array[Int]) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], goes_way~ : (Int) -> Option[(Double, (Double) -> Double)], uncut~ : (Int) -> Bool, reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), keep_alive? : () -> Array[Int]) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
   // (at its top, kept there as blocks come over it: follows_top; a list that asks for the blocks before its first as
   // its top is reached (near_top) would ask again at once as each comes, kept at its top: the two never together)
@@ -1389,6 +1393,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let column : Column[Int] = Column::new()
   // (where its first block's top is now, under its head: for what judges its rows, lists_seen.pion)
   s.keys_start = fn() { column.start }
+  s.keys_from_end = fn() { from_end }
   // (the anchor taken again where the column is scrolled to now, by its blocks as they are counted before its keys
   // change: anchor_again, below)
   let anchor_again : signals::Ref[(Column[Int]) -> Unit] = signals::ref_new(fn(_) { })
@@ -1528,11 +1533,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let anchor_moved : signals::Ref[(collections::OrderedMap[Int, Bool]) -> Unit] = signals::ref_new(fn(_) { })
   // (the anchor, where it is gone or moved past the others that showed with it, put on the first of them still in the
   // order they showed in, whatever the change and however it is shown: anchor_stable, below)
-  let anchor_stable : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (those that moved among them, where any did, not taken to hold it while one in sight that did not is there)
+  let anchor_stable : signals::Ref[(Option[collections::OrderedMap[Int, Bool]]) -> Unit] = signals::ref_new(fn(_) { })
+  // (its keys as they were when the anchor and its stand-ins were last put: the keys may change more than once before
+  // they are put again, those moved among them then found against these, as the stand-ins were)
+  let anchor_keys : signals::Ref[Array[Int]] = signals::ref_new([])
+  // (the anchor and its start as they were put then: the keys changed more than once since, it is chosen again from
+  // these, not from what an earlier of those changes made of it)
+  let anchor_base : signals::Ref[Option[(Int, Double)]] = signals::ref_new(Option::None)
+  let anchor_base_start : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  // (the anchor and its start put back to those: anchor_back, below)
+  let anchor_back : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let laid_grid = signals::ref_new(-1.0)
   // (whether the last working out changed anything: worked out again with the same keys and no height told otherwise
   // (woken from rest, View::on_rest), what follows it is told nothing)
   let laid_changed = signals::ref_new(true)
+  let room_changed = signals::ref_new(false)
   let laid = signals::computed_by(fn(_) {
     told.get()
     let ks = keys()
@@ -1545,7 +1561,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let cur_gap = if raw_gap > 0.0 { rows_slot_on(raw_gap, g) } else { 0.0 }
     let gap_changed = laid_gap.v >= 0.0 && cur_gap != laid_gap.v
     if physical_equal(ks, laid_keys.v) && g == laid_grid.v && column.length() == ks.length() {
-      laid_changed.v = !heights_changed.is_empty() || est_changed || gap_changed
+      laid_changed.v = !heights_changed.is_empty() || est_changed || gap_changed || room_changed.v
       if laid_changed.v {
         laid_rev.v = laid_rev.v + 1
       }
@@ -1736,47 +1752,74 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         curtain_tail_spans.clear()
         curtain_tail_spans.extend(remapped)
       }
-      // (those that stay and moved among them, the fewest (the rest kept in their order), its page saying they reorder:
-      // come by this change where they are, gone where they were, each its row split, as it is seen)
+      // (those that stay and moved among them, the fewest (the rest kept in their order), however the change is shown:
+      // what is read is held by those in sight that kept their order, not by one gone far off. Looked for only where a
+      // key stays from p on: those that stay all in the order they were in (keys put in or gone, none moved among them),
+      // found so in one pass, with nothing made)
       if moved_now.v.length() > 0 {
         moved_now.v = collections::ordered_map_new()
       }
-      if has_reorders &&
-      laid_once &&
-      !at_once &&
-      gate &&
-      p < was.length() &&
-      p < ks.length() &&
-      !quiet_answer &&
-      !signals::untracked(self.tree.by_host.motion_reduced) {
-        let was_index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
-        for j in p..<was.length() {
-          was_index.set(was[j], j)
-        }
-        let stay : Array[Int] = []
-        let stay_was : Array[Int] = []
-        for i in p..<ks.length() {
-          match collections::ordered_map_get_mapkey(was_index, ks[i]) {
-            Some(j) => {
-              stay.push(ks[i])
-              stay_was.push(j)
+      let mut step_moved : Option[collections::OrderedMap[Int, Bool]] = Option::None
+      if laid_once && p < was.length() && p < ks.length() {
+        match list_moved_among(was, ks, laid_at, p) {
+          Some((stay, kept)) => {
+            let moved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+            // (its page saying they reorder, the move shown: each come by this change where it is, gone where it was,
+            // its row split, as it is seen)
+            let shown = has_reorders &&
+            !at_once &&
+            gate &&
+            !quiet_answer &&
+            !signals::untracked(self.tree.by_host.motion_reduced)
+            for n, k in stay {
+              if !kept[n] {
+                moved.set(k, true)
+                if shown && signals::untracked(fn() { reorders(k) }) {
+                  moved_now.v.set(k, true)
+                  came_by_data.v.set(k, true)
+                }
+              }
             }
-            Option::None => ()
+            if moved.length() > 0 {
+              step_moved = Some(moved)
+            }
           }
-        }
-        let kept = in_order_most(stay_was)
-        for n, k in stay {
-          if !kept[n] && signals::untracked(fn() { reorders(k) }) {
-            moved_now.v.set(k, true)
-            came_by_data.v.set(k, true)
-          }
-        }
-        if moved_now.v.length() > 0 {
-          (anchor_moved.v)(moved_now.v)
+          Option::None => ()
         }
       }
+      // (for the anchor, those moved since its stand-ins were put: by this change alone where the keys were those then,
+      // else against the keys then (changed more than once since, one moved back where it was is no more moved))
+      let ak = anchor_keys.v
+      let stay_moved = if !laid_once || ak.length() == 0 || physical_equal(ak, was) {
+        step_moved
+      } else {
+        (anchor_back.v)()
+        let mut ap = 0
+        while ap < ak.length() && ap < ks.length() && ak[ap] == ks[ap] {
+          ap = ap + 1
+        }
+        if ap < ak.length() && ap < ks.length() {
+          match list_moved_among(ak, ks, laid_at, ap) {
+            Some((stay, kept)) => {
+              let moved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+              for n, k in stay {
+                if !kept[n] {
+                  moved.set(k, true)
+                }
+              }
+              if moved.length() > 0 { Some(moved) } else { Option::None }
+            }
+            Option::None => Option::None
+          }
+        } else {
+          Option::None
+        }
+      }
+      if stay_moved is Some(mv) {
+        (anchor_moved.v)(mv)
+      }
       if laid_once && keys_diff {
-        (anchor_stable.v)()
+        (anchor_stable.v)(stay_moved)
       }
       // (those that showed and are gone, each over the first after it still among them (none: at their foot), as far
       // under the top of what showed as it was; those moved, over the first after it that stays where it was)
@@ -2207,6 +2250,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     laid_est.v = cur_est
     laid_gap.v = cur_gap
     heights_changed.clear()
+    room_changed.v = false
     column
   }, same=fn(_, _) {
     // (worked out anew once after it rested: the same as it was told nothing; else told each time, as ever)
@@ -2228,7 +2272,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let alive = collections::arr_filter(whole_rows, fn(r) { r.alive() && collections::arr_iter(ways).any(fn(w) { w.0.at == r.at && w.0.id() == r.id() }) })
     whole_rows.clear()
     whole_rows.extend(alive)
-    self.tree.raise_in_list(self.at, collections::arr_map(whole_rows, fn(r) { r.id() }))
+    // A later way ending must not restore a lift already dropped on scroll or clearance.
+    if collections::ordered_map_contains_mapkey(self.tree.list_raised, self.at) {
+      self.tree.raise_in_list(self.at, collections::arr_map(whole_rows, fn(r) { r.id() }))
+    }
   }
   // Where its blocks are now (Places): as they are counted, less what the ways over each have still to open, at the
   // moment each way is laid out at as the column is laid out (its room's, the one flex lays it out at), else at the
@@ -2711,6 +2758,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // and its last, then: blocks come or gone since at its foot, where it follows it, followed again)
   let pin_with : signals::Ref[(Int, Option[Int])] = signals::ref_new((0, Option::None))
   let pin_foot = signals::ref_new(false)
+  let pin_explicit = signals::ref_new(false)
   // (whether the press opens what was pressed (it said itself shut as it was pressed) and it said it opens in sight
   // (View::opens_in_sight): at its foot, followed there as it opens, so what it opens to is seen over what covers the
   // foot, not grown under it)
@@ -2789,7 +2837,30 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       cause + flex::move_most_ms
     }
   }
-  s.pressed_said = fn(v) {
+  // An explicit hold can start in a short, bottom-aligned list. Count the space
+  // above the rows in the column as well as in the spacer that draws them.
+  let room_key : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let room_above = fn() { if room_key.v is Some(_) { column.start - head_tall.untracked() } else { 0.0 } }
+  let keep_above = fn(k : Int, space : Double) {
+    room_key.v = if space > 0.0 { Some(k) } else { None }
+    let start = head_tall.untracked() + space
+    if start != column.start {
+      room_changed.v = true
+      column.start_at(start)
+      tell()
+    }
+  }
+  // Wait for layout to measure the change above the held view. Until then
+  // another hold must still see the previous frame's column and anchor.
+  let pin_room = fn(all : Places[Int], i : Int, off : Double, vh : Double) {
+    let mut want = all.top(i) + off
+    if pin_explicit.v && from_end && want < 0.0 {
+      keep_above(all.key(i), room_above() - want)
+      want = all.top(i) + off
+    }
+    foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+  }
+  s.pressed_said = fn(v, explicit) {
     // (the block it is in, made here, and what lies over it there: none, nothing held)
     let over : Array[View] = []
     let up_at : Array[(View, Int)] = []
@@ -2905,13 +2976,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       (u.0, u.1, under)
     })
     let x_then = signals::untracked(at)
-    let foot_then = s.at_foot() && signals::untracked(follows)
-    let opens_then = self.tree.opens_in_sight(v.at) &&
+    // A hold replaces the following offset with a finite one. Carry following
+    // through another change of the same row until the reader scrolls away.
+    let foot_then = (if explicit {
+      s.at_foot_now() ||
+      (pin_explicit.v && pin_foot.v && pin.v is Some((key, _, _, _)) && key == k && (x_then - pin_x.v).abs() <= 0.000001)
+    } else {
+      s.at_foot()
+    }) && signals::untracked(follows)
+    let opens_then = !explicit && self.tree.opens_in_sight(v.at) &&
     (match self.tree.nodes[v.at].input.said {
       Some(said) => said.expanded == Some(false)
       Option::None => false
     })
+    let gen_then = pin_gen.v
     fn() {
+      // The press handler may have chosen its own hold after this one was captured.
+      if !explicit && pin_gen.v != gen_then && pin_explicit.v && pin.v is Some(_) { return }
       clear_pins()
       room_held.v = Option::None
       pin.v = Some((k, below, over, was))
@@ -2921,6 +3002,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       pin_x.v = x_then
       let ks = signals::untracked(keys)
       pin_with.v = (ks.length(), collections::arr_last(ks))
+      pin_explicit.v = explicit
       pin_foot.v = foot_then
       pin_opens.v = opens_then
       // (all it set off ended: held so once more, in the layout of that moment, then no more. Its end the latest any
@@ -3435,6 +3517,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if foot_room.untracked() != 0.0 {
             foot_room.set(0.0, loc="ui/src/view/list_window.pion:3139:13")
           }
+          if pin_explicit.v && pin.v is Some(_) {
+            clear_pins()
+          }
+          if room_key.v is Some(k) {
+            keep_above(k, 0.0)
+          }
           clear_section_pin()
           sec_off_cache_clear()
           (floor_end.v)()
@@ -3717,6 +3805,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     anchor_x.v = Some(x)
     scrolled_from_anchor.v = false
+    anchor_keys.v = all.col.keys
+    anchor_base.v = anchor.v
+    anchor_base_start.v = anchor_start.v
     anchor_else.clear()
     anchor_else_start.clear()
     anchor_else_h.clear()
@@ -3744,7 +3835,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
   }
-  anchor_stable.v = fn() {
+  anchor_stable.v = fn(moved) {
     guard !s.at_foot() else { return }
     guard anchor.v is Some((a, a_off)) else { return }
     let pk = pinned_key.untracked()
@@ -3770,6 +3861,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       cands.push((a, a_off, anchor_start.v, (drawn_dy.v)(a) - a_off))
     }
     guard cands.length() > 0 else { return }
+    // (one moved far off among them (a move not shown carries no drawn place of its own) not taken while one in sight
+    // that stays and did not move is there: what is read held by those that kept their order)
+    if moved is Some(mv) {
+      let mut any_moved = false
+      let mut any_stays = false
+      for c in cands {
+        if collections::ordered_map_contains_mapkey(mv, c.0) {
+          any_moved = true
+        } else if collections::ordered_map_contains_mapkey(laid_at, c.0) {
+          any_stays = true
+        }
+      }
+      if any_moved && any_stays {
+        let still : Array[(Int, Double, Option[Double], Double)] = []
+        for c in cands {
+          if !collections::ordered_map_contains_mapkey(mv, c.0) {
+            still.push(c)
+          }
+        }
+        cands.clear()
+        cands.extend(still)
+      }
+    }
     // (top to bottom as drawn)
     for i in 1..<cands.length() {
       let mut j = i
@@ -3800,6 +3914,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (the anchor one of the keys that moved among them: what shows held by the first of its stand-ins that stayed, where it
   // showed, not by one gone elsewhere taking what shows with it)
+  anchor_back.v = fn() {
+    anchor.v = anchor_base.v
+    anchor_start.v = anchor_base_start.v
+  }
   anchor_moved.v = fn(moved) {
     guard !s.at_foot() else { return }
     guard anchor.v is Some((a, _)) && collections::ordered_map_contains_mapkey(moved, a) else { return }
@@ -3843,6 +3961,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   top_put.v = fn(ks, top) {
     anchor.v = Some((ks[0], top))
+    anchor_keys.v = ks
+    anchor_base.v = anchor.v
+    anchor_base_start.v = Option::None
     anchor_else.clear()
     anchor_else_start.clear()
     anchor_else_h.clear()
@@ -3856,6 +3977,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard !s.at_foot() && anchor_x.v is Some(was) && held_at(all) is Some(_) else { return }
     let x = signals::untracked(at)
     guard (x - was).abs() > 0.000001 else { return }
+    // A scroll within the mounted rows can skip fill. Release the hold
+    // before putting the anchor at the reader's new position.
+    if pin_explicit.v && pin.v is Some(_) && (x - pin_x.v).abs() > 0.000001 {
+      clear_pins()
+    }
     // (moved off where a limit held it: the reader took it, the limit let go of, before the anchor is put where it is
     // now and the move is no longer seen)
     // (not by its glide back to its foot, which ends where the limit holds it)
@@ -4517,7 +4643,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let bounds = made.get()
     let all = laid.get()
     let top = signals::untracked(fn() { window_top(places(all), x, vh) })
-    if past_made_at(top, vh, bounds) { Some(top) } else { None }
+    // A scroll within the mounted rows normally needs no layout. While it
+    // consumes leading space the column and the scroll offset must move together.
+    if (room_key.v is Some(_) && x > head_tall.untracked()) || past_made_at(top, vh, bounds) { Some(top) } else { None }
   }, loc="ui/src/view/list_window.pion:4076:19")
   let row_ready = fn(k : Int) { collections::ordered_map_contains_mapkey(showing, k) && collections::ordered_map_contains_mapkey(heights, k) }
   let coverage_due = signals::ref_new(false)
@@ -4998,7 +5126,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if pin.v is Some(_) && pin_foot.v && !asked {
       let ks = signals::untracked(keys)
-      if pin_with.v != (ks.length(), collections::arr_last(ks)) {
+      // Prepending history should not count as an append during an explicit hold.
+      if pin_with.v.1 != collections::arr_last(ks) || (!pin_explicit.v && pin_with.v.0 != ks.length()) {
         pin.v = Option::None
         (unpin.v)()
         s.to_foot()
@@ -5017,6 +5146,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       (section_pin_active.v && section_pin.v is Some((pk, _, _, _, _, _)) && collections::ordered_map_contains_mapkey(laid_at, pk))) {
       follows_foot = false
       held = false
+    }
+    // Keep visible space when the pin expires. Removing only the part scrolled
+    // past moves the anchor and fill_put by the same amount, including mid-drag.
+    if room_key.v is Some(k) {
+      if asked || !collections::ordered_map_contains_mapkey(laid_at, k) || (follows_foot && pin.v is None) {
+        keep_above(k, 0.0)
+      } else if x > head_tall.untracked() && !s.at_foot() {
+        keep_above(k, dmax(0.0, column.start - x))
+      }
     }
     // (its foot followed no further than a block's top `margin` under what covers its top: held there, off its foot,
     // once it would go further, and followed no further after)
@@ -5109,16 +5247,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         match head_v.v {
           Some(hv) if hv.alive() => {
             let hh = rows_slot_on(self.tree.height_in(hv.at, self.at, w), self.tree.rows_grid_now())
-            if hh != column.start {
+            let start = hh + room_above()
+            if start != column.start {
               let was = places(laid.untracked())
               if was.length() > 0 {
                 let i = collections::int_max(collections::int_min(ai, was.length() - 1), 0)
                 let shown_from = was.top(i) + aoff
                 if shown_from < column.start || shown_from <= 0.0 {
-                  aoff = aoff - (hh - column.start)
+                  aoff = aoff - (start - column.start)
                 }
               }
-              column.start_at(hh)
+              column.start_at(start)
               head_tall.set(hh, loc="ui/src/view/list_window.pion:4637:13")
               tell()
             }
@@ -5196,8 +5335,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         aoff = over_h(over) - (was - pin_less.v) - below
         // (where its top is at the list's top or over it, held there with nothing under its foot: the list's top is
         // where it shows already, no room under it asked for)
-        let want = all.top(i) + aoff
-        foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+        pin_room(all, i, aoff, vh)
       } else if floor.v is Some((lk, e0)) {
         // (a key come at its foot: the stretch from the last that stayed as long as it was, it and what is under it and
         // the foot as they show now)
@@ -5895,8 +6033,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         ak = Some(all.key(ai))
         pressed_holds = true
         aoff = over_h(over) - (was - pin_less.v) - below
-        let want = all.top(i) + aoff
-        foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+        pin_room(all, i, aoff, vh)
       } else if floor.v is Some((lk, e0)) {
         match collections::ordered_map_get_mapkey(laid_at, lk) {
           Some(i) if i < all.length() => foot_room.set(dmax(0.0, e0 - (blocks_foot(all) - all.top(i))), loc="ui/src/view/list_window.pion:4710:42")
@@ -6103,6 +6240,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let has_pin = (pin.v is Some((k, _, _, _)) && collections::ordered_map_contains_mapkey(laid_at, k)) ||
     (section_pin_active.v && section_pin.v is Some((pk, _, _, _, _, _)) && collections::ordered_map_contains_mapkey(laid_at, pk))
     s.fill_put = fn() {
+      let explicit_hold = has_pin && pin_explicit.v && pin.v is Some(_) && !asked && !s.in_hand()
+      if explicit_hold {
+        // A layout correction moves the held offset without a scroll by the reader.
+        pin_x.v = top
+      }
       if held {
         // (held where it is at its foot: put there once what it holds has grown under it, its foot further down now;
         // till then at its foot as it was)
@@ -6129,7 +6271,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !binds &&
       !ask_cut.v &&
       !budget_yielded &&
-      !has_pin &&
+      (!has_pin || (explicit_hold && !read_moved)) &&
       signals::untracked(follows) &&
       vh > 0.0 &&
       s.rest_now() is Option::None &&
@@ -6138,7 +6280,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           room_held.v = Option::None
         }
         let at_end = top >= dmax(0.0, whole_now() - vh) - 0.5
-        if foot_room.untracked() > 0.5 {
+        if has_pin {
+          // A new hold can shrink back to the natural foot after an earlier
+          // hold expired. Let the next append follow from there.
+          if at_end && foot_room.untracked() <= 0.5 {
+            pin_foot.v = true
+          }
+        } else if foot_room.untracked() > 0.5 {
           if at_end && room_held.v is Option::None {
             let ks = signals::untracked(keys)
             room_held.v = Some((top, ks.length(), collections::arr_last(ks)))
@@ -6237,7 +6385,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // fading to invisible around 50% scale). Its way read where it is drawn
   // (View::drawn_while), how far it goes as its column's layout said it (`laid`, read so that it is worked out again once
   // the change's layout has measured it))
-  let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool)] = collections::ordered_map_new()
+  let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool, Bool)] = collections::ordered_map_new()
   // (how much of the block of row `v` on its way shows, 0 to 1, where it is drawn: one number, as the layout puts it,
   // its height then over its height at rest, each as its column lays it out (on the host's pixels where it sets a page's
   // list's rows on them: as flex lays a row on its way, flex's rows_on_way), so that what it holds drawn at it fills what
@@ -6250,8 +6398,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let st = m.flex.style
     let ends = st.come_ends()
     let g = self.tree.rows_grid_now()
-    let whole = rows_slot_on(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), g)
-    guard ends == ends && whole > 0.0 else { return if st.come_from() > 0.0 { 1.0 } else { 0.0 } }
+    let cw = st.come_whole()
+    let whole = rows_slot_on(
+      dmax(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), if cw == cw { cw } else { 0.0 }),
+      g,
+    )
+    guard ends == ends && whole > 0.0 else {
+      return if whole > 0.0 && st.come_from() > 0.0 {
+        dmin(rows_slot_on(st.come_from(), g) / whole, 1.0)
+      } else if st.come_from() > 0.0 {
+        1.0
+      } else {
+        0.0
+      }
+    }
     let t = v.drawn_while(fn(now) { now < ends })
     let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
     let shown = match flex::come_state(st, at) {
@@ -6280,7 +6440,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let seen_whole = fn(at : Int) {
     match collections::ordered_map_get_mapkey(seen_on_way, at) {
-      Some((v, held, is_curtain)) => {
+      Some((v, held, is_curtain, _)) => {
         seen_on_way.remove(at)
         if v.alive() {
           v.alpha(Live::Is(1.0))
@@ -6303,10 +6463,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let seen_from = fn(v : View) {
     let is_curtain = collections::opt_map_or(v.live(), false, fn(m) { m.flex.style.come_curtain() is Some(_) })
+    let is_uncut = collections::opt_map_or(v.live(), false, fn(m) { m.motion.come_uncut })
     // (the same view already seen so: nothing to do; another made at its index since, or one let go, replaced)
     match collections::ordered_map_get_mapkey(seen_on_way, v.at) {
-      Some((o, _, was_c)) if o.alive() && o.id() == v.id() =>
-      if was_c == is_curtain {
+      Some((o, _, was_c, was_u)) if o.alive() && o.id() == v.id() =>
+      if was_c == is_curtain && (is_curtain || was_u == is_uncut) {
         return
       } else {
         seen_whole(v.at)
@@ -6314,7 +6475,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       _ => ()
     }
     if is_curtain {
-      seen_on_way.set(v.at, (v, [], true))
+      seen_on_way.set(v.at, (v, [], true, false))
       v.bounds_input(Live::Is(true))
       v.hides(Live::By(fn() { curtain_slot_h_and_whole(v).0 <= 0.5 }))
       v.alpha(Live::By(fn() {
@@ -6328,16 +6489,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }))
       return
     }
-    // (the blocks it holds: what is drawn as big as it shows)
-    let held = collections::arr_map(collections::arr_filter(blocks, fn(b) {
-      guard b.0.alive() else { return false }
-      let i : collections::Cell[Int] = collections::Cell::{ v: self.tree.nodes[b.0.at].parent }
-      while i.v >= 0 && i.v != v.at {
-        i.v = self.tree.nodes[i.v].parent
-      }
-      i.v == v.at
-    }), fn(b) { b.0 })
-    seen_on_way.set(v.at, (v, held, false))
+    // (the blocks it holds: what is drawn as big as it shows; uncut rows keep child scale intact)
+    let held = if is_uncut {
+      []
+    } else {
+      collections::arr_map(collections::arr_filter(blocks, fn(b) {
+        guard b.0.alive() else { return false }
+        let i : collections::Cell[Int] = collections::Cell::{ v: self.tree.nodes[b.0.at].parent }
+        while i.v >= 0 && i.v != v.at {
+          i.v = self.tree.nodes[i.v].parent
+        }
+        i.v == v.at
+      }), fn(b) { b.0 })
+    }
+    seen_on_way.set(v.at, (v, held, false, is_uncut))
     // (one said to come whole: drawn as at rest all its way)
     if collections::arr_iter(whole_rows).any(fn(r) { r.at == v.at && r.alive() && r.id() == v.id() }) {
       return
@@ -6357,7 +6522,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     // (one let go on its way: its entry with it)
-    let gone = collections::ordered_map_keys_iter(seen_on_way).filter(fn(at) { !(collections::ordered_map_get_mapkey(seen_on_way, at) is Some((o, _, _)) && o.alive()) }).collect()
+    let gone = collections::ordered_map_keys_iter(seen_on_way).filter(fn(at) { !(collections::ordered_map_get_mapkey(seen_on_way, at) is Some((o, _, _, _)) && o.alive()) }).collect()
     for at in gone {
       seen_on_way.remove(at)
     }
@@ -6401,7 +6566,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       ways_off.v = self.at_moment(end, fn() { (ways_due.v)() })
     }
   }
-  self.owns(fn() { (ways_off.v)() })
+  self.owns(fn() {
+    (ways_off.v)()
+    if !whole_rows.is_empty() {
+      whole_rows.clear()
+      self.tree.raise_in_list(self.at, [])
+    }
+  })
   // Whether a row its keys' change made or lets go (View::each's, `coming` or going) makes its way: where it is seen,
   // as it is told. Coming: come by data (not moved among them), its page saying it comes (`comes`, asked once now), and
   // where it ends seen, at its foot where it follows it; off it under what is read (the block holding the top of what
@@ -6479,6 +6650,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (those a flight carries drawn over the rest of the list (its foot too) while they go: the paint's, Tree::raise_in_list)
   let flip_raise = fn() {
+    // A late flight can rebuild this way after a scroll. Keep the row whole
+    // for layout, but never lift it back over a pinned foot once off it.
+    if s.foot_at >= 0 && !flip_whole.is_empty() && !signals::untracked(fn() { s.at_foot_now() || s.glides_to_foot() }) {
+      self.tree.raise_in_list(self.at, [])
+      return
+    }
     let ids = []
     { let iter_8 = collections::ordered_map_iter_lazy(flip_whole); while true { match (iter_8.next)() { Some((k, _)) => {
       match collections::ordered_map_get_mapkey(slot_views, k) {
@@ -6529,20 +6706,21 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     view_scrolls_window_ids_walk_1(m_cap_1, round_of_cap, self_cap_2, v.at, 0.0, 0.0)
     flip_in_before.set(k, (at, m))
   }
-  let flip_in_clear = fn() {
+  let clear_flip_state = fn() {
+    flip_items.clear()
+    flip_new.clear()
+    flip_whole.clear()
+    flip_raise()
     flip_in_amts.clear()
     flip_in_of.clear()
+    flip_way.set(Option::None, loc="view/src/list_window.pion:clear_flip_state")
   }
   rest_flip.v = fn() {
     flip_takes.v = []
     flip_pending_qhf_conflict.v = false
     if flip_way.untracked() is Some(_) {
       (flip_end_off.v)()
-      flip_items.clear()
-      flip_new.clear()
-      flip_whole.clear()
-      flip_in_clear()
-      flip_way.set(Option::None, loc="ui/src/view/list_window.pion:5799:7")
+      clear_flip_state()
     }
   }
   // (a way still going at `at` as a change in a transition comes that sets none out of its own (nothing of it come,
@@ -6950,11 +7128,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   moved_now.v = collections::ordered_map_new()
                   self.tree.list_keys_changed(self.at)
                   (flip_end_off.v)()
-                  flip_items.clear()
-                  flip_new.clear()
-                  flip_whole.clear()
-                  flip_in_clear()
-                  flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6203:19")
+                  clear_flip_state()
                   return
                 }
               }
@@ -7108,11 +7282,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 return
               }
               (flip_end_off.v)()
-              flip_items.clear()
-              flip_new.clear()
-              flip_whole.clear()
-              flip_in_clear()
-              flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6340:15")
+              clear_flip_state()
               return
             }
             for i, k in order {
@@ -7366,12 +7536,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
               (flip_end_off.v)()
               flip_end_off.v = self.at_moment(way.ends(), fn() {
-                flip_items.clear()
-                flip_new.clear()
-                flip_whole.clear()
-                flip_raise()
-                flip_in_clear()
-                flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6599:17")
+                clear_flip_state()
                 self.tree.sight_owe(self.tree.cause_now())
               })
             }
@@ -7595,7 +7760,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
                 })
               }
-              flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6778:15")
+              clear_flip_state()
             }
           }
           let pending_builds_cap = pending_builds; let self_cap_4 = self; let set_out_cap = set_out; let wait_old = fn(arg0_1 : Bool) -> Unit { view_scrolls_window_ids_wait_old(pending_builds_cap, self_cap_4, set_out_cap, arg0_1) }
@@ -7683,7 +7848,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let ks = signals::untracked(fn() { keys() })
       change(ks, ks, true)
     }
-    self.owns(fn() { (flip_end_off.v)() }) |> ignore
+    self.owns(fn() {
+      (flip_end_off.v)()
+      clear_flip_state()
+    }) |> ignore
   }
   let slot_tall = fn(k : Int) {
     match collections::ordered_map_get_mapkey(slot_views, k) {
@@ -7904,9 +8072,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         self.tree.lead_way(row_at, way)
       })
     }
+    if ok &&
+    signals::untracked(fn() { uncut(k) }) &&
+    !signals::untracked(self.tree.by_host.motion_reduced) {
+      self.tree.nodes[row.at].motion_mut().come_uncut = true
+    }
     // (its way said by its page: given to View::comes as the each sets it off, after this, in this change)
     if ok && coming {
       match signals::untracked(fn() { comes_way(k) }) {
+        Some(w) => {
+          self.tree.come_ways_said.set(row.at, w)
+          signals::after_flush(fn() { self.tree.come_ways_said.remove(row.at) })
+        }
+        None => ()
+      }
+    } else if ok && !coming {
+      match signals::untracked(fn() { goes_way(k) }) {
         Some(w) => {
           self.tree.come_ways_said.set(row.at, w)
           signals::after_flush(fn() { self.tree.come_ways_said.remove(row.at) })
@@ -7933,7 +8114,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     ok
   }
-  let out = self.scrolls(s, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
+  let out = self.scrolls(s, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
     held.padding(Live::By(fn() { (0.0, 0.0, 0.0, room_under() + s.tuck_room.get() + foot_room.get()) }))
     if gap_by is Some(_) || gap_static > 0.0 {
       held.gap(Live::By(fn() { laid.get().gap })) |> ignore
@@ -8102,7 +8283,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         o.reacts(fn() { top_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, st, on) }, at_start=true)
       }
       o
-      .height(Live::By(fn() { Some(top_spacer_state().1) }))
+      .height(Live::By(fn() { Some(top_spacer_state().1 + room_above()) }))
       .shrink(Live::Is(0.0))
       |> ignore
     })
@@ -8756,7 +8937,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_again.v = fn(_) { }
     seen_before.v = fn(_) { [] }
     anchor_moved.v = fn(_) { }
-    anchor_stable.v = fn() { }
+    anchor_stable.v = fn(_) { }
+    anchor_keys.v = []
+    anchor_back.v = fn() { }
+    anchor_base.v = Option::None
+    anchor_base_start.v = Option::None
     drawn_dy.v = fn(_) { 0.0 }
     ways_off.v = fn() { }
     unpin.v = fn() { }
@@ -8867,12 +9052,12 @@ struct PlaceAt {
 struct ListKeys[K] {
   ids : collections::OrderedMap[K, Int]
   keys : Array[K]
-  mut last : Option[(Array[K], Array[Int])]
+  mut last : Array[Int]
 }
 
 ///|
 fn ListKeys::new[K : collections::Hash + Eq + collections::MapKey]() -> ListKeys[K] {
-  ListKeys::{ ids: collections::ordered_map_new(), keys: [], last: Option::None }
+  ListKeys::{ ids: collections::ordered_map_new(), keys: [], last: [] }
 }
 
 ///|
@@ -8899,21 +9084,36 @@ fn ListKeys::key[K](self : ListKeys[K], i : Int) -> K {
 }
 
 ///|
-fn ListKeys::all[K : collections::Hash + Eq + collections::MapKey](self : ListKeys[K], ks : Array[K]) -> Array[Int] {
-  if self.last is Some((was, nums)) && physical_equal(was, ks) && nums.length() == ks.length() {
-    let mut same = true
-    for j, k in ks {
-      if self.id(k) != nums[j] {
-        same = false
-        break
-      }
-    }
-    if same {
-      return nums
+/// Copy only after a change. A previous frame can still hold the old numbers.
+fn list_ids_prefix(was : Array[Int], n : Int, capacity : Int) -> Array[Int] {
+  let out : Array[Int] = Array::with_capacity(capacity)
+  if n == was.length() {
+    out.extend(was)
+  } else {
+    for i in 0..<n {
+      out.push(was[i])
     }
   }
-  let nums = collections::arr_map(ks, fn(k) { self.id(k) })
-  self.last = Some((ks, nums))
+  out
+}
+
+///|
+fn ListKeys::all[K : collections::Hash + Eq + collections::MapKey](self : ListKeys[K], ks : Array[K]) -> Array[Int] {
+  // The caller can edit its array in place. Only the numbers are a snapshot.
+  let was = self.last
+  let n = ks.length()
+  let mut p = 0
+  while p < n && p < was.length() && self.keys[was[p]].key_eq(ks[p]) {
+    p = p + 1
+  }
+  if p == n && p == was.length() {
+    return was
+  }
+  let nums = list_ids_prefix(was, p, n)
+  for i in p..<n {
+    nums.push(self.id(ks[i]))
+  }
+  self.last = nums
   nums
 }
 
@@ -9085,6 +9285,44 @@ pub fn ListPlace::follow_from[K : collections::Hash + Eq + collections::MapKey](
 /// laid out again, measured and made in each.
 // kept across runs: only counted on, each test reading how far it went
 // moved to 00_init_order.pion: fill_passes
+
+///|
+/// Those of `ks` from `p` on that were in `was` from `p` on too (the keys before `p` the same), each with whether it is
+/// among the most still in the order it had (in_order_most), `laid_at` where each of `ks` is: none where all that stay
+/// are in the order they were in (keys put in or gone, none moved among them), found so in one pass, with nothing made.
+fn list_moved_among(was : Array[Int], ks : Array[Int], laid_at : collections::OrderedMap[Int, Int], p : Int) -> Option[(Array[Int], Array[Bool])] {
+  let mut prev = -1
+  let mut ordered = true
+  for j in p..<was.length() {
+    match collections::ordered_map_get_mapkey(laid_at, was[j]) {
+      Some(i) if i >= p && i < ks.length() && ks[i] == was[j] => {
+        if i <= prev {
+          ordered = false
+          break
+        }
+        prev = i
+      }
+      _ => ()
+    }
+  }
+  guard !ordered else { return Option::None }
+  let was_index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for j in p..<was.length() {
+    was_index.set(was[j], j)
+  }
+  let stay : Array[Int] = []
+  let stay_was : Array[Int] = []
+  for i in p..<ks.length() {
+    match collections::ordered_map_get_mapkey(was_index, ks[i]) {
+      Some(j) => {
+        stay.push(ks[i])
+        stay_was.push(j)
+      }
+      Option::None => ()
+    }
+  }
+  Some((stay, in_order_most(stay_was)))
+}
 
 ///|
 /// Which of `was` (where those that stay were among them before, in their order now) are among the most still in the

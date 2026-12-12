@@ -1,3 +1,5 @@
+import "signals"
+
 // What is pressed in a column that scrolls stays where it was pressed (anchored expand/collapse keeps the
 // clicked element at the same viewport position, every list's): what the press opens or shuts round it, over it or under it, moves it
 // none. A press (View::on_press, a screen reader's, a gesture's tap) of what says it opens or shuts (View::says,
@@ -21,7 +23,7 @@ fn Tree::press_stays(self : Tree, id : NodeId) -> () -> Unit {
   // deletes) moves what it is in as that says, the column's own anchor holding it)
   guard self.nodes[id.at].input.said is Some(said) && said.expanded is Some(_) else { return fn() { } }
   match v.scroll_holding() {
-    Some(s) => (s.pressed_said)(v)
+    Some(s) => (s.pressed_said)(v, false)
     Option::None => fn() { }
   }
 }
@@ -38,4 +40,17 @@ pub fn View::opens_in_sight(self : View) -> View {
     self.owns(fn() { self.tree.motion_aux().opens_in_sight.remove(self.at) }) |> ignore
   }
   self
+}
+
+///|
+/// Keep this view's top in place in its enclosing scroll column while `run`
+/// changes the layout. Scrolling releases the hold.
+/// The change also runs if the view is gone or has no scroll column.
+pub fn View::hold_position(self : View, run : () -> Unit) -> Unit {
+  guard self.parent() is Some(parent) && parent.scroll_holding() is Some(s) else { return signals::batch(run) }
+  let held = signals::untracked(fn() { (s.pressed_said)(self, true) })
+  signals::batch(fn() {
+    run()
+    held()
+  })
 }

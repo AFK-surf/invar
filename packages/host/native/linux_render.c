@@ -124,10 +124,13 @@ static void atlas_upload(void) {
 typedef struct {
   int fb_w, fb_h;
   double cur_w, cur_h, cur_scale;
-  GLuint target_fb, canvas_fb, canvas_tex;
-  int canvas_w, canvas_h, canvas_ok;
+  GLuint target_fb, canvas_fb, canvas_tex, canvas_fb2, canvas_tex2;
+  int canvas_w, canvas_h, canvas2_w, canvas2_h, canvas_ok;
   double dirty[MB_PARTS][4];
   int dirty_n, dirty_whole, dirty_told, pictures_missing;
+  int shift_has, shift_warm_ttl;
+  double shift_cx, shift_cy, shift_cw, shift_ch;
+  int32_t shift_dx_px, shift_dy_px;
   float *fbuf;
   size_t fcap;
   int32_t kept_count;
@@ -143,12 +146,28 @@ static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
 static int kept_presented;
 
+// Only on the drawing thread. A context's programs and captures are shared, its windows' canvases are not.
+int64_t mb_render_solid_step(int64_t until, int64_t now, int flags) {
+  int64_t next = gl_solid_step(until, now, flags);
+  if (until && !next) {
+    for (int i = 0; i < MB_WINS; i++) {
+      render_wins[i].canvas_ok = render_wins[i].shift_warm_ttl = 0;
+      render_wins[i].pictures_missing = 1;
+    }
+  }
+  return next;
+}
+
 static void render_take(RenderWin *w) {
   w->fb_w = fb_w, w->fb_h = fb_h, w->cur_w = cur_w, w->cur_h = cur_h, w->cur_scale = cur_scale;
   w->target_fb = target_fb, w->canvas_fb = canvas_fb, w->canvas_tex = canvas_tex;
-  w->canvas_w = canvas_w, w->canvas_h = canvas_h, w->canvas_ok = canvas_ok;
+  w->canvas_fb2 = canvas_fb2, w->canvas_tex2 = canvas_tex2;
+  w->canvas_w = canvas_w, w->canvas_h = canvas_h, w->canvas2_w = canvas2_w, w->canvas2_h = canvas2_h, w->canvas_ok = canvas_ok;
   memcpy(w->dirty, dirty, sizeof dirty);
   w->dirty_n = dirty_n, w->dirty_whole = dirty_whole, w->dirty_told = dirty_told;
+  w->shift_warm_ttl = shift_warm_ttl;
+  w->shift_has = shift_has, w->shift_cx = shift_cx, w->shift_cy = shift_cy, w->shift_cw = shift_cw, w->shift_ch = shift_ch;
+  w->shift_dx_px = shift_dx_px, w->shift_dy_px = shift_dy_px;
   w->pictures_missing = pictures_missing;
   w->fbuf = fbuf, w->fcap = fcap;
   w->kept_count = kept_count, w->kept_presented = kept_presented, w->kept_r = kept_r, w->kept_g = kept_g, w->kept_b = kept_b;
@@ -162,9 +181,13 @@ static void render_take(RenderWin *w) {
 static void render_put(const RenderWin *w) {
   fb_w = w->fb_w, fb_h = w->fb_h, cur_w = w->cur_w, cur_h = w->cur_h, cur_scale = w->cur_scale;
   target_fb = w->target_fb, canvas_fb = w->canvas_fb, canvas_tex = w->canvas_tex;
-  canvas_w = w->canvas_w, canvas_h = w->canvas_h, canvas_ok = w->canvas_ok;
+  canvas_fb2 = w->canvas_fb2, canvas_tex2 = w->canvas_tex2;
+  canvas_w = w->canvas_w, canvas_h = w->canvas_h, canvas2_w = w->canvas2_w, canvas2_h = w->canvas2_h, canvas_ok = w->canvas_ok;
   memcpy(dirty, w->dirty, sizeof dirty);
   dirty_n = w->dirty_n, dirty_whole = w->dirty_whole, dirty_told = w->dirty_told;
+  shift_warm_ttl = w->shift_warm_ttl;
+  shift_has = w->shift_has, shift_cx = w->shift_cx, shift_cy = w->shift_cy, shift_cw = w->shift_cw, shift_ch = w->shift_ch;
+  shift_dx_px = w->shift_dx_px, shift_dy_px = w->shift_dy_px;
   pictures_missing = w->pictures_missing;
   fbuf = w->fbuf, fcap = w->fcap;
   kept_count = w->kept_count, kept_presented = w->kept_presented, kept_r = w->kept_r, kept_g = w->kept_g, kept_b = w->kept_b;
@@ -192,6 +215,10 @@ void mb_render_forget(int wid) {
     glDeleteFramebuffers(1, &canvas_fb);
     glDeleteTextures(1, &canvas_tex);
   }
+  if (ready && canvas_fb2) {
+    glDeleteFramebuffers(1, &canvas_fb2);
+    glDeleteTextures(1, &canvas_tex2);
+  }
   if (ready) {
     for (int i = 0; i < 2; i++) {
       if (ad_fb[i]) glDeleteFramebuffers(1, &ad_fb[i]);
@@ -210,8 +237,11 @@ void mb_render_setup(void) {
   // (each window's canvas gone with the old context, as the one in place's: canvas_lost)
   for (int k = 0; k < MB_WINS; k++) {
     render_wins[k].canvas_fb = render_wins[k].canvas_tex = 0;
-    render_wins[k].canvas_ok = 0;
+    render_wins[k].canvas_fb2 = render_wins[k].canvas_tex2 = 0;
+    render_wins[k].canvas_ok = render_wins[k].shift_warm_ttl = 0;
     render_wins[k].canvas_w = render_wins[k].canvas_h = 0;
+    render_wins[k].canvas2_w = render_wins[k].canvas2_h = 0;
+    render_wins[k].shift_has = 0;
     render_wins[k].ad_tex[0] = render_wins[k].ad_tex[1] = 0;
     render_wins[k].ad_fb[0] = render_wins[k].ad_fb[1] = 0;
     render_wins[k].ad_cur = 0;

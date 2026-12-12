@@ -109,7 +109,6 @@ pub fn Look::is_still(self : Look) -> Bool {
 /// instances and its drawn rect, relative to the corner of the node it was kept against.
 pub struct Drawing {
   insts : Array[Float]
-  segs : Array[Double]
   mut x : Double
   mut y : Double
   mut w : Double
@@ -120,13 +119,13 @@ pub struct Drawing {
 
 ///|
 pub fn Drawing::new() -> Drawing {
-  Drawing::{ insts: [], segs: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1, cycle_pass: None }
+  Drawing::{ insts: [], x: 0.0, y: 0.0, w: 0.0, h: 0.0, frame: -1, cycle_pass: None }
 }
 
 ///|
 /// A copy of it, kept as it is now.
 pub fn Drawing::copy(self : Drawing) -> Drawing {
-  Drawing::{ insts: self.insts.copy(), segs: self.segs.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame, cycle_pass: self.cycle_pass }
+  Drawing::{ insts: self.insts.copy(), x: self.x, y: self.y, w: self.w, h: self.h, frame: self.frame, cycle_pass: self.cycle_pass }
 }
 
 ///|
@@ -999,6 +998,7 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       dr.bypass = -1
       dr.mode = 0
       self.ninst = i0
+      self.trim_shape_tile_spans()
       self.spans_cut()
       glass_paint.run = run
       glass_paint.frost_run = frost_run
@@ -1157,10 +1157,10 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     for k in i0..<self.ninst {
       let b = k * inst_size
       if top || foot {
-        inst_fade(a, b, n.y + n.fh - e.bottom + dy, if top { e.cut_soft } else { 0.0 }, n.y + e.top + dy, if foot { e.cut_soft } else { 0.0 })
+        inst_fade(a, b, n.y + n.fh - e.bottom + dy, if top { e.cut_soft } else { 0.0 }, n.y + e.top + dy, if foot { e.cut_soft } else { 0.0 }, false)
       }
       if start || end {
-        inst_fade_across(a, b, n.x + n.fw - cut_right + dx, if start { e.cut_soft } else { 0.0 }, n.x + cut_left + dx, if end { e.cut_soft } else { 0.0 })
+        inst_fade_across(a, b, n.x + n.fw - cut_right + dx, if start { e.cut_soft } else { 0.0 }, n.x + cut_left + dx, if end { e.cut_soft } else { 0.0 }, false)
       }
     }
   }
@@ -1175,31 +1175,18 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     }
     for k in i0..<self.ninst {
       let b = k * inst_size
-      inst_fade(a, b, o.y, top, o.y + o.fh, foot)
-      inst_fade_across(a, b, o.x, start, o.x + o.fw, end)
+      inst_fade(a, b, o.y, top, o.y + o.fh, foot, false)
+      inst_fade_across(a, b, o.x, start, o.x + o.fw, end, false)
     }
   }
   match e.keep {
     Some(d) if e.keep_rel >= 0 => {
       self.flat_from(i0)
       let l = self.nodes[e.keep_rel]
-      d.segs.clear()
       // (copied whole, not a number at a time: every row of a list that may leave is kept so on every frame)
       let len = (self.ninst - i0) * inst_size
       collections::arr_resize(d.insts, len, 0.0f)
       collections::arr_unsafe_blit_fixed(d.insts, 0, self.inst, i0 * inst_size, len)
-      // its shapes' pieces, kept with it (the frame's go with the frame)
-      let mut q = 0
-      while q < d.insts.length() {
-        if d.insts[q + 5] == 11.0f {
-          let first = d.insts[q + 12].to_double().to_int()
-          d.insts[q + 12] = (d.segs.length() / 4).to_double().to_float()
-          for v in (first * 4)..<((first + d.insts[q + 13].to_double().to_int()) * 4) {
-            d.segs.push(self.segs[v])
-          }
-        }
-        q = q + inst_size
-      }
       // relative to its corner
       let lxf = l.x.to_float()
       let lyf = l.y.to_float()
@@ -1212,17 +1199,19 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
         d.insts[q + 18] = d.insts[q + 18] - lxf
         d.insts[q + 19] = d.insts[q + 19] - lyf
         // (what it fades towards, where it fades)
-        if d.insts[q + 53] > 0.0f {
-          d.insts[q + 52] = d.insts[q + 52] - lyf
-        }
-        if d.insts[q + 55] > 0.0f {
-          d.insts[q + 54] = d.insts[q + 54] - lyf
-        }
-        if d.insts[q + 57] > 0.0f {
-          d.insts[q + 56] = d.insts[q + 56] - lxf
-        }
-        if d.insts[q + 59] > 0.0f {
-          d.insts[q + 58] = d.insts[q + 58] - lxf
+        if d.insts[q + 5] != 17.0f {
+          if d.insts[q + 53] != 0.0f {
+            d.insts[q + 52] = d.insts[q + 52] - lyf
+          }
+          if d.insts[q + 55] != 0.0f {
+            d.insts[q + 54] = d.insts[q + 54] - lyf
+          }
+          if d.insts[q + 57] != 0.0f {
+            d.insts[q + 56] = d.insts[q + 56] - lxf
+          }
+          if d.insts[q + 59] != 0.0f {
+            d.insts[q + 58] = d.insts[q + 58] - lxf
+          }
         }
         // where it turns about, as its rect is
         if d.insts[q + 32] != 0.0f {
@@ -1304,21 +1293,23 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
     a[b] = oxf + (a[b] - oxf) * sxf + dxf
     a[b + 1] = oyf + (a[b + 1] - oyf) * syf + dyf
     // what it fades towards, cut in its subtree: moved with it
-    if a[b + 53] > 0.0f {
-      a[b + 52] = oyf + (a[b + 52] - oyf) * syf + dyf
-      a[b + 53] = a[b + 53] * syf
-    }
-    if a[b + 55] > 0.0f {
-      a[b + 54] = oyf + (a[b + 54] - oyf) * syf + dyf
-      a[b + 55] = a[b + 55] * syf
-    }
-    if a[b + 57] > 0.0f {
-      a[b + 56] = oxf + (a[b + 56] - oxf) * sxf + dxf
-      a[b + 57] = a[b + 57] * sxf
-    }
-    if a[b + 59] > 0.0f {
-      a[b + 58] = oxf + (a[b + 58] - oxf) * sxf + dxf
-      a[b + 59] = a[b + 59] * sxf
+    if a[b + 5] != 17.0f {
+      if a[b + 53] != 0.0f {
+        a[b + 52] = oyf + (a[b + 52] - oyf) * syf + dyf
+        a[b + 53] = a[b + 53] * syf.abs()
+      }
+      if a[b + 55] != 0.0f {
+        a[b + 54] = oyf + (a[b + 54] - oyf) * syf + dyf
+        a[b + 55] = a[b + 55] * syf.abs()
+      }
+      if a[b + 57] != 0.0f {
+        a[b + 56] = oxf + (a[b + 56] - oxf) * sxf + dxf
+        a[b + 57] = a[b + 57] * sxf.abs()
+      }
+      if a[b + 59] != 0.0f {
+        a[b + 58] = oxf + (a[b + 58] - oxf) * sxf + dxf
+        a[b + 59] = a[b + 59] * sxf.abs()
+      }
     }
     // turned already (a look inside this one's): where it turns about moves as its rect does
     if a[b + 32] != 0.0f {
@@ -1356,11 +1347,13 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
           a[b + 15] = ((by - new_y) / new_h).to_float()
         }
       }
-      a[b + 4] = a[b + 4] * smf
-      a[b + 36] = a[b + 36] * smf
-      a[b + 37] = a[b + 37] * smf
-      a[b + 38] = a[b + 38] * smf
-      a[b + 39] = a[b + 39] * smf
+      if kind != 1.0f {
+        a[b + 4] = a[b + 4] * smf
+        a[b + 36] = a[b + 36] * smf
+        a[b + 37] = a[b + 37] * smf
+        a[b + 38] = a[b + 38] * smf
+        a[b + 39] = a[b + 39] * smf
+      }
       // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow
       if kind != 5.0f && kind != 6.0f {
         a[b + 6] = a[b + 6] * smf
@@ -1887,9 +1880,6 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   for q in 0..<d.insts.length() {
     a[base + q] = d.insts[q]
   }
-  // its shapes' pieces among this frame's
-  let seg0f = (self.nsegs / 4).to_double().to_float()
-  self.segs_append_arr(d.segs)
   let nxf = n.x.to_float()
   let nyf = n.y.to_float()
   let alphaf = look.alpha.to_float()
@@ -1898,9 +1888,6 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     let b = base + j * inst_size
     if !live_tags && cycle_tag_of(a, b) > 0 {
       a[b + 20] = 0.0f
-    }
-    if a[b + 5] == 11.0f {
-      a[b + 12] = a[b + 12] + seg0f
     }
     a[b] = a[b] + nxf
     a[b + 1] = a[b + 1] + nyf
@@ -1911,6 +1898,9 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     clamp_inst_clip_at(a, b, a[b + 16].to_double() + n.x, a[b + 17].to_double() + n.y, a[b + 18].to_double() + n.x, a[b + 19].to_double() + n.y, ck)
     a[b + 11] = a[b + 11] * alphaf
     a[b + 15] = if a[b + 5] == 0.0f || a[b + 5] == 16.0f { a[b + 15] * alphaf } else { a[b + 15] }
+    if a[b + 5] == 1.0f && a[b + 4] > 0.5f {
+      a[b + 39] = a[b + 39] * alphaf
+    }
   }
   self.ninst = i0 + count
   if inst_owners_kept() {
@@ -1936,6 +1926,9 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
       if y0 >= t && y1 <= b {
         a[q + 11] = 0.0f
         a[q + 15] = if a[q + 5] == 0.0f { 0.0f } else { a[q + 15] }
+        if a[q + 5] == 1.0f && a[q + 4] > 0.5f {
+          a[q + 39] = 0.0f
+        }
       } else if (y0 + y1) / 2.0 < (t + b) / 2.0 {
         a[q + 19] = dmin(a[q + 19].to_double(), t).to_float()
       } else {

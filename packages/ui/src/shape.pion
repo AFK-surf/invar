@@ -1,13 +1,17 @@
 import "collections"
 import "paint"
+import "skia"
+import "hostapi"
+import "view"
 
-// Shapes (Compose's drawPath, an SVG's or a vector drawable's paths): outlines filled and stroked, drawn by the GPU as
-// they are, at whatever size and in whatever colour they are drawn that frame: nothing rasterised, made or decoded
-// first. Each shape goes to the renderers as bands across it (scene.pion's kind 11), each with the pieces of its
-// outlines that reach it; the pieces themselves follow every instance drawn (kind 12, six to an instance, none drawn),
-// and each band's pixel is worked out from them (src/host/corner.sl mb_path_rows, mb_path_cover, mb_seg_dist): a
-// fill as the share of the pixel inside its outlines, 4 rows a pixel and each crossing counted across exactly; a
-// stroke by its distance from the nearest piece, its ends and joins round.
+// Shapes (vector paths: fills and strokes): rasterised with `skia` (Round cap / Round join) into A8 coverage masks,
+// kept in an 8 MB L1 LRU by `(content_id, scale, phase_x, phase_y)` (1/4 px subpixel phase on both axes), and
+// uploaded on demand into the shared monochrome glyph atlas (`hostapi::atlas_put_cover`) under keys `<= -0x40000000`.
+// Each tile is drawn as a `kind 11` instance sampling the atlas (sharing `kind 1`'s exact/bilinear sampling while
+// keeping `kind 11`'s adaptive-ink vertex branch and whole-group center). Large static shapes are tiled to the atlas's
+// `holds` limit. Large dynamically-changing shapes (pixel area > threshold, changing across consecutive frames) switch
+// automatically to direct GPU drawing (`kind 10` round-capped line segments for strokes, `kind 18` convex
+// quads/trapezoids with exterior-edge AA for fills) and return to the atlas once still.
 
 ///|
 /// A box `w` by `h` that draws `shapes` over its ground, one after another (in its own coordinates, from its top left);
@@ -22,9 +26,6 @@ pub fn Ctx::shapes(self : Ctx, shapes : Array[paint::Shape], w~ : Size, h~ : Siz
   n.h = h
   n.shapes = shapes
   n.text = name
-  // (`by_ink`: laid out by where it draws, what it leaves of its box either side taking no room, so it stands where its
-  // ink shows: an icon on its grid, its strokes short of its box, as far in from a button's end as the words are from
-  // the other; the spacing rules measure it so, gaps.pion rule 4)
   match w {
     Size::Px(fw) if by_ink => {
       let (l, r) = shapes_ink_in(shapes, fw)
@@ -66,170 +67,406 @@ pub fn shapes_ink_in(shapes : Array[paint::Shape], w : Double) -> (Double, Doubl
 }
 
 ///|
-/// How tall a shape's bands are: a pixel looks only at the pieces of its band, so a tall shape's pixels each look at
-/// a few of its pieces.
-// moved to 00_init_order.pion: shape_band
-
-///|
-/// The pieces of a data instance (kind 12) are in its numbers' fours 0, 2, 3, 4, 6 and 7: 4-7 has its kind (5), 20-23
-/// its picture (20: none), 32-35 how it is turned (none), as every instance's.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: seg_slots
-
-///|
-/// An instance of kind 12 with none of its pieces in it yet (Ctx::emit_segs): what each is written over from.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: seg_inst
-
-///|
-/// A node's shapes painted: the bands they come to worked out once for those shapes (as the node is built with the
-/// same ones again, an icon's, or kept), each frame only put where the node is, in its colours.
-fn Ctx::paint_shapes(self : Ctx, n : Node, alpha : Double) -> Unit {
-  let bands = match n.shape_bands {
-    Some(b) if physical_equal(b.of, n.shapes) => b
-    Some(b) if b.fits(n.shapes) => {
-      let b = ShapeBands::{ ..b, of: n.shapes }
-      n.shape_bands = Some(b)
-      b
-    }
-    _ => {
-      let b = shape_bands(n.shapes)
-      n.shape_bands = Some(b)
-      b
-    }
-  }
-  let ink_center = if glass_paint.ink_r > 0.0 || glass_paint.ink_line {
-    shape_bands_center(bands)
-  } else {
-    None
-  }
-  for k, s in n.shapes {
-    if s.fill != 0L {
-      self.emit_bands(n.x, n.y, bands.fills[k], 0.0, s.fill, alpha, ink_center=ink_center)
-    }
-    if s.stroke != 0L && s.width > 0.0 {
-      self.emit_bands(n.x, n.y, bands.strokes[k], s.width / 2.0, s.stroke, alpha, ink_center=ink_center)
-    }
-  }
-}
-
-///|
-/// What shapes come to as bands (shape_band_of), each one's fill and stroke, for the shapes they are of (`of`).
-struct ShapeBands {
-  of : Array[paint::Shape]
-  split_strokes : Bool
-  fills : Array[Array[ShapeBand]]
-  strokes : Array[Array[ShapeBand]]
-  segs : Array[Double]
-  pack : SegPack
-}
-
-///|
-/// One band of a shape's fill or stroke (scene.pion's kind 11), in the shape's own coordinates: where it is (x, y, w,
-/// h), the pieces of its outlines that reach it as shares of it (x0 y0 x1 y1 …), and whether it is filled by the
-/// even-odd rule.
-struct ShapeBand {
-  x : Double
-  y : Double
-  w : Double
-  h : Double
-  pieces : Array[Double]
+/// Content identity key for a single fill or stroke layer (independent of position, color, scale, and subpixel phase).
+#derive(Eq)
+struct ShapeContentKey {
+  outlines : Array[(Array[Double], Bool)]
+  fill : Bool
+  hw : Double
   even_odd : Bool
 }
 
-///|
-/// Whether `shapes` come to the bands these are (shape_bands): the same outlines, each filled, stroked as wide and by
-/// the same rule as those they were worked out for, whatever their colours (put as each band is drawn).
-fn ShapeBands::fits(self : ShapeBands, shapes : Array[paint::Shape]) -> Bool {
-  let of = self.of
-  guard of.length() == shapes.length() else { return false }
-  for k, s in shapes {
-    let o = of[k]
-    let stroked = s.stroke != 0L && s.width > 0.0
-    if (o.fill != 0L) != (s.fill != 0L) ||
-    (o.stroke != 0L && o.width > 0.0) != stroked ||
-    (stroked && o.width != s.width) ||
-    o.even_odd != s.even_odd ||
-    !(physical_equal(o.outlines, s.outlines) || o.outlines == s.outlines) {
-      return false
+impl collections::Hash for ShapeContentKey {
+  fn hash_combine(self : ShapeContentKey, hasher : collections::Hasher) -> Unit {
+    for __he0 in self.outlines {
+      let __ht1 = __he0
+      for __he2 in __ht1.0 {
+        hasher.combine_double(__he2)
+      }
+      hasher.combine_bool(__ht1.1)
     }
+    hasher.combine_bool(self.fill)
+    hasher.combine_double(self.hw)
+    hasher.combine_bool(self.even_odd)
   }
-  true
+}
+
+pub fn ShapeContentKey::hash(self : ShapeContentKey) -> Int {
+  collections::hash_value(self)
+}
+
+impl collections::MapKey for ShapeContentKey {
+  fn key_hash(self : ShapeContentKey) -> Int {
+    collections::hash_value(self)
+  }
+  fn key_eq(self : ShapeContentKey, other : ShapeContentKey) -> Bool {
+    self == other
+  }
 }
 
 ///|
-fn shape_bands(shapes : Array[paint::Shape], split_strokes~ : Bool = false) -> ShapeBands {
-  let fills : Array[Array[ShapeBand]] = []
-  let strokes : Array[Array[ShapeBand]] = []
-  let segs : Array[Double] = []
-  for s in shapes {
-    let f = if s.fill != 0L { shape_band_of(s.outlines, true, 0.0, s.even_odd) } else { [] }
-    for b in f {
-      segs.extend(b.pieces)
-    }
-    fills.push(f)
-    let st = if s.stroke != 0L && s.width > 0.0 {
-      shape_band_of(s.outlines, false, s.width / 2.0, false, split=split_strokes)
-    } else {
-      []
-    }
-    for b in st {
-      segs.extend(b.pieces)
-    }
-    strokes.push(st)
-  }
-  ShapeBands::{ of: shapes, split_strokes: split_strokes, fills: fills, strokes: strokes, segs: segs, pack: SegPack::new() }
+/// Registered shape layer geometry with its tight local bounding box (already padded by `hw`, before the 1-device-px AA margin).
+struct ShapeContent {
+  id : Int
+  outlines : Array[(Array[Double], Bool)]
+  fill : Bool
+  hw : Double
+  even_odd : Bool
+  bx0 : Double
+  by0 : Double
+  bx1 : Double
+  by1 : Double
+  geom_hash : Int
+  empty : Bool
 }
 
 ///|
-/// One shape's fill (`fill`) or stroke (`hw` half its width) at (`ox`, `oy`): its bands (shape_band_of), put there.
-fn Ctx::emit_shape(self : Ctx, ox : Double, oy : Double, outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool, color : Int64, alpha : Double) -> Unit {
-  self.emit_bands(ox, oy, shape_band_of(outlines, fill, hw, even_odd), hw, color, alpha)
+/// L1 raster cache key: content id, exact scale bits, 1/4-px subpixel phase, and tile origin (0,0 for full-shape rasters).
+#derive(Eq)
+struct ShapeRasterKey {
+  content_id : Int
+  sc_bits : Int64
+  px_q : Int
+  py_q : Int
+  tile_sx : Int
+  tile_sy : Int
+}
+
+impl collections::Hash for ShapeRasterKey {
+  fn hash_combine(self : ShapeRasterKey, hasher : collections::Hasher) -> Unit {
+    hasher.combine_int(self.content_id)
+    hasher.combine_int64(self.sc_bits)
+    hasher.combine_int(self.px_q)
+    hasher.combine_int(self.py_q)
+    hasher.combine_int(self.tile_sx)
+    hasher.combine_int(self.tile_sy)
+  }
+}
+
+impl collections::MapKey for ShapeRasterKey {
+  fn key_hash(self : ShapeRasterKey) -> Int {
+    collections::hash_value(self)
+  }
+  fn key_eq(self : ShapeRasterKey, other : ShapeRasterKey) -> Bool {
+    self == other
+  }
 }
 
 ///|
-/// Joint bounding-box center (in local shape coordinates) of a band list.
-fn bands_bbox_center(bands : Array[ShapeBand]) -> Option[(Double, Double)] {
-  if bands.is_empty() {
-    return Option::None
+/// L2 GPU atlas tile cache key: decoupled from L1 `ShapeRaster` so L1 LRU eviction never loses
+/// live atlas slot mappings.
+#derive(Eq)
+struct ShapeTileKey {
+  content_id : Int
+  sc_bits : Int64
+  px_q : Int
+  py_q : Int
+  sx : Int
+  sy : Int
+  sw : Int
+  sh : Int
+}
+
+impl collections::Hash for ShapeTileKey {
+  fn hash_combine(self : ShapeTileKey, hasher : collections::Hasher) -> Unit {
+    hasher.combine_int(self.content_id)
+    hasher.combine_int64(self.sc_bits)
+    hasher.combine_int(self.px_q)
+    hasher.combine_int(self.py_q)
+    hasher.combine_int(self.sx)
+    hasher.combine_int(self.sy)
+    hasher.combine_int(self.sw)
+    hasher.combine_int(self.sh)
   }
-  let mut x0 = 1.0e18
-  let mut y0 = 1.0e18
-  let mut x1 = -1.0e18
-  let mut y1 = -1.0e18
-  for b in bands {
-    x0 = dmin(x0, b.x)
-    y0 = dmin(y0, b.y)
-    x1 = dmax(x1, b.x + b.w)
-    y1 = dmax(y1, b.y + b.h)
+}
+
+impl collections::MapKey for ShapeTileKey {
+  fn key_hash(self : ShapeTileKey) -> Int {
+    collections::hash_value(self)
   }
-  Some(((x0 + x1) * 0.5, (y0 + y1) * 0.5))
+  fn key_eq(self : ShapeTileKey, other : ShapeTileKey) -> Bool {
+    self == other
+  }
 }
 
 ///|
-/// Joint bounding-box center (in local node coordinates) across all fill and stroke bands of a node's shapes.
-fn shape_bands_center(bands : ShapeBands) -> Option[(Double, Double)] {
+/// Cached A8 coverage raster for one `(content_id, scale, phase_x, phase_y)` entry.
+struct ShapeRaster {
+  key : ShapeRasterKey
+  geom_hash : Int
+  tw : Int
+  th : Int
+  cover : FixedArray[Byte]
+  bytes : Int
+}
+
+///|
+/// One shape layer recorded in a `ViewBlock` without baking its screen-space subpixel phase.
+/// `view_blit` resolves the final device-pixel phase, looks up or rasterises the tile(s), and stamps `kind 11` rect/UV.
+struct UnplacedShape {
+  inst_idx : Int
+  content : ShapeContent
+  hw : Double
+  has_ink_center : Bool
+  ink_cx : Double
+  ink_cy : Double
+  mark : Int
+}
+
+///|
+/// Motion hysteresis for one shape slot within a view (`area_px > shape_gpu_area_threshold`):
+/// switch to direct GPU drawing when geometry changes across consecutive frames, and return to atlas caching once still.
+struct ShapeSlotMotion {
+  mut last_hash : Int
+  mut changed_streak : Int
+  mut still_streak : Int
+  mut use_gpu : Bool
+}
+
+struct ShapeMotion {
+  mut last_frame : Int
+  mut next_slot : Int
+  mut ref_seq : Int
+  mut ref_slot : Int
+  slots : Array[ShapeSlotMotion]
+}
+
+///|
+/// Global shape content + L1 A8 raster LRU (8 MB cap) + L2 glyph-key allocator (`<= -0x40000000`).
+struct ShapeCache {
+  content_ids : collections::OrderedMap[ShapeContentKey, Int]
+  contents : collections::OrderedMap[Int, ShapeContent]
+  mut next_content_id : Int
+  rasters : collections::OrderedMap[ShapeRasterKey, ShapeRaster]
+  mut raster_bytes : Int
+  mut next_glyph_key : Int
+  tile_to_glyph : collections::OrderedMap[ShapeTileKey, Int]
+  glyph_to_tile : collections::OrderedMap[Int, (ShapeRasterKey, ShapeContent, Double, Int, Int, Int, Int)]
+  mut rasterized : Int
+  mut lru_hits : Int
+  mut put_count : Int
+  mut gpu_emits : Int
+  mut refused_frame : Int
+  mut refused : Int
+  mut ever_put : Bool
+}
+
+let shape_glyph_key_base : Int = -0x40000000
+let shape_lru_bytes_max : Int = 8 * 1024 * 1024
+let shape_gpu_area_threshold : Double = 16384.0
+let shape_refused_most : Int = 3
+
+fn ShapeCache::new() -> ShapeCache {
+  ShapeCache::{
+    content_ids: collections::ordered_map_new(),
+    contents: collections::ordered_map_new(),
+    next_content_id: 1,
+    rasters: collections::ordered_map_new(),
+    raster_bytes: 0,
+    next_glyph_key: shape_glyph_key_base,
+    tile_to_glyph: collections::ordered_map_new(),
+    glyph_to_tile: collections::ordered_map_new(),
+    rasterized: 0,
+    lru_hits: 0,
+    put_count: 0,
+    gpu_emits: 0,
+    refused_frame: -1,
+    refused: 0,
+    ever_put: false,
+  }
+}
+
+///|
+/// Called from `glyph_gone` when the atlas evicts a shape tile key (`<= -0x40000000`).
+/// Leaves the L1 A8 raster intact so re-uploading after eviction or atlas reset needs zero re-rasterisation.
+fn shape_glyph_gone(k : Int) -> Unit {
+  if k <= shape_glyph_key_base {
+    match shapes_cache.glyph_to_tile.get(k) {
+      Some((rkey, _, _, sx, sy, sw, sh)) => {
+        shape_evict_gen.v += 1L
+        let tkey = ShapeTileKey::{
+          content_id: rkey.content_id,
+          sc_bits: rkey.sc_bits,
+          px_q: rkey.px_q,
+          py_q: rkey.py_q,
+          sx: rkey.tile_sx + sx,
+          sy: rkey.tile_sy + sy,
+          sw: sw,
+          sh: sh,
+        }
+        if shapes_cache.tile_to_glyph.get(tkey) == Some(k) {
+          shapes_cache.tile_to_glyph.remove(tkey)
+        }
+      }
+      Option::None => ()
+    }
+    shapes_cache.glyph_to_tile.remove(k)
+  }
+}
+
+///|
+/// Clear L2 tile bindings on atlas generation reset while keeping the L1 A8 raster LRU warm
+/// (re-uploads on the next frame without re-rasterising).
+fn shapes_atlas_forget() -> Unit {
+  if !shapes_cache.glyph_to_tile.is_empty() {
+    shape_evict_gen.v += 1L
+  }
+  shapes_cache.next_glyph_key = shape_glyph_key_base
+  shapes_cache.tile_to_glyph.clear()
+  shapes_cache.glyph_to_tile.clear()
+  shapes_cache.refused_frame = -1
+  shapes_cache.refused = 0
+}
+
+///|
+/// Full reset for a fresh Tester run: clears L1/L2 caches and counters.
+fn shapes_forget_all() -> Unit {
+  shapes_cache.content_ids.clear()
+  shapes_cache.contents.clear()
+  shapes_cache.next_content_id = 1
+  shapes_cache.rasters.clear()
+  shapes_cache.raster_bytes = 0
+  shapes_cache.next_glyph_key = shape_glyph_key_base
+  shapes_cache.tile_to_glyph.clear()
+  shapes_cache.glyph_to_tile.clear()
+  shapes_cache.rasterized = 0
+  shapes_cache.lru_hits = 0
+  shapes_cache.put_count = 0
+  shapes_cache.gpu_emits = 0
+  shapes_cache.refused_frame = -1
+  shapes_cache.refused = 0
+  shapes_cache.ever_put = false
+}
+
+fn shape_alloc_glyph_key() -> Int {
+  let k = shapes_cache.next_glyph_key
+  shapes_cache.next_glyph_key = k - 1
+  k
+}
+
+///|
+/// Deterministic failure/refusal key for `atlas_ran_short` / `glyph_kept(no_glyph)` so repeated
+/// retries on a static over-capacity scene produce a stable `short_sig` and let `glyphs_short_owed()` settle.
+fn shape_tile_short_key(tkey : ShapeTileKey) -> Int {
+  shape_glyph_key_base - (collections::hash_value(tkey) & 0x3FFFFFFF)
+}
+
+///|
+/// Compute tight local bounds of `outlines` padded by `hw` (0 for fills).
+fn shape_outlines_bounds(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double) -> (Bool, Double, Double, Double, Double) {
   let mut has = false
   let mut x0 = 1.0e18
   let mut y0 = 1.0e18
   let mut x1 = -1.0e18
   let mut y1 = -1.0e18
-  for bs in bands.fills {
-    for b in bs {
-      has = true
-      x0 = dmin(x0, b.x)
-      y0 = dmin(y0, b.y)
-      x1 = dmax(x1, b.x + b.w)
-      y1 = dmax(y1, b.y + b.h)
+  for o in outlines {
+    let pts = o.0
+    let n = pts.length() / 2
+    if n == 0 || (fill && n < 2) {
+      continue
+    }
+    has = true
+    let mut j = 0
+    while j + 1 < pts.length() {
+      let x = pts[j]
+      let y = pts[j + 1]
+      if x < x0 { x0 = x }
+      if y < y0 { y0 = y }
+      if x > x1 { x1 = x }
+      if y > y1 { y1 = y }
+      j += 2
     }
   }
-  for bs in bands.strokes {
-    for b in bs {
+  if !has {
+    (false, 0.0, 0.0, 0.0, 0.0)
+  } else {
+    (true, x0 - hw, y0 - hw, x1 + hw, y1 + hw)
+  }
+}
+
+///|
+/// Register or look up a `ShapeContent` by geometry (outlines, fill/stroke, half-width, even-odd).
+fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool) -> ShapeContent {
+  let key = ShapeContentKey::{ outlines: outlines, fill: fill, hw: hw, even_odd: even_odd }
+  match shapes_cache.content_ids.get(key) {
+    Some(id) =>
+    match shapes_cache.contents.get(id) {
+      Some(c) => {
+        // Touch LRU order using the owned outline copy in `c`.
+        let owned_key = ShapeContentKey::{ outlines: c.outlines, fill: c.fill, hw: c.hw, even_odd: c.even_odd }
+        shapes_cache.content_ids.remove(owned_key)
+        shapes_cache.content_ids.set(owned_key, id)
+        return c
+      }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  let (has, bx0, by0, bx1, by1) = shape_outlines_bounds(outlines, fill, if fill { 0.0 } else { hw })
+  let id = shapes_cache.next_content_id
+  shapes_cache.next_content_id = id + 1
+  let outlines_copy = collections::arr_map(outlines, fn(o) { (o.0.copy(), o.1) })
+  let key_copy = ShapeContentKey::{ outlines: outlines_copy, fill: fill, hw: hw, even_odd: even_odd }
+  let c = ShapeContent::{
+    id: id,
+    outlines: outlines_copy,
+    fill: fill,
+    hw: hw,
+    even_odd: even_odd,
+    bx0: bx0,
+    by0: by0,
+    bx1: bx1,
+    by1: by1,
+    geom_hash: key_copy.hash(),
+    empty: !has,
+  }
+  // Keep content table bounded (2048 unique geometries) to avoid unbounded growth in long sessions.
+  if shapes_cache.content_ids.length() >= 2048 {
+    let mut oldest_key : Option[ShapeContentKey] = Option::None
+    let mut oldest_id = -1
+    let iter = collections::ordered_map_iter_lazy(shapes_cache.content_ids)
+    match (iter.next)() {
+      Some((ok, oid)) => {
+        oldest_key = Some(ok)
+        oldest_id = oid
+      }
+      Option::None => ()
+    }
+    match oldest_key {
+      Some(ok) => {
+        shapes_cache.content_ids.remove(ok)
+        shapes_cache.contents.remove(oldest_id)
+      }
+      Option::None => ()
+    }
+  }
+  shapes_cache.content_ids.set(key_copy, id)
+  shapes_cache.contents.set(id, c)
+  c
+}
+
+///|
+/// Joint bounding-box center (in local node coordinates) across all active fill and stroke layers of `shapes`.
+fn shapes_bbox_center(shapes : Array[paint::Shape]) -> Option[(Double, Double)] {
+  let mut has = false
+  let mut x0 = 1.0e18
+  let mut y0 = 1.0e18
+  let mut x1 = -1.0e18
+  let mut y1 = -1.0e18
+  for s in shapes {
+    let has_fill = s.fill != 0L
+    let has_stroke = s.stroke != 0L && s.width > 0.0
+    if !has_fill && !has_stroke {
+      continue
+    }
+    let hw = if has_stroke { s.width * 0.5 } else { 0.0 }
+    let (ok, lx0, ly0, lx1, ly1) = shape_outlines_bounds(s.outlines, !has_stroke, hw)
+    if ok {
       has = true
-      x0 = dmin(x0, b.x)
-      y0 = dmin(y0, b.y)
-      x1 = dmax(x1, b.x + b.w)
-      y1 = dmax(y1, b.y + b.h)
+      if lx0 < x0 { x0 = lx0 }
+      if ly0 < y0 { y0 = ly0 }
+      if lx1 > x1 { x1 = lx1 }
+      if ly1 > y1 { y1 = ly1 }
     }
   }
   if has {
@@ -240,740 +477,1637 @@ fn shape_bands_center(bands : ShapeBands) -> Option[(Double, Double)] {
 }
 
 ///|
-/// Bands of a shape put at (`ox`, `oy`), `hw` half its stroke's width (0: a fill), in `color`: their pieces after the
-/// frame's, an instance each.
-fn Ctx::emit_bands(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand], hw : Double, color : Int64, alpha : Double, ink_center? : Option[(Double, Double)]) -> Unit {
-  let ink_center = match ink_center { Some(v) => v, None => Option::None }
-
-  let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
-  let center = if mark_ink {
-    match ink_center {
-      Some(c) => Some(c)
-      Option::None => bands_bbox_center(bands)
-    }
-  } else {
-    None
-  }
-  for b in bands {
-    let first = self.nsegs / 4
-    self.segs_append_arr(b.pieces)
-    let (dx, dy) = match center {
-      Some((scx, scy)) => (scx - (b.x + b.w * 0.5), scy - (b.y + b.h * 0.5))
-      Option::None => (0.0, 0.0)
-    }
-    self.push_inst(ox + b.x, oy + b.y, b.w, b.h, hw, 11.0, dx, dy, color, alpha, first.to_double(), (b.pieces.length() / 4).to_double(), if b.even_odd { 1.0 } else { 0.0 }, 0.0)
-    if glass_paint.ink_r > 0.0 {
-      let idx = (self.ninst - 1) * inst_size
-      self.inst[idx + 21] = glass_paint.ink_x.to_float()
-      self.inst[idx + 22] = glass_paint.ink_y.to_float()
-      self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
-    }
-  }
+/// Quantize device-pixel coordinate `g` into integer pixel `i` plus 1/4-px phase `q in 0..3` (max error 1/8 px).
+fn shape_quantize_phase(g : Double) -> (Int, Int) {
+  let q = (g * 4.0 + 0.5).floor().to_int()
+  let i = if q >= 0 { q / 4 } else { (q - 3) / 4 }
+  let p = q - i * 4
+  (i, p)
 }
 
 ///|
-/// Emit bands referencing pre-concatenated `ShapeBands.segs` starting at piece index `seg_off`, returning the next
-/// piece index (avoids appending to `self.segs` and slicing back out when building a `ViewBlock`).
-fn Ctx::emit_bands_at(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand], hw : Double, color : Int64, alpha : Double, seg_off : Int, ink_center? : Option[(Double, Double)]) -> Int {
-  let ink_center = match ink_center { Some(v) => v, None => Option::None }
-  let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
-  let center = if mark_ink {
-    match ink_center {
-      Some(c) => Some(c)
-      Option::None => bands_bbox_center(bands)
-    }
-  } else {
-    Option::None
+/// Pure CPU rasterisation of one sub-tile `(sx, sy, sw, sh)` of a shape layer via `skia`
+/// (Round cap / Round join for strokes, Winding or EvenOdd for fills).
+/// Allocates only `sw * sh` bytes so oversized shapes never exceed the L1 LRU budget.
+fn shape_rasterize_subtile_pure(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  sc : Double,
+  px_q : Int,
+  py_q : Int,
+  sx : Int,
+  sy : Int,
+  sw : Int,
+  sh : Int,
+) -> Option[FixedArray[Byte]] {
+  if sc <= 0.0 || sw <= 0 || sh <= 0 {
+    return Option::None
   }
-  let mut cur = seg_off
-  for b in bands {
-    let count = b.pieces.length() / 4
-    let (dx, dy) = match center {
-      Some((scx, scy)) => (scx - (b.x + b.w * 0.5), scy - (b.y + b.h * 0.5))
-      Option::None => (0.0, 0.0)
-    }
-    self.push_inst(ox + b.x, oy + b.y, b.w, b.h, hw, 11.0, dx, dy, color, alpha, cur.to_double(), count.to_double(), if b.even_odd { 1.0 } else { 0.0 }, 0.0)
-    if glass_paint.ink_r > 0.0 {
-      let idx = (self.ninst - 1) * inst_size
-      self.inst[idx + 21] = glass_paint.ink_x.to_float()
-      self.inst[idx + 22] = glass_paint.ink_y.to_float()
-      self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
-    }
-    cur = cur + count
+  let phx = px_q.to_double() * 0.25 - sx.to_double()
+  let phy = py_q.to_double() * 0.25 - sy.to_double()
+  let mask = match skia::Mask::new(sw, sh) {
+    Some(m) => m
+    Option::None => return Option::None
   }
-  cur
-}
-
-///|
-/// One shape's fill (`fill`) or stroke (`hw` half its width) as bands: its pieces, then a band at a time those that
-/// reach it, as shares of the band. Worked out in its own coordinates: the same numbers wherever it is drawn (moved,
-/// kept_nodes.pion), and once for the same outlines wherever they are drawn again (a row's icon in the row that takes its
-/// place, an old view's shape each frame: shape_bands_known).
-fn shape_band_of(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool, split~ : Bool = false) -> Array[ShapeBand] {
-  let mut total_segs = 0
+  let pb = skia::PathBuilder::new()
+  let dots_pb = skia::PathBuilder::new()
+  let mut has_main = false
+  let mut has_dots = false
   for o in outlines {
     let (pts, closed) = o
     let n = pts.length() / 2
     if n == 0 || (fill && n < 2) {
       continue
     }
-    if n == 1 {
-      total_segs += 1
-    } else {
-      total_segs += n - 1
-      if fill || closed {
-        total_segs += 1
+    if n == 1 && !fill && hw > 0.0 {
+      let rx = ((pts[0] - bx0) * sc + 1.0 + phx).to_float()
+      let ry = ((pts[1] - by0) * sc + 1.0 + phy).to_float()
+      dots_pb.push_circle(rx, ry, (hw * sc).to_float())
+      has_dots = true
+      continue
+    }
+    let x0 = ((pts[0] - bx0) * sc + 1.0 + phx).to_float()
+    let y0 = ((pts[1] - by0) * sc + 1.0 + phy).to_float()
+    pb.move_to(x0, y0)
+    for k in 1..<n {
+      let xk = ((pts[2 * k] - bx0) * sc + 1.0 + phx).to_float()
+      let yk = ((pts[2 * k + 1] - by0) * sc + 1.0 + phy).to_float()
+      pb.line_to(xk, yk)
+    }
+    if fill || closed {
+      pb.close()
+    }
+    has_main = true
+  }
+  if !fill && hw > 0.0 {
+    let combined = skia::PathBuilder::new()
+    let mut any = false
+    if has_main {
+      match pb.finish() {
+        Some(path) => {
+          let st = skia::Stroke::default()
+          st.width = (2.0 * hw * sc).to_float()
+          st.line_cap = skia::LineCap::Round
+          st.line_join = skia::LineJoin::Round
+          match path.stroke(st, 1.0f) {
+            Some(sp) => {
+              combined.push_path(sp)
+              any = true
+            }
+            Option::None => ()
+          }
+        }
+        Option::None => ()
       }
     }
+    if has_dots {
+      match dots_pb.finish() {
+        Some(dp) => {
+          combined.push_path(dp)
+          any = true
+        }
+        Option::None => ()
+      }
+    }
+    if any {
+      match combined.finish() {
+        Some(fp) => mask.fill_path(fp, skia::FillRule::Winding, true, skia::Transform::identity())
+        Option::None => ()
+      }
+    }
+  } else if has_main {
+    match pb.finish() {
+      Some(path) => {
+        let rule = if even_odd { skia::FillRule::EvenOdd } else { skia::FillRule::Winding }
+        mask.fill_path(path, rule, true, skia::Transform::identity())
+      }
+      Option::None => ()
+    }
   }
-  if total_segs > 32 {
-    return shape_band_made(outlines, fill, hw, even_odd, split=split)
+  Some(mask.data)
+}
+
+///|
+/// Pure CPU rasterisation of a shape layer via `skia` (Round cap / Round join for strokes, Winding or EvenOdd for fills).
+/// Returns `(tw, th, cover_a8)`. Safe to call from `ui::Worker` for cold-start prewarming.
+pub fn shape_rasterize_pure(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  bx1 : Double,
+  by1 : Double,
+  sc : Double,
+  px_q : Int,
+  py_q : Int,
+) -> Option[(Int, Int, FixedArray[Byte])] {
+  if sc <= 0.0 {
+    return Option::None
   }
-  let key : ShapeBandsKey = ShapeBandsKey::{ outlines: outlines, fill: fill, hw: hw, even_odd: even_odd, split: split }
-  match shape_bands_known.get(key) {
-    Some(b) => return b
+  let phx = px_q.to_double() * 0.25
+  let phy = py_q.to_double() * 0.25
+  let tw = ((bx1 - bx0) * sc + 2.0 + phx).ceil().to_int()
+  let th = ((by1 - by0) * sc + 2.0 + phy).ceil().to_int()
+  if tw <= 0 || th <= 0 {
+    return Option::None
+  }
+  match shape_rasterize_subtile_pure(outlines, fill, hw, even_odd, bx0, by0, sc, px_q, py_q, 0, 0, tw, th) {
+    Some(data) => Some((tw, th, data))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Insert a `ShapeRaster` into the 8 MB L1 A8 LRU, evicting oldest entries so `raster_bytes <= shape_lru_bytes_max`.
+fn shape_lru_insert(key : ShapeRasterKey, r : ShapeRaster) -> Unit {
+  if r.bytes > shape_lru_bytes_max {
+    return
+  }
+  while shapes_cache.raster_bytes + r.bytes > shape_lru_bytes_max && !shapes_cache.rasters.is_empty() {
+    let mut oldest : Option[(ShapeRasterKey, ShapeRaster)] = Option::None
+    let iter = collections::ordered_map_iter_lazy(shapes_cache.rasters)
+    match (iter.next)() {
+      Some((ok, ov)) => oldest = Some((ok, ov))
+      Option::None => ()
+    }
+    match oldest {
+      Some((ok, ov)) => {
+        shapes_cache.rasters.remove(ok)
+        shapes_cache.raster_bytes -= ov.bytes
+        if shapes_cache.raster_bytes < 0 {
+          shapes_cache.raster_bytes = 0
+        }
+      }
+      Option::None => break
+    }
+  }
+  shapes_cache.rasters.set(key, r)
+  shapes_cache.raster_bytes += r.bytes
+}
+
+///|
+/// Look up or rasterise a full shape (`tw * th <= shape_lru_bytes_max`) into the 8 MB L1 A8 LRU.
+fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int) -> Option[ShapeRaster] {
+  let key = ShapeRasterKey::{
+    content_id: content.id,
+    sc_bits: sc.to_bits(),
+    px_q: px_q,
+    py_q: py_q,
+    tile_sx: 0,
+    tile_sy: 0,
+  }
+  match shapes_cache.rasters.get(key) {
+    Some(r) => {
+      shapes_cache.rasters.remove(key)
+      shapes_cache.rasters.set(key, r)
+      shapes_cache.lru_hits += 1
+      return Some(r)
+    }
     Option::None => ()
   }
-  let out = shape_band_made(outlines, fill, hw, even_odd, split=split)
-  // (a few hundred kept, all let go at once past them: what is drawn now is soon among them again)
-  if shape_bands_known.length() >= 1024 {
-    shape_bands_known.clear()
+  let (tw, th, cover) = match shape_rasterize_pure(
+    content.outlines,
+    content.fill,
+    content.hw,
+    content.even_odd,
+    content.bx0,
+    content.by0,
+    content.bx1,
+    content.by1,
+    sc,
+    px_q,
+    py_q,
+  ) {
+    Some(v) => v
+    Option::None => return Option::None
   }
-  // (by a copy of its outlines: one of theirs changed after is not the outlines these were made of)
-  shape_bands_known.set(ShapeBandsKey::{ outlines: collections::arr_map(outlines, fn(o) { (o.0.copy(), o.1) }), fill: fill, hw: hw, even_odd: even_odd, split: split }, out)
+  shapes_cache.rasterized += 1
+  let bytes = tw * th
+  let r = ShapeRaster::{
+    key: key,
+    geom_hash: content.geom_hash,
+    tw: tw,
+    th: th,
+    cover: cover,
+    bytes: bytes,
+  }
+  shape_lru_insert(key, r)
+  Some(r)
+}
+
+///|
+/// Look up or rasterise a single bounded sub-tile (`sw * sh <= 512*512`) for an oversized shape
+/// whose full bounding box exceeds `shape_lru_bytes_max`, keeping L1 strictly within its 8 MB cap.
+fn shape_subtile_raster_get(
+  content : ShapeContent,
+  sc : Double,
+  px_q : Int,
+  py_q : Int,
+  sx : Int,
+  sy : Int,
+  sw : Int,
+  sh : Int,
+) -> Option[ShapeRaster] {
+  let key = ShapeRasterKey::{
+    content_id: content.id,
+    sc_bits: sc.to_bits(),
+    px_q: px_q,
+    py_q: py_q,
+    tile_sx: sx,
+    tile_sy: sy,
+  }
+  match shapes_cache.rasters.get(key) {
+    Some(r) if r.tw == sw && r.th == sh => {
+      shapes_cache.rasters.remove(key)
+      shapes_cache.rasters.set(key, r)
+      shapes_cache.lru_hits += 1
+      return Some(r)
+    }
+    _ => ()
+  }
+  let cover = match shape_rasterize_subtile_pure(
+    content.outlines,
+    content.fill,
+    content.hw,
+    content.even_odd,
+    content.bx0,
+    content.by0,
+    sc,
+    px_q,
+    py_q,
+    sx,
+    sy,
+    sw,
+    sh,
+  ) {
+    Some(d) => d
+    Option::None => return Option::None
+  }
+  shapes_cache.rasterized += 1
+  let bytes = sw * sh
+  let r = ShapeRaster::{
+    key: key,
+    geom_hash: content.geom_hash,
+    tw: sw,
+    th: sh,
+    cover: cover,
+    bytes: bytes,
+  }
+  shape_lru_insert(key, r)
+  Some(r)
+}
+
+///|
+/// Determine the largest square tile side accepted by `atlas.holds`.
+fn shape_atlas_tile_limit(atlas : hostapi::PagedAtlas) -> Int {
+  let mut lim = hostapi::atlas_plot
+  while lim > 1 && !atlas.holds(lim, lim) {
+    lim = lim / 2
+  }
+  if lim < 1 { 1 } else { lim }
+}
+
+///|
+/// Extract a contiguous sub-rectangle `(sx, sy, sw, sh)` from an A8 raster of width `tw`.
+fn shape_sub_cover(src : FixedArray[Byte], tw : Int, sx : Int, sy : Int, sw : Int, sh : Int) -> FixedArray[Byte] {
+  if sx == 0 && sy == 0 && sw == tw && sh * tw == src.length() {
+    return src
+  }
+  let out = FixedArray::make(sw * sh, 0.to_byte())
+  for row in 0..<sh {
+    let s_off = (sy + row) * tw + sx
+    let d_off = row * sw
+    for col in 0..<sw {
+      out[d_off + col] = src[s_off + col]
+    }
+  }
   out
 }
 
 ///|
-/// The bands outlines come to (shape_band_of), by their outlines alone: the same numbers for the same outlines,
-/// whichever node or view draws them, read only once made.
-// kept across runs: what the same outlines come to, the same in any run
-// moved to 00_init_order.pion: shape_bands_known
-
-///|
-/// What shape_bands_known keeps bands by: the outlines, and how they are filled or stroked (shape_band_of).
-
-#derive(Eq)
-struct ShapeBandsKey {
-  outlines : Array[(Array[Double], Bool)]
-  fill : Bool
-  hw : Double
-  even_odd : Bool
-  split : Bool
-}
-impl collections::Hash for ShapeBandsKey {
-  fn hash_combine(self : ShapeBandsKey, hasher : collections::Hasher) -> Unit {
-    for __he0 in self.outlines { { let __ht1 = __he0; for __he2 in __ht1.0 { hasher.combine_double(__he2) }; hasher.combine_bool(__ht1.1); } }
-    hasher.combine_bool(self.fill)
-    hasher.combine_double(self.hw)
-    hasher.combine_bool(self.even_odd)
-    hasher.combine_bool(self.split)
-  }
-}
-
-pub fn ShapeBandsKey::hash(self : ShapeBandsKey) -> Int {
-  collections::hash_value(self)
-}
-
-impl collections::MapKey for ShapeBandsKey {
-  fn key_hash(self : ShapeBandsKey) -> Int {
-    collections::hash_value(self)
-  }
-  fn key_eq(self : ShapeBandsKey, other : ShapeBandsKey) -> Bool {
-    self == other
+/// Look up an already-uploaded L2 atlas tile by `ShapeTileKey` without touching L1 `ShapeRaster`.
+fn shape_tile_hit(tkey : ShapeTileKey, sc : Double) -> Option[Glyph] {
+  match shapes_cache.tile_to_glyph.get(tkey) {
+    Some(k) =>
+    match text_cache.glyphs.get(k) {
+      Some(g) if g.plot >= 0 && !glyph_other_scale(g, sc) => {
+        atlas_of(false).drawn(g.plot)
+        glyph_kept(k, g)
+        Some(g)
+      }
+      Some(_) => {
+        shapes_cache.tile_to_glyph.remove(tkey)
+        Option::None
+      }
+      Option::None => {
+        shapes_cache.tile_to_glyph.remove(tkey)
+        shapes_cache.glyph_to_tile.remove(k)
+        Option::None
+      }
+    }
+    Option::None => Option::None
   }
 }
 
 ///|
-fn shape_band_made(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool, split~ : Bool = false) -> Array[ShapeBand] {
-  let out = []
-  let segs : Array[Double] = []
+/// Place and upload a single tile `(src_sx, src_sy, sw, sh)` from `raster` into the monochrome atlas at scale `sc`,
+/// recording the persistent L2 mapping `tkey -> key`.
+/// Mirrors `halo_cell`'s refusal & atlas-full handling (`atlas_ran_short` + `glyph_kept(no_glyph)`).
+fn shape_tile_put(
+  tkey : ShapeTileKey,
+  content : ShapeContent,
+  raster : ShapeRaster,
+  src_sx : Int,
+  src_sy : Int,
+  sw : Int,
+  sh : Int,
+  sc : Double,
+) -> Option[Glyph] {
+  let short_key = shape_tile_short_key(tkey)
+  if shapes_cache.refused_frame == text_cache.frame {
+    glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+    return Option::None
+  }
+  let (atlas, _) = atlas_for(false)
+  if !atlas.holds(sw, sh) {
+    return Option::None
+  }
+  if shapes_cache.next_glyph_key <= -0x7FFFFFFF {
+    atlas_ran_short(short_key, sw, sh)
+    glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+    return Option::None
+  }
+  let key = shape_alloc_glyph_key()
+  match atlas.place(key, sw, sh, glyph_gone) {
+    Some((plot, x, y)) => {
+      let bytes = shape_sub_cover(raster.cover, raster.tw, src_sx, src_sy, sw, sh)
+      if !h_atlas_put_cover(x, y, sw, sh, bytes) {
+        shapes_cache.refused_frame = text_cache.frame
+        shapes_cache.refused += 1
+        atlas_ran_short(short_key, sw, sh)
+        glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+        return Option::None
+      }
+      shapes_cache.ever_put = true
+      shapes_cache.refused = 0
+      shapes_cache.put_count += 1
+      let g = Glyph::{
+        u: x.to_double(),
+        v: y.to_double(),
+        gw: sw.to_double() / sc,
+        gh: sh.to_double() / sc,
+        ox: 0.0,
+        oy: 0.0,
+        color: false,
+        plot: plot,
+        in_colour: false,
+        sc: sc,
+      }
+      text_cache.glyphs.set(key, g)
+      shapes_cache.tile_to_glyph.set(tkey, key)
+      shapes_cache.glyph_to_tile.set(key, (raster.key, content, sc, src_sx, src_sy, sw, sh))
+      glyph_kept(key, g)
+      Some(g)
+    }
+    Option::None => {
+      atlas_ran_short(short_key, sw, sh)
+      glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
+      Option::None
+    }
+  }
+}
+
+///|
+/// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
+/// `(ix, iy, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
+///
+/// - Checks L2 `tile_to_glyph` before touching L1 `ShapeRaster` so L1 eviction never causes
+///   redundant CPU re-rasterisation or duplicate GPU atlas uploads for still-live tiles.
+/// - Shapes whose full A8 raster exceeds `shape_lru_bytes_max` (8 MiB) are rasterised tile-by-tile
+///   (`<= lim x lim`, skipping tiles outside `clip` when provided) so single-entry allocation and
+///   `shapes_cache.raster_bytes` never exceed `shape_lru_bytes_max`.
+/// - When an individual tile fails to place/upload, `any_short` is set to `true` (already recorded
+///   via `atlas_ran_short`) and all tiles that succeeded are still returned so the layer never vanishes.
+fn shape_resolve_tiles(
+  content : ShapeContent,
+  ox : Double,
+  oy : Double,
+  sc : Double,
+  clip? : Option[(Double, Double, Double, Double)],
+) -> (Int, Int, Array[(Int, Int, Int, Int, Glyph)], Bool) {
+  let clip = match clip { Some(v) => v, None => Option::None }
+  if content.empty || sc <= 0.0 {
+    return (0, 0, [], false)
+  }
+  let (atlas, _) = atlas_for(false)
+  if !atlas.sized() {
+    return (0, 0, [], false)
+  }
+  let gx = (ox + content.bx0) * sc - 1.0
+  let gy = (oy + content.by0) * sc - 1.0
+  let (ix, px_q) = shape_quantize_phase(gx)
+  let (iy, py_q) = shape_quantize_phase(gy)
+  let phx = px_q.to_double() * 0.25
+  let phy = py_q.to_double() * 0.25
+  let tw = ((content.bx1 - content.bx0) * sc + 2.0 + phx).ceil().to_int()
+  let th = ((content.by1 - content.by0) * sc + 2.0 + phy).ceil().to_int()
+  if tw <= 0 || th <= 0 {
+    return (ix, iy, [], false)
+  }
+  let sc_bits = sc.to_bits()
+  let lim = shape_atlas_tile_limit(atlas)
+  let nx = (tw + lim - 1) / lim
+  let ny = (th + lim - 1) / lim
+  // Oversized static shape (> 8 MiB full bitmap): rasterise bounded tiles (`<= lim x lim`) directly,
+  // skipping offscreen tiles when a non-rotated screen clip is available.
+  if tw.to_int64() * th.to_int64() > shape_lru_bytes_max.to_int64() {
+    let (tx0, ty0, tx1, ty1) = match clip {
+      Some((cx0, cy0, cx1, cy1)) if cx1 > cx0 && cy1 > cy0 => {
+        let px0 = (cx0 * sc).floor().to_int() - ix
+        let py0 = (cy0 * sc).floor().to_int() - iy
+        let px1 = (cx1 * sc).ceil().to_int() - ix
+        let py1 = (cy1 * sc).ceil().to_int() - iy
+        let ax0 = if px0 <= 0 { 0 } else { px0 / lim }
+        let ay0 = if py0 <= 0 { 0 } else { py0 / lim }
+        let ax1 = if px1 <= 0 { 0 } else { (px1 + lim - 1) / lim }
+        let ay1 = if py1 <= 0 { 0 } else { (py1 + lim - 1) / lim }
+        (
+          if ax0 < nx { ax0 } else { nx },
+          if ay0 < ny { ay0 } else { ny },
+          if ax1 < nx { ax1 } else { nx },
+          if ay1 < ny { ay1 } else { ny },
+        )
+      }
+      _ => (0, 0, nx, ny)
+    }
+    let out : Array[(Int, Int, Int, Int, Glyph)] = []
+    let mut any_short = false
+    for ty in ty0..<ty1 {
+      let sy = ty * lim
+      let sh = if sy + lim <= th { lim } else { th - sy }
+      for tx in tx0..<tx1 {
+        let sx = tx * lim
+        let sw = if sx + lim <= tw { lim } else { tw - sx }
+        let tkey = ShapeTileKey::{
+          content_id: content.id,
+          sc_bits: sc_bits,
+          px_q: px_q,
+          py_q: py_q,
+          sx: sx,
+          sy: sy,
+          sw: sw,
+          sh: sh,
+        }
+        match shape_tile_hit(tkey, sc) {
+          Some(g) => out.push((sx, sy, sw, sh, g))
+          Option::None =>
+          match shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh) {
+            Some(tr) =>
+            match shape_tile_put(tkey, content, tr, 0, 0, sw, sh, sc) {
+              Some(g) => out.push((sx, sy, sw, sh, g))
+              Option::None => any_short = true
+            }
+            Option::None => any_short = true
+          }
+        }
+      }
+    }
+    return (ix, iy, out, any_short)
+  }
+  let out : Array[(Int, Int, Int, Int, Glyph)] = Array::with_capacity(nx * ny)
+  let mut any_short = false
+  let mut raster_opt : Option[ShapeRaster] = Option::None
+  let mut raster_failed = false
+  for ty in 0..<ny {
+    let sy = ty * lim
+    let sh = if sy + lim <= th { lim } else { th - sy }
+    for tx in 0..<nx {
+      let sx = tx * lim
+      let sw = if sx + lim <= tw { lim } else { tw - sx }
+      let tkey = ShapeTileKey::{
+        content_id: content.id,
+        sc_bits: sc_bits,
+        px_q: px_q,
+        py_q: py_q,
+        sx: sx,
+        sy: sy,
+        sw: sw,
+        sh: sh,
+      }
+      match shape_tile_hit(tkey, sc) {
+        Some(g) => out.push((sx, sy, sw, sh, g))
+        Option::None => {
+          if raster_opt is Option::None && !raster_failed {
+            match shape_raster_get(content, sc, px_q, py_q) {
+              Some(r) => raster_opt = Some(r)
+              Option::None => raster_failed = true
+            }
+          }
+          match raster_opt {
+            Some(r) =>
+            match shape_tile_put(tkey, content, r, sx, sy, sw, sh, sc) {
+              Some(g) => out.push((sx, sy, sw, sh, g))
+              Option::None => any_short = true
+            }
+            Option::None => any_short = true
+          }
+        }
+      }
+    }
+  }
+  (ix, iy, out, any_short)
+}
+
+///|
+/// Decide whether a large shape layer should use the direct GPU path (kind 10 strokes / kind 18 convex quads)
+/// based on pixel area > threshold and consecutive geometry-change frames.
+fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc : Double) -> Bool {
+  if content.empty || sc <= 0.0 {
+    return false
+  }
+  let area_px = (content.bx1 - content.bx0) * sc * (content.by1 - content.by0) * sc
+  if area_px <= shape_gpu_area_threshold {
+    return false
+  }
+  match cid {
+    Some(id) => {
+      let f = text_cache.frame
+      if looks_ref_pass.v {
+        // Tester reference rebuild pass: read the main pass's GPU decision without mutating motion hysteresis.
+        let rseq = looks_ref_seq.v
+        return match view_shape_motion.get(id) {
+          Some(m) => {
+            if m.ref_seq != rseq {
+              m.ref_seq = rseq
+              m.ref_slot = 0
+            }
+            let slot = m.ref_slot
+            m.ref_slot += 1
+            if slot < m.slots.length() {
+              m.slots[slot].use_gpu
+            } else {
+              false
+            }
+          }
+          Option::None => false
+        }
+      }
+      match view_shape_motion.get(id) {
+        Some(m) => {
+          if m.last_frame != f {
+            m.last_frame = f
+            m.next_slot = 0
+          }
+          let slot = m.next_slot
+          m.next_slot += 1
+          if slot < m.slots.length() {
+            let sm = m.slots[slot]
+            if sm.last_hash != content.geom_hash {
+              sm.last_hash = content.geom_hash
+              sm.changed_streak += 1
+              sm.still_streak = 0
+              if sm.changed_streak >= 2 {
+                sm.use_gpu = true
+              }
+            } else {
+              sm.still_streak += 1
+              sm.changed_streak = 0
+              if sm.still_streak >= 2 {
+                sm.use_gpu = false
+              }
+            }
+            sm.use_gpu
+          } else {
+            m.slots.push(ShapeSlotMotion::{
+              last_hash: content.geom_hash,
+              changed_streak: 0,
+              still_streak: 0,
+              use_gpu: false,
+            })
+            false
+          }
+        }
+        Option::None => {
+          view_shape_motion.put(
+            id,
+            ShapeMotion::{
+              last_frame: f,
+              next_slot: 1,
+              ref_seq: 0,
+              ref_slot: 0,
+              slots: [ShapeSlotMotion::{
+                last_hash: content.geom_hash,
+                changed_streak: 0,
+                still_streak: 0,
+                use_gpu: false,
+              }],
+            },
+          )
+          false
+        }
+      }
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// Emit a stroke directly on the GPU as `kind 10` round-capped line segments (O(1) per fragment).
+/// Returns `false` for translucent multi-segment strokes so the caller falls back to the Skia atlas
+/// (single A8 composite with zero joint overdraw).
+fn Ctx::emit_shape_gpu_stroke(
+  self : Ctx,
+  ox : Double,
+  oy : Double,
+  outlines : Array[(Array[Double], Bool)],
+  hw : Double,
+  color : Int64,
+  alpha : Double,
+  eff_alpha? : Double,
+  no_split? : Bool,
+) -> Bool {
+  let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let ns = match no_split { Some(v) => v, None => false }
+  let col_a = (color & 0xFFL).to_double() / 255.0
+  let total_a = col_a * ea
+  if ns || total_a < 0.999 {
+    let mut segs = 0
+    for o in outlines {
+      let (pts, closed) = o
+      let n = pts.length() / 2
+      if n == 1 {
+        segs += 1
+      } else if n >= 2 {
+        segs += n - 1 + (if closed { 1 } else { 0 })
+      }
+      if segs > 1 {
+        return false
+      }
+    }
+  }
+  shapes_cache.gpu_emits += 1
   for o in outlines {
     let (pts, closed) = o
     let n = pts.length() / 2
-    if n == 0 || (fill && n < 2) {
+    if n == 0 {
       continue
     }
     if n == 1 {
-      // a dot: a piece of no length, round
-      segs.push(pts[0])
-      segs.push(pts[1])
-      segs.push(pts[0])
-      segs.push(pts[1])
+      let x = ox + pts[0]
+      let y = oy + pts[1]
+      self.emit_line(x, y, x, y, hw, color, alpha)
       continue
     }
     for k in 0..<(n - 1) {
-      segs.push(pts[2 * k])
-      segs.push(pts[2 * k + 1])
-      segs.push(pts[2 * k + 2])
-      segs.push(pts[2 * k + 3])
+      self.emit_line(ox + pts[2 * k], oy + pts[2 * k + 1], ox + pts[2 * k + 2], oy + pts[2 * k + 3], hw, color, alpha)
     }
-    if fill || closed {
-      segs.push(pts[2 * n - 2])
-      segs.push(pts[2 * n - 1])
-      segs.push(pts[0])
-      segs.push(pts[1])
+    if closed {
+      self.emit_line(ox + pts[2 * n - 2], oy + pts[2 * n - 1], ox + pts[0], oy + pts[1], hw, color, alpha)
     }
-  }
-  let count = segs.length() / 4
-  if count == 0 {
-    return out
-  }
-  // as far round its pieces as a pixel of it reaches: its stroke and a pixel more (a fill's rows half a pixel off)
-  let m = hw + 1.0
-  let mut y0 = 1.0e18
-  let mut y1 = -1.0e18
-  for k in 0..<count {
-    y0 = dmin(y0, dmin(segs[4 * k + 1], segs[4 * k + 3]))
-    y1 = dmax(y1, dmax(segs[4 * k + 1], segs[4 * k + 3]))
-  }
-  y0 = y0 - m
-  y1 = y1 + m
-  let b0s : Array[Double] = []
-  let b1s : Array[Double] = []
-  let mut b0 = y0
-  while b0 < y1 {
-    let b1 = dmin(b0 + shape_band, y1)
-    b0s.push(b0)
-    b1s.push(b1)
-    b0 = b1
-  }
-  let band_count = b0s.length()
-  if band_count == 0 {
-    return out
-  }
-  let buckets : Array[Array[Int]] = collections::arr_makei(band_count, fn(_) { [] })
-  for k in 0..<count {
-    let ya = dmin(segs[4 * k + 1], segs[4 * k + 3])
-    let yb = dmax(segs[4 * k + 1], segs[4 * k + 3])
-    let raw0 = ((ya - m - y0) / shape_band).floor().to_int() - 1
-    let raw1 = ((yb + m - y0) / shape_band).floor().to_int() + 1
-    let bi0 = if raw0 < 0 { 0 } else if raw0 >= band_count { band_count - 1 } else { raw0 }
-    let bi1 = if raw1 < 0 { 0 } else if raw1 >= band_count { band_count - 1 } else { raw1 }
-    for bi in bi0..=bi1 {
-      if yb >= b0s[bi] - m && ya <= b1s[bi] + m {
-        buckets[bi].push(k)
-      }
-    }
-  }
-  for bi in 0..<band_count {
-    let mine = buckets[bi]
-    if mine.length() > 0 {
-      let mut x0 = 1.0e18
-      let mut x1 = -1.0e18
-      for k in mine {
-        x0 = dmin(x0, dmin(segs[4 * k], segs[4 * k + 2]))
-        x1 = dmax(x1, dmax(segs[4 * k], segs[4 * k + 2]))
-      }
-      let bx = x0 - m
-      let bw = x1 - x0 + 2.0 * m
-      let by = b0s[bi]
-      let bh = b1s[bi] - by
-      if split && !fill && bw > 64.0 && mine.length() > 1 {
-        split_stroke_band(out, segs, mine, bx, bx + bw, by, bh, m)
-      } else {
-        push_shape_band(out, segs, mine, bx, bw, by, bh, fill && even_odd)
-      }
-    }
-  }
-  out
-}
-
-/// A stroke uses the minimum distance to its segments. Split the quad into disjoint halves, copying a segment
-/// across the cut only when its padded x extent reaches both halves. Trim empty space from each half. A fill
-/// must keep its full list of crossings to accumulate the winding number.
-fn split_stroke_band(out : Array[ShapeBand], segs : Array[Double], mine : Array[Int], x0 : Double, x1 : Double, y : Double, h : Double, margin : Double) -> Unit {
-  let w = x1 - x0
-  let mid = x0 + w * 0.5
-  if w > 64.0 && mine.length() > 1 && mid > x0 && mid < x1 {
-    let left : Array[Int] = []
-    let right : Array[Int] = []
-    let mut left_end = x0
-    let mut right_start = x1
-    for k in mine {
-      let lo = dmin(segs[4 * k], segs[4 * k + 2]) - margin
-      let hi = dmax(segs[4 * k], segs[4 * k + 2]) + margin
-      if lo < mid {
-        left.push(k)
-        left_end = dmax(left_end, hi)
-      }
-      if hi > mid {
-        right.push(k)
-        right_start = dmin(right_start, lo)
-      }
-    }
-    // If every segment crosses the cut, splitting only duplicates the work.
-    if left.length() != mine.length() || right.length() != mine.length() {
-      if !left.is_empty() {
-        split_stroke_band(out, segs, left, x0, dmin(mid, left_end), y, h, margin)
-      }
-      if !right.is_empty() {
-        split_stroke_band(out, segs, right, dmax(mid, right_start), x1, y, h, margin)
-      }
-      return
-    }
-  }
-  push_shape_band(out, segs, mine, x0, w, y, h, false)
-}
-
-fn push_shape_band(out : Array[ShapeBand], segs : Array[Double], mine : Array[Int], x : Double, w : Double, y : Double, h : Double, even_odd : Bool) -> Unit {
-  let pieces = Array::make(mine.length() * 4, 0.0)
-  for i, k in mine {
-    pieces[4 * i] = (segs[4 * k] - x) / w
-    pieces[4 * i + 1] = (segs[4 * k + 1] - y) / h
-    pieces[4 * i + 2] = (segs[4 * k + 2] - x) / w
-    pieces[4 * i + 3] = (segs[4 * k + 3] - y) / h
-  }
-  out.push(ShapeBand::{ x: x, y: y, w: w, h: h, pieces: pieces, even_odd: even_odd })
-}
-
-///|
-/// Pieces of shapes put among the frame's as one run, the same each frame (a row drawn again as kept, a node's block):
-/// its instances of kind 12 as packed, its first piece the first of an instance wherever it comes (Ctx::segs_whole),
-/// only those it fills whole: taken as they were put among the frame's the second time they go there (`seen` the
-/// first), one put once (drawn anew, a list kept again as a row comes in) packed for nothing never.
-struct SegPack {
-  mut packed : Option[FixedArray[Float]]
-  mut flat : Option[FixedArray[Double]]
-  mut seen : Bool
-}
-
-///|
-fn SegPack::new() -> SegPack {
-  SegPack::{ packed: Option::None, flat: Option::None, seen: false }
-}
-
-///|
-struct SegRun {
-  at : Int
-  segs : Array[Double]
-  pack : SegPack
-  mut tail_clean : Bool
-}
-
-///|
-/// The runs among the frame's pieces put as they were before (Ctx::segs_put): where each begins, its pieces, their
-/// pack, and whether `segs_whole` already padded its partial tail instance with pure `+0.0` (so `emit_segs` can skip
-/// scanning the tail slots).
-// kept across runs: emptied with the frame's pieces (Ctx::segs_cut)
-// moved to 00_init_order.pion: seg_runs
-
-///|
-fn Ctx::segs_ensure(self : Ctx, need : Int) -> Unit {
-  if need <= self.segs.length() {
-    return
-  }
-  let mut cap = if self.segs.length() > 0 { self.segs.length() } else { 256 }
-  while cap < need {
-    cap = cap * 2
-  }
-  let grown = FixedArray::make(cap, 0.0)
-  if self.nsegs > 0 {
-    self.segs.blit_to(grown, len=self.nsegs)
-  }
-  self.segs = grown
-}
-
-///|
-fn Ctx::segs_push(self : Ctx, v : Double) -> Unit {
-  self.segs_ensure(self.nsegs + 1)
-  self.segs[self.nsegs] = v
-  self.nsegs = self.nsegs + 1
-}
-
-///|
-fn Ctx::segs_append_fixed(self : Ctx, src : FixedArray[Double], n : Int) -> Unit {
-  if n <= 0 {
-    return
-  }
-  let base = self.nsegs
-  self.segs_ensure(base + n)
-  src.blit_to(self.segs, len=n, dst_offset=base)
-  self.nsegs = base + n
-}
-
-///|
-fn Ctx::segs_append_arr(self : Ctx, src : Array[Double]) -> Unit {
-  let n = src.length()
-  if n == 0 {
-    return
-  }
-  let base = self.nsegs
-  self.segs_ensure(base + n)
-  let dst = self.segs
-  let mut i = 0
-  while i < n {
-    dst[base + i] = src[i]
-    i = i + 1
-  }
-  self.nsegs = base + n
-}
-
-///|
-fn Ctx::segs_slice(self : Ctx, from : Int, to : Int) -> Array[Double] {
-  let start = if from < 0 { 0 } else if from > self.nsegs { self.nsegs } else { from }
-  let stop = if to < start { start } else if to > self.nsegs { self.nsegs } else { to }
-  let n = stop - start
-  if n <= 0 {
-    return []
-  }
-  let out : Array[Double] = Array::with_capacity(n)
-  let src = self.segs
-  let mut i = start
-  while i < stop {
-    out.push(src[i])
-    i = i + 1
-  }
-  out
-}
-
-///|
-/// Pieces `segs`, the same as the last time `pack` went with them, put after the frame's: packed as they were, each
-/// frame only copied (Ctx::emit_segs).
-fn Ctx::segs_put(self : Ctx, segs : Array[Double], pack : SegPack) -> Unit {
-  let n = segs.length()
-  if n == 0 {
-    return
-  }
-  self.segs_whole()
-  let at = self.nsegs / 4
-  match pack.flat {
-    Some(f) if f.length() == n => self.segs_append_fixed(f, n)
-    _ => {
-      let base = self.nsegs
-      self.segs_ensure(base + n)
-      let dst = self.segs
-      if pack.seen {
-        let f = FixedArray::make(n, 0.0)
-        let mut i = 0
-        while i < n {
-          let v = segs[i]
-          f[i] = v
-          dst[base + i] = v
-          i = i + 1
-        }
-        pack.flat = Some(f)
-      } else {
-        let mut i = 0
-        while i < n {
-          dst[base + i] = segs[i]
-          i = i + 1
-        }
-      }
-      self.nsegs = base + n
-    }
-  }
-  if n >= 4 {
-    seg_runs.push(SegRun::{ at: at, segs: segs, pack: pack, tail_clean: false })
-  }
-}
-
-///|
-/// The frame's pieces made up to whole instances (six to one, kind 12) with pieces of nothing, which no band reaches:
-/// so what the window's tree puts among them (Ctx::segs_put, an old view hosted, a row being kept) begins an instance
-/// wherever it comes, packed as kept the one way (SegPack, its first piece the first of an instance) and so as
-/// drawing it anew puts it.
-fn Ctx::segs_whole(self : Ctx) -> Unit {
-  let n_runs = seg_runs.length()
-  if n_runs > 0 {
-    let last = seg_runs[n_runs - 1]
-    if !last.tail_clean && self.nsegs == 4 * last.at + last.segs.length() {
-      last.tail_clean = true
-    }
-  }
-  let rem = (self.nsegs % (4 * 6))
-  if rem != 0 {
-    let pad = (4 * 6) - rem
-    let base = self.nsegs
-    self.segs_ensure(base + pad)
-    let dst = self.segs
-    let mut i = 0
-    while i < pad {
-      dst[base + i] = 0.0
-      i = i + 1
-    }
-    self.nsegs = base + pad
-  }
-}
-
-///|
-/// Where the next pieces the window's tree puts among the frame's begin (Ctx::segs_whole), none made up yet: so what
-/// is begun to be kept and puts none adds none.
-fn Ctx::segs_whole_at(self : Ctx) -> Int {
-  (self.nsegs / 4 + 5) / 6 * 6
-}
-
-///|
-/// The frame's pieces from the `at`th on (none where it put none from there: Ctx::segs_whole_at).
-fn Ctx::segs_from(self : Ctx, at : Int) -> Array[Double] {
-  if at * 4 >= self.nsegs {
-    empty_view_segs
-  } else {
-    self.segs_slice(at * 4, self.nsegs)
-  }
-}
-
-///|
-/// The frame's pieces cut to the first `len` numbers, and the runs among those cut off forgotten.
-fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
-  if len < self.nsegs {
-    self.nsegs = if len < 0 { 0 } else { len }
-  }
-  while seg_runs.length() > 0 {
-    let last = seg_runs[seg_runs.length() - 1]
-    if 4 * last.at + last.segs.length() <= len {
-      let whole_len = ((last.at + last.segs.length() / 4 + 5) / 6) * (4 * 6)
-      if last.tail_clean && len < whole_len {
-        last.tail_clean = false
-      }
-      break
-    }
-    collections::arr_unsafe_pop(seg_runs)
-  }
-}
-
-///|
-/// Instance `j` of the frame's kind 12 written at `b` in `a` from the frame's pieces (`n` of them).
-fn seg_inst_put(a : FixedArray[Float], b : Int, segs : FixedArray[Double], j : Int, n : Int) -> Unit {
-  let first = j * 6
-  if first + 6 <= n {
-    // (all six pieces: slots 0..31 written whole (the six pieces at seg_slots 0, 2, 3, 4, 6, 7 and seg_inst's own
-    // numbers between them), the rest of seg_inst after them, no blit of all of it first)
-    let p = 4 * first
-    { a[b] = segs[p].to_float() }
-    { a[b + 1] = segs[p + 1].to_float() }
-    { a[b + 2] = segs[p + 2].to_float() }
-    { a[b + 3] = segs[p + 3].to_float() }
-    { a[b + 4] = 0.0f }
-    { a[b + 5] = 12.0f }
-    { a[b + 6] = 0.0f }
-    { a[b + 7] = 0.0f }
-    { a[b + 8] = segs[p + 4].to_float() }
-    { a[b + 9] = segs[p + 5].to_float() }
-    { a[b + 10] = segs[p + 6].to_float() }
-    { a[b + 11] = segs[p + 7].to_float() }
-    { a[b + 12] = segs[p + 8].to_float() }
-    { a[b + 13] = segs[p + 9].to_float() }
-    { a[b + 14] = segs[p + 10].to_float() }
-    { a[b + 15] = segs[p + 11].to_float() }
-    { a[b + 16] = segs[p + 12].to_float() }
-    { a[b + 17] = segs[p + 13].to_float() }
-    { a[b + 18] = segs[p + 14].to_float() }
-    { a[b + 19] = segs[p + 15].to_float() }
-    { a[b + 20] = 0.0f }
-    { a[b + 21] = 0.0f }
-    { a[b + 22] = 0.0f }
-    { a[b + 23] = 0.0f }
-    { a[b + 24] = segs[p + 16].to_float() }
-    { a[b + 25] = segs[p + 17].to_float() }
-    { a[b + 26] = segs[p + 18].to_float() }
-    { a[b + 27] = segs[p + 19].to_float() }
-    { a[b + 28] = segs[p + 20].to_float() }
-    { a[b + 29] = segs[p + 21].to_float() }
-    { a[b + 30] = segs[p + 22].to_float() }
-    { a[b + 31] = segs[p + 23].to_float() }
-    seg_inst.blit_to(a, len=inst_size - 32, src_offset=32, dst_offset=b + 32)
-    return
-  }
-  seg_inst.blit_to(a, len=inst_size, dst_offset=b)
-  let last = n
-  // (each read and written unchecked: the room for the instance there, `4 * n` numbers in the pieces, six slots in
-  // an instance)
-  for i in first..<last {
-    let o = b + seg_slots[i - first] * 4
-    let p = 4 * i
-    { a[o] = segs[p].to_float() }
-    { a[o + 1] = segs[p + 1].to_float() }
-    { a[o + 2] = segs[p + 2].to_float() }
-    { a[o + 3] = segs[p + 3].to_float() }
-  }
-}
-
-///|
-fn segs_tail_zero(segs : FixedArray[Double], start : Int, stop : Int) -> Bool {
-  let mut p = start
-  while p < stop {
-    if segs[p].to_bits() != 0L {
-      return false
-    }
-    p = p + 1
   }
   true
 }
 
 ///|
-/// The frame's pieces of shapes, after every instance it draws (app.pion, once all is painted): six to an instance of
-/// kind 12, which the renderers draw nothing of. Those of a run put as before (Ctx::segs_put) whose instances (including
-/// any zero-padded tail instance) are self-contained are copied as packed then.
-fn Ctx::emit_segs(self : Ctx) -> Unit {
-  let n = self.nsegs / 4
-  if n == 0 {
+/// Emit one convex quad (or triangle with `p3 == p2`) as a `kind 18` instance.
+/// Vertices `(x0,y0)..(x3,y3)` must be in clockwise order (Y-down screen space).
+/// `aa_mask` is a 4-bit bitmask (bits 0..3): bit i = 1 enables analytic AA on edge i -> (i+1)%4;
+/// bit i = 0 uses hard interior-edge clipping so shared triangulation diagonals have zero seam.
+fn Ctx::emit_quad(
+  self : Ctx,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  x2 : Double,
+  y2 : Double,
+  x3 : Double,
+  y3 : Double,
+  aa_mask : Int,
+  color : Int64,
+  alpha : Double,
+  ink_center? : Option[(Double, Double)],
+) -> Unit {
+  let ink_center = match ink_center { Some(v) => v, None => Option::None }
+  let minx = dmin(dmin(x0, x1), dmin(x2, x3)) - 1.0
+  let miny = dmin(dmin(y0, y1), dmin(y2, y3)) - 1.0
+  let maxx = dmax(dmax(x0, x1), dmax(x2, x3)) + 1.0
+  let maxy = dmax(dmax(y0, y1), dmax(y2, y3)) + 1.0
+  let w = maxx - minx
+  let h = maxy - miny
+  if w <= 0.0 || h <= 0.0 {
     return
   }
-  let k = (n + 5) / 6
-  while (self.ninst + k) * inst_size > self.inst.length() {
-    self.grow()
+  let (dx, dy) = match ink_center {
+    Some((scx, scy)) => (scx - (minx + w * 0.5), scy - (miny + h * 0.5))
+    Option::None => (0.0, 0.0)
   }
-  let a = self.inst
-  let segs = self.segs
-  let segs_len = self.nsegs
-  let base = self.ninst
-  let mut j = 0
-  let mut r = 0
-  while j < k {
-    if r < seg_runs.length() {
-      let sr = seg_runs[r]
-      let at = sr.at
-      let run = sr.segs
-      let pack = sr.pack
-      let tail_clean = sr.tail_clean
-      let f0 = at / 6
-      let n_seg = run.length() / 4
-      let f1_full = (at + n_seg) / 6
-      let f1_whole = (at + n_seg + 5) / 6
-      if f1_whole <= f0 || j >= f1_whole {
-        r = r + 1
-        continue
+  self.push_inst(
+    minx,
+    miny,
+    w,
+    h,
+    aa_mask.to_double(),
+    18.0,
+    dx,
+    dy,
+    color,
+    alpha,
+    (x0 - minx) / w,
+    (y0 - miny) / h,
+    (x1 - minx) / w,
+    (y1 - miny) / h,
+  )
+  let idx = (self.ninst - 1) * inst_size
+  self.inst[idx + 36] = ((x2 - minx) / w).to_float()
+  self.inst[idx + 37] = ((y2 - miny) / h).to_float()
+  self.inst[idx + 38] = ((x3 - minx) / w).to_float()
+  self.inst[idx + 39] = ((y3 - miny) / h).to_float()
+  if glass_paint.ink_r > 0.0 {
+    self.inst[idx + 21] = glass_paint.ink_x.to_float()
+    self.inst[idx + 22] = glass_paint.ink_y.to_float()
+    self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
+  }
+}
+
+fn cross2d(ax : Double, ay : Double, bx : Double, by : Double, cx : Double, cy : Double) -> Double {
+  (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+fn pt_in_tri_cw(px : Double, py : Double, ax : Double, ay : Double, bx : Double, by : Double, cx : Double, cy : Double) -> Bool {
+  let c1 = cross2d(ax, ay, bx, by, px, py)
+  let c2 = cross2d(bx, by, cx, cy, px, py)
+  let c3 = cross2d(cx, cy, ax, ay, px, py)
+  c1 >= -1.0e-9 && c2 >= -1.0e-9 && c3 >= -1.0e-9
+}
+
+///|
+/// Bounding-box check for whether `(px, py)` lies within the segment `(ax, ay)-(bx, by)` expanded by `eps`.
+fn pt_on_seg_bbox(px : Double, py : Double, ax : Double, ay : Double, bx : Double, by : Double, eps : Double) -> Bool {
+  px >= dmin(ax, bx) - eps && px <= dmax(ax, bx) + eps && py >= dmin(ay, by) - eps && py <= dmax(ay, by) + eps
+}
+
+///|
+/// Returns `true` if closed segments `(ax, ay)-(bx, by)` and `(cx, cy)-(dx, dy)` intersect, touch, or overlap.
+fn segs_intersect_2d(
+  ax : Double,
+  ay : Double,
+  bx : Double,
+  by : Double,
+  cx : Double,
+  cy : Double,
+  dx : Double,
+  dy : Double,
+) -> Bool {
+  let eps = 1.0e-6
+  if dmax(ax, bx) + eps < dmin(cx, dx) ||
+  dmax(cx, dx) + eps < dmin(ax, bx) ||
+  dmax(ay, by) + eps < dmin(cy, dy) ||
+  dmax(cy, dy) + eps < dmin(ay, by) {
+    return false
+  }
+  let d1 = cross2d(ax, ay, bx, by, cx, cy)
+  let d2 = cross2d(ax, ay, bx, by, dx, dy)
+  let d3 = cross2d(cx, cy, dx, dy, ax, ay)
+  let d4 = cross2d(cx, cy, dx, dy, bx, by)
+  let tol_ab = eps * dmax(1.0, (bx - ax).abs() + (by - ay).abs())
+  let tol_cd = eps * dmax(1.0, (dx - cx).abs() + (dy - cy).abs())
+  if ((d1 > tol_ab && d2 < -tol_ab) || (d1 < -tol_ab && d2 > tol_ab)) &&
+  ((d3 > tol_cd && d4 < -tol_cd) || (d3 < -tol_cd && d4 > tol_cd)) {
+    return true
+  }
+  if d1.abs() <= tol_ab && pt_on_seg_bbox(cx, cy, ax, ay, bx, by, eps) {
+    return true
+  }
+  if d2.abs() <= tol_ab && pt_on_seg_bbox(dx, dy, ax, ay, bx, by, eps) {
+    return true
+  }
+  if d3.abs() <= tol_cd && pt_on_seg_bbox(ax, ay, cx, cy, dx, dy, eps) {
+    return true
+  }
+  if d4.abs() <= tol_cd && pt_on_seg_bbox(bx, by, cx, cy, dx, dy, eps) {
+    return true
+  }
+  false
+}
+
+///|
+/// Returns `true` iff the polygon `(xs, ys)` is simple (no non-adjacent edge intersections/touching/overlap and no
+/// 180-degree adjacent edge fold-backs). Self-intersecting contours must fall back to Skia so even-odd / NonZero
+/// winding rules render exact holes.
+fn is_simple_polygon(xs : Array[Double], ys : Array[Double]) -> Bool {
+  let n = xs.length()
+  if n < 3 {
+    return false
+  }
+  if n == 3 {
+    return true
+  }
+  let eps = 1.0e-6
+  // Check adjacent edges for 180-degree collinear fold-backs.
+  for i in 0..<n {
+    let prev = (i + n - 1) % n
+    let next = (i + 1) % n
+    let ux = xs[i] - xs[prev]
+    let uy = ys[i] - ys[prev]
+    let vx = xs[next] - xs[i]
+    let vy = ys[next] - ys[i]
+    let cr = ux * vy - uy * vx
+    let dot = ux * vx + uy * vy
+    let tol = eps * dmax(1.0, (ux.abs() + uy.abs()) * (vx.abs() + vy.abs()))
+    if cr.abs() <= tol && dot < 0.0 {
+      return false
+    }
+  }
+  // Check all non-adjacent edge pairs for intersection, endpoint contact, or collinear overlap.
+  for i in 0..<n {
+    let i1 = (i + 1) % n
+    let ax = xs[i]
+    let ay = ys[i]
+    let bx = xs[i1]
+    let by = ys[i1]
+    let mut j = i + 2
+    while j < n {
+      if !(i == 0 && j == n - 1) {
+        let j1 = (j + 1) % n
+        if segs_intersect_2d(ax, ay, bx, by, xs[j], ys[j], xs[j1], ys[j1]) {
+          return false
+        }
       }
-      if j == f0 {
-        let end_seg = at + n_seg
-        let clean_tail = tail_clean ||
-          end_seg % 6 == 0 ||
-          end_seg == n || {
-            let tail_start = 4 * end_seg
-            let lim = 4 * f1_whole * 6
-            let tail_stop = if lim < segs_len { lim } else { segs_len }
-            segs_tail_zero(segs, tail_start, tail_stop)
-          }
-        if clean_tail {
-          let want_len = (f1_whole - f0) * inst_size
-          match pack.packed {
-            Some(p) if p.length() == want_len =>
-              p.blit_to(a, len=want_len, dst_offset=(base + j) * inst_size)
-            _ => {
-              for t in f0..<f1_whole {
-                seg_inst_put(a, (base + t) * inst_size, segs, t, n)
-              }
-              if pack.seen {
-                pack.packed = Some(inst_copy(a, (base + f0) * inst_size, want_len))
-              } else {
-                pack.seen = true
-              }
-            }
-          }
-          j = f1_whole
-          r = r + 1
+      j += 1
+    }
+  }
+  true
+}
+
+///|
+/// Triangulate a simple polygon via ear clipping, merge adjacent triangles into convex quads where possible,
+/// and emit `kind 18` instances with exact exterior-edge AA masks. Returns `false` if unsupported (e.g. multi-contour
+/// even-odd holes or self-intersecting contours), letting the caller fall back to the atlas path.
+fn Ctx::emit_shape_gpu_fill(
+  self : Ctx,
+  ox : Double,
+  oy : Double,
+  outlines : Array[(Array[Double], Bool)],
+  even_odd : Bool,
+  color : Int64,
+  alpha : Double,
+  ink_center? : Option[(Double, Double)],
+  eff_alpha? : Double,
+  no_split? : Bool,
+) -> Bool {
+  let ink_center = match ink_center { Some(v) => v, None => Option::None }
+  let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let ns = match no_split { Some(v) => v, None => false }
+  let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
+  // Multi-contour shapes (both even-odd and NonZero winding) may contain holes;
+  // fall back to the skia atlas path for exact hole handling.
+  if outlines.length() > 1 {
+    return false
+  }
+  let mut emitted = false
+  for o in outlines {
+    let pts = o.0
+    let raw_n = pts.length() / 2
+    if raw_n < 3 {
+      continue
+    }
+    // Deduplicate consecutive coincident points.
+    let xs : Array[Double] = []
+    let ys : Array[Double] = []
+    for k in 0..<raw_n {
+      let x = ox + pts[2 * k]
+      let y = oy + pts[2 * k + 1]
+      if !xs.is_empty() {
+        let lx = xs[xs.length() - 1]
+        let ly = ys[ys.length() - 1]
+        if (x - lx).abs() < 1.0e-6 && (y - ly).abs() < 1.0e-6 {
           continue
         }
-        if f1_full > f0 {
-          let full_len = (f1_full - f0) * inst_size
-          match pack.packed {
-            Some(p) if p.length() >= full_len =>
-              p.blit_to(a, len=full_len, dst_offset=(base + j) * inst_size)
-            _ => {
-              for t in f0..<f1_full {
-                seg_inst_put(a, (base + t) * inst_size, segs, t, n)
-              }
-              if pack.seen {
-                pack.packed = Some(inst_copy(a, (base + f0) * inst_size, full_len))
-              } else {
-                pack.seen = true
-              }
-            }
-          }
-          j = f1_full
-          r = r + 1
-          continue
-        }
-        r = r + 1
+      }
+      xs.push(x)
+      ys.push(y)
+    }
+    if xs.length() >= 2 && (xs[0] - xs[xs.length() - 1]).abs() < 1.0e-6 && (ys[0] - ys[ys.length() - 1]).abs() < 1.0e-6 {
+      let _ = xs.pop()
+      let _ = ys.pop()
+    }
+    let n = xs.length()
+    if n < 3 {
+      continue
+    }
+    // Compute signed area (Y-down: > 0 means clockwise).
+    let mut area2 = 0.0
+    for i in 0..<n {
+      let j = (i + 1) % n
+      area2 += xs[i] * ys[j] - xs[j] * ys[i]
+    }
+    if area2.abs() < 1.0e-6 {
+      continue
+    }
+    // Ensure clockwise order in Y-down screen coordinates.
+    if area2 < 0.0 {
+      let mut l = 0
+      let mut r = n - 1
+      while l < r {
+        let tx = xs[l]
+        xs[l] = xs[r]
+        xs[r] = tx
+        let ty = ys[l]
+        ys[l] = ys[r]
+        ys[r] = ty
+        l += 1
+        r -= 1
       }
     }
-    seg_inst_put(a, (base + j) * inst_size, segs, j, n)
-    j = j + 1
+    // Fast path: 3 or 4 vertices that are already convex (zero shared diagonals).
+    // For triangles (`v3 == v2`), edge 2 `(v2, v3)` is degenerate and closing edge `(v3, v0)` is bit 3 (8) -> mask 11 (0b1011).
+    if n == 3 {
+      self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[2], ys[2], 11, color, alpha, ink_center=ink_center)
+      emitted = true
+      continue
+    }
+    if n == 4 {
+      let c0 = cross2d(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2])
+      let c1 = cross2d(xs[1], ys[1], xs[2], ys[2], xs[3], ys[3])
+      let c2 = cross2d(xs[2], ys[2], xs[3], ys[3], xs[0], ys[0])
+      let c3 = cross2d(xs[3], ys[3], xs[0], ys[0], xs[1], ys[1])
+      if c0 > 1.0e-9 && c1 > 1.0e-9 && c2 > 1.0e-9 && c3 > 1.0e-9 {
+        self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[3], ys[3], 15, color, alpha, ink_center=ink_center)
+        emitted = true
+        continue
+      }
+    }
+    // Self-intersecting or fold-back contours must fall back to Skia so even-odd / NonZero winding holes stay exact.
+    if !is_simple_polygon(xs, ys) {
+      return false
+    }
+    // Multi-triangle ear-clipping shares interior diagonals; translucent or post-effect fills fall back
+    // to Skia atlas (single A8 composite) to guarantee zero shared-diagonal overdraw across all four backends.
+    if ns || total_a < 0.999 {
+      return false
+    }
+    // Ear clipping into triangles: each entry stores (i0, i1, i2).
+    let idx : Array[Int] = Array::with_capacity(n)
+    for i in 0..<n {
+      idx.push(i)
+    }
+    let tris : Array[(Int, Int, Int)] = []
+    let mut guard_steps = n * n + 16
+    while idx.length() > 3 && guard_steps > 0 {
+      guard_steps -= 1
+      let m = idx.length()
+      let mut clipped = false
+      for p in 0..<m {
+        let i_prev = idx[(p + m - 1) % m]
+        let i_cur = idx[p]
+        let i_next = idx[(p + 1) % m]
+        let cr = cross2d(xs[i_prev], ys[i_prev], xs[i_cur], ys[i_cur], xs[i_next], ys[i_next])
+        if cr <= 1.0e-9 {
+          continue
+        }
+        let mut inside = false
+        for q in 0..<m {
+          let iq = idx[q]
+          if iq == i_prev || iq == i_cur || iq == i_next {
+            continue
+          }
+          if pt_in_tri_cw(xs[iq], ys[iq], xs[i_prev], ys[i_prev], xs[i_cur], ys[i_cur], xs[i_next], ys[i_next]) {
+            inside = true
+            break
+          }
+        }
+        if !inside {
+          tris.push((i_prev, i_cur, i_next))
+          let _ = idx.remove(p)
+          clipped = true
+          break
+        }
+      }
+      if !clipped {
+        // Degenerate or self-intersecting polygon: bail out to skia atlas.
+        return false
+      }
+    }
+    if idx.length() == 3 {
+      tris.push((idx[0], idx[1], idx[2]))
+    }
+    // Helper: is directed edge (a -> b) an exterior polygon boundary edge?
+    let is_ext = fn(a : Int, b : Int) -> Bool {
+      (a + 1) % n == b || (b + 1) % n == a
+    }
+    // Emit triangles as kind 18 (p3 == p2), with exterior-edge AA mask (edges 0, 1, 3 -> bits 1, 2, 8).
+    for t in tris {
+      let (a, b, c) = t
+      let m0 = if is_ext(a, b) { 1 } else { 0 }
+      let m1 = if is_ext(b, c) { 2 } else { 0 }
+      let m2 = if is_ext(c, a) { 8 } else { 0 }
+      self.emit_quad(xs[a], ys[a], xs[b], ys[b], xs[c], ys[c], xs[c], ys[c], m0 | m1 | m2, color, alpha, ink_center=ink_center)
+      emitted = true
+    }
   }
-  self.ninst = base + k
+  if emitted {
+    shapes_cache.gpu_emits += 1
+  }
+  emitted
 }
 
 ///|
-/// Piece `i` of the frame's shapes, in the instances `a` (`count` of them, the pieces after the last drawn): its ends
-/// as shares of its band's rect.
-fn seg_at(a : FixedArray[Float], count : Int, i : Int) -> (Double, Double, Double, Double) {
-  let mut d = count
-  while d > 0 && a[(d - 1) * inst_size + 5] == 12.0f {
-    d = d - 1
+/// Emit one shape layer directly at screen-space `(ox, oy)` (non-ViewBlock path: `Ctx::paint_shapes`, `Ctx::emit_shape`).
+fn Ctx::emit_shape_content(
+  self : Ctx,
+  ox : Double,
+  oy : Double,
+  content : ShapeContent,
+  color : Int64,
+  alpha : Double,
+  ink_center? : Option[(Double, Double)],
+) -> Unit {
+  let ink_center = match ink_center { Some(v) => v, None => Option::None }
+  if content.empty || (color & 0xFFL) == 0L || alpha <= 0.0 {
+    return
   }
-  let o = (d + i / 6) * inst_size + seg_slots[i % 6] * 4
-  (a[o].to_double(), a[o + 1].to_double(), a[o + 2].to_double(), a[o + 3].to_double())
+  let sc = if self.scale > 0.0 { self.scale } else { 1.0 }
+  let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
+  let center = if mark_ink {
+    match ink_center {
+      Some(c) => Some(c)
+      Option::None => Some(((content.bx0 + content.bx1) * 0.5, (content.by0 + content.by1) * 0.5))
+    }
+  } else {
+    Option::None
+  }
+  let ck = clip_top()
+  let clip = if !dr.moves.is_empty() {
+    if self.width > 0.0 && self.height > 0.0 {
+      match shape_inv_transform_moves_clip(0.0, 0.0, self.width, self.height, dr.moves) {
+        Some((vx0, vy0, vx1, vy1)) => {
+          let mut has_rot = false
+          for m in dr.moves {
+            if m.rot != 0.0 {
+              has_rot = true
+              break
+            }
+          }
+          if !has_rot && ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+            // `draw.pion` already inverse-mapped `clip_stack` for translation/scale (no rotation),
+            // so intersect directly in the same local space without double-inverting.
+            let ix0 = dmax(vx0, clip_stack[ck])
+            let iy0 = dmax(vy0, clip_stack[ck + 1])
+            let ix1 = dmin(vx1, clip_stack[ck + 2])
+            let iy1 = dmin(vy1, clip_stack[ck + 3])
+            if ix1 > ix0 && iy1 > iy0 { Some((ix0, iy0, ix1, iy1)) } else { Some((vx0, vy0, vx1, vy1)) }
+          } else {
+            Some((vx0, vy0, vx1, vy1))
+          }
+        }
+        Option::None => Option::None
+      }
+    } else {
+      Option::None
+    }
+  } else {
+    let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+    let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+    let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+    let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+    if ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+      cx0 = dmax(cx0, clip_stack[ck])
+      cy0 = dmax(cy0, clip_stack[ck + 1])
+      cx1 = dmin(cx1, clip_stack[ck + 2])
+      cy1 = dmin(cy1, clip_stack[ck + 3])
+    }
+    if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
+      Some((cx0, cy0, cx1, cy1))
+    } else {
+      Option::None
+    }
+  }
+  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))
+  let was_kept = glyphs_kept.v
+  let ride_kept = if track_ride {
+    let k = KeptGlyphs::new()
+    glyphs_kept.v = Some(k)
+    Some(k)
+  } else {
+    Option::None
+  }
+  let (ix, iy, tiles, short) = shape_resolve_tiles(content, ox, oy, sc, clip=clip)
+  if track_ride {
+    glyphs_kept.v = was_kept
+    match ride_kept {
+      Some(k) => ride_glyphs_kept(k)
+      Option::None => ()
+    }
+  }
+  if short {
+    text_cache.short = true
+    ride_spoil()
+    list_drawn_anew()
+  }
+  let span_start = self.ninst
+  for t in tiles {
+    let (sx, sy, sw, sh, g) = t
+    let rx = (ix + sx).to_double() / sc
+    let ry = (iy + sy).to_double() / sc
+    let rw = sw.to_double() / sc
+    let rh = sh.to_double() / sc
+    let (dx, dy) = match center {
+      Some((scx, scy)) => (ox + scx - (rx + rw * 0.5), oy + scy - (ry + rh * 0.5))
+      Option::None => (0.0, 0.0)
+    }
+    let hw = if content.fill { 0.0 } else { content.hw }
+    self.push_inst(rx, ry, rw, rh, hw, 11.0, dx, dy, color, alpha, g.u, g.v, sw.to_double(), sh.to_double())
+    if glass_paint.ink_r > 0.0 {
+      let idx = (self.ninst - 1) * inst_size
+      self.inst[idx + 21] = glass_paint.ink_x.to_float()
+      self.inst[idx + 22] = glass_paint.ink_y.to_float()
+      self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
+    }
+  }
+  if self.ninst - span_start > 1 {
+    if !self.shape_tile_spans.is_empty() && span_start < self.shape_tile_spans[self.shape_tile_spans.length() - 1].1 {
+      self.shape_tile_spans.clear()
+    }
+    self.shape_tile_spans.push((span_start, self.ninst))
+  }
 }
 
 ///|
-/// How much of the pixel about (`px`, `py`) band `k` (an instance of kind 11) covers at `scale` pixels a point, 0 … 1,
-/// as the renderers work it out (src/host/corner.sl: mb_path_rows, mb_path_cover, mb_seg_dist).
-fn band_cover(a : FixedArray[Float], count : Int, k : Int, px : Double, py : Double, scale : Double) -> Double {
-  let b = k * inst_size
+/// A node's shapes painted (old-view `Ctx::shapes` path).
+fn Ctx::paint_shapes(self : Ctx, n : Node, alpha : Double) -> Unit {
+  if n.shapes.is_empty() {
+    return
+  }
+  let ink_center = if glass_paint.ink_r > 0.0 || glass_paint.ink_line {
+    shapes_bbox_center(n.shapes)
+  } else {
+    Option::None
+  }
+  for s in n.shapes {
+    if s.fill != 0L {
+      let c = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
+      self.emit_shape_content(n.x, n.y, c, s.fill, alpha, ink_center=ink_center)
+    }
+    if s.stroke != 0L && s.width > 0.0 {
+      let hw = s.width * 0.5
+      let c = shape_content_intern(s.outlines, false, hw, false)
+      self.emit_shape_content(n.x, n.y, c, s.stroke, alpha, ink_center=ink_center)
+    }
+  }
+}
+
+///|
+/// One shape's fill (`fill`) or stroke (`hw` half its width) at (`ox`, `oy`).
+fn Ctx::emit_shape(self : Ctx, ox : Double, oy : Double, outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool, color : Int64, alpha : Double) -> Unit {
+  let c = shape_content_intern(outlines, fill, hw, even_odd)
+  self.emit_shape_content(ox, oy, c, color, alpha)
+}
+
+///|
+/// Map a screen-space clip rect `[cx0, cy0, cx1, cy1]` back through the active `Look` transform stack
+/// (`dr.moves`, outer-to-inner) so oversized shapes under `Ctx::shapes` + `Look` never drop visible tiles.
+/// Returns `None` (fail-open, unclipped) if any transform has a singular scale.
+fn shape_inv_transform_moves_clip(
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+  moves : Array[Move],
+) -> Option[(Double, Double, Double, Double)] {
+  for m in moves {
+    if m.sx.abs() < 1.0e-6 || m.sy.abs() < 1.0e-6 {
+      return Option::None
+    }
+  }
+  let mut minx = 1.0e18
+  let mut miny = 1.0e18
+  let mut maxx = -1.0e18
+  let mut maxy = -1.0e18
+  let corners : Array[(Double, Double)] = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+  for pt in corners {
+    let mut px = pt.0
+    let mut py = pt.1
+    for m in moves {
+      if m.rot != 0.0 {
+        let rpx = m.ox + m.dx
+        let rpy = m.oy + m.dy
+        let cr = dmath::cos(m.rot)
+        let sr = dmath::sin(m.rot)
+        let dx = px - rpx
+        let dy = py - rpy
+        px = rpx + dx * cr + dy * sr
+        py = rpy - dx * sr + dy * cr
+      }
+      px = px - m.dx
+      py = py - m.dy
+      if m.sx != 1.0 {
+        px = m.ox + (px - m.ox) / m.sx
+      }
+      if m.sy != 1.0 {
+        py = m.oy + (py - m.oy) / m.sy
+      }
+    }
+    if px < minx { minx = px }
+    if py < miny { miny = py }
+    if px > maxx { maxx = px }
+    if py > maxy { maxy = py }
+  }
+  Some((minx, miny, maxx, maxy))
+}
+
+///|
+/// Map a screen-space clip rect `[cx0, cy0, cx1, cy1]` back to pre-transform `view_blit` coordinates
+/// by inverting the node's post-blit rotation (`post_r` about `(post_px, post_py)`) and scale (`post_s` about `(post_x, post_y)`).
+fn shape_inv_transform_clip(
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+  post_s : Double,
+  post_x : Double,
+  post_y : Double,
+  post_r : Double,
+  post_px : Double,
+  post_py : Double,
+) -> (Double, Double, Double, Double) {
+  let mut minx = 1.0e18
+  let mut miny = 1.0e18
+  let mut maxx = -1.0e18
+  let mut maxy = -1.0e18
+  let has_r = post_r != 0.0
+  let cr = if has_r { dmath::cos(post_r) } else { 1.0 }
+  let sr = if has_r { dmath::sin(post_r) } else { 0.0 }
+  let inv_s = if post_s != 1.0 { 1.0 / post_s } else { 1.0 }
+  let corners : Array[(Double, Double)] = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+  for pt in corners {
+    let mut px = pt.0
+    let mut py = pt.1
+    if has_r {
+      let dx = px - post_px
+      let dy = py - post_py
+      px = post_px + dx * cr + dy * sr
+      py = post_py - dx * sr + dy * cr
+    }
+    if post_s != 1.0 {
+      px = post_x + (px - post_x) * inv_s
+      py = post_y + (py - post_y) * inv_s
+    }
+    if px < minx { minx = px }
+    if py < miny { miny = py }
+    if px > maxx { maxx = px }
+    if py > maxy { maxy = py }
+  }
+  (minx, miny, maxx, maxy)
+}
+
+///|
+/// Resolve all `UnplacedShape` entries in a `ViewBlock` during `view_blit` at final screen-space `(x, y)` and scale `sc`.
+/// Phase is computed here on final device coordinates and never baked into `ViewBlock`.
+fn Ctx::view_blit_shapes(
+  self : Ctx,
+  id : view::NodeId,
+  base_at : Int,
+  shapes : Array[UnplacedShape],
+  x : Double,
+  y : Double,
+  sc : Double,
+  post_s~ : Double = 1.0,
+  post_x~ : Double = 0.0,
+  post_y~ : Double = 0.0,
+  post_r~ : Double = 0.0,
+  post_px~ : Double = 0.0,
+  post_py~ : Double = 0.0,
+  post_unclip~ : Bool = false,
+) -> Unit {
+  let eff_sc = if sc > 0.0 { sc } else { 1.0 }
+  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))
+  let was_kept = glyphs_kept.v
+  let ride_kept = if track_ride {
+    let k = KeptGlyphs::new()
+    glyphs_kept.v = Some(k)
+    Some(k)
+  } else {
+    Option::None
+  }
+  let base_inst = base_at / inst_size
+  let mut shift = 0
+  let mut any_short = false
+  for us in shapes {
+    let slot = base_inst + us.inst_idx + shift
+    let b = slot * inst_size
+    let content = us.content
+    let clip = if !post_unclip && self.inst[b + 32] == 0.0f && post_s.abs() >= 1.0e-6 {
+      let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+      let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+      let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+      let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+      if self.inst[b + 18] > self.inst[b + 16] && self.inst[b + 19] > self.inst[b + 17] {
+        cx0 = dmax(cx0, self.inst[b + 16].to_double())
+        cy0 = dmax(cy0, self.inst[b + 17].to_double())
+        cx1 = dmin(cx1, self.inst[b + 18].to_double())
+        cy1 = dmin(cy1, self.inst[b + 19].to_double())
+      }
+      if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
+        if post_r != 0.0 || post_s != 1.0 {
+          Some(shape_inv_transform_clip(cx0, cy0, cx1, cy1, post_s, post_x, post_y, post_r, post_px, post_py))
+        } else {
+          Some((cx0, cy0, cx1, cy1))
+        }
+      } else {
+        Option::None
+      }
+    } else {
+      Option::None
+    }
+    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x, y, eff_sc, clip=clip)
+    if short {
+      any_short = true
+    }
+    if tiles.is_empty() {
+      self.inst[b + 11] = 0.0f
+      continue
+    }
+    // First tile goes into the placeholder slot `b`.
+    let (sx0, sy0, sw0, sh0, g0) = tiles[0]
+    let rx0 = (ix + sx0).to_double() / eff_sc
+    let ry0 = (iy + sy0).to_double() / eff_sc
+    let rw0 = sw0.to_double() / eff_sc
+    let rh0 = sh0.to_double() / eff_sc
+    let s = self.inst
+    s[b] = rx0.to_float()
+    s[b + 1] = ry0.to_float()
+    s[b + 2] = rw0.to_float()
+    s[b + 3] = rh0.to_float()
+    if us.has_ink_center {
+      s[b + 6] = (x + us.ink_cx - (rx0 + rw0 * 0.5)).to_float()
+      s[b + 7] = (y + us.ink_cy - (ry0 + rh0 * 0.5)).to_float()
+    }
+    s[b + 12] = g0.u.to_float()
+    s[b + 13] = g0.v.to_float()
+    s[b + 14] = sw0.to_float()
+    s[b + 15] = sh0.to_float()
+    // Additional tiles (for large static shapes exceeding `atlas.holds`) are inserted immediately after
+    // `slot` by shifting trailing instances (and `inst_owners`), preserving exact Z-order within the ViewBlock.
+    if tiles.length() > 1 {
+      let extra = tiles.length() - 1
+      while (self.ninst + extra) * inst_size > self.inst.length() {
+        self.grow()
+      }
+      let s2 = self.inst
+      let mut k = self.ninst - 1
+      while k > slot {
+        let src_off = k * inst_size
+        let dst_off = (k + extra) * inst_size
+        for j in 0..<inst_size {
+          s2[dst_off + j] = s2[src_off + j]
+        }
+        k -= 1
+      }
+      let track_own = inst_owners_kept()
+      if track_own {
+        inst_owners.insert_gap(slot + 1, extra)
+      }
+      for ti in 1..<tiles.length() {
+        let (sx, sy, sw, sh, g) = tiles[ti]
+        let nk = slot + ti
+        let nb = nk * inst_size
+        for j in 0..<inst_size {
+          s2[nb + j] = s2[b + j]
+        }
+        let rx = (ix + sx).to_double() / eff_sc
+        let ry = (iy + sy).to_double() / eff_sc
+        let rw = sw.to_double() / eff_sc
+        let rh = sh.to_double() / eff_sc
+        s2[nb] = rx.to_float()
+        s2[nb + 1] = ry.to_float()
+        s2[nb + 2] = rw.to_float()
+        s2[nb + 3] = rh.to_float()
+        if us.has_ink_center {
+          s2[nb + 6] = (x + us.ink_cx - (rx + rw * 0.5)).to_float()
+          s2[nb + 7] = (y + us.ink_cy - (ry + rh * 0.5)).to_float()
+        }
+        s2[nb + 12] = g.u.to_float()
+        s2[nb + 13] = g.v.to_float()
+        s2[nb + 14] = sw.to_float()
+        s2[nb + 15] = sh.to_float()
+        if track_own {
+          inst_owners.set_entry(nk, -1, 0.0, 1.0, id.at, id.gen, us.mark)
+        }
+      }
+      self.ninst += extra
+      shift += extra
+      if !self.shape_tile_spans.is_empty() && slot < self.shape_tile_spans[self.shape_tile_spans.length() - 1].1 {
+        self.shape_tile_spans.clear()
+      }
+      self.shape_tile_spans.push((slot, slot + tiles.length()))
+    }
+  }
+  if track_ride {
+    glyphs_kept.v = was_kept
+    match ride_kept {
+      Some(k) => ride_glyphs_kept(k)
+      Option::None => ()
+    }
+  }
+  if any_short {
+    text_cache.short = true
+    ride_spoil()
+    list_drawn_anew()
+  }
+}
+
+///|
+/// Drop any recorded multi-tile shape spans past the current `self.ninst` (called whenever `self.ninst` is rolled back
+/// or truncated).
+fn Ctx::trim_shape_tile_spans(self : Ctx) -> Unit {
+  while !self.shape_tile_spans.is_empty() {
+    let last = self.shape_tile_spans[self.shape_tile_spans.length() - 1]
+    if last.1 > self.ninst {
+      let _ = self.shape_tile_spans.pop()
+    } else {
+      break
+    }
+  }
+}
+
+///|
+/// Keep `shape_tile_spans` aligned when a single instance at `k` is removed and `[k + 1 .. n)` shifts left by 1.
+fn Ctx::shift_shape_tile_spans_remove(self : Ctx, k : Int) -> Unit {
+  let mut i = 0
+  while i < self.shape_tile_spans.length() {
+    let (s0, s1) = self.shape_tile_spans[i]
+    if s0 > k {
+      self.shape_tile_spans[i] = (s0 - 1, s1 - 1)
+    }
+    i += 1
+  }
+  self.trim_shape_tile_spans()
+}
+
+///|
+/// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
+fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, scale : Double) -> Double {
+  let mut px = x
+  let mut py = y
+  let rot = a[b + 32].to_double()
+  if rot != 0.0 {
+    let rpx = a[b + 33].to_double()
+    let rpy = a[b + 34].to_double()
+    let dx = px - rpx
+    let dy = py - rpy
+    let cr = dmath::cos(rot)
+    let sr = dmath::sin(rot)
+    px = rpx + dx * cr + dy * sr
+    py = rpy - dx * sr + dy * cr
+  }
   let rx = a[b].to_double()
   let ry = a[b + 1].to_double()
   let rw = a[b + 2].to_double()
   let rh = a[b + 3].to_double()
-  let hw = a[b + 4].to_double()
-  let first = a[b + 12].to_int()
-  let n = a[b + 13].to_int()
-  if hw > 0.0 {
-    let mut d = 1.0e18
-    for i in first..<(first + n) {
-      let (s0, s1, s2, s3) = seg_at(a, count, i)
-      let ax = rx + s0 * rw
-      let ay = ry + s1 * rh
-      let abx = rx + s2 * rw - ax
-      let aby = ry + s3 * rh - ay
-      let l2 = abx * abx + aby * aby
-      let h = dclamp(((px - ax) * abx + (py - ay) * aby) / dmax(l2, 1.0e-8), 0.0, 1.0)
-      let qx = px - ax - abx * h
-      let qy = py - ay - aby * h
-      d = dmin(d, (qx * qx + qy * qy).sqrt())
-    }
-    return dclamp(0.5 - (d - hw) * scale, 0.0, 1.0)
+  if px < rx || px >= rx + rw || py < ry || py >= ry + rh {
+    return 0.0
   }
-  let rows = [0.0, 0.0, 0.0, 0.0]
-  for i in first..<(first + n) {
-    let (s0, s1, s2, s3) = seg_at(a, count, i)
-    let ax = rx + s0 * rw
-    let ay = ry + s1 * rh
-    let bx = rx + s2 * rw
-    let by = ry + s3 * rh
-    if ay == by {
-      continue
-    }
-    let dir = if by > ay { 1.0 } else { -1.0 }
-    let lo = dmin(ay, by)
-    let hi = dmax(ay, by)
-    let inv = (bx - ax) / (by - ay)
-    for r in 0..<4 {
-      let y = py + (r.to_double() * 0.25 - 0.375) / scale
-      if y >= lo && y < hi {
-        let x = ax + (y - ay) * inv
-        rows[r] = rows[r] + dir * dclamp((x - px) * scale + 0.5, 0.0, 1.0)
+  let u = a[b + 12].to_double()
+  let v = a[b + 13].to_double()
+  let tw = a[b + 14].to_double()
+  let th = a[b + 15].to_double()
+  if tw <= 0.0 || th <= 0.0 {
+    return 0.0
+  }
+  // Find matching glyph key in `text_cache.glyphs` by `(u, v)`.
+  let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
+  while true {
+    match (iter.next)() {
+      Some((gk, (rkey, content, tile_sc, sx, sy, sw, sh))) =>
+      match text_cache.glyphs.get(gk) {
+        Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tw.round().to_int() && sh == th.round().to_int() => {
+          let lx = ((px - rx) / rw * sw.to_double()).floor().to_int()
+          let ly = ((py - ry) / rh * sh.to_double()).floor().to_int()
+          let cx = if lx < 0 { 0 } else if lx >= sw { sw - 1 } else { lx }
+          let cy = if ly < 0 { 0 } else if ly >= sh { sh - 1 } else { ly }
+          let _ = scale
+          match shapes_cache.rasters.get(rkey) {
+            Some(r) => return r.cover[(sy + cy) * r.tw + (sx + cx)].to_int().to_double() / 255.0
+            Option::None =>
+            // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
+            match shape_rasterize_subtile_pure(
+              content.outlines,
+              content.fill,
+              content.hw,
+              content.even_odd,
+              content.bx0,
+              content.by0,
+              tile_sc,
+              rkey.px_q,
+              rkey.py_q,
+              rkey.tile_sx + sx,
+              rkey.tile_sy + sy,
+              sw,
+              sh,
+            ) {
+              Some(data) => return data[cy * sw + cx].to_int().to_double() / 255.0
+              Option::None => return 0.0
+            }
+          }
+        }
+        _ => ()
       }
+      Option::None => break
     }
   }
-  let even_odd = a[b + 14] > 0.5f
-  let mut sum = 0.0
-  for r in 0..<4 {
-    let w = rows[r].abs()
-    sum = sum +
-    (if even_odd {
-      let f = w - 2.0 * (w * 0.5).floor()
-      1.0 - (1.0 - f).abs()
-    } else {
-      dmin(w, 1.0)
-    })
-  }
-  sum * 0.25
+  0.0
 }
 
 ///|
-/// The shapes drawn in the last frame (Ctx::shapes), a band each: (x, y, w, h, half its stroke's width (0 a fill), its
-/// colour RRGGBBAA with its opacity applied), in the window.
+/// Content-based snapshot key for a `kind 11` atlas tile at `(u, v, tw, th)`:
+/// hashes `(geom_hash, tile_sx + sx, tile_sy + sy, sw, sh, px_q, py_q)` so keyed snapshots
+/// distinguish distinct outlines of the same size and stay invariant across atlas relocation.
+fn shape_tile_snapshot_key(u : Double, v : Double, tw : Double, th : Double) -> Double {
+  let tiw = tw.round().to_int()
+  let tih = th.round().to_int()
+  let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
+  while true {
+    match (iter.next)() {
+      Some((gk, (rkey, content, _tile_sc, sx, sy, sw, sh))) =>
+      match text_cache.glyphs.get(gk) {
+        Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tiw && sh == tih => {
+          let mut h = 0x811C9DC5
+          h = (h ^ content.geom_hash) * 0x01000193
+          h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
+          h = (h ^ (rkey.tile_sy + sy)) * 0x01000193
+          h = (h ^ sw) * 0x01000193
+          h = (h ^ sh) * 0x01000193
+          h = (h ^ rkey.px_q) * 0x01000193
+          h = (h ^ rkey.py_q) * 0x01000193
+          return (h & 0x3FFFFFFF).to_double()
+        }
+        _ => ()
+      }
+      Option::None => break
+    }
+  }
+  let mut h = 0x811C9DC5
+  h = (h ^ tiw) * 0x01000193
+  h = (h ^ tih) * 0x01000193
+  (h & 0x3FFFFFFF).to_double()
+}
+
+///|
+/// Sample coverage of a `kind 18` convex quad instance at logical point `(x, y)` (matches `mb_quad_cover` in corner.sl).
+fn quad_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, scale : Double) -> Double {
+  let rx = a[b].to_double()
+  let ry = a[b + 1].to_double()
+  let rw = a[b + 2].to_double()
+  let rh = a[b + 3].to_double()
+  let lp_x = x - rx
+  let lp_y = y - ry
+  let v0x = a[b + 12].to_double() * rw
+  let v0y = a[b + 13].to_double() * rh
+  let v1x = a[b + 14].to_double() * rw
+  let v1y = a[b + 15].to_double() * rh
+  let v2x = a[b + 36].to_double() * rw
+  let v2y = a[b + 37].to_double() * rh
+  let v3x = a[b + 38].to_double() * rw
+  let v3y = a[b + 39].to_double() * rh
+  let mask = a[b + 4].to_double().round().to_int()
+  let xs = [v0x, v1x, v2x, v3x]
+  let ys = [v0y, v1y, v2y, v3y]
+  let mut cov = 1.0
+  for i in 0..<4 {
+    let j = (i + 1) % 4
+    let ex = xs[j] - xs[i]
+    let ey = ys[j] - ys[i]
+    let len = (ex * ex + ey * ey).sqrt()
+    if len < 1.0e-6 {
+      continue
+    }
+    let nx = ey / len
+    let ny = -ex / len
+    let d = (lp_x - xs[i]) * nx + (lp_y - ys[i]) * ny
+    let ec = if ((mask >> i) & 1) != 0 {
+      dclamp(0.5 - d * scale, 0.0, 1.0)
+    } else if d <= 0.0 {
+      1.0
+    } else {
+      0.0
+    }
+    if ec < cov {
+      cov = ec
+    }
+  }
+  cov
+}
+
+///|
+/// The shapes drawn in the last frame (`kind 11` atlas tiles and `kind 18` dynamic quads):
+/// `(x, y, w, h, half stroke width (0 a fill), colour RRGGBBAA with opacity applied)`, in the window.
 pub fn Tester::drawn_shapes(self : Tester) -> Array[(Double, Double, Double, Double, Double, Int64)] {
   self.reads_own()
   ignore(self)
@@ -982,14 +2116,15 @@ pub fn Tester::drawn_shapes(self : Tester) -> Array[(Double, Double, Double, Dou
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if a[b + 5] == 11.0f {
+    if a[b + 5] == 11.0f || a[b + 5] == 18.0f {
       let byte = fn(v : Float) { (v.to_double() * 255.0 + 0.5).to_int64() & 0xFFL }
+      let hw = if a[b + 5] == 11.0f { a[b + 4].to_double() } else { 0.0 }
       out.push((
         a[b].to_double(),
         a[b + 1].to_double(),
         a[b + 2].to_double(),
         a[b + 3].to_double(),
-        a[b + 4].to_double(),
+        hw,
         (byte(a[b + 8]) << 24) | (byte(a[b + 9]) << 16) | (byte(a[b + 10]) << 8) | byte(a[b + 11]),
       ))
     }
@@ -999,8 +2134,7 @@ pub fn Tester::drawn_shapes(self : Tester) -> Array[(Double, Double, Double, Dou
 
 ///|
 /// How much of the pixel about (`x`, `y`) the last frame's shapes cover, 0 … 1, as the renderers draw them at the
-/// window's scale: the cover of the band that has the pixel (a point lies in at most one band of a shape; of several
-/// shapes', the most).
+/// window's scale: reads from the rasterised atlas tile (`kind 11`) or analytic convex quad (`kind 18`).
 pub fn Tester::shape_cover(self : Tester, x : Double, y : Double) -> Double {
   self.reads_own()
   ignore(self)
@@ -1011,11 +2145,23 @@ pub fn Tester::shape_cover(self : Tester, x : Double, y : Double) -> Double {
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if a[b + 5] == 11.0f && xf >= a[b] && xf < a[b] + a[b + 2] && yf >= a[b + 1] && yf < a[b + 1] + a[b + 3] {
-      most = dmax(most, band_cover(a, c.ninst, k, x, y, c.scale))
+    if a[b + 32] != 0.0f || (xf >= a[b] && xf < a[b] + a[b + 2] && yf >= a[b + 1] && yf < a[b + 1] + a[b + 3]) {
+      if a[b + 5] == 11.0f {
+        most = dmax(most, shape_tile_cover_at(a, b, x, y, c.scale))
+      } else if a[b + 5] == 18.0f {
+        most = dmax(most, quad_cover_at(a, b, x, y, c.scale))
+      }
     }
   }
   most
+}
+
+///|
+/// Diagnostic counters for shape rasterisation, L1 LRU hits, atlas uploads, and direct GPU emits.
+pub fn Tester::shape_stats(self : Tester) -> (Int, Int, Int, Int) {
+  self.reads_own()
+  ignore(self)
+  (shapes_cache.rasterized, shapes_cache.lru_hits, shapes_cache.put_count, shapes_cache.gpu_emits)
 }
 
 ///|
@@ -1032,26 +2178,42 @@ pub fn Tester::shape_boxes(self : Tester) -> Array[(String, Double, Double, Doub
       out.push((n.text, n.x, n.y, n.fw, n.fh))
     }
   }
-  // (and the nodes of the window's tree drawing shapes or a picture of shapes, where they are drawn)
   match view_tree() {
-    Some(tree) =>
-    { for d in tree.drawn() {
-      if d.alpha > 0.0 && (d.shapes.length() > 0 || d.picture is Some(_)) {
-        // (named by its words, else by what it is drawn as: an icon's View::drawn_as)
-        let name = if d.words != "" { d.words } else { tree.drawn_name(d.id) }
-        out.push((name, d.x, d.y, d.w, d.h))
+    Some(tree) => {
+      for d in tree.drawn() {
+        if d.alpha > 0.0 && (d.shapes.length() > 0 || d.picture is Some(_)) {
+          let name = if d.words != "" { d.words } else { tree.drawn_name(d.id) }
+          out.push((name, d.x, d.y, d.w, d.h))
+        }
       }
-    } }
+    }
     Option::None => ()
   }
   out
 }
 
 ///|
-/// A box's border drawn as dashes (Patch's `dashed`): inside the box at (`x`, `y`) `w` by `h`, as its line is (the
-/// line's middle `bw` / 2 in from its edge, its corner `radius` as far in), in `bc`.
+/// A box's border drawn as dashes (Patch's `dashed`): emitted directly as `kind 10` round-capped line segments.
 fn Ctx::emit_dashes(self : Ctx, x : Double, y : Double, w : Double, h : Double, radius : Double, bw : Double, bc : Int64, alpha : Double) -> Unit {
   let half = bw / 2.0
   let outlines = paint::dashed_outlines(w - bw, h - bw, dmax(0.0, radius - half), bw)
-  self.emit_shape(x + half, y + half, outlines, false, half, false, bc, alpha)
+  let ox = x + half
+  let oy = y + half
+  for o in outlines {
+    let (pts, closed) = o
+    let n = pts.length() / 2
+    if n == 0 {
+      continue
+    }
+    if n == 1 {
+      self.emit_line(ox + pts[0], oy + pts[1], ox + pts[0], oy + pts[1], half, bc, alpha)
+      continue
+    }
+    for k in 0..<(n - 1) {
+      self.emit_line(ox + pts[2 * k], oy + pts[2 * k + 1], ox + pts[2 * k + 2], oy + pts[2 * k + 3], half, bc, alpha)
+    }
+    if closed {
+      self.emit_line(ox + pts[2 * n - 2], oy + pts[2 * n - 1], ox + pts[0], oy + pts[1], half, bc, alpha)
+    }
+  }
 }

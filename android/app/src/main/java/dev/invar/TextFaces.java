@@ -1,5 +1,7 @@
 package dev.invar;
 
+import java.util.Map;
+
 /**
  * The face slots a style names and which face a style is set in (hostapi style.mbt: {@code faces_most},
  * {@code face_try}, {@code style_face_bits}), as {@code apple_text.m} and {@code win_text.cpp} have them. Zero
@@ -57,5 +59,40 @@ final class TextFaces {
         if ((style & 4) != 0) return 0;
         if ((style & 16) != 0 && g.given(2)) return 2;
         return g.given(1) ? 1 : 0;
+    }
+    /** A font's key (a paint's): its size's bits, its weight and its style. */
+    static long fontKey(float size, int weight, int style) {
+        return ((long) Float.floatToIntBits(size) << 32) | ((long) (weight & 0xFFFF) << 16) | (style & 0xFFFF);
+    }
+
+    /** A typeface's key: the faces' generation, the style bits it is chosen by ({@link #TYPEFACE_STYLE}) and its weight. */
+    static long typefaceKey(int facesGen, int style, int weight) {
+        return ((long) facesGen << 32) | ((long) (style & TYPEFACE_STYLE) << 16) | (weight & 0xFFFF);
+    }
+
+    /** The face slot a font key's style names. */
+    static int fontKeySlot(long fontKey) {
+        return slotOf((int) (fontKey & 0xFFFF));
+    }
+
+    /** The face slot a typeface key's style names. */
+    static int typefaceKeySlot(long typefaceKey) {
+        return slotOf((int) ((typefaceKey >>> 16) & 0xFFFF));
+    }
+
+    /**
+     * What was made in the faces before face {@code f} changed let go of: paints (by {@link #fontKey}) and typefaces
+     * (by {@link #typefaceKey}). A face tried out ({@link #isTry}): only those of styles naming its slot, the only
+     * styles set in it ({@link #faceId}), every other face's kept; any other: all of them (the faces' generation moves
+     * on, and a face of 1 to 6 is also every unnamed style's fallback).
+     */
+    static void forget(int f, Map<Long, ?> paints, Map<Long, ?> typefaces) {
+        if (!isTry(f)) {
+            paints.clear();
+            typefaces.clear();
+            return;
+        }
+        paints.keySet().removeIf(k -> fontKeySlot(k) == f);
+        typefaces.keySet().removeIf(k -> typefaceKeySlot(k) == f);
     }
 }

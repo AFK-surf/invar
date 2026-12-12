@@ -1,9 +1,0 @@
-[package]
-name = "pdftext"
-version = "0.1.0"
-
-license = "MIT"
-[dependencies]
-collections = { path = "../collections" }
-utf16 = { path = "../utf16" }
-zip = { path = "../zip" }

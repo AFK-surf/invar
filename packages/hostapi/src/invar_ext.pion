@@ -130,6 +130,7 @@ struct WindowOverlayHooks {
   mut window_set_level : (Int, Int) -> Unit
   mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
   mut window_set_ignores_mouse : (Int, Bool) -> Unit
+  mut window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit
   mut screen_work_area_at_cursor : () -> (Double, Double, Double, Double)
   mut screen_full_bounds_at_cursor : () -> (Double, Double, Double, Double)
   mut window_focus_no_activate : (Int) -> Bool
@@ -153,6 +154,31 @@ struct BrowserCookieHooks {
 struct DisplayCaptureHooks {
   mut capture : (Int, Int, Int) -> Int
   mut capture_at_cursor : (Int, Int) -> Int
+}
+
+struct RenderLogHook {
+  mut log : (String) -> Unit
+  mut custom : Bool
+}
+
+struct NativeBridgeHooks {
+  mut active : Bool
+  mut save_bridges : () -> Unit
+  mut restore_bridges : () -> Unit
+  mut clear_bridges : () -> Unit
+}
+
+fn render_log_hook_noop() -> RenderLogHook {
+  RenderLogHook::{ log: fn(_s : String) -> Unit { () }, custom: false }
+}
+
+fn native_bridge_hooks_noop() -> NativeBridgeHooks {
+  NativeBridgeHooks::{
+    active: false,
+    save_bridges: fn() -> Unit { () },
+    restore_bridges: fn() -> Unit { () },
+    clear_bridges: fn() -> Unit { () },
+  }
 }
 
 fn tilt_hooks_noop() -> TiltHooks {
@@ -245,6 +271,10 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   idle: ptr_null(),
   log_capture: 0,
 }
+let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
+let render_log_hook : RenderLogHook = render_log_hook_noop()
+let saved_render_log_hook : RenderLogHook = render_log_hook_noop()
+let has_saved_render_log_hook : Array[Bool] = [false]
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
@@ -476,6 +506,7 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
     window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
     screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
+    window_set_hit_rects: fn(_wid : Int, _rects : Array[(Double, Double, Double, Double)]) -> Unit { () },
     screen_work_area_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     screen_full_bounds_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_focus_no_activate: fn(_wid : Int) -> Bool { false },
@@ -504,6 +535,13 @@ pub fn set_window_overlay_ext_hooks(
   window_overlay_hooks.window_set_ignores_mouse = window_set_ignores_mouse
 }
 
+/// Installs the declarative per-region mouse hit-test hook (`window_set_hit_rects`).
+pub fn set_window_overlay_hit_rects_hook(
+  window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit,
+) -> Unit {
+  window_overlay_hooks.window_set_hit_rects = window_set_hit_rects
+}
+
 /// Installs cursor-display and non-activating panel focus overlay hooks
 /// (`screen_work_area_at_cursor`, `screen_full_bounds_at_cursor`, `window_focus_no_activate`,
 /// `window_move_to_cursor_screen`).
@@ -526,6 +564,7 @@ pub fn reset_window_overlay_hooks() -> Unit {
   window_overlay_hooks.window_set_level = d.window_set_level
   window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
   window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
+  window_overlay_hooks.window_set_hit_rects = d.window_set_hit_rects
   window_overlay_hooks.screen_work_area_at_cursor = d.screen_work_area_at_cursor
   window_overlay_hooks.screen_full_bounds_at_cursor = d.screen_full_bounds_at_cursor
   window_overlay_hooks.window_focus_no_activate = d.window_focus_no_activate
@@ -541,6 +580,7 @@ pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
   saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
   saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
+  saved_window_overlay_hooks.window_set_hit_rects = window_overlay_hooks.window_set_hit_rects
   saved_window_overlay_hooks.screen_work_area_at_cursor = window_overlay_hooks.screen_work_area_at_cursor
   saved_window_overlay_hooks.screen_full_bounds_at_cursor = window_overlay_hooks.screen_full_bounds_at_cursor
   saved_window_overlay_hooks.window_focus_no_activate = window_overlay_hooks.window_focus_no_activate
@@ -556,6 +596,7 @@ pub fn restore_window_overlay_hooks() -> Unit {
     window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
     window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
     window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
+    window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
     window_overlay_hooks.screen_work_area_at_cursor = saved_window_overlay_hooks.screen_work_area_at_cursor
     window_overlay_hooks.screen_full_bounds_at_cursor = saved_window_overlay_hooks.screen_full_bounds_at_cursor
     window_overlay_hooks.window_focus_no_activate = saved_window_overlay_hooks.window_focus_no_activate
@@ -822,32 +863,120 @@ pub fn restore_tilt_hooks() -> Unit {
   }
 }
 
+/// Installs the main-thread render-path log sink (pure Pion, zero FFI).
+/// Used by `Tester`/`FakeHost` to capture render-thread logs without referencing C bridges, and
+/// by native/web hosts to forward `log_render()` to `hostapi::log()`.
+pub fn set_render_log_hook(f : (String) -> Unit) -> Unit {
+  render_log_hook.log = f
+  render_log_hook.custom = true
+}
+
+/// Resets the render-path log hook to a no-op (also called automatically by `set_host_ext`).
+pub fn reset_render_log_hook() -> Unit {
+  render_log_hook.log = render_log_hook_noop().log
+  render_log_hook.custom = false
+}
+
+/// Saves the currently installed render-path log hook so a test harness can restore it after `set_host_ext`.
+pub fn save_render_log_hook() -> Unit {
+  saved_render_log_hook.log = render_log_hook.log
+  saved_render_log_hook.custom = render_log_hook.custom
+  has_saved_render_log_hook[0] = true
+}
+
+/// Restores the render-path log hook previously captured by `save_render_log_hook` (if any)
+/// and clears the saved slot so prior closures are not retained.
+pub fn restore_render_log_hook() -> Unit {
+  if has_saved_render_log_hook[0] {
+    has_saved_render_log_hook[0] = false
+    render_log_hook.log = saved_render_log_hook.log
+    render_log_hook.custom = saved_render_log_hook.custom
+    saved_render_log_hook.log = render_log_hook_noop().log
+    saved_render_log_hook.custom = false
+  }
+}
+
+/// Main-thread-only log sink for render-thread framework code (`!Send`, zero FFI).
+/// Background OS threads (`ui::Worker`) must continue calling `hostapi::log()`.
+pub fn log_render(s : String) -> Unit {
+  (render_log_hook.log)(s)
+}
+
+fn enable_native_bridge_hooks() -> Unit {
+  if native_bridge_hooks.active {
+    return
+  }
+  native_bridge_hooks.active = true
+  native_bridge_hooks.save_bridges = fn() -> Unit {
+    saved_native_bridges.wake = c_get_native_wake()
+    saved_native_bridges.log = c_get_native_log()
+    saved_native_bridges.pk_read = c_get_native_pk_read()
+    saved_native_bridges.pk_release = c_get_native_pk_release()
+    saved_native_bridges.idle = c_get_native_idle()
+  }
+  native_bridge_hooks.restore_bridges = fn() -> Unit {
+    c_set_native_wake(saved_native_bridges.wake)
+    c_set_native_log(saved_native_bridges.log)
+    if !render_log_hook.custom {
+      if saved_native_bridges.log != ptr_null() {
+        render_log_hook.log = fn(s : String) -> Unit { log(s) }
+      } else {
+        render_log_hook.log = render_log_hook_noop().log
+      }
+    }
+    c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
+    c_set_native_idle(saved_native_bridges.idle)
+  }
+  native_bridge_hooks.clear_bridges = fn() -> Unit {
+    c_set_native_wake(ptr_null())
+    c_set_native_log(ptr_null())
+    c_set_native_picked(ptr_null(), ptr_null())
+    c_set_native_idle(ptr_null())
+  }
+}
+
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
 pub fn set_native_wake(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_wake(fn_ptr)
 }
 
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `void (*)(const char *s, int64_t len)` invoked by `log()`
 /// from any OS thread without touching Pion closures or biased RC.
+/// When no custom `set_render_log_hook` is installed, also wires `log_render()` to forward to `log()`.
 /// Pass `ptr_null()` to clear.
 pub fn set_native_log(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_log(fn_ptr)
+  if !render_log_hook.custom {
+    if fn_ptr != ptr_null() {
+      render_log_hook.log = fn(s : String) -> Unit { log(s) }
+    } else {
+      render_log_hook.log = render_log_hook_noop().log
+    }
+  }
 }
 
+/// Main-thread host-setup API (not `Send`); the installed C callbacks themselves are invoked lock-free from any OS thread.
 /// Installs lock-free C function pointers for `picked_read()`
 /// (`int (*)(int32_t, int64_t, int64_t, uint8_t **, size_t *)`) and `picked_release()`
 /// (`void (*)(int32_t)`) invoked from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
 pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_picked(read_fn_ptr, release_fn_ptr)
 }
 
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `double (*)(void)` read by `system_idle_seconds()` from any OS thread
 /// without touching Pion closures or biased RC: the host's reading of the system's idle seconds (-1 when it cannot
 /// tell). Pass `ptr_null()` to clear.
 pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
   c_set_native_idle(fn_ptr)
 }
 
@@ -869,11 +998,7 @@ pub fn system_idle_seconds() -> Double {
 /// and test log capture flag so `Tester` / harnesses can restore them in `restore_native_bridges()`.
 pub fn save_native_bridges() -> Unit {
   saved_native_bridges.saved = true
-  saved_native_bridges.wake = c_get_native_wake()
-  saved_native_bridges.log = c_get_native_log()
-  saved_native_bridges.pk_read = c_get_native_pk_read()
-  saved_native_bridges.pk_release = c_get_native_pk_release()
-  saved_native_bridges.idle = c_get_native_idle()
+  (native_bridge_hooks.save_bridges)()
   saved_native_bridges.log_capture = test_log_capture.load()
 }
 
@@ -881,10 +1006,7 @@ pub fn save_native_bridges() -> Unit {
 pub fn restore_native_bridges() -> Unit {
   if saved_native_bridges.saved {
     saved_native_bridges.saved = false
-    c_set_native_wake(saved_native_bridges.wake)
-    c_set_native_log(saved_native_bridges.log)
-    c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
-    c_set_native_idle(saved_native_bridges.idle)
+    (native_bridge_hooks.restore_bridges)()
     test_log_capture.store(saved_native_bridges.log_capture)
   }
 }
@@ -1042,10 +1164,7 @@ pub fn host_ext() -> HostExt {
 /// Installs the active Invar host extension table.
 /// Clears any previously registered native cross-thread bridge callbacks and resets extension hooks.
 pub fn set_host_ext(ext : HostExt) -> Unit {
-  c_set_native_wake(ptr_null())
-  c_set_native_log(ptr_null())
-  c_set_native_picked(ptr_null(), ptr_null())
-  c_set_native_idle(ptr_null())
+  (native_bridge_hooks.clear_bridges)()
   reset_shader_hooks()
   reset_mesh_hook()
   reset_mic_hooks()
@@ -1056,6 +1175,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_desktop_system_hooks()
   reset_browser_cookie_hooks()
   reset_display_capture_hook()
+  reset_render_log_hook()
   current_host_ext.ext = ext
 }
 
@@ -1523,12 +1643,32 @@ pub fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
 /// - Windows: toggles `WS_EX_LAYERED | WS_EX_TRANSPARENT` on top-level windows (calling
 ///   `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` when GDI-redirected and preserving any
 ///   pre-existing `WS_EX_LAYERED`; no-op for embedded `WS_CHILD` windows).
-/// - Linux / iOS / Android / Web: currently a no-op. No-op if `wid < 0`.
+/// - Linux: sets an empty or full `cairo_region_t` via `gdk_surface_set_input_region`.
+/// - iOS / Android / Web: currently a no-op. No-op if `wid < 0`.
 pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
   if wid < 0 {
     return
   }
   (window_overlay_hooks.window_set_ignores_mouse)(wid, ignores)
+}
+
+/// Declares clickable regions `[(x, y, w, h), ...]` in logical points relative to window `wid`'s
+/// content top-left `(0, 0)` without clipping visual shadows or transparent edges.
+/// - Passing an empty array `[]` clears region mode and restores full-window hit-testing (still
+///   subject to `window_set_ignores_mouse`).
+/// - Passing a non-empty array enables region hit-testing: points inside any finite rectangle with
+///   `w > 0 && h > 0` (`[x, x + w) x [y, y + h)`) receive mouse input; points outside pass clicks
+///   through to lower applications. If all passed rectangles have non-positive size or non-finite
+///   coordinates, region mode remains active with 0 valid clickable regions (entire window clicks
+///   through).
+/// - Priority: explicit `window_set_ignores_mouse(wid, true)` always wins; active mouse drag/press
+///   on `wid` keeps the window clickable until release; embedded views (`WS_CHILD` / `embedded`)
+///   and `wid < 0` are no-ops.
+pub fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  if wid < 0 {
+    return
+  }
+  (window_overlay_hooks.window_set_hit_rects)(wid, rects)
 }
 
 /// Returns the usable work area `(x, y, w, h)` in top-left logical coordinates for the display
@@ -2261,7 +2401,8 @@ pub fn system_display_capture(json : String) -> Option[DisplayCaptureResult] {
 }
 
 /// Tray activation payload delivered on `system_channel` under `"tray_activate"` when a tray menu
-/// configured with `"left": "event"` is activated by primary click or keyboard.
+/// configured with `"left": "event"` is activated by primary click (`kind` `"primary"`) or keyboard (`"keyboard"`), or,
+/// with `"right": "event"` too, by secondary click (`"secondary"`, macOS and Windows).
 /// All coordinates are unified top-left logical screen coordinates (macOS points / Windows DIPs).
 pub struct TrayActivate {
   pub kind : String
@@ -2300,7 +2441,7 @@ pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
   match m.get("tray_activate") {
     Some(.Object(a)) => {
       let raw_kind = ext_json_str(a, "kind")
-      let kind = if raw_kind == "keyboard" { "keyboard" } else { "primary" }
+      let kind = if raw_kind == "keyboard" || raw_kind == "secondary" { raw_kind } else { "primary" }
       let raw_scale = ext_json_num(a, "scale")
       let scale = if raw_scale > 0.0 { raw_scale } else { 1.0 }
       Some(TrayActivate::{
@@ -2342,6 +2483,20 @@ pub fn system_window_blur(json : String) -> Option[Int] {
       _ => None
     }
     _ => None
+  }
+}
+
+/// Parses a `"display_changed"` event (`{"display_changed": true}`) from a `system_channel` JSON
+/// payload, returning `true` only when the top-level JSON object contains `"display_changed": true`.
+pub fn system_display_changed(json : String) -> Bool {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return false
+  }
+  guard v is .Object(m) else { return false }
+  match m.get("display_changed") {
+    Some(.True) => true
+    _ => false
   }
 }
 

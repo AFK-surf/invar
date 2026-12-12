@@ -1388,7 +1388,7 @@ fn field_scroll_for(
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let ih = dmax(fb.h - fb.pad_t - fb.pad_b, 0.0)
   let caret = st.display_caret()
-  let (cx, cl) = st.place_of(tl, caret)
+  let (cx, cl) = tl.caret_side(caret, st.caret_up())
   let sx = if fb.wrap {
     0.0
   } else {
@@ -1429,6 +1429,8 @@ fn field_scroll_for(
 /// shows where they are more than it holds), wherever it is held: its layout and its words' origin.
 fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[WordsSet] {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
+  st.centered = fb.centered
+  st.center_w = iw
   let sets = st.sets_shown()
   let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets)
   st.tl = Some(tl)

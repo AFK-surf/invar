@@ -1027,9 +1027,10 @@ public final class NativeViews {
             return;
         }
         float d = Host.view.density;
-        float most = Math.max(Math.max(r0, r1), Math.max(r2, r3));
+        float a0 = Math.abs(r0), a1 = Math.abs(r1), a2 = Math.abs(r2), a3 = Math.abs(r3);
+        float most = Math.max(Math.max(a0, a1), Math.max(a2, a3));
         float[] to = {x * d, y * d, w * d, h * d, cx0 * d, cy0 * d, cx1 * d, cy1 * d, most * d, 0, 0,
-                r0 * d, r1 * d, r2 * d, r3 * d};
+                a0 * d, a1 * d, a2 * d, a3 * d};
         float[] was = v.toldTo;
         v.partOf(to, was, shown);
         boolean moved = was != null && shown && v.toldShown && Math.abs(to[2] - was[2]) < 0.5f

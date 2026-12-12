@@ -1,0 +1,79 @@
+// End-to-end 3x GPU offscreen test of centered ui::field + View::words_halo on Metal/EGL:
+// white text on white background with a black halo must draw centered dark halo pixels
+// symmetrically around the horizontal midpoint, while an identical centered field without halo
+// draws zero dark pixels.
+
+import "halt"
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn fah_film_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("field_align_halo_film_test: " + msg, loc="field_align_halo_film_test.pion")
+  }
+}
+
+fn fah_film_dark_stats(px : FixedArray[Byte], pw : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> (Int, Int, Double) {
+  let mut n = 0
+  let mut least = 255
+  let mut sum_x = 0.0
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      let o = (y * pw + x) * 4
+      let v = (px[o].to_int() + px[o + 1].to_int() + px[o + 2].to_int()) / 3
+      if v < 235 {
+        n += 1
+        sum_x = sum_x + x.to_double()
+      }
+      if v < least {
+        least = v
+      }
+    }
+  }
+  let mean_x = if n > 0 { sum_x / n.to_double() } else { -1.0 }
+  (n, least, mean_x)
+}
+
+test "field_align_halo_3x_centered_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let png_path = "/tmp/invar_field_align_halo_3x_\{process_id()}.png"
+  let sc = 3.0
+  let f_halo = ui::Field::new(text="Halo")
+  let f_bare = ui::Field::new(text="Halo")
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.as_col().size(320.0, 140.0).bg(0xFFFFFFFFL).pad_all(20.0).gap(view::Live::Is(20.0))
+      let _ = ui::field(root, f_halo, font_size=32.0, min_lines=1, max_lines=1, color=0xFFFFFFFFL, centered=true)
+      .width(view::Live::Is(Some(280.0)))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL)))
+      let _ = ui::field(root, f_bare, font_size=32.0, min_lines=1, max_lines=1, color=0xFFFFFFFFL, centered=true)
+      .width(view::Live::Is(Some(280.0)))
+    },
+    path=png_path,
+    w=320.0,
+    h=140.0,
+    scale=sc,
+  )
+  fah_film_check(ok, "film::picture must succeed")
+  let (pw, ph, px) = halo_load_rgba(png_path)
+  let _ = remove_file(png_path)
+  fah_film_check(pw == 960 && ph == 420, "expected 960x420 3x PNG, got \{pw}x\{ph}")
+
+  // Top centered field band: y in [20..220) px
+  let (with_n, with_least, mean_x) = fah_film_dark_stats(px, pw, 0, 20, 960, 220)
+  fah_film_check(with_n > 1500 && with_least < 90, "centered ui::field halo must draw dark pixels: n=\{with_n}, least=\{with_least}")
+  // Must be horizontally centered around pw / 2 = 480.0 px (within 20px tolerance)
+  fah_film_check((mean_x - 480.0).abs() < 20.0, "centered ui::field halo centroid must be ~480px, got \{mean_x}")
+  // Far left and far right margins must remain pure white
+  let (left_n, _, _) = fah_film_dark_stats(px, pw, 0, 20, 200, 220)
+  let (right_n, _, _) = fah_film_dark_stats(px, pw, 760, 20, 960, 220)
+  fah_film_check(left_n == 0 && right_n == 0, "margins must be clean for centered field: left=\{left_n}, right=\{right_n}")
+
+  // Bottom bare field (white on white, no halo) must draw 0 dark pixels
+  let (bare_n, _, _) = fah_film_dark_stats(px, pw, 0, 240, 960, 410)
+  fah_film_check(bare_n == 0, "centered ui::field without halo must draw 0 dark pixels, got \{bare_n}")
+}

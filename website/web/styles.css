@@ -447,39 +447,33 @@ html.in-light .show-frame { box-shadow: 0 0 0 1px var(--line-2), 0 60px 120px -5
 .plat-one { display: flex; justify-content: center; }
 .plat-one span { display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 20px; border-radius: 999px; background: var(--btn-bg); color: var(--btn-fg); font-size: 14px; font-weight: 600; letter-spacing: -0.01em; box-shadow: 0 0 40px -8px var(--glow); }
 
-/* ───────────── Invar 02 — signals vs virtual DOM ───────────── */
-.sig-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(20px, 2.4vw, 32px); }
-.sig-panel { padding: clamp(20px, 2.2vw, 30px); display: flex; flex-direction: column; gap: 22px; }
-.sig-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.sig-top h3 { font-size: 19px; font-weight: 600; letter-spacing: -0.025em; }
-.sig-top .label { letter-spacing: 0.08em; text-transform: none; font-size: 12px; }
-.sig-count { display: flex; align-items: baseline; gap: 12px; }
-.sig-count strong { font-size: clamp(44px, 4.6vw, 68px); font-weight: 620; letter-spacing: -0.055em; line-height: 0.9; }
-.sig-count span { font-size: 14px; color: var(--fg-2); }
-.sig-panel.is-vdom .sig-count strong { color: var(--hot); }
-.sig-meter { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; height: 6px; }
-.sig-meter i { border-radius: 2px; background: var(--line-2); transition: background-color 0.25s ease; }
-.sig-panel.is-vdom .sig-meter i.is-lit { background: var(--hot); }
-.sig-panel.is-invar .sig-meter i.is-lit { background: var(--fg); box-shadow: 0 0 10px var(--glow); }
-
-.ui-mock { --pad: 10px; border-radius: 16px; padding: var(--pad); background: rgba(var(--bg-rgb), 0.6); box-shadow: inset 0 0 0 1px var(--line-2); display: grid; grid-template-columns: 22% minmax(0, 1fr); grid-template-rows: auto 1fr; gap: var(--pad); user-select: none; -webkit-user-select: none; }
-html.in-light .ui-mock { background: rgba(255, 255, 255, 0.7); }
-.ui-mock [data-c] { border-radius: 9px; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow 0.5s ease, background-color 0.5s ease; }
-.ui-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 8px; }
-.ui-head .ui-pill { height: 14px; flex: 0 0 15%; border-radius: 999px; background: rgba(var(--ink-rgb), 0.07); }
-.ui-head .ui-pill:first-child { flex-basis: 20%; background: rgba(var(--ink-rgb), 0.16); margin-right: auto; }
-.ui-side { display: flex; flex-direction: column; gap: 7px; padding: 8px; }
-.ui-side .ui-row { height: 18px; background: rgba(var(--ink-rgb), 0.05); border-radius: 6px; }
-.ui-main { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 8px; }
-.ui-tile { padding: 9px 9px 10px; display: flex; flex-direction: column; gap: 8px; cursor: pointer; background: rgba(var(--ink-rgb), 0.025); }
-.ui-tile:hover { background: rgba(var(--ink-rgb), 0.06); }
-.ui-tile .ui-lbl { height: 7px; width: 62%; border-radius: 999px !important; background: rgba(var(--ink-rgb), 0.12); box-shadow: none !important; }
-.ui-tile .ui-val { font-size: clamp(15px, 1.7vw, 22px); font-weight: 600; letter-spacing: -0.04em; line-height: 1.1; box-shadow: none !important; border-radius: 5px !important; padding: 1px 3px; margin: -1px -3px; align-self: flex-start; }
-.ui-mock [data-c].is-run { box-shadow: inset 0 0 0 1.5px var(--hot); background-color: var(--hot-soft); transition-duration: 0.05s; }
-.ui-mock .ui-lbl.is-run { background-color: var(--hot); opacity: 0.75; }
-.ui-mock .ui-val.is-run { box-shadow: none; color: var(--hot); }
-.ui-mock .ui-val.is-write { background-color: var(--fg); color: var(--bg); box-shadow: 0 0 22px var(--glow) !important; transition-duration: 0.05s; }
-.sig-hint { margin-top: 20px; text-align: center; font-size: 13px; color: var(--muted); }
+/* ───────────── Invar 02 — one +1, a whole-set diff vs a direct write ─────────────
+   Two printed number tables driven by one state. The rule under each cell is the only mark and is drawn once (no
+   second line laid over it): light at rest, mid grey once the whole-set diff has checked it, darkest where the +1 landed. */
+.sx { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(32px, 5vw, 80px); }
+.sx-side { min-width: 0; }
+.sx-side + .sx-side { position: relative; }
+.sx-side + .sx-side::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(clamp(32px, 5vw, 80px) / -2); width: 1px; background: var(--line); }
+.sx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 13px; line-height: 1.4; }
+.sx-name { font-size: inherit; font-weight: 600; letter-spacing: 0; color: var(--fg); }
+.sx-meter { color: var(--muted); white-space: nowrap; }
+.sx-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: clamp(12px, 1.6vw, 24px); }
+.sx-cell {
+  position: relative; display: block; min-width: 0; padding: 14px 0 12px; text-align: left;
+  font: inherit; color: var(--fg); background: none; border: 0; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+}
+.sx-num { position: relative; display: block; overflow: hidden; height: 1.12em; font-size: clamp(30px, 3.2vw, 46px); font-weight: 500; letter-spacing: -0.04em; line-height: 1.12; }
+.sx-v { display: flex; align-items: center; height: 100%; white-space: nowrap; }
+.sx-v + .sx-v { position: absolute; left: 0; top: 0; right: 0; }
+.sx-mark { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none; background: var(--fg); transform: scaleY(0.5); transform-origin: center bottom; opacity: 0.14; }
+.sx-cell.is-seen .sx-mark { opacity: 0.42; }
+.sx-cell.is-last .sx-mark { opacity: 1; transform: none; }
+.sx-cell:hover .sx-mark { opacity: 0.6; }
+.sx-cell.is-last:hover .sx-mark { opacity: 1; }
+.sx-cell:focus { outline: none; }
+.sx-cell:focus-visible { outline: 1px solid var(--line-3); outline-offset: 4px; border-radius: 4px; }
+.sx-note { margin-top: 22px; font-size: 13px; line-height: 1.55; color: var(--muted); }
 
 /* ───────────── Invar 03 — paper + liquid glass (baked real iPhone hardware shell + live Pure-Pion packages/lg WASM) ───────────── */
 .glass-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: clamp(28px, 5vw, 84px); align-items: center; }
@@ -789,7 +783,7 @@ html.is-mobile-plates .finale .mobile-plate-stage { max-width: 250px; margin: 0 
   .race-tick { background: transparent; }
   .race-mark { display: none; }
 
-  .cas-grid, .rt-grid, .sig-grid, .stack-grid, .built-grid, .built-more { grid-template-columns: minmax(0, 1fr); }
+  .cas-grid, .rt-grid, .stack-grid, .built-grid, .built-more { grid-template-columns: minmax(0, 1fr); }
   .cas-table-head { display: none; }
   .cas-row { grid-template-columns: minmax(0, 1fr) auto 44px; grid-template-rows: auto auto; column-gap: 12px; row-gap: 8px; padding: 14px 0; min-height: 0; }
   .cas-row:first-of-type { border-top: none; padding-top: 0; }
@@ -839,11 +833,11 @@ html.is-mobile-plates .finale .mobile-plate-stage { max-width: 250px; margin: 0 
   .plat-rail { display: none; }
   .plat-one { margin-top: 18px; }
 
-  .sig-top { flex-direction: column; gap: 4px; }
-  .ui-mock { --pad: 7px; }
-  .ui-main { gap: 6px; padding: 6px; }
-  .ui-tile { padding: 7px 6px 8px; gap: 6px; }
-  .ui-side .ui-row { height: 14px; }
+  .sx { grid-template-columns: minmax(0, 1fr); row-gap: 28px; }
+  .sx-side + .sx-side { padding-top: 24px; }
+  .sx-side + .sx-side::before { top: 0; bottom: auto; left: 0; right: 0; width: auto; height: 1px; }
+  .sx-num { font-size: clamp(28px, 8.6vw, 38px); }
+  .sx-note { margin-top: 20px; }
 
   .gd-phone { width: min(100%, 342px); height: auto; aspect-ratio: 450 / 910; }
   .gd-phone::before { inset: 3px 7px; border-radius: 52px; }

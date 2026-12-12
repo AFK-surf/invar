@@ -141,6 +141,40 @@ pub fn Tester::text_runs(self : Tester) -> Array[TextRun] {
 }
 
 ///|
+/// The lines of node `c`'s own words in its local coordinates as Ctx::view_made draws them (wrapped or cut to its
+/// content box), together with its content box's left and width (`tx`, `tw`) and whether Ctx::view_made clips those
+/// glyphs to `[tx, 0, tx + tw, c.h]` (cut short past its content width without `ellipsis_past`).
+fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun], Double, Double, Bool) {
+  let mine : Array[TextRun] = []
+  // (set in its content box, in its middle where it says so: view_made's, Tree::words_frame)
+  let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
+  let mut has_cut = false
+  if !c.runs.is_empty() {
+    let (_, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+    has_cut = over && lay.w > tw + 0.5 && !c.ellipsis_past
+    let shifted = lay.line_start.length() > 0 && c.words_center
+    let oy = ty + words_mid(th, lay.h, tmid)
+    rich_runs_into(mine, lay, tx, oy, -1.0e9, 1.0e9)
+    if shifted {
+      for k in 0..<mine.length() {
+        let r = mine[k]
+        let dx = rich_shift_at(lay, (r.top + r.bottom) / 2.0 - oy, tw)
+        mine[k] = { let base_1 : TextRun = r; TextRun::{ text: base_1.text, x0: r.x0 + dx, x1: r.x1 + dx, base: base_1.base, top: base_1.top, bottom: base_1.bottom } }
+      }
+    }
+  } else {
+    let shown = c.words_drawn.unwrap_or(c.words)
+    if shown != "" {
+      // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
+      let tl = view_words_drawn_layout(shown, c.words_look, tree.words_scale_of(c.id), tw, c.words_breaks, c.words_tabular)
+      has_cut = !c.words_look.wrap && tl.w > tw + 0.5 && !c.ellipsis_past
+      text_runs_into(mine, tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) { if c.words_center && l < tl.line_w.length() { dmax((tw - tl.line_w[l]) / 2.0, 0.0) } else { 0.0 } }, -1.0e9, 1.0e9)
+    }
+  }
+  (mine, tx, tw, has_cut)
+}
+
+///|
 /// The lines of words the window's tree draws now, as text_runs keeps an old view's: each node's words (in pieces as
 /// view_runs_laid lays them out, plain as layout_words does, shorter ones where it draws them: Tester::lines_of's), where
 /// it is drawn and as big, each line in its middle where it says so, those within what cuts it alone.
@@ -150,39 +184,28 @@ fn tree_text_runs() -> Array[TextRun] {
   tree.laid_as_now()
   tree.each_drawn_scaled(fn(c, x, y, a, sc) {
     guard a > 0.0 && c.bones == 0L else { return }
-    let mine : Array[TextRun] = []
-    if !c.runs.is_empty() {
-      let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
-      let shifted = lay.line_start.length() > 0 && c.words_center
-      rich_runs_into(mine, lay, 0.0, 0.0, -1.0e9, 1.0e9)
-      if shifted {
-        for k in 0..<mine.length() {
-          let r = mine[k]
-          let dx = rich_shift_at(lay, (r.top + r.bottom) / 2.0, c.w)
-          mine[k] = { let base_1 : TextRun = r; TextRun::{ text: base_1.text, x0: r.x0 + dx, x1: r.x1 + dx, base: base_1.base, top: base_1.top, bottom: base_1.bottom } }
-        }
-      }
-    } else {
-      let shown = c.words_drawn.unwrap_or(c.words)
-      guard shown != "" else { return }
-      let look = c.words_look
-      let scale = tree.words_scale_of(c.id)
-      let tl = layout_words(view_words_set(shown, look, c.words_breaks), view_sp(scale, look.size), look.weight, if look.wrap { c.w } else { 1.0e9 }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=c.words_tabular), max_lines=look.max_lines)
-      text_runs_into(mine, tl, 0.0, 0.0, fn(l) { if c.words_center && l < tl.line_w.length() { dmax((c.w - tl.line_w[l]) / 2.0, 0.0) } else { 0.0 } }, -1.0e9, 1.0e9)
-    }
+    let (mine, tx, tw, has_cut) = tree_words_drawn_runs(tree, c)
+    guard !mine.is_empty() else { return }
     // (where it is drawn in the window, as Tree::drawn_of has it: a page's list's rows' too)
     let (x, y, sc) = match tree.drawn_of(c.id) {
       Some(d) => (d.x, d.y, tree.drawn_scale(c.id))
       Option::None => (x, y, sc)
     }
     let (_, by0, _, by1) = tree.seen_bounds(c.id)
+    let (cy0, cy1) = if has_cut { (dmax(by0, y), dmin(by1, y + c.h * sc)) } else { (by0, by1) }
     let nav_cut = nav_clip_for_node(tree, c.id)
     for r in mine {
-      let top = y + r.top * sc
-      let bottom = y + r.bottom * sc
-      if top < by1 && bottom > by0 {
+      let mut top = y + r.top * sc
+      let mut bottom = y + r.bottom * sc
+      if top < cy1 && bottom > cy0 {
         let mut rx0 = x + r.x0 * sc
         let mut rx1 = x + r.x1 * sc
+        if has_cut {
+          rx0 = dmax(rx0, x + tx * sc)
+          rx1 = dmin(rx1, x + (tx + tw) * sc)
+          top = dmax(top, y)
+          bottom = dmin(bottom, y + c.h * sc)
+        }
         match nav_cut {
           Some((cut_l, cut_r)) => {
             rx0 = dmax(rx0, cut_l)
@@ -190,11 +213,52 @@ fn tree_text_runs() -> Array[TextRun] {
           }
           Option::None => ()
         }
-        if rx1 > rx0 {
+        if rx1 > rx0 && bottom > top {
           out.push(TextRun::{ text: r.text, x0: rx0, x1: rx1, base: y + r.base * sc, top: top, bottom: bottom })
         }
       }
     }
   })
   out
+}
+
+///|
+/// Checks one settled, visible `words_framed` node `c` whose own words may be drawn past its content box horizontally
+/// onto a side with padding or border (Tester::words_beside_faults). Judged from the exact lines drawn
+/// (tree_words_drawn_runs, sharing truncation and clipping with Ctx::view_made and tree_text_runs); `ellipsis_past(true)`
+/// opts in and is exempt.
+fn words_over_padding_across(tree : view::Tree, c : view::Content, out : Array[String]) -> Unit {
+  let (l, t, r, b, _) = tree.words_frame(c.id)
+  let (mine, tx, tw, has_cut) = tree_words_drawn_runs(tree, c)
+  if has_cut || mine.is_empty() {
+    return
+  }
+  let mut min_x0 = mine[0].x0
+  let mut max_x1 = mine[0].x1
+  for i in 1..<mine.length() {
+    if mine[i].x0 < min_x0 {
+      min_x0 = mine[i].x0
+    }
+    if mine[i].x1 > max_x1 {
+      max_x1 = mine[i].x1
+    }
+  }
+  let past_r = r > 0.0 && max_x1 > tx + tw + 0.5
+  let past_l = l > 0.0 && min_x0 < tx - 0.5
+  if past_r || past_l {
+    let words = if c.words != "" {
+      c.words
+    } else {
+      let sb = StringBuilder::new()
+      for run in c.runs {
+        sb.write_string(run.text)
+      }
+      sb.to_string()
+    }
+    let (made, part) = tree.source_of(c.id)
+    let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
+    out.push(
+      "words \"\{words}\" (node \{c.id.at}\{where_made}) draw across \{min_x0}..\{max_x1} past a content box of \{tx}..\{tx + tw} (its padding and border taken in: \{l}, \{t}, \{r}, \{b}), so they are drawn over its padding: give it the room, or less padding",
+    )
+  }
 }

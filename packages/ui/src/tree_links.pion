@@ -31,7 +31,10 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   // (where its links' pieces are as it is laid out now, in its own terms: its words and how they are set as it holds
   // them now (View::runs_set_now: what it is laid out and drawn from, not what the frame before drew), laid out as wide
   // as it is in them as of the moment (View::laid_size, laying out what was said before it), not as big as it is drawn)
-  let pieces = fn() { runs_link_pieces(v, v.laid_size().0) }
+  let pieces = fn() {
+    let (lw, lh) = v.laid_size()
+    runs_link_pieces(v, lw, lh)
+  }
   let piece_at = fn(x : Double, y : Double) -> Option[(Int, Double, Double, Double, Double)] {
     collections::arr_iter(pieces()).find_first(fn(p) { x >= p.1 && x < p.3 && y >= p.2 && y < p.4 })
   }
@@ -182,11 +185,13 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
 /// Where the pieces of line node `v`'s links are drawn on as its words are set now, laid out `w` wide, in its own terms:
 /// each by its link's first run and where it is (x0, y0, x1, y1), as it lays them out and draws them (view_runs_laid,
 /// each line in its middle where its words stand so). Laid out anew each time it is asked.
-fn runs_link_pieces(v : view::View, w : Double) -> Array[(Int, Double, Double, Double, Double)] {
+fn runs_link_pieces(v : view::View, w : Double, h : Double) -> Array[(Int, Double, Double, Double, Double)] {
   let (rs, look, set) = v.runs_set_now()
   guard !rs.is_empty() else { return [] }
-  let (r, lay, _) = view_runs_laid(rs, look, set, w, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
-  rich_link_pieces(r, lay, 0.0, 0.0, center_in=if v.words_centered_now() { w } else { -1.0 })
+  // (set in its content box, in its middle where it says so: view_made's)
+  let (tx, ty, tw, th, tmid) = words_box_of(v.tree, v.id(), w, h)
+  let (r, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
+  rich_link_pieces(r, lay, tx, ty + words_mid(th, lay.h, tmid), center_in=if v.words_centered_now() { tw } else { -1.0 })
 }
 
 ///|
@@ -197,11 +202,11 @@ fn runs_link_pieces(v : view::View, w : Double) -> Array[(Int, Double, Double, D
 /// without it, or run `first` the start of another): what goes beside it stays where it was. Its words laid out once
 /// each time it is asked (once each time what goes beside it is placed).
 pub fn runs_link_piece(v : view::View, first : Int, href : String) -> (Double, Double) -> Option[(Double, Double, Double, Double)] {
-  fn(w, _h) {
+  fn(w, h) {
     let (rs, _, _) = v.runs_set_now()
     guard first >= 0 && first < rs.length() && rs[first].link == href && link_starts(rs, first) else { return None }
     let mut box : Option[(Double, Double, Double, Double)] = Option::None
-    for p in runs_link_pieces(v, w) {
+    for p in runs_link_pieces(v, w, h) {
       guard p.0 == first else { continue }
       box = match box {
         Option::None => Some((p.1, p.2, p.3, p.4))
@@ -218,16 +223,19 @@ pub fn runs_link_piece(v : view::View, first : Int, href : String) -> (Double, D
 /// its pieces of line, laid out as wide as `v` is laid out as it is asked, in its own terms. None where its words hold
 /// no such part now (none, or said again shorter). Its words laid out once each time it is asked.
 pub fn runs_piece(v : view::View, from : Int, to : Int) -> (Double, Double) -> Option[(Double, Double, Double, Double)] {
-  fn(w, _h) {
+  fn(w, h) {
     let (rs, look, set) = v.runs_set_now()
     guard !rs.is_empty() && from < to else { return None }
-    let (_, lay, _) = view_runs_laid(rs, look, set, w, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
+    // (set in its content box, in its middle where it says so: view_made's)
+    let (tx, ty, tw, th, tmid) = words_box_of(v.tree, v.id(), w, h)
+    let (_, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
     guard to <= utf16::len(lay.text) else { return None }
-    let center = if v.words_centered_now() { w } else { -1.0 }
+    let center = if v.words_centered_now() { tw } else { -1.0 }
+    let oy = ty + words_mid(th, lay.h, tmid)
     let mut box : Option[(Double, Double, Double, Double)] = Option::None
     for r in lay.rects(from, to) {
       let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, center)
-      let (x0, y0, x1, y1) = (r.0 + dx, r.1, r.0 + dx + r.2, r.1 + r.3)
+      let (x0, y0, x1, y1) = (tx + r.0 + dx, oy + r.1, tx + r.0 + dx + r.2, oy + r.1 + r.3)
       box = match box {
         Option::None => Some((x0, y0, x1, y1))
         Some((a, b, c, d)) => Some((dmin(a, x0), dmin(b, y0), dmax(c, x1), dmax(d, y1)))

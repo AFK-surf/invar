@@ -20,7 +20,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
-const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 18, 19];
+const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 18, 20, 21];
 const POST_MODES = [1, 2, 3, 4, 5, 6];
 const JSON_MODE = process.argv.includes('--json');
 
@@ -136,13 +136,20 @@ function buildTestPrograms(shaders) {
     throw new Error('FS does not start with #version 300 es');
   }
   const fsTail = shaders.FS.slice(fsHeader.length);
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18 || kind === 20;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
       name: `FS(ONE_KIND=${kind})`,
       vs: needsVsAd(kind) ? shaders.VS_AD : shaders.VS,
       fs: `${fsHeader}#define ONE_KIND ${kind}\n${fsTail}`,
+    });
+  }
+  for (const kind of [1, 16]) {
+    programs.push({
+      name: `FS(ONE_KIND=${kind},PLAIN)`,
+      vs: shaders.VS,
+      fs: `${fsHeader}#define ONE_KIND ${kind}\n#define MB_PLAIN_CLIP 1\n${fsTail}`,
     });
   }
   const pfsTail = shaders.PFS.slice(fsHeader.length);
@@ -347,7 +354,6 @@ function buildHtmlPage(programs) {
           if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
           if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
           if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
-          if (loc('u_segs')) gl.uniform1i(loc('u_segs'), 3);
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
           if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
@@ -383,6 +389,229 @@ function buildHtmlPage(programs) {
         drawChecks.push({ name: 'draw:FS(ONE_KIND=9)==FS(-1)', ok, center, corner, maxDiff, glErrors: errs });
       }
 
+      // 2c. FS(ONE_KIND=16) linear gradient bit-exact parity with FS(ONE_KIND=-1)
+      {
+        const renderGrad = (progName) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
+          const inst = new Float32Array(INST);
+          inst.set([2, 2, 12, 12], 0);
+          inst.set([4, 16, 0, 0], 4);
+          inst.set([0.9, 0.2, 0.1, 1.0], 8);
+          inst.set([0.1, 0.3, 0.9, 0.8], 12);
+          inst.set([0, 0, W, H], 16);
+          inst.set([0, 1.0, 0.5, 0], 20);
+          inst.set([4, 4, 4, 4], 36);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const px16 = renderGrad('FS(ONE_KIND=16)');
+        const pxAny = renderGrad('FS(ONE_KIND=-1)');
+        let maxDiff = 0;
+        for (let i = 0; i < px16.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px16[i] - pxAny[i]));
+        const pxAt = (buf, x, yTop) => {
+          const idx = ((H - 1 - yTop) * W + x) * 4;
+          return [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
+        };
+        const startPx = pxAt(px16, 4, 5);
+        const endPx = pxAt(px16, 11, 10);
+        const corner = pxAt(px16, 0, 0);
+        const errs = drainErr();
+        const varied = startPx[3] > 200 && endPx[3] > 180 && startPx[0] > startPx[2] + 60 && endPx[2] > endPx[0] + 40;
+        const ok = errs.length === 0 && maxDiff === 0 && varied && near(corner, [0, 0, 0, 0], 0);
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=16)==FS(-1)', ok, startPx, endPx, corner, maxDiff, glErrors: errs });
+      }
+
+      // 2d. FS(ONE_KIND=16) drawing plain kind-0 (rounded solid, border, hollow) bit-exact parity with FS(ONE_KIND=0)
+      {
+        const renderBox = (progName, inst) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const mkBox = (fn) => {
+          const inst = new Float32Array(INST);
+          inst.set([2, 2, 12, 12], 0);
+          inst.set([4, 0, 0, 0], 4);
+          inst.set([0.2, 0.5, 0.9, 1.0], 8);
+          inst.set([0, 0, 0, 1], 12);
+          inst.set([0, 0, W, H], 16);
+          inst.set([4, 4, 4, 4], 36);
+          fn(inst);
+          return inst;
+        };
+        const boxCases = [
+          // solid rounded rect
+          mkBox(() => {}),
+          // A smooth top fade on a plain box also runs through the shared gradient program.
+          mkBox((i) => { i[53] = -34; }),
+          // rounded rect with 2px border
+          mkBox((i) => { i[6] = 2.0; i.set([0.15, 0.7, 0.4, 1.0], 8); i.set([0.95, 0.3, 0.2, 1.0], 12); }),
+          // hollow / border_over inverse compensation (v_c2.a < 0)
+          mkBox((i) => { i[6] = 2.0; i.set([0.8, 0.4, 0.2, 0.9], 8); i.set([0, 0, 0, -0.6], 12); }),
+        ];
+        let maxDiff = 0;
+        const centers = [];
+        for (const inst of boxCases) {
+          const a16 = renderBox('FS(ONE_KIND=16)', inst);
+          const a0 = renderBox('FS(ONE_KIND=0)', inst);
+          const all = renderBox('FS(ONE_KIND=-1)', inst);
+          for (let k = 0; k < a16.length; k++) {
+            maxDiff = Math.max(maxDiff, Math.abs(a16[k] - a0[k]), Math.abs(all[k] - a0[k]));
+          }
+          const ci = ((H - 1 - 8) * W + 8) * 4;
+          centers.push([a16[ci], a16[ci + 1], a16[ci + 2], a16[ci + 3]]);
+        }
+        const errs = drainErr();
+        const nonTrivial = centers[0][2] > 200 && Math.abs(centers[1][3] - 40) <= 1 && centers[2][1] > 150 && centers[3][0] > 150;
+        const ok = errs.length === 0 && maxDiff === 0 && nonTrivial;
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=16,kind0)==FS(0)', ok, centers, maxDiff, glErrors: errs });
+      }
+
+      // 2e. FS(ONE_KIND=1,ATLAS=8) drawing non-adaptive kind-11 icon (v_p.w > 0.5, non-empty 8x8 atlas) bit-exact parity with FS(ONE_KIND=11,ATLAS=8)
+      {
+        const iconAtlas = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, iconAtlas);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 8, 8, 1);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        const atlasPx = new Uint8Array(8 * 8 * 4);
+        for (let y = 0; y < 8; y++) {
+          for (let x = 0; x < 8; x++) {
+            const idx = (y * 8 + x) * 4;
+            const inner = x >= 1 && x <= 6 && y >= 1 && y <= 6;
+            atlasPx.set([255, 255, 255, inner ? 220 : 80], idx);
+          }
+        }
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 8, 8, 1, gl.RGBA, gl.UNSIGNED_BYTE, atlasPx);
+
+        const render = (progName, inst, scale = 1) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), scale);
+          gl.uniform1f(loc('u_top'), H * scale);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * scale * scale * 4);
+          gl.readPixels(0, 0, W * scale, H * scale, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const inst = new Float32Array(INST);
+        inst.set([2, 2, 12, 12], 0);
+        inst.set([0, 11, 2.0, 3.5], 4); // kind=11, v_p.w=3.5 (> 0.5) must NOT trigger kind-1 text gradient
+        inst.set([0.9, 0.2, 0.1, 1.0], 8);
+        inst.set([0, 0, 8, 8], 12);
+        inst.set([0, 0, W, H], 16);
+        inst.set([0, 0, 0, 0], 20);
+        inst.set([0.1, 0.9, 0.2, 1.0], 36); // bright green in v_rr: would visibly leak if text gradient misfired
+        const px1 = render('FS(ONE_KIND=1,ATLAS=8)', inst);
+        const px11 = render('FS(ONE_KIND=11,ATLAS=8)', inst);
+        let maxDiff = 0;
+        for (let i = 0; i < px1.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px1[i] - px11[i]));
+        const pxAt = (buf, x, yTop) => {
+          const idx = ((H - 1 - yTop) * W + x) * 4;
+          return [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
+        };
+        const center = pxAt(px1, 8, 8);
+        const edge = pxAt(px1, 2, 2);
+        const errs = drainErr();
+        const ok = errs.length === 0 && maxDiff === 0 && near(center, [198, 44, 22, 220], 3) && near(edge, [72, 16, 8, 80], 3);
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=1,kind11)==FS(11)', ok, center, edge, maxDiff, glErrors: errs });
+        // Compare every byte with the original programs, including rotated local and screen-space
+        // clip bounds, a smooth box fade, a linear gradient, a gradient glyph and a solid icon.
+        for (const scale of [2, 3]) {
+          canvas.width = W * scale;
+          canvas.height = H * scale;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          for (const kind of [0, 1, 11, 16]) {
+            const sample = inst.slice();
+            sample[5] = kind;
+            sample.set([5, 3, 13, 14], 16);
+            sample.set([0.23, 8, 8, kind === 1 ? 0 : 1], 32);
+            sample.set([2, -10, 14, 4], 52);
+            if (kind === 0) {
+              sample.set([4, 0, 1, 0], 4);
+              sample.set([0.1, 0.8, 0.4, 1], 12);
+              sample.set([4, 2, 4, 2], 36);
+            } else if (kind === 16) {
+              sample.set([4, 16, 0, 0], 4);
+              sample.set([0.1, 0.3, 0.9, 1], 12);
+              sample.set([0, 1, 0.5, 0], 20);
+              sample.set([4, 4, 4, 4], 36);
+              sample.fill(0, 52, 56);
+            } else if (kind === 1) sample[4] = 1;
+            const box = kind === 0 || kind === 16;
+            const full = render(box ? 'FS(ONE_KIND=16)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
+            const plain = render(box ? 'FS(ONE_KIND=16,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
+            let maxDiff = 0;
+            for (let i = 0; i < full.length; i++) maxDiff = Math.max(maxDiff, Math.abs(full[i] - plain[i]));
+            const channel = (x, c) => plain[((H * scale - 1 - 8 * scale) * W * scale + x * scale) * 4 + c];
+            const gradient = kind !== 16 || (channel(6, 0) > channel(10, 0) && channel(6, 2) < channel(10, 2));
+            const glErrors = drainErr();
+            const ok = !glErrors.length && maxDiff === 0 && channel(3, 3) === 0 && channel(8, 3) > 0 && gradient;
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:plain clip kind ' + kind + ' @' + scale + 'x', ok, maxDiff, glErrors });
+          }
+        }
+        canvas.width = W;
+        canvas.height = H;
+        gl.viewport(0, 0, W, H);
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        gl.deleteTexture(iconAtlas);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
       {
         const p = linkProg('FS(ONE_KIND=0)');
@@ -409,6 +638,28 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=0)', ok, center, corner, expected, glErrors: errs });
+
+        // 3b. Circular vs smooth corner shoulder on a 200x200 r=60 box at p_box=(20.5, 13.5):
+        //     smooth superellipse is opaque (d~=-0.8), circular arc (negative r=-60) is transparent (d~=+0.9).
+        inst.set([-12, -5, 200, 200], 0);
+        inst.set([60.0, 0.0, 0.0, 0.0], 4);
+        inst.set([-12, -5, 200, 200], 16);
+        inst.set([60.0, 60.0, 60.0, 60.0], 36);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+        const smoothShoulder = readPx(8, 8);
+
+        inst.set([-60.0, 0.0, 0.0, 0.0], 4);
+        inst.set([-60.0, -60.0, -60.0, -60.0], 36);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+        const circShoulder = readPx(8, 8);
+        const errsCirc = drainErr();
+        const okCirc = errsCirc.length === 0 && near(smoothShoulder, expected, 2) && near(circShoulder, [0, 0, 0, 0], 0);
+        if (okCirc) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=0) circular_corners', ok: okCirc, center: smoothShoulder, corner: circShoulder, expected, glErrors: errsCirc });
       }
 
       // 4. FS(ONE_KIND=13) Liquid Glass over blue & red backdrop textures (proves real u_bd sampling). An unmerged
@@ -477,8 +728,8 @@ function buildHtmlPage(programs) {
       }
 
       // 4b. Bit-exact 64x64 patterned-backdrop parity:
-      //     FS(ONE_KIND=18) regular single liquid == FS(ONE_KIND=13) across light/transitional/dark-adaptive/overlay/tinted+spot
-      //     FS(ONE_KIND=19) clear/droplet single liquid == FS(ONE_KIND=13) across slider-droplet/tab-dispersion/clear-veil
+      //     FS(ONE_KIND=20) regular single liquid == FS(ONE_KIND=13) across light/transitional/dark-adaptive/overlay/tinted+spot
+      //     FS(ONE_KIND=21) clear/droplet single liquid == FS(ONE_KIND=13) across slider-droplet/tab-dispersion/clear-veil
       {
         const PW = 64, PH = 64;
         const patData = new Uint8Array(PW * PH * 4);
@@ -563,12 +814,12 @@ function buildHtmlPage(programs) {
         ];
         let dReg = 0;
         for (const inst of regCases) {
-          dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=18)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+          dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=20)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
         }
         const regErrs = drainErr();
         const regOk = regErrs.length === 0 && dReg === 0;
         if (regOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=18)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=20)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
 
         // 3 Clear/droplet single liquid cases (slider role 1, lifted tab wide dispersion role 4, clear veil 0.102)
         const clrCases = [
@@ -578,12 +829,12 @@ function buildHtmlPage(programs) {
         ];
         let dClr = 0;
         for (const inst of clrCases) {
-          dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=19)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+          dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=21)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
         }
         const clrErrs = drainErr();
         const clrOk = clrErrs.length === 0 && dClr === 0;
         if (clrOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=19)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=21)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
 
         gl.deleteTexture(bdPatTex);
         canvas.width = W;
@@ -1951,10 +2202,22 @@ function buildHtmlPage(programs) {
           const rMid = chAt(160, 80);
           const rEdge = chAt(160, 158);
           const rOut = chAt(160, 190);
-          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 && rEdge <= 5 && rOut === 0;
-          pushVec('V16 progressive .soft scroll-edge midpoint attenuation (fade_r~=0.5)', v16Ok,
-            [rTop, rMid, rEdge, rOut],
-            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0');
+          // Progressive glass owns its easing. A smooth fade must not ease the input a second time.
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.vertexAttrib4f(13, 0.0, 0.0, 80.0, -80.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const smoothF = new Uint8Array(outF.length);
+          gl.readPixels(0, 0, Wf, Hf, gl.RGBA, gl.UNSIGNED_BYTE, smoothF);
+          let diffPixels = 0;
+          for (let i = 0; i < outF.length; i += 4) {
+            if (outF[i] !== smoothF[i] || outF[i + 1] !== smoothF[i + 1] ||
+                outF[i + 2] !== smoothF[i + 2] || outF[i + 3] !== smoothF[i + 3]) diffPixels++;
+          }
+          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 &&
+            rEdge <= 5 && rOut === 0 && diffPixels === 0;
+          pushVec('V16 progressive .soft scroll-edge midpoint attenuation and smooth fade parity', v16Ok,
+            [rTop, rMid, rEdge, rOut, diffPixels],
+            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0, diffPixels==0');
           gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
         }
 
@@ -1979,7 +2242,6 @@ function buildHtmlPage(programs) {
           gl.uniform1i(um('u_ad_n'), 0);
           if (um('u_img')) gl.uniform1i(um('u_img'), 1);
           if (um('u_bd')) gl.uniform1i(um('u_bd'), 2);
-          if (um('u_segs')) gl.uniform1i(um('u_segs'), 3);
           if (um('u_ad')) gl.uniform1i(um('u_ad'), 4);
           if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
           if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
@@ -2077,7 +2339,6 @@ function buildHtmlPage(programs) {
           gl.uniform1f(uk2('u_top'), Hs);
           if (uk2('u_img')) gl.uniform1i(uk2('u_img'), 1);
           if (uk2('u_bd')) gl.uniform1i(uk2('u_bd'), 2);
-          if (uk2('u_segs')) gl.uniform1i(uk2('u_segs'), 3);
           if (uk2('u_ad')) gl.uniform1i(uk2('u_ad'), 4);
           if (uk2('u_veil')) gl.uniform1i(uk2('u_veil'), 5);
           if (uk2('u_atlas')) gl.uniform1i(uk2('u_atlas'), 6);
@@ -2192,7 +2453,7 @@ function buildHtmlPage(programs) {
             [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
             'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
 
-          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 14 varyings,
+          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 15 varyings,
           // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
           const pqTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);
@@ -2891,6 +3152,86 @@ function buildHtmlPage(programs) {
               scissorAfterEmpty,
               glErrors: errs,
             });
+            // A 30px fade sampled at 1/4 and 3/4. Change only the top edge, keeping the left linear.
+            const frame = new Float64Array(INST);
+            setRect(frame, 0, 0, 0, 52 / dpr, 52 / dpr, 1, 1, 1, 1);
+            frame[53] = frame[57] = 30 / dpr;
+            const drawFade = (whole) => {
+              H.renderDirty(0, 0, whole ? -1 : 53 / dpr, whole ? -1 : 31 / dpr);
+              H.present(frame, 1, 0, 0, 0);
+            };
+            const readFrame = () => {
+              const pixels = new Uint8Array(cw * ch * 4);
+              hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+              hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+              return pixels;
+            };
+            drawFade(true);
+            drawFade(false); // build the retained canvas
+            const first = readFrame();
+            const linear = [pxAt(first, cw, 48, ch - 8)[0], pxAt(first, cw, 48, ch - 23)[0]];
+            frame[53] = -30 / dpr;
+            hgl.scissor(0, 0, cw, ch);
+            drawFade(false);
+            const scissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            const partial = readFrame();
+            drawFade(true);
+            const cold = readFrame();
+            const smooth = [pxAt(partial, cw, 48, ch - 8)[0], pxAt(partial, cw, 48, ch - 23)[0]];
+            const corner = pxAt(partial, cw, 7, ch - 8)[0];
+            let diffPixels = 0;
+            for (let i = 0; i < partial.length; i += 4) {
+              if (partial[i] !== cold[i] || partial[i + 1] !== cold[i + 1] ||
+                  partial[i + 2] !== cold[i + 2] || partial[i + 3] !== cold[i + 3]) diffPixels++;
+            }
+            // The smooth top ramp is complete here. Its linear left neighbor must remain bit-exact.
+            const leftUnchanged = first.subarray((ch - 48) * cw * 4, (ch - 32) * cw * 4)
+                .every((v, i) => v === cold[(ch - 48) * cw * 4 + i]);
+            const levels = new Set();
+            for (let x = 32; x < 48; x++) levels.add(pxAt(partial, cw, x, ch - 8)[0]);
+            const fadeErrors = drainHostErr();
+            const fadeOk = fadeErrors.length === 0 && diffPixels === 0 && leftUnchanged && levels.size > 1 &&
+              scissor[2] > 0 && scissor[2] < cw && scissor[3] > 0 && scissor[3] < ch &&
+              Math.abs(linear[0] - 64) <= 1 && Math.abs(linear[1] - 191) <= 1 &&
+              Math.abs(smooth[0] - 40) <= 1 && Math.abs(smooth[1] - 215) <= 1 && Math.abs(corner - 10) <= 1;
+            if (fadeOk) hostPassed++;
+            hostChecks.push({ name: 'host:smooth_fades_partial', ok: fadeOk, linear, smooth, corner,
+                              scissor, diffPixels, leftUnchanged, levels: [...levels], glErrors: fadeErrors });
+
+            // Keep a glyph run intact across a rounded intersection and an exclusion on a partial frame.
+            const glyphs = new Float64Array(4 * INST);
+            const atlasReady = H.atlasPut(0, 0, 1, 1, new Uint8Array([255]));
+            for (let i = 0; i < 4; i++) {
+              const x = 4 + i * 14;
+              setRect(glyphs, i, x / dpr, 6 / dpr, 12 / dpr, 12 / dpr, 1, 1, 1, 1);
+              glyphs[i * INST + 5] = 1;
+              glyphs.set([0, 0, 1, 1], i * INST + 12);
+            }
+            glyphs[3 * INST + 5] = 11; // plain icon following the mixed glyph run
+            const drawGlyphs = (whole) => {
+              H.renderDirty(18 / dpr, 6 / dpr, whole ? -1 : 40 / dpr, whole ? -1 : 12 / dpr);
+              H.present(glyphs, 4, 0, 0, 0);
+              return readFrame();
+            };
+            const uncut = drawGlyphs(false); // retained baseline after the whole fade frame
+            glyphs.set([18 / dpr, 6 / dpr, 30 / dpr, 18 / dpr], INST + 16);
+            glyphs.fill(6 / dpr, INST + 24, INST + 28);
+            glyphs.set([32 / dpr, 6 / dpr, 44 / dpr, 18 / dpr], 2 * INST + 40);
+            glyphs.fill(-6 / dpr, 2 * INST + 44, 2 * INST + 48);
+            hgl.scissor(0, 0, cw, ch);
+            glyphs[3 * INST + 8] = 0; // white to cyan
+            const clipped = drawGlyphs(false);
+            const clipScissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            const full = drawGlyphs(true);
+            const clipErrors = drainHostErr();
+            const red = (buf, x, y) => buf[((ch - 1 - y) * cw + x) * 4];
+            const identical = clipped.every((v, i) => v === full[i]);
+            const clipOk = atlasReady && !clipErrors.length && identical && clipScissor[2] > 0 && clipScissor[2] < cw &&
+              red(uncut, 18, 6) === 255 && red(uncut, 38, 12) === 255 && red(clipped, 10, 12) === 255 &&
+              red(clipped, 18, 6) < 255 && red(clipped, 24, 12) === 255 && red(clipped, 38, 12) === 0 &&
+              red(uncut, 52, 12) === 255 && nearRgba(pxAt(clipped, cw, 52, ch - 13), [0, 255, 255, 255], 0);
+            if (clipOk) hostPassed++;
+            hostChecks.push({ name: 'host:glyph_clips_partial', ok: clipOk, identical, scissor: clipScissor, glErrors: clipErrors });
           } finally {
             if (prevMbRender === undefined) delete globalThis.__mbrender;
             else globalThis.__mbrender = prevMbRender;
@@ -2902,7 +3243,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 9,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 11,
       passed,
       total: programs.length,
       drawPassed,
@@ -2935,13 +3276,31 @@ async function runCheck() {
   const chromeBin = findChromeBinary();
   const shaders = extractShaders(HOST_JS_PATH);
   const programs = buildTestPrograms(shaders);
-  // the colour-glyph program with 8-texel atlas pages: a glyph a page down drawn from the array's next layer
+  // 8-texel atlas variants: colour glyph multi-page check (kind 3) and non-adaptive icon parity (kind 1 vs kind 11)
   const small = extractShaders(HOST_JS_PATH, 8);
-  programs.push({
-    name: 'FS(ONE_KIND=3,ATLAS=8)',
-    vs: small.VS,
-    fs: `#version 300 es\n#define ONE_KIND 3\n${small.FS.slice('#version 300 es\n'.length)}`,
-  });
+  const smallFsTail = small.FS.slice('#version 300 es\n'.length);
+  programs.push(
+    {
+      name: 'FS(ONE_KIND=3,ATLAS=8)',
+      vs: small.VS,
+      fs: `#version 300 es\n#define ONE_KIND 3\n${smallFsTail}`,
+    },
+    {
+      name: 'FS(ONE_KIND=1,ATLAS=8)',
+      vs: small.VS,
+      fs: `#version 300 es\n#define ONE_KIND 1\n${smallFsTail}`,
+    },
+    {
+      name: 'FS(ONE_KIND=1,PLAIN,ATLAS=8)',
+      vs: small.VS,
+      fs: `#version 300 es\n#define ONE_KIND 1\n#define MB_PLAIN_CLIP 1\n${smallFsTail}`,
+    },
+    {
+      name: 'FS(ONE_KIND=11,ATLAS=8)',
+      vs: small.VS_AD,
+      fs: `#version 300 es\n#define ONE_KIND 11\n${smallFsTail}`,
+    },
+  );
   const html = buildHtmlPage(programs);
 
   let resolveResult;
@@ -3045,7 +3404,7 @@ runCheck()
       }
       for (const d of report.drawChecks || []) {
         const tag = d.ok ? 'PASS' : 'FAIL';
-        const extra = d.corner
+        const extra = d.name.includes('plain clip') ? ` maxDiff=${d.maxDiff}` : d.corner
           ? ` center=${JSON.stringify(d.center)} corner=${JSON.stringify(d.corner)}`
           : d.redCenter
             ? ` blue=${JSON.stringify(d.center)} red=${JSON.stringify(d.redCenter)}`
@@ -3059,7 +3418,7 @@ runCheck()
       }
       for (const hc of report.hostChecks || []) {
         const tag = hc.ok ? 'PASS' : 'FAIL';
-        const detail = hc.error
+        const detail = hc.scissor ? ` ${JSON.stringify(hc)}` : hc.error
           ? ` error=${hc.error}`
           : hc.pxLeft
             ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`

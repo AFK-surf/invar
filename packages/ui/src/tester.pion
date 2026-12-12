@@ -79,35 +79,37 @@ pub fn host_let_go() -> Unit {
 /// End this test run and restore the host that was current before it began. Release its window tree, bindings and the
 /// faces the run gave to its live host, so a later run starts with its own fonts. An older tester cannot close a newer
 /// one. A live host used here must be dedicated to the test: a face the run replaced on it cannot be restored.
+fn end_active_tester_run(restore : hostapi::Host) -> Unit {
+  run_let_go()
+  snapshot_clear_all()
+  perspective_clear_all()
+  shader_clear_all()
+  mic_clear_all()
+  tilt_clear_all()
+  midi_clear_all()
+  let mut had_faces = false
+  for face in 1..<faces_given.length() {
+    if faces_given[face] {
+      h_face_clear(face)
+      faces_given[face] = false
+      had_faces = true
+    }
+  }
+  if had_faces {
+    words_forgotten()
+  }
+  fake.v = None
+  shot_watch.v = None
+  pass_look.v = None
+  corners_look.v = None
+  wait_look.v = None
+  frame_look.v = None
+  hostapi::set_host(restore)
+}
+
 pub fn Tester::end_run(self : Tester, restore : hostapi::Host) -> Unit {
   match fake.v {
-    Some(f) if physical_equal(f, self.fake) => {
-      run_let_go()
-      snapshot_clear_all()
-      perspective_clear_all()
-      shader_clear_all()
-      mic_clear_all()
-      tilt_clear_all()
-      midi_clear_all()
-      let mut had_faces = false
-      for face in 1..<faces_given.length() {
-        if faces_given[face] {
-          h_face_clear(face)
-          faces_given[face] = false
-          had_faces = true
-        }
-      }
-      if had_faces {
-        words_forgotten()
-      }
-      fake.v = None
-      shot_watch.v = None
-      pass_look.v = None
-      corners_look.v = None
-      wait_look.v = None
-      frame_look.v = None
-      hostapi::set_host(restore)
-    }
+    Some(f) if physical_equal(f, self.fake) => end_active_tester_run(restore)
     _ => ()
   }
 }
@@ -139,6 +141,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   the_ctx.v.let_go()
   the_ctx.v = Ctx::new()
   looks_reset()
+  tester_diag_buf.v = []
+  tester_diag_sink.v = Option::None
   view_cycle_looks.clear()
   pace_none()
   notices_reset()
@@ -187,6 +191,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   measuring_origin_x.v = 0.0
   measuring_origin_known.v = false
   halos_forget()
+  shapes_forget_all()
   halos.none = false
   halos.blurred = 0
   halos.put = 0
@@ -321,6 +326,9 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   words_beside_looked.v = -1
   words_beside_by.clear()
   words_beside_tree.v = -1
+  words_over.list_motion_allowed = false
+  words_over.list_motion_pairs.clear()
+  words_over.list_motion_last_frame = -1
   if left.length() > 0 {
     halt::saying("state kept from an earlier test: " + left.join(", "), loc="tester.pion:293:5")
   }
@@ -456,7 +464,7 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
     }
     Option::None => (Option::None, fn(root) { old(root, view, loc="tester.pion:437:31").grow(.Is(1.0)) |> ignore })
   }
-  tester_make(around, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, corners_known?=corners_known, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, words_beside_held=false, loc=loc)
+  tester_make(around, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, corners_known?=corners_known, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, words_beside_held=false, list_motion_overlap_allowed=false, loc=loc)
 }
 
 ///|
@@ -465,7 +473,7 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
 /// `words_beside_held` (true by default): every frame it draws is held to no node laid out by its words holding a
 /// node beside them in its flow (Tester::words_beside_faults), the test stopped saying which and how to mend it.
 
-pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, corners_known? : Array[String], presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, words_beside_held? : Bool, loc~ : String = "") -> Tester {
+pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, corners_known? : Array[String], presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, words_beside_held? : Bool, list_motion_overlap_allowed? : Bool, loc~ : String = "") -> Tester {
   let w = w.unwrap_or(390.0)
   let h = h.unwrap_or(844.0)
   let dark = dark.unwrap_or(false)
@@ -495,6 +503,7 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
   let scroll_each_limit = scroll_each_limit.unwrap_or(50)
   let effect_in_view_held = effect_in_view_held.unwrap_or(true)
   let words_beside_held = words_beside_held.unwrap_or(true)
+  let list_motion_overlap_allowed = list_motion_overlap_allowed.unwrap_or(false)
 
   let made = if transitions_only {
     fn(root : view::View) {
@@ -504,13 +513,13 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
   } else {
     tree
   }
-  tester_make(Option::None, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, corners_known?=corners_known, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=fanout_limit, unseen_press_held=unseen_press_held, untracked_read_held=untracked_read_held, unnamed_press_held=unnamed_press_held, scroll_each_limit=scroll_each_limit, effect_in_view_held=effect_in_view_held, keep_glyph_atlas?=keep_glyph_atlas, words_beside_held=words_beside_held, loc=loc)
+  tester_make(Option::None, made, theme, w=w, h=h, dark=dark, window_inset=window_inset, env=env, app_version=app_version, images=images, platform=platform, keys?=keys, pointing?=pointing, native?=native, keyboard?=keyboard, seed?=seed, text?=text, scale=scale, time=time, stable=stable, finish=finish, run?=run, h264=h264, copy_shown=copy_shown, live?=live, corners_held=corners_held, corners_known?=corners_known, presses_held=presses_held, window_corner=window_corner, window_corners?=window_corners, words_over_held=words_over_held, nav_able=nav_able, before?=before, begun?=begun, keeps_sources=keeps_sources, windows_beside=windows_beside, fanout_limit=fanout_limit, unseen_press_held=unseen_press_held, untracked_read_held=untracked_read_held, unnamed_press_held=unnamed_press_held, scroll_each_limit=scroll_each_limit, effect_in_view_held=effect_in_view_held, keep_glyph_atlas?=keep_glyph_atlas, words_beside_held=words_beside_held, list_motion_overlap_allowed=list_motion_overlap_allowed, loc=loc)
 }
 
 ///|
 /// The Tester of Tester::new and Tester::tree: the window's tree `tree`, the old frame `around` it where there is one
 /// (set_view_app's), drawn in `theme`.
-fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, corners_known? : Array[String], presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, words_beside_held~ : Bool, loc~ : String = "") -> Tester {
+fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, corners_known? : Array[String], presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, words_beside_held~ : Bool, list_motion_overlap_allowed~ : Bool, loc~ : String = "") -> Tester {
   host_settings_given.v = ""
   fake_dues.clear()
   frames_by_clock_on.v = false
@@ -636,6 +645,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_sizes: collections::ordered_map_new(),
     window_insets: collections::ordered_map_new(),
     window_zooms: collections::ordered_map_new(),
+    window_hit_rects: collections::ordered_map_new(),
     window_snaps: collections::ordered_map_new(),
     window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
@@ -767,6 +777,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     clock_frame_wanted: false,
     last_shape_style: 0,
     back_enabled_calls: 0,
+    scroll_shifts_log: [],
     wake_count: 0,
     seen_wake_seq: hostapi::wake_count(),
     opened_urls: [],
@@ -791,6 +802,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_desktop_system_hooks()
     hostapi::save_browser_cookie_hooks()
     hostapi::save_display_capture_hook()
+    hostapi::save_render_log_hook()
     hostapi::save_native_bridges()
   }
   fake.v = Some(f)
@@ -806,6 +818,12 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   hostapi::set_test_log_capture(true)
   hostapi::clear_test_logs()
   hostapi::test_picked_clear()
+  hostapi::set_render_log_hook(fn(s : String) -> Unit {
+    for line in hostapi::take_test_logs() {
+      f.logs.push(line)
+    }
+    f.logs.push(s)
+  })
   f.install_window_overlay_hooks(w, h)
   f.install_desktop_system_hooks()
   f.install_browser_cookie_hooks()
@@ -844,18 +862,18 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
       Some(i) => utf16::substr(at, start=0, end=i)
       None => at
     }
-    halt::println(("MOTION made \{file}").to_string())
+    tester_diag_emit(("MOTION made \{file}").to_string())
     // (and counted here, a run at a rate counting its file (motion_counted): what may say it leaves the list, a file
     // never run so, a sweep of the default rate's alone, says nothing of it)
     if test_motion_judged(at) == Count {
-      halt::println(("MOTION counting \{file}").to_string())
+      tester_diag_emit(("MOTION counting \{file}").to_string())
     }
   }
   looks_unjudged.v = false
   looks_fail_catch.v = Option::None
   rows_parted_said.v = ""
   motion_unjudged.v = false
-  words_over_begin(loc.to_string(), words_over_held)
+  words_over_begin(loc.to_string(), words_over_held, list_motion_allowed=list_motion_overlap_allowed)
   rows_steady_begin(loc.to_string(), words_over_held)
   sizes_steady_begin(loc.to_string(), words_over_held)
   boxes_change_track.v = words_over_held
@@ -1112,7 +1130,7 @@ pub enum MotionJudged {
 pub fn motion_counted(files : Array[String]) -> Unit {
   if motion_runs() {
     for f in files {
-      halt::println(("MOTION counted \{f}").to_string())
+      tester_diag_emit(("MOTION counted \{f}").to_string())
     }
   }
   for f in files {
@@ -1452,7 +1470,31 @@ pub fn Tester::set_frame_times(self : Tester, times : Array[Double]) -> Unit {
 /// The waits asked without their own `since` that count from no cause, from the frame's moment as it began, or from
 /// the latest of several (Ctx::held, wait_look): said as MOTION lines, each a place to give its `since` or to make a node.
 fn wait_looked(kind : String, loc : String, causes : Array[(Double, String)]) -> Unit {
-  halt::println(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{collections::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
+  tester_diag_emit(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{collections::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
+}
+
+///|
+/// Record a diagnostic line into the active window's in-memory Tester buffer and forward to the optional sink.
+fn tester_diag_emit(line : String) -> Unit {
+  tester_diag_buf.v.push(line)
+  match tester_diag_sink.v {
+    Some(sink) => sink(line)
+    Option::None => ()
+  }
+}
+
+///|
+/// Snapshot of diagnostic lines recorded during this Tester run in the active window.
+pub fn Tester::diag_lines(self : Tester) -> Array[String] {
+  self.reads_own()
+  tester_diag_buf.v.copy()
+}
+
+///|
+/// Install or clear an optional diagnostic line sink (called synchronously on each `tester_diag_emit`).
+/// Cleared automatically on `Tester::dispose()` and when a new `Tester` starts (`reset_globals`).
+pub fn set_tester_diag_sink(sink : Option[(String) -> Unit]) -> Unit {
+  tester_diag_sink.v = sink
 }
 
 ///|
@@ -1594,6 +1636,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   tree_frame_kept()
   // (each box's presses said to be another's that one's to take, where the box is: presses.pion)
   g().check_press_owners()
+  words_over_record_list_motion_frame(g())
   // (how what moves goes from frame to frame, judged on a display's own frames: Tester::judges_motion)
   if self.judges_motion() {
     self.hold_words_over()
@@ -1601,14 +1644,27 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
     let c = g()
     let run_corners = corners_hold.v && !(c.corner_ladder.is_empty() || c.frame_by is Some(_) || c.motion_left || c.page_in_hand)
     if run_corners {
-      let (size_faults, corner_faults) = c.with_tree_nodes_then_ground_drawn(
-        fn() { c.sizes_faults(self.fake.time, self.motion_period()) },
-        fn() { c.corner_faults() },
-      )
-      self.report_sizes_steady(size_faults)
-      self.hold_gaps_steady()
-      self.hold_seen_whole_now()
-      self.report_corners(corner_faults)
+      if !sizes_steady.held {
+        sizes_steady.unheld_skipped = sizes_steady.unheld_skipped + 1
+        let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
+        self.hold_gaps_steady()
+        self.hold_seen_whole_now()
+        self.report_corners(corner_faults)
+      } else if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
+        let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
+        self.hold_gaps_steady()
+        self.hold_seen_whole_now()
+        self.report_corners(corner_faults)
+      } else {
+        let (size_faults, corner_faults) = c.with_tree_nodes_then_ground_drawn(
+          fn() { c.sizes_faults(self.fake.time, self.motion_period()) },
+          fn() { c.corner_faults() },
+        )
+        self.report_sizes_steady(size_faults)
+        self.hold_gaps_steady()
+        self.hold_seen_whole_now()
+        self.report_corners(corner_faults)
+      }
     } else {
       self.hold_sizes_steady()
       self.hold_gaps_steady()
@@ -2160,7 +2216,7 @@ pub fn Tester::hole_radii(self : Tester) -> Array[Double] {
   for i in 0..<g().ninst {
     let b = i * inst_size
     if g().inst[b + 5] == 9.0f {
-      out.push(g().inst[b + 4].to_double())
+      out.push(g().inst[b + 4].to_double().abs())
     }
   }
   out
@@ -2175,7 +2231,7 @@ pub fn Tester::hole_corners(self : Tester) -> Array[(Double, Double, Double, Dou
   for i in 0..<g().ninst {
     let b = i * inst_size
     if g().inst[b + 5] == 9.0f {
-      out.push((g().inst[b + 36].to_double(), g().inst[b + 37].to_double(), g().inst[b + 38].to_double(), g().inst[b + 39].to_double()))
+      out.push((g().inst[b + 36].to_double().abs(), g().inst[b + 37].to_double().abs(), g().inst[b + 38].to_double().abs(), g().inst[b + 39].to_double().abs()))
     }
   }
   out
@@ -2568,12 +2624,14 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
       let found : signals::Ref[Option[Array[String]]] = signals::ref_new(None)
       tree.each_drawn(fn(d, _, _, alpha) {
         guard found.v is Option::None && d.bones == 0L && alpha > 0.0 && d.words.contains(s) else { return }
+        // (set in its content box: view_made's)
+        let (_, _, tw, _, _) = words_box_of(tree, d.id, d.w, d.h)
         if !d.runs.is_empty() {
           let (_, lay, _) = view_runs_laid(
             d.runs,
             d.words_look,
             d.runs_look,
-            d.w,
+            tw,
             tree.words_scale_of(d.id),
             kept=d.words_breaks,
             tabular=d.words_tabular,
@@ -2591,17 +2649,14 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
           found.v = Some([])
           return
         }
-        let look = d.words_look
-        let scale = tree.words_scale_of(d.id)
-        let tl = layout_words(view_words_set(shown, look, d.words_breaks), view_sp(scale, look.size), look.weight, if look.wrap { d.w } else { 1.0e9 }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=d.words_tabular), max_lines=look.max_lines)
-        let lines = collections::arr_makei(tl.line_start.length(), fn(l) {
-          let (a, b) = tl.line_range(l)
-          utf16::substr(tl.text, start=a, end=b)
-        })
-        if !look.wrap && tl.w > d.w + 0.5 && lines.length() > 0 {
-          lines[lines.length() - 1] = lines[lines.length() - 1] + "…"
-        }
-        found.v = Some(lines)
+        // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
+        let tl = view_words_drawn_layout(shown, d.words_look, tree.words_scale_of(d.id), tw, d.words_breaks, d.words_tabular)
+        found.v = Some(
+          collections::arr_makei(tl.line_start.length(), fn(l) {
+            let (a, b) = tl.line_range(l)
+            utf16::substr(tl.text, start=a, end=b)
+          }),
+        )
       })
       if found.v is Some(lines) {
         return lines
@@ -3208,7 +3263,7 @@ pub fn Tester::drawn_glass_corners(self : Tester) -> Array[(Double, Double, Doub
     let b = k * inst_size
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
-      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double()))
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double().abs()))
     }
   }
   out
@@ -3299,7 +3354,7 @@ pub fn Tester::drawn_rect_corners(self : Tester) -> Array[(Double, Double, Doubl
     let b = k * inst_size
     if c.inst[b + 5] == 0.0f {
       let r = rs[j]
-      out.push((r.0, r.1, r.2, r.3, r.4, (c.inst[b + 36].to_double(), c.inst[b + 37].to_double(), c.inst[b + 38].to_double(), c.inst[b + 39].to_double())))
+      out.push((r.0, r.1, r.2, r.3, r.4, (c.inst[b + 36].to_double().abs(), c.inst[b + 37].to_double().abs(), c.inst[b + 38].to_double().abs(), c.inst[b + 39].to_double().abs())))
       j += 1
     }
   }
@@ -3324,7 +3379,7 @@ pub fn Tester::drawn_shadows(self : Tester) -> Array[(Double, Double, Double, Do
       (ch(c.inst[b + 10]) << 8) |
       ch(c.inst[b + 11])
       if (color & 0xFFL) != 0L {
-        out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double(), c.inst[b + 7].to_double(), color))
+        out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double().abs(), c.inst[b + 7].to_double(), color))
       }
     }
   }
@@ -3464,15 +3519,18 @@ pub fn Tester::rich_of(self : Tester, s : String) -> Option[(RichLayout, Double,
     Some(tree) => {
       tree.laid_as_now()
       let found : signals::Ref[Option[(RichLayout, Double, Double)]] = signals::ref_new(None)
-      tree.each_drawn_scaled(fn(c, x, y, a, _) {
+      tree.each_drawn_scaled(fn(c, x, y, a, sc) {
         guard found.v is Option::None && !c.runs.is_empty() && a > 0.0 && c.bones == 0L else { return }
-        let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+        // (set in its content box, in its middle where it says so: view_made's)
+        let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
+        let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
         if lay.text.contains(s) {
+          let oy = ty + words_mid(th, lay.h, tmid)
           // (where it is drawn in the window, as Tree::drawn_of has it: a page's list's rows' too)
           found.v = Some(
             match tree.drawn_of(c.id) {
-              Some(d) => (lay, d.x, d.y)
-              Option::None => (lay, x, y)
+              Some(d) => (lay, d.x + tx * tree.drawn_scale(c.id), d.y + oy * tree.drawn_scale(c.id))
+              Option::None => (lay, x + tx * sc, y + oy * sc)
             },
           )
         }
@@ -3529,13 +3587,16 @@ fn tree_run_rects(s : String) -> Array[(Double, Double, Double, Double)] {
     if out.length() > 0 || c.runs.is_empty() || a <= 0.0 {
       return
     }
-    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+    // (set in its content box, in its middle where it says so: view_made's)
+    let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
+    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+    let oy = ty + words_mid(th, lay.h, tmid)
     match utf16::find(lay.text, s) {
       Some(i) =>
       { for r in lay.rects(i, i + utf16::len(s)) {
         // (each line where it is drawn: in the middle of the node where it says so, view_host's picked rects')
-        let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, if c.words_center { c.w } else { -1.0 })
-        out.push((x + (r.0 + dx) * sc, y + r.1 * sc, r.2 * sc, r.3 * sc))
+        let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, if c.words_center { tw } else { -1.0 })
+        out.push((x + (tx + r.0 + dx) * sc, y + (oy + r.1) * sc, r.2 * sc, r.3 * sc))
       } }
       None => ()
     }
@@ -3667,7 +3728,7 @@ pub fn Tester::drawn_fades(self : Tester) -> Array[(Int, Double, Double, Double,
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 52].to_double(), a[b + 53].to_double(), a[b + 54].to_double(), a[b + 55].to_double()))
+    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 52].to_double(), a[b + 53].to_double().abs(), a[b + 54].to_double(), a[b + 55].to_double().abs()))
   }
   out
 }
@@ -3684,7 +3745,7 @@ pub fn Tester::drawn_fades_across(self : Tester) -> Array[(Int, Double, Double, 
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 57].to_double(), a[b + 56].to_double(), a[b + 59].to_double(), a[b + 58].to_double()))
+    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 57].to_double().abs(), a[b + 56].to_double(), a[b + 59].to_double().abs(), a[b + 58].to_double()))
   }
   out
 }
@@ -3750,7 +3811,7 @@ pub fn Tester::drawn_image_rounds(self : Tester) -> Array[((Double, Double, Doub
     let a = c.inst
     if a[b + 5] == 4.0f {
       out.push((
-        (a[b + 36].to_double(), a[b + 37].to_double(), a[b + 38].to_double(), a[b + 39].to_double()),
+        (a[b + 36].to_double().abs(), a[b + 37].to_double().abs(), a[b + 38].to_double().abs(), a[b + 39].to_double().abs()),
         (a[b + 40].to_double(), a[b + 41].to_double(), a[b + 42].to_double(), a[b + 43].to_double()),
         (a[b + 44].to_double(), a[b + 45].to_double(), a[b + 46].to_double(), a[b + 47].to_double()),
       ))
@@ -4231,6 +4292,15 @@ pub fn Tester::window_snap_rect(self : Tester) -> (Double, Double, Double, Doubl
 }
 
 ///|
+/// Clickable hit-test rectangles last declared for window `wid` via `window_set_hit_rects` (empty if unset or cleared).
+pub fn Tester::window_hit_rects(self : Tester, wid : Int) -> Array[(Double, Double, Double, Double)] {
+  match self.fake.window_hit_rects.get(wid) {
+    Some(rects) => rects.copy()
+    None => []
+  }
+}
+
+///|
 /// The window maximized or not, from the next frame on (@hostapi.window_zoomed).
 pub fn Tester::set_window_zoomed(self : Tester, zoomed : Bool) -> Unit {
   host_setting_set("set_window_zoomed")
@@ -4319,6 +4389,221 @@ pub fn Tester::press_lands_at(self : Tester, x : Double, y : Double) -> String {
         .Hosted(_) => old()
         .Nothing => if old_whole.v && island_allows(old_whole_island()) { old() } else { "" }
       }
+    }
+  }
+}
+
+///|
+/// Reason a primary press at `(x, y)` is intercepted before reaching `view::Tree::target_at(x, y)`.
+#derive(Eq)
+pub enum PressIntercept {
+  /// Focused tree field / doc surface selection or caret handle.
+  FieldHandle
+  /// Finger-picked text selection endpoint handle (`finger_end_at`).
+  SelectionHandle
+  /// Gliding scroll container caught by the press (`view_caught`).
+  GlideCatch
+  /// Cmd-hover quick-pick on highlighted words (`cmd_pick_press_down`).
+  CmdQuickPick
+  /// Active finger text selection dismissed by pressing outside `keeps_picked`.
+  SelectionDismiss
+}
+
+///|
+pub fn PressIntercept::to_string(self : PressIntercept) -> String {
+  match self {
+    PressIntercept::FieldHandle => "FieldHandle"
+    PressIntercept::SelectionHandle => "SelectionHandle"
+    PressIntercept::GlideCatch => "GlideCatch"
+    PressIntercept::CmdQuickPick => "CmdQuickPick"
+    PressIntercept::SelectionDismiss => "SelectionDismiss"
+  }
+}
+
+///|
+/// What a primary press at `(x, y)` would land on, following `view_pointer`'s dispatch order
+/// (read-only: does not mutate focus, hover, pressed state, or live hit geometry).
+/// Tree node IDs (`TreeTopRow`, `TreePressed`, `TreeDragged`, `HostedOld`) are `view::NodeId.at`.
+#derive(Eq)
+pub enum PressTarget {
+  /// Intercepted by an old-frame root overlay painted above the `view::Tree` (hit id).
+  OldOverlay(Int)
+  /// Intercepted by a pre-target primary-press handler (handles, glide catch, Cmd quick-pick, selection dismiss).
+  Intercepted(PressIntercept)
+  /// A `view::Tree` top-row / chrome region (`node_id`, `moves_window`).
+  TreeTopRow(Int, Bool)
+  /// A `view::Tree` node taking presses (`node_id`).
+  TreePressed(Int)
+  /// A `view::Tree` node taking drags (`node_id`).
+  TreeDragged(Int)
+  /// An old view hosted inside a `view::Tree` island (`island_node_id`, `hit_id`, 0 if unmarked).
+  HostedOld(Int, Int)
+  /// The whole-window old frame when no `view::Tree` owns `(x, y)` (`hit_id`).
+  OldWhole(Int)
+  /// Mouse press on selectable text starting a text selection (no button/overlay/drag target owns `(x, y)`).
+  TextSelect
+  /// Nothing takes a primary press at `(x, y)`.
+  Nothing
+}
+
+///|
+pub fn PressTarget::to_string(self : PressTarget) -> String {
+  match self {
+    PressTarget::OldOverlay(hid) => "OldOverlay(\{hid})"
+    PressTarget::Intercepted(reason) => "Intercepted(\{reason.to_string()})"
+    PressTarget::TreeTopRow(id, moves) => "TreeTopRow(\{id}, \{moves})"
+    PressTarget::TreePressed(id) => "TreePressed(\{id})"
+    PressTarget::TreeDragged(id) => "TreeDragged(\{id})"
+    PressTarget::HostedOld(island, hid) => "HostedOld(\{island}, \{hid})"
+    PressTarget::OldWhole(hid) => "OldWhole(\{hid})"
+    PressTarget::TextSelect => "TextSelect"
+    PressTarget::Nothing => "Nothing"
+  }
+}
+
+///|
+/// Run `f` with old-view hit geometry temporarily placed for `tree`, restoring `c`'s live hit/scroll/bar arrays
+/// element-for-element afterward so read-only queries never mutate `Ctx` geometry.
+fn with_old_hits_placed[T](c : Ctx, tree : view::Tree, f : () -> T) -> T {
+  if old_hits.is_empty() {
+    return f()
+  }
+  let saved_rects = c.hit_rects.copy()
+  let saved_clips = c.hit_clips.copy()
+  let saved_scrolls = c.scroll_rects.copy()
+  let saved_bars = c.bars.copy()
+  old_hits_place(c, Some(tree))
+  let out = f()
+  for i in 0..<saved_rects.length() {
+    c.hit_rects[i] = saved_rects[i]
+  }
+  for i in 0..<saved_clips.length() {
+    c.hit_clips[i] = saved_clips[i]
+  }
+  for i in 0..<saved_scrolls.length() {
+    c.scroll_rects[i] = saved_scrolls[i]
+  }
+  for i in 0..<saved_bars.length() {
+    c.bars[i] = saved_bars[i]
+  }
+  out
+}
+
+///|
+/// Classify an old-frame hit index `k` (`target = c.hit_ids[k]`) into `OldWhole`, `HostedOld`, `OldOverlay`, or `Nothing`.
+fn classify_old_hit(c : Ctx, x : Double, y : Double, k : Int, target : Int, hosted : Option[view::NodeId]) -> PressTarget {
+  ignore(c)
+  match old_hit_owner(k) {
+    Some(owner_id) =>
+    if old_whole.v && old_whole_island() == Some(owner_id) {
+      PressTarget::OldWhole(target)
+    } else {
+      PressTarget::HostedOld(owner_id.at, target)
+    }
+    Option::None =>
+    if view_tree() is Some(_) && !old_whole.v {
+      if old_layer_takes(old_hit_stack(k), x, y) {
+        PressTarget::OldOverlay(target)
+      } else {
+        match hosted {
+          Some(island) => PressTarget::HostedOld(island.at, 0)
+          Option::None => PressTarget::Nothing
+        }
+      }
+    } else {
+      PressTarget::OldWhole(target)
+    }
+  }
+}
+
+///|
+/// Stage 2 (single source of truth for all paths where `view_pointer_now` hands off to `app.pion:1800-1945`):
+/// `hit_in_index` -> `bar_press_at` / `desk_drags` -> `finger_handle_at` -> focused old editor handle -> hit/island fallback.
+fn old_press_resolve(c : Ctx, x : Double, y : Double, hosted : Option[view::NodeId]) -> PressTarget {
+  let k = hit_in_index(c.hit_ids, c.hit_rects, x, y)
+  let target = if k >= 0 { c.hit_ids[k] } else { 0 }
+  if k >= 0 && (c.bar_press_at(target) || desk_drags(target)) {
+    return classify_old_hit(c, x, y, k, target, hosted)
+  }
+  if finger_handle_at(x, y) {
+    return PressTarget::Intercepted(PressIntercept::SelectionHandle)
+  }
+  match c.editors.get(c.focus_allowed()) {
+    Some(st) if (match st.local_point(x, y) {
+      Some((lx, ly)) => st.on_sel_handle(lx, ly) != 0 || st.on_handle(lx, ly)
+      Option::None => false
+    }) =>
+    return match c.island_of_id(c.focus) {
+      Some(owner_id) if !(old_whole.v && old_whole_island() == Some(owner_id)) =>
+      PressTarget::HostedOld(owner_id.at, c.focus)
+      _ => PressTarget::OldWhole(c.focus)
+    }
+    _ => ()
+  }
+  if k >= 0 {
+    classify_old_hit(c, x, y, k, target, hosted)
+  } else {
+    match hosted {
+      Some(island) if !(old_whole.v && old_whole_island() == Some(island)) => {
+        let owner_id = old_press_owner(c, x, y, island).unwrap_or(island)
+        PressTarget::HostedOld(owner_id.at, 0)
+      }
+      _ =>
+      if pointing() is Pointing::Mouse && c.sel_at(x, y) is Some(_) {
+        PressTarget::TextSelect
+      } else {
+        PressTarget::Nothing
+      }
+    }
+  }
+}
+
+///|
+/// Structured read-only primary press hit query at `(x, y)`, evaluating the current (pre-press) state in
+/// `view_pointer`'s primary-press dispatch order without mutating focus, hover, pressed state, live hit geometry,
+/// or scheduling frames. Because `tree.went_down` and other down-time side effects are not executed, if an app
+/// dynamically mutates layout or `View::takes` during `on_window_down` / `window_held()` / `pressed_anywhere`,
+/// the live press landing target may differ from this pre-press query.
+pub fn Tester::press_target_at(self : Tester, x : Double, y : Double) -> PressTarget {
+  self.reads_own()
+  let c = self.ctx()
+  match view_tree() {
+    Option::None => old_press_resolve(c, x, y, Option::None)
+    Some(tree) => {
+      with_old_hits_placed(c, tree, fn() {
+        if old_root_hit(c, x, y, pressed=true) {
+          return old_press_resolve(c, x, y, Option::None)
+        }
+        if tree_field_handle_at(x, y) || doc_surface_hook_handle_at(x, y) {
+          return PressTarget::Intercepted(PressIntercept::FieldHandle)
+        }
+        if finger_end_at(x, y) {
+          return old_press_resolve(c, x, y, Option::None)
+        }
+        if view_caught_at(tree, x, y, view_moment()) {
+          return PressTarget::Intercepted(PressIntercept::GlideCatch)
+        }
+        if cmd_pick_at(tree, x, y) {
+          return PressTarget::Intercepted(PressIntercept::CmdQuickPick)
+        }
+        if tree_picking() && picked.finger && !tree_keeps_picked_at(tree, x, y) {
+          return PressTarget::Intercepted(PressIntercept::SelectionDismiss)
+        }
+        match tree.target_at(x, y) {
+          .TopRow(id) => PressTarget::TreeTopRow(id.at, tree.moves_window(id))
+          .Pressed(id) => PressTarget::TreePressed(id.at)
+          .Dragged(id) => PressTarget::TreeDragged(id.at)
+          .Hosted(island) => old_press_resolve(c, x, y, Some(island))
+          .Nothing =>
+          if pointing() is Pointing::Mouse && tree_sel_at(x, y) is Some(_) {
+            PressTarget::TextSelect
+          } else if old_whole.v && island_allows(old_whole_island()) {
+            old_press_resolve(c, x, y, Option::None)
+          } else {
+            PressTarget::Nothing
+          }
+        }
+      })
     }
   }
 }

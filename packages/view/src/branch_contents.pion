@@ -1,0 +1,66 @@
+// A branch of no box: `contents=true` on View::show, pick, each and their kin. What a branch makes is then held by a
+// node with no box of its own (View::contents) in place of the box a branch is made in: what it makes is laid out by
+// the box that holds the structure as though held there itself, in its line, with its gap, its order, stretched across
+// it. A branch of several parts in a row with a gap says the row and the gap once, on the row; not again on the
+// branch.
+//
+// Such a branch comes and goes at once: a way in or out (`leave`, `along_row`, `pop_leave`, `leave_of`) is a box's
+// height or width opening or closing, and it has none. Said with one, a fault (Tree::fault: a test stops on it, an
+// app's run is told and goes on at once); a part that fades in or out says so of itself.
+
+///|
+/// Whether a branch of no box, said of the structure `kind` at `loc`, was said with a way in or out (`way`, its name):
+/// a fault if so. Whether it was.
+fn View::contents_way_said(self : View, kind : String, way : String, loc : String) -> Bool {
+  guard way != "" else { return false }
+  let at = if loc == "" { "" } else { " at \{loc}" }
+  self.fault(
+    "View::\{kind}\{at}: contents=true said with \{way} (a branch of no box comes and goes at once: it has no box to open or close; say a way in or out of what it holds)",
+  )
+  true
+}
+
+///|
+/// Which way in or out of those a structure takes is said: its name, else "".
+fn contents_way_of(leave : Double, along_row : Bool, pop_leave : Bool, leave_of : Bool, uncut? : Bool, come_way? : Bool, go_way? : Bool) -> String {
+  if leave > 0.0 {
+    "leave"
+  } else if along_row {
+    "along_row"
+  } else if pop_leave {
+    "pop_leave"
+  } else if leave_of {
+    "leave_of"
+  } else if uncut.unwrap_or(false) {
+    "uncut"
+  } else if come_way.unwrap_or(false) {
+    "come_way"
+  } else if go_way.unwrap_or(false) {
+    "go_way"
+  } else {
+    ""
+  }
+}
+
+///|
+/// The node a branch is made in, held by this slot after what it holds already, made by `make`: a box (View::structure_box),
+/// or where `contents`, a node of no box (View::contents).
+fn View::branch_made(self : View, make : (View) -> Unit, contents : Bool, loc~ : String = "") -> View {
+  if contents {
+    self.contents(make, loc=loc)
+  } else {
+    self.structure_box(make, loc=loc)
+  }
+}
+
+///|
+/// View::structure_box_row's for a branch of no box: a row of `each` made in a node of no box (View::contents).
+fn View::contents_row[T](self : View, row : (View, signals::Signal[T]) -> Unit, item : signals::Signal[T], loc~ : String = "") -> View {
+  guard self.alive() else { return self.tree.none() }
+  let v = self.slot(loc)
+  let vn = self.tree.nodes[v.at]
+  vn.set_draw_flag(node_no_box, true)
+  vn.set_draw_flag(node_each_row, true)
+  v.owning_row(row, item, self.tree.sources)
+  v
+}

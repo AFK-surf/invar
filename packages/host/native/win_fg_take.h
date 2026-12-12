@@ -43,11 +43,13 @@ static inline double mb_win_fg_intent_after(double intent_ms, int nudge_sent, in
 }
 
 // Whether a notification area icon's callback event (Shell_NotifyIcon version 4: LOWORD of its lParam) is the user
-// choosing the icon: a click on it (NIN_SELECT) or Space / Enter on it (NIN_KEYSELECT). Hovering, its balloon, its
-// context menu popping up are not; a menu item chosen there needs none, the menu's own SetForegroundWindow before
-// TrackPopupMenu having made this process the one in front.
-static inline int mb_win_tray_event_is_intent(unsigned event) {
-  return event == 0x0400u /* NIN_SELECT */ || event == 0x0401u /* NIN_KEYSELECT */;
+// choosing the icon: a click on it (NIN_SELECT) or Space / Enter on it (NIN_KEYSELECT), and its context menu asked for
+// (WM_CONTEXTMENU) where the app takes that as a click (`"right": "event"`, `context_is_app`). Hovering and its balloon
+// are not, nor the context menu where the host pops `items`: a menu item chosen there needs none, the menu's own
+// SetForegroundWindow before TrackPopupMenu having made this process the one in front.
+static inline int mb_win_tray_event_is_intent(unsigned event, int context_is_app) {
+  return event == 0x0400u /* NIN_SELECT */ || event == 0x0401u /* NIN_KEYSELECT */ ||
+         (context_is_app && event == 0x007Bu /* WM_CONTEXTMENU */);
 }
 
 // The external window to give the foreground back to as a panel hides (win_restore_external_fg): the one in front

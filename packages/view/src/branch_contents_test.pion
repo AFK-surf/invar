@@ -1,0 +1,696 @@
+// `contents=true` on View::show, pick, each: a branch made in a node of no box (View::contents), what it makes laid out
+// by the box holding the structure as though held there itself (branch_contents.pion).
+
+fn bc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("branch_contents_test: " + msg)
+  }
+}
+
+fn bc_left(tree : Tree, v : View) -> Double {
+  tree.nodes[v.at].flex.left
+}
+
+fn bc_top(tree : Tree, v : View) -> Double {
+  tree.nodes[v.at].flex.top
+}
+
+/// A button: a box `w` wide and 28 tall.
+fn bc_button(into : View, w : Double, got : Array[View]) -> Unit {
+  got.push(into.box(fn(b : View) { b.width(Some(w)).height(Some(28.0)) |> ignore }))
+}
+
+/// An action row (a row, 6 between): Rename (70), and while `confirm` Delete's Confirm (64) and Cancel (60) after it,
+/// else Delete (60). `by_hand`: the branch a box made a row with 6 between again, as it must be without
+/// `contents`; else the branch of no box, `contents=true`. The views pressed into `got`: Rename, then those shown.
+fn bc_actions(confirm : signals::Signal[Bool], by_hand : Bool, got : Array[View]) -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(6.0).width(Some(400.0)).height(Some(40.0)) |> ignore
+      bc_button(r, 70.0, got)
+      if by_hand {
+        r.show(fn() { confirm.get() }, fn(b : View) {
+          b.row(true).gap(6.0) |> ignore
+          bc_button(b, 64.0, got)
+          bc_button(b, 60.0, got)
+        })
+        r.show(fn() { !confirm.get() }, fn(b : View) { bc_button(b, 60.0, got) })
+      } else {
+        r.show(fn() { confirm.get() }, fn(b : View) {
+          bc_button(b, 64.0, got)
+          bc_button(b, 60.0, got)
+        }, contents=true)
+        r.show(fn() { !confirm.get() }, fn(b : View) { bc_button(b, 60.0, got) }, contents=true)
+      }
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 100.0, now=0.0)
+  tree
+}
+
+/// Where each live view of `got` stands (left, top, width, height), in order.
+fn bc_places(tree : Tree, got : Array[View]) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for v in got {
+    if v.alive() {
+      // (where it is in the window: its box's place, through the branch's box where there is one)
+      out.push(v.rect())
+    }
+  }
+  out
+}
+
+fn bc_same(a : Array[(Double, Double, Double, Double)], b : Array[(Double, Double, Double, Double)], what : String) -> Unit {
+  bc_check(a.length() == b.length(), "\{what}: \{a.length()} and \{b.length()} placed")
+  for i in 0..<a.length() {
+    let (x, y, w, h) = a[i]
+    let (x2, y2, w2, h2) = b[i]
+    bc_check(x == x2 && y == y2 && w == w2 && h == h2, "\{what}: part \{i} at \{x},\{y} \{w}x\{h} and \{x2},\{y2} \{w2}x\{h2}")
+  }
+}
+
+test "contents=true: a confirm and cancel pair in a row, its row and gap said once, stands as said again by hand" {
+  let c1 = signals::signal(false)
+  let c2 = signals::signal(false)
+  let g1 : Array[View] = []
+  let g2 : Array[View] = []
+  let hand = bc_actions(c1, true, g1)
+  let none = bc_actions(c2, false, g2)
+  bc_same(bc_places(hand, g1), bc_places(none, g2), "Delete shown")
+  // (Delete at 76: Rename 70, 6 between)
+  bc_check(bc_places(none, g2)[1].0 == 76.0, "Delete at 76: \{bc_places(none, g2)[1].0}")
+  c1.set(true)
+  c2.set(true)
+  hand.frame(500.0, 100.0, now=16.0)
+  none.frame(500.0, 100.0, now=16.0)
+  bc_same(bc_places(hand, g1), bc_places(none, g2), "Confirm and Cancel shown")
+  let p = bc_places(none, g2)
+  // (Confirm at 76, Cancel at 146: 6 between each, all on the row's one line)
+  bc_check(p.length() == 3 && p[1].0 == 76.0 && p[2].0 == 146.0 && p[1].1 == p[2].1, "Confirm, Cancel: \{p.length()} \{p[1].0},\{p[1].1} \{p[2].0},\{p[2].1}")
+  c1.set(false)
+  c2.set(false)
+  hand.frame(500.0, 100.0, now=32.0)
+  none.frame(500.0, 100.0, now=32.0)
+  bc_same(bc_places(hand, g1), bc_places(none, g2), "Delete shown again")
+  hand.dispose()
+  none.dispose()
+}
+
+test "contents=true: what a show's branch makes is laid out by the row holding the show: its gap, its order, its line" {
+  let got : Array[View] = []
+  let on = signals::signal(true)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(10.0).width(Some(300.0)).height(Some(100.0)) |> ignore
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)).order(1) |> ignore }))
+      r.show(fn() { on.get() }, fn(b : View) {
+        got.push(b.box(fn(x : View) { x.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+        got.push(b.box(fn(x : View) { x.width(Some(50.0)).height(Some(20.0)).order(2) |> ignore }))
+      }, contents=true)
+      got.push(r.box(fn(b : View) { b.width(Some(50.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  // (order 0 first, as held: B1, D; then A (1); then B2 (2); 60 apart)
+  let (a, b1, b2, d) = (got[0], got[1], got[2], got[3])
+  bc_check(bc_left(tree, b1) == 0.0 && bc_left(tree, d) == 60.0 && bc_left(tree, a) == 120.0 && bc_left(tree, b2) == 180.0, "B1 D A B2: \{bc_left(tree, b1)} \{bc_left(tree, d)} \{bc_left(tree, a)} \{bc_left(tree, b2)}")
+  bc_check(bc_top(tree, b1) == 0.0 && bc_top(tree, b2) == 0.0, "one line")
+  on.set(false)
+  tree.frame(400.0, 200.0, now=16.0)
+  bc_check(!b1.alive() && !b2.alive(), "let go as it stops, at once")
+  bc_check(bc_left(tree, d) == 0.0 && bc_left(tree, a) == 60.0, "D A: \{bc_left(tree, d)} \{bc_left(tree, a)}")
+  on.set(true)
+  tree.frame(400.0, 200.0, now=32.0)
+  // (made again in its place: between A and D as held, laid out as before)
+  let (n1, n2) = (got[4], got[5])
+  bc_check(bc_left(tree, n1) == 0.0 && bc_left(tree, d) == 60.0 && bc_left(tree, a) == 120.0 && bc_left(tree, n2) == 180.0, "again: \{bc_left(tree, n1)} \{bc_left(tree, d)} \{bc_left(tree, a)} \{bc_left(tree, n2)}")
+  tree.dispose()
+}
+
+test "contents=true: a pick's branch made anew in its place as what it shows changes, its parts the row's" {
+  let got : Array[View] = []
+  let which = signals::signal(0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(10.0).width(Some(300.0)).height(Some(100.0)) |> ignore
+      got.push(r.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      r.pick(fn() { which.get() }, fn(b : View, k : Int) {
+        for _ in 0..<(k + 1) {
+          got.push(b.box(fn(x : View) { x.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+        }
+      }, contents=true)
+      got.push(r.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  let (a, p0, z) = (got[0], got[1], got[2])
+  bc_check(bc_left(tree, a) == 0.0 && bc_left(tree, p0) == 50.0 && bc_left(tree, z) == 90.0, "A P Z: \{bc_left(tree, a)} \{bc_left(tree, p0)} \{bc_left(tree, z)}")
+  which.set(2)
+  tree.frame(400.0, 200.0, now=16.0)
+  bc_check(!p0.alive(), "the one before let go at once")
+  let (q0, q1, q2) = (got[3], got[4], got[5])
+  bc_check(bc_left(tree, q0) == 50.0 && bc_left(tree, q1) == 90.0 && bc_left(tree, q2) == 130.0 && bc_left(tree, z) == 170.0, "A Q Q Q Z: \{bc_left(tree, q0)} \{bc_left(tree, q1)} \{bc_left(tree, q2)} \{bc_left(tree, z)}")
+  tree.dispose()
+}
+
+test "contents=true: a pick that keeps its branches puts one by and takes it in again in its place" {
+  let got : Array[View] = []
+  let which = signals::signal(0)
+  let made = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(10.0).width(Some(300.0)).height(Some(100.0)) |> ignore
+      got.push(r.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      r.pick_kept(fn() { which.get() }, fn(b : View, k : Int) {
+        made.v += 1
+        got.push(b.box(fn(x : View) { x.width(Some(30.0 + k.to_double() * 10.0)).height(Some(20.0)) |> ignore }))
+        got.push(b.box(fn(x : View) { x.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+      }, contents=true)
+      got.push(r.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  let (k0a, k0b, z) = (got[1], got[2], got[3])
+  which.set(1)
+  tree.frame(400.0, 200.0, now=16.0)
+  bc_check(k0a.alive(), "the one before put by, not let go")
+  which.set(0)
+  tree.frame(400.0, 200.0, now=32.0)
+  bc_check(made.v == 2, "taken in again, not made anew: made \{made.v}")
+  bc_check(bc_left(tree, k0a) == 50.0 && bc_left(tree, k0b) == 90.0 && bc_left(tree, z) == 130.0, "in its place: \{bc_left(tree, k0a)} \{bc_left(tree, k0b)} \{bc_left(tree, z)}")
+  tree.dispose()
+}
+
+test "contents=true: each's rows of no box, two parts a row, all items of the row holding it, moved as the items are" {
+  let items = signals::signal([1, 2, 3])
+  let parts : collections::OrderedMap[Int, (View, View)] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(4.0).width(Some(400.0)).height(Some(100.0)) |> ignore
+      r.each(fn() { items.get() }, fn(i) { i }, fn(row : View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        let a = row.box(fn(x : View) { x.width(Some(20.0)).height(Some(20.0)) |> ignore })
+        let b = row.box(fn(x : View) { x.width(Some(10.0)).height(Some(20.0)) |> ignore })
+        parts.set(k, (a, b))
+      }, contents=true)
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 200.0, now=0.0)
+  let at = fn(k : Int) -> (Double, Double) {
+    match parts.get(k) {
+      Some((a, b)) => (bc_left(tree, a), bc_left(tree, b))
+      None => (-1.0, -1.0)
+    }
+  }
+  // (1: 0, 24; 2: 38, 62; 3: 76, 100: 4 between every part)
+  let p1 = at(1)
+  let p2 = at(2)
+  let p3 = at(3)
+  bc_check(p1 == (0.0, 24.0) && p2 == (38.0, 62.0) && p3 == (76.0, 100.0), "1 2 3: \{p1.0},\{p1.1} \{p2.0},\{p2.1} \{p3.0},\{p3.1}")
+  items.set([3, 1])
+  tree.frame(500.0, 200.0, now=16.0)
+  let q3 = at(3)
+  let q1 = at(1)
+  bc_check(q3 == (0.0, 24.0) && q1 == (38.0, 62.0), "3 1: \{q3.0},\{q3.1} \{q1.0},\{q1.1}")
+  bc_check(match parts.get(2) { Some((a, _)) => !a.alive(); None => false }, "2 let go at once")
+  tree.dispose()
+}
+
+test "contents=true: each_of's rows of no box are items of the row holding it" {
+  let one = [7]
+  let two = [8]
+  let items = signals::signal([one, two])
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(5.0).width(Some(400.0)).height(Some(100.0)) |> ignore
+      r.each_of(fn() { items.get() }, fn(row : View, _it : Array[Int]) {
+        got.push(row.box(fn(x : View) { x.width(Some(20.0)).height(Some(20.0)) |> ignore }))
+        got.push(row.box(fn(x : View) { x.width(Some(20.0)).height(Some(20.0)) |> ignore }))
+      }, contents=true)
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 200.0, now=0.0)
+  bc_check(bc_left(tree, got[1]) == 25.0 && bc_left(tree, got[2]) == 50.0 && bc_left(tree, got[3]) == 75.0, "25 apart: \{bc_left(tree, got[1])} \{bc_left(tree, got[2])} \{bc_left(tree, got[3])}")
+  items.set([two, one])
+  tree.frame(500.0, 200.0, now=16.0)
+  bc_check(bc_left(tree, got[2]) == 0.0 && bc_left(tree, got[0]) == 50.0, "moved: \{bc_left(tree, got[2])} \{bc_left(tree, got[0])}")
+  tree.dispose()
+}
+
+/// The faults said since `before` (faults_said's keys) that hold `has`, each let go of.
+fn bc_faults(has : String) -> Array[String] {
+  let said : Array[String] = []
+  faults_said.each(fn(k, _) { said.push(k) })
+  let mine : Array[String] = []
+  for k in said {
+    if k.contains(has) {
+      mine.push(k)
+    }
+  }
+  for s in mine {
+    faults_said.remove(s)
+  }
+  mine
+}
+
+test "contents=true: a way in or out said with it is a fault, and the branch comes and goes at once" {
+  faults_stop.v = false
+  let on = signals::signal(true)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(6.0) |> ignore
+      r.show(fn() { on.get() }, fn(b : View) { bc_button(b, 40.0, got) }, leave=200.0, contents=true)
+      r.show(fn() { on.get() }, fn(b : View) { bc_button(b, 40.0, got) }, along_row=true, contents=true)
+      r.show(fn() { on.get() }, fn(b : View) { bc_button(b, 40.0, got) }, pop_leave=true, contents=true)
+      r.pick(fn() { on.get() }, fn(b : View, _k : Bool) { bc_button(b, 40.0, got) }, leave_of=fn(_a, _b) { 200.0 }, contents=true)
+      r.pick(fn() { on.get() }, fn(b : View, _k : Bool) { bc_button(b, 40.0, got) }, leave=200.0, contents=true)
+      r.each(fn() { if on.get() { [1] } else { [] } }, fn(i) { i }, fn(b : View, _i : signals::Signal[Int]) { bc_button(b, 40.0, got) }, leave=200.0, contents=true)
+      r.each_of(fn() { if on.get() { [[1]] } else { [] } }, fn(b : View, _i : Array[Int]) { bc_button(b, 40.0, got) }, leave=200.0, contents=true)
+    })
+    |> ignore
+  })
+  tree.frame(600.0, 100.0, now=0.0)
+  let mine = bc_faults("contents=true said with")
+  faults_stop.v = true
+  let names = ["leave", "along_row", "pop_leave", "leave_of"]
+  for w in names {
+    bc_check(collections::arr_iter(mine).any(fn(k) { k.contains("with \{w} ") }), "\{w} said: \{mine.length()}")
+  }
+  bc_check(mine.length() == 7, "one each: \{mine.length()}")
+  bc_check(collections::arr_iter(mine).all(fn(k) { k.contains("say a way in or out of what it holds") }), "saying where to say it")
+  // (each made, at once, laid out by the row: 46 apart)
+  bc_check(got.length() == 7 && bc_left(tree, got[1]) == 46.0 && bc_left(tree, got[6]) == 276.0, "all there: \{got.length()} \{bc_left(tree, got[6])}")
+  let first = got.copy()
+  on.set(false)
+  tree.frame(600.0, 100.0, now=16.0)
+  // (let go at once, none left leaving over its 200)
+  bc_check(collections::arr_iter(first).all(fn(v) { !v.alive() }), "all gone at once")
+  tree.dispose()
+}
+
+test "contents=true: what lays out or draws a box said of the branch is a fault, saying to say it of what it holds" {
+  faults_stop.v = false
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(6.0) |> ignore
+      r.show(fn() { true }, fn(b : View) {
+        b.row(true).gap(6.0) |> ignore
+        bc_button(b, 40.0, got)
+        bc_button(b, 40.0, got)
+      }, contents=true)
+      r.each(fn() { [1] }, fn(i) { i }, fn(row : View, _item : signals::Signal[Int]) {
+        row.width(Some(10.0)) |> ignore
+        bc_button(row, 40.0, got)
+      }, contents=true)
+    })
+    |> ignore
+  })
+  tree.frame(600.0, 100.0, now=0.0)
+  let mine = bc_faults("said of a node with no box of its own")
+  faults_stop.v = true
+  bc_check(mine.length() == 3, "show row/gap and each row gap: \{mine.length()}")
+  bc_check(collections::arr_iter(mine).all(fn(k) { k.contains("say it of what it holds") }), "saying where")
+  // (laid out by the row it is in all the same: its gap, 6)
+  bc_check(bc_left(tree, got[1]) == 46.0 && bc_left(tree, got[2]) == 92.0, "the row's gap: \{bc_left(tree, got[1])} \{bc_left(tree, got[2])}")
+  tree.dispose()
+}
+
+test "contents=true: show_scoped's branch of no box, its parts laid out by what holds it" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(6.0) |> ignore
+      bc_button(r, 40.0, got)
+      let bind = r.show_scoped(fn() { true }, fn(b : View) {
+        bc_button(b, 40.0, got)
+        bc_button(b, 40.0, got)
+      }, contents=true)
+      bind(r)
+    })
+    |> ignore
+  })
+  tree.frame(600.0, 100.0, now=0.0)
+  bc_check(bc_left(tree, got[1]) == 46.0 && bc_left(tree, got[2]) == 92.0, "46 apart: \{bc_left(tree, got[1])} \{bc_left(tree, got[2])}")
+  tree.dispose()
+}
+
+test "contents=false: a branch is a box as ever, said a row and a gap of its own" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(10.0) |> ignore
+      r.show(fn() { true }, fn(b : View) {
+        bc_button(b, 40.0, got)
+        bc_button(b, 40.0, got)
+      }, contents=false)
+    })
+    |> ignore
+  })
+  tree.frame(600.0, 100.0, now=0.0)
+  // (a column of its own: the second under the first, not beside it)
+  bc_check(bc_left(tree, got[1]) == 0.0 && bc_top(tree, got[1]) == 28.0, "in a box of its own: \{bc_left(tree, got[1])} \{bc_top(tree, got[1])}")
+  tree.dispose()
+}
+
+test "contents=true: each with keeps puts a row of no box by and takes it in again in its place" {
+  let items = signals::signal([1, 2])
+  let kept = signals::signal([1, 2])
+  let made : signals::Ref[Int] = signals::ref_new(0)
+  let parts : collections::OrderedMap[Int, (View, View)] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(4.0).width(Some(400.0)).height(Some(100.0)) |> ignore
+      r.each(
+        fn() { items.get() },
+        fn(i) { i },
+        fn(row : View, item : signals::Signal[Int]) {
+          made.v = made.v + 1
+          let k = signals::untracked(fn() { item.get() })
+          let a = row.box(fn(x : View) { x.width(Some(20.0)).height(Some(20.0)) |> ignore })
+          let b = row.box(fn(x : View) { x.width(Some(10.0)).height(Some(20.0)) |> ignore })
+          parts.set(k, (a, b))
+        },
+        keeps=fn() { kept.get() },
+        contents=true,
+      )
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 200.0, now=0.0)
+  bc_check(made.v == 2, "made twice: \{made.v}")
+  items.set([2])
+  tree.frame(500.0, 200.0, now=16.0)
+  let p2 = match parts.get(2) {
+    Some((a, b)) => (bc_left(tree, a), bc_left(tree, b))
+    None => (-1.0, -1.0)
+  }
+  bc_check(p2 == (0.0, 24.0), "2 alone: \{p2.0},\{p2.1}")
+  items.set([1, 2])
+  tree.frame(500.0, 200.0, now=32.0)
+  bc_check(made.v == 2, "1 taken in again, not made anew: \{made.v}")
+  let p1 = match parts.get(1) {
+    Some((a, b)) => (bc_left(tree, a), bc_left(tree, b))
+    None => (-1.0, -1.0)
+  }
+  let p2b = match parts.get(2) {
+    Some((a, b)) => (bc_left(tree, a), bc_left(tree, b))
+    None => (-1.0, -1.0)
+  }
+  bc_check(p1 == (0.0, 24.0) && p2b == (38.0, 62.0), "1 back before 2: \{p1.0},\{p1.1} \{p2b.0},\{p2b.1}")
+  tree.dispose()
+}
+
+test "contents=true: pick_kept keeps a branch of no box and takes it in again in its place" {
+  let which = signals::signal(0)
+  let made : signals::Ref[Int] = signals::ref_new(0)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(6.0).width(Some(400.0)).height(Some(100.0)) |> ignore
+      bc_button(r, 20.0, got)
+      r.pick_kept(
+        fn() { which.get() },
+        fn(b : View, k : Int) {
+          made.v = made.v + 1
+          if k == 0 {
+            bc_button(b, 30.0, got)
+            bc_button(b, 40.0, got)
+          } else {
+            bc_button(b, 50.0, got)
+          }
+        },
+        keep_if=fn(_) { true },
+        contents=true,
+      )
+      bc_button(r, 20.0, got)
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 200.0, now=0.0)
+  // (0: 20 at 0; branch 0: 30 at 26, 40 at 62; tail 20 at 108)
+  bc_check(bc_left(tree, got[1]) == 26.0 && bc_left(tree, got[2]) == 62.0 && bc_left(tree, got[3]) == 108.0, "branch 0")
+  which.set(1)
+  tree.frame(500.0, 200.0, now=16.0)
+  bc_check(bc_left(tree, got[4]) == 26.0 && bc_left(tree, got[3]) == 82.0, "branch 1")
+  which.set(0)
+  tree.frame(500.0, 200.0, now=32.0)
+  bc_check(made.v == 2, "0 taken in again: \{made.v}")
+  bc_check(bc_left(tree, got[1]) == 26.0 && bc_left(tree, got[2]) == 62.0 && bc_left(tree, got[3]) == 108.0, "branch 0 back")
+  tree.dispose()
+}
+
+test "contents=true: show with lives_with faults once on leave and goes at once" {
+  faults_stop.v = false
+  let on = signals::signal(true)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(6.0) |> ignore
+      bc_button(r, 30.0, got)
+      r.show(
+        fn() { on.get() },
+        fn(b : View) {
+          bc_button(b, 40.0, got)
+          bc_button(b, 50.0, got)
+        },
+        leave=200.0,
+        lives_with=r,
+        contents=true,
+      )
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 100.0, now=0.0)
+  let mine = bc_faults("contents=true said with")
+  faults_stop.v = true
+  bc_check(mine.length() == 1, "one fault, not two: \{mine.length()}")
+  bc_check(bc_left(tree, got[1]) == 36.0 && bc_left(tree, got[2]) == 82.0, "36 and 82")
+  on.set(false)
+  tree.frame(500.0, 100.0, now=16.0)
+  bc_check(!got[1].alive() && !got[2].alive(), "gone at once")
+  tree.dispose()
+}
+
+test "contents=true: last-child pick_kept reattaches parked boxes after resize" {
+  let active = signals::signal(0)
+  let width = signals::signal(20.0)
+  let pair : Array[View] = []
+  let built = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).width(400.0).height(80.0) |> ignore
+      r.pick_kept(
+        fn() { active.get() },
+        fn(b : View, k : Int) {
+          if k == 0 {
+            built.v = built.v + 1
+            pair.push(b.box(fn(v : View) { v.width(fn() { Some(width.get()) }).height(20.0) |> ignore }))
+            pair.push(b.box(fn(v : View) { v.width(10.0).height(20.0) |> ignore }))
+          } else {
+            b.box(fn(v : View) { v.width(50.0).height(20.0) |> ignore }) |> ignore
+          }
+        },
+        contents=true,
+      )
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 100.0, now=0.0)
+  active.set(1)
+  tree.frame(500.0, 100.0, now=16.0)
+  width.set(80.0)
+  active.set(0)
+  tree.frame(500.0, 100.0, now=32.0)
+  let (_, _, w, _) = pair[0].rect()
+  let (x, _, _, _) = pair[1].rect()
+  bc_check(built.v == 1 && w == 80.0 && x == 80.0, "expected one build and width/x=80; got \{built.v}, \{w}, \{x}")
+  tree.dispose()
+}
+
+test "contents=true: last-child each keeps reattaches parked boxes after resize" {
+  let active = signals::signal(0)
+  let width = signals::signal(20.0)
+  let pair : Array[View] = []
+  let built = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).width(400.0).height(80.0) |> ignore
+      r.each(
+        fn() { if active.get() == 0 { [0] } else { [] } },
+        fn(i) { i },
+        fn(row : View, item : signals::Signal[Int]) {
+          if item.untracked() == 0 {
+            built.v = built.v + 1
+            pair.push(row.box(fn(v : View) { v.width(fn() { Some(width.get()) }).height(20.0) |> ignore }))
+            pair.push(row.box(fn(v : View) { v.width(10.0).height(20.0) |> ignore }))
+          }
+        },
+        keeps=fn() { [0, 1] },
+        contents=true,
+      )
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 100.0, now=0.0)
+  active.set(1)
+  tree.frame(500.0, 100.0, now=16.0)
+  width.set(80.0)
+  active.set(0)
+  tree.frame(500.0, 100.0, now=32.0)
+  let (_, _, w, _) = pair[0].rect()
+  let (x, _, _, _) = pair[1].rect()
+  bc_check(built.v == 1 && w == 80.0 && x == 80.0, "expected one build and width/x=80; got \{built.v}, \{w}, \{x}")
+  tree.dispose()
+}
+
+test "contents=true: dead host show/each/each_of/pick with leave does not fault" {
+  let tree = Tree::new(fn(root : View) {
+    let gone = root.box(fn(_) {})
+    root.drop(gone)
+    gone.show(fn() { true }, fn(_) {}, leave=10.0, contents=true)
+    gone.each(fn() { [1] }, fn(i) { i }, fn(_, _) {}, leave=10.0, contents=true)
+    gone.each_of(fn() { [[1]] }, fn(_, _) {}, leave=10.0, contents=true)
+    gone.pick(fn() { 1 }, fn(_, _) {}, leave=10.0, contents=true)
+  })
+  tree.dispose()
+}
+
+test "contents=true: show with dead lives_with owner and leave does not fault" {
+  let called = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    let owner = root.box(fn(_) {})
+    root.drop(owner)
+    root.show(fn() { true }, fn(_) { called.v = called.v + 1 }, lives_with=owner, leave=50.0, contents=true)
+  })
+  bc_check(called.v == 0, "called after owner dropped: \{called.v}")
+  tree.dispose()
+}
+
+test "contents=true: fault_told dropping lives_with owner skips show mount" {
+  let before = fault_told.v
+  let stops = faults_stop.v
+  let called = signals::ref_new(0)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    let owner = root.box(fn(_) {})
+    fault_told.v = Some(fn(_) { root.drop(owner) })
+    root.show(fn() { true }, fn(_) { called.v = called.v + 1 }, lives_with=owner, leave=20.0, contents=true, loc="fault_told owner")
+  })
+  faults_stop.v = stops
+  fault_told.v = before
+  tree.dispose()
+  bc_check(called.v == 0, "mounted after fault_told dropped owner: \{called.v}")
+}
+
+test "contents=true: fault_told dropping host skips show mount" {
+  let before = fault_told.v
+  let stops = faults_stop.v
+  let reads = signals::ref_new(0)
+  let sig = signals::signal(true)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    let host = root.box(fn(_) {})
+    fault_told.v = Some(fn(_) { root.drop(host) })
+    let read = fn() {
+      reads.v = reads.v + 1
+      sig.get()
+    }
+    host.show(read, fn(_) {}, leave=20.0, contents=true, loc="fault_told show host")
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  let initial = reads.v
+  sig.set(false)
+  tree.frame(300.0, 100.0, now=16.0)
+  let after = reads.v
+  tree.dispose()
+  faults_stop.v = stops
+  fault_told.v = before
+  bc_check(after == 0, "show: reads after host dropped in fault_told, initial=\{initial}, after=\{after}")
+}
+
+test "contents=true: fault_told dropping host skips each_of mount" {
+  let before = fault_told.v
+  let stops = faults_stop.v
+  let reads = signals::ref_new(0)
+  let sig = signals::signal(true)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    let host = root.box(fn(_) {})
+    fault_told.v = Some(fn(_) { root.drop(host) })
+    let read = fn() {
+      reads.v = reads.v + 1
+      sig.get()
+    }
+    host.each_of(fn() { if read() { [[1]] } else { [] } }, fn(_, _) {}, leave=20.0, contents=true, loc="fault_told each_of host")
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  let initial = reads.v
+  sig.set(false)
+  tree.frame(300.0, 100.0, now=16.0)
+  let after = reads.v
+  tree.dispose()
+  faults_stop.v = stops
+  fault_told.v = before
+  bc_check(after == 0, "each_of: reads after host dropped in fault_told, initial=\{initial}, after=\{after}")
+}
+
+test "contents=true: fault_told dropping host skips pick mount" {
+  let before = fault_told.v
+  let stops = faults_stop.v
+  let reads = signals::ref_new(0)
+  let sig = signals::signal(true)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    let host = root.box(fn(_) {})
+    fault_told.v = Some(fn(_) { root.drop(host) })
+    let read = fn() {
+      reads.v = reads.v + 1
+      sig.get()
+    }
+    host.pick(read, fn(_, _) {}, leave=20.0, contents=true, loc="fault_told pick host")
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  let initial = reads.v
+  sig.set(false)
+  tree.frame(300.0, 100.0, now=16.0)
+  let after = reads.v
+  tree.dispose()
+  faults_stop.v = stops
+  fault_told.v = before
+  bc_check(after == 0, "pick: reads after host dropped in fault_told, initial=\{initial}, after=\{after}")
+}
+
+test "contents=true: fault_told dropping host skips each mount" {
+  let before = fault_told.v
+  let stops = faults_stop.v
+  let reads = signals::ref_new(0)
+  let sig = signals::signal(true)
+  faults_stop.v = false
+  let tree = Tree::new(fn(root : View) {
+    let host = root.box(fn(_) {})
+    fault_told.v = Some(fn(_) { root.drop(host) })
+    let read = fn() {
+      reads.v = reads.v + 1
+      sig.get()
+    }
+    host.each(fn() { if read() { [1] } else { [] } }, fn(i) { i }, fn(_, _) {}, leave=20.0, contents=true, loc="fault_told each host")
+  })
+  tree.frame(300.0, 100.0, now=0.0)
+  let initial = reads.v
+  sig.set(false)
+  tree.frame(300.0, 100.0, now=16.0)
+  let after = reads.v
+  tree.dispose()
+  faults_stop.v = stops
+  fault_told.v = before
+  bc_check(after == 0, "each: reads after host dropped in fault_told, initial=\{initial}, after=\{after}")
+}

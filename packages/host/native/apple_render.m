@@ -363,12 +363,23 @@ static void ps_timer_set(double secs) {
 
 static inline int64_t ps_ns(double s) { return (int64_t)llround(s * 1e9); }
 
+static atomic_int render_bg;
+
+// (the presenting queue, ps_poll) Read a frame's display answer; if it is MB_PS_INVALID and render_bg has
+// flipped to 1 concurrently, treat it as pending so mb_ps_poll stops cleanly (or retires silently if past
+// MB_PS_RETIRE_NS) without miscounting a background-cancelled drawable as jank, leaving it for ps_wind_down().
+static int ps_said_read_fg(void *ctx, int64_t fid, int64_t out[2]) {
+  if (!mb_ps_said_read(ctx, fid, out)) return 0;
+  if (out[1] == MB_PS_INVALID && atomic_load(&render_bg)) out[1] = MB_PS_PENDING;
+  return 1;
+}
+
 // (the presenting queue) What window `wid`'s screen said of its frames since the last settled, added to the process's
 // sums.
 static void ps_poll(int wid, double now) {
   MBPresentTracker *t = &win_ps[wid];
   if (t->count == 0 && !t->changed) return;
-  mb_ps_poll(t, mb_ps_said_read, &win_ps_said[wid], ps_ns(now));
+  mb_ps_poll(t, ps_said_read_fg, &win_ps_said[wid], ps_ns(now));
   double d[MB_PS_FIELDS];
   if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
 }
@@ -394,10 +405,17 @@ static void ps_next_clear(MBRenderWin *w) {
   w->ps_next_follows = w->ps_next_paced = w->ps_next_fallback = 0;
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+static void (*ps_test_before_poll)(void);
+#endif
+
 // (the presenting queue, ps_settle_timer) Every window's frames still kept settled as far as the system said, once 150 ms
 // have passed since the last frame drawn; before then, the timer armed again for what is left.
 static void ps_settle_all(void) {
   ps_timer_armed = 0;
+  // App is entering background: let mb_render_background()'s ps_wind_down() settle in-flight frames without miscounting
+  // system-cancelled (MB_PS_INVALID) drawables as jank, and do not re-arm the settle timer.
+  if (atomic_load(&render_bg)) return;
   double now = CACurrentMediaTime(), left = 0.150 - (now - ps_last_drawn);
   if (left > 0.001) {
     ps_timer_set(left);
@@ -405,6 +423,7 @@ static void ps_settle_all(void) {
   }
 #ifdef MB_RENDER_TEST_HOOKS
   atomic_fetch_add(&ps_test_settles, 1);
+  if (ps_test_before_poll) ps_test_before_poll();
 #endif
   for (int i = 0; i < MB_WINS; i++)
     if (win_ps[i].count > 0) ps_poll(i, now);
@@ -766,8 +785,6 @@ static NSString *shader_src = @
 "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pad.w <= 0.0) ? ((I.pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
 "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
 "  if (merged_liquid) pos = mix(g.gb.xy, g.gb.zw, corner);\n"
-"  // the pieces of shapes (kind 12): nothing drawn\n"
-"  if (kind == 12) pos = float2(0.0, 0.0);\n"
 "  // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from in.pos.xy\n"
 "  float2 at = pos;\n"
 "  float2 rot_cs = float2(1.0, 0.0);\n"
@@ -786,16 +803,16 @@ static NSString *shader_src = @
 "  }\n"
 "  float4 col = I.color;\n"
 "  float2 ad_out = float2(0.0, 0.0);\n"
-"  if ((one_kind < 0 || one_kind == 0 || one_kind == 6 || one_kind == 7 || one_kind == 10 || one_kind == 11 || one_kind == 13) && (vid == 0u || vid == 3u)) {\n"
+"  if ((one_kind < 0 || one_kind == 0 || one_kind == 6 || one_kind == 7 || one_kind == 10 || one_kind == 11 || one_kind == 13 || one_kind == 18) && (vid == 0u || vid == 3u)) {\n"
 "    if ((one_kind < 0 || one_kind == 7) && kind == 7) {\n"
 "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
 "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
 "      col.rgb = I.pad.w < 0.0 ? mb_bare_ink_held(bd, g, col.rgb, I.pad.yz, mb_bare_half(-I.pad.w), mb_bare_state(veil_tex, I.p.z))\n"
 "                              : mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
-"    } else if ((one_kind < 0 || one_kind == 10 || one_kind == 11) && (kind == 10 || kind == 11)) {\n"
+"    } else if ((one_kind < 0 || one_kind == 10 || one_kind == 11 || one_kind == 18) && (kind == 10 || kind == 11 || kind == 18)) {\n"
 "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
 "      if (I.pad.w > 0.0) col.rgb = mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
-"      else if (I.pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(bd, g, col.rgb, I.rect.xy + I.rect.zw * 0.5 + (kind == 11 ? I.p.zw : float2(0.0)), float2(max(-I.pad.w * 0.5, 1.0)));\n"
+"      else if (I.pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(bd, g, col.rgb, I.rect.xy + I.rect.zw * 0.5 + ((kind == 11 || kind == 18) ? I.p.zw : float2(0.0)), float2(max(-I.pad.w * 0.5, 1.0)));\n"
 "    } else if ((one_kind < 0 || one_kind == 0) && kind == 0 && I.pad.w < 0.0 && !tail_05) {\n"
 "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
 "      float4 cap = ad_sample_ink(bd, ad_tex, g, I.pad.yz, I.rect.xy + I.rect.zw * 0.5, -I.pad.w * 0.5, false);\n"
@@ -833,9 +850,9 @@ static NSString *shader_src = @
 "    float2 qhi = max(p0, p1);\n"
 "    float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
 "    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
-"    if (kind != 12 && ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
-"                       qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-"                       qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+"    if ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
+"        qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+"        qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep) {\n"
 "      off_clip = true;\n"
 "    } else {\n"
 "      if (rc_pos) {\n"
@@ -1181,6 +1198,12 @@ MB_CORNER_SL
 "  c.rgb = clamp(c.rgb, float3(0.0), float3(c.a));\n"
 "  return c;\n"
 "}\n"
+"float mb_fade_edge(float d, float len, bool progressive, thread bool& in_smooth) {\n"
+"  float t = clamp(d / abs(len), 0.0, 1.0);\n"
+"  if (len >= 0.0 || progressive) return t;\n"
+"  if (t > 0.0 && t < 1.0) in_smooth = true;\n"
+"  return t * t * (3.0 - 2.0 * t);\n"
+"}\n"
 "fragment float4 fmain(VOut in [[stage_in]], const device Inst* inst [[buffer(0)]],\n"
 "    constant U& u [[buffer(1)]], constant G& g [[buffer(2)]], texture2d_array<float> atlas [[texture(0)]],\n"
 "    texture2d<float> img [[texture(1)]], texture2d<float> bd [[texture(2)]], texture2d_array<float> catlas [[texture(3)]],\n"
@@ -1214,24 +1237,31 @@ MB_CORNER_SL
 "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
 "  float fade_r = 1.0;\n"
 "  if (kind != 17) {\n"
-"    if (I.fade.y > 0.0) fade_r *= clamp((cp.y - I.fade.x) / I.fade.y, 0.0, 1.0);\n"
-"    if (I.fade.w > 0.0) fade_r *= clamp((I.fade.z - cp.y) / I.fade.w, 0.0, 1.0);\n"
-"    if (I.fadex.y > 0.0) fade_r *= clamp((cp.x - I.fadex.x) / I.fadex.y, 0.0, 1.0);\n"
-"    if (I.fadex.w > 0.0) fade_r *= clamp((I.fadex.z - cp.x) / I.fadex.w, 0.0, 1.0);\n"
+"    bool in_smooth = false;\n"
+"    if (I.fade.y != 0.0) fade_r *= mb_fade_edge((cp.y - I.fade.x), I.fade.y, prog_glass, in_smooth);\n"
+"    if (I.fade.w != 0.0) fade_r *= mb_fade_edge((I.fade.z - cp.y), I.fade.w, prog_glass, in_smooth);\n"
+"    if (I.fadex.y != 0.0) fade_r *= mb_fade_edge((cp.x - I.fadex.x), I.fadex.y, prog_glass, in_smooth);\n"
+"    if (I.fadex.w != 0.0) fade_r *= mb_fade_edge((I.fadex.z - cp.x), I.fadex.w, prog_glass, in_smooth);\n"
 "    if (fade_r <= 0.0) discard_fragment();\n"
+"    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
+"    if (kind == 0 && in_smooth) {\n"
+"      float2 px = at_p * u.scale;\n"
+"      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
+"      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
+"    }\n"
 "    if (!prog_glass) {\n"
 "      cover *= fade_r;\n"
 "      if (cover <= 0.0) discard_fragment();\n"
 "    }\n"
 "  }\n"
 "  float4 col = in.color;\n"
-"  if (kind == 1 || kind == 3 || kind == 7) {\n"
+"  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
 "    constexpr sampler s(filter::linear);\n"
 "    // within its own cell (c2: where in the atlas, in texels; a colour glyph's MB_ATLAS_COLOR_U across past its place\n"
 "    // in theirs), however its rect is stretched or turned: a sample past the cell's edge texels would blend in what\n"
 "    // lies beside it (another glyph, one left from before the atlas started over). The words' atlas has a glyph's\n"
 "    // cover alone: white, premultiplied, as the colour one would have it.\n"
-"    bool colour = I.c2.x >= 16384.0;\n"
+"    bool colour = kind != 11 && I.c2.x >= 16384.0;\n"
 "    float2 at = float2(I.c2.x - (colour ? 16384.0 : 0.0), I.c2.y);\n"
 "    // (its page, a page's side of its atlas down for each: atlas_pages.h)\n"
 "    float side = colour ? float(catlas.get_height()) : float(atlas.get_height());\n"
@@ -1247,14 +1277,21 @@ MB_CORNER_SL
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
 "    // (a texel's centre, a power of two over: the same texel as its place in texels)\n"
 "    float4 t = colour ? catlas.sample(s, uv / side, uint(layer)) : float4(atlas.sample(s, uv / side, uint(layer)).r);\n"
-"    if (kind == 1 || kind == 7) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
+"    if (kind == 1 && I.p.x > 0.5) {\n"
+"      float gt = clamp((p.x - I.rect.x) / max(I.rect.z, 1e-6), 0.0, 1.0);\n"
+"      float4 c0 = float4(col.rgb * col.a, col.a);\n"
+"      float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
+"      float4 cm = mix(c0, c1, gt);\n"
+"      return (cm * t.a) * cover;\n"
+"    }\n"
+"    if (kind == 1 || kind == 7 || kind == 11) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
 "    return (t * col.a) * cover;\n"
 "  }\n"
 "  if (kind == 6) {\n"
 "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
 "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
 "    float k = I.pad.w;\n"
-"    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.p.x);\n"
+"    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "    float d;\n"
 "    float halfMinor = 1e9;\n"
 "    float2 extSpineVec = float2(0.0, 0.0);\n"
@@ -2167,7 +2204,7 @@ MB_CORNER_SL
 "  }\n"
 "  if (kind == 8) {\n"
 "    // Foreground optical lens (View::content_lens): offscreen blurred child subtree refracted through spherical bevel & SDF-clipped\n"
-"    float4 s_rr = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.p.x);\n"
+"    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "    float d = sd_rr(p, I.rect, s_rr);\n"
 "    float materialAlpha = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "    if (materialAlpha < 0.005) discard_fragment();\n"
@@ -2217,22 +2254,10 @@ MB_CORNER_SL
 "    }\n"
 "    return (float4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u.scale, 0.0, 1.0)) * cover;\n"
 "  }\n"
-"  if (kind == 11) {\n"
-"    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x, among those after every instance drawn\n"
-"    // (kind 12, from instance u.pad on); p.x half its stroke's width (0: a fill, c2.z 1 by the even-odd rule)\n"
-"    const device float4* sg = (const device float4*)inst;\n"
-"    int first = int(I.c2.x + 0.5), n = int(I.c2.y + 0.5), base = int(u.pad + 0.5);\n"
-"    float a;\n"
-"    if (I.p.x > 0.0) {\n"
-"      float d = 1e9;\n"
-"      for (int i = first; i < first + n; i++) d = min(d, mb_seg_dist(sg[(base + i / 6) * 15 + mb_seg_slot(i)], I.rect, p));\n"
-"      a = clamp(0.5 - (d - I.p.x) * u.scale, 0.0, 1.0);\n"
-"    } else {\n"
-"      float4 w = float4(0.0);\n"
-"      for (int i = first; i < first + n; i++) w += mb_path_rows(sg[(base + i / 6) * 15 + mb_seg_slot(i)], I.rect, p, u.scale);\n"
-"      a = mb_path_cover(w, I.c2.z);\n"
-"    }\n"
-"    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
+"  if (kind == 18) {\n"
+"    float2 lp = p - I.rect.xy;\n"
+"    float a = mb_quad_cover(lp, I.c2.xy * I.rect.zw, I.c2.zw * I.rect.zw, I.rr.xy * I.rect.zw, I.rr.zw * I.rect.zw, int(I.p.x + 0.5), u.scale);\n"
+"    return (float4(col.rgb, 1.0) * (col.a * a)) * cover;\n"
 "  }\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
 "  float2 c = I.rect.xy + hs;\n"
@@ -2242,13 +2267,13 @@ MB_CORNER_SL
 "  float rad = mb_corner_of(p - c, I.rr);\n"
 "  float d = mb_sd_box(p - c, hs, rad, band);\n"
 "  bool tail_05 = (kind == 0 || kind == 5) && I.pad.w < -0.5 && I.pad.w > -2.5 && I.pad.y == 0.0 && I.pad.z == 0.0;\n"
-"  float4 s_rr0 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.p.x);\n"
+"  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "  if (tail_05) {\n"
 "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pad.w);\n"
 "  } else if ((kind == 0 && I.pad.w >= 0.0) || kind == 5) {\n"
 "    d = notch_cut(d, p, I.rect, I.pad);\n"
 "  }\n"
-"  if (kind == 9) { float rr = min(rad, min(hs.x, hs.y)); float2 q = abs(p - c) - hs + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard_fragment(); return (float4(0.0)) * cover; }\n"
+"  if (kind == 9) { float rr = min(abs(rad), min(hs.x, hs.y)); float2 q = abs(p - c) - hs + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard_fragment(); return (float4(0.0)) * cover; }\n"
 "  if (kind == 4) {\n"
 "    constexpr sampler si(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
 "    float2 uv = I.c2.xy + clamp((p - I.rect.xy) / I.rect.zw, 0.0, 1.0) * I.c2.zw;\n"
@@ -2268,7 +2293,7 @@ MB_CORNER_SL
 "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
 "      pic *= I.pad.w * clamp(0.5 - pd * u.scale, 0.0, 1.0);\n"
 "      pic += float4(col.rgb * I.pad.y, I.pad.y) * (1.0 - pic.a);\n"
-"      if (I.rot.w < 0.5 && max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) <= 0.0 &&\n"
+"      if (I.rot.w < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
 "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
 "          all(I.clip.xy >= I.rect.xy) && all(I.clip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
 "    } else if (I.pad.z < -0.5) {\n"
@@ -2285,7 +2310,7 @@ MB_CORNER_SL
 "    float2 sz = max(I.p.zw, float2(1e-6));\n"
 "    float2 lhs = sz * 0.5;\n"
 "    float2 lq = lp - lhs;\n"
-"    float4 r4 = max(max(I.fadex.x, I.fadex.y), max(I.fadex.z, I.fadex.w)) > 0.0 ? I.fadex : float4(I.p.x);\n"
+"    float4 r4 = max(max(abs(I.fadex.x), abs(I.fadex.y)), max(abs(I.fadex.z), abs(I.fadex.w))) > 0.0 ? I.fadex : float4(I.p.x);\n"
 "    float kband = I.pad.z > 0.0 ? I.pad.z : 1e9;\n"
 "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
 "    float fw = max(length(float2(dfdx(ld), dfdy(ld))), 1e-4);\n"
@@ -2305,7 +2330,7 @@ MB_CORNER_SL
 "    if (I.c2.x < -0.5) {\n"
 "      float2 q = p - c - I.c2.yz;\n"
 "      float2 hh = max(hs - float2(I.c2.w), float2(0.0));\n"
-"      float hr = max(mb_corner_of(q, I.rr) - I.c2.w, 0.0);\n"
+"      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
 "      float inb = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "      float sa = I.p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.p.w))\n"
 "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);\n"
@@ -2472,10 +2497,10 @@ MB_CORNER_SL
 "  if (u.a.z > 3.5) {\n"
 "    float2 p = u.map.xy + pos.xy * u.map.zw;\n"
 "    float ramp = 1.0;\n"
-"    if (u.box.y > 0.0) ramp *= clamp((p.y - u.box.x) / u.box.y, 0.0, 1.0);\n"
-"    if (u.box.w > 0.0) ramp *= clamp((u.box.z - p.y) / u.box.w, 0.0, 1.0);\n"
-"    if (u.rr.y > 0.0) ramp *= clamp((p.x - u.rr.x) / u.rr.y, 0.0, 1.0);\n"
-"    if (u.rr.w > 0.0) ramp *= clamp((u.rr.z - p.x) / u.rr.w, 0.0, 1.0);\n"
+"    if (u.box.y != 0.0) ramp *= clamp((p.y - u.box.x) / abs(u.box.y), 0.0, 1.0);\n"
+"    if (u.box.w != 0.0) ramp *= clamp((u.box.z - p.y) / abs(u.box.w), 0.0, 1.0);\n"
+"    if (u.rr.y != 0.0) ramp *= clamp((p.x - u.rr.x) / abs(u.rr.y), 0.0, 1.0);\n"
+"    if (u.rr.w != 0.0) ramp *= clamp((u.rr.z - p.x) / abs(u.rr.w), 0.0, 1.0);\n"
 "    float sp = max(u.clip.x, 1.0);\n"
 "    float kf = u.clip.y;\n"
 "    float4 m0 = u.rc, m1 = u.rs, m2 = u.outer, m3 = u.orc;\n"
@@ -3437,7 +3462,7 @@ static int glass_through(const float *f, int32_t count) {
     }
     frost_tid[n] = b[20];
     double *e = frosts + n++ * MB_FROST_N;
-    int has_rr = fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f;
+    int has_rr = fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f;
     for (int k = 0; k < 4; k++) {
       e[k] = r[k] * zoom;
       e[4 + k] = b[k] * zoom;
@@ -3525,7 +3550,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
         for (int k = 0; k < 4; k++) m->g.shape[n][k] = b[k];
-        if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
+        if (fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f) {
           for (int k = 0; k < 4; k++) m->g.rad[n][k] = b[36 + k];
         } else {
           for (int k = 0; k < 4; k++) m->g.rad[n][k] = b[4];
@@ -3575,7 +3600,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       continue;
     }
     if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
-    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
         mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
@@ -4842,7 +4867,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           for (int32_t j = i + 1; j <= i + cn; j++) {
             const float *bj = f + (size_t)j * MB_INST;
             int kj = (int)(bj[5] + 0.5f);
-            int jad = kj == 7 || ((kj == 10 || kj == 11) && bj[23] > 0.0f);
+            int jad = kj == 7 || ((kj == 10 || kj == 11 || kj == 18) && bj[23] > 0.0f);
             if (!jad) continue;
             float ex0, ey0, ex1, ey1;
             if (kj == 7 && bj[23] < 0.0f) {
@@ -4862,7 +4887,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         continue;
       }
       int is_glass = tid < 0.0f;
-      int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
+      int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
@@ -4922,8 +4947,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     under_now = realloc(under_now, under_now_cap * sizeof(float));
   }
   int in_blur = 0, blur_hit = 0;
-  int has_vec = 0;
-  int32_t seg_min = INT32_MAX, seg_max = 0;
   size_t off = 0;
   int32_t picked = 0, run = 0;
   for (int32_t i = 0; i < start; i++) {
@@ -4941,16 +4964,6 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           if (jtid > MB_LAYER_TEX) {
             if (!layer_tex_of(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
-          int kj = (int)(bj[5] + 0.5f);
-          if (kj == 11) {
-            int32_t f0 = (int32_t)lroundf(bj[12]);
-            int32_t fn = (int32_t)lroundf(bj[13]);
-            if (fn > 0 && f0 >= 0) {
-              has_vec = 1;
-              if (f0 < seg_min) seg_min = f0;
-              if (f0 + fn > seg_max) seg_max = f0 + fn;
-            }
-          }
           memcpy(under_now + off, bj, MB_INST * sizeof(float));
           off += MB_INST;
           picked++;
@@ -4973,35 +4986,11 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     if (itid > MB_LAYER_TEX) {
       if (!layer_tex_of(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
-    if (k == 11) {
-      int32_t f0 = (int32_t)lroundf(f[(size_t)i * MB_INST + 12]);
-      int32_t fn = (int32_t)lroundf(f[(size_t)i * MB_INST + 13]);
-      if (fn > 0 && f0 >= 0) {
-        has_vec = 1;
-        if (f0 < seg_min) seg_min = f0;
-        if (f0 + fn > seg_max) seg_max = f0 + fn;
-      }
-    }
     memcpy(under_now + off, f + (size_t)i * MB_INST, MB_INST * sizeof(float));
     off += MB_INST;
     picked++;
   }
-  if (has_vec && count > pieces) {
-    size_t total_seg = (size_t)(count - pieces) * MB_INST;
-    size_t s0 = (size_t)(seg_min / 6) * MB_INST;
-    size_t s1 = (size_t)((seg_max + 5) / 6) * MB_INST;
-    if (s0 > total_seg) s0 = total_seg;
-    if (s1 > total_seg) s1 = total_seg;
-    if (s1 > s0) {
-      size_t plen = s1 - s0;
-      if (under_now_cap < off + plen) {
-        under_now_cap = off + plen;
-        under_now = realloc(under_now, under_now_cap * sizeof(float));
-      }
-      memcpy(under_now + off, f + (size_t)pieces * MB_INST + s0, plen * sizeof(float));
-      off += plen;
-    }
-  }
+  (void)pieces;
   under_now_n = off;
   under_whole = 0;
   under_picked = picked;
@@ -5188,7 +5177,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       } else if (kind == 6 && g_margin > cur_glass_margin) {
         cur_glass_margin = g_margin;
       }
-    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11 || kind == 18) && p[23] < 0.0f && p[32] == 0.0f &&
                cur_glass_kind == 6 && n_elig > 0) {
       float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
                      fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
@@ -5470,9 +5459,6 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->valid = 1;
 }
 
-// where the pieces of the frame's shapes start (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn)
-static int32_t seg_base;
-
 // Partial redraw: a window's frame is drawn into a canvas of its own, kept across frames, and
 // copied into the drawable; where the app says only some parts of it differ from the frame before
 // (@hostapi.render_dirty), only those parts of the canvas are drawn again, a pass each: it loads what the canvas holds,
@@ -5484,6 +5470,14 @@ static int sc_on;
 static MTLScissorRect sc;
 
 void mb_host_render_dirty(double x, double y, double w, double h) { dirty_add(&rw->said, x, y, w, h); }
+void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  (void)cx;
+  (void)cy;
+  (void)cw;
+  (void)ch;
+  // Metal does not implement scroll-blit yet: fail-open to a whole-frame redraw on any non-zero shift.
+  if ((dx_px != 0 || dy_px != 0) && rw) dirty_add(&rw->said, 0.0, 0.0, -1.0, -1.0);
+}
 void mb_host_glass_light_angle(double rad) {
   float a = (float)rad;
   if (a != g_light_angle) { g_light_angle = a; if (rw) shown_ok = 0; }
@@ -5529,7 +5523,7 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
   }
   struct { float vp[2]; float scale; float pad; float origin[2]; float pad2[2]; } u = {
-    {vp_w, vp_h}, (float)at_scale, (float)seg_base, {ox, oy}, {0, 0}};
+    {vp_w, vp_h}, (float)at_scale, 0.0f, {ox, oy}, {0, 0}};
   [enc setRenderPipelineState:p];
   [enc setVertexBuffer:buf offset:0 atIndex:0];
   [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
@@ -5619,9 +5613,9 @@ static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-        b[32] == 0.0f && b[4] <= 0.0f &&
-        b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+        b[32] == 0.0f && b[4] == 0.0f &&
+        b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
@@ -5633,13 +5627,13 @@ static int is_simple_rect(const float *f, int32_t i) {
 static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {
   if (w <= 0.0f || h <= 0.0f) return 0;
   const float *b = f + (size_t)i * MB_INST;
-  return (int)(b[5] + 0.5f) == 0 && b[2] > 0.0f && b[3] > 0.0f && b[4] <= 0.0f && b[6] <= 0.0f &&
+  return (int)(b[5] + 0.5f) == 0 && b[2] > 0.0f && b[3] > 0.0f && b[4] == 0.0f && b[6] <= 0.0f &&
          b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
          b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
          b[32] == 0.0f &&
-         b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+         b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
          b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
-         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f &&
+         b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f &&
          b[0] <= 0.0f && b[1] <= 0.0f && b[0] + b[2] >= w && b[1] + b[3] >= h &&
          b[16] <= 0.0f && b[17] <= 0.0f && b[18] >= w && b[19] >= h &&
          fabsf(b[11] - 1.0f) <= 1e-6f &&
@@ -5934,7 +5928,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
       }
       if (ad_used + need > MB_ADAPTIVE_MAX) break;
     }
-    int known_j = under_take(f, gg->start, count, seg_base, &gg->gm, tw, th);
+    int known_j = under_take(f, gg->start, count, count, &gg->gm, tw, th);
     int sj = known_j ? slot_same(&gg->gm, key) : -1;
     int rebl = 0;
     if (sj < 0 || !slot_bt[sj]) {
@@ -6058,8 +6052,6 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
   const int *donor_of = active_donor_of();
   MBDonorLive donors[MB_MAX_DONORS];
   donor_slot_mask = 0;
-  seg_base = count;
-  while (seg_base > 0 && (int)(f[(seg_base - 1) * MB_INST + 5] + 0.5f) == 12) seg_base--;
   id<MTLTexture> cur_target = target;
   int tw = (int)target.width, th = (int)target.height;
   float sc_f = (float)at_scale;
@@ -6104,7 +6096,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             if (skind == 5 || skind == 6) {
               Grab gm;
               if (grab_of_with_donors(&gm, f, s0, e0, count, tw, th, donor_of) &&
-                  grab_in_any_part(&gm, parts, n_parts) && under_take(f, s0, count, seg_base, &gm, tw, th)) {
+                  grab_in_any_part(&gm, parts, n_parts) && under_take(f, s0, count, count, &gm, tw, th)) {
                 int sl = slot_same(&gm, key);
                 if (sl >= 0 && slot_bt[sl]) {
                   if (pre_hits_n < 16) {
@@ -6188,7 +6180,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
   if (alpha >= 1.0) {
     float cw = (float)at_w, ch = (float)at_h;
     float cr = (float)r, cg = (float)g, cb_c = (float)b;
-    while (first_start < seg_base && is_redundant_clear_rect(f, first_start, cw, ch, cr, cg, cb_c)) first_start++;
+    while (first_start < count && is_redundant_clear_rect(f, first_start, cw, ch, cr, cg, cb_c)) first_start++;
   }
   unsigned frame_clock = slots_clock;
   int missing_before = 0;
@@ -6417,7 +6409,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           cut_changed = 1;
           continue;
         }
-        if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11) && jb[23] != 0.0f)) &&
+        if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11 || jk == 18) && jb[23] != 0.0f)) &&
             (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
           can_cull_lens = 0;
       }
@@ -6632,7 +6624,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           if (shows && cur_target == target) {
             slot = mb_damage_slot(&damage_pins, start);
             if (slot < 0) {
-              known = under_take(f, start, count, seg_base, &m, tw, th);
+              known = under_take(f, start, count, count, &m, tw, th);
               slot = known ? slot_same(&m, key) : -1;
             }
           }
@@ -7076,8 +7068,6 @@ void mb_host_gpu_failed(void);
 #else
 __attribute__((weak)) void mb_host_gpu_failed(void) {}
 #endif
-
-static atomic_int render_bg;
 
 // A latency run's frames (mac_latency.h, a run measuring input to the screen: none elsewhere, these defaults): one
 // made on the main thread (its number, -1 none: the events handled before it are its), one that took the place of
@@ -7594,7 +7584,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double p0 = CACurrentMediaTime();
   // (what the screen said of the window's frames kept, settled: on the presenting queue alone, which keeps them)
   int ps_wid = (int)(w - render_wins);
-  if (!tx) ps_poll(ps_wid, p0);
+  if (!tx && !atomic_load(&render_bg)) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
   if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0, DROP_BUSY);

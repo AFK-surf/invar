@@ -256,9 +256,18 @@ pub fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
 
 ///|
 /// Toggles OS-level mouse click-through on window `wid` (`0` = primary window, or a secondary window id;
-/// supported on macOS and Windows, no-op on Linux/mobile/web).
+/// supported on macOS, Windows, and Linux; no-op on mobile/web).
 pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
   hostapi::window_set_ignores_mouse(wid, ignores)
+}
+
+///|
+/// Declares clickable regions `[(x, y, w, h), ...]` in logical points relative to window `wid`'s
+/// content top-left `(0, 0)` without clipping visual shadows. Passing `[]` clears region mode and
+/// restores full-window hit-testing; explicit `window_set_ignores_mouse(wid, true)` always takes
+/// precedence.
+pub fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  hostapi::window_set_hit_rects(wid, rects)
 }
 
 ///|
@@ -581,9 +590,9 @@ pub fn window_kept_set[K : collections::Hash + Eq + collections::MapKey](s : col
 ///|
 /// The window just put back in place, where another window's frames moved a glyph it may draw from since it was in
 /// place (another scale, another zoom, a plot emptied): its next frame painted again, what it keeps of its nodes looked
-/// through again (view_glyphs_held), as a glyph its own frames moved is. Nothing of its build changed; what it
-/// presented stays what the next is compared with (the host's picture holds pixels, not the atlas: a glyph moved is
-/// drawn at its new place, an instance of its own).
+/// through again (view_glyphs_held), as a glyph its own frames moved is. A new atlas position changes the instance.
+/// A replacement shape at the same position may leave it identical, so h_present checks for shape evictions since
+/// this window last presented, even if it has switched in and out without presenting.
 fn glyphs_moved_since() -> Unit {
   if glyph_moves_seen.v == glyph_moves.v {
     return

@@ -326,6 +326,31 @@ static void test_rounded_clip_pieces_and_clip_out(void) {
   check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "inverted rounded clip must not split into flat pieces");
 }
 
+static void test_circular_corners_pieces(void) {
+  float inst[60];
+  init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
+  inst[4] = -36.0f;
+  inst[36] = inst[37] = inst[38] = inst[39] = -36.0f;
+  MBStrip to = mb_strip(0, 0, 2000, 2000);
+  MBStrip out[MB_STRIPS];
+  int n = mb_bands(inst, 0, 1, 2.0f, to, out);
+  check(n > 0, "circular corner box should split into flat+shader pieces");
+  long total_area = 0, flat_area = 0;
+  for (int i = 0; i < n; i++) {
+    long a = mb_strip_area(out[i]);
+    total_area += a;
+    if (out[i].flat) {
+      flat_area += a;
+      // Flat strips must stay outside the 36pt (72px at 2x) circular corner squares (box starts at 80px, 80px)
+      int in_tl = out[i].x0 < 80 + 72 && out[i].y0 < 80 + 72;
+      check(!in_tl, "circular flat strip must stay outside 36pt corner square");
+    }
+  }
+  MBStrip whole = mb_whole(inst, 0, 2.0f, to);
+  check(total_area == mb_strip_area(whole), "circular pieces must tile whole area exactly");
+  check(flat_area > mb_strip_area(whole) * 5 / 10, "circular box should render >50% area flat");
+}
+
 int main(void) {
   test_plain_rect_pieces();
   test_tailed_bubble_pieces_and_adaptive_bypass();
@@ -333,6 +358,7 @@ int main(void) {
   test_border_ring_and_shadow_negative_slot23();
   test_shadow_under_tailed_bubble_and_small_rect();
   test_rounded_clip_pieces_and_clip_out();
+  test_circular_corners_pieces();
   if (g_failures > 0) {
     fprintf(stderr, "bands_test: %d FAILED\n", g_failures);
     return 1;

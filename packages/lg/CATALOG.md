@@ -50,7 +50,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 
 
 ### 00b. `lg::split_shell_node` / `<lg::SplitShell>`
-- **适用场景**：响应式双栏 `NavigationSplitView`（`breakpoint=760.0`、`sidebar_width=264.0`）：宽屏渲染固定宽实色 `surface().sidebar` + `0.5pt` `surface().separator` 竖细线 + `.fill()` 详情区；窄屏按 `show_detail()` 自动全屏切换侧栏或详情，绝不挤压截断。
+- **适用场景**：响应式双栏 `NavigationSplitView`（`breakpoint=760.0`、`sidebar_width=264.0`）：宽屏默认渲染固定宽实色 `surface().sidebar` + `0.5pt` `surface().separator` 竖细线 + `.fill()` 详情区；传 `floating_sidebar=true`（`sidebar_inset=10.0`、`sidebar_radius=r_card`、`sidebar_pad=0.0`）在宽屏渲染 macOS Tahoe 浮动圆角液态玻璃侧栏岛（连续 `grouped_bg` 底面、零竖分割线、复用单层 `liquid_drawer_glass` 与落在 `detail` 之上的外阴影投射、自动借出 `SurfaceContext::Content` 杜绝玻璃嵌套；传 `sidebar_pad > 0` 时同步设置侧栏内边距与 `lend_enclosed` 同心缩进；详情槽内的 `<lg::PageShell>` 省略 `grouped` 时自动默认 `grouped=true` 保持无缝连续底色）；窄屏按 `show_detail()` 自动全屏切换侧栏或详情，绝不挤压截断。
 
 ### 00c. `lg::composer_bar_node` / `<lg::ComposerBar>`
 - **适用场景**：苹果 Messages 级极简悬浮单层自适应液态玻璃输入胶囊（`min_height=44, r=22`，左侧扁平无框圆形 `+`/`Paperclip` 图标钮、中间透明无框 `ui::field`、右侧 `34pt` 正圆 `ArrowUp` 发送钮 + `36pt` 热区），零框套框、零矩形 `"Send"` 文字按钮。
@@ -66,7 +66,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 所有页面正文、卡片、分组设置、代码块与背景底面均从这里选用（自动跟随所在子树 `<lg::Theme>` / `lg::provide_dark` 或全局 `lg::is_dark()` 切换浅/深苹果色板，**零 `Glass::liquid`**）：
 
 ### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 圆角语法
-- **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
+- **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `well_bg` / `card_muted` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
 - **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
 - **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 28.0`（浮层：外边距固定 12 保四角 32pt 控件同心，`28 - 12 = 16`；仅裸文字/标题块再内缩 `lg::overlay_text_inset = 8.0`，距外边 20，绝不靠撑大外边距牺牲同心）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；标准控件统一 32pt 高（胶囊 `r = 16`），行高亮一律胶囊（`row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（28 / 28 / 20 / 16，deprecated）。
 ```pion
@@ -76,7 +76,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ### 0b. `lg::surface_card_node` / `<lg::SurfaceCard>`、`lg::card_row_node` / `<lg::CardRow>` & `lg::card_controls_node` / `<lg::CardControls>`
 - **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。**固定 `28pt` 同心圆角 + 双轨左右边距**：卡片外圆角按固定 `32pt` 控件圆角（`16pt`）+ 固定控件轨道边距（`12pt`）定死为 **`28pt`**（`r_overlay`，不随 `pad=` 动态变形）；裸内容距左右边 **`20pt`**（`12 + 8`）；`32pt` 控件维持 **`12pt`** 控件轨道（`12 + 16 == 28pt`）；`28pt` `Toggle` 在顶栏 / `<lg::CardRow>` 控件轨道内自动补 `2pt` 到 **`14pt`**（`14 + 14 == 28pt`）；卡片首/末直接子节点为 `<lg::CardRow>` / `<lg::CardControls>` / 无框 `<lg::List>` 时自动收敛顶/底边距至严格同心位（`List` 胶囊行 `r=20` 落 `8pt`、`8+20==28pt`，行内左右 `12pt`、`8+12==20pt` 与标题齐平），**无需手写任何 `radius=` / `pad=` / `padding(2)`**（注意 `List` / `CardRow` / `CardControls` 须作为卡片直接子节点，否则不会误借负边距）。
-- **签名**：`surface_card_node(parent, body, radius?, pad?, pad_y?, content_inset?, gap~=0.0, secondary~=false, label~, title?, header?, trailing?, footer?, loc~)`；`card_row_node(parent, leading, trailing?, gap~=12.0, align~=Middle, loc~)`；`card_controls_node(parent, body, row~=false, gap~=8.0, align~=Middle, loc~)`
+- **签名**：`surface_card_node(parent, body, radius?, pad?, pad_y?, content_inset?, gap~=0.0, secondary~=false, elevated~=false, well~=false, muted~=false, fill_by?, border_by?, border_width~=hairline_w, label~, title?, header?, trailing?, footer?, loc~)`；`card_row_node(parent, leading, trailing?, gap~=12.0, align~=Middle, loc~)`；`card_controls_node(parent, body, row~=false, gap~=8.0, align~=Middle, loc~)`。`elevated=true` 挂克制拟合微影（`well` / `muted` 不挂外影）；`well=true` 切凹槽井底色 `well_bg` 且默认 `r_block`（`12pt`）；`muted=true` 切降权卡底色 `card_muted`；`fill_by` / `border_by` / `border_width` 支持语义着色同时保留 `SurfaceContext::Content` 与同心圆角借用。
 ```pion
 <lg::SurfaceCard title="Live Traffic" trailing={fn(tr) { <lg::Segmented in={tr} ... /> }} gap={12.0}>
   <ui::Text size={20.0} weight={700} color_by=>{lg::surface().ink} text="410 KB/s" />

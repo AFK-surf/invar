@@ -185,6 +185,7 @@ test "ui: midi MidiAccess sessions, shared handles, fan-out, hot-plug, unmount a
 }
 
 test "ui: midi hooks of the host come back after Tester::dispose" {
+  tester_restore_outer_host()
   midi_clear_all()
   let starts = [0]
   hostapi::set_midi_hooks(
@@ -204,5 +205,30 @@ test "ui: midi hooks of the host come back after Tester::dispose" {
   midi_check(a.start() && starts[0] == 0, "the fake backend is used inside the run")
   t.dispose()
   midi_check(!hostapi::midi_start() && starts[0] == 1, "the host's own hooks are back after dispose")
+  hostapi::reset_midi_hooks()
+}
+
+test "ui: tester_restore_outer_host cleans leaked Tester before outer midi hook restore check" {
+  // Deliberately create a Tester without calling dispose() to simulate an earlier test leaving fake.v active.
+  let _leaked = Tester::tree(fn(root : view::View) -> Unit { root.fill() }, w=64.0, h=64.0)
+  tester_restore_outer_host()
+  let starts = [0]
+  hostapi::set_midi_hooks(
+    fn() -> Bool {
+      starts[0] = starts[0] + 1
+      false
+    },
+    fn() -> Unit { () },
+    fn() -> String { "[]" },
+    fn(_id : String) -> Int { 0 },
+    fn(_h : Int) -> Unit { () },
+    fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+  )
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.fill() }, w=80.0, h=60.0)
+  t.midi_enable()
+  let a = MidiAccess::new()
+  midi_check(a.start() && starts[0] == 0, "fake backend active inside Tester after outer restore")
+  t.dispose()
+  midi_check(!hostapi::midi_start() && starts[0] == 1, "sentinel midi hook restored after dispose despite prior leaked Tester")
   hostapi::reset_midi_hooks()
 }

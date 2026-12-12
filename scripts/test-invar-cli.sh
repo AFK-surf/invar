@@ -1134,6 +1134,7 @@ open(sys.argv[1], "wb").write(wasm)
   "loadingText": "Fetching",
   "startingText": "Warming GPU…",
   "errorTitle": "Launch failed",
+  "stoppedTitle": "Stopped <here>",
   "retryText": "Try again"
 }
 EOF
@@ -1154,6 +1155,7 @@ assert '<link rel=\"icon\" href=\"./boot-icon.svg\">' in idx, 'favicon updated'
 assert '--ac:#2563EB' in idx and '--b:#FFFFFF' in idx and '--b:#0B0D12' in idx, 'CSS theme vars injected'
 assert '<div id=\"boot-s\">Fetching</div>' in idx and 'Warming GPU…' in idx, 'custom stage labels'
 assert '<button id=\"boot-r\" type=\"button\">Try again</button>' in idx, 'custom retry label'
+assert '\"stoppedTitle\":\"Stopped <here>\"' in idx, 'custom stopped title in the boot config'
 " "$TMP/boot_res.json" "$BOOT_OUT"
 
   # Secondary template injection guard: user title containing internal markers + XSS loadingText must stay escaped (single-pass).
@@ -1703,7 +1705,7 @@ LOC = re.compile(r"^[^:\s]+:\d+$")
 
 # Verify real CLI subprocess entrypoint across all modes (topics, topic, symbol, search, miss exit 1),
 # then run the full assertion matrix in-process with a read-only symbol-scan cache to avoid spawning
-# 36 cold Python interpreters that each rescan all 58 packages on disk.
+# 36 cold Python interpreters that each rescan all 57 packages on disk.
 _SUBPROC_CASES = {
     (),
     ("desktop",),
@@ -2004,6 +2006,8 @@ d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['identical'] is True and d['changed_pixels'] == 0 and d['max_delta'] == 0
 print('OK: diff identical=True')
 " "$IDENT_JSON"
+
+python3 "$ROOT/scripts/test-invar-diff.py"
 
 echo "=== 10. scripts/install.sh symlink verification ==="
 INST_BIN="$TMP/bin"

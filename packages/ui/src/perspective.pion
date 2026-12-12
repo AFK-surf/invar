@@ -7,6 +7,7 @@
 
 import "hostapi"
 import "collections"
+import "dmath"
 import "signals"
 import "view"
 
@@ -158,12 +159,12 @@ pub fn PerspectiveQuad::from_transform(
   let oy_local = origin_y * h
   let cx = x + ox_local
   let cy = y + oy_local
-  let cx_r = rotate_x.cos()
-  let sx_r = rotate_x.sin()
-  let cy_r = rotate_y.cos()
-  let sy_r = rotate_y.sin()
-  let cz_r = rotate_z.cos()
-  let sz_r = rotate_z.sin()
+  let cx_r = dmath::cos(rotate_x)
+  let sx_r = dmath::sin(rotate_x)
+  let cy_r = dmath::cos(rotate_y)
+  let sy_r = dmath::sin(rotate_y)
+  let cz_r = dmath::cos(rotate_z)
+  let sz_r = dmath::sin(rotate_z)
   let use_persp = perspective > 1.0
 
   // Transform a local card point (lx, ly) into (screen_x, screen_y, homogeneous_w).
@@ -477,8 +478,6 @@ struct PerspectiveAt {
   id : view::NodeId
   state : PerspectiveNodeState
   k0 : Int
-  seg0 : Int
-  seg0_raw : Int
   x : Double
   y : Double
   w : Double
@@ -1006,11 +1005,8 @@ pub fn Scene::emit_perspective_quad(
 }
 
 /// Shift instance at offset `b` in `buf` by `(dx, dy)` (used to move a captured subtree to `(0, 0)`).
-fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double, seg_delta : Double) -> Unit {
+fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double) -> Unit {
   let kind = (buf[b + 5] + 0.5f).to_int()
-  if kind == 12 {
-    return
-  }
   let dxf = dx.to_float()
   let dyf = dy.to_float()
   buf[b + 0] = buf[b + 0] + dxf
@@ -1027,9 +1023,6 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double, 
     if buf[b + 42].abs() < 1.0e7f { buf[b + 42] = buf[b + 42] + dxf }
     if buf[b + 43].abs() < 1.0e7f { buf[b + 43] = buf[b + 43] + dyf }
   }
-  if kind == 11 && seg_delta != 0.0 {
-    buf[b + 12] = buf[b + 12] - seg_delta.to_float()
-  }
   if kind == 17 {
     buf[b + 32] = buf[b + 32] + dxf
     buf[b + 33] = buf[b + 33] + dyf
@@ -1044,10 +1037,10 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double, 
       buf[b + 33] = buf[b + 33] + dxf
       buf[b + 34] = buf[b + 34] + dyf
     }
-    if buf[b + 53] > 0.0f { buf[b + 52] = buf[b + 52] + dyf }
-    if buf[b + 55] > 0.0f { buf[b + 54] = buf[b + 54] + dyf }
-    if buf[b + 57] > 0.0f { buf[b + 56] = buf[b + 56] + dxf }
-    if buf[b + 59] > 0.0f { buf[b + 58] = buf[b + 58] + dxf }
+    if buf[b + 53] != 0.0f { buf[b + 52] = buf[b + 52] + dyf }
+    if buf[b + 55] != 0.0f { buf[b + 54] = buf[b + 54] + dyf }
+    if buf[b + 57] != 0.0f { buf[b + 56] = buf[b + 56] + dxf }
+    if buf[b + 59] != 0.0f { buf[b + 58] = buf[b + 58] + dxf }
   }
 }
 
@@ -1161,8 +1154,8 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   let quad = spec.project(at.x, at.y, at.w, at.h)
   if !quad.valid || (!spec.backface_visible && !quad.front_facing) {
     self.ninst = at.k0
+    self.trim_shape_tile_spans()
     trim_inst_owners_to(at.k0)
-    self.segs_cut(at.seg0_raw)
     return
   }
   let sc = if self.scale > 0.0 { self.scale } else { 1.0 }
@@ -1183,14 +1176,10 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
       }
     }
   }
-  let seg_floats = if self.nsegs > at.seg0 * 4 { self.nsegs - at.seg0 * 4 } else { 0 }
-  let seg_n = seg_floats / 4
-  let seg_insts = if seg_n > 0 { (seg_n + 5) / 6 } else { 0 }
-  let total = sub_n + seg_insts
+  let total = sub_n
   let buf = FixedArray::make(total * inst_size, 0.0f)
   let dx = -at.x
   let dy = -at.y
-  let seg_delta = at.seg0.to_double()
   let mut has_dynamic_tex = false
   let tex_revs : Array[(Int, Int)] = []
   for i in 0..<sub_n {
@@ -1212,17 +1201,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
         tex_revs.push((tid, layer_tex_rev(tid)))
       }
     }
-    shift_layer_inst(buf, dst_b, dx, dy, seg_delta)
-  }
-  if seg_n > 0 {
-    let local_segs = FixedArray::make(seg_n * 4, 0.0)
-    let src_seg0 = at.seg0 * 4
-    for j in 0..<(seg_n * 4) {
-      local_segs[j] = self.segs[src_seg0 + j]
-    }
-    for j in 0..<seg_insts {
-      seg_inst_put(buf, (sub_n + j) * inst_size, local_segs, j, seg_n)
-    }
+    shift_layer_inst(buf, dst_b, dx, dy)
   }
   // Exact-match subtree texture cache: when only the 3D angle/transform animates while the card's
   // own local instances and any nested layer/shader revisions are unchanged (and there are no video
@@ -1278,8 +1257,8 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     at.state.last_tex_revs = tex_revs
   }
   self.ninst = at.k0
+  self.trim_shape_tile_spans()
   trim_inst_owners_to(at.k0)
-  self.segs_cut(at.seg0_raw)
   let rad = if spec.radius >= 0.0 { spec.radius } else { at.node_radius }
   let r4 = match spec.radii {
     Some(cs) => Some(cs)

@@ -20,7 +20,7 @@ fn fmis_color_matches(inst : FixedArray[Float], idx : Int, color : Int64) -> Boo
   fmis_approx(inst[idx + 11].to_double(), a, 0.01)
 }
 
-/// Collect all kind-11 vector shape band instances as `(hw, r, g, b, a, seg_count, x, y, w, h)`.
+/// Collect all kind-11 vector shape tile instances as `(hw, idx, atlas_w, y, h, atlas_x)`.
 fn fmis_shape_bands(c : Ctx) -> Array[(Double, Int, Double, Double, Double, Double)] {
   let out : Array[(Double, Int, Double, Double, Double, Double)] = []
   let inst = c.inst
@@ -30,7 +30,7 @@ fn fmis_shape_bands(c : Ctx) -> Array[(Double, Int, Double, Double, Double, Doub
       out.push((
         inst[idx + 4].to_double(),
         idx,
-        inst[idx + 13].to_double(),
+        inst[idx + 14].to_double(),
         inst[idx + 1].to_double(),
         inst[idx + 3].to_double(),
         inst[idx + 12].to_double(),
@@ -395,16 +395,16 @@ test "inline drawing_strokes invalidates RichKept and ViewBlock when only outlin
   t.draw()
   t.draw()
   let b1 = fmis_shape_bands(t.ctx())
-  debug_assert(b1.length() >= 1, "initial 1-segment stroke band emitted")
-  let mut segs1 = 0.0
-  for b in b1 { segs1 = segs1 + b.2 }
+  debug_assert(b1.length() >= 1, "initial 1-segment stroke tile emitted")
+  let ax1 = b1[0].5
+  let r1 = t.shape_stats().0
 
   use_box.set(true)
   t.draw()
   let b2 = fmis_shape_bands(t.ctx())
-  debug_assert(b2.length() >= 1, "updated 4-segment stroke band emitted")
-  let mut segs2 = 0.0
-  for b in b2 { segs2 = segs2 + b.2 }
-  debug_assert(segs2 > segs1 + 1.5, "outlines-only change must invalidate cache and emit more segments (segs1=\{segs1}, segs2=\{segs2})")
+  debug_assert(b2.length() >= 1, "updated 4-segment stroke tile emitted")
+  let ax2 = b2[0].5
+  let r2 = t.shape_stats().0
+  debug_assert(r2 > r1 && ax2 != ax1, "outlines-only change must invalidate cache and rasterize a new shape tile (r1=\{r1}, r2=\{r2}, ax1=\{ax1}, ax2=\{ax2})")
   t.dispose()
 }

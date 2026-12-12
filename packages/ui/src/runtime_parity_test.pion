@@ -729,7 +729,7 @@ test "view picture emits vector bands, preserves layer alpha under tint, and byp
     }
     i += 1
   }
-  debug_assert(bands > 0 && seg_packs > 0, "View::picture must emit kind=11 bands and kind=12 seg packs")
+  debug_assert(bands > 0 && seg_packs == 0, "View::picture must emit kind=11 atlas tiles and zero kind=12")
   // Tinted layer keeps its 0x80 (~0.502) alpha multiplied with tint alpha (0xFF) and takes tint RGB
   debug_assert((saw_r - 0x33.to_double() / 255.0).abs() < 0.02, "picture band carries tint red")
   debug_assert((saw_g - 0xCC.to_double() / 255.0).abs() < 0.02, "picture band carries tint green")

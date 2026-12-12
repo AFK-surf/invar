@@ -112,6 +112,9 @@ fn Tree::fades_ramp_at(self : Tree, id : NodeId, x : Double, y : Double) -> Doub
     let anc = self.nodes[p]
     let (fl, ft, fr, fb) = anc.look.extra_part.fades
     if fl > 0.0 || ft > 0.0 || fr > 0.0 || fb > 0.0 {
+      if anc.look.extra_part.fades_smooth {
+        return self.projected_fades_at(id, x, y)
+      }
       let (ax, ay, aw, ah) = self.placed_window(p)
       if fl > 0.0 {
         r = r * dclamp((x - ax) / fl, 0.0, 1.0)
@@ -125,13 +128,71 @@ fn Tree::fades_ramp_at(self : Tree, id : NodeId, x : Double, y : Double) -> Doub
       if fb > 0.0 {
         r = r * dclamp((ay + ah - y) / fb, 0.0, 1.0)
       }
-      if r <= 0.0 {
-        return 0.0
-      }
+      // A smooth outer scope can override this edge even when the linear product has reached zero.
     }
     p = anc.parent
   }
   r
+}
+
+///|
+fn fade_ramp(ratio : Double, smooth : Bool) -> Double {
+  let t = dclamp(ratio, 0.0, 1.0)
+  if smooth { t * t * (3.0 - 2.0 * t) } else { t }
+}
+
+///|
+/// Match the four edges kept in a painted instance. Walking outwards, an equal reach belongs to the
+/// outer scope (paint considers it first). Keep the existing all-linear hit policy on the common path.
+fn Tree::projected_fades_at(self : Tree, id : NodeId, x : Double, y : Double) -> Double {
+  let mut left = 1.0
+  let mut top = 1.0
+  let mut right = 1.0
+  let mut foot = 1.0
+  let mut x0 = -1.0e30
+  let mut y0 = -1.0e30
+  let mut x1 = 1.0e30
+  let mut y1 = 1.0e30
+  let mut p = self.nodes[id.at].parent
+  while p >= 0 {
+    let n = self.nodes[p]
+    let extra = n.look.extra_part
+    let by = NodeId::{ at: p, gen: n.gen }
+    let (l, t, r, b) = match self.cut_soft_of(by) {
+      Some((over_top, over_foot, h)) => {
+        let limit = dmin(scroll_soft_most, h / 2.0)
+        (0.0, dclamp(over_top, 0.0, limit), 0.0, dclamp(over_foot, 0.0, limit))
+      }
+      None => extra.fades
+    }
+    if (l > 0.0 || t > 0.0 || r > 0.0 || b > 0.0) && !self.drawn_clear_of(id, by) {
+      let smooth = extra.fades_smooth && !extra.cut_soft
+      let (ax, ay, _, s) = self.projected(p, drawn=true)
+      if s > 0.0 {
+        let past = if n.look.clips() && !n.draw_flag(content_clips_self) { self.clips_past_of(by) } else { 0.0 }
+        let end = ax + n.lw * s
+        let bottom = ay + dmax(0.0, n.lh + past) * s
+        if l > 0.0 && ax + l * s >= x0 {
+          x0 = ax + l * s
+          left = fade_ramp((x - ax) / (l * s), smooth)
+        }
+        if t > 0.0 && ay + t * s >= y0 {
+          y0 = ay + t * s
+          top = fade_ramp((y - ay) / (t * s), smooth)
+        }
+        if r > 0.0 && end - r * s <= x1 {
+          x1 = end - r * s
+          right = fade_ramp((end - x) / (r * s), smooth)
+        }
+        if b > 0.0 && bottom - b * s <= y1 {
+          y1 = bottom - b * s
+          foot = fade_ramp((bottom - y) / (b * s), smooth)
+        }
+      }
+    }
+    p = n.parent
+  }
+  left * top * right * foot
 }
 
 ///|

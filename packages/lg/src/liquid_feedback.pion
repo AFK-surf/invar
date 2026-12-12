@@ -1,6 +1,7 @@
 // Liquid Glass feedback, navigation and structured container components:
 // Toast, ProgressBar, ProgressRing, NavBar, Toolbar, List, and Disclosure.
 
+import "dmath"
 import "headless"
 import "motion"
 import "signals"
@@ -276,7 +277,9 @@ pub fn liquid_progress_bar_node(
               let tw = w()
               let c = sweep.cycle(motion::progress_sweep_ms)
               let sw = tw * ovl_progress_sweep_w
-              let dx = c * (tw - sw)
+              // Smooth C-infinity back-and-forth oscillation (zero velocity at both ends)
+              // so cycle wraparound (0.99 -> 0.00) never produces a 1-frame sizes_across cliff.
+              let dx = (0.5 - 0.5 * dmath::cos(6.283185307179586 * c)) * (tw - sw)
               view::GroundShape::{ dx, dy: 0.0, dw: sw - tw, dh: 0.0, corners: None }
             }))
           })
@@ -701,7 +704,7 @@ pub fn liquid_list_node(
   let (card_bleed, base_row_px, list_outer_inset) = if base_bleed > 0.0 {
     match card_edge_meta_in(parent) {
       Some(m) => {
-        let desired_outer = dmax(8.0, m.radius - row_cap)
+        let desired_outer = if m.radius < row_cap { dmax(m.radius, 8.0) } else { dmax(8.0, m.radius - row_cap) }
         let bleed = dmax(0.0, dmin(m.px - 8.0, m.px - desired_outer))
         let actual_outer = m.px - bleed
         let px = dmax(8.0, dmin(ovl_list_row_px, bleed))

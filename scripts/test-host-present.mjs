@@ -11,12 +11,6 @@ const small = (o = {}) => whiteboard({ elements: 120, glyphs: 6, ...o });
 const cardRect = (e, pan = 0) => [20 + (e % 22) * 130 - pan * 0.7, 30 + Math.floor(e / 22) * 110 - pan * 0.4, 116, 92];
 // (the frame's instances as the GPU is given them: f32, its ground after them as H.present puts it)
 const asF32 = (frame) => Float32Array.from(frame.buf.subarray(0, frame.n * INST));
-// (the frame's shapes' pieces: its kind-12 rows, after every instance drawn)
-function piecesOf(frame) {
-  let d = frame.n;
-  while (d > 0 && frame.buf[(d - 1) * INST + 5] === 12) d--;
-  return Float32Array.from(frame.buf.subarray(d * INST, frame.n * INST));
-}
 // (copies made for glass captures: every blit but the partial canvas shown, cv's whole to the screen's, and the adaptive
 // ink's state, a row of one pixel a slot)
 const captureBlits = (gl, w, h) => gl.ops.filter((o) => o[0] === 'blitFramebuffer' && o[4] - o[2] > 1 &&
@@ -151,18 +145,6 @@ test('glass captures over a dense canvas: kept while what is under them stays, b
   assert.equal(captureBlits(gl, W, Hh), 0, 'every island kept');
 });
 
-// (how many runs of changed pieces two lists of the same length have, a shape's each)
-function changedShapes(a, b) {
-  let runs = 0, inRun = false;
-  for (let i = 0; i < a.length; i += INST) {
-    let d = false;
-    for (let j = i; j < i + INST; j++) if (a[j] !== b[j]) { d = true; break; }
-    if (d && !inRun) runs++;
-    inRun = d;
-  }
-  return runs;
-}
-
 test('an overlay keeps its small scissor until the glass needs a new backdrop', () => {
   const W = 320, Hh = 230;
   const cursor = inst(90, 154, 2, 18, 0);
@@ -228,96 +210,6 @@ test('lenses and layers end the binding for later glass', () => {
     const scissor = gl.ops.filter(([op]) => op === 'scissor').at(-1);
     assert.ok(scissor[3] >= 160 && scissor[4] >= 40);
   }
-});
-
-test('shapes\' pieces: only the rows that changed uploaded, the texture always the frame\'s', () => {
-  // (40 shapes of 120 pieces: 6 rows of the texture, one shape's within 2)
-  const dense = (o = {}) => small({ segsPer: 120, ...o });
-  const frames = [
-    dense(),
-    dense(),
-    dense({ edit: 0 }),
-    dense({ edit: 0 }),
-    dense(),
-    dense({ edit: 117 }),
-    dense({ elements: 90 }),
-    dense({ elements: 120, edit: 60 }),
-    dense({ segsPer: 100 }),
-    dense(),
-  ];
-  const { H, gl } = makeHost({ shadow: true });
-  let prev = null;
-  for (const [k, frame] of frames.entries()) {
-    gl.reset();
-    presentDamaged(H, frame);
-    const want = piecesOf(frame);
-    assert.deepEqual(gl.held.segs.subarray(0, want.length), want, `frame ${k}: the texture holds its pieces`);
-    if (prev && prev.length === want.length) {
-      let changed = 0;
-      for (let i = 0; i < want.length; i++) if (want[i] !== prev[i]) changed++;
-      if (changed === 0) assert.equal(gl.stats.texSub, 0, `frame ${k}: unchanged pieces not uploaded`);
-      else assert.ok(gl.stats.segsRows <= 2 * changedShapes(prev, want), `frame ${k}: ${gl.stats.segsRows} rows uploaded`);
-    }
-    prev = want;
-  }
-});
-
-test('shapes\' pieces over many frames of shapes edited, added and taken away: the texture always the frame\'s', () => {
-  // (mulberry32)
-  let seed = 0x9e3779b9;
-  const rnd = (k) => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return (((t ^ (t >>> 14)) >>> 0) % k);
-  };
-  const { H, gl } = makeHost({ shadow: true });
-  let edits = 0;
-  for (let f = 0; f < 40; f++) {
-    const elements = 60 + rnd(120);
-    // (a shape that is there: every third element has one)
-    const edit = rnd(4) === 0 ? -1 : 3 * rnd(Math.floor((elements - 1) / 3) + 1);
-    if (edit >= 0) edits++;
-    const frame = small({ elements, segsPer: 20 + rnd(3) * 40, edit });
-    presentDamaged(H, frame);
-    const want = piecesOf(frame);
-    assert.deepEqual(gl.held.segs.subarray(0, want.length), want, `frame ${f}`);
-  }
-  assert.ok(edits > 0, `shapes edited in ${edits} frames`);
-});
-
-test('shapes sharing their pieces under one glass: each row of them kept and compared once', () => {
-  // (a page, 64 shapes reading the same 600 pieces (100 rows), a liquid island over them, the rows after)
-  const parts = [inst(0, 0, 640, 480, 0)];
-  parts[0][8] = parts[0][9] = parts[0][10] = 0.9;
-  for (let k = 0; k < 64; k++) {
-    const sh = inst(120 + (k % 8) * 30, 120 + Math.floor(k / 8) * 20, 28, 18, 11);
-    sh[12] = 0; sh[13] = 600;
-    parts.push(sh);
-  }
-  parts.push(liquid(100, 100, 300, 200, -1));
-  for (let r = 0; r < 100; r++) {
-    const row = new Float64Array(INST);
-    row.fill((r % 7) / 7);
-    row[5] = 12;
-    parts.push(row);
-  }
-  const frame = { buf: new Float64Array(parts.length * INST), n: parts.length };
-  parts.forEach((p, i) => frame.buf.set(p, i * INST));
-  const allocs = [];
-  const { H, gl } = makeHost({ w: 640, h: 480, allocs });
-  // (the frame's buffers grown first, by a larger frame with no glass)
-  presentDamaged(H, small());
-  allocs.length = 0;
-  presentDamaged(H, frame);
-  // (what the slot keeps: the page and the 64 shapes, then the 100 rows once)
-  const once = (1 + 64) * INST + 100 * INST;
-  assert.ok(allocs.includes(once), `the slot's copy ${once} floats (made: ${allocs.join(', ')})`);
-  assert.ok(Math.max(...allocs) < 64 * 100 * INST, `no copy of the rows once a shape (made: ${allocs.join(', ')})`);
-  // (and it is kept: the same frame again blurs nothing again)
-  gl.recording(true);
-  presentDamaged(H, frame);
-  assert.equal(captureBlits(gl, 1280, 960), 0, 'kept');
 });
 
 test('frames told unchanged still let glass not drawn for GLASS_IDLE frames go, as frames drawn with no part did', () => {
@@ -558,7 +450,7 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
   }
 });
 
-test('partial redraw clears the scissored dirty rect with gl.clear rather than drawing with a stale program', () => {
+test('partial redraw clears the scissored dirty rect with gl.clear rather than drawing with a stale program', async () => {
   const W = 400, Hh = 300;
   const f = { buf: new Float64Array(2 * INST), n: 2 };
   const bg = inst(0, 0, W, Hh, 0);
@@ -599,4 +491,31 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   const lastEnableScissor = gl.ops.findLastIndex((o) => o[0] === 'enable' && o[1] === gl.gl.SCISSOR_TEST);
   const lastDisableScissor = gl.ops.findLastIndex((o) => o[0] === 'disable' && o[1] === gl.gl.SCISSOR_TEST);
   assert.ok(lastDisableScissor > lastEnableScissor && lastDisableScissor < emptyBlitIdx, 'empty partial redraw disables SCISSOR_TEST before blitting');
+
+  // Non-zero renderScrollShift must fail-open to a whole-frame redraw (no scissor partial draw, no cv blit)
+  gl.reset();
+  gl.recording(true);
+  H.renderScrollShift(0, 0, W, Hh, 0, -32);
+  H.renderDirty(0, Hh - 32, W, 32);
+  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  const shiftScissorIdx = gl.ops.findIndex((o) => o[0] === 'scissor');
+  assert.strictEqual(shiftScissorIdx, -1, 'non-zero renderScrollShift must fall back to whole-frame redraw on WebGL2');
+
+  // Bridge fail-open: when a host lacks renderScrollShift but has renderDirty, mb_web_scroll_shift must call renderDirty(0,0,-1,-1)
+  const { attachHostBridge } = await import('../web/pion_host_bridge.mjs');
+  const bridgeDirty = [];
+  const prevMbHost = globalThis.__mbhost;
+  globalThis.__mbhost = {
+    renderDirty(x, y, w, h) { bridgeDirty.push([x, y, w, h]); },
+  };
+  try {
+    const rt = { imports: { pion_rt: {} } };
+    attachHostBridge(rt);
+    rt.imports.pion_rt.mb_web_scroll_shift(0, 0, W, Hh, 0, 0);
+    assert.strictEqual(bridgeDirty.length, 0, 'zero scroll shift on legacy bridge host does not call renderDirty');
+    rt.imports.pion_rt.mb_web_scroll_shift(0, 0, W, Hh, 0, -32);
+    assert.deepStrictEqual(bridgeDirty, [[0, 0, -1, -1]], 'non-zero scroll shift on legacy bridge host fails open to whole-frame renderDirty');
+  } finally {
+    globalThis.__mbhost = prevMbHost;
+  }
 });

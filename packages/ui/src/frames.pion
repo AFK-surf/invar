@@ -125,8 +125,14 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
       continue
     }
     out.push(collections::arr_makei(inst_size, fn(j) {
-      if j == 12 && c.inst[k * inst_size + 5] == 11.0f {
-        shape_pieces_key(c, k)
+      if c.inst[k * inst_size + 5] == 11.0f {
+        if j == 12 {
+          shape_pieces_key(c, k)
+        } else if j == 13 {
+          0.0
+        } else {
+          c.inst[k * inst_size + j].to_double()
+        }
       } else {
         c.inst[k * inst_size + j].to_double()
       }
@@ -136,19 +142,15 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
 }
 
 ///|
-/// A shape's band (instance `k`, kind 11): its pieces by what they are (a hash of them, in 64ths), not where they stand
-/// among the frame's (shape.pion: what drew before it, kept or built, puts them elsewhere).
+/// Content-based snapshot key for a `kind 11` shape atlas tile (independent of atlas row/col placement).
 fn shape_pieces_key(c : Ctx, k : Int) -> Double {
   let b = k * inst_size
-  let first = c.inst[b + 12].to_int()
-  let count = c.inst[b + 13].to_int()
-  let mut h = 0x811C9DC5
-  for v in (first * 4)..<((first + count) * 4) {
-    if v >= 0 && v < c.nsegs {
-      h = (h ^ (c.segs[v] * 64.0).round().to_int()) * 0x01000193
-    }
-  }
-  (h & 0x3FFFFFFF).to_double()
+  shape_tile_snapshot_key(
+    c.inst[b + 12].to_double(),
+    c.inst[b + 13].to_double(),
+    c.inst[b + 14].to_double(),
+    c.inst[b + 15].to_double(),
+  )
 }
 
 ///|
@@ -176,9 +178,11 @@ fn inst_named(c : Ctx, named : collections::OrderedMap[Int, Int], keys : collect
   let kind = c.inst[b + 5]
   if j == 20 && kind == 4.0f {
     named.get(c.inst[b + 20].to_int()).unwrap_or(-1).to_double()
-  } else if (j == 12 || j == 13) && (kind == 1.0f || kind == 3.0f || kind == 7.0f) {
+  } else if (j == 12 || j == 13) && (kind == 1.0f || kind == 3.0f || kind == 7.0f || kind == 11.0f) {
     if j == 13 {
       0.0
+    } else if kind == 11.0f {
+      shape_pieces_key(c, k)
     } else {
       keys.get("\{c.inst[b + 12].to_double().to_string()} \{c.inst[b + 13].to_double().to_string()}").unwrap_or(-1).to_double()
     }
@@ -245,7 +249,7 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     // MBUI_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
     if draw_logging() && hostapi::env("MBUI_DRAW_DUMP") == draw_frames.v.to_string() {
       for line in drawn_text().split("\n") {
-        hostapi::log("DRAWDUMP " + line)
+        hostapi::log_render("DRAWDUMP " + line)
       }
     }
   }

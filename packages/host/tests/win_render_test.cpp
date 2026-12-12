@@ -8,9 +8,9 @@
 //
 // Modes:
 //   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 24
-//             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs 5-vector WARP smoke.
+//             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs a 1-frame sanity draw.
 //   --pass2 : expects INVAR_IGNORE_BAKED unset + empty MBUI_SHADERS=<verify_dir>; asserts
-//             baked_hits == 24, disk_hits == 0, runtime_compiles == 0 & runs 5-vector WARP smoke.
+//             baked_hits == 24, disk_hits == 0, runtime_compiles == 0 & runs full WARP numerical smoke.
 
 #ifndef MB_NO_MOONBIT_H
 #define MB_NO_MOONBIT_H
@@ -25,7 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "win.h"
+#include "win_render.h"
 #include "cr_mips.h"
 #include "win_v19_portable_hlsl.h"
 
@@ -2535,6 +2535,100 @@ static int run_warp_smoke(int pass) {
   return ok;
 }
 
+// Lightweight 1-frame draw + pixel readback smoke for --pass1: confirms freshly D3DCompiled
+// bytecode creates pipelines and renders non-empty pixels without duplicating the full WARP
+// numerical suite that --pass2 runs against the exact same baked bytecode (verified 0-diff).
+static int run_pass1_sanity_smoke(void) {
+  const int W = 128, H = 96;
+  uint8_t rgba[128 * 96 * 4];
+  float inst[4 * INST_SIZE];
+  int n = 0;
+  push_inst(inst, &n, 0.0, 0.0, 64.0, 48.0, 0.0, 0.0, 0.0, 0.0,
+            0.12, 0.45, 0.90, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  push_inst(inst, &n, 16.0, 12.0, 32.0, 24.0, 12.0, 6.0, 1.0, -16.0,
+            1.0, 1.0, 1.0, 0.0, 1.0, 6.0, 0.0, 1.0, -1.0, 6.0, 0.0, 0.0);
+  if (!render_rgba(inst, n, 0.95, 0.95, 0.96, 2.0, W, H, rgba)) {
+    fprintf(stderr, "FAIL: pass1 1-frame sanity render_rgba failed\n");
+    return 0;
+  }
+  const uint8_t *rect_px = &rgba[(8 * W + 8) * 4];     // logical (4, 4): blue rect outside glass
+  const uint8_t *glass_px = &rgba[(48 * W + 64) * 4];  // logical (32, 24): center of glass capsule
+  int rect_ok = rect_px[3] > 200 && (int)rect_px[2] > (int)rect_px[0] + 80;
+  int glass_ok = glass_px[3] > 200 && memcmp(glass_px, rect_px, 3) != 0;
+  if (!rect_ok || !glass_ok) {
+    fprintf(stderr,
+            "FAIL: pass1 1-frame sanity pixel check failed: rect=(%u,%u,%u,%u) glass=(%u,%u,%u,%u)\n",
+            rect_px[0], rect_px[1], rect_px[2], rect_px[3],
+            glass_px[0], glass_px[1], glass_px[2], glass_px[3]);
+    return 0;
+  }
+  printf("  [PASS] pass1 1-frame sanity draw: rect=(%u,%u,%u,%u) glass=(%u,%u,%u,%u)\n",
+         rect_px[0], rect_px[1], rect_px[2], rect_px[3],
+         glass_px[0], glass_px[1], glass_px[2], glass_px[3]);
+  return 1;
+}
+
+// Exercise both freshly compiled and baked shaders. Only the top changes curve, the left remains linear.
+static int run_smooth_fades(void) {
+  const int PW = 320, PH = 240, bytes = PW * PH * 4;
+  static uint8_t linear[bytes], part[bytes], cold[bytes];
+  if (!invar_win_offscreen_resize(160.0, 120.0, 2.0)) return 0;
+  float frame[INST_SIZE] = {};
+  frame[2] = 80.0f; frame[3] = 72.0f;
+  frame[8] = frame[9] = frame[10] = frame[11] = 1.0f;
+  frame[18] = 160.0f; frame[19] = 120.0f;
+  frame[53] = frame[57] = 15.0f;
+  invar_win_reset_canvas_kept();
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(frame, 1, 0, 0, 0);
+  if (!invar_win_offscreen_read_rgba(linear, bytes)) return 0;
+  frame[53] = -15.0f;
+  mb_host_render_dirty(0, 0, 80, 16);
+  mb_render_present(frame, 1, 0, 0, 0);
+  int sw = 0, sh = 0;
+  int parts = invar_win_last_part_rect(&sw, &sh);
+  if (!invar_win_offscreen_read_rgba(part, bytes)) return 0;
+  invar_win_reset_canvas_kept();
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(frame, 1, 0, 0, 0);
+  if (!invar_win_offscreen_read_rgba(cold, bytes)) return 0;
+  const int q1 = 4 * (7 * PW + 48), q3 = 4 * (22 * PW + 48), corner = 4 * (7 * PW + 7);
+  int diff = 0;
+  for (int i = 0; i < bytes; i += 4) {
+    if (memcmp(part + i, cold + i, 4) != 0) diff++;
+  }
+  int ok = parts == 1 && sw > 0 && sw < PW && sh > 0 && sh < PH && diff == 0 &&
+           abs(linear[q1] - 64) <= 1 && abs(linear[q3] - 191) <= 1 &&
+           abs(part[q1] - 40) <= 1 && abs(part[q3] - 215) <= 1 && abs(part[corner] - 10) <= 1;
+  printf("  [%s] smooth fades: linear=%d,%d smooth=%d,%d corner=%d scissor=%dx%d diff=%d/%d\n",
+         ok ? "PASS" : "FAIL", linear[q1], linear[q3], part[q1], part[q3], part[corner], sw, sh, diff, PW * PH);
+
+  // Progressive glass already eases the ramp. Force both the canvas and the blur cache cold on each draw.
+  int n = 0;
+  push_inst(frame, &n, 0.0, 0.0, 160.0, 80.0, 0.0, 5.0, 1.0, 8.0,
+            1.0, 1.0, 1.0, 0.8, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, -1.0, 0.0);
+  frame[54] = 80.0f;
+  auto draw_glass = [&](float length, uint8_t *out) {
+    frame[55] = length;
+    invar_win_reset_canvas_kept();
+    invar_win_glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(frame, n, 0, 0, 0);
+    return invar_win_offscreen_read_rgba(out, bytes);
+  };
+  if (!draw_glass(80.0f, linear) || !draw_glass(-80.0f, cold)) return 0;
+  const int top = linear[4 * (4 * PW + 160)], mid = linear[4 * (80 * PW + 160)];
+  const int edge = linear[4 * (158 * PW + 160)];
+  int glass_diff = 0;
+  for (int i = 0; i < bytes; i += 4) {
+    if (memcmp(linear + i, cold + i, 4) != 0) glass_diff++;
+  }
+  int glass_ok = top > 128 && mid > 5 && mid < top && edge <= 5 && glass_diff == 0;
+  printf("  [%s] progressive glass: top=%d mid=%d edge=%d diff=%d/%d\n",
+         glass_ok ? "PASS" : "FAIL", top, mid, edge, glass_diff, PW * PH);
+  return ok && glass_ok;
+}
+
 int main(int argc, char **argv) {
   int pass = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
@@ -2576,11 +2670,20 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (!run_warp_smoke(pass)) {
+  if (pass == 1) {
+    if (!run_pass1_sanity_smoke()) {
+      fprintf(stderr, "FAIL: pass1 sanity smoke failed\n");
+      ok = 0;
+    }
+  } else if (!run_warp_smoke(pass)) {
     fprintf(stderr, "FAIL: WARP numerical smoke tests failed\n");
     ok = 0;
   }
 
+  if (!run_smooth_fades()) {
+    fprintf(stderr, "FAIL: WARP smooth fades failed\n");
+    ok = 0;
+  }
   if (!ok) return 1;
   printf("win_render_test pass=%d: ALL PASSED\n", pass);
   return 0;
