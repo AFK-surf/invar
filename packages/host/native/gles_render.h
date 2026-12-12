@@ -3829,6 +3829,7 @@ static int ensure_levels(int w, int h) {
 
 static int ensure_lens_levels(int w, int h) {
   if (lens_lv[0].t && lens_w >= w && lens_h >= h) return 1;
+  if (level_failed) return 0;
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   int max_w = fb_w > 2048 ? fb_w : 2048;
@@ -9818,7 +9819,7 @@ static int64_t gl_solid_step(int64_t until, int64_t now, int flags) {
     prog_failed[MB_PROG_LIQUID_SINGLE] = 0;
     prog_failed[MB_PROG_LIQUID_MERGED] = 0;
     slots_invalidate();
-    canvas_ok = 0;
+    canvas_invalidate();
     pictures_missing = 1;
   }
   return 0;
@@ -9831,7 +9832,7 @@ void mb_render_trim(void) {
   gl_surface_told();
   // Allow a fresh attempt after dropping all fallback captures. Redraw even an offscreen canvas in full.
   for (int i = 0; i < MB_SLOTS; i++) {
-    if (prog_failed[i]) canvas_ok = 0;
+    if (prog_failed[i]) canvas_invalidate();
     prog_failed[i] = 0;
   }
   glass_free();

@@ -1787,6 +1787,7 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
   unsigned char *full = pixels_of_fb(target_fb);
   for (int at = 1; at <= 9; at += 4) {
     mb_render_trim();
+    int lens_before = lens_levels_rebuilt;
     storage_at = at;
     storage_persistent = 1;
     storage_oom = storage_n = storage_lost = incomplete = storage_leaks = 0;
@@ -1796,6 +1797,7 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
     CHECK(pictures_missing && !mb_render_take_gpu_error() && glGetError() == GL_NO_ERROR && !feedback_loops);
     if (at == 1) CHECK(!bl_lv[0].t);
     if (at == 5) CHECK(!bl_py_w && !bl_py_h && !bl_py[0].t);
+    CHECK(lens_levels_rebuilt == lens_before + (at == 9));
     if (at == 9) CHECK(!lens_w && !lens_h && !lens_lv[0].t);
     gl_dirty_add(70, 20, 1, 1);
     gl_present(a, 5, 1, 1, 1);
@@ -1811,12 +1813,14 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
 static void retry_glass(unsigned char *ref, int W, int H) {
   int64_t now = 1000000000LL, until = gl_solid_step(0, now, 2);
   CHECK(until == now + 15000000000LL);
+  shift_warm_ttl = 4;
   CHECK(gl_solid_step(until, until - 1, 2) == until);
   CHECK(gl_solid_step(until, until - 1, 0) == until);
   CHECK(prog_failed[MB_SLOT_POST] || prog_failed[MB_PROG_LIQUID_SINGLE]);
+  CHECK(shift_warm_ttl == 4);
   CHECK(gl_solid_step(until, until, 0) == 0);
   CHECK(!prog_failed[MB_SLOT_POST] && !prog_failed[MB_PROG_LIQUID_PLAIN] && !prog_failed[MB_PROG_LIQUID_SINGLE]);
-  CHECK(!canvas_ok && pictures_missing);
+  CHECK(!canvas_ok && !shift_warm_ttl && pictures_missing);
   for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(!slots[i].valid);
   CHECK(gl_solid_step(0, until, 2) == until + 15000000000LL);
   fault = NO_FAULT;
