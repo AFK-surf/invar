@@ -52,7 +52,8 @@ fn hand_moment_run(ahead : Double, late : Double, feel : ListFeel, plain? : Bool
   y = y - 2.0
   tree.drag_at(id, Moved, 150.0, y, now + 4.0 - late, finger=0)
   tree.drag_at(id, Up, 150.0, y, now + 4.0 - late, finger=0)
-  // (read at the event's own moment, before the fling set out: where it was let go, nothing gone back)
+  // (read before the next frame, at the logic's moment, before the fling set out: where it was let go, nothing gone
+  // back)
   let let_go = seen[0] + 4.0
   let read = scroll.at(tree)
   debug_assert((read - let_go).abs() < 0.01, "late \{late.to_string()}: let go at \{let_go.to_string()}, read at \{read.to_string()} before the next frame")
