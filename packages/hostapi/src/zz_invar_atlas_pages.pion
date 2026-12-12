@@ -59,7 +59,23 @@ fn page_square(side : Int) -> Int {
 
 ///|
 fn atlas_of_side(side : Int, before : () -> Unit) -> (Atlas, Int) {
-  let a = Atlas::new(page_square(side))
+  let square = page_square(side)
+  let a = Atlas::new(square)
+  // Fill the small first Metal texture on macOS before growing it. Swap whole plots so
+  // their coordinates stay put and the rest of the logical page is still available.
+  let n = if a.plot > 0 { square / a.plot } else { 0 }
+  if square == side && n >= 4 && n % 2 == 0 && platform() == 0 {
+    let half = n / 2
+    for j in 1..<half {
+      for i in 0..<half {
+        let from = j * n + i
+        let to = j * half + i
+        let other = a.plots[to]
+        a.plots[to] = a.plots[from]
+        a.plots[from] = other
+      }
+    }
+  }
   a.before_full(before)
   (a, a.plots.length())
 }

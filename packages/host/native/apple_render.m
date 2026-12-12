@@ -2813,6 +2813,20 @@ static id<MTLTexture> atlas_texture(int color, int side, int pages) {
 // and its window; what is drawn into waits for it only as it is made (mb_render_init).
 static dispatch_group_t prepared;
 
+// A single page on macOS starts with its top left quarter. The shader takes the side from the texture:
+// until the first upload outside it, every glyph is on layer zero at the same texel either way.
+static int atlas_initial_side(int side, int pages) {
+#if TARGET_OS_OSX
+  if (pages == 1) return side / 2;
+#endif
+  return side;
+}
+
+static id<MTLTexture> atlas_initial(int color) {
+  int pages = atomic_load(&atlas_held[color]);
+  return atlas_texture(color, atlas_initial_side(color ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE, pages), pages);
+}
+
 static void prepare_gpu(void) {
   dev = MTLCreateSystemDefaultDevice();
   queue = [dev newCommandQueue];
@@ -2858,8 +2872,8 @@ static void prepare_gpu(void) {
   vd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
   veilpipe = [dev newRenderPipelineStateWithDescriptor:vd error:&err];
   if (!veilpipe) NSLog(@"veil pipeline: %@", err);
-  atlas = atlas_texture(0, MB_ATLAS_SIDE, 1);
-  catlas = atlas_texture(1, MB_ATLAS_COLOR_SIDE, 1);
+  atlas = atlas_initial(0);
+  catlas = atlas_initial(1);
   MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                 width:1
                                                                                height:1
@@ -2994,10 +3008,23 @@ static int atlas_occ_mark(int color, int x, int y, int w, int h) {
   return overlap;
 }
 
+#if TARGET_OS_OSX
+// Main thread: a full-size texture is already in place or queued before subsequent uploads.
+// Explicit page changes always use the full size, even a shrink back to one page.
+static int atlas_full[2];
+// One bit per atlas. After a failed promotion refuse further growth until the next submission,
+// and omit out-of-range glyphs until a full texture is queued.
+static unsigned atlas_refused, atlas_blocked;
+static int atlas_resize(int c, int n);
+#endif
+
 // Called when apple_text.m bumps the atlas generation and restarts glyph placement from (0, 0) on the existing
 // MTLTexture: clear occupied-texel tracking so fresh post-reset appends stay fast, bump atlas_overwrite_seq so cached
 // frames/partial redraws refresh, and arm a single inflight GPU drain on the first post-reset upload.
 void mb_render_atlas_reset(void) {
+#if TARGET_OS_OSX
+  atlas_blocked = 0;
+#endif
   os_unfair_lock_lock(&present_mu);
   atlas_occ_drop_from(0, 0);
   atlas_occ_drop_from(1, 0);
@@ -3006,15 +3033,8 @@ void mb_render_atlas_reset(void) {
   os_unfair_lock_unlock(&present_mu);
 }
 
-// A glyph's pixels for an atlas, kept to be put in before the next frame drawn (atlas_puts, above). 1 when queued; 0,
-// nothing queued and the queue as it was, where there is no memory for the copy or the queue's room.
-int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
-  if (w <= 0 || h <= 0) return 0;
-  size_t n = (size_t)w * h * (color ? 4 : 1);
-  uint8_t *copy = malloc(n);
-  if (!copy) return 0;
-  memcpy(copy, px, n);
-  os_unfair_lock_lock(&present_mu);
+// Room for one upload or page operation. Caller holds present_mu.
+static int atlas_put_room(void) {
   if (atlas_puts_head > 0 && atlas_puts_head == atlas_puts_n) atlas_puts_head = atlas_puts_n = 0;
   if (atlas_puts_n == atlas_puts_cap) {
     if (atlas_puts_head > 0) {
@@ -3023,16 +3043,43 @@ int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
       atlas_puts_head = 0;
     }
     if (atlas_puts_n == atlas_puts_cap) {
-      int cap = atlas_puts_cap ? atlas_puts_cap * 2 : 64;
+      size_t cap = atlas_puts_cap ? atlas_puts_cap * 2 : 64;
       AtlasPut *grown = realloc(atlas_puts, cap * sizeof *atlas_puts);
-      if (!grown) {
-        os_unfair_lock_unlock(&present_mu);
-        free(copy);
-        return 0;
-      }
+      if (!grown) return 0;
       atlas_puts = grown;
       atlas_puts_cap = cap;
     }
+  }
+  return 1;
+}
+
+// A glyph's pixels for an atlas, kept to be put in before the next frame drawn (atlas_puts, above). 1 when queued; 0,
+// the glyph refused where there is no memory for the texture, the copy or the queue's room.
+int mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
+  if (w <= 0 || h <= 0) return 0;
+#if TARGET_OS_OSX
+  int c = color ? 1 : 0;
+  if (!atlas_full[c]) {
+    int side = atlas_initial_side(atlas_occ_side(c), 1);
+    if (x > side - w || y > side - h) {
+      if (atlas_blocked & (1u << c)) return 0;
+      if (!atlas_resize(c, 1)) {
+        atlas_refused |= 1u << c;
+        atlas_blocked |= 1u << c;
+        return 0;
+      }
+    }
+  }
+#endif
+  size_t n = (size_t)w * h * (color ? 4 : 1);
+  uint8_t *copy = malloc(n);
+  if (!copy) return 0;
+  memcpy(copy, px, n);
+  os_unfair_lock_lock(&present_mu);
+  if (!atlas_put_room()) {
+    os_unfair_lock_unlock(&present_mu);
+    free(copy);
+    return 0;
   }
   int ow = atlas_occ_mark(color, x, y, w, h);
   if (atlas_reset_drain) {
@@ -3057,12 +3104,18 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
   NSUInteger side = MIN(old ? old.width : 0, t.width), row = side * (color ? 4 : 1);
   // (a strip of rows at a time, some 256 KiB: not a page's 16 MiB at once)
   NSUInteger strip = row > 0 ? MAX((NSUInteger)1, MIN(side, (NSUInteger)(256 * 1024) / row)) : 0;
+#if TARGET_OS_OSX
+  // Only the serial drawing thread copies pages. Allow no allocation failure after accepting a glyph
+  // beyond the smaller texture: its old page count alone would not tell the host anything was lost.
+  static uint8_t rows[256 * 1024];
+#else
   uint8_t *rows = keep > 0 && strip > 0 ? malloc(row * strip) : NULL;
   if (keep > 0 && !rows) {
     atomic_store(&atlas_fail_most[color], (int)old.arrayLength);
     atomic_fetch_add(&atlas_lost, 1);
     return;
   }
+#endif
   for (NSUInteger i = 0; i < keep; i++) {
     for (NSUInteger y = 0; y < side; y += strip) {
       NSUInteger h = MIN(strip, side - y);
@@ -3071,7 +3124,9 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
       [t replaceRegion:r mipmapLevel:0 slice:i withBytes:rows bytesPerRow:row bytesPerImage:0];
     }
   }
+#if !TARGET_OS_OSX
   free(rows);
+#endif
   if (color) catlas = t;
   else atlas = t;
   atomic_store(&atlas_held[color], (int)t.arrayLength);
@@ -3117,6 +3172,18 @@ static int atlas_flush_budget(uint64_t upto, int held_permits, int wait_ms) {
     int has = atlas_puts_head < atlas_puts_n && atlas_puts[atlas_puts_head].seq <= upto;
     if (has) p = atlas_puts[atlas_puts_head];
     if (has && (!p.overwrite || drained)) atlas_puts_head++;
+#if TARGET_OS_OSX
+    // Borrow the last growth this frame can see, never past a drain (including a shrink).
+    // Only the texture escapes the lock: producers may move the queue as soon as we unlock.
+    id<MTLTexture> larger = nil;
+    if (p.tex && !p.overwrite && atlas_ops_owed > 1) {
+      for (size_t i = atlas_puts_head; i < atlas_puts_n; i++) {
+        const AtlasPut *q = &atlas_puts[i];
+        if (q->seq > upto || q->overwrite) break;
+        if (q->tex && q->color == p.color && q->pages > p.pages) larger = (__bridge id<MTLTexture>)q->tex;
+      }
+    }
+#endif
     os_unfair_lock_unlock(&present_mu);
     if (!has) return 1;
     if (p.overwrite && !drained) {
@@ -3133,7 +3200,15 @@ static int atlas_flush_budget(uint64_t upto, int held_permits, int wait_ms) {
       os_unfair_lock_unlock(&present_mu);
     }
     if (p.tex) {
-      atlas_pages_put(p.color, (__bridge_transfer id<MTLTexture>)p.tex);
+      id<MTLTexture> target = (__bridge_transfer id<MTLTexture>)p.tex;
+#if TARGET_OS_OSX
+      if (larger) target = larger;
+      id<MTLTexture> current = p.color ? catlas : atlas;
+      // A previous growth may already have installed this texture. Each op is still
+      // consumed once, with every upload between them executed in order.
+      if (p.overwrite || current.width < target.width || current.arrayLength < target.arrayLength)
+#endif
+        atlas_pages_put(p.color, target);
       os_unfair_lock_lock(&present_mu);
       atlas_ops_owed--;
       os_unfair_lock_unlock(&present_mu);
@@ -6561,6 +6636,32 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
   return n;
 }
 
+// A refused glyph is asked for again (apple_text.m). Until then its instance may still reach us.
+// Empty the whole instance in the renderer's copy: alpha alone would still sample the wrong slice.
+// Leave the instance count intact for lens children and shape continuations.
+static void omit_refused(float *f, int32_t count, int submit) {
+#if TARGET_OS_OSX
+  if (!atlas_refused) return;
+  if (submit) atlas_blocked = 0;
+  for (int32_t i = 0; i < count; i++) {
+    float *d = f + (size_t)i * MB_INST;
+    int k = (int)(d[5] + 0.5f);
+    if (k != 1 && k != 3 && k != 7 && k != 11) continue;
+    int c = k != 11 && d[12] >= MB_ATLAS_COLOR_U;
+    if (!(atlas_refused & (1u << c))) continue;
+    int side = atlas_initial_side(atlas_occ_side(c), 1);
+    float x = d[12] - (c ? MB_ATLAS_COLOR_U : 0);
+    if (x + d[14] > side || d[13] + d[15] > side) memset(d, 0, MB_INST * sizeof(float));
+  }
+#endif
+}
+
+static int32_t frame_instances(float *f, const float *inst, int32_t count, int submit) {
+  count = mb_groups_floats(f, inst, count);
+  omit_refused(f, count, submit);
+  return count;
+}
+
 // The frame as floats as it comes (mb_groups_floats: a window's; as it is: one drawn offscreen), before it is the
 // window's last (upload): each frame made here once, compared, put in the ring and kept from here.
 static float *next_inst;
@@ -7456,7 +7557,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
     mb_text_flush_ahead();
     return;
   }
-  count = mb_groups_floats(f, inst, count);
+  count = frame_instances(f, inst, count, 1);
   int has_hole = glass_through(f, count);
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
@@ -7821,7 +7922,7 @@ uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, do
     present_drain();
     float *f = next_room(count);
     if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
-    count = mb_groups_floats(f, inst, count);
+    count = frame_instances(f, inst, count, 1);
     keep_last(count, r, g, b);
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
   }
@@ -7837,7 +7938,7 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
     present_drain();
     float *f = next_room(count);
     if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
-    count = mb_groups_floats(f, inst, count);
+    count = frame_instances(f, inst, count, 1);
     keep_last(count, r, g, b);
     static const double clear[3] = {0, 0, 0};
     return read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0, pw,
@@ -7894,6 +7995,7 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
     float *f = malloc((n > 0 ? n : MB_INST) * sizeof(float));
     if (!f) return 0;
     if (n > 0) memcpy(f, inst, n * sizeof(float));
+    omit_refused(f, count, 1);
     double bg[3] = {r, g, b};
     // (drawn as a frame of that size is)
     int fw = 0, fh = 0;
@@ -8242,7 +8344,7 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
       if (inflight) dispatch_semaphore_signal(inflight);
       return;
     }
-    count = mb_groups_floats(f, inst, count);
+    count = frame_instances(f, inst, count, 1);
     keep_last(count, r, g, b);
     uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
     if (!atlas_flush(UINT64_MAX, 1)) {
@@ -8378,7 +8480,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
       at_win = saved_win;
       return 0;
     }
-    if (count > 0) count = mb_groups_floats(tmp, inst, count);
+    if (count > 0) count = frame_instances(tmp, inst, count, 0);
     else memset(tmp, 0, nfloats * sizeof(float));
 
     id<MTLBuffer> buf = mb_new_buf_bytes(tmp, nfloats * sizeof(float), MTLResourceStorageModeShared);
@@ -8740,29 +8842,17 @@ static void atlas_ops_kick(void) {
   });
 }
 
-// The atlas `colour` made `n` pages for what is put and drawn after this: a texture of n made here, put in by the
-// queue in order with the glyphs put before and after it (atlas_flush). Given back, done on the queue at once.
-int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
-  int c = colour ? 1 : 0;
-  if (n == atlas_pages_n[c]) return 1;
-  if (n < 1 || n > mb_host_atlas_pages_most(colour)) return 0;
+// A full-size texture, queued before the uploads that need it. Its page count may stay the same.
+static int atlas_resize(int c, int n) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev) return 0;
   id<MTLTexture> t = atlas_texture(c, c ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE, n);
   if (!t) return 0;
   int fewer = n < atlas_pages_n[c];
   os_unfair_lock_lock(&present_mu);
-  if (atlas_puts_head > 0 && atlas_puts_head == atlas_puts_n) atlas_puts_head = atlas_puts_n = 0;
-  if (atlas_puts_n == atlas_puts_cap) {
-    if (atlas_puts_head > 0) {
-      memmove(atlas_puts, atlas_puts + atlas_puts_head, (atlas_puts_n - atlas_puts_head) * sizeof *atlas_puts);
-      atlas_puts_n -= atlas_puts_head;
-      atlas_puts_head = 0;
-    }
-    if (atlas_puts_n == atlas_puts_cap) {
-      atlas_puts_cap = atlas_puts_cap ? atlas_puts_cap * 2 : 64;
-      atlas_puts = realloc(atlas_puts, atlas_puts_cap * sizeof *atlas_puts);
-    }
+  if (!atlas_put_room()) {
+    os_unfair_lock_unlock(&present_mu);
+    return 0;
   }
   if (fewer) {
     atlas_occ_drop_from(c, n);
@@ -8771,7 +8861,19 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, c, 0, 0, 0, 0, NULL, n, (void *)CFBridgingRetain(t), fewer};
   atlas_ops_owed++;
   os_unfair_lock_unlock(&present_mu);
+#if TARGET_OS_OSX
+  atlas_full[c] = 1;
+  atlas_refused &= ~(1u << c);
+  atlas_blocked &= ~(1u << c);
+#endif
   atlas_pages_n[c] = n;
   if (fewer) atlas_ops_kick();
   return 1;
+}
+
+int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
+  int c = colour ? 1 : 0;
+  if (n == atlas_pages_n[c]) return 1;
+  if (n < 1 || n > mb_host_atlas_pages_most(colour)) return 0;
+  return atlas_resize(c, n);
 }
