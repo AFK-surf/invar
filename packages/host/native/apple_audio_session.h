@@ -90,8 +90,8 @@ static BOOL mb_as_apply(void) {
   BOOL ok = set_ok && act_ok;
   if (!ok) {
     // (while interrupted every packet of a stream tries again: at most one line a second; this queue's alone)
-    static CFAbsoluteTime logged;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    static CFTimeInterval logged;
+    CFTimeInterval now = CACurrentMediaTime();
     if (now - logged >= 1.0) {
       logged = now;
       NSLog(@"mbui audio session: not set: %@", err.localizedDescription);

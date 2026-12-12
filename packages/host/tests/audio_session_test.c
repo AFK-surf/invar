@@ -46,7 +46,7 @@ static void apply(void) {
 }
 static void reset(void) {
   MBAudioClaims z = {0, 0, 0, 0, 0};
-  MBAudioApplied za = {MB_AS_NONE, 0, 0, 0};
+  MBAudioApplied za = {MB_AS_NONE, 0, 0, 0, 0};
   c = z;
   a = za;
   fail_set = fail_act = deactivations = live_off = mid_lost = 0;
@@ -161,7 +161,7 @@ int main(void) {
   apply();
   CHECK(a.cat == MB_AS_PLAYBACK && a.active);
 
-  // a view may play at once only when the session sounds past the switch (a muted one always may)
+  // a view may play at once only when the session sounds past the switch (a muted one too: in Ambient)
   reset();
   c.media_audible = c.media_running = 1;
   c.gen++;
@@ -255,19 +255,36 @@ int main(void) {
   last = mb_audio_decide(&c, &a);
   CHECK(last.set_cat && last.activate);
 
-  // an apply of older claims committing after the claims changed: the next apply corrects it
+  // the claims change while an apply is in flight (between its snapshot and its commit): what it set is recorded, the
+  // view is not ready, and the next apply sets what is wanted now
   reset();
-  media(1, 1);
+  c.media_audible = c.media_running = 1;
+  c.gen++;
   {
-    MBAudioClaims old = c;
-    MBAudioAction ra = mb_audio_decide(&old, &a);
-    media(0, 0);  // the claims let go, applied (deactivated)
-    CHECK(!a.active);
-    mb_audio_commit(&a, &ra, old.gen, a.lost, 1, 1, 1, 1);  // the stale apply lands late: activated, Playback
-    CHECK(a.active && a.cat == MB_AS_PLAYBACK && a.gen == old.gen && a.gen != c.gen);
+    unsigned g = c.gen, l = a.lost;
+    MBAudioAction ra = mb_audio_decide(&c, &a);
+    CHECK(ra.set_cat && ra.activate);
+    c.media_audible = 0;  // muted meanwhile
+    c.gen++;
+    CHECK(mb_audio_commit(&a, &ra, g, l, 1, 1, 1, 1));
+    CHECK(a.cat == MB_AS_PLAYBACK && a.active && !mb_audio_ready(&c, &a));
     apply();
-    CHECK(!a.active && deactivations == 2 && a.gen == c.gen);
+    CHECK(a.cat == MB_AS_AMBIENT && a.active && mb_audio_ready(&c, &a) && last.set_cat && !last.activate &&
+          deactivations == 0);
   }
+
+  // an activation that went through while the system reset the session: not recorded as ours, yet deactivated once
+  // no one wants the session (it may hold)
+  reset();
+  c.media_audible = c.media_running = 1;
+  c.gen++;
+  mid_lost = 2;
+  apply();
+  CHECK(!a.active && a.stray && !last_ok);
+  media(0, 0);
+  CHECK(last.deactivate && deactivations == 1 && !a.active && !a.stray);
+  media(0, 0);
+  CHECK(!last.deactivate && deactivations == 1);
 
   printf("audio_session_test: %d checks passed\n", checks);
   return 0;

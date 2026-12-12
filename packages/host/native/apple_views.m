@@ -3802,23 +3802,33 @@ static void media_session_post(MBNative *starting, void (^done)(void)) {
   mb_audio_session_media(audible, running, done);
 }
 static void media_session_sync(MBNative *starting) { media_session_post(starting, nil); }
-// the view plays once the session is ready (at once when it is); a pause, close or another play first drops it
+static BOOL media_failed(MBNative *v) { return v.failed || v.item.status == AVPlayerItemStatusFailed; }
+// the view plays once the session is ready (at once when it is); a pause, close or another play first drops it, and a
+// view that failed plays no more (nothing is left waiting: it would be told as playing)
 static void media_session_play(MBNative *v, void (^play)(void)) {
   NSUInteger gen = ++v.playGen;
+  v.playPending = NO;
+  if (media_failed(v)) return;
   v.playPending = YES;
   __weak MBNative *weak = v;
   media_session_post(v, ^{
     MBNative *s = weak;
-    if (!s || s.closed || s.failed || s.playGen != gen) return;
+    if (!s || s.closed || s.playGen != gen) return;
     s.playPending = NO;
+    if (media_failed(s)) {
+      [s stood];
+      return;
+    }
     play();
   });
 }
-// a player view that failed plays no more: a play waiting for the session is dropped, its claim let go
+// a player view that failed plays no more: a play waiting for the session is dropped, the player paused (its buffered
+// sound not left running under a session let go), its claim let go
 static void media_session_failed(MBNative *v) {
   if (v.kind != 1 || v.webVideo) return;
   v.playGen++;
   v.playPending = NO;
+  [v.player pause];
   media_session_sync(nil);
 }
 #else
