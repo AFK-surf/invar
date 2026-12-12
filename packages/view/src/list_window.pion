@@ -805,7 +805,7 @@ pub struct BarItems[K] {
 /// column running from the foot of the one before it (the column's top, for its first) to its own foot (where what is
 /// loaded ends, for its last), what is not an item read as part of the item it comes before (after the last: the
 /// last's). Which block is whose is worked out again as its keys change alone (Column::refills), never as it scrolls.
-fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, total : () -> (Double, Double), keys_said : Option[signals::Signal[Int]]) -> BarMetric {
+fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, total : () -> (Double, Double), laid_read : () -> Unit) -> BarMetric {
   // (each item's last block, in order, and whose item each block is read as part of: for the column's keys as filled)
   let item_end_row : Array[Int] = []
   let row_owner : Array[Int] = []
@@ -832,12 +832,10 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
   }
   let foot_of = fn(r : Int) { column.top(r) + column.h(r) }
   BarMetric::{
-    // (read as its keys change too: whether what it says stands is told again then, its thumb sized anew)
+    // (read as its keys change too, as the column that takes them is laid out: whether what it says stands is told
+    // again then, its thumb sized anew)
     total: fn() {
-      match keys_said {
-        Some(r) => r.get() |> ignore
-        Option::None => ()
-      }
+      laid_read()
       total()
     },
     at: fn(y : Double) {
@@ -1331,12 +1329,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   let column : Column[Int] = Column::new()
-  // (its bar reckoned in its items: told as its keys change, so what it says of them is read again then, never as it
-  // scrolls)
-  let bar_items_rev : Option[signals::Signal[Int]] = match bar_items_count {
-    Some(_) => Some(signals::signal(0))
-    Option::None => None
-  }
   // (where its first block's top is now, under its head: for what judges its rows, lists_seen.pion)
   s.keys_start = fn() { column.start }
   s.keys_from_end = fn() { from_end }
@@ -1574,10 +1566,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if keys_other(was, ks, p) {
         s.keys_changed()
         keys_rev.v = keys_rev.v + 1
-        match bar_items_rev {
-          Some(r) => signals::after_computing(fn() { r.set(r.untracked() + 1) })
-          Option::None => ()
-        }
       } else if keys_rev.v == 0 && ks.length() > 0 {
         keys_rev.v = 1
       }
@@ -7674,7 +7662,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (its bar reckoned in its items, by the column as it is laid; what the page says itself, BarMetric, first)
   let bar_metric = match (bar_metric, bar_items_count, bar_items_total) {
     (Some(m), _, _) => Some(m)
-    (None, Some(counts), Some(total)) => Some(column_bar_metric(column, s, counts, total, bar_items_rev))
+    (None, Some(counts), Some(total)) => {
+      // (its keys as last laid out: worked out from the layout that takes them, changed only as they do, so its total
+      // is asked again as they change and never as it scrolls; nothing written from inside that layout)
+      let keys_laid = signals::computed(fn(_) {
+        laid.get() |> ignore
+        keys_rev.v
+      }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.pion:8202:23")
+      Some(column_bar_metric(column, s, counts, total, fn() { keys_laid.get() |> ignore }))
+    }
     _ => None
   }
   let out = self.scrolls(s, slop?=slop, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
