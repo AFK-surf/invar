@@ -1,9 +1,10 @@
 import "collections"
+import "utf16"
 
 // A mark on the first line (Tester::first_line_faults), measured on the frame just built as the corner, the spacing
 // and the one height rules are (corners.pion, gaps.pion, heights.pion): beside a block of several lines, an icon, a mark
 // or a chevron sits on its first line, aligned with it, never centred on the block's height (the user, 2026-11-14:
-// , said before; a terminal's row, its icon between its two lines, 
+// , said before; a terminal's row, its icon between its two lines,
 // , which no check said). A mark: what a box holding no words draws (a drawing, a picture, a ground of its own),
 // no larger than `first_line_mark_most` (an avatar, a tile, is no mark), not pressed on its own (a bar's tool by a
 // title of two lines is a control; a row's icon and chevron are pressed with the row). Its block: what lies beside it
@@ -58,6 +59,66 @@ fn Ctx::first_line_draws(self : Ctx, i : Int) -> Bool {
     tree_draws_at.contains(i) ||
     (n.kind == kind_box && n.shows_ground())
   )
+}
+
+///|
+/// Whether the words of node `i` show anything: words that are not all spaces, in an ink that is seen (a paragraph:
+/// one of its runs, not all spaces, in an ink seen as it is drawn; an editor: as it is).
+fn Ctx::first_line_inked(self : Ctx, i : Int) -> Bool {
+  let n = self.nodes[i]
+  if n.kind == kind_text {
+    utf16::len(n.text.trim()) > 0 && (n.color & 0xFFL) > 2L
+  } else if n.kind == kind_rich {
+    match n.rich {
+      Some(r) => {
+        let colors = r.run_colors(n.color)
+        let mut seen = false
+        for k, run in r.runs {
+          if utf16::len(run.text.trim()) > 0 && (colors[k] & 0xFFL) > 2L {
+            seen = true
+            break
+          }
+        }
+        seen
+      }
+      None => false
+    }
+  } else {
+    true
+  }
+}
+
+///|
+/// Where the words of node `i` are drawn: within its padding, as high as they are set, at the top of the room it leaves
+/// them or in the middle of it where it says (View::words_middle), as Ctx::fixed_outgrown and its drawing have it
+/// (words_mid).
+fn Ctx::first_line_words_box(self : Ctx, i : Int) -> (Double, Double, Double, Double) {
+  let n = self.nodes[i]
+  let x0 = n.x + n.pad_l
+  let x1 = n.x + n.fw - n.pad_r
+  let words_h = match (n.kind, n.tl, n.rl) {
+    (k, Some(tl), _) if k == kind_text && tl.h > 0.0 => Some(tl.h)
+    (k, _, Some(rl)) if k == kind_rich && rl.h > 0.0 => Some(rl.h)
+    _ => Option::None
+  }
+  let from = tree_nodes_from.v
+  let mid = if from >= 0 && i >= from && n.parent >= 0 {
+    match (tree_frame_ids.get(n.parent), view_tree()) {
+      (Some(id), Some(tree)) => tree.words_frame(id).4
+      _ => false
+    }
+  } else {
+    false
+  }
+  let room = dmax(n.fh - n.pad_t - n.pad_b, 0.0)
+  let (y0, y1) = match words_h {
+    Some(h) => {
+      let top = n.y + n.pad_t + words_mid(room, h, mid)
+      (top, if mid { top + h } else { dmin(n.y + n.fh - n.pad_b, top + h) })
+    }
+    Option::None => (n.y + n.pad_t, n.y + n.fh - n.pad_b)
+  }
+  (x0, y0, x1, y1)
 }
 
 ///|
@@ -185,6 +246,57 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         let apart = x1 <= bn.x + height_slack || x0 >= bn.x + bn.fw - height_slack
         let last = lines[lines.length() - 1]
         if !apart || mid < lines[0].0 || mid > last.1 {
+          continue
+        }
+        // (words seen between them in the same row, on the same line of it: the mark beside those words, not beside
+        // the block. Only words stand between: a spacer, a gap, words not seen, laid over the rest or on another line
+        // of a wrapping row do not)
+        let (gap_l, gap_r) = if x1 <= bn.x + height_slack { (x1, bn.x) } else { (bn.x + bn.fw, x0) }
+        let top = dmin(y0, lines[0].0)
+        let foot = dmax(y1, last.1)
+        let between = arr_any(kids[p], fn(c) {
+          if c == a || c == b || !worded[c] || !whole[c] || aside(c) || layer[c] != layer[p] {
+            return false
+          }
+          // (the words it holds as they are seen: each as much of it as what cuts what holds it leaves, none laid over
+          // the rest, moved off or of another layer)
+          let todo : Array[(Int, Double, Double, Double, Double)] = [(c, -1.0e9, -1.0e9, 1.0e9, 1.0e9)]
+          while todo.pop() is Some((k, cx0, cy0, cx1, cy1)) {
+            if !whole[k] || aside(k) || layer[k] != layer[p] {
+              continue
+            }
+            let nk = self.nodes[k]
+            if self.first_line_words(k) && self.first_line_inked(k) {
+              // (as much of where its words are laid out as is seen)
+              let (wx0, wy0, wx1, wy1) = self.first_line_words_box(k)
+              let vx0 = dmax(cx0, wx0)
+              let vy0 = dmax(cy0, wy0)
+              let vx1 = dmin(cx1, wx1)
+              let vy1 = dmin(cy1, wy1)
+              if vx1 > vx0 &&
+              vy1 > vy0 &&
+              vx0 >= gap_l - height_slack &&
+              vx1 <= gap_r + height_slack &&
+              vy0 < foot &&
+              vy1 > top {
+                return true
+              }
+            }
+            let (kx0, ky0, kx1, ky1) = if nk.squeeze_cuts() {
+              (dmax(cx0, nk.x), dmax(cy0, nk.y), dmin(cx1, nk.x + nk.fw), dmin(cy1, nk.y + nk.fh))
+            } else {
+              (cx0, cy0, cx1, cy1)
+            }
+            if kx1 <= kx0 || ky1 <= ky0 {
+              continue
+            }
+            for ch in kids[k] {
+              todo.push((ch, kx0, ky0, kx1, ky1))
+            }
+          }
+          false
+        })
+        if between {
           continue
         }
         let first = lines[0]
