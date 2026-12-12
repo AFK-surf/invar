@@ -206,6 +206,7 @@ static void update_on_quit(void);
 static int life_quitting;
 static void quit(void) {
   life_quitting = 1;
+  roles_on_quit();
   update_on_quit();
   exit(0);
 }
