@@ -446,6 +446,25 @@ pub struct Tree {
   mut withins_restore_due : Bool
   moment_passes : Array[(Double, Int)]
   mut draining : Int
+  // (how deep the bindings marked are being pulled, Tree::pull: what they run reads the layout as it stands)
+  mut pulling : Int
+  // (how many bindings run in this round of the tree's work, the bindings due and those marked pulled one inside another
+  // counted together: Tree::bindings_due_most)
+  mut bindings_ran : Int
+  // (how deep the round of the tree's work under way is (Tree::round_entered), and whether it was cut short yet)
+  mut bindings_round : Int
+  mut bindings_round_cut : Bool
+  // (a frame asked for what a round cut short left, as that round ends: one a host takes at once, then, is that round's
+  // still, running none of them, Tree::round_left)
+  mut bindings_waking : Bool
+  // (the most bindings this round runs, set as it begins: Tree::round_entered)
+  mut bindings_round_most : Int
+  // (the clock set to the logic's moment and back by Tree::measured_now, under way)
+  mut measuring_bound : Bool
+  // (a host told of work due took a frame at once that a round cut short: told again as more is marked, not before)
+  mut due_wake_deferred : Bool
+  // (how many runs of the bindings due were cut short at their most for one run: Tree::bindings_due_run)
+  mut bindings_cut : Int
   mut bindings : Int
   pulls_marked : Array[Bound]
   mut layout_due : Bool
@@ -915,6 +934,15 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     withins_restore_due: false,
     moment_passes: [],
     draining: 0,
+    pulling: 0,
+    bindings_ran: 0,
+    bindings_round: 0,
+    bindings_round_cut: false,
+    bindings_waking: false,
+    bindings_round_most: 0,
+    measuring_bound: false,
+    due_wake_deferred: false,
+    bindings_cut: 0,
     bindings: 0,
     pulls_marked: [],
     timeline: [],
@@ -2212,17 +2240,57 @@ fn compact_live_marked_bounds(arr : Array[Bound]) -> Unit {
   if n == 0 {
     return
   }
-  let mut w = 0
-  for i in 0..<n {
+  // (each once, at its last place: one is marked again only once pulled, so a place before its last is one pulled
+  // already, its last the one it is marked at now. Kept from the end into the end, its mark cleared as it is kept so an
+  // earlier place of it is left out, then moved to the front in order, marked again)
+  let mut r = n
+  let mut i = n
+  while i > 0 {
+    i = i - 1
     let b = arr[i]
     if b.live && b.marked {
-      if w != i {
-        arr[w] = b
-      }
-      w = w + 1
+      b.marked = false
+      r = r - 1
+      arr[r] = b
     }
   }
-  while arr.length() > w {
+  let kept = n - r
+  for j in 0..<kept {
+    let b = arr[r + j]
+    b.marked = true
+    arr[j] = b
+  }
+  while arr.length() > kept {
+    arr.pop()
+  }
+}
+
+///|
+/// The bindings due from `start` on (what a run cut short at its most did not reach) kept as they stand, in the order
+/// they were told, each live one still queued once (one queued again after it ran is in it more than once: its last
+/// place kept); those before `start` (run already) let go.
+fn compact_live_queued_bounds(arr : Array[Bound], start : Int) -> Unit {
+  let n = arr.length()
+  // (each once, at its last place from `start` on: one is queued again only once it ran, so its last place is where it
+  // was told now. Kept from the end, then moved to the front in order, as compact_live_marked_bounds)
+  let mut r = n
+  let mut i = n
+  while i > start {
+    i = i - 1
+    let b = arr[i]
+    if b.live && b.queued {
+      b.queued = false
+      r = r - 1
+      arr[r] = b
+    }
+  }
+  let kept = n - r
+  for j in 0..<kept {
+    let b = arr[r + j]
+    b.queued = true
+    arr[j] = b
+  }
+  while arr.length() > kept {
     arr.pop()
   }
 }
@@ -2494,6 +2562,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.pointer_still = Option::None
   self.pointer_again = false
   self.bindings_due.clear()
+  self.due_wake_deferred = false
   self.after_bindings.clear()
   self.bindings = 0
   self.pulls_marked.clear()
@@ -2820,18 +2889,26 @@ fn Tree::placed(self : Tree, at : Int, drawn~ : Bool = false) -> (Double, Double
 ///|
 /// Something for a frame to do: what hosts it told as there first is.
 fn Tree::marked(self : Tree) -> Unit {
-  if !self.due {
+  // (due already, its host told; or told, but the frame it took at once cut short (due_wake_deferred): told again now)
+  if !self.due || (!self.telling_due && self.due_wake_deferred) {
     self.due = true
+    self.due_wake_deferred = false
     // (the host is already being told: it will ask for a frame for everything marked by that telling too. Laying out
     // during the telling can clear `due` and mark it again; telling the host recursively would repeat that layout.)
     if !self.telling_due {
       self.telling_due = true
       while true {
         self.due_frame_taken = false
+        let cut0 = self.bindings_cut
         (self.by_host.on_due)()
         // (a host that took a frame synchronously needs to hear of work left after that frame; a layout alone is not
         // a frame and does not consume the notification)
         if !self.due_frame_taken || !self.due {
+          break
+        }
+        // (bindings a round cut short left in that frame: the next one's, as more is marked, never taken again at once)
+        if self.bindings_cut != cut0 {
+          self.due_wake_deferred = true
           break
         }
       }
@@ -3707,18 +3784,45 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
 /// once (View::laid_size, Tree::bring_to). Nothing else run: what shows, which is picked and what effects do wait for
 /// the change's end; those not marked are not looked at.
 fn Tree::pull(self : Tree) -> Unit {
-  if self.pulls_marked.is_empty() {
+  // (asked again as those marked are pulled (a binding reading what it says at once, Tree::reads_out): pulled then too,
+  // in the same round's count, but no deeper than pulls_most one inside another, nor once the round was cut short)
+  if self.pulls_marked.is_empty() || self.pulling >= pulls_most {
+    return
+  }
+  self.round_entered()
+  // (the round under way cut short already: nothing more of it run, what is marked left for the next)
+  if self.bindings_round_cut {
+    self.round_left()
     return
   }
   let t0 = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
   self.bindings_timing += 1
-  while self.pulls_marked.length() > 0 {
+  self.pulling += 1
+  // (as many as a round of the tree's work runs at most, Tree::bindings_due_most, set as it began: past it, bindings
+  // that mark each other again without end left marked as they are, for the next frame, counted in bindings_cut)
+  let most = self.bindings_round_most
+  let mut cut = false
+  while self.pulls_marked.length() > 0 && !cut {
     let marked = self.pulls_marked.copy()
     self.pulls_marked.clear()
     ()
-    for b in marked {
+    let mut k = 0
+    while k < marked.length() {
+      let b = marked[k]
+      k = k + 1
       match b.watch {
         Some(w) if b.live && b.marked => {
+          if self.bindings_ran >= most {
+            cut = true
+            let later = self.pulls_marked.copy()
+            self.pulls_marked.clear()
+            for r in k - 1..<marked.length() {
+              self.pulls_marked.push(marked[r])
+            }
+            self.pulls_marked.extend(later)
+            break
+          }
+          self.bindings_ran = self.bindings_ran + 1
           self.work.pulled = self.work.pulled + 1
           if w.changed_now() {
             (b.run)()
@@ -3731,6 +3835,15 @@ fn Tree::pull(self : Tree) -> Unit {
       }
     }
   }
+  self.pulling -= 1
+  if cut {
+    // (the due queue kept once each only where no run of it is under way, which keeps it as it ends)
+    if self.draining == 0 {
+      compact_live_queued_bounds(self.bindings_due, 0)
+    }
+    self.round_cut()
+  }
+  self.round_left()
   self.bindings_timing -= 1
   self.part_ended("tree bindings", t0)
 }
@@ -7826,24 +7939,127 @@ pub fn Tree::placed_against_laid(self : Tree, id : NodeId) -> Option[(Bool, Doub
 }
 
 ///|
+/// Tree::bound_at_in_round, one round of the tree's work (Tree::round_entered).
+fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
+  self.round_entered()
+  self.bound_at_in_round(ms)
+  self.round_left()
+}
+
+///|
 /// The clock set to `ms` and what is bound to it worked out there (what follows a way: View::drawn_while), as the
 /// layout at that moment asks (Tree::measured_now, View::grows_now); untracked, its caller's.
-fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
+fn Tree::bound_at_in_round(self : Tree, ms : Double) -> Unit {
   self.clock_to(ms, beat=true)
   self.pull()
+  self.bindings_due_run()
+  self.after_bindings_run()
+}
+
+///|
+/// A round of the tree's work entered (a frame or an input's bringing, the bindings due run, those marked pulled, a
+/// room's fill run): the outermost begins counting the bindings it runs anew, all of it counted together up to
+/// bindings_due_most.
+fn Tree::round_entered(self : Tree) -> Unit {
+  if self.bindings_round == 0 && !self.bindings_waking {
+    self.bindings_ran = 0
+    self.bindings_round_cut = false
+    self.bindings_round_most = self.bindings_due_most()
+  }
+  self.bindings_round = self.bindings_round + 1
+}
+
+///|
+/// The round left: the outermost, once all it lays out and places is done, asks a frame for what a cut left due or
+/// marked (never in its midst, where what is laid out after would take it as done).
+fn Tree::round_left(self : Tree) -> Unit {
+  self.bindings_round = self.bindings_round - 1
+  if self.bindings_round == 0 && !self.bindings_waking {
+    if self.bindings_round_cut && (!self.bindings_due.is_empty() || !self.pulls_marked.is_empty()) {
+      self.bindings_waking = true
+      self.marked()
+      self.bindings_waking = false
+    }
+    // (nothing of a round outlives it)
+    self.bindings_ran = 0
+    self.bindings_round_cut = false
+    self.bindings_round_most = 0
+  }
+}
+
+///|
+/// `f` as one round of the tree's work (Tree::round_entered), however it ends.
+fn[R] Tree::in_round(self : Tree, f : () -> R) -> R {
+  self.round_entered()
+  let r = f()
+  self.round_left()
+  r
+}
+
+///|
+/// A round cut short at bindings_due_most: counted once in bindings_cut, what it left marked kept once each (its due
+/// queue its runner's to keep: Tree::bindings_due_run, Tree::room_bindings_run), a frame asked as it ends
+/// (Tree::round_left), nothing more of it run meanwhile.
+fn Tree::round_cut(self : Tree) -> Unit {
+  compact_live_marked_bounds(self.pulls_marked)
+  if !self.bindings_round_cut {
+    self.bindings_round_cut = true
+    self.bindings_cut = self.bindings_cut + 1
+  }
+}
+
+///|
+/// The most bindings one run of those due runs (each run of one counted, one told again as it ran counted again): far
+/// past what any tree runs in a frame, each of its bindings a few times over; past it, bindings that tell each other
+/// again without end, cut short rather than holding the thread that draws.
+fn Tree::bindings_due_most(self : Tree) -> Int {
+  collections::int_max(65536, self.nodes.length() * 64)
+}
+
+///|
+/// The bindings due run, in the order they were told, those told again as they run run in turn (one run already, pulled
+/// as something asked at once, not again). Inside another run of them (draining), the queue is that one's: gone through
+/// from its start, those run no more queued, and left for it to go on from where it was, never emptied under it. Past
+/// bindings_due_most runs in this round (bindings_ran, those pulled with them), it ends: the rest left queued as they
+/// are, each once, a frame asked for them (counted in bindings_cut).
+fn Tree::bindings_due_run(self : Tree) -> Unit {
+  // (asked inside runs of them as deep as drains_most (a binding bringing the tree to a moment, which runs them): left to
+  // the runs under way, not one more inside them for each binding that asks)
+  if self.draining >= drains_most {
+    return
+  }
+  self.round_entered()
+  // (the round under way cut short already: none run, the queue left as it stands for the next)
+  if self.bindings_round_cut {
+    self.round_left()
+    return
+  }
+  let outer = self.draining == 0
+  let most = self.bindings_round_most
   self.draining += 1
   let mut i = 0
-  while i < self.bindings_due.length() {
+  while i < self.bindings_due.length() && self.bindings_ran < most {
     let b = self.bindings_due[i]
     if b.queued {
+      self.bindings_ran = self.bindings_ran + 1
       (b.run)()
     }
     i = i + 1
   }
   self.draining -= 1
-  self.bindings_due.clear()
-  ()
-  self.after_bindings_run()
+  if outer {
+    if self.bindings_ran >= most {
+      // (cut short: those it did not reach left due as they are, in their order, each once, for the next frame; what
+      // they read still tells them)
+      compact_live_queued_bounds(self.bindings_due, i)
+      if !self.bindings_due.is_empty() {
+        self.round_cut()
+      }
+    } else {
+      self.bindings_due.clear()
+    }
+  }
+  self.round_left()
 }
 
 ///|
@@ -7878,16 +8094,31 @@ fn Tree::measured_now(self : Tree) -> Unit {
   if self.last_w <= 0.0 || self.measuring {
     return
   }
+  self.measured_now_held()
+}
+
+///|
+/// Tree::measured_now's work. Asked as the bindings due run (draining), those marked are pulled (pulling) or the clock
+/// is set to the moment and back by another (measuring_bound): laid out as told so far all the same, but the clock not
+/// set to the logic's moment and back, nor the bindings run there, which tells every binding that follows the clock
+/// again, each run of one then telling the others again without end. `measuring` held as it lays out alone.
+fn Tree::measured_now_held(self : Tree) -> Unit {
   // (asked in a change holding its boxes: those put first)
   self.boxes_flushed()
+  let free = self.draining == 0 && self.pulling == 0 && !self.measuring_bound
   let at = self.logic_said()
   let shown = self.clock.untracked()
   // (its clock set to the moment and back: what that tells is no change of its own to settle after)
   let was_standing = self.standing
   self.standing = true
   signals::untracked(fn() {
-    self.bound_at(at)
+    if free {
+      self.measuring_bound = true
+      self.bound_at(at)
+      self.measuring_bound = false
+    }
     if self.layout_due && self.measured_gen < 0 {
+      self.measuring = true
       if self.laid_depth == 0 {
         self.alone_pass = self.alone_pass + 1
       }
@@ -7897,17 +8128,16 @@ fn Tree::measured_now(self : Tree) -> Unit {
       self.alone_laid_out()
       if !self.nodes[0].live {
         current_tree_room_ref.v = prev_room
+        self.measuring = false
         return
       }
       let root = self.nodes[0].flex
       if root.dirty || !root.p_ok || root.p_kw != self.last_w || root.p_kh != self.last_h {
         self.work.computes = self.work.computes + 1
-        self.measuring = true
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
         flex::compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true)
         self.layout_marks_invalidate()
-        self.measuring = false
       }
       // (what goes beside another as wide as it, as wide as that is laid out now, laid out so: Tree::besides_widened_now)
       self.besides_widened_now()
@@ -7918,12 +8148,15 @@ fn Tree::measured_now(self : Tree) -> Unit {
       if self.walk_from < 0 || g < self.walk_from {
         self.walk_from = g
       }
+      self.measuring = false
     }
   })
-  if shown != at {
+  if free && shown != at {
+    self.measuring_bound = true
     signals::untracked(fn() {
       self.clock_to(shown, beat=true)
     })
+    self.measuring_bound = false
   }
   self.standing = was_standing
 }
@@ -8532,7 +8765,14 @@ fn Tree::withins_owed_now(self : Tree) -> Unit {
 ///|
 /// Finish pointer work told as an immediate layout restored the drawn clock. The original layout was needed at the
 /// change's moment; this pass uses the restored clock without switching it back and recursively entering that layout.
+/// One round of the tree's work (Tree::round_entered).
 fn Tree::withins_restored(self : Tree) -> Unit {
+  self.in_round(fn() { self.withins_restored_in_round() })
+}
+
+///|
+/// Tree::withins_restored's work, in the round it is.
+fn Tree::withins_restored_in_round(self : Tree) -> Unit {
   if self.committing != 0 || self.withins_passing || self.last_w <= 0.0 {
     return
   }
@@ -10103,7 +10343,14 @@ pub fn Tree::moves_unlaid(self : Tree, f : () -> Unit) -> Unit {
 /// Laid out as of the logic's moment (Tree::logic_at), what the change under way set so far pulled into its properties (as a
 /// computed read in a batch is: nothing told, no structure or effect run before the change ends), the clock put back
 /// where it was drawn at: for where things are as an event finds them (View::laid_size, Tree::drag_at).
+/// One round of the tree's work (Tree::round_entered).
 fn Tree::laid_now(self : Tree, via? : Int) -> Bool {
+  self.in_round(fn() { self.laid_now_in_round(via?=via) })
+}
+
+///|
+/// Tree::laid_now's work, in the round it is.
+fn Tree::laid_now_in_round(self : Tree, via? : Int) -> Bool {
   let via = via.unwrap_or(2)
 
   if self.last_w <= 0.0 {
@@ -15545,7 +15792,14 @@ fn Tree::settle_after_change(self : Tree, at : Double) -> Unit {
 ///|
 /// Where things stand as of `at` laid out and placed now, where something asks (View::laid_before_causes): what was told
 /// worked out, laid out and placed as a frame would, nothing drawn.
+/// One round of the tree's work (Tree::round_entered).
 fn Tree::settle_now(self : Tree, at : Double) -> Unit {
+  self.in_round(fn() { self.settle_now_in_round(at) })
+}
+
+///|
+/// Tree::settle_now's work, in the round it is.
+fn Tree::settle_now_in_round(self : Tree, at : Double) -> Unit {
   self.batch_owed_at = -1.0
   if self.standing || self.last_w <= 0.0 {
     return
@@ -15560,10 +15814,18 @@ fn Tree::settle_now(self : Tree, at : Double) -> Unit {
 }
 
 ///|
+/// Tree::settle_bindings_at_in_round, one round of the tree's work (Tree::round_entered).
+fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
+  self.round_entered()
+  self.settle_bindings_at_in_round(at)
+  self.round_left()
+}
+
+///|
 /// Lightweight event-end settlement for `View::laid_before_moves` under `View::transitions_only`: drains pending
 /// property bindings (`bindings_due` / `pulls_marked` / `after_bindings`) without touching `clock`/`beat` or running
 /// `@flex.compute` / text measurement / `Tree::place`, then marks the tree unsettled if layout or placing remains due.
-fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
+fn Tree::settle_bindings_at_in_round(self : Tree, at : Double) -> Unit {
   self.batch_owed_at = -1.0
   if self.standing || self.last_w <= 0.0 {
     return
@@ -15574,17 +15836,7 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
       let t_bound = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
       self.bindings_timing += 1
       self.pull()
-      self.draining += 1
-      let mut i = 0
-      while i < self.bindings_due.length() {
-        let b = self.bindings_due[i]
-        if b.queued {
-          (b.run)()
-        }
-        i = i + 1
-      }
-      self.draining -= 1
-      self.bindings_due.clear()
+      self.bindings_due_run()
       compact_live_marked_bounds(self.pulls_marked)
       self.after_bindings_run()
       self.bindings_timing -= 1
@@ -16181,7 +16433,15 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
 }
 
 ///|
+///|
+/// One round of the tree's work (Tree::round_entered).
 fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
+  self.in_round(fn() { self.frame_once_in_round(w, h, now?=now) })
+}
+
+///|
+/// Tree::frame_once's work, in the round it is.
+fn Tree::frame_once_in_round(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
   // (its logic advanced to `now`, what the host has come to (the clock its drawing is sampled at may be a moment ahead:
   // when the frame is to be shown, Tree::at); none given, the clock's)
   let upto = match now {
@@ -16400,8 +16660,16 @@ pub fn Tree::flush_deferred_fills(self : Tree) -> Bool {
 /// tree's as of then, whatever frame came before): the clock set there, what ended by then settled, the bindings told
 /// worked out, what is marked laid out, placed and looked at, the order made, as a frame does all of it (what it
 /// changed for the host to draw taken by the next frame's host as its own: Tree::take_changed). Nothing laid out before
-/// the tree has a size (its first frame).
+/// the tree has a size (its first frame). One round of the tree's work (Tree::round_entered).
 pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
+  self.round_entered()
+  self.bring_to_in_round(at)
+  self.round_left()
+}
+
+///|
+/// Tree::bring_to's work, in the round it is.
+fn Tree::bring_to_in_round(self : Tree, at : Double) -> Unit {
   if self.nodes.length() == 0 || !self.nodes[0].live {
     self.batch_owed_at = -1.0
     return
@@ -16415,7 +16683,8 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
     if self.last_w >= 0.0 {
       self.brought(at, via=1)
       let mut passes = 0
-      while self.pulls_marked.length() > 0 && passes < told_passes_most {
+      // (none again once a run of them was cut short: what it left is the next frame's)
+      while self.pulls_marked.length() > 0 && passes < told_passes_most && !self.bindings_round_cut {
         passes = passes + 1
         self.pull()
         self.brought(at, via=1)
@@ -16425,8 +16694,16 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
 }
 
 ///|
-/// What was marked done, at the clock's now (Tree::frame, Tree::bring_to).
+/// Tree::brought_in_round, one round of the tree's work (Tree::round_entered).
 fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
+  self.round_entered()
+  self.brought_in_round(upto, via?=via)
+  self.round_left()
+}
+
+///|
+/// What was marked done, at the clock's now (Tree::frame, Tree::bring_to).
+fn Tree::brought_in_round(self : Tree, upto : Double, via? : Int) -> Unit {
   let via = via.unwrap_or(0)
 
   let had_unsettled = self.unsettled_at >= 0.0
@@ -16460,7 +16737,9 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   // (a binding told and left for a frame nobody was asked for (told again by every layout of the passes it is given, or
   // told where no pass is made): a fault, never drawn a frame late or not at all, nor laid out again without end; a
   // frame asked for it where faults do not stop)
-  if !self.due && !self.bindings_due.is_empty() {
+  // (a round cut short leaves them for the next frame, asked for as it ends: Tree::round_left)
+  // (inside a run of them (a binding bringing the tree to a moment), the queue is that run's: no fault of this pass)
+  if !self.due && !self.bindings_due.is_empty() && !self.bindings_round_cut && self.draining == 0 {
     fault("a binding told as the window's tree was laid out, left with no frame asked for it: told again by each of the \{told_passes_most} passes given to what a layout tells, or where none is made")
     self.marked()
   }
@@ -16470,7 +16749,7 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   // (what the hand told (a row's look as the pointer comes over it or leaves it, the scroll under it moved) laid out in
   // this same frame, not the next one: once, where the hand was worked out here and the frame's own passes did not
   // stop at their bound (what that left is the next frame's, as it is without the hand)
-  if hand_was_owed && !self.hand_owed && !self.handing && !self.in_change() && self.due &&
+  if hand_was_owed && !self.hand_owed && !self.handing && !self.in_change() && self.due && !self.bindings_round_cut &&
   self.laid_passes < laid_passes_most && !self.laid_left() {
     let laying_was = self.laying
     self.laying = true
@@ -16506,7 +16785,14 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
 ///|
 /// What was marked laid out and drawn at `upto`, the logic not moved: no moment's work done, nothing due run (for where
 /// things are as an event finds them in the middle of its change: Tree::laid_now).
+/// One round of the tree's work (Tree::round_entered).
 fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
+  self.in_round(fn() { self.laid_out_in_round(upto) })
+}
+
+///|
+/// Tree::laid_out's work, in the round it is.
+fn Tree::laid_out_in_round(self : Tree, upto : Double) -> Unit {
   if self.laid_depth == 0 {
     // what every node shares until it writes its own, as made: one found written is put back (and told) before this
     // layout reads it (a test's tree fails on it as it is let go: Tree::dispose)
@@ -16549,18 +16835,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // what they set again marks what it marks)
   let t_bound = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
   self.bindings_timing += 1
-  self.draining += 1
-  let mut i = 0
-  while i < self.bindings_due.length() {
-    // (one run already, pulled as something asked at once: not again)
-    let b = self.bindings_due[i]
-    if b.queued {
-      (b.run)()
-    }
-    i = i + 1
-  }
-  self.draining -= 1
-  self.bindings_due.clear()
+  self.bindings_due_run()
   // (those marked that ran so, no longer to be pulled; one marked in a change not ended yet still is)
   compact_live_marked_bounds(self.pulls_marked)
   self.after_bindings_run()
@@ -16678,11 +16953,12 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   self.work.changes = self.work.changes + self.changed.length() + self.composed.length()
   self.part_ended("tree placing", t_placed)
   self.due = false
+  self.due_wake_deferred = false
   // (bindings told as it was laid out (a page's list's fill giving a block put by another key: what binds the key in
   // it), told as this pass was due already, so marked for no frame: worked out, and laid out by what they set, in this
   // same pass, as were they told before it; past `told_passes_most` of them one inside another, left queued, due no more,
   // for Tree::brought to tell)
-  if !self.bindings_due.is_empty() && self.told_passes < told_passes_most {
+  if !self.bindings_due.is_empty() && self.told_passes < told_passes_most && !self.bindings_round_cut {
     self.told_passes = self.told_passes + 1
     self.due = true
     self.again_said(0)
