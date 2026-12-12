@@ -2330,6 +2330,7 @@ static gboolean held_frame(gpointer data) {
 // Window `wid` gone (closed by the person, or by the app: mb_host_windows' 3; its GtkWindow destroyed): its views taken
 // off it, what it drew let go of (in the canvases' context), the app told between frames (MB_OUTSIDE_WINDOW; one the
 // app closed itself it knows of already).
+// Defer both close and notification, but run them before redraws so continuous painting cannot starve them.
 static gboolean win_closed_told(gpointer data) {
   int key = GPOINTER_TO_INT(data);
   int wid = mb_win_key_wid(key);
@@ -2577,9 +2578,9 @@ static void win_closed(GtkWidget *w, gpointer data) {
     unsigned cgen = mb_win_gen_next(&win_close_gen_next);
     o->close_tell_pending = 1;
     o->close_tell_gen = cgen;
-    g_idle_add(win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)));
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)), NULL);
   } else {
-    g_idle_add(win_closed_told, GINT_TO_POINTER(0));
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(0), NULL);
   }
 }
 
@@ -2748,7 +2749,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (w && !win_slots[wid].closing) {
         role_keep(&win_slots[wid], 0);
         win_slots[wid].closing = 1;
-        g_idle_add(win_close_later, win_key(wid));
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_close_later, win_key(wid), NULL);
       } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
         win_slots[wid].close_tell_pending = 0;
       }
