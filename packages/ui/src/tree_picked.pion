@@ -298,7 +298,7 @@ pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
     guard !rs.is_empty() else { return None }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(tree, v.id(), w, h)
-    let (_, lay, _) = view_runs_laid(rs, look, set, tw, tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
+    let (_, lay, _) = view_runs_laid(rs, look, set, tw, tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now())
     let rects = selected_rects(base, lay)
     guard !rects.is_empty() else { return None }
     let oy = ty + words_mid(th, lay.h, tmid)
@@ -310,7 +310,7 @@ pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
         r = q
       }
     }
-    let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if v.words_centered_now() { tw } else { -1.0 })
+    let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, words_align_in(v.words_centered_now(), v.words_rtl_now(), tw))
     Some((tx + r.0 + shift + (if down { r.2 } else { 0.0 }), oy + r.1, 0.0, r.3))
   }
 }
@@ -355,13 +355,13 @@ pub fn picked_box_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
       }
       // (set in its content box, in its middle where it says so: view_made's)
       let (tx, ty, tw, th, tmid) = words_box_of(tree, nid, pw, ph)
-      let (_, lay, _) = view_runs_laid(rs, look, set, tw, tree.words_scale_of(nid), kept=pv.words_breaks_now(), tabular=pv.words_tabular_now())
+      let (_, lay, _) = view_runs_laid(rs, look, set, tw, tree.words_scale_of(nid), kept=pv.words_breaks_now(), tabular=pv.words_tabular_now(), rtl=pv.words_rtl_now())
       let oy = ty + words_mid(th, lay.h, tmid)
       let rects = selected_rects(key, lay)
       let n_rects = rects.length()
       for j in 0..<n_rects {
         let r = rects[j]
-        let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if pv.words_centered_now() { tw } else { -1.0 })
+        let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, words_align_in(pv.words_centered_now(), pv.words_rtl_now(), tw))
         let rx0 = px + (tx + r.0 + shift) * pscale
         let ry0 = py + (oy + r.1) * pscale
         let rx1 = rx0 + r.2 * pscale

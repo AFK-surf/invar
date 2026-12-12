@@ -938,6 +938,8 @@ fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
       (disarm.v)()
       disarm.v = fn() { () }
       sig.set(Option::None)
+      self.besides_dir_moved()
+      self.dir_moved(at, gen)
     }
     Some(_) => self.drop_context_origin_at(at)
     Option::None => ()
@@ -949,6 +951,9 @@ fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
 fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at : Int, v_gen : Int) -> Unit {
   let has_rev = !self.parent_revs.is_empty() && self.parent_revs.get(v_at) is Some(_)
   if broken.is_empty() && !has_rev {
+    // (taken in elsewhere: what goes beside another placed again, its direction may be another's now)
+    self.besides_dir_moved()
+    self.dir_moved(v_at, v_gen)
     return
   }
   signals::batch(fn() {
@@ -959,6 +964,8 @@ fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at :
       self.bump_parent_rev(v_at, v_gen)
     }
   })
+  self.besides_dir_moved()
+  self.dir_moved(v_at, v_gen)
 }
 
 fn View::prepare_context_origin(self : View) -> Unit {
@@ -1002,6 +1009,11 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
   }
   let target_id = anchor.id()
   let target : Option[NodeId] = Some(target_id)
+  // (made anew here: what worked out its direction through its holder before reads it through the link from now on)
+  let fresh = match self.tree.context_origins.get(self.at) {
+    Some((entry_gen, _, _)) => entry_gen != self.gen
+    Option::None => true
+  }
   let (sig, disarm_ref) = match self.tree.context_origins.get(self.at) {
     Some((entry_gen, s, d)) if entry_gen == self.gen => {
       (d.v)()
@@ -1033,6 +1045,13 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     }
   })
   sig.set(target)
+  // (what goes beside another placed again: its direction may come from elsewhere now, Tree::beside_rtl; its own worked
+  // out again, and what it holds made to follow one: Tree::dir_moved)
+  self.tree.besides_dir_moved()
+  if fresh && self.tree.dirs_touched {
+    self.tree.bump_parent_rev(self.at, self.gen)
+  }
+  self.tree.dir_moved(self.at, self.gen)
   // (how its corners are drawn taken from where its context now comes from, as it is linked, unless it said so itself:
   // View::circular_corners; nothing it holds already taken again)
   match self.live() {
@@ -1056,6 +1075,8 @@ pub fn View::clear_context_origin(self : View) -> Unit {
       (disarm_ref.v)()
       disarm_ref.v = fn() { () }
       sig.set(Option::None)
+      self.tree.besides_dir_moved()
+      self.tree.dir_moved(self.at, self.gen)
     }
     Some(_) => self.tree.drop_context_origin_at(self.at)
     Option::None => ()
@@ -2203,6 +2224,7 @@ pub struct PaintWords {
   pub mut ink : Int64
   pub mut words_look : WordsLook
   pub mut words_center : Bool
+  pub mut words_rtl : Bool
   pub mut words_breaks : Bool
   pub mut words_optical : Bool
   pub mut words_tabular : Option[Bool]
@@ -2218,6 +2240,7 @@ pub fn PaintWords::new() -> PaintWords {
     ink: -1L,
     words_look: words_plain,
     words_center: false,
+    words_rtl: false,
     words_breaks: false,
     words_optical: false,
     words_tabular: Option::None,
@@ -2237,6 +2260,7 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.ink = c.ink
       pw.words_look = c.words_look
       pw.words_center = c.words_center
+      pw.words_rtl = c.words_rtl
       pw.words_breaks = c.words_breaks
       pw.words_optical = c.words_optical
       pw.words_tabular = c.words_tabular
@@ -2249,6 +2273,7 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.ink = l.ink
       pw.words_look = l.words_look
       pw.words_center = l.words_center()
+      pw.words_rtl = l.words_rtl()
       pw.words_breaks = l.words_breaks()
       pw.words_optical = l.words_optical()
       pw.words_tabular = l.words_tabular

@@ -185,7 +185,6 @@ pub fn Reorder::scroll_speed[K](self : Reorder[K], pointer_pos : Double, start :
 /// - `Space` or `Enter` commits (`on_commit`) and exits grabbed state;
 /// - `Escape` cancels without committing.
 pub fn Reorder::item[K : Eq](self : Reorder[K], v : view::View, key : K, rtl? : Bool, disabled? : () -> Bool) -> Unit {
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let able = fn() { !((self.off)() || disabled()) }
@@ -220,7 +219,7 @@ pub fn Reorder::item[K : Eq](self : Reorder[K], v : view::View, key : K, rtl? : 
       if !d.by_keyboard || d.key != key {
         false
       } else {
-        let (prev_keys, next_keys) = axis_keys(self.axis, rtl)
+        let (prev_keys, next_keys) = axis_keys(self.axis, rtl_at(rtl, v))
         let n = (self.keys)().length()
         let max_idx = if n > 0 { n - 1 } else { 0 }
         if prev_keys.contains(k.code) {
@@ -446,7 +445,6 @@ pub fn Transfer::cancel[C, K](self : Transfer[C, K]) -> Unit {
 /// - `Space` or `Enter` commits (`on_transfer`) and exits grabbed state;
 /// - `Escape` cancels without committing.
 pub fn Transfer::item[C : Eq, K : Eq](self : Transfer[C, K], v : view::View, container : C, key : K, rtl? : Bool, disabled? : () -> Bool) -> Unit {
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let able = fn() { !((self.off)() || disabled()) }
@@ -493,10 +491,10 @@ pub fn Transfer::item[C : Eq, K : Eq](self : Transfer[C, K], v : view::View, con
         self.step_item(1)
         true
       } else if k.code == group_key_left {
-        self.step_container(if rtl { 1 } else { -1 })
+        self.step_container(if rtl_at(rtl, v) { 1 } else { -1 })
         true
       } else if k.code == group_key_right {
-        self.step_container(if rtl { -1 } else { 1 })
+        self.step_container(if rtl_at(rtl, v) { -1 } else { 1 })
         true
       } else if k.code == group_key_home {
         self.move_to(d.to_container, 0)

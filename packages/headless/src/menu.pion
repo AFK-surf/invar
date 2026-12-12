@@ -48,6 +48,8 @@ pub struct Menu {
   priv typeahead : Typeahead
   priv on_close : Option[() -> Unit]
   priv close_key : Option[Int]
+  // (the key that closes it as it is now, where that follows a direction: a submenu's, Submenu::menu)
+  priv close_key_by : Option[() -> Int]
   priv takes_focus : Bool
   priv use_typeahead : Bool
   priv keep_field : Bool
@@ -113,7 +115,15 @@ pub fn Menu::handle_key(self : Menu, k : view::Key) -> Bool {
     return false
   }
   let v = self.node
-  let closing = k.mods == 0 && (k.code == menu_key_escape || self.close_key == Some(k.code))
+  let closing = k.mods == 0 &&
+  (
+    k.code == menu_key_escape ||
+    self.close_key == Some(k.code) ||
+    (match self.close_key_by {
+      Some(f) => f() == k.code
+      None => false
+    })
+  )
   if closing {
     match self.on_close {
       Some(f) if self.captures_unfocused || self.keep_field || focus_in(v, k.code == menu_key_escape) => {
@@ -289,7 +299,7 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 /// one of its items (the last that had the focus, else the first); `typeahead`: letters typed go to the next item whose
 /// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. Its node.
 
-pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let wraps = wraps.unwrap_or(true)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let takes_focus = takes_focus.unwrap_or(false)
@@ -309,6 +319,7 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
       typeahead: Typeahead::new(window_ms=typeahead_ms),
       on_close: on_close,
       close_key: close_key,
+      close_key_by: close_key_by,
       takes_focus: takes_focus,
       use_typeahead: typeahead,
       keep_field: keep_field,

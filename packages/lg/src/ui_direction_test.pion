@@ -1,0 +1,12 @@
+// ui's Direction is view's (view::View::dir): one type, so a direction said either way is the same.
+
+import "ui"
+import "view"
+
+test "ui::Direction is view::Direction" {
+  let d : ui::Direction = view::Direction::Rtl
+  let back : view::Direction = ui::Direction::Ltr
+  if d != view::Direction::Rtl || back != view::Direction::Ltr || ui::Direction::Rtl.to_string() != "Rtl" {
+    panic("ui_direction_test: ui::Direction is not view::Direction")
+  }
+}

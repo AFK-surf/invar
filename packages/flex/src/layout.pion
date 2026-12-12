@@ -120,6 +120,42 @@ fn is_row(d : FlexDirection) -> Bool {
 }
 
 ///|
+/// Items across their lines where lines wrap back from the foot or the right (wrap-reverse), placed again from each
+/// line's physical top: their margins where they are (the top or left one at the top or left), an auto one taking the
+/// room on its own side, else lined up from the line's start (its foot or right), on the line's shared first line
+/// (baseline) from the line's top. Apart from the loop that places them, so that loop is as it is without it.
+fn wrap_reverse_cross(f : Array[Double], flags : Array[Int], lines : Array[Line], cross_size : Double, row : Bool, ca_start_bit : Int, ca_end_bit : Int) -> Unit {
+  for ln in lines {
+    let line_top = cross_size - ln.pos - ln.cross
+    for k in ln.start..<ln.end {
+      let i = k * ITEM
+      let fl = flags[k]
+      let c_start = f[i + MAR_CROSS_START]
+      let c_end = f[i + MAR_CROSS_END]
+      let ca_start = (fl & ca_start_bit) != 0
+      let ca_end = (fl & ca_end_bit) != 0
+      let cross = f[i + CROSS]
+      let free_c = ln.cross - cross - c_start - c_end
+      let alc = (fl >> ALIGN_SHIFT) & 7
+      let off = if (alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER) && row && !(ca_start || ca_end) {
+        ln.ascent - f[i + ASCENT]
+      } else if ca_start && ca_end {
+        fmax(free_c, 0.0) / 2.0
+      } else if ca_start {
+        fmax(free_c, 0.0)
+      } else if ca_end || alc == ALIGN_END {
+        0.0
+      } else if alc == ALIGN_CENTER {
+        free_c / 2.0
+      } else {
+        free_c
+      }
+      { f[i + CROSS_POS] = line_top + c_start + off }
+    }
+  }
+}
+
+///|
 fn is_reverse(d : FlexDirection) -> Bool {
   d == FlexDirection::RowReverse || d == FlexDirection::ColumnReverse
 }
@@ -2348,7 +2384,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let me = m_end + (if (fl & a_end_bit) != 0 { per_auto } else { 0.0 })
         let main = f[i + MAIN]
         if reverse {
-          { f[i + MAIN_POS] = main_size - (p + ms) - main }
+          // (from the end: its margin on the end's side, its right or foot, is the one against what came before it)
+          { f[i + MAIN_POS] = main_size - (p + me) - main }
         } else {
           { f[i + MAIN_POS] = p + ms }
         }
@@ -2383,6 +2420,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
         { f[i + CROSS_POS] = cross_pos }
       }
+    }
+    if wrap_reverse {
+      wrap_reverse_cross(f, flags, lines, cross_size, row, ca_start_bit, ca_end_bit)
     }
     let fw = if row { main_size + pbw } else { cross_size + pbw }
     fh = if row { cross_size + pbh } else { main_size + pbh }

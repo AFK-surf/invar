@@ -1,0 +1,32 @@
+// Reverse directions wrapping back: auto and plain margins, a shared baseline in a row of unequal heights.
+
+test "flex reverse wrap: reverse column wrap auto and non-auto" {
+  for auto in [false,true] {
+    let r = Node::new()
+    r.style.direction = FlexDirection::ColumnReverse
+    r.style.wrap = FlexWrap::WrapReverse
+    r.style.set_width(pt(100.0)); r.style.set_height(pt(100.0))
+    let a = Node::new(); a.style.set_width(pt(20.0)); a.style.set_height(pt(40.0)); a.style.set_margin_left(pt(5.0)); a.style.set_margin_bottom(pt(7.0))
+    if auto { a.style.set_margin_auto((false,false,true,false)) } else { a.style.set_margin_right(pt(10.0)) }
+    r.add(a)
+    let b = Node::new(); b.style.set_width(pt(50.0)); b.style.set_height(pt(40.0)); r.add(b)
+    let c = Node::new(); c.style.set_width(pt(30.0)); c.style.set_height(pt(60.0)); r.add(c)
+    compute(r)
+    check_rect(a, if auto { 55.0 } else { 70.0 }, 53.0, 20.0,40.0,"auto=\{auto} left=\{a.left} top=\{a.top}")
+    check_rect(b,50.0,13.0,50.0,40.0,"b")
+    check_rect(c,20.0,40.0,30.0,60.0,"c")
+  }
+}
+test "flex reverse wrap: shared baseline same row unequal heights and margins" {
+  let r = Node::new()
+  r.style.direction = FlexDirection::RowReverse
+  r.style.wrap = FlexWrap::WrapReverse
+  r.style.align_items = Align::Baseline
+  r.style.set_width(pt(100.0)); r.style.set_height(pt(100.0))
+  let a = Node::new(); a.style.set_width(pt(40.0)); a.style.set_height(pt(20.0)); a.style.set_margin_top(pt(5.0)); a.style.set_margin_bottom(pt(10.0)); r.add(a)
+  let b = Node::new(); b.style.set_width(pt(40.0)); b.style.set_height(pt(30.0)); r.add(b)
+  let c = Node::new(); c.style.set_width(pt(60.0)); c.style.set_height(pt(10.0)); r.add(c)
+  compute(r)
+  check_rect(a,60.0,70.0,40.0,20.0,"a=\{a.top} b=\{b.top}")
+  check_rect(b,20.0,60.0,40.0,30.0,"b=\{b.top}")
+}

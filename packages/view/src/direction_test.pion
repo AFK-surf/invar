@@ -1,0 +1,541 @@
+// View::dir: the direction of a node and what it holds (left to right, or right to left), followed; rows from their
+// right, columns lined up from their right, logical sides swapped, words read right to left, what goes beside another
+// lined up from its right, through an overlay's link to its anchor; none of it looked up where no node says one.
+
+import "signals"
+
+fn dir_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("direction_test: " + msg)
+  }
+}
+
+fn dir_x(v : Option[View]) -> Double {
+  match v {
+    Some(n) => n.rect().0
+    Option::None => -1.0
+  }
+}
+
+/// A row 200 wide of three boxes 40 wide under a root saying `outer` (None: saying nothing), the row itself saying
+/// `own`; where each box starts across.
+fn dir_row(outer : Option[Live[Option[Direction]]], own : Option[Option[Direction]]) -> (Tree, Array[View]) {
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    match outer {
+      Some(d) => root.dir(d) |> ignore
+      Option::None => ()
+    }
+    root.box(fn(r : View) {
+      match own {
+        Some(d) => r.dir(d) |> ignore
+        Option::None => ()
+      }
+      r.row(true).width(Some(200.0)).height(Some(20.0))
+      for _ in 0..<3 {
+        kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      }
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  (tree, kids)
+}
+
+fn dir_xs(kids : Array[View]) -> String {
+  let parts : Array[String] = []
+  for k in kids {
+    parts.push(k.rect().0.to_string())
+  }
+  parts.join(",")
+}
+
+test "direction: a tree that says none is left to right and looks nothing up" {
+  let (tree, kids) = dir_row(Option::None, Option::None)
+  dir_check(!kids[0].dirs_said(), "no node says a direction")
+  dir_check(kids[0].dir_now() == Direction::Ltr && !kids[0].dir_is_rtl(), "left to right")
+  dir_check(kids[0].dir_said() is Option::None, "none said")
+  dir_check(dir_xs(kids) == "0,40,80", "a row from its left: \{dir_xs(kids)}")
+  dir_check(Direction::Rtl.to_string() == "Rtl" && Direction::Ltr.to_string() == "Ltr", "named")
+  tree.dispose()
+}
+
+test "direction: right to left a row runs from its right, and back as it is said otherwise" {
+  let d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Rtl))
+  let (tree, kids) = dir_row(Some(Live::By(fn() { d.get() })), Option::None)
+  dir_check(kids[0].dir_is_rtl(), "the row's boxes inherit right to left")
+  dir_check(dir_xs(kids) == "160,120,80", "right to left, from its right: \{dir_xs(kids)}")
+  d.set(Some(Direction::Ltr))
+  tree.frame(300.0, 300.0, now=16.0)
+  dir_check(!kids[0].dir_is_rtl() && dir_xs(kids) == "0,40,80", "back to left to right: \{dir_xs(kids)}")
+  d.set(Option::None)
+  tree.frame(300.0, 300.0, now=32.0)
+  dir_check(dir_xs(kids) == "0,40,80", "none said: the root's, left to right: \{dir_xs(kids)}")
+  d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=48.0)
+  dir_check(dir_xs(kids) == "160,120,80", "right to left again: \{dir_xs(kids)}")
+  tree.dispose()
+}
+
+test "direction: one said inside another stands for what it holds" {
+  // (left to right inside right to left)
+  let (tree, kids) = dir_row(Some(Live::Is(Some(Direction::Rtl))), Some(Some(Direction::Ltr)))
+  dir_check(dir_xs(kids) == "0,40,80", "left to right inside right to left: \{dir_xs(kids)}")
+  dir_check(kids[0].parent() is Some(p) && p.dir_now() == Direction::Ltr, "the row says left to right")
+  tree.dispose()
+  // (right to left inside left to right)
+  let (tree, kids) = dir_row(Some(Live::Is(Some(Direction::Ltr))), Some(Some(Direction::Rtl)))
+  dir_check(dir_xs(kids) == "160,120,80", "right to left inside left to right: \{dir_xs(kids)}")
+  tree.dispose()
+  // (None inside right to left: inherited)
+  let (tree, kids) = dir_row(Some(Live::Is(Some(Direction::Rtl))), Some(Option::None))
+  dir_check(dir_xs(kids) == "160,120,80", "None inherits: \{dir_xs(kids)}")
+  tree.dispose()
+}
+
+/// A column 200 wide saying `rtl`, lining up what it holds `along`, holding a box 40 wide lined up `own`: where it starts.
+fn dir_column(rtl : Bool, row : Bool, along : Option[Along], own : Option[Option[Along]]) -> Double {
+  let held : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Some(if rtl { Direction::Rtl } else { Direction::Ltr }))
+    root.box(fn(c : View) {
+      c.row(row).width(Some(200.0)).height(Some(100.0)).lines_up(along)
+      held.v = Some(
+        c.box(fn(k : View) {
+          k.width(Some(40.0)).height(Some(10.0))
+          if own is Some(a) {
+            k.lined_up(a) |> ignore
+          }
+        }),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let x = dir_x(held.v)
+  tree.dispose()
+  x
+}
+
+test "direction: across a column right to left, its start is its right" {
+  dir_check(dir_column(false, false, Some(Along::Start), Option::None) == 0.0, "left to right: Start at the left")
+  dir_check(dir_column(true, false, Some(Along::Start), Option::None) == 160.0, "right to left: Start at the right")
+  dir_check(dir_column(true, false, Some(Along::End), Option::None) == 0.0, "right to left: End at the left")
+  dir_check(dir_column(true, false, Some(Along::Middle), Option::None) == 80.0, "Middle stays")
+  // (lined up on its own, in a column right to left)
+  dir_check(dir_column(true, false, Option::None, Some(Some(Along::Start))) == 160.0, "lined_up Start: the right")
+  dir_check(dir_column(true, false, Option::None, Some(Some(Along::End))) == 0.0, "lined_up End: the left")
+  dir_check(dir_column(false, false, Option::None, Some(Some(Along::End))) == 160.0, "left to right lined_up End: the right")
+  // (in a row, across is down: no side swapped; along it, its first is at its right)
+  dir_check(dir_column(true, true, Some(Along::Start), Option::None) == 160.0, "a row right to left: its first at the right")
+}
+
+/// A box 200 wide saying `rtl` holding one 40 wide, padded by `pad` on its logical sides (top, end, bottom, start), and
+/// one laid over it `over` from its logical sides: where each starts.
+fn dir_logical(rtl : Bool, pad : (Double, Double, Double, Double), over_start : Option[Double]) -> (Double, Double, Double) {
+  let inner : signals::Ref[Option[View]] = ref_new(Option::None)
+  let lay : signals::Ref[Option[View]] = ref_new(Option::None)
+  let marg : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Some(if rtl { Direction::Rtl } else { Direction::Ltr }))
+    root.box(fn(c : View) {
+      c.width(Some(200.0)).height(Some(100.0)).padding_logical(pad).lines_up(Some(Along::Start))
+      inner.v = Some(c.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)) |> ignore }))
+      lay.v = Some(
+        c.box(fn(k : View) {
+          k.over(true).width(Some(30.0)).height(Some(10.0)).over_logical((Some(0.0), Option::None, Option::None, over_start))
+          |> ignore
+        }),
+      )
+    })
+    |> ignore
+    root.box(fn(c : View) {
+      c.width(Some(200.0)).height(Some(20.0)).lines_up(Some(Along::Start))
+      marg.v = Some(c.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)).margin_logical((0.0, 0.0, 0.0, 12.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let r = (dir_x(inner.v), dir_x(lay.v), dir_x(marg.v))
+  tree.dispose()
+  r
+}
+
+test "direction: logical sides are its start and end as its direction says" {
+  let (lx, lo, lm) = dir_logical(false, (1.0, 2.0, 3.0, 10.0), Some(5.0))
+  dir_check(lx == 10.0, "left to right: start padding the left: \{lx}")
+  dir_check(lo == 5.0, "left to right: over 5 from its start, the left: \{lo}")
+  dir_check(lm == 12.0, "left to right: start margin the left: \{lm}")
+  let (rx, ro, rm) = dir_logical(true, (1.0, 2.0, 3.0, 10.0), Some(5.0))
+  dir_check(rx == 200.0 - 10.0 - 40.0, "right to left: start padding the right: \{rx}")
+  dir_check(ro == 200.0 - 5.0 - 30.0, "right to left: over 5 from its start, the right: \{ro}")
+  dir_check(rm == 200.0 - 12.0 - 40.0, "right to left: start margin the right: \{rm}")
+}
+
+test "direction: logical sides follow a direction said otherwise" {
+  let d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Ltr))
+  let inner : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(fn() { d.get() })
+    root.box(fn(c : View) {
+      c.width(Some(200.0)).height(Some(100.0)).padding_logical((0.0, 0.0, 0.0, 10.0)).lines_up(Some(Along::Start))
+      inner.v = Some(c.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  dir_check(dir_x(inner.v) == 10.0, "left to right: \{dir_x(inner.v)}")
+  d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=16.0)
+  dir_check(dir_x(inner.v) == 150.0, "right to left: \{dir_x(inner.v)}")
+  tree.dispose()
+}
+
+test "direction: an overlay linked to its anchor takes the anchor's direction, and loses it as the link goes" {
+  let anchor : signals::Ref[Option[View]] = ref_new(Option::None)
+  let overlay : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(side : View) {
+      side.dir(Some(Direction::Rtl))
+      anchor.v = Some(side.box(fn(a : View) { a.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+    overlay.v = Some(root.box(fn(o : View) { o.width(Some(10.0)).height(Some(10.0)) |> ignore }))
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let (a, o) = match (anchor.v, overlay.v) {
+    (Some(a), Some(o)) => (a, o)
+    _ => panic("direction_test: missing nodes")
+  }
+  dir_check(a.dir_is_rtl() && !o.dir_is_rtl(), "the anchor right to left, the overlay at the root left to right")
+  o.inherit_context_from(a)
+  dir_check(o.dir_is_rtl(), "linked to its anchor: right to left")
+  // (followed: what reads it read again as the link goes)
+  let seen = signals::computed(fn(_ : Option[Bool]) { o.dir_is_rtl() })
+  dir_check(seen.get(), "read right to left")
+  o.clear_context_origin()
+  dir_check(!seen.get() && !o.dir_is_rtl(), "the link gone: the root's again")
+  seen.dispose()
+  tree.dispose()
+}
+
+test "direction: words read right to left where their direction says so, followed; none where no node says one" {
+  let d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Rtl))
+  let w : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(fn() { d.get() })
+    w.v = Some(root.box(fn(k : View) { k.words("שלום world") |> ignore }))
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let v = match w.v {
+    Some(v) => v
+    Option::None => panic("direction_test: no words")
+  }
+  dir_check(v.words_rtl_now(), "right to left")
+  let mut drawn_rtl = false
+  for c in tree.drawn() {
+    if c.words != "" && c.words_rtl {
+      drawn_rtl = true
+    }
+  }
+  dir_check(drawn_rtl, "drawn right to left")
+  d.set(Some(Direction::Ltr))
+  tree.frame(300.0, 300.0, now=16.0)
+  dir_check(!v.words_rtl_now(), "left to right as said")
+  tree.dispose()
+  let plain : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) { plain.v = Some(root.box(fn(k : View) { k.words("hello") |> ignore })) })
+  tree.frame(300.0, 300.0, now=0.0)
+  match plain.v {
+    Some(v) => dir_check(!v.words_rtl_now() && !v.dirs_said(), "a tree that says none: left to right, nothing bound")
+    Option::None => panic("direction_test: no words")
+  }
+  tree.dispose()
+}
+
+/// A popover 60 by 20 placed beside a 100-wide anchor at x 50 (Bottom, lined up `along`, `rtl` said where given) in a
+/// tree whose anchor's part says `d`: where it goes across.
+fn dir_beside(d : signals::Signal[Option[Direction]], along : Along, rtl : Option[Bool], flip_to : Option[Direction]) -> Double {
+  let pop : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    let anchor : signals::Ref[Option[View]] = ref_new(Option::None)
+    root.box(fn(part : View) {
+      part.dir(fn() { d.get() })
+      part.width(Some(300.0)).height(Some(100.0))
+      anchor.v = Some(part.box(fn(a : View) { a.over_xy(50.0, 10.0).width(Some(100.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+    match anchor.v {
+      Some(a) => {
+        let p = root.box(fn(p : View) {
+          p.width(Some(60.0)).height(Some(20.0)).beside(a.id(), side=Side::Bottom, along~, rtl?=rtl) |> ignore
+        })
+        pop.v = Some(p)
+      }
+      Option::None => ()
+    }
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  match flip_to {
+    Some(f) => {
+      d.set(Some(f))
+      tree.frame(400.0, 400.0, now=16.0) |> ignore
+    }
+    Option::None => ()
+  }
+  let x = dir_x(pop.v)
+  tree.dispose()
+  x
+}
+
+test "direction: what goes beside another starts at its anchor's right where that runs right to left" {
+  let ltr = signals::signal(Some(Direction::Ltr))
+  dir_check(dir_beside(ltr, Along::Start, Option::None, Option::None) == 50.0, "left to right: Start at the anchor's left")
+  let rtl = signals::signal(Some(Direction::Rtl))
+  dir_check(dir_beside(rtl, Along::Start, Option::None, Option::None) == 90.0, "right to left: Start at the anchor's right")
+  dir_check(dir_beside(signals::signal(Some(Direction::Rtl)), Along::End, Option::None, Option::None) == 50.0, "right to left: End at its left")
+  dir_check(dir_beside(signals::signal(Some(Direction::Rtl)), Along::Start, Some(false), Option::None) == 50.0, "said left to right: as said")
+  dir_check(dir_beside(signals::signal(Some(Direction::Ltr)), Along::Start, Some(true), Option::None) == 90.0, "said right to left: as said")
+  // (placed again as the direction is said otherwise)
+  dir_check(dir_beside(signals::signal(Some(Direction::Ltr)), Along::Start, Option::None, Some(Direction::Rtl)) == 90.0, "followed to right to left")
+  dir_check(dir_beside(signals::signal(Some(Direction::Rtl)), Along::Start, Option::None, Some(Direction::Ltr)) == 50.0, "followed back")
+}
+
+test "direction: said after what it says of itself and what it holds, it turns them all the same" {
+  let across = signals::signal(true)
+  let kids : Array[View] = []
+  let by_kids : Array[View] = []
+  let words : signals::Ref[Option[View]] = ref_new(Option::None)
+  let col_kid : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    // (chained: its row and its boxes first, then right to left)
+    root.box(fn(r : View) {
+      r.row(true).width(Some(200.0)).height(Some(20.0))
+      for _ in 0..<3 {
+        kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      }
+    }).dir(Some(Direction::Rtl))
+    |> ignore
+    // (a row said as it changes, then right to left: still as it changes)
+    root.box(fn(r : View) {
+      r.row(fn() { across.get() }).width(Some(200.0)).height(Some(40.0))
+      for _ in 0..<2 {
+        by_kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      }
+      r.dir(Some(Direction::Rtl)) |> ignore
+    })
+    |> ignore
+    // (words, then right to left)
+    words.v = Some(root.box(fn(k : View) { k.words("abc").dir(Some(Direction::Rtl)) |> ignore }))
+    // (a column lining up from its start, padded at its start, then right to left)
+    root.box(fn(c : View) {
+      c.width(Some(200.0)).height(Some(20.0)).lines_up(Some(Along::Start)).padding_logical((0.0, 0.0, 0.0, 10.0))
+      col_kid.v = Some(c.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)) |> ignore }))
+      c.dir(Some(Direction::Rtl)) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  dir_check(dir_xs(kids) == "160,120,80", "chained after its boxes: from its right: \{dir_xs(kids)}")
+  dir_check(dir_xs(by_kids) == "160,120", "a row said as it changes: from its right: \{dir_xs(by_kids)}")
+  across.set(false)
+  tree.frame(300.0, 300.0, now=16.0)
+  dir_check(by_kids[1].rect().1 > by_kids[0].rect().1, "still as it changes: a column now")
+  across.set(true)
+  tree.frame(300.0, 300.0, now=32.0)
+  dir_check(dir_xs(by_kids) == "160,120", "a row again, from its right: \{dir_xs(by_kids)}")
+  match words.v {
+    Some(w) => dir_check(w.words_rtl_now(), "words said before: right to left")
+    Option::None => panic("direction_test: no words")
+  }
+  dir_check(dir_x(col_kid.v) == 200.0 - 10.0 - 40.0, "lined up and padded before: from its right: \{dir_x(col_kid.v)}")
+  tree.dispose()
+}
+
+test "direction: one said again further in keeps what was already said as a direction turns it" {
+  let across = signals::signal(true)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Some(Direction::Ltr))
+    root.box(fn(r : View) {
+      r.row(fn() { across.get() }).width(Some(200.0)).height(Some(40.0))
+      for _ in 0..<2 {
+        kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      }
+      r.dir(Some(Direction::Rtl)) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  dir_check(dir_xs(kids) == "160,120", "right to left: \{dir_xs(kids)}")
+  across.set(false)
+  tree.frame(300.0, 300.0, now=16.0)
+  dir_check(kids[1].rect().1 > kids[0].rect().1, "still said as it changes: a column now")
+  tree.dispose()
+}
+
+test "direction: said otherwise since, what was said before a direction is not said again" {
+  let across = signals::signal(true)
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      // (as it changes, then once: once stands)
+      r.row(fn() { across.get() }).row(false).width(Some(200.0)).height(Some(40.0))
+      for _ in 0..<2 {
+        kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+      }
+      r.dir(Some(Direction::Rtl)) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  dir_check(kids[1].rect().1 > kids[0].rect().1, "a column, as last said")
+  tree.dispose()
+}
+
+test "direction: a node of no box says it for what it holds, through overlays linked into it, as it changes" {
+  let d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Rtl))
+  let kids : Array[View] = []
+  let padded : signals::Ref[Option[View]] = ref_new(Option::None)
+  let words : signals::Ref[Option[View]] = ref_new(Option::None)
+  let scoped : signals::Ref[Option[View]] = ref_new(Option::None)
+  let linked : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    let inner : signals::Ref[Option[View]] = ref_new(Option::None)
+    root.contents(fn(c : View) {
+      c.dir(fn() { d.get() }) |> ignore
+      c.box(fn(r : View) {
+        r.row(true).width(Some(200.0)).height(Some(20.0))
+        for _ in 0..<2 {
+          kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+        }
+      })
+      |> ignore
+      c.box(fn(p : View) {
+        p.width(Some(200.0)).height(Some(20.0)).padding_logical((0.0, 0.0, 0.0, 10.0)).lines_up(Some(Along::Start))
+        padded.v = Some(p.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)) |> ignore }))
+        inner.v = Some(p)
+      })
+      |> ignore
+      words.v = Some(c.box(fn(k : View) { k.words("abc") |> ignore }))
+    })
+    |> ignore
+    // (overlays at the root: one shown scoped to a node inside it, one linked to it)
+    let bind = root.show_scoped(fn() { true }, fn(s : View) { scoped.v = Some(s.box(fn(k : View) { k.width(Some(10.0)).height(Some(10.0)) |> ignore })) })
+    match inner.v {
+      Some(i) => {
+        bind(i)
+        linked.v = Some(root.box(fn(o : View) { o.width(Some(10.0)).height(Some(10.0)).inherit_context_from(i) |> ignore }))
+      }
+      Option::None => ()
+    }
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let rtl_all = fn() {
+    dir_xs(kids) == "160,120" &&
+    dir_x(padded.v) == 150.0 &&
+    (match words.v { Some(w) => w.words_rtl_now(), Option::None => false }) &&
+    (match scoped.v { Some(s) => s.dir_is_rtl(), Option::None => false }) &&
+    (match linked.v { Some(l) => l.dir_is_rtl(), Option::None => false })
+  }
+  let ltr_all = fn() {
+    dir_xs(kids) == "0,40" &&
+    dir_x(padded.v) == 10.0 &&
+    (match words.v { Some(w) => !w.words_rtl_now(), Option::None => false }) &&
+    (match scoped.v { Some(s) => !s.dir_is_rtl(), Option::None => false }) &&
+    (match linked.v { Some(l) => !l.dir_is_rtl(), Option::None => false })
+  }
+  dir_check(rtl_all(), "right to left through a node of no box: \{dir_xs(kids)} \{dir_x(padded.v)}")
+  d.set(Some(Direction::Ltr))
+  tree.frame(300.0, 300.0, now=16.0)
+  dir_check(ltr_all(), "left to right as said: \{dir_xs(kids)} \{dir_x(padded.v)}")
+  d.set(Option::None)
+  tree.frame(300.0, 300.0, now=32.0)
+  dir_check(ltr_all(), "none said: the root's: \{dir_xs(kids)} \{dir_x(padded.v)}")
+  d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=48.0)
+  dir_check(rtl_all(), "right to left again: \{dir_xs(kids)} \{dir_x(padded.v)}")
+  tree.dispose()
+  // (said once, chained after what it holds)
+  let k2 : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.contents(fn(c : View) {
+      c.box(fn(r : View) {
+        r.row(true).width(Some(200.0)).height(Some(20.0))
+        for _ in 0..<2 {
+          k2.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+        }
+      })
+      |> ignore
+    }).dir(Some(Direction::Rtl))
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  dir_check(dir_xs(k2) == "160,120", "said after what it holds, of no box: \{dir_xs(k2)}")
+  tree.dispose()
+}
+
+test "direction: a node of no box in a row turns what it holds alone, not the row" {
+  let got : Array[View] = []
+  let inner : Array[View] = []
+  let row : signals::Ref[Option[View]] = ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).height(Some(60.0)).lines_up(Some(Along::End))
+      row.v = Some(r)
+      got.push(r.box(fn(k : View) { k.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+      r.contents(fn(c : View) {
+        c.dir(Some(Direction::Rtl)) |> ignore
+        got.push(
+          c.box(fn(b : View) {
+            b.row(true).width(Some(100.0)).height(Some(20.0)).lined_up(Some(Along::Start))
+            for _ in 0..<2 {
+              inner.push(b.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+            }
+          }),
+        )
+        got.push(c.box(fn(k : View) { k.width(Some(30.0)).height(Some(20.0)).lined_up(Some(Along::Start)) |> ignore }))
+      })
+      |> ignore
+      got.push(r.box(fn(k : View) { k.width(Some(30.0)).height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let (a, b, c, d) = (got[0], got[1], got[2], got[3])
+  dir_check(match row.v { Some(r) => r.dir_now() == Direction::Ltr, Option::None => false }, "the row left to right")
+  dir_check(a.rect().0 < b.rect().0 && b.rect().0 < c.rect().0 && c.rect().0 < d.rect().0, "the row's order kept: \{a.rect().0} \{b.rect().0} \{c.rect().0} \{d.rect().0}")
+  dir_check(inner[1].rect().0 < inner[0].rect().0, "inside it, a row right to left: \{inner[0].rect().0} \{inner[1].rect().0}")
+  dir_check(b.dir_is_rtl() && c.dir_is_rtl() && inner[0].dir_is_rtl(), "what it holds right to left")
+  dir_check(!a.dir_is_rtl() && !d.dir_is_rtl(), "the rest left to right")
+  // (lined up across the row: its start the top, no side swapped)
+  dir_check(b.in_row() && b.rect().1 == 0.0 && c.rect().1 == 0.0 && a.rect().1 == 40.0, "lined up at the row's top: \{b.rect().1} \{c.rect().1} \{a.rect().1}")
+  tree.dispose()
+}
+
+test "direction: a row's logical margins mirror exactly as it turns, inside it either way" {
+  let d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Ltr))
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.dir(fn() { d.get() }) |> ignore
+    root.box(fn(r : View) {
+      r.row(true).width(Some(200.0)).height(Some(20.0))
+      kids.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(20.0)).margin_logical((0.0, 6.0, 0.0, 14.0)) |> ignore }))
+      kids.push(r.box(fn(k : View) { k.width(Some(30.0)).height(Some(20.0)).margin_logical((0.0, 2.0, 0.0, 9.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let ltr = (kids[0].rect().0, kids[1].rect().0)
+  dir_check(ltr == (14.0, 14.0 + 40.0 + 6.0 + 9.0), "left to right: \{ltr.0} \{ltr.1}")
+  d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=16.0)
+  let rtl = (kids[0].rect().0, kids[1].rect().0)
+  // (each the mirror of where it was: 200 less its right edge then)
+  dir_check(rtl.0 == 200.0 - (ltr.0 + 40.0) && rtl.1 == 200.0 - (ltr.1 + 30.0), "right to left, mirrored: \{rtl.0} \{rtl.1}")
+  dir_check(rtl.1 >= 0.0 && rtl.0 + 40.0 <= 200.0, "inside the row")
+  d.set(Some(Direction::Ltr))
+  tree.frame(300.0, 300.0, now=32.0)
+  dir_check((kids[0].rect().0, kids[1].rect().0) == ltr, "back as it was")
+  tree.dispose()
+}

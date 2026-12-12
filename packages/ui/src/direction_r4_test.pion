@@ -1,0 +1,29 @@
+// 160 boxes saying only logical sides: their holder made a row wakes none of them, no FAN_OUT.
+
+import "view"
+
+fn r4_uiaxis(mode : Int) -> Unit {
+  let parts : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    if mode == 1 { root.dir(Some(view::Direction::Ltr)) |> ignore }
+    if mode == 2 { root.box(fn(s : view::View) { s.dir(Some(view::Direction::Rtl)) |> ignore }) |> ignore }
+    let p = root.box(fn(v : view::View) {
+      v.width(200.0).height(200.0).row(false)
+      for _ in 0..<160 {
+        v.box(fn(k : view::View) { k.width(1.0).height(1.0).padding_logical((0.0,0.0,0.0,0.0)) |> ignore }) |> ignore
+      }
+    })
+    parts.push(p)
+  },w=400.0,h=300.0)
+  let before = t.fanout_faults().length()
+  parts[0].row(true) |> ignore
+  let after = t.fanout_faults().length()
+  let what = t.fanout_faults().join(" ")
+  t.set_fanout_limit(0)
+  t.frame()
+  t.dispose()
+  debug_assert(before == after,"mode=\{mode} before=\{before} after=\{after} \{what}")
+}
+test "direction r4: none" { r4_uiaxis(0) }
+test "direction r4: root Ltr" { r4_uiaxis(1) }
+test "direction r4: sibling RTL" { r4_uiaxis(2) }

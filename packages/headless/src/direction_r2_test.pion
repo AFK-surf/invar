@@ -1,0 +1,32 @@
+// A direction said otherwise read at the key or the pointer that comes next, no frame between.
+
+import "signals"
+import "view"
+import "headless_core"
+
+test "direction r2: toolbar without intervening frame" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Ltr))
+  let (tree, items) = hd_toolbar(d, Option::None)
+  items[1].ask_focus(visible=true) |> ignore
+  d.set(Some(view::Direction::Rtl))
+  hd_check(tree.key_at(headless_core::key_left, 0, 16.0) && items[2].focused(), "left should advance")
+  tree.dispose()
+}
+test "direction r2: slider pointer with live flips" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  let cur = signals::signal(50.0)
+  let vs : Array[view::View] = []
+  let tree = make_tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    vs.push(slider(root, fn() { "Volume" }, fn() { cur.get() }, min=0.0, max=100.0, step=10.0, fn(v) { cur.set(v) }, fn(v, _) { v.width(Some(200.0)).height(Some(40.0)) |> ignore }))
+  })
+  tree.frame(200.0, 60.0, now=0.0) |> ignore
+  let _ = tree.drag_at(vs[0].id(), view::DragIs::Down, 140.0, 20.0, 10.0)
+  let a = cur.get()
+  d.set(Some(view::Direction::Ltr))
+  let _ = tree.drag_at(vs[0].id(), view::DragIs::Moved, 160.0, 20.0, 20.0)
+  let b = cur.get()
+  let _ = tree.drag_at(vs[0].id(), view::DragIs::Up, 160.0, 20.0, 30.0)
+  tree.dispose()
+  hd_check(a == 30.0 && b == 80.0, "rtl \{a} ltr \{b}")
+}

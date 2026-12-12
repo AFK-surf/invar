@@ -460,7 +460,7 @@ fn tree_words_box(tree : view::Tree, id : view::NodeId, what : String) -> Option
     }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
-    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
     let x = x + tx * sc
     let y = y + (ty + words_mid(th, lay.h, tmid)) * sc
     let (from, to) = if what.starts_with("=") {
@@ -473,7 +473,7 @@ fn tree_words_box(tree : view::Tree, id : view::NodeId, what : String) -> Option
     }
     match collections::arr_get(lay.rects(from, to), 0) {
       Option::Some(r) => {
-        let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, if c.words_center { tw } else { -1.0 })
+        let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, words_align_in(c.words_center, c.words_rtl, tw))
         let (rx0, ry0) = (x + (r.0 + dx) * sc, y + r.1 * sc)
         at = Some(
           (

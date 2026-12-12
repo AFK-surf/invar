@@ -57,6 +57,9 @@ pub struct Shaped {
   // Most recently used first.
   priv lays : Array[KeptTextLay]
   priv mut used : Int
+  // (the same words read as a paragraph right to left, as a node's words whose direction says so: View::dir; made
+  // the first time they are, let go with these)
+  priv mut rtl_twin : Option[Shaped]
 }
 
 ///|
@@ -2085,7 +2088,21 @@ fn merge_non_joining_clusters(
 ///|
 /// With `spacing` (letter spacing, as Android's: each cluster's advance has it, half before its piece and half
 /// after), shaped with no ligatures (@hostapi.style_no_ligatures): a ligature's letters would not be spaced.
-fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None) -> Shaped {
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false) -> Shaped {
+  // (right to left: the same words' shaping, their levels read from a paragraph that runs right to left, kept beside
+  // the left to right one)
+  let base = if rtl { Some(shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override)) } else { Option::None }
+  match base {
+    Some(b) =>
+    match b.rtl_twin {
+      Some(t) => {
+        t.used = text_cache.frame
+        return t
+      }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
 
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
@@ -2112,7 +2129,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
   }
   let cjk_scale = cjk_scale_pct.to_double() / 100.0
   let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off)
-  match shapes.get(text) {
+  match if rtl { Option::None } else { shapes.get(text) } {
     Some(s) => {
       s.used = text_cache.frame
       s
@@ -2525,7 +2542,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
         }
         Option::None => empty_shape_ints
       }
-      let bd = if !has_bidi { None } else { text::bidi_mixed(text) }
+      let bd = if rtl { Some(text::Bidi::new(text, dir=1)) } else if !has_bidi { None } else { text::bidi_mixed(text) }
       // L4: a bracket (or another mirrored character) reading right to left is drawn as its mirror image, ")" for
       // "(" (each cluster is drawn on its own, out of the line the shaper would have mirrored it in)
       match bd {
@@ -2561,6 +2578,14 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
         lead: lead,
         lays: [],
         used: text_cache.frame,
+        rtl_twin: Option::None,
+      }
+      if rtl {
+        match shapes.get(text) {
+          Some(base) => base.rtl_twin = Some(s)
+          Option::None => ()
+        }
+        return s
       }
       shapes.set(text, s)
       text_cache.shaped = text_cache.shaped + 1
@@ -3552,6 +3577,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     lead: lead,
     lays: [],
     used: text_cache.frame,
+    rtl_twin: Option::None,
   }
   if set_shapes.v.length() >= set_shapes_most {
     collections::arr_remove(set_shapes.v, 0).shaped.clear_lays()
@@ -3730,10 +3756,10 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 }
 
 ///|
-fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set) -> TextLayout {
+fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false) -> TextLayout {
 
   let s = if set.is_empty() {
-    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override)
+    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override, rtl=rtl)
   } else {
     shape_set(text, size, weight, style, set)
   }

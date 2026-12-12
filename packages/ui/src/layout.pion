@@ -89,16 +89,16 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
 /// Words laid out in `w` as a node's are, the old tree's (Node::text_layout) and the window's tree's (measured,
 /// drawn, their bones): wrapped where `wrap`, cut after their `max_lines`th line where they come to more (lines_cut),
 /// else broken by balanced where `balance` says, else as layout_text breaks them.
-fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, keep_tabular~ : Bool = false) -> TextLayout {
-  let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular)
+fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, keep_tabular~ : Bool = false, rtl~ : Bool = false) -> TextLayout {
+  let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular, rtl=rtl)
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
   if max_lines > 0 && wrap && tl.line_start.length() > max_lines {
     lines_cut(text, tl, w, max_lines, fn(s, w, wrap, keep) {
-      layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular || keep)
+      layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular || keep, rtl=rtl)
     })
   } else if balance && wrap {
     balanced(tl, fn(bw : Double) {
-      layout_text(text, size, weight, bw, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular)
+      layout_text(text, size, weight, bw, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular, rtl=rtl)
     })
   } else {
     tl

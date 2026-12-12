@@ -91,7 +91,7 @@ pub struct ListState {
   priv mut vh : Double
   priv mut sel : Bool
   priv mut theme : Theme
-  priv mut direction : Direction
+  priv mut direction : view::Direction
   priv mut stint : Int
   priv mut layer : Int
   priv mut causes : Option[RowCauses]
@@ -416,7 +416,7 @@ pub struct Ctx {
   mut lit_every : Bool
   mut window_corner : Double
   window_corners : FixedArray[Double]
-  mut direction : Direction
+  mut direction : view::Direction
   mut sems : Array[Sem]
   mut sem_hide : Int
   mut asked_actions : Array[(Int, view::Action)]
@@ -675,7 +675,7 @@ fn Ctx::new() -> Ctx {
     window_corner: 0.0,
     window_corners: FixedArray::make(4, 0.0),
     inner_faults: [],
-    direction: Direction::Ltr,
+    direction: view::Direction::Ltr,
     sems: [],
     sem_hide: 0,
     asked_actions: [],
@@ -1225,7 +1225,7 @@ pub fn Ctx::box(self : Ctx, style? : Style, selected? : Bool, disabled? : Bool, 
     Some(false) => Some(Dir::Column)
     Option::None => Option::None
   }).unwrap_or(Dir::Column)
-  n.rtl = self.direction == Direction::Rtl
+  n.rtl = self.direction == view::Direction::Rtl
   n.aspect = aspect
   n.keep = keep
   n.drop = if more { -1 } else { drop }

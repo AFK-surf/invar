@@ -47,7 +47,7 @@ pub struct RangeSlider {
   priv step_ : Double
   priv step_by : Double
   priv min_gap_ : Double
-  priv rtl_ : Bool
+  priv rtl_ : Option[Bool]
   priv off : () -> Bool
   priv text_of : (Double) -> String
   priv on_change_ : (Double, Double) -> Unit
@@ -239,7 +239,6 @@ pub fn RangeThumbState::focus_shown(self : RangeThumbState) -> Bool {
 
 pub fn range_slider(parent : view::View, label : () -> String, values : () -> (Double, Double), min~ : Double, max~ : Double, step~ : Double, on_change : (Double, Double) -> Unit, look : (view::View, RangeSlider) -> Unit, min_gap? : Double, rtl? : Bool, disabled? : () -> Bool, value_text? : (Double) -> String, made_for? : String, loc~ : String = "") -> view::View {
   let min_gap = min_gap.unwrap_or(0.0)
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let lo_bound = if min <= max { min } else { max }
@@ -282,7 +281,7 @@ pub fn range_slider(parent : view::View, label : () -> String, values : () -> (D
         lo_bound
       } else {
         let raw = slider_clamp(d.x / d.w, 0.0, 1.0)
-        let frac = if rtl { 1.0 - raw } else { raw }
+        let frac = if rtl_at(rtl, v) { 1.0 - raw } else { raw }
         lo_bound + frac * span
       }
     }
@@ -381,8 +380,9 @@ pub fn RangeSlider::thumb(self : RangeSlider, parent : view::View, which : Range
         RangeThumb::Low => lo
         RangeThumb::High => hi
       }
-      let dec_h = if self.rtl_ { rs_key_right } else { rs_key_left }
-      let inc_h = if self.rtl_ { rs_key_left } else { rs_key_right }
+      let rtl = rtl_at(self.rtl_, v)
+      let dec_h = if rtl { rs_key_right } else { rs_key_left }
+      let inc_h = if rtl { rs_key_left } else { rs_key_right }
       let target : Option[Double] = if k.code == dec_h || k.code == rs_key_down {
         Some(cur - self.step_by)
       } else if k.code == inc_h || k.code == rs_key_up {

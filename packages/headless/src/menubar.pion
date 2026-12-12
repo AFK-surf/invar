@@ -115,11 +115,10 @@ pub fn MenubarTrigger::pressed(self : MenubarTrigger) -> Bool {
 /// by `active` / `set_active`. `look` receives its node and `Menubar[K]` once as it is made.
 
 pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () -> Option[K], set_active : (Option[K]) -> Unit, look : (view::View, Menubar[K]) -> Unit, rtl? : Bool, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let in_node = in_node.unwrap_or(false)
 
-  let rove = RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=true, rtl=rtl)
+  let rove = RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=true, rtl?=rtl)
   let setup = fn(v : view::View) {
     let mb : Menubar[K] = Menubar::{ node: v, active_: active, set_active: set_active, off: disabled, rove: rove, entries: [] }
     look(v, mb)
