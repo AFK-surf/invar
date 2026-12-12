@@ -91,6 +91,7 @@ pub fn scroll_box(
   scroll? : view::Scroll,
   fill~ : Bool = true,
   bar~ : Bool = true,
+  bar_extra? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -100,7 +101,7 @@ pub fn scroll_box(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_extra?=bar_extra, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
@@ -116,6 +117,7 @@ pub fn scroll_row(
   scroll? : view::Scroll,
   fill~ : Bool = true,
   bar~ : Bool = true,
+  bar_extra? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -125,7 +127,7 @@ pub fn scroll_row(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_extra?=bar_extra, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
@@ -561,16 +563,16 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
     EditAction::Paste => {
       match clipboard_read() {
         Some(r) =>
-          match r.got() {
-            Some(got) if got.text != "" => {
-              self.st.ime_let_go_owed()
-              self.st.text_input(text_paste, got.text, 0, 0, now)
-              self.st.bump_app_edit()
-              self.st.words_told()
-              sync_ime_if_focused_outside_build(self.st)
-            }
-            _ => ()
+        match r.got() {
+          Some(got) if got.text != "" => {
+            self.st.ime_let_go_owed()
+            self.st.text_input(text_paste, got.text, 0, 0, now)
+            self.st.bump_app_edit()
+            self.st.words_told()
+            sync_ime_if_focused_outside_build(self.st)
           }
+          _ => ()
+        }
         Option::None => ()
       }
       self.st.menu = false
@@ -763,10 +765,10 @@ pub fn Tester::drawn_by_name(self : Tester, name : String, role? : view::Role) -
         if ok_name {
           match role {
             Some(r) =>
-              match tr.said_of(d.id) {
-                Some(s) if s.role == r => return Some(d)
-                _ => ()
-              }
+            match tr.said_of(d.id) {
+              Some(s) if s.role == r => return Some(d)
+              _ => ()
+            }
             None => return Some(d)
           }
         }
