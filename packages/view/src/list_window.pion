@@ -2232,7 +2232,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let alive = collections::arr_filter(whole_rows, fn(r) { r.alive() && collections::arr_iter(ways).any(fn(w) { w.0.at == r.at && w.0.id() == r.id() }) })
     whole_rows.clear()
     whole_rows.extend(alive)
-    self.tree.raise_in_list(self.at, collections::arr_map(whole_rows, fn(r) { r.id() }))
+    // A later way ending must not restore a lift already dropped on scroll or clearance.
+    if collections::ordered_map_contains_mapkey(self.tree.list_raised, self.at) {
+      self.tree.raise_in_list(self.at, collections::arr_map(whole_rows, fn(r) { r.id() }))
+    }
   }
   // Where its blocks are now (Places): as they are counted, less what the ways over each have still to open, at the
   // moment each way is laid out at as the column is laid out (its room's, the one flex lays it out at), else at the
@@ -6422,7 +6425,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       ways_off.v = self.at_moment(end, fn() { (ways_due.v)() })
     }
   }
-  self.owns(fn() { (ways_off.v)() })
+  self.owns(fn() {
+    (ways_off.v)()
+    if !whole_rows.is_empty() {
+      whole_rows.clear()
+      self.tree.raise_in_list(self.at, [])
+    }
+  })
   // Whether a row its keys' change made or lets go (View::each's, `coming` or going) makes its way: where it is seen,
   // as it is told. Coming: come by data (not moved among them), its page saying it comes (`comes`, asked once now), and
   // where it ends seen, at its foot where it follows it; off it under what is read (the block holding the top of what
@@ -6500,6 +6509,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (those a flight carries drawn over the rest of the list (its foot too) while they go: the paint's, Tree::raise_in_list)
   let flip_raise = fn() {
+    // A late flight can rebuild this way after a scroll. Keep the row whole
+    // for layout, but never lift it back over a pinned foot once off it.
+    if s.foot_at >= 0 && !flip_whole.is_empty() && !signals::untracked(fn() { s.at_foot_now() || s.glides_to_foot() }) {
+      self.tree.raise_in_list(self.at, [])
+      return
+    }
     let ids = []
     { let iter_8 = collections::ordered_map_iter_lazy(flip_whole); while true { match (iter_8.next)() { Some((k, _)) => {
       match collections::ordered_map_get_mapkey(slot_views, k) {
@@ -6550,20 +6565,21 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     view_scrolls_window_ids_walk_1(m_cap_1, round_of_cap, self_cap_2, v.at, 0.0, 0.0)
     flip_in_before.set(k, (at, m))
   }
-  let flip_in_clear = fn() {
+  let clear_flip_state = fn() {
+    flip_items.clear()
+    flip_new.clear()
+    flip_whole.clear()
+    flip_raise()
     flip_in_amts.clear()
     flip_in_of.clear()
+    flip_way.set(Option::None, loc="view/src/list_window.pion:clear_flip_state")
   }
   rest_flip.v = fn() {
     flip_takes.v = []
     flip_pending_qhf_conflict.v = false
     if flip_way.untracked() is Some(_) {
       (flip_end_off.v)()
-      flip_items.clear()
-      flip_new.clear()
-      flip_whole.clear()
-      flip_in_clear()
-      flip_way.set(Option::None, loc="ui/src/view/list_window.pion:5799:7")
+      clear_flip_state()
     }
   }
   // (a way still going at `at` as a change in a transition comes that sets none out of its own (nothing of it come,
@@ -6971,11 +6987,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   moved_now.v = collections::ordered_map_new()
                   self.tree.list_keys_changed(self.at)
                   (flip_end_off.v)()
-                  flip_items.clear()
-                  flip_new.clear()
-                  flip_whole.clear()
-                  flip_in_clear()
-                  flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6203:19")
+                  clear_flip_state()
                   return
                 }
               }
@@ -7129,11 +7141,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 return
               }
               (flip_end_off.v)()
-              flip_items.clear()
-              flip_new.clear()
-              flip_whole.clear()
-              flip_in_clear()
-              flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6340:15")
+              clear_flip_state()
               return
             }
             for i, k in order {
@@ -7387,12 +7395,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
               (flip_end_off.v)()
               flip_end_off.v = self.at_moment(way.ends(), fn() {
-                flip_items.clear()
-                flip_new.clear()
-                flip_whole.clear()
-                flip_raise()
-                flip_in_clear()
-                flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6599:17")
+                clear_flip_state()
                 self.tree.sight_owe(self.tree.cause_now())
               })
             }
@@ -7616,7 +7619,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
                 })
               }
-              flip_way.set(Option::None, loc="ui/src/view/list_window.pion:6778:15")
+              clear_flip_state()
             }
           }
           let pending_builds_cap = pending_builds; let self_cap_4 = self; let set_out_cap = set_out; let wait_old = fn(arg0_1 : Bool) -> Unit { view_scrolls_window_ids_wait_old(pending_builds_cap, self_cap_4, set_out_cap, arg0_1) }
@@ -7704,7 +7707,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let ks = signals::untracked(fn() { keys() })
       change(ks, ks, true)
     }
-    self.owns(fn() { (flip_end_off.v)() }) |> ignore
+    self.owns(fn() {
+      (flip_end_off.v)()
+      clear_flip_state()
+    }) |> ignore
   }
   let slot_tall = fn(k : Int) {
     match collections::ordered_map_get_mapkey(slot_views, k) {
