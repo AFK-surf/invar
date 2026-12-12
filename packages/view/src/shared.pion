@@ -2693,6 +2693,7 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
               self.lifted_order()
             }
           }, _ => panic("unreachable") }
+          Option::None => self.lower_cleared_flight(f, l)
           _ => ()
         }
         self.lift_marked(f.node.at)
@@ -3088,6 +3089,71 @@ pub fn View::flight_across_now(self : View) -> Double {
     1.0
   } else {
     (f.along)(ms)
+  }
+}
+
+///|
+/// Only row flights drawn after all the children of this list cross its foot.
+/// A viewer can share that slot while following its own route.
+fn Tree::crosses_scroll_foot(self : Tree, f : Flying, host : Int, held : Int) -> Bool {
+  f.host == host && f.after == -1 && !f.in_list && self.alive_id(f.node) &&
+  self.nodes[f.node.at].motion.lift is Some(l) && l.stays is Option::None &&
+  self.holds_at(held, f.node.at)
+}
+
+///|
+/// Scroll offsets can change without a frame of the flight. Put both the
+/// flights and any separately raised rows under the foot before the next paint.
+fn Tree::lower_scroll_foot_lifts(self : Tree, at : Int) -> Unit {
+  let held = self.nodes[at].scroll_held
+  guard held >= 0 else { return }
+  let raised = collections::ordered_map_contains_mapkey(self.list_raised, at)
+  guard raised || !self.flights.is_empty() else { return }
+  guard collections::ordered_map_get_mapkey(self.scrolls_at, at) is Some(sc) &&
+  !sc.across && sc.foot_at >= 0 && !signals::untracked(fn() { sc.at_foot_now() || sc.glides_to_foot() }) else { return }
+  let mut lowered = false
+  for f in self.flights {
+    if self.crosses_scroll_foot(f, at, held) {
+      f.after = held
+      lowered = true
+    }
+  }
+  if lowered {
+    self.lifted_order()
+  }
+  if raised {
+    self.raise_in_list(at, [])
+  }
+}
+
+///|
+/// Position can settle long before a flight's effects end. Once the last
+/// overhang clears the foot, the row belongs behind it for the rest of the way.
+fn Tree::lower_cleared_flight(self : Tree, f : Flying, l : Lift) -> Unit {
+  guard f.after == -1 && !f.in_list && f.host >= 0 && f.host < self.nodes.length() else { return }
+  let host = self.nodes[f.host]
+  let held = host.scroll_held
+  guard host.live && held >= 0 && self.holds_at(held, f.node.at) &&
+  collections::ordered_map_get_mapkey(self.scrolls_at, f.host) is Some(sc) && !sc.across && sc.foot_at >= 0 else { return }
+  if signals::untracked(fn() { sc.at_foot_now() || sc.glides_to_foot() }) {
+    guard !l.particle && l.t_lin > 0.0 else { return }
+    let hides = signals::untracked(fn() { sc.foot_hides_now() })
+    let foot_top = if hides > 0.0 {
+      let (_, sy, _, sh) = self.placed_window(f.host)
+      sy + sh - hides
+    } else {
+      self.placed_window(sc.foot_at).1
+    }
+    let (_, ly, _, lh) = self.lift_rect(l)
+    guard ly + lh <= foot_top else { return }
+    let hang_bottom = if l.box { l.hang.3 } else { self.hang_of(f.node.at).3 }
+    guard ly + lh + hang_bottom <= foot_top else { return }
+  }
+  f.after = held
+  self.lifted_order()
+  if collections::ordered_map_contains_mapkey(self.list_raised, f.host) &&
+  !collections::arr_iter(self.flights).any(fn(other) { self.crosses_scroll_foot(other, f.host, held) }) {
+    self.raise_in_list(f.host, [])
   }
 }
 

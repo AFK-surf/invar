@@ -1,0 +1,291 @@
+// A row and its flying child are raised independently. Check both the paint order
+// and the row registration before the flight ends.
+import "signals"
+import "view"
+
+let foot_ink : Int64 = 0x1F2124FFL
+let send_ink : Int64 = 0x3E58F7FFL
+let tail_ink : Int64 = 0x3250DCFFL
+let viewer_ink : Int64 = 0xCC7733FFL
+
+fn foot_rect(t : Tester, ink : Int64) -> (Int, Double) {
+  let rects = t.drawn_rects()
+  for i = 0; i < rects.length(); i = i + 1 {
+    let (_, y, _, h, color) = rects[i]
+    // Particle effects animate opacity independently of paint order.
+    if color >> 8 == ink >> 8 && (color & 255L) > 0L {
+      return (i, y + h)
+    }
+  }
+  abort("missing rectangle \{ink}")
+}
+
+fn foot_tree() -> view::Tree {
+  guard view_tree() is Some(tree) else { abort("missing tree") }
+  tree
+}
+
+fn foot_order(t : Tester, over : Bool, raised : Int) -> Unit {
+  let foot = foot_rect(t, foot_ink).0
+  let bubble = foot_rect(t, send_ink).0
+  let count = foot_tree().raised_blocks().length()
+  debug_assert(foot_tree().flies_now(), "flight must still be active")
+  debug_assert((bubble > foot) == over, "bubble \{bubble}, foot \{foot}, expected over=\{over}")
+  debug_assert(count == raised, "expected \{raised} raised rows, got \{count}")
+}
+
+struct FootCase {
+  t : Tester
+  scroll : view::Scroll
+  place : view::ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  shown : signals::Signal[Bool]
+}
+
+fn foot_send(particle~ : Bool = false, box~ : Bool = false, flips~ : Bool = true, short~ : Bool = false, viewer~ : Bool = false, glide~ : Bool = false) -> FootCase {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let scroll = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let shown = signals::signal(true)
+  // Pause with just the tip of the tail over the foot, then hold the final
+  // position for the remainder of the effect.
+  let flight = view::Flight::{ way: fn(_) {
+    (890.0, fn(ms) {
+      if ms < 100.0 { ms * 0.009 } else if ms < 180.0 { 0.9 } else if ms < 220.0 { 0.9 + (ms - 180.0) * 0.0025 } else { 1.0 }
+    })
+  } }
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(col) {
+      col.width(400.0).height(400.0)
+      col.scrolls_window(scroll, fn() { keys.get() }, est=48.0, flips=flips,
+        follows=fn() { true }, comes=fn(k) { k == 10 }, goes=fn(_) { false }, place=place,
+        foot_clear=fn() { if viewer { 100.0 } else { 12.0 } },
+        foot=fn(f) {
+          f.box(fn(gap) {
+            gap.height(12.0)
+            // Defer list placement until after the flight has claimed its row.
+            if short { gap.hosted() }
+          })
+          f.box(fn(comp) { comp.width(380.0).height(88.0).ground(foot_ink) })
+        },
+        fn(slot, k) {
+          if k == 10 {
+            slot.box(fn(b) {
+              b.width(100.0).height(if short { 0.4 } else { 42.0 }).ground(send_ink)
+              b.box(fn(tail) {
+                tail.over(true, edges=(Option::None, Option::None, Some(8.0), Some(-7.0))).width(16.0).height(10.0).ground(tail_ink)
+              })
+              b.flies_in(flight, fn(to) { Some((to.0, 340.0, to.2, to.3)) }, lead=true, particle=particle, container=box)
+            })
+            if viewer {
+              slot.box(fn(space) { space.height(16.0) })
+              // A fully clear foot makes the viewer share the send's (host, -1) slot.
+              let route = view::FlightRoute::{
+                far: fn(_) { 200.0 },
+                place: fn(e, _) { e.to },
+                opened: fn(_, p) { p },
+                in_stays: fn(_, _) { true },
+              }
+              slot.box(fn(v) {
+                v.over(true).width(44.0).height(34.0).ground(viewer_ink)
+                .shared("photo", flight, with_stays=true, route=route)
+              })
+            }
+          } else {
+            slot.box(fn(row) {
+              row.width(360.0).height(48.0).ground(0x2A2D32FFL)
+              if viewer && k == 8 {
+                row.ground(viewer_ink).shared("photo", flight, stays=true)
+              }
+            })
+          }
+        },
+      )
+    })
+  }, w=400.0, h=400.0, platform=0, corners_held=false, transitions_only=true)
+  t.draw()
+  if glide {
+    view_event(fn() { scroll.put(scroll.most() - 20.0) })
+    t.frame(ms=16.0)
+    debug_assert(!scroll.at_foot_now() && !scroll.glides_to_foot(), "reading history")
+  }
+  view_event(fn() {
+    view::transition(fn() {
+      keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+      if glide { place.to_end() }
+    })
+  })
+  if glide {
+    t.frame(ms=16.0)
+    debug_assert(!scroll.at_foot_now() && scroll.glides_to_foot(), "gliding back on send")
+    debug_assert(foot_tree().flies_now(), "gliding with a live send flight")
+    debug_assert(foot_rect(t, send_ink).1 > 400.0 - scroll.foot_hides_now(), "launch overlaps foot")
+  } else {
+    t.run_for(32.0)
+    debug_assert(scroll.at_foot_now(), "sent at foot")
+  }
+  FootCase::{ t: t, scroll: scroll, place: place, keys: keys, shown: shown }
+}
+
+fn FootCase::scroll_up(self : FootCase) -> Unit {
+  self.t.move_to(200.0, 150.0)
+  self.t.wheel(200.0, 150.0, -60.0)
+  self.t.frame(ms=16.0)
+  debug_assert(!self.scroll.at_foot_now(), "wheel moved off the foot")
+}
+
+test "scroll_foot: wheel lowers a send and its row during launch" {
+  let c = foot_send()
+  foot_order(c.t, true, 1)
+  c.scroll_up()
+  foot_order(c.t, false, 0)
+}
+
+test "scroll_foot: sending from history keeps the launch above the foot during to_end" {
+  let c = foot_send(glide=true)
+  foot_order(c.t, true, 1)
+  let top = 400.0 - c.scroll.foot_hides_now()
+  for _ in 0..<40 {
+    c.t.frame(ms=16.0)
+    if foot_rect(c.t, tail_ink).1 <= top {
+      foot_order(c.t, false, 0)
+      return
+    }
+    foot_order(c.t, true, 1)
+  }
+  abort("send did not clear the foot")
+}
+
+test "scroll_foot: a wheel interrupting to_end lowers the launch on that frame" {
+  let c = foot_send(glide=true)
+  foot_order(c.t, true, 1)
+  c.t.move_to(200.0, 150.0)
+  c.t.wheel(200.0, 150.0, -60.0)
+  debug_assert(!c.scroll.glides_to_foot() && !c.scroll.at_foot_now(), "wheel interrupted the glide")
+  debug_assert(foot_tree().raised_blocks().is_empty(), "wheel released the row before the next tick")
+  foot_order(c.t, false, 0)
+  c.t.frame(ms=16.0)
+  foot_order(c.t, false, 0)
+}
+
+test "scroll_foot: the whole tail must clear the foot, then stay below it" {
+  for box in [false, true] {
+    let c = foot_send(box=box)
+    foot_order(c.t, true, 1)
+    c.t.run_for(100.0)
+    let top = 400.0 - c.scroll.foot_hides_now()
+    let body = foot_rect(c.t, send_ink).1
+    let tail = foot_rect(c.t, tail_ink).1
+    debug_assert(body <= top && tail > top, "body \{body}, tail \{tail}, foot top \{top}")
+    foot_order(c.t, true, 1)
+    c.t.run_for(120.0)
+    debug_assert(foot_rect(c.t, tail_ink).1 <= top, "tail clear")
+    foot_order(c.t, false, 0)
+    c.scroll_up()
+    for _ in 0..<20 {
+      foot_order(c.t, false, 0)
+      c.t.frame(ms=16.0)
+    }
+    c.t.dispose()
+  }
+}
+
+test "scroll_foot: particle stays over the foot until the wheel moves it" {
+  let c = foot_send(particle=true)
+  debug_assert(foot_tree().has_particle_flights(), "particle in flight")
+  c.t.run_for(730.0)
+  foot_order(c.t, true, 1)
+  c.scroll_up()
+  foot_order(c.t, false, 0)
+}
+
+test "scroll_foot: rest releases the carried row" {
+  let c = foot_send()
+  foot_order(c.t, true, 1)
+  view_event(fn() { c.place.rest() })
+  c.t.draw()
+  debug_assert(foot_tree().raised_blocks().is_empty(), "row still raised after rest")
+}
+
+test "scroll_foot: quiet change in the visible span releases the carried row" {
+  let c = foot_send()
+  foot_order(c.t, true, 1)
+  view_event(fn() { c.keys.set([0, 1, 2, 3, 4, 5, 6, 7, 9, 10]) })
+  c.t.draw()
+  debug_assert(foot_tree().raised_blocks().is_empty(), "row still raised after quiet reset")
+}
+
+test "scroll_foot: removing a visible key without starting another way releases the row" {
+  let c = foot_send()
+  foot_order(c.t, true, 1)
+  view_event(fn() {
+    view::transition(fn() { c.keys.set([0, 1, 2, 3, 4, 5, 6, 7, 9, 10]) })
+  })
+  c.t.draw()
+  debug_assert(foot_tree().raised_blocks().is_empty(), "row still raised after non-animated removal")
+}
+
+test "scroll_foot: a subpixel insertion has no FLIP to hold the row up" {
+  let c = foot_send(short=true)
+  debug_assert(foot_tree().flies_now(), "child in flight")
+  debug_assert(foot_tree().raised_blocks().is_empty(), "short FLIP left a row raised")
+}
+
+test "scroll_foot: removing a list releases whole rows with and without FLIP" {
+  for flips in [true, false] {
+    let c = foot_send(flips=flips)
+    foot_order(c.t, true, 1)
+    view_event(fn() { c.shown.set(false) })
+    c.t.draw()
+    debug_assert(foot_tree().raised_blocks().is_empty(), "raised after removal")
+    c.t.dispose()
+  }
+}
+
+test "scroll_foot: scrolling a non-FLIP whole row lowers it immediately" {
+  let c = foot_send(flips=false)
+  foot_order(c.t, true, 1)
+  view_event(fn() { c.scroll.put(c.scroll.most() - 40.0) })
+  debug_assert(!c.scroll.at_foot_now(), "put moved off foot")
+  debug_assert(foot_tree().raised_blocks().is_empty(), "lower before next tick")
+  c.t.frame(ms=16.0)
+  foot_order(c.t, false, 0)
+}
+
+test "scroll_foot: a viewer in the same slot cannot keep a cleared row raised" {
+  let c = foot_send(viewer=true)
+  foot_order(c.t, true, 1)
+  c.t.run_for(240.0)
+  debug_assert(foot_tree().flight_drawn("photo") is Some(_), "viewer in flight")
+  foot_order(c.t, false, 0)
+  debug_assert(foot_rect(c.t, viewer_ink).0 > foot_rect(c.t, foot_ink).0, "viewer above foot")
+}
+
+test "scroll_foot: a viewer in the same slot stays above the foot on scroll" {
+  let c = foot_send(viewer=true)
+  foot_order(c.t, true, 1)
+  debug_assert(foot_tree().flight_drawn("photo") is Some(_), "viewer in flight")
+  c.scroll_up()
+  foot_order(c.t, false, 0)
+  debug_assert(foot_tree().flight_drawn("photo") is Some(_), "viewer still in flight")
+  debug_assert(foot_rect(c.t, viewer_ink).0 > foot_rect(c.t, foot_ink).0, "viewer above foot")
+}
+
+test "scroll_foot: a drawn_over_in drag in a plain scroller stays raised" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(list) {
+      list.width(300.0).height(200.0).scrolls(scroll, fn(rows) {
+        rows.box(fn(row) { row.height(100.0).ground(send_ink).drawn_over_in(list, true) })
+        rows.box(fn(row) { row.height(400.0).ground(foot_ink) })
+      })
+    })
+  }, w=300.0, h=200.0)
+  t.draw()
+  debug_assert(foot_tree().raised_blocks().length() == 1, "dragging")
+  view_event(fn() { scroll.put(40.0) })
+  t.draw()
+  debug_assert(scroll.drawn_now() > 0.0, "scrolled")
+  debug_assert(foot_tree().raised_blocks().length() == 1, "drag still raised")
+  debug_assert(foot_rect(t, send_ink).0 > foot_rect(t, foot_ink).0, "drag drawn last")
+}
