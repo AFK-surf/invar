@@ -4139,13 +4139,23 @@ static void ensure_canvas2(void) {
   }
 }
 
+// The app occupies the top of the surface above the soft keyboard. Compute
+// this before drawing as vhp still describes the preceding frame.
+static int gl_view_height(void) {
+  int vh = (int)(cur_h * cur_scale + 0.5);
+  return vh > 0 && vh < fb_h ? vh : fb_h;
+}
+
+static int shift_stretched(void) {
+  return !(cur_w > 0.0) || !(cur_h > 0.0) || !(cur_scale > 0.0) ||
+         fabs(cur_w * cur_scale - fb_w) >= 0.5 || fabs(cur_h * cur_scale - gl_view_height()) >= 0.5;
+}
+
 // Ping-pong scroll-blit: copy unchanged outer margins (up to 4 non-overlapping strips) plus the shifted interior of
 // `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST). Returns 1 on success, 0 to fall back
 // to a whole-frame redraw.
 static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
-  if (!(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0) || fb_w <= 0 || fb_h <= 0) return 0;
-  // Stretched viewport (cur_w/cur_h * cur_scale != fb_w/fb_h) does not preserve 1:1 physical pixel translation.
-  if (fabs(cur_w * cur_scale - (double)fb_w) >= 0.5 || fabs(cur_h * cur_scale - (double)fb_h) >= 0.5) return 0;
+  if (fb_w <= 0 || fb_h <= 0 || shift_stretched()) return 0;
   int bx0 = (int)ceil(shift_cx * cur_scale - 1.0e-6);
   int by0 = (int)ceil(shift_cy * cur_scale - 1.0e-6);
   int bx1 = (int)floor((shift_cx + shift_cw) * cur_scale + 1.0e-6);
@@ -4153,11 +4163,10 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
   if (bx0 < 0) bx0 = 0;
   if (by0 < 0) by0 = 0;
   if (bx1 > fb_w) bx1 = fb_w;
-  if (by1 > fb_h) by1 = fb_h;
+  if (by1 > gl_view_height()) by1 = gl_view_height();
   int bw = bx1 - bx0;
   int bh = by1 - by0;
-  int adx = shift_dx_px < 0 ? -shift_dx_px : shift_dx_px;
-  int ady = shift_dy_px < 0 ? -shift_dy_px : shift_dy_px;
+  int64_t adx = llabs((long long)shift_dx_px), ady = llabs((long long)shift_dy_px);
   if (bw <= 0 || bh <= 0 || (adx == 0 && ady == 0) || adx >= bw || ady >= bh) return 0;
   int by0_gl = fb_h - by1;
   int by1_gl = fb_h - by0;
@@ -9490,14 +9499,11 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   donor_plan_ready = 1;
   // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of;
   // ScrollShift frames bypass gl_parts_whole so Android tilers warm canvas_fb on frame 1 and ping-pong blit thereafter)
-  int shift_stretched = !(cur_w > 0.0) || !(cur_h > 0.0) ||
-                        fabs(cur_w * cur_scale - (double)fb_w) >= 0.5 ||
-                        fabs(cur_h * cur_scale - (double)fb_h) >= 0.5;
+  int stretched = shift_stretched();
   int parts_whole_now = gl_parts_whole && !shift_has;
-  int shift_warm = shift_has && !offscreen && !canvas_ok && (cur_scale > 0.0) && !shift_stretched;
+  int shift_warm = shift_has && !offscreen && !canvas_ok && !stretched;
   if (shift_has && !shift_warm &&
-      (!canvas_ok || (!offscreen && (!canvas_fb || canvas_w != fb_w || canvas_h != fb_h)) || !(cur_scale > 0.0) ||
-       shift_stretched)) {
+      (!canvas_ok || (!offscreen && (!canvas_fb || canvas_w != fb_w || canvas_h != fb_h)) || stretched)) {
     shift_has = 0;
     dirty_whole = 1;
   }
@@ -9518,8 +9524,7 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   }
   damage_pins.mask = 0;
   if (!whole && !dirty_whole && dirty_n) {
-    int vh = (int)(cur_h * cur_scale + 0.5);
-    int height = vh > 0 && vh < fb_h ? vh : fb_h;
+    int height = gl_view_height();
     double stretch_w = (int)(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
     double stretch_h = height == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
     double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
@@ -9974,13 +9979,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     }
   }
   // the app drawn in the surface's top part, as tall as it was told (the soft keyboard over the rest)
-  int vh = (int)(cur_h * cur_scale + 0.5);
-  vy0 = 0;
-  vhp = fb_h;
-  if (vh > 0 && vh < fb_h) {
-    vy0 = fb_h - vh;
-    vhp = vh;
-  }
+  vhp = gl_view_height();
+  vy0 = fb_h - vhp;
   // (where the pieces of the frame's shapes start: what a capture is of, with what is before it)
   int32_t pieces = count;
   while (pieces > 0 && (int)(fbuf[(pieces - 1) * MB_INST + 5] + 0.5f) == 12) pieces--;

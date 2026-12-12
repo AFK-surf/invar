@@ -28,7 +28,7 @@ let most_edits : Int = 512
 /// The most parts a frame is drawn again in: more are merged, the pair that grows least first.
 let most_parts : Int = 4
 
-/// Parts nearer than this (points) are one.
+/// Parts within this gap (points) may merge if their bounds stay compact.
 let part_gap : Double = 16.0
 
 /// A rect, x0 y0 x1 y1 (empty where x1 <= x0 or y1 <= y0).
@@ -2349,17 +2349,42 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
       for pi, p in parts {
         if !p.meets(gr) || (gi < spans.length() && orders[pi] > spans[gi].1) { continue }
         let first = if gi < spans.length() { spans[gi].0 } else { 0 }
-        if orders[pi] > first {
-          orders[pi] = first
+        let g = gr.within(window)
+        // A narrow edge can meet the same capture as a full-width bar.
+        // Cover the capture once, carrying its first draw through later passes.
+        let mut target = pi
+        if !compact_pair(p, g) {
+          let mut cost = joined_area(p, g) - p.area()
+          for qi, q in parts {
+            if q.holds(g) {
+              target = qi
+              break
+            }
+            if q.meets(g) {
+              let extra = joined_area(q, g) - q.area()
+              if extra < cost {
+                target = qi
+                cost = extra
+              }
+            }
+          }
+          if !compact_pair(parts[target], g) && parts.length() < most_parts {
+            parts.push(g)
+            orders.push(first)
+            grew = true
+            break
+          }
+        }
+        if orders[target] > first {
+          orders[target] = first
           grew = true
         }
-        let g = gr.within(window)
-        if !p.holds(g) {
+        if !parts[target].holds(g) {
           if self.telling {
             self.seen.push("glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
               " to " + gr.x1.to_string() + "," + gr.y1.to_string())
           }
-          p.add(g.x0, g.y0, g.x1, g.y1)
+          parts[target].add(g.x0, g.y0, g.x1, g.y1)
           grew = true
         }
       }
@@ -2403,19 +2428,31 @@ fn settle(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
   }
 }
 
+fn joined_area(a : Rect, b : Rect) -> Double {
+  (dmax(a.x1, b.x1) - dmin(a.x0, b.x0)) * (dmax(a.y1, b.y1) - dmin(a.y0, b.y0))
+}
+
+// Merging a fractional edge strip with a bar can dirty the entire
+// viewport. Allow a fixed overhead for nearby edits. Fewer enforces the cap.
+fn compact_pair(a : Rect, b : Rect) -> Bool {
+  joined_area(a, b) <= (a.area() + b.area()) * 1.5 + 4096.0
+}
+
 fn merge_near(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
   let mut merged = true
   while merged {
     merged = false
     for i in 0..<parts.length() {
       for j in (i + 1)..<parts.length() {
-        if parts[i].near(parts[j]) {
+        let a = parts[i]
+        let b = parts[j]
+        if a.near(b) && compact_pair(a, b) {
           if j < orders.length() {
             if orders[j] < orders[i] { orders[i] = orders[j] }
             let _ = orders.remove(j)
           }
-          let b = remove_rect_at(parts, j)
-          parts[i].add(b.x0, b.y0, b.x1, b.y1)
+          let _ = remove_rect_at(parts, j)
+          a.add(b.x0, b.y0, b.x1, b.y1)
           merged = true
           break
         }
@@ -2436,7 +2473,7 @@ fn fewer(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
       for j in (i + 1)..<parts.length() {
         let a = parts[i]
         let b = parts[j]
-        let u = (dmax(a.x1, b.x1) - dmin(a.x0, b.x0)) * (dmax(a.y1, b.y1) - dmin(a.y0, b.y0))
+        let u = joined_area(a, b)
         let grows = u - a.area() - b.area()
         if grows < best {
           best = grows
