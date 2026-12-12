@@ -24,6 +24,7 @@
 #include <string.h>
 #include <new>
 #include "win_chain_wait.h"
+#include "win_panel_clip.h"
 #include "win_render.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
@@ -316,6 +317,9 @@ struct RenderWin {
   ID3D11RenderTargetView *rtv;
   IDCompositionTarget *dtarget;
   IDCompositionVisual *droot, *dunder, *dcanvas;
+  IDCompositionRectangleClip *dclip;
+  float corner_radius_px;
+  void (*panel_changed)(int wid);  // retained across device loss, unlike the clip
   int external_tex;
   int ext_publish_pending;
   MbWinSharedTexRing ext_ring;
@@ -339,6 +343,10 @@ struct RenderWin {
   int pictures_missing;
   // transparent ground for borderless composed child windows (mb_render_set_clear)
   int clear;
+  // kept warm while hidden (mb_render_set_keep_warm, a window opened with "keepWarm"): an ordinary trim
+  // (mb_render_trim, mb_render_trim_window) leaves its canvas, vertex buffer and swap chain as they are, so showing it
+  // again presents at once; a forced one (mb_render_trim_all: display off, locked, suspended) takes them as any
+  int keep_warm;
   // strict premultiplied-alpha DComp requirement (set only for embedded clear_bg surfaces;
   // standalone panels preserve their original opaque swap-chain fallback on DComp failure)
   int strict_clear;
@@ -420,7 +428,15 @@ struct RenderWin {
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
 static int win_composed_changed(RenderWin *w);
+extern "C" void mb_render_set_panel_changed(int wid, void (*fn)(int)) {
+  if (wid >= 0 && wid < MB_WINS) render_wins[wid].panel_changed = fn;
+}
 static void win_own_held_release(RenderWin *w);
+static void release_panel_clip(RenderWin *w) {
+  if (w->dclip) w->dclip->Release();
+  w->dclip = NULL;
+}
+
 static void render_win_fresh(RenderWin *w) {
   memset(w, 0, sizeof *w);
   w->vw = 800, w->vh = 600, w->vscale = 1;
@@ -463,6 +479,21 @@ static inline void win_present_retry_reset(RenderWin *w) {
 }
 static void win_fence_free_win(RenderWin *w);
 static void win_fence_free_all(void);
+// A resize bucket may be larger than the client. Clip at the visible edge in that case.
+static void update_panel_clip(RenderWin *w, int width, int height) {
+  if (!dcomp || !w->droot || (!w->dclip && w->corner_radius_px <= 0.0f)) return;
+  if (SUCCEEDED(mb_win_panel_clip(dcomp, w->droot, &w->dclip, width, height, w->corner_radius_px)))
+    dcomp->Commit();
+}
+
+extern "C" void mb_render_set_corner_radius(int wid, float radius_px) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  RenderWin *w = &render_wins[wid];
+  if (w->corner_radius_px == radius_px) return;
+  w->corner_radius_px = radius_px > 0.0f ? radius_px : 0.0f;
+  update_panel_clip(w, w->fb_w > 0 ? w->fb_w : w->chain_w, w->fb_h > 0 ? w->fb_h : w->chain_h);
+}
+
 // (a window's own swap chain and its buffer's view, read where `chain` and `rtv` below name the active window's)
 static inline IDXGISwapChain1 *render_win_chain(const RenderWin *w) { return w->chain; }
 static inline ID3D11RenderTargetView *render_win_rtv(const RenderWin *w) { return w->rtv; }
@@ -505,6 +536,10 @@ void mb_render_use(int wid) {
 
 extern "C" void mb_render_set_clear(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) render_wins[wid].clear = on ? 1 : 0;
+}
+
+extern "C" void mb_render_set_keep_warm(int wid, int on) {
+  if (wid >= 0 && wid < MB_WINS) render_wins[wid].keep_warm = on ? 1 : 0;
 }
 
 // the numbers of an instance (packages/ui/src/scene.pion)
@@ -3077,7 +3112,7 @@ static bool shader_path(wchar_t *out, size_t cap, UINT64 key) {
 }
 
 // Local ID3DBlob for cached or baked bytecode so reading shaders never loads d3dcompiler_47.dll.
-struct KeptBlob : public ID3DBlob {
+struct KeptBlob final : public ID3DBlob {
   LONG refs = 1;
   SIZE_T size = 0;
   void *bytes = NULL;
@@ -3635,6 +3670,9 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (SUCCEEDED(hr)) hr = dcanvas->SetContent(chain);
   if (SUCCEEDED(hr)) hr = droot->AddVisual(dunder, FALSE, NULL);
   if (SUCCEEDED(hr)) hr = droot->AddVisual(dcanvas, TRUE, dunder);
+  if (SUCCEEDED(hr) && rw->corner_radius_px > 0.0f)
+    hr = mb_win_panel_clip(dcomp, droot, &rw->dclip, fb_w > 0 ? fb_w : (int)sd.Width,
+                           fb_h > 0 ? fb_h : (int)sd.Height, rw->corner_radius_px);
   if (SUCCEEDED(hr)) hr = dtarget->SetRoot(droot);
   if (SUCCEEDED(hr)) hr = dcomp->Commit();
   if (SUCCEEDED(hr)) {
@@ -3647,6 +3685,7 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   fprintf(stderr, "no DirectComposition (0x%08lx): the window's own swap chain, no native views\n", (unsigned long)hr);
   if (dcanvas) dcanvas->Release();
   if (dunder) dunder->Release();
+  release_panel_clip(rw);
   if (droot) droot->Release();
   if (chain) chain->Release();
   if (dtarget) dtarget->Release();
@@ -4662,6 +4701,7 @@ void mb_render_forget(int wid) {
   grave_put(g, rtv);
   if (dtarget) dtarget->SetRoot(NULL);
   if (dcanvas) dcanvas->SetContent(NULL);
+  release_panel_clip(rw);
   if (droot) {
     droot->RemoveAllVisuals();
     droot->Release();
@@ -5209,6 +5249,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
       pw, ph, chain_w, chain_h, rtv != NULL, can_bucket, /*shrink_margin=*/0,
       D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, &target_w, &target_h);
   if (!need_resize) {
+    update_panel_clip(rw, pw, ph);
     ensure_canvas(0, 0);
     fb_w = pw;
     fb_h = ph;
@@ -5256,6 +5297,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   }
   fb_w = pw;
   fb_h = ph;
+  update_panel_clip(rw, pw, ph);
   rw->shown_ok = 0;
   rw->swap_needs_full = 1;
   win_present_retry_reset(rw);
@@ -6440,6 +6482,8 @@ static uint32_t win_render_trim_impl(void *hiding_hwnd, int force_all) {
       any_visible = 1;
       continue;
     }
+    // (kept warm: an ordinary trim passes it by, hidden or minimized; only a forced one takes its buffers)
+    if (!force_all && rw->keep_warm) continue;
     if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
     ensure_canvas(0, 0);
     if (vbuf) vbuf->Release(), vbuf = NULL;
@@ -10514,6 +10558,7 @@ static void win_device_teardown(void) {
     if (rtv) { rtv->Release(); rtv = NULL; }
     if (dtarget) dtarget->SetRoot(NULL);
     if (dcanvas) dcanvas->SetContent(NULL);
+    release_panel_clip(rw);
     if (droot) { droot->RemoveAllVisuals(); droot->Release(); droot = NULL; }
     if (dunder) { dunder->RemoveAllVisuals(); dunder->Release(); dunder = NULL; }
     if (dcanvas) { dcanvas->Release(); dcanvas = NULL; }
@@ -10613,6 +10658,7 @@ static int win_chain_try(void) {
     return 0;
   }
   win_chain_size_and_reset(1);
+  if (rw->panel_changed) rw->panel_changed(wid);
   return rtv != NULL;
 }
 
@@ -10654,7 +10700,9 @@ static int win_composed_changed(RenderWin *w) {
   int now = 1 + render_win_composed(w);
   int was = w->composed_shown;
   w->composed_shown = now;
-  return was != 0 && was != now;
+  if (!was || was == now) return 0;
+  if (w->panel_changed) w->panel_changed((int)(w - render_wins));
+  return 1;
 }
 
 // The own chain kept on screen as the surface (w) took its composed one back (own_held), let go of, and its
@@ -10676,6 +10724,12 @@ extern "C" void mb_render_chains_retry_now(void) {
     w->chain_wait_at = 1.0;  // (due: any time is past it; 0 would say not waiting)
     mb_host_wake_window_after(k, 0.0);
   }
+}
+
+// A shared device change can affect a hidden panel even when another surface caused it.
+static void notify_panel_rebuild(void) {
+  for (int k = 0; k < MB_WINS; ++k)
+    if (render_wins[k].panel_changed) render_wins[k].panel_changed(k);
 }
 
 static int win_device_rebuild_ex(bool force_warp) {
@@ -10839,6 +10893,7 @@ static int win_device_rebuild_ex(bool force_warp) {
     uint64_t backoff = win_dev_backoff_ms(dev_lost_streak);
     dev_lost_until_ms = GetTickCount64() + backoff;
     mb_host_wake_after((double)backoff);
+    notify_panel_rebuild();
     return 0;
   }
   if (!initial_device_is_warp && (fell_back_to_warp || device_is_software)) {
@@ -10853,6 +10908,7 @@ static int win_device_rebuild_ex(bool force_warp) {
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
   dev_rebuild_count++;
+  notify_panel_rebuild();
   mb_views_device_restored();
   mb_stream_device_restored();
   if (capture_device_changed) capture_device_changed(1);

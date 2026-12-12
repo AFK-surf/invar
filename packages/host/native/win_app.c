@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include "win_render.h"
+#include "win_panel_backdrop.h"
 #include <dwmapi.h>
 #include "post.h"
 #include "frame_late.h"
@@ -198,6 +199,16 @@ typedef struct WinSlot {
   // declarative per-region mouse hit-test state (hit_rects.h)
   MbHitRects hit_rects;
   int hit_cursor_inside;
+  // Requested and effective radii in points. A maximized or full-screen window has square corners.
+  double corner_radius, corner_hit_r;
+  int host_brush_enabled;  // HWND opt-in, kept across material changes
+  int backdrop_host;  // clipped lower target instead of the window-wide DWM material
+  // the kind the app last set and the host took (0: none), put back when the material can show again
+  int backdrop_want;
+  // a material and corner sync is posted to the window (WM_MB_PANEL_SYNC), not run in the renderer's frame
+  int panel_dirty;
+  // kept warm while hidden (its spec's "keepWarm"): its hide trims nothing (mb_render_set_keep_warm)
+  int keep_warm;
   // the app closed it (mb_host_windows op 3): its tree let go of already, out of sight at once (cloaked), drawn and
   // presented no more, till its WM_CLOSE is taken and it is destroyed (win_slot_fresh clears it)
   int closing;
@@ -209,7 +220,7 @@ typedef struct WinSlot {
   HWND restore_fg;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
   int no_redir;
-  // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
+  // native backdrop material active on this window (0: none, 1..5: WindowBackdrop)
   int backdrop;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
   // kept under it as it closes, a second of the role set down and to the right of the one before), when it opened,
@@ -326,6 +337,7 @@ static void win_bg_set(WinSlot *w, double r, double g, double b) {
 }
 static uint64_t g_win_slot_gen = 1;
 static void win_slot_fresh(WinSlot *w) {
+  if (w->backdrop_host) mb_win_panel_backdrop_release(w->h);
   win_bg_free(w);
   mb_win_tip_free(&w->tip);
   mb_hit_rects_free(&w->hit_rects);
@@ -447,6 +459,9 @@ static int first_full_screen_said, first_level_said, first_ignores_said;
 static double *first_hit_rects_said;
 static int first_hit_rects_count;
 static int win_sync_raw_mouse(void);
+// Whether window `s` passes some clicks through by where they fall: click regions said (window_set_hit_rects) or the
+// outside of its rounded corners (corner_hit_r).
+static inline int win_hit_region(const WinSlot *s) { return s->hit_rects.active || s->corner_hit_r > 0.0; }
 static void win_hit_rects_refresh_slot(WinSlot *s);
 static void win_hit_rects_refresh_all(void);
 static int first_held(void);
@@ -509,7 +524,7 @@ enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_A
        WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12,
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
        WM_MB_RESIZE_PACE = WM_APP + 14,
-       WM_MB_OCC_CHECK = WM_APP + 16 };  // (win_life.h has 1 to 5 and 15, win.h 4)
+       WM_MB_OCC_CHECK = WM_APP + 16, WM_MB_PANEL_SYNC = WM_APP + 17 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -665,6 +680,58 @@ static int win_sync_scale(HWND h) {
   ime_place();
   mb_views_rescale();
   return 1;
+}
+
+static void win_sync_panel(int wid, WinSlot *w) {
+  if (!w->h || w->corner_radius <= 0.0) return;
+  double radius = mb_win_corner_reported(0, 1, IsZoomed(w->h), w->full_screen, w->corner_radius, mb_render_composed(wid));
+  float px = (float)(radius * w->scale);
+  mb_render_set_corner_radius(wid, px);
+  if (w->backdrop_host) {
+    RECT c;
+    if (GetClientRect(w->h, &c)) mb_win_panel_backdrop_resize(w->h, c.right, c.bottom, px);
+  }
+  if (w->corner_hit_r != radius) {
+    w->corner_hit_r = radius;
+    win_hit_rects_refresh_slot(w);
+    (void)win_sync_raw_mouse();
+  }
+}
+
+static int win_backdrop_available(int wid);
+static uint64_t win_panel_dev_gen;
+
+// Run on the window's own message loop: the material taken off while it cannot show (want kept) and put back once
+// it can, the corners made to match.
+static void win_panel_resync(int wid) {
+  WinSlot *w = &win_slots[wid];
+  w->panel_dirty = 0;
+  if (!w->h || w->closing) return;
+  uint64_t gen = mb_render_device_gen();
+  if (gen != win_panel_dev_gen) {
+    win_panel_dev_gen = gen;
+    mb_win_panel_backdrop_invalidate_support();
+  }
+  win_sync_panel(wid, w);
+  switch (mb_win_backdrop_resync(w->backdrop_want, w->backdrop, win_backdrop_available(wid))) {
+    case -1: win_apply_backdrop(wid, 0); break;
+    case 1: win_apply_backdrop(wid, w->backdrop_want); break;
+  }
+}
+
+// Called from the renderer as a surface's composition or the device changes: only noted, run by WM_MB_PANEL_SYNC.
+static void win_panel_changed(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *w = &win_slots[wid];
+  if (!w->h || w->closing || w->panel_dirty) return;
+  w->panel_dirty = 1;
+  if (!PostMessageW(w->h, WM_MB_PANEL_SYNC, 0, 0)) w->panel_dirty = 0;
+}
+
+// The app set a material (kind) and the host took it: kept to put back, the renderer telling this window of changes.
+static void win_backdrop_wanted(int wid, int kind) {
+  win_slots[wid].backdrop_want = kind;
+  if (kind) mb_render_set_panel_changed(wid, win_panel_changed);
 }
 
 static void win_sync_scale_for_input(HWND h) {
@@ -991,7 +1058,7 @@ void mb_host_window_show(void) {
       cloak(hwnd, FALSE);
     }
     bring_back();
-    if (win_slots[0].hit_rects.active) win_hit_rects_refresh_slot(&win_slots[0]);
+    if (win_hit_region(&win_slots[0])) win_hit_rects_refresh_slot(&win_slots[0]);
     (void)win_sync_raw_mouse();
   }
 }
@@ -1646,7 +1713,7 @@ static int win_sync_raw_mouse(void) {
   HWND hit_target = NULL;
   for (int i = 0; i < MB_WINS; i++) {
     WinSlot *s = &win_slots[i];
-    if (!s->h || s->closing || !s->hit_rects.active || s->ignores_mouse) continue;
+    if (!s->h || s->closing || !win_hit_region(s) || s->ignores_mouse) continue;
     if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) continue;
     if (i == 0 ? window_hidden : s->hidden_by_app) continue;
     hit_target = s->h;
@@ -2077,6 +2144,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return 0;
   }
+  if ((msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE || msg == WM_POWERBROADCAST ||
+       msg == WM_WTSSESSION_CHANGE || msg == WM_DWMCOMPOSITIONCHANGED) && h == hwnd) {
+    mb_win_panel_backdrop_invalidate_support();
+    for (int k = 0; k < MB_WINS; ++k)
+      if (win_slots[k].backdrop_want || win_slots[k].backdrop || win_slots[k].corner_radius > 0.0)
+        win_panel_changed(k);
+  }
+  if (msg == WM_MB_PANEL_SYNC) {
+    for (int k = 0; k < MB_WINS; ++k)
+      if (win_slots[k].h == h && win_slots[k].panel_dirty) win_panel_resync(k);
+    return 0;
+  }
   LRESULT taken = 0;
   // (the run's life is its first window's: a window beside it only closes, and tells the run its state may have changed)
   if (h != hwnd) {
@@ -2234,7 +2313,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           if (mask & 1) pointer_by(0, 3, -1, -1, 0);
           if (mask & 2) pointer_by(0, 3, -1, -1, 3);
         }
-        if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+        if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       }
       break;
     case WM_PAINT: {
@@ -2306,7 +2385,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                    mb_render_adaptive_settling(win_active));
         HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
         int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
-        if (mb_win_embed_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended())) {
+        // (kept warm: an ordinary hide trims nothing of it, its frame back presented at once with no hold; the
+        // renderer passes it by in any other window's trim too, mb_render_trim_all alone takes it)
+        if (mb_win_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended(), ws->keep_warm)) {
           win_note_trimmed(mb_render_trim_window(h));
         }
       } else if (!IsIconic(h) && !win_render_suspended()) {
@@ -2333,11 +2414,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_MOVE:
       win_occlusion_schedule_check();
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       break;
     case WM_SIZE:
       win_sync_scale(h);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (wp != SIZE_MINIMIZED) win_sync_panel(win_active, ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       if (win_active >= 0 && wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && HIWORD(lp) > 0)
         mb_render_sync_own_hwnd(win_active, (int)LOWORD(lp), (int)HIWORD(lp));
       // (the first, put away minimized, restored from the taskbar: out again, as bring_back has it)
@@ -2524,7 +2606,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
       win_sync_scale(h);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      win_sync_panel(win_active, ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       mb_win_tip_rescale(&ws->tip, h, ws->scale);
       int k = win_of(h);
       if (badge_now_app > 0 && win_has_taskbar_button(k, h)) {
@@ -2571,14 +2654,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ws->tracking_leave = TrackMouseEvent(&t) ? 1 : 0;
       }
       pointer(1, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_MOUSELEAVE:
       ws->tracking_leave = 0;
       if (mb_win_route_on_canvas_mouse_leave(&ws->canvas_hovered, ws->mouse_captured_mask, ws->right_down)) {
         pointer_by(0, 7, -1, -1, 0);
       }
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_RBUTTONDOWN:
       ws->canvas_hovered = 1;
@@ -2590,7 +2673,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->right_down) pointer_button(2, lp, 2);
       ws->right_down = 0;
       win_canvas_sync_after_up(h, wp, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     // the middle button: the host's 3, down and up, held as the primary is (the window's till it is let go)
     case WM_MBUTTONDOWN:
@@ -2607,7 +2690,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       pointer_button(2, lp, 3);
       win_canvas_sync_after_up(h, wp, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_INPUT:
       if (lock_win >= 0) lock_input(h, lp);
@@ -2648,7 +2731,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (!ws->mouse_captured_mask && GetCapture() == h) ReleaseCapture();
       pointer(2, lp);
       win_canvas_sync_after_up(h, wp, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
@@ -2772,6 +2855,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
     case WM_DESTROY:
+      if (ws->backdrop_host) {
+        mb_win_panel_backdrop_release(h);
+        ws->backdrop_host = 0;
+      }
       mb_capture_window_closed(NULL);
       win_unhook_fg_event_hook();
       win_unhook_occ_event_hooks();
@@ -2962,7 +3049,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   mb_start_mark("window made");
   if (!mb_render_init(hwnd)) exit(1);
   render_ready = 1;
-  if (setup_backdrop != 0) win_apply_backdrop(0, setup_backdrop);
+  if (setup_backdrop != 0 && win_apply_backdrop(0, setup_backdrop)) win_backdrop_wanted(0, setup_backdrop);
   mb_start_mark("renderer made");
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
@@ -3783,6 +3870,10 @@ static void win_closed(int wid) {
   }
   win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
+  if (win_slots[wid].backdrop_host) {
+    mb_win_panel_backdrop_release(closed_h);
+    win_slots[wid].backdrop_host = 0;
+  }
   if (closed_h) mb_capture_window_closed(closed_h);
   if (win_active == wid) win_use(0);
   if (closed_h) role_keep(&win_slots[wid], 0);
@@ -4117,7 +4208,7 @@ static void win_apply_ignores_mouse(WinSlot *s) {
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
   LONG_PTR cur = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
   int drag_active = (s->mouse_captured_mask != 0 || s->right_down != 0 || GetCapture() == s->h) ? 1 : 0;
-  int eff = mb_hit_rects_effective_ignores(s->ignores_mouse, s->hit_rects.active, s->hit_cursor_inside, drag_active);
+  int eff = mb_hit_rects_effective_ignores(s->ignores_mouse, win_hit_region(s), s->hit_cursor_inside, drag_active);
   int need_lwa = 0;
   uint32_t next_u = mb_win_ignores_mouse_ex_style(
       (uint32_t)cur, eff, &s->layered_by_ignores, s->no_redir, &need_lwa);
@@ -4138,14 +4229,19 @@ static void win_apply_ignores_mouse(WinSlot *s) {
 static void win_hit_rects_refresh_slot(WinSlot *s) {
   if (!s || !s->h || s->closing) return;
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
-  if (s->hit_rects.active) {
+  if (win_hit_region(s)) {
     POINT p;
-    if (GetCursorPos(&p) && ScreenToClient(s->h, &p)) {
+    RECT c;
+    if (GetCursorPos(&p) && ScreenToClient(s->h, &p) && GetClientRect(s->h, &c)) {
       double k = win_scale(s->h);
       if (k <= 0.0) k = 1.0;
-      s->hit_cursor_inside = mb_hit_rects_contains(&s->hit_rects, (double)p.x / k, (double)p.y / k);
+      // (click regions as said, cut by the rounded corners' outside: hit_rects.h mb_hit_region_takes)
+      s->hit_cursor_inside = mb_hit_region_takes(&s->hit_rects, s->corner_hit_r, (double)p.x / k, (double)p.y / k,
+                                                 0.5 / k, (double)(c.right - c.left) / k,
+                                                 (double)(c.bottom - c.top) / k);
     } else {
-      s->hit_cursor_inside = 0;
+      // (where the pointer is not known: regions said pass it through as ever, rounded corners alone take it)
+      s->hit_cursor_inside = s->hit_rects.active ? 0 : 1;
     }
   } else {
     s->hit_cursor_inside = 0;
@@ -4157,7 +4253,7 @@ static void win_hit_rects_refresh_all(void) {
   if (!raw_mouse_hit_active) return;
   for (int i = 0; i < MB_WINS; i++) {
     WinSlot *s = &win_slots[i];
-    if (s->h && !s->closing && s->hit_rects.active && !s->ignores_mouse) {
+    if (s->h && !s->closing && win_hit_region(s) && !s->ignores_mouse) {
       win_hit_rects_refresh_slot(s);
     }
   }
@@ -4200,6 +4296,10 @@ static int win_open(moonbit_string_t what) {
   if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
   const jv *ign_v = jget(&spec, "ignoresMouseEvents");
   int ignores_mouse = ign_v && ign_v->kind == 't';
+  // (a rounded panel or borderless window: composition clips, win_backdrop.h; kept warm while hidden: win_render.h)
+  double corner_radius = mb_win_corner_radius_norm(jnum(&spec, "cornerRadius", 0.0));
+  const jv *warm_v = jget(&spec, "keepWarm");
+  int keep_warm = warm_v && warm_v->kind == 't';
   const jv *excl_v = jget(&spec, "excludeFromCapture");
   int exclude_capture = excl_v && excl_v->kind == 't';
   const jv *vis_v = jget(&spec, "visible");
@@ -4251,9 +4351,10 @@ static int win_open(moonbit_string_t what) {
   }
   jv_free(&spec);
   free(u);
-  DWORD ex = (DWORD)mb_win_toplevel_ex_style(panel, clear, win_supports_backdrop());
+  int backdrop_supported = win_supports_backdrop();
+  DWORD ex = (DWORD)mb_win_toplevel_ex_style_rounded(panel, borderless, clear, backdrop_supported, corner_radius);
   DWORD st = (panel || clear || borderless) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
-  w->no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 ? 1 : 0;
+  w->no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0;
   win_making = wid;
   HWND h = CreateWindowExW(ex, win_class, title, st, x, y, cx, cy, NULL, NULL, GetModuleHandleW(NULL),
                            NULL);
@@ -4265,6 +4366,14 @@ static int win_open(moonbit_string_t what) {
   w->h = h;
   w->panel = panel;
   w->borderless = borderless;
+  w->keep_warm = keep_warm;
+  w->corner_radius = panel || borderless ? corner_radius : 0.0;
+  // Opt in before creating either composition target. The attribute belongs to the HWND,
+  // so disposing the lower target must leave it set for the next backdrop on this window.
+  if (backdrop_supported && w->no_redir && mb_win_rounded_frameless(panel, borderless, corner_radius)) {
+    BOOL enable = TRUE;
+    w->host_brush_enabled = SUCCEEDED(DwmSetWindowAttribute(h, MB_DWMWA_USE_HOSTBACKDROPBRUSH, &enable, sizeof enable));
+  }
   w->desired_level = desired_level;
   w->step_down_on_resign = step_down;
   w->no_activate = no_activate;
@@ -4295,6 +4404,9 @@ static int win_open(moonbit_string_t what) {
   }
   if (clear) mb_render_set_clear(wid, 1);
   else title_dark_of(h);
+  if (w->corner_radius > 0.0) mb_render_set_panel_changed(wid, win_panel_changed);
+  win_sync_panel(wid, w);
+  if (keep_warm) mb_render_set_keep_warm(wid, 1);
   drop_start(wid);
   w->held = cloak(h, TRUE) ? 1 : 0;
   ShowWindow(h, (!want_visible || no_activate) ? SW_SHOWNOACTIVATE : SW_SHOW);
@@ -4804,7 +4916,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     ShowWindow(s->h, IsIconic(s->h) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(s->h);
   }
-  if (s->hit_rects.active) win_hit_rects_refresh_slot(s);
+  if (win_hit_region(s)) win_hit_rects_refresh_slot(s);
   (void)win_sync_raw_mouse();
   s->want_frame = 1;
   win_occlusion_schedule_check();
@@ -5650,56 +5762,72 @@ static int win_supports_backdrop(void) {
   return mb_win_backdrop_build_supported((uint32_t)vi.dwMajorVersion, (uint32_t)vi.dwBuildNumber, dcomp_disabled);
 }
 
+static int win_backdrop_mode_for_slot(int wid) {
+  WinSlot *w = &win_slots[wid];
+  int supported = w->corner_radius > 0.0 ? w->host_brush_enabled : win_supports_backdrop();
+  return mb_win_backdrop_mode(w->clear, w->panel || w->borderless, w->corner_radius,
+                              mb_render_composed(wid), supported);
+}
+
 static int win_apply_backdrop(int wid, int kind) {
   if (kind < 0 || kind > 5) return 0;
   if (wid < 0 || wid >= MB_WINS) return 0;
   WinSlot *w = &win_slots[wid];
-  if (!w->h || w->clear || w->closing) return kind == 0 ? 1 : 0;
-  if (kind == 0) {
-    if (w->backdrop != 0) {
-      DWORD bt = (DWORD)MB_DWMSBT_NONE;
+  if (!w->h || w->closing) return kind == 0;
+  if (!kind) {
+    if (!w->backdrop) return 1;
+    if (w->backdrop_host) {
+      mb_win_panel_backdrop_release(w->h);
+      w->backdrop_host = 0;
+    } else {
+      DWORD bt = MB_DWMSBT_NONE;
       DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt);
       if (!w->no_redir) {
         MARGINS zero = {0, 0, 0, 0};
         DwmExtendFrameIntoClientArea(w->h, &zero);
       }
-      w->backdrop = 0;
-      mb_render_set_clear(wid, 0);
-      InvalidateRect(w->h, NULL, TRUE);
-      w->want_frame = 1;
     }
-    return 1;
-  }
-  if (!win_supports_backdrop() || !mb_render_composed(wid)) return 0;
-  DWORD bt = (DWORD)mb_win_backdrop_dwm_type(kind);
-  int m = mb_win_backdrop_frame_margin(w->no_redir, 1);
-  MARGINS margins = {m, m, m, m};
-  if (m != 0) {
-    if (FAILED(DwmExtendFrameIntoClientArea(w->h, &margins))) return 0;
   } else {
-    (void)DwmExtendFrameIntoClientArea(w->h, &margins);
-  }
-  if (FAILED(DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt))) {
-    if (m != 0) {
-      MARGINS zero = {0, 0, 0, 0};
-      DwmExtendFrameIntoClientArea(w->h, &zero);
+    int mode = win_backdrop_mode_for_slot(wid);
+    if (!mode) return 0;
+    if (mode == 2) {
+      RECT c;
+      if (!GetClientRect(w->h, &c) ||
+          !mb_win_panel_backdrop_set(w->h, c.right, c.bottom, (float)(w->corner_hit_r * w->scale), 1)) {
+        if (w->backdrop_host) win_apply_backdrop(wid, 0);
+        return 0;
+      }
+      w->backdrop_host = 1;
+    } else {
+      DWORD bt = (DWORD)mb_win_backdrop_dwm_type(kind);
+      int m = mb_win_backdrop_frame_margin(w->no_redir, 1);
+      MARGINS margins = {m, m, m, m};
+      if (FAILED(DwmExtendFrameIntoClientArea(w->h, &margins)) && m != 0) return 0;
+      if (FAILED(DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt))) {
+        if (m != 0) {
+          MARGINS zero = {0, 0, 0, 0};
+          DwmExtendFrameIntoClientArea(w->h, &zero);
+        }
+        return 0;
+      }
     }
-    return 0;
   }
   w->backdrop = kind;
-  mb_render_set_clear(wid, 1);
+  mb_render_set_clear(wid, kind ? 1 : w->clear);
   InvalidateRect(w->h, NULL, TRUE);
   w->want_frame = 1;
   return 1;
 }
 
+static int win_backdrop_available(int wid) {
+  int mode = win_backdrop_mode_for_slot(wid);
+  return mode == 2 ? mb_win_panel_backdrop_supported() : mode != 0;
+}
+
 int32_t mb_host_window_backdrop_supported(void) {
-  if (!win_supports_backdrop()) return 0;
-  if (render_ready && win_active >= 0 && win_active < MB_WINS && win_slots[win_active].h &&
-      !mb_render_composed(win_active)) {
-    return 0;
-  }
-  return 1;
+  if (!render_ready || win_active < 0 || win_active >= MB_WINS || !win_slots[win_active].h)
+    return win_supports_backdrop();
+  return win_backdrop_available(win_active);
 }
 
 int32_t mb_host_set_window_backdrop(int32_t kind) {
@@ -5713,7 +5841,9 @@ int32_t mb_host_set_window_backdrop(int32_t kind) {
     setup_backdrop = kind;
     return 1;
   }
-  return win_apply_backdrop(win_active, kind);
+  if (!win_apply_backdrop(win_active, kind)) return 0;
+  win_backdrop_wanted(win_active, kind);
+  return 1;
 }
 
 // Whether the app's top row is the window's title bar (an inset window, maximized too, not filling its monitor), the
@@ -5770,8 +5900,7 @@ void mb_host_set_full_screen(int32_t on) {
 }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
 
-// How round the system draws the window's corners (@hostapi.window_corner): Windows 11's 8 (its build 22000 on: the
-// rounding DWM gives every window that does not ask otherwise), none maximised; Windows 10's are square.
+// Framed windows follow the system. A composed panel uses the radius of its visual clip.
 double mb_host_window_corner(void) {
   static int build = -1;
   if (build < 0) {
@@ -5784,8 +5913,11 @@ double mb_host_window_corner(void) {
   }
   // (the first window not made yet: as it is to be shown)
   if (first_held()) return mb_first_corner(build, mb_host_full_screen(), &first_said);
-  if (build < 22000 || !ws->h || IsZoomed(ws->h) || ws->full_screen) return 0;
-  return 8;
+  if (!ws->h) return 0;
+  // (an embedded surface as before: the host window's corners)
+  int frameless = (ws->panel || ws->borderless || ws->clear) && !ws->is_embedded_child && !ws->is_embedded_texture;
+  return mb_win_corner_reported(build, frameless, IsZoomed(ws->h) != 0, ws->full_screen, ws->corner_radius,
+                                mb_render_composed(win_active));
 }
 
 // Each corner (@hostapi.window_corner_at): all alike.

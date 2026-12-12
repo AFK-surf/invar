@@ -271,7 +271,9 @@ NSString *mb_ns_from_string(moonbit_string_t s) {
 }
 
 void mb_render_init(CAMetalLayer *layer) { (void)layer; }
-void mb_render_use(int wid) { (void)wid; }
+static int trim_wid;
+static unsigned trims_by_window[MB_WINS];
+void mb_render_use(int wid) { trim_wid = wid; }
 void mb_render_forget(int wid) {
   (void)wid;
   render_forget_calls++;
@@ -298,8 +300,12 @@ static void trim_log_add(char c) {
   if (trim_log_n < (int)sizeof trim_log - 1) trim_log[trim_log_n++] = c;
   trim_log[trim_log_n] = 0;
 }
-void mb_render_trim(void) { trim_log_add('R'); }
-void mb_render_trim_window(void) {}
+void mb_render_trim(void) {
+  if (trim_wid >= 0 && trim_wid < MB_WINS) trims_by_window[trim_wid]++;
+  trim_log_add('R');
+}
+static int render_trim_window_calls;
+void mb_render_trim_window(void) { render_trim_window_calls++; }
 void mb_text_trim(void) { trim_log_add('T'); }
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
@@ -930,6 +936,32 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       CHECK(window_seen == 1);
     }
 
+    // Hiding the last visible panel reaches the global hidden-window trim through tell_state.
+    mb_host_set_app_state(NULL);
+    s5.panel = YES;
+    s5.keepWarm = YES;
+    s0.revealUntil = s5.revealUntil = 0;
+    m0.mockVisible = NO;
+    m5.mockVisible = YES;
+    m5.mockCovered = NO;
+    tell_state();
+    CHECK(window_seen == 1);
+    unsigned normal = trims_by_window[0], warm = trims_by_window[5];
+    m5.mockVisible = NO;
+    tell_state();
+    CHECK(window_seen == 0 && trims_by_window[0] > normal && trims_by_window[5] == warm);
+    trim_all_renders(YES);
+    CHECK(trims_by_window[5] == warm + 1);
+    screens_asleep = 1;
+    trim_hidden();
+    CHECK(trims_by_window[5] == warm + 2);
+    screens_asleep = 0;
+    [win_slots removeObjectForKey:@0];
+    trim_hidden();
+    CHECK(trims_by_window[5] == warm + 2);
+    win_slots[@0] = s0;
+    m0.mockVisible = m5.mockVisible = YES;
+    printf("mac_tray_panel: last visible and single kept-warm panel retained, forced and sleep trims checked\n");
     render_adaptive_settling_result = 0;
     [v0.link invalidate]; v0.link = nil;
     [v5.link invalidate]; v5.link = nil;
@@ -5224,6 +5256,131 @@ static int role_child(NSString *phase, NSString *role) {
   return 1;
 }
 
+// A rounded borderless floating panel ("cornerRadius") and one kept warm while hidden ("keepWarm"): its layers cut to
+// the radius with the continuous curve, the backdrop material allowed behind its transparent ground and cut alike,
+// window_corner its own radius (a panel or borderless window without one square), and its hide trimming nothing.
+static void rounded_layer_ok(CALayer *l, double r, const char *what) {
+  int ok = l && fabs(l.cornerRadius - r) < 1e-9 && [l.cornerCurve isEqualToString:kCACornerCurveContinuous] &&
+           l.masksToBounds;
+  if (!ok) fprintf(stderr, "rounded layer %s: radius %.2f, expected %.2f\n", what, l ? l.cornerRadius : -1.0, r);
+  CHECK(ok);
+}
+static void test_rounded_keep_warm_panel(void) {
+  int back = win_active;
+  NSString *rounded = @"{\"panel\":true,\"borderless\":true,\"clear\":true,\"cornerRadius\":12,\"keepWarm\":true,"
+                      @"\"visible\":true,\"x\":40,\"y\":40,\"w\":240,\"h\":120}";
+  int rw = mb_host_windows(1, 0, mb_string_from_ns(rounded));
+  CHECK(rw > 0);
+  MBWinSlot *rs = win_slots[@(rw)];
+  CHECK(rs != nil && rs.panel && rs.clearWindow && rs.keepWarm && rs.cornerRadius == 12.0);
+  if (rs) {
+    rounded_layer_ok(rs.box.layer, 12.0, "box");
+    rounded_layer_ok(rs.view.layer, 12.0, "view");
+    // the backdrop material behind a transparent ground: allowed for a rounded panel, cut to its corners
+    CHECK(mac_apply_backdrop(rw, 1) == 1);
+    CHECK(rs.backdropView != nil && rs.backdrop == 1);
+    rounded_layer_ok(rs.backdropView.layer, 12.0, "backdrop");
+    CHECK(render_clear_last_wid == rw && render_clear_last_on == 1 && rs.win.isOpaque == NO);
+    // taken away: still transparent (never made opaque)
+    CHECK(mac_apply_backdrop(rw, 0) == 1);
+    CHECK(rs.backdropView == nil && rs.backdrop == 0);
+    CHECK(render_clear_last_wid == rw && render_clear_last_on == 1);
+    CHECK(rs.win.isOpaque == NO && [rs.win.backgroundColor isEqual:NSColor.clearColor]);
+    rounded_layer_ok(rs.box.layer, 12.0, "box after backdrop");
+    win_use(rw);
+    CHECK(mb_host_window_corner() == 12.0 && mb_host_window_corner_at(2) == 12.0);
+    win_use(back);
+    // kept warm: hidden and shown again with nothing of its drawing given back
+    int trims = render_trim_window_calls;
+    mb_host_window_set_visible(rw, 0);
+    CHECK(rs.hiddenByApp == YES && !rs.win.isVisible);
+    CHECK(render_trim_window_calls == trims);
+    mb_host_window_set_visible(rw, 1);
+    CHECK(rs.hiddenByApp == NO);
+  }
+
+  // an ordinary transparent panel: square, no backdrop behind its transparent ground, its hide trims its drawing
+  NSString *plain = @"{\"panel\":true,\"visible\":true,\"x\":60,\"y\":60,\"w\":200,\"h\":100}";
+  int pw = mb_host_windows(1, 0, mb_string_from_ns(plain));
+  CHECK(pw > 0 && pw != rw);
+  MBWinSlot *ps = win_slots[@(pw)];
+  CHECK(ps != nil && ps.panel && ps.clearWindow && !ps.keepWarm && ps.cornerRadius == 0.0);
+  if (ps) {
+    CHECK(ps.box.layer.cornerRadius == 0.0);
+    CHECK(mac_apply_backdrop(pw, 1) == 0 && ps.backdropView == nil);
+    win_use(pw);
+    CHECK(mb_host_window_corner() == 0.0);
+    win_use(back);
+    int trims = render_trim_window_calls;
+    mb_host_window_set_visible(pw, 0);
+    CHECK(render_trim_window_calls == trims + 1);
+    mb_host_window_set_visible(pw, 1);
+  }
+
+  // a borderless window with a small radius, one with a negative radius (square), and a framed window's own frame
+  int bw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"borderless\":true,\"cornerRadius\":5,\"visible\":true}"));
+  int nw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"borderless\":true,\"cornerRadius\":-5,\"visible\":true}"));
+  int fw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"cornerRadius\":9,\"visible\":true,\"w\":300,\"h\":200}"));
+  CHECK(bw > 0 && nw > 0 && fw > 0);
+  MBWinSlot *bs = win_slots[@(bw)], *ns = win_slots[@(nw)], *fs = win_slots[@(fw)];
+  CHECK(bs && bs.cornerRadius == 5.0 && !bs.keepWarm);
+  if (bs) {
+    rounded_layer_ok(bs.box.layer, 5.0, "borderless box");
+    CHECK(!bs.clearWindow && !bs.win.isOpaque && [bs.win.backgroundColor isEqual:NSColor.clearColor]);
+    CHECK(bs.box.layer.backgroundColor && CGColorGetAlpha(bs.box.layer.backgroundColor) == 1.0);
+    CHECK(mac_apply_backdrop(bw, 1) == 1 && !bs.win.isOpaque);
+    CHECK([bs.win.backgroundColor isEqual:NSColor.clearColor] && !bs.box.layer.backgroundColor);
+    CHECK(mac_apply_backdrop(bw, 0) == 1 && !bs.win.isOpaque);
+    CHECK([bs.win.backgroundColor isEqual:NSColor.clearColor]);
+    CHECK(bs.box.layer.backgroundColor && CGColorGetAlpha(bs.box.layer.backgroundColor) == 1.0);
+    // its ground follows the window's appearance, light to dark and back, the material off as on
+    CGColorRef grounds[2] = {NULL, NULL};
+    NSAppearanceName names[2] = {NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+    for (int i = 0; i < 2; i++) {
+      __block CGColorRef g = NULL;
+      [[NSAppearance appearanceNamed:names[i]] performAsCurrentDrawingAppearance:^{
+        g = CGColorRetain(NSColor.windowBackgroundColor.CGColor);
+      }];
+      grounds[i] = g;
+    }
+    CHECK(grounds[0] && grounds[1] && !CGColorEqualToColor(grounds[0], grounds[1]));
+    for (int step = 0; step < 4; step++) {
+      int dark = step & 1;
+      bs.win.appearance = [NSAppearance appearanceNamed:names[dark]];
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+      if (step == 2) CHECK(mac_apply_backdrop(bw, 2) == 1 && mac_apply_backdrop(bw, 0) == 1);
+      int same = bs.box.layer.backgroundColor && CGColorEqualToColor(bs.box.layer.backgroundColor, grounds[dark]);
+      if (!same) fprintf(stderr, "rounded ground at step %d (%s) not the appearance's\n", step, dark ? "dark" : "light");
+      CHECK(same);
+    }
+    bs.win.appearance = nil;
+    CGColorRelease(grounds[0]);
+    CGColorRelease(grounds[1]);
+  }
+  printf("mac_tray_panel: rounded transparent panel and borderless opaque ground with backdrop on/off and appearance checked\n");
+  CHECK(ns && ns.cornerRadius == 0.0 && ns.box.layer.cornerRadius == 0.0);
+  CHECK(fs && fs.cornerRadius == 0.0 && fs.box.layer.cornerRadius == 0.0);
+  win_use(bw);
+  CHECK(mb_host_window_corner() == 5.0);
+  win_use(nw);
+  CHECK(mb_host_window_corner() == 0.0);
+  win_use(fw);
+  CHECK(mb_host_window_corner() > 0.0);
+  win_use(back);
+
+  // (closed as a run of windows does, so the last of them closing does not end this bare run)
+  setenv("MBUI_WINDOW", "1", 1);
+  NSArray *opened = @[ @(fw), @(nw), @(bw), @(pw), @(rw) ];
+  for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+  CHECK(wait_until(^BOOL {
+          for (NSNumber *k in opened)
+            if (win_slots[k] != nil) return NO;
+          return YES;
+        }, MB_TEST_WAIT_MOST, "rounded and kept-warm windows' slots gone as they close",
+        ^NSString * { return slots_left(opened); }));
+  unsetenv("MBUI_WINDOW");
+}
+
 static void test_role_sizes(void) {
   NSString *role = NSUUID.UUID.UUIDString;
   for (NSString *phase in @[ @"--role-save", @"--role-read" ]) {
@@ -6195,6 +6352,7 @@ int main(int argc, char **argv) {
       test_mac_reentrant_win_slots_close(v0, s0);
       test_mac_window_close_aba_guard();
       test_secondary_full_screen_behavior();
+      test_rounded_keep_warm_panel();
       test_role_sizes();
     }
   }

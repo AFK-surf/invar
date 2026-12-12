@@ -193,6 +193,12 @@ static inline int mb_win_embed_should_trim_on_hide(int is_embedded_child, int ro
   return (root_minimized || suspended) ? 1 : 0;
 }
 
+// A kept-warm surface retains its buffers even when minimized. Suspension forces reclamation.
+static inline int mb_win_should_trim_on_hide(int is_embedded_child, int root_minimized, int suspended, int keep_warm) {
+  if (keep_warm && !suspended) return 0;
+  return mb_win_embed_should_trim_on_hide(is_embedded_child, root_minimized, suspended);
+}
+
 // Plans swapchain dimensions for mb_render_set_size(). Returns 0 when the
 // existing swapchain and RTV can be reused with zero DXGI ResizeBuffers calls,
 // or 1 when ResizeBuffers should run with (*out_target_w, *out_target_h).

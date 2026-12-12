@@ -218,6 +218,18 @@ double mb_app_scale(void) { return 1.0; }
 static double test_present_time_ms = 0.0;
 #define MB_WIN_TEST_PRESENT_TIME_MS test_present_time_ms
 #include <d3d11_1.h>
+struct AppliedClip {
+  void *clip;
+  float l, t, r, b, radius;
+  int mode;
+};
+static AppliedClip first_clip, last_clip;
+static int clips_applied;
+static void record_clip(void *clip, float l, float t, float r, float b, float radius, int mode) {
+  last_clip = {clip, l, t, r, b, radius, mode};
+  if (!clips_applied++) first_clip = last_clip;
+}
+#define MB_WIN_PANEL_CLIP_APPLIED record_clip
 #include "win_render.cpp"
 #include "frame_late.h"
 
@@ -942,11 +954,39 @@ static void test_win_triple_buffer_headroom(void) {
     mb_render_set_size(W, H, (double)W, (double)H, 1.0);
     check_device_and_chain(0);
 
+    // A bucket is larger than the panel. Check the actual successful DirectComposition calls
+    // both when recreating the visual and after reconciling it with the HWND's client size.
+    auto check_clip = [&](const AppliedClip &applied, int w, int h) {
+      CHECK(rw->dclip && applied.clip == rw->dclip);
+      CHECK(applied.l == 0 && applied.t == 0 && applied.r == (float)w && applied.b == (float)h);
+      CHECK(applied.radius == 18.0f && applied.mode == DCOMPOSITION_BORDER_MODE_SOFT);
+    };
+    CHECK(dcomp && droot);
+    mb_render_set_corner_radius(0, 18.0f);
+    check_clip(last_clip, W, H);
+    rw->resizing = 1;
+    mb_render_set_size(301, 203, 301.0, 203.0, 1.0);
+    CHECK(chain_w > fb_w && chain_h > fb_h);
+    check_clip(last_clip, 301, 203);
+
     // Device-loss rebuild must preserve MaxFrameLatency == 1 and BufferCount == 3.
     win_device_teardown();
+    CHECK(!rw->dclip && rw->corner_radius_px == 18.0f);
+    clips_applied = 0;
     dev_lost_until_ms = 0;
     CHECK(win_device_rebuild() == 1);
     check_device_and_chain(0);
+    CHECK(clips_applied >= 2);
+    check_clip(first_clip, 301, 203);
+    check_clip(last_clip, fb_w, fb_h);
+    mb_render_set_size(301, 203, 301.0, 203.0, 1.0);
+    CHECK(chain_w > fb_w && chain_h > fb_h);
+    check_clip(last_clip, fb_w, fb_h);
+    printf("win_vbuf: panel rebuild clip 0,0,%d,%d chain %d x %d radius %.1f soft %d\n",
+           fb_w, fb_h, chain_w, chain_h, last_clip.radius, last_clip.mode == DCOMPOSITION_BORDER_MODE_SOFT);
+    mb_render_set_corner_radius(0, 0.0f);
+    CHECK(!rw->dclip);
+    rw->resizing = 0;
 
     // MBUI_NO_DCOMP=1 (make_own_chain -> FLIP_DISCARD): must preserve MaxFrameLatency == 1, BufferCount == 3,
     // and present partial redraws via Present() (not Present1 DirtyRects, which fails on FLIP_DISCARD).
@@ -1060,12 +1100,24 @@ static void test_strict_surface_waits_for_dcomp(void) {
     CHECK(mb_render_open_ex(1, side, 1) == 1 && mb_render_open_ex(2, sibling, 0) == 1);
     CHECK(strict_present_drawn(1, 0.9) == 1 && strict_present_drawn(2, 0.8) == 1);
     CHECK(mb_render_composed(1) == 1);
+    static int observed_composition, material_want, material_on, material_restored;
+    observed_composition = -1;
+    material_want = 3, material_on = 3, material_restored = 0;  // a rounded panel with the app's material
+    // The host's resync (win_backdrop.h) as the window's message loop runs it after each notice.
+    mb_render_set_panel_changed(1, [](int wid) {
+      observed_composition = mb_render_composed(wid);
+      int act = mb_win_backdrop_resync(material_want, material_on, observed_composition);
+      if (act < 0) material_on = 0;
+      if (act > 0) material_on = material_want, material_restored++;
+    });
     uint32_t rebuilds0 = dev_rebuild_count;
     test_present_time_ms = 50000.0;  // (the renderer's clock, win_now_qpc_ms, held still: the backoff counted on it)
     test_wake_window_calls = 0;
     strict_lose_device_no_dcomp();
     CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);  // the device stands (before: 0, torn down again)
     CHECK(strict_present_drawn(2, 0.35) == 1);  // the opaque one draws again
+    CHECK(observed_composition == 0);
+    CHECK(material_on == 0 && material_want == 3 && material_restored == 0);  // taken off, the app's kind kept
     CHECK(!strict_has_chain(1) && mb_render_composed(1) == 0);  // the strict one waits, never opaque
     CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
     CHECK(mb_render_views_retrying(1) && !mb_render_views_retrying(0) && !mb_render_views_retrying(2));
@@ -1093,6 +1145,9 @@ static void test_strict_surface_waits_for_dcomp(void) {
     SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
     CHECK(strict_present_drawn(1, 0.6) == 1);
     CHECK(strict_has_chain(1) && mb_render_composed(1) == 1 && render_wins[1].chain_wait_at == 0.0);
+    CHECK(observed_composition == 1);
+    CHECK(material_on == 3 && material_restored == 1);  // put back by itself
+    mb_render_set_panel_changed(1, NULL);
     CHECK(!mb_render_views_retrying(1) && !mb_render_views_retrying(2));
     CHECK(dev_rebuild_count == rebuilds0 + 1);
     CHECK(strict_present_drawn(2, 0.4) == 1);
@@ -5623,6 +5678,92 @@ int main(void) {
       CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == 2);
       CHECK(c0.present_calls == pres_before);  // DWM taskbar thumbnail preserved!
       CHECK(dxgi3_trim_count == tr2 + 1);
+
+      // 24e. keepWarm: a window kept warm (mb_render_set_keep_warm) is passed by in an ordinary trim, hidden or not,
+      //      alone or beside a window that is trimmed, its swap chain and buffers kept, never in the result, so the
+      //      host's win_note_trimmed leaves it untrimmed and showing it again needs no cloak hold; a forced trim
+      //      (mb_render_trim_all: display off, locked, suspended) still takes it, and its reshow is held as any.
+      {
+        ShowWindow(h0, SW_SHOWNOACTIVATE);
+        ShowWindow(h1, SW_SHOWNOACTIVATE);
+        CHECK(IsWindowVisible(h0) && IsWindowVisible(h1) && !IsIconic(h0));
+        ID3D11Buffer *vw0 = NULL, *vw1 = NULL;
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vw0)) && vw0 != NULL);
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vw1)) && vw1 != NULL);
+        rw = &render_wins[0];
+        vbuf = vw0;
+        vbuf_cap = 256;
+        fb_w = chain_w = 128;
+        fb_h = chain_h = 128;
+        rw = &render_wins[1];
+        vbuf = vw1;
+        vbuf_cap = 256;
+        fb_w = chain_w = 128;
+        fb_h = chain_h = 128;
+        mb_render_set_keep_warm(1, 1);
+        CHECK(render_wins[1].keep_warm == 1 && render_wins[0].keep_warm == 0);
+        int rs0 = c0.resize_calls, rs1 = c1.resize_calls, ps1 = c1.present_calls;
+        // the host's slots as win_note_trimmed keeps them (one trimmed bit, buffer generation, hold a window)
+        int tr_w[2] = {0, 0}, hd_w[2] = {0, 0};
+        uint64_t gen_w[2] = {0, 0};
+        auto note = [&](uint32_t bits) {
+          for (int k = 0; k < 2; k++)
+            if (bits & (1u << k)) mb_win_buffer_lost(0, &gen_w[k], &tr_w[k], &hd_w[k], NULL);
+        };
+        // its own ordinary hide (WM_SHOWWINDOW(FALSE): the host asks no trim, mb_win_should_trim_on_hide; were it
+        // asked, the renderer passes it by): nothing of it taken
+        CHECK(mb_win_should_trim_on_hide(0, 0, 0, 1) == 0);
+        uint32_t bits = mb_render_trim_window(h1);
+        note(bits);
+        CHECK((bits & 3u) == 0u);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && chain_w == 128 && c1.resize_calls == rs1 && c1.present_calls == ps1);
+        rw = &render_wins[0];
+        CHECK(vbuf == vw0 && fb_w == 128 && c0.resize_calls == rs0);
+        ShowWindow(h1, SW_HIDE);
+        CHECK(!IsWindowVisible(h1));
+        bits = mb_render_trim();
+        note(bits);
+        CHECK((bits & 3u) == 0u);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && c1.resize_calls == rs1);
+        // shown again: not trimmed, so no cloak hold (its frame back presented at once)
+        CHECK(tr_w[1] == 0 && gen_w[1] == 0);
+        CHECK(mb_win_reshow_wants_hold(0, 0, 0, tr_w[1], hd_w[1]) == 0);
+        // the other, ordinary window hidden beside it: trimmed as ever, the kept-warm one left as it is
+        uint32_t tr3 = dxgi3_trim_count;
+        bits = mb_render_trim_window(h0);
+        note(bits);
+        CHECK((bits & 3u) == 1u);
+        rw = &render_wins[0];
+        CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == rs0 + 1);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && c1.resize_calls == rs1);
+        CHECK(dxgi3_trim_count == tr3 + 1);  // (nothing visible: the device trimmed, the kept-warm buffers kept)
+        CHECK(tr_w[0] == 1 && mb_win_reshow_wants_hold(0, 0, 0, tr_w[0], hd_w[0]) == 1);
+        CHECK(tr_w[1] == 0);
+        // minimized and kept warm: an ordinary trim passes it by too
+        ShowWindow(h1, SW_SHOWMINNOACTIVE);
+        CHECK(IsIconic(h1));
+        bits = mb_render_trim();
+        CHECK((bits & 2u) == 0u);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && c1.resize_calls == rs1);
+        // display off / locked / suspended: the forced trim takes it, and its reshow is held
+        ShowWindow(h1, SW_HIDE);
+        bits = mb_render_trim_all();
+        note(bits);
+        CHECK((bits & 2u) == 2u);
+        rw = &render_wins[1];
+        CHECK(vbuf == NULL && fb_w == 16 && chain_w == 16 && c1.resize_calls == rs1 + 1);
+        CHECK(tr_w[1] == 1 && gen_w[1] == 1 && mb_win_reshow_wants_hold(0, 0, 0, tr_w[1], hd_w[1]) == 1);
+        // a window opened afresh in the slot is not kept warm (render_win_fresh clears it)
+        mb_render_set_keep_warm(1, 0);
+        CHECK(render_wins[1].keep_warm == 0);
+        mb_render_set_keep_warm(-1, 1);
+        mb_render_set_keep_warm(MB_WINS, 1);
+        if (failed == 0) printf("win_vbuf: keepWarm trims ok\n");
+      }
 
       // Clean up temporary HWNDs and restore offscreen render_wins[0..1] state.
       rw = &render_wins[1];

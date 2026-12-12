@@ -9,6 +9,8 @@
 //   n == 0 so no point hits (entire window passes clicks through unless drag_active).
 // - Hit test: half-open [x, x + w) x [y, y + h) in logical points relative to window content
 //   top-left (0, 0).
+// - Rounded corners (mb_hit_region_takes): a window rounded by the host has the outside of its corners pass
+//   clicks through as if a region left them out, with or without click regions (intersected with them).
 // - Effective click-through priority:
 //     1. explicit_ignores != 0  -> 1 (explicit window_set_ignores_mouse(wid, true) always wins)
 //     2. !hit_rect_mode         -> 0 (full window clickable)
@@ -105,6 +107,36 @@ static inline int mb_hit_rects_effective_ignores(
   if (!hit_rect_mode) return 0;
   if (drag_active) return 0;
   return cursor_inside ? 0 : 1;
+}
+
+// Whether (px, py) (logical points from the window's top left) is inside its w x h client area with corners rounded
+// to radius r (taken to at most half the shorter side; r <= 0: the plain rectangle).
+static inline int mb_hit_round_rect_contains(double px, double py, double w, double h, double r) {
+  if (!isfinite(px) || !isfinite(py) || !(w > 0.0) || !(h > 0.0)) return 0;
+  if (px < 0.0 || py < 0.0 || px >= w || py >= h) return 0;
+  if (!(r > 0.0) || !isfinite(r)) return 1;
+  double half = (w < h ? w : h) * 0.5;
+  if (r > half) r = half;
+  double cx = px < r ? r : (px > w - r ? w - r : px);
+  double cy = py < r ? r : (py > h - r ? h - r : py);
+  double dx = px - cx, dy = py - cy;
+  return dx * dx + dy * dy <= r * r;
+}
+
+// Whether a window with click regions `hr` and rounded corners `corner_r` (0: square) takes a click at (px, py):
+// region mode (hr->active) as mb_hit_rects_contains has it, cut further by the rounded corners; with no click
+// regions, a point off the window altogether counts as taken (nothing there to pass through, so the window's styles
+// stay as they are while the pointer is elsewhere) and only the corners' outside passes clicks through.
+// (px, py) is the pixel origin in logical points. Test both shapes at the same pixel centre,
+// adding half_px (0.5 divided by the display scale) once per axis.
+static inline int mb_hit_region_takes(const MbHitRects *hr, double corner_r, double px, double py, double half_px,
+                                      double w, double h) {
+  int rects = hr && hr->active;
+  double cx = px + half_px, cy = py + half_px;
+  if (rects && !mb_hit_rects_contains(hr, cx, cy)) return 0;
+  if (!(corner_r > 0.0)) return 1;
+  if (!rects && (cx < 0.0 || cy < 0.0 || cx >= w || cy >= h)) return 1;
+  return mb_hit_round_rect_contains(cx, cy, w, h, corner_r);
 }
 
 // Converts a valid logical-point rect (x, y, w, h) to integer bounds [floor(x), ceil(x+w)) x

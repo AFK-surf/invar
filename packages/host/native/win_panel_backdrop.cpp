@@ -1,0 +1,288 @@
+// A window-wide DWM material would show through the transparent corners of a popup.
+// Keep the material on the lower target, under the renderer's topmost DirectComposition target.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <roapi.h>
+#include <dxgi1_2.h>
+#include <windows.ui.viewmanagement.h>
+#include <wrl.h>
+#include <wrl/wrappers/corewrappers.h>
+#include <windows.ui.composition.h>
+#include <windows.ui.composition.desktop.h>
+#include <windows.ui.composition.interop.h>
+#include <windows.graphics.effects.interop.h>
+#include <DispatcherQueue.h>
+#include <initguid.h>
+#include <d2d1effects.h>
+#include <stdio.h>
+#include "win_render.h"
+#include "win_panel_backdrop.h"
+
+#pragma comment(lib, "runtimeobject.lib")
+
+namespace {
+using namespace Microsoft::WRL;
+using Microsoft::WRL::Wrappers::HString;
+using Microsoft::WRL::Wrappers::HStringReference;
+namespace comp = ABI::Windows::UI::Composition;
+namespace fx = ABI::Windows::Graphics::Effects;
+namespace foundation = ABI::Windows::Foundation;
+namespace system_api = ABI::Windows::System;
+
+#define PANEL_TRY(call) do { HRESULT result_ = (call); if (FAILED(result_)) { \
+  fprintf(stderr, "panel backdrop: %s failed (0x%08lx)\n", #call, (unsigned long)result_); return result_; \
+} } while (0)
+
+// HostBackdropBrush is an effect source. Saturation 1 leaves the system's sampled material unchanged.
+class Saturation final : public RuntimeClass<RuntimeClassFlags<WinRtClassicComMix | InhibitFtmBase>,
+                                            fx::IGraphicsEffect, fx::IGraphicsEffectSource,
+                                            fx::IGraphicsEffectD2D1Interop, FtmBase> {
+  InspectableClass(L"Invar.HostBackdropSaturation", BaseTrust);
+  HString name;
+ public:
+  ComPtr<fx::IGraphicsEffectSource> source;
+  ComPtr<foundation::IPropertyValue> amount;
+  IFACEMETHODIMP get_Name(HSTRING *out) noexcept override { return name.CopyTo(out); }
+  IFACEMETHODIMP put_Name(HSTRING value) noexcept override { return name.Set(value); }
+  IFACEMETHODIMP GetEffectId(GUID *id) noexcept override { *id = CLSID_D2D1Saturation; return S_OK; }
+  IFACEMETHODIMP GetNamedPropertyMapping(LPCWSTR key, UINT *index, fx::GRAPHICS_EFFECT_PROPERTY_MAPPING *map) noexcept override {
+    if (!key || _wcsicmp(key, L"Saturation") != 0) return E_INVALIDARG;
+    *index = 0;
+    *map = fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+    return S_OK;
+  }
+  IFACEMETHODIMP GetPropertyCount(UINT *count) noexcept override { *count = 1; return S_OK; }
+  IFACEMETHODIMP GetProperty(UINT index, foundation::IPropertyValue **out) noexcept override {
+    return index ? E_BOUNDS : amount.CopyTo(out);
+  }
+  IFACEMETHODIMP GetSourceCount(UINT *count) noexcept override { *count = 1; return S_OK; }
+  IFACEMETHODIMP GetSource(UINT index, fx::IGraphicsEffectSource **out) noexcept override {
+    return index ? E_BOUNDS : source.CopyTo(out);
+  }
+};
+
+struct Panel {
+  HWND hwnd = nullptr;
+  ComPtr<comp::ICompositionTarget> target;
+  ComPtr<comp::IVisual> visual;
+  ComPtr<comp::ICompositionRoundedRectangleGeometry> geometry;
+  ComPtr<comp::ICompositionEffectFactory> factory;
+
+  int status() const {
+    comp::CompositionEffectFactoryLoadStatus state;
+    if (!factory || FAILED(factory->get_LoadStatus(&state))) return -1;
+    if (state == comp::CompositionEffectFactoryLoadStatus_Pending) return 0;
+    return state == comp::CompositionEffectFactoryLoadStatus_Success ? 1 : -1;
+  }
+
+  HRESULT resize(int w, int h, float radius) {
+    using foundation::Numerics::Vector2;
+    float limit = 0.5f * (float)(w < h ? w : h);
+    float r = radius < limit ? radius : limit;
+    if (r < 0.0f) r = 0.0f;
+    PANEL_TRY(visual->put_Size(Vector2{(float)w, (float)h}));
+    PANEL_TRY(geometry->put_Offset(Vector2{0.0f, 0.0f}));
+    PANEL_TRY(geometry->put_Size(Vector2{(float)w, (float)h}));
+    return geometry->put_CornerRadius(Vector2{r, r});
+  }
+
+  HRESULT attach(comp::ICompositor *owner, int w, int h, float radius) {
+    ComPtr<comp::Desktop::ICompositorDesktopInterop> desktop;
+    PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&desktop)));
+    ComPtr<comp::Desktop::IDesktopWindowTarget> lower;
+    PANEL_TRY(desktop->CreateDesktopWindowTarget(hwnd, FALSE, &lower));
+    PANEL_TRY(lower.As(&target));
+
+    ComPtr<comp::ISpriteVisual> sprite;
+    PANEL_TRY(owner->CreateSpriteVisual(&sprite));
+    PANEL_TRY(sprite.As(&visual));
+    ComPtr<comp::ICompositor5> shapes;
+    ComPtr<comp::ICompositor6> clips;
+    PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&shapes)));
+    PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&clips)));
+    PANEL_TRY(shapes->CreateRoundedRectangleGeometry(&geometry));
+    PANEL_TRY(resize(w, h, radius));
+    ComPtr<comp::ICompositionGeometry> shape;
+    ComPtr<comp::ICompositionGeometricClip> rounded;
+    ComPtr<comp::ICompositionClip> clip;
+    PANEL_TRY(geometry.As(&shape));
+    PANEL_TRY(clips->CreateGeometricClipWithGeometry(shape.Get(), &rounded));
+    PANEL_TRY(rounded.As(&clip));
+    PANEL_TRY(visual->put_BorderMode(comp::CompositionBorderMode_Soft));
+    PANEL_TRY(visual->put_Clip(clip.Get()));
+
+    ComPtr<comp::ICompositor3> brushes;
+    ComPtr<comp::ICompositionBackdropBrush> backdrop;
+    ComPtr<comp::ICompositionBrush> input, output;
+    PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&brushes)));
+    PANEL_TRY(brushes->CreateHostBackdropBrush(&backdrop));
+    PANEL_TRY(backdrop.As(&input));
+    ComPtr<comp::ICompositionEffectSourceParameterFactory> parameters;
+    PANEL_TRY(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_UI_Composition_CompositionEffectSourceParameter).Get(),
+                                     IID_PPV_ARGS(&parameters)));
+    HStringReference key(L"Backdrop");
+    ComPtr<comp::ICompositionEffectSourceParameter> parameter;
+    PANEL_TRY(parameters->Create(key.Get(), &parameter));
+    auto effect = Make<Saturation>();
+    if (!effect) return E_OUTOFMEMORY;
+    PANEL_TRY(parameter.As(&effect->source));
+    ComPtr<foundation::IPropertyValueStatics> values;
+    ComPtr<IInspectable> value;
+    PANEL_TRY(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Foundation_PropertyValue).Get(),
+                                     IID_PPV_ARGS(&values)));
+    PANEL_TRY(values->CreateSingle(1.0f, &value));
+    PANEL_TRY(value.As(&effect->amount));
+    PANEL_TRY(owner->CreateEffectFactory(effect.Get(), &factory));
+    if (status() < 0) {
+      HRESULT error = E_FAIL;
+      factory->get_ExtendedError(&error);
+      return FAILED(error) ? error : E_FAIL;
+    }
+    ComPtr<comp::ICompositionEffectBrush> brush;
+    PANEL_TRY(factory->CreateBrush(&brush));
+    PANEL_TRY(brush->SetSourceParameter(key.Get(), input.Get()));
+    PANEL_TRY(brush.As(&output));
+    PANEL_TRY(sprite->put_Brush(output.Get()));
+    return target->put_Root(visual.Get());
+  }
+};
+
+// A queue shuts down asynchronously. Keep it alive across the last close and an immediate reopen
+// on this thread. A queue provided by the embedding app is never shut down here.
+struct PanelThread {
+  ComPtr<system_api::IDispatcherQueueController> controller;
+  ComPtr<comp::ICompositor> compositor;
+  bool initialized = false;
+  Panel panels[MB_WINS];
+
+  HRESULT start() {
+    if (compositor) return S_OK;
+    if (!initialized) {
+      PANEL_TRY(RoInitialize(RO_INIT_SINGLETHREADED));
+      initialized = true;
+    }
+    ComPtr<system_api::IDispatcherQueueStatics> queues;
+    ComPtr<system_api::IDispatcherQueue> queue;
+    PANEL_TRY(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_System_DispatcherQueue).Get(),
+                                     IID_PPV_ARGS(&queues)));
+    PANEL_TRY(queues->GetForCurrentThread(&queue));
+    if (!queue && !controller) {
+      // Older systems need to start even when the dispatcher queue export is absent.
+      static HMODULE messaging = LoadLibraryExW(L"CoreMessaging.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+      if (!messaging) return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+      using CreateQueue = decltype(&CreateDispatcherQueueController);
+      static CreateQueue create = reinterpret_cast<CreateQueue>(GetProcAddress(messaging, "CreateDispatcherQueueController"));
+      if (!create) return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+      DispatcherQueueOptions options = {sizeof options, DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE};
+      PANEL_TRY(create(options, &controller));
+    }
+    ComPtr<IInspectable> instance;
+    PANEL_TRY(RoActivateInstance(HStringReference(RuntimeClass_Windows_UI_Composition_Compositor).Get(), &instance));
+    return instance.As(&compositor);
+  }
+
+  ~PanelThread() {
+    for (auto &p : panels) p = Panel{};
+    compositor.Reset();
+    if (controller) {
+      ComPtr<foundation::IAsyncAction> action;
+      controller->ShutdownQueueAsync(&action);
+      controller.Reset();
+    }
+    if (initialized) RoUninitialize();
+  }
+
+  Panel *find(HWND hwnd) {
+    for (auto &p : panels) if (p.hwnd == hwnd) return &p;
+    return nullptr;
+  }
+};
+thread_local PanelThread current;
+}  // namespace
+
+extern "C" void mb_win_panel_backdrop_release(HWND hwnd) {
+  Panel *p = hwnd ? current.find(hwnd) : nullptr;
+  if (!p) return;
+  if (p->target) {
+    p->target->put_Root(nullptr);
+    ComPtr<foundation::IClosable> close;
+    if (SUCCEEDED(p->target.As(&close))) close->Close();
+  }
+  *p = Panel{};
+}
+
+// HostBackdropBrush can attach successfully yet return opaque black on a basic display
+// adapter. Reject it before adding a lower visual to the window. Only checks that hold in a
+// plain Win32 process: CompositionCapabilities.GetForCurrentView needs a CoreWindow.
+// The answer is kept per thread until settings, display, power or the device change.
+static thread_local int cached_support = -1;
+
+extern "C" void mb_win_panel_backdrop_invalidate_support(void) { cached_support = -1; }
+
+static int probe_support(void) {
+  if (mb_render_is_software_fallback() || GetSystemMetrics(SM_REMOTESESSION)) return 0;
+  SYSTEM_POWER_STATUS power = {};
+  if (GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1) return 0;
+  ComPtr<IDXGIFactory1> factory;
+  ComPtr<IDXGIAdapter1> primary;
+  DXGI_ADAPTER_DESC1 desc = {};
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+      FAILED(factory->EnumAdapters1(0, &primary)) || FAILED(primary->GetDesc1(&desc)) ||
+      (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c)) return 0;
+
+  if (FAILED(current.start())) return 0;
+  ComPtr<IInspectable> settings;
+  ComPtr<ABI::Windows::UI::ViewManagement::IUISettings4> effects;
+  boolean enabled = false;
+  return SUCCEEDED(RoActivateInstance(HStringReference(RuntimeClass_Windows_UI_ViewManagement_UISettings).Get(), &settings)) &&
+         SUCCEEDED(settings.As(&effects)) && SUCCEEDED(effects->get_AdvancedEffectsEnabled(&enabled)) && enabled;
+}
+
+extern "C" int mb_win_panel_backdrop_supported(void) {
+  if (cached_support < 0) cached_support = probe_support();
+  return cached_support;
+}
+
+extern "C" int mb_win_panel_backdrop_status(HWND hwnd) {
+  Panel *p = hwnd ? current.find(hwnd) : nullptr;
+  return p ? p->status() : -1;
+}
+
+extern "C" void mb_win_panel_backdrop_resize(HWND hwnd, int w, int h, float radius_px) {
+  Panel *p = hwnd ? current.find(hwnd) : nullptr;
+  if (p && w > 0 && h > 0) p->resize(w, h, radius_px);
+}
+
+static int attach_panel(HWND hwnd, int w, int h, float radius_px) {
+  if (!hwnd || w <= 0 || h <= 0) return 0;
+  Panel *p = current.find(hwnd);
+  if (p && p->status() >= 0 && SUCCEEDED(p->resize(w, h, radius_px))) return 1;
+  if (p) mb_win_panel_backdrop_release(hwnd);
+  p = current.find(nullptr);
+  if (!p) return 0;
+  p->hwnd = hwnd;
+  HRESULT hr = current.start();
+  if (SUCCEEDED(hr)) hr = p->attach(current.compositor.Get(), w, h, radius_px);
+  if (FAILED(hr)) {
+    fprintf(stderr, "panel backdrop: activation failed (0x%08lx)\n", (unsigned long)hr);
+    mb_win_panel_backdrop_release(hwnd);
+    return 0;
+  }
+  return 1;
+}
+
+extern "C" int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_px, int active) {
+  if (!active || !mb_win_panel_backdrop_supported()) {
+    mb_win_panel_backdrop_release(hwnd);
+    return !active;
+  }
+  return attach_panel(hwnd, w, h, radius_px);
+}
+
+#ifdef MB_WIN_PANEL_TEST
+// Exercise the real composition tree on software CI after proving the public entry refuses it.
+extern "C" int mb_win_panel_backdrop_set_unchecked(HWND hwnd, int w, int h, float radius_px) {
+  return attach_panel(hwnd, w, h, radius_px);
+}
+#endif

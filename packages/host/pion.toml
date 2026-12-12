@@ -173,6 +173,7 @@ c_sources = [
   "native/win_passkeys.c",
   "native/win_notify.cpp",
   "native/win_a11y.cpp",
+  "native/win_panel_backdrop.cpp",
   "native/win_views.cpp",
   "native/win_stream.cpp",
   "native/win_app.c",
