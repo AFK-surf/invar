@@ -1037,10 +1037,10 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double) 
       buf[b + 33] = buf[b + 33] + dxf
       buf[b + 34] = buf[b + 34] + dyf
     }
-    if buf[b + 53] > 0.0f { buf[b + 52] = buf[b + 52] + dyf }
-    if buf[b + 55] > 0.0f { buf[b + 54] = buf[b + 54] + dyf }
-    if buf[b + 57] > 0.0f { buf[b + 56] = buf[b + 56] + dxf }
-    if buf[b + 59] > 0.0f { buf[b + 58] = buf[b + 58] + dxf }
+    if buf[b + 53] != 0.0f { buf[b + 52] = buf[b + 52] + dyf }
+    if buf[b + 55] != 0.0f { buf[b + 54] = buf[b + 54] + dyf }
+    if buf[b + 57] != 0.0f { buf[b + 56] = buf[b + 56] + dxf }
+    if buf[b + 59] != 0.0f { buf[b + 58] = buf[b + 58] + dxf }
   }
 }
 

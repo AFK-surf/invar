@@ -123,23 +123,23 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if kind == 17 {
     return
   }
-  if (a[o + 53] > f0 && (m & 512) != 0) ||
-  (a[o + 55] > f0 && (m & 1024) != 0) ||
-  (a[o + 57] > f0 && (m & 2048) != 0) ||
-  (a[o + 59] > f0 && (m & 4096) != 0) {
+  if (a[o + 53] != f0 && (m & 512) != 0) ||
+  (a[o + 55] != f0 && (m & 1024) != 0) ||
+  (a[o + 57] != f0 && (m & 2048) != 0) ||
+  (a[o + 59] != f0 && (m & 4096) != 0) {
     self.live = true
   }
-  if a[o + 53] > f0 && (m & 512) == 0 {
-    self.cy0 = dmax(self.cy0, a[o + 52].to_double() + a[o + 53].to_double())
+  if a[o + 53] != f0 && (m & 512) == 0 {
+    self.cy0 = dmax(self.cy0, a[o + 52].to_double() + a[o + 53].to_double().abs())
   }
-  if a[o + 55] > f0 && (m & 1024) == 0 {
-    self.cy1 = dmin(self.cy1, a[o + 54].to_double() - a[o + 55].to_double())
+  if a[o + 55] != f0 && (m & 1024) == 0 {
+    self.cy1 = dmin(self.cy1, a[o + 54].to_double() - a[o + 55].to_double().abs())
   }
-  if a[o + 57] > f0 && (m & 2048) == 0 {
-    self.cx0 = dmax(self.cx0, a[o + 56].to_double() + a[o + 57].to_double())
+  if a[o + 57] != f0 && (m & 2048) == 0 {
+    self.cx0 = dmax(self.cx0, a[o + 56].to_double() + a[o + 57].to_double().abs())
   }
-  if a[o + 59] > f0 && (m & 4096) == 0 {
-    self.cx1 = dmin(self.cx1, a[o + 58].to_double() - a[o + 59].to_double())
+  if a[o + 59] != f0 && (m & 4096) == 0 {
+    self.cx1 = dmin(self.cx1, a[o + 58].to_double() - a[o + 59].to_double().abs())
   }
 }
 

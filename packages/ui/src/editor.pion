@@ -2568,8 +2568,8 @@ fn Ctx::paint_field(
   if up > 0.0 || down > 0.0 || back > 0.0 || on > 0.0 {
     let a = self.inst
     for q in i0..<self.ninst {
-      inst_fade(a, q * inst_size, fb.y, cut_soft(up, up), fb.y + fb.h, cut_soft(down, down))
-      inst_fade_across(a, q * inst_size, fb.x, cut_soft(back, back), fb.x + fb.w, cut_soft(on, on))
+      inst_fade(a, q * inst_size, fb.y, cut_soft(up, up), fb.y + fb.h, cut_soft(down, down), false)
+      inst_fade_across(a, q * inst_size, fb.x, cut_soft(back, back), fb.x + fb.w, cut_soft(on, on), false)
     }
   }
   match bar {

@@ -1,4 +1,5 @@
 import "halt"
+import "dmath"
 import "collections"
 import "utf16"
 import "view"
@@ -252,13 +253,13 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
     // (and where it fades out towards a cut, scene.pion 52-59, no more of it than is seen)
     let least = words_over_seen_least / a[b + 11].to_double()
     let x0 = dmax(dmax(a[b].to_double() + 0.75, a[b].to_double() + a[b + 2].to_double() * l), a[b + 16].to_double())
-    let x0 = if a[b + 57] > 0.0f { dmax(x0, a[b + 56].to_double() + a[b + 57].to_double() * least) } else { x0 }
+    let x0 = if a[b + 57] != 0.0f { dmax(x0, a[b + 56].to_double() + fade_inset(a[b + 57].to_double(), least)) } else { x0 }
     let y0 = dmax(a[b + 1].to_double() + 0.75, a[b + 17].to_double())
-    let y0 = if a[b + 53] > 0.0f { dmax(y0, a[b + 52].to_double() + a[b + 53].to_double() * least) } else { y0 }
+    let y0 = if a[b + 53] != 0.0f { dmax(y0, a[b + 52].to_double() + fade_inset(a[b + 53].to_double(), least)) } else { y0 }
     let x1 = dmin(dmin(a[b].to_double() + a[b + 2].to_double() - 0.75, a[b].to_double() + a[b + 2].to_double() * r), a[b + 18].to_double())
-    let x1 = if a[b + 59] > 0.0f { dmin(x1, a[b + 58].to_double() - a[b + 59].to_double() * least) } else { x1 }
+    let x1 = if a[b + 59] != 0.0f { dmin(x1, a[b + 58].to_double() - fade_inset(a[b + 59].to_double(), least)) } else { x1 }
     let y1 = dmin(a[b + 1].to_double() + a[b + 3].to_double() - 0.75, a[b + 19].to_double())
-    let y1 = if a[b + 55] > 0.0f { dmin(y1, a[b + 54].to_double() - a[b + 55].to_double() * least) } else { y1 }
+    let y1 = if a[b + 55] != 0.0f { dmin(y1, a[b + 54].to_double() - fade_inset(a[b + 55].to_double(), least)) } else { y1 }
     let (x0, y0, x1, y1) = (dmax(x0, 0.0), dmax(y0, 0.0), dmin(x1, self.width), dmin(y1, self.height))
     // (and by its outer, where it has one (40-51, a corner's radius: a round clip's in a square one): what the
     // renderers cut it by too; a rect there with no corner's radius is none, cutting nothing as they draw it)
@@ -560,4 +561,14 @@ pub fn Tester::words_over_now(self : Tester) -> Array[String] {
     out.push("「\{f.0}」 under 「\{f.1}」 at (\{f.2.round().to_string()}, \{f.3.round().to_string()})")
   }
   out
+}
+
+///|
+/// Invert smoothstep to clip the visible ink at the same opacity as the fragment shader.
+fn fade_inset(length : Double, least : Double) -> Double {
+  if length < 0.0 {
+    -length * (0.5 - dmath::sin(dmath::asin(1.0 - 2.0 * dclamp(least, 0.0, 1.0)) / 3.0))
+  } else {
+    length * least
+  }
 }

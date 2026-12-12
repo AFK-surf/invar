@@ -462,17 +462,18 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
       a[b + 19] = dclamp(map(a[b + 19].to_double()), c0, c1).to_float()
     }
     // (and what it fades towards)
-    if a[b + 53] > 0.0f {
+    if a[b + 5] == 17.0f { continue }
+    if a[b + 53] != 0.0f {
       let s52 = a[b + 52].to_double()
-      let (f0, f1) = (map(s52), map(s52 + a[b + 53].to_double()))
+      let (f0, f1) = (map(s52), map(s52 + a[b + 53].to_double().abs()))
       a[b + 52] = f0.to_float()
-      a[b + 53] = (f1 - f0).to_float()
+      a[b + 53] = fade_length(f1 - f0, a[b + 53] < 0.0f).to_float()
     }
-    if a[b + 55] > 0.0f {
+    if a[b + 55] != 0.0f {
       let s54 = a[b + 54].to_double()
-      let (f0, f1) = (map(s54 - a[b + 55].to_double()), map(s54))
+      let (f0, f1) = (map(s54 - a[b + 55].to_double().abs()), map(s54))
       a[b + 54] = f1.to_float()
-      a[b + 55] = (f1 - f0).to_float()
+      a[b + 55] = fade_length(f1 - f0, a[b + 55] < 0.0f).to_float()
     }
   }
 }

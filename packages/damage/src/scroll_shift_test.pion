@@ -502,3 +502,18 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
   let _ = d_ok.next(fo, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d_ok.shift() is Some(_), "half-point leaf y without moving clip on center must allow ScrollShift")
 }
+
+test "smooth fades exclude the entire fixed band from a shift and reject moving ramps" {
+  let a = FixedArray::make(60, 0.0f)
+  a[53] = -20.0f
+  a[54] = 200.0f
+  a[55] = -10.0f
+  a[57] = -8.0f
+  a[58] = 100.0f
+  a[59] = -6.0f
+  let n = ShiftNote::new()
+  n.note(a, 0, 0, 0)
+  debug_assert(!n.live && n.cy0 == 20.0 && n.cy1 == 190.0 && n.cx0 == 8.0 && n.cx1 == 94.0, "fixed fades")
+  n.note(a, 0, 0, 512)
+  debug_assert(n.live, "moving fade cannot ride a shift")
+}
