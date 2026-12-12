@@ -2630,7 +2630,9 @@ int main(void) {
     }
     CHECK(within == 1 && past == 0);
     printf("win_vbuf: adaptive backdrop changed in the blur's reach settles %d, past it %d\n", within, past);
-    CHECK(fence_drain(rw) == 1);
+    win_present_busy_mark(rw);
+    CHECK(wait_present_busy_drain(rw) == 1);
+    CHECK(win_present_busy_still_running(rw) == 0);
   }
 
   // 18c3. Dual-scale wide blur (40x40 neutral adaptive glass, blur=2, tint_a=0.404, refract=40 -> wide sigma=14 pt):
@@ -2673,7 +2675,9 @@ int main(void) {
     }
     CHECK(dual_within == 1 && dual_past == 0);
     printf("win_vbuf: dual-scale wide blur reach settles %d, past it %d\n", dual_within, dual_past);
-    CHECK(fence_drain(rw) == 1);
+    win_present_busy_mark(rw);
+    CHECK(wait_present_busy_drain(rw) == 1);
+    CHECK(win_present_busy_still_running(rw) == 0);
   }
 
   // 18d. Real mb_render_adaptive_step(0) over a layered video stream:
