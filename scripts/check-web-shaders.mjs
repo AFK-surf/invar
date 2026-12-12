@@ -151,6 +151,13 @@ function buildTestPrograms(shaders) {
       fs: shaders.fragmentSource(kind, true),
     });
   }
+  // Read the actual decoded kind before shading. Rounding 6.25 to 6 would still
+  // select the same liquid program but lose the adaptive slot.
+  const liquid = shaders.fragmentSource(13, false);
+  const probe = liquid.replace('shade(p, fade_r, cover);',
+    'o = vec4(v_p.y == 6.25 ? 1.0 : 0.0, v_p.y == 6.0 ? 1.0 : 0.0, fade_mask / 15.0, 1.0);');
+  if (probe === liquid) throw new Error('Missing liquid shade call');
+  programs.push({ name: 'liquid fade flags', vs: shaders.vertexFor(13), fs: probe });
   const pfsTail = shaders.PFS.slice(fsHeader.length);
   for (const mode of POST_MODES) {
     programs.push({
@@ -196,6 +203,25 @@ function buildHtmlPage(programs) {
   if (!gl) {
     report = { ok: false, error: 'WebGL2 context unavailable', passed: 0, total: programs.length, results: [] };
   } else {
+    // Some linkers count gl_FragCoord against the 15-vector minimum. Keep extra
+    // slots live on larger implementations, even when a draw never takes this branch.
+    const maxVaryings = gl.getParameter(gl.MAX_VARYING_VECTORS);
+    const extra = Math.min(256, Math.max(0, maxVaryings - 15));
+    for (const kind of [0, 4, 10, -1]) {
+      const original = programs.find(p => p.name === 'FS(ONE_KIND=' + kind + ')');
+      let { vs, fs } = original;
+      if (extra) {
+        const main = 'void main() {';
+        const slots = 'vec4 slots[' + extra + '];\\n' + main;
+        const loop = 'for (int i = 0; i < ' + extra + '; ++i) ';
+        vs = vs.replace(main, 'flat out ' + slots + loop + 'slots[i] = a_p + float(i) * a_rect;');
+        fs = fs.replace(main, 'flat in ' + slots + 'if (u_top < -2.0) { o = vec4(0.0); ' +
+          loop + 'o += slots[i]; return; }');
+        if (vs === original.vs || fs === original.fs) throw new Error('Missing varying probe entry point');
+      }
+      programs.push({ name: original.name + ' varying budget (' + extra + ' reserved of ' + maxVaryings + ')', vs, fs });
+    }
+
     const results = [];
     const compiledProgs = new Map();
     let passed = 0;
@@ -614,6 +640,42 @@ function buildHtmlPage(programs) {
           canvas.width = W * scale;
           canvas.height = H * scale;
           gl.viewport(0, 0, canvas.width, canvas.height);
+          // A six-pixel ramp sampled 1.5 pixels in gives 1 / 4 linear or 5 / 32 eased.
+          // Check each edge in isolation and the product where adjacent edges meet.
+          const w = W * scale, h = H * scale;
+          for (let mask = 0; mask < 16; mask++) {
+            const flags = [1, 2, 4, 8].map(bit => !!(mask & bit));
+            const [left, top, right, bottom] = flags.map(eased => (eased ? -6 : 6) / scale);
+            const gradient = new Float32Array(INST);
+            gradient.set([0, 0, W, H, 0, 16, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, W, H]);
+            gradient[21] = 1;
+            gradient.set([0, top, H, bottom, 0, left, W, right], 52);
+            const fixed = render('FS(ONE_KIND=16)', gradient, scale);
+            const dynamic = render('FS(ONE_KIND=-1)', gradient, scale);
+            const alpha = (x, y) => fixed[((h - 1 - y) * w + x) * 4 + 3];
+            const samples = [alpha(1, h / 2), alpha(w / 2, 1), alpha(w - 2, h / 2), alpha(w / 2, h - 2),
+              alpha(1, 1), alpha(w - 2, 1), alpha(w - 2, h - 2), alpha(1, h - 2)];
+            const edges = flags.map(eased => eased ? 5 / 32 : 1 / 4);
+            const expected = edges.concat(edges.map((a, i) => a * edges[(i + 1) % 4])).map(a => Math.round(a * 255));
+
+            // The same flags must survive the adaptive vertex rewrite. Negative
+            // zero on an unused edge must leave its bit clear.
+            const liquid = gradient.slice();
+            liquid[5] = 6;
+            liquid[14] = -1;
+            liquid.set([0, top < 0 ? top : -0, H, bottom < 0 ? bottom : -0,
+                        0, left < 0 ? left : -0, W, right < 0 ? right : -0], 52);
+            const center = ((h / 2) * w + w / 2) * 4;
+            const decoded = adaptive => Array.from(render('liquid fade flags', liquid, scale, adaptive).slice(center, center + 4));
+            const slotted = decoded(true), unslotted = decoded(false);
+            const identical = fixed.every((v, i) => v === dynamic[i]);
+            const glErrors = drainErr();
+            const ok = !glErrors.length && identical && samples.every((v, i) => v === expected[i]) &&
+              near(slotted, [255, 0, mask * 17, 255], 0) && near(unslotted, [0, 255, mask * 17, 255], 0);
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:fade flags ' + mask + ' @' + scale + 'x',
+              ok, samples, expected, identical, slotted, unslotted, glErrors });
+          }
           for (const kind of [0, 1, 11, 16]) {
             const sample = inst.slice();
             sample[5] = kind;
@@ -2653,7 +2715,7 @@ function buildHtmlPage(programs) {
             [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
             'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
 
-          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 15 varyings,
+          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse,
           // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
           const pqTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);

@@ -1815,9 +1815,38 @@ test('a failed adaptive vertex is evicted, a failed fragment keeps its shared ve
   }
 });
 
+function instanceShaders() {
+  const constants = source.match(/const (?:ATLAS|MB_KIND_LIQUID_\w+) = \d+;/g);
+  const shaders = source.slice(source.indexOf('const VS = `#version 300 es'), source.indexOf('function compileRaw('));
+  return new Function(constants.join('\n') + '\n' + shaders +
+    '\nreturn { FS, PFS, vertexKind, vertexSource, fragmentSource };')();
+}
+
+test('instance varyings leave one of 15 vectors for gl_FragCoord', () => {
+  const { vertexKind, vertexSource, fragmentSource } = instanceShaders();
+  const check = (src, direction, label) => {
+    const qualifier = new RegExp('^(?:flat )?' + direction + ' ');
+    const declarations = src.split(/[;\n]/).map(line => line.trim()).filter(line => qualifier.test(line));
+    for (const line of declarations) assert.match(line, /^(?:flat )?(?:in|out) vec4 \w+$/, label);
+    assert.ok(declarations.length <= 14, label + ' uses ' + declarations.length + ' vectors');
+    assert.ok(declarations.includes(direction + ' vec4 v_ramp'), label);
+    return declarations.map(line => line.replace(direction + ' ', '')).sort();
+  };
+  for (const kind of [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 17, 18, 20, 21]) {
+    const outputs = check(vertexSource(vertexKind(kind)), 'out', 'VS ' + kind);
+    for (const short of [false, true]) {
+      for (const compact of [false, true]) {
+        const label = 'FS ' + kind + ' short=' + short + ' compact=' + compact;
+        const fs = fragmentSource(kind, short, compact);
+        assert.match(fs, /\bgl_FragCoord\b/, label);
+        assert.deepEqual(check(fs, 'in', label), outputs, label);
+      }
+    }
+  }
+});
+
 test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL and gives kind 9 its own program', () => {
-  const extracted = new Function(`${source.match(/const\s+ATLAS\s*=\s*\d+\s*;/)[0]}\n` +
-    `${source.slice(source.indexOf('const VS = `#version 300 es'), source.indexOf('function compileRaw('))}\nreturn { FS, PFS };`)();
+  const extracted = instanceShaders();
   const body = extracted.FS.slice('#version 300 es\n'.length);
   const pfsBody = extracted.PFS.slice('#version 300 es\n'.length);
   const merged = preprocess(body, 6);
