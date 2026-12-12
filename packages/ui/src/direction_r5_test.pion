@@ -1,0 +1,34 @@
+// A pick of boxes lined up by their column, through a slot of no box, made and let go under a direction (or beside one,
+// or none): no FAN_OUT on a default Tester at 63, 64 or 160 of them (View::in_row read through the slot once).
+
+import "signals"
+import "view"
+
+fn r5ui_pick(n : Int, mode : Int) -> Unit {
+  let which = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    if mode == 1 { root.dir(Some(view::Direction::Rtl)) |> ignore }
+    if mode == 2 { root.box(fn(v : view::View) { v.dir(Some(view::Direction::Ltr)) |> ignore }) |> ignore }
+    root.pick_kept(fn() { which.get() }, fn(b : view::View, k : Int) {
+      if k == 0 {
+        for _ in 0..<n {
+          b.box(fn(x : view::View) { x.width(10.0).height(1.0).lined_up(Some(view::Along::Start)) |> ignore }) |> ignore
+        }
+      }
+    }, contents=true)
+  }, w=400.0, h=400.0)
+  which.set(1)
+  t.frame()
+  which.set(0)
+  t.frame()
+  let faults = t.fanout_faults().join(" ")
+  t.dispose()
+  if faults != "" {
+    panic("direction_r5_test: n=\{n} mode=\{mode} \{faults}")
+  }
+}
+test "direction r5: pick of 63 right to left" { r5ui_pick(63, 1) }
+test "direction r5: pick of 64 right to left" { r5ui_pick(64, 1) }
+test "direction r5: pick of 160 right to left" { r5ui_pick(160, 1) }
+test "direction r5: pick of 160 beside a sibling left to right" { r5ui_pick(160, 2) }
+test "direction r5: pick of 160, no direction" { r5ui_pick(160, 0) }

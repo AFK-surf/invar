@@ -175,6 +175,7 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     clips_self: n.draw_flag(content_clips_self),
     clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
     words_center: n.look.words_center(),
+    words_rtl: n.look.words_rtl(),
     words_breaks: n.look.words_breaks(),
     words_optical: n.look.words_optical(),
     words_tabular: n.look.words_tabular,
@@ -2666,6 +2667,17 @@ fn Node::set_look_words_middle(self : Node, v : Bool) -> Unit {
   } else if v != default_look.words_middle() {
     self.preserve_content()
     self.look_mut().set_words_middle(v)
+  }
+}
+
+///|
+fn Node::set_look_words_rtl(self : Node, v : Bool) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.set_words_rtl(v)
+  } else if v != default_look.words_rtl() {
+    self.preserve_content()
+    self.look_mut().set_words_rtl(v)
   }
 }
 

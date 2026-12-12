@@ -1,0 +1,234 @@
+// Regressions found in review of the direction work (an independent set of probes, kept): what reads a direction before
+// any is said, overlays linked into a part said one later, a node taken in elsewhere, static and dynamic lining up,
+// what is said again after a logical side, what goes beside another as its link moves.
+
+import "signals"
+
+fn r2_portal(seed : Bool, scoped : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if seed { root.dir(Some(Direction::Ltr)) |> ignore }
+  let a = root.contents(fn(_ : View) { () })
+  let anchor = a.box(fn(p : View) { p.width(200.0).height(40.0) |> ignore })
+  let held : Array[View] = []
+  let make = fn(p : View) {
+    let _ = p.box(fn(r : View) {
+      r.row(true).width(200.0).height(20.0)
+      held.push(r.box(fn(k : View) { k.width(40.0).height(10.0).words("abc") |> ignore }))
+    })
+  }
+  if scoped {
+    let bind = root.show_scoped(fn() { true }, make)
+    bind(anchor)
+  } else {
+    root.box(fn(p : View) { p.inherit_context_from(anchor) |> ignore; make(p) }) |> ignore
+  }
+  tree.frame(300.0,300.0,now=0.0)
+  let k = held[0]
+  let initial = k.rect().0
+  let followed = signals::computed(fn(_ : Option[Bool]) { k.dir_is_rtl() })
+  let before = followed.get()
+  a.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let value = k.dir_is_rtl()
+  let seen = followed.get()
+  let words = k.words_rtl_now()
+  let pos = k.rect().0
+  followed.dispose()
+  tree.dispose()
+  debug_assert(!before && value && seen && words && pos == initial+160.0, "seed=\{seed} scoped=\{scoped} dir=\{value} computed=\{seen} words=\{words} x=\{initial}->\{pos}")
+}
+test "direction r2: external portal first" { r2_portal(false,false) }
+test "direction r2: scoped first" { r2_portal(false,true) }
+test "direction r2: external portal seeded" { r2_portal(true,false) }
+test "direction r2: scoped seeded" { r2_portal(true,true) }
+test "direction r2: local first custom binding" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let a = root.box(fn(_ : View) { () })
+  let log = signals::ref_new(false)
+  let child = a.box(fn(k : View) {
+    k.ground(fn() { log.v = k.dir_is_rtl(); 0x112233FFL }).words("a") |> ignore
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  a.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let value = child.dir_is_rtl()
+  let words = child.words_rtl_now()
+  tree.dispose()
+  debug_assert(value && words && log.v, "dir=\{value} words=\{words} live ground=\{log.v}")
+}
+test "direction r2: empty words before first dir" {
+  let text = signals::signal("")
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let a = root.box(fn(k : View) { k.words(fn() { text.get() }) |> ignore })
+  tree.frame(300.0,300.0,now=0.0)
+  root.dir(Some(Direction::Rtl)) |> ignore
+  text.set("abc.")
+  tree.frame(300.0,300.0,now=16.0)
+  let value = a.dir_is_rtl()
+  let words = a.words_rtl_now()
+  tree.dispose()
+  debug_assert(value && words, "dir=\{value} nonempty words=\{words}")
+}
+test "direction r2: park take_in direction" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let h1 = root.box(fn(k : View) { k.dir(Some(Direction::Ltr)) |> ignore })
+  let h2 = root.box(fn(k : View) { k.dir(Some(Direction::Rtl)) |> ignore })
+  let a = h1.slot("a")
+  let b = h2.slot("b")
+  let k = a.box(fn(k : View) { k.words("abc.").width(40.0).height(15.0) |> ignore })
+  let observed = signals::computed(fn(_ : Option[Bool]) { k.dir_is_rtl() })
+  let before = observed.get()
+  tree.frame(300.0,300.0,now=0.0)
+  let wake = a.park(k)
+  b.take_in(k)
+  wake()
+  tree.frame(300.0,300.0,now=16.0)
+  let value = k.dir_is_rtl()
+  let words = k.words_rtl_now()
+  let after = observed.get()
+  observed.dispose()
+  tree.dispose()
+  debug_assert(!before && value && words && after, "dir=\{value} words=\{words} computed=\{after}")
+}
+
+fn r2_align(self_align : Bool, seed : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if seed { root.dir(Some(Direction::Ltr)) |> ignore }
+  let p = root.box(fn(k : View) {
+    k.width(200.0).height(40.0)
+    if !self_align { k.lines_up(Some(Along::Start)) |> ignore }
+  })
+  let a = p.box(fn(k : View) {
+    k.width(40.0).height(20.0)
+    if self_align { k.lined_up(Some(Along::Start)) |> ignore }
+  })
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().0
+  tree.dispose()
+  debug_assert(x == 160.0, "seed=\{seed} self=\{self_align} x=\{x}")
+}
+test "direction r2: first static lines_up" { r2_align(false,false) }
+test "direction r2: first static lined_up" { r2_align(true,false) }
+test "direction r2: seeded static lines_up" { r2_align(false,true) }
+test "direction r2: seeded static lined_up" { r2_align(true,true) }
+test "direction r2: over_xy beats prior logical insets" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let p = tree.root().box(fn(p : View) { p.width(200.0).height(50.0) |> ignore })
+  let a = p.box(fn(k : View) {
+    k.width(40.0).height(20.0).over_logical((Some(0.0),None,None,Some(10.0))).over_xy(25.0,3.0) |> ignore
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().0
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let y = a.rect().0
+  tree.dispose()
+  debug_assert(x == 25.0 && y == 25.0, "x=\{x} after=\{y}")
+}
+test "direction r2: fills_across beats lined_up" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let p = tree.root().box(fn(p : View) { p.width(200.0).height(50.0) |> ignore })
+  let a = p.box(fn(k : View) {
+    k.height(20.0).lined_up(fn() { Some(Along::Start) }).fills_across(true) |> ignore
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().2
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let y = a.rect().2
+  tree.dispose()
+  debug_assert(x == 200.0 && y == 200.0, "w=\{x} after=\{y}")
+}
+
+fn r2_pad(kind : Int) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let p = tree.root().box(fn(k : View) {
+    k.width(200.0).height(50.0).padding_logical((0.0,1.0,0.0,10.0))
+    if kind == 0 { k.pad(7.0) |> ignore }
+    if kind == 1 { k.pad_xy(7.0,3.0) |> ignore }
+    if kind == 2 { k.padding((7.0,3.0,7.0,3.0)) |> ignore }
+  })
+  let a = p.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().0
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let y = a.rect().0
+  tree.dispose()
+  debug_assert(x == 7.0 && y == 7.0, "kind=\{kind} x=\{x} after=\{y}")
+}
+test "direction r2: pad" { r2_pad(0) }
+test "direction r2: pad_xy" { r2_pad(1) }
+test "direction r2: padding" { r2_pad(2) }
+test "direction r2: row baseline beats old lines_up" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let p = tree.root().box(fn(k : View) {
+    k.width(200.0).height(50.0).row(true).lines_up(fn() { Some(Along::Start) }).lines_up_baseline(true) |> ignore
+  })
+  let a = p.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  p.box(fn(k : View) { k.width(40.0).height(30.0) |> ignore }) |> ignore
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().1
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let y = a.rect().1
+  tree.dispose()
+  debug_assert(x == 20.0 && y == 20.0, "top=\{x} after=\{y}")
+}
+
+test "direction r2: beside follows portal retarget" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let a = root.box(fn(k : View) { k.dir(Some(Direction::Ltr)).over_xy(50.0, 10.0).width(Some(100.0)).height(Some(20.0)) |> ignore })
+  let b = root.box(fn(k : View) { k.dir(Some(Direction::Rtl)).width(Some(100.0)).height(Some(20.0)) |> ignore })
+  let p = root.box(fn(k : View) { k.inherit_context_from(a).width(Some(60.0)).height(Some(20.0)).beside(a.id(), side=Side::Bottom, along=Along::Start) |> ignore })
+  tree.frame(400.0,400.0,now=0.0)
+  let x = p.rect().0
+  p.inherit_context_from(b) |> ignore
+  tree.frame(400.0,400.0,now=16.0)
+  let y = p.rect().0
+  let rtl = p.dir_is_rtl()
+  tree.dispose()
+  debug_assert(rtl && x == 50.0 && y == 90.0, "rtl=\{rtl} x=\{x} after=\{y}")
+}
+
+test "direction r2: bound as it changes before any direction, then a first direction, then changed: followed" {
+  let across = signals::signal(true)
+  let start = signals::signal(true)
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let r = root.box(fn(k : View) { k.width(Some(200.0)).height(Some(20.0)).row(fn() { across.get() }) |> ignore })
+  let rk : Array[View] = []
+  for _ in 0..<2 {
+    rk.push(r.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)) |> ignore }))
+  }
+  let c = root.box(fn(k : View) {
+    k.width(Some(200.0)).height(Some(40.0)).lines_up(fn() { if start.get() { Some(Along::Start) } else { Some(Along::End) } }) |> ignore
+  })
+  let ck = c.box(fn(k : View) { k.width(Some(40.0)).height(Some(10.0)) |> ignore })
+  let s = root.box(fn(k : View) { k.width(Some(200.0)).height(Some(40.0)) |> ignore })
+  let sk = s.box(fn(k : View) {
+    k.width(Some(40.0)).height(Some(10.0)).lined_up(fn() { if start.get() { Some(Along::Start) } else { Some(Along::End) } }) |> ignore
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  debug_assert(rk[0].rect().0 == 0.0 && ck.rect().0 == 0.0 && sk.rect().0 == 0.0, "left to right first")
+  root.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0, 300.0, now=16.0)
+  debug_assert(rk[0].rect().0 == 160.0 && rk[1].rect().0 == 120.0, "row turned: \{rk[0].rect().0} \{rk[1].rect().0}")
+  debug_assert(ck.rect().0 == 160.0 && sk.rect().0 == 160.0, "lined up from the right: \{ck.rect().0} \{sk.rect().0}")
+  across.set(false)
+  start.set(false)
+  tree.frame(300.0, 300.0, now=32.0)
+  debug_assert(rk[1].rect().1 > rk[0].rect().1, "still as it changes: a column")
+  debug_assert(ck.rect().0 == 0.0 && sk.rect().0 == 0.0, "End, right to left: the left: \{ck.rect().0} \{sk.rect().0}")
+  across.set(true)
+  tree.frame(300.0, 300.0, now=48.0)
+  debug_assert(rk[0].rect().0 == 160.0, "a row again, from its right")
+  tree.dispose()
+}

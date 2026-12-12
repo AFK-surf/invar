@@ -1,0 +1,216 @@
+// A paragraph of runs reads its mirrored characters (L4) as the paragraph does, not as the run each was shaped in:
+// one run or many, the slow path, code runs shaped together, a bracket in a run of its own style, a right to left
+// stretch inside a left to right paragraph, and at a shot's larger size, as plain words of the same text are drawn.
+
+import "text"
+import "view"
+import "collections"
+import "utf16"
+
+fn r7_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("direction_r7_test: " + msg)
+  }
+}
+
+let r7_look : view::WordsLook = view::WordsLook::of(15.0, line=22.0)
+
+///|
+/// The clusters' keys and places of `runs` laid out in 400: as rich_prep makes them (one run on its own path where
+/// `one`, code runs shaped together where `batch`).
+fn r7_lay(runs : Array[text::Run], rtl : Bool, one~ : Bool = true, batch~ : Bool = true) -> (Array[Int], Array[Double]) {
+  let r = view_rich(runs, r7_look, view::runs_plain, 1.0, false, rtl~)
+  let lay = rich_lines(r, rich_prep(r, one~, batch~), 400.0)
+  (lay.keys.copy(), lay.xs.copy())
+}
+
+fn r7_plain_keys(words : String, rtl : Bool) -> Array[Int] {
+  view_words_drawn_layout(words, r7_look, 1.0, 400.0, false, None, rtl~).shaped.keys.copy()
+}
+
+fn r7_same(a : Array[Int], b : Array[Int]) -> Bool {
+  a.length() == b.length() && collections::arr_iter(a).zip(collections::arr_iter(b)).all(fn(p) { p.0 == p.1 })
+}
+
+test "direction r7: one run, two runs, the slow path: mirrored as plain words of the paragraph are" {
+  opt_spaced_here()
+  clear_shapes()
+  for words in ["abc(", "abc(x)", "שלום (עולם)", "a [b] c"] {
+    for rtl in [false, true] {
+      let want = r7_plain_keys(words, rtl)
+      let n = utf16::len(words)
+      let one = r7_lay([text::plain(words)], rtl)
+      let slow = r7_lay([text::plain(words)], rtl, one=false)
+      r7_check(r7_same(one.0, want) && r7_same(slow.0, want), "\{words} rtl=\{rtl}: one run, the slow path")
+      for cut in 1..<n {
+        let split = r7_lay([text::plain(utf16::substr(words, start=0, end=cut)), text::plain(utf16::substr(words, start=cut, end=n))], rtl)
+        r7_check(r7_same(split.0, want), "\{words} rtl=\{rtl} cut at \{cut}")
+        r7_check(split.1.length() == one.1.length(), "as many places \{cut}")
+      }
+    }
+  }
+  clear_shapes()
+}
+
+test "direction r7: code runs shaped together mirror as the paragraph reads them" {
+  opt_spaced_here()
+  clear_shapes()
+  let mono = fn(s : String) { text::Run::{ ..text::plain(s), mono: true } }
+  for rtl in [false, true] {
+    let together = r7_lay([mono("ab"), mono("c"), mono("(")], rtl)
+    let apart = r7_lay([mono("ab"), mono("c"), mono("(")], rtl, batch=false)
+    let whole = r7_lay([mono("abc(")], rtl)
+    r7_check(r7_same(together.0, whole.0) && r7_same(apart.0, whole.0), "rtl=\{rtl}: together, apart and whole alike")
+    // (unpaired at the paragraph's end: right to left, at an odd level)
+    let ltr = r7_lay([mono("abc(")], false).0
+    r7_check(rtl == (together.0[3] != ltr[3]), "rtl=\{rtl}: mirrored only right to left: \{together.0[3]} \{ltr[3]}")
+  }
+  clear_shapes()
+}
+
+test "direction r7: a bracket in a run of its own style is mirrored in that style" {
+  opt_spaced_here()
+  clear_shapes()
+  for rtl in [false, true] {
+    // (at the paragraph's end: right to left, at an odd level)
+    let r = view_rich([text::plain("abc"), text::bold("(")], r7_look, view::runs_plain, 1.0, false, rtl~)
+    let lay = rich_lines(r, rich_prep(r), 400.0)
+    let run = r.runs[1]
+    let drawn = shape(if rtl { ")" } else { "(" }, r.run_size(run), r.run_weight(run), style=r.run_style(run), spacing=r.spacing)
+    r7_check(lay.keys[3] == drawn.keys[0], "rtl=\{rtl}: \{lay.keys[3]} \{drawn.keys[0]}")
+  }
+  clear_shapes()
+}
+
+test "direction r7: a right to left stretch in a left to right paragraph, cut anywhere, mirrors its brackets" {
+  opt_spaced_here()
+  clear_shapes()
+  let words = "go שלום (עולם) now"
+  let want = r7_plain_keys(words, false)
+  let n = utf16::len(words)
+  for cut in 1..<n {
+    let split = r7_lay([text::plain(utf16::substr(words, start=0, end=cut)), text::link(utf16::substr(words, start=cut, end=n), "u")], false)
+    r7_check(r7_same(split.0, want), "cut at \{cut}")
+  }
+  clear_shapes()
+}
+
+test "direction r7: picked and linked words stand where plain ones do, one run or two" {
+  let boxes : Array[view::View] = []
+  for rtl in [false, true] {
+    let seen : Array[(Double, Double)] = []
+    for split in [false, true] {
+      let runs = if split { [text::plain("abc "), text::link("(x)", "u")] } else { [text::plain("abc (x)")] }
+      let t = Tester::tree(fn(root : view::View) {
+        root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr })) |> ignore
+        boxes.push(root.box(fn(b : view::View) {
+          b.width(Some(200.0)).height(Some(22.0)).words_runs(runs, look=r7_look) |> ignore
+        }))
+      }, w=300.0, h=150.0)
+      t.frame(ms=20.0)
+      let b = boxes[boxes.length() - 1]
+      let open = runs_piece(b, 4, 5)(200.0, 22.0)
+      let a = runs_piece(b, 0, 1)(200.0, 22.0)
+      t.dispose()
+      match (open, a) {
+        (Some(o), Some(f)) => seen.push((o.0, f.0))
+        _ => r7_check(false, "rtl=\{rtl} split=\{split}: pieces found")
+      }
+    }
+    // (one run or the bracket in a link of its own: the same places; right to left, the line at the end)
+    r7_check(seen[0] == seen[1], "rtl=\{rtl}: \{seen[0].0} \{seen[0].1} / \{seen[1].0} \{seen[1].1}")
+    r7_check((seen[0].1 > 100.0) == rtl, "rtl=\{rtl}: the line at its end \{seen[0].1}")
+  }
+}
+
+test "direction r7: at a shot's larger size, mirrored as at its own, plain and in runs" {
+  opt_spaced_here()
+  clear_shapes()
+  let was = words_zoom.v
+  words_zoom.v = 2.0
+  for rtl in [false, true] {
+    let words = "abc("
+    let tl = view_words_drawn_layout(words, r7_look, 1.0, 400.0, false, None, rtl~)
+    let size = view_sp(1.0, r7_look.size)
+    let plain = match zoomed_keys(words, tl.shaped, size, r7_look.weight, 0, 0.0) {
+      Some(k) => k
+      None => []
+    }
+    // (unpaired at the paragraph's end: right to left, mirrored)
+    let big = shape(if rtl { ")" } else { "(" }, size * 2.0, r7_look.weight).keys[0]
+    r7_check(plain.length() == 4 && plain[3] == big, "plain rtl=\{rtl}: \{plain.length()}")
+    for split in [false, true] {
+      let runs = if split { [text::plain("abc"), text::plain("(")] } else { [text::plain(words)] }
+      let (r, lay, _) = view_runs_laid(runs, r7_look, view::runs_plain, 400.0, 1.0, rtl~)
+      let rich = match rich_zoomed_keys(r, lay) {
+        Some(k) => k
+        None => []
+      }
+      r7_check(r7_same(rich, plain), "runs rtl=\{rtl} split=\{split}")
+    }
+  }
+  words_zoom.v = was
+  clear_shapes()
+}
+
+///|
+/// From the sixth review, as sent.
+
+fn a6_piece(split : Bool, rtl : Bool) -> Unit {
+  let boxes : Array[view::View] = []
+  let runs = if split { [text::plain("abc"), text::plain(".")] } else { [text::plain("abc.")] }
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr })) |> ignore
+    boxes.push(root.box(fn(b : view::View) {
+      b.width(Some(200.0)).height(Some(22.0)).words_runs(runs, look=view::WordsLook::of(15.0, line=22.0)) |> ignore
+    }))
+  }, w=300.0, h=150.0)
+  t.frame(ms=20.0)
+  let b = boxes[0]
+  let dot = runs_piece(b,3,4)
+  let first = runs_piece(b,0,1)
+  let x = match dot(200.0,22.0) { Some(r) => r.0; None => panic("no dot") }
+  let y = match first(200.0,22.0) { Some(r) => r.0; None => panic("no a") }
+  let look = view::WordsLook::of(15.0, line=22.0)
+  let r = view_rich(runs, look, view::runs_plain, 1.0, false, rtl=rtl)
+  let fast = rich_lines(r,rich_prep(r),200.0)
+  let slow = rich_lines(r,rich_prep(r,one=false),200.0)
+  let plain = view_words_drawn_layout("abc.", look, 1.0, 200.0, false, None, rtl=rtl)
+  t.dispose()
+  dw_check((x < y) == rtl && fast.xs[3] == slow.xs[3], "split=\{split} rtl=\{rtl} x(dot/a)=\{x}/\{y} lv=\{fast.lv.length()} fast=\{fast.xs[3]} slow=\{slow.xs[3]} plain=\{plain.xs[3]}")
+}
+test "direction r7: one run right to left, laid out fast and slow alike, the dot at its left" { a6_piece(false,true) }
+test "direction r7: two runs right to left, the dot at its left" { a6_piece(true,true) }
+test "direction r7: one run left to right, fast and slow alike" { a6_piece(false,false) }
+test "direction r7: two runs left to right" { a6_piece(true,false) }
+fn a6_mirror(rtl : Bool) -> Unit {
+  opt_spaced_here()
+  clear_shapes()
+  let look = view::WordsLook::of(15.0, line=22.0)
+  let runs = [text::plain("abc"), text::plain("(")]
+  let (_,lay,_) = view_runs_laid(runs,look,view::runs_plain,200.0,1.0,rtl=rtl)
+  let plain = view_words_drawn_layout("abc(",look,1.0,200.0,false,None,rtl=rtl)
+  let level = if lay.lv.length()>3 { lay.lv[3] } else { -1 }
+  let a = lay.keys[3]
+  let b = plain.shaped.keys[3]
+  clear_shapes()
+  dw_check(a == b, "rtl=\{rtl} level=\{level} rich=\{a} plain=\{b} x=\{lay.xs[3]}/\{plain.xs[3]}")
+}
+test "direction r7: a bracket in a run of its own, right to left, keyed as plain words" { a6_mirror(true) }
+test "direction r7: a bracket in a run of its own, left to right, keyed as plain words" { a6_mirror(false) }
+test "direction r7: both directions thinned, refilled and cleared in one cache" {
+  opt_spaced_here()
+  clear_shapes()
+  let f = fn(rtl : Bool) { layout_text("abc שלום.",16.0,400,200.0,true,rtl=rtl) }
+  let a = f(true)
+  let b = f(false)
+  text_frame()
+  let c = f(true)
+  shapes_thin()
+  let (ltr,rtl,_,_) = r6_kept()
+  dw_check(physical_equal(a,c) && ltr==0 && rtl==1 && text_cache.shaped==1 && b.shaped.lays.length()==0, "thin")
+  let d = f(false)
+  dw_check(!physical_equal(d,b) && physical_equal(a,f(true)) && text_cache.shaped==2,"refill")
+  clear_shapes()
+  dw_check(a.shaped.lays.length()==0 && d.shaped.lays.length()==0 && text_cache.shaped==0,"clear")
+}

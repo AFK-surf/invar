@@ -114,7 +114,7 @@ pub struct NavigationMenu[K] {
   priv set_open : (Option[K]) -> Unit
   priv off : () -> Bool
   priv axis : GroupAxis
-  priv rtl : Bool
+  priv rtl : Option[Bool]
   priv intent : HoverIntent[K]
   priv row : NavRow
   priv mut triggers : Array[NavTrigger[K]]
@@ -148,7 +148,7 @@ pub fn NavigationMenu::disabled[K](self : NavigationMenu[K]) -> Bool {
 /// The key that goes into an open trigger's content: ↓, or down a vertical list → (← in RTL).
 fn NavigationMenu::into_key[K](self : NavigationMenu[K]) -> Int {
   match self.axis {
-    GroupAxis::Vertical => if self.rtl { group_key_left } else { group_key_right }
+    GroupAxis::Vertical => if self.rtl_now() { group_key_left } else { group_key_right }
     _ => group_key_down
   }
 }
@@ -195,7 +195,7 @@ fn NavigationMenu::place_of[K : Eq](self : NavigationMenu[K], key : K) -> Int {
       let live = self.row.live()
       for i in 0..<live.length() {
         if live[i].id() == n.id() {
-          return if self.rtl { live.length() - 1 - i } else { i }
+          return if self.rtl_now() { live.length() - 1 - i } else { i }
         }
       }
       -1
@@ -262,7 +262,6 @@ pub fn navigation_menu[K : Eq](
   loc~ : String = "",
 ) -> view::View {
   let axis = match orientation { Some(GroupAxis::Vertical) => GroupAxis::Vertical, _ => GroupAxis::Horizontal }
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v : view::View) {
     let contents : signals::Ref[Array[NavContent[K]]] = signals::ref_new([])
@@ -392,7 +391,7 @@ pub fn NavigationMenu::list[K : Eq](self : NavigationMenu[K], parent : view::Vie
           Option::None => ()
         }
       }
-      match self.row.step(k.code, self.rtl) {
+      match self.row.step(k.code, self.rtl_now()) {
         Some(target) => {
           target.ask_focus(visible=true) |> ignore
           true
@@ -548,7 +547,7 @@ pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::
         return false
       }
       // (the arrows and Home End the content's, at its ends too: Radix's focus group prevents them all, 1267-1284)
-      match links.step(k.code, self.rtl) {
+      match links.step(k.code, self.rtl_now()) {
         Some(target) => {
           target.ask_focus(visible=true) |> ignore
           true
@@ -571,4 +570,10 @@ pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::
     Some(ms) => parent.show(is_open, make, leave=ms)
     Option::None => parent.show(is_open, make)
   }
+}
+
+///|
+/// Whether it runs right to left now: as its `rtl` says, else as its node's direction is (view::View::dir), followed.
+fn NavigationMenu::rtl_now[K](self : NavigationMenu[K]) -> Bool {
+  rtl_at(self.rtl, self.node)
 }

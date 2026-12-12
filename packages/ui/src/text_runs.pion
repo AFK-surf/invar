@@ -150,15 +150,16 @@ fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun
   let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
   let mut has_cut = false
   if !c.runs.is_empty() {
-    let (_, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+    let (_, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
     has_cut = over && lay.w > tw + 0.5 && !c.ellipsis_past
-    let shifted = lay.line_start.length() > 0 && c.words_center
+    let align_in = words_align_in(c.words_center, c.words_rtl, tw)
+    let shifted = lay.line_start.length() > 0 && words_lined_in(align_in)
     let oy = ty + words_mid(th, lay.h, tmid)
     rich_runs_into(mine, lay, tx, oy, -1.0e9, 1.0e9)
     if shifted {
       for k in 0..<mine.length() {
         let r = mine[k]
-        let dx = rich_shift_at(lay, (r.top + r.bottom) / 2.0 - oy, tw)
+        let dx = rich_shift_at(lay, (r.top + r.bottom) / 2.0 - oy, align_in)
         mine[k] = { let base_1 : TextRun = r; TextRun::{ text: base_1.text, x0: r.x0 + dx, x1: r.x1 + dx, base: base_1.base, top: base_1.top, bottom: base_1.bottom } }
       }
     }
@@ -166,9 +167,9 @@ fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun
     let shown = c.words_drawn.unwrap_or(c.words)
     if shown != "" {
       // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
-      let tl = view_words_drawn_layout(shown, c.words_look, tree.words_scale_of(c.id), tw, c.words_breaks, c.words_tabular)
+      let tl = view_words_drawn_layout(shown, c.words_look, tree.words_scale_of(c.id), tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl)
       has_cut = !c.words_look.wrap && tl.w > tw + 0.5 && !c.ellipsis_past
-      text_runs_into(mine, tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) { if c.words_center && l < tl.line_w.length() { dmax((tw - tl.line_w[l]) / 2.0, 0.0) } else { 0.0 } }, -1.0e9, 1.0e9)
+      text_runs_into(mine, tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) { if l < tl.line_w.length() { words_line_dx(words_align_in(c.words_center, c.words_rtl, tw), tl.line_w[l]) } else { 0.0 } }, -1.0e9, 1.0e9)
     }
   }
   (mine, tx, tw, has_cut)

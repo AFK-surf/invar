@@ -27,7 +27,7 @@ import "view"
 /// A calendar as its look reads it, to make its months (`Calendar::grid`) and its turn buttons by.
 pub struct Calendar {
   priv core : headless_core::CalendarCore
-  priv rtl : Bool
+  priv rtl : Option[Bool]
   priv off : () -> Bool
   priv day_label : (headless_core::CalDate, Bool) -> String
   priv days : Array[CalendarDayEntry]
@@ -379,7 +379,7 @@ pub fn CalendarDay::pressed(self : CalendarDay) -> Bool {
 pub fn calendar(parent : view::View, core : headless_core::CalendarCore, label : () -> String, look : (view::View, Calendar) -> Unit, rtl? : Bool, disabled? : () -> Bool, day_label? : (headless_core::CalDate, Bool) -> String, made_for? : String, loc~ : String = "") -> view::View {
   let cal = Calendar::{
     core,
-    rtl: rtl.unwrap_or(false),
+    rtl: rtl,
     off: match disabled { Some(v) => v, None => fn() { false } },
     day_label: match day_label { Some(f) => f, None => cal_day_label_en },
     days: [],
@@ -440,7 +440,7 @@ pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look :
       if k.code == headless_core::key_enter || k.code == headless_core::key_space {
         return false
       }
-      let took = self.core.on_key(k.code, shift=(k.mods & mod_shift) != 0, rtl=self.rtl)
+      let took = self.core.on_key(k.code, shift=(k.mods & mod_shift) != 0, rtl=rtl_at(self.rtl, v))
       if took {
         self.follow_focus(v)
       }

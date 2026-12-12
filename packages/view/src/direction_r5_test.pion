@@ -1,0 +1,235 @@
+// Regressions from a fourth independent review of the direction work, kept: what a slot holds reads whether its box
+// lays it across through the slot once (Tree::slot_row), so a pick of 160 boxes and a slot of 160 taken in elsewhere
+// raise no FAN_OUT; moved, what it held before is no longer followed; slots in slots; a slot let go and its place made
+// again; a plain signal read by 160 still reported.
+
+import "signals"
+
+fn r5_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("direction_r5_test: " + msg)
+  }
+}
+
+fn r5_pick(transparent : Bool, aligned : Bool, seed : Bool) -> Unit {
+  let which = signals::signal(0)
+  let made = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    if seed { root.dir(Some(Direction::Rtl)) |> ignore }
+    root.pick_kept(fn() { which.get() }, fn(b : View, k : Int) {
+      made.v += 1
+      if k == 0 {
+        for _ in 0..<160 {
+          b.box(fn(x : View) {
+            x.width(10.0).height(1.0) |> ignore
+            if aligned { x.lined_up(Some(Along::Start)) |> ignore } else { x.words("w") |> ignore }
+          }) |> ignore
+        }
+      }
+    }, contents=transparent)
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  let fan = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_, n) { fan.v = n }))
+  which.set(1)
+  tree.frame(400.0, 400.0, now=16.0)
+  let out = fan.v
+  fan.v = 0
+  which.set(0)
+  tree.frame(400.0, 400.0, now=32.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  tree.dispose()
+  r5_check(out == 0 && fan.v == 0 && made.v == 2, "transparent=\{transparent} aligned=\{aligned} seed=\{seed} made=\{made.v} out=\{out} in=\{fan.v}")
+}
+test "direction r5: pick 0 to 1 to 0, contents, right to left" { r5_pick(true, true, true) }
+test "direction r5: pick 0 to 1 to 0, boxed, right to left" { r5_pick(false, true, true) }
+test "direction r5: pick 0 to 1 to 0, words" { r5_pick(true, false, true) }
+test "direction r5: pick 0 to 1 to 0, no direction" { r5_pick(true, true, false) }
+
+fn r5_cross(rest : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl)) |> ignore
+  let a = root.box(fn(k : View) { k.width(300.0).height(200.0).row(true) |> ignore })
+  let b = root.box(fn(k : View) { k.width(300.0).height(200.0) |> ignore })
+  let h = a.slot("a")
+  let to = b.slot("b")
+  let got : Array[View] = []
+  let v = h.contents(fn(p : View) {
+    for _ in 0..<160 {
+      got.push(p.box(fn(x : View) { x.width(1.0).height(1.0).lined_up(Some(Along::Start)) |> ignore }))
+    }
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  let fan = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_, n) { fan.v = n }))
+  let wake = h.park(v, rest~)
+  let out = fan.v
+  fan.v = 0
+  to.take_in(v)
+  wake()
+  tree.frame(400.0, 400.0, now=16.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  let x = got[0].rect().0 - b.rect().0
+  tree.dispose()
+  r5_check(out == 0 && fan.v == 0 && x == 299.0, "rest=\{rest} x=\{x} out=\{out} in=\{fan.v}")
+}
+test "direction r5: a slot of 160 taken from a row into a column, resting" { r5_cross(true) }
+test "direction r5: a slot of 160 taken from a row into a column, warm" { r5_cross(false) }
+
+///|
+/// Moved from one row to another, through a slot (`contents`) or itself a box: the row it left said otherwise tells
+/// it nothing; the one it is in now does.
+fn r5_same_axis(through_slot : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl)) |> ignore
+  let a_row = signals::signal(true)
+  let b_row = signals::signal(true)
+  let a = root.box(fn(k : View) { k.width(300.0).height(100.0).row(fn() { a_row.get() }) |> ignore })
+  let b = root.box(fn(k : View) { k.width(300.0).height(100.0).row(fn() { b_row.get() }) |> ignore })
+  let h = a.slot("a")
+  let to = b.slot("b")
+  let kid : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let v = if through_slot {
+    h.contents(fn(p : View) { kid.v = Some(p.box(fn(x : View) { x.width(10.0).height(10.0) |> ignore })) })
+  } else {
+    let x = h.box(fn(x : View) { x.width(10.0).height(10.0) |> ignore })
+    kid.v = Some(x)
+    x
+  }
+  let k = match kid.v { Some(k) => k, Option::None => panic("no kid") }
+  let runs = signals::ref_new(0)
+  let seen = signals::ref_new(false)
+  let stop = signals::effect(fn() {
+    runs.v += 1
+    seen.v = k.in_row()
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  r5_check(seen.v && runs.v == 1, "in the first row: \{seen.v} \{runs.v}")
+  let wake = h.park(v, rest=false)
+  to.take_in(v)
+  wake()
+  tree.frame(400.0, 400.0, now=16.0)
+  r5_check(seen.v, "in the second row")
+  let after_move = runs.v
+  a_row.set(false)
+  tree.frame(400.0, 400.0, now=32.0)
+  r5_check(runs.v == after_move && seen.v, "the row it left told it nothing: \{runs.v} \{after_move}")
+  b_row.set(false)
+  tree.frame(400.0, 400.0, now=48.0)
+  r5_check(runs.v == after_move + 1 && !seen.v, "the row it is in now told it: \{runs.v} \{seen.v}")
+  stop()
+  tree.dispose()
+}
+test "direction r5: moved between rows through a slot, the row it left no longer tells it" { r5_same_axis(true) }
+test "direction r5: moved between rows itself, the row it left no longer tells it" { r5_same_axis(false) }
+
+test "direction r5: slots in slots read their box's row once each, 160 told at once" {
+  let row = signals::signal(false)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Some(Direction::Rtl)) |> ignore
+    root.box(fn(c : View) {
+      c.width(300.0).height(300.0).row(fn() { row.get() })
+      c.pick_kept(fn() { 0 }, fn(o : View, _ : Int) {
+        o.pick_kept(fn() { 0 }, fn(i : View, _ : Int) {
+          i.contents(fn(p : View) {
+            for _ in 0..<160 {
+              got.push(p.box(fn(x : View) { x.width(1.0).height(1.0).lined_up(Some(Along::Start)) |> ignore }))
+            }
+          }) |> ignore
+        }, contents=true)
+      }, contents=true)
+    }) |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  // (a column right to left: each at its right)
+  r5_check(got[0].rect().0 == 299.0 && !got[0].in_row(), "in a column: \{got[0].rect().0}")
+  let fan = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_, n) { fan.v = n }))
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    runs.v += 1
+    got[159].in_row() |> ignore
+  })
+  row.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  row.set(false)
+  tree.frame(400.0, 400.0, now=32.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  r5_check(fan.v == 0, "no FAN_OUT: \{fan.v}")
+  r5_check(runs.v == 3, "told each time the row turned: \{runs.v}")
+  r5_check(got[0].rect().0 == 299.0, "a column again: \{got[0].rect().0}")
+  stop()
+  tree.dispose()
+}
+
+test "direction r5: a slot let go and its place made again works its row out anew" {
+  let which = signals::signal(0)
+  let row = signals::signal(false)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Some(Direction::Rtl)) |> ignore
+    root.box(fn(c : View) {
+      c.width(300.0).height(300.0).row(fn() { row.get() })
+      // (not kept: its slot and what it holds let go as it turns, made again as it comes back)
+      c.pick(fn() { which.get() }, fn(o : View, k : Int) {
+        if k == 0 {
+          o.contents(fn(p : View) {
+            for _ in 0..<4 {
+              got.push(p.box(fn(x : View) { x.width(1.0).height(1.0).lined_up(Some(Along::Start)) |> ignore }))
+            }
+          }) |> ignore
+        }
+      }, contents=true)
+    }) |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  let kept = tree.slot_rows.length()
+  r5_check(kept > 0 && got[0].rect().0 == 299.0, "read through its slots: \{kept} \{got[0].rect().0}")
+  which.set(1)
+  tree.frame(400.0, 400.0, now=16.0)
+  tree.frame(400.0, 400.0, now=1016.0)
+  r5_check(tree.slot_rows.length() < kept, "let go with its slot: \{tree.slot_rows.length()} of \{kept}")
+  got.clear()
+  which.set(0)
+  tree.frame(400.0, 400.0, now=1032.0)
+  tree.frame(400.0, 400.0, now=2032.0)
+  r5_check(got.length() == 4 && got[0].rect().0 == 299.0, "made again in a column: \{got[0].rect().0}")
+  row.set(true)
+  tree.frame(400.0, 400.0, now=2048.0)
+  let in_row = got[0].in_row()
+  // (a row right to left: the first at its right, the others after it to its left)
+  r5_check(in_row && got[0].rect().0 == 299.0 && got[1].rect().0 == 298.0, "made again, a row: \{in_row} \{got[0].rect().0} \{got[1].rect().0}")
+  tree.dispose()
+  r5_check(tree.slot_rows.length() == 0, "none kept once let go")
+}
+
+test "direction r5: a plain signal read by 160 is still reported where a direction is said" {
+  let w = signals::signal(1.0)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Some(Direction::Rtl)) |> ignore
+    root.pick_kept(fn() { 0 }, fn(b : View, _ : Int) {
+      for _ in 0..<160 {
+        b.box(fn(x : View) { x.width(fn() { Some(w.get()) }).height(1.0).lined_up(Some(Along::Start)) |> ignore }) |> ignore
+      }
+    }, contents=true)
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  let fan = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_, n) { fan.v = n }))
+  w.set(2.0)
+  tree.frame(400.0, 400.0, now=16.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  tree.dispose()
+  r5_check(fan.v == 160, "a plain signal's 160 readers reported: \{fan.v}")
+}

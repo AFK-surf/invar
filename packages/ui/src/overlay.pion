@@ -894,7 +894,7 @@ pub fn Ctx::place(self : Ctx, anchor : (Double, Double, Double, Double), w : Dou
   let flip = flip.unwrap_or(true)
 
   // (one way of working it out: the window's tree's nodes said to go beside another go by it too, View::beside)
-  view::place_beside(anchor, w, h, self.width, self.height, side=side, along=along, offset=offset, along_offset=along_offset, padding=padding, flip=flip, rtl=self.direction == Direction::Rtl, clear={
+  view::place_beside(anchor, w, h, self.width, self.height, side=side, along=along, offset=offset, along_offset=along_offset, padding=padding, flip=flip, rtl=self.direction == view::Direction::Rtl, clear={
     let b = system_bars_now.untracked()
     (b.top, b.right, clear_foot_above_ime(b.bottom, ime_said.untracked()), b.left)
   })
