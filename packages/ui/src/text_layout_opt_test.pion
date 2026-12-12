@@ -255,6 +255,28 @@ test "rich layout reuses geometry across paint changes and invalidates on geomet
   let lt_off = layout_rich(tab_off, 200.0)
   debug_assert(!physical_equal(layout_rich(tab_on, 200.0), lt_off), "tabular change must invalidate rich layout")
   debug_assert(!physical_equal(layout_rich(frac_on, 200.0), lt_off), "diagonal_fractions change must invalidate rich layout")
+  // Same-pill link transitions change interior capsule padding and must invalidate rich_kept.
+  let chip = Some(text::Ground::{ room: 5.0 / 14.0, height: 22.0 / 14.0, corner: 6.0 / 14.0, after: 2.0 / 14.0 })
+  let bg = 0xFFFFFF33L
+  let split_pill = opt_kept_rich([
+    text::span("@", bg=bg, ground=chip),
+    text::span("Title", bg=bg, ground=chip),
+  ])
+  let joined_pill = opt_kept_rich([
+    text::span("@", link="https://example.test/c/1", bg=bg, ground=chip),
+    text::span("Title", link="https://example.test/c/1", bg=bg, ground=chip),
+  ])
+  let joined_pill_other_url = opt_kept_rich([
+    text::span("@", link="https://example.test/c/2", bg=bg, ground=chip),
+    text::span("Title", link="https://example.test/c/2", bg=bg, ground=chip),
+  ])
+  debug_assert(!rich_geom_eq(split_pill, joined_pill), "same_pill transition must compare unequal under rich_geom_eq")
+  debug_assert(rich_geom_eq(joined_pill, joined_pill_other_url), "same_pill with different target url should still reuse layout")
+  let l_split = layout_rich(split_pill, 200.0)
+  let l_joined = layout_rich(joined_pill, 200.0)
+  debug_assert(!physical_equal(l_joined, l_split), "same_pill transition must invalidate rich layout")
+  debug_assert(l_joined.w < l_split.w - 4.0, "joined pill must drop interior room+after+room padding")
+  debug_assert(physical_equal(layout_rich(joined_pill_other_url, 200.0), l_joined), "different target url with same pill structure should reuse layout")
 }
 
 test "an ellipsis alone reuses its measurement and fitting words use none" {
