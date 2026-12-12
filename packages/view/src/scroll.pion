@@ -96,6 +96,7 @@ pub struct Scroll {
   priv mut pressed_said : (View, Bool) -> () -> Unit
   priv mut read_from_said : (View) -> Unit
   priv mut keys_start : () -> Double
+  priv mut keys_from_end : () -> Bool
   priv mut sought_said : (View, () -> Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]) -> Unit
   priv mut at_foot_said : Option[() -> Bool]
   priv mut foot_covered : () -> Double
@@ -271,6 +272,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     pressed_said: fn(_, _) { fn() { } },
     read_from_said: fn(_) { },
     keys_start: fn() { 0.0 },
+    keys_from_end: fn() { false },
     sought_said: fn(_, _) { },
     at_foot_said: Option::None,
     foot_covered: fn() { 0.0 },
@@ -1690,6 +1692,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.pressed_said = fn(_, _) { fn() { } }
     s.read_from_said = fn(_) { }
     s.keys_start = fn() { 0.0 }
+    s.keys_from_end = fn() { false }
     s.sought_said = fn(_, _) { }
     // (whether it is at its foot, by what it held: said again by what scrolls in it next; till then where it is put.
     // Kept, it held all it read (a page's list's blocks and keys) past its going, read again by any that asks it)

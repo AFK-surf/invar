@@ -34,7 +34,7 @@ import "signals"
 ///|
 /// Where the list's way set out between the frames (the rows taking up its speed from where they were, no jolt of
 /// itself), a frame this far (points, a 60 a second frame's) and this many times as far as both of the frames round it
-/// is a step all the same: a row's height put on at once under the way's setting out (2026-11-10 the user: 
+/// is a step all the same: a row's height put on at once under the way's setting out (2026-11-10 the user:
 /// ; a card come to a post still coming in put all over it up by the card's whole room in one frame, and
 /// the way set out again in that frame let it by).
 // moved to 00_init_order.pion: rows_step_least
@@ -74,7 +74,7 @@ struct RowsSteady {
   mut judged : Double
   mut laids : collections::OrderedMap[Int, Double]
   mut tree_gens : collections::OrderedMap[Int, Int]
-  mut anchors : collections::OrderedMap[String, (Double, Double, Bool, Bool, Double, Bool, Double)]
+  mut anchors : collections::OrderedMap[String, (Double, Double, Double, Bool, Bool, Bool, Double, Bool, Double)]
 }
 
 ///|
@@ -314,19 +314,31 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
         rows_steady.lists.set(tl.id, if shown_since < 0.0 { -1.0e9 } else { shown_since })
         let settled = shown_since < 0.0 || now > shown_since + rows_first_ms
         let free = settled && tl.free && !held_down && !laid_anew
-        // (what moves the list's rows with it from outside it: what lies over its top grown or shrunk, its rows as far
-        // under that as they were while it is not held at its foot (a bar opening over the list: theirs is that bar's
-        // way), taken as where they were in the frames before, so a row moved with it is no step of its own and one that
-        // moved in it is said as ever; and the list scrolled after its foot as it is held there with nothing of the
-        // hand's, which sets its rows out from the frame it starts to (its foot moved by what holds it, a way of
-        // another's the list does not see))
+        // Account for the head carrying the rows, or the list following its foot, before judging
+        // motion within the list. A bar drawn over the list changes neither row positions nor history.
         let list_key = "t\{tl.id}.\{tl.gen}"
         let (held_by, follow_from) = match rows_steady.anchors.get(list_key) {
-          Some((start, end, _top, foot, scrolled, was_moving, from)) => {
-            // (not held at its foot: its head grown or shrunk over its keys (a bar opening as part of it) moves what it
-            // shows with it; what only covers its top, drawn over what it shows (a reader's bars over its words), moves
-            // none of it)
-            let by = if !(foot && tl.at_foot) && tl.start != start { tl.start - start } else { 0.0 }
+          Some((start, end, reach, foot, follows_foot, from_end, scrolled, was_moving, from)) => {
+            // Predict only the effect of resizing the head, using the old layout. The observed
+            // scroll delta can include other changes whose steps must still be reported.
+            let following = follows_foot && tl.at_foot
+            let by = if tl.start != start && (following || scrolled < start || scrolled <= 0.0) {
+              let change = tl.start - start
+              let most = dmax(0.0, reach)
+              let next_most = dmax(0.0, reach + change)
+              // With from_end the top spacer absorbs all change below the viewport height.
+              let content_dy = if from_end { next_most - most } else { change }
+              let scroll_dy = if following {
+                next_most - most
+              } else if change < 0.0 && tl.at_foot {
+                dmin(scrolled, next_most) - scrolled
+              } else {
+                0.0
+              }
+              content_dy - scroll_dy
+            } else {
+              0.0
+            }
             // (a frame judged again at its moment: as the first judge of it had it)
             let again = rows_steady.judged == now
             let moving = if again { was_moving } else { foot && tl.at_foot && (tl.scrolled != scrolled || tl.end != end) }
@@ -336,7 +348,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
           Option::None => (0.0, -1.0e9)
         }
         let moving_now = follow_from > -1.0e9
-        rows_steady.anchors.set(list_key, (tl.start, tl.end, tl.held_top, tl.at_foot, tl.scrolled, moving_now, follow_from))
+        rows_steady.anchors.set(list_key, (tl.start, tl.end, tl.reach, tl.at_foot, tl.follows_foot, tl.from_end, tl.scrolled, moving_now, follow_from))
         let set_out = if follow_from > tl.set_out { follow_from } else { tl.set_out }
         let mut said = false
         for row in tl.rows {
