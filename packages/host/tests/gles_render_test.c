@@ -1503,6 +1503,61 @@ static void scroll_mail_test(GLuint fb, double scale) {
   }
 }
 
+// Keep both turns still for one step, spin through a reversal, then
+// remove and restore them. The nested rows and two glass bars stay put in
+// the instance stream. Check every swap against the same frame drawn whole.
+static void scroll_overlay_test(GLuint fb, float *sc, int base, double scale) {
+  const double w = 351, h = 805;
+  static const int offset[] = {0, -18, -36, -18, 0, -18, -36, -18};
+  static const char *labels[] = {"start", "fixed", "spin", "spin_back", "remove", "add", "spin_again", "remove_again"};
+  enum { frames = sizeof offset / sizeof offset[0] };
+  unsigned char *refs[frames] = {0};
+  for (int replay = 0; replay < 2; replay++) {
+    mb_render_trim();
+    for (int i = 0; i < frames; i++) {
+      int visible = i != 4 && i != 7;
+      int n = base + 2 * visible;
+      sc[1] = (float)(offset[i] / scale);
+      for (int j = 0; visible && j < 2; j++) {
+        float *a = sc + (base + j) * MB_INST;
+        rect_at(a, j ? 256 : 64, j ? 494 : 292, 32, 12, j ? 10 : 0, 1, 0.2, 0.1, 0, w, h);
+        a[32] = i < 2 ? 0.7f : (float)(0.45 * i);
+        a[33] = a[0] + 16;
+        a[34] = a[1] + 6;
+        if (j) {
+          a[4] = 2;
+          a[12] = 0.1f;
+          a[13] = a[15] = 0.5f;
+          a[14] = 0.9f;
+        }
+      }
+      if (!replay) {
+        if (!i) continue;
+        mb_host_render_dirty(0, 0, -1, -1);
+        gl_present(sc, n, 0.94, 0.95, 0.97);
+        refs[i] = pixels_of_fb(fb);
+        continue;
+      }
+      GLuint prior = canvas_fb;
+      int dy = i ? offset[i] - offset[i - 1] : 18;
+      scroll_bands(sc[16], w, h, scale, dy);
+      // Radius ceil(hypot(16 + 2, 6 + 2)) = 20 around each pivot.
+      for (int j = 0; j < 2; j++) {
+        double x = j ? 252 : 60, y = j ? 480 : 278;
+        mb_host_render_dirty(x, y, 40, 40);
+        if (i && i != 5) mb_host_render_dirty(x, y + dy / scale, 40, 40);
+      }
+      gl_present(sc, n, 0.94, 0.95, 0.97);
+      CHECK(canvas_ok && canvas_fb);
+      if (i) {
+        CHECK(canvas_fb != prior && canvas_fb2 == prior);
+        scroll_compare(labels[i], fb, refs[i], scale, 0);
+        free(refs[i]);
+      }
+    }
+  }
+}
+
 // A list header containing row headers, with fixed glass above both ends.
 // Compare a real ping-pong swap with a cold full render at the same offset.
 static void scroll_density_test(double scale, int keyboard) {
@@ -1525,7 +1580,7 @@ static void scroll_density_test(double scale, int keyboard) {
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
   CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
   target_fb = fb;
-  float headers[12 * MB_INST] = {0}, sc[14 * MB_INST] = {0};
+  float headers[12 * MB_INST] = {0}, sc[16 * MB_INST] = {0};
   double mask[12] = {0};
   for (int i = 0; i < rows; i++) {
     float leaf[MB_INST], *a = headers + i * MB_INST;
@@ -1603,6 +1658,7 @@ static void scroll_density_test(double scale, int keyboard) {
       CHECK(canvas_ok == (i < 4) && shift_warm_ttl == (i < 4 ? 3 - i : 0));
     }
     scroll_compare("static", fb, start, scale, keyboard);
+    scroll_overlay_test(fb, sc, rows + 2, scale);
     scroll_mail_test(fb, scale);
     free(start);
   }

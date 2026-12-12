@@ -2076,23 +2076,6 @@ fn Damage::changed(
       }
       o += inst_size
     }
-    if shift_k >= 0 && !whole[0] {
-      if self.shift_try(prev, inst, shift_k, seg, scale, window, parts, orders) {
-        if self.step_known {
-          self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
-        }
-        if parts_area(parts) > most_area {
-          whole[0] = true
-        }
-      } else {
-        changed(shift_k, shift_k, shift_diff)
-      }
-    }
-    flags_known = !whole[0]
-    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
-    // those shapes that differ and the pieces whole)
-    self.diff_whole = !whole[0] && self.tail_known == 1 && count == n_old
-    self.diff_shapes = !whole[0] && count == n_old
   } else {
     let least = if seg < seg_old { seg } else { seg_old }
     let mut head = 0
@@ -2101,6 +2084,12 @@ fn Damage::changed(
       head += 1
     }
     common_prefix = head
+    // Match the suffix independently, keeping the first edit as the
+    // conservative draw order for captures in either frame.
+    if shift_ok && head < least && offset_only(prev, head, inst, head) {
+      shift_k = head
+      head += 1
+    }
     let mut tail = 0
     while tail < least - head &&
     self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
@@ -2219,6 +2208,26 @@ fn Damage::changed(
         }
       }
     }
+  }
+  if shift_k >= 0 && !whole[0] {
+    if self.head_same(prev, shift_k, inst, shift_k, seg_old, n_old, seg, count) &&
+    self.shift_try(prev, seg_old, inst, seg, shift_k, scale, window, parts, orders) {
+      if self.step_known {
+        self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
+      }
+      if parts_area(parts) > most_area {
+        whole[0] = true
+      }
+    } else {
+      changed(shift_k, shift_k, shift_diff)
+    }
+  }
+  if seg == seg_old {
+    flags_known = !whole[0]
+    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
+    // those shapes that differ and the pieces whole)
+    self.diff_whole = !whole[0] && self.tail_known == 1 && count == n_old
+    self.diff_shapes = !whole[0] && count == n_old
   }
   if !whole[0] && light_changed {
     // (the light turned: all glass drawn again, of this frame and of the last)

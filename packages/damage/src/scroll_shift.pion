@@ -35,10 +35,12 @@ struct ShiftNote {
   /// The roundest of their clips' corners (inner and outer).
   mut round : Double
   /// One drawn from a picture that changes as its numbers stay (a stream, a native view's hole, a layer), or one whose
-  /// pixels depend on where it is on the window (a turn about a point left in place, ink read from what is under it).
+  /// pixels depend on where it is on the window (ink read from what is under it).
   mut live : Bool
   /// Whether any instance in the group has a non-zero rotation angle (slot 32, excluding kind 17).
   mut has_rot : Bool
+  /// A projected quad or rotated glass, whose reach cannot certify a pixel copy.
+  mut unsafe_reach : Bool
   /// The edges of their clips that stay where they are as the header moves: the left and top furthest in, the right
   /// and foot furthest in (none: out of reach).
   mut fx0 : Double
@@ -63,6 +65,7 @@ fn ShiftNote::new() -> ShiftNote {
     round: 0.0,
     live: false,
     has_rot: false,
+    unsafe_reach: false,
     fx0: -1.0e18,
     fy0: -1.0e18,
     fx1: 1.0e18,
@@ -93,8 +96,10 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     self.live = true
   }
   if kind != 17 && a[o + 32] != f0 {
-    self.live = true
     self.has_rot = true
+  }
+  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) {
+    self.unsafe_reach = true
   }
   // Match corner_sl.h mb_sd_clip max curve reach: circular (s < 0) => 1.0x, s >= 1 => 1.25x, 0 <= s < 1 => 1.75x.
   for j in 0..<4 {
@@ -213,19 +218,35 @@ fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
 
 /// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): a square box or glyph of no shadow as
 /// far as it is cut to and a pixel round it (`px` points), anything else as `Damage::reach_of` has it.
-fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rect, px : Double, old~ : Bool = false) -> Unit {
+/// Return false for projected corners (slots 32..39) or rotated glass:
+/// reach and glass_box respectively use only their untransformed boxes.
+fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rect, px : Double, old~ : Bool = false) -> Bool {
   into.clear()
   let o = j * inst_size
   let kind = kind_at(a, j)
+  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) {
+    return false
+  }
+  if kind == 13 {
+    let safe : Array[Bool] = [true]
+    self.each_group(group_at(a, j), old, [], fn(g : Option[GroupInfo], _at : GroupAt) {
+      match g {
+        None => safe[0] = false
+        Some(g) => if g.fixed.unsafe_reach { safe[0] = false }
+      }
+    })
+    if !safe[0] { return false }
+  }
   if (kind == 0 || kind == 1) && a[o + 7] == f0 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23] == f0 && a[o + 32] == f0 {
     let x0 = dmax(a[o].to_double(), a[o + 16].to_double()) - px
     let y0 = dmax(a[o + 1].to_double(), a[o + 17].to_double()) - px
     let x1 = dmin(a[o].to_double() + a[o + 2].to_double(), a[o + 18].to_double()) + px
     let y1 = dmin(a[o + 1].to_double() + a[o + 3].to_double(), a[o + 19].to_double()) + px
     into.add(x0, y0, x1, y1)
-    return
+    return true
   }
   self.reach_of(a, j, into, old=old)
+  true
 }
 
 // A snapped step can lose precision at large Float32 offsets. Bound the
@@ -258,15 +279,16 @@ fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double,
 }
 
 /// Header unit `k` of the frame `inst` (shapes up to `seg`), only moved from where unit `k` of the kept frame `prev`
-/// drew its group (offset_only, the units of both frames in the same places): whether the move is said as a shift of
+/// drew its group (offset_only, the units through this header in the same places): whether the move is said as a shift of
 /// the kept pixels (Damage::shift, set so), the parts the shift cannot carry added to `parts` (in the order of what
 /// draws them, `orders`). Not so: nothing added, the move left to be drawn as any change is.
 fn Damage::shift_try(
   self : Damage,
   prev : FixedArray[Float],
+  seg_old : Int,
   inst : FixedArray[Float],
-  k : Int,
   seg : Int,
+  k : Int,
   scale : Double,
   window : Rect,
   parts : Array[Rect],
@@ -304,9 +326,6 @@ fn Damage::shift_try(
   }
   // (nothing of what it draws set or let go since, nor reading what is under it, nor left where it is across the way
   // it moves)
-  if !self.group_same(prev, k) {
-    return false
-  }
   let fit : Array[Bool] = [true]
   let round : Array[Double] = [0.0]
   let clean = Rect::{ x0: -1.0e18, y0: -1.0e18, x1: 1.0e18, y1: 1.0e18 }
@@ -314,7 +333,7 @@ fn Damage::shift_try(
     match g {
       None => fit[0] = false
       Some(g) => {
-        if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live {
+        if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live || g.fixed.has_rot || g.fixed.unsafe_reach {
           fit[0] = false
         }
         // (a header in it cutting what it draws short of the list's clip: what it cuts stays as the rows move)
@@ -377,41 +396,18 @@ fn Damage::shift_try(
   if !fit[0] {
     return false
   }
-  // Whole-frame zero-rotation gate (underlay, scrolled group, and overlays in both prev and inst)
-  let has_rot_in = fn(a : FixedArray[Float], j : Int, old : Bool) -> Bool {
-    let kj = kind_at(a, j)
-    if kj == 12 {
-      return false
-    }
-    if kj == 13 {
-      let found : Array[Bool] = [false]
-      self.each_group(group_at(a, j), old, [], fn(g : Option[GroupInfo], _at : GroupAt) {
-        match g {
-          None => found[0] = true
-          Some(g) => if g.fixed.has_rot { found[0] = true }
-        }
-      })
-      return found[0]
-    }
-    kj != 17 && a[j * inst_size + 32] != f0
-  }
-  for j in 0..<seg {
-    if has_rot_in(inst, j, false) || has_rot_in(prev, j, true) {
-      return false
-    }
-  }
   // (under it in its clip: one colour in both the kept frame and this one)
   let px = 1.0 / scale
   let r = Rect::none()
   for j in 0..<k {
     if kind_at(inst, j) != 12 {
-      self.shift_reach(inst, j, r, px)
+      if !self.shift_reach(inst, j, r, px) { return false }
       if r.meets(clip) && !paints_one_colour(inst, j, clip) {
         return false
       }
     }
     if kind_at(prev, j) != 12 {
-      self.shift_reach(prev, j, r, px, old=true)
+      if !self.shift_reach(prev, j, r, px, old=true) { return false }
       if r.meets(clip) && !paints_one_colour(prev, j, clip) {
         return false
       }
@@ -465,19 +461,19 @@ fn Damage::shift_try(
   // what is drawn over it in its clip: where it is, and where its pixels were moved to
   let was = Rect::none()
   for j in (k + 1)..<seg {
-    if kind_at(inst, j) == 12 && kind_at(prev, j) == 12 {
-      continue
-    }
     if kind_at(inst, j) != 12 {
-      self.shift_reach(inst, j, r, px)
+      if !self.shift_reach(inst, j, r, px) { return false }
       if r.meets(clip) {
         put(r.x0, r.y0, r.x1, r.y1, j)
       }
     }
+  }
+  for j in (k + 1)..<seg_old {
     if kind_at(prev, j) != 12 {
-      self.shift_reach(prev, j, was, px, old=true)
+      if !self.shift_reach(prev, j, was, px, old=true) { return false }
       if was.meets(clip) {
-        put(was.x0 + dx, was.y0 + dy, was.x1 + dx, was.y1 + dy, j)
+        // Old indices need not correspond to the current glass draw order.
+        put(was.x0 + dx, was.y0 + dy, was.x1 + dx, was.y1 + dy, if seg == seg_old { j } else { k })
       }
     }
   }
