@@ -5,6 +5,79 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+// Dirty parts use x, y, width, height in points.
+static inline void mb_rect_bbox(const double a[4], const double b[4], double box[4]) {
+  for (int axis = 0; axis < 2; axis++) {
+    double lo = fmin(a[axis], b[axis]);
+    double hi = fmax(a[axis] + a[axis + 2], b[axis] + b[axis + 2]);
+    box[axis] = lo;
+    box[axis + 2] = hi - lo;
+  }
+}
+
+static inline double mb_rect_merge_waste(const double a[4], const double b[4]) {
+  double box[4];
+  mb_rect_bbox(a, b, box);
+  double w = fmin(a[0] + a[2], b[0] + b[2]) - fmax(a[0], b[0]);
+  double h = fmin(a[1] + a[3], b[1] + b[3]) - fmax(a[1], b[1]);
+  return box[2] * box[3] - a[2] * a[3] - b[2] * b[3] + fmax(0.0, w) * fmax(0.0, h);
+}
+
+static inline void mb_dirty_part_add(double parts[][4], int *n, int cap,
+                                     double x, double y, double w, double h) {
+  if (cap <= 0 || !(w > 0.0 && h > 0.0)) return;
+  double x1 = x + w, y1 = y + h;
+  for (int i = 0; i < *n; i++) {
+    const double *d = parts[i];
+    if (d[0] <= x && d[1] <= y && d[0] + d[2] >= x1 && d[1] + d[3] >= y1) return;
+  }
+  int kept = 0;
+  for (int i = 0; i < *n; i++) {
+    const double *d = parts[i];
+    if (x <= d[0] && y <= d[1] && x1 >= d[0] + d[2] && y1 >= d[1] + d[3]) continue;
+    if (kept != i) memcpy(parts[kept], d, sizeof(parts[i]));
+    kept++;
+  }
+  const double inc[4] = {x, y, w, h};
+  if (kept < cap) {
+    memcpy(parts[kept], inc, sizeof(inc));
+    *n = kept + 1;
+    return;
+  }
+
+  // Count the incoming rectangle as the last candidate. Merging two existing
+  // parts can cost less than stretching any one of them to reach it.
+  int best_a = 0, best_b = cap;
+  double best_waste = INFINITY, best_area = INFINITY;
+  for (int i = 0; i < cap; i++) {
+    for (int j = i + 1; j <= cap; j++) {
+      const double *b = j == cap ? inc : parts[j];
+      double waste = mb_rect_merge_waste(parts[i], b);
+      if (waste > best_waste) continue;
+      double box[4];
+      mb_rect_bbox(parts[i], b, box);
+      double area = box[2] * box[3];
+      if (waste < best_waste || area < best_area) {
+        best_a = i; best_b = j;
+        best_waste = waste; best_area = area;
+      }
+    }
+  }
+  const double *b = best_b == cap ? inc : parts[best_b];
+  double *a = parts[best_a];
+  double box[4];
+  mb_rect_bbox(a, b, box);
+  // Preserve the far edge when converting the bounds back to extents rounds down.
+  for (int axis = 0; axis < 2; axis++) {
+    if (box[axis] + box[axis + 2] < fmax(a[axis] + a[axis + 2], b[axis] + b[axis + 2]))
+      box[axis + 2] = nextafter(box[axis + 2], INFINITY);
+  }
+  memcpy(a, box, sizeof(box));
+  if (best_b < cap) memcpy(parts[best_b], inc, sizeof(inc));
+  *n = cap;
+}
 
 // Bare adaptive text (kind 7, slot 23 below 0) samples one box for the whole text it is of: its centre in slots
 // 21-22, half its width and height packed in slot 23 as -(hw * 4096 + hh) (packages/ui glass.pion bare_text_ink).
