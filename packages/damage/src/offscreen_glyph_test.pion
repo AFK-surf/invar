@@ -1,0 +1,175 @@
+// Occlusion of glyphs wholly past the window (occlude.pion, Damage::occlude): left out of what the host draws,
+// whatever covers the window, but for glyphs in a group, lens or layer, turned, tagged or adaptive.
+
+fn og_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("offscreen_glyph_test: " + msg)
+  }
+}
+
+/// The x of each instance `occlude` gives for `a` (a 400 x 300 window), in order.
+fn og_shown_xs(d : Damage, a : FixedArray[Float]) -> Array[Double] {
+  og_shown_xs_in(d, a, 400.0, 300.0)
+}
+
+fn og_shown_xs_in(d : Damage, a : FixedArray[Float], w : Double, h : Double) -> Array[Double] {
+  let (shown, n) = d.occlude(a, a.length() / 60, w, h)
+  let xs : Array[Double] = []
+  for k in 0..<n {
+    xs.push(shown[k * 60].to_double())
+  }
+  xs
+}
+
+fn og_same(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "offscreen glyphs: left out past each edge with no cover, the rest kept in order" {
+  let a = mk_frame([
+    (1.0, 0.0, 400.0, 300.0, 0), // ground (index 0: a cover of nothing)
+    (2.0, -30.0, 10.0, 12.0, 1), // above
+    (3.0, 100.0, 10.0, 12.0, 1), // in
+    (4.0, 320.0, 10.0, 12.0, 1), // below
+    (-40.0, 50.0, 10.0, 12.0, 1), // left
+    (450.0, 50.0, 10.0, 12.0, 1), // right
+    (6.0, 200.0, 10.0, 12.0, 1), // in
+  ])
+  let d = Damage::new()
+  og_assert(og_same(og_shown_xs(d, a), [1.0, 3.0, 6.0]), "four glyphs past the edges left out")
+  // (a rect past the window is not a glyph: kept)
+  let r = mk_frame([(1.0, 0.0, 400.0, 300.0, 0), (2.0, -30.0, 10.0, 12.0, 0), (3.0, 320.0, 10.0, 12.0, 2)])
+  og_assert(og_same(og_shown_xs(d, r), [1.0, 2.0, 3.0]), "rects and shadows past the window kept")
+  // (no window: nothing left out)
+  og_assert(og_shown_xs_in(Damage::new(), a, 0.0, 0.0).length() == 7, "no window, all kept")
+}
+
+test "offscreen glyphs: within 2pt of the window kept, past it left out" {
+  let a = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (1.0, -12.0, 10.0, 10.0, 1), // foot at -2: kept
+    (2.0, -12.5, 10.0, 10.0, 1), // foot at -2.5: out
+    (402.0, 10.0, 10.0, 10.0, 1), // left edge at 402: kept
+    (402.5, 10.0, 10.0, 10.0, 1), // 402.5: out
+    (3.0, 302.0, 10.0, 10.0, 1), // top at 302: kept
+    (4.0, 302.5, 10.0, 10.0, 1), // 302.5: out
+    (-12.0, 20.0, 10.0, 10.0, 1), // right edge at -2: kept
+    (-12.5, 20.0, 10.0, 10.0, 1), // -2.5: out
+  ])
+  og_assert(og_same(og_shown_xs(Damage::new(), a), [0.0, 1.0, 402.0, 3.0, -12.0]), "2pt margin both sides")
+}
+
+test "offscreen glyphs: one back in the window is drawn again, the same Damage" {
+  let d = Damage::new()
+  let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (5.0, 400.0, 10.0, 12.0, 1), (7.0, 10.0, 10.0, 12.0, 1)])
+  og_assert(og_same(og_shown_xs(d, a), [0.0, 7.0]), "scrolled out")
+  let b = copy_frame(a)
+  b[60 + 1] = 280.0
+  let (shown, n) = d.occlude(b, 3, 400.0, 300.0)
+  og_assert(n == 3, "scrolled back in: all kept")
+  for j in 0..<180 {
+    og_assert(shown[j] == b[j], "the frame itself, slot \{j}")
+  }
+  b[60 + 1] = -100.0
+  og_assert(og_same(og_shown_xs(d, b), [0.0, 7.0]), "scrolled out again")
+}
+
+test "offscreen glyphs: in a group, a lens or a layer kept" {
+  let g = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (0.0, 0.0, 0.0, 0.0, 13), // a group of 2: itself and the glyph after it
+    (1.0, 500.0, 10.0, 12.0, 1),
+    (2.0, 500.0, 10.0, 12.0, 1), // not in it
+  ])
+  g[60 + 12] = 9.0
+  g[60 + 14] = 2.0
+  og_assert(og_same(og_shown_xs(Damage::new(), g), [0.0, 0.0, 1.0]), "a group's glyph kept")
+  let l = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (0.0, 0.0, 400.0, 300.0, 8), // a lens drawing the one after it
+    (1.0, 500.0, 10.0, 12.0, 1),
+    (2.0, 500.0, 10.0, 12.0, 1),
+  ])
+  l[60 + 12] = 1.0
+  og_assert(og_same(og_shown_xs(Damage::new(), l), [0.0, 0.0, 1.0]), "a lens's glyph kept")
+  let y = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (0.0, 0.0, 400.0, 300.0, 14),
+    (1.0, 500.0, 10.0, 12.0, 1),
+    (0.0, 0.0, 400.0, 300.0, 15),
+    (2.0, 500.0, 10.0, 12.0, 1),
+  ])
+  y[60 + 7] = 4.0
+  y[3 * 60 + 7] = 4.0
+  og_assert(og_same(og_shown_xs(Damage::new(), y), [0.0, 0.0, 1.0, 0.0]), "a blur layer's glyph kept")
+}
+
+test "offscreen glyphs: turned, tagged, adaptive or negative kept" {
+  for slot in [20, 21, 22, 23, 32] {
+    let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (1.0, -50.0, 10.0, 12.0, 1)])
+    a[60 + slot] = if slot == 20 { -1.0 } else { 0.5 }
+    og_assert(og_shown_xs(Damage::new(), a).length() == 2, "slot \{slot} set: kept")
+  }
+  let n = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (1.0, 500.0, -10.0, 12.0, 1), (2.0, 500.0, 10.0, -12.0, 1)])
+  og_assert(og_shown_xs(Damage::new(), n).length() == 3, "negative size kept")
+}
+
+test "offscreen glyphs: with a cover, those before and after it, counted once" {
+  let a = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (1.0, -40.0, 10.0, 12.0, 1), // past the window, under the sheet: out once
+    (2.0, 150.0, 10.0, 12.0, 1), // under the sheet: covered
+    (3.0, 20.0, 10.0, 12.0, 1), // above the sheet's top: kept
+    (0.0, 100.0, 400.0, 200.0, 0), // the sheet (a cover from 1/8 of the window)
+    (5.0, 400.0, 10.0, 12.0, 1), // past the window, over the sheet: out
+    (6.0, 150.0, 10.0, 12.0, 1), // over the sheet: kept
+  ])
+  let d = Damage::new()
+  og_assert(og_same(og_shown_xs(d, a), [0.0, 3.0, 0.0, 6.0]), "past and covered left out")
+  og_assert(d.occ_hid == 3, "three hidden, got \{d.occ_hid}")
+}
+
+test "offscreen glyphs: occlude_moved keeps them out as headers move" {
+  let mk_at = fn(y : Double) -> FixedArray[Float] {
+    let a = mk_frame([
+      (0.0, 0.0, 400.0, 300.0, 0),
+      (0.0, y, 0.0, 0.0, 13),
+      (0.0, 0.0, 0.0, 0.0, 0),
+      (9.0, 600.0, 10.0, 12.0, 1),
+      (8.0, 20.0, 10.0, 12.0, 1),
+    ])
+    a[60 + 12] = 7.0
+    a[60 + 14] = 2.0
+    for j in 16..<20 {
+      a[60 + j] = 0.0
+    }
+    a
+  }
+  let mk_d = fn() -> Damage {
+    let d = Damage::new()
+    d.group_set(7, mk_frame([(0.0, 0.0, 400.0, 40.0, 0)]), 1)
+    d
+  }
+  let d = mk_d()
+  og_assert(og_shown_xs(d, mk_at(20.0)).length() == 4, "first frame: the glyph past the window out")
+  for y in [60.0, 120.0, -30.0] {
+    let a = mk_at(y)
+    let (_, n0) = mk_d().occlude(a, 5, 400.0, 300.0)
+    match d.occlude_moved(a, 5, 400.0, 300.0, [1]) {
+      Some((shown, n1)) => {
+        og_assert(n1 == n0 && n1 == 4, "moved count \{n1} vs fresh \{n0}")
+        og_assert(shown[60 + 1].to_double() == y, "the header moved in what is shown")
+        og_assert(shown[3 * 60].to_double() == 8.0, "the glyph in the window after it")
+      }
+      None => og_assert(false, "expected the fast path")
+    }
+  }
+}

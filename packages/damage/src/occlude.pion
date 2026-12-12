@@ -7,6 +7,9 @@ let cover_most : Int = 16
 /// The least share of the window an opaque fill is a cover from.
 let cover_least : Double = 0.125
 
+/// How far past the window's edge, in points, a glyph must lie wholly before it is left out (Damage::occlude).
+let glyph_off_pad : Double = 2.0
+
 // kept across runs: non-reentrant scratch rects cleared at entry of Damage::occlude / Damage::occlude_moved
 let occ_all : Rect = Rect::none()
 let occ_r : Rect = Rect::none()
@@ -48,6 +51,13 @@ pub fn Damage::occlude(
   let least = w * h * cover_least
   let mut units = 0
   let mut last = -1
+  // (glyphs wholly past the window, hidden as they are met: drawn, they would write no pixel of it)
+  let glyphs_off = w > 0.0 && h > 0.0
+  // (as the instances hold them: one float compare each)
+  let off_x = (w + glyph_off_pad).to_float()
+  let off_y = (h + glyph_off_pad).to_float()
+  let off_lo = (-glyph_off_pad).to_float()
+  let mut off = 0
   let walk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false }
   let mut k = 0
   let mut o = 0
@@ -65,6 +75,26 @@ pub fn Damage::occlude(
     if kind < 8 || (kind != 8 && kind != 13 && kind != 14 && kind != 15) {
       if !open && kind == 0 && inst[o + 11] == f1 && inst[o + 2].to_double() * inst[o + 3].to_double() >= least {
         last = at
+      } else if kind == 1 && !open && glyphs_off {
+        // (where it is asked first: most glyphs are in the window)
+        let x = inst[o]
+        let y = inst[o + 1]
+        let gw = inst[o + 2]
+        let gh = inst[o + 3]
+        if x > off_x || y > off_y || x + gw < off_lo || y + gh < off_lo {
+          // (drawn within its rect alone: not turned (32), tagged or adaptive (20..23: reading or read by what is
+          // under it), its size not negative nor not a number; on every renderer kind 1 has no grow (apple_render.m,
+          // gles_render.h, win_render.cpp, web/host.js), its clip (16..19) and fades (52..59) only taking from it)
+          let marks = inst[o + 20].reinterpret_as_int() |
+          inst[o + 21].reinterpret_as_int() |
+          inst[o + 22].reinterpret_as_int() |
+          inst[o + 23].reinterpret_as_int() |
+          inst[o + 32].reinterpret_as_int()
+          if marks == 0 && gw >= f0 && gh >= f0 {
+            hidden[at] = true
+            off += 1
+          }
+        }
       }
       k += 1
       o += inst_size
@@ -112,11 +142,15 @@ pub fn Damage::occlude(
   self.occ_pieces = pieces
   if last <= 0 {
     self.occ_ok = true
-    return (inst, count)
+    if off == 0 {
+      return (inst, count)
+    }
+    self.occ_hid = off
+    return self.shown_put(inst)
   }
   self.occ_last = last
   let mut covers = 0
-  let mut hid = 0
+  let mut hid = off
   let mut all_x0 = 1.0e18
   let mut all_y0 = 1.0e18
   let mut all_x1 = -1.0e18
@@ -125,6 +159,11 @@ pub fn Damage::occlude(
   r.clear()
   let mut u = last
   while u >= 0 {
+    // (a glyph past the window: hidden already, and no cover nor glass)
+    if hidden[u] {
+      u -= 1
+      continue
+    }
     let k = unit_at[u]
     let o = k * inst_size
     let kind = (inst[o + 5] + f_half).to_int()
