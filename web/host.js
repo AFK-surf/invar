@@ -3027,14 +3027,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cp = rl > 2.0 ? at_p : p;
     }
     float cover = 1.0;
-  #ifndef MB_PLAIN_CLIP
+  #ifdef MB_PLAIN_CLIP
+    bool rounded = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0;
+    if (!rounded && (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w)) discard;
+    // The VS may have cleared all four radii. Where one remains, even a straight side has coverage.
+    if (rounded) {
+      float d = mb_sd_clip(cp, v_clip, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
+      cover = clamp(0.5 - d * u_scale, 0.0, 1.0);
+      if (cover <= 0.0) discard;
+    }
+  #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
       cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
       if (cover <= 0.0) discard;
     } else
-  #endif
     if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
-  #ifndef MB_PLAIN_CLIP
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
     bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
@@ -3878,9 +3885,40 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // The VS can only clear clip radii. Shape corners (36..39) are independent of these two clips.
-  function plainClip(o) {
-    return f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0 &&
-      f32[o + 44] === 0 && f32[o + 45] === 0 && f32[o + 46] === 0 && f32[o + 47] === 0;
+  function plainClip(o, sc) {
+    if (f32[o + 44] !== 0 || f32[o + 45] !== 0 || f32[o + 46] !== 0 || f32[o + 47] !== 0) return false;
+    if (f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0) return true;
+
+    const kind = f32[o + 5];
+    const box = kind === 0 || kind === 16;
+    if ((!box && kind !== 1 && kind !== 11) || f32[o + 20] !== 0 || f32[o + 23] !== 0 ||
+        (kind === 0 && f32[o + 22] !== 0) || f32[o + 32] !== 0 || f32[o + 35] !== 0 ||
+        !(sc >= 0.25 && sc <= 16)) return false;
+    const x = f32[o], y = f32[o + 1], w = f32[o + 2], h = f32[o + 3];
+    const x0 = f32[o + 16], y0 = f32[o + 17], x1 = f32[o + 18], y1 = f32[o + 19];
+    if (!(w > 0 && h > 0 && x0 < x1 && y0 < y1 &&
+          x >= -32768 && y >= -32768 && x + w <= 32768 && y + h <= 32768 &&
+          x0 >= -32768 && y0 >= -32768 && x1 <= 32768 && y1 <= 32768)) return false;
+
+    // Bound every fragment by the VS quad plus half a pixel and room for highp rounding
+    // at the coordinate limits above. Measure inward from each of the four clip edges.
+    const grow = (box ? 1 : 0) + 0.5 / sc + 0.125;
+    const left = x - x0 - grow, top = y - y0 - grow;
+    const right = x1 - (x + w) - grow, bottom = y1 - (y + h) - grow;
+    const band = 1 + 2 / sc;
+    for (let i = 0; i < 4; i++) {
+      const r = f32[o + 24 + i];
+      if (r === 0) continue;
+      const R = 1.25 * r;
+      if (!(R > 0 && R <= 32768 && f32[o + 28 + i] === 1)) return false;
+      const a = i === 0 || i === 3 ? left : right, b = i < 2 ? top : bottom;
+      if (a > R || b > R) continue; // outside mb_sd_clip's corner test
+      // For s == 1 there is no capsule tail. Inside this circle mb_clip_corner returns
+      // at most -band, so taking its max with the rectangle cannot change coverage.
+      const dx = Math.max(R - a, 0), dy = Math.max(R - b, 0);
+      if (!(R > band && dx * dx + dy * dy < (R - band) * (R - band))) return false;
+    }
+    return true;
   }
 
   // A ready full program covers both clips. A ready plain one needn't wait for speculative
@@ -3893,9 +3931,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
   // and returns the list of pending program handles this frame still needs (for non-blocking async polling).
   // Cached per (f32Gen, rtScale) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
-  function startNeeded(n) {
+  function startNeeded(n, sc) {
     if (n <= 0) return [];
-    const sc = rtScale();
     if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) {
       startNeededGen = f32Gen;
       startNeededScale = sc;
@@ -4025,8 +4062,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       } else {
         const base = tid === 0 ? basicKind(kind, o) : progIdx(kind);
-        if (tid === 0 && base === 16 && plainClip(o)) plainBox = true;
-        else if (tid === 0 && base === 1 && plainClip(o)) plainGlyph = true;
+        if (tid === 0 && base === 16 && plainClip(o, sc)) plainBox = true;
+        else if (tid === 0 && base === 1 && plainClip(o, sc)) plainGlyph = true;
         else start(base);
         if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
           seenFlat = true;
@@ -8134,7 +8171,7 @@ void main() {
     // (the bare words' slots in their place, and the frame's donors, once a frame: before it is uploaded, the damage
     // closed over them below and every part drawn use the same)
     veilAssign(n, adFrameSerial);
-    const pendingProgsForFrame = startNeeded(n);
+    const pendingProgsForFrame = startNeeded(n, dpr);
     const reportMainBoot = winActive === 0 && !presentedOnce && bootStageCb !== null;
     if (n > 0 && pendingProgsForFrame.length > 0 && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
       const hasRaf = winActive === 0
@@ -8371,7 +8408,7 @@ void main() {
       return;
     }
     // (what the frame draws with and is not linked yet, started side by side before any is waited for)
-    const needed = startNeeded(n);
+    const needed = startNeeded(n, sc);
     const boxProgram = clipProgram(16, PLAIN_BOX, needed);
     const glyphProgram = clipProgram(1, PLAIN_GLYPH, needed);
     bdTex = null;
@@ -8696,7 +8733,7 @@ void main() {
       const basic = tid === 0 && !simple;
       const base = basic ? basicKind(kind, start * INST) : kind;
       let pk = base;
-      if (basic && (base === 16 || base === 1) && plainClip(start * INST)) {
+      if (basic && (base === 16 || base === 1) && plainClip(start * INST, sc)) {
         pk = base === 16 ? boxProgram : glyphProgram;
       }
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
@@ -8711,7 +8748,7 @@ void main() {
         if (basic && (kind === 0 || kind === 11) && basicKind(kind, end * INST) !== base) break;
         if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
         // Keep the run intact. Any admitted curved clip needs the full program startNeeded requested for it.
-        if (pk !== base && !plainClip(end * INST)) pk = base;
+        if (pk !== base && !plainClip(end * INST, sc)) pk = base;
         end++;
       }
       if (tid < 0) {
