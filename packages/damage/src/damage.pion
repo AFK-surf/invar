@@ -1829,6 +1829,12 @@ fn Damage::head_same(
   self.tail_same(prev, seg_old, n_old, inst, seg, count)
 }
 
+/// Kind 11 stores either a band's first piece and count or an atlas tile's u, v, width and height.
+/// Only a positive source size in both dimensions identifies a tile. Its v is not a piece count.
+fn is_kind11_band(inst : FixedArray[Float], o : Int) -> Bool {
+  inst[o + 13] > f0 && !(inst[o + 14] > f0 && inst[o + 15] > f0)
+}
+
 /// Compare unit `k_old` of `prev` against unit `k` of `inst`: `-2` when identical (including group/band
 /// pieces and non-dirty texture), `-1` when numbers match but referenced group/band pieces changed, or
 /// the 8-slot chunk offset (`0, 8, ..., 56`) of the first numeric difference.
@@ -1864,7 +1870,7 @@ fn Damage::unit_diff(
     return if self.head_same(prev, k_old, inst, k, seg_old, n_old, seg, count) { -2 } else { -1 }
   }
   if kind != f11 ||
-  inst[o + 13] <= f0 ||
+  !is_kind11_band(inst, o) ||
   same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
     -2
   } else {
@@ -2020,7 +2026,7 @@ fn Damage::changed(
               -1
             }
           } else if kv != f11 ||
-          inst[o + 13] <= f0 ||
+          !is_kind11_band(inst, o) ||
           same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
             -2
           } else {

@@ -1203,6 +1203,11 @@ let damage_known : Array[(Double, Double, Double, Double)] = []
 
 let lists_scrolled : Array[Int] = []
 
+// The atlas is shared. Each window compares against the generation of its own last presentation.
+let shape_evict_gen : signals::Ref[Int64] = signals::ref_new(0L)
+
+let shape_evict_seen : signals::Ref[Int64] = signals::ref_new(shape_evict_gen.v)
+
 let presented : damage::Damage = damage::Damage::new()
 
 let presented_share : signals::Ref[Double] = signals::ref_new(1.0)
@@ -2352,6 +2357,8 @@ let tester_fanout_faults : Array[String] = []
 let host_record : signals::Ref[Option[Array[HostFrame]]] = signals::ref_new(None)
 
 let host_asked_next : signals::Ref[Bool] = signals::ref_new(true)
+
+let host_shape_evict_seen : signals::Ref[Int64] = signals::ref_new(shape_evict_gen.v)
 
 let host_presented : signals::Ref[damage::Damage] = signals::ref_new(damage::Damage::new())
 
