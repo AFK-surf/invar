@@ -4203,12 +4203,11 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
   glDisable(GL_SCISSOR_TEST);
   gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
   gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
-#ifdef GL_ES_VERSION_3_0
-  {
-    const GLenum att = GL_COLOR_ATTACHMENT0;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
-  }
-#endif
+  // Never discarded first (glInvalidateFramebuffer), though the blits below cover all of it but the newly exposed strip:
+  // draw_parts(dst_fb, 1) follows with a scissored redraw of the damaged parts, and on a tiler (Adreno and other mobile
+  // TBDR GPUs) a glBlitFramebuffer runs apart from the 3D pass (a 2D blitter) and does not use up the discard, so that
+  // pass begins without a load and writes back its tiles as they were: the shifted interior it did not redraw left
+  // undefined, a screen of noise as it scrolls (#849: a discard outlasts a copy; #598).
   // Up to 4 non-overlapping outer strips around the clip box
   if (by0_gl > 0) glBlitFramebuffer(0, 0, fb_w, by0_gl, 0, 0, fb_w, by0_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   if (by1_gl < fb_h) glBlitFramebuffer(0, by1_gl, fb_w, fb_h, 0, by1_gl, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -4742,9 +4741,11 @@ static int blur_into(const Grab *m, level *out) {
 #ifdef GL_ES_VERSION_3_0
   int cleared = 0;
   // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
-  // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back)
+  // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back. Nor is
+  // lv[0] discarded when a capture fills it: a later capture of the frame may be chained, copied into lv[0] with no
+  // discard or clear and drawn over, the discard carried across both copies into that pass (#849))
   if (chain) {
-  } else if (w >= blit_dst->w && h >= blit_dst->h) {
+  } else if (blit_dst != &lv[0] && w >= blit_dst->w && h >= blit_dst->h) {
     const GLenum att = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
   } else {
