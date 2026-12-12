@@ -205,6 +205,8 @@ struct ShapeRaster {
 /// `view_blit` resolves the final device-pixel phase, looks up or rasterises the tile(s), and stamps `kind 11` rect/UV.
 struct UnplacedShape {
   inst_idx : Int
+  ox : Double
+  oy : Double
   content : ShapeContent
   hw : Double
   has_ink_center : Bool
@@ -1671,6 +1673,63 @@ fn Ctx::emit_shape(self : Ctx, ox : Double, oy : Double, outlines : Array[(Array
 }
 
 ///|
+/// Emit one shape layer either directly into the atlas (`defer_into` is `None`) or as a deferred `UnplacedShape`
+/// placeholder inside a `ViewBlock` (`defer_into` is `Some(shapes)`), so `view_blit_shapes` resolves its subpixel
+/// phase and device-pixel alignment at final screen coordinates instead of baking local coordinates.
+fn Ctx::emit_shape_or_defer(
+  self : Ctx,
+  ox : Double,
+  oy : Double,
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  color : Int64,
+  alpha : Double,
+  defer_into : Option[Array[UnplacedShape]],
+  block_start : Int,
+) -> Unit {
+  let c = shape_content_intern(outlines, fill, hw, even_odd)
+  if c.empty || (color & 0xFFL) == 0L || alpha <= 0.0 {
+    return
+  }
+  match defer_into {
+    Some(shapes) => {
+      let slot = self.ninst - block_start
+      let eff_hw = if fill { 0.0 } else { hw }
+      self.push_inst(
+        ox + c.bx0,
+        oy + c.by0,
+        c.bx1 - c.bx0,
+        c.by1 - c.by0,
+        eff_hw,
+        11.0,
+        0.0,
+        0.0,
+        color,
+        alpha,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+      )
+      shapes.push(UnplacedShape::{
+        inst_idx: slot,
+        ox: ox,
+        oy: oy,
+        content: c,
+        hw: eff_hw,
+        has_ink_center: false,
+        ink_cx: 0.0,
+        ink_cy: 0.0,
+        mark: 0,
+      })
+    }
+    Option::None => self.emit_shape_content(ox, oy, c, color, alpha)
+  }
+}
+
+///|
 /// Map a screen-space clip rect `[cx0, cy0, cx1, cy1]` back through the active `Look` transform stack
 /// (`dr.moves`, outer-to-inner) so oversized shapes under `Ctx::shapes` + `Look` never drop visible tiles.
 /// Returns `None` (fail-open, unclipped) if any transform has a singular scale.
@@ -1826,7 +1885,7 @@ fn Ctx::view_blit_shapes(
     } else {
       Option::None
     }
-    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x, y, eff_sc, clip=clip)
+    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, eff_sc, clip=clip)
     if short {
       any_short = true
     }

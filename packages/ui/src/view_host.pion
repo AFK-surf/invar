@@ -4800,6 +4800,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       Option::None
     }
   }
+  let mut unplaced_shapes : Array[UnplacedShape] = empty_unplaced_shapes
   if bones == 0L && c.words != "" && !c.runs.is_empty() {
     // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
     // ending in an ellipsis, as its plain words are)
@@ -4876,14 +4877,37 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     paint_cmd_hover(self, c, lay, center_in)
     // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
     let held = c.runs_pressed
-    self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
+    let mut rich_may_shape = false
+    for d in lay.drawings {
+      if d is Some(_) {
+        rich_may_shape = true
+        break
+      }
+    }
+    if !rich_may_shape && lay.line_h.length() > 1 {
+      for run in r.runs {
+        if r.run_bg(run) != 0L {
+          rich_may_shape = true
+          break
+        }
+      }
+    }
+    let rich_shapes : Option[Array[UnplacedShape]] = if rich_may_shape {
+      if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+        unplaced_shapes = []
+      }
+      Some(unplaced_shapes)
+    } else {
+      Option::None
+    }
+    self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start)
     // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
     let halo_at = self.halo_start(c.halo.0, c.halo.1)
     let saved_scale = self.scale
     let saved_zoom = words_zoom.v
     self.scale = glyph_raster.0
     words_zoom.v = glyph_raster.1
-    self.emit_rich_glyphs(r, lay, 0.0, dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
+    self.emit_rich_glyphs(r, lay, 0.0, dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start)
     self.scale = saved_scale
     words_zoom.v = saved_zoom
     self.halo_fill(halo_at, c.halo.0)
@@ -4974,7 +4998,6 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     self.emit_rects(0.0, 0.0, c.rects, 1.0)
   }
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
-  let mut unplaced_shapes : Array[UnplacedShape] = empty_unplaced_shapes
   let mut dynamic_shapes = false
   // (its picture's after them, cut for the pixels it is drawn at: View::picture; the same array while both are)
   let shapes = match c.picture {
@@ -5049,6 +5072,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               )
               unplaced_shapes.push(UnplacedShape::{
                 inst_idx: slot,
+                ox: 0.0,
+                oy: 0.0,
                 content: sc_content,
                 hw: 0.0,
                 has_ink_center: has_ic,
@@ -5098,6 +5123,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
               )
               unplaced_shapes.push(UnplacedShape::{
                 inst_idx: slot,
+                ox: 0.0,
+                oy: 0.0,
                 content: sc_content,
                 hw: hw,
                 has_ink_center: has_ic,
