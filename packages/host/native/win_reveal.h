@@ -8,6 +8,8 @@
 // message loop's paced_at timer (MB_WIN_RETRY_BACKOFF_MS) so the loop never spins at vsync yet always recovers and
 // uncloaks once submission succeeds.
 
+#include <stdint.h>
+
 #define MB_WIN_FAST_PRESENT_RETRIES 8
 #define MB_WIN_RETRY_BACKOFF_MS 250.0
 
@@ -50,6 +52,172 @@ static inline int mb_win_try_reveal_win0(int *window_to_show, int *window_shown,
     return 1;
   }
   return 0;
+}
+
+// A hidden top-level window brought back after a trim took its swap chain to a 16x16 buffer (win_app.c
+// WM_SHOWWINDOW(FALSE) -> mb_render_trim_window, and mb_render_trim / mb_render_trim_all, which trim every hidden or
+// minimized window): shown as it is, DWM could compose that buffer for the frames before the redraw is presented.
+// So it is held again as a window opening is (win_open: cloaked, `held` 1, uncloaked by held_shown_now once its frame
+// is presented and the compositor has taken it). Embedded children are never cloaked (DWM cloaks only top-level
+// windows); a window already visible, one already held, or one closing is left as it is; a failed cloak is no hold
+// (the window shown as before, never kept out of sight).
+typedef int (*mb_win_cloak_fn)(void *h, int on);
+
+// A window's swap chain set to 16x16 by a trim, the buffer a frame began on gone whether or not the resize succeeded
+// (the renderer says which: mb_render_trim*'s mask; a hidden one's cleared and presented, a minimized one's not, so
+// DWM keeps its taskbar thumbnail). Two things follow, kept apart:
+// - its buffer's generation (`buf_gen`) takes a step: a frame begun on the buffer before is lost
+//   (mb_win_frame_lost), whatever took it (hidden, minimized, suspended);
+// - a top-level window is `trimmed` till a frame of it is presented: shown again from hidden it is cloaked and held
+//   (mb_win_reshow_hold); restored from minimized it was never out of DWM's sight, so it is not cloaked.
+// A reveal owed on a frame of the buffer before (`held` 2; the first's `win0_reveal` 2) waits again for a frame
+// presented after it, never let go of on what the trim gave back.
+static inline void mb_win_buffer_lost(int embedded, uint64_t *buf_gen, int *trimmed, int *held, int *win0_reveal) {
+  (*buf_gen)++;
+  if (!embedded) *trimmed = 1;
+  if (*held == 2) *held = 1;
+  if (win0_reveal && *win0_reveal == 2) *win0_reveal = 1;
+}
+
+// A frame is drawn into the buffer its window's size was set to as it began (draw_frame: mb_render_set_size, its
+// `frame_buf_gen` taken then). A trim between that and its present (the app hiding or minimizing the window in its
+// own frame, or in the texture-ready callback of its present) gave that buffer back: nothing of the frame is
+// presented or counted (no reveal, no `trimmed` cleared by it). 1 where the frame is lost so: drawn again at once
+// where the window is not away, else once it is back (`deferred_frame`), never spinning for a window out of sight.
+static inline int mb_win_frame_lost(uint64_t buf_gen, uint64_t frame_buf_gen, int away, int *want_frame,
+                                    int *deferred_frame) {
+  if (buf_gen == frame_buf_gen) return 0;
+  if (away) *deferred_frame = 1;
+  else *want_frame = 1;
+  return 1;
+}
+
+// A frame submitted (SUCCEEDED, occluded included): the swap chain is at the window's size again.
+static inline void mb_win_trim_on_present(int presented, int *trimmed) {
+  if (presented) *trimmed = 0;
+}
+
+// (`held` 2 here: hidden again with its uncloak refused, still cloaked, its reveal owed: mb_win_rehide_release)
+static inline int mb_win_reshow_wants_hold(int embedded, int closing, int visible, int trimmed, int held) {
+  return !embedded && !closing && !visible && trimmed && held != 1;
+}
+
+// Before the window is shown again: 1 where it is now cloaked and held till its first frame back is presented. One
+// still cloaked with its reveal owed (`held` 2) is held again on that cloak (no second cloak), so the reveal waits
+// for a frame presented after this showing, never one from before it.
+static inline int mb_win_reshow_hold(void *h, int embedded, int closing, int visible, int trimmed, int *held,
+                                     int *present_retries, mb_win_cloak_fn cloak_fn) {
+  if (!h || !cloak_fn || !mb_win_reshow_wants_hold(embedded, closing, visible, trimmed, *held)) return 0;
+  if (*held != 2 && !cloak_fn(h, 1)) return 0;
+  *held = 1;
+  *present_retries = 0;
+  return 1;
+}
+
+// Hidden again (after its SW_HIDE) while held: the hold let go of, so its next showing is held afresh and a frame it
+// presents meanwhile uncloaks nothing; uncloaked unless the app keeps it cloaked. A closing window keeps its cloak.
+// 1 where it was uncloaked. An uncloak refused leaves it `held` 2 (its frame there, its uncloak owed): shown again, it
+// is not cloaked anew and held_shown_now tries the uncloak again (mb_win_held_shown_step), never left cloaked for good.
+static inline int mb_win_rehide_release(void *h, int closing, int keep_cloaked, int *held, int *present_retries,
+                                        mb_win_cloak_fn cloak_fn) {
+  if (closing || !*held) return 0;
+  *held = 0;
+  *present_retries = 0;
+  if (keep_cloaked || !h || !cloak_fn) return 0;
+  if (cloak_fn(h, 0)) return 1;
+  *held = 2;
+  return 0;
+}
+
+// The first window held again as it is brought back: the app's reveal's frame (`win0_reveal` 2) was of the frames
+// before; its reveal waits again for a complete frame after it (as a trim has it, mb_win_buffer_lost).
+static inline void mb_win0_reveal_on_trim(int *win0_reveal) {
+  if (*win0_reveal == 2) *win0_reveal = 1;
+}
+
+// An uncloak refused: tried again once MB_WIN_RETRY_BACKOFF_MS is past (`uncloak_retry_at`), not at each round another
+// window's frames bring (held_shown_now runs after every round), and the paced timer set so an idle loop wakes for it.
+static inline int mb_win_uncloak_waits(double now_ms, const double *uncloak_retry_at) {
+  return *uncloak_retry_at >= 0.0 && now_ms < *uncloak_retry_at;
+}
+// (a paced frame at `at`, unless one comes sooner)
+static inline void mb_win_pace_at(double at, double *paced_at, double *paced_margin) {
+  if (*paced_at < 0.0 || at < *paced_at) {
+    *paced_at = at;
+    *paced_margin = 0.0;
+  }
+}
+static inline void mb_win_uncloak_retry(double now_ms, double *uncloak_retry_at, double *paced_at,
+                                        double *paced_margin) {
+  *uncloak_retry_at = now_ms + MB_WIN_RETRY_BACKOFF_MS;
+  mb_win_pace_at(*uncloak_retry_at, paced_at, paced_margin);
+}
+
+// A window beside the first whose held frame the compositor has (`held` 2, held_shown_now): uncloaked (unless the app
+// keeps it cloaked) and let go of; an uncloak refused keeps `held` 2 and is tried again. 1 where it was uncloaked.
+static inline int mb_win_held_shown_step(void *h, int *held, int keep_cloaked, double now_ms,
+                                         double *uncloak_retry_at, double *paced_at, double *paced_margin,
+                                         mb_win_cloak_fn cloak_fn) {
+  if (*held != 2) return 0;
+  if (keep_cloaked || !h || !cloak_fn) {
+    *held = 0;
+    *uncloak_retry_at = -1.0;
+    return 0;
+  }
+  // (not due: DWM not asked, the retry's wake kept, an earlier pace that has been taken since not losing it)
+  if (mb_win_uncloak_waits(now_ms, uncloak_retry_at)) {
+    mb_win_pace_at(*uncloak_retry_at, paced_at, paced_margin);
+    return 0;
+  }
+  if (!cloak_fn(h, 0)) {
+    mb_win_uncloak_retry(now_ms, uncloak_retry_at, paced_at, paced_margin);
+    return 0;
+  }
+  *held = 0;
+  *uncloak_retry_at = -1.0;
+  return 1;
+}
+
+// The first window's one decision to uncloak after a round (held_shown_now), whatever holds it: its own hold as it is
+// brought back (`held`: 1 waiting, 2 its frame there), the app's reveal after a frame (`win0_reveal`: 1 waiting for a
+// complete frame, no pictures missing and over 32 px, 2 that frame there) and its first showing (`first_ready`:
+// mb_win_try_reveal_win0 just took it; `first_pending`: shown by the app, its frame still to come). Uncloaked once,
+// and only where something became ready and nothing still waits: a hold whose frame is there while the app's reveal
+// still waits ends its own wait, the window kept cloaked till that reveal's frame. keep_cloaked (or closing) lets the
+// reasons go without uncloaking; a refused uncloak keeps them as they are (the first showing's kept as held 2) and is
+// tried again once due.
+// 1 where it was uncloaked.
+static inline int mb_win0_reveal_step(void *h, int *held, int *win0_reveal, int first_ready, int first_pending,
+                                      int closing, int keep_cloaked, double now_ms, double *uncloak_retry_at,
+                                      double *paced_at, double *paced_margin, mb_win_cloak_fn cloak_fn) {
+  if (!(*held == 2 || *win0_reveal == 2 || first_ready)) return 0;
+  if (*held == 1 || *win0_reveal == 1 || first_pending) {
+    if (*held == 2) *held = 0;
+    return 0;
+  }
+  if (closing || keep_cloaked || !h || !cloak_fn) {
+    *held = 0;
+    *win0_reveal = 0;
+    *uncloak_retry_at = -1.0;
+    return 0;
+  }
+  // (owed, its retry not due: kept owed, DWM not asked, the retry's wake kept; or refused, tried again later. Each
+  // reason kept as it is, so a trim meanwhile still sends the app's reveal back to waiting: mb_win0_reveal_on_trim;
+  // only the first showing, which has no state of its own left once taken, is kept owed as `held` 2)
+  if (mb_win_uncloak_waits(now_ms, uncloak_retry_at)) {
+    if (first_ready && *held == 0 && *win0_reveal == 0) *held = 2;
+    mb_win_pace_at(*uncloak_retry_at, paced_at, paced_margin);
+    return 0;
+  }
+  if (!cloak_fn(h, 0)) {
+    if (first_ready && *held == 0 && *win0_reveal == 0) *held = 2;
+    mb_win_uncloak_retry(now_ms, uncloak_retry_at, paced_at, paced_margin);
+    return 0;
+  }
+  *held = 0;
+  *win0_reveal = 0;
+  *uncloak_retry_at = -1.0;
+  return 1;
 }
 
 #endif

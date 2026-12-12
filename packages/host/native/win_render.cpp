@@ -6398,7 +6398,10 @@ static uint32_t dxgi3_trim_count = 0;
 // When `force_all` is non-zero (display off / session locked / system suspended), every window's transient GPU
 // resources (glass/blur/canvas/vbuf/queries) are trimmed and IDXGIDevice3::Trim() runs, while visible non-iconic
 // windows keep their swap chain intact so waking the display never flashes a 16x16 or black frame.
-static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
+// The windows whose frames it made void (`1u << k`): each whose swap chain it set out to take to 16x16, its bit set
+// before ResizeBuffers, so the bit says the buffer a frame began on is gone, not that the resize succeeded (every
+// window on a device lost on the way).
+static uint32_t win_render_trim_impl(void *hiding_hwnd, int force_all) {
   if (ctx) {
     // Unbind transient IA/VS/PS/OM slots before releasing COM pointers so D3D11 drops its internal references
     // immediately instead of holding GPU memory until the next frame rebinds those slots.
@@ -6418,6 +6421,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   RenderWin *back = rw;
   int any_visible = 0;
   int any_chain_trimmed = 0;
+  uint32_t trimmed = 0;
   for (int k = 0; k < MB_WINS; k++) {
     rw = &render_wins[k];
     if (!target_hwnd) {
@@ -6448,12 +6452,13 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
     // or lock keep their last front buffer intact so DWM never flashes a blank/16x16 frame before the wake redraw.
     if ((hidden || iconic) && chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
       any_chain_trimmed = 1;
+      trimmed |= 1u << k;
       if (rtv) rtv->Release(), rtv = NULL;
       HRESULT hr_rb = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
       if (is_device_lost_hr(hr_rb)) {
         rw = back;
         win_handle_device_lost();
-        return;
+        return MB_RENDER_TRIMMED_ALL;
       }
       ID3D11Texture2D *back_tex = NULL;
       if (SUCCEEDED(hr_rb) && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back_tex))) {
@@ -6473,7 +6478,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
         if (is_device_lost_hr(hr_p)) {
           rw = back;
           win_handle_device_lost();
-          return;
+          return MB_RENDER_TRIMMED_ALL;
         }
       }
     }
@@ -6496,18 +6501,19 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
       dxgi3->Release();
     }
   }
+  return trimmed;
 }
 
-void mb_render_trim_window(void *hiding_hwnd) {
-  win_render_trim_impl(hiding_hwnd, 0);
+uint32_t mb_render_trim_window(void *hiding_hwnd) {
+  return win_render_trim_impl(hiding_hwnd, 0);
 }
 
-void mb_render_trim(void) {
-  win_render_trim_impl(NULL, 0);
+uint32_t mb_render_trim(void) {
+  return win_render_trim_impl(NULL, 0);
 }
 
-void mb_render_trim_all(void) {
-  win_render_trim_impl(NULL, 1);
+uint32_t mb_render_trim_all(void) {
+  return win_render_trim_impl(NULL, 1);
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
