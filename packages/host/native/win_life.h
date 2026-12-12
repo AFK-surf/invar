@@ -511,6 +511,15 @@ static int place_kept(void) {
          !getenv("MBUI_DRIVE_B64") && !getenv("MBUI_BENCH") && !getenv("MBUI_RECORD");
 }
 
+static int role_local_app_data(WCHAR *out, size_t cap) {
+  PWSTR local = NULL;
+  if (FAILED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local))) return 0;
+  size_t len = wcslen(local);
+  if (len < cap) memcpy(out, local, (len + 1) * sizeof *out);
+  CoTaskMemFree(local);
+  return len > 0 && len < cap;
+}
+
 static void place_key(WCHAR *out, size_t cap) {
   _snwprintf(out, cap, L"Software\\%ls", app_id());
   out[cap - 1] = 0;
@@ -1000,6 +1009,7 @@ static void update_on_quit(void);
 
 // the app quits: its icon taken from the notification area first (else it lingers there until pointed at)
 static void quit(void) {
+  roles_on_quit();
   place_keep();
   tray_gone();
   update_on_quit();

@@ -142,6 +142,10 @@ static NSView *the_box;
 // what the app opened it as (mb_host_windows' 1, its spec): its role (its frame kept under it, a second of the role
 // set down and to the right of the one before), whether its top row is the app's (an inset window), when it opened
 @property(nonatomic, copy) NSString *role;
+@property(nonatomic) BOOL closing;
+@property(nonatomic) NSRect normalFrame;
+@property(nonatomic) NSSize normalContentSize;
+@property(nonatomic, copy) NSString *savedFrame;
 @property(nonatomic) BOOL inset;
 @property(nonatomic) int opened;
 // full screen or on its way there (full_screen_going), its buttons' place in its top row (buttonsDown: their move,
@@ -166,6 +170,7 @@ static NSView *the_box;
 @end
 @implementation MBWinSlot
 @end
+static BOOL mac_quitting;
 static NSMutableDictionary<NSNumber *, MBWinSlot *> *win_slots;
 static int win_active;  // the window in place (0, the first, between frames and input)
 static int win_making;  // the window whose views are being made (their layer its: makeBackingLayer)
@@ -2570,10 +2575,69 @@ static NSString *const window_front_notice = @"dev.invar.window.front";
 
 // ---- the windows of one run (win_use, above) ----
 
-// Window `wid` gone (closed by the person, or by the app: mb_host_windows' 3): what it held let go of, the app told
-// between frames (MB_OUTSIDE_WINDOW; one the app closed itself it knows of already). Its frame kept under its role
-// (its autosave name let go, for the next of the role to take). A bare run whose first window was closed (hidden)
-// ends as the last window beside it closes: none is left to be seen.
+// Only ordinary, unpositioned secondary windows have a role here. A second of a role
+// follows the newest live one. The last one left owns the preference when it closes.
+static MBWinSlot *role_same(NSString *role, MBWinSlot *except) {
+  if (!role.length) return nil;
+  MBWinSlot *same = nil;
+  for (MBWinSlot *other in win_slots.allValues)
+    if (other != except && !other.closing && [other.role isEqualToString:role] &&
+        (!same || other.opened > same.opened)) same = other;
+  return same;
+}
+
+static BOOL role_persistent(void) {
+  return in_bundle() && !looked_at_run() && !window_run() && !latency_run();
+}
+
+// AppKit animates zoom as a live resize. isZoomed alone is false for most intermediate frames.
+static BOOL role_snapshot(MBWinSlot *slot) {
+  NSWindow *w = slot.win;
+  if (!slot.role.length || slot.closing || slot.fullScreenOn || slot.fullScreenEntering || slot.fullScreenExiting ||
+      window_is_full_screen(w) || w.inLiveResize || w.isMiniaturized || w.isZoomed || NSIsEmptyRect(w.frame)) return NO;
+  slot.normalFrame = w.frame;
+  // A full-screen window can have a different title bar than its ordinary frame.
+  slot.normalContentSize = [w contentRectForFrameRect:w.frame].size;
+  slot.savedFrame = w.stringWithSavedFrame;
+  return YES;
+}
+
+static void role_keep(MBWinSlot *slot, BOOL quitting) {
+  if (!slot.role.length || slot.closing || !role_persistent()) return;
+  MBWinSlot *same = role_same(slot.role, slot);
+  if (same && (!quitting || same.opened > slot.opened)) return;
+  NSString *name = [@"MBWindow_" stringByAppendingString:slot.role];
+  if (role_snapshot(slot) && !quitting) {
+    [slot.win saveFrameUsingName:name];
+  } else if (slot.savedFrame.length) {
+    // The documented saveFrameUsingName: key, with AppKit's own encoding. Never unzoom a visible window to save it.
+    [NSUserDefaults.standardUserDefaults setObject:slot.savedFrame forKey:[@"NSWindow Frame " stringByAppendingString:name]];
+  }
+}
+
+static void roles_on_quit(void) {
+  if (mac_quitting) return;
+  mac_quitting = YES;
+  for (MBWinSlot *slot in win_slots.allValues) role_keep(slot, YES);
+}
+
+static void role_fit(NSWindow *w, NSSize minimum) {
+  NSScreen *screen = w.screen ?: NSScreen.mainScreen;
+  NSRect work = screen ? screen.visibleFrame : NSZeroRect;
+  if (minimum.width > 0 || minimum.height > 0) {
+    NSSize limit = screen ? [w contentRectForFrameRect:work].size : minimum;
+    w.contentMinSize = NSMakeSize(fmin(minimum.width, limit.width), fmin(minimum.height, limit.height));
+  }
+  if (!screen) return;
+  NSRect r = w.frame;
+  r.size.width = fmin(work.size.width, fmin(w.maxSize.width, fmax(w.minSize.width, r.size.width)));
+  r.size.height = fmin(work.size.height, fmin(w.maxSize.height, fmax(w.minSize.height, r.size.height)));
+  r.origin.x = fmax(NSMinX(work), fmin(r.origin.x, NSMaxX(work) - r.size.width));
+  r.origin.y = fmax(NSMinY(work), fmin(r.origin.y, NSMaxY(work) - r.size.height));
+  if (!NSEqualRects(w.frame, r)) [w setFrame:r display:NO];
+}
+
+// Window closed by the person or the app. Tell the app between frames unless it asked for the close.
 static void win_closed(int wid) {
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || wid == 0) return;
@@ -2584,11 +2648,7 @@ static void win_closed(int wid) {
   slot.buttonsLink = nil;
   for (id obs in slot.observers) [[NSNotificationCenter defaultCenter] removeObserver:obs];
   [slot.observers removeAllObjects];
-  NSString *kept = slot.win.frameAutosaveName;
-  if (kept.length) {
-    [slot.win saveFrameUsingName:kept];
-    [slot.win setFrameAutosaveName:@""];
-  }
+  if (!mac_quitting) role_keep(slot, NO);
   mb_render_set_clear(wid, 0);
   [win_slots removeObjectForKey:@(wid)];
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
@@ -2637,13 +2697,8 @@ static int win_open(NSString *what) {
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
   BOOL inset = panel ? NO : ([spec[@"inset"] isKindOfClass:NSNumber.class] ? [spec[@"inset"] boolValue] : setup_inset != 0);
-  // (the last opened of its role, open now)
-  MBWinSlot *same = nil;
-  if (role.length)
-    for (NSNumber *k in win_slots) {
-      MBWinSlot *o = win_slots[k];
-      if ([o.role isEqualToString:role] && (!same || o.opened > same.opened)) same = o;
-    }
+  if (panel || [spec[@"borderless"] isEqual:@YES] || has_x || has_y) role = nil;
+  MBWinSlot *same = role_same(role, nil);
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
     if (!win_slots[@(k)]) {
@@ -2674,7 +2729,7 @@ static int win_open(NSString *what) {
   }
   w.releasedWhenClosed = NO;
   w.title = given_title.length ? given_title : (first.title ?: @"");
-  if (!panel && (min_w > 0 || min_h > 0)) w.contentMinSize = NSMakeSize(min_w, min_h);
+  if (!role.length && !panel && (min_w > 0 || min_h > 0)) w.contentMinSize = NSMakeSize(min_w, min_h);
   if (inset) {
     w.titlebarAppearsTransparent = YES;
     w.titleVisibility = NSWindowTitleHidden;
@@ -2716,22 +2771,42 @@ static int win_open(NSString *what) {
   making_inset = -1;
   // (the app's delegate: windowShouldClose lets it close, the run going on)
   w.delegate = (id<NSWindowDelegate>)NSApp.delegate;
+  if (same) role_snapshot(same);
   if (has_x || has_y) {
     NSRect frame_r = [w frameRectForContentRect:r];
     [w setFrame:top_left_to_cocoa(spec_x, spec_y, frame_r.size.width, frame_r.size.height) display:NO];
   } else if (panel) {
     [w center];
-  } else if (same) {
-    [w setFrameTopLeftPoint:NSMakePoint(NSMinX(same.win.frame) + 28, NSMaxY(same.win.frame) - 28)];
+  } else if (same && !NSIsEmptyRect(same.normalFrame)) {
+    NSRect last = same.normalFrame;
+    [w setContentSize:same.normalContentSize];
+    [w setFrameTopLeftPoint:NSMakePoint(NSMinX(last) + 28, NSMaxY(last) - 28)];
   } else if (first) {
     [w setFrameTopLeftPoint:NSMakePoint(NSMinX(first.frame) + 32 * wid, NSMaxY(first.frame) - 32 * wid)];
   } else {
     [w center];
   }
-  // (where the last of its role was left, if it was: set after its content is in, as the first's MainWindow)
-  if (!panel && !(has_x || has_y) && role.length && !same && in_bundle() && !looked_at_run() && !window_run() && !latency_run())
-    [w setFrameAutosaveName:[@"MBWindow_" stringByAppendingString:role]];
   slot.observers = [NSMutableArray new];
+  if (role.length) {
+    // Restore once. Continuous autosave would write zoomed and full-screen frames over the ordinary one.
+    if (!same && role_persistent()) {
+      NSString *name = [@"MBWindow_" stringByAppendingString:role];
+      NSRect initial = w.frame;
+      if ([w setFrameUsingName:name] && w.isZoomed) {
+        // Old autosave could record zoom itself. If AppKit adjusted a larger normal
+        // frame for this display, the saved string differs and we keep the fit.
+        NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:[@"NSWindow Frame " stringByAppendingString:name]];
+        if ([saved isEqualToString:w.stringWithSavedFrame]) [w setFrame:initial display:NO];
+      }
+    }
+    role_fit(w, NSMakeSize(min_w, min_h));
+    role_snapshot(slot);
+    __weak MBWinSlot *weak_slot = slot;
+    for (NSNotificationName name in @[ NSWindowDidResizeNotification, NSWindowDidMoveNotification,
+                                       NSWindowDidEndLiveResizeNotification ])
+      [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
+          usingBlock:^(NSNotification *n) { role_snapshot(weak_slot); }]];
+  }
   for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ])
     [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
                                                                             usingBlock:^(NSNotification *n) {
@@ -2880,7 +2955,13 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 3: {
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
       // (closed after the frame the app asked it in: never in the middle of drawing it)
-      if (slot) dispatch_async(dispatch_get_main_queue(), ^{ [slot.win close]; });
+      if (slot && !slot.closing) {
+        if (!mac_quitting) role_keep(slot, NO);
+        slot.closing = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (win_slots[@(wid)] == slot) [slot.win close];
+        });
+      }
       return 0;
     }
     case 4: return win_active;
@@ -3334,6 +3415,7 @@ static BOOL tray_left_event;
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
+  if ([NSThread isMainThread]) roles_on_quit();
   update_apply_at_quit();
 }
 @end
@@ -4557,7 +4639,10 @@ int32_t mb_host_bench_mode(void) {
   return bench_mode;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+void mb_host_exit(int32_t code) {
+  if (code == 0 && [NSThread isMainThread]) roles_on_quit();
+  exit(code);
+}
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) {

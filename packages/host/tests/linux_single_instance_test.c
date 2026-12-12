@@ -57,6 +57,7 @@ static void win_use(int k) { win_active = k; }
 static void win_put_back(int k) { win_active = k; }
 static void schedule(void) {}
 static void app_state(void) {}
+static void roles_on_quit(void) {}
 static void update_on_quit(void) {}
 
 static const char *g_events_path = NULL;

@@ -182,6 +182,7 @@ static int put_away(void) {
 static void update_on_quit(void);
 
 static void quit(void) {
+  roles_on_quit();
   update_on_quit();
   exit(0);
 }

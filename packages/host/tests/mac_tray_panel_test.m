@@ -1100,7 +1100,173 @@ static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_cb.pointer = saved_ptr;
 }
 
-int main(void) {
+static void drain_main_queue_once(void) {
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    drained = YES;
+  });
+  pump_until(^BOOL { return drained; }, 2.0);
+  CHECK(drained);
+}
+
+// Exercise old AppKit preferences without changing the preference used by the quit test.
+static void role_legacy(NSWindow *zoom, NSString *role) {
+  NSString *old = [role stringByAppendingString:@"-legacy"];
+  NSString *name = [@"MBWindow_" stringByAppendingString:old];
+  NSString *spec = [NSString stringWithFormat:@"{\"role\":\"%@\",\"w\":320,\"h\":220,\"inset\":true}", old];
+  [zoom saveFrameUsingName:name];
+  int a = win_open(spec);
+  NSWindow *one = win_slots[@(a)].win;
+  int b = win_open(spec);
+  NSWindow *two = win_slots[@(b)].win;
+  NSLog(@"legacy zoom %@ -> %@ (zoom %d), snapshot %@, next %@", NSStringFromRect(zoom.frame),
+        NSStringFromRect(one.frame), one.isZoomed, NSStringFromRect(win_slots[@(a)].normalFrame), NSStringFromRect(two.frame));
+  CHECK(a && b && !one.isZoomed && NSEqualSizes(one.frame.size, NSMakeSize(320, 220)));
+  CHECK(!NSIsEmptyRect(win_slots[@(a)].normalFrame));
+  CHECK(NSEqualSizes(two.frame.size, one.frame.size) && NSMinX(two.frame) == NSMinX(one.frame) + 28);
+  [two close];
+  [one close];
+  drain_main_queue_once();
+
+  // A titled window's ordinary content excludes the title bar, even when its current style no longer does.
+  NSString *titled = [NSString stringWithFormat:@"{\"role\":\"%@\",\"inset\":false,\"minW\":440,\"minH\":330}", old];
+  NSWindow *source = win_slots[@(win_open(titled))].win;
+  CHECK(NSEqualSizes(source.contentMinSize, NSMakeSize(440, 330)));
+  [source setContentSize:NSMakeSize(510, 360)];
+  full_screen_will_enter(source);
+  source.styleMask |= NSWindowStyleMaskFullSizeContentView;
+  NSWindow *next = win_slots[@(win_open(titled))].win;
+  NSSize inherited = [next contentRectForFrameRect:next.frame].size;
+  NSLog(@"titled normal content 510x360, inherited %@", NSStringFromSize(inherited));
+  CHECK(NSEqualSizes(inherited, NSMakeSize(510, 360)));
+  [source close];
+  [next close];
+  drain_main_queue_once();
+
+  NSRect work = zoom.screen.visibleFrame;
+  NSString *large = [NSString stringWithFormat:@"{\"role\":\"%@\",\"inset\":false,\"minW\":%.0f,\"minH\":%.0f}",
+                                              old, work.size.width + 100, work.size.height + 100];
+  NSWindow *limited = win_slots[@(win_open(large))].win;
+  NSLog(@"minimum %@, frame %@, work %@", NSStringFromSize(limited.minSize), NSStringFromRect(limited.frame),
+        NSStringFromRect(work));
+  CHECK(NSEqualSizes(limited.minSize, work.size) && NSEqualRects(limited.frame, work));
+  [limited close];
+
+  // A normal frame from a larger display can fill this screen after fitting.
+  NSWindow *wide = [[NSWindow alloc] initWithContentRect:NSInsetRect(work, -50, -50)
+                                              styleMask:NSWindowStyleMaskBorderless
+                                                backing:NSBackingStoreBuffered defer:NO];
+  CHECK(NSWidth(wide.frame) > NSWidth(work) && NSHeight(wide.frame) > NSHeight(work));
+  [wide saveFrameUsingName:name];
+  NSWindow *fitted = win_slots[@(win_open(spec))].win;
+  NSLog(@"larger frame %@ -> %@", NSStringFromRect(wide.frame), NSStringFromRect(fitted.frame));
+  CHECK(NSEqualRects(fitted.frame, work));
+  [fitted close];
+  [NSWindow removeFrameUsingName:name];
+  drain_main_queue_once();
+}
+
+// AppKit -> host -> AppKit, including a fresh process reading the ordinary size saved at quit.
+// A unique preference name in this test executable's domain, removed by the parent.
+static int role_child(NSString *phase, NSString *role) {
+  fake_in_bundle = YES;
+  app_delegate = [MBAppDelegate new];
+  NSApp.delegate = app_delegate;
+  NSString *name = [@"MBWindow_" stringByAppendingString:role];
+  NSString *spec = [NSString stringWithFormat:@"{\"role\":\"%@\",\"w\":320,\"h\":220,\"inset\":true}", role];
+  NSWindow *probe = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 100, 470, 340)
+                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable |
+                                                         NSWindowStyleMaskFullSizeContentView
+                                                 backing:NSBackingStoreBuffered defer:NO];
+  if ([phase hasPrefix:@"--role-read"]) {
+    NSSize expected = [phase isEqualToString:@"--role-read"] ? NSMakeSize(540, 390) : NSMakeSize(560, 400);
+    CHECK([probe setFrameUsingName:name]);
+    NSLog(@"%@ AppKit read %@, expected %@", phase, NSStringFromSize(probe.frame.size), NSStringFromSize(expected));
+    CHECK(NSEqualSizes(probe.frame.size, expected));
+    int wid = win_open(spec);
+    CHECK(wid > 0 && NSEqualSizes(win_slots[@(wid)].win.frame.size, probe.frame.size));
+    return failed;
+  }
+
+  if ([phase isEqualToString:@"--role-exit"]) {
+    MBWinSlot *olderSlot = win_slots[@(win_open(spec))];
+    NSWindow *older = olderSlot.win;
+    CHECK(NSEqualSizes(older.frame.size, NSMakeSize(540, 390)));
+    NSWindow *latest = win_slots[@(win_open(spec))].win;
+    [latest setContentSize:NSMakeSize(560, 400)];
+    [older setContentSize:NSMakeSize(490, 330)];
+    // Even if visited first during quit, the older slot must leave the preference alone.
+    role_keep(olderSlot, YES);
+    CHECK([probe setFrameUsingName:name] && NSEqualSizes(probe.frame.size, NSMakeSize(540, 390)));
+    if (failed) return 1;
+    mb_host_exit(0);
+    return 1;
+  }
+
+  [probe saveFrameUsingName:name];
+  int a = win_open(spec);
+  NSWindow *one = win_slots[@(a)].win;
+  CHECK(a > 0 && NSEqualSizes(one.frame.size, probe.frame.size));
+  [one setContentSize:NSMakeSize(510, 360)];
+  int b = win_open(spec);
+  NSWindow *two = win_slots[@(b)].win;
+  CHECK(b > 0 && NSEqualSizes(one.frame.size, two.frame.size));
+  [two setContentSize:NSMakeSize(520, 370)];
+  NSRect before = two.frame;
+  [one close];
+  CHECK(NSEqualRects(two.frame, before));
+  for (NSString *field in @[ @"\"x\":100", @"\"y\":100", @"\"panel\":true", @"\"borderless\":true" ]) {
+    int other = win_open([NSString stringWithFormat:@"{\"role\":\"%@\",\"w\":320,\"h\":220,\"inset\":true,%@}", role, field]);
+    CHECK(other > 0 && win_slots[@(other)].win.frame.size.width == 320);
+    [win_slots[@(other)].win close];
+  }
+  int c = win_open(spec);
+  CHECK(c > 0 && NSEqualSizes(win_slots[@(c)].win.frame.size, before.size));
+  [win_slots[@(c)].win close];
+  [two close];
+  CHECK([probe setFrameUsingName:name] && NSEqualSizes(probe.frame.size, before.size));
+  drain_main_queue_once();
+  int d = win_open(spec);
+  NSWindow *zoom = win_slots[@(d)].win;
+  [zoom setContentSize:NSMakeSize(530, 380)];
+  [zoom zoom:nil];
+  pump_until(^BOOL { return !zoom.inLiveResize && zoom.isZoomed; }, 3);
+  CHECK(zoom.isZoomed);
+  role_legacy(zoom, role);
+  [zoom close];
+  CHECK([probe setFrameUsingName:name] && probe.frame.size.width == 530 && probe.frame.size.height == 380);
+  int e = win_open(spec);
+  NSWindow *last = win_slots[@(e)].win;
+  CHECK(e > 0 && NSEqualSizes(last.frame.size, probe.frame.size));
+  NSWindow *newest = win_slots[@(win_open(spec))].win;
+  [newest setContentSize:NSMakeSize(540, 390)];
+  [last setContentSize:NSMakeSize(480, 350)];
+  role_keep(win_slots[@(e)], YES);
+  CHECK([probe setFrameUsingName:name] && NSEqualSizes(probe.frame.size, NSMakeSize(530, 380)));
+  // Simulate a full-screen transition with an intermediate allocation before application termination.
+  full_screen_will_enter(newest);
+  [newest setContentSize:NSMakeSize(750, 550)];
+  if (failed) return 1;
+  dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+  [NSApp run];
+  return 1;
+}
+
+static void test_role_sizes(const char *executable) {
+  NSString *role = NSUUID.UUID.UUIDString;
+  for (NSString *phase in @[ @"--role-save", @"--role-read", @"--role-exit", @"--role-read-exit" ]) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@(executable)];
+    task.arguments = @[ phase, role ];
+    CHECK([task launchAndReturnError:NULL]);
+    [task waitUntilExit];
+    CHECK(task.terminationStatus == 0);
+    if (task.terminationStatus) break;
+  }
+  [NSWindow removeFrameUsingName:[@"MBWindow_" stringByAppendingString:role]];
+}
+
+int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   install_crash_handlers();
   @autoreleasepool {
@@ -1135,6 +1301,9 @@ int main(void) {
     s0.a11yNodes = [NSMutableDictionary new];
     s0.a11yElements = [NSMutableDictionary new];
     win_slots[@0] = s0;
+
+    if (argc == 3 && !strncmp(argv[1], "--role-", 7))
+      return role_child(@(argv[1]), @(argv[2]));
 
     // 1. G1a: menu_setup with role="tray", macos=true, left="event" works even BEFORE app_delegate was created.
     crash_stage = 2;
@@ -1869,6 +2038,7 @@ int main(void) {
       test_multiwindow_phase2a(v0, s0);
       test_fallback_display_link(v0);
       test_mac_native_view_canvas_leave(v0, s0);
+      test_role_sizes(argv[0]);
     }
   }
   crash_stage = 7;

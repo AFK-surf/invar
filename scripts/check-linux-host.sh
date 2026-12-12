@@ -60,6 +60,8 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
   && [ -x "$OUT_DIR/linux_launch_test" ] \
   && [ -x "$OUT_DIR/linux_updater_test" ] \
+  && [ -x "$OUT_DIR/role_size_test" ] \
+  && ( ! pkg-config --exists gtk4-x11 x11 || [ -x "$OUT_DIR/linux_role_size_test" ] ) \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
@@ -350,6 +352,24 @@ PID_GROUPS=$!
     GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_glyph_heal_test"
   else
     "$OUT_DIR/linux_glyph_heal_test"
+  fi
+  echo "==> Secondary window sizes and GTK normal-state restoration"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -std=c11 -Wall -Wextra -Werror -Ipackages/host/native \
+      packages/host/tests/role_size_test.c -o "$OUT_DIR/role_size_test"
+    if pkg-config --exists gtk4-x11 x11; then
+      $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
+        -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS $(pkg-config --cflags x11) \
+        packages/host/tests/linux_role_size_test.c "$LIB" -o "$OUT_DIR/linux_role_size_test" \
+        $(pkg-config --libs $PKG_LIBS x11) -lm -ldl -lpthread
+    fi
+  fi
+  "$OUT_DIR/role_size_test"
+  if pkg-config --exists gtk4-x11 x11 && command -v xvfb-run >/dev/null 2>&1; then
+    LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" \
+      bash packages/host/tests/linux_role_size_test.sh "$OUT_DIR/linux_role_size_test"
+  else
+    echo "  SKIP: linux_role_size_test needs GTK X11 and xvfb-run"
   fi
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
