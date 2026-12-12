@@ -151,7 +151,7 @@ int64_t mb_render_solid_step(int64_t until, int64_t now, int flags) {
   int64_t next = gl_solid_step(until, now, flags);
   if (until && !next) {
     for (int i = 0; i < MB_WINS; i++) {
-      render_wins[i].canvas_ok = 0;
+      render_wins[i].canvas_ok = render_wins[i].shift_warm_ttl = 0;
       render_wins[i].pictures_missing = 1;
     }
   }

@@ -1811,12 +1811,14 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
 static void retry_glass(unsigned char *ref, int W, int H) {
   int64_t now = 1000000000LL, until = gl_solid_step(0, now, 2);
   CHECK(until == now + 15000000000LL);
+  shift_warm_ttl = 4;
   CHECK(gl_solid_step(until, until - 1, 2) == until);
   CHECK(gl_solid_step(until, until - 1, 0) == until);
   CHECK(prog_failed[MB_SLOT_POST] || prog_failed[MB_PROG_LIQUID_SINGLE]);
+  CHECK(shift_warm_ttl == 4);
   CHECK(gl_solid_step(until, until, 0) == 0);
   CHECK(!prog_failed[MB_SLOT_POST] && !prog_failed[MB_PROG_LIQUID_PLAIN] && !prog_failed[MB_PROG_LIQUID_SINGLE]);
-  CHECK(!canvas_ok && pictures_missing);
+  CHECK(!canvas_ok && !shift_warm_ttl && pictures_missing);
   for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(!slots[i].valid);
   CHECK(gl_solid_step(0, until, 2) == until + 15000000000LL);
   fault = NO_FAULT;
