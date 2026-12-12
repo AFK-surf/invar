@@ -1,0 +1,476 @@
+// A page's list scrolled to its middle, one of the rows in sight moved far up by data where no move is shown (no
+// `reorders` said, motion reduced, `at_once`): what is read stays where it is, held by the rows in sight that kept
+// their order, not carried off with the one that moved (the whole column jumping by as far as it went). So too where
+// the row that held what is read is gone and the first after it moved up. Where every row in sight moved, a key put
+// in over them, the list at its top following it, or the move shown (`reorders`): as before.
+
+import "signals"
+import "view"
+
+///|
+let lsra_row_h : Double = 56.0
+
+///|
+/// Rows 56 tall, drawn, in a list 300 tall and wide; its keys `keys`.
+fn lsra_list(keys : signals::Signal[Array[Int]], s : view::Scroll, reorders? : Bool, at_once? : Bool, top? : () -> Bool, reused? : Bool) -> Tester {
+  if reused.unwrap_or(false) {
+    return Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(p : view::View) {
+          p.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(300.0)))
+          p.scrolls_reused(s, fn() { keys.get() }, fn(slot : view::View, k : () -> Int) {
+            slot.box(fn(b : view::View) {
+              b.bg(0x119950FFL).height(view::Live::Is(Some(lsra_row_h))).says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="row\{k()}")) })) |> ignore
+            }) |> ignore
+          }, est=lsra_row_h, at_once?=at_once) |> ignore
+        }) |> ignore
+      },
+      w=300.0,
+      h=300.0,
+    )
+  }
+  let rs : Option[(Int) -> Bool] = match reorders {
+    Some(true) => Some(fn(_) { true })
+    _ => Option::None
+  }
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(300.0)))
+        p.scrolls_window(s, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            b.bg(0x119950FFL).height(view::Live::Is(Some(lsra_row_h))).says(view::Live::Is(Some(view::said(view::Role::Button, label="row\{k}")))) |> ignore
+          }) |> ignore
+        }, est=lsra_row_h, reorders?=rs, at_once?=at_once, follows_top?=top) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+}
+
+///|
+/// Where row `k` is drawn down the list, -1 where it is not made (out of sight).
+fn lsra_y(t : Tester, k : Int) -> Double {
+  match t.query(view::Role::Button, label="row\{k}") {
+    Some(n) => n.rect.1
+    Option::None => -1.0
+  }
+}
+
+///|
+fn lsra_frames(t : Tester, n : Int) -> Unit {
+  for _ in 0..<n {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+fn lsra_keys(n : Int) -> Array[Int] {
+  let ks : Array[Int] = []
+  for i in 0..<n {
+    ks.push(i)
+  }
+  ks
+}
+
+///|
+/// `ks` with `k` taken out and put in at `at`.
+fn lsra_move(ks : Array[Int], k : Int, at : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in ks {
+    if x != k {
+      out.push(x)
+    }
+  }
+  out.insert(at, k)
+  out
+}
+
+///|
+fn lsra_without(ks : Array[Int], k : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in ks {
+    if x != k {
+      out.push(x)
+    }
+  }
+  out
+}
+
+///|
+/// Thirty rows scrolled to `to`, a few frames on.
+fn lsra_open(s : view::Scroll, keys : signals::Signal[Array[Int]], to : Double, reorders? : Bool, at_once? : Bool, reduced? : Bool, reused? : Bool) -> Tester {
+  let t = lsra_list(keys, s, reorders?=reorders, at_once?=at_once, reused?=reused)
+  if reduced.unwrap_or(false) {
+    t.set_reduce_motion(true)
+  }
+  lsra_frames(t, 6)
+  s.put(to)
+  lsra_frames(t, 6)
+  t
+}
+
+///|
+fn lsra_ys(t : Tester, rows : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for k in rows {
+    parts.push("row\{k} \{lsra_y(t, k)}")
+  }
+  parts.join(", ")
+}
+
+///|
+/// Row 9 at the top of what shows moved up to second among them (in a transition, where its page would show a move, or
+/// not): rows 10 and 11 where they were in the frame that takes the change and every frame after, nothing moving, no
+/// fault of the list.
+fn lsra_check_held(t : Tester, keys : signals::Signal[Array[Int]], label : String, in_transition? : Bool) -> Unit {
+  debug_assert(lsra_y(t, 9) == 0.0 && lsra_y(t, 10) == lsra_row_h && lsra_y(t, 11) == 2.0 * lsra_row_h, label + ": row 9 at the top before: " + lsra_ys(t, [9, 10, 11]))
+  let now = lsra_move(keys.get(), 9, 1)
+  if in_transition.unwrap_or(true) {
+    view::transition(fn() { keys.set(now) })
+  } else {
+    keys.set(now)
+  }
+  t.frame(ms=16.0)
+  let first = lsra_ys(t, [9, 10, 11])
+  debug_assert(lsra_y(t, 10) == lsra_row_h && lsra_y(t, 11) == 2.0 * lsra_row_h, label + ": rows 10 and 11 held in the frame that takes it: " + first)
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 10) == lsra_row_h && lsra_y(t, 11) == 2.0 * lsra_row_h, label + ": rows 10 and 11 held after: " + lsra_ys(t, [9, 10, 11]))
+  debug_assert(lsra_y(t, 9) == -1.0, label + ": row 9 gone up out of sight: " + lsra_ys(t, [9]))
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+}
+
+///|
+test "silent reorder: no reorders said, a row in sight moved far up, what is read is held" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h)
+  lsra_check_held(t, keys, "no reorders")
+  t.dispose()
+}
+
+///|
+test "silent reorder: no reorders said, a row in sight moved far up out of a transition, what is read is held" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h)
+  lsra_check_held(t, keys, "no reorders, no transition", in_transition=false)
+  t.dispose()
+}
+
+///|
+test "silent reorder: reorders said but motion reduced, what is read is held, nothing moving" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h, reorders=true, reduced=true)
+  lsra_check_held(t, keys, "motion reduced")
+  t.dispose()
+}
+
+///|
+test "silent reorder: reorders said but at_once, what is read is held, nothing moving" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h, reorders=true, at_once=true)
+  lsra_check_held(t, keys, "at_once")
+  t.dispose()
+}
+
+///|
+test "silent reorder: the row holding what is read gone and the first after it moved far up, held by the next" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  // (row 8 half in sight over the top, holding what is read)
+  let t = lsra_open(s, keys, 8.0 * lsra_row_h + 28.0)
+  let y10 = lsra_y(t, 10)
+  let y11 = lsra_y(t, 11)
+  debug_assert(lsra_y(t, 8) == -28.0 && y10 == 84.0, "row 8 half over the top before: " + lsra_ys(t, [8, 9, 10, 11]))
+  let now = lsra_move(lsra_without(keys.get(), 8), 9, 1)
+  view::transition(fn() { keys.set(now) })
+  t.frame(ms=16.0)
+  debug_assert(lsra_y(t, 10) == y10 && lsra_y(t, 11) == y11, "rows 10 and 11 held in the frame that takes it: " + lsra_ys(t, [9, 10, 11]))
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 10) == y10 && lsra_y(t, 11) == y11, "rows 10 and 11 held after: " + lsra_ys(t, [9, 10, 11]))
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+test "silent reorder: every row in sight moved together, held by the first of them in order, as before" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h)
+  // (rows 9 to 15 in sight, all put in over row 0, in their order: none of those in sight stays in the order of the
+  // rest, so the first of them in sight holds what is read, carried up with them)
+  let ks = lsra_keys(30)
+  let moved : Array[Int] = []
+  for k in 9..<16 {
+    moved.push(k)
+  }
+  let rest : Array[Int] = []
+  for k in ks {
+    if k < 9 || k >= 16 {
+      rest.push(k)
+    }
+  }
+  let now : Array[Int] = []
+  now.push(rest[0])
+  now.extend(moved)
+  for i in 1..<rest.length() {
+    now.push(rest[i])
+  }
+  keys.set(now)
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 9) == 0.0 && lsra_y(t, 10) == lsra_row_h && s.drawn_now() == lsra_row_h, "rows 9 and on still read where they were: " + lsra_ys(t, [9, 10]) + " offset \{s.drawn_now()}")
+  t.dispose()
+}
+
+///|
+test "silent reorder: a key put in over all of them, what is read held as ever" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h)
+  let now = [100]
+  now.extend(keys.get())
+  keys.set(now)
+  t.frame(ms=16.0)
+  debug_assert(lsra_y(t, 9) == 0.0 && lsra_y(t, 10) == lsra_row_h && s.drawn_now() == 10.0 * lsra_row_h, "row 9 held at the top: " + lsra_ys(t, [9, 10]) + " offset \{s.drawn_now()}")
+  t.dispose()
+}
+
+///|
+test "silent reorder: at its top following it, a row moved up to the first shows at the top" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_list(keys, s, top=fn() { true })
+  lsra_frames(t, 10)
+  keys.set(lsra_move(keys.get(), 3, 0))
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 3) == 0.0 && lsra_y(t, 0) == lsra_row_h && s.drawn_now() == 0.0, "row 3 at the top, the list at its top: " + lsra_ys(t, [3, 0]) + " offset \{s.drawn_now()}")
+  t.dispose()
+}
+
+///|
+test "silent reorder: reorders said, motion on, a row in sight moved far up goes its way and what is read is held" {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h, reorders=true)
+  let now = lsra_move(keys.get(), 10, 1)
+  view::transition(fn() { keys.set(now) })
+  t.frame(ms=16.0)
+  // (row 10 gone from under row 9, its row closing: row 11 closes up to it on its way, not there at once)
+  let mid = lsra_y(t, 11)
+  debug_assert(lsra_y(t, 9) == 0.0 && mid > lsra_row_h && mid < 2.0 * lsra_row_h, "row 9 held, row 11 on its way up: " + lsra_ys(t, [9, 10, 11]))
+  lsra_frames(t, 60)
+  debug_assert(lsra_y(t, 9) == 0.0 && lsra_y(t, 11) == lsra_row_h, "row 11 closed up under row 9: " + lsra_ys(t, [9, 10, 11]))
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+/// Row 11 held at 112 and the list at 504 as rows 9 and 10 go up, one after the other before a frame is drawn.
+fn lsra_check_twice(reused : Bool, at_once : Bool, label : String) -> Unit {
+  let keys = signals::signal(lsra_keys(30))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h, at_once=at_once, reused=reused)
+  let a = lsra_move(keys.get(), 9, 1)
+  keys.set(a)
+  keys.set(lsra_move(a, 10, 2))
+  t.frame(ms=16.0)
+  debug_assert(lsra_y(t, 11) == 2.0 * lsra_row_h && s.drawn_now() == 9.0 * lsra_row_h, label + ": row 11 held in the frame that takes them: " + lsra_ys(t, [9, 10, 11]) + " offset \{s.drawn_now()}")
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 11) == 2.0 * lsra_row_h && s.drawn_now() == 9.0 * lsra_row_h, label + ": row 11 held after: " + lsra_ys(t, [9, 10, 11]) + " offset \{s.drawn_now()}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+test "silent reorder: two rows in sight moved up one after the other before a frame, what is read is held" {
+  lsra_check_twice(false, false, "scrolls_window")
+}
+
+///|
+test "silent reorder: two rows in sight moved up one after the other before a frame, reused at_once, held" {
+  lsra_check_twice(true, true, "scrolls_reused at_once")
+}
+
+///|
+/// Forty-eight rows at 688 (row 12 16 over the top, row 14 at 96); row 12 moved up to second, then `then` done to the
+/// keys before a frame is drawn, each in a transition of its own (`plain`: the second not, where a row gone would close
+/// its way): row 14 at 96 after, the list at `offset`.
+fn lsra_check_after_12(then : (Array[Int]) -> Array[Int], offset : Double, label : String, plain? : Bool) -> Unit {
+  let keys = signals::signal(lsra_keys(48))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 12.0 * lsra_row_h + 16.0)
+  debug_assert(lsra_y(t, 14) == 96.0, label + ": row 14 at 96 before: " + lsra_ys(t, [12, 13, 14]))
+  let a = lsra_move(keys.get(), 12, 1)
+  view::transition(fn() { keys.set(a) })
+  let b = then(a)
+  if plain.unwrap_or(false) {
+    keys.set(b)
+  } else {
+    view::transition(fn() { keys.set(b) })
+  }
+  t.frame(ms=16.0)
+  debug_assert(lsra_y(t, 14) == 96.0 && s.drawn_now() == offset, label + ": row 14 held in the frame that takes them: " + lsra_ys(t, [12, 13, 14]) + " offset \{s.drawn_now()}")
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 14) == 96.0 && s.drawn_now() == offset, label + ": row 14 held after: " + lsra_ys(t, [12, 13, 14]) + " offset \{s.drawn_now()}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+test "silent reorder: rows 12 then 13 moved up in transitions of their own before a frame, row 14 held" {
+  lsra_check_after_12(fn(a) { lsra_move(a, 13, 2) }, 12.0 * lsra_row_h + 16.0, "12 then 13")
+}
+
+///|
+test "silent reorder: row 12 moved up then row 13 gone before a frame, row 14 held" {
+  lsra_check_after_12(fn(a) { lsra_without(a, 13) }, 11.0 * lsra_row_h + 16.0, "12 up, 13 gone", plain=true)
+}
+
+///|
+test "silent reorder: row 12 moved up then row 13 moved far down before a frame, row 14 held" {
+  lsra_check_after_12(fn(a) { lsra_move(a, 13, 42) }, 11.0 * lsra_row_h + 16.0, "12 up, 13 down")
+}
+
+///|
+test "silent reorder: row 12 moved up then back before a frame, held, and the next move not taken for it" {
+  let keys = signals::signal(lsra_keys(48))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 12.0 * lsra_row_h + 16.0)
+  let a = lsra_move(keys.get(), 12, 1)
+  view::transition(fn() { keys.set(a) })
+  view::transition(fn() { keys.set(lsra_move(a, 12, 12)) })
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 12) == -16.0 && lsra_y(t, 14) == 96.0 && s.drawn_now() == 12.0 * lsra_row_h + 16.0, "back where it was: " + lsra_ys(t, [12, 13, 14]) + " offset \{s.drawn_now()}")
+  // (row 30, out of sight, put in over all of them: what is read held, the list 56 further down)
+  view::transition(fn() { keys.set(lsra_move(keys.get(), 30, 0)) })
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 12) == -16.0 && lsra_y(t, 14) == 96.0 && s.drawn_now() == 13.0 * lsra_row_h + 16.0, "held as one comes over them: " + lsra_ys(t, [12, 13, 14]) + " offset \{s.drawn_now()}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+/// Drawn between the two, what is read is put again by what shows then (row 11, come down into row 12's place, 16 over
+/// the top): held by it as row 13 goes up from under it, row 14 closing up into its place.
+test "silent reorder: rows 12 then 13 moved up with a frame between, held by what showed between" {
+  let keys = signals::signal(lsra_keys(48))
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 12.0 * lsra_row_h + 16.0)
+  let a = lsra_move(keys.get(), 12, 1)
+  view::transition(fn() { keys.set(a) })
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 11) == -16.0 && lsra_y(t, 13) == 40.0 && lsra_y(t, 14) == 96.0 && s.drawn_now() == 12.0 * lsra_row_h + 16.0, "row 13 and 14 held after the first: " + lsra_ys(t, [11, 13, 14]) + " offset \{s.drawn_now()}")
+  view::transition(fn() { keys.set(lsra_move(a, 13, 2)) })
+  t.frame(ms=16.0)
+  debug_assert(lsra_y(t, 11) == -16.0 && lsra_y(t, 14) == 40.0 && s.drawn_now() == 13.0 * lsra_row_h + 16.0, "row 11 held in the frame that takes the second: " + lsra_ys(t, [11, 13, 14]) + " offset \{s.drawn_now()}")
+  lsra_frames(t, 30)
+  debug_assert(lsra_y(t, 11) == -16.0 && lsra_y(t, 14) == 40.0 && s.drawn_now() == 13.0 * lsra_row_h + 16.0, "row 11 held after: " + lsra_ys(t, [11, 13, 14]) + " offset \{s.drawn_now()}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+/// Forty-eight rows at 504 (rows 9 to 13 whole in sight). Before a frame is drawn, rows 9 to 13 moved up to second to
+/// sixth (`a`), then the keys put to `b`, made from the first ones, rows 0 to 13 where they were (by `back`: the first
+/// ones given again between): rows 9 to 13 held where they were, the list at 504, as one change to `b` would leave
+/// them, not by what `a` made of what is read.
+fn lsra_check_undone(b : Array[Int], label : String, reused? : Bool, back? : Bool, in_transition? : Bool) -> Unit {
+  let first = lsra_keys(48)
+  let keys = signals::signal(first)
+  let s = view::Scroll::list()
+  let t = lsra_open(s, keys, 9.0 * lsra_row_h, reused?=reused)
+  let a : Array[Int] = [0, 9, 10, 11, 12, 13]
+  for k in 1..<9 {
+    a.push(k)
+  }
+  for k in 14..<48 {
+    a.push(k)
+  }
+  let put = fn(ks : Array[Int]) {
+    if in_transition.unwrap_or(false) {
+      view::transition(fn() { keys.set(ks) })
+    } else {
+      keys.set(ks)
+    }
+  }
+  put(a)
+  if back.unwrap_or(false) {
+    put(lsra_keys(48))
+  }
+  put(b)
+  let held = fn() {
+    lsra_y(t, 9) == 0.0 &&
+    lsra_y(t, 10) == lsra_row_h &&
+    lsra_y(t, 13) == 4.0 * lsra_row_h &&
+    s.drawn_now() == 9.0 * lsra_row_h
+  }
+  t.frame(ms=16.0)
+  debug_assert(held(), label + ": rows 9 to 13 held in the frame that takes them: " + lsra_ys(t, [9, 10, 13, 14]) + " offset \{s.drawn_now()}")
+  lsra_frames(t, 30)
+  debug_assert(held(), label + ": rows 9 to 13 held after: " + lsra_ys(t, [9, 10, 13, 14]) + " offset \{s.drawn_now()}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+/// The first 48 keys with eight more (100 to 107) put in at 14.
+fn lsra_eight_in() -> Array[Int] {
+  let b = lsra_keys(14)
+  for k in 100..<108 {
+    b.push(k)
+  }
+  for k in 14..<48 {
+    b.push(k)
+  }
+  b
+}
+
+///|
+/// The first 48 keys with rows 40 to 47 moved up to 14 to 21.
+fn lsra_tail_up() -> Array[Int] {
+  let b = lsra_keys(14)
+  for k in 40..<48 {
+    b.push(k)
+  }
+  for k in 14..<40 {
+    b.push(k)
+  }
+  b
+}
+
+///|
+test "silent reorder: rows in sight moved up, then put back with eight put in under them, before a frame: held" {
+  lsra_check_undone(lsra_eight_in(), "set a, set b")
+}
+
+///|
+test "silent reorder: rows in sight moved up, then put back with eight put in under them, reused: held" {
+  lsra_check_undone(lsra_eight_in(), "scrolls_reused", reused=true)
+}
+
+///|
+test "silent reorder: rows in sight moved up, the first keys again, then eight put in under them: held" {
+  lsra_check_undone(lsra_eight_in(), "set a, set first, set b", back=true)
+}
+
+///|
+test "silent reorder: rows in sight moved up, then put back with eight put in under them, in transitions: held" {
+  lsra_check_undone(lsra_eight_in(), "two transitions", in_transition=true)
+}
+
+///|
+test "silent reorder: rows in sight moved up, then put back with rows 40 to 47 moved up under them: held" {
+  lsra_check_undone(lsra_tail_up(), "tail moved up")
+}
