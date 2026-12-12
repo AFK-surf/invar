@@ -3681,8 +3681,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_MAX_POLLS = 100;
   const SHADER_WAIT_MAX_MS = 20000;
   const SHADER_WAIT_FENCE_MAX_MS = 5000;
-  const ALL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
-    MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS, PLAIN_GLYPH, PLAIN_BOX];
+  const FULL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
+    MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS];
   const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
 
@@ -3883,10 +3883,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       f32[o + 44] === 0 && f32[o + 45] === 0 && f32[o + 46] === 0 && f32[o + 47] === 0;
   }
 
-  function basicProgram(k, o, base = basicKind(k, o)) {
-    if (base === 1 && plainClip(o)) return PLAIN_GLYPH;
-    if (k === 0 && base === 16 && plainClip(o)) return PLAIN_BOX;
-    return base;
+  // A ready full program covers both clips. A ready plain one needn't wait for speculative
+  // prewarm, but synchronous layer draws must honor a full program required elsewhere in the frame.
+  function clipProgram(base, plain, needed) {
+    const full = pendingProgs[base];
+    return progs[base] || (full && (!progs[plain] || needed.includes(full))) ? base : plain;
   }
 
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
@@ -3917,6 +3918,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     const needed = [];
     if (!veil.prog && veil.pending && !veil.pending.done) needed.push(veil.pending);
+    let plainBox = false, plainGlyph = false;
     let seenKinds = 0, seenPosts = 0, seenRect = false, seenFlat = false, seenAd = false, seenAdPeak = false;
     const track = (pend) => { if (pend && !pend.done) needed.push(pend); };
     const start = (idx) => {
@@ -4022,7 +4024,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           track(pendingRect);
         }
       } else {
-        start(tid === 0 ? basicProgram(kind, o) : progIdx(kind));
+        const base = tid === 0 ? basicKind(kind, o) : progIdx(kind);
+        if (tid === 0 && base === 16 && plainClip(o)) plainBox = true;
+        else if (tid === 0 && base === 1 && plainClip(o)) plainGlyph = true;
+        else start(base);
         if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
           seenFlat = true;
           if (!pendingFlat) pendingFlat = startLink(vs, FS_FLAT, 'flat');
@@ -4030,10 +4035,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
     }
+    // Defer only the two optional variants until all runs (including textures and lenses) are known.
+    if (plainBox && !(seenKinds & (1 << 16))) start(clipProgram(16, PLAIN_BOX, needed));
+    if (plainGlyph && !(seenKinds & (1 << 1))) start(clipProgram(1, PLAIN_GLYPH, needed));
     if (!progsAll) {
       let missing = !adProg || !adPeakProg;
       if (!missing) {
-        for (const i of ALL_PROGRAM_INDICES) if (!progs[i]) { missing = true; break; }
+        for (const i of FULL_PROGRAM_INDICES) if (!progs[i]) { missing = true; break; }
       }
       if (!missing) {
         for (let m = 1; m <= POST_MODES; m++) if (!postProgs[m]) { missing = true; break; }
@@ -8363,7 +8371,9 @@ void main() {
       return;
     }
     // (what the frame draws with and is not linked yet, started side by side before any is waited for)
-    startNeeded(n);
+    const needed = startNeeded(n);
+    const boxProgram = clipProgram(16, PLAIN_BOX, needed);
+    const glyphProgram = clipProgram(1, PLAIN_GLYPH, needed);
     bdTex = null;
     gmap.fill(0); guvc.fill(0); ggb.fill(0); gn = 0; gthrough = 0;
     adCurMask = 0;
@@ -8685,7 +8695,10 @@ void main() {
       const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
       const basic = tid === 0 && !simple;
       const base = basic ? basicKind(kind, start * INST) : kind;
-      let pk = basic ? basicProgram(kind, start * INST, base) : base;
+      let pk = base;
+      if (basic && (base === 16 || base === 1) && plainClip(start * INST)) {
+        pk = base === 16 ? boxProgram : glyphProgram;
+      }
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;

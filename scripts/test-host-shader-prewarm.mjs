@@ -460,7 +460,7 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   b.H.present(frameOf(round, makeInst(1), gLiq), 3, 1, 1, 1);
 
   assert.equal(b.H.isShaderWaiting(), true, 'Frame 1 deferred while shaders compile off-thread');
-  assert.deepEqual(b.gl.oneKinds(), [16, 1, 20], 'all Frame 1 kinds started in parallel (plain kind 0 -> 16, regular liquid -> 20)');
+  assert.deepEqual(b.gl.oneKinds(), [20, 16, 1], 'all Frame 1 kinds started in parallel (plain kind 0 -> 16, regular liquid -> 20)');
   assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes started in parallel');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0, 'ZERO blocking LINK_STATUS calls while compiling');
   assert.equal(b.pendingTasks().length, 0, 'prewarm does not arm before Frame 1 actually paints');
@@ -703,6 +703,10 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
   assert.equal(count('linkProgram'), linked, 'glass frame adopts prewarmed kinds and post modes without linking again');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'useProgram' && op[1] === null).length, 0, 'never useProgram(null)');
 
+  b.H.present(frameOf(makeInst(1)), 1, 1, 1, 1);
+  assert.equal(count('linkProgram'), linked, 'a rectangular glyph adopts the completed full prewarm');
+  assert.deepEqual(kindDraws(b.gl).at(-1), ['1', 1]);
+
   // Further frames do not re-arm prewarm in the same context
   b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
   assert.equal(b.pendingTasks().length, 0, 'prewarm runs once per context');
@@ -827,7 +831,7 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   assert.doesNotMatch(grad, /if \(kind == 5\)|if \(kind == 4\)|if \(kind == 2\)/, 'ONE_KIND 16 strips unrelated kind branches');
   assert.match(preprocess(body, 1), /if \(kind == 1 && int\(v_p\.y \+ 0\.5\) == 1 && v_p\.w > 0\.5\)/, 'ONE_KIND 1 gates text gradient on real v_p.y so kind 11 icons with v_p.w > 0.5 stay solid');
 
-  // Plain boxes, glyphs and icons share two base-VS programs. Real gradients keep the full kind 16 program.
+  // Plain boxes, glyphs and icons share two base-VS programs. Real gradients share the same rectangular clip path.
   const b16First = makeBrowser({ parallel: false });
   const sharp0 = makeInst(0);
   const round0 = makeInst(0);
@@ -845,7 +849,7 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   assert.equal(b16First.gl.createdVs.size, 1, 'plain mixed first frame uses base VS only (never compiles VS_AD)');
   assert.equal(b16First.gl.createdProgs.size, 4, 'plain mixed first frame creates only 4 programs (rect, flat, 16, 1)');
   b16First.H.present(frameOf(sharp0, round0, inst1, inst11, grad16), 5, 1, 1, 1);
-  assert.deepEqual(b16First.gl.oneKinds(), [16, 1, 16], 'a real gradient needs the full kind 16 program');
+  assert.deepEqual(b16First.gl.oneKinds(), [16, 1], 'a real gradient reuses the plain kind 16 program');
   const progIdForKind = (browser, k) => {
     const fsEntry = [...browser.gl.shaderSrc].find(([, src]) => src.startsWith(`#version 300 es\n#define ONE_KIND ${k}\n`));
     assert.ok(fsEntry, `ONE_KIND=${k} fragment shader source submitted`);
@@ -875,7 +879,7 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   const k11Adaptive = makeInst(11, 12, 0);
   const opsBeforeMix = bMix.gl.ops.length;
   bMix.H.present(frameOf(k0Plain, k0Notch, k0Tail, k0Adaptive, k11Plain, k11Adaptive), 6, 1, 1, 1);
-  assert.deepEqual(bMix.gl.oneKinds(), [16, 0, 1, 11], 'mixed plain + special kind 0/11 compiles 16, 0, 1, 11');
+  assert.deepEqual(bMix.gl.oneKinds(), [0, 11, 16, 1], 'mixed plain + special kind 0/11 compiles 0, 11, 16, 1');
   const pMix16 = progIdForKind(bMix, 16);
   const pMix0 = progIdForKind(bMix, 0);
   const pMix1 = progIdForKind(bMix, 1);
@@ -905,6 +909,7 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   const b16Only = makeBrowser({ parallel: false });
   b16Only.H.present(frameOf(grad16), 1, 1, 1, 1);
   assert.deepEqual(b16Only.gl.oneKinds(), [16], 'gradient-only frame compiles ONE_KIND=16');
+  assert.deepEqual(kindDraws(b16Only.gl), [['16:plain', 1]]);
   assert.equal(b16Only.gl.createdVs.size, 1, 'gradient-only frame uses base VS without VS_AD');
 
   // Split PFS modes: only mode 0 and mode 3 include CORNERS / mb_contained_point; mode 1 has no Gaussian loop
@@ -938,7 +943,7 @@ test('plain clip variants preserve mixed runs and wait for every program before 
       return clipped;
     });
     run(Array.from({ length: 128 }, (_, i) => i % 2 ? clips[(i >> 1) % clips.length] : plain), key);
-    run([plain, plain], key + ':plain');
+    run([plain, plain], key);
     run(clips, key);
     for (const clipped of clips) {
       run([plain, plain, clipped], key);
@@ -947,32 +952,103 @@ test('plain clip variants preserve mixed runs and wait for every program before 
   }
   b.H.present(frameOf(...frame), frame.length, 1, 1, 1);
   assert.equal(b.H.isShaderWaiting(), true);
-  assert.deepEqual(b.gl.oneKinds(), [1, 1, 16, 16, 0, 11]);
+  assert.deepEqual(b.gl.oneKinds(), [1, 16, 0, 11]);
   const { ops } = b.gl;
   assert.equal(ops.some(([op, , param]) => op === 'getProgramParameter' && param === 0x8b82), false);
   const polled = new Set(ops.filter(([op, , param]) => op === 'getProgramParameter' && param === 0x91b1).map((op) => op[1]));
   complete = true;
   assert.equal(b.runNextRaf(), true);
-  const draws = [];
-  let bound;
-  for (const [op, id, param, , count] of ops) {
+  const firstDraw = ops.findIndex(([op]) => op === 'drawArraysInstanced');
+  ops.forEach(([op, id, param], i) => {
     if (op === 'getProgramParameter' && param === 0x8b82) {
       assert.ok(polled.has(id));
-      assert.equal(draws.length, 0);
+      assert.ok(i < firstDraw);
     }
+  });
+  assert.deepEqual(kindDraws(b.gl), expected);
+});
+
+function kindDraws(gl) {
+  const draws = [];
+  let bound;
+  for (const [op, id, , , count] of gl.ops) {
     if (op === 'useProgram') bound = id;
     if (op !== 'drawArraysInstanced') continue;
-    const src = b.gl.progShaders.get(bound).map((s) => b.gl.shaderSrc.get(s.id)).find((s) => s.includes('#define ONE_KIND '));
+    const src = gl.progShaders.get(bound).map((s) => gl.shaderSrc.get(s.id)).find((s) => s.includes('#define ONE_KIND '));
+    if (!src) continue; // sharp rectangles
     const key = src.match(/#define ONE_KIND (\d+)/)[1];
-    const plain = src.includes('#define MB_PLAIN_CLIP');
-    draws.push([plain ? key + ':plain' : key, count]);
+    draws.push([src.includes('#define MB_PLAIN_CLIP') ? key + ':plain' : key, count]);
   }
-  assert.deepEqual(draws, expected);
+  return draws;
+}
+
+test('rectangular clips alone use only the two stripped programs', () => {
+  const b = makeBrowser();
+  const box = makeInst(0); box[36] = 4;
+  b.H.present(frameOf(box, makeInst(1), makeInst(11), makeInst(16)), 4, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), [16, 1]);
+  assert.deepEqual(kindDraws(b.gl), [['16:plain', 1], ['1:plain', 1], ['1:plain', 1], ['16:plain', 1]]);
   for (const src of b.gl.shaderSrc.values()) {
     if (!src.includes('#define MB_PLAIN_CLIP')) continue;
     const code = preprocess(src, {});
     assert.doesNotMatch(code, /clip_cover\(/);
     assert.match(code, /cp\.x < v_clip\.x/);
+  }
+});
+
+test('mixed batches and separate runs use only full programs, then reuse them without waiting', () => {
+  for (const separate of [false, true]) {
+    let ready = true;
+    const b = makeBrowser({ completionStatus: () => ready });
+    const box = makeInst(0); box[36] = 4;
+    const glyph = makeInst(1);
+    const curved = box.slice(); curved[24] = 3;
+    const excluded = glyph.slice(); excluded[44] = -4;
+    b.H.present(separate ? frameOf(box, glyph, curved, excluded) : frameOf(box, curved, glyph, excluded), 4, 1, 1, 1);
+    assert.deepEqual(b.gl.oneKinds(), [16, 1]);
+    assert.deepEqual(kindDraws(b.gl), separate ? [['16', 1], ['1', 1], ['16', 1], ['1', 1]] : [['16', 2], ['1', 2]]);
+    const checks = b.gl.count('getProgramParameter');
+    ready = false;
+    b.H.present(frameOf(box, glyph), 2, 1, 1, 1);
+    assert.equal(b.H.isShaderWaiting(), false);
+    assert.equal(b.gl.count('getProgramParameter'), checks);
+    assert.deepEqual(b.gl.oneKinds(), [16, 1]);
+    assert.deepEqual(kindDraws(b.gl).slice(-2), [['16', 1], ['1', 1]]);
+  }
+});
+
+test('a ready plain glyph skips a pending full prewarm, otherwise the frame adopts that prewarm', () => {
+  for (const plainReady of [false, true]) {
+    let ready = true;
+    const b = makeBrowser({ completionStatus: () => ready });
+    b.H.present(frameOf(makeInst(plainReady ? 1 : 0)), 1, 1, 1, 1);
+    for (let i = 0; i < 4; i++) b.runNextTask(); // kind 0, completion, cooldown, kind 1
+    assert.deepEqual(b.gl.oneKinds(), plainReady ? [1, 0, 1] : [0, 1]);
+    ready = false;
+    const checks = b.gl.count('getProgramParameter');
+    b.H.present(frameOf(makeInst(11)), 1, 1, 1, 1);
+    assert.equal(b.H.isShaderWaiting(), !plainReady);
+    if (plainReady) assert.equal(b.gl.count('getProgramParameter'), checks);
+    else {
+      ready = true;
+      assert.equal(b.runNextRaf(), true);
+    }
+    assert.deepEqual(kindDraws(b.gl).at(-1), [plainReady ? '1:plain' : '1', 1]);
+    assert.deepEqual(b.gl.oneKinds(), plainReady ? [1, 0, 1] : [0, 1]);
+  }
+});
+
+test('layerRender uses full programs across runs even when the plain variants are already cached', () => {
+  for (const cached of [false, true]) {
+    const b = makeBrowser({ parallel: false });
+    const box = makeInst(0); box[36] = 4;
+    const glyph = makeInst(1);
+    const gradient = makeInst(16); gradient[22] = 1; gradient[47] = -3;
+    if (cached) b.H.present(frameOf(box, glyph), 2, 1, 1, 1);
+    const frame = frameOf(box, glyph, gradient, makeInst(1, 0, 7));
+    assert.equal(b.H.layerRender(1, 128, 128, 1, frame, 4), 1);
+    assert.deepEqual(b.gl.oneKinds(), cached ? [16, 1, 16, 1] : [16, 1]);
+    assert.deepEqual(kindDraws(b.gl).slice(-4), [['16', 1], ['1', 1], ['16', 1], ['1', 1]]);
   }
 });
 
