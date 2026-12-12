@@ -18,10 +18,14 @@ pub enum ImagePixels {
 
 ///|
 /// What was read back of an image (pixels_for's): its pixels, its source, when it was last asked for (the frame, and
-/// the count of asks then: which was asked longest ago), how many bytes its pixels are.
+/// the count of asks then: which was asked longest ago), how many bytes its pixels are; the long side asked for (its
+/// bucket), and whether it failed as no decode of that size could be made (not as the host could not read one back):
+/// what a decode ready later may answer instead (pixels_clear_decode_failed).
 struct PixelsKept {
   pixels : ImagePixels
   src : String
+  want : Int
+  decode_failed : Bool
   mut used : Int
   mut asked : Int
   bytes : Int
@@ -73,6 +77,32 @@ fn pixels_forget(src : String) -> Unit {
       }
       Option::None => ()
     }
+  }
+}
+
+///|
+/// What was kept of `src` as failed for want of a decode (PixelsKept's decode_failed) let go of where decode `e`, ready
+/// now, shows it at that size (image_entry_serves: one decoded whole, asked no smaller than its original): read back
+/// from `e` as it is asked again. Pixels read, a read back the host failed, and a size `e` does not serve kept.
+fn pixels_clear_decode_failed(src : String, e : ImageEntry) -> Unit {
+  guard pixels_by_src.get(src) is Some(keys) else { return }
+  let gone : Array[String] = []
+  for key in keys {
+    match pixels_read.get(key) {
+      Some(k) if k.decode_failed && image_entry_serves(src, e, k.want) => {
+        pixels_read.remove(key)
+        pixels_counted(k, -1)
+        gone.push(key)
+      }
+      _ => ()
+    }
+  }
+  if gone.is_empty() {
+    return
+  }
+  collections::arr_retain(keys, fn(x) { !collections::arr_iter(gone).any(fn(g) { g == x }) })
+  if keys.is_empty() {
+    pixels_by_src.remove(src)
   }
 }
 
@@ -155,8 +185,9 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
     }
     Option::None => ()
   }
+  let mut decode_failed = false
   let p = match image_entry_for(src, px.to_double(), used, at) {
-    Some(e) if e.state == 1 && e.px == want => {
+    Some(e) if image_entry_serves(src, e, want) => {
       let w = e.w.to_int()
       let h = e.h.to_int()
       let out = FixedArray::make(w * h * 4, 0.to_byte())
@@ -168,7 +199,10 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
     }
     _ =>
     match image_cache.get(src) {
-      Some(list) if arr_any(list, fn(e) { e.state == -1 && e.px >= want }) => PixelsFailed
+      Some(list) if arr_any(list, fn(e) { e.state == -1 && e.px >= want }) => {
+        decode_failed = true
+        PixelsFailed
+      }
       _ => PixelsComing
     }
   }
@@ -177,7 +211,15 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
       ImagePixels::PixelsRead(_, _, out) => out.length()
       _ => 0
     }
-    let k : PixelsKept = PixelsKept::{ pixels: p, src: src, used: used, asked: pixels_asks.v, bytes: bytes }
+    let k : PixelsKept = PixelsKept::{
+      pixels: p,
+      src: src,
+      want: want,
+      decode_failed: decode_failed,
+      used: used,
+      asked: pixels_asks.v,
+      bytes: bytes,
+    }
     pixels_read.set(key, k)
     pixels_counted(k, 1)
     pixels_by_src.get_or_init(src, fn() { [] }).push(key)
