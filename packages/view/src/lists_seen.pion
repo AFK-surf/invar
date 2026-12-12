@@ -167,6 +167,9 @@ pub struct TreeListSteady {
   pub held_top : Bool
   pub at_foot : Bool
   pub scrolled : Double
+  pub reach : Double
+  pub follows_foot : Bool
+  pub from_end : Bool
 }
 
 ///|
@@ -433,6 +436,10 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       }
       anc = self.nodes[anc].parent
     }
+    // Keep the signed range: spare space above bottom-aligned rows absorbs a growing head.
+    let reach = signals::untracked(fn() { (s.room)().unwrap_or(0.0) })
+    let pinned = s.at_foot()
+    let scrolled = s.at(self)
     out.push(TreeListSteady::{
       id: -(at + 1),
       gen: self.nodes[at].gen,
@@ -445,12 +452,15 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       cover: cover,
       start: signals::untracked(fn() { (s.keys_start)() }),
       end: lh - under,
-      held_top: signals::untracked(fn() { s.at(self) <= s.top_now() + 0.5 }),
+      held_top: signals::untracked(fn() { scrolled <= s.top_now() + 0.5 }),
       // (by where it is and how far it can go, plain values of its layout, judged each frame: never Scroll::at_foot_now,
       // whose scoped computed reads its keys, a judge's read of it holding their topic on past the list's own (what the
       // client tells the core changed by a Tester's look))
-      at_foot: signals::untracked(fn() { s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.at(self) >= s.most_now() - 0.5 }),
-      scrolled: s.at(self),
+      at_foot: pinned || scrolled >= dmax(0.0, reach) - 0.5,
+      scrolled: scrolled,
+      reach: reach,
+      follows_foot: pinned && !s.held,
+      from_end: (s.keys_from_end)(),
     })
   }
   out

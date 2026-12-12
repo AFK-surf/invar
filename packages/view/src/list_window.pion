@@ -1240,6 +1240,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let column : Column[Int] = Column::new()
   // (where its first block's top is now, under its head: for what judges its rows, lists_seen.pion)
   s.keys_start = fn() { column.start }
+  s.keys_from_end = fn() { from_end }
   // (the anchor taken again where the column is scrolled to now, by its blocks as they are counted before its keys
   // change: anchor_again, below)
   let anchor_again : signals::Ref[(Column[Int]) -> Unit] = signals::ref_new(fn(_) { })
