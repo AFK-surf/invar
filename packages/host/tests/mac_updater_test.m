@@ -206,6 +206,11 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   (void)inst, (void)count, (void)r, (void)g, (void)b;
 }
 void mb_render_skip_hidden(void) {}
+void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+  (void)inst, (void)count, (void)r, (void)g, (void)b, (void)receipt;
+}
+void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
+void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
 void mb_render_trim(void) {}
 void mb_render_trim_window(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }

@@ -292,6 +292,14 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   render_present_calls++;
 }
 void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
+// (the receipt the frame last presented carried: mac_app.m's mb_host_present)
+static uint64_t render_last_receipt;
+void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+  render_last_receipt = receipt;
+  mb_render_present(inst, count, r, g, b);
+}
+void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
+void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
 // (what is told and given back as no window is shown, in order: S the app told, R a window's drawing trimmed, T the
 // glyphs' tables)
 static char trim_log[64];
@@ -3353,6 +3361,265 @@ static void test_mac_late_events_number_reused(void) {
   win_use(saved_active);
 }
 
+// An embedded view's receipt of its next frame on the screen (mb_embed_request_presented), as mac_app.m keeps it: the
+// ticket carried by the frames begun after the ask (none by the one it was asked in), to the renderer (stubbed here:
+// render_last_receipt); the renderer's word (embed_presented) telling it once, outside the app's frame, cleared first;
+// none told for one withdrawn, replaced, or of a surface detached or another in its wid; a callback that detaches its
+// surface leaves the other told.
+static int rc_n;
+static int rc_wid[8];
+static uint64_t rc_t[8];
+static int rc_detach_in_told;
+static int rc_frame_mode;
+static uint64_t rc_in_frame_ticket, rc_say7, rc_say9;
+static void rc_told(int32_t wid, uint64_t t) {
+  if (rc_n < 8) {
+    rc_wid[rc_n] = wid;
+    rc_t[rc_n] = t;
+  }
+  rc_n++;
+  if (rc_detach_in_told == wid) {
+    rc_detach_in_told = 0;
+    mb_embed_detach(wid);
+  }
+}
+static MBView *rc_nest_v9, *rc_nest_v7;
+static uint64_t rc_nest_receipt7, rc_nest_receipt9;
+static int rc_nest_told_in_outer = -1;
+static void rc_frame(double w, double h, double scale, double begins) {
+  (void)w, (void)h, (void)scale, (void)begins;
+  // (3: 7's frame draws 9's inside it before presenting; 4: that inner frame, its word said inside the outer frame)
+  if (rc_frame_mode == 3 && win_active == 7) {
+    rc_frame_mode = 4;
+    [rc_nest_v9 drawFrame];
+    rc_frame_mode = 3;
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt7 = render_last_receipt;
+    rc_nest_told_in_outer = rc_n;
+    return;
+  }
+  if (rc_frame_mode == 4) {
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt9 = render_last_receipt;
+    embed_presented(9, rc_say9);
+    return;
+  }
+  // (5: 7's frame draws 7's own inside it before presenting (6: that inner frame))
+  if (rc_frame_mode == 5 && win_active == 7) {
+    rc_frame_mode = 6;
+    [rc_nest_v7 drawFrame];
+    rc_frame_mode = 5;
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt7 = render_last_receipt;
+    return;
+  }
+  if (rc_frame_mode == 6) {
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt9 = render_last_receipt;
+    return;
+  }
+  if (rc_frame_mode == 1) rc_in_frame_ticket = mb_embed_request_presented(win_active);
+  mb_host_present(NULL, 0, 0, 0, 0);
+  if (rc_frame_mode == 2) {
+    embed_presented(7, rc_say7);
+    embed_presented(9, rc_say9);
+  }
+}
+static MBView *rc_window(int wid, MockStateWindow **out_w, MBWinSlot **out_s) {
+  NSRect r = NSMakeRect(0, 0, 200, 160);
+  MockStateWindow *w = [[MockStateWindow alloc] initWithContentRect:r
+                                                          styleMask:NSWindowStyleMaskBorderless
+                                                            backing:NSBackingStoreBuffered
+                                                              defer:NO];
+  w.mockVisible = YES;
+  NSView *box = [[NSView alloc] initWithFrame:r];
+  box.wantsLayer = YES;
+  MBView *v = [[MBView alloc] initWithFrame:r];
+  v.wid = wid;
+  [box addSubview:v];
+  w.contentView = box;
+  MBWinSlot *s = [MBWinSlot new];
+  s.wid = wid;
+  s.win = w;
+  s.box = box;
+  s.view = v;
+  s.embedded = YES;
+  s.zoom = 1.0;
+  s.observers = [NSMutableArray new];
+  win_slots[@(wid)] = s;
+  *out_w = w;
+  *out_s = s;
+  return v;
+}
+static void test_mac_embed_presented_receipt(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  BOOL saved_embed = embed_mode;
+  embed_mode = YES;
+  win_use(0);
+  mb_cb = (mb_callbacks){rc_frame, win_pointer, win_wheel, win_key, win_text};
+  mb_embed_set_presented_callback(rc_told);
+  MockStateWindow *w7 = nil, *w9 = nil;
+  MBWinSlot *s7 = nil, *s9 = nil;
+  MBView *v7 = rc_window(7, &w7, &s7);
+  MBView *v9 = rc_window(9, &w9, &s9);
+  // 0. nothing asked: no frame carries one
+  render_present_calls = 0;
+  [v7 drawFrame];
+  CHECK(render_present_calls == 1 && render_last_receipt == 0);
+  CHECK(mb_embed_request_presented(0) == 0 && mb_embed_request_presented(5) == 0);
+  // 1. asked: the next frame carries it; the renderer's word tells it once
+  uint64_t t = mb_embed_request_presented(7);
+  CHECK(t != 0);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t && rc_n == 0);
+  embed_presented(7, t);
+  CHECK(rc_n == 1 && rc_wid[0] == 7 && rc_t[0] == t);
+  embed_presented(7, t);
+  CHECK(rc_n == 1);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == 0);
+  // 2. a frame not presented (no word), the next presented: told once, by it
+  rc_n = 0;
+  t = mb_embed_request_presented(7);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t && rc_n == 0);
+  embed_presented(7, t);
+  CHECK(rc_n == 1 && rc_t[0] == t);
+  // 3. hidden: nothing presented; shown again, its frame carries it
+  rc_n = 0;
+  t = mb_embed_request_presented(7);
+  w7.mockVisible = NO;
+  render_present_calls = 0;
+  render_last_receipt = 0;
+  [v7 drawFrame];
+  CHECK(render_present_calls == 0 && render_last_receipt == 0);
+  w7.mockVisible = YES;
+  [v7 drawFrame];
+  CHECK(render_present_calls == 1 && render_last_receipt == t);
+  embed_presented(7, t);
+  CHECK(rc_n == 1);
+  // 4. asked in a frame: not that frame's, the next's
+  rc_n = 0;
+  rc_frame_mode = 1;
+  [v7 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(rc_in_frame_ticket != 0 && render_last_receipt == 0);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == rc_in_frame_ticket);
+  embed_presented(7, rc_in_frame_ticket);
+  CHECK(rc_n == 1 && rc_t[0] == rc_in_frame_ticket);
+  // 5. continuous frames: each carries the one ticket; the words of several (replaced, in flight) tell it once
+  rc_n = 0;
+  t = mb_embed_request_presented(7);
+  for (int k = 0; k < 4; k++) {
+    [v7 drawFrame];
+    CHECK(render_last_receipt == t);
+  }
+  for (int k = 0; k < 3; k++) embed_presented(7, t);
+  CHECK(rc_n == 1);
+  // 6. withdrawn (the layout empty again): no frame carries it, its word tells nothing; asked again, the old word late
+  rc_n = 0;
+  uint64_t t1 = mb_embed_request_presented(7);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t1);
+  mb_embed_cancel_presented(7, t1);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == 0);
+  uint64_t t2 = mb_embed_request_presented(7);
+  CHECK(t2 != t1);
+  embed_presented(7, t1);
+  CHECK(rc_n == 0);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t2);
+  embed_presented(7, t2);
+  CHECK(rc_n == 1 && rc_t[0] == t2);
+  // 6b. 9's frame drawn inside 7's (a link's tick run in the app's frame): 7's frame still carries its own ticket as
+  // 9's ends (the outer frame's state put back, not cleared), 9's frame its own; 9's word said inside the outer frame
+  // is told only once the outermost frame has ended
+  rc_n = 0;
+  rc_say7 = mb_embed_request_presented(7);
+  rc_say9 = mb_embed_request_presented(9);
+  rc_nest_v9 = v9;
+  rc_frame_mode = 3;
+  [v7 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(rc_nest_receipt9 == rc_say9 && rc_nest_receipt7 == rc_say7);
+  CHECK(rc_nest_told_in_outer == 0 && rc_n == 0);
+  CHECK(wait_until(^BOOL { return rc_n >= 1; }, MB_TEST_WAIT_MOST, "9's receipt told after the outer frame", nil));
+  CHECK(rc_n == 1 && rc_wid[0] == 9 && rc_t[0] == rc_say9);
+  embed_presented(7, rc_say7);
+  CHECK(rc_n == 2 && rc_wid[1] == 7 && rc_t[1] == rc_say7);
+  // 6b'. 7's own frame drawn inside 7's: the inner frame carries the ticket, and the outer frame still carries it as
+  // the inner ends (its armed ticket put back, not cleared); the ticket told once
+  rc_n = 0;
+  rc_say7 = mb_embed_request_presented(7);
+  rc_nest_v7 = v7;
+  rc_nest_receipt7 = rc_nest_receipt9 = 0;
+  rc_frame_mode = 5;
+  [v7 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(rc_nest_receipt9 == rc_say7 && rc_nest_receipt7 == rc_say7);
+  embed_presented(7, rc_say7);
+  embed_presented(7, rc_say7);
+  CHECK(rc_n == 1 && rc_t[0] == rc_say7);
+  // 6c. the view hidden, or an ancestor of it (the host's box): its frames presented as before but carrying none;
+  // shown again, its frame asked (viewDidUnhide), carrying the ticket
+  for (int ancestor = 0; ancestor < 2; ancestor++) {
+    rc_n = 0;
+    NSView *hid = ancestor ? s7.box : v7;
+    t = mb_embed_request_presented(7);
+    hid.hidden = YES;
+    render_present_calls = 0;
+    render_last_receipt = 0;
+    [v7 drawFrame];
+    CHECK(render_present_calls == 1 && render_last_receipt == 0);
+    v7.wantFrame = NO;
+    hid.hidden = NO;
+    CHECK(v7.wantFrame);
+    [v7 drawFrame];
+    CHECK(render_last_receipt == t);
+    embed_presented(7, t);
+    CHECK(rc_n == 1 && rc_t[0] == t);
+  }
+  // 7. two surfaces' words in the app's frame (a loop run inside it): told after it, on the main queue; the first's
+  // callback detaches its surface, the second still told
+  rc_n = 0;
+  rc_say7 = mb_embed_request_presented(7);
+  rc_say9 = mb_embed_request_presented(9);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == rc_say7);
+  rc_frame_mode = 2;
+  [v9 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(render_last_receipt == rc_say9 && rc_n == 0);
+  rc_detach_in_told = 7;
+  CHECK(wait_until(^BOOL { return rc_n == 2; }, MB_TEST_WAIT_MOST, "both receipts told", nil));
+  CHECK(rc_wid[0] == 7 && rc_t[0] == rc_say7 && rc_wid[1] == 9 && rc_t[1] == rc_say9);
+  CHECK(win_slots[@7] == nil);
+  // 8. the same wid given to another surface: the old ticket's word tells nothing, the new one's frames carry none
+  rc_n = 0;
+  t = mb_embed_request_presented(9);
+  [v9 drawFrame];
+  CHECK(render_last_receipt == t);
+  mb_embed_detach(9);
+  v9 = rc_window(9, &w9, &s9);
+  embed_presented(9, t);
+  CHECK(rc_n == 0);
+  [v9 drawFrame];
+  CHECK(render_last_receipt == 0);
+  mb_embed_cancel_presented(9, t);
+  CHECK(mb_embed_request_presented(7) == 0);
+
+  mb_embed_detach(9);
+  mb_embed_set_presented_callback(NULL);
+  embed_mode = saved_embed;
+  mb_cb = saved_mb;
+  win_use(saved_active);
+}
+
 // A surface's detach put off till the main queue gets to it (mb_host_windows' 3, embedded) detaches that surface, never
 // one attached under its number meanwhile (the container may detach it first and the number go to another).
 static void test_mac_deferred_detach(void) {
@@ -6044,6 +6311,7 @@ int main(int argc, char **argv) {
       test_mac_late_events_of_closed_window();
       test_mac_late_events_number_reused();
       test_mac_deferred_detach();
+      test_mac_embed_presented_receipt();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);

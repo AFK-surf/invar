@@ -21,6 +21,39 @@ typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
 typedef void (*poke_fn)(int wid);
+// the host's receipt of a surface's next frame presented (apple.h mb_embed_request_presented), the library's own calls
+typedef void (*presented_fn)(int32_t wid, uint64_t ticket);
+typedef void (*set_presented_fn)(presented_fn fn);
+typedef uint64_t (*request_presented_fn)(int32_t wid);
+typedef void (*cancel_presented_fn)(int32_t wid, uint64_t ticket);
+
+// What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
+// (none of the calls the gate makes runs the run loop, so none may: the receipt comes from a main-queue block of its
+// own, as the host's run loop runs it), and a surface to detach from inside its own receipt.
+#define RC_MAX 64
+static int rc_n, rc_in_call, rc_told_in_call, rc_detach_wid;
+static int rc_wids[RC_MAX];
+static uint64_t rc_ts[RC_MAX];
+static detach_fn rc_detach;
+static void rc_told(int32_t wid, uint64_t ticket) {
+  if (rc_n < RC_MAX) {
+    rc_wids[rc_n] = wid;
+    rc_ts[rc_n] = ticket;
+  }
+  rc_n++;
+  if (rc_in_call) rc_told_in_call++;
+  if (rc_detach_wid == wid) {
+    rc_detach_wid = 0;
+    rc_detach(wid);
+  }
+}
+// How many times (wid, ticket) was told since rc_n was last set to 0.
+static int rc_count(int wid, uint64_t ticket) {
+  int c = 0;
+  for (int i = 0; i < rc_n && i < RC_MAX; i++)
+    if (rc_wids[i] == wid && rc_ts[i] == ticket) c++;
+  return c;
+}
 
 static BOOL ax_tree_contains(id root, NSString *needle) {
   if (!root) return NO;
@@ -115,6 +148,13 @@ int main(int argc, const char **argv) {
     frames_fn guest_space_off = (frames_fn)dlsym(lib, "guest_embed_space_off_count");
     focus_fn guest_focus = (focus_fn)dlsym(lib, "guest_embed_focus");
     poke_fn guest_poke = (poke_fn)dlsym(lib, "guest_embed_poke");
+    set_presented_fn set_presented = (set_presented_fn)dlsym(lib, "mb_embed_set_presented_callback");
+    request_presented_fn request_presented = (request_presented_fn)dlsym(lib, "mb_embed_request_presented");
+    cancel_presented_fn cancel_presented = (cancel_presented_fn)dlsym(lib, "mb_embed_cancel_presented");
+    if (!set_presented || !request_presented || !cancel_presented) {
+      fprintf(stderr, "FAIL: missing mb_embed_*_presented symbols\n");
+      return 1;
+    }
     if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames ||
         !guest_has_ime || !guest_has_submitted || !guest_key_down || !guest_key_up ||
         !guest_space_on || !guest_space_off || !guest_focus || !guest_poke) {
@@ -532,6 +572,178 @@ int main(int argc, const char **argv) {
       }
       guest_detach(widD);
       [winD close];
+    }
+
+    // Gate 4e: the host's receipt of a surface's next frame presented (mb_embed_request_presented), as a host that
+    // keeps a control of its own over a surface till its content is presented uses it. Each (wid, ticket) told exactly
+    // once where it is told: (1) at rest, content unchanged, by the frame the ask asked, no frames asked after it; (2)
+    // withdrawn at once: never; (3) withdrawn and asked again: only the new one; (4) its window put away: not while
+    // away, once shown; (4b) the host's view holding it hidden: not while hidden, once shown; (5) continuous changes:
+    // once; (6) two surfaces, one detached from inside its own receipt: each its own ticket once; (7) a surface
+    // detached and its slot given to another: the old ticket never, the new surface's own once. None comes inside a
+    // call of the host's into the library (none of them runs the run loop). (A GPU failure's frame and its retry:
+    // packages/host/tests/apple_render_batch_test.m presented_receipt.)
+    {
+      rc_detach = guest_detach;
+      set_presented(rc_told);
+      // (each step's time said as it begins, flushed: where a slow runner spends the gate)
+      NSTimeInterval rc_t0 = NSProcessInfo.processInfo.systemUptime;
+#define RC_STEP(name) \
+  printf("Gate 4e %s at %.0f ms\n", name, (NSProcessInfo.processInfo.systemUptime - rc_t0) * 1000.0), fflush(stdout)
+      pump_runloop_ms(150);
+      // (1)
+      RC_STEP("(1)");
+      rc_n = 0;
+      rc_in_call = 1;
+      uint64_t t1 = request_presented(widB);
+      rc_in_call = 0;
+      int fB0 = guest_frames(widB);
+      (void)pump_until(3000.0, ^BOOL { return rc_n > 0; });
+      int fB1 = guest_frames(widB);
+      pump_runloop_ms(250);
+      if (t1 == 0 || request_presented(0) != 0 || request_presented(9999) != 0 || rc_n != 1 ||
+          rc_count(widB, t1) != 1 || fB1 <= fB0 || guest_frames(widB) - fB1 > 1) {
+        fprintf(stderr, "FAIL: Gate 4e(1) — at rest: ticket %llu told %d of %d, frames %d -> %d -> %d\n",
+                (unsigned long long)t1, rc_count(widB, t1), rc_n, fB0, fB1, guest_frames(widB));
+        return 1;
+      }
+      // (2)
+      RC_STEP("(2)");
+      rc_n = 0;
+      uint64_t t2 = request_presented(widB);
+      cancel_presented(widB, t2);
+      pump_runloop_ms(250);
+      if (t2 == 0 || rc_n != 0) {
+        fprintf(stderr, "FAIL: Gate 4e(2) — a withdrawn ticket was told (%d)\n", rc_n);
+        return 1;
+      }
+      // (3)
+      RC_STEP("(3)");
+      uint64_t t3a = request_presented(widB);
+      cancel_presented(widB, t3a);
+      uint64_t t3b = request_presented(widB);
+      (void)pump_until(3000.0, ^BOOL { return rc_n > 0; });
+      pump_runloop_ms(150);
+      if (rc_n != 1 || rc_count(widB, t3b) != 1 || rc_count(widB, t3a) != 0) {
+        fprintf(stderr, "FAIL: Gate 4e(3) — asked again after a withdrawal: told %d, new %d, old %d (want 1, 1, 0)\n",
+                rc_n, rc_count(widB, t3b), rc_count(widB, t3a));
+        return 1;
+      }
+      // (4)
+      RC_STEP("(4)");
+      rc_n = 0;
+      [winB orderOut:nil];
+      pump_runloop_ms(50);
+      uint64_t t4 = request_presented(widB);
+      pump_runloop_ms(250);
+      int told_hidden = rc_n;
+      [winB orderFront:nil];
+      (void)pump_until(3000.0, ^BOOL { return rc_n > 0; });
+      pump_runloop_ms(150);
+      if (told_hidden != 0 || rc_n != 1 || rc_count(widB, t4) != 1) {
+        fprintf(stderr, "FAIL: Gate 4e(4) — put away: told %d while away, %d after shown, its ticket %d\n", told_hidden,
+                rc_n, rc_count(widB, t4));
+        return 1;
+      }
+      // (4b) the host's own view holding the surface hidden (an ancestor of it): its frames carry no receipt, none
+      // told; shown again, told once with nothing else asked
+      RC_STEP("(4b)");
+      rc_n = 0;
+      NSView *hostView = winB.contentView;
+      hostView.hidden = YES;
+      pump_runloop_ms(50);
+      uint64_t t4b = request_presented(widB);
+      pump_runloop_ms(300);
+      int told_hid = rc_n;
+      hostView.hidden = NO;
+      (void)pump_until(3000.0, ^BOOL { return rc_n > 0; });
+      pump_runloop_ms(150);
+      if (told_hid != 0 || rc_n != 1 || rc_count(widB, t4b) != 1) {
+        fprintf(stderr, "FAIL: Gate 4e(4b) — host view hidden: told %d while hidden (want 0), %d after shown, its ticket "
+                "%d (want 1, 1)\n", told_hid, rc_n, rc_count(widB, t4b));
+        return 1;
+      }
+      // (5)
+      RC_STEP("(5)");
+      rc_n = 0;
+      uint64_t t5 = request_presented(widB);
+      for (int k = 0; k < 12; k++) {
+        guest_poke(widB);
+        pump_runloop_ms(16);
+      }
+      (void)pump_until(2000.0, ^BOOL { return rc_n > 0; });
+      pump_runloop_ms(150);
+      if (rc_n != 1 || rc_count(widB, t5) != 1) {
+        fprintf(stderr, "FAIL: Gate 4e(5) — continuous changes: told %d, its ticket %d (want 1, 1)\n", rc_n,
+                rc_count(widB, t5));
+        return 1;
+      }
+      // (6)
+      RC_STEP("(6)");
+      NSWindow *winE = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 260, 300)
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      winE.releasedWhenClosed = NO;
+      [winE orderFront:nil];
+      int widE = guest_attach((__bridge void *)winE.contentView, "Receipt-E", 0);
+      (void)pump_until(3000.0, ^BOOL { return widE > 0 && guest_frames(widE) > 0; });
+      if (widE <= 0 || widE == widB || guest_frames(widE) <= 0) {
+        fprintf(stderr, "FAIL: Gate 4e(6) — surface E not attached or drew nothing (wid %d)\n", widE);
+        return 1;
+      }
+      rc_n = 0;
+      uint64_t tE = request_presented(widE);
+      uint64_t tB = request_presented(widB);
+      rc_detach_wid = widE;
+      (void)pump_until(3000.0, ^BOOL { return rc_n >= 2; });
+      pump_runloop_ms(150);
+      if (tE == 0 || tB == 0 || tE == tB || rc_n != 2 || rc_count(widE, tE) != 1 || rc_count(widB, tB) != 1 ||
+          rc_detach_wid != 0 || request_presented(widE) != 0) {
+        fprintf(stderr, "FAIL: Gate 4e(6) — two surfaces: told %d, E's %d, B's %d (want 2, 1, 1), E detached in its "
+                "receipt %d\n", rc_n, rc_count(widE, tE), rc_count(widB, tB), rc_detach_wid == 0);
+        return 1;
+      }
+      // (7)
+      RC_STEP("(7)");
+      int widF = guest_attach((__bridge void *)winE.contentView, "Receipt-F", 0);
+      (void)pump_until(3000.0, ^BOOL { return widF > 0 && guest_frames(widF) > 0; });
+      if (widF <= 0 || guest_frames(widF) <= 0) {
+        fprintf(stderr, "FAIL: Gate 4e(7) — surface F not attached or drew nothing (wid %d)\n", widF);
+        return 1;
+      }
+      rc_n = 0;
+      uint64_t tF = request_presented(widF);
+      rc_in_call = 1;
+      guest_detach(widF);
+      int widG = guest_attach((__bridge void *)winE.contentView, "Receipt-G", 0);
+      rc_in_call = 0;
+      (void)pump_until(3000.0, ^BOOL { return widG > 0 && guest_frames(widG) > 0; });
+      pump_runloop_ms(200);
+      if (tF == 0 || widG != widF || guest_frames(widG) <= 0 || rc_n != 0) {
+        fprintf(stderr, "FAIL: Gate 4e(7) — ticket %llu of detached wid %d: given to %d (want the same), G drew %d, "
+                "told %d (want 0)\n", (unsigned long long)tF, widF, widG, guest_frames(widG), rc_n);
+        return 1;
+      }
+      uint64_t tG = request_presented(widG);
+      (void)pump_until(3000.0, ^BOOL { return rc_n > 0; });
+      pump_runloop_ms(150);
+      if (tG == 0 || tG == tF || rc_n != 1 || rc_count(widG, tG) != 1 || rc_count(widF, tF) != 0) {
+        fprintf(stderr, "FAIL: Gate 4e(7) — G's own ticket: told %d, G's %d, F's old %d (want 1, 1, 0)\n", rc_n,
+                rc_count(widG, tG), rc_count(widF, tF));
+        return 1;
+      }
+      guest_detach(widG);
+      [winE close];
+      if (rc_told_in_call != 0) {
+        fprintf(stderr, "FAIL: Gate 4e — %d receipt(s) told inside a call into the library\n", rc_told_in_call);
+        return 1;
+      }
+      set_presented(NULL);
+      RC_STEP("end");
+#undef RC_STEP
+      printf("Gate 4e receipts ok (at rest, withdrawn, asked again, put away, continuous, two surfaces + detach in "
+             "receipt, slot reused)\n");
     }
 
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).

@@ -25,6 +25,7 @@
 #include "post.h"
 #include "frame_late.h"
 #include "frame_pace.h"
+#include "embed_receipt.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
 #include "win_fg_take.h"
@@ -285,6 +286,13 @@ typedef struct WinSlot {
   int ext_visible;
   int ext_focused;
   uint64_t live_gen;
+  // the host's receipt of its next frame presented (mb_embed_request_presented, an embedded child's: embed_receipt.h)
+  MbReceipt receipt;
+  // its receipt's retry, apart from the frames' pacing (paced_at): when (mb_now_ms(); 0 none), and whether its last
+  // receipt frame was submitted unseen (occluded, its root window minimized, it hidden), its retry then asking whether
+  // it would be seen (win_receipt_shown) before a frame is drawn again (embed_tick_internal)
+  double receipt_retry_at;
+  int receipt_occluded;
   // the system's own hover tip over it (@hostapi.system_tip: win_system_tip.h)
   MBWinTip tip;
 } WinSlot;
@@ -367,6 +375,21 @@ static MbWinSuspend win_suspend;
 static int win_render_suspended(void) { return !looked_at_run() && mb_win_suspend_active(&win_suspend); }
 static inline int win_slot_live(const WinSlot *w) {
   return w && (w->h != NULL || w->is_embedded_texture != 0);
+}
+// An embedded child seen as its receipt counts it: shown with its ancestors (IsWindowVisible) and its root window not
+// minimized (a present to a child of a minimized window may still succeed).
+static int win_receipt_seen(const WinSlot *w) {
+  HWND h = w ? w->h : NULL;
+  if (!h || !IsWindowVisible(h)) return 0;
+  HWND root = GetAncestor(h, GA_ROOT);
+  return !(root && IsIconic(root));
+}
+// Whether window `wid`'s receipt frame would now be seen, asked without drawing: not where it is not
+// (win_receipt_seen), else its swap chain's test (mb_render_present_test: 1 shown, 0 occluded, -1 cannot say).
+static int win_slot_away(const WinSlot *w);
+static int win_receipt_shown(int wid) {
+  if (win_slot_away(&win_slots[wid]) || !win_receipt_seen(&win_slots[wid])) return 0;
+  return mb_render_present_test(wid);
 }
 // Window `wid` beside the first, open and not being closed (op 3: its tree let go of, cloaked, its WM_CLOSE to come):
 // what the app does to a window by its id, and the frames, act on none other. NULL where it is none such.
@@ -490,8 +513,11 @@ static MbWinEmbedSched embed_sched;
 static volatile LONG embed_outside_wake_posted;
 static volatile LONG embed_rel_wake_posted;
 #define MB_EMBED_TIMER_ID 2
+// a receipt told by a timer of the embed message window where its message could not be posted (presented_post)
+#define MB_PRESENTED_TIMER_ID 3
 static void embed_sync_timer(int force_rearm);
 static int embed_drain_deferred_releases(void);
+static void presented_tell(void);
 static void embed_schedule_wake(void) {
   if (!embed_mode) return;
   if (mb_win_embed_should_post_wake(&embed_sched, embed_msg_hwnd != NULL)) {
@@ -524,7 +550,8 @@ enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_A
        WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12,
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
        WM_MB_RESIZE_PACE = WM_APP + 14,
-       WM_MB_OCC_CHECK = WM_APP + 16, WM_MB_PANEL_SYNC = WM_APP + 17 };  // (win_life.h has 1 to 5 and 15, win.h 4)
+       WM_MB_OCC_CHECK = WM_APP + 16, WM_MB_PANEL_SYNC = WM_APP + 17,
+       WM_MB_PRESENTED = WM_APP + 18 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -661,6 +688,12 @@ static void picks_between(void) {
   ws->want_frame |= was;
 }
 static int presenting = 1;  // the frame under way is put on the screen
+static int frame_depth;     // inside the app's frame (mb_cb.frame): no receipt told there (presented_tell)
+static int presented_deferred;  // a receipt's message came inside a frame or a tick: posted again as it ends
+static int presented_posted;    // a receipt's message (or its timer) on its way: none posted again till it comes
+// (a receipt's word neither posted nor set as a timer: tried again at this time by the embed timer, 0 none)
+static double presented_retry_at;
+static void presented_post(void);
 
 static double win_scale(HWND h) {
   const char *s = getenv("MBUI_SCALE");
@@ -770,12 +803,27 @@ static void after_first_frame_call(void *arg) {
   after_first_frame();
 }
 
+// A surface away (hidden, an ancestor hidden, zero-sized, suspended, its root minimized) with a receipt still asked: no
+// frame of it presented, and what shows it again may tell this window nothing (an ancestor shown by the host, a sibling
+// moved off it). Its receipt's retry asks, a back-off on and again till it is seen, whether it would be (win_receipt_shown,
+// nothing drawn meanwhile), and asks the frame once it is.
+static void receipt_probe_while_away(WinSlot *w) {
+  if (!mb_receipt_win_surface(w->is_embedded_child, w->is_embedded_texture) || !w->receipt.want) return;
+  w->receipt_occluded = 1;
+  double at = mb_now_ms() + MB_WIN_RETRY_BACKOFF_MS;
+  if (w->receipt_retry_at <= 0.0 || at < w->receipt_retry_at) w->receipt_retry_at = at;
+  // (the embed timer set to it: by the tick this frame is in as it ends, else a wake now)
+  if (embed_mode) embed_schedule_wake();
+}
+
 static void draw_frame(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
     ws->want_frame = 0;
     return;
   }
+  // (a receipt asked before the frame begins is this frame's to tell; one asked in it, the next's: snapshot below)
+  ws->receipt.armed = 0;
   int pw = 0, ph = 0;
   int visible = 0, iconic = 0;
   if (ws->is_embedded_texture) {
@@ -815,6 +863,7 @@ static void draw_frame(void) {
     if ((!outside && !mb_post_pending()) || ws->frame_w <= 0) {
       ws->deferred_frame = 1;
       ws->last_begin = -1.0;
+      receipt_probe_while_away(ws);
       return;
     }
     frame_late = 0.0;
@@ -825,14 +874,18 @@ static void draw_frame(void) {
     // (the window as the frame began: the app's frame may show it again, close it, or open another in its slot)
     int away_wid = win_active;
     uint64_t away_gen = ws->live_gen;
+    frame_depth++;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
+    if (--frame_depth == 0 && presented_deferred) presented_post();
     presenting = 1;
     after_first_frame();
     // (only that same window, still open: away again as it is now, or brought back by the app in it, win_suspend.h)
     WinSlot *aw = &win_slots[away_wid];
-    if (aw->live_gen == away_gen && win_slot_live(aw) && !aw->closing)
+    if (aw->live_gen == away_gen && win_slot_live(aw) && !aw->closing) {
       mb_win_after_away_frame(win_slot_away(aw), &aw->want_frame, &aw->paced_at, &aw->paced_margin,
                               &aw->deferred_frame);
+      receipt_probe_while_away(aw);
+    }
     frame_counted();
     return;
   }
@@ -871,7 +924,10 @@ static void draw_frame(void) {
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
   flight_built++, flight_built_w[win_active]++;
   if (win_active == 0) first_frame_begun = 1;
+  if (mb_receipt_win_surface(ws->is_embedded_child, ws->is_embedded_texture)) mb_receipt_arm(&ws->receipt);
+  frame_depth++;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
+  if (--frame_depth == 0 && presented_deferred) presented_post();
   building_for = prev_building;
   after_first_frame();
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
@@ -2000,6 +2056,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           embed_tick_internal(0);
           return 0;
         }
+        if (wp == MB_PRESENTED_TIMER_ID) {
+          KillTimer(h, MB_PRESENTED_TIMER_ID);
+          presented_tell();
+          return 0;
+        }
         break;
       case WM_MB_POSTED:
         told_between(MB_OUTSIDE_POSTED, 0);
@@ -2021,8 +2082,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ((void (*)(void *))wp)((void *)lp);
         embed_tick_internal(0);
         return 0;
+      case WM_MB_PRESENTED:
+        presented_tell();
+        return 0;
       case WM_DESTROY:
         KillTimer(h, MB_EMBED_TIMER_ID);
+        KillTimer(h, MB_PRESENTED_TIMER_ID);
+        presented_posted = 0;
+        presented_deferred = 0;
+        presented_retry_at = 0.0;
         mb_win_embed_on_timer_killed(&embed_sched);
         mb_win_embed_sched_reset(&embed_sched);
         InterlockedExchange(&embed_outside_wake_posted, 0);
@@ -2404,6 +2472,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_WINDOWPOSCHANGED:
       win_occlusion_schedule_check();
+      // (shown by a position change (SetWindowPos's SWP_SHOWWINDOW, which may bring no WM_SHOWWINDOW): what it put off
+      // while away drawn now, as a showing does)
+      if ((((const WINDOWPOS *)lp)->flags & SWP_SHOWWINDOW) && !win_slot_away(ws)) {
+        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 0);
+        if (embed_mode) embed_schedule_wake();
+      }
       if (win_sync_scale(h)) {
         if (win_slot_away(ws)) ws->deferred_frame = 1;
         else {
@@ -3317,6 +3391,9 @@ static void embed_sync_timer(int force_rearm) {
     double p = win_slots[k].paced_at;
     double r = win_slots[k].embed_resize_reconcile_at;
     if (r >= 0.0 && (p < 0.0 || r < p)) p = r;
+    // (a receipt's retry: its own deadline, as a beat the timer comes back for)
+    double rr = win_slots[k].receipt_retry_at;
+    if (rr > 0.0 && (p < 0.0 || rr < p)) p = rr;
     paced[k] = p;
   }
   double now = mb_now_ms();
@@ -3329,6 +3406,7 @@ static void embed_sync_timer(int force_rearm) {
   // (a closed window's resources kept till their fence maps: the tick comes back to ask it, as the window's loop does,
   // win_flight.h mb_win_grave_ask_in_ms; no frame asked for it)
   double wake = wake_at;
+  if (presented_retry_at > 0.0 && (wake < 0.0 || presented_retry_at < wake)) wake = presented_retry_at;
   double graves_in = mb_render_graves_ask_in_ms(display_period());
   if (graves_in >= 0.0) {
     double g = now + graves_in;
@@ -3363,6 +3441,15 @@ static void embed_tick_internal(int from_host) {
     }
   }
   int any_pending_deadline = (wake_at >= 0.0) || mb_render_graves_kept();
+  // (a receipt's word that could not be posted: tried again as this tick ends)
+  if (presented_retry_at > 0.0) {
+    if (now >= presented_retry_at) {
+      presented_retry_at = 0.0;
+      presented_deferred = 1;
+    } else {
+      any_pending_deadline = 1;
+    }
+  }
   for (int k = 1; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].embed_resize_reconcile_at >= 0.0) {
@@ -3371,6 +3458,28 @@ static void embed_tick_internal(int from_host) {
         mb_render_set_window_resizing(k, 0);
         if (!win_slot_away(&win_slots[k])) {
           win_slots[k].want_frame = 1;
+        }
+      } else {
+        any_pending_deadline = 1;
+      }
+    }
+    // (a receipt's retry, its own deadline: dropped once no ticket is asked; while its last frame was unseen, nothing
+    // drawn as long as it still would not be shown (asked again a back-off on); else a frame, or once shown if away)
+    if (win_slots[k].receipt_retry_at > 0.0) {
+      if (now >= win_slots[k].receipt_retry_at) {
+        WinSlot *rs = &win_slots[k];
+        rs->receipt_retry_at = 0.0;
+        int unseen = rs->receipt_occluded;
+        int act = mb_receipt_retry(&rs->receipt, unseen, unseen && rs->receipt.want ? win_receipt_shown(k) : 1);
+        if (act == MB_RECEIPT_RETRY_LATER) {
+          rs->receipt_retry_at = now + MB_WIN_RETRY_BACKOFF_MS;
+          any_pending_deadline = 1;
+        } else if (act == MB_RECEIPT_RETRY_DRAW) {
+          rs->receipt_occluded = 0;
+          if (win_slot_away(rs)) rs->deferred_frame = 1;
+          else rs->want_frame = 1;
+        } else {
+          rs->receipt_occluded = 0;
         }
       } else {
         any_pending_deadline = 1;
@@ -3394,6 +3503,8 @@ static void embed_tick_internal(int from_host) {
     reset_all_last_begin();
   }
   mb_win_embed_tick_leave(&embed_sched);
+  // (a receipt whose message could not be posted, or that came while the app's frame or the tick ran: posted now)
+  if (presented_deferred) presented_post();
   // Skip redundant syscalls when completely idle & no OS timer is armed; when an OS timer
   // IS armed (including after WM_TIMER fired) or a future deadline exists, always run
   // embed_sync_timer to arm/rearm/KillTimer cleanly.
@@ -3405,6 +3516,90 @@ static void embed_tick_internal(int from_host) {
 
 void mb_embed_tick(void) {
   embed_tick_internal(1);
+}
+
+// The host's receipts of an embedded child's next frame presented (win.h mb_embed_request_presented): asked by
+// ticket, snapshot as a frame begins (draw_frame: one asked in the frame is the next's), found presented by
+// mb_host_present (that present's own result, visible, not occluded; the window not closing, its buffer not lost), told
+// from a message of its own (WM_MB_PRESENTED, or a timer where it could not be posted) on the UI thread, wherever its
+// message loop runs but never inside a frame or a tick (put off till they end), cleared before it is told.
+static mb_embed_presented_fn presented_fn;
+static uint64_t presented_seq;
+
+
+MB_EMBED_RECEIPT_API void mb_embed_set_presented_callback(mb_embed_presented_fn fn) { presented_fn = fn; }
+
+MB_EMBED_RECEIPT_API uint64_t mb_embed_request_presented(int32_t wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!win_slot_live(s) || s->closing || !mb_receipt_win_surface(s->is_embedded_child, s->is_embedded_texture))
+    return 0;
+  // (one presented and not told yet is the older ticket's: replaced, never told)
+  uint64_t t = mb_receipt_ask(&s->receipt, &presented_seq);
+  // (a frame for it: one, the content shown as it is presented again if nothing changed, win_render.cpp
+  // mb_render_present_unskipped_next; nothing more asked if that one is not presented)
+  s->want_frame = 1;
+  embed_schedule_wake();
+  // (the embed timer set too: the wake's message may not be posted, and a static surface asks nothing else)
+  if (!embed_sched.in_tick) embed_sync_timer(0);
+  return t;
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket) {
+  if (wid <= 0 || wid >= MB_WINS || !ticket) return;
+  WinSlot *s = &win_slots[wid];
+  mb_receipt_cancel(&s->receipt, ticket);
+  // (its retry withdrawn with it; the frames' own pacing left as it is)
+  if (!s->receipt.want) {
+    s->receipt_retry_at = 0.0;
+    s->receipt_occluded = 0;
+  }
+}
+
+static int presented_post_message(void *ctx) {
+  (void)ctx;
+  return PostMessageW(embed_msg_hwnd, WM_MB_PRESENTED, 0, 0) != 0;
+}
+static int presented_post_timer(void *ctx) {
+  (void)ctx;
+  return SetTimer(embed_msg_hwnd, MB_PRESENTED_TIMER_ID, USER_TIMER_MINIMUM, NULL) != 0;
+}
+
+static void presented_post(void) {
+  presented_deferred = 0;
+  if (presented_posted || !embed_mode || !embed_msg_hwnd) return;
+  int any = 0;
+  for (int k = 1; k < MB_WINS && !any; k++) any = win_slots[k].receipt.due != 0;
+  if (!any) return;
+  // (not posted, the message queue full: a timer of the window's, which takes no place in the queue (WM_TIMER is made
+  // as the queue is read); that failing too, tried again as the next frame or tick ends)
+  if (mb_receipt_post(presented_post_message, presented_post_timer, NULL)) {
+    presented_posted = 1;
+    presented_retry_at = 0.0;
+  } else {
+    presented_deferred = 1;
+    // (a static surface asks no frame or tick of its own: the embed timer brings one a back-off on)
+    presented_retry_at = mb_now_ms() + MB_WIN_RETRY_BACKOFF_MS;
+    if (!embed_sched.in_tick) embed_sync_timer(0);
+  }
+}
+
+static void presented_tell(void) {
+  presented_posted = 0;
+  // (dispatched by a loop run inside a frame or a tick: told once it ends, the frame's end or the tick's posting again)
+  if (frame_depth > 0 || embed_sched.in_tick) {
+    presented_deferred = 1;
+    return;
+  }
+  for (int k = 1; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    uint64_t t = mb_receipt_take(&s->receipt);
+    if (!t) continue;
+    if (!win_slot_live(s) || s->closing || !mb_receipt_win_surface(s->is_embedded_child, s->is_embedded_texture))
+      continue;
+    mb_embed_presented_fn fn = presented_fn;
+    if (fn) fn((int32_t)k, t);
+  }
 }
 
 void mb_embed_set_host_pump(int active) {
@@ -5030,6 +5225,10 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   win_bg_set(ws, r, g, b);
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
   int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
+  // (the host's receipt this frame was begun with, still asked: the frame presented even if it is the one shown)
+  int receipt_surface = mb_receipt_win_surface(ws->is_embedded_child, ws->is_embedded_texture);
+  uint64_t receipt = receipt_surface ? mb_receipt_frame_ticket(&ws->receipt) : 0;
+  if (receipt) mb_render_present_unskipped_next();
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
   static int presented_first;
   if (presented && !presented_first && orig_wid == 0) {
@@ -5052,6 +5251,27 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
                            &orig_ws->present_retries, &orig_ws->want_frame, &orig_ws->paced_at,
                            &orig_ws->paced_margin);
   mb_win_trim_on_present(presented, &orig_ws->trimmed);
+  // (this present's own result: on the screen, not occluded; the ticket not withdrawn or replaced meanwhile)
+  int occluded = 0;
+  int act = orig_ws->closing ? MB_RECEIPT_NONE
+                             : mb_receipt_after_present(&orig_ws->receipt, receipt, presented,
+                                                        presented && mb_render_last_presented(orig_wid) &&
+                                                            win_receipt_seen(orig_ws),
+                                                        must_present, &occluded);
+  if (receipt && act != MB_RECEIPT_NONE) orig_ws->receipt_occluded = occluded;
+  if (act == MB_RECEIPT_DUE) {
+    orig_ws->receipt_retry_at = 0.0;
+    presented_post();
+  } else if (act == MB_RECEIPT_RETRY) {
+    // (not presented, or presented occluded: what a frame not on the screen asks of nothing else, the receipt asks
+    // once more a back-off on (win_reveal.h's, as a must_present frame's): a static surface with nothing else to draw
+    // is drawn again, not at each beat; an occluded one is drawn again only once it would be shown)
+    // (its own deadline, never the frames' pacing: a beat the app asked keeps its time)
+    double at = mb_now_ms() + MB_WIN_RETRY_BACKOFF_MS;
+    if (orig_ws->receipt_retry_at <= 0.0 || at < orig_ws->receipt_retry_at) orig_ws->receipt_retry_at = at;
+    // (the embed timer set to it: woken by the tick this frame is in as it ends, else now)
+    if (embed_mode) embed_schedule_wake();
+  }
   // (a held window's frame that lets it be uncloaked: whether the compositor took it, or it was occluded)
   if (must_present && presented && win_fg_trace()) {
     fprintf(stderr, "mbui-fg reveal wid=%d composed=%d\n", orig_wid, mb_render_last_presented(orig_wid));
