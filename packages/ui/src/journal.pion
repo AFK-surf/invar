@@ -566,6 +566,10 @@ fn shown_by_page() -> Array[(String, Int, Int, Int, Int)] {
 // moved to 00_init_order.pion: hang_summary_tell
 
 ///|
+// kept across runs: cleared by journal_reset
+// moved to 00_init_order.pion: touch_move_tell
+
+///|
 /// `f` told each hang as it is found (None: no one), after the work it was found in, outside any build: what an app
 /// sends where it sends its reports (the app's src/the app/reports.pion).
 pub fn hangs_told(f : Option[(Hang) -> Unit]) -> Unit {
@@ -577,6 +581,15 @@ pub fn hangs_told(f : Option[(Hang) -> Unit]) -> Unit {
 /// `f` told what the app did while it was shown as it is hidden (HangSummary): hangs per hour shown.
 pub fn hang_summary_told(f : Option[(HangSummary) -> Unit]) -> Unit {
   hang_summary_tell.v = f
+}
+
+///|
+/// Replace the window thread's listener (None removes it). In the foreground it runs as each outermost touch-move
+/// event ends, including each sample in a batch and moves that ask for no frame. It receives no coordinates and
+/// a move need not scroll anything. Keep bookkeeping brief: do not reenter event handling, request frames or
+/// subscribe to signals.
+pub fn touch_moves_told(f : Option[() -> Unit]) -> Unit {
+  touch_move_tell.v = f
 }
 
 ///|
@@ -597,6 +610,7 @@ fn journal_reset() -> Unit {
   journal_laid.v = false
   hang_tell.v = None
   hang_summary_tell.v = None
+  touch_move_tell.v = None
   journal_notes.clear()
   journal_tree_work.v = (0, 0, 0, 0)
   journal_passes.v = 0
@@ -836,6 +850,9 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
   }
   if what == "touch-move" {
     journal_moved.v = true
+    if !journal_away.v && !journal_hidden.v && touch_move_tell.v is Some(f) {
+      signals::untracked(f)
+    }
   }
   journal_work(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1))
   if journal_hidden.v {
