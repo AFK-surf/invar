@@ -93,7 +93,7 @@ pub struct Scroll {
   priv mut to_foot : (Double) -> Bool
   priv mut held : Bool
   priv mut held_said : () -> Unit
-  priv mut pressed_said : (View) -> () -> Unit
+  priv mut pressed_said : (View, Bool) -> () -> Unit
   priv mut read_from_said : (View) -> Unit
   priv mut keys_start : () -> Double
   priv mut sought_said : (View, () -> Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]) -> Unit
@@ -268,7 +268,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     corrected: 0.0,
     held: false,
     held_said: fn() { },
-    pressed_said: fn(_) { fn() { } },
+    pressed_said: fn(_, _) { fn() { } },
     read_from_said: fn(_) { },
     keys_start: fn() { 0.0 },
     sought_said: fn(_, _) { },
@@ -1337,7 +1337,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     press_room.untracked() != room_was
   }
   if !across && s.whole is Option::None {
-    s.pressed_said = fn(v) {
+    s.pressed_said = fn(v, _) {
       guard inner.v is Some(held) && held.alive() else { return fn() { } }
       let over : Array[View] = []
       let mut i = v.at
@@ -1687,7 +1687,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.room = fn() { Option::None }
     s.held = false
     s.held_said = fn() { }
-    s.pressed_said = fn(_) { fn() { } }
+    s.pressed_said = fn(_, _) { fn() { } }
     s.read_from_said = fn(_) { }
     s.keys_start = fn() { 0.0 }
     s.sought_said = fn(_, _) { }
