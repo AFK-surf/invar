@@ -154,7 +154,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'getShaderParameter') {
           return (s, pname) => {
             ops.push(['getShaderParameter', s.id, pname]);
-            return !(failLink && s.type === FRAGMENT_SHADER && failLink(shaderSrc.get(s.id) || ''));
+            return !(failLink && failLink(shaderSrc.get(s.id) || ''));
           };
         }
         if (name === 'getShaderInfoLog') return (s) => `shader-log-${s.id}`;
@@ -689,9 +689,13 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
   // Drain remaining idle ticks
   b.drainTasks(400);
   assert.ok(![...b.gl.shaderSrc.values()].some((src) => src.includes('#define MB_PLAIN_CLIP')), 'plain clip variants compile only on demand');
+  assert.ok(![...b.gl.shaderSrc.values()].some((src) => src.includes('#define MB_ROUND_CLIP')), 'round clips compile only on demand');
   assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'prewarms common UI + glass kinds in order, never -1 or 9');
   assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'prewarms basic blur post modes 1 and 2 only');
   assert.equal(count('linkProgram'), linksAfterFrame1 + PREWARM_TOTAL);
+  const warmed = instanceVertices(b.gl);
+  assert.equal(warmed.get(6), warmed.get(20), 'idle prewarm shares the liquid vertex');
+  assert.equal([...b.gl.createdVs].filter((id) => b.gl.shaderSrc.get(id).includes('mb_adaptive_ink_at')).length, 5);
   assert.ok(!b.gl.oneKinds().includes(-1), 'never prewarms the monolithic uber-shader (-1)');
   assert.equal(b.pendingTasks().length, 0, 'stops scheduling once prewarm plan finishes');
 
@@ -745,6 +749,102 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   b2.drainTasks(115);
   assert.ok(b2.scheduled.some((t) => t.kind === 'timeout' && t.delay === 200), 'backs off poll interval to 200ms for slow GPUs');
   assert.ok(b2.gl.count('linkProgram') >= links2 + 2, 'skips timed-out shader after poll cap and continues prewarm plan');
+});
+
+// Get the actual vertex object attached to each instance program (including pending links).
+function instanceVertices(g) {
+  const vertices = new Map();
+  for (const shaders of g.progShaders.values()) {
+    const fs = shaders.find((s) => s.type === FRAGMENT_SHADER);
+    const kind = fs && g.shaderSrc.get(fs.id).match(/^#define ONE_KIND (-?\d+)$/m);
+    if (kind) vertices.set(Number(kind[1]), shaders.find((s) => s.type === VERTEX_SHADER));
+  }
+  return vertices;
+}
+
+test('adaptive vertices specialize only requested physical kinds and share liquid links', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const clear = makeInst(6, 0, -4);
+  clear[11] = 0;
+  const items = [makeInst(0, -8), makeInst(7, 8), makeInst(10, 8), makeInst(11, 8),
+    makeInst(6, 0, -1), makeInst(6, -1, -2), makeInst(6, 12, -3), clear,
+    makeInst(18), makeInst(17), makeInst(1), makeInst(16)];
+  b.H.present(frameOf(...items), items.length, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  const vertices = instanceVertices(b.gl);
+  for (const kind of [0, 6, 7, 10, 11]) {
+    const src = b.gl.shaderSrc.get(vertices.get(kind).id);
+    assert.equal(src.split('\n')[1], '#define MB_VERTEX_KIND ' + kind);
+    assert.match(preprocess(src, {}), /const int kind = MB_VERTEX_KIND;/);
+  }
+  for (const k of [13, 20]) assert.equal(vertices.get(k), vertices.get(6));
+  for (const k of [1, 16, 21]) assert.equal(vertices.get(k).id, [...b.gl.createdVs][0]);
+  assert.ok(!vertices.has(18));
+  const fallback = b.gl.shaderSrc.get(vertices.get(-1).id);
+  assert.match(preprocess(fallback, {}), /int kind = int\(a_p.y \+ 0.5\);/);
+  assert.match(fallback, /kind == 18/);
+  const adaptive = () => [...b.gl.createdVs].filter((id) => b.gl.shaderSrc.get(id).includes('mb_adaptive_ink_at'));
+  assert.equal(adaptive().length, 6, 'five fixed vertices and one dynamic fallback');
+  assert.equal(b.gl.count('getShaderParameter'), 0);
+  ready = true;
+  assert.equal(b.runNextRaf(), true);
+  b.H.present(frameOf(...items), items.length, 1, 1, 1);
+  assert.equal(adaptive().length, 6, 'adoption and reuse compile nothing');
+});
+
+test('adaptive vertex caches belong to one window and one context generation', async () => {
+  const single = frameOf(makeInst(6, 0, -1));
+  const merged = frameOf(makeInst(6, 12, -1));
+  const b = makeBrowser({
+    parallel: false,
+    onFrame(H) {
+      if (H.windows(4, 0, '') === 1) H.present(single, 1, 1, 1, 1);
+    },
+  });
+  await flushMicrotasks();
+  b.H.present(single, 1, 1, 1, 1);
+  const main = instanceVertices(b.gl).get(20);
+  assert.ok(main);
+  const wid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  const popup = b.popups[0];
+  b.H.requestFrame();
+  while (popup.rafs.length) popup.rafs.shift()(16);
+  const child = instanceVertices(popup.gl).get(20);
+  assert.ok(child);
+  assert.notEqual(child, main);
+  b.H.windows(3, wid, '');
+  await flushMicrotasks();
+  assert.equal(popup.gl.ops.filter(([op, id]) => op === 'deleteShader' && id === child.id).length, 1);
+  b.H.present(merged, 1, 1, 1, 1);
+  assert.equal(instanceVertices(b.gl).get(6), main);
+  assert.ok(!b.gl.deletedShaders.has(main.id));
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  b.gl.setLost(false);
+  b.canvas.dispatch('webglcontextrestored', {});
+  b.H.present(single, 1, 1, 1, 1);
+  const restored = instanceVertices(b.gl).get(20);
+  assert.notEqual(restored, main);
+  b.H.present(merged, 1, 1, 1, 1);
+  assert.equal(instanceVertices(b.gl).get(6), restored);
+});
+
+test('a failed adaptive vertex is evicted, a failed fragment keeps its shared vertex', () => {
+  for (const vertex of [true, false]) {
+    const marker = vertex ? '#define MB_VERTEX_KIND 6\n' : '#define ONE_KIND 20\n';
+    let failing = true;
+    const b = makeBrowser({ parallel: false, failLink: (src) => failing && src.includes(marker) });
+    assert.throws(() => b.H.present(frameOf(makeInst(6, 0, -1)), 1, 1, 1, 1),
+      vertex ? /VS: shader-log-\d+\nprog-log-/ : /FS: shader-log-\d+\nprog-log-/);
+    const shader = instanceVertices(b.gl).get(20);
+    assert.equal(b.gl.deletedShaders.has(shader.id), vertex);
+    failing = false;
+    b.H.present(frameOf(makeInst(6, 12, -2), makeInst(6, 0, -1)), 2, 1, 1, 1);
+    const vertices = instanceVertices(b.gl);
+    assert.equal(vertices.get(6), vertices.get(20));
+    assert.equal(vertices.get(6) === shader, !vertex);
+  }
 });
 
 test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL and gives kind 9 its own program', () => {
@@ -977,10 +1077,133 @@ function kindDraws(gl) {
     const src = gl.progShaders.get(bound).map((s) => gl.shaderSrc.get(s.id)).find((s) => s.includes('#define ONE_KIND '));
     if (!src) continue; // sharp rectangles
     const key = src.match(/#define ONE_KIND (\d+)/)[1];
-    draws.push([src.includes('#define MB_PLAIN_CLIP') ? key + ':plain' : key, count]);
+    draws.push([src.includes('#define MB_PLAIN_CLIP') ? key + ':plain' : src.includes('#define MB_ROUND_CLIP') ? key + ':round' : key, count]);
   }
   return draws;
 }
+
+const clipKinds = [0, 2, 7, 11, 20];
+function clipInstances() {
+  return clipKinds.map((k) => {
+    const inst = k === 20 ? makeInst(6, 0, -1) : makeInst(k, k === 0 ? -8 : k === 2 ? 0 : 8);
+    if (k === 2 || k === 20) inst.fill(1, 28, 32); // smoothness is unused without radii
+    else inst.set([3, 7, 4, 5], 24);
+    return inst;
+  });
+}
+const shortDraws = ['0:round', '2:plain', '7:round', '11:round', '20:plain'];
+test('five clip variants start once per kind, then draw with the same programs', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const frame = frameOf(...clipInstances().flatMap((it) => [it, it]));
+  b.H.present(frame, 10, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), clipKinds);
+  assert.equal(b.H.isShaderWaiting(), true);
+  assert.deepEqual(kindDraws(b.gl), []);
+  ready = true;
+  assert.equal(b.runNextRaf(), true);
+  assert.deepEqual(kindDraws(b.gl), shortDraws.map((key) => [key, 2]));
+  b.H.present(frame, 10, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), clipKinds);
+  for (const src of b.gl.shaderSrc.values()) {
+    if (!src.includes('#define MB_ROUND_CLIP')) continue;
+    const code = preprocess(src, {});
+    assert.match(code, /clip_cover\(cp, v_clip, v_rc, vec4\(0\.0\), u_scale\)/);
+    assert.doesNotMatch(code, /clip_cover\(cp, v_oclip/);
+  }
+});
+
+test('any nonzero clip component forces the entire kind to full across mixed and separate runs', () => {
+  for (const outer of [false, true]) for (let corner = 0; corner < 4; corner++) {
+    for (const value of [-1, 0.5, 1]) {
+      const b = makeBrowser({ parallel: false });
+      const safe = clipInstances();
+      const mixed = safe.flatMap((it, i) => {
+        const other = it.slice();
+        const rect = clipKinds[i] === 2 || clipKinds[i] === 20;
+        other[(outer ? 44 : rect ? 24 : 28) + corner] = value;
+        return value < 0 ? [other, it] : [it, other];
+      });
+      mixed.at(-1)[20] = mixed.at(-2)[20] = -2;
+      b.H.present(frameOf(...clipInstances(), ...mixed), 15, 1, 1, 1);
+      const draws = (n) => clipKinds.map((k) => [String(k), n]);
+      assert.deepEqual(kindDraws(b.gl), [...draws(1), ...draws(2)], JSON.stringify({ outer, corner, value }));
+      const links = b.gl.count('linkProgram');
+      b.H.present(frameOf(...clipInstances()), 5, 1, 1, 1);
+      assert.deepEqual(kindDraws(b.gl).slice(-5), draws(1));
+      assert.deepEqual(b.gl.oneKinds(), clipKinds);
+      assert.equal(b.gl.count('linkProgram'), links);
+    }
+  }
+});
+
+test('texture runs and lens children force full clips for earlier regular draws too', () => {
+  for (const lens of [false, true]) {
+    const b = makeBrowser({ parallel: false });
+    const regular = clipInstances().slice(0, 4);
+    const children = regular.map((it) => it.slice());
+    const items = [...regular];
+    if (lens) {
+      const head = makeInst(8);
+      head[12] = children.length;
+      items.push(head);
+    } else {
+      for (const child of children) child[20] = 7;
+    }
+    items.push(...children);
+    b.H.present(frameOf(...items), items.length, 1, 1, 1);
+    const kinds = clipKinds.slice(0, 4);
+    assert.deepEqual(b.gl.oneKinds(), lens ? [...kinds, 8] : kinds);
+    const full = kinds.map((k) => [String(k), 1]);
+    assert.deepEqual(kindDraws(b.gl).filter(([key]) => key !== '8'), [...full, ...full]);
+  }
+});
+
+test('full prewarm is adopted unless the needed short clip is already ready', () => {
+  for (const cached of [false, true]) {
+    let ready = true;
+    const b = makeBrowser({ completionStatus: () => ready });
+    const frame = frameOf(...clipInstances());
+    if (cached) b.H.present(frame, 5, 1, 1, 1);
+    else b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+    b.drainTasks(400);
+    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, ...PREWARM_KINDS] : PREWARM_KINDS);
+    const linked = b.gl.count('linkProgram');
+    ready = false;
+    b.H.present(frame, 5, 1, 1, 1);
+    assert.equal(b.H.isShaderWaiting(), !cached);
+    if (!cached) {
+      ready = true;
+      assert.equal(b.runNextRaf(), true);
+    }
+    const full = clipKinds.map((k) => [String(k), 1]);
+    assert.deepEqual(kindDraws(b.gl).slice(-5), cached ? shortDraws.map((k) => [k, 1]) : full);
+    if (cached) {
+      const excluded = clipInstances();
+      for (const it of excluded) it[47] = -3;
+      b.H.present(frameOf(...excluded), 5, 1, 1, 1);
+      assert.equal(b.H.isShaderWaiting(), true);
+      ready = true;
+      assert.equal(b.runNextRaf(), true);
+      assert.deepEqual(kindDraws(b.gl).slice(-5), full);
+    }
+    assert.equal(b.gl.count('linkProgram'), linked);
+  }
+});
+
+test('synchronous layers select one clip per kind even with short programs cached', () => {
+  const b = makeBrowser({ parallel: false });
+  const safe = clipInstances();
+  assert.equal(b.H.layerRender(1, 192, 192, 2, frameOf(...safe), 5), 1);
+  assert.deepEqual(kindDraws(b.gl), shortDraws.map((k) => [k, 1]));
+  const other = clipInstances();
+  for (const it of other) it[44] = 1;
+  other.at(-1)[20] = -2;
+  assert.equal(b.H.layerRender(2, 192, 192, 2, frameOf(...safe, ...other), 10), 1);
+  const full = clipKinds.map((k) => [String(k), 1]);
+  assert.deepEqual(kindDraws(b.gl).slice(-10), [...full, ...full]);
+  assert.deepEqual(b.gl.oneKinds(), [...clipKinds, ...clipKinds]);
+});
 
 test('rectangular clips alone use only the two stripped programs', () => {
   const b = makeBrowser();
@@ -994,6 +1217,102 @@ test('rectangular clips alone use only the two stripped programs', () => {
     assert.doesNotMatch(code, /clip_cover\(/);
     assert.match(code, /cp\.x < v_clip\.x/);
   }
+});
+
+function clippedBasic(kind, inset = 5) {
+  const item = makeInst(kind);
+  item.set([inset, inset, 64 - 2 * inset, 64 - 2 * inset]);
+  item.set([0, 0, 64, 64], 16);
+  item.fill(8, 24, 28);
+  item.fill(1, 28, 32);
+  if (kind === 16) item[22] = 1;
+  return item;
+}
+
+test('smooth clip interiors use the plain links on the first frame and reuse them at a straight edge', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const box = clippedBasic(0, 6), glyph = clippedBasic(1);
+  const items = [box, box, glyph, glyph, clippedBasic(11), clippedBasic(16, 6)];
+  b.H.present(frameOf(...items), items.length, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  assert.deepEqual(kindDraws(b.gl), []);
+  ready = true;
+  assert.equal(b.runNextRaf(), true);
+  assert.deepEqual(kindDraws(b.gl), [['16:plain', 2], ['1:plain', 2], ['1:plain', 1], ['16:plain', 1]]);
+  ready = false;
+  glyph.set([20, 52, 24, 14]);
+  box.set([20, 52, 24, 14]);
+  b.H.present(frameOf(glyph, box), 2, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), false);
+  assert.deepEqual(kindDraws(b.gl).slice(-2), [['1:plain', 1], ['16:plain', 1]]);
+  assert.deepEqual(b.gl.oneKinds(), [16, 1]);
+});
+
+test('plain clip proof bounds the expanded quad at each corner and rejects uncertain inputs', () => {
+  const fn = source.match(/  function plainClip\([\s\S]*?\n  }/)[0];
+  const plain = new Function('f32', 'sc', fn + '\nreturn plainClip(0, sc);');
+  for (const kind of [0, 1, 11, 16]) {
+    const grow = kind === 0 || kind === 16 ? 1 : 0;
+    for (let i = 0; i < 4; i++) {
+      const item = clippedBasic(kind);
+      item.fill(0, 24, 28);
+      item[24 + i] = 8; // R = 10, band = 2 at 2x
+      const at = (a, b) => {
+        item.set([i === 0 || i === 3 ? a : 60 - a, i < 2 ? b : 60 - b, 4, 4]);
+        return plain(item, 2);
+      };
+      assert.equal(at(5 + grow, 5 + grow), true);
+      assert.equal(at(4.5 + grow, 4.5 + grow), false, 'near the inner circle');
+      assert.equal(at(10 + grow, 0), false, 'just at the extent');
+      assert.equal(at(10.5 + grow, 0), true);
+      assert.equal(at(0, 10.5 + grow), true);
+      item[24 + i] = 1;
+      assert.equal(at(1 + grow, 1 + grow), false, 'R < band');
+    }
+    const item = clippedBasic(kind, 5 + grow);
+    for (const [slot, value] of [
+      [0, NaN], [1, Infinity], [2, -1], [3, 0], [5, 2], [5, 17], [5, 1.25],
+      [16, -1e9], [17, 65], [18, 0], [19, Infinity], [20, 1], [23, -1], [23, 1],
+      [24, -8], [25, NaN], [26, 1e9], [27, Infinity], [28, -1], [29, 0.5], [30, 1.1],
+      [31, NaN], [32, 0.01], [35, 1], [44, 1], [47, -1],
+    ]) {
+      const bad = item.slice();
+      bad[slot] = value;
+      assert.equal(plain(bad, 2), false, 'kind ' + kind + ' slot ' + slot + ' = ' + value);
+    }
+    for (const scale of [0, -1, 0.01, 100, NaN, Infinity]) assert.equal(plain(item, scale), false);
+  }
+});
+
+test('one unsafe corner promotes the entire run and separate runs to full, even after plain draws', () => {
+  for (const kind of [0, 1, 11, 16]) {
+    const b = makeBrowser({ parallel: false });
+    const box = kind === 0 || kind === 16;
+    const key = box ? '16' : '1';
+    const safe = clippedBasic(kind, box ? 6 : 5);
+    const other = clippedBasic(box ? 1 : 0, 6);
+    const corner = safe.slice();
+    corner.set([0, 0, 8, 8]);
+    b.H.present(frameOf(safe, other), 2, 1, 1, 1);
+    assert.deepEqual(kindDraws(b.gl)[0], [key + ':plain', 1]);
+    const mixed = frameOf(safe, corner, safe, other, safe, safe);
+    b.H.present(mixed, 6, 1, 1, 1);
+    assert.deepEqual(kindDraws(b.gl).slice(-3), [[key, 3], [box ? '1:plain' : '16:plain', 1], [key, 2]]);
+    b.H.present(frameOf(safe), 1, 1, 1, 1);
+    assert.deepEqual(kindDraws(b.gl).at(-1), [key, 1]);
+    assert.deepEqual(b.gl.oneKinds(), [16, 1, Number(key)]);
+  }
+});
+
+test('layerRender classifies smooth clips at the layer scale independently of the screen', () => {
+  const b = makeBrowser({ parallel: false });
+  const frame = frameOf(clippedBasic(1), clippedBasic(0, 6));
+  assert.equal(b.H.layerRender(1, 192, 192, 3, frame, 2), 1);
+  assert.deepEqual(kindDraws(b.gl), [['1:plain', 1], ['16:plain', 1]]);
+  assert.equal(b.H.layerRender(2, 64, 64, 1, frame, 2), 1);
+  assert.deepEqual(kindDraws(b.gl).slice(-2), [['1', 1], ['16', 1]]);
+  assert.deepEqual(b.gl.oneKinds(), [16, 1, 1, 16]);
 });
 
 test('mixed batches and separate runs use only full programs, then reuse them without waiting', () => {

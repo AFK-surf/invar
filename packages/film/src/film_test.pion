@@ -11,6 +11,36 @@ import "ui"
 import "ui_svg"
 import "view"
 
+///|
+/// Where a test of this package writes `name` (`a/b.png` too): in this run's own directory (`run_dir`), so that runs
+/// side by side, or a run whose pid another user's run once had, never meet, and nothing is left once it exits.
+fn film_test_tmp(name : String) -> String {
+  let dir = run_dir()
+  debug_assert(dir != "", "film: this run's own directory must be made")
+  let path = dir + "/" + name
+  debug_assert(ensure_parent_dir(path), "film: the directory of \{path} must be made")
+  path
+}
+
+test "film: a run's own directory is one no other run or user could have made first" {
+  let dir = run_dir()
+  debug_assert(dir != "" && run_dir() == dir, "run_dir must be made once and kept: \{dir}")
+  // (a name of the pid alone, the one an earlier run with this pid, or another user's, may have left read only, is never it)
+  let mine = "invar_film_\{process_id()}_"
+  // (its last part, after a '/' or, on Windows, a '\\')
+  let mut base = ""
+  for part in dir.split("/") {
+    for leaf in part.split("\\") {
+      base = leaf
+    }
+  }
+  debug_assert(base.starts_with(mine) && base.length() > mine.length(), "run_dir's name must be the pid and a suffix of its own: \{dir}")
+  debug_assert(base != "invar_film_test_\{process_id()}", "run_dir must not be the pid's name alone: \{dir}")
+  let p = film_test_tmp("own_dir_probe/out.bin")
+  debug_assert(p.starts_with(dir + "/"), "film_test_tmp must write under run_dir: \{p}")
+}
+
+///|
 fn is_png_header(b : Bytes) -> Bool {
   b.length() > 24 &&
   b[0].to_int() == 0x89 &&
@@ -32,7 +62,7 @@ fn read_be32(b : Bytes, off : Int) -> Int {
 
 test "film_picture_metal_offscreen_png_and_pixel_check" {
   debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
-  let png_path = "/tmp/invar_film_test_card.png"
+  let png_path = film_test_tmp("invar_film_test_card.png")
   let ok = picture(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(card : view::View) -> Unit {
@@ -126,7 +156,7 @@ test "film_picture_bytes_retina_2x" {
 }
 
 test "film_picture_transparent_background" {
-  let path = "/tmp/invar_film_test_transparent.png"
+  let path = film_test_tmp("invar_film_test_transparent.png")
   let ok = picture(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(dot : view::View) -> Unit {
@@ -163,7 +193,7 @@ test "film_drive_script_and_interactive_capture" {
           .on_press(fn() -> Unit { tapped.v = true })
       })
     },
-    path="/tmp/invar_film_test_drive.png",
+    path=film_test_tmp("invar_film_test_drive.png"),
     w=120.0,
     h=80.0,
     scale=1.0,
@@ -175,7 +205,7 @@ test "film_drive_script_and_interactive_capture" {
 }
 
 test "film_mp4_recording_apple_avfoundation" {
-  let mp4_path = "/tmp/invar_film_test_clip.mp4"
+  let mp4_path = film_test_tmp("invar_film_test_clip.mp4")
   let ok = film(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(card : view::View) -> Unit {
@@ -204,7 +234,7 @@ test "film_mp4_recording_apple_avfoundation" {
 test "film_rejects_invalid_dimensions" {
   let bad = picture(
     fn(_r : view::View) -> Unit { () },
-    path="/tmp/should_not_exist.png",
+    path=film_test_tmp("should_not_exist.png"),
     w=0.0,
     h=100.0,
   )
@@ -254,7 +284,7 @@ test "film_quad_bezier_long_shallow_translation_invariance_and_sagitta" {
   let (inst_full, cnt_full) = prepare_metal_instances(sc_full)
   mark_dirty_full()
   hostapi::present(inst_full, cnt_full, 0.0, 0.0, 0.0)
-  let path_full = "/tmp/invar_film_qbez_full.png"
+  let path_full = film_test_tmp("invar_film_qbez_full.png")
   debug_assert(save_snapshot(path_full, transparent=false), "save full qbez snapshot")
 
   // Frame B: 256x128 tile shifted by (-512, -256), covering [512..768)x[256..384) of Frame A.
@@ -264,7 +294,7 @@ test "film_quad_bezier_long_shallow_translation_invariance_and_sagitta" {
   let (inst_tile, cnt_tile) = prepare_metal_instances(sc_tile)
   mark_dirty_full()
   hostapi::present(inst_tile, cnt_tile, 0.0, 0.0, 0.0)
-  let path_tile = "/tmp/invar_film_qbez_tile.png"
+  let path_tile = film_test_tmp("invar_film_qbez_tile.png")
   debug_assert(save_snapshot(path_tile, transparent=false), "save tile qbez snapshot")
 
   // Frame C: 256x128 tile centered on the apex x=1000 (shifted by (-872, -256) so apex is at (128, 63)).
@@ -274,7 +304,7 @@ test "film_quad_bezier_long_shallow_translation_invariance_and_sagitta" {
   let (inst_apex, cnt_apex) = prepare_metal_instances(sc_apex)
   mark_dirty_full()
   hostapi::present(inst_apex, cnt_apex, 0.0, 0.0, 0.0)
-  let path_apex = "/tmp/invar_film_qbez_apex.png"
+  let path_apex = film_test_tmp("invar_film_qbez_apex.png")
   debug_assert(save_snapshot(path_apex, transparent=false), "save apex qbez snapshot")
 
   hostapi::set_host(prev)
@@ -323,7 +353,7 @@ test "film_quad_bezier_long_shallow_translation_invariance_and_sagitta" {
 
 test "film_picture_auto_creates_parent_dir_and_enforces_drive_and_craft_gates" {
   // 1. Nested non-existent parent directory is created automatically.
-  let nested_root = "/tmp/invar_film_nested_\{process_id()}"
+  let nested_root = film_test_tmp("invar_film_nested_\{process_id()}")
   let nested_sub = "\{nested_root}/sub"
   let nested = "\{nested_sub}/card.png"
   let ok_nested = picture(
@@ -343,7 +373,7 @@ test "film_picture_auto_creates_parent_dir_and_enforces_drive_and_craft_gates" {
   let _ = remove_file(nested_root)
 
   // 2. Drive script fails loudly on unknown command or missing target (never silently succeeds).
-  let bad_cmd_path = "/tmp/invar_film_bad_cmd_\{process_id()}.png"
+  let bad_cmd_path = film_test_tmp("invar_film_bad_cmd_\{process_id()}.png")
   let bad_cmd = picture(
     fn(_r : view::View) -> Unit { () },
     path=bad_cmd_path,
@@ -355,7 +385,7 @@ test "film_picture_auto_creates_parent_dir_and_enforces_drive_and_craft_gates" {
   let _ = remove_file(bad_cmd_path)
   debug_assert(!bad_cmd, "picture must fail on unknown drive command")
 
-  let bad_target_path = "/tmp/invar_film_bad_target_\{process_id()}.png"
+  let bad_target_path = film_test_tmp("invar_film_bad_target_\{process_id()}.png")
   let bad_target = picture(
     fn(_r : view::View) -> Unit { () },
     path=bad_target_path,
@@ -367,7 +397,7 @@ test "film_picture_auto_creates_parent_dir_and_enforces_drive_and_craft_gates" {
   let _ = remove_file(bad_target_path)
   debug_assert(!bad_target, "picture must fail when drive tap target is not found")
 
-  let bad_exact_path = "/tmp/invar_film_bad_exact_\{process_id()}.png"
+  let bad_exact_path = film_test_tmp("invar_film_bad_exact_\{process_id()}.png")
   let bad_exact = picture(
     fn(_r : view::View) -> Unit { () },
     path=bad_exact_path,
@@ -399,7 +429,7 @@ test "film_picture_auto_creates_parent_dir_and_enforces_drive_and_craft_gates" {
       })
     })
   }
-  let gate_path = "/tmp/invar_film_corner_gate_\{process_id()}.png"
+  let gate_path = film_test_tmp("invar_film_corner_gate_\{process_id()}.png")
   let caught = picture(bad_corner_tree, path=gate_path, w=140.0, h=100.0, scale=1.0, corners_held=true)
   debug_assert(!caught, "picture with corners_held=true must reject concentric corner ladder fault")
   let bypassed = picture(bad_corner_tree, path=gate_path, w=140.0, h=100.0, scale=1.0, corners_held=false)
@@ -551,7 +581,7 @@ test "film_picture_preserves_tester_system_dark_offscreen" {
     })
   }
 
-  let dark_path = "/tmp/invar_film_test_sys_dark_true.png"
+  let dark_path = film_test_tmp("invar_film_test_sys_dark_true.png")
   let ok_dark = picture(
     make_scene,
     path=dark_path,
@@ -568,7 +598,7 @@ test "film_picture_preserves_tester_system_dark_offscreen" {
     "dark=true offscreen pixel must match dark ground 0x102030 (got \{dr},\{dg},\{db})",
   )
 
-  let light_path = "/tmp/invar_film_test_sys_dark_false.png"
+  let light_path = film_test_tmp("invar_film_test_sys_dark_false.png")
   let ok_light = picture(
     make_scene,
     path=light_path,
@@ -623,7 +653,7 @@ test "film_picture_progressive_scroll_edge_no_side_bleed" {
       })
     })
   }
-  let out_path = "/tmp/invar_film_test_progressive_scroll_edge_beside.png"
+  let out_path = film_test_tmp("invar_film_test_progressive_scroll_edge_beside.png")
   let ok = picture(
     make_scene,
     path=out_path,
@@ -691,7 +721,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
   nv = film_test_push_inst(inst_v, nv, 30.0, 20.0, 220.0, 120.0, 26.0, 6.0, 1.0, 14.0, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, 0.6, 20.0, 0.0, 1.0, -301.0, 16.0, 0.0, 0.0)
   mark_dirty_full()
   hostapi::present(inst_v, nv, 1.0, 1.0, 1.0)
-  let v11d_path = "/tmp/invar_film_test_v11d_light_glass.png"
+  let v11d_path = film_test_tmp("invar_film_test_v11d_light_glass.png")
   debug_assert(save_snapshot(v11d_path, transparent=false), "v11d light glass snapshot must succeed")
   let px_v = decode_png_rgba(v11d_path, 560, 440)
   // Sample inside bottom bevel (y=137pt=274px) over green (x=80pt=160px) and purple (x=200pt=400px).
@@ -712,7 +742,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
   nh = film_test_push_inst(inst_h, nh, 20.0, 30.0, 160.0, 80.0, 24.0, 6.0, 1.0, 14.0, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, 0.6, 20.0, 0.0, 1.0, -390.0, 16.0, 0.0, 0.0)
   mark_dirty_full()
   hostapi::present(inst_h, nh, 0.0, 0.0, 0.0)
-  let hole_path = "/tmp/invar_film_test_glass_over_hole.png"
+  let hole_path = film_test_tmp("invar_film_test_glass_over_hole.png")
   debug_assert(save_snapshot(hole_path, transparent=true), "hole transparent snapshot must succeed")
   let px_h = decode_png_rgba(hole_path, 400, 300)
   let bg_i = (10 * 400 + 10) * 4
@@ -852,12 +882,12 @@ test "film_batch_kept_glyph_atlas_draws_the_same_pixels" {
   let scene_c = batch_scene("Третий кадр", ui::rgba(40, 150, 120, 255))
   // cold: the atlas let go before the first picture
   ui::reset_glyph_atlas()
-  let cold = "/tmp/invar_film_batch_cold.png"
+  let cold = film_test_tmp("invar_film_batch_cold.png")
   debug_assert(picture(scene_a, path=cold, w=320.0, h=200.0, scale=2.0), "cold picture must succeed")
-  debug_assert(picture(scene_b, path="/tmp/invar_film_batch_b.png", w=320.0, h=200.0, scale=2.0, dark=true), "second picture must succeed")
-  debug_assert(picture(scene_c, path="/tmp/invar_film_batch_c.png", w=320.0, h=200.0, scale=2.0), "third picture must succeed")
+  debug_assert(picture(scene_b, path=film_test_tmp("invar_film_batch_b.png"), w=320.0, h=200.0, scale=2.0, dark=true), "second picture must succeed")
+  debug_assert(picture(scene_c, path=film_test_tmp("invar_film_batch_c.png"), w=320.0, h=200.0, scale=2.0), "third picture must succeed")
   let epoch_before = ui::glyph_atlas_epoch()
-  let warm = "/tmp/invar_film_batch_warm.png"
+  let warm = film_test_tmp("invar_film_batch_warm.png")
   debug_assert(picture(scene_a, path=warm, w=320.0, h=200.0, scale=2.0), "warm picture must succeed")
   // (the atlas was kept: nothing let it go while the warm picture was drawn)
   debug_assert(
@@ -867,8 +897,8 @@ test "film_batch_kept_glyph_atlas_draws_the_same_pixels" {
   let (differ, most) = png_diff(cold, warm)
   debug_assert(differ == 0, "kept glyph atlas must draw the same pixels as a cold one (\{differ} differ, by \{most} at most)")
   // another scale lets the atlas go, and back at 2x the pixels are the same again
-  debug_assert(picture(scene_b, path="/tmp/invar_film_batch_3x.png", w=320.0, h=200.0, scale=3.0), "3x picture must succeed")
-  let again = "/tmp/invar_film_batch_again.png"
+  debug_assert(picture(scene_b, path=film_test_tmp("invar_film_batch_3x.png"), w=320.0, h=200.0, scale=3.0), "3x picture must succeed")
+  let again = film_test_tmp("invar_film_batch_again.png")
   debug_assert(picture(scene_a, path=again, w=320.0, h=200.0, scale=2.0), "2x picture after 3x must succeed")
   let (differ2, most2) = png_diff(cold, again)
   debug_assert(differ2 == 0, "2x after 3x must draw the same pixels (\{differ2} differ, by \{most2} at most)")
@@ -895,8 +925,8 @@ test "film_snapshot_png_writer_matches_imageio_pixels" {
   // sizes about the writer's strips (one per 48 rows): one row, one strip short of two, exactly one, many
   for size in [(1, 1), (1, 47), (1, 48), (3, 97), (256, 256)] {
     let (w, h) = size
-    let fast = "/tmp/invar_film_png_fast_\{w}x\{h}.png"
-    let reference = "/tmp/invar_film_png_imageio_\{w}x\{h}.png"
+    let fast = film_test_tmp("invar_film_png_fast_\{w}x\{h}.png")
+    let reference = film_test_tmp("invar_film_png_imageio_\{w}x\{h}.png")
     let wrote = png_pair_for_test(all_pairs_bgra(w, h), w, h, fast, reference)
     if wrote < 0 {
       // (ImageIO, the reference, is Apple's: elsewhere the snapshot writer is the host's own)
@@ -909,8 +939,8 @@ test "film_snapshot_png_writer_matches_imageio_pixels" {
   }
   // pictures drawn opaque and over a transparent ground (glass, glyphs and corners over nothing)
   for transparent in [false, true] {
-    let shot = "/tmp/invar_film_png_shot_\{transparent}.png"
-    let ref_shot = "/tmp/invar_film_png_shot_ref_\{transparent}.png"
+    let shot = film_test_tmp("invar_film_png_shot_\{transparent}.png")
+    let ref_shot = film_test_tmp("invar_film_png_shot_ref_\{transparent}.png")
     debug_assert(
       picture(batch_scene("Snapshot writer", ui::rgba(120, 60, 200, 150)), path=shot, w=320.0, h=200.0, scale=2.0, transparent=transparent),
       "picture (transparent=\{transparent}) must succeed",
@@ -930,7 +960,7 @@ test "film_picture_written_behind_tells_a_failed_write" {
   debug_assert(!(refused && flushed_refused), "a picture whose directory cannot be made must not be told written")
   // a directory where the PNG is to be: the PNG is written beside it, and putting it in place fails (behind on Apple,
   // at once elsewhere), told by picture or by flush_pictures
-  let blocked = "/tmp/invar_film_behind_blocked/out.png"
+  let blocked = film_test_tmp("invar_film_behind_blocked/out.png")
   debug_assert(ensure_parent_dir(blocked + "/keep"), "the blocking directory must be made")
   let wrote = picture(scene, path=blocked, w=320.0, h=200.0, scale=2.0, async_write=true)
   let flushed = flush_pictures()
@@ -952,7 +982,7 @@ test "film_picture_draws_an_image_added_while_the_tree_is_built" {
   }
   let png = pixels::png(8, 8, red)
   let key = "mem:film-test-added-red"
-  let path = "/tmp/invar_film_added_image.png"
+  let path = film_test_tmp("invar_film_added_image.png")
   let ok = picture(
     fn(root : view::View) -> Unit {
       ui::add_image(key, png)
@@ -997,9 +1027,9 @@ test "film_pictures_written_behind_match_written_at_once" {
   ]
   let mut k = 0
   for s in scenes {
-    let _ = remove_file("/tmp/invar_film_behind_\{k}.png")
+    let _ = remove_file(film_test_tmp("invar_film_behind_\{k}.png"))
     debug_assert(
-      picture(s, path="/tmp/invar_film_behind_\{k}.png", w=320.0, h=200.0, scale=2.0, transparent=k == 3, async_write=true),
+      picture(s, path=film_test_tmp("invar_film_behind_\{k}.png"), w=320.0, h=200.0, scale=2.0, transparent=k == 3, async_write=true),
       "picture written behind \{k} must be taken",
     )
     k += 1
@@ -1007,12 +1037,12 @@ test "film_pictures_written_behind_match_written_at_once" {
   debug_assert(flush_pictures(), "every picture written behind must be written")
   k = 0
   for s in scenes {
-    let now = "/tmp/invar_film_at_once_\{k}.png"
+    let now = film_test_tmp("invar_film_at_once_\{k}.png")
     debug_assert(
       picture(s, path=now, w=320.0, h=200.0, scale=2.0, transparent=k == 3, async_write=false),
       "picture written at once \{k} must succeed",
     )
-    let (d, m) = png_diff("/tmp/invar_film_behind_\{k}.png", now)
+    let (d, m) = png_diff(film_test_tmp("invar_film_behind_\{k}.png"), now)
     debug_assert(d == 0, "picture written behind \{k} must hold the same pixels (\{d} differ, by \{m} at most)")
     k += 1
   }
@@ -1049,12 +1079,12 @@ test "film_atlas_pages_draw_what_one_page_draws_and_give_pages_back" {
   // one page: a 4096 page holds the hundred
   hostapi::set_atlas_page_use(0)
   ui::reset_glyph_atlas()
-  let one = "/tmp/invar_film_atlas_one_page.png"
+  let one = film_test_tmp("invar_film_atlas_one_page.png")
   debug_assert(picture(grid, path=one, w=480.0, h=600.0, scale=2.0), "one-page picture must succeed")
   // pages of which only a 512 square is used: some 25 of the glyphs a page, so several pages
   hostapi::set_atlas_page_use(512)
   ui::reset_glyph_atlas()
-  let paged = "/tmp/invar_film_atlas_pages.png"
+  let paged = film_test_tmp("invar_film_atlas_pages.png")
   debug_assert(picture(grid, path=paged, w=480.0, h=600.0, scale=2.0), "paged picture must succeed")
   let held = host::atlas_pages_held(false)
   debug_assert(held >= 4, "the renderer's atlas has the pages the glyphs took: \{held}")
@@ -1141,7 +1171,7 @@ test "film_cut_across_disjoint_and_touching_clip_paints_zero_seam_pixels" {
   for rounded in rounded_cases {
     for separated in separated_cases {
       let cut_end = if separated { 40.0 } else { 60.0 }
-      let path = "/tmp/invar_film_clip_seam_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png"
+      let path = film_test_tmp("invar_film_clip_seam_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png")
       // Disable CPU cull so the red leaf instance is actually emitted to the GPU shader with the
       // intersected clip, proving the shader paints 0 seam pixels on both rounded and square paths.
       ui::set_view_cull_enabled(false)
@@ -1225,7 +1255,7 @@ test "film_nested_rounded_clip_under_zero_width_cut_across_paints_zero_alpha" {
   let w = 64
   let h = 64
   for rounded in rounded_cases {
-    let path = "/tmp/invar_film_nested_empty_clip_\{process_id()}_\{if rounded { 1 } else { 0 }}.png"
+    let path = film_test_tmp("invar_film_nested_empty_clip_\{process_id()}_\{if rounded { 1 } else { 0 }}.png")
     ui::set_view_cull_enabled(false)
     let ok = picture(
       fn(root : view::View) -> Unit {
@@ -1297,7 +1327,7 @@ test "film_fully_culled_empty_scene_exports_transparent_frame_with_zero_seam" {
   for rounded in rounded_cases {
     for separated in separated_cases {
       let cut_end = if separated { 40.0 } else { 60.0 }
-      let path = "/tmp/invar_film_empty_culled_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png"
+      let path = film_test_tmp("invar_film_empty_culled_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png")
       let ok = picture(
         fn(root : view::View) -> Unit {
           let _ = root.box(fn(parent : view::View) -> Unit {
@@ -1378,7 +1408,7 @@ test "film_hosted_circle_clip_respects_empty_ancestor_cut" {
   let w = 64
   let h = 64
   for hidden in cases {
-    let path = "/tmp/invar_film_circle_empty_anc_\{process_id()}_\{if hidden { 1 } else { 0 }}.png"
+    let path = film_test_tmp("invar_film_circle_empty_anc_\{process_id()}_\{if hidden { 1 } else { 0 }}.png")
     let cut_end = if hidden { 10.0 } else { 64.0 }
     let ok = picture(
       fn(root : view::View) -> Unit {
@@ -1622,7 +1652,7 @@ test "film_picture_renders_ride_group_cached_list_rows" {
   }
 
   let pulse_pic = signals::signal(0)
-  let pic_path = "/tmp/invar_film_ride_group_pic_\{process_id()}.png"
+  let pic_path = film_test_tmp("invar_film_ride_group_pic_\{process_id()}.png")
   let ok_pic = picture(make_list_scene(pulse_pic), path=pic_path, w=160.0, h=180.0, scale=1.0, script="tap Pulse")
   debug_assert(ok_pic, "film::picture with list_reused ride-group rows must succeed")
   debug_assert(pulse_pic.untracked() == 1, "Pulse button tap must have executed in picture")
@@ -1636,8 +1666,8 @@ test "film_picture_renders_ride_group_cached_list_rows" {
   // 3. End-to-end film::film (mbf_draw -> mb_render_read) path: verify all 5 rows are expanded
   //    in last_inst by mb_render_read (previously next_as_is dropped kind == 13 rows).
   let pulse_mov = signals::signal(0)
-  let mp4_path = "/tmp/invar_film_ride_group_mov_\{process_id()}.mp4"
-  let snap_path = "/tmp/invar_film_ride_group_mov_snap_\{process_id()}.png"
+  let mp4_path = film_test_tmp("invar_film_ride_group_mov_\{process_id()}.mp4")
+  let snap_path = film_test_tmp("invar_film_ride_group_mov_snap_\{process_id()}.png")
   let ok_mov = film(make_list_scene(pulse_mov), out=mp4_path, w=160.0, h=180.0, scale=1.0, script="tap Pulse")
   debug_assert(ok_mov, "film::film with list_reused ride-group rows must succeed")
   debug_assert(pulse_mov.untracked() == 1, "Pulse button tap must have executed in film")
@@ -1678,7 +1708,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
   let seen_tight_h = ui::ref_new(-1.0)
   let checked_cjk_trim = ui::ref_new(false)
 
-  let p1 = "/tmp/invar_film_host_parity_1_\{process_id()}.png"
+  let p1 = film_test_tmp("invar_film_host_parity_1_\{process_id()}.png")
   let probed = ui::ref_new(false)
   let ok1 = picture(
     fn(root : view::View) -> Unit {
@@ -1813,7 +1843,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
 
   // Verify inset=false stays false and MBUI_AUTOSPACE=off override is respected.
   let seen_autospace_off = ui::ref_new(-1)
-  let p2 = "/tmp/invar_film_host_parity_2_\{process_id()}.png"
+  let p2 = film_test_tmp("invar_film_host_parity_2_\{process_id()}.png")
   let ok2 = picture(
     fn(root : view::View) -> Unit {
       seen_inset_off.v = hostapi::window_inset()
@@ -1849,7 +1879,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
   let film_spaced = ui::ref_new(-1)
   let film_rows_px = ui::ref_new(false)
   let film_inset = ui::ref_new(false)
-  let mp4 = "/tmp/invar_film_host_parity_\{process_id()}.mp4"
+  let mp4 = film_test_tmp("invar_film_host_parity_\{process_id()}.mp4")
   let ok_mp4 = film(
     fn(root : view::View) -> Unit {
       film_spaced.v = hostapi::words_spaced()
@@ -1990,14 +2020,14 @@ test "film_frame_snapshot_eclipse_and_split_real_gpu_pixels" {
   // Mode 1 (Eclipse): render to PNG
   mode.set(1)
   t.frame(ms=16.0)
-  let ecl_path = "/tmp/invar_film_snapshot_eclipse_\{process_id()}.png"
+  let ecl_path = film_test_tmp("invar_film_snapshot_eclipse_\{process_id()}.png")
   let ok1 = snapshot_tester(t, w, h, scale, false, ecl_path, false, false)
   film_check(ok1, "eclipse snapshot PNG must render")
 
   // Mode 2 (Split): render to PNG before decode_png_rgba touches host::install()
   mode.set(2)
   t.frame(ms=16.0)
-  let spl_path = "/tmp/invar_film_snapshot_split_\{process_id()}.png"
+  let spl_path = film_test_tmp("invar_film_snapshot_split_\{process_id()}.png")
   let ok2 = snapshot_tester(t, w, h, scale, false, spl_path, false, false)
   film_check(ok2, "split snapshot PNG must render")
 
@@ -2083,7 +2113,7 @@ test "film_perspective_3d_real_gpu_pixels" {
   film_check(init_offscreen(w, h, scale), "init_offscreen")
   let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
   t.frame(ms=16.0)
-  let out_path = "/tmp/invar_film_perspective_3d_\{process_id()}.png"
+  let out_path = film_test_tmp("invar_film_perspective_3d_\{process_id()}.png")
   film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "perspective_3d PNG must render")
   t.dispose()
 
@@ -2183,7 +2213,7 @@ test "film_custom_shader_f16_ping_pong_real_gpu_pixels" {
   let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
   let _ = (pp_ref.v, disp_ref.v)
   t.frame(ms=16.0)
-  let out_path = "/tmp/invar_film_custom_shader_\{process_id()}.png"
+  let out_path = film_test_tmp("invar_film_custom_shader_\{process_id()}.png")
   film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "custom shader PNG must render")
   t.dispose()
 
@@ -2243,7 +2273,7 @@ test "film_custom_shader_reads_every_input_texture" {
   }
   let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
   t.frame(ms=16.0)
-  let out_path = "/tmp/invar_film_shader_inputs_\{process_id()}.png"
+  let out_path = film_test_tmp("invar_film_shader_inputs_\{process_id()}.png")
   film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "inputs PNG must render")
   t.dispose()
   let px = decode_png_rgba(out_path, 160, 80)
@@ -2335,7 +2365,7 @@ test "film_frame_snapshot_preserves_ride_groups_and_trailing_content" {
   show_snap.set(true)
   t.frame(ms=16.0)
 
-  let out_path = "/tmp/invar_film_snapshot_ride_groups_\{process_id()}.png"
+  let out_path = film_test_tmp("invar_film_snapshot_ride_groups_\{process_id()}.png")
   film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "ride-group snapshot PNG must render")
   snap.release()
   t.dispose()
@@ -2454,7 +2484,7 @@ test "film_capture_subtree_and_node_snapshot_with_custom_shader_real_gpu" {
   node_snap_src.set(node_snap.src())
   t.frame(ms=16.0)
 
-  let out_path = "/tmp/invar_film_subtree_snapshot_\{process_id()}.png"
+  let out_path = film_test_tmp("invar_film_subtree_snapshot_\{process_id()}.png")
   film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "subtree snapshot GPU PNG must render")
   match sub_snap_ref[0] { Some(s) => s.release(); Option::None => () }
   match node_snap_ref[0] { Some(s) => s.release(); Option::None => () }
@@ -3000,8 +3030,8 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
   let blue_png = pixels::png(32, 32, c_blue.pixels())
 
   let show_second = signals::signal(false)
-  let mp4_path = "/tmp/invar_film_async_img_\{process_id()}.mp4"
-  let snap_path = "/tmp/invar_film_async_img_snap_\{process_id()}.png"
+  let mp4_path = film_test_tmp("invar_film_async_img_\{process_id()}.mp4")
+  let snap_path = film_test_tmp("invar_film_async_img_snap_\{process_id()}.png")
 
   let ok_mov = film(
     fn(root : view::View) -> Unit {
@@ -3066,8 +3096,8 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
   )
 
   // Explicit `image_fades(true)` in `film()` with `prepare="wait 300"`:
-  let mp4_prep = "/tmp/invar_film_async_prep_\{process_id()}.mp4"
-  let snap_prep = "/tmp/invar_film_async_prep_snap_\{process_id()}.png"
+  let mp4_prep = film_test_tmp("invar_film_async_prep_\{process_id()}.mp4")
+  let snap_prep = film_test_tmp("invar_film_async_prep_snap_\{process_id()}.png")
   let ok_prep = film(
     fn(root : view::View) -> Unit {
       ui::add_image("mem:film-mp4-red-fade", red_png)
@@ -3106,7 +3136,7 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
   // Explicit `image_fades(true)` across all 5 `picture()` modes (script, script-at, frame, prepare, split)
   // plus mid-fade frame check verifying fade-in starts on the mount frame rather than snapping or staying transparent:
   let show_fade = signals::signal(false)
-  let pic_path = "/tmp/invar_film_pic_fade_modes_\{process_id()}.png"
+  let pic_path = film_test_tmp("invar_film_pic_fade_modes_\{process_id()}.png")
   let fade_draw = fn(root : view::View) -> Unit {
     ui::add_image("mem:film-pic-fade-red", red_png)
     let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
@@ -3186,7 +3216,7 @@ test "film_mp4_async_decode_preserves_tap_timing_and_timeout_independence" {
       let show = signals::signal(false)
       let marks : Array[Double] = []
       let src = "mem:film-timing-\{fps}-\{lag}"
-      let mp4_path = "/tmp/invar_film_timing_\{process_id()}_\{fps}_\{lag}.mp4"
+      let mp4_path = film_test_tmp("invar_film_timing_\{process_id()}_\{fps}_\{lag}.mp4")
       let ok = film(
         fn(root : view::View) -> Unit {
           let h = hostapi::host()
@@ -3245,8 +3275,8 @@ test "film_mp4_async_decode_preserves_tap_timing_and_timeout_independence" {
   // 2) Timeout independence: a stalled first image that times out must never prevent a later
   //    dynamically mounted valid image from decoding and rendering in the same `film()` run.
   let show2 = signals::signal(false)
-  let mp4_stall = "/tmp/invar_film_stall_indep_\{process_id()}.mp4"
-  let snap_stall = "/tmp/invar_film_stall_indep_\{process_id()}.png"
+  let mp4_stall = film_test_tmp("invar_film_stall_indep_\{process_id()}.mp4")
+  let snap_stall = film_test_tmp("invar_film_stall_indep_\{process_id()}.png")
   let ok_stall = film(
     fn(root : view::View) -> Unit {
       let h = hostapi::host()
@@ -3340,7 +3370,7 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
   let loads = ui::ref_new(0)
   let loads_seen_on_wait_poll = ui::ref_new(-1)
   let info_calls : Map[Int, Int] = Map::new()
-  let pic_fast = "/tmp/invar_film_batch_fast_\{process_id()}.png"
+  let pic_fast = film_test_tmp("invar_film_batch_fast_\{process_id()}.png")
 
   let ok_fast = picture(
     fn(root : view::View) -> Unit {
@@ -3399,7 +3429,7 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
   }
 
   // Six permanently stalled images in the same frame share ONE 2s monotonic wall-clock deadline:
-  let pic_slow = "/tmp/invar_film_batch_slow_\{process_id()}.png"
+  let pic_slow = film_test_tmp("invar_film_batch_slow_\{process_id()}.png")
   let native_now = host::native_host().now
   let t0 = native_now()
   let ok_slow = picture(
@@ -3441,7 +3471,7 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
   let color_idx = signals::signal(0)
   let drain_times : Array[Double] = []
   let outbox : ui::FrameOutbox[Int] = ui::FrameOutbox::new()
-  let mp4_outbox = "/tmp/invar_film_outbox_once_\{process_id()}.mp4"
+  let mp4_outbox = film_test_tmp("invar_film_outbox_once_\{process_id()}.mp4")
   let ok_outbox = film(
     fn(root : view::View) -> Unit {
       ui::add_image("mem:film-outbox-img", red_png)
@@ -3506,7 +3536,7 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
 
   // R4 regression 2: chained multi-round image mounts within ONE logical frame share ONE absolute ~2s deadline
   // rather than granting a fresh 2s budget on every settle round.
-  let pic_chain = "/tmp/invar_film_chain_budget_\{process_id()}.png"
+  let pic_chain = film_test_tmp("invar_film_chain_budget_\{process_id()}.png")
   let t_chain0 = native_now()
   let ok_chain = picture(
     fn(root : view::View) -> Unit {
@@ -3576,7 +3606,7 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
   // `after_drawn_frame` state change registered on the image-mount frame (Red -> Green) never
   // overwrites the frame being presented/encoded (Frame 2 must stay Red, Frame 3 becomes Green).
   let run_after_drawn_probe = fn(target_frame : Int, label : String) -> (Int, Int, Int, Int) {
-    let out_png = "/tmp/invar_film_after_drawn_f\{target_frame}_\{process_id()}.png"
+    let out_png = film_test_tmp("invar_film_after_drawn_f\{target_frame}_\{process_id()}.png")
     let after_runs = ui::ref_new(0)
     let ok = picture(
       fn(root : view::View) -> Unit {
@@ -3657,7 +3687,7 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
   // an async PNG mounted on the first step must run at 1-frame (~16.67ms) intervals and render Red, Green,
   // Blue on frames 2, 3, 4 respectively.
   let run_frame_take_probe = fn(target_frame : Int) -> (Int, Int, Int, Array[Double]) {
-    let out_png = "/tmp/invar_film_frame_take_f\{target_frame}_\{process_id()}.png"
+    let out_png = film_test_tmp("invar_film_frame_take_f\{target_frame}_\{process_id()}.png")
     let take_times : Array[Double] = []
     let ok = picture(
       fn(root : view::View) -> Unit {

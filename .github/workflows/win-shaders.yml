@@ -319,15 +319,15 @@ jobs:
             @{ Name = 'win_ime_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} },
             @{ Name = 'win_pointer_route_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} },
             @{ Name = 'win_keep_stage_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_keep_stage_test'); Env = @{} },
-            @{ Name = 'win_role_size_test'; Exe = "$binDir\win_role_size_test.exe"; Args = @(); Env = @{} },
-            @{ Name = 'win_quit_test'; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'win_role_size_test'; Exe = "$binDir\win_role_size_test.exe"; Args = @(); Env = @{}; Desktop = $true },
+            @{ Name = 'win_quit_test'; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{}; Desktop = $true },
             @{ Name = 'win_idle_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_idle_test'); Env = @{} },
-            @{ Name = 'win_put_away_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_put_away_test'); Env = @{} },
-            @{ Name = 'first_window_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('first_window_test'); Env = @{} },
+            @{ Name = 'win_put_away_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_put_away_test'); Env = @{}; Desktop = $true },
+            @{ Name = 'first_window_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('first_window_test'); Env = @{}; Desktop = $true },
             @{ Name = 'win_logs_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_logs_test'); Env = @{} },
-            @{ Name = 'win_stepdown_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{} },
-            @{ Name = 'win_handover_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{} },
-            @{ Name = 'win_occlusion_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{} },
+            @{ Name = 'win_stepdown_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{}; Desktop = $true },
+            @{ Name = 'win_handover_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{}; Desktop = $true },
+            @{ Name = 'win_occlusion_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{}; Desktop = $true },
             @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
@@ -592,11 +592,22 @@ jobs:
           $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
           $running = [System.Collections.Generic.List[object]]::new()
           $failed = $earlyFailed -gt 0
-          $nextIdx = 0
-          while ($nextIdx -lt $rest.Count -or $running.Count -gt 0) {
-            while ($nextIdx -lt $rest.Count -and $running.Count -lt $maxProcs) {
-              $running.Add((Start-TestProc $rest[$nextIdx]))
-              $nextIdx++
+          # Tests whose windows take the real desktop (made foreground, put in front, closed: Desktop) run one at a time,
+          # the others beside them as before: two at once moved each other's windows (win_occlusion_test's).
+          $pending = [System.Collections.Generic.List[object]]::new()
+          foreach ($t in $rest) { $pending.Add($t) }
+          while ($pending.Count -gt 0 -or $running.Count -gt 0) {
+            $desktopBusy = @($running | Where-Object { $_.Desktop }).Count -gt 0
+            $j = 0
+            while ($j -lt $pending.Count -and $running.Count -lt $maxProcs) {
+              $t = $pending[$j]
+              $desk = $t.ContainsKey('Desktop') -and $t.Desktop
+              if ($desk -and $desktopBusy) { $j++; continue }
+              $r = Start-TestProc $t
+              $r | Add-Member -NotePropertyName Desktop -NotePropertyValue $desk -Force
+              $running.Add($r)
+              $pending.RemoveAt($j)
+              if ($desk) { $desktopBusy = $true }
             }
             $exited = $false
             for ($i = $running.Count - 1; $i -ge 0; $i--) {

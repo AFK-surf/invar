@@ -5127,6 +5127,37 @@ void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
 void mb_host_clipboard_secret_off(void) { secret_off(0); }
 
+#include "win_clipboard_files.h"
+
+int32_t mb_host_clipboard_files_supported(void) { return 1; }
+int64_t mb_host_clipboard_gen(void) { return (int64_t)GetClipboardSequenceNumber(); }
+
+void *mb_host_clipboard_files_prepare(const char *paths) {
+  HGLOBAL *block = (HGLOBAL *)malloc(sizeof(*block));
+  if (!block) return NULL;
+  *block = win_clip_drop(paths);
+  if (*block) return block;
+  free(block);
+  return NULL;
+}
+
+void mb_host_clipboard_files_free(void *prepared) {
+  HGLOBAL *block = (HGLOBAL *)prepared;
+  if (*block) GlobalFree(*block);
+  free(block);
+}
+
+int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+  if (first_refused("putting files on the clipboard")) return 0;
+  if (!win_publish_drop(hwnd, (HGLOBAL *)prepared, expected)) return 0;
+  secret_has_token = 0;
+  if (secret_off_pending) {
+    KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+    secret_off_pending = 0;
+  }
+  return 1;
+}
+
 // A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): PNG bytes go straight under
 // "PNG" with a bitmap copy (win_device.h clipboard_png); other WIC-decodable formats (JPEG, WebP, GIF, BMP, ...) are
 // turned upright by EXIF orientation and put under both "PNG" and CF_DIB. Unreadable bytes are put nowhere. 1 put

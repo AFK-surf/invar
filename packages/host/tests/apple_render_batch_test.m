@@ -881,10 +881,17 @@ static int ad_rb_busy_sum(void) {
   return sum;
 }
 
+// (up to 8 s: a shared runner's GPU queue can hold a read back past 2 s; one that never ends still fails, and says how
+// many were busy and for how long)
 static void wait_ad_rb_idle(void) {
-  double deadline = CACurrentMediaTime() + 2.0;
+  double start = CACurrentMediaTime();
+  double deadline = start + 8.0;
   while (ad_rb_busy_sum() > 0 && CACurrentMediaTime() < deadline) usleep(100);
-  CHECK(ad_rb_busy_sum() == 0);
+  int busy = ad_rb_busy_sum();
+  if (busy != 0) {
+    printf("apple_render_batch_test: read backs still busy after %.0f ms: %d\n", (CACurrentMediaTime() - start) * 1000.0, busy);
+  }
+  CHECK(busy == 0);
 }
 
 static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {
@@ -1214,22 +1221,37 @@ static void test_settle_keeps_app_frame(CAMetalLayer *layer) {
   MBFrame *app = rw->pending;
   int had = app != nil && !app->is_settle;
   int n0 = app ? app->parts.n : 0;
+  MBDirty sd = rw->ad_settle_dirty;
   if (app) {
     app->lat = 7;
     app->clear = 1;
   }
   os_unfair_lock_unlock(&present_mu);
-  CHECK(had);
+  CHECK(had && n0 == 2 && sd.told && !sd.whole && sd.n == 1);
   int32_t d0 = mb_host_frames_dropped();
-  CHECK(mb_render_adaptive_step(0) == 1);
-  os_unfair_lock_lock(&present_mu);
-  MBFrame *now = rw->pending;
-  CHECK(now == app);
-  CHECK(now && now->lat == 7 && now->clear == 1 && now->is_settle == 0);
-  CHECK(now && now->parts.told && (now->parts.whole || now->parts.n > n0));
-  os_unfair_lock_unlock(&present_mu);
-  CHECK(mb_host_frames_dropped() == d0);
-  if (app) app->clear = 0;
+  const double strip[4] = {0, 190, 400, 40};
+  for (int step = 0; step < 2; step++) {
+    CHECK(mb_render_adaptive_step(0) == 1);
+    os_unfair_lock_lock(&present_mu);
+    MBFrame *now = rw->pending;
+    CHECK(now == app);
+    CHECK(now && now->lat == 7 && now->clear == 1 && now->is_settle == 0);
+    CHECK(now && now->parts.told && !now->parts.whole && now->parts.glass_closure);
+    CHECK(now && now->parts.n == n0);
+    if (now && now->parts.n == 2) {
+      CHECK(memcmp(now->parts.r[0], strip, sizeof(strip)) == 0);
+      CHECK(memcmp(now->parts.r[1], sd.r[0], sizeof(strip)) == 0);
+    }
+    if (app && step == 0) {
+      // Present already included the glass. Remove it so the next step must add it back.
+      app->parts.n = 1;
+      app->parts.glass_closure = 0;
+    } else if (app) {
+      app->clear = 0;
+    }
+    os_unfair_lock_unlock(&present_mu);
+    CHECK(mb_host_frames_dropped() == d0);
+  }
   dispatch_semaphore_signal(gate);
   present_drain();
   free(s.d);

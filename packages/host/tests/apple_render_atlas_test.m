@@ -54,6 +54,141 @@ static void glyph_at(float *d, float x, float y, float w, float h, float u, floa
   d[19] = 200.0f;
 }
 
+static void check_glyph_pixels(int count) {
+  int w, h;
+  uint8_t *px = read_texture(off_target, &w, &h);
+  CHECK(px && w == 200 && h == 200);
+  if (px && w == 200 && h == 200) {
+    const uint8_t bgra[4][4] = {{255, 255, 255, 255}, {0, 0, 255, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}};
+    const uint8_t black[4] = {0, 0, 0, 255};
+    for (int i = 0; i < 4; i++) CHECK(!memcmp(px + (28 * w + 32 + 20 * i) * 4, i < count ? bgra[i] : black, 4));
+  }
+  free(px);
+}
+
+// A glyph ending at the small texture's edge and one crossing it, on each atlas.
+// Keep the original glyphs through promotion and sample all four again after giving the textures back.
+static void check_first_page(void) {
+  uint8_t white[16 * 16], red[16 * 16 * 4];
+  memset(white, 255, sizeof white);
+  for (int i = 0; i < 16 * 16; i++) {
+    red[i * 4] = red[i * 4 + 3] = 255;
+    red[i * 4 + 1] = red[i * 4 + 2] = 0;
+  }
+  float g[4 * MB_INST];
+  glyph_at(g, 20, 20, 16, 16, 2032, 2032, 16, 16, 1, 1, 1);
+  glyph_at(g + MB_INST, 40, 20, 16, 16, MB_ATLAS_COLOR_U + 496, 496, 16, 16, 1, 1, 1);
+  glyph_at(g + 2 * MB_INST, 60, 20, 16, 16, 2040, 0, 16, 16, 0, 1, 0);
+  glyph_at(g + 3 * MB_INST, 80, 20, 16, 16, MB_ATLAS_COLOR_U, 504, 16, 16, 1, 1, 1);
+  g[MB_INST + 5] = g[3 * MB_INST + 5] = 3;
+  double ms[2];
+  CHECK(mb_atlas_upload(0, 2032, 2032, 16, 16, white));
+  CHECK(mb_atlas_upload(1, 496, 496, 16, 16, red));
+  mb_render_draw_timed(g, 2, 0, 0, 0, ms);
+  CHECK(atlas.width == 2048 && atlas.height == 2048);
+  CHECK(catlas.width == 512 && catlas.height == 512);
+  check_glyph_pixels(2);
+  uint64_t before = atlas_seq;
+  mb_test_fail_alloc = 2;
+  CHECK(!mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  CHECK(!mb_atlas_upload(1, 0, 504, 16, 16, red));
+  CHECK(mb_test_fail_alloc == 0);
+  mb_test_fail_alloc = 0;
+  // Even with memory available again, no repeated allocations within the failed frame.
+  CHECK(!mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  CHECK(atlas_seq == before);
+  float saved[4 * MB_INST];
+  memcpy(saved, g, sizeof g);
+  mb_render_draw_timed(g, 4, 0, 0, 0, ms);
+  CHECK(!memcmp(saved, g, sizeof g));
+  CHECK(last_count == 4 && last_inst[2 * MB_INST + 5] == 0 && last_inst[3 * MB_INST + 5] == 0);
+  check_glyph_pixels(2);
+  // Retry with the identical stream, now with both uploads accepted.
+  CHECK(mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  CHECK(mb_atlas_upload(1, 0, 504, 16, 16, red));
+  CHECK(atlas_flush(before, 0));
+  CHECK(atlas.width == 2048 && catlas.width == 512);
+  mb_render_draw_timed(g, 4, 0, 0, 0, ms);
+  CHECK(atlas.width == 4096 && atlas.arrayLength == 1);
+  CHECK(catlas.width == 1024 && catlas.arrayLength == 1);
+  check_glyph_pixels(4);
+  int w, h, fw, fh;
+  uint8_t *drawn = read_texture(off_target, &w, &h);
+  uint8_t *full = mb_render_read(g, 4, 0, 0, 0, &fw, &fh);
+  CHECK(drawn && full && fw == w && fh == h && !memcmp(drawn, full, (size_t)w * h * 4));
+  free(drawn);
+  free(full);
+}
+
+// The same four glyphs whether growth happens once, twice, or on opposite sides of a
+// frame boundary. A byte on the intermediate texture reveals whether it was used.
+enum Growth { Direct, Together, SeparateFrames, Overwrite, Shrink };
+
+static void check_growth(enum Growth mode) {
+  present_drain();
+  atlas_give_back();
+  uint8_t white[16 * 16], red[16 * 16 * 4] = {0};
+  memset(white, 255, sizeof white);
+  for (int i = 0; i < 16 * 16; i++) red[4 * i] = red[4 * i + 3] = 255;
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, white));
+  CHECK(mb_atlas_upload(1, 0, 0, 16, 16, red));
+  CHECK(atlas_flush(UINT64_MAX, 0));
+  CHECK(atlas.width == 2048 && catlas.width == 512);
+  CHECK(mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  id<MTLTexture> middle = nil;
+  MTLRegion pixel = MTLRegionMake2D(0, 0, 1, 1);
+  uint8_t marker = 37;
+  if (mode != Direct) {
+    CHECK(mb_host_atlas_pages(0, 2));
+    middle = (__bridge id<MTLTexture>)atlas_puts[atlas_puts_n - 1].tex;
+    [middle replaceRegion:pixel mipmapLevel:0 slice:1 withBytes:&marker bytesPerRow:1 bytesPerImage:0];
+    CHECK(mb_atlas_upload(0, 0, MB_ATLAS_SIDE, 16, 16, white));
+  }
+  CHECK(mb_atlas_upload(1, 0, 504, 16, 16, red));
+  uint64_t cut = atlas_seq;
+  if (mode == Overwrite) CHECK(mb_atlas_upload(1, 0, 0, 16, 16, red));
+  // Keep the shrink's asynchronous kick behind this synchronous flush.
+  if (mode == Shrink) {
+    dispatch_suspend(present_q);
+    CHECK(mb_host_atlas_pages(0, 1));
+  }
+  CHECK(mb_host_atlas_pages(0, 4));
+  if (mode == Direct || mode == Shrink) CHECK(mb_atlas_upload(0, 0, MB_ATLAS_SIDE, 16, 16, white));
+  CHECK(mb_atlas_upload(0, 0, 3 * MB_ATLAS_SIDE, 16, 16, white));
+  if (mode == SeparateFrames) {
+    CHECK(atlas_flush(cut, 0));
+    CHECK(atlas == middle && atlas.arrayLength == 2 && atlas_ops_owed == 1);
+    CHECK(atlas_puts[atlas_puts_head].seq == cut + 1);
+  }
+  CHECK(atlas_flush(UINT64_MAX, 0));
+  if (mode == Shrink) {
+    dispatch_resume(present_q);
+    present_drain();
+  }
+  CHECK(atlas.arrayLength == 4 && catlas.arrayLength == 1 && catlas.width == 1024);
+  CHECK(atlas_ops_owed == 0 && atlas_puts_head == atlas_puts_n);
+  if (middle) {
+    uint8_t value = 0;
+    [middle getBytes:&value bytesPerRow:1 bytesPerImage:0 fromRegion:pixel mipmapLevel:0 slice:1];
+    CHECK(value == (mode == Together ? marker : 255));
+  }
+  float g[4 * MB_INST];
+  glyph_at(g, 20, 20, 16, 16, 0, 0, 16, 16, 1, 1, 1);
+  glyph_at(g + MB_INST, 40, 20, 16, 16, MB_ATLAS_COLOR_U, 504, 16, 16, 1, 1, 1);
+  g[MB_INST + 5] = 3;
+  glyph_at(g + 2 * MB_INST, 60, 20, 16, 16, 0, MB_ATLAS_SIDE, 16, 16, 0, 1, 0);
+  glyph_at(g + 3 * MB_INST, 80, 20, 16, 16, 0, 3 * MB_ATLAS_SIDE, 16, 16, 1, 0, 0);
+  double ms[2];
+  mb_render_draw_timed(g, 4, 0, 0, 0, ms);
+  check_glyph_pixels(4);
+  glyph_at(g, 20, 20, 16, 16, 2040, 0, 16, 16, 1, 1, 1);
+  g[MB_INST + 13] = 0;
+  mb_render_draw_timed(g, 4, 0, 0, 0, ms);
+  check_glyph_pixels(4);
+  CHECK(mb_host_atlas_pages(0, 1));
+  present_drain();
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -254,7 +389,12 @@ int main(void) {
     present_drain();
     atlas_flush(UINT64_MAX, 0);
 
+    mb_render_use(1);
+    check_first_page();
+    mb_render_use(0);
+
     // 5. Atlas page grow & shrink occupancy tracking.
+    if (mb_atlas_pages_env() <= 0) CHECK(mb_host_atlas_pages_most(0) == 8);
     if (mb_host_atlas_pages_most(0) >= 2) {
       uint64_t ow0 = atomic_load(&atlas_overwrite_seq);
       CHECK(mb_host_atlas_pages(0, 2) == 1);
@@ -262,6 +402,27 @@ int main(void) {
       // Fresh upload to page 1 must not bump atlas_overwrite_seq.
       mb_atlas_upload(0, 0, MB_ATLAS_SIDE, 16, 16, px_a);
       CHECK(atomic_load(&atlas_overwrite_seq) == ow0);
+      // Same coordinates on two pages: keep page 0 white and replace only page 1.
+      mb_render_use(1);
+      float pair[2 * MB_INST];
+      memcpy(pair, inst, sizeof inst);
+      glyph_at(pair + MB_INST, 40, 20, 16, 16, 0, MB_ATLAS_SIDE, 16, 16, 1, 1, 1);
+      for (int replace = 0; replace <= 1; replace++) {
+        if (replace) {
+          CHECK(mb_atlas_upload(0, 0, MB_ATLAS_SIDE, 16, 16, px_zero));
+          CHECK(atomic_load(&atlas_overwrite_seq) == ow0 + 1);
+          mb_host_render_dirty(0, 0, 4, 4);
+        }
+        mb_render_draw_timed(pair, 2, 0, 0, 0, timed_ms);
+        CHECK(atlas.arrayLength == 2 && atlas.width == 4096);
+        int w = 0, h = 0;
+        uint8_t *pixels = read_texture(off_target, &w, &h);
+        CHECK(pixels && w == 200 && h == 200 && pixels[(24 * w + 24) * 4] == 255 &&
+              pixels[(24 * w + 44) * 4] == (replace ? 0 : 255));
+        free(pixels);
+      }
+      mb_render_use(0);
+      ow0++;
       // Shrinking back to 1 page drops page 1's occupancy and bumps atlas_overwrite_seq.
       CHECK(mb_host_atlas_pages(0, 1) == 1);
       CHECK(atomic_load(&atlas_overwrite_seq) == ow0 + 1);
@@ -347,6 +508,31 @@ int main(void) {
         CHECK(non_blocking == 0);
       }
       dispatch_semaphore_signal(inflight);
+    }
+
+    // 8. A single page starts small again on wake.
+    present_drain();
+    mb_render_trim();
+    CHECK(!atlas && !catlas);
+    mb_render_use(1);
+    check_first_page();
+
+    // 9. Growth never skips uploads, crosses a cut or a drain, or consumes a refused texture.
+    if (mb_host_atlas_pages_most(0) >= 4) {
+      for (enum Growth mode = Direct; mode <= Shrink; mode++) {
+        @autoreleasepool { check_growth(mode); }
+      }
+      CHECK(mb_host_atlas_pages(0, 2));
+      mb_test_fail_alloc = 1;
+      CHECK(!mb_host_atlas_pages(0, 4));
+      CHECK(atlas_ops_owed == 1 && mb_host_atlas_pages_now(0) == 2);
+      CHECK(atlas_flush(UINT64_MAX, 0));
+      CHECK(atlas.arrayLength == 2 && atlas_ops_owed == 0);
+      CHECK(mb_host_atlas_pages(0, 4));
+      atlas_give_back();
+      CHECK(atlas_ops_owed == 0 && !atlas);
+      atlas_ensure();
+      CHECK(atlas.arrayLength == 4 && atlas.width == 4096);
     }
 
     if (failed) {

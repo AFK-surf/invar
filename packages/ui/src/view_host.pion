@@ -4135,7 +4135,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
-        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes)
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -5060,7 +5060,7 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_runs`, `!p.has_picture`,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false, base_scale~ : Double = 0.0) -> ViewBlock {
   guard content is Some(_) ||
     (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
     halt::saying(
@@ -5403,6 +5403,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // View::glyphs_by, as an old view's node's are, scene.pion's paint; what that is asked under no tracking, its state
   // said by its binding alone)
   let mut glyph_color_locked : Array[Int] = empty_view_marks
+  let mut unplaced_shapes : Array[UnplacedShape] = empty_unplaced_shapes
   if has_text {
     let prev_color_locks = glyph_color_locks.v
     let mut color_locks_buf : Array[Int] = empty_view_marks
@@ -5445,7 +5446,33 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           // opaque inline code pills never occlude selection, Cmd-hover, or search highlights; the lines through or
           // under them over them: as an old view's paragraph's, Ctx::paint_rich's)
           let held = c.runs_pressed
-          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
+          let mut rich_may_shape = false
+          for d in lay.drawings {
+            if d is Some(_) {
+              rich_may_shape = true
+              break
+            }
+          }
+          if !rich_may_shape && lay.line_h.length() > 1 {
+            for run in r.runs {
+              if r.run_bg(run) != 0L {
+                rich_may_shape = true
+                break
+              }
+            }
+          }
+          let rich_shapes : Option[Array[UnplacedShape]] = if rich_may_shape {
+            if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+              unplaced_shapes = []
+            }
+            Some(unplaced_shapes)
+          } else {
+            Option::None
+          }
+          let eff_base = if base_scale > 0.0 { base_scale } else { self.scale }
+          let ground_scale_mult = if eff_base > 0.0 { self.scale / eff_base } else { 1.0 }
+          let rich_scale_mult = if eff_base > 0.0 { glyph_scale / eff_base } else { 1.0 }
+          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult)
           // (what of it is marked, over its run grounds and under what is picked of it: View::runs_marks, each part its
           // ground and where it says so a line at its foot, each line of it where that line is drawn)
           // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
@@ -5509,7 +5536,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let saved_zoom = words_zoom.v
           self.scale = glyph_scale
           words_zoom.v = glyph_zoom
-          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
+          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=rich_scale_mult)
           self.scale = saved_scale
           words_zoom.v = saved_zoom
           self.halo_fill(halo_at, c.halo.0)
@@ -5609,7 +5636,6 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // its tint where it has one; their pieces its own, counted from 0)
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
-  let mut unplaced_shapes : Array[UnplacedShape] = empty_unplaced_shapes
   let mut dynamic_shapes = false
   match content {
     Some(c) => {
@@ -5689,6 +5715,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   )
                   unplaced_shapes.push(UnplacedShape::{
                     inst_idx: slot,
+                    ox: 0.0,
+                    oy: 0.0,
+                    scale_mult: 1.0,
                     content: sc_content,
                     hw: 0.0,
                     has_ink_center: has_ic,
@@ -5738,6 +5767,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   )
                   unplaced_shapes.push(UnplacedShape::{
                     inst_idx: slot,
+                    ox: 0.0,
+                    oy: 0.0,
+                    scale_mult: 1.0,
                     content: sc_content,
                     hw: hw,
                     has_ink_center: has_ic,

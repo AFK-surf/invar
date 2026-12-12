@@ -5,6 +5,95 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+// Dirty parts use x, y, width, height in points.
+static inline void mb_rect_bbox(const double a[4], const double b[4], double box[4]) {
+  for (int axis = 0; axis < 2; axis++) {
+    double lo = fmin(a[axis], b[axis]);
+    double hi = fmax(a[axis] + a[axis + 2], b[axis] + b[axis + 2]);
+    box[axis] = lo;
+    box[axis + 2] = hi - lo;
+  }
+}
+
+static inline double mb_rect_merge_waste(const double a[4], const double b[4]) {
+  double box[4];
+  mb_rect_bbox(a, b, box);
+  double w = fmin(a[0] + a[2], b[0] + b[2]) - fmax(a[0], b[0]);
+  double h = fmin(a[1] + a[3], b[1] + b[3]) - fmax(a[1], b[1]);
+  return box[2] * box[3] - a[2] * a[3] - b[2] * b[3] + fmax(0.0, w) * fmax(0.0, h);
+}
+
+static inline void mb_dirty_part_add(double parts[][4], int *n, int cap,
+                                     double x, double y, double w, double h) {
+  if (cap <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) ||
+      !(w > 0.0 && h > 0.0)) return;
+  double x1 = x + w, y1 = y + h;
+  if (!isfinite(x1) || !isfinite(y1)) return;
+  for (int i = 0; i < *n; i++) {
+    const double *d = parts[i];
+    if (d[0] <= x && d[1] <= y && d[0] + d[2] >= x1 && d[1] + d[3] >= y1) return;
+  }
+  int kept = 0;
+  for (int i = 0; i < *n; i++) {
+    const double *d = parts[i];
+    if (x <= d[0] && y <= d[1] && x1 >= d[0] + d[2] && y1 >= d[1] + d[3]) continue;
+    if (kept != i) memcpy(parts[kept], d, sizeof(parts[i]));
+    kept++;
+  }
+  const double inc[4] = {x, y, w, h};
+  if (kept < cap) {
+    memcpy(parts[kept], inc, sizeof(inc));
+    *n = kept + 1;
+    return;
+  }
+
+  // Count the incoming rectangle as the last candidate. Merging two existing
+  // parts can cost less than stretching any one of them to reach it.
+  int best_a = 0, best_b = cap;
+  double best_waste = INFINITY, best_area = INFINITY;
+  for (int i = 0; i < cap; i++) {
+    for (int j = i + 1; j <= cap; j++) {
+      const double *b = j == cap ? inc : parts[j];
+      double waste = mb_rect_merge_waste(parts[i], b);
+      if (waste > best_waste) continue;
+      double box[4];
+      mb_rect_bbox(parts[i], b, box);
+      double area = box[2] * box[3];
+      if (waste < best_waste || area < best_area) {
+        best_a = i; best_b = j;
+        best_waste = waste; best_area = area;
+      }
+    }
+  }
+  const double *b = best_b == cap ? inc : parts[best_b];
+  double *a = parts[best_a];
+  double box[4];
+  mb_rect_bbox(a, b, box);
+  // Preserve the far edge when converting the bounds back to extents rounds down.
+  for (int axis = 0; axis < 2; axis++) {
+    if (box[axis] + box[axis + 2] < fmax(a[axis] + a[axis + 2], b[axis] + b[axis + 2]))
+      box[axis + 2] = nextafter(box[axis + 2], INFINITY);
+  }
+  memcpy(a, box, sizeof(box));
+  if (best_b < cap) memcpy(parts[best_b], inc, sizeof(inc));
+  // The merged box can also cover a third rectangle that crossed the pair.
+  kept = 0;
+  for (int i = 0; i < cap; i++) {
+    const double *d = parts[i];
+    if (i != best_a && box[0] <= d[0] && box[1] <= d[1] &&
+        box[0] + box[2] >= d[0] + d[2] && box[1] + box[3] >= d[1] + d[3]) continue;
+    if (kept != i) memcpy(parts[kept], d, sizeof(parts[i]));
+    kept++;
+  }
+  *n = kept;
+}
+#endif // MB_GLASS_DAMAGE_H
+
+// The frame mailbox can include the rectangle helpers before a renderer defines its stride.
+#if defined(MB_INST) && !defined(MB_GLASS_DAMAGE_INST_H)
+#define MB_GLASS_DAMAGE_INST_H
 
 // Bare adaptive text (kind 7, slot 23 below 0) samples one box for the whole text it is of: its centre in slots
 // 21-22, half its width and height packed in slot 23 as -(hw * 4096 + hh) (packages/ui glass.pion bare_text_ink).
@@ -172,9 +261,12 @@ static void mb_damage_trim_strips(double rects[][4], int n) {
 // Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
 // dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
 // contain grab_of's captures, with padding for host rounding.
-static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4], int *pn,
+// With fixed scratch, require an exact cached capture for every group, even outside the damage.
+// A direct surface pass cannot grow its repair rectangle or rebuild a capture from an old buffer.
+static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[][4], int *pn,
                                 double width, double height, double scale, const int *donor_of,
-                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int)) {
+                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int),
+                                MBGlassDamage *scratch, int capacity) {
   int n = pn ? *pn : 0;
   if (n <= 0) {
     if (pn) *pn = 0;
@@ -196,7 +288,8 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
   int total = 0;
   for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
   if (!total) return 1;
-  MBGlassDamage *groups = (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
+  if (scratch && (total > capacity || !probe)) return 0;
+  MBGlassDamage *groups = scratch ? scratch : (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
   if (!groups) return 0;
   int ng = 0;
   int32_t pieces = count;
@@ -239,7 +332,11 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
           g->x1 = fmin(width, box[2] + pad); g->y1 = fmin(height, box[3] + pad);
           g->start = start; g->end = end; g->cached = -1;
           g->can_probe = !depth && (kind == 5 || kind == 6);
-        }
+          if (scratch) {
+            if (!g->can_probe || !probe(f, start, end, count, pieces, key, NULL)) return 0;
+            g->cached = 1;
+          }
+        } else if (scratch) return 0;
         bound = tid;
       }
       start = end;
@@ -302,11 +399,17 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
     rects[i][3] -= rects[i][1];
   }
   *pn = n;
-  free(groups);
+  if (!scratch) free(groups);
   return 1;
+}
+
+static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4], int *pn,
+                                double width, double height, double scale, const int *donor_of,
+                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int)) {
+  return mb_glass_damage_plan_in(f, count, rects, pn, width, height, scale, donor_of, probe, key, host_backdrop, NULL, 0);
 }
 static inline int mb_glass_damage_expand(const float *f, int32_t count, double rects[][4], int *pn,
                                          double width, double height, double scale, const int *donor_of) {
   return mb_glass_damage_plan(f, count, rects, pn, width, height, scale, donor_of, NULL, NULL, NULL);
 }
-#endif
+#endif // MB_GLASS_DAMAGE_INST_H

@@ -375,6 +375,7 @@ pub struct Tree {
   beat : signals::Signal[Double]
   resident : signals::Signal[Double]
   resident_readers : collections::OrderedMap[Int, (Int, Double)]
+  step_cycles : Array[StepCycle]
   keyed : KeyBook
   places : signals::Signal[Int]
   time : Option[() -> Double]
@@ -843,6 +844,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     beat: signals::signal(start, same=fn(a, b) { a == b }),
     resident: signals::signal(resident_of(start), same=fn(a, b) { a == b }),
     resident_readers: collections::ordered_map_new(),
+    step_cycles: [],
     keyed: KeyBook::new(),
     places: signals::signal(0),
     room_w: signals::signal(0.0, same=fn(a, b) { a == b }),
@@ -1791,6 +1793,9 @@ fn Tree::beat_set(self : Tree, ms : Double) -> Unit {
   self.ticking = true
   self.beat.set(ms)
   self.resident.set(resident_of(ms))
+  if !self.step_cycles.is_empty() {
+    self.advance_steps(ms)
+  }
   self.ticking = ticking_was
 }
 
@@ -1835,6 +1840,10 @@ pub fn View::cycle_resident(self : View, period : Double, wake_from? : Double) -
 /// over it, left out, zero-alpha, or scrolled/slid completely outside the window or its ancestors' clip bounds draws no
 /// step: none woken for it): what hosts the tree wakes for its next step then.
 pub fn Tree::resident_read(self : Tree) -> Bool {
+  self.resident_slow_read() || (!self.step_cycles.is_empty() && self.step_deadline() >= 0.0)
+}
+
+fn Tree::resident_slow_read(self : Tree) -> Bool {
   if !self.resident.watched_awake() || self.resident_readers.is_empty() {
     return false
   }
@@ -2099,6 +2108,19 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
 /// declared via `View::cycle_resident` so decorations with long static phases sleep until their next changing step.
 // wake_from sleep window scheduling in Tree::resident_next
 pub fn Tree::resident_next(self : Tree) -> Double {
+  if !self.step_cycles.is_empty() {
+    let fast = self.step_deadline()
+    if fast >= 0.0 {
+      if !self.resident_slow_read() {
+        return fast
+      }
+      return dmin(fast, self.resident_slow_next())
+    }
+  }
+  self.resident_slow_next()
+}
+
+fn Tree::resident_slow_next(self : Tree) -> Double {
   let now = resident_of(self.clock.untracked())
   let step_next = now + resident_step_ms
   let windows = match self.resident_windows_opt() {
@@ -2435,6 +2457,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
+  self.step_cycles.clear()
   self.room_opt = Option::None
   self.owner_maker_opt = Option::None
   self.words_measure_opt = Option::None
@@ -13867,26 +13890,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
 
   let tree = self.tree
   // (in a block of a page's list said `flips`: there at once, the list setting it out with the rest of its column)
-  if tree.flip_lists.length() > 0 {
-    let mut p = v.at
-    while p >= 0 {
-      match collections::ordered_map_get_mapkey(tree.flip_lists, p) {
-        Some(tell) => {
-          // (made or let go as an answer told it, or outside a transition where only one moves it: at once, nothing
-          // set out, answering.pion, transition.pion)
-          let quiet = answered.v || tree.answer_holds(v.at) || !tree.transition_gate(v.at)
-          if v.live() is Some(_) &&
-          !signals::untracked(tree.by_host.motion_reduced) &&
-          !quiet &&
-          !tree.nowhere_at(self.at) {
-            tell(v.at)
-          } else if quiet {
-          }
-          return false
-        }
-        Option::None => p = tree.nodes[p].parent
-      }
-    }
+  if self.flip_list_told(v) {
+    return false
   }
   // (what is shared by an id flies to its place instead: View::shared)
   guard self.alive() &&
@@ -14557,6 +14562,33 @@ fn Tree::nowhere_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `v` lies in a block of a page's list said `flips` (Tree's flip_lists): that list told it comes or goes
+/// at this moment (its column set out with the rest of it, the block drawn where it was), but where it is made or let
+/// go as an answer told it, outside a transition where only one moves it (answering.pion, transition.pion), with
+/// motion reduced, or in what is laid out nowhere: there or gone at once, nothing set out.
+fn View::flip_list_told(self : View, v : View) -> Bool {
+  let tree = self.tree
+  guard tree.flip_lists.length() > 0 else { return false }
+  let mut p = v.at
+  while p >= 0 {
+    match collections::ordered_map_get_mapkey(tree.flip_lists, p) {
+      Some(tell) => {
+        let quiet = answered.v || tree.answer_holds(v.at) || !tree.transition_gate(v.at)
+        if v.live() is Some(_) &&
+        !signals::untracked(tree.by_host.motion_reduced) &&
+        !quiet &&
+        !tree.nowhere_at(self.at) {
+          tell(v.at)
+        }
+        return true
+      }
+      Option::None => p = tree.nodes[p].parent
+    }
+  }
+  false
+}
+
+///|
 /// Node `v`, one this slot's show or each lets go: down a column (View::comes) closing its way as it leaves over as
 /// long as that takes and no shorter than `ms` (View::leave), what it and what it holds bind at rest meanwhile where
 /// nothing of it was said to go over a time (`ms` 0: drawn as it was, nothing of it worked out again); else, or
@@ -14575,6 +14607,13 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
     return false
   }
   if !at_once && v.live() is Some(n) {
+    // (in a block of a page's list said `flips`, taking room where it is laid out (down a column or along a row, however
+    // small, its gap and margins with it): that list told, as it is as one comes (View::comes), the rest of its column
+    // set out with it as it goes, not moved by it in one frame)
+    if self.tree.takes_room(v.at) && self.flip_list_told(v) {
+      self.leave(v, ms)
+      return ms > 0.0
+    }
     // (as tall as it is at this moment: on its way, where that way has it (flex's come_state), whether a frame has laid
     // it out since or not; else as it was laid out last)
     let tall = self.tree.along_now(v.at, self.tree.cause_now())

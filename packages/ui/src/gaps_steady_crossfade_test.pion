@@ -1,0 +1,405 @@
+// gaps_steady across a crossfade: a line's words going from one node to another as the one fades out and the other
+// fades in are two ways, each judged on its own; a room that truly opens and closes again is still a fault, on one
+// node, after a crossfade, where a node let go is made anew with the same words, or where the words go from one node
+// to another at once with no fade (a branch parked, a node laid nowhere or hidden, words moved, faded in one frame).
+
+import "signals"
+import "view"
+
+///|
+fn gsc_line(root : view::View, words : String, y : signals::Signal[Double], alpha : signals::Signal[Double]) -> Unit {
+  root.box(fn(b : view::View) {
+    let _ = b
+    .over(view::Live::Is(true), from_top=true)
+    .offset(view::Live::By(fn() { (20.0, y.get()) }))
+    .alpha(view::Live::By(fn() { alpha.get() }))
+    .width(view::Live::Is(Some(200.0)))
+    .height(view::Live::Is(Some(20.0)))
+    .words(view::Live::Is(words), ink=0x111111FFL, look=view::words_plain)
+  })
+}
+
+///|
+/// One frame drawn at 60 fps and the faults gaps_steady finds on it.
+fn gsc_step(t : Tester) -> Array[String] {
+  t.frame(ms=16.0)
+  t.gaps_steady_faults(t.fake.time, 16.0)
+}
+
+///|
+fn gsc_check(ok : Bool, said : String) -> Unit {
+  if !ok {
+    panic(said)
+  }
+}
+
+///|
+/// Both twins of the top line: `a` opening from the line under it by 5 a frame, `b` keeping 50 from it, the line under
+/// going down 10 a frame; `a` seen first, then (on the fourth frame) the two crossing words_over_seen_least with no frame
+/// where both are seen, `b` seen after.
+struct GscTop {
+  t : Tester
+  ya : signals::Signal[Double]
+  yb : signals::Signal[Double]
+  yu : signals::Signal[Double]
+  aa : signals::Signal[Double]
+  ab : signals::Signal[Double]
+}
+
+///|
+fn gsc_top() -> GscTop {
+  let ya = signals::signal(100.0)
+  let yb = signals::signal(130.0)
+  let yu = signals::signal(200.0)
+  let aa = signals::signal(1.0)
+  let ab = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    gsc_line(root, "Title", ya, aa)
+    gsc_line(root, "Title", yb, ab)
+    gsc_line(root, "Body text", yu, signals::signal(1.0))
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  GscTop::{ t, ya, yb, yu, aa, ab }
+}
+
+///|
+/// Frame `k` of the crossfade (from 1): where each stands and how faded, then drawn; the faults found.
+fn GscTop::step(self : GscTop, k : Int) -> Array[String] {
+  self.step_with(k, (0.523, 0.076), (0.061, 0.321))
+}
+
+///|
+/// Frame `k` with the two twins as faded as `at4` and `at5` say on the fourth and fifth frames.
+fn GscTop::step_with(self : GscTop, k : Int, at4 : (Double, Double), at5 : (Double, Double)) -> Array[String] {
+  let f = k.to_double()
+  self.yu.set(200.0 + 10.0 * f)
+  self.ya.set(100.0 + 5.0 * f)
+  self.yb.set(200.0 + 10.0 * f - 70.0)
+  if k == 4 {
+    self.aa.set(at4.0)
+    self.ab.set(at4.1)
+  } else if k == 5 {
+    self.aa.set(at5.0)
+    self.ab.set(at5.1)
+  } else if k > 5 {
+    self.aa.set(0.0)
+    self.ab.set(1.0)
+  }
+  gsc_step(self.t)
+}
+
+test "gaps_steady: two living twins of the top line crossing at 60 fps are two ways, not a room closing" {
+  if test_at_a_rate() {
+    return
+  }
+  let s = gsc_top()
+  gsc_step(s.t) |> ignore
+  for k in 1..=9 {
+    let faults = s.step(k)
+    gsc_check(faults.is_empty(), "frame \{k}: no room went back, each twin on its own way; found \{faults.join(" | ")}")
+  }
+  s.t.dispose()
+}
+
+test "gaps_steady: two living twins of the line under crossing at 60 fps are two ways, not a room closing" {
+  if test_at_a_rate() {
+    return
+  }
+  let yt = signals::signal(100.0)
+  let yc = signals::signal(200.0)
+  let yd = signals::signal(170.0)
+  let ac = signals::signal(1.0)
+  let ad = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    gsc_line(root, "Header", yt, signals::signal(1.0))
+    gsc_line(root, "Body text", yc, ac)
+    gsc_line(root, "Body text", yd, ad)
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  for k in 1..=9 {
+    let f = k.to_double()
+    // (the top going down 10 a frame; `c` opening from it by 5 a frame, `d` keeping 50)
+    yt.set(100.0 + 10.0 * f)
+    yc.set(200.0 + 15.0 * f)
+    yd.set(170.0 + 10.0 * f)
+    if k == 4 {
+      ac.set(0.523)
+      ad.set(0.076)
+    } else if k == 5 {
+      ac.set(0.061)
+      ad.set(0.321)
+    } else if k > 5 {
+      ac.set(0.0)
+      ad.set(1.0)
+    }
+    let faults = gsc_step(t)
+    gsc_check(faults.is_empty(), "frame \{k}: no room went back, each twin on its own way; found \{faults.join(" | ")}")
+  }
+  t.dispose()
+}
+
+test "gaps_steady: a room the twin opens and closes again after the crossfade is still a fault" {
+  if test_at_a_rate() {
+    return
+  }
+  let s = gsc_top()
+  gsc_step(s.t) |> ignore
+  for k in 1..=7 {
+    let faults = s.step(k)
+    gsc_check(faults.is_empty(), "frame \{k}: the crossfade alone is no fault; found \{faults.join(" | ")}")
+  }
+  // (`b` now opening from the line under by 5 a frame twice, then closing by 5 twice, both moving all the while)
+  let found : Array[String] = []
+  let mut yb = s.yb.get()
+  let mut yu = s.yu.get()
+  for d in [5.0, 5.0, 15.0, 15.0] {
+    yu = yu + 10.0
+    yb = yb + d
+    s.yu.set(yu)
+    s.yb.set(yb)
+    s.ya.set(s.ya.get() + 5.0)
+    for f in gsc_step(s.t) {
+      found.push(f)
+    }
+  }
+  gsc_check(found.length() == 1, "the twin's room opened by 10 and closed by 10: one fault; found \{found.join(" | ")}")
+  gsc_check(found[0].contains("Title | Body text") && found[0].contains("opened, then closed"), "the twin's own way: \{found[0]}")
+  s.t.dispose()
+}
+
+test "gaps_steady: one node's room opening and closing again is still a fault" {
+  if test_at_a_rate() {
+    return
+  }
+  let ya = signals::signal(100.0)
+  let yu = signals::signal(200.0)
+  let t = Tester::tree(fn(root : view::View) {
+    gsc_line(root, "Title", ya, signals::signal(1.0))
+    gsc_line(root, "Body text", yu, signals::signal(1.0))
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let found : Array[String] = []
+  // (the line under going down 10 a frame, the top 5 then 15: the room opening by 10, then closing by 10)
+  for d in [5.0, 5.0, 15.0, 15.0] {
+    yu.set(yu.get() + 10.0)
+    ya.set(ya.get() + d)
+    for f in gsc_step(t) {
+      found.push(f)
+    }
+  }
+  gsc_check(found.length() == 1, "one node's room opened by 10 and closed by 10: one fault; found \{found.join(" | ")}")
+  gsc_check(found[0].contains("opened, then closed"), "opened, then closed: \{found[0]}")
+  t.dispose()
+}
+
+test "gaps_steady: a node let go and made anew with the same words where the room jumps back is still a fault" {
+  if test_at_a_rate() {
+    return
+  }
+  let first = signals::signal(true)
+  let ya = signals::signal(100.0)
+  let yb = signals::signal(130.0)
+  let yu = signals::signal(200.0)
+  let seen = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { first.get() }, fn(v : view::View) { gsc_line(v, "Title", ya, seen) }, contents=true)
+    root.show(fn() { !first.get() }, fn(v : view::View) { gsc_line(v, "Title", yb, seen) }, contents=true)
+    gsc_line(root, "Body text", yu, signals::signal(1.0))
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let found : Array[String] = []
+  for k in 1..=6 {
+    let f = k.to_double()
+    yu.set(200.0 + 10.0 * f)
+    ya.set(100.0 + 5.0 * f)
+    yb.set(200.0 + 10.0 * f - 70.0)
+    if k == 4 {
+      // (the one let go at once, the other made in its place: no crossfade, one line jumping)
+      first.set(false)
+    }
+    for f in gsc_step(t) {
+      found.push(f)
+    }
+  }
+  gsc_check(found.length() == 1, "the room went 80 to 95 and back to 50 on one line: one fault; found \{found.join(" | ")}")
+  gsc_check(found[0].contains("opened, then closed"), "opened, then closed: \{found[0]}")
+  t.dispose()
+}
+
+test "gaps_steady: a crossfade whose old twin is gone at once is still two ways, by the new one fading in before" {
+  if test_at_a_rate() {
+    return
+  }
+  let s = gsc_top()
+  gsc_step(s.t) |> ignore
+  for k in 1..=9 {
+    // (the new twin fading in under words_over_seen_least on the fourth frame, the old one at 0 on the fifth)
+    let faults = s.step_with(k, (1.0, 0.076), (0.0, 0.5))
+    gsc_check(faults.is_empty(), "frame \{k}: the new twin faded in before taking the line; found \{faults.join(" | ")}")
+  }
+  s.t.dispose()
+}
+
+test "gaps_steady: a crossfade whose new twin comes at once is still two ways, by the old one fading out" {
+  if test_at_a_rate() {
+    return
+  }
+  let s = gsc_top()
+  gsc_step(s.t) |> ignore
+  for k in 1..=9 {
+    // (the new twin not drawn on the fourth frame, seen on the fifth as the old one fades out under words_over_seen_least)
+    let faults = s.step_with(k, (1.0, 0.0), (0.061, 0.5))
+    gsc_check(faults.is_empty(), "frame \{k}: the old twin fading out as the new one took the line; found \{faults.join(" | ")}")
+  }
+  s.t.dispose()
+}
+
+///|
+/// How a line's words go at once from one node to another, both living and neither fading.
+enum GscCut {
+  Picked
+  LaidNowhere
+  LaidNowhereAbove
+  HiddenAbove
+  WordsMoved
+  FadedAtOnce
+}
+
+///|
+fn gsc_cut_said(cut : GscCut) -> String {
+  match cut {
+    GscCut::Picked => "a pick keeping the branch it parks"
+    GscCut::LaidNowhere => "the node laid nowhere"
+    GscCut::LaidNowhereAbove => "what holds it laid nowhere"
+    GscCut::HiddenAbove => "what holds it hidden"
+    GscCut::WordsMoved => "its words emptied as another node takes them"
+    GscCut::FadedAtOnce => "faded from 1 to 0 in one frame"
+  }
+}
+
+///|
+fn gsc_line_of(root : view::View, words : () -> String, y : signals::Signal[Double], alpha : () -> Double, nowhere : () -> Bool) -> Unit {
+  root.box(fn(b : view::View) {
+    let _ = b
+    .over(view::Live::Is(true), from_top=true)
+    .offset(view::Live::By(fn() { (20.0, y.get()) }))
+    .alpha(view::Live::By(alpha))
+    .laid_nowhere(view::Live::By(nowhere))
+    .width(view::Live::Is(Some(200.0)))
+    .height(view::Live::Is(Some(20.0)))
+    .words(view::Live::By(words), ink=0x111111FFL, look=view::words_plain)
+  })
+}
+
+///|
+/// What holds a line, over the whole window: laid nowhere or hidden as said.
+fn gsc_holder(root : view::View, nowhere : () -> Bool, hidden : () -> Bool, body : (view::View) -> Unit) -> Unit {
+  root.box(fn(h : view::View) {
+    let _ = h
+    .over(view::Live::Is(true), from_top=true)
+    .width(view::Live::Is(Some(400.0)))
+    .height(view::Live::Is(Some(900.0)))
+    .laid_nowhere(view::Live::By(nowhere))
+    .hides(view::Live::By(hidden))
+    body(h)
+  })
+}
+
+///|
+/// The two twins of a line, `y_old`'s first, `y_new`'s once `now_new` holds, going from the one to the other by `cut`.
+fn gsc_twins(root : view::View, words : String, y_old : signals::Signal[Double], y_new : signals::Signal[Double], cut : GscCut, now_new : signals::Signal[Bool]) -> Unit {
+  let always = fn() { words }
+  let seen = fn() { 1.0 }
+  let laid = fn() { false }
+  match cut {
+    GscCut::Picked =>
+    root.pick(fn() { now_new.get() }, fn(v : view::View, k : Bool) {
+      gsc_line_of(v, always, if k { y_new } else { y_old }, seen, laid)
+    }, keeps=true, contents=true)
+    GscCut::LaidNowhere => {
+      gsc_line_of(root, always, y_old, seen, fn() { now_new.get() })
+      gsc_line_of(root, always, y_new, seen, fn() { !now_new.get() })
+    }
+    GscCut::LaidNowhereAbove => {
+      gsc_holder(root, fn() { now_new.get() }, laid, fn(h) { gsc_line_of(h, always, y_old, seen, laid) })
+      gsc_holder(root, fn() { !now_new.get() }, laid, fn(h) { gsc_line_of(h, always, y_new, seen, laid) })
+    }
+    GscCut::HiddenAbove => {
+      gsc_holder(root, laid, fn() { now_new.get() }, fn(h) { gsc_line_of(h, always, y_old, seen, laid) })
+      gsc_holder(root, laid, fn() { !now_new.get() }, fn(h) { gsc_line_of(h, always, y_new, seen, laid) })
+    }
+    GscCut::WordsMoved => {
+      gsc_line_of(root, fn() { if now_new.get() { "" } else { words } }, y_old, seen, laid)
+      gsc_line_of(root, fn() { if now_new.get() { words } else { "" } }, y_new, seen, laid)
+    }
+    GscCut::FadedAtOnce => {
+      gsc_line_of(root, always, y_old, fn() { if now_new.get() { 0.0 } else { 1.0 } }, laid)
+      gsc_line_of(root, always, y_new, fn() { if now_new.get() { 1.0 } else { 0.0 } }, laid)
+    }
+  }
+}
+
+///|
+/// A pair of lines moving down, the one (the top line, or with `under` the line under) going from one node to another
+/// by `cut` on the fourth frame: the room 85, 90, 95 on the first, then 50 on the other, all seen. The faults found.
+fn gsc_cut_faults(cut : GscCut, under : Bool) -> Array[String] {
+  let now_new = signals::signal(false)
+  let y_fixed = signals::signal(if under { 100.0 } else { 200.0 })
+  let y_old = signals::signal(if under { 200.0 } else { 100.0 })
+  let y_new = signals::signal(if under { 170.0 } else { 130.0 })
+  let t = Tester::tree(fn(root : view::View) {
+    if under {
+      gsc_line(root, "Header", y_fixed, signals::signal(1.0))
+      gsc_twins(root, "Body text", y_old, y_new, cut, now_new)
+    } else {
+      gsc_twins(root, "Title", y_old, y_new, cut, now_new)
+      gsc_line(root, "Body text", y_fixed, signals::signal(1.0))
+    }
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let found : Array[String] = []
+  for k in 1..=6 {
+    let f = k.to_double()
+    if under {
+      y_fixed.set(100.0 + 10.0 * f)
+      y_old.set(200.0 + 15.0 * f)
+      y_new.set(170.0 + 10.0 * f)
+    } else {
+      y_fixed.set(200.0 + 10.0 * f)
+      y_old.set(100.0 + 5.0 * f)
+      y_new.set(130.0 + 10.0 * f)
+    }
+    if k == 4 {
+      now_new.set(true)
+    }
+    for x in gsc_step(t) {
+      found.push(x)
+    }
+  }
+  t.dispose()
+  found
+}
+
+test "gaps_steady: a line's words going to another node at once, both living and none fading, is still one way" {
+  if test_at_a_rate() {
+    return
+  }
+  let cuts = [
+    GscCut::Picked,
+    GscCut::LaidNowhere,
+    GscCut::LaidNowhereAbove,
+    GscCut::HiddenAbove,
+    GscCut::WordsMoved,
+    GscCut::FadedAtOnce,
+  ]
+  let missed : Array[String] = []
+  for cut in cuts {
+    for under in [false, true] {
+      let found = gsc_cut_faults(cut, under)
+      let ok = found.length() == 1 && found[0].contains("opened, then closed")
+      if !ok {
+        missed.push(gsc_cut_said(cut) + (if under { " (line under)" } else { " (top line)" }) + ": found \{found.join(" | ")}")
+      }
+    }
+  }
+  gsc_check(missed.is_empty(), "the room went 80 to 95 and back to 50 on one line: one fault each; \{missed.length()} of 12 not so: \{missed.join("; ")}")
+}

@@ -120,7 +120,8 @@ function extractShaders(hostJsPath, atlasSide) {
   const cEnd = cStart >= 0 ? src.indexOf('function buildCustomShader(', cStart) : -1;
   if (cStart < 0 || cEnd < 0) throw new Error('Could not locate CUSTOM_VS/CUSTOM_FS_PRE/CUSTOM_FS_SUF in web/host.js');
 
-  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\nreturn { VS, VS_AD, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF };`;
+  const liquidKinds = src.match(/const MB_KIND_LIQUID_\w+ = \d+;/g);
+  const snippet = `${liquidKinds.join('\n')}\n${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\nreturn { VS, VS_AD, fragmentSource, vertexFor: (kind) => vertexSource(vertexKind(kind)), CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF };`;
   const shaders = new Function(snippet)();
   for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS', 'CUSTOM_VS', 'CUSTOM_FS_PRE', 'CUSTOM_FS_SUF']) {
     if (typeof shaders[key] !== 'string' || !shaders[key].length) {
@@ -135,21 +136,19 @@ function buildTestPrograms(shaders) {
   if (!shaders.FS.startsWith(fsHeader)) {
     throw new Error('FS does not start with #version 300 es');
   }
-  const fsTail = shaders.FS.slice(fsHeader.length);
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18 || kind === 20;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
       name: `FS(ONE_KIND=${kind})`,
-      vs: needsVsAd(kind) ? shaders.VS_AD : shaders.VS,
-      fs: `${fsHeader}#define ONE_KIND ${kind}\n${fsTail}`,
+      vs: shaders.vertexFor(kind),
+      fs: shaders.fragmentSource(kind, false),
     });
   }
   for (const kind of [1, 16]) {
     programs.push({
       name: `FS(ONE_KIND=${kind},PLAIN)`,
       vs: shaders.VS,
-      fs: `${fsHeader}#define ONE_KIND ${kind}\n#define MB_PLAIN_CLIP 1\n${fsTail}`,
+      fs: shaders.fragmentSource(kind, true),
     });
   }
   const pfsTail = shaders.PFS.slice(fsHeader.length);
@@ -173,6 +172,8 @@ function buildTestPrograms(shaders) {
 }
 
 function buildHtmlPage(programs) {
+  const plainClip = fs.readFileSync(HOST_JS_PATH, 'utf8').match(/  function plainClip\([\s\S]*?\n  }/);
+  if (!plainClip) throw new Error('Cannot locate plainClip in web/host.js');
   const payload = JSON.stringify(programs).replace(/<\//g, '<\\/');
   return `<!doctype html>
 <html>
@@ -185,6 +186,10 @@ function buildHtmlPage(programs) {
 <script>
 (async () => {
   const programs = ${payload};
+  const canUsePlain = (f32, sc) => {
+    ${plainClip[0]}
+    return plainClip(0, sc);
+  };
   const canvas = document.getElementById('shader_c');
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
   let report;
@@ -523,7 +528,11 @@ function buildHtmlPage(programs) {
         }
         gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 8, 8, 1, gl.RGBA, gl.UNSIGNED_BYTE, atlasPx);
 
-        const render = (progName, inst, scale = 1) => {
+        gl.activeTexture(gl.TEXTURE4);
+        const adState = makeTex1x1([224, 64, 192, 96]);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, bdBlueTex);
+        const render = (progName, inst, scale = 1, adaptive = false) => {
           const p = linkProg(progName);
           gl.useProgram(p);
           const loc = (n) => gl.getUniformLocation(p, n);
@@ -536,7 +545,18 @@ function buildHtmlPage(programs) {
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
           if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
-          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), adaptive ? 1 : 0);
+          if (adaptive) {
+            gl.uniform4f(loc('u_ad_box[0]'), 8, 8, 6, 6);
+            gl.uniform1i(loc('u_ad_cur'), 1);
+            gl.uniform4f(loc('u_map'), 1 / W, -1 / H, 0, 1);
+            gl.uniform4f(loc('u_uvc'), 0, 0, 1, 1);
+            gl.uniform2f(loc('u_glight'), 0.7071, 0.7071);
+            gl.uniform4f(loc('u_gb'), 0, 0, W, H);
+            gl.uniform1i(loc('u_n'), 1);
+            gl.uniform4f(loc('u_shape[0]'), 2, 2, 12, 12);
+            gl.uniform4f(loc('u_rad[0]'), 4, 4, 4, 4);
+          }
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
@@ -602,6 +622,118 @@ function buildHtmlPage(programs) {
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:plain clip kind ' + kind + ' @' + scale + 'x', ok, maxDiff, glErrors });
           }
+          // Only send quads admitted by the host to the plain program. Keep the full
+          // shader as the byte-for-byte reference, including straight sides with AA.
+          for (const kind of [0, 1, 11, 16]) {
+            const box = kind === 0 || kind === 16;
+            const sample = new Float32Array(INST);
+            sample.set([5, 5, 6, 6, 0, kind, 0, 0, 0.9, 0.2, 0.1, 0.8]);
+            sample.set(box ? [0.1, 0.3, 0.9, 0.8] : [0, 0, 8, 8], 12);
+            sample.set([0, 0, W, H], 16);
+            if (kind === 16) sample[22] = 1;
+            sample.fill(2, 24, 28);
+            sample.fill(1, 28, 32);
+            const compare = (label, edge = false) => {
+              const name = 'draw:plain clip ' + label + ' kind ' + kind + ' @' + scale + 'x';
+              if (!canUsePlain(sample, scale)) {
+                drawChecks.push({ name, ok: false, error: 'host requires full program' });
+                return;
+              }
+              const full = render(box ? 'FS(ONE_KIND=16)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
+              const plain = render(box ? 'FS(ONE_KIND=16,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
+              let maxDiff = 0;
+              for (let i = 0; i < full.length; i++) maxDiff = Math.max(maxDiff, Math.abs(full[i] - plain[i]));
+              const alpha = (y) => full[((H * scale - 1 - y) * W * scale + 8 * scale) * 4 + 3];
+              const center = alpha(8 * scale), row = 11 * scale;
+              const straightAA = !edge || (alpha(row - 1) > alpha(row) && alpha(row) > 0 && alpha(row + 1) === 0);
+              const glErrors = drainErr();
+              const ok = !glErrors.length && maxDiff === 0 && center > 0 && center < 255 && straightAA;
+              if (ok) drawPassed++;
+              drawChecks.push({ name, ok, maxDiff, center, straightAA, glErrors });
+            };
+            compare('interior');
+            // Just inside the conservative circle on its diagonal (r = 8, R = 10).
+            const grow = (box ? 1 : 0) + 0.5 / scale + 0.125;
+            const inset = grow + 10 - (10 - (1 + 2 / scale)) / Math.SQRT2 + 1 / 64;
+            sample.set([inset, inset, W - 2 * inset, H - 2 * inset]);
+            sample.fill(8, 24, 28);
+            compare('near corner');
+            sample.set([6, 2, 4, 12]);
+            sample[19] = 11 + 0.5 / scale;
+            sample.fill(3, 24, 28);
+            compare('straight edge', true);
+          }
+          // Compare the host's fixed vertex and short fragment together against the
+          // dynamic adaptive vertex and the original two-clip fragment, byte for byte.
+          const compareClip = (kind, sample, label) => {
+            const name = 'FS(ONE_KIND=' + kind + (kind === 7 || kind === 11 ? ',ATLAS=8)' : ')');
+            const full = render(name + ' dynamic VS', sample, scale, true);
+            const short = render(name + ' short clip', sample, scale, true);
+            let maxDiff = 0, partial = 0;
+            for (let i = 0; i < full.length; i++) {
+              maxDiff = Math.max(maxDiff, Math.abs(full[i] - short[i]));
+              if (i % 4 === 3 && full[i] > 0 && full[i] < 255) partial++;
+            }
+            const alpha = (x, y) => full[((H * scale - 1 - y * scale) * W * scale + x * scale) * 4 + 3];
+            const center = alpha(8, 8), outside = alpha(3, 8);
+            const glErrors = drainErr();
+            const ok = !glErrors.length && maxDiff === 0 && center > 0 && outside === 0 && partial > 0;
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:short clip ' + kind + ' ' + label + ' @' + scale + 'x',
+              ok, maxDiff, center, outside, partial, glErrors });
+          };
+          const shadow = new Float32Array(INST);
+          shadow.set([2, 2, 12, 12, 0, 2, 0, 1.5, 0.1, 0.2, 0.3, 0.8]);
+          shadow.set([4.25, 2, 14, 14], 16);
+          compareClip(2, shadow, 'hard edge');
+          // Keep the fragment fixed and compare with the original dynamic VS_AD. For
+          // real quads, compare the host's dynamic fallback with the dedicated test program.
+          for (const kind of [0, 7, 10, 11, 6, 13, 20, 18]) {
+            const liquid = kind === 6 || kind === 13 || kind === 20;
+            const sample = new Float32Array(INST);
+            sample.set([2, 2, 12, 12, 0, liquid ? 6 : kind, 0, 0, 0.1, 0.1, 0.1, 0.8]);
+            sample.set([0, 0, W, H], 16);
+            sample.set([0, 8, 8, 12], 20);
+            if (liquid) {
+              sample.set([4, 6, 1.3, 2, 1, 1, 1, 0.4, 0.55, 4, -1, 1], 4);
+              sample.set([-1, 4, 0.15, kind === 6 ? 2 : kind === 13 ? -1 : 0], 20);
+              sample.fill(4, 36, 40);
+            } else if (kind === 0) {
+              sample[23] = -12;
+              sample.fill(3, 36, 40);
+            } else if (kind === 10) {
+              sample[4] = 1.25;
+              sample.set([0, 0.5, 1, 0.5], 12);
+            } else if (kind === 18) {
+              sample[4] = 15;
+              sample.set([0, 0, 1, 0], 12);
+              sample.set([1, 1, 0, 1], 36);
+            } else {
+              sample.set([0, 0, 8, 8], 12);
+            }
+            const name = 'FS(ONE_KIND=' + kind + (kind === 7 || kind === 11 ? ',ATLAS=8)' : ')');
+            const fixed = render(name, sample, scale, true);
+            const dynamic = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
+            let maxDiff = 0;
+            for (let i = 0; i < fixed.length; i++) maxDiff = Math.max(maxDiff, Math.abs(fixed[i] - dynamic[i]));
+            const center = ((H * scale - 1 - 8 * scale) * W * scale + 8 * scale) * 4;
+            const rgba = Array.from(dynamic.slice(center, center + 4));
+            // The light slot lifts dark ink. A pass through the base VS would leave it dark.
+            const glErrors = drainErr();
+            const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+            if (kind === 0 || kind === 7 || kind === 11 || kind === 20) {
+              sample.set([4 + 0.5 / scale, 2, 14 + 0.5 / scale, 14], 16);
+              compareClip(kind, sample, 'hard edge');
+              if (kind !== 20) {
+                sample.set([2, 3, 4, 5], 24);
+                compareClip(kind, sample, 'unequal radii');
+                sample.fill(5, 24, 28);
+                compareClip(kind, sample, 'capsule');
+              }
+            }
+          }
         }
         canvas.width = W;
         canvas.height = H;
@@ -609,6 +741,7 @@ function buildHtmlPage(programs) {
         gl.activeTexture(gl.TEXTURE6);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         gl.deleteTexture(iconAtlas);
+        gl.deleteTexture(adState);
         gl.activeTexture(gl.TEXTURE0);
       }
 
@@ -3295,12 +3428,23 @@ async function runCheck() {
       vs: small.VS,
       fs: `#version 300 es\n#define ONE_KIND 1\n#define MB_PLAIN_CLIP 1\n${smallFsTail}`,
     },
-    {
-      name: 'FS(ONE_KIND=11,ATLAS=8)',
-      vs: small.VS_AD,
-      fs: `#version 300 es\n#define ONE_KIND 11\n${smallFsTail}`,
-    },
   );
+  for (const kind of [7, 11]) {
+    programs.push({
+      name: `FS(ONE_KIND=${kind},ATLAS=8)`,
+      vs: small.vertexFor(kind),
+      fs: `#version 300 es\n#define ONE_KIND ${kind}\n${smallFsTail}`,
+    });
+  }
+  for (const kind of [0, 2, 6, 7, 10, 11, 13, 20]) {
+    const name = `FS(ONE_KIND=${kind}${kind === 7 || kind === 11 ? ',ATLAS=8' : ''})`;
+    const fixed = programs.find((item) => item.name === name);
+    programs.push({ name: name + ' dynamic VS', vs: shaders.VS_AD, fs: fixed.fs });
+    if ([0, 2, 7, 11, 20].includes(kind)) {
+      const host = kind === 7 || kind === 11 ? small : shaders;
+      programs.push({ name: name + ' short clip', vs: host.vertexFor(kind), fs: host.fragmentSource(kind, true) });
+    }
+  }
   const html = buildHtmlPage(programs);
 
   let resolveResult;

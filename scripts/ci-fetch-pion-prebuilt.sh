@@ -39,7 +39,10 @@ SHA_LOWER="$(printf '%s' "$SHA" | tr 'A-F' 'a-f')"
 SHARD="${SHA_LOWER:0:1}"
 BASE="https://github.com/AFK-surf/pion/releases/download/ci-toolchains-${SHARD}/pion-${SHA_LOWER}-${PLAT}.tar.gz"
 
-TMP="$(mktemp -d)"
+if ! TMP="$(mktemp -d)" || [ -z "$TMP" ]; then
+  echo "pion-prebuilt: mktemp -d failed; falling back to bootstrap" >&2
+  finish false
+fi
 trap 'rm -rf "$TMP"' EXIT
 
 if ! curl -fsSL --retry 1 --retry-delay 1 --connect-timeout 4 --max-time 8 "${BASE}.sha256" -o "$TMP/pion.tar.gz.sha256"; then

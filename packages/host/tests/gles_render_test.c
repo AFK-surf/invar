@@ -181,13 +181,13 @@ static void checked_uniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloa
   epoxy_glUniform4f(loc, x, y, z, w);
 }
 static int pass_cat(GLuint fb);
-static void sim_tiles_unloaded(void);
+static void sim_tiles_unloaded_ex(int is_draw);
 // (the largest deviation a pass of mode 7 was drawn with: blur_fused)
 static float mode7_sg_max;
 static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   plain_draws++;
   if (u4_last[0][2] == 7.0f && u4_last[0][3] > mode7_sg_max) mode7_sg_max = u4_last[0][3];
-  sim_tiles_unloaded();
+  sim_tiles_unloaded_ex(1);
   if (pass_log) {
     printf("gles_render_test:     pass into %s %dx%d (%.0fk px) mode=%.0f sg=%.2f\n", pc_names[pass_cat(current_draw_fb)],
            vp_now[2], vp_now[3], px_in_view() / 1000.0, u4_last[0][2], u4_last[0][3]);
@@ -202,10 +202,14 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   epoxy_glDrawArrays(mode, first, count);
 }
 
+static GLuint age_target;
+static int age_ground;
 static int instanced_draws;
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
+  if (age_target && current_draw_fb == age_target && !age_ground)
+    age_ground = epoxy_glIsEnabled(GL_SCISSOR_TEST) ? (int)px_in_view() : -1;
   instanced_draws++;
-  sim_tiles_unloaded();
+  sim_tiles_unloaded_ex(1);
   pass_first(PO_LOAD);
   feedback_seen();
   epoxy_glDrawArraysInstanced(mode, first, count, n);
@@ -229,8 +233,13 @@ static void checked_delete_textures(GLsizei n, const GLuint *names) {
   for (int i = 0; i < n; i++) if (names[i] == lost_tex) lost_tex = 0;
   epoxy_glDeleteTextures(n, names);
 }
+static void sim_discarded_drop(GLuint fb);
 static void checked_delete_fbs(GLsizei n, const GLuint *names) {
-  for (int i = 0; i < n; i++) if (names[i] == lost_fb) lost_fb = 0;
+  for (int i = 0; i < n; i++) {
+    if (names[i] == lost_fb) lost_fb = 0;
+    // (a deleted name the driver may hand out again is no longer discarded)
+    sim_discarded_drop(names[i]);
+  }
   epoxy_glDeleteFramebuffers(n, names);
 }
 
@@ -325,11 +334,20 @@ static int kept_state_discards;
 // glInvalidateFramebuffer discards stays discarded until a pass draws into it, a glBlitFramebuffer between the two (run
 // apart from the pass) not counted, and that pass begins without a load, its tiles holding what the pass before left in
 // them. On: as the first draw (or scissored clear) after a discard is made, the whole attachment is filled with
-// SIM_TILE (a light page); a clear of all of it first, and nothing is.
-#define SIM_DISCARDED_MAX 16
-static int sim_sticky_discard;
+// SIM_TILE (a light page); a clear of all of it first, and nothing is. Framebuffers of the app's own only (not 0), the
+// table emptied as a context goes. On for every test but those that compare a tiler with llvmpipe by turning it off
+// and on.
+#define SIM_DISCARDED_MAX 1024
+static int sim_sticky_discard = 1;
 static GLuint sim_discarded[SIM_DISCARDED_MAX];
 static int sim_discarded_n;
+// (a discarded framebuffer the table had no room for: never, or a discard would go unsimulated)
+static int sim_discarded_overflows;
+// (a scissored draw the first into a framebuffer (not 0) since its discard, blits between not counted: never. On a
+// tiler it draws its part over tiles holding what the pass before left, and whatever the blits put outside that part
+// is lost. A scissored clear is not counted: blur_into clears lv[0] scissored to a capture's rectangle and copies the
+// same rectangle over it, keeping nothing of what the level held)
+static int sticky_discard_scissored_draws;
 static const GLfloat SIM_TILE[4] = {0xF5 / 255.0f, 0xF3 / 255.0f, 0xEF / 255.0f, 1.0f};
 static int sim_discarded_take(void) {
   GLint fb = 0;
@@ -341,9 +359,17 @@ static int sim_discarded_take(void) {
   }
   return 0;
 }
-static void sim_tiles_unloaded(void) {
+static void sim_discarded_drop(GLuint fb) {
+  for (int i = 0; i < sim_discarded_n; i++) {
+    if (sim_discarded[i] != fb) continue;
+    sim_discarded[i] = sim_discarded[--sim_discarded_n];
+    return;
+  }
+}
+static void sim_tiles_unloaded_ex(int is_draw) {
   if (!sim_discarded_n || !sim_discarded_take()) return;
   GLboolean scissored = epoxy_glIsEnabled(GL_SCISSOR_TEST);
+  if (is_draw && scissored) sticky_discard_scissored_draws++;
   GLfloat was[4];
   epoxy_glGetFloatv(GL_COLOR_CLEAR_VALUE, was);
   epoxy_glDisable(GL_SCISSOR_TEST);
@@ -368,6 +394,7 @@ static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const G
     int known = 0;
     for (int i = 0; i < sim_discarded_n; i++) known |= sim_discarded[i] == (GLuint)fb;
     if (!known && sim_discarded_n < SIM_DISCARDED_MAX) sim_discarded[sim_discarded_n++] = (GLuint)fb;
+    else if (!known) sim_discarded_overflows++;
   }
   epoxy_glInvalidateFramebuffer(target, numAttachments, attachments);
 }
@@ -383,7 +410,7 @@ static void checked_clear(GLbitfield mask) {
   if (chain_on_lv0()) chain_lv0_discards++;
   pass_first(glIsEnabled(GL_SCISSOR_TEST) ? PO_CLEAR_PART : PO_CLEAR_FULL);
   // (sim_sticky_discard: a clear of a part begins the pass as a draw does; one of all of it leaves nothing to load)
-  if (glIsEnabled(GL_SCISSOR_TEST)) sim_tiles_unloaded();
+  if (glIsEnabled(GL_SCISSOR_TEST)) sim_tiles_unloaded_ex(0);
   else if (sim_discarded_n) (void)sim_discarded_take();
   if (track_scratch_clears && current_draw_fb != 0 &&
       current_draw_fb != scratch_clear_ignore_fb && current_draw_fb != scratch_clear_ignore_fb2) {
@@ -629,7 +656,7 @@ static void reset_counters(GLuint fb) {
 
 static int pass_cat(GLuint fb) {
   if (fb == 0 || fb == tracked_target_fb) return PC_TARGET;
-  if (fb == canvas_fb) return PC_CANVAS;
+  if (fb == canvas_fb || fb == canvas_fb2) return PC_CANVAS;
   if (fb == lv[0].fb) return PC_LV0;
   for (int j = 1; j < 5; j++)
     if (fb == lv[j].fb) return PC_LV;
@@ -1395,7 +1422,7 @@ static void frame_mail_quiet_test(void) {
     said_add(&now, 10, 90, 60, 10);
     said_parts both = now;
     said_join(&both, &was, 2);
-    CHECK(!both.whole && !both.has_shift && both.n == 2 && both.r[1][1] == 95);
+    CHECK(!both.whole && !both.has_shift && both.n == 1 && both.r[0][1] == 90 && both.r[0][3] == 10);
     said_shift(&now, 10, 10, 60, 90, 0, -20);
     both = now;
     said_join(&both, &was, 2);
@@ -1905,12 +1932,16 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
       CHECK(0);
       break;
     }
+    // (framebuffer names start again in each context: none is discarded in a new one)
+    sim_discarded_n = 0;
     fault = cases[i].fault;
     persistent = cases[i].persistent;
     int cold = cases[i].cold, raw = persistent && fault == POST_LINK;
     injected = bad_uses = 0;
     bad_shader = bad_program = 0;
+    surface_run.pending = surface_run.shown = 3;
     gl_setup();
+    CHECK(!surface_run.pending && !surface_run.shown);
     CHECK(gl_offscreen(W, H, scale));
     gl_set_fixed_dt(1.0 / 120.0);
     int compiles = 0;
@@ -1991,6 +2022,7 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
     }
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);
+    sim_discarded_n = 0;
   }
   for (int j = 0; j < 2; j++) {
     free(ref[j][0]);
@@ -1998,7 +2030,201 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
   }
 }
 
+// Real rotating color attachments, simulated EGL_EXT_buffer_age. Record the first target draw's
+// actual scissor (the ground), independently of the renderer's choice of repair path.
+static int test_age, age_queries;
+static int query_age(void) { age_queries++; return test_age; }
+
+static void age_sequence(const GLuint *fb, const char *order, const char *events, const char *expected, int glass) {
+  unsigned char *cold[64];
+  int frames = (int)strlen(order);
+  CHECK(frames <= 64 && strlen(expected) == strlen(order) && (!events || strlen(events) == strlen(order)));
+  for (int pass = 0; pass <= 2; pass++) {
+    int last[4] = {-1, -1, -1, -1}, view_gen = 1;
+    int hits = 0, area = 0, draws = 0, programs = 0, blits = 0, binds = 0, captures = 0, canvas = 0;
+    glass_forget();
+    canvas_invalidate();
+    pictures_missing = 0;
+    fm_shown(0);
+    age_queries = 0;
+    for (int i = 0; i < frames; i++) {
+      int slot = order[i] - '0';
+      target_fb = fb[slot];
+      char op = events ? events[i] : '.';
+      test_age = last[slot] < 0 || op == '0' ? 0 : i - last[slot];
+      last[slot] = i;
+      double x = op == 'M' ? 90 : op == 'E' ? 0 : 80;
+      double y = op == 'K' ? 252 : 257;
+      double h = op == 'K' ? 270 : 300;
+      double scale = op == 'S' ? 2.25 : 2;
+      double r = op == 'B' ? 0.1 : 0.97;
+      over_other = op == 'O';
+      gl_set_glass_light_angle(op == 'L' ? 0.5 : 0);
+      float sc[128 * MB_INST];
+      int n = glass ? plain_chain_scene(sc, 0, 0, 0) : 0;
+      if (op == 'V' || op == 'P')
+        rect_at(sc + n++ * MB_INST, 10, 10, 8, 8, op == 'V' ? 9 : 4, 1, 1, 1, op == 'V' ? MB_VIEW_TEX + 1 : 7, 150, h);
+      if (op == 'N') {
+        rect_at(sc + n++ * MB_INST, 10, 10, 10, 10, 14, 0, 0, 0, 0, 150, h);
+        rect_at(sc + n++ * MB_INST, 10, 10, 10, 10, 15, 0, 0, 0, 0, 150, h);
+      }
+      rect_at(sc + n++ * MB_INST, x + 2, y + 2, 2, 12, 0, (i % 5) * 0.2, 0.4, 1, 0, 150, h);
+      if (!pass) {
+        glass_forget();
+        cur_w = 150; cur_h = h; cur_scale = scale;
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(sc, n, r, 0.97, 0.98);
+        cold[i] = pixels_of_fb(target_fb);
+        continue;
+      }
+
+      handed_frame got;
+      if (op == 'R' || op == 'D' || op == 'J') {
+        fm_made_frame((double[]){0, 0, 0, 0}, 1, 150, 300, r, 0.97, 0.98);
+        fm_made.scale = 2;
+        CHECK(fm_publish());
+        if (op == 'R') {
+          CHECK(fm_take(&got));
+          fm_keep(&got, 0); // unshown readback
+        } else if (op == 'D') fm_drop_pending(); // J: overwritten
+      }
+      if (op == 'A') fm_shown(0); // reactivated
+      if (op == 'C') gl_surface_told();
+      if (op == 'T') mb_render_trim();
+      if (op == 'G') glass_forget();
+      if (op == 'Y') view_gen++;
+      if (op == 'U') __atomic_store_n(&veil_settling, 1, __ATOMIC_RELEASE); // previous frame still easing
+      if (op == 'Q') gl_record_oom();
+      if (op == 'F') fm_said_shift(0, 0, 150, h, 0, -2);
+      if (op == '2') fm_said(1, 1, 2, 2);
+      fm_said(x, y, op == 'W' ? 60 : 6, 28.75);
+      float *f = fm_present(gl_frame_floats(n), n, r, 0.97, 0.98, 150, h, scale);
+      fm_made.count = mb_groups_floats(f, sc, n);
+      CHECK(fm_publish());
+      CHECK(fm_take(&got));
+      fm_keep(&got, 1);
+
+      chat_stats_begin(target_fb);
+      current_draw_fb = (GLuint)-1;
+      age_target = target_fb;
+      age_ground = 0;
+      int before = blurs_made, q = age_queries;
+      gl_present_window(op == 'Z' ? 0 : view_gen, pass == 2 && op != '-' ? query_age : NULL);
+      if (op == 'Q') {
+        CHECK(mb_render_take_gpu_error() == 1);
+        CHECK(!gl_solid_step(1, 2, 0)); // recovery invalidates the captures and requires a full draw
+      }
+      fm_shown(!encode_missing);
+      if (op != 'X') surface_swapped(); // no swap confirmation: next draw must not reuse
+      chat_stats st;
+      chat_stats_end(&st, 1, before, 0);
+      age_target = 0;
+      int hit = age_ground > 0 && !st.ops[PC_TARGET][PO_CLEAR_FULL];
+      int want = pass == 2 && expected[i] == '+';
+      if (hit != want) fprintf(stderr, "age frame=%d op=%c age=%d hit=%d expected=%d shown=%d\n",
+                               i, op, test_age, hit, want, surface_run.shown);
+      CHECK(hit == want);
+      if (hit) {
+        CHECK(age_ground == (x == 0 ? 13 : 14) * 60);
+        CHECK(!st.fb_blits && !st.blurs && !canvas_ok && st.ops[PC_TARGET][PO_LOAD] == 1);
+      }
+      if (canvas_ok || strchr("W2SPVONZUQG", op)) CHECK(age_queries == q);
+      if (op == 'F') CHECK(canvas_ok && shift_warm_ttl == 4);
+      if (!strchr(events ? events : "", 'F')) CHECK(!canvas_ok);
+      hits += hit;
+      area += hit ? age_ground : fb_w * fb_h;
+      binds += st.fb_binds; blits += st.fb_blits; captures += st.blurs;
+      draws += st.draws; programs += st.programs;
+      for (int o = 0; o < PO_N; o++) canvas += st.ops[PC_CANVAS][o];
+      unsigned char *px = pixels_of_fb(target_fb);
+      CHECK(memcmp(px, cold[i], (size_t)fb_w * fb_h * 4) == 0);
+      free(px);
+      if (pass == 2) free(cold[i]);
+      CHECK(glGetError() == GL_NO_ERROR);
+    }
+    if (!pass) continue;
+    printf("gles_render_test: simulated_age order=%s events=%s enabled=%d hits=%d/%d queries=%d "
+           "target_px=%d/%d canvas=%d blits=%d blurs=%d draws=%d programs=%d binds=%d\n",
+           order, events ? events : "caret", pass == 2, hits, frames, age_queries, area, frames * fb_w * fb_h,
+           canvas, blits, captures, draws, programs, binds);
+  }
+}
+
+static void surface_age_test(void) {
+  GLuint fb[4], tex[4], saved = target_fb;
+  int saved_off = offscreen;
+  offscreen = 0;
+  gl_parts_whole = 1;
+  glGenFramebuffers(4, fb);
+  glGenTextures(4, tex);
+  for (int i = 0; i < 4; i++) {
+    glBindTexture(GL_TEXTURE_2D, tex[i]);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb[i]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  }
+  age_sequence(fb, "010101010101", NULL, "....++++++++", 1);
+  age_sequence(fb, "012012012012", NULL, "......++++++", 1);
+  age_sequence(fb, "012301230123", NULL, "........++++", 1);
+  // Rotation changes, including age 1, an age >4 and too little fresh history immediately afterwards.
+  age_sequence(fb, "0123012301122211111100111", NULL, "........+++..+.+++++...++", 1);
+  age_sequence(fb, "000000000000", "...0..-..G..", "..+..+..+..+", 1);
+  // A new physical rectangle, a changed ground or light, the left edge and keyboard overlap.
+  age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", "..+.+..+...+..+.....+", 0);
+  // Re-entry, resize, a missing swap report, an unshown take, a discarded frame and an overwritten one.
+  age_sequence(fb, "000000000000000000", "...A.C.X.R.D..J...", "..+.+.++..+..+.+++", 0);
+  // Excessive damage, multiple parts, transparency, native picture, absent texture and a nonlocal layer.
+  age_sequence(fb, "0000000000000000000000", "...W..2..O..V..P...N..", "..+..+..+..+..+...+..+", 0);
+  // Two frames also servicing redraws, then a different view and a return after unobserved swaps.
+  age_sequence(fb, "000000000000", "...ZZ..Y.Y..", "..+...+.+.++", 1);
+  // Dynamic settling, then a reported failure and recovery. No queries until glass is valid again.
+  age_sequence(fb, "0000000000", "...U..Q...", "..+..+...+", 1);
+  // A shift after a direct draw warms its own canvas. The next four frames still use that canvas.
+  age_sequence(fb, "000000000000", "...F......T.", "..+......+.+", 0);
+  surface_forget();
+  glass_forget();
+  canvas_invalidate();
+  glDeleteFramebuffers(4, fb);
+  glDeleteTextures(4, tex);
+  glBindFramebuffer(GL_FRAMEBUFFER, saved);
+  target_fb = saved;
+  gl_parts_whole = 0;
+  offscreen = saved_off;
+}
+
+// A previous view's GL thread can report its swap after another view has drawn.
+// Creation and join order all accesses even on a renderer that wrongly shares the run.
+static void *late_surface_swap(void *arg) {
+  int *isolated = arg;
+  *isolated = !surface_run.shown && !surface_run.pending;
+  surface_run.pending = 2;
+  surface_swapped();
+  *isolated &= surface_run.shown == 2 && !surface_run.pending;
+  surface_forget();
+  return NULL;
+}
+
+static void surface_thread_test(void) {
+  pthread_t old;
+  int isolated = 0;
+  surface_run.shown = 3;
+  surface_run.pending = 4;
+  int err = pthread_create(&old, NULL, late_surface_swap, &isolated);
+  CHECK(!err);
+  if (err) return;
+  CHECK(!pthread_join(old, NULL));
+  CHECK(isolated);
+  CHECK(surface_run.shown == 3 && surface_run.pending == 4);
+  surface_swapped();
+  CHECK(surface_run.shown == 4 && !surface_run.pending);
+  surface_forget();
+}
+
 int main(void) {
+  surface_thread_test();
+  if (failed) return 1;
+  puts("gles_render: surface_thread ok");
   EGLDisplay dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
     fprintf(stderr, "gles_render_test: no surfaceless EGL display\n");
@@ -2434,6 +2660,8 @@ int main(void) {
   {
     enum { CH_FRAMES = 4 };
     static float csc[64 * MB_INST];
+    // (each pass turns the tiler off or on as it compares; what the other tests run with is put back after)
+    const int saved_sim = sim_sticky_discard;
     for (int words = 0; words < 2; words++) {
       for (int dark = 0; dark < 2; dark++) {
         unsigned char *ref[CH_FRAMES];
@@ -2462,7 +2690,7 @@ int main(void) {
               free(px);
             }
           }
-          sim_sticky_discard = 0;
+          sim_sticky_discard = saved_sim;
           sim_discarded_n = 0;
           if (pass == 0) ref_resolves = resolves;
           CHECK(same);
@@ -2517,11 +2745,58 @@ int main(void) {
         gl_present(csc, sn, 0.97, 0.97, 0.98);
         px[pass] = pixels_of_fb(test_fb);
       }
-      sim_sticky_discard = 0;
+      sim_sticky_discard = saved_sim;
       sim_discarded_n = 0;
       CHECK(memcmp(px[0], px[1], px_bytes) == 0 && memcmp(px[0], px[2], px_bytes) == 0);
       CHECK(lookahead_chained == 1 && lv[0].w == fb_w && lv[0].h == fb_h);
       for (int i = 0; i < 3; i++) free(px[i]);
+    }
+    // Two frosted sheets in one frame, the first's capture (its blur's reach) as large as lv[0], not chained, the second
+    // over the whole window and over the first, chained: the first copy into the shared lv[0] is never discarded
+    // before it either, or a tiler carries that discard across both copies into the chain's scissored draws (the
+    // second sheet over a level of what the tiles last held). With a progressive blur under them, a liquid capsule
+    // over them, both, or neither: the frame the same to the byte as with no lookahead, on a tiler.
+    for (int variant = 0; variant < 4; variant++) {
+      int sn = 0;
+      for (int i = 0; i < 10; i++)
+        rect_at(csc + sn++ * MB_INST, 8, 4 + i * 30.0, 130 - (i % 3) * 20, 22, 0, 0.2 + 0.07 * (i % 4), 0.5,
+                0.85 - 0.06 * (i % 5), 0, 150.0, 300.0);
+      if (variant & 1) chain_progressive_at(csc + sn++ * MB_INST, 0, 50, 1, -20, 0);
+      for (int s = 0; s < 2; s++) {
+        float *sh = csc + (size_t)sn++ * MB_INST;
+        if (s == 0) rect_at(sh, 16, 16, 118, 268, 5, 0.98, 0.98, 0.98, -31, 150.0, 300.0);
+        else rect_at(sh, 0, 0, 150, 300, 5, 0.97, 0.97, 0.98, -32, 150.0, 300.0);
+        sh[6] = 1.4;
+        sh[7] = 18.0;
+        sh[11] = 0.3;
+        sh[15] = 1.0;
+      }
+      if (variant & 2) liquid_at(csc + sn++ * MB_INST, 40, 120, 70, 36, 18, -33, 150.0, 300.0, 0);
+      unsigned char *px[2];
+      int chained = 0, scissored_draws = sticky_discard_scissored_draws;
+      for (int pass = 0; pass < 2; pass++) {
+        glass_forget();
+        gl_adaptive_reset();
+        lookahead_force_off = pass == 0;
+        sim_sticky_discard = pass == 1;
+        sim_discarded_n = 0;
+        lookahead_chained = 0;
+        gl_present(csc, sn, 0.97, 0.97, 0.98);
+        px[pass] = pixels_of_fb(test_fb);
+        if (pass == 1) chained = lookahead_chained;
+      }
+      sim_sticky_discard = saved_sim;
+      sim_discarded_n = 0;
+      scissored_draws = sticky_discard_scissored_draws - scissored_draws;
+      size_t changed = 0;
+      for (size_t i = 0; i < px_bytes; i += 4) changed += memcmp(px[0] + i, px[1] + i, 4) != 0;
+      printf("gles_render_test: lookahead_chain two_sheets variant=%d chained=%d sticky=%d changed=%zu/%zu\n", variant,
+             chained, scissored_draws, changed, px_bytes / 4);
+      CHECK(chained > 0 && lv[0].w == fb_w && lv[0].h == fb_h);
+      CHECK(scissored_draws == 0);
+      CHECK(changed == 0);
+      CHECK(glGetError() == GL_NO_ERROR);
+      for (int i = 0; i < 2; i++) free(px[i]);
     }
     CHECK(chain_lv0_discards == 0);
     lookahead_force_off = 0;
@@ -2540,6 +2815,7 @@ int main(void) {
   {
     enum { PC_FRAMES = 3 };
     static float psc[256 * MB_INST];
+    const int saved_sim = sim_sticky_discard;
     int chained_whole = 0;
     for (int variant = 0; variant <= 7; variant++) {
       // (dark too where the chain is drawn; what keeps a capture out is the same in either)
@@ -2572,7 +2848,7 @@ int main(void) {
               free(px);
             }
           }
-          sim_sticky_discard = 0;
+          sim_sticky_discard = saved_sim;
           sim_discarded_n = 0;
           CHECK(same);
           if (pass == 1 && variant == 0) {
@@ -2745,6 +3021,7 @@ int main(void) {
     gl_parts_whole = 0;
     offscreen = saved_off;
   }
+  surface_age_test();
 
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
   {
@@ -4002,6 +4279,7 @@ int main(void) {
                                 ((size_t)(fb_h - 1 - 200 * 2) * (size_t)fb_w + 67 * 2) * 4};
       int worst[2][2] = {{0, 0}, {0, 0}};
       int eased[2][2] = {{0, 0}, {0, 0}};
+      const int saved_sim = sim_sticky_discard;
       for (int sim = 0; sim < 2; sim++) {
         sim_sticky_discard = sim;
         sim_discarded_n = 0;
@@ -4025,7 +4303,7 @@ int main(void) {
         }
         for (int c = 0; c < 2; c++) eased[sim][c] = ad_slots[sid[c]].updated_serial > at0[c];
       }
-      sim_sticky_discard = 0;
+      sim_sticky_discard = saved_sim;
       sim_discarded_n = 0;
       // (the frames did ease the first's slot and leave the second's to the copy: what the test is of)
       CHECK(eased[0][0] && !eased[0][1] && eased[1][0] && !eased[1][1]);
@@ -7950,6 +8228,66 @@ int main(void) {
       mb_render_trim();
     }
 
+    // Six settling capsules already fit inside the two damaged bars. The last two
+    // straddle the viewport, so combining them would cancel the scroll blit.
+    {
+      const int saved_pw = gl_parts_whole;
+      const double saved_dt = ad_fixed_dt;
+      unsigned char *reference = NULL;
+      gl_parts_whole = 1;
+      gl_set_fixed_dt(1.0 / 120.0);
+      for (int partial = 0; partial <= 1; partial++) {
+        mb_render_trim();
+        glass_forget();
+        offscreen = 0;
+        for (int frame = -1; frame <= 1; frame++) {
+          BUILD_SCROLL_SCENE(frame == 1 ? -4.0 : -16.0);
+          // New slots start settled. Change their backdrop on the warm-up frame.
+          if (frame < 0)
+            rect_at(sc + sn++ * MB_INST, 0, 0, 150, 300, 0, 0, 0, 0, 0, 150, 300);
+          for (int i = 0; i < 6; i++) {
+            const double xs[] = {53, 53, 100, 4, 4, 100};
+            float *g = sc + sn++ * MB_INST;
+            rect_at(g, xs[i], i % 2 ? 279 : 5, 46, 16, 6, 0.98, 0.98, 0.98, -610 - i, 150, 300);
+            g[4] = 8; g[6] = 1; g[7] = 2;
+            g[11] = 0.4f; g[13] = 10; g[14] = -1; g[15] = 1;
+          }
+          GLuint prior = canvas_fb;
+          if (frame == 0 || (frame == 1 && partial)) {
+            mb_host_render_scroll_shift(0, 0, 150, 300, 0, frame ? 24 : -32);
+            mb_host_render_dirty(0, 0, 150, 40);
+            mb_host_render_dirty(0, 260, 150, 40);
+            mb_host_render_dirty(110, 78, 40, 150); // both fixed overlays and their shifted positions
+          } else {
+            // Discard the warm canvas and cached captures, preserving temporal state.
+            canvas_invalidate();
+            slots_invalidate();
+            mb_host_render_dirty(0, 0, -1, -1);
+          }
+          gl_present(sc, sn, 0.94, 0.95, 0.97);
+          if (frame < 0) continue;
+          if (frame == 0) {
+            int settling = 0;
+            for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+              if (ad_slots[i].active && ad_slots[i].settle_left > 0) settling++;
+            CHECK(gl_adaptive_settling() && settling == 6);
+            CHECK(canvas_ok && canvas_fb && !canvas_fb2);
+          } else if (partial) {
+            CHECK(canvas_ok && canvas_fb && canvas_fb != prior && canvas_fb2 == prior);
+            unsigned char *pixels = pixels_of_fb(test_fb);
+            CHECK(memcmp(reference, pixels, (size_t)fb_w * fb_h * 4) == 0);
+            free(pixels);
+          } else {
+            reference = pixels_of_fb(test_fb);
+          }
+        }
+      }
+      free(reference);
+      gl_set_fixed_dt(saved_dt);
+      gl_parts_whole = saved_pw;
+      mb_render_trim();
+    }
+
     // 4) Offscreen ScrollShift path (offscreen = 1)
     offscreen = 1;
     canvas_ok = 0;
@@ -8134,12 +8472,20 @@ int main(void) {
   if (test_pic_tex) glDeleteTextures(1, &test_pic_tex);
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglDestroyContext(dpy, ctx);
+  sim_discarded_n = 0;
   program_recovery(dpy, ncfg > 0 ? cfg : EGL_NO_CONFIG_KHR, ctx_attrs);
   eglTerminate(dpy);
 
   // (in every frame above: the adaptive capsules' and the bare words' states and peaks never discarded,
   // sim_sticky_discard)
   CHECK(kept_state_discards == 0);
+  // (and, sim_sticky_discard on throughout: no scissored draw ever began on tiles a discard left unloaded, and every
+  // discard was simulated)
+  if (sticky_discard_scissored_draws || sim_discarded_overflows)
+    printf("gles_render_test: sticky_discard_scissored_draws=%d sim_discarded_overflows=%d\n",
+           sticky_discard_scissored_draws, sim_discarded_overflows);
+  CHECK(sticky_discard_scissored_draws == 0);
+  CHECK(sim_discarded_overflows == 0);
   frame_mail_quiet_test();
   if (!failed) printf("gles_render_test: OK\n");
   return failed;
