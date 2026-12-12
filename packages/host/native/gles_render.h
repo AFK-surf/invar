@@ -3859,6 +3859,41 @@ static int ensure_lens_levels(int w, int h) {
   return rebuild_levels(lens_lv, 4, &lens_w, &lens_h, nw, nh, GL_RGBA8);
 }
 
+// The only two ways this renderer lets an attachment go before writing it (glInvalidateFramebuffer); `invar audit`
+// (INVAR_E017_RAW_GLES_INVALIDATE) refuses the call anywhere else in packages/host/native. A tiler (Adreno, Mali)
+// carries a discard on into whatever pass next writes the attachment: when that pass draws only part of it (scissored,
+// a smaller viewport, blending over a copy), the rest comes back as the tiles' old contents, noise on the screen.
+//
+// gl_discard_for_full_pass: `att` of the framebuffer bound at `target` let go, only when the very next write to it is
+// an unscissored draw or a glClear covering the whole attachment (post_pass_ex over all of dst, lens_lv[0]).
+static inline void gl_discard_for_full_pass(GLenum target, GLenum att) {
+#ifdef GL_ES_VERSION_3_0
+  glInvalidateFramebuffer(target, 1, &att);
+#else
+  (void)target;
+  (void)att;
+#endif
+}
+
+// gl_blit_whole_final: src_fb's (sx0, sy0)-(sx1, sy1) blitted unscissored over all of dst_fb (0, 0)-(dst_w, dst_h),
+// what dst_fb held let go first. Only for a final target, written whole by this blit and never drawn into again after
+// it (sampled as a texture or swapped): blur_into's out->fb, the surface in canvas_shown when it is the default
+// framebuffer. Never for one a later pass draws part of (canvas_fb / canvas_fb2, lv[0], ad_fb, veil_fb): copy into
+// those with no discard. Leaves both framebuffers bound and the scissor off.
+static inline void gl_blit_whole_final(GLuint src_fb, int sx0, int sy0, int sx1, int sy1, GLuint dst_fb, int dst_w,
+                                       int dst_h, int is_default_fb) {
+  glDisable(GL_SCISSOR_TEST);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
+#ifdef GL_ES_VERSION_3_0
+  const GLenum att = is_default_fb ? GL_COLOR : GL_COLOR_ATTACHMENT0;
+  glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+#else
+  (void)is_default_fb;
+#endif
+  glBlitFramebuffer(sx0, sy0, sx1, sy1, 0, 0, dst_w, dst_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+}
+
 static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
                          int scissored, int preserve_dst) {
   gl_bind_fb(GL_FRAMEBUFFER, dst->fb);
@@ -3871,8 +3906,7 @@ static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, i
     // or (0, 0, w, h)) so TBDR GPUs get hardware LOAD_OP_CLEAR on interior tiles without expanding renderArea to the
     // oversized backing texture.
     if (!scissored && w >= dst->w && h >= dst->h) {
-      const GLenum att = GL_COLOR_ATTACHMENT0;
-      glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+      gl_discard_for_full_pass(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0);
     } else {
       if (!scissored) {
         glEnable(GL_SCISSOR_TEST);
@@ -4745,53 +4779,53 @@ static int blur_into(const Grab *m, level *out) {
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
   const gl_chain_draw *chain = blur_chain && blur_chain->n > 0 ? blur_chain : NULL;
   level *blit_dst = raw_copy && !chain ? out : &lv[0];
-  gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
-  gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
-#ifdef GL_ES_VERSION_3_0
-  int cleared = 0;
-  // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
-  // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back. Nor is
-  // lv[0] discarded when a capture fills it: a later capture of the frame may be chained, copied into lv[0] with no
-  // discard or clear and drawn over, the discard carried across both copies into that pass (#849))
-  if (chain) {
-  } else if (blit_dst != &lv[0] && w >= blit_dst->w && h >= blit_dst->h) {
-    const GLenum att = GL_COLOR_ATTACHMENT0;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  if (!chain && blit_dst != &lv[0] && w >= blit_dst->w && h >= blit_dst->h) {
+    // (blit_dst is out here: the raw copy, the slot's whole and last write)
+    gl_blit_whole_final(target_fb, m->px0, m->pb0, m->px0 + w, m->pb0 + h, blit_dst->fb, w, h, 0);
   } else {
-    // A capture is most often smaller than lv[0] (sized to the largest yet, 512 at least): the copy's own rectangle
-    // cleared first, scissored to it (#605: never the whole attachment before a partial write, #598), so a tiler
-    // begins it with LOAD_OP_CLEAR rather than loading what the level held; the blit, cut by the same scissor, writes
-    // all of it.
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, w, h);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    cleared = 1;
-  }
-#endif
-  glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
+    int cleared = 0;
 #ifdef GL_ES_VERSION_3_0
-  if (cleared) glDisable(GL_SCISSOR_TEST);
+    // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
+    // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back. Nor
+    // is lv[0] discarded when a capture fills it: a later capture of the frame may be chained, copied into lv[0] with
+    // no discard or clear and drawn over, the discard carried across both copies into that pass (#849))
+    if (!chain) {
+      // A capture is most often smaller than lv[0] (sized to the largest yet, 512 at least): the copy's own rectangle
+      // cleared first, scissored to it (#605: never the whole attachment before a partial write, #598), so a tiler
+      // begins it with LOAD_OP_CLEAR rather than loading what the level held; the blit, cut by the same scissor,
+      // writes all of it.
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(0, 0, w, h);
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      cleared = 1;
+    }
 #endif
+    glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (cleared) glDisable(GL_SCISSOR_TEST);
+  }
   if (chain) {
     chain_draw_into_lv0(m, chain);
     if (raw_copy) {
       // (no blur: the copy as it is into the slot, nothing drawn into the slot after it)
-      gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
-      gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
-#ifdef GL_ES_VERSION_3_0
       if (w >= out->w && h >= out->h) {
-        const GLenum att = GL_COLOR_ATTACHMENT0;
-        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+        gl_blit_whole_final(lv[0].fb, 0, 0, w, h, out->fb, w, h, 0);
       } else {
+        gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
+        gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
+#ifdef GL_ES_VERSION_3_0
         glEnable(GL_SCISSOR_TEST);
         glScissor(0, 0, w, h);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-      }
 #endif
-      glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-      glDisable(GL_SCISSOR_TEST);
+        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#ifdef GL_ES_VERSION_3_0
+        glDisable(GL_SCISSOR_TEST);
+#endif
+      }
       return 1;
     }
   }
@@ -9783,19 +9817,17 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, int di
 
 // The canvas onto the surface (target_fb), whole.
 static void canvas_shown(void) {
-  glDisable(GL_SCISSOR_TEST);
-  gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb);
-  gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
-#ifdef GL_ES_VERSION_3_0
   // (the surface's own, fb_w x fb_h as it was told, written whole by the blit, unscissored: what it held let go first,
   // so a tiler does not load the surface into its tiles only to cover them; the whole attachment overwritten, #598's
-  // partial write is not)
+  // partial write is not. A framebuffer of the caller's (target_fb != 0) is kept: it may be drawn over after)
   if (target_fb == 0) {
-    const GLenum att = GL_COLOR;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+    gl_blit_whole_final(canvas_fb, 0, 0, fb_w, fb_h, target_fb, fb_w, fb_h, 1);
+  } else {
+    glDisable(GL_SCISSOR_TEST);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
+    glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   }
-#endif
-  glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   gl_bind_fb(GL_FRAMEBUFFER, target_fb);
 }
 
@@ -10661,10 +10693,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         // Pass 1: render children into lens_lv[0]
         gl_bind_fb(GL_FRAMEBUFFER, lens_lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
-        if (pw >= lens_lv[0].w && ph >= lens_lv[0].h) {
-          const GLenum att = GL_COLOR_ATTACHMENT0;
-          glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
-        }
+        if (pw >= lens_lv[0].w && ph >= lens_lv[0].h) gl_discard_for_full_pass(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0);
 #endif
         // (u_bd off any lens level: one bound there by a lens before is drawn into now)
         glActiveTexture(GL_TEXTURE2);

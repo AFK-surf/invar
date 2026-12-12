@@ -3199,6 +3199,85 @@ def _run_dep_hygiene_audit(target_dir, add_diag):
                 )
 
 
+def _strip_c_comments_and_strings(src):
+    """C/C++ source with `//` and `/* */` comments and string / char literals blanked to spaces (newlines and offsets
+    kept)."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif c == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c == '"' or c == "'":
+            j = i + 1
+            while j < n and src[j] != c and src[j] != "\n":
+                j += 2 if src[j] == "\\" else 1
+            j = min(j + 1, n)
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _c_matching_brace(code, open_at):
+    """Offset of the `}` closing the `{` at open_at in comment- and string-free C, or -1."""
+    depth = 0
+    for i in range(open_at, len(code)):
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+# E017: the two helpers of gles_render.h whose bodies alone may call glInvalidateFramebuffer (their definitions: a
+# parameter list then `{`, never a call's `;`)
+_E017_HELPER_DEF = re.compile(r"\b(?:gl_discard_for_full_pass|gl_blit_whole_final)\s*\([^;{}()]*\)\s*\{")
+# a call, its name in any number of parentheses too: `(glInvalidateFramebuffer)(...)`
+_E017_CALL = re.compile(r"(?:\(\s*)*\bglInvalidateFramebuffer(?:\s*\))*\s*\(")
+
+
+def _splice_c_lines(src):
+    """C source with its backslash-newline line continuations removed (translation phase 2), and for each character
+    left the 1-based physical line it came from."""
+    out = []
+    lines = []
+    line = 1
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "\\":
+            j = i + 1
+            if j < n and src[j] == "\r":
+                j += 1
+            if j < n and src[j] == "\n":
+                line += 1
+                i = j + 1
+                continue
+        out.append(c)
+        lines.append(line)
+        if c == "\n":
+            line += 1
+        i += 1
+    return "".join(out), lines
+
+
 def cmd_audit(args):
     diags = []
 
@@ -3419,6 +3498,52 @@ def _cmd_audit_body(
                 f"Windows baked shaders stale ({win_baked['baked_keys_matched']}/{len(win_baked['baked_keys_expected'])} cold-start keys matched); missing: {', '.join(win_baked['baked_keys_missing'])}",
                 "Rebake win_shaders_baked.h on Windows with packages/host/tools/bake_win_shaders.c.",
             )
+
+    # E017: on GLES a tiler carries a discard (glInvalidateFramebuffer) on into the next pass that writes the
+    # attachment; when that pass draws only part of it the rest shows the tiles' old contents. The call is allowed only
+    # inside the bodies of the two helpers of gles_render.h that hold its contract.
+    # (the repository's own root is audited however it is named, `.` included, though a pion.toml there makes it look
+    # like an external app)
+    e017_root = os.path.realpath(target_dir) if target_dir else os.path.realpath(INVAR_ROOT)
+    e017_dir = os.path.join(e017_root, "packages", "host", "native")
+    if (not is_external_app or e017_root == os.path.realpath(INVAR_ROOT)) and os.path.isdir(e017_dir):
+        for fn in sorted(os.listdir(e017_dir)):
+            if not (fn.endswith(".c") or fn.endswith(".h")):
+                continue
+            fp_e017 = os.path.join(e017_dir, fn)
+            if not os.path.isfile(fp_e017):
+                continue
+            with open(fp_e017, "r", encoding="utf-8", errors="replace") as f:
+                raw_e017 = f.read()
+            if "glInvalidateFramebuffer" not in raw_e017 and "\\" not in raw_e017:
+                continue
+            spliced_e017, phys_e017 = _splice_c_lines(raw_e017)
+            if "glInvalidateFramebuffer" not in spliced_e017:
+                continue
+            code_e017 = _strip_c_comments_and_strings(spliced_e017)
+            # (the helpers' bodies are exempt in gles_render.h alone, and only when their braces close)
+            allowed = []
+            if fn == "gles_render.h":
+                for hm in _E017_HELPER_DEF.finditer(code_e017):
+                    open_at = hm.end() - 1
+                    close_at = _c_matching_brace(code_e017, open_at)
+                    if close_at >= 0:
+                        allowed.append((open_at, close_at))
+            rel_e017 = os.path.relpath(fp_e017, e017_root).replace(os.sep, "/")
+            for cm in _E017_CALL.finditer(code_e017):
+                name_at = code_e017.index("glInvalidateFramebuffer", cm.start())
+                if any(a < name_at < b for a, b in allowed):
+                    continue
+                add_diag(
+                    "INVAR_E017_RAW_GLES_INVALIDATE",
+                    "error",
+                    rel_e017,
+                    phys_e017[name_at],
+                    "Raw `glInvalidateFramebuffer(...)` outside `gl_discard_for_full_pass` / `gl_blit_whole_final`",
+                    "Use `gl_discard_for_full_pass` (next write is an unscissored draw or clear of the whole attachment) or "
+                    "`gl_blit_whole_final` (a whole blit into a final target never drawn into again), or discard nothing: "
+                    "never discard before a copy that a partial (scissored) draw then goes over.",
+                )
 
     # E003: JS syntax check via node --check
     node = shutil.which("node")
