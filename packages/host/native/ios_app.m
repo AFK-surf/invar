@@ -92,33 +92,8 @@ static void say_system(NSDictionary *said) {
 // (the column of the app's places at the view's trailing edge, the room it takes: MBRoot)
 static CGFloat nav_right(void);
 
-@interface MBPos : UITextPosition
-@property(nonatomic) NSInteger i;
-+ (instancetype)at:(NSInteger)i;
-@end
-@implementation MBPos
-+ (instancetype)at:(NSInteger)i {
-  MBPos *p = [MBPos new];
-  p.i = i;
-  return p;
-}
-@end
-
-@interface MBRange : UITextRange
-@property(nonatomic) NSInteger a, b;
-+ (instancetype)from:(NSInteger)a to:(NSInteger)b;
-@end
-@implementation MBRange
-+ (instancetype)from:(NSInteger)a to:(NSInteger)b {
-  MBRange *r = [MBRange new];
-  r.a = MIN(a, b);
-  r.b = MAX(a, b);
-  return r;
-}
-- (UITextPosition *)start { return [MBPos at:self.a]; }
-- (UITextPosition *)end { return [MBPos at:self.b]; }
-- (BOOL)isEmpty { return self.a == self.b; }
-@end
+// (where the field's words are as the keyboard sees them: MBPos, MBRange, MB_TEXT_DOC_POSITIONS, mb_doc_word_at)
+#include "ios_text_doc.h"
 
 static int32_t menu_can;  // what the menu offers (hostapi text_menu_*: 1 cut, 2 copy, 4 paste, 8 select all, 64 own)
 static NSArray<NSString *> *menu_own;  // the words of the app's own items in their order (@hostapi.text_menu_own)
@@ -149,7 +124,18 @@ static NSArray<NSString *> *menu_own;  // the words of the app's own items in th
 - (void)requestFrame;
 @end
 
+// One entry per down delivered to the canvas. Keep the callback id and last point even if UIKit drops the touch.
+@interface MBCanvasPress : NSObject
+@property(nonatomic, weak) UITouch *touch;
+@property(nonatomic) BOOL pointer;
+@property(nonatomic) int code;  // finger id, or the pointer button at down
+@property(nonatomic) CGPoint point;
+@end
+@implementation MBCanvasPress
+@end
+
 static MBView *the_view;
+static void gesture_cancel(void);
 static const char *script;
 static void say(NSString *s);
 static int frames_drawn;
@@ -295,6 +281,11 @@ static void link_rate(CADisplayLink *l) {
 // a window's resize. Not in a scripted run (its frames are its steps'), nor before the first frame, nor within one.
 static BOOL in_frame;
 static double drawn_for;
+// A detached view may never see the lift. Close the press in the app too.
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  if (self == the_view && !self.window) gesture_cancel();
+}
 - (void)layoutSubviews {
   [super layoutSubviews];
   CGSize s = self.bounds.size;
@@ -430,6 +421,10 @@ static int windows_said;
 // Each touch at its own time (UITouch.timestamp: seconds since startup, CACurrentMediaTime's clock), which MoonBit
 // asks for while handling it; a move with the samples coalesced into it (120 Hz digitizers), each at its time.
 static double event_time = -1;
+// What the pointer's event being handled came from (@hostapi.event_finger): 0 an iPad's pointer (a mouse's or a
+// trackpad's, its touches UITouchTypeIndirectPointer: gesture_send), -1 a finger's (the system's hand: touches.pion's
+// kinds 10-14 say a finger) or none being handled.
+static int event_by = -1;
 // A touch's time on the frames' clock. A UITouch's timestamp is not always on it: an iPhone Duo's touches came some 665
 // ms behind CACurrentMediaTime for a while, all alike and however often the app began, then on it again (past
 // long_press_ms as they went down: every tap a long press). So as the first finger goes down, what
@@ -438,70 +433,116 @@ static double event_time = -1;
 static const double touch_late_most_ms = 100.0;
 static double touch_shift = 0;
 static double touch_ms(double stamp) { return MIN(stamp * 1000.0 + touch_shift, mb_now_ms()); }
-static void touches_begun(NSSet<UITouch *> *t, UIEvent *e) {
-  if (e.allTouches.count > t.count) return;  // (fingers down already: theirs goes on)
-  double stamp = t.anyObject.timestamp * 1000.0, now = mb_now_ms(), late = now - stamp;
-  double shift = fabs(late) > touch_late_most_ms ? late : 0;
-  if (fabs(shift - touch_shift) > touch_late_most_ms) {
-    say([NSString stringWithFormat:@"ios: touches %.0f ms behind the clock", late]);
-  }
-  touch_shift = shift;
+// Sample at the physical down. A page can wait for slop or a second finger for an arbitrary time before
+// handing that down to the canvas. That wait is part of the gesture, never part of the clock offset.
+static double touch_shift_at(double stamp) {
+  double late = mb_now_ms() - stamp * 1000.0;
+  return fabs(late) > touch_late_most_ms ? late : 0;
 }
-// Each finger by an id of its own from its down to its end (a UITouch is the same object all that while; its
-// coalesced samples are others): handed on as it comes (pointer kinds 10 down, 11 moved, 12 up, 13 called off, the id
-// where a button goes), what the fingers come to the app's to work out (touches.pion: two of them its, the first let
-// go the second the first, one called off all of it).
-static NSMapTable<UITouch *, NSNumber *> *touch_ids;
+// touches.pion turns the first finger into the same press that an iPad pointer drives directly (one view_held).
+// Accept either a single pointer or a group of fingers, including the ones taken from a page by MBTakeTouch.
+// Only a delivered down admits later samples. In particular, lifting the owner cannot promote a rejected touch.
+static NSMutableArray<MBCanvasPress *> *presses;
 static int touch_next = 1;
-static int touch_id(UITouch *u) {
-  if (!touch_ids) touch_ids = [NSMapTable weakToStrongObjectsMapTable];
-  NSNumber *n = [touch_ids objectForKey:u];
-  if (!n) {
-    n = @(touch_next++);
-    [touch_ids setObject:n forKey:u];
+static void abandon_pending_page(void);
+static BOOL touch_is_pointer(UITouch *u) { return u.type == UITouchTypeIndirectPointer; }
+static MBCanvasPress *gesture_press(UITouch *u) {
+  if (u)
+    for (MBCanvasPress *p in presses)
+      if (p.touch == u) return p;
+  return nil;
+}
+static MBCanvasPress *gesture_begin(UITouch *u, UIEvent *event, double shift) {
+  BOOL pointer = touch_is_pointer(u);
+  if ((presses.count && (pointer || presses.firstObject.pointer)) || gesture_press(u)) return nil;
+  if (!presses) presses = [NSMutableArray array];
+  if (!presses.count) {
+    if (fabs(shift - touch_shift) > touch_late_most_ms)
+      say([NSString stringWithFormat:@"ios: touches %.0f ms behind the clock", shift]);
+    touch_shift = shift;
   }
-  return n.intValue;
+  MBCanvasPress *p = [MBCanvasPress new];
+  p.touch = u;
+  p.pointer = pointer;
+  p.code = pointer ? ((event.buttonMask & UIEventButtonMaskSecondary) ? 2 : 0) : touch_next++;
+  [presses addObject:p];
+  if (pointer) abandon_pending_page();
+  return p;
 }
-// finger `u`'s event (`kind` 10-14) where sample `at` of it was, at its time
-static void touch_at(int kind, UITouch *u, UITouch *at, UIView *v) {
-  CGPoint p = [at locationInView:v];
-  event_time = touch_ms(at.timestamp);
-  mb_cb.pointer(kind, p.x, p.y, touch_id(u));
-  event_time = -1;
+static void gesture_send(MBCanvasPress *p, int kind, CGPoint point, double time) {
+  int was_by = event_by;
+  double was_time = event_time;
+  event_by = p.pointer ? 0 : -1;
+  event_time = time;
+  p.point = point;
+  if (kind == 12 || kind == 13) [presses removeObjectIdenticalTo:p];
+  mb_cb.pointer(p.pointer ? kind - 10 : kind, point.x, point.y, p.code);
+  event_time = was_time;
+  event_by = was_by;
 }
-// One callback's touches `t` handed on as `kind` in the order they were taken: by their times, one moment's by the
-// fingers' ids (given as each went down: touch_id), one finger's samples in their own order (a move's coalesced into
-// it, 120 Hz digitizers); never by the order the set lists them in, which is none. Fingers going down at one moment
-// take their ids in the order of where they are (top to bottom, then left to right). A move's samples but the last of
-// them all go as 14, more of the batch after it, so what they do is laid out once, as the last is taken (touches.pion).
+// One cancellation ends the whole gesture in touches.pion. Close every admitted id (including any extra fingers).
+static void gesture_cancel(void) {
+  for (MBCanvasPress *p in [presses copy]) gesture_send(p, 13, p.point, mb_now_ms());
+}
+// UIKit sets phases before dispatching the callbacks of one event. A begin may precede an end in that event:
+// leave that press to its own callback. A vanished touch, or an ended one absent from a later event, has lost
+// its callback. Cancel it in the app before taking another down, never silently discard a held press.
+static void gesture_recover(UIEvent *e) {
+  for (MBCanvasPress *p in presses) {
+    UITouch *u = p.touch;
+    if (!u || ((u.phase == UITouchPhaseEnded || u.phase == UITouchPhaseCancelled) && ![e.allTouches containsObject:u])) {
+      gesture_cancel();
+      return;
+    }
+  }
+}
+// Order a simultaneous down by position, fingers first. Use the same order to assign ids and deliver presses.
 static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
   if (kind == 10) {
-    touches_begun(t, e);
+    gesture_recover(e);
     NSArray<UITouch *> *down = [t.allObjects sortedArrayUsingComparator:^NSComparisonResult(UITouch *a, UITouch *b) {
       if (a.timestamp != b.timestamp) return a.timestamp < b.timestamp ? NSOrderedAscending : NSOrderedDescending;
+      if (touch_is_pointer(a) != touch_is_pointer(b)) return touch_is_pointer(a) ? NSOrderedDescending : NSOrderedAscending;
       CGPoint pa = [a locationInView:v], pb = [b locationInView:v];
       if (pa.y != pb.y) return pa.y < pb.y ? NSOrderedAscending : NSOrderedDescending;
       if (pa.x != pb.x) return pa.x < pb.x ? NSOrderedAscending : NSOrderedDescending;
       return NSOrderedSame;
     }];
-    for (UITouch *u in down) touch_id(u);
+    for (UITouch *u in down) {
+      MBCanvasPress *p = gesture_begin(u, e, touch_shift_at(u.timestamp));
+      if (p) gesture_send(p, kind, [u locationInView:v], touch_ms(u.timestamp));
+    }
+    return;
   }
+  // A pointer sends its latest sample, as a mouse does. Fingers send all coalesced samples in time order,
+  // breaking ties by finger id then sample index. Only the last sample closes the move batch (touches.pion).
   NSMutableArray<NSArray *> *all = [NSMutableArray array];
   for (UITouch *u in t) {
+    MBCanvasPress *p = gesture_press(u);
+    if (!p) continue;
+    if (kind == 13) {
+      gesture_cancel();
+      return;
+    }
+    if (p.pointer) {
+      gesture_send(p, kind, [u locationInView:v], touch_ms(u.timestamp));
+      return;
+    }
     NSArray<UITouch *> *some = kind == 11 ? [e coalescedTouchesForTouch:u] : nil;
-    if (some.count == 0) some = @[ u ];
-    int id = touch_id(u);
-    for (NSUInteger k = 0; k < some.count; k++) [all addObject:@[ u, some[k], @(id), @(k) ]];
+    if (!some.count) some = @[ u ];
+    for (NSUInteger k = 0; k < some.count; k++) [all addObject:@[ p, some[k], @(k) ]];
   }
   [all sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
     double ta = ((UITouch *)a[1]).timestamp, tb = ((UITouch *)b[1]).timestamp;
     if (ta != tb) return ta < tb ? NSOrderedAscending : NSOrderedDescending;
-    NSComparisonResult by = [(NSNumber *)a[2] compare:(NSNumber *)b[2]];
-    return by != NSOrderedSame ? by : [(NSNumber *)a[3] compare:(NSNumber *)b[3]];
+    int ia = ((MBCanvasPress *)a[0]).code, ib = ((MBCanvasPress *)b[0]).code;
+    if (ia != ib) return ia < ib ? NSOrderedAscending : NSOrderedDescending;
+    return [(NSNumber *)a[2] compare:b[2]];
   }];
   for (NSUInteger k = 0; k < all.count; k++) {
-    NSArray *s = all[k];
-    touch_at(kind == 11 && k + 1 < all.count ? 14 : kind, s[0], s[1], v);
+    UITouch *sample = all[k][1];
+    gesture_send(all[k][0], kind == 11 && k + 1 < all.count ? 14 : kind, [sample locationInView:v],
+                 touch_ms(sample.timestamp));
   }
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
@@ -632,13 +673,6 @@ static void ios_tap_key(int32_t code, int32_t mods) {
   ios_tap_key(1, 0);
 }
 
-- (NSString *)textInRange:(UITextRange *)range {
-  MBRange *r = (MBRange *)range;
-  NSInteger a = MAX(0, MIN(r.a, (NSInteger)self.doc.length));
-  NSInteger b = MAX(a, MIN(r.b, (NSInteger)self.doc.length));
-  return [self.doc substringWithRange:NSMakeRange(a, b - a)];
-}
-
 - (void)replaceRange:(UITextRange *)range withText:(NSString *)text {
   MBRange *r = (MBRange *)range;
   [self echo:NSMakeRange(r.a, r.b - r.a) with:text];
@@ -681,39 +715,9 @@ static void ios_tap_key(int32_t code, int32_t mods) {
   send_text(2, @"", 0, 0);
 }
 
-- (UITextPosition *)beginningOfDocument { return [MBPos at:0]; }
-- (UITextPosition *)endOfDocument { return [MBPos at:self.doc.length]; }
-
-- (UITextRange *)textRangeFromPosition:(UITextPosition *)a toPosition:(UITextPosition *)b {
-  return [MBRange from:((MBPos *)a).i to:((MBPos *)b).i];
-}
-- (UITextPosition *)positionFromPosition:(UITextPosition *)p offset:(NSInteger)o {
-  NSInteger i = ((MBPos *)p).i + o;
-  if (i < 0 || i > (NSInteger)self.doc.length) return nil;
-  return [MBPos at:i];
-}
-- (UITextPosition *)positionFromPosition:(UITextPosition *)p
-                             inDirection:(UITextLayoutDirection)d
-                                  offset:(NSInteger)o {
-  NSInteger s = (d == UITextLayoutDirectionLeft || d == UITextLayoutDirectionUp) ? -o : o;
-  return [self positionFromPosition:p offset:s];
-}
-- (NSComparisonResult)comparePosition:(UITextPosition *)a toPosition:(UITextPosition *)b {
-  NSInteger x = ((MBPos *)a).i, y = ((MBPos *)b).i;
-  return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
-}
-- (NSInteger)offsetFromPosition:(UITextPosition *)a toPosition:(UITextPosition *)b {
-  return ((MBPos *)b).i - ((MBPos *)a).i;
-}
+// (its words, the places in them and the ranges between, as the keyboard and the tokenizer read them: ios_text_doc.h)
+MB_TEXT_DOC_POSITIONS
 - (id<UITextInputTokenizer>)tokenizer { return self.tok; }
-- (UITextPosition *)positionWithinRange:(UITextRange *)range farthestInDirection:(UITextLayoutDirection)d {
-  MBRange *r = (MBRange *)range;
-  return [MBPos at:(d == UITextLayoutDirectionLeft || d == UITextLayoutDirectionUp) ? r.a : r.b];
-}
-- (UITextRange *)characterRangeByExtendingPosition:(UITextPosition *)p inDirection:(UITextLayoutDirection)d {
-  NSInteger i = ((MBPos *)p).i;
-  return [MBRange from:i to:i];
-}
 - (NSWritingDirection)baseWritingDirectionForPosition:(UITextPosition *)p
                                           inDirection:(UITextStorageDirection)d {
   return NSWritingDirectionLeftToRight;
@@ -747,9 +751,9 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 }
 // The system's edit actions (its floating edit menu: mb_host_text_menu; a hardware keyboard's ⌘X, ⌘C, ⌘V, ⌘A; a
 // scripted run's paste): what the field's menu offers (cut and copy over words picked, paste, select all), done as
-// Android's floating menu does them (MBView.textMenu): cut, copy and select all as the field's own keys, the
-// clipboard's words pasted (text kind 8: put in as typed, a step of its own to undo; a long paste is the app's to take:
-// the editor's paste_limit). A picture on it (a screenshot copied) is the app's ⌘V (1000 + v) as the Mac's paste_now
+// Android's floating menu does them (MBView.textMenu): cut, copy and select all as the field's own keys, Select over
+// the caret the word there (select:, iOS's own), the clipboard's words pasted (text kind 8: put in as typed, a step of
+// its own to undo; a long paste is the app's to take: the editor's paste_limit). A picture on it (a screenshot copied) is the app's ⌘V (1000 + v) as the Mac's paste_now
 // sends it, read there and then (@hostapi.clip_read, within the paste the person chose: no "allow paste" asked) and
 // put in as a file where the field takes files. Nothing else of the system's (look up, translate, share…), which
 // Android's menu has none of either.
@@ -759,6 +763,9 @@ static void ios_tap_key(int32_t code, int32_t mods) {
   if (action == @selector(cut:)) return (menu_can & 1) != 0;
   if (action == @selector(copy:)) return (menu_can & 2) != 0;
   if (action == @selector(selectAll:)) return (menu_can & 8) != 0;
+  // (Select over the caret: the word there, as UITextField's menu offers it: ios_ime.h)
+  if (action == @selector(select:))
+    return mb_ime_can_select(self, ime_action_kind == 4) && mb_doc_word_at(self, self.sel.location).location != NSNotFound;
   return NO;
 }
 - (void)paste:(id)sender {
@@ -774,6 +781,17 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 - (void)cut:(id)sender { mb_cb.key(14, 0); [self requestFrame]; }
 - (void)copy:(id)sender { mb_cb.key(13, 0); [self requestFrame]; }
 - (void)selectAll:(id)sender { mb_cb.key(12, 0); [self requestFrame]; }
+// The menu's Select: the word at the caret, as the system's tokenizer finds it round the caret (ios_text_doc.h's
+// mb_doc_word_at), picked here and in the field. Send text_menu_select so the field can distinguish the
+// menu action from an ordinary selection change (setSelectedTextRange:, kind 3).
+- (void)select:(id)sender {
+  if (!mb_ime_can_select(self, ime_action_kind == 4)) return;
+  NSRange w = mb_doc_word_at(self, self.sel.location);
+  if (w.location == NSNotFound) return;
+  mb_ime_put_sel(self, w);
+  send_text(15, @"", (int)w.location, (int)NSMaxRange(w));
+  [self requestFrame];
+}
 // The keyboard as Android's app asks for it (MBView.onCreateInputConnection: plain text, many lines, its suggestions,
 // no action of its own): no capitals put in by itself, no quotes or dashes made curly, its return key a new line the
 // field decides on; a search field's (hostapi ime_action, apple_device.h) its search key, an address's the keyboard
@@ -814,31 +832,57 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 @property(nonatomic) CGPoint from;
 // when the first finger went down (its timestamp then: what the canvas is given as its down's time)
 @property(nonatomic) double fromTime;
+@property(nonatomic) double fromShift;  // applied only if this page starts the canvas gesture
 @property(nonatomic) double slop;
 @property(nonatomic, copy) NSString *mode;
+- (void)abandonPending;
 @end
 
+// The page can stay completely still through a pointer click. Once the canvas accepts the pointer,
+// the earlier page down can no longer be delivered, even if recognition happens after the click.
+static __weak MBTakeTouch *pending_page;
+static void abandon_pending_page(void) {
+  [pending_page abandonPending];
+}
+
 @implementation MBTakeTouch
-// finger `u`'s event (kind 10-13, as the canvas's own: touch_at) at `p`, at time `t`
+// UIKit need not reset synchronously when asked to fail. A rejected page finger must never be replayed
+// after the pointer has left. Nothing pending has reached the canvas, so leave its active presses alone.
+- (void)abandonPending {
+  if (pending_page == self) pending_page = nil;
+  self.one = nil;
+  self.two = nil;
+  self.mode = nil;
+  self.state = UIGestureRecognizerStateFailed;
+}
+// Page fingers use the canvas's admission and cancellation rules, including the delayed down on takeover.
 - (void)canvasTouch:(int)kind of:(UITouch *)u at:(CGPoint)p time:(double)t {
-  event_time = touch_ms(t);
-  mb_cb.pointer(kind, p.x, p.y, touch_id(u));
-  event_time = -1;
+  if (kind == 10 && pending_page == self) pending_page = nil;
+  MBCanvasPress *press = kind == 10 ? gesture_begin(u, nil, self.fromShift) : gesture_press(u);
+  if (!press) return;
+  if (kind == 13) gesture_cancel();
+  else gesture_send(press, kind, p, touch_ms(t));
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
-  touches_begun(t, e);
+  gesture_recover(e);
+  if (presses.firstObject.pointer) {
+    if (self.state == UIGestureRecognizerStatePossible) [self abandonPending];
+    return;
+  }
   for (UITouch *u in t) {
     if (!self.one) {
       CGPoint p = [u locationInView:self.canvas];
       double slop = 0;
       const char *m = mb_views_touch_at(p.x, p.y, &slop);
       if (!m || (strcmp(m, "vertical") != 0 && strcmp(m, "pinch") != 0)) {
-        self.state = UIGestureRecognizerStateFailed;
+        [self abandonPending];
         return;
       }
       self.one = u;
+      pending_page = self;
       self.from = p;
       self.fromTime = u.timestamp;
+      self.fromShift = touch_shift_at(self.fromTime);
       self.slop = slop;
       self.mode = [NSString stringWithUTF8String:m];
     } else if (!self.two) {
@@ -859,14 +903,19 @@ static void ios_tap_key(int32_t code, int32_t mods) {
   if (!u) return;
   CGPoint p = [u locationInView:self.canvas];
   if (self.state == UIGestureRecognizerStatePossible) {
+    if (presses.firstObject.pointer) {
+      [self abandonPending];
+      return;
+    }
     double dx = p.x - self.from.x, dy = p.y - self.from.y;
     if ([self.mode isEqualToString:@"vertical"] && fabs(dy) > self.slop && fabs(dy) > fabs(dx)) {
       self.state = UIGestureRecognizerStateBegan;
       [self canvasTouch:10 of:u at:self.from time:self.fromTime];
       [self canvasTouch:11 of:u at:p time:u.timestamp];
+      if (self.two) [self canvasTouch:10 of:self.two at:[self.two locationInView:self.canvas] time:self.two.timestamp];
     } else if ([self.mode isEqualToString:@"vertical"] && fabs(dx) > self.slop) {
       // sideways first: the page's
-      self.state = UIGestureRecognizerStateFailed;
+      [self abandonPending];
     }
     return;
   }
@@ -885,19 +934,30 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 // second the first from then (as touches.pion has it), the touch the canvas's till it is let go too
 - (void)ended:(NSSet<UITouch *> *)t kind:(int)kind {
   BOOL taken = self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged;
-  if (taken && self.two && [t containsObject:self.two]) {
+  if (!taken) {
+    if (self.state != UIGestureRecognizerStatePossible) return;
+    // Until vertical takeover only the first contact decides the gesture. A second can leave independently.
+    if (self.one && [t containsObject:self.one]) [self abandonPending];
+    else if (self.two && [t containsObject:self.two]) self.two = nil;
+    return;
+  }
+  if (kind == 13 && (gesture_press(self.one) || gesture_press(self.two))) {
+    gesture_cancel();
+    self.state = UIGestureRecognizerStateCancelled;
+    return;
+  }
+  if (self.two && [t containsObject:self.two]) {
     [self canvasTouch:kind of:self.two at:[self.two locationInView:self.canvas] time:self.two.timestamp];
     self.two = nil;
   }
   if (self.one && [t containsObject:self.one]) {
-    if (taken) [self canvasTouch:kind of:self.one at:[self.one locationInView:self.canvas] time:self.one.timestamp];
-    if (taken && kind == 12 && self.two) {
+    [self canvasTouch:kind of:self.one at:[self.one locationInView:self.canvas] time:self.one.timestamp];
+    if (kind == 12 && self.two) {
       self.one = self.two;
       self.two = nil;
       return;
     }
-    self.state = taken ? (kind == 12 ? UIGestureRecognizerStateEnded : UIGestureRecognizerStateCancelled)
-                       : UIGestureRecognizerStateFailed;
+    self.state = kind == 12 ? UIGestureRecognizerStateEnded : UIGestureRecognizerStateCancelled;
   }
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
@@ -907,6 +967,8 @@ static void ios_tap_key(int32_t code, int32_t mods) {
   [self ended:t kind:13];
 }
 - (void)reset {
+  if (pending_page == self) pending_page = nil;
+  if (gesture_press(self.one) || gesture_press(self.two)) gesture_cancel();
   [super reset];
   self.one = nil;
   self.two = nil;
@@ -1089,6 +1151,8 @@ static MBController *the_controller;
   UIView *under = mb_views_root(CGRectZero);
   under.translatesAutoresizingMaskIntoConstraints = NO;
   MBTakeTouch *take = [[MBTakeTouch alloc] initWithTarget:nil action:nil];
+  // The page keeps an indirect pointer. A Pencil, like a finger, can hand the gesture to the canvas.
+  take.allowedTouchTypes = @[ @(UITouchTypeDirect), @(UITouchTypePencil) ];
   take.canvas = the_view;
   take.delegate = take;
   take.cancelsTouchesInView = YES;
@@ -2091,8 +2155,9 @@ int32_t mb_host_utc_offset_min(double at_ms) {
 
 double mb_host_event_time(void) { return event_time; }
 
-// What a pointer's event came from (@hostapi.event_finger): not said (the system's hand).
-int32_t mb_host_event_finger(void) { return -1; }
+// What a pointer's event came from (@hostapi.event_finger): an iPad's pointer's a mouse's (0), a finger's not said
+// (-1, the system's hand): gesture_send.
+int32_t mb_host_event_finger(void) { return event_by; }
 
 double mb_host_frame_late(void) { return frame_late; }
 
@@ -2441,6 +2506,7 @@ static void tell_state(void) {
     mb_render_background();
   }
   if (front) ime_resign_if_idle();
+  else gesture_cancel();
   static int told = -1;
   if (((shown ? 1 : 0) | (front ? 2 : 0)) != told) {
     told = (shown ? 1 : 0) | (front ? 2 : 0);

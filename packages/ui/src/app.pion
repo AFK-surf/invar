@@ -3276,9 +3276,7 @@ fn place_caret(st : EditorState, x : Double, y : Double, t : Double) -> Unit {
   st.sel_handles = false
   match st.tl {
     Some(tl) => {
-      if utf16::len(st.marked) > 0 {
-        st.text_input(2, "", 0, 0, t)
-      }
+      st.commit_composing_by_hand(t)
       st.caret_to_point(tl, x, y)
       st.anchor = st.caret
     }

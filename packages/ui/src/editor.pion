@@ -154,6 +154,18 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 }
 
 ///|
+/// Commit marked text only once a press actually places or extends the selection. On iOS the keyboard
+/// ignores a new selection while the old mark is active, so sync_ime must send ime_let_go before set_ime.
+fn EditorState::commit_composing_by_hand(self : EditorState, now : Double) -> Unit {
+  if self.marked != "" {
+    if h_platform() == 1 {
+      self.let_go = true
+    }
+    self.text_input(2, "", 0, 0, now)
+  }
+}
+
+///|
 /// Returns the previously-committed slices of `self.marked` (segments outside `self.marked_ins_ranges`),
 /// without mutating `self`.
 fn EditorState::committed_slices_of_marked(self : EditorState) -> String {
@@ -904,11 +916,11 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
       let command = (mods & (if h_keys() == 0 { mod_cmd } else { mod_ctrl })) != 0
       match self.tree_node {
         Some(nid) =>
-          match tree_fields.get(nid) {
-            Some(tf) if tf.enter_sends_auto =>
-              self.enter_sends = signals::untracked(fn() { enter_sends_by((tf.max_lines)(), self.ime_action) })
-            _ => ()
-          }
+        match tree_fields.get(nid) {
+          Some(tf) if tf.enter_sends_auto =>
+          self.enter_sends = signals::untracked(fn() { enter_sends_by((tf.max_lines)(), self.ime_action) })
+          _ => ()
+        }
         Option::None => ()
       }
       if shift || !(self.enter_sends || (self.command_sends && command)) {
@@ -1014,14 +1026,19 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     if m != "" {
       self.insert_into(m, removed)
     }
-  } else if kind == 3 {
-    // the input method moves the selection (iOS)
+  } else if kind == 3 || kind == text_menu_select {
     let n = utf16::len(self.text)
     let raw_a = imin(imax(a, 0), n)
     let raw_b = imin(imax(b, 0), n)
     let (sn_a, sn_b) = self.snap_selection(raw_a, raw_b)
     self.anchor = sn_a
     self.caret = sn_b
+    // UIKit may have dismissed the menu without telling the field. Only an explicit Select
+    // action asks for handles and a menu over the new range.
+    if kind == text_menu_select && h_platform() == 1 && sn_a != sn_b {
+      self.sel_handles = true
+      self.menu = true
+    }
     if sn_a != raw_a || sn_b != raw_b {
       self.retell = true
       self.bump_app_edit()
@@ -1752,6 +1769,16 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
 /// browser started with a mouse then touched). iOS's own feel (h_feel 1) keeps its own ways for a finger.
 fn field_touch_feel() -> Bool {
   h_feel() == 2 || (h_feel() != 1 && signals::untracked(pointing) is Finger)
+}
+
+///|
+/// Whether a field waits for what a finger does as it goes down on it (a tap as it is let go, a long press's word or
+/// caret with the system's floating menu over it, the finger moving on before that the page's to scroll): where it
+/// takes a finger's ways (field_touch_feel), and a finger on iOS's own (h_feel 1), whose fields hold a long press for
+/// their edit menu as UITextField does, with its own caret and knobs (no Android drops: field_touch_feel's alone). A
+/// mouse or an iPad's pointer there still takes the field as it goes down and drags what is picked.
+fn field_finger_waits() -> Bool {
+  field_touch_feel() || (h_feel() == 1 && signals::untracked(pointing) is Finger)
 }
 
 ///|
@@ -2560,7 +2587,7 @@ fn Ctx::paint_field(
     }
   }
   // where its words go on past an edge (scrolled up, down, along), they fade out towards it, as far as they go on (a
- // line's worth at most): not cut off there 
+  // line's worth at most): not cut off there
   let up = st.scroll
   let down = dmax(0.0, tl.h - (fb.h - fb.pad_t - fb.pad_b)) - st.scroll
   let back = st.scroll_x
@@ -2829,10 +2856,10 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
           Option::None => true
         }
         let need_new_epoch = self.ime_session_told <= 0 ||
-          focus != self.ime_session_focus ||
-          editor_changed ||
-          st.app_edit_rev != self.ime_session_editor_rev ||
-          self.ime_session_was_secret != is_secret
+        focus != self.ime_session_focus ||
+        editor_changed ||
+        st.app_edit_rev != self.ime_session_editor_rev ||
+        self.ime_session_was_secret != is_secret
         if need_new_epoch {
           let next_sess = next_ime_seq()
           self.ime_session_told = next_sess
@@ -2867,10 +2894,10 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
           Option::None => true
         }
         let stale_epoch = self.ime_session_told < 0 ||
-          focus != self.ime_session_focus ||
-          editor_changed ||
-          st.app_edit_rev != self.ime_session_editor_rev ||
-          self.ime_session_was_secret != is_secret
+        focus != self.ime_session_focus ||
+        editor_changed ||
+        st.app_edit_rev != self.ime_session_editor_rev ||
+        self.ime_session_was_secret != is_secret
         if self.ime_session_told != 0 && stale_epoch {
           self.ime_session_told = 0
           self.ime_session_focus = 0
@@ -3640,9 +3667,7 @@ pub fn Ctx::blur(self : Ctx) -> Unit {
 /// there instead, the menu over it all the same, to paste: Android's EditText offers in an empty field too).
 fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Double) -> Bool {
   guard self.tl is Some(_) else { return false }
-  if utf16::len(self.marked) > 0 {
-    self.text_input(2, "", 0, 0, now)
-  }
+  self.commit_composing_by_hand(now)
   // (laid out anew as what was composed is committed: the layout as it is now)
   let tl = match self.tl {
     Some(t) => t
@@ -3785,9 +3810,7 @@ fn EditorState::widen_by_pointer(self : EditorState, x : Double, y : Double, t :
   self.sel_handles = false
   match self.tl {
     Some(tl) => {
-      if utf16::len(self.marked) > 0 {
-        self.text_input(2, "", 0, 0, t)
-      }
+      self.commit_composing_by_hand(t)
       self.caret_to_point(tl, x, y, widen=true)
     }
     Option::None => ()
