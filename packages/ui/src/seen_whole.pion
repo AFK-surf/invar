@@ -4,8 +4,8 @@ import "halt"
 // from the composer to their message: drawn in the Flying stratum, strata.pion), and every frame the Tester draws
 // meanwhile holds them to it. What is over them by its stratum may be: a page's bar or cover, a layer opened over the
 // page, what is put over a scrim or over everything (and what is over the page from outside it, a toast). Anything
-// else drawn over a glyph of them (a fill nearly whole, a picture, glass, words of another node), the test fails then,
-// with what and where .
+// else drawn over a glyph of them (fills that together let a tenth of it or less through, a picture, glass, words of
+// another node), the test fails then, with what and where .
 
 ///|
 /// The words held seen whole ("" none) and what drew over them first.
@@ -47,6 +47,8 @@ fn Ctx::seen_whole_over(self : Ctx, i : Int) -> Bool {
 fn Ctx::seen_whole_faults(self : Ctx, words : String) -> Option[(String, Double, Double)] {
   self.flat_from(0)
   let a = self.inst
+  // (what holds each glyph as it is drawn: InstPlan)
+  let plan = InstPlan::build(a, self.ninst)
   for k in 0..<self.ninst {
     let b = k * inst_size
     let kind = a[b + 5].to_double()
@@ -63,9 +65,15 @@ fn Ctx::seen_whole_faults(self : Ctx, words : String) -> Option[(String, Double,
     if !in_inst_clip(a, b, px, py) {
       continue
     }
-    for j in (k + 1)..<self.ninst {
+    // (seen there at all, as it fades there and as what holds it lays it: InstPlan::glyph_alpha_at)
+    if plan.glyph_alpha_at(a, k, px, py) < words_over_seen_least {
+      continue
+    }
+    // (what is drawn over it: another node's words outright, else what lets a tenth of it or less through, laid as
+    // the renderers lay it (words_over_through), the layer that took it there named)
+    let counts = fn(j : Int) {
       if j < inst_owners.mark.length() && inst_owners.mark[j] == particle_inst_mark {
-        continue
+        return 1
       }
       let oj = inst_by(j)
       // (what is in the words' own node; an old view's over the page by its stratum: the tree has no strata yet,
@@ -75,16 +83,19 @@ fn Ctx::seen_whole_faults(self : Ctx, words : String) -> Option[(String, Double,
         _ => false
       }
       if self.by_in(oj, o) || over {
-        continue
+        return 1
       }
       let bj = j * inst_size
       let kj = a[bj + 5].to_double()
-      let glyph = (kj == 1.0 || kj == 3.0 || kj == 7.0) &&
-      a[bj + 11].to_double() >= words_over_seen_least &&
-      in_inst(a, bj, px, py)
-      if glyph || words_over_hides(a, j, px, py) {
-        return Some((self.by_said(oj), px, py))
+      if (kj == 1.0 || kj == 3.0 || kj == 7.0) && in_inst(a, bj, px, py) && plan.glyph_alpha_at(a, j, px, py) >= words_over_seen_least {
+        2
+      } else {
+        0
       }
+    }
+    let (through, by, outright) = words_over_through(plan, a, k + 1, self.ninst, px, py, stop=true, counts=Some(counts), in_lens_end=plan.lens_end_of(k))
+    if by >= 0 && (outright || through <= words_over_hidden_through) {
+      return Some((self.by_said(inst_by(by)), px, py))
     }
   }
   Option::None

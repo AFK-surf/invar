@@ -132,33 +132,952 @@ fn Ctx::words_over_words(self : Ctx, i : Int) -> String {
 }
 
 ///|
-/// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass.
-fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Bool {
+/// How much of what is drawn under it instance `j` covers at (`px`, `py`), 0 … 1: none where it is not there (nor a
+/// ground: a glyph, a shape's own), all of it for a picture, glass or another app's view, else its fill's opacity there
+/// as it fades towards a cut (inst_fade_at).
+fn words_over_cover(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Double {
   let gval = ground_kind(a, j, px, py)
   if gval == -1.0 {
-    return false
-  }
-  if gval < -1.5 {
-    return true
+    return 0.0
   }
   let b = j * inst_size
-  a[b + 5] == 5.0f || a[b + 5] == 6.0f || gval * inst_fade_at(a, b, px, py) >= 0.9
+  if gval < -1.5 || a[b + 5] == 5.0f || a[b + 5] == 6.0f {
+    return 1.0
+  }
+  dclamp(gval * inst_fade_at(a, b, px, py), 0.0, 1.0)
+}
+
+///|
+/// What is let through under what is drawn over it at most, for it to be hidden: a cover of 0.9 and more. (1 − 0.9 and
+/// 1 − a cover of 0.5 and more are exact, so a single layer hides by this exactly where its cover is 0.9 and more.)
+let words_over_hidden_through : Double = 1.0 - 0.9
+
+///|
+/// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole (0.9 and more), a picture,
+/// glass.
+fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Bool {
+  1.0 - words_over_cover(a, j, px, py) <= words_over_hidden_through
+}
+
+///|
+/// How the instances of a frame are held as they are drawn, worked out once a frame (InstPlan::build), what judges its
+/// words reading it (Ctx::words_over_details, Ctx::seen_whole_faults, Tester::glyphs_seen, words_over_through): where
+/// each run of words ends (the next instance that is not words) and the last that is not; and, where the frame has a
+/// lens or an offscreen group at all, for each instance the outermost lens it is in (its mark and where it ends), the
+/// group on the page it is in (groups in a lens are drawn flat into it, as the renderers draw them), and for each group
+/// its pop and the box all it holds lies in (spread by its blur). Worked out only once a walk needs them
+/// (InstPlan::covers): where each run of what covers nothing ends, the last that may cover, and from each instance on
+/// the box all that may cover anything lies in (spread by each blurred group's blur), what is past it covered by none.
+struct InstPlan {
+  n : Int
+  mut covered : Bool
+  mut next_cover : FixedArray[Int]
+  mut last_cover : Int
+  mut cover_x0 : FixedArray[Double]
+  mut cover_y0 : FixedArray[Double]
+  mut cover_x1 : FixedArray[Double]
+  mut cover_y1 : FixedArray[Double]
+  mut blurs : Option[collections::OrderedMap[Int, BlurField]]
+  laid_apart : Bool
+  lens_hdr : Array[Int]
+  lens_end : Array[Int]
+  group_of : Array[Int]
+  pop_of : Array[Int]
+  group_box : Array[(Double, Double, Double, Double)]
+}
+
+///|
+/// Instance `k` (of `n`, in `a`) a lens's mark: where its children end (the next after them, as many as it says).
+fn inst_lens_children_end(a : FixedArray[Float], n : Int, k : Int) -> Int {
+  let said = (a[k * inst_size + 12].to_double() + 0.5).floor().to_int()
+  k + 1 + (if said < 0 { 0 } else if said > n - 1 - k { n - 1 - k } else { said })
+}
+
+///|
+/// The plan of the `n` instances in `a`.
+fn InstPlan::build(a : FixedArray[Float], n : Int) -> InstPlan {
+  let mut laid_apart = false
+  for j in 0..<n {
+    let kind = a[j * inst_size + 5]
+    if kind == 8.0f || kind == 14.0f || kind == 15.0f {
+      laid_apart = true
+      break
+    }
+  }
+  let plan = InstPlan::{
+    n,
+    covered: false,
+    next_cover: [],
+    last_cover: -1,
+    cover_x0: [],
+    cover_y0: [],
+    cover_x1: [],
+    cover_y1: [],
+    blurs: None,
+    laid_apart,
+    lens_hdr: [],
+    lens_end: [],
+    group_of: [],
+    pop_of: [],
+    group_box: [],
+  }
+  if !laid_apart {
+    return plan
+  }
+  let lens_hdr : Array[Int] = Array::make(n, -1)
+  let lens_end : Array[Int] = Array::make(n, 0)
+  let group_of : Array[Int] = Array::make(n, -1)
+  let pop_of : Array[Int] = Array::make(n, -1)
+  let group_box : Array[(Double, Double, Double, Double)] = Array::make(n, (1.0e300, 1.0e300, -1.0e300, -1.0e300))
+  let open : Array[Int] = []
+  let mut hdr = -1
+  let mut end = 0
+  for k in 0..<n {
+    let b = k * inst_size
+    let kind = a[b + 5]
+    let top = if open.is_empty() { -1 } else { open[open.length() - 1] }
+    group_of[k] = top
+    if k < end {
+      lens_hdr[k] = hdr
+      lens_end[k] = end
+    } else if kind == 8.0f {
+      hdr = k
+      end = inst_lens_children_end(a, n, k)
+    } else if kind == 14.0f {
+      open.push(k)
+      continue
+    } else if kind == 15.0f && top >= 0 {
+      open.pop() |> ignore
+      pop_of[top] = k
+      // (a blurred group spreads what it holds past their boxes, as far as the renderers blur it: 3 sigma and 2)
+      let sigma = a[top * inst_size + 7].to_double().abs()
+      if sigma > 0.0 {
+        let (x0, y0, x1, y1) = group_box[top]
+        if x0 <= x1 {
+          let pad = (3.0 * sigma).ceil() + 2.0
+          group_box[top] = (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+        }
+      }
+      // (what the group holds lies in the group it is in)
+      let parent = if open.is_empty() { -1 } else { open[open.length() - 1] }
+      if parent >= 0 {
+        let (x0, y0, x1, y1) = group_box[top]
+        let (u0, v0, u1, v1) = group_box[parent]
+        group_box[parent] = (dmin(x0, u0), dmin(y0, v0), dmax(x1, u1), dmax(y1, v1))
+      }
+      continue
+    }
+    if top >= 0 {
+      let x = a[b].to_double()
+      let y = a[b + 1].to_double()
+      let w = a[b + 2].to_double()
+      let h = a[b + 3].to_double()
+      let (u0, v0, u1, v1) = group_box[top]
+      group_box[top] = (dmin(u0, dmin(x, x + w)), dmin(v0, dmin(y, y + h)), dmax(u1, dmax(x, x + w)), dmax(v1, dmax(y, y + h)))
+    }
+  }
+  InstPlan::{ ..plan, lens_hdr, lens_end, group_of, pop_of, group_box }
+}
+
+///|
+/// What may cover what is drawn, worked out once (as a walk first needs it): where each run of what covers nothing ends
+/// (the next that may: as ground_kind reads it, a fill, a picture, glass, another app's view, a shape; or what lays it
+/// apart, a lens, a group), the last that may, and the box all that may from each instance on lies in.
+fn InstPlan::covers(self : InstPlan, a : FixedArray[Float]) -> Unit {
+  guard !self.covered else { return }
+  self.covered = true
+  let n = self.n
+  let next_cover : FixedArray[Int] = FixedArray::make(n + 1, n)
+  let x0s : FixedArray[Double] = FixedArray::make(n + 1, 1.0e300)
+  let y0s : FixedArray[Double] = FixedArray::make(n + 1, 1.0e300)
+  let x1s : FixedArray[Double] = FixedArray::make(n + 1, -1.0e300)
+  let y1s : FixedArray[Double] = FixedArray::make(n + 1, -1.0e300)
+  let mut last_cover = -1
+  let mut j = n - 1
+  while j >= 0 {
+    let b = j * inst_size
+    let kind = a[b + 5]
+    let (u0, v0, u1, v1) = (x0s[j + 1], y0s[j + 1], x1s[j + 1], y1s[j + 1])
+    if kind == 0.0f || kind == 4.0f || kind == 5.0f || kind == 6.0f || kind == 9.0f || kind == 11.0f || kind == 8.0f || kind == 14.0f || kind == 15.0f {
+      next_cover[j] = j
+      if last_cover < 0 {
+        last_cover = j
+      }
+      if kind == 14.0f {
+        // (a blurred group spreads what it holds past its own box)
+        let sigma = a[b + 7].to_double().abs()
+        let pad = if sigma > 0.0 && u0 <= u1 { (3.0 * sigma).ceil() + 2.0 } else { 0.0 }
+        x0s[j] = u0 - pad
+        y0s[j] = v0 - pad
+        x1s[j] = u1 + pad
+        y1s[j] = v1 + pad
+      } else if kind == 15.0f {
+        x0s[j] = u0
+        y0s[j] = v0
+        x1s[j] = u1
+        y1s[j] = v1
+      } else {
+        let x = a[b].to_double()
+        let y = a[b + 1].to_double()
+        let w = a[b + 2].to_double()
+        let h = a[b + 3].to_double()
+        x0s[j] = dmin(u0, dmin(x, x + w))
+        y0s[j] = dmin(v0, dmin(y, y + h))
+        x1s[j] = dmax(u1, dmax(x, x + w))
+        y1s[j] = dmax(v1, dmax(y, y + h))
+      }
+    } else {
+      next_cover[j] = next_cover[j + 1]
+      x0s[j] = u0
+      y0s[j] = v0
+      x1s[j] = u1
+      y1s[j] = v1
+    }
+    j -= 1
+  }
+  self.next_cover = next_cover
+  self.last_cover = last_cover
+  self.cover_x0 = x0s
+  self.cover_y0 = y0s
+  self.cover_x1 = x1s
+  self.cover_y1 = y1s
+}
+
+///|
+/// Where the outermost lens instance `k` is in ends (words_over_through's `in_lens_end` for what follows it), 0 none.
+fn InstPlan::lens_end_of(self : InstPlan, k : Int) -> Int {
+  if self.laid_apart { self.lens_end[k] } else { 0 }
+}
+
+///|
+/// The outermost lens instance `k` is in (its mark), -1 none.
+fn InstPlan::lens_of(self : InstPlan, k : Int) -> Int {
+  if self.laid_apart { self.lens_hdr[k] } else { -1 }
+}
+
+///|
+/// How much of instance `k` what holds it lets be seen at `at` (None: anywhere, clips and lens shapes not read): the
+/// lens it is in, at its opacity where it is drawn (in_inst at a point), none where it is not drawn there; each group
+/// on the page it is in, at its pop's opacity where the pop's clip lets it be there.
+fn InstPlan::holds(self : InstPlan, a : FixedArray[Float], k : Int, at : Option[(Double, Double)]) -> Double {
+  guard self.laid_apart else { return 1.0 }
+  let mut alpha = 1.0
+  let h = self.lens_hdr[k]
+  if h >= 0 {
+    let lb = h * inst_size
+    if !(a[lb + 11] > 0.001f && a[lb + 2] > 0.0f && a[lb + 3] > 0.0f) {
+      return 0.0
+    }
+    match at {
+      Some((px, py)) if !in_inst(a, lb, px, py) => return 0.0
+      _ => ()
+    }
+    alpha = dclamp(a[lb + 11].to_double(), 0.0, 1.0)
+  }
+  let mut g = self.group_of[k]
+  while g >= 0 && alpha > 0.0 {
+    let pop = self.pop_of[g]
+    if pop >= 0 {
+      let pb = pop * inst_size
+      let seen = match at {
+        Some((px, py)) => in_inst_clip(a, pb, px, py)
+        Option::None => true
+      }
+      alpha = alpha * (if seen { dclamp(a[pb + 11].to_double(), 0.0, 1.0) } else { 0.0 })
+    }
+    g = self.group_of[g]
+  }
+  alpha
+}
+
+///|
+/// How seen glyph `k` is at (`px`, `py`): its opacity, as it fades towards a cut there, as what holds it lays it.
+fn InstPlan::glyph_alpha_at(self : InstPlan, a : FixedArray[Float], k : Int, px : Double, py : Double) -> Double {
+  let b = k * inst_size
+  a[b + 11].to_double() * inst_fade_at(a, b, px, py) * self.holds(a, k, Some((px, py)))
+}
+
+///|
+/// What instances `from` up to `upto` drawn over (`px`, `py`) let through of what is under them there, laid as the
+/// renderers lay them (source over): each layer's cover (words_over_cover) multiplied in; an offscreen group (14 … 15)
+/// laid together first, then over what is under it at the group's opacity, its pop's (as its clip cuts it), passed over
+/// whole where it lays nothing there (nothing it holds there, its pop's clip not there, no opacity); a lens over the
+/// content (8, its children the next of them, as many as it says) likewise at its own opacity where it is drawn there
+/// (in_inst: its box, its rounded corners, its clip), all of it none elsewhere. In a lens (before `in_lens_end`, where
+/// the outermost lens holding them ends) the renderers draw its children straight into it, as they draw them: what
+/// cannot be drawn in a lens (glass, another app's view, a lens's end) skipped, and the marks of a group or a lens in it
+/// (14, 15, 8) with it, what they hold drawn flat. Words cover nothing, each run of them passed at once (`plan`).
+/// `counts(j)` (None: every one a layer as any): 0 a layer as any, 1 not one (what it is said not to be over), 2 over
+/// it outright (another node's words, seen there as what holds them lays them: InstPlan::glyph_alpha_at). With `stop`,
+/// it stops at the first of those, or as soon as a tenth or less comes through where nothing is laid apart from what is
+/// under (not inside a group or a lens, whose opacity may let more through yet). What comes through, the layer that took
+/// it there (-1: none; without `stop`, the last layer that covers it at all), and whether that one was over it outright.
+fn words_over_through(plan : InstPlan, a : FixedArray[Float], from : Int, upto : Int, px : Double, py : Double, stop~ : Bool, counts~ : Option[(Int) -> Int] = None, in_lens_end~ : Int = 0) -> (Double, Int, Bool) {
+  plan.covers(a)
+  if counts is None && from < upto && upto <= plan.n {
+    // (nothing from here on that covers anything lies here: all of it let through)
+    if px < plan.cover_x0[from] || px > plan.cover_x1[from] || py < plan.cover_y0[from] || py > plan.cover_y1[from] {
+      return (1.0, -1, false)
+    }
+    if !plan.laid_apart {
+      // (nothing laid apart: each layer that may cover, its box first)
+      let mut through = 1.0
+      let mut last = -1
+      let mut j = plan.next_cover[from]
+      while j < upto {
+        let b = j * inst_size
+        let x = a[b].to_double()
+        let y = a[b + 1].to_double()
+        if px >= x && py >= y && px <= x + a[b + 2].to_double() && py <= y + a[b + 3].to_double() {
+          let cover = words_over_cover(a, j, px, py)
+          if cover > 0.0 {
+            through = through * (1.0 - cover)
+            last = j
+            if stop && through <= words_over_hidden_through {
+              return (through, j, false)
+            }
+          }
+        }
+        j = plan.next_cover[j + 1]
+      }
+      return (through, if !stop || through <= words_over_hidden_through { last } else { -1 }, false)
+    }
+  }
+  let mut through = 1.0
+  let mut last = -1
+  // (what was under each group begun and not yet laid: what came through, its last layer; made only where there is
+  // one)
+  let mut groups : Option[Array[(Double, Int)]] = None
+  let mut depth = 0
+  let mut j = from
+  while j < upto {
+    let b = j * inst_size
+    let kind = a[b + 5]
+    if kind == 1.0f || kind == 3.0f || kind == 7.0f {
+      match counts {
+        Option::None => {
+          // (words cover nothing: the run of them passed at once)
+          j = plan.next_cover[j]
+          continue
+        }
+        Some(_) => ()
+      }
+    }
+    if j < in_lens_end && (kind == 5.0f || kind == 6.0f || kind == 8.0f || kind == 9.0f || kind == 12.0f || kind == 14.0f || kind == 15.0f) {
+      j += 1
+      continue
+    }
+    if kind == 14.0f {
+      // (a group that lays nothing here: passed whole)
+      let pop = if plan.laid_apart { plan.pop_of[j] } else { -1 }
+      if pop >= 0 && pop < upto {
+        let (x0, y0, x1, y1) = plan.group_box[j]
+        if px < x0 || px > x1 || py < y0 || py > y1 || a[pop * inst_size + 11] <= 0.0f || !in_inst_clip(a, pop * inst_size, px, py) {
+          j = pop + 1
+          continue
+        }
+        // (a blurred group: what it holds laid together, blurred, then laid at its opacity)
+        let sigma = a[b + 7].to_double().abs()
+        if sigma > 0.25 {
+          let (cover, by, outright) = words_over_blurred_cover(plan, a, j, j + 1, pop, px, py, sigma, false, counts)
+          if outright {
+            return (through, by, true)
+          }
+          let ga = dclamp(a[pop * inst_size + 11].to_double(), 0.0, 1.0)
+          if ga * cover > 0.0 && by >= 0 {
+            last = by
+          }
+          through = through * (1.0 - ga * cover)
+          if stop && depth == 0 && through <= words_over_hidden_through {
+            return (through, if last >= 0 { last } else { j }, false)
+          }
+          j = pop + 1
+          continue
+        }
+      }
+      match groups {
+        Some(g) => g.push((through, last))
+        Option::None => groups = Some([(through, last)])
+      }
+      depth += 1
+      through = 1.0
+      last = -1
+      j += 1
+      continue
+    }
+    if kind == 15.0f {
+      // (a group the first glyph is in, begun before it: what is in it over the glyph is over it as is)
+      if depth > 0 {
+        match groups {
+          Some(g) => {
+            let (under, under_last) = g.pop().unwrap_or((1.0, -1))
+            depth -= 1
+            let ga = if in_inst_clip(a, b, px, py) { dclamp(a[b + 11].to_double(), 0.0, 1.0) } else { 0.0 }
+            // (what is in it named only where it laid any cover there: else what was before it)
+            if !(ga * (1.0 - through) > 0.0 && last >= 0) {
+              last = under_last
+            }
+            through = under * (1.0 - ga * (1.0 - through))
+            if stop && depth == 0 && through <= words_over_hidden_through {
+              return (through, if last >= 0 { last } else { j }, false)
+            }
+          }
+          Option::None => ()
+        }
+      }
+      j += 1
+      continue
+    }
+    if kind == 8.0f {
+      let n = inst_lens_children_end(a, upto, j) - j - 1
+      if n > 0 && a[b + 11] > 0.001f && a[b + 2] > 0.0f && a[b + 3] > 0.0f && in_inst(a, b, px, py) {
+        // (a lens blurring what it holds: laid together, blurred, then laid at its opacity)
+        let sigma = a[b + 7].to_double()
+        let (inside, by, outright) = if sigma > 0.25 {
+          let (cover, by, outright) = words_over_blurred_cover(plan, a, j, j + 1, j + 1 + n, px, py, sigma, true, counts)
+          (1.0 - cover, by, outright)
+        } else {
+          words_over_through(plan, a, j + 1, j + 1 + n, px, py, stop=false, counts~, in_lens_end=j + 1 + n)
+        }
+        if outright {
+          return (through, by, true)
+        }
+        let ga = dclamp(a[b + 11].to_double(), 0.0, 1.0)
+        if ga * (1.0 - inside) > 0.0 && by >= 0 {
+          last = by
+        }
+        through = through * (1.0 - ga * (1.0 - inside))
+        if stop && depth == 0 && through <= words_over_hidden_through {
+          return (through, if last >= 0 { last } else { j }, false)
+        }
+      }
+      j += 1 + n
+      continue
+    }
+    match counts {
+      Some(f) =>
+      match f(j) {
+        1 => {
+          j += 1
+          continue
+        }
+        2 => return (through, j, true)
+        _ => ()
+      }
+      Option::None => ()
+    }
+    let cover = words_over_cover(a, j, px, py)
+    if cover > 0.0 {
+      through = through * (1.0 - cover)
+      last = j
+      if stop && depth == 0 && through <= words_over_hidden_through {
+        return (through, j, false)
+      }
+    }
+    j += 1
+  }
+  // (in a lens, its last layer, whatever came through: what takes it there once the lens is laid may be it)
+  (through, if !stop || through <= words_over_hidden_through { last } else { -1 }, false)
+}
+
+///|
+/// What a group or a lens that blurs what it holds covers, as the renderers lay it: what it holds drawn into a grid of
+/// cells over its box (each cell what it covers of that cell, as a fill covers its area, source over), made smaller by
+/// halves (each cell the mean of four) while a sigma spans 4 cells or more and at most 3 times, as the renderers make it,
+/// blurred along each way by a Gaussian of what sigma is left (`kernel`, `r` cells either side), and read between cell
+/// centres. Worked out only where read: what it holds drawn a tile of `blur_tile` cells square at a time (`laid`, -2
+/// where not yet drawn; else the last layer that covered any of the tile, -1 none), each cell blurred along (`across`)
+/// and then down (`down`) once read (-1 until then).
+struct BlurField {
+  ox : Double
+  oy : Double
+  step : Double
+  w : Int
+  h : Int
+  r : Int
+  kernel : FixedArray[Double]
+  from : Int
+  upto : Int
+  in_lens : Bool
+  raster : FixedArray[Double]
+  laid : FixedArray[Int]
+  across : FixedArray[Double]
+  down : FixedArray[Double]
+}
+
+///|
+/// The side, in cells, of a tile of a blur's grid drawn at once.
+let blur_tile : Int = 8
+
+///|
+/// The tile holding cell (`x`, `y`) drawn, if not yet (what `from` up to `upto` cover there, blur_draw).
+fn BlurField::draw_tile(self : BlurField, plan : InstPlan, a : FixedArray[Float], counts : Option[(Int) -> Int], x : Int, y : Int) -> Unit {
+  let tw = (self.w + blur_tile - 1) / blur_tile
+  let t = (y / blur_tile) * tw + x / blur_tile
+  if self.laid[t] != -2 {
+    return
+  }
+  let x0 = (x / blur_tile) * blur_tile
+  let y0 = (y / blur_tile) * blur_tile
+  let g = BlurGrid::{
+    ox: self.ox + x0.to_double() * self.step,
+    oy: self.oy + y0.to_double() * self.step,
+    cell: self.step,
+    w: collections::int_min(blur_tile, self.w - x0),
+    h: collections::int_min(blur_tile, self.h - y0),
+  }
+  let buf : FixedArray[Double] = FixedArray::make(g.w * g.h, 0.0)
+  self.laid[t] = -1
+  self.laid[t] = blur_draw(plan, a, self.from, self.upto, g, buf, self.in_lens, counts)
+  for iy in 0..<g.h {
+    for ix in 0..<g.w {
+      self.raster[(y0 + iy) * self.w + x0 + ix] = buf[iy * g.w + ix]
+    }
+  }
+}
+
+///|
+/// What cell (`x`, `y`) covers once blurred: none past the grid's edge.
+fn BlurField::cell(self : BlurField, plan : InstPlan, a : FixedArray[Float], counts : Option[(Int) -> Int], x : Int, y : Int) -> Double {
+  if x < 0 || y < 0 || x >= self.w || y >= self.h {
+    return 0.0
+  }
+  let w = self.w
+  let i = y * w + x
+  if self.down[i] >= 0.0 {
+    return self.down[i]
+  }
+  let r = self.r
+  let mut sum = 0.0
+  for k in 0..<(2 * r + 1) {
+    let sy = y + k - r
+    if sy >= 0 && sy < self.h {
+      let si = sy * w + x
+      if self.across[si] < 0.0 {
+        let lo = collections::int_max(x - r, 0)
+        let hi = collections::int_min(x + r, w - 1)
+        for tx in (lo / blur_tile)..=(hi / blur_tile) {
+          self.draw_tile(plan, a, counts, tx * blur_tile, sy)
+        }
+        let mut s2 = 0.0
+        for sx in lo..=hi {
+          s2 = s2 + self.kernel[sx - x + r] * self.raster[sy * w + sx]
+        }
+        self.across[si] = s2
+      }
+      sum = sum + self.kernel[k] * self.across[si]
+    }
+  }
+  self.down[i] = sum
+  sum
+}
+
+///|
+/// The last layer that covered any of what reaches cells `x0` … `x1` by `y0` … `y1` once blurred: -1 none.
+fn BlurField::by_over(self : BlurField, plan : InstPlan, a : FixedArray[Float], counts : Option[(Int) -> Int], x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Int {
+  let tw = (self.w + blur_tile - 1) / blur_tile
+  let tx0 = collections::int_max(x0 - self.r, 0) / blur_tile
+  let ty0 = collections::int_max(y0 - self.r, 0) / blur_tile
+  let tx1 = collections::int_min(x1 + self.r, self.w - 1)
+  let ty1 = collections::int_min(y1 + self.r, self.h - 1)
+  if tx1 < 0 || ty1 < 0 {
+    return -1
+  }
+  let mut by = -1
+  for ty in ty0..=(ty1 / blur_tile) {
+    for tx in tx0..=(tx1 / blur_tile) {
+      self.draw_tile(plan, a, counts, tx * blur_tile, ty * blur_tile)
+      by = collections::int_max(by, self.laid[ty * tw + tx])
+    }
+  }
+  by
+}
+
+///|
+/// What it covers at (`px`, `py`): read between the four cell centres nearest; none past its edge.
+fn BlurField::cover(self : BlurField, plan : InstPlan, a : FixedArray[Float], counts : Option[(Int) -> Int], px : Double, py : Double) -> Double {
+  let fx = (px - self.ox) / self.step - 0.5
+  let fy = (py - self.oy) / self.step - 0.5
+  let x0 = fx.floor().to_int()
+  let y0 = fy.floor().to_int()
+  let tx = fx - x0.to_double()
+  let ty = fy - y0.to_double()
+  let top = self.cell(plan, a, counts, x0, y0) * (1.0 - tx) + self.cell(plan, a, counts, x0 + 1, y0) * tx
+  let foot = self.cell(plan, a, counts, x0, y0 + 1) * (1.0 - tx) + self.cell(plan, a, counts, x0 + 1, y0 + 1) * tx
+  dclamp(top * (1.0 - ty) + foot * ty, 0.0, 1.0)
+}
+
+///|
+/// The cell of the grid (`px`, `py`) is read from first (the nearest centre up and left of it).
+fn BlurField::cell_at(self : BlurField, px : Double, py : Double) -> (Int, Int) {
+  (((px - self.ox) / self.step - 0.5).floor().to_int(), ((py - self.oy) / self.step - 0.5).floor().to_int())
+}
+
+///|
+/// What it covers at (`px`, `py`) (cover), with the last layer that covered any of what reaches there (-1 where it
+/// covers nothing there).
+fn BlurField::sample(self : BlurField, plan : InstPlan, a : FixedArray[Float], counts : Option[(Int) -> Int], px : Double, py : Double) -> (Double, Int) {
+  let cover = self.cover(plan, a, counts, px, py)
+  let (x0, y0) = self.cell_at(px, py)
+  (cover, if cover > 0.0 { self.by_over(plan, a, counts, x0, y0, x0 + 1, y0 + 1) } else { -1 })
+}
+
+///|
+/// The grid the instances a blur holds are drawn into: its corner, its cell's side, how many cells across and down.
+struct BlurGrid {
+  ox : Double
+  oy : Double
+  cell : Double
+  w : Int
+  h : Int
+}
+
+///|
+/// Field `f` read at the centre of each cell of grid `g`, into `out`: cell for cell where its cells lie on `f`'s. The
+/// last layer that covered any of what reaches there (-1 none).
+fn blur_read_into(f : BlurField, plan : InstPlan, a : FixedArray[Float], counts : Option[(Int) -> Int], g : BlurGrid, out : FixedArray[Double]) -> Int {
+  let dx = (g.ox - f.ox) / f.step
+  let dy = (g.oy - f.oy) / f.step
+  let ix = dx.round()
+  let iy = dy.round()
+  if f.step == g.cell && (dx - ix).abs() < 1.0e-9 && (dy - iy).abs() < 1.0e-9 {
+    let ox = ix.to_int()
+    let oy = iy.to_int()
+    let mut any = false
+    for y in 0..<g.h {
+      for x in 0..<g.w {
+        let c = f.cell(plan, a, counts, x + ox, y + oy)
+        out[y * g.w + x] = c
+        if c > 0.0 {
+          any = true
+        }
+      }
+    }
+    return if any { f.by_over(plan, a, counts, ox, oy, ox + g.w - 1, oy + g.h - 1) } else { -1 }
+  }
+  let mut any = false
+  for y in 0..<g.h {
+    let cy = g.oy + (y.to_double() + 0.5) * g.cell
+    for x in 0..<g.w {
+      let c = f.cover(plan, a, counts, g.ox + (x.to_double() + 0.5) * g.cell, cy)
+      out[y * g.w + x] = c
+      if c > 0.0 {
+        any = true
+      }
+    }
+  }
+  if !any {
+    return -1
+  }
+  let (x0, y0) = f.cell_at(g.ox + 0.5 * g.cell, g.oy + 0.5 * g.cell)
+  let (x1, y1) = f.cell_at(g.ox + (g.w.to_double() - 0.5) * g.cell, g.oy + (g.h.to_double() - 0.5) * g.cell)
+  f.by_over(plan, a, counts, x0, y0, x1 + 1, y1 + 1)
+}
+
+///|
+/// What a group or lens laid apart (its instance at `b` in `a`, a lens's mark where `lens`, else a group's pop) lays over
+/// grid `g`'s `buf` from what it holds (`inner`, on the same grid): at its opacity `ga` where it is drawn at each cell's
+/// centre (a lens's shape, a pop's clip). Whether it laid anything.
+fn blur_lay_apart(a : FixedArray[Float], b : Int, lens : Bool, ga : Double, g : BlurGrid, inner : FixedArray[Double], buf : FixedArray[Double]) -> Bool {
+  let mut any = false
+  for iy in 0..<g.h {
+    let cy = g.oy + (iy.to_double() + 0.5) * g.cell
+    for ix in 0..<g.w {
+      let i = iy * g.w + ix
+      if inner[i] > 0.0 {
+        let cx = g.ox + (ix.to_double() + 0.5) * g.cell
+        if if lens { in_inst(a, b, cx, cy) } else { in_inst_clip(a, b, cx, cy) } {
+          blur_lay(buf, i, inner[i] * ga)
+          any = true
+        }
+      }
+    }
+  }
+  any
+}
+
+///|
+/// Instance `j` lays `cover` (0 … 1) over cell `i` of `buf`, source over.
+fn blur_lay(buf : FixedArray[Double], i : Int, cover : Double) -> Unit {
+  if cover > 0.0 {
+    buf[i] = 1.0 - (1.0 - buf[i]) * (1.0 - dclamp(cover, 0.0, 1.0))
+  }
+}
+
+///|
+/// What instances `from` up to `upto` cover drawn into `buf` on grid `g` (in a lens, `in_lens`: drawn as the renderers
+/// draw a lens's children, flat, without what cannot be drawn in it), source over: a fill without rounding, fading or
+/// a rounded clip by the share of each cell it covers, anything else at each cell's centre; a group laid together and
+/// then at its pop's opacity, a lens at its own where it is drawn, either blurred first where it blurs (its field, kept
+/// in `plan`'s where `counts` leaves out nothing of it). `counts(j)` 1: not drawn here. The last layer that covered.
+fn blur_draw(plan : InstPlan, a : FixedArray[Float], from : Int, upto : Int, g : BlurGrid, buf : FixedArray[Double], in_lens : Bool, counts : Option[(Int) -> Int]) -> Int {
+  let mut by = -1
+  let mut j = from
+  while j < upto {
+    let b = j * inst_size
+    let kind = a[b + 5]
+    if kind == 1.0f || kind == 3.0f || kind == 7.0f || kind == 12.0f || (kind == 15.0f && !in_lens) {
+      j += 1
+      continue
+    }
+    if in_lens && (kind == 5.0f || kind == 6.0f || kind == 8.0f || kind == 9.0f || kind == 14.0f || kind == 15.0f) {
+      j += 1
+      continue
+    }
+    match counts {
+      Some(f) if f(j) == 1 => {
+        j += 1
+        continue
+      }
+      _ => ()
+    }
+    if kind == 14.0f {
+      let pop = if plan.laid_apart { plan.pop_of[j] } else { -1 }
+      if pop < 0 || pop >= upto {
+        j += 1
+        continue
+      }
+      let pb = pop * inst_size
+      let inner : FixedArray[Double] = FixedArray::make(g.w * g.h, 0.0)
+      let sigma = a[b + 7].to_double().abs()
+      let inner_by = if sigma > 0.25 {
+        blur_read_into(blur_field(plan, a, j, j + 1, pop, sigma, false, counts), plan, a, counts, g, inner)
+      } else {
+        blur_draw(plan, a, j + 1, pop, g, inner, false, counts)
+      }
+      let ga = dclamp(a[pb + 11].to_double(), 0.0, 1.0)
+      if ga > 0.0 && blur_lay_apart(a, pb, false, ga, g, inner, buf) && inner_by >= 0 {
+        by = inner_by
+      }
+      j = pop + 1
+      continue
+    }
+    if kind == 8.0f {
+      let end = inst_lens_children_end(a, upto, j)
+      if end > j + 1 && a[b + 11] > 0.001f && a[b + 2] > 0.0f && a[b + 3] > 0.0f {
+        let inner : FixedArray[Double] = FixedArray::make(g.w * g.h, 0.0)
+        let sigma = a[b + 7].to_double()
+        let inner_by = if sigma > 0.25 {
+          blur_read_into(blur_field(plan, a, j, j + 1, end, sigma, true, counts), plan, a, counts, g, inner)
+        } else {
+          blur_draw(plan, a, j + 1, end, g, inner, true, counts)
+        }
+        let ga = dclamp(a[b + 11].to_double(), 0.0, 1.0)
+        if blur_lay_apart(a, b, true, ga, g, inner, buf) && inner_by >= 0 {
+          by = inner_by
+        }
+      }
+      j = end
+      continue
+    }
+    // (where it lies on the grid)
+    let x = a[b].to_double()
+    let y = a[b + 1].to_double()
+    let w = a[b + 2].to_double()
+    let h = a[b + 3].to_double()
+    let plain = (kind == 0.0f || kind == 4.0f || kind == 5.0f || kind == 6.0f || kind == 9.0f) &&
+    a[b + 36] == 0.0f &&
+    a[b + 37] == 0.0f &&
+    a[b + 38] == 0.0f &&
+    a[b + 39] == 0.0f &&
+    a[b + 24] == 0.0f &&
+    a[b + 25] == 0.0f &&
+    a[b + 26] == 0.0f &&
+    a[b + 27] == 0.0f &&
+    a[b + 44] == 0.0f &&
+    a[b + 45] == 0.0f &&
+    a[b + 46] == 0.0f &&
+    a[b + 47] == 0.0f &&
+    a[b + 53] == 0.0f &&
+    a[b + 55] == 0.0f &&
+    a[b + 57] == 0.0f &&
+    a[b + 59] == 0.0f
+    let (x0, y0, x1, y1) = if plain {
+      (dmax(x, a[b + 16].to_double()), dmax(y, a[b + 17].to_double()), dmin(x + w, a[b + 18].to_double()), dmin(y + h, a[b + 19].to_double()))
+    } else {
+      (dmin(x, x + w), dmin(y, y + h), dmax(x, x + w), dmax(y, y + h))
+    }
+    if x1 <= x0 || y1 <= y0 {
+      j += 1
+      continue
+    }
+    let ix0 = collections::int_max(((x0 - g.ox) / g.cell).floor().to_int(), 0)
+    let iy0 = collections::int_max(((y0 - g.oy) / g.cell).floor().to_int(), 0)
+    let ix1 = collections::int_min(((x1 - g.ox) / g.cell).ceil().to_int(), g.w)
+    let iy1 = collections::int_min(((y1 - g.oy) / g.cell).ceil().to_int(), g.h)
+    let mut laid = false
+    if plain {
+      // (a fill as it is: what it covers, by the share of each cell it lies over)
+      let cover = words_over_cover(a, j, (x0 + x1) / 2.0, (y0 + y1) / 2.0)
+      if cover > 0.0 {
+        for iy in iy0..<iy1 {
+          let cy0 = g.oy + iy.to_double() * g.cell
+          let fy = (dmin(y1, cy0 + g.cell) - dmax(y0, cy0)) / g.cell
+          for ix in ix0..<ix1 {
+            let cx0 = g.ox + ix.to_double() * g.cell
+            let fx = (dmin(x1, cx0 + g.cell) - dmax(x0, cx0)) / g.cell
+            if fx > 0.0 && fy > 0.0 {
+              blur_lay(buf, iy * g.w + ix, cover * fx * fy)
+              laid = true
+            }
+          }
+        }
+      }
+    } else {
+      for iy in iy0..<iy1 {
+        for ix in ix0..<ix1 {
+          let cover = words_over_cover(a, j, g.ox + (ix.to_double() + 0.5) * g.cell, g.oy + (iy.to_double() + 0.5) * g.cell)
+          if cover > 0.0 {
+            blur_lay(buf, iy * g.w + ix, cover)
+            laid = true
+          }
+        }
+      }
+    }
+    if laid {
+      by = j
+    }
+    j += 1
+  }
+  by
+}
+
+///|
+/// The field of what instances `from` up to `upto`, held by the group or lens `owner`, cover once blurred by `sigma`
+/// (BlurField), over the owner's box (a group's: what it holds, spread by the blur; a lens's: its own, spread alike):
+/// kept in `plan` by its owner where `counts` leaves out none of what it holds.
+fn blur_field(plan : InstPlan, a : FixedArray[Float], owner : Int, from : Int, upto : Int, sigma : Double, in_lens : Bool, counts : Option[(Int) -> Int]) -> BlurField {
+  let whole = match counts {
+    Some(f) => {
+      let mut none_out = true
+      for j in from..<upto {
+        if f(j) == 1 {
+          none_out = false
+          break
+        }
+      }
+      none_out
+    }
+    Option::None => true
+  }
+  if whole {
+    match plan.blurs {
+      Some(m) =>
+      match m.get(owner) {
+        Some(f) => return f
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let pad = (3.0 * sigma).ceil() + 2.0
+  let (bx0, by0, bx1, by1) = if in_lens {
+    let b = owner * inst_size
+    (a[b].to_double() - pad, a[b + 1].to_double() - pad, a[b].to_double() + a[b + 2].to_double() + pad, a[b + 1].to_double() + a[b + 3].to_double() + pad)
+  } else {
+    plan.group_box[owner]
+  }
+  let bw = dmax(bx1 - bx0, 0.0)
+  let bh = dmax(by1 - by0, 0.0)
+  let cell = dmax(1.0, dmax(bw / 512.0, bh / 512.0))
+  // (made smaller by halves while a sigma spans 4 cells or more, at most 3 times, as the renderers make it: drawn at
+  // once into the cells it comes to, each what its fills cover of it, as the mean of the four halved would be)
+  let sp = sigma / cell
+  let mut k = 0
+  while k < 3 && sp / (1 << (k + 1)).to_double() >= 2.0 {
+    k += 1
+  }
+  let coarse = cell * (1 << k).to_double()
+  let w = collections::int_max((bw / coarse).ceil().to_int(), 1)
+  let h = collections::int_max((bh / coarse).ceil().to_int(), 1)
+  // (blurred by what sigma the halving left, along each way, nothing past its edge)
+  let sk = sp / (1 << k).to_double()
+  let pre = if k > 0 { 0.75 * (1.0 - dmath::pow(0.25, k.to_double())) / 3.0 + 1.0 / 6.0 } else { 0.0 }
+  let sg = dmath::sqrt(dmax(sk * sk - pre, 0.0))
+  let r = if sg > 0.3 { (3.0 * sg).ceil().to_int() } else { 0 }
+  let kernel : FixedArray[Double] = FixedArray::make(2 * r + 1, 1.0)
+  if r > 0 {
+    let mut total = 0.0
+    for i in 0..<(2 * r + 1) {
+      let d = (i - r).to_double()
+      kernel[i] = dmath::exp(-d * d / (2.0 * sg * sg))
+      total = total + kernel[i]
+    }
+    for i in 0..<(2 * r + 1) {
+      kernel[i] = kernel[i] / total
+    }
+  }
+  let tiles = ((w + blur_tile - 1) / blur_tile) * ((h + blur_tile - 1) / blur_tile)
+  let field = BlurField::{
+    ox: bx0,
+    oy: by0,
+    step: coarse,
+    w,
+    h,
+    r,
+    kernel,
+    from,
+    upto,
+    in_lens,
+    raster: FixedArray::make(w * h, 0.0),
+    laid: FixedArray::make(tiles, -2),
+    across: FixedArray::make(w * h, -1.0),
+    down: FixedArray::make(w * h, -1.0),
+  }
+  if whole {
+    match plan.blurs {
+      Some(m) => m.set(owner, field)
+      Option::None => {
+        let m : collections::OrderedMap[Int, BlurField] = collections::ordered_map_new()
+        m.set(owner, field)
+        plan.blurs = Some(m)
+      }
+    }
+  }
+  field
+}
+
+///|
+/// What the group or lens `owner` blurring by `sigma` what it holds (`from` up to `upto`) covers at (`px`, `py`): its
+/// field read there (blur_field), the layer that covered any of it for naming; over it outright where `counts` says
+/// another's words in it are over it there (seen as what holds them lays them).
+fn words_over_blurred_cover(plan : InstPlan, a : FixedArray[Float], owner : Int, from : Int, upto : Int, px : Double, py : Double, sigma : Double, in_lens : Bool, counts : Option[(Int) -> Int]) -> (Double, Int, Bool) {
+  match counts {
+    Some(f) => {
+      for j in from..<upto {
+        let kind = a[j * inst_size + 5]
+        if (kind == 1.0f || kind == 3.0f || kind == 7.0f) && f(j) == 2 {
+          return (1.0, j, true)
+        }
+      }
+    }
+    Option::None => ()
+  }
+  let (cover, by) = blur_field(plan, a, owner, from, upto, sigma, in_lens, counts).sample(plan, a, counts, px, py)
+  (cover, by, false)
 }
 
 ///|
 /// Whether both glyphs `k1` and `k2` (`k1` drawn first) are seen at (`px`, `py`): each there within what cuts it, its
 /// clip's rounded corners too (in_inst_clip: words in a frame cut round, a theme's circle opening, are none past its
-/// curve), and nothing that hides drawn between them there, nor over both.
-fn Ctx::words_over_both_seen(self : Ctx, k1 : Int, k2 : Int, px : Double, py : Double) -> Bool {
+/// curve), and what is drawn over each letting through more than a tenth of it, as the renderers lay one over another
+/// (words_over_through: source over, a veil of 0.65 under a card of 0.75 hiding as one of 0.9125 does; a group or a
+/// lens laid at its own opacity). Each its own: the second, in a group or a lens the first is not in, may be hidden in
+/// it while the group lets most of the first through. `plan`: the frame's (InstPlan), else made here.
+fn Ctx::words_over_both_seen(self : Ctx, k1 : Int, k2 : Int, px : Double, py : Double, plan? : InstPlan) -> Bool {
   if !in_inst_clip(self.inst, k1 * inst_size, px, py) || !in_inst_clip(self.inst, k2 * inst_size, px, py) {
     return false
   }
-  for j in (k1 + 1)..<self.ninst {
-    if j != k2 && words_over_hides(self.inst, j, px, py) {
-      return false
-    }
+  let plan = match plan {
+    Some(p) => p
+    Option::None => InstPlan::build(self.inst, self.ninst)
   }
-  true
+  let (first, _, _) = words_over_through(plan, self.inst, k1 + 1, self.ninst, px, py, stop=true, in_lens_end=plan.lens_end_of(k1))
+  if first <= words_over_hidden_through {
+    return false
+  }
+  let (second, _, _) = words_over_through(plan, self.inst, k2 + 1, self.ninst, px, py, stop=true, in_lens_end=plan.lens_end_of(k2))
+  second > words_over_hidden_through
 }
 
 ///|
@@ -190,38 +1109,22 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
   let ks : Array[Int] = []
   let rs : Array[(Double, Double, Double, Double)] = []
   let os : Array[Int] = []
-  let ls : Array[Int] = []
-  let alphas : Array[Double] = []
   // (who drew it, contrast.pion's inst_by: each known here by a number of its own, an old view's node by its index, a
   // node of the window's tree's by one below them)
   let tree_nodes : collections::OrderedMap[view::NodeId, Int] = collections::ordered_map_new()
   let who : collections::OrderedMap[Int, InstBy] = collections::ordered_map_new()
-  // (active foreground optical lens scope, kind == 8: clips child glyphs to its drawn rounded SDF and scales their alpha)
-  let mut lens_hdr = -1
-  let mut lens_end = -1
-  let mut lens_alpha = 1.0
-  let mut lens_x0 = 0.0
-  let mut lens_y0 = 0.0
-  let mut lens_x1 = 0.0
-  let mut lens_y1 = 0.0
+  // (what holds each glyph as it is drawn: the outermost lens, cutting it to its drawn rounded shape and laying it at
+  // its opacity, and the groups on the page it is in: InstPlan)
+  let plan = InstPlan::build(a, self.ninst)
   for k in 0..<self.ninst {
     let b = k * inst_size
     let kind = a[b + 5].to_double()
-    if kind == 8.0 {
-      let child_n = a[b + 12].to_double().to_int()
-      if child_n > 0 {
-        lens_hdr = k
-        lens_end = k + 1 + child_n
-        lens_alpha = a[b + 11].to_double()
-        lens_x0 = a[b].to_double()
-        lens_y0 = a[b + 1].to_double()
-        lens_x1 = a[b].to_double() + a[b + 2].to_double()
-        lens_y1 = a[b + 1].to_double() + a[b + 3].to_double()
-      }
+    if kind != 1.0 && kind != 3.0 && kind != 7.0 {
       continue
     }
-    let eff_alpha = if k < lens_end { a[b + 11].to_double() * lens_alpha } else { a[b + 11].to_double() }
-    if (kind != 1.0 && kind != 3.0 && kind != 7.0) || eff_alpha < words_over_seen_least {
+    // (how seen anywhere, as what holds it lays it)
+    let base = a[b + 11].to_double() * plan.holds(a, k, None)
+    if base < words_over_seen_least {
       continue
     }
     let by = inst_by(k)
@@ -251,7 +1154,7 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
     // is seen by no one, though its clip, the frame's base (0 to 1e9: Ctx::in_window), says none
     let (l, r) = inst_cell_of(k)
     // (and where it fades out towards a cut, scene.pion 52-59, no more of it than is seen)
-    let least = words_over_seen_least / a[b + 11].to_double()
+    let least = words_over_seen_least / base
     let x0 = dmax(dmax(a[b].to_double() + 0.75, a[b].to_double() + a[b + 2].to_double() * l), a[b + 16].to_double())
     let x0 = if a[b + 57] != 0.0f { dmax(x0, a[b + 56].to_double() + fade_inset(a[b + 57].to_double(), least)) } else { x0 }
     let y0 = dmax(a[b + 1].to_double() + 0.75, a[b + 17].to_double())
@@ -268,8 +1171,10 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
     } else {
       (x0, y0, x1, y1)
     }
-    let (x0, y0, x1, y1) = if k < lens_end {
-      (dmax(x0, lens_x0), dmax(y0, lens_y0), dmin(x1, lens_x1), dmin(y1, lens_y1))
+    let lens = plan.lens_of(k)
+    let (x0, y0, x1, y1) = if lens >= 0 {
+      let lb = lens * inst_size
+      (dmax(x0, a[lb].to_double()), dmax(y0, a[lb + 1].to_double()), dmin(x1, a[lb].to_double() + a[lb + 2].to_double()), dmin(y1, a[lb + 1].to_double() + a[lb + 3].to_double()))
     } else {
       (x0, y0, x1, y1)
     }
@@ -277,8 +1182,6 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
       ks.push(k)
       rs.push((x0, y0, x1, y1))
       os.push(o)
-      ls.push(if k < lens_end { lens_hdr } else { -1 })
-      alphas.push(eff_alpha)
     }
   }
   let out = []
@@ -316,18 +1219,18 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
           }
           let px = (ix0 + ix1) / 2.0
           let py = (iy0 + iy1) / 2.0
-          if (ls[p] >= 0 && !in_inst(a, ls[p] * inst_size, px, py)) ||
-          (ls[q] >= 0 && !in_inst(a, ls[q] * inst_size, px, py)) {
+          // (each seen where they meet, as it fades there and as what holds it lays it there: InstPlan::glyph_alpha_at)
+          let alpha_u = plan.glyph_alpha_at(a, ks[p], px, py)
+          let alpha_o = plan.glyph_alpha_at(a, ks[q], px, py)
+          if alpha_u < words_over_seen_least || alpha_o < words_over_seen_least {
             continue
           }
-          if !self.words_over_both_seen(ks[p], ks[q], px, py) {
+          if !self.words_over_both_seen(ks[p], ks[q], px, py, plan~) {
             continue
           }
           pairs.insert(os[p] * 65536 + os[q])
           let under = who.get(os[p]).unwrap_or(Nobody)
           let over = who.get(os[q]).unwrap_or(Nobody)
-          let alpha_u = alphas[p] * inst_fade_at(a, ks[p] * inst_size, px, py)
-          let alpha_o = alphas[q] * inst_fade_at(a, ks[q] * inst_size, px, py)
           out.push((
             self.by_said(under),
             self.by_said(over),
@@ -377,35 +1280,36 @@ fn words_over_record_list_motion_frame(c : Ctx) -> Unit {
     let (_, _, _, _, _, _, _, under_by, over_by, alpha_u, alpha_o) = f
     match (under_by, over_by) {
       (InstBy::Node(id_u), InstBy::Node(id_o)) =>
-        match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
-          (Some((row_u, slot_u, in_motion_u, ga_u)), Some((row_o, slot_o, in_motion_o, ga_o))) => {
-            if row_u == row_o || slot_u < 0 || slot_u != slot_o {
-              continue
-            }
-            if !in_motion_u && !in_motion_o {
-              continue
-            }
-            let au = alpha_u * ga_u
-            let ao = alpha_o * ga_o
-            let eff = if in_motion_u && in_motion_o {
-              dmin(au, ao)
-            } else if in_motion_u {
-              au
-            } else {
-              ao
-            }
-            if eff > 0.40 + 1.0e-6 {
-              continue
-            }
-            let key = words_over_list_motion_pair_key(row_u, row_o)
-            if !seen_this_frame.contains(key) {
-              seen_this_frame.insert(key)
-              let c_now = words_over.list_motion_pairs.get(key).unwrap_or(0) + 1
-              words_over.list_motion_pairs.set(key, c_now)
-            }
+      match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
+        (Some((row_u, slot_u, in_motion_u, _)), Some((row_o, slot_o, in_motion_o, _))) => {
+          if row_u == row_o || slot_u < 0 || slot_u != slot_o {
+            continue
           }
-          _ => ()
+          if !in_motion_u && !in_motion_o {
+            continue
+          }
+          // (the opacity each is seen at, its groups' laid in: InstPlan::glyph_alpha_at)
+          let au = alpha_u
+          let ao = alpha_o
+          let eff = if in_motion_u && in_motion_o {
+            dmin(au, ao)
+          } else if in_motion_u {
+            au
+          } else {
+            ao
+          }
+          if eff > 0.40 + 1.0e-6 {
+            continue
+          }
+          let key = words_over_list_motion_pair_key(row_u, row_o)
+          if !seen_this_frame.contains(key) {
+            seen_this_frame.insert(key)
+            let c_now = words_over.list_motion_pairs.get(key).unwrap_or(0) + 1
+            words_over.list_motion_pairs.set(key, c_now)
+          }
         }
+        _ => ()
+      }
       _ => ()
     }
   }
@@ -425,36 +1329,37 @@ fn words_over_list_motion_ok(
   }
   match (view_app.v, under, over) {
     (Some(tree), InstBy::Node(id_u), InstBy::Node(id_o)) =>
-      match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
-        (Some((row_u, slot_u, in_motion_u, ga_u)), Some((row_o, slot_o, in_motion_o, ga_o))) => {
-          // Guardrail 1: same direct list slot, distinct rows
-          if row_u == row_o || slot_u < 0 || slot_u != slot_o {
-            return false
-          }
-          // Guardrail 2: at least one row must be in native coming/leaving state
-          if !in_motion_u && !in_motion_o {
-            return false
-          }
-          // Guardrail 3: overlapping coming/leaving row's effective drawn alpha <= 0.40
-          let au = alpha_u * ga_u
-          let ao = alpha_o * ga_o
-          let eff = if in_motion_u && in_motion_o {
-            dmin(au, ao)
-          } else if in_motion_u {
-            au
-          } else {
-            ao
-          }
-          if eff > 0.40 + 1.0e-6 {
-            return false
-          }
-          // Guardrail 4: same sibling pair cumulative overlap recorded on drawn frames is in 1..=2
-          let key = words_over_list_motion_pair_key(row_u, row_o)
-          let count = words_over.list_motion_pairs.get(key).unwrap_or(0)
-          count > 0 && count <= 2
+    match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
+      (Some((row_u, slot_u, in_motion_u, _)), Some((row_o, slot_o, in_motion_o, _))) => {
+        // Guardrail 1: same direct list slot, distinct rows
+        if row_u == row_o || slot_u < 0 || slot_u != slot_o {
+          return false
         }
-        _ => false
+        // Guardrail 2: at least one row must be in native coming/leaving state
+        if !in_motion_u && !in_motion_o {
+          return false
+        }
+        // Guardrail 3: overlapping coming/leaving row's effective drawn alpha <= 0.40
+        // (the opacity each is seen at, its groups' laid in: InstPlan::glyph_alpha_at)
+        let au = alpha_u
+        let ao = alpha_o
+        let eff = if in_motion_u && in_motion_o {
+          dmin(au, ao)
+        } else if in_motion_u {
+          au
+        } else {
+          ao
+        }
+        if eff > 0.40 + 1.0e-6 {
+          return false
+        }
+        // Guardrail 4: same sibling pair cumulative overlap recorded on drawn frames is in 1..=2
+        let key = words_over_list_motion_pair_key(row_u, row_o)
+        let count = words_over.list_motion_pairs.get(key).unwrap_or(0)
+        count > 0 && count <= 2
       }
+      _ => false
+    }
     _ => false
   }
 }

@@ -1,0 +1,1102 @@
+// Words over words seen through what is drawn over them as the renderers lay it (source over): what each layer over the
+// words lets through multiplied, the words hidden where a tenth of them or less comes through. A veil of 0.65 under a
+// card of 0.75 hides as one of 0.9125 does; two of 0.5 let a quarter through and the words still show.
+
+import "view"
+import "signals"
+import "paint"
+
+///|
+fn wso_check(cond : Bool, msg : String) -> Unit {
+  debug_assert(cond, "words_over_src_over: " + msg)
+}
+
+///|
+/// A layer drawn: a fill (kind 0) or another kind, at what opacity, over the words' box or beside it, fading in from its
+/// top over `fade` points (0: none).
+struct WsoLayer {
+  kind : Double
+  alpha : Double
+  beside : Bool
+  fade : Double
+}
+
+///|
+fn wso_fill(alpha : Double, beside? : Bool, fade? : Double) -> WsoLayer {
+  WsoLayer::{ kind: 0.0, alpha: alpha, beside: beside.unwrap_or(false), fade: fade.unwrap_or(0.0) }
+}
+
+///|
+/// Whether two glyphs at (50, 20) are both seen with `under` drawn before the first, `between` between them and `over`
+/// over both: Ctx::words_over_both_seen on those instances alone.
+fn wso_seen(t : Tester, under : Array[WsoLayer], between : Array[WsoLayer], over : Array[WsoLayer]) -> Bool {
+  let n = under.length() + between.length() + over.length() + 2
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let put = fn(j : Int, kind : Double, alpha : Double, beside : Bool, fade : Double) {
+    let b = j * inst_size
+    let x = if beside { 200.0 } else { 0.0 }
+    a[b + 0] = x.to_float()
+    a[b + 1] = 0.0
+    a[b + 2] = 100.0
+    a[b + 3] = 40.0
+    a[b + 5] = kind.to_float()
+    a[b + 11] = alpha.to_float()
+    a[b + 15] = 1.0
+    a[b + 16] = x.to_float()
+    a[b + 17] = 0.0
+    a[b + 18] = (x + 100.0).to_float()
+    a[b + 19] = 40.0
+    if fade > 0.0 {
+      // (fading in from its top: 0 there, whole `fade` below it)
+      a[b + 52] = 0.0
+      a[b + 53] = fade.to_float()
+    }
+  }
+  let mut j = 0
+  for l in under {
+    put(j, l.kind, l.alpha, l.beside, l.fade)
+    j += 1
+  }
+  let k1 = j
+  put(k1, 1.0, 1.0, false, 0.0)
+  j += 1
+  for l in between {
+    put(j, l.kind, l.alpha, l.beside, l.fade)
+    j += 1
+  }
+  let k2 = j
+  put(k2, 1.0, 1.0, false, 0.0)
+  j += 1
+  for l in over {
+    put(j, l.kind, l.alpha, l.beside, l.fade)
+    j += 1
+  }
+  let c = t.ctx()
+  let (was, was_n) = (c.inst, c.ninst)
+  c.inst = a
+  c.ninst = n
+  let seen = c.words_over_both_seen(k1, k2, 50.0, 20.0)
+  c.inst = was
+  c.ninst = was_n
+  seen
+}
+
+test "words_over_src_over: one layer hides at 0.9 and more, as before, to the last bit of a float" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  let mut i = 0
+  while i <= 400 {
+    let alpha = 0.8 + i.to_double() * 0.0005
+    // (the opacity as drawn, a float; hidden before as a fill of 0.9 and more)
+    let hidden_before = alpha.to_float().to_double() >= 0.9
+    for at in [0, 1] {
+      let layer = [wso_fill(alpha)]
+      let seen = if at == 0 { wso_seen(t, [], layer, []) } else { wso_seen(t, [], [], layer) }
+      wso_check(seen == !hidden_before, "one layer of \{alpha} \{if at == 0 { "between" } else { "over both" }}: seen \{seen}")
+    }
+    i += 1
+  }
+  // (just under, at and over 0.9 exactly as a double: the layer's own opacity, read back)
+  wso_check(wso_seen(t, [], [wso_fill(0.85)], []), "0.85 shows them")
+  wso_check(!wso_seen(t, [], [wso_fill(0.95)], []), "0.95 hides them")
+  t.dispose()
+}
+
+test "words_over_src_over: layers that each let more than a tenth through hide the words together" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  // (a veil of 0.65 and a card of 0.75: 1 - 0.35 * 0.25 = 0.9125)
+  wso_check(!wso_seen(t, [], [wso_fill(0.65), wso_fill(0.75)], []), "0.65 then 0.75 between them hide the first")
+  wso_check(!wso_seen(t, [], [], [wso_fill(0.65), wso_fill(0.75)]), "0.65 then 0.75 over both hide them")
+  // (three: 1 - 0.5 * 0.4 * 0.45 = 0.91)
+  wso_check(!wso_seen(t, [], [wso_fill(0.5), wso_fill(0.6)], [wso_fill(0.55)]), "0.5, 0.6 between and 0.55 over hide them")
+  // (one between them and one over both: 1 - 0.3 * 0.3 = 0.91)
+  wso_check(!wso_seen(t, [], [wso_fill(0.7)], [wso_fill(0.7)]), "0.7 between and 0.7 over hide the first")
+  // (a picture or glass over any of it hides it whole)
+  wso_check(!wso_seen(t, [], [wso_fill(0.3)], [WsoLayer::{ kind: 4.0, alpha: 1.0, beside: false, fade: 0.0 }]), "a picture over both")
+  wso_check(!wso_seen(t, [], [WsoLayer::{ kind: 6.0, alpha: 0.2, beside: false, fade: 0.0 }], []), "glass between")
+  t.dispose()
+}
+
+test "words_over_src_over: what lets more than a tenth through together still shows the words over words" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  // (two of 0.5: a quarter through)
+  wso_check(wso_seen(t, [], [wso_fill(0.5), wso_fill(0.5)], []), "0.5 and 0.5 between: 0.75, seen")
+  wso_check(wso_seen(t, [], [wso_fill(0.5)], [wso_fill(0.5)]), "0.5 between and 0.5 over: 0.75, seen")
+  // (1 - 0.2 * 0.6 = 0.88)
+  wso_check(wso_seen(t, [], [wso_fill(0.8), wso_fill(0.4)], []), "0.8 and 0.4: 0.88, seen")
+  // (what is drawn under the first counts for nothing, nor what is beside them however whole)
+  wso_check(wso_seen(t, [wso_fill(0.95), wso_fill(0.95)], [wso_fill(0.5)], []), "under the first: not over it")
+  wso_check(wso_seen(t, [], [wso_fill(0.95, beside=true), wso_fill(0.6)], [wso_fill(0.95, beside=true)]), "beside: not over them")
+  t.dispose()
+}
+
+test "words_over_src_over: layers fading towards a cut count by what they are where the words meet" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  // (whole fills fading in over 28.57 points: 0.7 each at 20 points down; 1 - 0.3 * 0.3 = 0.91)
+  let at_07 = 20.0 / 0.7
+  wso_check(!wso_seen(t, [], [wso_fill(1.0, fade=at_07)], [wso_fill(1.0, fade=at_07)]), "two whole fills at 0.7 where they meet hide them")
+  // (fading in over 40 points: 0.5 each there; 0.75, seen)
+  wso_check(wso_seen(t, [], [wso_fill(1.0, fade=40.0), wso_fill(1.0, fade=40.0)], []), "two whole fills at 0.5 where they meet show them")
+  // (one whole fill alone at 0.7 there: seen, as before)
+  wso_check(wso_seen(t, [], [wso_fill(1.0, fade=at_07)], []), "one whole fill at 0.7 where they meet shows them")
+  t.dispose()
+}
+
+///|
+/// Words in a box 200 by 40, with veils over all of it, each a ground of opacity `alphas[i]` (of 255).
+fn wso_veiled(alphas : Array[Int]) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(200.0).height(40.0)
+        b.box(fn(w : view::View) { w.words("Held words", look=view::words_plain) |> ignore })
+        for al in alphas {
+          b.box(fn(v : view::View) { v.over(true).width(200.0).height(40.0).ground(rgba(20, 20, 20, al)) |> ignore })
+        }
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+  )
+}
+
+test "words_over_src_over: words held seen whole and the glyphs a person can read, under layers laid together" {
+  // (veils of 166 and 191 of 255: 1 - 0.349 * 0.251 = 0.912 covered; 128 and 128: 0.752)
+  let cases : Array[(Array[Int], Bool)] = [([], true), ([166], true), ([128, 128], true), ([166, 191], false), ([243], false)]
+  for case in cases {
+    let (alphas, seen) = case
+    let t = wso_veiled(alphas)
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let glyphs = t.glyphs_seen().length()
+    wso_check((glyphs > 0) == seen, "veils \{alphas.length()} (\{if alphas.length() > 0 { alphas[0] } else { 0 }}…): glyphs read \{glyphs}, seen \{seen}")
+    let fault = g().seen_whole_faults("Held words")
+    wso_check((fault is None) == seen, "veils \{alphas.length()} (\{if alphas.length() > 0 { alphas[0] } else { 0 }}…): held whole \{fault is None}, seen \{seen}")
+    t.dispose()
+  }
+}
+
+///|
+/// Words in a box 200 by 40 ("Held words", and "More words" over them where `more`), then over both a layer laid apart:
+/// an offscreen group of opacity `ga` (`lens` false) or a lens over the content of opacity `ga`, holding a group of
+/// opacity `nested` with veils of `alphas` (of 255) in it; where `inside`, the held words are in that group too, under
+/// its veils.
+fn wso_laid_apart(lens : Bool, ga : Double, nested : Double, alphas : Array[Int], more : Bool, inside : Bool, others? : Bool) -> Tester {
+  // (`others`: other words in the group too, over the held ones)
+  let others = others.unwrap_or(false)
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(area : view::View) {
+        area.size(200.0, 40.0)
+        let text = fn(on : view::View, s : String) {
+          on.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(200.0, 40.0).words(s, look=view::words_plain) |> ignore }) |> ignore
+        }
+        if !inside {
+          text(area, "Held words")
+        }
+        if more {
+          text(area, "More words")
+        }
+        area.box(fn(group : view::View) {
+          group.over_xy(0.0, 0.0).size(200.0, 40.0)
+          if lens {
+            group.content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: ga }) |> ignore
+          } else {
+            group.group_alpha_is(ga) |> ignore
+          }
+          group.box(fn(inner : view::View) {
+            inner.size(200.0, 40.0).group_alpha_is(nested)
+            if inside {
+              text(inner, "Held words")
+            }
+            for al in alphas {
+              inner.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(200.0, 40.0).ground(rgba(20, 20, 20, al)) |> ignore }) |> ignore
+            }
+            if others {
+              text(inner, "Other words")
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    words_over_held=false,
+  )
+}
+
+///|
+/// What each of the three readings says of the held words under what is laid apart: the glyphs a person can read,
+/// whether they are held seen whole, and (with other words under them, `more`) whether words over words are found.
+fn wso_laid_apart_check(lens : Bool, ga : Double, nested : Double, alphas : Array[Int], seen : Bool, inside? : Bool) -> Unit {
+  let inside = inside.unwrap_or(false)
+  let what = "\{if lens { "lens" } else { "group" }} \{ga} (\{nested} inside) veils \{alphas.length()}\{if inside { ", the words in it" } else { "" }}"
+  let t = wso_laid_apart(lens, ga, nested, alphas, false, inside)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let glyphs = t.glyphs_seen().length()
+  let held = g().seen_whole_faults("Held words") is None
+  t.dispose()
+  wso_check((glyphs > 0) == seen, what + ": glyphs read \{glyphs}, seen \{seen}")
+  wso_check(held == seen, what + ": held whole \{held}, seen \{seen}")
+  if !inside {
+    let t2 = wso_laid_apart(lens, ga, nested, alphas, true, false)
+    t2.check_looks(false)
+    t2.frame(ms=16.0)
+    let pairs = t2.words_over_now().length()
+    t2.dispose()
+    wso_check((pairs > 0) == seen, what + ": words over words \{pairs}, seen \{seen}")
+  }
+}
+
+test "words_over_src_over: an offscreen group is laid together first, then over the words at its own opacity" {
+  // (veils of 166 and 191 cover 0.912 together; laid at 0.5 that is 0.456, at 0.95 0.867, at 0.8 × 0.5 0.365)
+  wso_laid_apart_check(false, 0.5, 1.0, [166, 191], true)
+  wso_laid_apart_check(false, 0.95, 1.0, [166, 191], true)
+  wso_laid_apart_check(false, 0.8, 0.5, [166, 191], true)
+  wso_laid_apart_check(false, 1.0, 1.0, [166, 191], false)
+  // (215 and 215 cover 0.975; at 0.95 that is 0.927: hidden; 128 and 128 at 0.75, 0.564: seen)
+  wso_laid_apart_check(false, 0.95, 1.0, [215, 215], false)
+  wso_laid_apart_check(false, 0.75, 1.0, [128, 128], true)
+  // (three of 230 cover 0.999; at 0.95, 0.949: hidden)
+  wso_laid_apart_check(false, 0.95, 1.0, [230, 230, 230], false)
+  // (the words in the group under its veils: hidden in it, whatever the group's opacity)
+  wso_laid_apart_check(false, 0.5, 1.0, [166, 191], false, inside=true)
+}
+
+test "words_over_src_over: a lens over the content lays what it holds at its own opacity, none where it has none" {
+  wso_laid_apart_check(true, 0.0, 1.0, [166, 191], true)
+  wso_laid_apart_check(true, 0.5, 1.0, [166, 191], true)
+  wso_laid_apart_check(true, 1.0, 1.0, [215, 215], false)
+  wso_laid_apart_check(true, 1.0, 1.0, [128, 128], true)
+  // (a group in a lens: drawn flat into the lens, as the renderers do, its own opacity not laid: 215 and 215 hide)
+  wso_laid_apart_check(true, 1.0, 0.5, [215, 215], false)
+  // (other words in a lens drawn not at all are over nothing; in one drawn, over the held words outright)
+  for case in [(0.0, true), (1.0, false)] {
+    let (ga, held_whole) = case
+    let t = wso_laid_apart(true, ga, 1.0, [], false, false, others=true)
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let held = g().seen_whole_faults("Held words") is None
+    t.dispose()
+    wso_check(held == held_whole, "other words in a lens of \{ga}: held whole \{held}")
+  }
+}
+
+test "words_over_src_over: words hidden in a group or lens the other words are not in are not over them" {
+  // ("Held words" on the page; "More words" in a group or lens of 0.5, under a whole fill or 166 and 191 there)
+  for case in [(false, [255]), (false, [166, 191]), (true, [255]), (true, [166, 191])] {
+    let (lens, alphas) = case
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let say = fn(on : view::View, s : String) {
+          on.box(fn(w : view::View) { w.over_xy(0.0, 0.0).size(200.0, 40.0).words(s, look=view::words_plain) |> ignore }) |> ignore
+        }
+        say(root, "Held words")
+        root.box(fn(outer : view::View) {
+          outer.over_xy(0.0, 0.0).size(200.0, 40.0)
+          if lens {
+            outer.content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 0.5 }) |> ignore
+          } else {
+            outer.group_alpha_is(0.5) |> ignore
+          }
+          outer.box(fn(gp : view::View) {
+            gp.size(200.0, 40.0)
+            say(gp, "More words")
+            for al in alphas {
+              gp.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(200.0, 40.0).ground(rgba(20, 20, 20, al)) |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=420.0,
+      h=200.0,
+      words_over_held=false,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let pairs = t.words_over_now().length()
+    let read = t.glyphs_seen().length()
+    let hidden = g().seen_whole_faults("More words") is Some(_)
+    t.dispose()
+    let what = "\{if lens { "lens" } else { "group" }} of 0.5, veils \{alphas.length()}"
+    wso_check(pairs == 0 && hidden, what + ": the words in it hidden there, none over the held ones (\{pairs}, \{hidden})")
+    wso_check(read == 9, what + ": the held words read through it (\{read})")
+  }
+}
+
+test "words_over_src_over: what a lens holds is drawn where the lens is, not where its children would be" {
+  // (a lens beside the words, its two veils placed back over them: drawn in the lens alone, not over the words)
+  for dx in [230.0, 0.0] {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(w : view::View) { w.over_xy(0.0, 0.0).size(200.0, 40.0).words("Held words", look=view::words_plain) |> ignore }) |> ignore
+        root.box(fn(l : view::View) {
+          l.over_xy(dx, 0.0).size(200.0, 40.0).content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 1.0 })
+          for al in [166, 191] {
+            l.box(fn(v : view::View) { v.over_xy(-dx, 0.0).size(200.0, 40.0).ground(rgba(20, 20, 20, al)) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      },
+      w=500.0,
+      h=200.0,
+      words_over_held=false,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let read = t.glyphs_seen().length()
+    let held = g().seen_whole_faults("Held words") is None
+    t.dispose()
+    let seen = dx > 0.0
+    wso_check((read > 0) == seen && held == seen, "lens at \{dx}: glyphs read \{read}, held whole \{held}")
+  }
+}
+
+///|
+/// What is said over a glyph held seen whole (its words "Held", at (50, 20)) by what follows it: under `prior` (a fill
+/// of that opacity), a group (or a lens) of opacity `ga` holding one `child` (another node's words of opacity 1, or a
+/// fill of opacity `child_alpha`): the glyphs read there, what holds it as seen whole names, both seen with words over
+/// all of it.
+fn wso_said_over(lens : Bool, prior : Double, ga : Double, child_words : Bool, child_alpha : Double) -> (Int, String, Bool) {
+  let t = Tester::new(fn(_c) { () })
+  let c = g()
+  c.flat_from(0)
+  inst_owners_clear()
+  let a : FixedArray[Float] = FixedArray::make(6 * inst_size, 0.0)
+  let (was_n, was_inst, was_count) = (c.ninst, c.inst, c.count)
+  let base = c.count
+  for j in 0..<6 {
+    let n = Node::new()
+    n.parent = -1
+    n.text = ["Held", "prior", "group", "child", "end", "top"][j]
+    c.nodes.push(n)
+    c.count += 1
+    inst_owners.set_entry(j, base + j, 0.0, 1.0, -1, 0, 0)
+    let b = j * inst_size
+    a[b] = 40.0
+    a[b + 1] = 10.0
+    a[b + 2] = 20.0
+    a[b + 3] = 20.0
+    a[b + 18] = 100.0
+    a[b + 19] = 50.0
+  }
+  let i = inst_size
+  a[5] = 1.0
+  a[11] = 1.0
+  a[i + 11] = prior.to_float()
+  a[2 * i + 5] = if lens { 8.0 } else { 14.0 }
+  a[2 * i + 11] = ga.to_float()
+  a[2 * i + 12] = 1.0
+  a[3 * i + 5] = if child_words { 3.0 } else { 0.0 }
+  a[3 * i + 11] = (if child_words { 1.0 } else { child_alpha }).to_float()
+  a[4 * i + 5] = if lens { 12.0 } else { 15.0 }
+  a[4 * i + 11] = ga.to_float()
+  a[5 * i + 5] = 1.0
+  a[5 * i + 11] = 1.0
+  c.inst = a
+  c.ninst = 5
+  let read = t.glyphs_seen().length()
+  let by = match c.seen_whole_faults("Held") {
+    Some(p) => p.0
+    Option::None => ""
+  }
+  c.ninst = 6
+  let both = c.words_over_both_seen(0, 5, 50.0, 20.0)
+  c.ninst = was_n
+  c.inst = was_inst
+  c.count = was_count
+  for _ in 0..<6 {
+    c.nodes.pop() |> ignore
+  }
+  inst_owners_clear()
+  t.dispose()
+  (read, by, both)
+}
+
+test "words_over_src_over: other words in a group are over the held ones as seen once the group is laid" {
+  for lens in [false, true] {
+    let kind = if lens { "lens" } else { "group" }
+    // (laid at 0: not seen, over nothing; at 0.05, under the least seen; at 0.5, over them outright, though they show)
+    let (_, by0, _) = wso_said_over(lens, 0.0, if lens { 0.0005 } else { 0.0 }, true, 1.0)
+    wso_check(by0 == "", kind + " drawn not at all: nothing said over (\{by0})")
+    let (_, by1, _) = wso_said_over(lens, 0.0, 0.05, true, 1.0)
+    wso_check(by1 == "", kind + " of 0.05: its words under the least seen (\{by1})")
+    let (read2, by2, both2) = wso_said_over(lens, 0.0, 0.5, true, 1.0)
+    wso_check(by2 == "child" && read2 > 0 && both2, kind + " of 0.5: its words over them outright, they still show (\{by2}, \{read2}, \{both2})")
+    // (a fill of 0.8 before it, one of 0.75 in it laid at 0.8: 0.2 × 0.4 = 0.08 through, the one in it named)
+    let (read3, by3, both3) = wso_said_over(lens, 0.8, 0.8, false, 0.75)
+    wso_check(by3 == "child" && read3 == 0 && !both3, kind + ": hidden by what is in it, it named (\{by3}, \{read3}, \{both3})")
+  }
+}
+
+///|
+/// What is said over a glyph held seen whole ("Held", at (50, 20)) by `layers` drawn after it, each `(name, kind,
+/// opacity, children)` over all of it (a lens's children the next as many), then other words over all of it: the
+/// glyphs read there, what holding it seen whole names, both seen with those words.
+fn wso_said(layers : Array[(String, Double, Double, Double)]) -> (Int, String, Bool) {
+  let t = Tester::new(fn(_c) { () })
+  let c = g()
+  c.flat_from(0)
+  inst_owners_clear()
+  let n = layers.length() + 2
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let (was_n, was_inst, was_count) = (c.ninst, c.inst, c.count)
+  let base = c.count
+  for j in 0..<n {
+    let (name, kind, alpha, children) = if j == 0 {
+      ("Held", 1.0, 1.0, 0.0)
+    } else if j == n - 1 {
+      ("top", 1.0, 1.0, 0.0)
+    } else {
+      layers[j - 1]
+    }
+    let node = Node::new()
+    node.parent = -1
+    node.text = name
+    c.nodes.push(node)
+    c.count += 1
+    inst_owners.set_entry(j, base + j, 0.0, 1.0, -1, 0, 0)
+    let b = j * inst_size
+    a[b] = 40.0
+    a[b + 1] = 10.0
+    a[b + 2] = 20.0
+    a[b + 3] = 20.0
+    a[b + 5] = kind.to_float()
+    a[b + 11] = alpha.to_float()
+    a[b + 12] = children.to_float()
+    a[b + 15] = 1.0
+    a[b + 18] = 100.0
+    a[b + 19] = 50.0
+  }
+  c.inst = a
+  c.ninst = n - 1
+  let read = t.glyphs_seen().length()
+  let by = match c.seen_whole_faults("Held") {
+    Some(p) => p.0
+    Option::None => ""
+  }
+  c.ninst = n
+  let both = c.words_over_both_seen(0, n - 1, 50.0, 20.0)
+  c.ninst = was_n
+  c.inst = was_inst
+  c.count = was_count
+  for _ in 0..<n {
+    c.nodes.pop() |> ignore
+  }
+  inst_owners_clear()
+  t.dispose()
+  (read, by, both)
+}
+
+test "words_over_src_over: a lens draws what it holds flat, without what cannot be drawn in it" {
+  // (glass between the words hides them; in a lens, it is not drawn at all)
+  let (read0, by0, both0) = wso_said([("glass", 6.0, 0.2, 0.0)])
+  wso_check(read0 == 0 && by0 == "glass" && !both0, "glass over them hides them (\{read0}, \{by0}, \{both0})")
+  let (read1, by1, both1) = wso_said([("lens", 8.0, 1.0, 1.0), ("glass", 6.0, 0.2, 0.0)])
+  wso_check(read1 > 0 && by1 == "" && both1, "glass in a lens is not drawn (\{read1}, \{by1}, \{both1})")
+  // (in a lens, a group's opacity and a lens's in it are not laid: what they hold is drawn flat)
+  let (read2, by2, both2) = wso_said([("lens", 8.0, 1.0, 4.0), ("group", 14.0, 1.0, 0.0), ("veil", 0.0, 0.95, 0.0), ("end", 15.0, 0.5, 0.0), ("tail", 0.0, 0.0, 0.0)])
+  wso_check(read2 == 0 && by2 == "veil" && !both2, "a group of 0.5 in a lens, flat (\{read2}, \{by2}, \{both2})")
+  let (read3, by3, both3) = wso_said([("lens", 8.0, 1.0, 2.0), ("inner", 8.0, 0.5, 1.0), ("veil", 0.0, 0.95, 0.0)])
+  wso_check(read3 == 0 && by3 == "veil" && !both3, "a lens of 0.5 in a lens, flat (\{read3}, \{by3}, \{both3})")
+  // (the same group outside a lens: laid at 0.5, seen)
+  let (read4, by4, both4) = wso_said([("group", 14.0, 1.0, 0.0), ("veil", 0.0, 0.95, 0.0), ("end", 15.0, 0.5, 0.0)])
+  wso_check(read4 > 0 && by4 == "" && both4, "a group of 0.5 on the page, laid (\{read4}, \{by4}, \{both4})")
+}
+
+test "words_over_src_over: a group that lays nothing over the words is not named for hiding them" {
+  // (0.8 before a group of 0.8 holding 0.75 and, last in it, a group of 0 holding a whole fill: 0.2 × 0.4 = 0.08 through,
+  // the 0.75 named, not the fill its group never lays)
+  let (read, by, both) = wso_said([
+    ("prior", 0.0, 0.8, 0.0),
+    ("outer", 14.0, 1.0, 0.0),
+    ("child", 0.0, 0.75, 0.0),
+    ("inner", 14.0, 1.0, 0.0),
+    ("unlaid", 0.0, 1.0, 0.0),
+    ("inner end", 15.0, 0.0, 0.0),
+    ("outer end", 15.0, 0.8, 0.0),
+  ])
+  wso_check(read == 0 && by == "child" && !both, "group: hidden, the 0.75 named (\{read}, \{by}, \{both})")
+  // (a lens of 0 last in it: the same)
+  let (read2, by2, both2) = wso_said([
+    ("prior", 0.0, 0.8, 0.0),
+    ("outer", 14.0, 1.0, 0.0),
+    ("child", 0.0, 0.75, 0.0),
+    ("lens", 8.0, 0.0005, 1.0),
+    ("unlaid", 0.0, 1.0, 0.0),
+    ("outer end", 15.0, 0.8, 0.0),
+  ])
+  wso_check(read2 == 0 && by2 == "child" && !both2, "lens: hidden, the 0.75 named (\{read2}, \{by2}, \{both2})")
+}
+
+test "words_over_src_over: words in a lens are seen through what the lens does not draw after them" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  // (a lens holding the first words and glass over them; the second words after the lens)
+  let a : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
+  for j in 0..<4 {
+    let b = j * inst_size
+    a[b] = 0.0
+    a[b + 1] = 0.0
+    a[b + 2] = 100.0
+    a[b + 3] = 40.0
+    a[b + 5] = [8.0f, 1.0f, 6.0f, 1.0f][j]
+    a[b + 11] = [1.0f, 1.0f, 0.2f, 1.0f][j]
+    a[b + 15] = 1.0
+    a[b + 18] = 100.0
+    a[b + 19] = 40.0
+  }
+  a[12] = 2.0
+  let c = t.ctx()
+  let (was, was_n) = (c.inst, c.ninst)
+  c.inst = a
+  c.ninst = 4
+  let both = c.words_over_both_seen(1, 3, 50.0, 20.0)
+  let read = t.glyphs_seen().length()
+  c.inst = was
+  c.ninst = was_n
+  t.dispose()
+  wso_check(both, "the words in the lens seen with the others: the glass after them in it is not drawn")
+  wso_check(read == 2, "both glyphs read (\{read})")
+}
+
+///|
+/// "Held words" on the page, then "More words" drawn by what holds them: a lens of `outer` (or, `group`, an offscreen
+/// group of that opacity) placed `dx` across, holding the words straight (`inner` < 0) or in a lens of `inner` placed
+/// `idx` across; with `glass`, frosted glass over them in the outer lens.
+fn wso_held_by(outer : Double, dx : Double, inner : Double, idx : Double, group? : Bool, glass? : Bool) -> Tester {
+  let group = group.unwrap_or(false)
+  let glass = glass.unwrap_or(false)
+  Tester::tree(
+    fn(root : view::View) {
+      root.size(480.0, 100.0)
+      let say = fn(on : view::View, x : Double, s : String) {
+        on.box(fn(w : view::View) { w.over_xy(x, 0.0).size(200.0, 40.0).words(s, look=view::words_plain) |> ignore }) |> ignore
+      }
+      say(root, 0.0, "Held words")
+      root.box(fn(o : view::View) {
+        o.over_xy(dx, 0.0).size(200.0, 40.0)
+        if group {
+          o.group_alpha_is(outer) |> ignore
+        } else {
+          o.content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: outer }) |> ignore
+        }
+        if inner < 0.0 {
+          say(o, -dx, "More words")
+        } else {
+          o.box(fn(i : view::View) {
+            i.over_xy(idx, 0.0).size(200.0, 40.0).content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: inner })
+            say(i, -idx, "More words")
+          })
+          |> ignore
+        }
+        if glass {
+          o.box(fn(v : view::View) {
+            v.over_xy(0.0, 0.0).size(200.0, 40.0).glass(Some(paint::Glass::frosted(blur=14.0, tint=0xE1E0DDD7L, solid=0xEAE8E4FFL))) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=480.0,
+    h=100.0,
+    words_over_held=false,
+  )
+}
+
+test "words_over_src_over: words are judged as what holds them draws them, or not at all" {
+  // (what: outer, dx, inner, idx, group, glass; then whether "More words" are drawn over "Held words")
+  let cases : Array[(String, Double, Double, Double, Double, Bool, Bool, Bool)] = [
+    ("a lens of 1", 1.0, 0.0, -1.0, 0.0, false, false, true),
+    ("a lens of 0", 0.0, 0.0, -1.0, 0.0, false, false, false),
+    ("a lens of 0 in a lens of 1: drawn flat", 1.0, 0.0, 0.0, 0.0, false, false, true),
+    ("a lens of 1 in a lens of 0", 0.0, 0.0, 1.0, 0.0, false, false, false),
+    ("a lens of 0.05 in a lens of 1: drawn flat", 1.0, 0.0, 0.05, 0.0, false, false, true),
+    ("a lens of 1 in a lens of 1, set across: drawn where the outer lens is", 1.0, 0.0, 1.0, 230.0, false, false, true),
+    ("a lens of 1 set across, the words placed back: not drawn there", 1.0, 230.0, -1.0, 0.0, false, false, false),
+    ("a lens of 0 with glass in it", 0.0, 0.0, -1.0, 0.0, false, true, false),
+    ("a lens of 1 with glass in it: not drawn in a lens", 1.0, 0.0, -1.0, 0.0, false, true, true),
+    ("a group of 0.05: under the least seen", 0.05, 0.0, -1.0, 0.0, true, false, false),
+    ("a group of 0: not drawn", 0.0, 0.0, -1.0, 0.0, true, false, false),
+    ("a group of 0.25: seen", 0.25, 0.0, -1.0, 0.0, true, false, true),
+  ]
+  for case in cases {
+    let (what, outer, dx, inner, idx, group, glass, over) = case
+    let t = wso_held_by(outer, dx, inner, idx, group~, glass~)
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let pairs = t.words_over_now().length()
+    let read = t.glyphs_seen().length()
+    let held = g().seen_whole_faults("Held words") is None
+    let more = g().seen_whole_faults("More words") is None
+    t.dispose()
+    wso_check((pairs > 0) == over, what + ": words over words \{pairs}")
+    wso_check(held == !over && more, what + ": held whole \{held}, the others \{more}")
+    // (what a person can read: both where the others are drawn; a group's faint words read still, faintly; none of
+    // a group laid at nothing)
+    let both = over || (group && outer > 0.0)
+    wso_check(read == (if both { 18 } else { 9 }), what + ": glyphs read \{read}")
+  }
+}
+
+test "words_over_src_over: words held in a group laid too faint to see are not said to be drawn over" {
+  for case in [(0.05, true), (1.0, false)] {
+    let (ga, whole) = case
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(gp : view::View) {
+          gp.size(200.0, 40.0).group_alpha_is(ga)
+          for s in ["Held words", "More words"] {
+            gp.box(fn(w : view::View) { w.over_xy(0.0, 0.0).size(200.0, 40.0).words(s, look=view::words_plain) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      },
+      w=400.0,
+      h=100.0,
+      words_over_held=false,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let held = g().seen_whole_faults("Held words") is None
+    t.dispose()
+    wso_check(held == whole, "words in a group of \{ga}: held whole \{held}")
+  }
+}
+
+test "words_over_src_over: words of another node in the same group are seen as that group lays them" {
+  // ("Held words" and "More words" (of `ca`) in a group (or lens) of 0.5: 0.5 × 0.2 = 0.1, under the least seen)
+  for case in [(false, 0.2, false), (false, 0.25, true), (true, 0.2, false), (true, 0.25, true)] {
+    let (lens, ca, over) = case
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.size(420.0, 100.0)
+        root.box(fn(gp : view::View) {
+          gp.over_xy(0.0, 0.0).size(200.0, 40.0)
+          if lens {
+            gp.content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 0.5 }) |> ignore
+          } else {
+            gp.group_alpha_is(0.5) |> ignore
+          }
+          for w in [("Held words", 1.0), ("More words", ca)] {
+            gp.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(200.0, 40.0).alpha(w.1).words(w.0, look=view::words_plain) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      },
+      w=420.0,
+      h=100.0,
+      words_over_held=false,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let pairs = t.words_over_now().length()
+    let held = g().seen_whole_faults("Held words") is None
+    t.dispose()
+    let what = "\{if lens { "lens" } else { "group" }} of 0.5, the others at \{ca}"
+    wso_check((pairs > 0) == over && held == !over, what + ": words over words \{pairs}, held whole \{held}")
+  }
+}
+
+test "words_over_src_over: words faded towards a cut under the least seen are not over others" {
+  // ("More words" in a box fading in from its top over `ramp` points, in a group of 0.5 or none)
+  for case in [(false, 0.0, true), (false, 250.0, false), (true, 0.0, true), (true, 250.0, false)] {
+    let (group, ramp, over) = case
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.size(420.0, 180.0)
+        root.box(fn(w : view::View) { w.over_xy(0.0, 0.0).size(200.0, 40.0).words("Held words", look=view::words_plain) |> ignore }) |> ignore
+        root.box(fn(p : view::View) {
+          p.over_xy(0.0, 0.0).size(200.0, 160.0)
+          if group {
+            p.group_alpha_is(0.5) |> ignore
+          }
+          p.box(fn(v : view::View) {
+            v.over_xy(0.0, 0.0).size(200.0, 160.0).fades((0.0, ramp, 0.0, 0.0))
+            v.box(fn(w : view::View) { w.over_xy(0.0, 0.0).size(200.0, 40.0).words("More words", look=view::words_plain) |> ignore }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=420.0,
+      h=180.0,
+      words_over_held=false,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let pairs = t.words_over_now().length()
+    let held = g().seen_whole_faults("Held words") is None
+    t.dispose()
+    let what = "\{if group { "group of 0.5" } else { "page" }}, fading over \{ramp}"
+    wso_check((pairs > 0) == over && held == !over, what + ": words over words \{pairs}, held whole \{held}")
+  }
+}
+
+test "words_over_src_over: a row leaving in a group of 0.55 is seen at 0.55, not exempt as under 0.4" {
+  for case in [(0.35, false), (0.55, true)] {
+    let (a, said) = case
+    let items = signals::signal([1, 2])
+    let ga = signals::signal(1.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(col : view::View) {
+          col.size(300.0, 300.0)
+          col.each(fn() { items.get() }, fn(x) { x }, fn(r : view::View, item : signals::Signal[Int]) {
+            let k = item.untracked()
+            r.box(fn(b : view::View) {
+              b.size(280.0, 28.0).group_alpha(fn() { if k == 1 { ga.get() } else { 1.0 } }).words(if k == 1 { "HighAlphaA" } else { "HighAlphaB" }) |> ignore
+            })
+            |> ignore
+          }, leave=64.0, uncut=true, go_way=(64.0, lmo_linear))
+        })
+        |> ignore
+      },
+      list_motion_overlap_allowed=true,
+    )
+    view::transition(fn() {
+      ga.set(a)
+      items.set([2])
+    })
+    let fault = lmo_frame_expect_fault(t, 48.0) is Some(_)
+    let now = t.words_over_now().length()
+    t.dispose()
+    wso_check(fault == said && (now > 0) == said, "leaving at \{a}: said \{fault}, words over words \{now}")
+  }
+}
+
+///|
+/// "Held words" (and "More words" over them, `pair`) at (`x`, `y`), under two veils of 192 in a box `w` by `h` placed at
+/// (`lx`, `ly`) blurred by `blur` points as a group (`lens` false, an offscreen group) or as a lens.
+fn wso_blurred(lens : Bool, blur : Double, lx : Double, ly : Double, w : Double, h : Double, pair : Bool) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.size(420.0, 260.0)
+      for s in (if pair { ["Held words", "More words"] } else { ["Held words"] }) {
+        root.box(fn(v : view::View) { v.over_xy(96.0, 120.0).size(200.0, 40.0).words(s, look=view::words_plain) |> ignore }) |> ignore
+      }
+      root.box(fn(l : view::View) {
+        l.over_xy(lx, ly).size(w, h)
+        if lens {
+          l.content_lens(paint::ContentLens::{ blur, refraction: 0.0, bezel: 0.0, alpha: 1.0 }) |> ignore
+        } else {
+          l.blur(blur) |> ignore
+        }
+        for _ in 0..<2 {
+          l.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(w, h).bg(0xFFFFFFC0L) |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=420.0,
+    h=260.0,
+    words_over_held=false,
+  )
+}
+
+test "words_over_src_over: veils blurred by a group or a lens cover as the blur spreads them" {
+  // (two veils of 192 cover 0.938: in a strip 20 high, blurred by 24 points, spread thin over the words, which show; in
+  // a box wide and tall about them, as covered as unblurred, they hide; a lens blurring by 0.1 alike)
+  let cases : Array[(String, Bool, Double, Double, Double, Double, Double, Bool)] = [
+    ("strip, group blur 24", false, 24.0, 96.0, 120.0, 220.0, 20.0, true),
+    ("strip, lens blur 24", true, 24.0, 96.0, 120.0, 220.0, 20.0, true),
+    ("wide, group blur 24", false, 24.0, 6.0, 10.0, 400.0, 240.0, false),
+    ("wide, lens blur 24", true, 24.0, 6.0, 10.0, 400.0, 240.0, false),
+    ("wide, lens blur 0.1", true, 0.1, 6.0, 10.0, 400.0, 240.0, false),
+  ]
+  for case in cases {
+    let (what, lens, blur, lx, ly, w, h, seen) = case
+    let t = wso_blurred(lens, blur, lx, ly, w, h, false)
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let read = t.glyphs_seen().length()
+    let held = g().seen_whole_faults("Held words") is None
+    t.dispose()
+    let t2 = wso_blurred(lens, blur, lx, ly, w, h, true)
+    t2.check_looks(false)
+    t2.frame(ms=16.0)
+    let pairs = t2.words_over_now().length()
+    t2.dispose()
+    wso_check(read == (if seen { 9 } else { 0 }) && held == seen && (pairs > 0) == seen, what + ": read \{read}, held whole \{held}, words over words \{pairs}")
+  }
+}
+
+test "words_over_src_over: glyphs faded out where they are read are not read" {
+  // (words in a box fading in over 30 points from its top, placed 38 above it: faded to nothing at their middles, on
+  // the page, in a group of 0.75, in a lens)
+  for holder in [0, 1, 2] {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.size(360.0, 180.0)
+        root.box(fn(c : view::View) {
+          c.over_xy(20.0, 60.0).size(250.0, 100.0)
+          if holder == 1 {
+            c.group_alpha_is(0.75) |> ignore
+          }
+          if holder == 2 {
+            c.content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 1.0 }) |> ignore
+          }
+          c.box(fn(e : view::View) {
+            e.over_xy(0.0, 38.0).size(220.0, 50.0).fades((0.0, 30.0, 0.0, 0.0))
+            e.box(fn(w : view::View) { w.over_xy(0.0, -38.0).size(200.0, 40.0).words("Held words", look=view::words_plain) |> ignore }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=360.0,
+      h=180.0,
+      words_over_held=false,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let read = t.glyphs_seen().length()
+    t.dispose()
+    wso_check(read == 0, "faded out, holder \{holder}: glyphs read \{read}")
+  }
+}
+
+test "words_over_src_over: what a blurred group spreads past its box counts with what covers the words there" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  // (the words over (0, 0)–(100, 40), met at (50, 20); a group blurred by 8 holding a whole fill ending 5 above that
+  // point, then a veil of 0.88: the blur spreads 0.23 of the fill over it, 0.12 × 0.77 = 0.093 through, hidden; the veil
+  // alone lets 0.12 through, seen)
+  for blurred in [true, false] {
+    let n = 6
+    let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+    let put = fn(j : Int, kind : Float, alpha : Float, x : Double, y : Double, w : Double, h : Double) {
+      let b = j * inst_size
+      a[b] = x.to_float()
+      a[b + 1] = y.to_float()
+      a[b + 2] = w.to_float()
+      a[b + 3] = h.to_float()
+      a[b + 5] = kind
+      a[b + 11] = alpha
+      a[b + 15] = 1.0
+      a[b + 16] = -1000.0
+      a[b + 17] = -1000.0
+      a[b + 18] = 1000.0
+      a[b + 19] = 1000.0
+    }
+    put(0, 1.0, 1.0, 0.0, 0.0, 100.0, 40.0)
+    put(1, 14.0, 1.0, 0.0, -60.0, 100.0, 75.0)
+    a[inst_size + 7] = if blurred { 8.0 } else { 0.0 }
+    put(2, 0.0, 1.0, 0.0, -60.0, 100.0, 75.0)
+    put(3, 15.0, 1.0, 0.0, -60.0, 100.0, 75.0)
+    put(4, 0.0, 0.88, 0.0, 0.0, 100.0, 40.0)
+    put(5, 1.0, 1.0, 0.0, 0.0, 100.0, 40.0)
+    let c = t.ctx()
+    let (was, was_n) = (c.inst, c.ninst)
+    c.inst = a
+    c.ninst = n
+    let both = c.words_over_both_seen(0, 5, 50.0, 20.0)
+    c.inst = was
+    c.ninst = was_n
+    wso_check(both == !blurred, "blurred \{blurred}: both seen \{both}")
+  }
+  t.dispose()
+}
+
+///|
+/// "H" (and "M" over it, `pair`) at (96, 120)–(296, 160), under whole white bands in a box over all of a 420 by 260
+/// window blurred by 24 (as a group, or a lens, `lens`): one band over all of it (`gap` 0, `period` 0), bands 8 tall
+/// every 12 starting at `shift`, or two bands leaving a gap `gap` tall at `at`.
+fn wso_banded(lens : Bool, period : Double, shift : Double, at : Double, gap : Double, pair : Bool) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.size(420.0, 260.0)
+      for s in (if pair { ["H", "M"] } else { ["H"] }) {
+        root.box(fn(w : view::View) { w.over_xy(96.0, 120.0).size(200.0, 40.0).words(s, look=view::words_plain) |> ignore }) |> ignore
+      }
+      root.box(fn(l : view::View) {
+        l.over_xy(0.0, 0.0).size(420.0, 260.0)
+        if lens {
+          l.content_lens(paint::ContentLens::{ blur: 24.0, refraction: 0.0, bezel: 0.0, alpha: 1.0 }) |> ignore
+        } else {
+          l.blur(24.0) |> ignore
+        }
+        let band = fn(y : Double, h : Double) {
+          l.box(fn(v : view::View) { v.over_xy(0.0, y).size(420.0, h).bg(0xFFFFFFFFL) |> ignore }) |> ignore
+        }
+        if period > 0.0 {
+          for i in 0..<21 {
+            band(i.to_double() * period + shift, 8.0)
+          }
+        } else if gap > 0.0 {
+          band(0.0, at)
+          band(at + gap, 260.0 - at - gap)
+        } else {
+          band(0.0, 260.0)
+        }
+      })
+      |> ignore
+    },
+    w=420.0,
+    h=260.0,
+    words_over_held=false,
+  )
+}
+
+test "words_over_src_over: a blur lays what it holds by the area it covers, as the renderers blur it" {
+  // (a whole band hides; bands 8 of every 12, blurred by 24, cover two thirds, shifted or not; a gap of 4 in a whole
+  // band is filled in by the blur, one of 8 not quite)
+  let cases : Array[(String, Bool, Double, Double, Double, Double, Bool)] = [
+    ("one band, group", false, 0.0, 0.0, 0.0, 0.0, false),
+    ("one band, lens", true, 0.0, 0.0, 0.0, 0.0, false),
+    ("bands every 12, group", false, 12.0, 0.0, 0.0, 0.0, true),
+    ("bands every 12 shifted 4.5, group", false, 12.0, 4.5, 0.0, 0.0, true),
+    ("bands every 12 shifted 4.5, lens", true, 12.0, 4.5, 0.0, 0.0, true),
+    ("a gap of 4 at 140, group", false, 0.0, 0.0, 140.0, 4.0, false),
+    ("a gap of 4 at 127, lens", true, 0.0, 0.0, 127.0, 4.0, false),
+    ("a gap of 8 at 131, group", false, 0.0, 0.0, 131.0, 8.0, true),
+  ]
+  for case in cases {
+    let (what, lens, period, shift, at, gap, seen) = case
+    let t = wso_banded(lens, period, shift, at, gap, false)
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    let read = t.glyphs_seen().length()
+    let held = g().seen_whole_faults("H") is None
+    t.dispose()
+    let t2 = wso_banded(lens, period, shift, at, gap, true)
+    t2.check_looks(false)
+    t2.frame(ms=16.0)
+    let pairs = t2.words_over_now().length()
+    t2.dispose()
+    wso_check(read == (if seen { 1 } else { 0 }) && held == seen && (pairs > 0) == seen, what + ": read \{read}, held whole \{held}, words over words \{pairs}")
+  }
+}
+
+test "words_over_src_over: blurs inside blurs are each laid once, as deep as they go" {
+  // (a veil of 128 under four groups each blurring by 4: as covered as the veil alone, the words seen; read at once)
+  let nest = fn(depth : Int) {
+    Tester::tree(
+      fn(root : view::View) {
+        root.size(420.0, 260.0)
+        root.box(fn(w : view::View) { w.over_xy(96.0, 120.0).size(250.0, 40.0).words("A line of text", look=view::words_plain) |> ignore }) |> ignore
+        let mut on = root
+        for _ in 0..<depth {
+          let next : signals::Ref[Option[view::View]] = signals::ref_new(None)
+          on.box(fn(v : view::View) {
+            v.over_xy(0.0, 0.0).size(420.0, 260.0).blur(4.0)
+            next.v = Some(v)
+          })
+          |> ignore
+          on = match next.v {
+            Some(v) => v
+            Option::None => on
+          }
+        }
+        on.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(420.0, 260.0).bg(0xFFFFFF80L) |> ignore }) |> ignore
+      },
+      w=420.0,
+      h=260.0,
+      words_over_held=false,
+    )
+  }
+  let t0 = nest(0)
+  t0.check_looks(false)
+  t0.frame(ms=16.0)
+  let flat = t0.glyphs_seen().length()
+  t0.dispose()
+  let t4 = nest(4)
+  t4.check_looks(false)
+  t4.frame(ms=16.0)
+  let deep = t4.glyphs_seen().length()
+  let held = g().seen_whole_faults("A line of text") is None
+  t4.dispose()
+  wso_check(flat > 0 && deep == flat && held, "four blurs deep: read \{deep} of \{flat}, held whole \{held}")
+}
+
+test "words_over_src_over: a blur lays thin fills by the share of each cell they cover, not by where cell centres fall" {
+  inst_owners_clear()
+  let t = Tester::new(fn(_c) { () })
+  // (40 whole fills half a point wide, one each point, in a group blurred by 2: half of each cell covered, so half of
+  // the words; a cell's centre on each fill's edge would have them all covered)
+  let n = 44
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let put = fn(j : Int, kind : Float, x : Double, w : Double) {
+    let b = j * inst_size
+    a[b] = x.to_float()
+    a[b + 1] = 0.0
+    a[b + 2] = w.to_float()
+    a[b + 3] = 40.0
+    a[b + 5] = kind
+    a[b + 11] = 1.0
+    a[b + 15] = 1.0
+    a[b + 16] = -1000.0
+    a[b + 17] = -1000.0
+    a[b + 18] = 1000.0
+    a[b + 19] = 1000.0
+  }
+  put(0, 1.0, 0.0, 40.0)
+  put(1, 14.0, 0.0, 40.0)
+  a[inst_size + 7] = 2.0
+  for i in 0..<40 {
+    put(2 + i, 0.0, i.to_double(), 0.5)
+  }
+  put(42, 15.0, 0.0, 40.0)
+  put(43, 1.0, 0.0, 40.0)
+  let c = t.ctx()
+  let (was, was_n) = (c.inst, c.ninst)
+  c.inst = a
+  c.ninst = n
+  let both = c.words_over_both_seen(0, 43, 20.0, 20.0)
+  c.inst = was
+  c.ninst = was_n
+  t.dispose()
+  wso_check(both, "fills half a point wide, blurred: half covered, both seen")
+}
+
+test "words_over_src_over: a blur inside a blur is read where it lies, the same either side of what it holds" {
+  // (a fill 40 wide in a group blurred by 4 in another blurred by 4: 4 points left of it as covered as 4 points right
+  // of it, and both covered some, none far off)
+  let n = 6
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let put = fn(j : Int, kind : Float, x : Double, w : Double) {
+    let b = j * inst_size
+    a[b] = x.to_float()
+    a[b + 1] = 0.0
+    a[b + 2] = w.to_float()
+    a[b + 3] = 40.0
+    a[b + 5] = kind
+    a[b + 11] = 1.0
+    a[b + 15] = 1.0
+    a[b + 16] = -1000.0
+    a[b + 17] = -1000.0
+    a[b + 18] = 1000.0
+    a[b + 19] = 1000.0
+  }
+  put(0, 1.0, 0.0, 200.0)
+  put(1, 14.0, 80.0, 40.0)
+  a[inst_size + 7] = 4.0
+  put(2, 14.0, 80.0, 40.0)
+  a[2 * inst_size + 7] = 4.0
+  put(3, 0.0, 80.0, 40.0)
+  put(4, 15.0, 80.0, 40.0)
+  put(5, 15.0, 80.0, 40.0)
+  let plan = InstPlan::build(a, n)
+  let at = fn(px : Double) {
+    let (through, _, _) = words_over_through(plan, a, 1, n, px, 20.0, stop=false)
+    through
+  }
+  let left = at(76.0)
+  let right = at(124.0)
+  let far = at(10.0)
+  wso_check(
+    left < 0.99 && left > 0.01 && (left - right).abs() < 1.0e-9 && far == 1.0,
+    "a blur in a blur either side: \{left} left, \{right} right, \{far} far off",
+  )
+}

@@ -3463,14 +3463,20 @@ pub fn Tester::glyph_clips(self : Tester) -> Array[((Double, Double, Double, Dou
 }
 
 ///|
-/// What of each glyph drawn in the last frame is seen (glyphs_shown's), but for those whose middle something drawn
-/// after them hides (a fill nearly whole, a picture, glass: words_over_hides): what a person can read.
+/// What of each glyph drawn in the last frame is seen (glyphs_shown's), but for those whose middle what is drawn after
+/// them hides (a picture, glass, fills that together let a tenth of it or less through: words_over_cover): what a
+/// person can read.
 pub fn Tester::glyphs_seen(self : Tester) -> Array[(Double, Double, Double, Double)] {
   self.reads_own()
   ignore(self)
   let c = g()
   let a = c.inst
   let out = []
+  // (what holds each glyph as it is drawn, and the last instance that is not words: past it nothing covers what is
+  // drawn before it: InstPlan)
+  let plan = InstPlan::build(a, c.ninst)
+  plan.covers(a)
+  let last_cover = plan.last_cover
   for k in 0..<c.ninst {
     let b = k * inst_size
     if (a[b + 5] == 1.0f || a[b + 5] == 7.0f) && a[b + 11] > 0.0f {
@@ -3486,14 +3492,13 @@ pub fn Tester::glyphs_seen(self : Tester) -> Array[(Double, Double, Double, Doub
       if x1 > x0 && y1 > y0 {
         let px = (x0 + x1) / 2.0
         let py = (y0 + y1) / 2.0
-        // (none of it seen past its clip's rounded corner: in_inst_clip)
-        let mut hidden = !in_inst_clip(a, b, px, py)
-        for j in (k + 1)..<c.ninst {
-          if words_over_hides(a, j, px, py) {
-            hidden = true
-            break
-          }
-        }
+        // (none of it seen past its clip's rounded corner: in_inst_clip; nor where what is drawn after it lets a tenth
+        // of it or less through, laid as the renderers lay it: words_over_through)
+        // (nor where it is not drawn there at all: faded out, a lens not drawn or not there, a group laid at nothing)
+        let hidden = !in_inst_clip(a, b, px, py) ||
+        plan.glyph_alpha_at(a, k, px, py) <= 0.0 ||
+        (k < last_cover &&
+          words_over_through(plan, a, k + 1, last_cover + 1, px, py, stop=true, in_lens_end=plan.lens_end_of(k)).0 <= words_over_hidden_through)
         if !hidden {
           out.push((x0, y0, x1, y1))
         }
