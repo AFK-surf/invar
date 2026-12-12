@@ -20,6 +20,8 @@ typedef struct {
   int active;  // we activated the session and it was not deactivated or interrupted since
   unsigned gen;  // the claims' gen the last apply read
   unsigned lost;  // bumped when the system takes the session away (interruption, reset): an apply in flight is stale
+  int stray;      // an activation went through while the system took the session: it may hold, so it is deactivated
+                  // when no one wants the session
 } MBAudioApplied;
 
 typedef struct {
@@ -40,7 +42,7 @@ static inline int mb_audio_target(const MBAudioClaims *c) {
 static inline MBAudioAction mb_audio_decide(const MBAudioClaims *c, const MBAudioApplied *a) {
   MBAudioAction r = {mb_audio_target(c), 0, 0, 0};
   if (r.target == MB_AS_NONE) {
-    r.deactivate = a->active;
+    r.deactivate = a->active || a->stray;
   } else {
     r.set_cat = r.target != a->cat;
     r.activate = !a->active;
@@ -55,8 +57,11 @@ static inline MBAudioAction mb_audio_decide(const MBAudioClaims *c, const MBAudi
 static inline int mb_audio_commit(MBAudioApplied *a, const MBAudioAction *r, unsigned gen, unsigned lost0, int set_tried,
                                   int set_ok, int act_tried, int act_ok) {
   a->gen = gen;
-  if (a->lost != lost0) return 0;
-  if (r->deactivate) a->active = 0;
+  if (a->lost != lost0) {
+    if (act_tried && act_ok) a->stray = 1;
+    return 0;
+  }
+  if (r->deactivate) a->active = a->stray = 0;
   if (set_tried) a->cat = set_ok ? r->target : MB_AS_NONE;
   if (act_tried && act_ok) a->active = 1;
   return 1;
