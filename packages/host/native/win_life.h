@@ -2416,8 +2416,10 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       tell_state();
       *r = 0;
       return 1;
-    // the app quits on its own thread (win_update.h: the installer of a newer build run)
+    // the app quits on its own thread (win_update.h: the installer of a newer build run; wp=1 requests update fade-out)
     case WM_MB_QUIT:
+      if (wp == 1 && win_update_fade_out_start()) return 1;
+      win_update_fade_out_cancel();
       quit();
       return 1;
     // a notification tapped (win_notify.cpp): deliver between frames first, bring back window 0 unless the app fronted a window or claimed the tap

@@ -43,7 +43,11 @@
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
 #include "hit_rects.h"
 #include "linux_display_watch.h"
+#include "update_fade.h"    // whole-window fade-out / fade-in across updater restarts
 static void lx_pointer_kinds_reread(void);
+static void linux_update_fade_in_start(void);
+static void linux_update_fade_in_cancel(void);
+static void linux_update_fade_out_and_quit(void);
 
 mb_callbacks mb_cb;
 
@@ -734,7 +738,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
     if (window_to_show && !window_shown) {
       window_to_show = 0;
       window_shown = 1;
-      gtk_window_present(GTK_WINDOW(ws->win));
+      linux_update_fade_in_start();
     }
     update_commit_health_once();
   }
@@ -1856,9 +1860,111 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
 static void roles_on_quit(void);
 #include "linux_life.h"
+#define MB_LINUX_UPDATE_FADE_QUIT() linux_update_fade_out_and_quit()
 #include "linux_update.h"
 // the system's idle seconds (hostapi::system_idle_seconds)
 #include "linux_idle.h"
+
+int32_t mb_host_reduce_motion(void);
+int32_t mb_host_bench_mode(void);
+static int looked_at_run(void);
+
+static guint linux_fade_in_id;
+static int linux_fade_in_started, linux_fade_out_active;
+static gint64 linux_fade_in_started_us, linux_fade_out_started_us;
+static int linux_fade_out_slots[MB_WINS];
+
+static int linux_update_fade_allowed_slot(int wid, int require_visible) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  GtkWidget *w = win_slots[wid].win;
+  if (!w) return 0;
+  if (require_visible && !gtk_widget_get_visible(w)) return 0;
+  int reduced = mb_host_reduce_motion() ? 1 : 0;
+  int scripted = looked_at_run() ? 1 : 0;
+  int bench = mb_host_bench_mode() != 0 ? 1 : 0;
+  int fullscreen = gtk_window_is_fullscreen(GTK_WINDOW(w)) ? 1 : 0;
+  return mb_update_fade_should_run(reduced, scripted, bench, fullscreen, 0, window_run());
+}
+
+static void linux_update_fade_in_cancel(void) {
+  if (linux_fade_in_id) {
+    g_source_remove(linux_fade_in_id);
+    linux_fade_in_id = 0;
+  }
+  if (win_slots[0].win) gtk_widget_set_opacity(win_slots[0].win, 1.0);
+}
+
+static gboolean linux_update_fade_in_tick(gpointer data) {
+  (void)data;
+  GtkWidget *w = win_slots[0].win;
+  if (!w || !gtk_widget_get_visible(w)) {
+    linux_fade_in_id = 0;
+    if (w) gtk_widget_set_opacity(w, 1.0);
+    return G_SOURCE_REMOVE;
+  }
+  double elapsed = (double)(g_get_monotonic_time() - linux_fade_in_started_us) / 1000.0;
+  double alpha = mb_update_fade_alpha(1, elapsed, (double)MB_UPDATE_FADE_IN_MS);
+  gtk_widget_set_opacity(w, alpha);
+  if (mb_update_fade_done(elapsed, (double)MB_UPDATE_FADE_IN_MS)) {
+    gtk_widget_set_opacity(w, 1.0);
+    linux_fade_in_id = 0;
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void linux_update_fade_in_start(void) {
+  GtkWidget *w = win_slots[0].win;
+  if (!w) return;
+  if (!linux_fade_in_started && mb_update_fade_is_relaunch(getenv("STILLFAIL_UPDATER_NONCE")) &&
+      linux_update_fade_allowed_slot(0, 0)) {
+    linux_fade_in_started = 1;
+    gtk_widget_set_opacity(w, 0.0);
+    gtk_window_present(GTK_WINDOW(w));
+    linux_fade_in_started_us = g_get_monotonic_time();
+    linux_fade_in_id = g_timeout_add(MB_UPDATE_FADE_STEP_MS, linux_update_fade_in_tick, NULL);
+    return;
+  }
+  gtk_window_present(GTK_WINDOW(w));
+}
+
+static gboolean linux_update_fade_out_tick(gpointer data) {
+  (void)data;
+  double elapsed = (double)(g_get_monotonic_time() - linux_fade_out_started_us) / 1000.0;
+  double alpha = mb_update_fade_alpha(0, elapsed, (double)MB_UPDATE_FADE_OUT_MS);
+  for (int k = 0; k < MB_WINS; k++) {
+    if (linux_fade_out_slots[k] && win_slots[k].win) gtk_widget_set_opacity(win_slots[k].win, alpha);
+  }
+  if (mb_update_fade_done(elapsed, (double)MB_UPDATE_FADE_OUT_MS)) {
+    linux_fade_out_active = 0;
+    for (int k = 0; k < MB_WINS; k++) {
+      if (linux_fade_out_slots[k] && win_slots[k].win) gtk_widget_set_visible(win_slots[k].win, FALSE);
+    }
+    quit();
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void linux_update_fade_out_and_quit(void) {
+  if (linux_fade_out_active) return;
+  linux_update_fade_in_cancel();
+  int any = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    linux_fade_out_slots[k] = 0;
+    if (linux_update_fade_allowed_slot(k, 1)) {
+      linux_fade_out_slots[k] = 1;
+      any = 1;
+    }
+  }
+  if (!any) {
+    quit();
+    return;
+  }
+  linux_fade_out_active = 1;
+  linux_fade_out_started_us = g_get_monotonic_time();
+  g_timeout_add(MB_UPDATE_FADE_STEP_MS, linux_update_fade_out_tick, NULL);
+}
 
 void mb_host_window_hide(void);
 
@@ -3569,6 +3675,7 @@ void mb_host_window_center(void) {}
 static gboolean deferred_hide_cb(gpointer data);
 
 void mb_host_window_hide(void) {
+  linux_update_fade_in_cancel();
   if (hide_to_tray_enabled && win_slots[0].win && !window_run()) {
     int how = mb_tray_hide_on_hide(1, linux_can_hide_to_tray(), gtk_widget_get_visible(win_slots[0].win));
     // (no icon to come back by: minimized instead, never out of reach; mb_host_window_show restores it)

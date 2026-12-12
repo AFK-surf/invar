@@ -119,6 +119,9 @@ int mb_render_set_texture_ready_callback(mb_embed_tex_ready_fn fn);
 int mb_render_release_texture_slot(int wid, int slot_idx, uint64_t gen, uint64_t frame_serial);
 // 1 when window `wid` presents via DirectComposition (swap chain above GDI redirection surface), 0 on HWND swap-chain fallback
 int mb_render_composed(int wid);
+// Sets DirectComposition root visual opacity in [0.0, 1.0] for window `wid` (1 on success, 0 if not composed).
+// At >= 0.999, clears the effect group so steady-state rendering carries zero effect overhead.
+int mb_render_set_window_opacity(int wid, float opacity);
 // Prefer a specific DXGI adapter by LUID for D3D11 device/pipeline initialization, TDR rebuilds, and WARP hardware
 // recovery probes (call before mb_embed_start() / mb_render_init(); pass (0, 0) to clear and use the system default
 // adapter). Selection order is preferred hardware -> default hardware (pAdapter=NULL) -> WARP. In embed host mode

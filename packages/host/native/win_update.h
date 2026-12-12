@@ -991,7 +991,7 @@ void mb_host_update_apply(moonbit_string_t said) {
     InterlockedExchange(&update_applying_now, 1);
     update_log(L"%ls run: this one quits", file);
     fflush(stdout);
-    post_app(WM_MB_QUIT, 0, 0);
+    post_app(WM_MB_QUIT, 1, 0);
   } else {
     _snwprintf(why, 300, L"the installer did not start (%lu)", GetLastError());
     update_say("failed", -1, why);

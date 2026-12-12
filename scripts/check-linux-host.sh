@@ -117,6 +117,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
   && [ -x "$OUT_DIR/linux_launch_test" ] \
   && [ -x "$OUT_DIR/linux_updater_test" ] \
+  && [ -x "$OUT_DIR/update_fade_test" ] \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
@@ -656,6 +657,8 @@ PID_TEXT=$!
       -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
       $(pkg-config --cflags glib-2.0 gio-2.0 gobject-2.0 zlib) \
       -- $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
+    cc_link "$CC" packages/host/tests/update_fade_test.c "$OUT_DIR/update_fade_test" \
+      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/stream_pace_test.c "$OUT_DIR/stream_pace_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/frame_pace_test.c "$OUT_DIR/frame_pace_test" \
@@ -722,6 +725,7 @@ EOF
   else
     run_t "$OUT_DIR/linux_updater_test"
   fi
+  run_t "$OUT_DIR/update_fade_test"
   run_t "$OUT_DIR/stream_pace_test"
   run_t "$OUT_DIR/frame_pace_test"
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"

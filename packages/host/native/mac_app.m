@@ -36,6 +36,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "term.h"
 #include "done_watch.h"
 #include "update_delta.h"  // (the Updates' delta)
+#include "update_fade.h"   // whole-window fade-out / fade-in across updater restarts
 #include "app_calls.h"  // the app's own calls
 #include "hotkey_parse.h"
 #include "display_capture_math.h"
@@ -3474,6 +3475,26 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   tell_state();
 }
 
+static BOOL update_fade_in_started, update_fade_out_started;
+static BOOL update_is_child_window(void);
+
+static BOOL update_fade_allowed_for_window(NSWindow *w, MBWinSlot *slot) {
+  if (!w || !w.isVisible || w.isMiniaturized) return NO;
+  int reduced = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+  int scripted = looked_at_run() ? 1 : 0;
+  int bench = (bench_mode != 0 || (getenv("MBUI_BENCH") && atoi(getenv("MBUI_BENCH")) != 0)) ? 1 : 0;
+  int full = (slot && slot.fullScreenOn) ? 1 : 0;
+  int embedded = (slot && slot.embedded) ? 1 : 0;
+  int child = update_is_child_window() ? 1 : 0;
+  return mb_update_fade_should_run(reduced, scripted, bench, full, embedded, child) != 0;
+}
+
+static BOOL update_should_fade_in_window(NSWindow *w, MBWinSlot *slot) {
+  if (update_fade_in_started) return NO;
+  if (!mb_update_fade_is_relaunch(getenv("STILLFAIL_UPDATER_NONCE"))) return NO;
+  return update_fade_allowed_for_window(w, slot);
+}
+
 static void window_shown_now(void) {
   NSWindow *w = the_view.window;
   if (!window_to_show || window_shown || !w) return;
@@ -3482,7 +3503,16 @@ static void window_shown_now(void) {
   slot_revealed(slot0);
   if (slot0) mac_apply_slot_mouse_passthrough(slot0, [NSEvent mouseLocation]);
   else w.ignoresMouseEvents = NO;
-  w.alphaValue = 1;
+  if (update_should_fade_in_window(w, slot0)) {
+    update_fade_in_started = YES;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+      ctx.duration = (NSTimeInterval)MB_UPDATE_FADE_IN_MS / 1000.0;
+      ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.25f :1.0f :0.5f :1.0f];
+      w.animator.alphaValue = 1.0;
+    } completionHandler:nil];
+  } else {
+    w.alphaValue = 1;
+  }
 }
 
 // Whether the window's buttons are in the app's top row now (an inset window, not full screen nor going there).
@@ -9047,6 +9077,41 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   });
 }
 
+static void update_fade_out_and_terminate(void) {
+  if (update_fade_out_started) return;
+  NSMutableArray<NSWindow *> *fading = [NSMutableArray array];
+  if (win_slots) {
+    for (MBWinSlot *slot in win_slots.allValues) {
+      NSWindow *w = slot.win;
+      if (w && update_fade_allowed_for_window(w, slot) && ![fading containsObject:w]) {
+        [fading addObject:w];
+      }
+    }
+  }
+  NSWindow *mainWin = the_view.window;
+  MBWinSlot *slot0 = win_slots ? win_slots[@0] : nil;
+  if (mainWin && update_fade_allowed_for_window(mainWin, slot0) && ![fading containsObject:mainWin]) {
+    [fading addObject:mainWin];
+  }
+  if (fading.count == 0) {
+    MB_MAC_TERMINATE();
+    return;
+  }
+  update_fade_out_started = YES;
+  for (NSWindow *w in fading) w.ignoresMouseEvents = YES;
+  __block BOOL terminated = NO;
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+    ctx.duration = (NSTimeInterval)MB_UPDATE_FADE_OUT_MS / 1000.0;
+    ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    for (NSWindow *w in fading) w.animator.alphaValue = 0.0;
+  } completionHandler:^{
+    if (terminated) return;
+    terminated = YES;
+    update_fade_out_started = NO;
+    MB_MAC_TERMINATE();
+  }];
+}
+
 void mb_host_update_apply(moonbit_string_t said) {
   (void)said;
   if (update_powering_off_now()) {
@@ -9118,7 +9183,7 @@ void mb_host_update_apply(moonbit_string_t said) {
         // (put in place and reopened, this one quitting now: @hostapi.relaunch's to leave to it; set here alone, so a
         // failed apply, or one still being checked, leaves relaunch as it was)
         update_reopens = YES;
-        MB_MAC_TERMINATE();
+        update_fade_out_and_terminate();
       });
       return;
     }
@@ -9165,7 +9230,7 @@ void mb_host_update_apply(moonbit_string_t said) {
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
     dispatch_async(dispatch_get_main_queue(), ^{
       update_reopens = YES;  // (its helper reopens it, this one quitting now: as the in-place replace above)
-      MB_MAC_TERMINATE();
+      update_fade_out_and_terminate();
     });
   });
 }

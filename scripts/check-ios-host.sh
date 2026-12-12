@@ -519,6 +519,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
       -o "$OUT_DIR/mac_updater_test"
     run_t "$OUT_DIR/mac_updater_test"
+    build_one update_fade_test "$OUT_DIR/update_fade_test" \
+      cc -Wall -Wextra -Werror -std=c11 -O2 -Ipackages/host/native packages/host/tests/update_fade_test.c \
+      -lm -o "$OUT_DIR/update_fade_test"
+    run_t "$OUT_DIR/update_fade_test"
   ) > "$TEST_LOG_DIR/mac-updater.log" 2>&1 &
   PID_MAC_UPDATER=$!
 

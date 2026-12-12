@@ -45,6 +45,7 @@
 #include "win_quit.h"
 #include "role_size.h"
 #include "relaunch_argv.h"  // the app run again (win_life.h relaunch)
+#include "update_fade.h"    // whole-window fade-out / fade-in across updater restarts
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -187,7 +188,7 @@ typedef struct WinSlot {
   int held;
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
-      hidden_by_app, keep_cloaked;
+      layered_by_fade, hidden_by_app, keep_cloaked;
   // declarative per-region mouse hit-test state (hit_rects.h)
   MbHitRects hit_rects;
   int hit_cursor_inside;
@@ -913,6 +914,7 @@ void mb_host_window_center(void) {
 }
 
 void mb_host_window_hide(void) {
+  win_update_fade_in_cancel();
   window_hidden = 1;
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (hwnd) {
@@ -951,6 +953,11 @@ void mb_host_window_show(void) {
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 
+static int win_update_fade_out_start(void);
+static void win_update_fade_out_cancel(void);
+static void win_update_fade_in_start(void);
+static void win_update_fade_in_cancel(void);
+
 // After a round of frames, the compositor's beat waited for (mb_render_pace: what they presented taken by it): a window
 // held whose frame is there uncloaked, the first window once the app has shown it.
 static void held_shown_now(void) {
@@ -970,7 +977,7 @@ static void held_shown_now(void) {
     if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
   }
   if (mb_win_try_reveal_win0(&window_to_show, &window_shown, hwnd != NULL, win_slots[0].submitted_this)) {
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
+    if (!win_slots[0].keep_cloaked) win_update_fade_in_start();
   }
 }
 
@@ -1353,6 +1360,132 @@ static int post_kept(UINT msg) { return msg == WM_MB_CALL; }
 #include "win_idle.h"
 // the first closed by its person and put away (hostapi::window_state_id's | 4)
 #include "win_put_away.h"
+
+#define MB_UPDATE_FADE_OUT_TIMER_ID 902
+#define MB_UPDATE_FADE_IN_TIMER_ID 903
+
+int32_t mb_host_reduce_motion(void);
+int32_t mb_host_bench_mode(void);
+
+static int win_fade_out_active, win_fade_in_active, win_fade_in_started;
+static double win_fade_out_started_ms, win_fade_in_started_ms;
+static int win_fade_out_slots[MB_WINS];
+
+static int win_set_window_opacity(int wid, double alpha) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!s->h || !IsWindow(s->h)) return 0;
+  if (alpha < 0.0) alpha = 0.0;
+  if (alpha > 1.0) alpha = 1.0;
+  if (mb_render_composed(wid) && mb_render_set_window_opacity(wid, (float)alpha)) return 1;
+  if (s->no_redir) return 0;
+  int fading = alpha < 0.999 ? 1 : 0;
+  LONG_PTR cur = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
+  uint32_t next_u =
+      mb_update_fade_layered_ex_style((uint32_t)cur, fading, &s->layered_by_fade, s->layered_by_ignores);
+  LONG_PTR next = (cur & ~(LONG_PTR)WS_EX_LAYERED) | ((LONG_PTR)next_u & (LONG_PTR)WS_EX_LAYERED);
+  if (next != cur) SetWindowLongPtrW(s->h, GWL_EXSTYLE, next);
+  if (fading || (next & WS_EX_LAYERED)) {
+    int a255 = (int)(alpha * 255.0 + 0.5);
+    if (a255 < 0) a255 = 0;
+    if (a255 > 255) a255 = 255;
+    if (!SetLayeredWindowAttributes(s->h, 0, (BYTE)a255, LWA_ALPHA)) return 0;
+  }
+  return 1;
+}
+
+static int win_update_fade_allowed_slot(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!s->h || !IsWindow(s->h) || s->closing || !IsWindowVisible(s->h) || IsIconic(s->h)) return 0;
+  int reduced = mb_host_reduce_motion() ? 1 : 0;
+  int scripted = looked_at_run() ? 1 : 0;
+  int bench = mb_host_bench_mode() != 0 ? 1 : 0;
+  int embedded = (embed_mode || win_is_embedded_dll()) ? 1 : 0;
+  return mb_update_fade_should_run(reduced, scripted, bench, s->full_screen, embedded, window_run());
+}
+
+static void win_update_fade_in_cancel(void) {
+  if (!win_fade_in_active) return;
+  win_fade_in_active = 0;
+  if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, MB_UPDATE_FADE_IN_TIMER_ID);
+  win_set_window_opacity(0, 1.0);
+}
+
+static void win_update_fade_out_cancel(void) {
+  if (!win_fade_out_active) return;
+  win_fade_out_active = 0;
+  if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, MB_UPDATE_FADE_OUT_TIMER_ID);
+}
+
+static int win_update_fade_out_start(void) {
+  if (win_fade_out_active) return 1;
+  if (!hwnd || !IsWindow(hwnd)) return 0;
+  win_update_fade_in_cancel();
+  int any = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    win_fade_out_slots[k] = 0;
+    if (win_update_fade_allowed_slot(k) && win_set_window_opacity(k, 1.0)) {
+      win_fade_out_slots[k] = 1;
+      any = 1;
+    }
+  }
+  if (!any) return 0;
+  if (!SetTimer(hwnd, MB_UPDATE_FADE_OUT_TIMER_ID, MB_UPDATE_FADE_STEP_MS, NULL)) {
+    for (int k = 0; k < MB_WINS; k++)
+      if (win_fade_out_slots[k]) win_set_window_opacity(k, 1.0);
+    return 0;
+  }
+  win_fade_out_active = 1;
+  win_fade_out_started_ms = mb_now_ms();
+  return 1;
+}
+
+static void win_update_fade_out_tick(void) {
+  if (!win_fade_out_active) return;
+  double elapsed = mb_now_ms() - win_fade_out_started_ms;
+  double alpha = mb_update_fade_alpha(0, elapsed, (double)MB_UPDATE_FADE_OUT_MS);
+  for (int k = 0; k < MB_WINS; k++) {
+    if (win_fade_out_slots[k]) win_set_window_opacity(k, alpha);
+  }
+  if (mb_update_fade_done(elapsed, (double)MB_UPDATE_FADE_OUT_MS)) {
+    win_update_fade_out_cancel();
+    for (int k = 0; k < MB_WINS; k++) {
+      if (win_fade_out_slots[k] && win_slots[k].h && IsWindow(win_slots[k].h)) cloak(win_slots[k].h, TRUE);
+    }
+    quit();
+  }
+}
+
+static void win_update_fade_in_start(void) {
+  if (!hwnd || !IsWindow(hwnd)) return;
+  if (!win_fade_in_started) {
+    const WCHAR *nonce = app_env(L"STILLFAIL_UPDATER_NONCE");
+    int relaunch = (nonce && nonce[0] != 0) ? 1 : 0;
+    if (relaunch && win_update_fade_allowed_slot(0) && win_set_window_opacity(0, 0.0)) {
+      win_fade_in_started = 1;
+      cloak(hwnd, FALSE);
+      if (SetTimer(hwnd, MB_UPDATE_FADE_IN_TIMER_ID, MB_UPDATE_FADE_STEP_MS, NULL)) {
+        win_fade_in_active = 1;
+        win_fade_in_started_ms = mb_now_ms();
+        return;
+      }
+      win_set_window_opacity(0, 1.0);
+      return;
+    }
+  }
+  cloak(hwnd, FALSE);
+}
+
+static void win_update_fade_in_tick(void) {
+  if (!win_fade_in_active) return;
+  double elapsed = mb_now_ms() - win_fade_in_started_ms;
+  double alpha = mb_update_fade_alpha(1, elapsed, (double)MB_UPDATE_FADE_IN_MS);
+  win_set_window_opacity(0, alpha);
+  if (mb_update_fade_done(elapsed, (double)MB_UPDATE_FADE_IN_MS)) {
+    win_update_fade_in_cancel();
+  }
+}
 
 static void win_held_record(uint16_t vk, int32_t code) {
   if (!vk || !code) return;
@@ -2418,6 +2551,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
       if (wp == MB_SECRET_OFF_TIMER_ID) {
         if (secret_off_pending) secret_off(0);
+        return 0;
+      }
+      if (wp == MB_UPDATE_FADE_OUT_TIMER_ID) {
+        win_update_fade_out_tick();
+        return 0;
+      }
+      if (wp == MB_UPDATE_FADE_IN_TIMER_ID) {
+        win_update_fade_in_tick();
         return 0;
       }
       // (a window being closed: nothing of it drawn, stepped or presented, its WM_CLOSE to come)
@@ -4077,6 +4218,7 @@ static void win_apply_ignores_mouse(WinSlot *s) {
   int need_lwa = 0;
   uint32_t next_u = mb_win_ignores_mouse_ex_style(
       (uint32_t)cur, eff, &s->layered_by_ignores, s->no_redir, &need_lwa);
+  if (s->layered_by_fade) next_u |= MB_WIN_EX_LAYERED;
   LONG_PTR next = (cur & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)) |
                   ((LONG_PTR)next_u & (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT));
   if (next != cur) {

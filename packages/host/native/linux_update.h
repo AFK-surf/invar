@@ -653,6 +653,10 @@ typedef struct {
   gint64 size;
 } update_ask;
 
+#ifndef MB_LINUX_UPDATE_FADE_QUIT
+#define MB_LINUX_UPDATE_FADE_QUIT() quit()
+#endif
+
 // New immutable slot staged: delegate relaunch to `<root>/*-updater launch-slot --wait-pid <pid>` so it waits
 // for this process to exit cleanly, activates the new slot under 20s health-gate, and auto-rolls back on failure.
 static gboolean update_again(gpointer data) {
@@ -688,7 +692,7 @@ static gboolean update_again(gpointer data) {
     update_say("failed", -1, "could not launch updater");
     return G_SOURCE_REMOVE;
   }
-  quit();
+  MB_LINUX_UPDATE_FADE_QUIT();
   return G_SOURCE_REMOVE;
 }
 
