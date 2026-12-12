@@ -164,9 +164,11 @@ static void win_player_test_tick(View *v, HRESULT hr, LONGLONG pts, bool force, 
   if (hr == S_OK) v->sample_pts = pts;
   if (v->logged_ticks < 24 || ((force || hr == S_OK) && v->logged_ticks < 100)) {
     ++v->logged_ticks;
-    vlog("view %d gen %d video tick=0x%08lx pts=%lld force=%d drain=%d seeking=%d sample=%d visible=%d",
+    vlog("view %d gen %d video tick=0x%08lx pts=%lld force=%d drain=%d seeking=%d sample=%d visible=%d "
+         "now_ms=%llu seek_deadline=%llu presented_pts=%lld",
          v->vid, v->player->gen, (unsigned long)hr, (long long)pts, (int)force, (int)drain,
-         (int)v->player->seeking, (int)v->player->frame_current, (int)v->player->visible);
+         (int)v->player->seeking, (int)v->player->frame_current, (int)v->player->visible,
+         (unsigned long long)GetTickCount64(), (unsigned long long)p->seek_deadline, (long long)p->presented_pts);
   }
 }
 
@@ -176,12 +178,14 @@ static void trace_player(View *v, const char *stage, DWORD ev = 0, LONG id = 0) 
   UINT count = 0;
   if (p->chain) p->chain->GetLastPresentCount(&count);
   vlog("view %d gen %d %s ev=%lu id=%ld/%ld MF seeking=%d paused=%d ended=%d t=%.4f rate=%.2f default=%.2f "
-       "muted=%d host seeking=%d drive=%d pending=%d target=%.0f pos=%.0f drawn=%d pts=%lld presents=%u commits=%d",
+       "muted=%d host seeking=%d drive=%d pending=%d target=%.0f pos=%.0f drawn=%d pts=%lld presents=%u commits=%d "
+       "now_ms=%llu seek_deadline=%llu presented_pts=%lld",
        v->vid, p->gen, stage, (unsigned long)ev, (long)id, (long)p->notify->seek_id, (int)p->engine->IsSeeking(),
        (int)p->engine->IsPaused(), (int)p->engine->IsEnded(), p->engine->GetCurrentTime(),
        p->engine->GetPlaybackRate(), p->engine->GetDefaultPlaybackRate(), (int)p->engine->GetMuted(),
        (int)p->seeking, (int)p->seek_drive, (int)p->has_pending_seek, p->pending_seek_ms, v->pos, v->drawn,
-       (long long)v->sample_pts, count, g_commits);
+       (long long)v->sample_pts, count, g_commits,
+       (unsigned long long)GetTickCount64(), (unsigned long long)p->seek_deadline, (long long)p->presented_pts);
 }
 
 static int g_failed = 0;
@@ -743,7 +747,11 @@ static void check_seek_samples() {
     bool IsSeeking() { return seeking; }
     bool HasVideo() { return video; }
     bool IsEnded() { return ended; }
-    double rate = 1;
+    double rate = 1, def = 1;
+    int plays = 0;
+    HRESULT Play() { ++plays; return S_OK; }
+    HRESULT Pause() { return S_OK; }
+    double GetDefaultPlaybackRate() { return def; }
     double GetPlaybackRate() { return rate; }
     double target = 0;
     double GetCurrentTime() { return target; }
@@ -758,13 +766,24 @@ static void check_seek_samples() {
       return S_OK;
     }
   } engine;
+  for (HRESULT zero : {S_OK, E_FAIL}) {
+    for (double rate : {0.0, 1.0}) {
+      for (double def : {0.0, 1.0}) {
+        Engine drive;
+        drive.rate = rate;
+        drive.def = def;
+        CHECK(SUCCEEDED(win_player_begin_drive(&drive, zero)));
+        CHECK(drive.plays == (SUCCEEDED(zero) && rate == 0 && def == 0 ? 1 : 0));
+      }
+    }
+  }
   View v;
   WinPlayer p;
   v.player = &p;
   auto sample = [&](bool force) { return win_player_sample(&v, &engine, force); };
-  auto complete = [&](DWORD ev) { return win_player_seek_complete(&p, &engine, ev); };
+  auto complete = [&](DWORD ev) { return win_player_seek_complete(&v, &engine, ev); };
   auto seek = [&](double seconds, LONGLONG old_pts, int samples_until_idle = 1) {
-    p.accept_seek(seconds, true, engine.target);
+    p.accept_seek(seconds, true);
     engine.target = seconds;
     engine.seeking = true;
     engine.samples_until_idle = samples_until_idle;
@@ -773,8 +792,13 @@ static void check_seek_samples() {
   };
   auto seeked = [&] {
     CHECK(complete(MF_MEDIA_ENGINE_EVENT_SEEKED));
-    p.finish_seek(&engine, MF_MEDIA_ENGINE_EVENT_SEEKED);
-    return sample(true);
+    if (!p.seek_drive) {
+      p.seeking = false;
+      return sample(true);
+    }
+    p.land_seek(engine.target);
+    p.seek_deadline = 2100;
+    return win_player_seek_frame(&v, &engine, 100, true) && p.frame_current;
   };
 
   // Drain frame zero even before metadata allows the queued restart seek.
@@ -784,6 +808,70 @@ static void check_seek_samples() {
   CHECK(!sample(false) && !sample(true) && engine.ticks == 2 && !p.frame_current);
   v.ready = 1;
   p.has_pending_seek = false;
+
+  // The first drain can clear IsSeeking without delivering the target.
+  // Keep sampling, but never promote that zero just because the ACK arrives.
+  for (bool arrives : {false, true}) {
+    View view;
+    WinPlayer player;
+    Engine source;
+    view.player = &player;
+    view.ready = 1;
+    player.accept_seek(0.1, true);
+    player.seek_deadline = 2100;
+    source.seeking = true;
+    source.samples_until_idle = 1;
+    CHECK(!win_player_seek_frame(&view, &source, 100, false) && !source.seeking);
+    CHECK(player.frame_ready && !player.frame_current && player.sample_pts == 0);
+    if (arrives) source.sample = 1000000;
+    CHECK(!win_player_seek_frame(&view, &source, 101, false) && source.ticks == 2);
+    player.land_seek(0.1);
+    CHECK(win_player_seek_frame(&view, &source, 102, true) == arrives);
+    if (!arrives) {
+      CHECK(!win_player_seek_frame(&view, &source, 2099, false));
+      CHECK(win_player_seek_frame(&view, &source, 2100, false));
+    }
+    CHECK(!player.seeking && !player.seek_deadline && player.frame_current == arrives);
+    CHECK(player.sample_pts == (arrives ? 1000000 : 0) && view.pos == (arrives ? 100 : 0));
+  }
+
+  // A changed frame may span the requested time, and may be offered
+  // repeatedly during preroll. The previous end is stale until landing.
+  for (int drains : {1, 2}) {
+    View view;
+    WinPlayer player;
+    Engine source;
+    view.player = &player;
+    view.ready = 1;
+    view.dur = 2000;
+    source.sample = 15000000;
+    CHECK(win_player_sample(&view, &source, false));
+    player.did_present();
+    player.accept_seek(0.235, true);
+    player.seek_deadline = 2100;
+    source.seeking = source.ended = true;
+    source.samples_until_idle = drains;
+    for (int i = 0; i < drains; ++i) {
+      source.sample = 2000000;
+      CHECK(!win_player_seek_frame(&view, &source, 101, false));
+      CHECK(player.seeking && !player.frame_current && !view.ended);
+    }
+    source.ended = false;
+    CHECK(!source.seeking && win_player_seek_frame(&view, &source, 2100, false));
+    CHECK(player.awaiting_ack() && !player.frame_current && view.pos == 1500);
+    int ticks = source.ticks;
+    player.seeking = true;
+    player.land_seek(0.235);
+    CHECK(win_player_seek_frame(&view, &source, 2200, true, true));
+    CHECK(source.ticks == ticks && player.frame_current && player.sample_pts == 2000000);
+    CHECK(view.pos == 235 && !player.awaiting_ack() && !player.seek_deadline);
+
+    player.accept_seek(2, true);
+    player.land_seek(2);
+    source.ended = true;
+    CHECK(win_player_seek_frame(&view, &source, 2300, false));
+    CHECK(view.ended && view.pos == view.dur && !player.seeking && !player.frame_current);
+  }
 
   // A paused decoder can drain multiple copies of frame zero before its only
   // target sample clears IsSeeking. The target need not be on a frame boundary.
@@ -796,16 +884,19 @@ static void check_seek_samples() {
     CHECK(!sample(false) && !engine.seeking && !p.frame_current);
     CHECK(!sample(false) && seeked() && v.sample_pts == 1000000);
     // A backward approximate seek can legitimately return to frame zero.
+    p.pending_seek_near = true;
     seek(0.05, 1000000, 2);
     engine.sample = 0;
     CHECK(!sample(false) && !engine.seeking && seeked() && v.sample_pts == 0);
+    p.pending_seek_near = false;
   }
   seek(0.3, 0);
   CHECK(!seeked() && !p.frame_current);  // old sample alone, no target
+  p.pending_seek_near = true;
   seek(0.4, 0);
   engine.target = 0;  // explicitly landed on the same keyframe
   CHECK(seeked() && v.sample_pts == 0);
-  p.seek_drive = false;
+  p.pending_seek_near = p.seek_drive = false;
 
   // FIRSTFRAMEREADY clears IsSeeking inside the tick. Neither TIMEUPDATE nor
   // SEEKED with S_FALSE may promote that old frame to the first presentation.
@@ -839,7 +930,7 @@ static void check_seek_samples() {
   seek(0.1, 2000000);
   CHECK(!seeked() && !p.frame_current);
   engine.sample = 1000000;
-  CHECK(sample(false));
+  CHECK(win_player_seek_frame(&v, &engine, 101, false) && p.frame_current);
 
   // A queued successor must invalidate the previous target again. A matching
   // SEEKED is authoritative even when IsSeeking lags, and zero is a valid keyframe.
@@ -847,14 +938,14 @@ static void check_seek_samples() {
   p.has_pending_seek = true;
   engine.sample = 2000000;
   CHECK(!sample(false) && p.frame_current && !complete(MF_MEDIA_ENGINE_EVENT_TIMEUPDATE));
-  CHECK(seeked());
+  CHECK(!seeked() && !p.frame_current);
   p.has_pending_seek = false;
-  p.accept_seek(0.4, true, engine.target);
+  p.accept_seek(0.4, true);
   CHECK(!p.frame_current && p.frame_ready);
   engine.seeking = true;
   engine.sample = 0;
   CHECK(seeked() && v.sample_pts == 0 && sample(true));
-  p.accept_seek(0.4, false, engine.target);
+  p.accept_seek(0.4, false);
   CHECK(!sample(true));
   engine.sample = 3900000;
   CHECK(sample(true) && v.sample_pts == 3900000 && sample(true));
@@ -877,38 +968,60 @@ static void check_seek_samples() {
   engine.rate = 0;
   p.seek_drive = true;
   auto hidden_seek = [&] {
-    p.accept_seek(1.5, false, engine.target);
+    p.accept_seek(1.5, false);
     engine.sample = 15000000;
     CHECK(sample(false));
     p.did_present();
     p.visible = false;
-    p.accept_seek(0.2, true, 1.5);
+    p.accept_seek(0.2, true);
     engine.target = 0.2;
-    p.finish_seek(&engine, MF_MEDIA_ENGINE_EVENT_SEEKED);
+    p.land_seek(engine.target);
+    p.seek_deadline = 2100;
   };
   hidden_seek();
   int before = engine.ticks;
-  CHECK(p.seeking && p.seek_ticks > 0 && !p.presented);
-  CHECK(!win_player_seek_frame(&v, &engine) && !win_player_seek_frame(&v, &engine));
+  CHECK(p.seeking && p.seek_deadline > 0 && !p.presented);
+  CHECK(!win_player_seek_frame(&v, &engine, 101, false) && !win_player_seek_frame(&v, &engine, 101, false));
   CHECK(p.seeking && p.seek_drive && !p.frame_current && !p.presented);
   engine.sample = 2000000;
-  CHECK(win_player_seek_frame(&v, &engine) && engine.ticks == before + 3);
-  CHECK(!p.seeking && !p.seek_ticks && p.frame_current && !p.presented && p.sample_pts == 2000000);
+  CHECK(win_player_seek_frame(&v, &engine, 101, false) && engine.ticks == before + 3);
+  CHECK(!p.seeking && !p.seek_deadline && p.frame_current && !p.presented && p.sample_pts == 2000000);
   p.visible = true;
   CHECK(sample(true) && v.sample_pts == 2000000 && !sample(false));
 
   hidden_seek();
   engine.sample = 15000000;
-  CHECK(!win_player_seek_frame(&v, &engine) && !p.frame_current);
-  int left = p.seek_ticks;
-  for (int i = 0; i < left; ++i) CHECK(win_player_seek_frame(&v, &engine) == (i == left - 1));
-  CHECK(!p.seeking && !p.seek_ticks && !p.frame_current && !sample(true));
-  hidden_seek();
-  p.accept_seek(0.8, true, 0.2);
-  CHECK(!p.seek_ticks && p.seeking && !p.frame_current);
-  p.has_pending_seek = true;
-  p.finish_seek(&engine, MF_MEDIA_ENGINE_EVENT_SEEKED);
-  CHECK(!p.seeking && !p.seek_ticks);
+  CHECK(!win_player_seek_frame(&v, &engine, 101, false) && !p.frame_current);
+  for (int i = 0; i < 600; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2099, false));
+  CHECK(win_player_seek_frame(&v, &engine, 2100, false) && v.pos == 1500);
+  CHECK(!p.seeking && !p.seek_deadline && !p.frame_current && !sample(true));
+
+  // The decoder worked even if all six samples were preroll. Neither
+  // the seventh zero nor a burst of empty callbacks is a new picture.
+  for (bool ack : {false, true}) {
+    WinPlayer w;
+    v.player = &w;
+    w.video = w.all_bytes = w.seek_drive = true;
+    w.accept_seek(0.2, true);
+    w.seek_deadline = 2100;
+    CHECK(win_player_state(&v) == 2);
+    engine.seeking = true;
+    engine.samples_until_idle = 6;
+    for (int i = 0; i < 6; ++i) {
+      engine.sample = 0;
+      CHECK(!win_player_seek_frame(&v, &engine, 100, false));
+    }
+    CHECK(win_player_state(&v) == 1 && !w.frame_current && !w.presented);
+    if (ack) w.land_seek(0.2);
+    engine.sample = 0;
+    CHECK(!win_player_seek_frame(&v, &engine, 101, false) && !w.frame_current);
+    for (int i = 0; i < 60; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2099, false));
+    engine.sample = 2000000;
+    CHECK(win_player_seek_frame(&v, &engine, 2100, false));
+    CHECK(!w.seeking && !w.seek_deadline && !w.presented && !v.failed);
+    CHECK(w.frame_current == ack && v.pos == (ack ? 200 : 0));
+  }
+  v.player = &p;
 }
 
 static void check_delivery_timing() {
@@ -963,7 +1076,7 @@ static void check_delivery_timing() {
   for (int i = 0; i < 60; ++i) ms.push_back(i * 100 + (i < 10 ? 0 : 2900));
   p.timing = WinFrameTiming::from_sorted(ms);
   CHECK(p.timing.max_gap_ms == 3000 && p.timing.pts_ms == ms);
-  p.accept_seek(0, false, 0);
+  p.accept_seek(0, false);
   CHECK(!stalled(0) && !stalled(500) && !stalled(999) && stalled(1000));  // missing first frame
   show(900);
   for (int t = 900; t < 3900; t += 250) CHECK(!stalled(t));
@@ -1172,7 +1285,7 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
   win_player_control(v, 2, 0);
   win_player_control(v, 4, 0.5);
   trace_player(v, "pending scrub release");
-  REQUIRE(!p->want_play && !v->playing && !v->buffering && !win_player_pacer_thread);
+  REQUIRE(!p->want_play && !v->playing && !v->buffering && !!win_player_pacer_thread == !!p->seek_deadline);
   REQUIRE(!p->seeking || (p->seek_drive && p->engine->GetMuted() &&
           p->engine->GetPlaybackRate() == 0 && p->engine->GetDefaultPlaybackRate() == 0));
   if (!await_player(v, bytes, "scrub to 1.5s", [&] {
@@ -1262,9 +1375,19 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
   d.watch = true;
   d.failures = 1;
   int ticks = d.ticks;
+  bool held = p->holding_seek_frame();
   win_player_set_visible(v, true);
-  REQUIRE(d.attempts == 2 && d.ticks == ticks + 1 && d.successes == 1 && d.first);
+  REQUIRE(d.attempts == 2 && d.ticks == ticks + !held && d.successes == 1 && d.first);
   REQUIRE(win_player_can_copy_frame(v) && red_at(v, 60, 12) > 185 && !win_player_pacer_thread);
+  if (test == DeliveryCase::Resume) {
+    int before = d.ticks, attempts = d.attempts;
+    win_player_set_visible(v, false);
+    v->vw = v->vh = 0;
+    win_player_set_visible(v, true);
+    event_ui(v, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE);
+    event_ui(v, MF_MEDIA_ENGINE_EVENT_CANPLAY);
+    REQUIRE(d.ticks == before && d.attempts == attempts + 1 && win_player_can_copy_frame(v));
+  }
   event_ui(v, MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR);
   REQUIRE(!p->recovering && !v->failed);
   if (test == DeliveryCase::Resume || stall) {
@@ -1363,24 +1486,28 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
   if (test == DeliveryCase::Close) return;
   win_player_control(v, 3, 200);
   REQUIRE(p->has_pending_seek && p->pending_seek_ms == 200);
+  vlog("software recovery wait start now_ms=%llu", (unsigned long long)GetTickCount64());
   if (!await_player(v, bytes, "software recovery", [&] {
         return p->gen != gen && !p->seeking && !p->has_pending_seek && p->presented;
       })) return;
   REQUIRE(!p->recovering && !p->use_dxgi && p->software_only && p->cache == cache && v->tells == 1);
   REQUIRE(!p->want_play && !v->playing && !win_player_pacer_thread && p->engine->IsPaused());
   REQUIRE(fabs(v->pos - 200) < 100 && red_at(v, 60, 12) > 185 && win_player_can_copy_frame(v));
+  REQUIRE(red_at(v, 1, 1) >= 0);
+  REQUIRE(fabs(p->presented_pts / 10000.0 - 200.0) <= 1.0);
   REQUIRE(p->engine->GetPlaybackRate() == 0.5 && p->engine->GetVolume() == 0.25);
   REQUIRE(!!p->engine->GetMuted() == p->muted_headless);
   win_player_on_mf_event_ui(new WinMfEventMsg{v->vid, gen, MF_MEDIA_ENGINE_EVENT_ERROR, 0, 0, 0});
   REQUIRE(!v->failed);
   attempts = d.attempts;
   ticks = d.ticks;
+  REQUIRE(p->holding_seek_frame());
   d.fault = E_FAIL;
   d.failures = 2;
   win_player_render_frame(v, true);
   REQUIRE(v->failed && !v->playing && !p->want_play && !win_player_can_copy_frame(v));
   REQUIRE(win_player_state(v) == -1);  // a presentation failure permits retry
-  REQUIRE(d.attempts == attempts + 2 && d.ticks == ticks + 1 && !win_player_pacer_thread);
+  REQUIRE(d.attempts == attempts + 2 && d.ticks == ticks && !win_player_pacer_thread);
 }
 
 // Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
