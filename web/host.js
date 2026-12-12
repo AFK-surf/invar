@@ -1314,10 +1314,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 0 || kind === 7 || kind === 11;
   }
 
-  function fragmentSource(kind, short) {
+  // SwiftShader pays for each inlined distance call at first draw. Keep the unrolled paths on hardware.
+  function fragmentSource(kind, short, compact = false) {
     const header = '#version 300 es\n';
     const clip = !short ? '' : roundClipKind(kind) ? '#define MB_ROUND_CLIP 1\n' : '#define MB_PLAIN_CLIP 1\n';
-    return header + '#define ONE_KIND ' + kind + '\n' + clip + FS.slice(header.length);
+    const mode = compact ? '#define MB_COMPACT 1\n' : '';
+    return header + '#define ONE_KIND ' + kind + '\n' + clip + mode + FS.slice(header.length);
   }
 
   const FS = `#version 300 es
@@ -1665,7 +1667,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
   float clip_cover(vec2 p, vec4 c, vec4 r, vec4 s, float scale) {
+    #ifdef MB_COMPACT
+    float band = 1.0 + 2.0 / scale;
+    float d = mb_sd_clip(p, c, vec4(0.0), vec4(0.0), band);
+    vec2 hs = max((c.zw - c.xy) * 0.5, vec2(0.0));
+    vec2 tl = p - c.xy, br = c.zw - p;
+    for (int i = 0; i < 4; ++i) {
+      if (r[i] > 0.0) {
+        float lim = r[i] * (s[i] < 0.0 ? 1.0 : (s[i] >= 1.0 ? 1.25 : 1.75));
+        bool left = i == 0 || i == 3, top = i < 2;
+        if ((left ? tl.x : br.x) < lim && (top ? tl.y : br.y) < lim) {
+          vec2 corner = vec2(left ? c.x : c.z, top ? c.y : c.w);
+          vec2 inward = vec2(left ? 1.0 : -1.0, top ? 1.0 : -1.0);
+          d = max(d, mb_clip_corner(p, corner, inward, hs, r[i], s[i], band));
+        }
+      }
+    }
+    #else
     float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);
+    #endif
     return clamp(0.5 - d * scale, 0.0, 1.0);
   }
   #endif
@@ -1815,6 +1835,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 ct = v_rect.xy + hs;
       vec2 ch = max(hs - vec2(halfMinor, halfMinor), vec2(0.0, 0.0));
       extSpineVec = p - clamp(p, ct - ch, ct + ch);
+      #ifdef MB_COMPACT
+      bool interior = false;
+      d = 0.0;
+      #endif
       if (v_pad.w >= -0.5 && v_rect.z > 0.0 && v_rect.w > 0.0) {
         float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);
         float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;
@@ -1832,12 +1856,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           analytic_grad = true;
         } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {
           d = max(dx, dy);
+      #ifdef MB_COMPACT
+          interior = true;
+        }
+      }
+      if (!analytic_grad && !interior) d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
+      #else
         } else {
           d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
         }
       } else {
         d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
       }
+      #endif
       #else
       #if ONE_KIND != 6
       if (k <= 0.0) {
@@ -1963,10 +1994,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         } else {
           float e = 0.5;
           #if MB_SINGLE_LIQUID
+          #ifdef MB_COMPACT
+          vec4 distances = vec4(0.0);
+          for (int i = 0; i < 4; ++i) {
+            float delta = (i & 1) == 0 ? e : -e;
+            vec2 offset = i < 2 ? vec2(delta, 0.0) : vec2(0.0, delta);
+            distances[i] = MB_SD_SINGLE(p + offset, v_rect, s_rr, v_pad.w);
+          }
+          vec2 grad = (distances.xz - distances.yw) / (2.0 * e);
+          #else
           vec2 grad = vec2(
               MB_SD_SINGLE(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - MB_SD_SINGLE(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
               MB_SD_SINGLE(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - MB_SD_SINGLE(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
             ) / (2.0 * e);
+          #endif
           #elif ONE_KIND == 6
           vec2 grad = vec2(
               sd_group(p + vec2(e, 0.0), k) - sd_group(p - vec2(e, 0.0), k),
@@ -3071,6 +3112,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cover = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (cover <= 0.0) discard;
     }
+  #elif defined(MB_COMPACT) && !defined(MB_ROUND_CLIP)
+    for (int i = 0; i < 2; ++i) {
+      bool inner = i == 0;
+      vec4 r = inner ? v_rc : v_orc;
+      bool positive = max(max(r.x, r.y), max(r.z, r.w)) > 0.0;
+      bool exclude = !inner && !positive && min(min(r.x, r.y), min(r.z, r.w)) < 0.0;
+      if (positive || exclude) {
+        float a = clip_cover(cp, inner ? v_clip : v_oclip, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
+        cover *= exclude ? (1.0 - a) : a;
+        if (cover <= 0.0) discard;
+      } else if (inner && (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w)) discard;
+    }
   #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
     #ifdef MB_ROUND_CLIP
@@ -3763,7 +3816,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const kind = idx > PLAIN_BOX ? SHORT_KINDS[idx - PLAIN_BOX - 1] :
       idx === PLAIN_GLYPH ? 1 : idx === PLAIN_BOX ? 16 : idx === MB_KINDS ? -1 : idx;
     const short = idx > MB_KINDS;
-    const pend = startLink(instanceVertex(kind), fragmentSource(kind, short), 'kind ' + kind + (short ? ' short clip' : ''));
+    const fs = fragmentSource(kind, short, winActive === 0 && !!coldDraws);
+    const pend = startLink(instanceVertex(kind), fs, 'kind ' + kind + (short ? ' short clip' : ''));
     pend.idx = idx;
     pend.kind = kind;
     return pend;
