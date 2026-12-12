@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * and what makes room) in an atlas: the words' (their cover, a byte a texel)
  * or colour glyphs' (RGBA). Called on the app's thread
  * only (MBView's), but for the drawing ahead (ahead): the glyphs shaped and not drawn
- * yet, drawn on threads of their own and taken when they are first asked
+ * yet, drawn on a dedicated thread and taken when they are first asked
  * for; what was put in a frame handed over with it (MBView.handOver) and
  * uploaded on the GL thread once, a row of the atlas at a time, before the
  * frame is drawn (upload; flush with both on one thread).
@@ -167,10 +167,24 @@ final class MBText {
 
     static final class PaintMeasurer implements TextPieces.Measurer {
         Paint paint;
+        boolean paused;
 
         @Override
         public void measure(char[] text, int start, int count, float[] outAdv, int outOffset) {
+            // Pause once on the first cache miss. Cached pieces never take the queue lock.
+            if (!paused) {
+                paused = true;
+                ahead.beginShape();
+            }
             paint.getTextRunAdvances(text, start, count, start, count, false, outAdv, outOffset);
+        }
+
+        void end() {
+            paint = null;
+            if (paused) {
+                paused = false;
+                ahead.endShape();
+            }
         }
     }
 
@@ -636,7 +650,7 @@ final class MBText {
                     try {
                         textPieces.probeMonoAscii(paintMeasurer, font.pieces);
                     } finally {
-                        paintMeasurer.paint = null;
+                        paintMeasurer.end();
                     }
                 }
             }
@@ -675,10 +689,15 @@ final class MBText {
         // (isolated 1-char pieces and multi-char words) even when non-unit clusters (emoji, combining marks) appear
         // elsewhere in the run
         if (!units && Bidi.requiresBidi(chars, 0, n)) {
-            Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
-            for (int r = 0; r < b.getRunCount(); r++) {
-                int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
-                measureRunNoSticky(p, chars, rs, rs + rl, (b.getRunLevel(r) & 1) != 0);
+            ahead.beginShape();
+            try {
+                Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
+                for (int r = 0; r < b.getRunCount(); r++) {
+                    int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
+                    measureRunNoSticky(p, chars, rs, rs + rl, (b.getRunLevel(r) & 1) != 0);
+                }
+            } finally {
+                ahead.endShape();
             }
         } else {
             measurePieces(p, font, chars, n, d, units);
@@ -793,7 +812,7 @@ final class MBText {
         try {
             textPieces.measurePieces(paintMeasurer, font.pieces, text, n, adv, scale, faces, units);
         } finally {
-            paintMeasurer.paint = null;
+            paintMeasurer.end();
         }
     }
 
@@ -1279,7 +1298,7 @@ final class MBText {
         placed.clear();
     }
 
-    // ---- drawing ahead: the glyphs shaped and not drawn yet (text.mbt glyphs_ahead), on threads of their own ----
+    // ---- drawing ahead: the glyphs shaped and not drawn yet (text.mbt glyphs_ahead), on a dedicated thread ----
     // A phase at a time: each glyph asked by a frame at the phase its key says (bits 26..27: where its line put it,
     // text.mbt laid_ahead; phase 0 for one shaped and not laid out), in askedFirst. Extra phases are queued into
     // askedRest (breadth-first across glyphs) only once a glyph is actually requested at a second distinct phase
@@ -1291,12 +1310,12 @@ final class MBText {
     static final int AHEAD_MOST = GlyphsAhead.AHEAD_MOST;
     // (a glyph asked ahead in a face tried out that changed since: dropped, its slot's generation moved on)
     static final GlyphsAhead<Entry, Drawn> ahead = new GlyphsAhead<>(Drawn::release, AHEAD_MOST, e -> slotGen(e.style));
-    // the threads ahead (the app's thread's), started as the first glyph is asked
+    // The app thread starts the worker on the first request.
     static Thread[] aheadThreads;
 
-    /** How many threads draw ahead: up to 2 (the app's thread and the GL thread have theirs). */
+    /** Extra workers contend for Skia's global FreeType lock even on many-core devices. */
     static int aheadThreadCount() {
-        return Math.min(2, Math.max(1, Runtime.getRuntime().availableProcessors() / 3));
+        return GlyphsAhead.WORKER_COUNT;
     }
 
     /**
@@ -1336,7 +1355,7 @@ final class MBText {
      * own paints and scratch, as the app's thread would draw it.
      */
     static void drawAhead() {
-        // Nice 0 keeps these threads in top-app, below the logic and GL threads. It lets the first
+        // Nice 0 keeps the worker in top-app, below the logic and GL threads. It lets the first
         // batch compete with other normal-priority work between layout and paint.
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
         HashMap<Long, Paint> paints = new HashMap<>();
