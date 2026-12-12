@@ -203,6 +203,8 @@ pub let contrast_mark_least : Double = 1.25
 
 pub let contrast_icon_least : Double = 3.0
 
+let icon_groups : collections::OrderedMap[Int, collections::OrderedSet[view::NodeId]] = collections::ordered_map_new()
+
 let icon_most : Double = 48.0
 
 let tree_window_corner : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
