@@ -54,3 +54,25 @@ test "smooth fades on GPU ease each edge once and leave progressive glass unchan
     if original[i] != opted[i] { panic("progressive glass changed at byte \{i}") }
   }
 }
+
+test "smooth fades distribute adjacent levels across both axes without moving endpoints" {
+  if !is_supported() { return }
+  host::install()
+  let px = fade_picture(true, false, "smooth_axes")
+  // One 16px period at t=1/4. The ideal byte is 255 * 5/32, or 637.5 summed over the period.
+  for horizontal in [true, false] {
+    let mut sum = 0
+    let mut low = 255
+    let mut high = 0
+    for j in 128..<144 {
+      let at = if horizontal { 31 * 384 + j } else { j * 384 + 31 }
+      let v = px[at * 4].to_int()
+      sum += v
+      if v < low { low = v }
+      if v > high { high = v }
+      let edge = if horizontal { j } else { j * 384 }
+      debug_assert(px[edge * 4].to_int() == 0 && px[(j * 384 + j) * 4].to_int() == 255, "fade endpoints")
+    }
+    debug_assert(low == 39 && high == 41 && (sum * 2 - 1275).abs() <= 4, "fade levels horizontal=\{horizontal} min=\{low} max=\{high} sum=\{sum}")
+  }
+}
