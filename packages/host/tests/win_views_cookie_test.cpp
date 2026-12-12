@@ -13,6 +13,7 @@
 #include "../native/win_views.cpp"
 
 #include <atomic>
+#include <mutex>
 #include <cassert>
 
 // ---- Minimal host stubs matching win.h / moonbit.h ----
@@ -20,6 +21,7 @@ struct PendingAppCall {
   void (*fn)(void *);
   void *arg;
 };
+static std::mutex calls_mutex;
 static std::deque<PendingAppCall> g_calls;
 static std::vector<std::string> g_posted_system;
 // (Part 3's composition doubles: NULL, as the host without a device, outside it)
@@ -59,6 +61,7 @@ const wchar_t *mb_win_program_tag(void) {
   return tag;
 }
 int mb_app_call(void (*fn)(void *), void *arg) {
+  std::lock_guard<std::mutex> lock(calls_mutex);
   g_calls.push_back(PendingAppCall{fn, arg});
   return 1;
 }
@@ -125,15 +128,22 @@ static int g_failed = 0;
     }                                                                                    \
   } while (0)
 
+static bool run_app_call() {
+  PendingAppCall c;
+  {
+    std::lock_guard<std::mutex> lock(calls_mutex);
+    if (g_calls.empty()) return false;
+    c = g_calls.front();
+    g_calls.pop_front();
+  }
+  if (c.fn) c.fn(c.arg);
+  return true;
+}
+
 static void drain_calls_and_messages(void) {
   for (int i = 0; i < 64; i++) {
     bool did = false;
-    while (!g_calls.empty()) {
-      PendingAppCall c = g_calls.front();
-      g_calls.pop_front();
-      if (c.fn) c.fn(c.arg);
-      did = true;
-    }
+    while (run_app_call()) did = true;
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
       TranslateMessage(&msg);
@@ -787,6 +797,138 @@ static void test_com_double_invariants(void) {
   }
 }
 
+template<class Test>
+static bool download_wait(Test ready, DWORD ms = 6000) {
+  ULONGLONG end = GetTickCount64() + ms;
+  do {
+    drain_calls_and_messages();
+    if (ready()) return true;
+    Sleep(5);
+  } while (GetTickCount64() < end);
+  return false;
+}
+
+static std::wstring download_temp() {
+  wchar_t temp[MAX_PATH], dir[MAX_PATH];
+  if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"ivd", 0, dir) ||
+      !DeleteFileW(dir) || !CreateDirectoryW(dir, NULL)) {
+    CHECK(false);
+    return {};
+  }
+  return dir;
+}
+
+static bool download_bytes(const std::wstring &path, const char *want) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  char buf[64];
+  DWORD n = 0;
+  bool ok = ReadFile(f, buf, sizeof buf, &n, NULL) && n == strlen(want) && !memcmp(buf, want, n);
+  CloseHandle(f);
+  return ok;
+}
+
+static void answer_download(View *v, int id, const std::wstring &dir = L"") {
+  std::wstring text = std::to_wstring(id);
+  if (!dir.empty()) text += L"\n" + dir + L"\nitem.bin";
+  moonbit_string_t m = mstr(text);
+  mb_host_view_tell(v->vid, 11, m);
+  free((uint32_t *)m - 2);
+}
+
+static int download_lines(View *v, const std::wstring &needle) {
+  int count = 0;
+  for (const auto &line : v->said) if (line.find(needle) != std::wstring::npos) ++count;
+  return count;
+}
+
+static int download_terminals(View *v) {
+  return download_lines(v, L"\"download_event\":") - download_lines(v, L"\"state\":\"progress\"");
+}
+
+// A real browser controller, with only the network responses supplied by
+// the test. Use separate origins so one page never asks for multiple files.
+static void test_live_downloads(View *v) {
+  std::wstring dir = download_temp();
+  if (dir.empty()) return;
+  v->opts.download_ask = 1;
+  configure_webview_core(v);
+  CHECK(watch_downloads(v));
+  EventRegistrationToken request = {}, nav = {};
+  CHECK(SUCCEEDED(v->web->add_NavigationStarting(
+      Callback<ICoreWebView2NavigationStartingEventHandler>(
+          [v](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
+            on_nav_start(v, a);
+            return S_OK;
+          }).Get(), &nav)));
+  CHECK(SUCCEEDED(v->web->AddWebResourceRequestedFilter(L"https://*.example.invalid/*",
+                                                      COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)));
+  CHECK(SUCCEEDED(v->web->add_WebResourceRequested(
+      Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+          [](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
+            ComPtr<ICoreWebView2WebResourceRequest> req;
+            LPWSTR uri = nullptr;
+            if (FAILED(a->get_Request(&req)) || FAILED(req->get_Uri(&uri))) return E_FAIL;
+            std::wstring url(uri);
+            CoTaskMemFree(uri);
+            if (url.find(L"/attachment") != std::wstring::npos) {
+              respond(a, 200, L"Content-Type: application/octet-stream\r\nContent-Length: 6\r\n"
+                              L"Content-Disposition: attachment; filename=\"item.bin\"", "attach", 6);
+            } else if (url.find(L"/page") != std::wstring::npos) {
+              std::string page = "<!doctype html><body><script>const a=document.createElement('a');a.href=";
+              page += url.find(L"/page-blob") != std::wstring::npos
+                  ? "URL.createObjectURL(new Blob(['blob'],{type:'application/octet-stream'}))"
+                  : "'data:application/octet-stream,data'";
+              page += ";a.download='item.bin';document.body.appendChild(a);a.click()</script>";
+              respond(a, 200, L"Content-Type: text/html; charset=utf-8", page.data(), page.size());
+            } else respond(a, 404, L"Content-Type: text/plain", "", 0);
+            return S_OK;
+          }).Get(), &request)));
+  const char *want[] = {"attach", "blob", "data", "cancel"};
+  const wchar_t *scheme[] = {L"https", L"blob", L"data", L"https"};
+  for (int i = 0; i < 4; ++i) {
+    v->said.clear();
+    int id = v->download_seq + 1;
+    std::wstring url = L"https://dl" + std::to_wstring(i) + L".example.invalid/" +
+                       (i == 1 ? L"page-blob" : i == 2 ? L"page-data" : L"attachment");
+    CHECK(SUCCEEDED(v->web->Navigate(url.c_str())));
+    bool asked = download_wait([&] { return v->downloads.count(id) != 0; }, 12000);
+    CHECK(asked);
+    if (!asked) { fprintf(stderr, "no DownloadStarting for %s\n", want[i]); break; }
+    CHECK(download_lines(v, L"\"download_ask\":" + std::to_wstring(id) + L",\"scheme\":\"" + scheme[i] + L"\"") == 1);
+    answer_download(v, id, dir);
+    if (i == 3) {
+      // Dispatch the worker's reply, then cancel before the next STA
+      // message can deliver completion, even for a small in-memory file.
+      auto item = v->downloads.at(id);
+      ULONGLONG end = GetTickCount64() + 6000;
+      while (item->deferred && !item->detached && GetTickCount64() < end) {
+        if (!run_app_call()) Sleep(1);
+      }
+      CHECK(!item->deferred && !item->detached && item->target &&
+            GetFileAttributesW(item->target->stage.c_str()) != INVALID_FILE_ATTRIBUTES);
+      answer_download(v, id);
+    }
+    CHECK(download_wait([&] { return download_terminals(v) > 0; }, 12000));
+    CHECK(download_terminals(v) == 1 && v->downloads.empty());
+    std::wstring file = dir + L"\\item.bin";
+    if (i == 3) {
+      CHECK(download_lines(v, L"\"state\":\"cancelled\"") == 1);
+      CHECK(GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES);
+    } else {
+      CHECK(download_lines(v, L"\"state\":\"completed\"") == 1);
+      CHECK(download_bytes(file, want[i]));
+      CHECK(DeleteFileW(file.c_str()));
+    }
+    printf("  WebView2 download %s (failed=%d)\n", want[i], g_failed);
+  }
+  v->web->remove_WebResourceRequested(request);
+  v->web->remove_NavigationStarting(nav);
+  // Wait for the detached worker and reject any hidden staging directory.
+  CHECK(download_wait([&] { return stopping_downloads.empty() && RemoveDirectoryW(dir.c_str()); }));
+  printf("  WebView2 download cleanup (failed=%d)\n", g_failed);
+}
+
 static void test_live_webview2_e2e(void) {
   LPWSTR ver = NULL;
   HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
@@ -1054,10 +1196,9 @@ static void test_live_webview2_e2e(void) {
     CHECK(wait_for_msg("\"id\":" + std::to_string(lset), 20000, m_lset) &&
           m_lset.find("\"ok\":true") != std::string::npos && m_lset.find("\"written\":1") != std::string::npos);
 
+    if (live_web) test_live_downloads(lv);
     // Close the last visible ephemeral view completely.
-    views.erase(lv->vid);
-    lv->web.Reset();
-    delete lv;
+    mb_host_view_close(lv->vid);
     live_web.Reset();
     live_ctrl->Close();
     live_ctrl.Reset();
@@ -2332,12 +2473,205 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+class FakeDownload : public ICoreWebView2DownloadOperation {
+ public:
+  FakeUnk u;
+  FAKE_IUNKNOWN(FakeDownload)
+  ComPtr<ICoreWebView2BytesReceivedChangedEventHandler> bytes;
+  ComPtr<ICoreWebView2StateChangedEventHandler> changed;
+  COREWEBVIEW2_DOWNLOAD_STATE state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+  INT64 total = -1, received = 0;
+  int cancels = 0;
+  HRESULT STDMETHODCALLTYPE add_BytesReceivedChanged(ICoreWebView2BytesReceivedChangedEventHandler *cb,
+                                                       EventRegistrationToken *t) override {
+    bytes = cb;
+    t->value = 1;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE remove_BytesReceivedChanged(EventRegistrationToken t) override {
+    CHECK(t.value == 1);
+    bytes.Reset();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE add_StateChanged(ICoreWebView2StateChangedEventHandler *cb, EventRegistrationToken *t) override {
+    changed = cb;
+    t->value = 2;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE remove_StateChanged(EventRegistrationToken t) override {
+    CHECK(t.value == 2);
+    changed.Reset();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Uri(LPWSTR *s) override { *s = dup_cotask_wstr(L"https://example.invalid/file"); return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_TotalBytesToReceive(INT64 *n) override { *n = total; return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_BytesReceived(INT64 *n) override { *n = received; return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_State(COREWEBVIEW2_DOWNLOAD_STATE *s) override { *s = state; return S_OK; }
+  HRESULT STDMETHODCALLTYPE Cancel() override { ++cancels; return S_OK; }
+  HRESULT STDMETHODCALLTYPE Pause() override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Resume() override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_CanResume(BOOL *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_EstimatedEndTime(LPWSTR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_ResultFilePath(LPWSTR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_ContentDisposition(LPWSTR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_MimeType(LPWSTR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_InterruptReason(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_EstimatedEndTimeChanged(ICoreWebView2EstimatedEndTimeChangedEventHandler *,
+                                                       EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_EstimatedEndTimeChanged(EventRegistrationToken) override { return E_NOTIMPL; }
+};
+
+class FakeStarting : public ICoreWebView2DownloadStartingEventArgs {
+ public:
+  FakeUnk u;
+  FAKE_IUNKNOWN(FakeStarting)
+  FakeDownload op;
+  FakeDeferral def;
+  BOOL cancel = FALSE, handled = FALSE;
+  std::wstring path = L"item.bin";
+  HRESULT STDMETHODCALLTYPE get_DownloadOperation(ICoreWebView2DownloadOperation **p) override {
+    *p = &op;
+    op.AddRef();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Cancel(BOOL *b) override { *b = cancel; return S_OK; }
+  HRESULT STDMETHODCALLTYPE put_Cancel(BOOL b) override { cancel = b; return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_Handled(BOOL *b) override { *b = handled; return S_OK; }
+  HRESULT STDMETHODCALLTYPE put_Handled(BOOL b) override { handled = b; return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_ResultFilePath(LPWSTR *s) override { *s = dup_cotask_wstr(path); return S_OK; }
+  HRESULT STDMETHODCALLTYPE put_ResultFilePath(LPCWSTR s) override { path = s; return S_OK; }
+  HRESULT STDMETHODCALLTYPE GetDeferral(ICoreWebView2Deferral **out) override {
+    *out = &def;
+    def.AddRef();
+    return S_OK;
+  }
+};
+
+static void download_write(const std::wstring &file) {
+  HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+  CHECK(h != INVALID_HANDLE_VALUE);
+  if (h == INVALID_HANDLE_VALUE) return;
+  DWORD n = 0;
+  CHECK(WriteFile(h, "keep", 4, &n, NULL) && n == 4);
+  CloseHandle(h);
+}
+
+static void test_download_decisions() {
+  enum Case { Save, Conflict, Refuse, PendingWindow, PendingView, Cancel, CloseView, CloseWindow, Timeout };
+  for (Case c : {Save, Conflict, Refuse, PendingWindow, PendingView, Cancel, CloseView, CloseWindow, Timeout}) {
+    FakeStarting a;
+    FakeDownload &op = a.op;
+    View *v = new View();
+    v->kind = 5;
+    v->wid = 79;
+    v->opts.download_ask = 1;
+    v->vid = 99800 + (int)c;
+    views[v->vid] = v;
+    CHECK(SUCCEEDED(download_starting(v->vid, &a)));
+    CHECK(a.handled && a.cancel && a.def.completes == 0);
+    CHECK(download_lines(v, L"\"download_ask\":1,\"scheme\":\"https\",\"name\":\"item.bin\"") == 1);
+    if (c == Refuse || c == PendingWindow || c == PendingView) {
+      if (c == Refuse) answer_download(v, 1);
+      if (c == PendingWindow) mb_views_forget(v->wid);
+      if (c != PendingView) {
+        answer_download(v, 1);
+        CHECK(download_terminals(v) == 1 && download_lines(v, L"\"state\":\"cancelled\"") == 1);
+      }
+      mb_host_view_close(v->vid);
+      CHECK(a.cancel && a.def.completes == 1 && !op.cancels);
+      continue;
+    }
+    std::wstring dir = download_temp();
+    if (dir.empty()) return;
+    std::wstring file = dir + L"\\item.bin";
+    if (c == Conflict) download_write(file);
+    answer_download(v, 1, dir);
+    CHECK(download_wait([&] { return a.def.completes == 1; }));
+    if (c == Conflict) {
+      CHECK(a.cancel && download_terminals(v) == 1 && download_lines(v, L"\"reason\":\"destination\"") == 1);
+      CHECK(download_bytes(file, "keep") && DeleteFileW(file.c_str()));
+    } else {
+      CHECK(!a.cancel && op.bytes && op.changed && a.path.find(dir + L"\\.invar-") == 0);
+      if (!op.bytes || !op.changed || a.cancel) return;
+      download_write(a.path);
+      auto late = op.changed;
+      if (c == Save) {
+        for (int p : {-1, 0, 500, 1000}) {
+          op.total = p < 0 ? -1 : 1000;
+          op.received = p < 0 ? 1 : p;
+          op.bytes->Invoke(&op, NULL);
+          CHECK(download_lines(v, L"\"progress\":" + std::to_wstring(p) + L",") == 1);
+        }
+        op.state = COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+        late->Invoke(&op, NULL);
+        CHECK(download_wait([&] { return download_lines(v, L"\"state\":\"completed\"") == 1; }));
+        CHECK(download_bytes(file, "keep") && DeleteFileW(file.c_str()));
+      } else {
+        if (c == CloseView) {
+          mb_host_view_close(v->vid);
+          v = nullptr;
+        } else if (c == CloseWindow) mb_views_forget(v->wid);
+        else answer_download(v, 1);
+        CHECK(op.cancels == 1 && !op.bytes && op.changed && stopping_downloads.size() == 1);
+        CHECK(download_bytes(a.path, "keep"));
+        if (c == Timeout && !stopping_downloads.empty())
+          download_timeout(NULL, WM_TIMER, stopping_downloads.begin()->first, 0);
+        op.state = COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED;
+        late->Invoke(&op, NULL);
+        CHECK(!op.changed && stopping_downloads.empty());
+        if (v) CHECK(download_lines(v, L"\"state\":\"cancelled\"") == 1);
+      }
+      late->Invoke(&op, NULL);
+      CHECK(a.def.completes == 1 && !op.bytes && !op.changed);
+    }
+    CHECK(download_wait([&] { return RemoveDirectoryW(dir.c_str()) != FALSE; }));
+    if (v) {
+      answer_download(v, 1);
+      CHECK(v->downloads.empty() && download_terminals(v) == 1);
+      mb_host_view_close(v->vid);
+    }
+  }
+  printf("  WebView2 download COM decisions (failed=%d)\n", g_failed);
+}
+
+static void test_download_target() {
+  wchar_t temp[MAX_PATH], dir[MAX_PATH];
+  if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"ivd", 0, dir) ||
+      !DeleteFileW(dir) || !CreateDirectoryW(dir, NULL)) {
+    CHECK(false);
+    return;
+  }
+  std::string prefix = utf8(dir) + "\n";
+  for (const char *bad : {"", "..", "..\\file", "a/b", "file:stream", "CON.txt", "nul", "LPT1"}) {
+    WinDownloadTarget t;
+    CHECK(!t.prepare(prefix + bad));
+  }
+  for (int i = 0; i < 2; ++i) {
+    WinDownloadTarget t;
+    bool ready = t.prepare(prefix + "item.bin");
+    CHECK(ready);
+    if (!ready) break;
+    HANDLE file = CreateFileW(t.path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    if (file == INVALID_HANDLE_VALUE) break;
+    CloseHandle(file);
+    if (i == 0) continue; // cancellation cleans the partial file
+    CHECK(t.publish());
+    WinDownloadTarget conflict;
+    CHECK(!conflict.prepare(prefix + "item.bin"));
+    CHECK(DeleteFileW(t.dest.c_str()));
+  }
+  CHECK(RemoveDirectoryW(dir));
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
   SetUnhandledExceptionFilter(crash_filter);
   HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(hr));
+  test_download_target();
+  test_download_decisions();
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
   printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (web view backing doubles)...\n", g_failed);

@@ -1,0 +1,45 @@
+/// SaveTo(dir, name) requires an existing absolute, canonical directory with
+/// no symlinks or reparse points. On macOS resolve /var/... to /private/var/...
+/// first. Windows requires a drive-letter path without trailing dots or
+/// spaces in any component. None uses the suggested name. Supply a single
+/// filename without separators, "..", control or bidirectional formatting
+/// characters. Windows also rejects reserved device names.
+/// Publication never replaces a file. POSIX uses linkat, Windows uses
+/// MoveFileExW with flags 0. A conflict or a POSIX filesystem without hard
+/// links (e.g. FAT or exFAT) yields Failed(id, "destination").
+pub enum DownloadChoice {
+  SaveTo(String, Option[String])
+  Cancel
+}
+
+/// DownloadEvent::Progress(id, permille) reports 0..1000 for a known size.
+/// macOS and Windows report -1 for unknown sizes (e.g. no Content-Length).
+/// Linux reports WebKitGTK's estimate in 0..1000 even without a known size.
+pub enum DownloadEvent {
+  Progress(Int, Int)
+  Completed(Int)
+  Cancelled(Int)
+  Failed(Int, String)
+}
+
+/// With download_ask enabled on Linux, WebKitGTK sends ordinary data: and
+/// blob: link clicks to download_ask even without an HTML download attribute.
+/// macOS and Windows use the system web view's own download decision.
+/// Answer a native browser download. Command 11 carries the id alone for
+/// cancellation or three lines for saving. Invalid fields fail without
+/// forwarding a truncated path through a native string.
+pub fn view_download_answer(view : Int, id : Int, choice : DownloadChoice, suggested~ : String = "") -> Unit {
+  if view <= 0 || id <= 0 { return }
+  let text = match choice {
+    Cancel => id.to_string()
+    SaveTo(dir, requested) => {
+      let name = requested.unwrap_or(suggested)
+      if dir == "" || name == "" || dir.contains("\n") || name.contains("\n") || dir.contains("\u{00}") || name.contains("\u{00}") {
+        "\{id}\n\n"
+      } else {
+        "\{id}\n\{dir}\n\{name}"
+      }
+    }
+  }
+  view_tell(view, 11, text)
+}

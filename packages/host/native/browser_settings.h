@@ -1,5 +1,5 @@
 // A browser's settings (@hostapi.view_open kind 5: what its `arg` holds past its address and a line break, ui's
-// browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `media_ask`, `bg`,
+// browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `download_ask`, `media_ask`, `bg`,
 // `user_agent_app`),
 // read as Linux's and Windows' hosts read them (C; Apple's host reads them with NSJSONSerialization, Android's with
 // BrowserSettings.java, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
@@ -36,7 +36,7 @@ static inline void mb_browser_settings_free(char *partition, char **zones, size_
 // (`has_bg`: given; `bg` 0xRRGGBBAA), and an optional application suffix appended to the WebView User-Agent
 // (`user_agent_app`, printable ASCII <= 256 bytes).
 typedef struct {
-  int persistent, open_tab, hover, download, media_ask, has_bg;
+  int persistent, open_tab, hover, download, download_ask, media_ask, has_bg;
   unsigned long bg;
   char user_agent_app[MB_BROWSER_UA_APP_MAX + 1];
 } mb_browser_opts;
@@ -103,6 +103,7 @@ static inline int mb_browser_settings_opts(const char *json, char **partition, c
     const jv *ua = jget(&o, "user_agent_app");
     ok = mb_bs_flag(jget(&o, "persistent"), &opts->persistent) && mb_bs_flag(jget(&o, "open_tab"), &opts->open_tab) &&
          mb_bs_flag(jget(&o, "hover"), &opts->hover) && mb_bs_flag(jget(&o, "download"), &opts->download) &&
+         mb_bs_flag(jget(&o, "download_ask"), &opts->download_ask) &&
          mb_bs_flag(jget(&o, "media_ask"), &opts->media_ask) && (!bg || mb_bs_colour(bg, &opts->bg)) &&
          (!ua || (ua->kind == 's' && mb_bs_ua_app_ok(ua->s)));
     opts->has_bg = ok && bg;
