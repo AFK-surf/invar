@@ -207,6 +207,7 @@ struct UnplacedShape {
   inst_idx : Int
   ox : Double
   oy : Double
+  scale_mult : Double
   content : ShapeContent
   hw : Double
   has_ink_center : Bool
@@ -1688,6 +1689,7 @@ fn Ctx::emit_shape_or_defer(
   alpha : Double,
   defer_into : Option[Array[UnplacedShape]],
   block_start : Int,
+  scale_mult? : Double,
 ) -> Unit {
   let c = shape_content_intern(outlines, fill, hw, even_odd)
   if c.empty || (color & 0xFFL) == 0L || alpha <= 0.0 {
@@ -1697,6 +1699,9 @@ fn Ctx::emit_shape_or_defer(
     Some(shapes) => {
       let slot = self.ninst - block_start
       let eff_hw = if fill { 0.0 } else { hw }
+      let has_ic = glass_paint.ink_r > 0.0 || glass_paint.ink_line
+      let icx = if has_ic { ox + (c.bx0 + c.bx1) * 0.5 } else { 0.0 }
+      let icy = if has_ic { oy + (c.by0 + c.by1) * 0.5 } else { 0.0 }
       self.push_inst(
         ox + c.bx0,
         oy + c.by0,
@@ -1717,11 +1722,12 @@ fn Ctx::emit_shape_or_defer(
         inst_idx: slot,
         ox: ox,
         oy: oy,
+        scale_mult: scale_mult.unwrap_or(1.0),
         content: c,
         hw: eff_hw,
-        has_ink_center: false,
-        ink_cx: 0.0,
-        ink_cy: 0.0,
+        has_ink_center: has_ic,
+        ink_cx: icx,
+        ink_cy: icy,
         mark: 0,
       })
     }
@@ -1885,7 +1891,8 @@ fn Ctx::view_blit_shapes(
     } else {
       Option::None
     }
-    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, eff_sc, clip=clip)
+    let shape_sc = if us.scale_mult > 0.0 { eff_sc * us.scale_mult } else { eff_sc }
+    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip)
     if short {
       any_short = true
     }
@@ -1895,10 +1902,10 @@ fn Ctx::view_blit_shapes(
     }
     // First tile goes into the placeholder slot `b`.
     let (sx0, sy0, sw0, sh0, g0) = tiles[0]
-    let rx0 = (ix + sx0).to_double() / eff_sc
-    let ry0 = (iy + sy0).to_double() / eff_sc
-    let rw0 = sw0.to_double() / eff_sc
-    let rh0 = sh0.to_double() / eff_sc
+    let rx0 = (ix + sx0).to_double() / shape_sc
+    let ry0 = (iy + sy0).to_double() / shape_sc
+    let rw0 = sw0.to_double() / shape_sc
+    let rh0 = sh0.to_double() / shape_sc
     let s = self.inst
     s[b] = rx0.to_float()
     s[b + 1] = ry0.to_float()
@@ -1940,10 +1947,10 @@ fn Ctx::view_blit_shapes(
         for j in 0..<inst_size {
           s2[nb + j] = s2[b + j]
         }
-        let rx = (ix + sx).to_double() / eff_sc
-        let ry = (iy + sy).to_double() / eff_sc
-        let rw = sw.to_double() / eff_sc
-        let rh = sh.to_double() / eff_sc
+        let rx = (ix + sx).to_double() / shape_sc
+        let ry = (iy + sy).to_double() / shape_sc
+        let rw = sw.to_double() / shape_sc
+        let rh = sh.to_double() / shape_sc
         s2[nb] = rx.to_float()
         s2[nb + 1] = ry.to_float()
         s2[nb + 2] = rw.to_float()
