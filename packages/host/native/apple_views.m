@@ -3574,10 +3574,12 @@ static void corner_point(CGMutablePathRef p, double x, double y) {
 // across the edge as far as the ease says there, and on along the edge until the ease is done.
 static void smooth_corner(CGMutablePathRef p, double r, double room, double hx, double hy, double cx, double cy,
                           double sx, double sy, BOOL from_x) {
-  double s = mb_smoothness(r, room);
-  double R = fmin(r * (1 + 0.25 * s), room), n = 2 + 0.8284271247461903 * s;
-  double kx, ky;
-  double wx = ease_weight(R, s, hx, hy, &kx), wy = ease_weight(R, s, hy, hx, &ky);
+  int circ = r < 0;
+  double ar = circ ? -r : r;
+  double s = circ ? 0 : mb_smoothness(ar, room);
+  double R = fmin(ar * (1 + 0.25 * s), room), n = 2 + 0.8284271247461903 * s;
+  double kx = 0, ky = 0;
+  double wx = circ ? 0 : ease_weight(R, s, hx, hy, &kx), wy = circ ? 0 : ease_weight(R, s, hy, hx, &ky);
   const int steps = 24, on = 12;
   // (the way it goes: along the edge at x's end towards the corner, round it, along the edge at y's end away; or back)
   for (int part = 0; part < 3; part++) {
@@ -3618,7 +3620,7 @@ static void round_layer(PView *c, double r0, double r1, double r2, double r3) {
   CALayer *l = c.layer;
   l.cornerRadius = 0;
   l.masksToBounds = NO;
-  if (r0 <= 0 && r1 <= 0 && r2 <= 0 && r3 <= 0) {
+  if (r0 == 0 && r1 == 0 && r2 == 0 && r3 == 0) {
     if ([l.mask isKindOfClass:CAShapeLayer.class]) l.mask = nil;
     return;
   }
@@ -3632,15 +3634,21 @@ static void round_layer(PView *c, double r0, double r1, double r2, double r3) {
     a0 = r3; a1 = r2; a2 = r1; a3 = r0;
   }
 #endif
-  a0 = fmax(0, fmin(a0, most)); a1 = fmax(0, fmin(a1, most));
-  a2 = fmax(0, fmin(a2, most)); a3 = fmax(0, fmin(a3, most));
+  a0 = a0 < 0 ? -fmin(-a0, most) : fmin(a0, most);
+  a1 = a1 < 0 ? -fmin(-a1, most) : fmin(a1, most);
+  a2 = a2 < 0 ? -fmin(-a2, most) : fmin(a2, most);
+  a3 = a3 < 0 ? -fmin(-a3, most) : fmin(a3, most);
   CGMutablePathRef p = CGPathCreateMutable();
   // (each corner about its centre its R in from both edges: round the box from the first's end along the left edge)
   double k[4] = {a0, a1, a2, a3};
   double R[4];
   for (int i = 0; i < 4; i++) {
-    double s = k[i] <= 0 ? 0 : fmin(1, fmax(0, (most - k[i]) / (0.25 * k[i])));
-    R[i] = fmin(k[i] * (1 + 0.25 * s), most);
+    if (k[i] < 0) {
+      R[i] = -k[i];
+    } else {
+      double s = k[i] <= 0 ? 0 : fmin(1, fmax(0, (most - k[i]) / (0.25 * k[i])));
+      R[i] = fmin(k[i] * (1 + 0.25 * s), most);
+    }
   }
   smooth_corner(p, a0, most, w / 2, h / 2, R[0], R[0], -1, -1, YES);
   smooth_corner(p, a1, most, w / 2, h / 2, w - R[1], R[1], 1, -1, NO);
@@ -3719,7 +3727,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   // (a stream's pointer on its layer where it points on it now)
   if (v.kind == 4) mb_stream_layout(v.streamSid, fmax(0, w), fmax(0, h));
   // its corners round (as the hole the app paints for it): its own layer cut to them, what it holds with it
-  if (r0 > 0 || r1 > 0 || r2 > 0 || r3 > 0 || v.r0 > 0 || v.r1 > 0 || v.r2 > 0 || v.r3 > 0) {
+  if (r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 || v.r0 != 0 || v.r1 != 0 || v.r2 != 0 || v.r3 != 0) {
 #if TARGET_OS_OSX
     v.content.wantsLayer = YES;
 #endif
@@ -3746,8 +3754,8 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
     CGRect b = v.box.frame, c = v.content.frame;
     // (its corners as put: the layer's, else its mask's, as told)
     BOOL masked = [v.content.layer.mask isKindOfClass:CAShapeLayer.class];
-    double k0 = masked ? v.r0 : v.content.layer.cornerRadius, k1 = masked ? v.r1 : k0, k2 = masked ? v.r2 : k0,
-           k3 = masked ? v.r3 : k0;
+    double k0 = masked ? fabs(v.r0) : v.content.layer.cornerRadius, k1 = masked ? fabs(v.r1) : k0,
+           k2 = masked ? fabs(v.r2) : k0, k3 = masked ? fabs(v.r3) : k0;
     vlog(@"VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", vid,
          (b.origin.x + c.origin.x) * px, (b.origin.y + c.origin.y) * px, c.size.width * px, c.size.height * px,
          b.origin.x * px, b.origin.y * px, (b.origin.x + b.size.width) * px, (b.origin.y + b.size.height) * px,
@@ -4572,7 +4580,7 @@ static void put_frost(MBFrost *f, const double *d) {
   f.box.alpha = d[14];
 #endif
   round_layer(f.content, d[8], d[9], d[10], d[11]);
-  if (d[8] <= 0 && d[9] <= 0 && d[10] <= 0 && d[11] <= 0) f.content.layer.masksToBounds = YES;
+  if (d[8] == 0 && d[9] == 0 && d[10] == 0 && d[11] == 0) f.content.layer.masksToBounds = YES;
   // (what it blurs reaches past its edge, as the glass's copy does)
   double reach = 3 * d[12];
   f.backdrop.frame = CGRectInset(f.content.layer.bounds, -reach, -reach);

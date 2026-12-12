@@ -93,7 +93,8 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
 ///|
 /// Opens the window and runs `tree`, made once, until it closes (`theme`: the theme its nodes are drawn in, followed
 /// as it changes). No old frame is built around it. `transitions_only` defaults to true so changes settle at once
-/// unless wrapped in `@view.transition`.
+/// unless wrapped in `@view.transition`. On Windows under `MBUI_SINGLE_INSTANCE=gui`, `run` also starts the host log
+/// file and flushes any lines buffered before startup.
 pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
   let transitions_only = transitions_only.unwrap_or(true)
 
@@ -274,7 +275,6 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     view_words_rescaled()
   }
   window_zoom_drawn.v = z
-  tree_window_zoom.v.set(z)
   let (w, h, scale) = (w / z, h / z, scale * z)
   let c = g()
   let fed = inputs_since.v
@@ -287,6 +287,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // frame's, not the last's, h_event_time)
   view_logic_at.v = h_now()
   frame_running.v = true
+  timers_late_trace()
   frame_moment.v = t
   frame_serial.v += 1
   paint_phase.v = 0
@@ -326,9 +327,6 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   c.window_w = w
   c.window_h = h
   c.scale = scale
-  if c.scale_sig.untracked() != scale {
-    c.scale_sig.set(scale)
-  }
   c.whole_px = whole_px_layout()
   faces_from_env()
   atlas_said.v = Some(h_atlas_generation())
@@ -342,6 +340,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   !fed &&
   !taken &&
   was_window == (w, h, scale) &&
+  c.dev.ime_inset == ime_said.untracked() &&
+  z == tree_window_zoom.v.untracked() &&
+  c.scale_sig.untracked() == scale &&
   was_atlas == atlas_said.v &&
   events_now == events_seen.v &&
   hand.typed.untracked() == typed_seen.v &&
@@ -508,6 +509,14 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // shown (motion_data.pion)
   c.motion_left = c.motion_owed() || c.motion_read
   c.motion_read = false
+  // (who read a motion going this frame, kept as the frame ends for Ctx::rest_why)
+  if !c.motion_left_by.is_empty() || !c.motion_read_by.is_empty() {
+    c.motion_left_by.clear()
+    c.motion_left_by.extend(c.motion_read_by)
+    c.motion_read_by.clear()
+  }
+  c.motion_left_said = c.motion_read_said
+  c.motion_read_said = ""
   // (what the window's tree has going: drawn as the clock goes; what ends at a moment, woken then: view_host.pion)
   view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle)
   frame_budget_end()
@@ -1017,12 +1026,12 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // what is placed by the clock placed where it is now (Ctx::moved_by: a page sliding), read as it is painted
   c.moved_place()
   c.ninst = 0
+  c.shape_tile_spans.clear()
   c.spans_cut()
   frame_failed_images.clear()
   cycle_looks_begin()
   dr.tops.clear()
   dr.raised_tops.clear()
-  c.segs_cut(0)
   text_runs.runs.clear()
   words_alpha.v = 1.0
   look_surface.v = (1.0, -1)
@@ -1091,11 +1100,13 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_handed = view_paint_work.handed
       let saved_blocks = view_blocks_enabled.v
       let saved_spans = ride_spans.copy()
+      let saved_shape_tile_spans = c.shape_tile_spans.copy()
       let saved_list_heads = list_heads.copy()
       let saved_offsets_flat = offsets_flat.copy()
       let saved_tops = dr.tops.copy()
       let saved_raised_tops = dr.raised_tops.copy()
       ride_spans.clear()
+      c.shape_tile_spans.clear()
       list_heads.clear()
       offsets_flat.clear()
       dr.tops.clear()
@@ -1111,6 +1122,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       dry_run_glyphs.v = saved_dry
       ride_spans.clear()
       for sp in saved_spans { ride_spans.push(sp) }
+      c.shape_tile_spans.clear()
+      c.shape_tile_spans.extend(saved_shape_tile_spans)
       list_heads.clear()
       for h in saved_list_heads { list_heads.push(h) }
       offsets_flat.clear()
@@ -1151,7 +1164,6 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.paint_over_layers()
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.pion)
   glyphs_ahead()
-  c.emit_segs()
   // what is drawn by the clock, as its cycle is now (cycle_look.pion), what it is drawn over kept for a frame of it alone
   // (frame_watch.pion)
   looks_keep(c)
@@ -1588,18 +1600,18 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
 /// person told already, as it was made (words let go on it), and what the app put in it as it answered (a chat picked
 /// from a menu put in: Field::set, its caret with it) no one's edit.
 fn pointed_edits(f : () -> Unit) -> Unit {
-  let had : Array[(EditorState, String, Int, Int)] = []
+  let had : Array[(EditorState, String, Int, Int, Array[AtomicSpan])] = []
   { let iter_1 = collections::ordered_map_iter_lazy(g().editors); while true { match (iter_1.next)() { Some((_, st)) => {
     // (one Field's held by two ids, its old editor's and its node's: once)
     if !collections::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
-      had.push((st, st.text, st.anchor, st.caret))
+      had.push((st, st.text, st.anchor, st.caret, clone_spans(st.spans)))
     }
   }, None => break } } }
   f()
   for e in had {
-    let (st, words, anchor, caret) = e
-    if st.text == words {
-      st.typed_told(words, anchor, caret, FieldEditBy::Pointed)
+    let (st, words, anchor, caret, before_spans) = e
+    if st.text == words && spans_eq(st.spans, before_spans) {
+      st.typed_told(words, anchor, caret, before_spans, [], FieldEditBy::Pointed)
     }
   }
 }
@@ -1699,7 +1711,7 @@ fn flush_deferred_sel_moves() -> Unit {
           }
           Some(st) =>
           match (st.tl, st.local_point(x, y)) {
-            (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+            (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly, widen=true)
             _ => ()
           }
           Option::None => ()
@@ -2107,7 +2119,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
                 }
                 Some(st) =>
                 match (st.tl, st.local_point(x, y)) {
-                  (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+                  (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly, widen=true)
                   _ => ()
                 }
                 Option::None => ()
@@ -3951,3 +3963,34 @@ fn probe_reset(t : Double) -> Unit {
 
 ///|
 // moved to 00_init_order.pion: tell_run_gone
+
+///|
+/// Whether the current driver's clock is the host's clock (a real host's, or a Tester with `host_clock(true)`), read
+/// live whenever a tree enters an outermost advance (`view::Tree::new`'s `host_clock`) or records `ENV` on a tape.
+fn host_clock_now() -> Bool {
+  match fake.v {
+    Some(f) => f.host_clock
+    Option::None => !hostapi::own_clock()
+  }
+}
+
+///|
+/// MBUI_FLIGHT_TRACE=1: once a second, as a frame begins, how many timers were moved to their advance's moment in it
+/// (asked late by another's run: view::Tree::once_at_late) and the most one was behind, for a run on a real machine.
+fn timers_late_trace() -> Unit {
+  if timers_trace_on.v < 0 {
+    let e = hostapi::env("MBUI_FLIGHT_TRACE")
+    timers_trace_on.v = if e != "" && e != "0" { 1 } else { 0 }
+    timers_trace_at.v = hostapi::now()
+  }
+  if timers_trace_on.v == 0 {
+    return
+  }
+  let now = hostapi::now()
+  if now - timers_trace_at.v < 1000.0 {
+    return
+  }
+  timers_trace_at.v = now
+  let (n, most) = view::timers_late_take()
+  hostapi::log_render("TIMERS late=\{n} behind_most_ms=\{most.round()}")
+}

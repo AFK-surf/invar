@@ -50,6 +50,7 @@ void mb_render_forget(int wid);
 // textures, the read back's framebuffer (gles_render.h). Made again as a frame needs them.
 void mb_render_trim(void);
 int mb_render_take_gpu_error(void);
+int64_t mb_render_solid_step(int64_t until, int64_t now, int flags);
 // the frame presented last drawn again and written as a PNG: 1 when written
 int mb_render_snapshot(const char *path);
 // a glyph's picture put in its atlas (colour: the colour glyphs' RGBA one, else the words' one byte a pixel), uploaded
@@ -145,8 +146,8 @@ void mb_app_scroll(void *event);
 // ---- the native views (linux_views.c): widgets under the canvas ----
 // whether WebKitGTK is loaded (its GL in the process)
 int mb_views_webkit(void);
-// whether the run's first frame has begun (linux_app.c), and the views opened before it made once it is done
-int mb_app_first_frame_begun(void);
+// whether the run's first frame is done (linux_app.c), and the views opened before or during it made once it is done
+int mb_app_first_frame_done(void);
 void mb_views_after_first_frame(void);
 // whether a press at (x, y), points in the canvas, is a view's (the canvas holds none there)
 int mb_views_pass_through(double x, double y);

@@ -133,8 +133,9 @@ pub fn key_catch_mode(mode : Int) -> Unit {
 }
 
 ///|
-/// How far the soft keyboard reaches over the window's foot, in points, as it moves (0: down, or none). The window
-/// is laid out above it already (Android's view; iOS's view, or the frame where the app is edge to edge).
+/// How far the soft keyboard reaches over the host view's foot, in points, as it moves (0: down, or none). The window
+/// is laid out above it already (`frame_h = full_h - ime_inset()` in edge-to-edge mode on iOS and Android, measured
+/// from the window bottom without subtracting the bottom safe area / navigation bar).
 pub fn ime_inset() -> Double {
   dv_ime_inset()
 }

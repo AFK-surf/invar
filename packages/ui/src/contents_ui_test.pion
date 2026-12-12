@@ -1,0 +1,338 @@
+// View::contents in a whole tree: what it holds is pressed, focused, read out and takes its contexts as though it were
+// held by what holds it; the node itself is none of these, its context all the same what it holds reads.
+
+import "signals"
+import "ui_context"
+import "view"
+
+test "contents: its context read by what it holds, which is pressed, gone to by Tab and read out; the node itself none of them" {
+  let tone : ui_context::Context[String] = ui_context::Context::new(fn() { "plain" })
+  let read : signals::Ref[String] = ref_new("")
+  let presses = ref_new(0)
+  let held : signals::Ref[Option[view::View]] = ref_new(None)
+  let wrap : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(view::Live::Is(true)).gap(view::Live::Is(12.0)) |> ignore
+      r.box(fn(b : view::View) { b.width(Some(40.0)).height(Some(44.0)) |> ignore }) |> ignore
+      wrap.v = Some(
+        r.contents(fn(c : view::View) {
+          tone.provide_is(c, "loud")
+          c.box(fn(b : view::View) {
+            held.v = Some(b)
+            read.v = tone.untracked(b)
+            b
+            .width(Some(80.0))
+            .height(Some(44.0))
+            .focusable(view::Live::Is(true), keys=view::focus_enter | view::focus_space)
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Go"))))
+            .on_press(fn() { presses.v = presses.v + 1 })
+            |> ignore
+          })
+          |> ignore
+        }).id(),
+      )
+    })
+    |> ignore
+  }, w=400.0, h=200.0)
+  t.frame()
+  debug_assert(read.v == "loud", "its context read by what it holds: \{read.v}")
+  // (read out: the button, and nothing for the node of no box)
+  let mut buttons = 0
+  for s in t.semantics() {
+    if s.label == "Go" {
+      buttons += 1
+    }
+  }
+  debug_assert(buttons == 1, "read out once: \{buttons}")
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => {
+      debug_assert(false, "a tree")
+      return
+    }
+  }
+  t.tab()
+  debug_assert(held.v is Some(h) && tree.focused_now().0 == Some(h.id()), "Tab goes to what it holds")
+  t.press("Enter")
+  debug_assert(presses.v == 1, "pressed by Enter: \{presses.v}")
+  // (a press where the button is lands on the button: 40 + 12 in, the node of no box nowhere under it)
+  match held.v {
+    Some(v) => {
+      let (x, y, w, h) = v.rect()
+      t.tap(x + w / 2.0, y + h / 2.0)
+      debug_assert(x == 52.0 && presses.v == 2, "at 52, one gap in, pressed by a tap: \{x}, \{presses.v}")
+      ignore(h)
+    }
+    None => debug_assert(false, "made")
+  }
+  ignore(wrap)
+  t.dispose()
+}
+
+test "contents: a press that opens what is beside it in a row stays where it was pressed, only what is over it counted" {
+  let open = signals::signal(false)
+  let button : signals::Ref[Option[view::View]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    scroll_box(root, fn(col : view::View) {
+      col.gap(view::Live::Is(0.0)) |> ignore
+      // (over it: 100 taller as it opens)
+      col.box(fn(b : view::View) { b.width(Some(300.0)).height(fn() { Some(if open.get() { 200.0 } else { 100.0 }) }) |> ignore }) |> ignore
+      col.box(fn(r : view::View) {
+        r.row(view::Live::Is(true)) |> ignore
+        r.contents(fn(c : view::View) {
+          // (beside it, not over it: 50 taller as it opens)
+          c.box(fn(b : view::View) { b.width(Some(60.0)).height(fn() { Some(if open.get() { 90.0 } else { 40.0 }) }) |> ignore }) |> ignore
+          button.v = Some(
+            c.box(fn(b : view::View) {
+              b
+              .width(Some(80.0))
+              .height(Some(40.0))
+              .focusable(view::Live::Is(true), keys=view::focus_enter | view::focus_space)
+              .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="More", expanded=open.get())) }))
+              .on_press(fn() { open.set(!open.get()) })
+              |> ignore
+            }),
+          )
+        })
+        |> ignore
+      })
+      |> ignore
+      col.box(fn(b : view::View) { b.width(Some(300.0)).height(Some(2000.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=400.0)
+  t.frame()
+  let b = match button.v {
+    Some(v) => v
+    None => {
+      debug_assert(false, "made")
+      return
+    }
+  }
+  let (bx, by0, bw, bh) = b.rect()
+  t.tap(bx + bw / 2.0, by0 + bh / 2.0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  let (_, by1, _, _) = b.rect()
+  debug_assert(open.get(), "opened")
+  debug_assert(by1 == by0, "stays where it was pressed: \{by0} then \{by1}")
+  t.dispose()
+}
+
+/// A column scrolled: over a button, a box 100 tall that grows to 200 as the button opens it, made straight in the
+/// column (`how` 0), in a node of no box (1), or in what a show holds (2); 2000 under it. Where the button is seen
+/// (its rect's y) before it is pressed and after it opened it.
+fn ct_press_under(how : Int) -> (Double, Double) {
+  let open = signals::signal(false)
+  let button : signals::Ref[Option[view::View]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    scroll_box(root, fn(col : view::View) {
+      col.gap(view::Live::Is(0.0)) |> ignore
+      let grows = fn(c : view::View) {
+        c.box(fn(b : view::View) { b.width(Some(300.0)).height(fn() { Some(if open.get() { 200.0 } else { 100.0 }) }) |> ignore }) |> ignore
+      }
+      match how {
+        1 => col.contents(fn(c) { grows(c) }) |> ignore
+        2 => col.show(fn() { true }, fn(c) { grows(c) }, at_once=true)
+        _ => grows(col)
+      }
+      button.v = Some(
+        col.box(fn(b : view::View) {
+          b
+          .width(Some(80.0))
+          .height(Some(40.0))
+          .focusable(view::Live::Is(true), keys=view::focus_enter | view::focus_space)
+          .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="More", expanded=open.get())) }))
+          .on_press(fn() { open.set(!open.get()) })
+          |> ignore
+        }),
+      )
+      col.box(fn(b : view::View) { b.width(Some(300.0)).height(Some(2000.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=400.0)
+  t.frame()
+  let b = match button.v {
+    Some(v) => v
+    None => {
+      debug_assert(false, "made")
+      return (0.0, 0.0)
+    }
+  }
+  let (bx, by0, bw, bh) = b.rect()
+  t.tap(bx + bw / 2.0, by0 + bh / 2.0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  let (_, by1, _, _) = b.rect()
+  debug_assert(open.get(), "opened")
+  t.dispose()
+  (by0, by1)
+}
+
+test "contents: a press stays where it was pressed as what is over it grows, held straight, in a node of no box, or in a show" {
+  let straight = ct_press_under(0)
+  let held = ct_press_under(1)
+  let shown = ct_press_under(2)
+  debug_assert(straight.0 == 100.0 && straight.1 == 100.0, "straight: \{straight.0} then \{straight.1}")
+  debug_assert(held.0 == 100.0 && held.1 == 100.0, "in a node of no box: \{held.0} then \{held.1}")
+  debug_assert(shown.0 == 100.0 && shown.1 == 100.0, "in a show: \{shown.0} then \{shown.1}")
+}
+
+/// ct_press_under's in a page's list (View::scrolls_window): over the button, in its one block, a box 100 tall that grows
+/// to 200 as the button opens it, made straight (`how` 0), in a node of no box (1), or in what a show holds (2).
+fn ct_press_under_list(how : Int) -> (Double, Double) {
+  let open = signals::signal(false)
+  let button : signals::Ref[Option[view::View]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.scrolls_window(view::Scroll::list(), fn() { [0] }, fn(col : view::View, _ : Int) {
+      col.gap(view::Live::Is(0.0)) |> ignore
+      let grows = fn(c : view::View) {
+        c.box(fn(b : view::View) { b.width(Some(300.0)).height(fn() { Some(if open.get() { 200.0 } else { 100.0 }) }) |> ignore }) |> ignore
+      }
+      match how {
+        1 => col.contents(fn(c) { grows(c) }) |> ignore
+        2 => col.show(fn() { true }, fn(c) { grows(c) }, at_once=true)
+        _ => grows(col)
+      }
+      button.v = Some(
+        col.box(fn(b : view::View) {
+          b
+          .width(Some(80.0))
+          .height(Some(40.0))
+          .focusable(view::Live::Is(true), keys=view::focus_enter | view::focus_space)
+          .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="More", expanded=open.get())) }))
+          .on_press(fn() { open.set(!open.get()) })
+          |> ignore
+        }),
+      )
+      col.box(fn(b : view::View) { b.width(Some(300.0)).height(Some(2000.0)) |> ignore }) |> ignore
+    }, est=2100.0, at_once=true)
+    |> ignore
+  }, w=400.0, h=400.0)
+  t.frame()
+  let b = match button.v {
+    Some(v) => v
+    None => {
+      debug_assert(false, "made")
+      return (0.0, 0.0)
+    }
+  }
+  let (bx, by0, bw, bh) = b.rect()
+  t.tap(bx + bw / 2.0, by0 + bh / 2.0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  let (_, by1, _, _) = b.rect()
+  debug_assert(open.get(), "opened")
+  t.dispose()
+  (by0, by1)
+}
+
+test "contents: in a page's list too, a press stays where it was pressed as what is over it grows, held straight, in a node of no box, or in a show" {
+  let straight = ct_press_under_list(0)
+  let held = ct_press_under_list(1)
+  let shown = ct_press_under_list(2)
+  debug_assert(straight.0 == 100.0 && straight.1 == 100.0, "straight: \{straight.0} then \{straight.1}")
+  debug_assert(held.0 == 100.0 && held.1 == 100.0, "in a node of no box: \{held.0} then \{held.1}")
+  debug_assert(shown.0 == 100.0 && shown.1 == 100.0, "in a show: \{shown.0} then \{shown.1}")
+}
+
+/// An overlay (View::over, PositionType::Absolute) above a pressed button that grows from 100 to 200 on press does not
+/// occupy normal column flow and must not be counted as column height (`in_list`: false = scroll_box, true =
+/// scrolls_window; `in_contents`: false = show, true = contents).
+fn ct_press_over_ignored(in_list : Bool, in_contents : Bool) -> (Double, Double) {
+  let open = signals::signal(false)
+  let button : signals::Ref[Option[view::View]] = ref_new(None)
+  let build = fn(col : view::View) {
+    col.gap(0.0)
+    col.box(fn(b : view::View) { b.height(100.0) }) |> ignore
+    if in_contents {
+      col.contents(fn(c : view::View) {
+        c.box(fn(b : view::View) {
+          b.over(true, edges=(Some(320.0), Some(0.0), None, None)).width(10.0).height(fn() {
+            Some(if open.get() { 200.0 } else { 100.0 })
+          })
+        })
+        |> ignore
+      })
+      |> ignore
+    } else {
+      col.show(
+        fn() { true },
+        fn(b : view::View) {
+          b.over(true, edges=(Some(320.0), Some(0.0), None, None)).width(10.0).height(fn() {
+            Some(if open.get() { 200.0 } else { 100.0 })
+          })
+        },
+        at_once=true,
+      )
+    }
+    button.v = Some(
+      col.box(fn(b : view::View) {
+        b.width(80.0).height(40.0)
+        b.focusable(true, keys=view::focus_enter | view::focus_space)
+        b.says(fn() { Some(view::said(view::Role::Button, label="More", expanded=open.get())) })
+        b.on_press(fn() { open.toggle() })
+      }),
+    )
+    col.box(fn(b : view::View) { b.width(300.0).height(2000.0) }) |> ignore
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      if in_list {
+        root.scrolls_window(
+          view::Scroll::list(),
+          fn() { [0] },
+          fn(col : view::View, _ : Int) { build(col) },
+          est=2100.0,
+          at_once=true,
+        )
+        |> ignore
+      } else {
+        scroll_box(root, fn(col : view::View) { build(col) }) |> ignore
+      }
+    },
+    w=400.0,
+    h=400.0,
+  )
+  t.frame()
+  let b = match button.v {
+    Some(v) => v
+    None => {
+      debug_assert(false, "made")
+      return (0.0, 0.0)
+    }
+  }
+  let (bx, by0, bw, bh) = b.rect()
+  t.tap(bx + bw / 2.0, by0 + bh / 2.0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  let (_, by1, _, _) = b.rect()
+  debug_assert(open.get(), "opened")
+  t.dispose()
+  (by0, by1)
+}
+
+test "contents: an over (Absolute) box in a show above a press is not counted in scroll_box" {
+  let (by0, by1) = ct_press_over_ignored(false, false)
+  debug_assert(by0 == 100.0 && by1 == 100.0, "scroll_box show: \{by0} then \{by1}")
+}
+
+test "contents: an over (Absolute) box in contents above a press is not counted in scroll_box" {
+  let (by0, by1) = ct_press_over_ignored(false, true)
+  debug_assert(by0 == 100.0 && by1 == 100.0, "scroll_box contents: \{by0} then \{by1}")
+}
+
+test "contents: an over (Absolute) box in a show above a press is not counted in scrolls_window" {
+  let (by0, by1) = ct_press_over_ignored(true, false)
+  debug_assert(by0 == 100.0 && by1 == 100.0, "scrolls_window show: \{by0} then \{by1}")
+}
+
+test "contents: an over (Absolute) box in contents above a press is not counted in scrolls_window" {
+  let (by0, by1) = ct_press_over_ignored(true, true)
+  debug_assert(by0 == 100.0 && by1 == 100.0, "scrolls_window contents: \{by0} then \{by1}")
+}

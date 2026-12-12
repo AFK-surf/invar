@@ -471,3 +471,72 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
+
+---
+
+## 21. `recharts` 3.8.0, `d3-scale` and `decimal.js-light` 2.5.1
+
+- **Files**: `packages/headless_core/src/chart_axis.pion`, `packages/headless_core/src/chart_decimal.pion`, and the
+  reference values in
+  `packages/headless_core/src/chart_axis_recharts_data_test.pion` and `chart_axis_recharts_bars_test.pion`.
+- **Source**: <https://github.com/recharts/recharts/tree/v3.8.0> (`src/util/scale/getNiceTickValues.ts`,
+  `src/util/scale/util/arithmetic.ts`, `src/state/selectors/combiners/combineAllBarPositions.ts`); d3-scale's `band.js`
+  as recharts 3.8.0 carries it (`victory-vendor`, <https://github.com/d3/d3-scale>); decimal.js-light 2.5.1's
+  `decimal.js` (<https://github.com/MikeMcl/decimal.js-light>), the decimals recharts works its ticks in.
+- **License**: MIT (recharts; decimal.js-light, its text below), ISC (d3-scale; its text is the d3-shape one above,
+  `Copyright 2010-2026 Mike Bostock`)
+- **Copyright**: `Copyright (c) 2015-present recharts`; `Copyright (c) 2020 Michael Mclaughlin` (decimal.js-light)
+- **Modifications**: The nice ticks (`getNiceTickValues`, `getTickValuesFixedDomain`, `getAdaptiveStep`,
+  `getSnap125Step`, `calculateStep`, `getTickOfSingleValue`, `getDigitCount`, `rangeStep`), the bars' places in a band
+  (`getBarPositions`) and d3's band scale restated in Pion; decimal.js-light's `plus`, `minus`, `times`, `div`, `mod`,
+  its reading of a number and its `log(10)` near powers of ten restated at its default 20 significant digits, as
+  recharts runs them. The test values were taken from recharts 3.8.0's and decimal.js-light's output on Node.
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015-present recharts
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+```
+The MIT Expat Licence.
+
+Copyright (c) 2020 Michael Mclaughlin
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

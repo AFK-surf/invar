@@ -173,9 +173,6 @@ fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : Fixed
   let m = g.moves[i]
   out[b] += dx
   out[b + 1] += dy
-  if out[b + 5] == f11 {
-    out[b + 12] += h[15]
-  }
   if out[b + 5] == f17 {
     out[b + 32] += dx
     out[b + 33] += dy

@@ -92,38 +92,75 @@ pub fn LinearScale::new(
   LinearScale::{ domain_min, domain_max, range_min, range_max }
 }
 
-/// Map a domain value to range coordinates (returns range midpoint on zero-width domain).
+///|
+/// d3-scale's `normalize(a, b)` at `x` (`continuous.js`, d3-scale 4 as recharts 3.8.0 carries it, vendored in
+/// victory-vendor 37.4.1): `(x − a) / (b − a)`; where `b − a` is 0, 0.5; where it is NaN, NaN (an endless width
+/// divides as IEEE does).
+fn d3_normalize(a : Double, b : Double, x : Double) -> Double {
+  let w = b - a
+  if w != 0.0 && !w.is_nan() {
+    (x - a) / w
+  } else if w.is_nan() {
+    0.0 / 0.0
+  } else {
+    0.5
+  }
+}
+
+///|
+/// d3-interpolate's `interpolateNumber(a, b)` at `t`: `a × (1 − t) + b × t`.
+fn d3_interpolate_number(a : Double, b : Double, t : Double) -> Double {
+  a * (1.0 - t) + b * t
+}
+
+///|
+/// d3-scale's `bimap(domain, range, interpolate)` at `x`: a descending domain (`d1 < d0`) is turned ascending and its
+/// range's ends swapped with it, then `x`'s share of it is interpolated between them.
+fn d3_bimap(d0 : Double, d1 : Double, r0 : Double, r1 : Double, x : Double) -> Double {
+  if d1 < d0 {
+    d3_interpolate_number(r1, r0, d3_normalize(d1, d0, x))
+  } else {
+    d3_interpolate_number(r0, r1, d3_normalize(d0, d1, x))
+  }
+}
+
+///|
+/// d3-scale's `clamper(a, b)` at `x`: `Math.max(lo, Math.min(hi, x))` with `lo`, `hi` the two in order (NaN stays NaN).
+fn d3_clamper(a : Double, b : Double, x : Double) -> Double {
+  let (lo, hi) = if a > b { (b, a) } else { (a, b) }
+  js_max(lo, js_min(hi, x))
+}
+
+/// Map a domain value to range coordinates as d3-scale's `scaleLinear` does (`continuous.js`'s `bimap` over
+/// `normalize` and `interpolateNumber`): a descending domain turned ascending with the range's ends swapped, the
+/// value's share of it (0.5 on a zero-width domain, NaN on a NaN-wide one), then `a × (1 − t) + b × t` between the
+/// range's ends. Recharts draws its bars where this puts them, to the last bit. A NaN value maps to NaN, where d3
+/// gives its `unknown` (`undefined`).
 pub fn LinearScale::map(self : LinearScale, v : Double) -> Double {
-  let d = self.domain_max - self.domain_min
-  if !chart_is_finite(d) || d == 0.0 {
-    return (self.range_min + self.range_max) * 0.5
+  if v.is_nan() {
+    return v
   }
-  let t = (v - self.domain_min) / d
-  self.range_min + t * (self.range_max - self.range_min)
+  d3_bimap(self.domain_min, self.domain_max, self.range_min, self.range_max, v)
 }
 
-/// Map a domain value and clamp the output to `[min(range_min, range_max), max(range_min, range_max)]`.
+/// Map a domain value clamped to the domain first, as d3-scale's `scale.clamp(true)` does (`clamper` over the domain's
+/// ends, then `map`).
 pub fn LinearScale::map_clamped(self : LinearScale, v : Double) -> Double {
-  let lo = dmath::min(self.range_min, self.range_max)
-  let hi = dmath::max(self.range_min, self.range_max)
-  clamp_double(self.map(v), lo, hi)
-}
-
-/// Invert a range coordinate back into domain space (returns domain midpoint on zero-width range).
-pub fn LinearScale::invert(self : LinearScale, px : Double) -> Double {
-  let r = self.range_max - self.range_min
-  if !chart_is_finite(r) || r == 0.0 {
-    return (self.domain_min + self.domain_max) * 0.5
+  if v.is_nan() {
+    return v
   }
-  let t = (px - self.range_min) / r
-  self.domain_min + t * (self.domain_max - self.domain_min)
+  d3_bimap(self.domain_min, self.domain_max, self.range_min, self.range_max, d3_clamper(self.domain_min, self.domain_max, v))
 }
 
-/// Invert a range coordinate and clamp to `[min(domain_min, domain_max), max(domain_min, domain_max)]`.
+/// Invert a range coordinate back into domain space as d3-scale's `invert` does: the same `bimap` with the range as
+/// its domain and the domain as its range.
+pub fn LinearScale::invert(self : LinearScale, px : Double) -> Double {
+  d3_bimap(self.range_min, self.range_max, self.domain_min, self.domain_max, px)
+}
+
+/// Invert a range coordinate and clamp it to the domain, as d3-scale's `invert` with `scale.clamp(true)` does.
 pub fn LinearScale::invert_clamped(self : LinearScale, px : Double) -> Double {
-  let lo = dmath::min(self.domain_min, self.domain_max)
-  let hi = dmath::max(self.domain_min, self.domain_max)
-  clamp_double(self.invert(px), lo, hi)
+  d3_clamper(self.domain_min, self.domain_max, self.invert(px))
 }
 
 /// Expand the domain outward to Heckbert/Wilkinson nice tick bounds (`1, 2, 5 × 10^k`),

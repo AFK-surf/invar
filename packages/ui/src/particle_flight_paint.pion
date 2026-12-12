@@ -178,6 +178,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
     inst_owners.truncate(from_k)
   }
   self.ninst = from_k
+  self.trim_shape_tile_spans()
   let vx = pf.to_x - pf.from_x
   let vy = pf.to_y - pf.from_y
   let dist = (vx * vx + vy * vy).sqrt()
@@ -294,6 +295,8 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         { a[b + 11] = snap[o + 11] * fadef }
         if kind == 0.0 || kind == 16.0 {
           { a[b + 15] = snap[o + 15] * fadef }
+        } else if kind == 1.0 && snap[o + 4] > 0.5f {
+          { a[b + 39] = snap[o + 39] * fadef }
         }
       }
       continue
@@ -328,6 +331,8 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let sub_uw = uw / nx.to_double()
       let sub_vh = vh / ny.to_double()
       let orig_alpha = snap[o + 11].to_double()
+      let is_grad_glyph = kind == 1.0 && snap[o + 4] > 0.5f
+      let orig_grad_ra = if is_grad_glyph { snap[o + 39].to_double() } else { 0.0 }
       // Check fast-path: whole glyph before wave start or after wave end.
       let mut all_before = true
       let mut all_after = true
@@ -354,6 +359,9 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
         { a[b + 11] = (orig_alpha * box_fade).to_float() }
+        if is_grad_glyph {
+          { a[b + 39] = (orig_grad_ra * box_fade).to_float() }
+        }
         if pf.shared_box && pf.old {
           { a[b + 18] = dmin(a[b + 18].to_double(), pf.from_x + pf.from_w).to_float() }
           { a[b + 19] = dmin(a[b + 19].to_double(), pf.from_y + pf.from_h).to_float() }
@@ -369,6 +377,9 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         { a[b] = ex.to_float() }
         { a[b + 1] = ey.to_float() }
         { a[b + 11] = (orig_alpha * box_fade).to_float() }
+        if is_grad_glyph {
+          { a[b + 39] = (orig_grad_ra * box_fade).to_float() }
+        }
         particle_translate_clip(a, b, at.outer_clip, vx, vy)
         continue
       }
@@ -418,6 +429,9 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           { a[b + 2] = pw.to_float() }
           { a[b + 3] = ph.to_float() }
           { a[b + 11] = (orig_alpha * a_mul).to_float() }
+          if is_grad_glyph {
+            { a[b + 39] = (orig_grad_ra * a_mul).to_float() }
+          }
           { a[b + 12] = (colour_off + u_base + sub_uw * ix.to_double()).to_float() }
           { a[b + 13] = (v0 + sub_vh * iy.to_double()).to_float() }
           { a[b + 14] = sub_uw.to_float() }
@@ -440,6 +454,8 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let im_id = img_idx
       img_idx = img_idx + 1
       let orig_alpha = snap[o + 11].to_double()
+      let is_grad_glyph = kind == 1.0 && snap[o + 4] > 0.5f
+      let orig_grad_ra = if is_grad_glyph { snap[o + 39].to_double() } else { 0.0 }
       let u0 = snap[o + 12].to_double()
       let v0 = snap[o + 13].to_double()
       let uw = snap[o + 14].to_double()
@@ -609,6 +625,9 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           let trf = (dmin(tw, th) * 0.45 * sand_k).to_float()
           { a[b + 4] = trf }
           { a[b + 11] = (orig_alpha * a_mul).to_float() }
+          if is_grad_glyph {
+            { a[b + 39] = (orig_grad_ra * a_mul).to_float() }
+          }
           { a[b + 12] = (u0 + sub_uw * ix.to_double()).to_float() }
           { a[b + 13] = (v0 + sub_vh * iy.to_double()).to_float() }
           { a[b + 14] = sub_uw.to_float() }
@@ -629,6 +648,8 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       }
     } else if kind == 0.0 {
       let orig_alpha = snap[o + 11].to_double()
+      let is_grad_glyph = kind == 1.0 && snap[o + 4] > 0.5f
+      let orig_grad_ra = if is_grad_glyph { snap[o + 39].to_double() } else { 0.0 }
       let orig_edge_alpha = snap[o + 15].to_double()
       if pf.bare {
         let m = particle_smoothstep(0.42, 0.96, t)
@@ -804,6 +825,8 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let s = dmath::sin(lp * pi)
       let a_mul = (1.0 - 0.55 * s) * box_fade
       let orig_alpha = snap[o + 11].to_double()
+      let is_grad_glyph = kind == 1.0 && snap[o + 4] > 0.5f
+      let orig_grad_ra = if is_grad_glyph { snap[o + 39].to_double() } else { 0.0 }
       if a_mul > 0.002 {
         let h1 = particle_hash_s(cid, pf.seed + 37)
         let h2 = particle_hash_s(cid, pf.seed + 91)

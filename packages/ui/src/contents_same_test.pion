@@ -1,0 +1,158 @@
+// View::contents laid out, drawn, pressed, read out and gone to as though what it holds were held where it is: one
+// tree made twice, each part made straight in what holds it and then made in a node of no box (View::contents) in its
+// place, and every reading of the two the same. The checks behind the table of where a slot is read (PR description).
+
+import "signals"
+import "view"
+
+/// One run: what is drawn (kind, box, alpha, in order), what is read out (label and box, in order), where Tab goes (by
+/// label, 8 times), which part a tap in each part's middle lands on, and each part's rect and seen place.
+struct SameRun {
+  drawn : Array[(Int, Double, Double, Double, Double, Double)]
+  read : Array[(String, (Double, Double, Double, Double))]
+  tabs : Array[String]
+  taps : Array[Int]
+  rects : Array[(Double, Double, Double, Double)]
+  seen : Array[String]
+}
+
+/// The tree: a row with a gap (a button, a part of growing words, a part said `order` 1, a part over the rest), a
+/// column, a row that wraps, and a column that scrolls; `wrap(parent, make)` makes what `make` makes in `parent`
+/// straight or in a node of no box in it.
+fn same_run(wrap : (view::View, (view::View) -> Unit) -> Unit) -> SameRun {
+  let parts : Array[view::View] = []
+  let taps : Array[Int] = []
+  // (what comes after the first frame: a part shown, one more of a list, in what is held straight or in the node of
+  // no box: put in among what is laid out one at a time)
+  let more = signals::signal(false)
+  let items = signals::signal([0, 1])
+  let pressed = signals::ref_new(-1)
+  let button = fn(p : view::View, label : String, w : Double) {
+    let k = parts.length()
+    parts.push(
+      p.box(fn(b : view::View) {
+        b
+        .width(Some(w))
+        .height(Some(30.0))
+        .ground(0x335577FFL)
+        .focusable(view::Live::Is(true), keys=view::focus_enter | view::focus_space)
+        .says(view::Live::Is(Some(view::said(view::Role::Button, label=label))))
+        .on_press(fn() { pressed.v = k })
+        |> ignore
+      }),
+    )
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.gap(view::Live::Is(10.0)) |> ignore
+    root.box(fn(r : view::View) {
+      r.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).width(Some(380.0)) |> ignore
+      button(r, "first", 60.0)
+      wrap(r, fn(c) {
+        button(c, "in a", 50.0)
+        parts.push(c.box(fn(b : view::View) { b.grow(1.0).height(Some(20.0)).ground(0x884422FFL) |> ignore }))
+        parts.push(c.box(fn(b : view::View) { b.width(Some(40.0)).height(Some(24.0)).order(1).ground(0x228844FFL) |> ignore }))
+        parts.push(c.box(fn(b : view::View) { b.over(true, edges=(Some(4.0), Some(2.0), None, None)).width(Some(16.0)).height(Some(16.0)).ground(0xAA0000FFL) |> ignore }))
+      })
+      button(r, "last", 60.0)
+    })
+    |> ignore
+    root.box(fn(col : view::View) {
+      col.gap(view::Live::Is(6.0)).width(Some(200.0)) |> ignore
+      wrap(col, fn(c) {
+        button(c, "down a", 120.0)
+        c.show(fn() { more.get() }, fn(s) { button(s, "down shown", 100.0) }, at_once=true)
+        button(c, "down b", 90.0)
+        c.each(fn() { items.get() }, fn(i) { i }, fn(e, i) { button(e, "down each \{signals::untracked(fn() { i.get() })}", 80.0) })
+      })
+    })
+    |> ignore
+    root.box(fn(r : view::View) {
+      r.row(view::Live::Is(true)).wraps(Some(4.0)).gap(view::Live::Is(8.0)).width(Some(200.0)) |> ignore
+      wrap(r, fn(c) {
+        for i in 0..<4 {
+          button(c, "wrapped \{i}", 70.0)
+        }
+      })
+    })
+    |> ignore
+    root.box(fn(s : view::View) {
+      s.height(Some(80.0)).width(Some(300.0)) |> ignore
+      scroll_box(s, fn(col : view::View) {
+        col.gap(view::Live::Is(4.0)) |> ignore
+        wrap(col, fn(c) {
+          for i in 0..<5 {
+            button(c, "scrolled \{i}", 200.0)
+          }
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=500.0)
+  t.frame()
+  more.set(true)
+  items.set([0, 1, 2])
+  t.frame()
+  let drawn = t.drawn_order()
+  let read : Array[(String, (Double, Double, Double, Double))] = []
+  for s in t.semantics() {
+    if s.label != "" {
+      read.push((s.label, s.rect))
+    }
+  }
+  let tabs : Array[String] = []
+  for _ in 0..<8 {
+    t.tab()
+    tabs.push(
+      match t.focused() {
+        Some(s) => s.label
+        None => ""
+      },
+    )
+  }
+  let rects : Array[(Double, Double, Double, Double)] = []
+  let seen : Array[String] = []
+  for p in parts {
+    rects.push(p.rect())
+    seen.push(
+      match p.seen_place() {
+        Some(sp) =>
+        match sp.seen {
+          Some(r) => "\{r.0} \{r.1} \{r.2} \{r.3}"
+          None => "unseen"
+        }
+        None => "none"
+      },
+    )
+  }
+  for p in parts {
+    let (x, y, w, h) = p.rect()
+    pressed.v = -1
+    if w > 0.0 && h > 0.0 && y + h / 2.0 < 500.0 {
+      t.tap(x + w / 2.0, y + h / 2.0)
+    }
+    taps.push(pressed.v)
+  }
+  t.dispose()
+  SameRun::{ drawn, read, tabs, taps, rects, seen }
+}
+
+test "contents: a tree laid out, drawn, read out, tabbed and pressed the same with its parts held straight or in a node of no box" {
+  let straight = same_run(fn(p, make) { make(p) })
+  let held = same_run(fn(p, make) { p.contents(make) |> ignore })
+  debug_assert(straight.rects.length() == held.rects.length() && straight.rects.length() > 10, "as many parts")
+  for i in 0..<straight.rects.length() {
+    debug_assert(straight.rects[i] == held.rects[i], "part \{i} where it stands: \{straight.rects[i].0},\{straight.rects[i].1} and \{held.rects[i].0},\{held.rects[i].1}")
+    debug_assert(straight.seen[i] == held.seen[i], "part \{i} seen: \{straight.seen[i]} and \{held.seen[i]}")
+    debug_assert(straight.taps[i] == held.taps[i], "a tap on part \{i}: \{straight.taps[i]} and \{held.taps[i]}")
+  }
+  debug_assert(straight.drawn.length() == held.drawn.length(), "as much drawn: \{straight.drawn.length()} and \{held.drawn.length()}")
+  for i in 0..<straight.drawn.length() {
+    debug_assert(straight.drawn[i] == held.drawn[i], "drawn \{i}: kind \{straight.drawn[i].0} at \{straight.drawn[i].1},\{straight.drawn[i].2} and kind \{held.drawn[i].0} at \{held.drawn[i].1},\{held.drawn[i].2}")
+  }
+  debug_assert(straight.read.length() == held.read.length(), "as much read out")
+  for i in 0..<straight.read.length() {
+    debug_assert(straight.read[i] == held.read[i], "read out \{i}: \{straight.read[i].0} and \{held.read[i].0}")
+  }
+  debug_assert(straight.tabs == held.tabs, "Tab: \{straight.tabs.join(",")} and \{held.tabs.join(",")}")
+}

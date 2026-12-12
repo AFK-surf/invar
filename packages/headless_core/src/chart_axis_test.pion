@@ -1,0 +1,214 @@
+// chart_axis read by hand: the docs' bar chart's axis, the ends of what it takes, and what Recharts' own examples show.
+// Every number here is recharts 3.8.0's own (or d3-scale's), taken on Node.
+
+///|
+/// Whether `a` and `b` are the same numbers bit for bit (−0 is not +0).
+fn ticks_are(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].to_bits() != b[i].to_bits() {
+      return false
+    }
+  }
+  true
+}
+
+test "the docs' bar chart's value axis is 0 to 320 by 80" {
+  assert(nice_tick_values(0.0, 305.0) == [0.0, 80.0, 160.0, 240.0, 320.0], "0 … 305, 5 ticks")
+  // (the same reversed: last first)
+  assert(nice_tick_values(305.0, 0.0) == [320.0, 240.0, 160.0, 80.0, 0.0], "305 … 0")
+  // (0.1 steps add up as decimals do)
+  assert(nice_tick_values(0.03, 0.97, count=6) == [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], "0.03 … 0.97 by 0.2")
+  assert(nice_tick_values(-37.0, 83.0, count=3) == [-85.0, 0.0, 85.0], "0 a tick where the data spans it")
+  assert(nice_tick_values(0.0, 305.0, mode=NiceTicks::Snap125) == [0.0, 100.0, 200.0, 300.0, 400.0], "1-2-2.5-5 steps")
+}
+
+test "one value, whole steps and fixed domains" {
+  assert(nice_tick_values(5.0, 5.0) == [3.0, 4.0, 5.0, 6.0, 7.0], "a domain of one value: ticks about it")
+  assert(nice_tick_values(0.0, 9.0, count=3, allow_decimals=false) == [0.0, 5.0, 10.0], "whole steps")
+  assert(tick_values_fixed_domain(0.0, 305.0) == [0.0, 80.0, 160.0, 240.0, 305.0], "a fixed domain ends at its end")
+}
+
+test "what is no number, endless or far" {
+  let inf = 1.0 / 0.0
+  assert(nice_tick_values(0.0, inf, count=3) == [0.0, inf, inf], "an endless top")
+  assert(nice_tick_values(-inf, 0.0, count=3) == [-inf, -inf, 0.0], "an endless bottom")
+  // (no step fits two ticks either side of 0: Recharts widens its step until its stack runs out and throws)
+  assert(nice_tick_values(-1.0, 1.0, count=2).length() == 0, "two ticks either side of 0: none")
+  // (a 1-2-2.5-5 step grows so far that the data's share of it reads as 0, and the last tick is past a Double)
+  assert(nice_tick_values(-37.0, 83.0, count=2, mode=NiceTicks::Snap125) == [0.0, inf], "-37 … 83 by 2, 1-2-2.5-5")
+  assert(nice_tick_values(0.0, 1.7e308) == [0.0, 4.5e307, 9.0e307, 1.35e308, inf], "a last tick past a Double")
+  assert(nice_tick_values(0.0, 1.0e30) == [0.0, 2.5e29, 5.0e29, 7.5e29, 1.0e30], "1e30")
+  assert(nice_tick_values(0.1234567890123456, 9876543210.123456) == [0.0, 2500000000.0, 5000000000.0, 7500000000.0, 10000000000.0], "past 18 digits")
+  assert(nice_tick_values(1.0e-20, 3.0e-20) == [1.0e-20, 1.5e-20, 2.0e-20, 2.5e-20, 3.0e-20], "1e-20")
+}
+
+test "whole ticks past 32 bits" {
+  let want = [0.0, 2500000000.0, 5000000000.0, 7500000000.0, 10000000000.0]
+  assert(nice_tick_values(0.0, 1.0e10, allow_decimals=false) == want, "nice 0 … 1e10, whole")
+  assert(tick_values_fixed_domain(0.0, 1.0e10, allow_decimals=false) == want, "fixed 0 … 1e10, whole")
+}
+
+test "twenty digits, as decimal.js-light keeps them" {
+  assert(nice_tick_values(1.0e-18, 1.0) == [0.0, 0.25, 0.5, 0.75, 1.0], "1e-18 … 1")
+  assert(tick_values_fixed_domain(1.0e-18, 1.0) == [1.0e-18, 0.25, 0.5, 0.75, 1.0], "fixed 1e-18 … 1")
+  assert(nice_tick_values(1.0e-35, 1.0) == [0.0, 0.25, 0.5, 0.75, 1.0], "1e-35 … 1")
+  assert(tick_values_fixed_domain(1.0e-35, 1.0) == [1.0e-35, 0.25, 0.5, 0.75, 1.0], "fixed 1e-35 … 1")
+  let p = 0.9999999999999999
+  let q = 1.0000000000000002
+  assert(nice_tick_values(p, q) == [p, 1.0, 1.0, q, q], "two Doubles apart")
+  assert(tick_values_fixed_domain(p, q) == [p, 1.0, 1.0, q, q], "fixed, two Doubles apart")
+  let r = 0.12345678901234566
+  assert(tick_values_fixed_domain(r, 1.0) == [r, 0.37345678901234564, 0.6234567890123457, 0.8734567890123457, 1.0], "fixed from 0.12345678901234566")
+  // (999.9999999999999's logarithm, 2.9999999999999999565 to 20 digits, reads as 3: a step of a thousand's order)
+  assert(nice_tick_values(0.0, 999.9999999999999) == [0.0, 250.0, 500.0, 750.0, 1000.0], "just short of 1000")
+}
+
+test "0 a tick where the data spans it, however little below 0" {
+  // (with 0 not anchored the ticks would be 0 … 1 by 0.25)
+  assert(nice_tick_values(-1.0e-20, 1.0) == [-0.35, 0.0, 0.35, 0.7, 1.05], "-1e-20 … 1")
+  assert(tick_values_fixed_domain(-1.0e-20, 1.0) == [-1.0e-20, 0.25, 0.5, 0.75, 1.0, 1.0], "fixed -1e-20 … 1")
+}
+
+test "Math.round's whole ticks, −0 kept" {
+  assert(tick_values_fixed_domain(0.49999999999999994, 2.0, allow_decimals=false) == [0.0, 2.0, 2.0], "0.49999999999999994 to 0")
+  assert(ticks_are(tick_values_fixed_domain(-0.25, 2.0, allow_decimals=false), [-0.0, 1.0, 2.0, 2.0]), "-0.25 to -0")
+  assert(ticks_are(tick_values_fixed_domain(-0.0, 0.0), [-0.0]), "a fixed domain of -0 … 0 is its -0")
+  assert(ticks_are(nice_tick_values(-0.0, -0.0, count=3), [0.0, 1.0, 2.0]), "ticks about -0 are decimals': +0")
+}
+
+test "bands and bar slots of the docs' chart" {
+  let (starts, w) = band_layout(5.0, 495.0, 6)
+  assert(starts.length() == 6 && starts[0] == 5.0 && w == 490.0 / 6.0, "six bands of 81.67")
+  let slots = bar_slots(w, 2)
+  assert(slots.length() == 2 && slots[0].size == 30.0 && slots[1].size == 30.0, "two bars 30 wide (whole points)")
+  assert(slots[1].offset - slots[0].offset == 34.0, "4 apart")
+  assert(bar_slots(w, 0).length() == 0, "no bars")
+  let given = bar_slots(80.0, 2, sizes=[10.0, 20.0])
+  assert(given[0].size == 10.0 && given[1].size == 20.0 && given[0].offset == 23.0, "given sizes centred: \{given[0].offset}")
+  let (none, _) = band_layout(0.0, 100.0, 0)
+  assert(none.length() == 0, "no bands")
+}
+
+test "paddings d3 lets below 0" {
+  let (inner, w) = band_layout(0.0, 100.0, 2, padding_inner=-0.5)
+  assert(inner == [0.0, 40.0] && w == 60.0, "inner -0.5: \{inner[1]} \{w}")
+  let (outer, v) = band_layout(0.0, 100.0, 2, padding_outer=-0.25)
+  assert(outer == [-16.66666666666667, 50.0] && v == 66.66666666666667, "outer -0.25: \{outer[0]} \{v}")
+}
+
+test "a share of the band as JavaScript works it" {
+  // (80 × 1e308 is past a Double: the gap held to the band, and nothing left for the bar)
+  let slot = bar_slots(80.0, 1, bar_category_gap=BandLength::Percent(1.0e308))
+  assert(slot[0].offset == 80.0 && slot[0].size == -80.0, "1e308%: \{slot[0].offset} \{slot[0].size}")
+}
+
+///|
+/// `LinearScale` maps and inverts as d3-scale's `scaleLinear` (`scripts/chart_ref`: d3-scale as recharts 3.8.0 carries
+/// it), bit for bit: the share of the domain, then `a × (1 − t) + b × t` between the range's ends (not
+/// `a + t × (b − a)`, a bit off at the docs' May bar), the range's midpoint on a zero-width domain without overflowing.
+test "a linear scale maps and inverts as d3's scaleLinear" {
+  let y = LinearScale::new(0.0, 320.0, 175.0, 5.0)
+  let maps : Array[(Double, Double)] = [(0.0, 175.0), (209.0, 63.96875000000001), (320.0, 5.0), (-17.0, 184.03125000000003), (1000.0, -356.25)]
+  for c in maps {
+    let (v, want) = c
+    assert(y.map(v).to_bits() == want.to_bits(), "map(\{v}): \{y.map(v)} vs d3 \{want}")
+  }
+  let inverts : Array[(Double, Double)] = [(175.0, 0.0), (5.0, 320.0), (90.0, 160.0), (17.25, 296.94117647058823)]
+  for c in inverts {
+    let (p, want) = c
+    assert(y.invert(p).to_bits() == want.to_bits(), "invert(\{p}): \{y.invert(p)} vs d3 \{want}")
+  }
+  let s = LinearScale::new(-37.0, 83.0, 0.1, 0.7)
+  assert(s.map(0.3).to_bits() == 0.2865.to_bits(), "map(0.3): \{s.map(0.3)}")
+  assert(s.invert(0.39999999999999997).to_bits() == 22.99999999999999.to_bits(), "invert: \{s.invert(0.39999999999999997)}")
+  assert(s.invert(17.25).to_bits() == 3393.0.to_bits(), "invert(17.25): \{s.invert(17.25)}")
+  let wide = LinearScale::new(0.0, 1.0, 1.0e308, -1.0e308)
+  assert(wide.map(0.5) == 0.0 && wide.map(0.25) == 5.0e307, "ends far apart: \{wide.map(0.5)}, \{wide.map(0.25)}")
+  let flat = LinearScale::new(1.0, 1.0, 1.7e308, 1.7e308)
+  assert(flat.map(5.0) == 1.7e308, "a zero-width domain at the range's midpoint: \{flat.map(5.0)}")
+  let level = LinearScale::new(0.0, 1.0, 1.7e308, 1.7e308)
+  assert(level.invert(3.0) == 0.5, "a zero-width range at the domain's midpoint: \{level.invert(3.0)}")
+  let high = LinearScale::new(1.0e308, 1.7e308, 3.0, 3.0)
+  assert(high.invert(3.0) == 1.35e308, "the domain's midpoint without overflowing: \{high.invert(3.0)}")
+  let low = LinearScale::new(-1.0e308, -1.7e308, 2.0, 2.0)
+  assert(low.invert(9.0) == -1.35e308, "the domain's midpoint below 0: \{low.invert(9.0)}")
+}
+
+///|
+/// `LinearScale` is d3-scale's `continuous.js` (`normalize`, `bimap`, `interpolateNumber`, `clamper`) as recharts 3.8.0
+/// carries it (`scripts/chart_ref/scale.cjs`, victory-vendor's d3-scale), bit for bit: a descending domain turned
+/// ascending with its range, an endless width divided as IEEE divides, a NaN width NaN, a zero width the middle,
+/// clamping before mapping and after inverting.
+test "a linear scale is d3-scale's continuous.js, bit for bit" {
+  // (domain_min, domain_max, range_min, range_max, clamp, invert, at, d3's bits)
+  let cases : Array[(Double, Double, Double, Double, Bool, Bool, Double, Int64)] = [
+    (0.0, 320.0, 175.0, 5.0, false, false, 0.0, 0x4065e00000000000L),
+    (0.0, 320.0, 175.0, 5.0, false, false, 209.0, 0x404ffc0000000001L),
+    (0.0, 320.0, 175.0, 5.0, false, false, 320.0, 0x4014000000000000L),
+    (0.0, 320.0, 175.0, 5.0, false, false, -17.0, 0x4067010000000001L),
+    (0.0, 320.0, 175.0, 5.0, false, false, 1000.0, 0xc076440000000000L),
+    (0.0, 320.0, 175.0, 5.0, false, true, 175.0, 0x0000000000000000L),
+    (0.0, 320.0, 175.0, 5.0, false, true, 5.0, 0x4074000000000000L),
+    (0.0, 320.0, 175.0, 5.0, false, true, 90.0, 0x4064000000000000L),
+    (0.0, 320.0, 175.0, 5.0, false, true, 17.25, 0x40728f0f0f0f0f0fL),
+    (-37.0, 83.0, 0.1, 0.7, false, false, 0.3, 0x3fd25604189374bcL),
+    (-37.0, 83.0, 0.1, 0.7, false, true, 0.39999999999999997, 0x4036fffffffffffdL),
+    (-37.0, 83.0, 0.1, 0.7, false, true, 17.25, 0x40aa820000000000L),
+    (0.0, 1.0, 1.0e+308, -1.0e+308, false, false, 0.5, 0x0000000000000000L),
+    (0.0, 1.0, 1.0e+308, -1.0e+308, false, false, 0.25, 0x7fd1ccf385ebc8a0L),
+    (1.0, 1.0, 1.7e+308, 1.7e+308, false, false, 5.0, 0x7fee42d130773b76L),
+    (0.0, 1.0, 1.7e+308, 1.7e+308, false, true, 3.0, 0x3fe0000000000000L),
+    (1.0e+308, 1.7e+308, 3.0, 3.0, false, true, 3.0, 0x7fe807e25b31820bL),
+    (-1.0e+308, -1.7e+308, 2.0, 2.0, false, true, 9.0, 0xffe807e25b31820bL),
+    (3.0, 0.0, 0.0, 10.0, false, false, 1.0, 0x401aaaaaaaaaaaacL),
+    (0.0, 10.0, 3.0, 0.0, false, true, 1.0, 0x401aaaaaaaaaaaacL),
+    (1.0e+16, 0.0, 1.0e+16, 0.0, false, false, 1.0, 0x3ff0000000000000L),
+    (0.0, (1.0 / 0.0), 0.0, 100.0, false, false, 1.0, 0x0000000000000000L),
+    (0.0, (1.0 / 0.0), 0.0, 100.0, false, false, (1.0 / 0.0), 0xfff8000000000000L),
+    ((0.0 / 0.0), 1.0, 0.0, 100.0, false, false, 0.0, 0x7ff8000000000000L),
+    (-1.0e+308, 1.0e+308, 0.0, 100.0, false, false, 0.0, 0x0000000000000000L),
+    (0.0, 100.0, -1.0e+308, 1.0e+308, false, true, 0.0, 0x0000000000000000L),
+    ((1.0 / 0.0), (1.0 / 0.0), 0.0, 100.0, false, false, 1.0, 0x7ff8000000000000L),
+    (3.0, 3.0, 0.0, 100.0, false, false, 0.0, 0x4049000000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, false, -50.0, 0x4072c00000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, false, 250.0, 0x4034000000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, false, 50.0, 0x4064000000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, false, (-0.0), 0x4072c00000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, true, 500.0, 0x0000000000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, true, 160.0, 0x4049000000000000L),
+    (0.0, 100.0, 300.0, 20.0, true, true, -10.0, 0x4059000000000000L),
+    (100.0, 0.0, 0.0, 400.0, true, false, -5.0, 0x4079000000000000L),
+    (100.0, 0.0, 0.0, 400.0, true, false, 105.0, 0x0000000000000000L),
+    (100.0, 0.0, 0.0, 400.0, true, false, 30.0, 0x4071800000000000L),
+    (100.0, 0.0, 0.0, 400.0, true, true, 450.0, 0x0000000000000000L),
+    (100.0, 0.0, 0.0, 400.0, true, true, -1.0, 0x4059000000000000L),
+    (100.0, 0.0, 0.0, 400.0, true, true, 200.0, 0x4049000000000000L),
+    ((-0.0), 0.0, 0.0, 10.0, true, false, (-0.0), 0x4014000000000000L),
+    ((-0.0), 0.0, 0.0, 10.0, true, false, 0.0, 0x4014000000000000L),
+    ((-0.0), 0.0, 0.0, 10.0, true, true, 5.0, 0x0000000000000000L),
+    (0.0, (-0.0), 0.0, 10.0, true, true, 20.0, 0x0000000000000000L),
+    (3.0, 3.0, 0.0, 100.0, false, false, (0.0 / 0.0), 0x7ff8000000000000L),
+    (3.0, 3.0, 0.0, 100.0, false, true, (0.0 / 0.0), 0x7ff8000000000000L),
+    (3.0, 3.0, 0.0, 100.0, true, false, (0.0 / 0.0), 0x7ff8000000000000L),
+  ]
+  for c in cases {
+    let (d0, d1, r0, r1, clamp, inv, at, want) = c
+    let s = LinearScale::new(d0, d1, r0, r1)
+    let got = match (inv, clamp) {
+      (false, false) => s.map(at)
+      (false, true) => s.map_clamped(at)
+      (true, false) => s.invert(at)
+      (true, true) => s.invert_clamped(at)
+    }
+    let want_nan = Double::from_bits(want).is_nan()
+    let same = if want_nan { got.is_nan() } else { got.to_bits() == want }
+    assert(same, "[\{d0}, \{d1}] to [\{r0}, \{r1}] clamp=\{clamp} invert=\{inv} at \{at}: \{got}")
+  }
+  // a value that is no number maps to NaN (d3: its `unknown`, `undefined`); a NaN coordinate inverts to NaN
+  let y = LinearScale::new(0.0, 320.0, 175.0, 5.0)
+  let nan = 0.0 / 0.0
+  assert(y.map(nan).is_nan() && y.map_clamped(nan).is_nan() && y.invert(nan).is_nan() && y.invert_clamped(nan).is_nan(), "NaN in, NaN out")
+}

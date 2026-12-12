@@ -172,7 +172,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
         view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab())
       })
-    }, time=fn() { h_event_time() })
+    }, time=fn() { h_event_time() }, host_clock=host_clock_now)
   })
   let st = ShotTree::{ tree: tree, held: collections::opt_unwrap(held.v), w: w }
   c.shots.set(id, Shot::{
@@ -286,15 +286,10 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   let ninst = self.ninst
   // (the frame's headers where they are in its instances, none in a shot's: Ctx::ride_copy)
   let spans = ride_spans.copy()
+  let saved_shape_tile_spans = self.shape_tile_spans.copy()
   let saved_list_heads = list_heads.copy()
   let saved_offsets_flat = offsets_flat.copy()
   ride_spans.clear()
-  let segs_n = self.nsegs
-  let segs = FixedArray::make(if segs_n > 0 { segs_n } else { 1 }, 0.0)
-  if segs_n > 0 {
-    self.segs.blit_to(segs, len=segs_n)
-  }
-  let runs = seg_runs.copy()
   let tops = dr.tops.copy()
   let raised_tops = dr.raised_tops.copy()
   let window_scale = self.scale
@@ -312,7 +307,7 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     s.rect = (x, y, w, h)
     self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0f) }
     self.ninst = 0
-    self.segs_cut(0)
+    self.shape_tile_spans.clear()
     ride_spans.clear()
     list_heads.clear()
     offsets_flat.clear()
@@ -333,7 +328,6 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     pop_clip()
     self.raise_tops()
     self.cycle_looks()
-    self.emit_segs()
     self.scale = window_scale
     words_zoom.v = 1.0
     shooting.v = false
@@ -345,13 +339,12 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   self.ninst = ninst
   ride_spans.clear()
   ride_spans.extend(spans)
+  self.shape_tile_spans.clear()
+  self.shape_tile_spans.extend(saved_shape_tile_spans)
   list_heads.clear()
   list_heads.extend(saved_list_heads)
   offsets_flat.clear()
   offsets_flat.extend(saved_offsets_flat)
-  self.segs_cut(0)
-  self.segs_append_fixed(segs, segs_n)
-  seg_runs.extend(runs)
   dr.tops.clear()
   dr.tops.extend(tops)
   dr.raised_tops.clear()
@@ -589,10 +582,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   // (what the window's tree keeps of its nodes, by their indexes, put aside while this one's are painted)
   let blocks : ByNode[ViewBlock] = ByNode::new()
   let pictures : ByNode[ViewPicture] = ByNode::new()
-  let bands : ByNode[ShapeBands] = ByNode::new()
+  let motion : ByNode[ShapeMotion] = ByNode::new()
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
-  view_shape_bands.swap(bands)
+  view_shape_motion.swap(motion)
   let fields : ByNode[TreeField] = ByNode::new()
   tree_fields.swap(fields)
   // (the window's native views none of this one's: a picture shows none, NativeView::paint_in)
@@ -723,12 +716,13 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
     }
     // (on its way: cut to itself before it draws its own, as the window's tree is painted, Content::clips_self)
+    let round = tree.corners_circular_at(c.id.at, c.id.gen)
     if c.clips_self {
       let r = c.radius * s
       // (cut along its way alone, open across: Content::clips_way)
       match c.corners {
-        Some((tl, tr, br, bl)) => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, tl * s, tr * s, br * s, bl * s)
-        None => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, r, r, r, r)
+        Some((tl, tr, br, bl)) => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, tl * s, tr * s, br * s, bl * s, circular=round)
+        None => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, r, r, r, r, circular=round)
       }
       clipping.push(c.id)
     }
@@ -767,13 +761,22 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       return
     }
     let ground_drawn = tree.ground_drawn_of(c.id)
-    let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
+    let prev_round = self.corners_round
+    self.corners_round = round
+    let turn = tree.turn_angle_of(c.id)
+    // (the seam of an opaque ring flush with it sealed under it, as the window's tree does:
+    // Ctx::emit_flush_outer_ring_seal)
+    self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, ground_drawn, turn)
+    let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
     let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
+    self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     if c.clips && !c.clips_self {
-      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s, s)
+      let clips_past = tree.clips_past_of(c.id)
+      let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, c.clips_way, clips_past)
+      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
       clipping.push(c.id)
       match tree.cut_across_of(c.id) {
         Some((from, to)) => {
@@ -790,7 +793,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         let ow = cw * s
         let oh = ch * s
         let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
-        let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
+        let sm = if round { -1.0 } else { paint::smoothness(rr, dmin(ow, oh) * 0.5) }
         push_clip_out(x + cx * s, y + cy * s, x + (cx + cw) * s, y + (cy + ch) * s, rr, sm)
         clipping_out.push(c.id)
       }
@@ -830,7 +833,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   close_to(Option::None)
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
-  view_shape_bands.swap(bands)
+  view_shape_motion.swap(motion)
   tree_fields.swap(fields)
   tree_natives.clear()
   { let iter_5 = collections::ordered_map_iter_lazy(natives); while true { match (iter_5.next)() { Some((id, n)) => {
@@ -859,6 +862,7 @@ fn Ctx::shot_ring_take(self : Ctx, k : Int) -> FixedArray[Float] {
     self.inst.blit_to(self.inst, len=(n - k - 1) * inst_size, src_offset=(k + 1) * inst_size, dst_offset=k * inst_size)
   }
   self.ninst = n - 1
+  self.shift_shape_tile_spans_remove(k)
   held
 }
 
@@ -920,17 +924,18 @@ fn push_clip_way(
   tr : Double,
   br : Double,
   bl : Double,
+  circular~ : Bool = false,
 ) -> Unit {
   if way == 0 {
-    push_box_clip(x, y, w, h, tl, tr, br, bl)
+    push_box_clip(x, y, w, h, tl, tr, br, bl, circular=circular)
   } else if way == 1 {
-    push_box_clip(x - clip_way_open, y, w + 2.0 * clip_way_open, h, tl, tr, br, bl)
+    push_box_clip(x - clip_way_open, y, w + 2.0 * clip_way_open, h, tl, tr, br, bl, circular=circular)
   } else if way == 2 {
-    push_box_clip(x, y - clip_way_open, w, h + 2.0 * clip_way_open, tl, tr, br, bl)
+    push_box_clip(x, y - clip_way_open, w, h + 2.0 * clip_way_open, tl, tr, br, bl, circular=circular)
   } else if way == 3 {
-    push_box_clip(x - clip_way_open, y - clip_way_open, w + 2.0 * clip_way_open, h + clip_way_open, tl, tr, br, bl)
+    push_box_clip(x - clip_way_open, y - clip_way_open, w + 2.0 * clip_way_open, h + clip_way_open, tl, tr, br, bl, circular=circular)
   } else {
-    push_box_clip(x, y, w, h, tl, tr, br, bl)
+    push_box_clip(x, y, w, h, tl, tr, br, bl, circular=circular)
   }
 }
 

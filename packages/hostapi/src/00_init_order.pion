@@ -62,8 +62,7 @@ pub let haptic_keyboard_tap : Int = 5
 
 let next_clip_id : collections::Cell[Int] = collections::cell(2)
 
-// initialize startup host via startup_default_host() (invar_ext.pion) so process getenv
-// is wired by data dependency before any intra-package or downstream init_consts reads hostapi::env.
+// the startup host (invar_ext.pion's startup_default_host: Host::noop(), its env "" before host::install()).
 let current : collections::Cell[Host] = collections::cell(startup_default_host())
 
 pub let words_spaced_here : Int = 0
@@ -91,6 +90,8 @@ pub let text_menu_own_item : Int = 64
 pub let key_menu_own : Int = 60
 
 pub let text_menu_own_most : Int = 8
+
+pub let text_edit_op : Int = 14
 
 pub let a11y_channel : String = "a11y"
 

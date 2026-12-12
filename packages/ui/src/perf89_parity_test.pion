@@ -117,7 +117,7 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   u89_check(union == exp_union, "moves_union mismatch")
   u89_check(has_outer, "has_outer must be true")
   u89_check(!groupable, "groupable must be false")
-  u89_check(bands.length() == 1 && bands[0] == 1, "bands mismatch")
+  u89_check(bands.is_empty(), "bands must stay empty (kind 11 is atlas-sampled, no seg_by shift)")
   u89_check(glass.length() == 1 && glass[0] == 2, "glass mismatch")
 
   // Sub-range `[5, 6)` alone: `mv == 0`, `has_outer_clip == true`, `groupable == true`, sentinels untouched.
@@ -200,7 +200,6 @@ test "perf89: lazy Riding sentinels remain unmutated and ride_push_kept ignores 
     id: view::NodeId::{ at: 1, gen: 1 },
     rev: 0,
     k0: 0,
-    seg0: 0,
     clips0: 0,
     rings0: 0,
     x: 0.0,

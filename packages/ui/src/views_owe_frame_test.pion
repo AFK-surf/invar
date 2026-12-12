@@ -1,0 +1,143 @@
+import "view"
+
+// An open native view asks for no frame of its own (Tester::frame_unasked: fake_views_owe): a host draws none for a
+// page, a site or a player that has nothing waiting. It owes one only while what a frame takes of it waits: what its
+// host said not taken yet, a script sent to its page once the page is there, its player's reads, a video's frames'
+// times asked for. Each test puts that alone in the fake host, no frame asked for with it, and the display's next
+// frame is drawn and takes it.
+
+///|
+fn vof_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("views_owe_frame_test: " + msg, loc="views_owe_frame_test.pion")
+  }
+}
+
+///|
+fn vof_open(make : () -> NativeView) -> (Tester, NativeView) {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = make()
+    held.push(v)
+    native(root, v).width(200.0).height(120.0)
+  })
+  t.frame()
+  (t, held[0])
+}
+
+///|
+/// The display's frames walked as a host draws them until none is asked for (at most `most`): whether it came to rest.
+fn vof_rest(t : Tester, most : Int) -> Bool {
+  for _ in 0..<most {
+    if !t.frame_as_host() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// `n` of the display's frames walked as a host draws them: how many it drew.
+fn vof_drawn(t : Tester, n : Int) -> Int {
+  let mut drawn = 0
+  for _ in 0..<n {
+    if t.frame_as_host() {
+      drawn += 1
+    }
+  }
+  drawn
+}
+
+///|
+fn vof_read(_offset : Double, _length : Int, _give : (Bytes, Double, Bool) -> Unit) -> () -> Unit {
+  fn() { () }
+}
+
+test "views owe: a page, a site and a video open and idle draw none of the display's frames" {
+  let makes : Array[(String, () -> NativeView)] = [
+    ("page", fn() { NativeView::page("<html>idle</html>", said=fn(_) { () }) }),
+    ("site", fn() { NativeView::site("/", fn(_req, _reply) { () }, said=fn(_) { () }) }),
+    ("video", fn() { NativeView::video("video/mp4", vof_read) }),
+  ]
+  for m in makes {
+    let (name, make) = m
+    let (t, v) = vof_open(make)
+    vof_check(v.here(), "\{name}: opened")
+    vof_check(vof_rest(t, 120), "\{name}: at rest: \{t.rest_why()}")
+    let drawn = vof_drawn(t, 30)
+    vof_check(drawn == 0, "\{name}: open and idle, 30 of the display's frames: \{drawn} drawn")
+    v.close()
+    t.frame()
+    t.dispose()
+  }
+}
+
+test "views owe: what a site's host said, not taken yet, owes the next frame" {
+  let heard : Array[String] = []
+  let (t, v) = vof_open(fn() { NativeView::site("/", fn(_req, _reply) { () }, said=fn(w) { heard.push(w) }) })
+  vof_check(vof_rest(t, 120), "at rest: \{t.rest_why()}")
+  // (in its queue, no frame asked for with it)
+  fake_site_push(t.fake, v.id(), "{\"said\":\"late\",\"input_age_ms\":-1}")
+  t.fake.set_wanted(false)
+  vof_check(t.frame_as_host(), "a frame drawn for what it said")
+  vof_check(heard == ["late"], "heard: \{heard.length()}")
+  vof_check(vof_rest(t, 120), "at rest after: \{t.rest_why()}")
+  v.close()
+  t.frame()
+  t.dispose()
+}
+
+test "views owe: a script sent to a page, once the page is there, owes the next frame" {
+  let (t, v) = vof_open(fn() { NativeView::page("<html>p</html>", said=fn(_) { () }) })
+  let id = v.id()
+  t.fake.site_states.set(id, "{\"loading\":true}")
+  t.fake.page_there.set(id, false)
+  vof_check(vof_rest(t, 120), "at rest: \{t.rest_why()}")
+  v.script("1 + 1")
+  t.frame()
+  vof_check(t.view_scripts(id).length() == 0, "the page not there: the script waits")
+  vof_check(vof_rest(t, 120), "at rest while it waits: \{t.rest_why()}")
+  // (the page there now, no frame asked for with it)
+  t.fake.site_states.set(id, "{\"loading\":false}")
+  t.fake.set_wanted(false)
+  vof_check(t.frame_as_host(), "a frame drawn for the script waiting on a page that is there")
+  vof_check(t.view_scripts(id) == ["1 + 1"], "the script ran: \{t.view_scripts(id).length()}")
+  vof_check(vof_rest(t, 120), "at rest after: \{t.rest_why()}")
+  v.close()
+  t.frame()
+  t.dispose()
+}
+
+test "views owe: a player's read not taken yet owes the next frame" {
+  let asked : Array[(Double, Int)] = []
+  let (t, v) = vof_open(fn() {
+    NativeView::video("video/mp4", fn(offset, length, _give) {
+      asked.push((offset, length))
+      fn() { () }
+    })
+  })
+  vof_check(vof_rest(t, 120), "at rest: \{t.rest_why()}")
+  t.view_reads(v.id(), 0.0, 4096) |> ignore
+  t.fake.set_wanted(false)
+  vof_check(t.frame_as_host(), "a frame drawn for the player's read")
+  vof_check(asked.length() == 1, "the read handed to the app: \{asked.length()}")
+  v.close()
+  t.frame()
+  t.dispose()
+}
+
+test "views owe: a video's frames' times asked and not read owe the frame that reads them" {
+  let (t, v) = vof_open(fn() { NativeView::video("video/mp4", vof_read) })
+  vof_check(vof_rest(t, 120), "at rest: \{t.rest_why()}")
+  vof_check(v.frames() is Option::None, "none read before its host says them")
+  t.frame()
+  // (said by its host, no frame asked for with it)
+  t.fake.view_texts.set((v.id(), 1), "0,33,66")
+  t.fake.set_wanted(false)
+  vof_check(t.frame_as_host(), "a frame drawn to read the frames' times")
+  vof_check(v.frame_times == Some([0.0, 33.0, 66.0]), "read as the frame began")
+  vof_check(vof_rest(t, 120), "at rest after: \{t.rest_why()}")
+  v.close()
+  t.frame()
+  t.dispose()
+}

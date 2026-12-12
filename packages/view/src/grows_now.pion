@@ -26,6 +26,9 @@ pub fn View::grows_now(self : View) -> (Double, Double) {
   let tree = self.tree
   tree.grows_read_in_binding()
   guard self.live() is Some(n) else { return (0.0, 0.0) }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::grows_now") {
+    return (0.0, 0.0)
+  }
   // (nothing following the clock (no way under way says how tall a node is, no binding follows a way: each reads the
   // clock while it goes, View::comes's, View::drawn_while): as tall as it is laid out, going nowhere; laid out again
   // only where a change told since asks it, nothing more for it)
@@ -66,6 +69,9 @@ pub fn View::rest_height_now(self : View) -> (Double, Double) {
   let tree = self.tree
   tree.grows_read_in_binding()
   guard self.live() is Some(n) else { return (0.0, -1.0) }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::rest_height_now") {
+    return (0.0, -1.0)
+  }
   tree.measured_now()
   let at = tree.logic_said()
   let end = tree.comes_end_in(self.at)
@@ -110,6 +116,7 @@ fn Tree::laid_with_comes_at(self : Tree, target : flex::Node, coming : Array[(In
   }
   self.measuring = true
   self.laids = self.laids + 1
+  self.boxes_snapshot_prev()
   flex::compute(self.nodes[0].flex, width=self.last_w, height=self.last_h, round=false, reuse=true)
   self.layout_marks_invalidate()
   self.measuring = false

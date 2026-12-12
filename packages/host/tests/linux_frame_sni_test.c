@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "moonbit.h"
+#include "linux_display_watch.h"
 #include "linux_frame_math.h"
 
 moonbit_string_t moonbit_make_string_raw(int32_t len) {
@@ -479,8 +480,118 @@ static void test_real_x11_system_tip(void) {
 }
 #endif
 
+typedef struct {
+  GObject parent;
+  int geom_seq;
+  int scale_val;
+} MockDisplayMonitor;
+
+typedef struct {
+  GObjectClass parent_class;
+} MockDisplayMonitorClass;
+
+G_DEFINE_TYPE(MockDisplayMonitor, mock_display_monitor, G_TYPE_OBJECT)
+
+enum {
+  MOCK_PROP_GEOMETRY = 1,
+  MOCK_PROP_SCALE_FACTOR = 2,
+};
+
+static void mock_display_monitor_get_property(GObject *obj, guint prop_id, GValue *val, GParamSpec *pspec) {
+  MockDisplayMonitor *m = (MockDisplayMonitor *)obj;
+  if (prop_id == MOCK_PROP_GEOMETRY) g_value_set_int(val, m->geom_seq);
+  else if (prop_id == MOCK_PROP_SCALE_FACTOR) g_value_set_int(val, m->scale_val);
+  else G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+}
+
+static void mock_display_monitor_set_property(GObject *obj, guint prop_id, const GValue *val, GParamSpec *pspec) {
+  MockDisplayMonitor *m = (MockDisplayMonitor *)obj;
+  if (prop_id == MOCK_PROP_GEOMETRY) m->geom_seq = g_value_get_int(val);
+  else if (prop_id == MOCK_PROP_SCALE_FACTOR) m->scale_val = g_value_get_int(val);
+  else G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
+}
+
+static void mock_display_monitor_class_init(MockDisplayMonitorClass *klass) {
+  GObjectClass *oc = G_OBJECT_CLASS(klass);
+  oc->get_property = mock_display_monitor_get_property;
+  oc->set_property = mock_display_monitor_set_property;
+  g_object_class_install_property(
+      oc, MOCK_PROP_GEOMETRY,
+      g_param_spec_int("geometry", "geometry", "geometry seq", 0, 1000000, 0, G_PARAM_READWRITE));
+  g_object_class_install_property(
+      oc, MOCK_PROP_SCALE_FACTOR,
+      g_param_spec_int("scale-factor", "scale-factor", "scale factor", 1, 8, 1, G_PARAM_READWRITE));
+}
+
+static void mock_display_monitor_init(MockDisplayMonitor *m) {
+  m->geom_seq = 0;
+  m->scale_val = 1;
+}
+
+static void test_display_watch_emit_cb(void *ctx) {
+  int *count = (int *)ctx;
+  (*count)++;
+}
+
+static void test_linux_display_watch(void) {
+  GListStore *store = g_list_store_new(mock_display_monitor_get_type());
+  MockDisplayMonitor *m0 = (MockDisplayMonitor *)g_object_new(mock_display_monitor_get_type(), NULL);
+  g_list_store_append(store, m0);
+
+  MbLinuxDisplayWatch watch = {0};
+  int emit_count = 0;
+  mb_linux_display_watch_start(&watch, G_LIST_MODEL(store), test_display_watch_emit_cb, &emit_count);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  // Initial enumeration must not emit a spurious startup display_changed event.
+  CHECK(emit_count == 0);
+  CHECK(watch.entries != NULL && watch.entries->len == 1);
+
+  // Same-tick geometry + scale-factor notifications coalesce into a single idle emission.
+  g_object_set(m0, "geometry", 1, "scale-factor", 2, NULL);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 1);
+
+  // Adding a monitor emits once and binds its property signals.
+  MockDisplayMonitor *m1 = (MockDisplayMonitor *)g_object_new(mock_display_monitor_get_type(), NULL);
+  g_list_store_append(store, m1);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 2);
+  CHECK(watch.entries->len == 2);
+
+  // Simultaneous updates on both monitors coalesce into one emission.
+  g_object_set(m0, "geometry", 2, NULL);
+  g_object_set(m1, "scale-factor", 2, NULL);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 3);
+
+  // Removing m1 emits once and cleanly disconnects its handlers (zero dangling callbacks).
+  g_list_store_remove(store, 1);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 4);
+  CHECK(watch.entries->len == 1);
+  g_object_set(m1, "geometry", 99, "scale-factor", 3, NULL);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 4);
+
+  // Stopping cancels any pending coalesced idle source and disconnects remaining monitors.
+  g_object_set(m0, "geometry", 3, NULL);
+  CHECK(watch.idle_id != 0);
+  mb_linux_display_watch_stop(&watch);
+  CHECK(watch.idle_id == 0 && watch.model == NULL && watch.entries == NULL);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 4);
+  g_object_set(m0, "geometry", 4, NULL);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  CHECK(emit_count == 4);
+
+  g_object_unref(m1);
+  g_object_unref(m0);
+  g_object_unref(store);
+}
+
 int main(void) {
   test_frame_math();
+  test_linux_display_watch();
 #ifdef GDK_WINDOWING_X11
   test_real_x11_window_frame();
   test_real_x11_system_tip();

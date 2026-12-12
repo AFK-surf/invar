@@ -42,8 +42,8 @@
 // what the host posts that the window takes on its own thread
 enum { WM_MB_TRAY = WM_APP + 1, WM_MB_NETWORK = WM_APP + 2, WM_MB_STATE = WM_APP + 3, WM_MB_QUIT = WM_APP + 5,
        WM_MB_DT_FIRE = WM_APP + 15 };
-// WM_COPYDATA's mark of one of this app's own, started again: what it was started with
-#define MB_HANDED 0x4D42484E
+// WM_COPYDATA's mark of one of this app's own, started again (MB_HANDED), and which window takes it
+#include "win_handover.h"
 
 // ---- the program's own environment ----
 
@@ -99,11 +99,47 @@ static const WCHAR *own_env_get(const WCHAR *name) {
   return NULL;
 }
 
-// NAME as the process's environment has it, else as the program's own does; NULL where neither says it
+typedef struct WinEnvSlot {
+  WCHAR inline_buf[MAX_PATH * 2];
+  WCHAR *dyn_buf;
+  DWORD dyn_cap;
+} WinEnvSlot;
+
+// Reads NAME from the Win32 PEB into `s` (growing s->dyn_buf when the value is >= MAX_PATH*2 WCHARs so long
+// variables such as PATH are never truncated or dropped), falling back to the embedded MBUI_ENV resource.
+static const WCHAR *app_env_into(const WCHAR *name, WinEnvSlot *s) {
+  WCHAR *dst = s->dyn_buf ? s->dyn_buf : s->inline_buf;
+  DWORD cap = s->dyn_buf ? s->dyn_cap : (DWORD)(MAX_PATH * 2);
+  for (int tries = 0; tries < 4; tries++) {
+    SetLastError(ERROR_SUCCESS);
+    DWORD n = GetEnvironmentVariableW(name, dst, cap);
+    if (n > 0 && n < cap) return dst;
+    if (n == 0) {
+      if (GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+        dst[0] = 0;
+        return dst;
+      }
+      return own_env_get(name);
+    }
+    DWORD want = n + 1;
+    WCHAR *grown = (WCHAR *)realloc(s->dyn_buf, (size_t)want * sizeof(WCHAR));
+    if (!grown) return NULL;
+    s->dyn_buf = grown;
+    s->dyn_cap = want;
+    dst = grown;
+    cap = want;
+  }
+  return NULL;
+}
+
+// NAME as the process's environment has it (via Win32 PEB so SetEnvironmentVariableW across EXE/DLL CRTs is seen
+// immediately, matching the test stubs), else as the program's own does; NULL where neither says it.
+// Returned pointer stays valid across up to 8 subsequent app_env() calls on the same thread; callers needing a longer
+// lifetime copy it (app_id / app_name hold dedicated slots so app_env() never overwrites them).
 static const WCHAR *app_env(const WCHAR *name) {
-  const WCHAR *v = _wgetenv(name);
-  if (v) return v;
-  return own_env_get(name);
+  static __declspec(thread) WinEnvSlot ring[8];
+  static __declspec(thread) int slot = 0;
+  return app_env_into(name, &ring[(slot++) & 7]);
 }
 
 moonbit_string_t mb_host_env(moonbit_string_t name) {
@@ -120,11 +156,13 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 
 // the app's identity ("": the program is none), its name (else the window's title)
 static const WCHAR *app_id(void) {
-  const WCHAR *v = app_env(L"MBUI_APP_ID");
+  static __declspec(thread) WinEnvSlot id_slot;
+  const WCHAR *v = app_env_into(L"MBUI_APP_ID", &id_slot);
   return v ? v : L"";
 }
 static const WCHAR *app_name(const WCHAR *title) {
-  const WCHAR *v = app_env(L"MBUI_APP_NAME");
+  static __declspec(thread) WinEnvSlot name_slot;
+  const WCHAR *v = app_env_into(L"MBUI_APP_NAME", &name_slot);
   return v && *v ? v : title;
 }
 const wchar_t *mb_win_app_id(void) { return app_id(); }
@@ -493,6 +531,7 @@ static int win_state_bits_slot(const WinSlot *s) {
   if (s->is_embedded_texture) {
     return mb_win_state_bits_for(1, s->ext_visible != 0, 0, s->ext_focused != 0, win_render_suspended());
   }
+  if (!looked_at_run() && !s->is_embedded_child && s->occluded) return 0;
   return win_state_bits(s->h);
 }
 static void tray_tip_sync(void);
@@ -502,7 +541,10 @@ static int first_put_away_told = -1;
 static void tell_state(void) {
   int susp = win_render_suspended();
   for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].h) mb_views_window_visible(k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
+    if (win_slots[k].h)
+      mb_views_window_visible(
+          k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) &&
+                 (looked_at_run() || win_slots[k].is_embedded_child || !win_slots[k].occluded));
   // (a window shown or hidden, opened or closed: the icon's hover tip held off while one is its menu)
   tray_tip_sync();
   if (!state_cb || !hwnd) return;
@@ -606,9 +648,10 @@ static void win_on_suspend_edge(int edge) {
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slots[k].h) continue;
-      if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h))
+      if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) && !win_slots[k].occluded)
         mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
     }
+    win_occlusion_schedule_check();
     tell_state();
   }
 }
@@ -643,6 +686,7 @@ static void life_suspend_start(void) {
 }
 
 static void life_suspend_stop(void) {
+  win_unhook_occ_event_hooks();
   if (power_display_notify) {
     UnregisterPowerSettingNotification(power_display_notify);
     power_display_notify = NULL;
@@ -771,11 +815,15 @@ static void bring_back(void) {
   }
   first_hidden_bare = 0;
   // (the first's frame, whichever window is in place as it is brought back: a window beside it may ask it)
+  win_slots[0].occluded = 0;
   win_slots[0].want_frame = 1;
+  win_occlusion_schedule_check();
   tell_state();
 }
 
 static int tray_on;
+static int tray_suppressed;
+static int tray_close_without_tray_quit;
 
 // the window closed: put away where the program is an app (to its icon in the notification area; minimized where it
 // has none there, as Explorer is not running), else the program ends. The windows beside it stay as they are: the
@@ -798,9 +846,15 @@ static int put_away(void) {
     return 1;
   }
   place_keep();
+  int close_action = mb_tray_close_action(win_can_hide_to_tray(), tray_close_without_tray_quit);
+  if (close_action == MB_TRAY_CLOSE_QUIT) {
+    fprintf(stdout, "win: closed, quitting (no tray icon, close_without_tray=quit)\n");
+    fflush(stdout);
+    return 0;
+  }
   // (put away either way: set before the window goes, so what its going tells already says it)
   first_put_away = 1;
-  if (!win_can_hide_to_tray()) {
+  if (close_action == MB_TRAY_CLOSE_MINIMIZE) {
     fprintf(stdout, "win: put away, minimized (no notification area)\n");
     fflush(stdout);
     ShowWindow(hwnd, SW_MINIMIZE);
@@ -943,9 +997,15 @@ static void life_logs(void) {
     fprintf(stdout, "%s\n", note);
     fflush(stdout);
   }
-  if (!*app_id()) return;
+  if (!*app_id()) {
+    logs_disable();
+    return;
+  }
   const WCHAR *root = data_root();
-  if (!*root) return;
+  if (!*root) {
+    logs_disable();
+    return;
+  }
   WCHAR dir[MAX_PATH * 2];
   _snwprintf(dir, MAX_PATH * 2, L"%ls\\logs", root);
   dir[MAX_PATH * 2 - 1] = 0;
@@ -1011,7 +1071,10 @@ static void __cdecl life_begin(void) {
   // when loaded as an embedded DLL inside a host process (e.g. Chromium) —
   // doing so under DllMain's loader lock can deadlock or fastfail, and must
   // never ExitProcess or overwrite the host's AppUserModelID.
-  if (win_is_embedded_dll()) return;
+  if (win_is_embedded_dll()) {
+    logs_disable();
+    return;
+  }
   // (before anything of the app's runs, deferred single-instance or not: its main's workers too would meet the run
   // before still there. A C runtime initializer of the program's own, run by mainCRTStartup after the loader is done,
   // not under its lock as a DLL's DllMain is (a DLL returned above): waiting here, up to 5 s, holds nothing else.)
@@ -1178,7 +1241,7 @@ int32_t mb_host_window_front(moonbit_string_t what) {
 
 // what the app started again handed over: the window to the front, its link to the app
 static LRESULT life_handed(const COPYDATASTRUCT *cd) {
-  if (!cd || cd->dwData != MB_HANDED) return FALSE;
+  if (!mb_win_handover_of(cd)) return FALSE;
   bring_back();
   int n = (int)(cd->cbData / sizeof(WCHAR));
   if (n > 0) {
@@ -1214,6 +1277,8 @@ static struct {
 } tray_items[TRAY_MOST];
 static int tray_n;
 static int tray_left_event;
+// (`"right": "event"` beside it: the icon's context menu is the app's too, said as a click; else `items` pop)
+static int tray_right_event;
 static HMONITOR tray_last_mon;
 static double tray_last_scale;
 
@@ -1243,7 +1308,7 @@ static HICON own_icon(int size) {
 static int tray_menu_shown(void) {
   for (int k = 1; k < MB_WINS; k++) {
     const WinSlot *s = &win_slots[k];
-    if (!s->h || strcmp(s->role, "tray_menu") != 0) continue;
+    if (!s->h || !s->tray_menu) continue;
     if (mb_tray_menu_window_shown(1, s->closing, s->hidden_by_app, IsWindowVisible(s->h) != 0, IsIconic(s->h) != 0))
       return 1;
   }
@@ -1262,7 +1327,7 @@ static void tray_tip_put(int held) {
 }
 
 static void tray_put_ex(int force) {
-  if ((!force && !*app_id()) || window_run() || !hwnd) return;
+  if (tray_suppressed || (!force && !*app_id()) || window_run() || !hwnd) return;
   memset(&tray, 0, sizeof tray);
   tray.cbSize = sizeof tray;
   tray.hWnd = hwnd;
@@ -1321,8 +1386,10 @@ static void tray_tip_sync(void) { tray_tip_sync_ex(0); }
 // Whether the first window can go to the icon in the notification area: the icon is there (put again once where it
 // went, Explorer's restart missed), in the run of the app's own (not a window run of its own).
 static int win_can_hide_to_tray(void) {
-  if (window_run() || !hwnd) return 0;
-  if (!tray_on && mb_tray_put_at_start(*app_id() != 0, tray_left_event)) tray_put_ex(tray_left_event);
+  if (window_run() || !hwnd || tray_suppressed) return 0;
+  if (!tray_on && mb_tray_should_readd(*app_id() != 0, tray_left_event, tray_suppressed)) {
+    tray_put_ex(tray_left_event);
+  }
   return tray_on != 0;
 }
 
@@ -1370,6 +1437,7 @@ static void win_quit_arm_failsafe(uint32_t code) {
 }
 
 static void win_quit_hide_windows(void) {
+  win_unhook_fg_event_hook();
   for (int k = 0; k < MB_WINS; k++) {
     HWND h = win_slots[k].h;
     if (h && IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
@@ -1383,12 +1451,17 @@ static void win_quit_flush_stdio(void) { fflush(NULL); }
 
 static void win_quit_terminate(uint32_t code) { TerminateProcess(GetCurrentProcess(), (UINT)code); }
 
+static void win_quit_keep(void) {
+  place_keep();
+  roles_on_quit();
+}
+
 static void win_quit_clean(int32_t code) {
   MbWinQuitHooks hooks = {
       .embed_mode = embed_mode,
       .is_embedded_dll = win_is_embedded_dll(),
       .arm_failsafe = win_quit_arm_failsafe,
-      .place_keep = place_keep,
+      .place_keep = win_quit_keep,
       .hide_windows = win_quit_hide_windows,
       .tray_gone = tray_gone,
       .hotkeys_clear_all = hotkeys_clear_all,
@@ -1569,11 +1642,28 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
   for (int i = 0; ok && i < menus.n; i++) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
+    const jv *vis = jget(m, "visible");
+    int was_suppressed = tray_suppressed;
+    tray_suppressed = (vis && vis->kind == 'f') ? 1 : 0;
+    tray_close_without_tray_quit = strcmp(jtext(m, "close_without_tray"), "quit") == 0;
+    if (tray_suppressed) {
+      tray_left_event = 0;
+      tray_right_event = 0;
+      tray_gone();
+      if (hwnd && mb_tray_lost_restores(tray_on, tray_hidden, IsWindowVisible(hwnd) != 0)) {
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        window_hidden = 0;
+        tray_hidden = 0;
+        tell_state();
+      }
+      break;
+    }
     tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
+    tray_right_event = tray_left_event && strcmp(jtext(m, "right"), "event") == 0;
     // (the icon's hover tip: the app's words where it gives them, {app} its name, else its name, as macOS's; taken
     // before the icon is put, and told it only where they changed)
     int tip_changed = tray_tip_take(jtext(m, "tooltip"));
-    if (tray_left_event && !tray_on) tray_put_ex(1);
+    if ((tray_left_event || (was_suppressed && *app_id())) && !tray_on) tray_put_ex(1);
     else tray_tip_sync_ex(tip_changed);
     const jv *items = jget(m, "items");
     if (!items || items->kind != 'a') break;
@@ -1619,57 +1709,64 @@ static void tray_chose(int i) {
   say_system(b, o);
 }
 
+// the icon chosen as the app's own (`"left": "event"`): where it is, its screen's work area and scale, said as
+// `tray_activate` of `kind` (`primary`, `keyboard`, or `secondary` for its context menu with `"right": "event"`)
+static void tray_activate_say(WPARAM wp, const char *kind) {
+  NOTIFYICONIDENTIFIER nid;
+  memset(&nid, 0, sizeof nid);
+  nid.cbSize = sizeof nid;
+  nid.hWnd = hwnd;
+  nid.uID = 1;
+  RECT rc = {0, 0, 0, 0};
+  if (FAILED(Shell_NotifyIconGetRect(&nid, &rc)) || (rc.right <= rc.left && rc.bottom <= rc.top)) {
+    int px = GET_X_LPARAM(wp), py = GET_Y_LPARAM(wp);
+    UINT dpi0 = hwnd ? GetDpiForWindow(hwnd) : 96;
+    int smx = GetSystemMetricsForDpi(SM_CXSMICON, dpi0 ? dpi0 : 96);
+    int smy = GetSystemMetricsForDpi(SM_CYSMICON, dpi0 ? dpi0 : 96);
+    rc.left = px - smx / 2;
+    rc.top = py - smy / 2;
+    rc.right = rc.left + smx;
+    rc.bottom = rc.top + smy;
+  }
+  HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi;
+  memset(&mi, 0, sizeof mi);
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) memset(&mi.rcWork, 0, sizeof mi.rcWork);
+  double scale = monitor_scale(mon);
+  if (scale <= 0.0) scale = 1.0;
+  tray_last_mon = mon;
+  tray_last_scale = scale;
+  char b[512];
+  int n = snprintf(
+      b, sizeof b,
+      "{\"tray_activate\":{\"kind\":\"%s\",\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f,"
+      "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
+      kind,
+      rc.left / scale, rc.top / scale, (rc.right - rc.left) / scale, (rc.bottom - rc.top) / scale,
+      mi.rcWork.left / scale, mi.rcWork.top / scale,
+      (mi.rcWork.right - mi.rcWork.left) / scale, (mi.rcWork.bottom - mi.rcWork.top) / scale,
+      scale);
+  if (n > 0 && (size_t)n < sizeof b) say_system(b, (size_t)n);
+}
+
 // what the icon says: clicked (or chosen by the keyboard), the window back; its menu asked for, the app's
 static void tray_said(WPARAM wp, LPARAM lp) {
   // (the icon chosen by the user: what it brings up may take the foreground for a moment, as a hotkey's, win_fg_take.h;
   // whether the shell handed the right or not, the plain try first)
-  if (mb_win_tray_event_is_intent(LOWORD(lp))) win_intent_at = mb_now_ms();
+  if (mb_win_tray_event_is_intent(LOWORD(lp), tray_right_event)) win_intent_at = mb_now_ms();
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
-      if (!tray_left_event) {
-        bring_back();
-      } else {
-        NOTIFYICONIDENTIFIER nid;
-        memset(&nid, 0, sizeof nid);
-        nid.cbSize = sizeof nid;
-        nid.hWnd = hwnd;
-        nid.uID = 1;
-        RECT rc = {0, 0, 0, 0};
-        if (FAILED(Shell_NotifyIconGetRect(&nid, &rc)) || (rc.right <= rc.left && rc.bottom <= rc.top)) {
-          int px = GET_X_LPARAM(wp), py = GET_Y_LPARAM(wp);
-          UINT dpi0 = hwnd ? GetDpiForWindow(hwnd) : 96;
-          int smx = GetSystemMetricsForDpi(SM_CXSMICON, dpi0 ? dpi0 : 96);
-          int smy = GetSystemMetricsForDpi(SM_CYSMICON, dpi0 ? dpi0 : 96);
-          rc.left = px - smx / 2;
-          rc.top = py - smy / 2;
-          rc.right = rc.left + smx;
-          rc.bottom = rc.top + smy;
-        }
-        HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi;
-        memset(&mi, 0, sizeof mi);
-        mi.cbSize = sizeof mi;
-        if (!mon || !GetMonitorInfoW(mon, &mi)) memset(&mi.rcWork, 0, sizeof mi.rcWork);
-        double scale = monitor_scale(mon);
-        if (scale <= 0.0) scale = 1.0;
-        tray_last_mon = mon;
-        tray_last_scale = scale;
-        const char *kind = LOWORD(lp) == NIN_KEYSELECT ? "keyboard" : "primary";
-        char b[512];
-        int n = snprintf(
-            b, sizeof b,
-            "{\"tray_activate\":{\"kind\":\"%s\",\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f,"
-            "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
-            kind,
-            rc.left / scale, rc.top / scale, (rc.right - rc.left) / scale, (rc.bottom - rc.top) / scale,
-            mi.rcWork.left / scale, mi.rcWork.top / scale,
-            (mi.rcWork.right - mi.rcWork.left) / scale, (mi.rcWork.bottom - mi.rcWork.top) / scale,
-            scale);
-        if (n > 0 && (size_t)n < sizeof b) say_system(b, (size_t)n);
-      }
+      if (!tray_left_event) bring_back();
+      else tray_activate_say(wp, LOWORD(lp) == NIN_KEYSELECT ? "keyboard" : "primary");
       break;
     case WM_CONTEXTMENU: {
+      // (the context menu the app's own, as a click: its panel, never `items`)
+      if (tray_right_event) {
+        tray_activate_say(wp, "secondary");
+        break;
+      }
       // (one up already: the menu's own loop took another right click on the icon, nothing more)
       if (tray_n == 0 || tray_menu_tracking) return;
       HMENU m = CreatePopupMenu();
@@ -1753,6 +1850,9 @@ static void auto_launch_value_name(WCHAR *out, size_t cap) {
   lstrcpynW(out, base, (int)cap);
 }
 
+static const WCHAR k_startup_approved_run_key[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+
 int32_t mb_host_auto_launch(void) {
   WCHAR name[256];
   auto_launch_value_name(name, 256);
@@ -1765,8 +1865,30 @@ int32_t mb_host_auto_launch(void) {
   DWORD type = 0, sz = sizeof val;
   LSTATUS st = RegQueryValueExW(key, name, NULL, &type, (LPBYTE)val, &sz);
   RegCloseKey(key);
-  return (st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && sz >= sizeof(WCHAR) && val[0] != 0) ? 1
-                                                                                                                  : 0;
+  if (!(st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && sz >= sizeof(WCHAR) && val[0] != 0)) {
+    return 0;
+  }
+  HKEY akey = NULL;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, k_startup_approved_run_key, 0, KEY_READ, &akey) != ERROR_SUCCESS) {
+    return 1;
+  }
+  uint8_t approved[64];
+  DWORD atype = 0, asz = sizeof approved;
+  LSTATUS ast = RegQueryValueExW(akey, name, NULL, &atype, approved, &asz);
+  int enabled = 1;
+  if (ast == ERROR_MORE_DATA && asz > 0) {
+    uint8_t *big = (uint8_t *)malloc(asz);
+    if (big) {
+      DWORD bsz = asz;
+      ast = RegQueryValueExW(akey, name, NULL, &atype, big, &bsz);
+      enabled = mb_win_startup_approved_enabled(ast == ERROR_SUCCESS, (uint32_t)atype, big, (size_t)bsz);
+      free(big);
+    }
+  } else {
+    enabled = mb_win_startup_approved_enabled(ast == ERROR_SUCCESS, (uint32_t)atype, approved, (size_t)asz);
+  }
+  RegCloseKey(akey);
+  return enabled;
 }
 
 int32_t mb_host_set_auto_launch(int32_t enabled) {
@@ -1793,6 +1915,13 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
     if (st == ERROR_FILE_NOT_FOUND) st = ERROR_SUCCESS;
   }
   RegCloseKey(key);
+  if (enabled && st == ERROR_SUCCESS) {
+    HKEY akey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, k_startup_approved_run_key, 0, KEY_SET_VALUE, &akey) == ERROR_SUCCESS) {
+      (void)RegDeleteValueW(akey, name);
+      RegCloseKey(akey);
+    }
+  }
   return st == ERROR_SUCCESS ? 1 : 0;
 }
 
@@ -2208,7 +2337,9 @@ static void life_start(const WCHAR *title) {
   window_title = _wcsdup(title);
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   // (an app id's, or a tray menu's that asked for its left click before the window was made: mb_host_menu_setup)
-  if (!tray_on) tray_put_ex(mb_tray_put_at_start(*app_id() != 0, tray_left_event));
+  if (!tray_on && mb_tray_should_readd(*app_id() != 0, tray_left_event, tray_suppressed)) {
+    tray_put_ex(mb_tray_put_at_start(*app_id() != 0, tray_left_event));
+  }
   atexit(tray_gone);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
@@ -2226,7 +2357,7 @@ static void life_start(const WCHAR *title) {
 // the window's messages of the app's life: 1 when taken (*r its answer)
 static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
   if (taskbar_created && msg == taskbar_created) {
-    tray_put_ex(tray_left_event);
+    if (!tray_suppressed) tray_put_ex(tray_left_event);
     // (the icon not put again while the first is hidden to it: back on the taskbar, minimized, never out of reach)
     if (hwnd && mb_tray_lost_restores(tray_on, tray_hidden, IsWindowVisible(hwnd) != 0)) {
       fprintf(stdout, "win: no icon in the notification area again, minimized to the taskbar\n");
@@ -2271,6 +2402,11 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       if (wp) win_pointer_kinds_reread();
       return 0;
     case WM_ACTIVATE:
+      if (LOWORD(wp) == WA_INACTIVE && lp == 0 && hwnd && (GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD) == 0) {
+        win_sync_resign_levels_inactive();
+      }
+      post_app(WM_MB_STATE, 0, 0);
+      return 0;
     case WM_SHOWWINDOW:
     case WM_SIZE:
       // (told after the window has it: what IsWindowVisible, IsIconic and the foreground say then)
@@ -2284,11 +2420,11 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_MB_QUIT:
       quit();
       return 1;
-    // a notification tapped (win_notify.cpp): deliver between frames first, then bring back window 0 if no other window was fronted
+    // a notification tapped (win_notify.cpp): deliver between frames first, bring back window 0 unless the app fronted a window or claimed the tap
     case WM_MB_TAPPED: {
-      uint64_t front_before = notice_front_seq;
+      mb_notice_scope tap = mb_notice_begin();
       told_between(MB_OUTSIDE_NOTICE, 0);
-      if (notice_front_seq == front_before) bring_back();
+      if (mb_notice_end(tap)) bring_back();
       *r = 0;
       return 1;
     }
@@ -2302,6 +2438,10 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
         mb_host_request_frame();
       } else if (lp && !wcscmp((const WCHAR *)lp, L"ConvertibleSlateMode")) {
         win_pointer_kinds_reread();
+      }
+      if (mb_win_should_emit_display_changed(
+              msg, (uintptr_t)wp, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA)) {
+        mb_post("system", MB_DISPLAY_CHANGED_JSON, MB_DISPLAY_CHANGED_JSON_LEN, NULL, 0);
       }
       return 0;
     // (a pointing device or a touch digitizer came or went: what the machine has read again)

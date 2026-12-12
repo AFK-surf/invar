@@ -49,9 +49,6 @@ struct RideKept {
   clip : FixedArray[Double]
   inst : FixedArray[Float]
   moves : FixedArray[Int]
-  segs : Array[Double]
-  seg0 : Int
-  pack : SegPack
   spots : Array[RideSpot]
   owners_o : Array[Int]
   owners_x0 : Array[Double]
@@ -105,7 +102,6 @@ struct ListRiding {
   by : Int
   rev : Int
   k0 : Int
-  seg0 : Int
   clips0 : Int
   rings0 : Int
   x : Double
@@ -179,7 +175,6 @@ struct Riding {
   id : view::NodeId
   rev : Int
   k0 : Int
-  seg0 : Int
   clips0 : Int
   rings0 : Int
   x : Double
@@ -629,7 +624,7 @@ fn ride_moves(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> Int {
         m = m | 256
       }
       for j in 0..<4 {
-        if a[b + 53 + 2 * j] > 0.0f {
+        if a[b + 53 + 2 * j] != 0.0f {
           m = m | (512 << j)
         }
       }
@@ -717,10 +712,10 @@ fn ride_moves_fast(a : FixedArray[Float], b : Int, e0 : Double, e1 : Double, e2 
     mv = mv | 8192
   } else {
     if a[b + 32] != 0.0f { mv = mv | 256 }
-    if a[b + 53] > 0.0f { mv = mv | 512 }
-    if a[b + 55] > 0.0f { mv = mv | 1024 }
-    if a[b + 57] > 0.0f { mv = mv | 2048 }
-    if a[b + 59] > 0.0f { mv = mv | 4096 }
+    if a[b + 53] != 0.0f { mv = mv | 512 }
+    if a[b + 55] != 0.0f { mv = mv | 1024 }
+    if a[b + 57] != 0.0f { mv = mv | 2048 }
+    if a[b + 59] != 0.0f { mv = mv | 4096 }
   }
   mv
 }
@@ -791,10 +786,10 @@ fn ride_scan_range(
       mv = mv | 8192
     } else {
       if inst[b + 32] != 0.0f { mv = mv | 256 }
-      if inst[b + 53] > 0.0f { mv = mv | 512 }
-      if inst[b + 55] > 0.0f { mv = mv | 1024 }
-      if inst[b + 57] > 0.0f { mv = mv | 2048 }
-      if inst[b + 59] > 0.0f { mv = mv | 4096 }
+      if inst[b + 53] != 0.0f { mv = mv | 512 }
+      if inst[b + 55] != 0.0f { mv = mv | 1024 }
+      if inst[b + 57] != 0.0f { mv = mv | 2048 }
+      if inst[b + 59] != 0.0f { mv = mv | 4096 }
     }
     moves[i] = mv
     moves_union = moves_union | mv
@@ -807,27 +802,13 @@ fn ride_scan_range(
         } else {
           glass_ats.push(i)
         }
-      } else if kind == 11.0f {
-        if physical_equal(band_ats, empty_ride_ints) {
-          band_ats = [i]
-        } else {
-          band_ats.push(i)
-        }
       }
     } else {
       if groupable && t >= stream_base_f {
         groupable = false
       }
-      if kind != 1.0f && kind != 0.0f {
-        if kind == 11.0f {
-          if physical_equal(band_ats, empty_ride_ints) {
-            band_ats = [i]
-          } else {
-            band_ats.push(i)
-          }
-        } else if kind == 9.0f {
-          groupable = false
-        }
+      if kind == 9.0f {
+        groupable = false
       }
     }
     b = b + inst_size
@@ -845,7 +826,6 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
     id: id,
     rev: rev,
     k0: self.ninst,
-    seg0: self.segs_whole_at(),
     clips0: clips,
     rings0: rings,
     x: x,
@@ -975,7 +955,6 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
       }
     }
   }
-  let segs = self.segs_from(r.seg0)
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
   let group = if n > 0 && ridings.is_empty() && groups_on() && groupable {
@@ -1002,9 +981,6 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     clip: e,
     inst: inst,
     moves: moves,
-    segs: segs,
-    seg0: r.seg0,
-    pack: if segs.is_empty() { empty_seg_pack } else { SegPack::new() },
     spots: spots,
     owners_o: owners_o,
     owners_x0: owners_x0,
@@ -1033,7 +1009,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   ride_keep(r.id, kept)
   if group >= 0 {
     ride_groups.set(group, kept)
-    presented.group_set(group, inst, n)
+    presented.group_set(group, inst, n, moves=moves)
     hostapi::group_set(group, inst, collections::fixed_array_makei(n, fn(i) { moves[i].to_double() }), n)
   }
 }
@@ -1164,14 +1140,7 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
 fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
   ride_drawn.v = ride_drawn.v + 1
   ride_caps.clear()
-  let seg_by = if k.segs.is_empty() {
-    0.0
-  } else {
-    self.segs_whole()
-    let by = (self.nsegs / 4 - k.seg0).to_double()
-    self.segs_put(k.segs, k.pack)
-    by
-  }
+  let seg_by = 0.0
   // (in what is being drawn to be kept, all of it that one's as well, as were it drawn anew: ride_into_outer)
   let outer = match riding_now() {
     Some(r) if !r.spoiled => Some(r)
@@ -1390,19 +1359,8 @@ fn ride_put_bands_glass(
   has_glass : Bool,
 ) -> Unit {
   let end_i = i0 + n
-  let seg_by_f = seg_by.to_float()
-  if has_seg {
-    let bands = k.band_ats
-    let start_bi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(bands, i0) }
-    for let mut bi = start_bi; bi < bands.length(); bi = bi + 1 {
-      let idx = bands[bi]
-      if idx >= end_i {
-        break
-      }
-      let ob = (at + (idx - i0)) * inst_size
-      s[ob + 12] = s[ob + 12] + seg_by_f
-    }
-  }
+  let _ = seg_by
+  let _ = has_seg
   if has_glass {
     let glasses = k.glass_ats
     let start_gi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(glasses, i0) }
@@ -1461,7 +1419,7 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let mut has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
-  let has_seg = seg_by != 0.0 && !k.band_ats.is_empty()
+  let has_seg = false
   let has_glass = !k.glass_ats.is_empty()
   let union = k.moves_union
   // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` with no outer clip and lies inside `(h0..h3)`.
@@ -2083,16 +2041,8 @@ fn island_still(id : view::NodeId, built : Int) -> Bool {
 /// (as the frame's paint follows what it reads: a frame asked for as it changes, that paint read anew), and the glyphs
 /// it draws from kept for it (held in the atlas while it is drawn again: view_glyphs_held).
 fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Unit {
-  // (its pieces from an instance's first on, whether it is kept or drawn anew: Ctx::segs_whole; rolled back where it
-  // put none, as Ctx::segs_whole_at adds none)
-  let seg_before = self.nsegs
-  self.segs_whole()
-  let seg_padded = self.nsegs
   guard riding_now() is Some(r) && r.island && r.id == c.id else {
     paint()
-    if self.nsegs == seg_padded {
-      self.segs_cut(seg_before)
-    }
     return
   }
   let w = match island_watches.get(c.id) {
@@ -2127,9 +2077,6 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
   self.wake_at = -1.0
   self.cycling = false
   w.watch.read(paint)
-  if self.nsegs == seg_padded {
-    self.segs_cut(seg_before)
-  }
   let asked = self.wants_frame ||
   self.wake_at >= 0.0 ||
   self.cycling ||
@@ -2253,7 +2200,6 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     by: by,
     rev: rev,
     k0: self.ninst,
-    seg0: self.segs_whole_at(),
     clips0: clips,
     rings0: rings,
     x: x,
@@ -2542,7 +2488,6 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       }
     }
   }
-  let segs = self.segs_from(l.seg0)
   // (its pictures where their instances are among its own, as gathered: where one is not found so, drawn again only by
   // going through it)
   let pictures = list_pictures_gathered(l.pictures, list_ride_at)
@@ -2570,9 +2515,6 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     clip: e,
     inst: inst,
     moves: moves,
-    segs: segs,
-    seg0: l.seg0,
-    pack: SegPack::new(),
     spots: empty_ride_spots,
     owners_o: owners_o,
     owners_x0: owners_x0,
@@ -2602,7 +2544,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     ride_kept.put(l.id, kept)
   } else {
     ride_keep(l.id, kept)
-    presented.group_set(group, inst, m)
+    presented.group_set(group, inst, m, moves=moves)
     hostapi::group_set(group, inst, collections::fixed_array_makei(m, fn(i) { moves[i].to_double() }), m)
   }
   ride_groups.set(group, kept)
@@ -2761,6 +2703,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
           } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:1774:56") }
         }
         self.ninst = n0
+        self.trim_shape_tile_spans()
       }
     }
     if !same {
@@ -2768,6 +2711,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
     }
   }
   self.ninst = n0
+  self.trim_shape_tile_spans()
   same
 }
 
@@ -2890,14 +2834,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
 /// as its column has it now, `s` the window's scale of it, cut to `hc`: its shapes' pieces put among the frame's, who
 /// drew what as kept.
 fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
-  let seg_by = if k.segs.is_empty() {
-    0.0
-  } else {
-    self.segs_whole()
-    let by = (self.nsegs / 4 - k.seg0).to_double()
-    self.segs_put(k.segs, k.pack)
-    by
-  }
+  let seg_by = 0.0
   let n = k.out
   let at = self.ninst
   self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)

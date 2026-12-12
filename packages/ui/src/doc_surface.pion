@@ -397,6 +397,7 @@ fn ensure_doc_surface_hooks() -> Unit {
     paint_atom: fn(c, atom, x, y, cw, ch, s, a, laid) {
       c.paint_doc_atom(atom, x, y, cw, ch, s, a, laid=laid)
     },
+    handle_at: doc_surface_handle_at,
     handle_down: doc_surface_handle_down,
     down: doc_surface_down,
     moved: doc_surface_moved,
@@ -2534,13 +2535,12 @@ fn doc_word_is_blank(s : String) -> Bool {
 }
 
 ///|
-/// Primary pointer-down hit test against the focused `DocSurface`'s touch handles (selection start `2`,
-/// selection end `3`, or Android caret teardrop `1`) before child hit-testing, matching `tree_field_handle_down`.
-fn doc_surface_handle_down(x : Double, y : Double, at : Double) -> Bool {
+/// Read-only hit test against the focused `DocSurface`'s touch handles.
+fn doc_surface_handle_hit(x : Double, y : Double) -> Option[(DocSurface, view::NodeId, Int, Double)] {
   let c = g()
-  guard doc_surface_for_said(c.focus_allowed()) is Some(ds) else { return false }
-  guard ds.surface_node is Some(sid) else { return false }
-  guard doc_touch_mode() else { return false }
+  guard doc_surface_for_said(c.focus_allowed()) is Some(ds) else { return Option::None }
+  guard ds.surface_node is Some(sid) else { return Option::None }
+  guard doc_touch_mode() else { return Option::None }
   let near = fn(cx : Double, cy : Double) {
     let dx = x - cx
     let dy = y - cy
@@ -2572,6 +2572,21 @@ fn doc_surface_handle_down(x : Double, y : Double, at : Double) -> Bool {
     which = 1
     dy = y - ds.caret_hy
   }
+  if which == 0 { Option::None } else { Some((ds, sid, which, dy)) }
+}
+
+///|
+/// Whether (`x`, `y`) hits a touch handle of the focused `DocSurface` (read-only).
+fn doc_surface_handle_at(x : Double, y : Double) -> Bool {
+  doc_surface_handle_hit(x, y) is Some(_)
+}
+
+///|
+/// Primary pointer-down hit test against the focused `DocSurface`'s touch handles (selection start `2`,
+/// selection end `3`, or Android caret teardrop `1`) before child hit-testing, matching `tree_field_handle_down`.
+fn doc_surface_handle_down(x : Double, y : Double, at : Double) -> Bool {
+  guard doc_surface_handle_hit(x, y) is Some((ds, sid, which, dy)) else { return false }
+  let c = g()
   if which == 0 {
     return false
   }
@@ -3609,6 +3624,7 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
   if code == key_tab && (mods | mod_shift_key) == mod_shift_key {
     match view_app.v {
       Some(tree) => {
+        // (already inside on_key's outer view_event; inner tree.event reuses its moment)
         tree.event(view_moment(), fn() { c.tab((mods & mod_shift_key) != 0) })
         h_frame_owed()
         return true
@@ -4222,6 +4238,9 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
         c.sync_ime()
       }
     }
+    return true
+  }
+  if kind == text_edit_op {
     return true
   }
   if kind == text_composing {

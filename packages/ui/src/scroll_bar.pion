@@ -394,7 +394,7 @@ fn Ctx::side_bar(
   // of what floats over it, a sidebar's list a point inside its panel's line, its band not cut so)
   let bars = system_bars()
   let mut top = dmax(0.0, bars.top - fy0)
-  let mut foot = dmax(0.0, fy1 - (self.height - bars.bottom))
+  let mut foot = dmax(0.0, fy1 - (self.height - clear_foot_above_ime(bars.bottom, self.ime_inset())))
   for i in self.floating {
     let (t, f) = self.float_takes(i, fx0, fy0, fx1, fy1, float_node)
     top = dmax(top, t)
@@ -722,6 +722,23 @@ fn Ctx::bar_pointer(self : Ctx, x : Double, y : Double) -> Unit {
 ///|
 /// A press on `target`: a bar's thumb (drawn last frame) is held from here, and the press is none of anything else's
 /// (true).
+///|
+/// Read-only check matching `Ctx::bar_press(target)`: whether `target` is a live scroll-bar thumb with an active owner.
+fn Ctx::bar_press_at(self : Ctx, target : Int) -> Bool {
+  if target == 0 {
+    return false
+  }
+  let mut k = self.bars.length() - 1
+  while k >= 0 {
+    let b = self.bars[k]
+    if b.thumb == target {
+      return self.bar_owner(b.id) is Some(_)
+    }
+    k = k - 1
+  }
+  false
+}
+
 fn Ctx::bar_press(self : Ctx, target : Int) -> Bool {
   if target == 0 {
     return false

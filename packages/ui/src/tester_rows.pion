@@ -170,8 +170,8 @@ fn Ctx::rows_check_end(self : Ctx) -> Bool {
         for j in 0..<was.order.length() {
           let i = was.order[j]
           if i >= r.base && i < r.base + r.n {
-            halt::println(("ROWS-PARTED kept  \{line(was.lines, j)}").to_string())
-            halt::println(("ROWS-PARTED built \{line(now, j)}").to_string())
+            tester_diag_emit(("ROWS-PARTED kept  \{line(was.lines, j)}").to_string())
+            tester_diag_emit(("ROWS-PARTED built \{line(now, j)}").to_string())
           }
         }
       }

@@ -551,6 +551,7 @@ static void tell(View *v, int state) {
 static void fail(View *v, const char *why) {
   if (v->loaded || v->failed) return;
   v->failed = 1;
+  v->loading = 0;
   vlog("view %d: failed: %s", v->vid, why);
   tell(v, -1);
 }
@@ -691,7 +692,7 @@ static void apply_place(View *v) {
   Box *b = v->box;
   b->w = bw / s, b->h = bh / s;
   b->px = (px0 - bx) / s, b->py = (py0 - by) / s, b->pw = pw / s, b->ph = ph / s;
-  for (int i = 0; i < 4; i++) b->r[i] = fmax(0, v->r[i]);
+  for (int i = 0; i < 4; i++) b->r[i] = fabs(v->r[i]);
   // (a page too big for one widget: the part of it seen and around it, the page scrolled to it)
   if (v->shown) {
     double ox = band(px0, px0 + pw, fmax(bx, px0), fmin(bx + bw, px0 + pw), v->band_x);
@@ -2620,7 +2621,9 @@ static void make_web(View *v) {
   gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
   sync_audio_mute(v, 1);
   // over the views opened before it
-  gtk_fixed_put(GTK_FIXED(mb_app_under_of(v->wid)), GTK_WIDGET(v->box), 0, 0);
+  GtkWidget *under = mb_app_under_of(v->wid);
+  if (under) gtk_fixed_put(GTK_FIXED(under), GTK_WIDGET(v->box), 0, 0);
+  else g_object_ref_sink(v->box);
   // (its zoom as the app said it before the web view was made: mb_host_view_control 8)
   if ((v->kind == 3 || v->kind == 5) && v->zoom > 0 && v->zoom != 1) wk.webkit_web_view_set_zoom_level(v->web, v->zoom);
   if (v->placed) apply_place(v);
@@ -2642,10 +2645,10 @@ static void make_web(View *v) {
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
   if (kind != 2 && kind != 3 && kind != 5) return 0;
-  // (before the run's first frame is begun (the app's first tree, its window not made yet): taken now, WebKitGTK
-  // loaded and its web view made once that frame is done, so loading it holds up no first frame; missing then, the view
-  // fails, as one that could not be made: mb_views_after_first_frame)
-  int later = !mb_app_first_frame_begun();
+  // (before the run's first frame is done (the app's first tree or first frame): taken now, WebKitGTK loaded and its
+  // web view made once that frame is done, so loading it holds up no first frame; missing then, the view fails, as
+  // one that could not be made: mb_views_after_first_frame)
+  int later = !mb_app_first_frame_done();
   if (!later && !wk_here()) return 0;
   // (a NUL anywhere in a browser's or a site's arg: refused, as its C string would end there and its settings be cut
   // short)
@@ -2718,7 +2721,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
     // (drawn in the canvas where the app paints it: placed as told, on the same device pixels)
     double s = mb_app_scale() > 0 ? mb_app_scale() : 1, px0 = round(x * s), py0 = round(y * s);
     double bx = round(cx0 * s), by = round(cy0 * s);
-    double k0 = fmax(0, r0) * s, k1 = fmax(0, r1) * s, k2 = fmax(0, r2) * s, k3 = fmax(0, r3) * s;
+    double k0 = fabs(r0) * s, k1 = fabs(r1) * s, k2 = fabs(r2) * s, k3 = fabs(r3) * s;
     if (shown)
       vlog("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", vid, px0, py0,
            round((x + fmax(0, w)) * s) - px0, round((y + fmax(0, h)) * s) - py0, bx, by, round(cx1 * s),
@@ -2861,9 +2864,10 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
   if (!v) return -1;
   if (v->kind == 2) out[5] = v->html_len;
   out[6] = v->loaded;
+  if (v->failed) return -1;
   // (a browser's page that failed is said by its state's error, the view still there for the next)
   if (v->kind == 5) return v->loaded || v->error ? 1 : 0;
-  return v->failed ? -1 : v->loaded ? 1 : 0;
+  return v->loaded ? 1 : 0;
 }
 
 // a player's reads, the app answering them
@@ -3209,19 +3213,18 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
 
 int mb_views_webkit(void) { return wk_state > 0; }
 
-// The run's first frame done (linux_app.c): the views its first tree opened made now, as any opened since is at once,
-// placed where the app last placed them.
+// The run's first frame done (linux_app.c): the views opened before or during it made now, as any opened since is at
+// once, placed where the app last placed them (make_web calls apply_place when v->placed is set).
 void mb_views_after_first_frame(void) {
   for (View *v = views; v; v = v->next) {
     if (!v->make_after_frame) continue;
     v->make_after_frame = 0;
-    vlog("view %d: opened in the first tree (kind %d), made after its first frame", v->vid, v->kind);
+    vlog("view %d: opened before the first frame finished (kind %d), made after its first frame", v->vid, v->kind);
     if (!wk_here()) {
       fail(v, "no WebKitGTK 6.0: web views cannot be shown here");
       continue;
     }
     make_web(v);
-    if (v->placed) apply_place(v);
   }
 }
 

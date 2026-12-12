@@ -197,17 +197,29 @@ pub fn liquid_sheet_node(
       }
       let heights = fn() -> (Double, Double) {
         let wh = s.window_h()
-        let half_h = if wh > 0.0 {
-          clamp(wh * 0.52, 260.0, max_height)
-        } else {
-          max_height * 0.72
+        if wh <= 0.0 {
+          return (max_height * 0.72, max_height)
         }
-        let full_h = if wh > 120.0 {
-          if docks_edges() { wh - 32.0 } else { wh - 48.0 }
+        // Mobile hosts (Android/iOS) already subtract the soft keyboard from `window_h()`;
+        // never subtract `keyboard_inset()` a second time here.
+        let ins = if docks_edges() { lerp(ovl_sheet_inset, 0.0, detent_val(s)) } else { ovl_sheet_wide_inset }
+        let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+          let (safe_top, _, _, _) = s.clear()
+          dmax(ins, safe_top)
         } else {
-          max_height
+          ins
         }
-        let full_clamped = if full_h > half_h + 60.0 { full_h } else { half_h + 60.0 }
+        let avail_h = dmax(0.0, wh - ins - top_ins)
+        let full_raw = if wh <= 120.0 || avail_h <= 80.0 {
+          avail_h
+        } else if docks_edges() {
+          dmax(0.0, wh - 32.0)
+        } else {
+          dmax(0.0, wh - 48.0)
+        }
+        let full_clamped = dmin(avail_h, full_raw)
+        let half_raw = clamp(wh * 0.52, dmin(260.0, full_clamped), max_height)
+        let half_h = dmin(half_raw, full_clamped)
         (half_h, full_clamped)
       }
       let card_id_ref : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)
@@ -263,7 +275,13 @@ pub fn liquid_sheet_node(
         }), within=true)
         .padding(view::Live::By(fn() {
           let ins = cur_inset()
-          (ins, ins, ins, ins)
+          let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+            let (safe_top, _, _, _) = room.clear()
+            dmax(ins, safe_top)
+          } else {
+            ins
+          }
+          (ins, top_ins, ins, ins)
         }))
         let released_by_up = ui::ref_new(false)
         let sheet_snaps : Array[Double] = if detents { [0.52, 1.0] } else { [1.0] }
@@ -355,9 +373,29 @@ pub fn liquid_sheet_node(
                 Some(lerp(half_h, full_h, detent_val(card)))
               }))
             } else {
-              let _ = card.max_height(view::Live::Is(Some(max_height)))
+              let _ = card.max_height(view::Live::By(fn() {
+                let wh = s.window_h()
+                if wh > 0.0 {
+                  let ins = cur_inset()
+                  let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+                    let (safe_top, _, _, _) = room.clear()
+                    dmax(ins, safe_top)
+                  } else {
+                    ins
+                  }
+                  Some(dmin(max_height, dmax(0.0, wh - ins - top_ins)))
+                } else {
+                  Some(max_height)
+                }
+              }))
             }
+            ui::keep_keyboard_while_scrolling(card)
+            card.gesture(ui::touch_slop(), drag=fn(_) { () }) |> ignore
             card
+            .clips(view::Live::By(fn() {
+              let wh = s.window_h()
+              dmax(0.0, s.keyboard_inset()) > 0.0 || (wh > 0.0 && wh < max_height + 2.0 * cur_inset())
+            }), down=true)
             .radius(view::Live::By(fn() {
               if is_compact() {
                 ovl_sheet_compact_r()
@@ -386,12 +424,13 @@ pub fn liquid_sheet_node(
             card.box(
               loc=loc,
               fn(handle : view::View) -> Unit {
+                let _ = handle.shrink(view::Live::Is(0.0))
                 dr.handle(
                   handle,
                   extent_by=fn() -> Double {
                     if detents {
                       let wh = s.window_h()
-                      let full = if wh > 0.0 { wh } else { max_height }
+                      let full = if wh > 0.0 { dmax(120.0, wh) } else { max_height }
                       if exp_state.untracked() { full } else { full * 0.52 }
                     } else {
                       320.0
@@ -524,10 +563,12 @@ pub fn liquid_sheet_node(
                 })
               },
             )
-            // Body slot (grows and clips cleanly when `detents=true` expands/contracts)
+            // Body slot (grows and clips cleanly when `detents=true` expands/contracts; shrinks cleanly under `max_height` when `detents=false`)
             card.box(fn(b : view::View) -> Unit {
               if detents {
                 let _ = b.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
+              } else {
+                let _ = b.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0)))
               }
               b
               .padding(view::Live::Is((ovl_sheet_pad, 0.0, ovl_sheet_pad, ovl_sheet_pad)))
@@ -539,6 +580,7 @@ pub fn liquid_sheet_node(
             match footer {
               Some(draw_footer) => {
                 let _ = card.box(fn(f : view::View) -> Unit {
+                  let _ = f.shrink(view::Live::Is(0.0))
                   f.box(fn(sep : view::View) -> Unit {
                     let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                   })
@@ -624,7 +666,15 @@ pub fn liquid_action_sheet_node(
         room
         .width(view::Live::Is(Some(width + 2.0 * ovl_sheet_inset)))
         .max_width(view::Live::Is(Some(width + 2.0 * ovl_sheet_inset)), within=true)
-        .padding(view::Live::Is((ovl_sheet_inset, ovl_sheet_inset, ovl_sheet_inset, ovl_sheet_inset)))
+        .padding(view::Live::By(fn() {
+          let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+            let (safe_top, _, _, _) = room.clear()
+            dmax(ovl_sheet_inset, safe_top)
+          } else {
+            ovl_sheet_inset
+          }
+          (ovl_sheet_inset, top_ins, ovl_sheet_inset, ovl_sheet_inset)
+        }))
         let _ = headless::dialog(
           room,
           fn() {
@@ -639,10 +689,26 @@ pub fn liquid_action_sheet_node(
             stack_id_ref.v = Some(stack.id())
             stack
             .gap(view::Live::Is(ovl_action_gap))
+            .max_height(view::Live::By(fn() {
+              let wh = s.window_h()
+              if wh > 0.0 {
+                let top_ins = if dmax(0.0, s.keyboard_inset()) > 0.0 {
+                  let (safe_top, _, _, _) = room.clear()
+                  dmax(ovl_sheet_inset, safe_top)
+                } else {
+                  ovl_sheet_inset
+                }
+                Some(dmax(0.0, wh - ovl_sheet_inset - top_ins))
+              } else {
+                None
+              }
+            }))
             .alpha(view::Live::By(fn() { look().alpha }))
             .offset(view::Live::By(fn() { (0.0, look().dy) }))
             stack.box(fn(card : view::View) -> Unit {
               card
+              .shrink(view::Live::Is(1.0))
+              .min_height(view::Live::Is(Some(0.0)))
               .padding(view::Live::Is((ovl_action_pad, ovl_action_pad, ovl_action_pad, ovl_action_pad)))
               .radius(view::Live::Is(ovl_action_radius))
               .lends(surface_context_lent, SurfaceContext::Content)
@@ -652,6 +718,7 @@ pub fn liquid_action_sheet_node(
               if has_header {
                 let _ = card.box(fn(hdr : view::View) -> Unit {
                   hdr
+                  .shrink(view::Live::Is(0.0))
                   .padding(view::Live::Is((ovl_action_hdr_px, ovl_action_hdr_py, ovl_action_hdr_px, ovl_action_hdr_py)))
                   .gap(view::Live::Is(ovl_text_gap))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -673,76 +740,83 @@ pub fn liquid_action_sheet_node(
                   }
                 })
               }
-              card.each(
-                fn() -> Array[ActionSheetKey] {
-                  let arr = items()
-                  let out : Array[ActionSheetKey] = []
-                  let mut i = 0
-                  while i < arr.length() {
-                    let it = arr[i]
-                    let k = "\{i}:\{it.label}:\{it.destructive}:\{it.disabled}"
-                    out.push(ActionSheetKey::{ key: k, idx: i, label: it.label, destructive: it.destructive, disabled: it.disabled })
-                    i += 1
-                  }
-                  out
-                },
-                fn(k : ActionSheetKey) -> String { k.key },
-                fn(slot : view::View, k : signals::Signal[ActionSheetKey]) -> Unit {
-                  let info = k.untracked()
-                  let idx = info.idx
-                  let lbl = info.label
-                  let destructive = info.destructive
-                  let disabled = info.disabled
-                  if idx > 0 || has_header {
-                    let _ = slot.box(fn(sep : view::View) -> Unit {
-                      sep.padding(view::Live::Is((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0)))
-                      let _ = sep.box(fn(line : view::View) -> Unit {
-                        let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
-                      })
-                    })
-                  }
-                  let _ = headless::button(
-                    slot,
-                    fn() { lbl },
-                    fn(_e) -> Unit {
-                      if !disabled {
-                        let arr = signals::untracked(items)
-                        if idx >= 0 && idx < arr.length() {
-                          let it = arr[idx]
-                          if !it.disabled {
-                            (it.on_select)()
-                            dlg.close()
-                          }
-                        }
+              let items_scroll = ui::scroll_box(
+                card,
+                fn(list_inner : view::View) -> Unit {
+                  list_inner.each(
+                    fn() -> Array[ActionSheetKey] {
+                      let arr = items()
+                      let out : Array[ActionSheetKey] = []
+                      let mut i = 0
+                      while i < arr.length() {
+                        let it = arr[i]
+                        let k = "\{i}:\{it.label}:\{it.destructive}:\{it.disabled}"
+                        out.push(ActionSheetKey::{ key: k, idx: i, label: it.label, destructive: it.destructive, disabled: it.disabled })
+                        i += 1
                       }
+                      out
                     },
-                    disabled=fn() { disabled },
-                    loc=loc,
-                    fn(b : view::View, btn : headless::Button) -> Unit {
-                      b
-                      .row(view::Live::Is(true))
-                      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                      .lies_along(view::Live::Is(view::Lies::Middle))
-                      .min_height(view::Live::Is(Some(ovl_action_item_h)))
-                      .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
-                      .radius(view::Live::Is(ovl_action_item_h / 2.0))
-                      .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
-                      ovl_attach_row_ground(
-                        b,
-                        fn() { btn.hovered() },
-                        fn() { btn.pressed() },
-                        disabled=fn() { btn.disabled() },
+                    fn(k : ActionSheetKey) -> String { k.key },
+                    fn(slot : view::View, k : signals::Signal[ActionSheetKey]) -> Unit {
+                      let info = k.untracked()
+                      let idx = info.idx
+                      let lbl = info.label
+                      let destructive = info.destructive
+                      let disabled = info.disabled
+                      if idx > 0 || has_header {
+                        let _ = slot.box(fn(sep : view::View) -> Unit {
+                          sep.padding(view::Live::Is((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0)))
+                          let _ = sep.box(fn(line : view::View) -> Unit {
+                            let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
+                          })
+                        })
+                      }
+                      let _ = headless::button(
+                        slot,
+                        fn() { lbl },
+                        fn(_e) -> Unit {
+                          if !disabled {
+                            let arr = signals::untracked(items)
+                            if idx >= 0 && idx < arr.length() {
+                              let it = arr[idx]
+                              if !it.disabled {
+                                (it.on_select)()
+                                dlg.close()
+                              }
+                            }
+                          }
+                        },
+                        disabled=fn() { disabled },
+                        loc=loc,
+                        fn(b : view::View, btn : headless::Button) -> Unit {
+                          b
+                          .row(view::Live::Is(true))
+                          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                          .lies_along(view::Live::Is(view::Lies::Middle))
+                          .min_height(view::Live::Is(Some(ovl_action_item_h)))
+                          .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
+                          .radius(view::Live::Is(ovl_action_item_h / 2.0))
+                          .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                          ovl_attach_row_ground(
+                            b,
+                            fn() { btn.hovered() },
+                            fn() { btn.pressed() },
+                            disabled=fn() { btn.disabled() },
+                          )
+                          lg_focus_ring(b, fn() { btn.focus_shown() })
+                          let _ = b.box(fn(w : view::View) -> Unit {
+                            let _ = w
+                            .words(view::Live::Is(lbl), look=words_at(ovl_type_heading, weight=weight_medium))
+                            .ink(view::Live::By(fn() { if destructive { ovl_destructive(is_dark_in(w)) } else { colors_in(w).content } }))
+                          })
+                        },
                       )
-                      lg_focus_ring(b, fn() { btn.focus_shown() })
-                      let _ = b.box(fn(w : view::View) -> Unit {
-                        let _ = w
-                        .words(view::Live::Is(lbl), look=words_at(ovl_type_heading, weight=weight_medium))
-                        .ink(view::Live::By(fn() { if destructive { ovl_destructive(is_dark_in(w)) } else { colors_in(w).content } }))
-                      })
                     },
                   )
                 },
+                fill=false,
               )
+              let _ = items_scroll.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0)))
             })
             let _ = headless::button(
               stack,
@@ -751,6 +825,7 @@ pub fn liquid_action_sheet_node(
               loc=loc,
               fn(cancel_v : view::View, btn : headless::Button) -> Unit {
                 cancel_v
+                .shrink(view::Live::Is(0.0))
                 .row(view::Live::Is(true))
                 .lines_up(view::Live::Is(Some(view::Along::Middle)))
                 .lies_along(view::Live::Is(view::Lies::Middle))

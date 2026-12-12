@@ -665,14 +665,17 @@ pub fn Text(
 
 ///|
 /// Conditional mount/unmount JSX component delegating to `parent.show(when, children, ...)`.
+/// Set `contents=true` so the branch is held in a `View::contents` node with no box of its own
+/// (direct children participate in the enclosing container's row, gap, order, and stretch; mounts/unmounts at once).
 pub fn Show(
   parent : view::View,
   when~ : () -> Bool,
   children~ : (view::View) -> Unit,
   at_once~ : Bool = false,
+  contents~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
-  parent.show(when, children, at_once=at_once, loc=loc)
+  parent.show(when, children, at_once=at_once, contents=contents, loc=loc)
   parent
 }
 

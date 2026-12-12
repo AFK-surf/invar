@@ -1,0 +1,292 @@
+///|
+test "sizes_steady_skip: unheld Tester skips sizes_faults completely (Win 1)" {
+  if test_at_a_rate() {
+    return
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(300.0).box(fn(b : view::View) {
+        b.width(100.0).height(40.0).ground(0x336699FFL) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    words_over_held=false,
+    corners_held=false,
+  )
+  for _ in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  let (ran, steady_skipped, unheld_skipped) = t.sizes_steady_stats()
+  debug_assert(ran == 0, "unheld Tester must have ran == 0, got \{ran}")
+  debug_assert(steady_skipped == 0, "unheld Tester must have steady_skipped == 0, got \{steady_skipped}")
+  debug_assert(unheld_skipped >= 10, "unheld Tester must have unheld_skipped >= 10, got \{unheld_skipped}")
+  t.dispose()
+}
+
+///|
+test "sizes_steady_skip: steady frames skip in O(1) and replay exact timestamps before sudden jump (sizes_steady + sizes_across parity)" {
+  if test_at_a_rate() {
+    return
+  }
+  let run_scenario = fn(skip_on : Bool) -> (Array[String], Array[String], (Int, Int, Int)) {
+    let h_sig = signals::signal(40.0)
+    let w_sig = signals::signal(100.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(300.0).box(fn(b : view::View) {
+          b
+          .width(fn() { Some(w_sig.get()) })
+          .height(fn() { Some(h_sig.get()) })
+          .ground(0x336699FFL) |> ignore
+        }) |> ignore
+      },
+      w=400.0,
+      h=300.0,
+      corners_held=false,
+      transitions_only=false,
+    )
+    sizes_steady.skip_enabled = skip_on
+    t.motion = MotionJudged::Count
+    // Smooth ramp for 4 frames, then settle
+    h_sig.set(44.0)
+    t.frame()
+    h_sig.set(47.0)
+    t.frame()
+    h_sig.set(49.0)
+    t.frame()
+    h_sig.set(50.0)
+    t.frame()
+    // 20 consecutive steady frames
+    for _ in 0..<20 {
+      t.frame()
+    }
+    let stats_after_steady = t.sizes_steady_stats()
+    // Sudden 1-frame vertical + horizontal jump without gap reset
+    h_sig.set(95.0)
+    w_sig.set(150.0)
+    t.frame()
+    // Next steady frame triggers sizes_steady + sizes_across detection
+    t.frame()
+    let found_down : Array[String] = []
+    sizes_steady.found.each(fn(s) { found_down.push(s) })
+    let found_across : Array[String] = []
+    sizes_steady.found_across.each(fn(s) { found_across.push(s) })
+    t.dispose()
+    (found_down, found_across, stats_after_steady)
+  }
+  let (down_skip, across_skip, stats_skip) = run_scenario(true)
+  let (down_full, across_full, stats_full) = run_scenario(false)
+  debug_assert(stats_skip.1 > 10, "expected steady_skipped > 10 over 20 steady frames, got ran=\{stats_skip.0} skipped=\{stats_skip.1}")
+  debug_assert(stats_full.1 == 0, "forced full run must have steady_skipped == 0, got \{stats_full.1}")
+  debug_assert(down_skip.length() > 0, "sudden vertical jump after 20 skipped frames must be caught")
+  debug_assert(across_skip.length() > 0, "sudden horizontal jump after 20 skipped frames must be caught")
+  debug_assert(down_skip == down_full, "sizes_steady faults must match 100% between skip and full")
+  debug_assert(across_skip == across_full, "sizes_across faults must match 100% between skip and full")
+}
+
+///|
+test "sizes_steady_skip: smooth motion to dead stop is caught identically with skip enabled vs disabled" {
+  if test_at_a_rate() {
+    return
+  }
+  let run_dead_stop = fn(skip_on : Bool) -> Array[String] {
+    let h_sig = signals::signal(40.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(300.0).box(fn(b : view::View) {
+          b.width(100.0).height(fn() { Some(h_sig.get()) }).ground(0x4488CCFFL) |> ignore
+        }) |> ignore
+      },
+      w=400.0,
+      h=300.0,
+      corners_held=false,
+      transitions_only=false,
+    )
+    sizes_steady.skip_enabled = skip_on
+    t.motion = MotionJudged::Count
+    // Constant speed 15pt/frame then abrupt dead stop
+    h_sig.set(55.0)
+    t.frame()
+    h_sig.set(70.0)
+    t.frame()
+    h_sig.set(85.0)
+    t.frame()
+    // First static frame after motion MUST run full check and catch dead stop
+    t.frame()
+    let found : Array[String] = []
+    sizes_steady.found.each(fn(s) { found.push(s) })
+    t.dispose()
+    found
+  }
+  let with_skip = run_dead_stop(true)
+  let without_skip = run_dead_stop(false)
+  debug_assert(with_skip.length() > 0, "dead stop must be caught")
+  debug_assert(with_skip == without_skip, "dead stop detection must match identically")
+}
+
+///|
+test "sizes_steady_skip: exact byte-identical fault text after 20 skipped frames vs 0 skipped frames" {
+  if test_at_a_rate() {
+    return
+  }
+  let run_exact = fn(skip_on : Bool) -> Array[(Bool, String)] {
+    let h_sig = signals::signal(40.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(300.0).box(fn(b : view::View) {
+          b.width(100.0).height(fn() { Some(h_sig.get()) }).ground(0x336699FFL) |> ignore
+        }) |> ignore
+      },
+      w=400.0,
+      h=300.0,
+      corners_held=false,
+      transitions_only=false,
+    )
+    sizes_steady.skip_enabled = skip_on
+    t.motion = MotionJudged::Count
+    for _ in 0..<20 {
+      t.frame()
+    }
+    if skip_on {
+      let (_, skipped, _) = t.sizes_steady_stats()
+      debug_assert(skipped > 10, "must have skipped > 10 steady frames, got \{skipped}")
+    }
+    // Single-frame jump then hold
+    h_sig.set(88.0)
+    t.frame()
+    // Advance clock 1 display period and call sizes_faults directly to capture exact fault strings
+    let next_t = t.fake.time + t.motion_period()
+    let faults = g().sizes_faults(next_t, t.motion_period())
+    t.dispose()
+    faults
+  }
+  let f_skip = run_exact(true)
+  let f_full = run_exact(false)
+  debug_assert(f_skip.length() > 0, "must produce a fault on sudden jump after 20 steady frames")
+  debug_assert(f_skip == f_full, "fault strings and timestamps must be 100% byte-identical")
+}
+
+///|
+test "sizes_steady_skip: invalidation on resize, hand, looks offset/scale, scroll, old view, and multi-window isolation" {
+  if test_at_a_rate() {
+    return
+  }
+  // 1. Resize, hand, looks offset/scale, and scroll all exit steady skip cleanly
+  let off_x = signals::signal(0.0)
+  let sc_sig = signals::signal(1.0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root
+      .width(400.0)
+      .height(300.0)
+      .box(fn(b : view::View) {
+        b
+        .width(100.0)
+        .height(40.0)
+        .offset(fn() { (off_x.get(), 0.0) })
+        .scale(fn() { sc_sig.get() })
+        .ground(0x225588FFL) |> ignore
+      })
+      .box(fn(sbox : view::View) {
+        sbox
+        .width(200.0)
+        .height(100.0)
+        .scrolls(sc, fn(inner : view::View) {
+          inner.width(200.0).height(400.0).ground(0x556677FFL) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    corners_held=false,
+  )
+  t.motion = MotionJudged::Count
+  for _ in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  let (ran0, skip0, _) = t.sizes_steady_stats()
+  debug_assert(skip0 > 0, "should have armed steady skip before invalidation checks, got ran=\{ran0} skip=\{skip0}")
+
+  // (a) Resize invalidates steady skip
+  t.resize(420.0, 300.0)
+  t.frame(ms=16.0)
+  let (ran1, _, _) = t.sizes_steady_stats()
+  debug_assert(ran1 > ran0, "resize must run full sizes_faults")
+
+  // Re-arm steady
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  let (ran2, skip2, _) = t.sizes_steady_stats()
+  debug_assert(skip2 > skip0, "should re-arm steady skip after resize")
+
+  // (b) Hand event invalidates steady skip
+  rows_steady_hand()
+  t.frame(ms=16.0)
+  let (ran3, _, _) = t.sizes_steady_stats()
+  debug_assert(ran3 > ran2, "hand event must run full sizes_faults")
+
+  // Re-arm steady
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  let (ran4, _, _) = t.sizes_steady_stats()
+
+  // (c) Look offset change invalidates steady skip
+  off_x.set(25.0)
+  t.frame(ms=16.0)
+  let (ran5, _, _) = t.sizes_steady_stats()
+  debug_assert(ran5 > ran4, "looks offset change must run full sizes_faults")
+
+  // Re-arm steady
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  let (ran6, _, _) = t.sizes_steady_stats()
+
+  // (d) Look scale change invalidates steady skip
+  sc_sig.set(1.25)
+  t.frame(ms=16.0)
+  let (ran7, _, _) = t.sizes_steady_stats()
+  debug_assert(ran7 > ran6, "looks scale change must run full sizes_faults")
+
+  // Re-arm steady
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  let (ran8, _, _) = t.sizes_steady_stats()
+
+  // (e) Scroll::put invalidates steady skip
+  sc.put(60.0)
+  t.frame(ms=16.0)
+  let (ran9, _, _) = t.sizes_steady_stats()
+  debug_assert(ran9 > ran8, "scroll change must run full sizes_faults")
+
+  // (f) Multi-window window_kept isolation: window 1 starts with fresh SizesSteady
+  let ran_win0 = ran9
+  as_window(1, fn() {
+    debug_assert(!sizes_steady.steady_armed, "fresh window must not inherit steady_armed")
+    debug_assert(sizes_steady.ran == 0 && sizes_steady.steady_skipped == 0, "fresh window must have clean stats")
+  })
+  debug_assert(t.sizes_steady_stats().0 == ran_win0, "window 0 stats must remain intact after window 1 switch")
+  t.dispose()
+
+  // 2. Old view (Tester::new) fails open and never falsely skips
+  let t_old = Tester::new(
+    fn(c : Ctx) {
+      c.box(style=style(w=Fixed(100.0), h=Fixed(40.0), bg=Color::Card), fn() { () })
+    },
+    w=400.0,
+    h=300.0,
+    corners_held=false,
+  )
+  for _ in 0..<10 {
+    t_old.frame(ms=16.0)
+  }
+  let (old_ran, old_skipped, _) = t_old.sizes_steady_stats()
+  debug_assert(old_ran >= 10, "old view must run full sizes_faults")
+  debug_assert(old_skipped == 0, "old view must never falsely skip, got \{old_skipped}")
+  t_old.dispose()
+}

@@ -71,7 +71,7 @@ pub fn Tester::focus_off_left(self : Tester) -> Array[String] {
   ignore(self)
   match focus_off_left_said() {
     Some(said) => {
-      halt::println(("FOCUS-OFF-LEFT " + said).to_string())
+      tester_diag_emit(("FOCUS-OFF-LEFT " + said).to_string())
       [said]
     }
     Option::None => []
@@ -83,7 +83,7 @@ pub fn Tester::focus_off_left(self : Tester) -> Array[String] {
 /// back for the new one.
 fn focus_off_begun() -> Unit {
   match focus_off_left_said() {
-    Some(said) => halt::println(("FOCUS-OFF-LEFT " + said).to_string())
+    Some(said) => tester_diag_emit(("FOCUS-OFF-LEFT " + said).to_string())
     Option::None => ()
   }
   focus_off_due.v = None

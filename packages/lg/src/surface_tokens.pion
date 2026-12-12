@@ -22,6 +22,10 @@ pub struct SurfacePalette {
   pub card : Int64
   /// Secondary / inset content block solid surface.
   pub card_secondary : Int64
+  /// Recessed well / secondary inspector surface.
+  pub well_bg : Int64
+  /// Muted / read-only / de-emphasized card surface.
+  pub card_muted : Int64
   /// Primary body & heading ink.
   pub ink : Int64
   /// Secondary descriptive ink.
@@ -61,10 +65,12 @@ pub struct SurfacePalette {
 /// Light appearance Content Layer palette.
 pub let surface_light : SurfacePalette = SurfacePalette::{
   canvas: 0xF5F5F7FFL,
-  grouped_bg: 0xF2F2F7FFL,
+  grouped_bg: 0xEFF1F5FFL,
   sidebar: 0xECECEFFFL,
   card: 0xFFFFFFFFL,
   card_secondary: 0xF4F4F7FFL,
+  well_bg: 0xE8ECF2FFL,
+  card_muted: 0xF6F7FAFFL,
   ink: 0x1C1C1EFFL,
   ink_secondary: 0x636366FFL,
   ink_tertiary: 0x8E8E93FFL,
@@ -87,10 +93,12 @@ pub let surface_light : SurfacePalette = SurfacePalette::{
 /// Dark appearance Content Layer palette.
 pub let surface_dark : SurfacePalette = SurfacePalette::{
   canvas: 0x0B0C0EFFL,
-  grouped_bg: 0x000000FFL,
+  grouped_bg: 0x0B0C0FFFL,
   sidebar: 0x141518FFL,
   card: 0x1C1C1EFFL,
   card_secondary: 0x262629FFL,
+  well_bg: 0x0E1015FFL,
+  card_muted: 0x111318FFL,
   ink: 0xF5F5F7FFL,
   ink_secondary: 0xAEAEB2FFL,
   ink_tertiary: 0x8E8E93FFL,
@@ -121,6 +129,8 @@ pub fn surface_for(d : Bool) -> SurfacePalette {
       sidebar: base.sidebar,
       card: base.card,
       card_secondary: base.card_secondary,
+      well_bg: base.well_bg,
+      card_muted: base.card_muted,
       ink: base.ink,
       ink_secondary: base.ink_secondary,
       ink_tertiary: base.ink_tertiary,
@@ -345,6 +355,12 @@ pub fn surface_card_node(
   content_inset? : Double,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
+  elevated~ : Bool = false,
+  well~ : Bool = false,
+  muted~ : Bool = false,
+  fill_by? : () -> Int64,
+  border_by? : () -> Int64,
+  border_width~ : Double = hairline_w,
   label~ : () -> String = fn() { "" },
   title? : () -> String,
   header? : (view::View) -> Unit,
@@ -364,7 +380,18 @@ pub fn surface_card_node(
       }
       (p, ex, py)
     }
-    None => {
+    None =>
+    if well {
+      let ex = match content_inset {
+        Some(v) => dmax(0.0, v)
+        None => 0.0
+      }
+      let py = match pad_y {
+        Some(v) => v
+        None => r_block
+      }
+      (r_block, ex, py)
+    } else {
       let ex = match content_inset {
         Some(v) => dmax(0.0, v)
         None => card_content_inset
@@ -382,9 +409,13 @@ pub fn surface_card_node(
   let radius = match radius {
     Some(r) => r
     None =>
-    match enclosed_radius_in(parent) {
-      Some(ir) => dmin(r_card, dmax(ir, r_block))
-      None => r_overlay
+    if well {
+      r_block
+    } else {
+      match enclosed_radius_in(parent) {
+        Some(ir) => dmin(r_card, dmax(ir, r_block))
+        None => r_overlay
+      }
     }
   }
   let px = ctrl_pad + extra_x
@@ -416,10 +447,37 @@ pub fn surface_card_node(
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
     .ground(view::Live::By(fn() {
-      let s = surface_in(card)
-      if secondary { s.card_secondary } else { s.card }
+      match fill_by {
+        Some(f) => f()
+        None => {
+          let s = surface_in(card)
+          if well {
+            s.well_bg
+          } else if muted {
+            s.card_muted
+          } else if secondary {
+            s.card_secondary
+          } else {
+            s.card
+          }
+        }
+      }
     }))
-    .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
+    .edge(view::Live::By(fn() {
+      let c = match border_by {
+        Some(f) => f()
+        None => surface_in(card).separator
+      }
+      (border_width, c)
+    }))
+    if elevated && !well && !muted {
+      card
+      .shadow(view::Live::By(fn() {
+        if is_dark_in(card) { (8.0, 2.0, 0x00000038L) } else { (6.0, 1.5, 0x0000000AL) }
+      }))
+      .shadow_outside(view::Live::Is(true))
+    }
+    card
     .lends(surface_context_lent, SurfaceContext::Content)
     .lends(card_content_inset_lent, (card.id(), extra_x))
     .lends(card_edge_meta_lent, edge_meta)

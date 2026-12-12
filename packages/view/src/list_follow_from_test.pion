@@ -1,0 +1,460 @@
+// A list held by a standing limit (ListPlace::follow_from) across fills that measure in more than one pass: still held
+// by it as the fill ends, still following its foot (Scroll::follows_now), let go of by the hand, and another said then
+// taking it back to its foot first, held by that one from there.
+
+import "signals"
+
+///|
+/// A list 300 by 200 of `keys` (row k as tall as `tall` says, read as it changes; counted at `est` till measured), that
+/// follows its foot with `room` under its last row, settled at its foot; `t` its clock, on by `lf_run`; `now_ms` the
+/// clock its frames' budgets are read by.
+struct LfList {
+  tree : Tree
+  sc : Scroll
+  place : ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  id : NodeId
+  t : signals::Ref[Double]
+  now_ms : signals::Ref[Double]
+}
+
+///|
+fn lf_list(keys : Array[Int], tall : (Int) -> Double, est : Double, room : Double) -> LfList {
+  let keys_sig = signals::signal_by(keys, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let id : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    let list = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        v.height(fn() { Some(tall(k)) }).ground(0x111111FFL)
+        v.words("row-" + k.to_string()) |> ignore
+      },
+      est~,
+      follows=fn() { true },
+      at_once=true,
+      place~,
+      end_room=fn() { room },
+    )
+    id.v = Some(list.id())
+  })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  place.to_end(glide=false)
+  tree.frame(300.0, 200.0, now=16.0) |> ignore
+  let list_id = match id.v {
+    Some(i) => i
+    Option::None => { p4_assert(false, "the list is built"); NodeId::{ at: 0, gen: 0 } }
+  }
+  LfList::{ tree, sc, place, keys: keys_sig, id: list_id, t: signals::ref_new(16.0), now_ms: signals::ref_new(0.0) }
+}
+
+///|
+/// Frames 16 ms apart for `ms`.
+fn lf_run(l : LfList, ms : Double) -> Unit {
+  let end = l.t.v + ms
+  while l.t.v < end {
+    l.t.v = l.t.v + 16.0
+    l.tree.frame(300.0, 200.0, now=l.t.v) |> ignore
+  }
+}
+
+///|
+/// Where row `k` is drawn, -1000 if it is not.
+fn lf_y(l : LfList, k : Int) -> Double {
+  match p4_row_screen_y(l.tree, "row-" + k.to_string()) {
+    Some(y) => y
+    None => -1000.0
+  }
+}
+
+///|
+/// Twelve rows 40 tall, then those of `more`.
+fn lf_keys(more : Array[Int]) -> Array[Int] {
+  let ks = p4_keys(12)
+  for k in more {
+    ks.push(k)
+  }
+  ks
+}
+
+///|
+/// Rows 101 and 103 are long replies (400), the tail row 999 is 30, the rest 40.
+fn lf_tall(k : Int) -> Double {
+  if k == 101 || k == 103 {
+    400.0
+  } else if k == 999 {
+    30.0
+  } else {
+    40.0
+  }
+}
+
+///|
+/// A list at its foot (counted at 96 till measured, with the tail row 999 under all when `tail`) gets rows 100 and 101,
+/// held by `follow_from(100, margin)`: 100's top `margin` under its top, 101's long reply under it, off its foot.
+fn lf_held(tail : Bool, margin : Double, room : Double) -> LfList {
+  let with_tail = fn(ks : Array[Int]) { if tail { ks.push(999) }; ks }
+  let l = lf_list(with_tail(lf_keys([])), lf_tall, 96.0, room)
+  l.keys.set(with_tail(lf_keys([100, 101])))
+  l.place.follow_from(Some(100), margin~)
+  lf_run(l, 1500.0)
+  l
+}
+
+///|
+/// Held by row 100 (lf_held), two more rows come (102, then 103's long reply) and `follow_from(102)` is said: said with
+/// them, or a frame after (`late`), after `to_end` (glide=true: 1, at once: 2) or not. ListPlace::follow_from: "another
+/// said then (a key come after it) takes it back to its foot first, held by that one from there": 102's top at the
+/// margin. The line it gives, `ok` or `BAD`.
+fn lf_follow_again(late : Bool, tail : Bool, margin : Double, room : Double, glide_first? : Int) -> String {
+  let glide_first = glide_first.unwrap_or(0)
+  let l = lf_held(tail, margin, room)
+  let s1 = "A row-100 \{lf_y(l, 100)}"
+  let ks = lf_keys([100, 101, 102, 103])
+  if tail {
+    ks.push(999)
+  }
+  l.keys.set(ks)
+  if late {
+    lf_run(l, 16.0)
+  }
+  if glide_first == 1 {
+    l.place.to_end(glide=true)
+  } else if glide_first == 2 {
+    l.place.to_end(glide=false)
+  }
+  l.place.follow_from(Some(102), margin~)
+  lf_run(l, 1500.0)
+  let y102 = lf_y(l, 102)
+  let s2 = "B row-100 \{lf_y(l, 100)} row-102 \{y102}"
+  l.tree.dispose()
+  let ok = (y102 - margin).abs() <= 1.0
+  (if ok { "ok " } else { "BAD " }) + "to_end=\{glide_first} late=\{late} tail=\{tail} margin=\{margin} room=\{room}: " + s1 + " " + s2
+}
+
+///|
+test "list follow_from: another said while held by one takes it back to its foot first, held by the new one" {
+  let out : Array[String] = []
+  for late in [false, true] {
+    for tail in [false, true] {
+      out.push(lf_follow_again(late, tail, 0.0, 0.0))
+      out.push(lf_follow_again(late, tail, 24.0, 48.0))
+      out.push(lf_follow_again(late, tail, 24.0, 0.0))
+      out.push(lf_follow_again(late, tail, 0.0, 48.0))
+    }
+  }
+  for g in [1, 2] {
+    out.push(lf_follow_again(false, true, 24.0, 48.0, glide_first=g))
+    out.push(lf_follow_again(true, true, 24.0, 48.0, glide_first=g))
+    out.push(lf_follow_again(false, false, 0.0, 0.0, glide_first=g))
+  }
+  let bad : Array[String] = []
+  for line in out {
+    if line.contains("BAD ") {
+      bad.push(line)
+    }
+  }
+  p4_assert(bad.length() == 0, "\{bad.length()} of \{out.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list follow_from: held by a limit by a fill of more than one pass, it still follows its foot, off it" {
+  for room in [0.0, 48.0] {
+    let l = lf_held(false, 24.0, room)
+    let y100 = lf_y(l, 100)
+    let follows = l.sc.follows_now()
+    let at_foot = l.sc.at_foot_now()
+    l.tree.dispose()
+    p4_assert((y100 - 24.0).abs() <= 1.0, "room=\{room}: row-100 held at 24, at \{y100}")
+    p4_assert(follows, "room=\{room}: held by its limit, not moved by the reader: Scroll::follows_now")
+    p4_assert(!at_foot, "room=\{room}: held off its foot: not Scroll::at_foot_now")
+  }
+}
+
+///|
+/// The hand turns the wheel over the list by `dy` (less: toward its top), as a page's list's tests do; frames run till
+/// it is at rest.
+fn lf_wheel(l : LfList, dy : Double) -> Unit {
+  l.t.v = l.t.v + 16.0
+  l.tree.wheel_at(150.0, 100.0, 0.0, dy, 0, l.t.v) |> ignore
+  lf_run(l, 1500.0)
+}
+
+///|
+test "list follow_from: the hand taking a list held by a limit lets go of it: back at its foot by the wheel, it follows it from there" {
+  for room in [0.0, 48.0] {
+    let l = lf_held(false, 24.0, room)
+    let held_y = lf_y(l, 100)
+    lf_wheel(l, -80.0)
+    let away_y = lf_y(l, 100)
+    let away_follows = l.sc.follows_now()
+    lf_wheel(l, 1200.0)
+    let back_101 = lf_y(l, 101)
+    let back_at_foot = l.sc.at_foot_now()
+    let back_follows = l.sc.follows_now()
+    l.keys.set(lf_keys([100, 101, 102]))
+    lf_run(l, 500.0)
+    let then_102 = lf_y(l, 102)
+    let then_100 = lf_y(l, 100)
+    l.tree.dispose()
+    p4_assert((held_y - 24.0).abs() <= 1.0, "room=\{room}: held at 24 first, at \{held_y}")
+    p4_assert(away_y > held_y + 40.0, "room=\{room}: wheeled toward its top, row-100 from \{held_y} to \{away_y}")
+    p4_assert(!away_follows, "room=\{room}: taken by the hand off its foot, it follows nothing")
+    p4_assert(
+      (back_101 + 400.0 + room - 200.0).abs() <= 1.0,
+      "room=\{room}: wheeled back to its foot, at it (row-101's foot \{room} over the list's), row-101 at \{back_101}",
+    )
+    p4_assert(back_at_foot && back_follows, "room=\{room}: back at its foot: at_foot_now \{back_at_foot}, follows_now \{back_follows}")
+    p4_assert(
+      (then_102 + 40.0 + room - 200.0).abs() <= 1.0,
+      "room=\{room}: a row come then followed to the foot, row-102 at \{then_102} (row-100 at \{then_100})",
+    )
+  }
+}
+
+///|
+test "list follow_from: the rows under the one it is held by growing frame by frame, it stays held and follows its foot" {
+  let grow = signals::signal(400.0)
+  let tall = fn(k : Int) { if k == 101 { grow.get() } else { lf_tall(k) } }
+  let l = lf_list(lf_keys([]), tall, 96.0, 48.0)
+  l.keys.set(lf_keys([100, 101]))
+  l.place.follow_from(Some(100), margin=24.0)
+  lf_run(l, 1500.0)
+  let seen : Array[String] = []
+  for f in 0..<30 {
+    l.tree.event(l.t.v + 1.0, fn() { grow.set(400.0 + (f + 1).to_double() * 17.0) })
+    lf_run(l, 16.0)
+    let y = lf_y(l, 100)
+    let follows = l.sc.follows_now()
+    if (y - 24.0).abs() > 1.0 || !follows {
+      seen.push("frame \{f}: row-100 at \{y}, follows_now \{follows}")
+    }
+  }
+  l.tree.dispose()
+  p4_assert(seen.length() == 0, seen.join(" || "))
+}
+
+///|
+test "list follow_from: a limit that binds only as the new rows are counted at est lets go once they are measured: at its foot, following it" {
+  // (rows 100 and 101 40 tall, counted at 96: by `est` 100's top would go over the margin at its foot, measured all
+  // from it down fits)
+  let l = lf_list(lf_keys([]), fn(_k) { 40.0 }, 96.0, 0.0)
+  l.keys.set(lf_keys([100, 101]))
+  l.place.follow_from(Some(100), margin=24.0)
+  lf_run(l, 1500.0)
+  let y101 = lf_y(l, 101)
+  let at_foot = l.sc.at_foot_now()
+  let follows = l.sc.follows_now()
+  l.keys.set(lf_keys([100, 101, 102]))
+  lf_run(l, 500.0)
+  let y102 = lf_y(l, 102)
+  l.tree.dispose()
+  p4_assert((y101 - 160.0).abs() <= 1.0, "at its foot, row-101 at 160: at \{y101}")
+  p4_assert(at_foot && follows, "at its foot: at_foot_now \{at_foot}, follows_now \{follows}")
+  p4_assert((y102 - 160.0).abs() <= 1.0, "a row come followed to the foot, row-102 at 160: at \{y102}")
+}
+
+///|
+test "list follow_from: None lets go of a limit that holds it: back at its foot" {
+  let l = lf_held(true, 24.0, 48.0)
+  let held_y = lf_y(l, 100)
+  l.place.follow_from(Option::None)
+  lf_run(l, 1500.0)
+  let y999 = lf_y(l, 999)
+  let at_foot = l.sc.at_foot_now()
+  l.tree.dispose()
+  p4_assert((held_y - 24.0).abs() <= 1.0, "held at 24 first, at \{held_y}")
+  p4_assert((y999 + 30.0 + 48.0 - 200.0).abs() <= 1.0 && at_foot, "at its foot: row-999 at \{y999}, at_foot_now \{at_foot}")
+}
+
+///|
+test "list follow_from: held by a limit, to_end glides back to its foot; one said on the way ends the glide where it holds it" {
+  for again in [false, true] {
+    let l = lf_held(false, 24.0, 48.0)
+    l.place.to_end(glide=true)
+    lf_run(l, 48.0)
+    let gliding = l.sc.glides_to_foot()
+    let mid_100 = lf_y(l, 100)
+    if again {
+      l.place.follow_from(Some(101), margin=24.0)
+    }
+    lf_run(l, 1500.0)
+    let y101 = lf_y(l, 101)
+    let at_foot = l.sc.at_foot_now()
+    let follows = l.sc.follows_now()
+    l.tree.dispose()
+    p4_assert(gliding && mid_100 < 24.0 - 1.0, "again=\{again}: on its glide back, row-100 gone up from 24 to \{mid_100}")
+    if again {
+      p4_assert((y101 - 24.0).abs() <= 1.0 && !at_foot && follows, "the glide ends where row-101 is held: at \{y101}, at_foot_now \{at_foot}, follows_now \{follows}")
+    } else {
+      p4_assert((y101 + 400.0 + 48.0 - 200.0).abs() <= 1.0 && at_foot, "glided to its foot: row-101 at \{y101}, at_foot_now \{at_foot}")
+    }
+  }
+}
+
+///|
+/// A list at its foot over rows 100 and 101 (101 a long reply, all measured) is told `follow_from(100)` as 101 grows
+/// by 20, in a frame whose budget a unit of its work spent before (each frame under a budget of 1 ms): the limit binds
+/// in the fill's first pass, which measures 101 anew, and the fill is let go of for the next frame there, where it is
+/// worked out again after the loop. Then row 102 comes, `follow_from(102)` said with it.
+test "list follow_from: held by a limit by a fill its frame's budget cut short, it still follows its foot, off it" {
+  let grow = signals::signal(400.0)
+  let tall = fn(k : Int) { if k == 101 { grow.get() } else { lf_tall(k) } }
+  let l = lf_list(lf_keys([100, 101]), tall, 96.0, 48.0)
+  let frame = fn(first : Bool) {
+    l.t.v = l.t.v + 16.0
+    l.tree.begin_frame_budget(l.now_ms.v + 1.0, fn() { l.now_ms.v })
+    if first {
+      l.tree.event(l.t.v, fn() { grow.set(420.0) })
+      l.place.follow_from(Some(100), margin=24.0)
+      l.tree.note_frame_work_done()
+      l.now_ms.v = l.now_ms.v + 5.0
+    }
+    l.tree.frame(300.0, 200.0, now=l.t.v) |> ignore
+    l.tree.end_frame_budget()
+    l.now_ms.v = l.now_ms.v + 16.0
+  }
+  frame(true)
+  let cut_left = l.tree.has_deferred_fills()
+  let cut_follows = l.sc.follows_now()
+  let cut_at_foot = l.sc.at_foot_now()
+  for _f in 0..<90 {
+    frame(false)
+  }
+  let left = l.tree.has_deferred_fills()
+  let y100 = lf_y(l, 100)
+  let follows = l.sc.follows_now()
+  let at_foot = l.sc.at_foot_now()
+  l.keys.set(lf_keys([100, 101, 102]))
+  l.place.follow_from(Some(102), margin=24.0)
+  lf_run(l, 1500.0)
+  let y102 = lf_y(l, 102)
+  let then_at_foot = l.sc.at_foot_now()
+  l.tree.dispose()
+  p4_assert(cut_left, "the frame it is told in leaves its fill for the next")
+  p4_assert(cut_follows && !cut_at_foot, "the fill cut short: follows_now \{cut_follows}, at_foot_now \{cut_at_foot}")
+  p4_assert(!left, "nothing left for a later frame")
+  p4_assert((y100 - 24.0).abs() <= 1.0, "row-100 held at 24, at \{y100}")
+  p4_assert(follows && !at_foot, "held off its foot, following it: follows_now \{follows}, at_foot_now \{at_foot}")
+  p4_assert(
+    (y102 + 40.0 + 48.0 - 200.0).abs() <= 1.0 && then_at_foot,
+    "another said takes it back to its foot first, where row-102 fits: at \{y102}, at_foot_now \{then_at_foot}",
+  )
+}
+
+///|
+test "list follow_from: pressing a disclosure under a held limit keeps the pressed row in place as the row above it grows" {
+  let keys_sig = signals::signal_by(lf_keys([]), same=p4_arr_eq)
+  let tall_100 = signals::signal(40.0)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let clock = signals::ref_new(0.0)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.width(300.0).height(200.0)
+      root.scrolls_window(
+        sc,
+        fn() { keys_sig.get() },
+        fn(v : View, k : Int) {
+          if k == 101 {
+            v.says(said(Role::Button, label="expand", expanded=false))
+            v.on_press(fn() { tall_100.set(120.0) })
+          }
+          v.height(fn() { Some(if k == 100 { tall_100.get() } else { lf_tall(k) }) }).ground(0x111111FFL)
+          v.words("row-" + k.to_string()) |> ignore
+        },
+        est=96.0,
+        follows=fn() { true },
+        at_once=true,
+        place~,
+      ) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  place.to_end(glide=false)
+  clock.v = 16.0
+  tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  keys_sig.set(lf_keys([100, 101]))
+  place.follow_from(Some(100), margin=24.0)
+  for _i in 0..<40 {
+    clock.v = clock.v + 16.0
+    tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  }
+  let y100_before = p4_row_screen_y(tree, "row-100").unwrap_or(-1000.0)
+  let y101_before = p4_row_screen_y(tree, "row-101").unwrap_or(-1000.0)
+  let pressed = tree.press(150.0, 80.0)
+  clock.v = clock.v + 16.0
+  tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  let y101_after = p4_row_screen_y(tree, "row-101").unwrap_or(-1000.0)
+  tree.dispose()
+  p4_assert((y100_before - 24.0).abs() <= 1.0, "before press: row-100 held at 24, at \{y100_before}")
+  p4_assert((y101_before - 64.0).abs() <= 1.0, "before press: row-101 at 64, at \{y101_before}")
+  p4_assert(pressed, "press hit row-101 disclosure")
+  p4_assert((y101_after - 64.0).abs() <= 1.0, "after press: row-101 stays at 64, moved to \{y101_after}")
+}
+
+///|
+test "list follow_from: pressing a disclosure that grows downward under a held limit keeps follows_now and re-anchors on the next follow_from" {
+  let keys_sig = signals::signal_by(lf_keys([]), same=p4_arr_eq)
+  let tall_101 = signals::signal(400.0)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let clock = signals::ref_new(0.0)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.width(300.0).height(200.0)
+      root.scrolls_window(
+        sc,
+        fn() { keys_sig.get() },
+        fn(v : View, k : Int) {
+          if k == 101 {
+            v.says(said(Role::Button, label="expand", expanded=false))
+            v.on_press(fn() { tall_101.set(480.0) })
+          }
+          v.height(fn() { Some(if k == 101 { tall_101.get() } else { lf_tall(k) }) }).ground(0x111111FFL)
+          v.words("row-" + k.to_string()) |> ignore
+        },
+        est=96.0,
+        follows=fn() { true },
+        at_once=true,
+        place~,
+      ) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  place.to_end(glide=false)
+  clock.v = 16.0
+  tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  keys_sig.set(lf_keys([100, 101]))
+  place.follow_from(Some(100), margin=24.0)
+  for _i in 0..<40 {
+    clock.v = clock.v + 16.0
+    tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  }
+  let pressed = tree.press(150.0, 80.0)
+  for _i in 0..<100 {
+    clock.v = clock.v + 16.0
+    tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  }
+  let y100_mid = p4_row_screen_y(tree, "row-100").unwrap_or(-1000.0)
+  let y101_mid = p4_row_screen_y(tree, "row-101").unwrap_or(-1000.0)
+  let follows_mid = sc.follows_now()
+  keys_sig.set(lf_keys([100, 101, 102, 103]))
+  place.follow_from(Some(102), margin=24.0)
+  for _i in 0..<30 {
+    clock.v = clock.v + 16.0
+    tree.frame(300.0, 200.0, now=clock.v) |> ignore
+  }
+  let y102 = p4_row_screen_y(tree, "row-102").unwrap_or(-1000.0)
+  tree.dispose()
+  p4_assert(pressed, "press hit row-101 disclosure")
+  p4_assert((y100_mid - 24.0).abs() <= 1.0, "after downward grow: row-100 still at 24, at \{y100_mid}")
+  p4_assert((y101_mid - 64.0).abs() <= 1.0, "after downward grow: row-101 still at 64, at \{y101_mid}")
+  p4_assert(follows_mid, "after downward grow: still follows its foot (Scroll::follows_now)")
+  p4_assert((y102 - 24.0).abs() <= 1.0, "next follow_from(102) holds row-102 at 24, at \{y102}")
+}

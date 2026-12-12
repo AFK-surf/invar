@@ -1,0 +1,134 @@
+// Offscreen GPU pixel test for `View::circular_corners(true)` vs default smooth corners.
+// Verifies on real Metal (macOS) and GLES3/llvmpipe (Linux) that:
+// 1. A 100x100 box with radius 24 draws a superellipse by default (inside at (8, 5))
+//    and a circular arc with circular_corners(true) (outside at (8, 5)).
+// 2. A clipped child inside a circular_corners(true) container is cut by the circular arc,
+//    not the smooth superellipse.
+
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn ccf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("circular_corners_film_test: " + msg)
+  }
+}
+
+fn ccf_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let off = (y * w + x) * 4
+  (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), px[off + 3].to_int())
+}
+
+fn ccf_render(w : Int, h : Int, tag : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
+  let png_path = "/tmp/invar_circ_film_\{tag}_\{process_id()}.png"
+  let ok = picture(
+    build,
+    path=png_path,
+    w=w.to_double(),
+    h=h.to_double(),
+    scale=2.0,
+    dark=false,
+  )
+  ccf_check(ok, "film::picture must succeed for " + tag)
+  host::install()
+  let img_id = hostapi::image_load(png_path, 512)
+  ccf_check(img_id > 0, "image_load must return positive id for " + tag)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  let _ = remove_file(png_path)
+  ccf_check(st == 1, "decoded PNG must reach ready state for " + tag)
+  let pw = w * 2
+  let ph = h * 2
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  ccf_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels for " + tag)
+  px
+}
+
+test "film: View::circular_corners draws circular arc box and clip on GPU" {
+  if !is_supported() {
+    return
+  }
+  let w = 100
+  let h = 100
+  let pw = w * 2
+  // 1. Box fill: r=36 on 100x100. At x=12pt (px=24): smooth boundary y=7.50pt (py=15),
+  //    circular boundary y=9.17pt (py=18.34). Pixel (24, 16) is well inside smooth and well outside circular.
+  let px_smooth = ccf_render(w, h, "box_smooth", fn(root : view::View) {
+    root.box(fn(bg) {
+      bg.width(100.0).height(100.0).ground(ui::rgba(255, 255, 255, 255)) |> ignore
+      bg.box(fn(b) {
+        b.width(100.0).height(100.0).radius(36.0).ground(ui::rgba(220, 40, 40, 255)) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let px_circ = ccf_render(w, h, "box_circ", fn(root : view::View) {
+    root.box(fn(bg) {
+      bg.width(100.0).height(100.0).ground(ui::rgba(255, 255, 255, 255)) |> ignore
+      bg.box(fn(b) {
+        b.circular_corners(true) |> ignore
+        b.width(100.0).height(100.0).radius(36.0).ground(ui::rgba(220, 40, 40, 255)) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let s_sh = ccf_rgba(px_smooth, pw, 24, 16)
+  let c_sh = ccf_rgba(px_circ, pw, 24, 16)
+  let c_mid = ccf_rgba(px_circ, pw, 100, 100)
+  // Smooth superellipse covers (12pt, 8.25pt) -> red; circular arc is outside -> pure white
+  ccf_check(s_sh.0 > 200 && s_sh.1 < 80, "smooth box shoulder (24,16) must be inside (red), got (\{s_sh.0},\{s_sh.1},\{s_sh.2})")
+  ccf_check(c_sh.0 > 250 && c_sh.1 > 250 && c_sh.2 > 250, "circular box shoulder (24,16) must be outside (white), got (\{c_sh.0},\{c_sh.1},\{c_sh.2})")
+  ccf_check(c_mid.0 > 200 && c_mid.1 < 80, "circular box center must be red, got (\{c_mid.0},\{c_mid.1},\{c_mid.2})")
+
+  // 2. Clipped child: smooth clip vs circular clip at (24, 16) at 2x
+  let px_clip_smooth = ccf_render(w, h, "clip_smooth", fn(root : view::View) {
+    root.box(fn(bg) {
+      bg.width(100.0).height(100.0).ground(ui::rgba(255, 255, 255, 255)) |> ignore
+      bg.box(fn(b) {
+        b.width(100.0).height(100.0).radius(36.0).clips(true) |> ignore
+        b.box(fn(ch) {
+          ch.width(100.0).height(100.0).ground(ui::rgba(30, 80, 220, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let px_clip_circ = ccf_render(w, h, "clip_circ", fn(root : view::View) {
+    root.box(fn(bg) {
+      bg.width(100.0).height(100.0).ground(ui::rgba(255, 255, 255, 255)) |> ignore
+      bg.box(fn(b) {
+        b.circular_corners(true) |> ignore
+        b.width(100.0).height(100.0).radius(36.0).clips(true) |> ignore
+        b.box(fn(ch) {
+          ch.width(100.0).height(100.0).ground(ui::rgba(30, 80, 220, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let cs_sh = ccf_rgba(px_clip_smooth, pw, 24, 16)
+  let cc_sh = ccf_rgba(px_clip_circ, pw, 24, 16)
+  ccf_check(cs_sh.2 > 200 && cs_sh.0 < 80, "smooth clip shoulder (24,16) must be blue, got (\{cs_sh.0},\{cs_sh.1},\{cs_sh.2})")
+  ccf_check(cc_sh.0 > 250 && cc_sh.1 > 250 && cc_sh.2 > 250, "circular clip shoulder (24,16) must be clipped (white), got (\{cc_sh.0},\{cc_sh.1},\{cc_sh.2})")
+
+  // 3. Populated frame (triggers fast-rect batching / MBUI_FAST_RECT=1): negative radius must NOT enter is_simple_rect.
+  let px_fast = ccf_render(w, h, "box_circ_fast", fn(root : view::View) {
+    root.box(fn(bg) {
+      bg.width(100.0).height(100.0).ground(ui::rgba(255, 255, 255, 255)) |> ignore
+      bg.box(fn(b) {
+        b.circular_corners(true).width(100.0).height(100.0).radius(36.0).ground(ui::rgba(220, 40, 40, 255)) |> ignore
+        for i in 0..<32 {
+          b.box(fn(k) {
+            k.over(true, edges=(Some(50.0), Some(i.to_double()), Option::None, Option::None)).width(2.0).height(1.0).ground(ui::rgba(0, 0, 0, 255)) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  let cf_sh = ccf_rgba(px_fast, pw, 24, 16)
+  ccf_check(cf_sh.0 > 250 && cf_sh.1 > 250 && cf_sh.2 > 250, "circular box in populated fast-rect frame (24,16) must stay white, got (\{cf_sh.0},\{cf_sh.1},\{cf_sh.2})")
+}

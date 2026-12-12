@@ -7,6 +7,8 @@ import android.icu.text.BreakIterator;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
+import android.text.Spanned;
+import android.text.TextWatcher;
 import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -199,6 +201,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Its drawing resumed: ADPF session recreated before the first frame so PowerHAL raises uclamp promptly. */
     @Override
     public void onResume() {
+        solidWake.resume(viewGen);
         mail.resumeWait();
         mail.takeDropped();
         setPreserveEGLContextOnPause(true);
@@ -631,6 +634,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         double t = shotClock;
         takeBacks(Long.MAX_VALUE);
         Native.frame(w, h, density, t, 0);
+        gpuErrors();
         MBText.flushAhead();
         // (a run to a moment: the native views' frames put where they show at once)
         NativeViews.framed(false);
@@ -677,6 +681,33 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         wantFrame();
     }
 
+    // Both drawing modes need an app frame on entry and expiry. Redrawing the kept instances
+    // alone cannot switch the app between glass and solid fill.
+    private final FramePacer.SolidWake solidWake = new FramePacer.SolidWake() {
+        @Override void postDelayed(Runnable wake, long delayMs) {
+            Host.main.postDelayed(wake, delayMs);
+        }
+
+        @Override int currentContext() { return setUp; }
+        @Override int currentGeneration() { return viewGen; }
+
+        @Override void requestIfActive() {
+            if (Host.view == MBView.this && glAlive && !paused) wantFrame();
+        }
+    };
+
+    private void gpuErrors() {
+        int flags = Native.takeGpuError();
+        if (flags == 0) return;
+        solidWake.onError(flags, mine, viewGen);
+        if ((flags & 1) != 0) {
+            Native.trim();
+            Host.log("gl: GL_OUT_OF_MEMORY, trimmed caches and requested solid glass");
+        }
+        if ((flags & 2) != 0 && (flags & FramePacer.SolidWake.STARTED) != 0)
+            Host.log("gl: glass unavailable after retry, requesting solid glass for 15 seconds");
+    }
+
     @Override
     public void onDrawFrame(GL10 gl) {
         // a view not the host's (its activity paused under another of the app's: an OverActivity's draws), kept as it
@@ -716,6 +747,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         long[] at = tk.vsyncAt;
         if (!app && !sys) {
             Native.redraw();
+            gpuErrors();
             glSettling = Native.adaptiveSettling();
             if (pictured) notePictureActivity();
             showAt(at[1]);
@@ -734,6 +766,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         pacedRate = 0;
         boolean more = Native.frame(w, h, density, b.now, b.late);
         buildingFor = -1;
+        gpuErrors();
         MBText.flushAhead();
         glSettling = Native.adaptiveSettling();
         // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
@@ -1036,12 +1069,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         drawnBy = mine;
         int mailDropped = mail.takeDropped();
-        // Zero glGetError() overhead on healthy frames: reads sticky allocation-site GL_OUT_OF_MEMORY flag only.
-        // On OOM, C already evicted glass/blur caches and armed a 15s solid-glass fallback via thermal_throttled().
-        if ((Native.takeGpuError() & 1) != 0) {
-            Native.trim();
-            Host.log("gl: GL_OUT_OF_MEMORY recovered via cache trim + solid glass");
-        }
+        gpuErrors();
         boolean settlingNow = Native.adaptiveSettling();
         glSettling = settlingNow;
         if (settlingNow && pacer.isPacedActive() && liftPending.compareAndSet(false, true)) {
@@ -2239,6 +2267,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         /** What the app was last told, or last told this: the state it has (once it has taken what it was sent). */
         String saidText;
         int saidA, saidB, saidCs = -1, saidCe = -1;
+        final ImeSession.EditTracker editTracker = new ImeSession.EditTracker();
+        boolean suppressEditWatcher;
 
         MBInput(MBView v, int epoch, String initialText, int initialSelStart, int initialSelEnd) {
             super(v, true);
@@ -2247,6 +2277,21 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             viewGen = v.viewGen;
             String t = initialText == null ? "" : initialText;
             ed = Editable.Factory.getInstance().newEditable(t);
+            ed.setSpan(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    if (!suppressEditWatcher && !isStale()) {
+                        String inserted = count > 0 ? s.subSequence(start, start + count).toString() : "";
+                        editTracker.record(start, before, inserted);
+                    }
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {}
+            }, 0, ed.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
             int a = Math.max(0, Math.min(initialSelStart, t.length()));
             int b = Math.max(0, Math.min(initialSelEnd, t.length()));
             Selection.setSelection(ed, a, b);
@@ -2269,8 +2314,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         void invalidate() {
             invalidated = true;
             inputQueue.reset();
-            removeComposingSpans(ed);
-            ed.clear();
+            editTracker.reset();
+            suppressEditWatcher = true;
+            try {
+                removeComposingSpans(ed);
+                ed.clear();
+            } finally {
+                suppressEditWatcher = false;
+            }
             saidText = "";
             saidA = 0;
             saidB = 0;
@@ -2323,15 +2374,26 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final ImeSession.InputQueue.Sink inputSink = new ImeSession.InputQueue.Sink() {
             @Override
             public void sendState(String t, int a, int b, int cs, int ce) {
+                sendStateWithOps(t, a, b, cs, ce, null);
+            }
+
+            @Override
+            public void sendStateWithOps(String t, int a, int b, int cs, int ce, ImeSession.EditOp[] ops) {
                 final int epoch = MBInput.this.sessionEpoch;
                 final int vgen = MBInput.this.viewGen;
                 Host.imeSession.recordLocalEdit(epoch, t, a, b);
                 final int seq = ++Host.imeSent;
                 final int fa = a, fb = b, fcs = cs, fce = ce;
+                final ImeSession.EditOp[] fOps = ops;
                 if (Host.imeLog()) Host.log("ime: edited " + a + "," + b + " composing " + cs + "," + ce + " (" + t.length() + ")");
                 view.toApp(() -> {
                     Host.imeTaken = seq;
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    if (fOps != null) {
+                        for (int i = 0; i < fOps.length; i++) {
+                            Native.text(14, fOps[i].replacement, fOps[i].start, fOps[i].end);
+                        }
+                    }
                     Native.text(6, "", fcs, fce);
                     Native.text(5, t, fa, fb);
                 });
@@ -2368,7 +2430,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
             if (cs > ce) { int x = cs; cs = ce; ce = x; }
-            boolean changed = !(t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe);
+            ImeSession.EditOp[] ops = editTracker.snapshot();
+            editTracker.reset();
+            boolean changed = (ops != null && ops.length > 0)
+                    || !(t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe);
             if (changed) {
                 saidText = t;
                 saidA = a;
@@ -2376,7 +2441,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 saidCs = cs;
                 saidCe = ce;
             }
-            inputQueue.flush(changed, t, a, b, cs, ce, inputSink);
+            inputQueue.flush(changed, t, a, b, cs, ce, ops, inputSink);
         }
 
         InputMethodManager imm() {
@@ -2390,8 +2455,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean acceptAppEdit(String text, int a, int b) {
             if (isStale() || matchesAppState(text, a, b)) return false;
             inputQueue.clearPendingDeletes();
-            removeComposingSpans(ed);
-            ed.replace(0, ed.length(), text);
+            editTracker.reset();
+            suppressEditWatcher = true;
+            try {
+                removeComposingSpans(ed);
+                ed.replace(0, ed.length(), text);
+            } finally {
+                suppressEditWatcher = false;
+            }
             int n = text.length();
             Selection.setSelection(ed, Math.max(0, Math.min(a, n)), Math.max(0, Math.min(b, n)));
             saidText = text;

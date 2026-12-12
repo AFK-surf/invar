@@ -2312,7 +2312,7 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
     RideKept::{
       rev: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, scale: 1.0, zoom: 1.0,
       glyphs: 0, owned: false, clip: FixedArray::make(16, 0.0), inst: inst,
-      moves: FixedArray::make(count, 0), segs: [], seg0: 0, pack: SegPack::new(),
+      moves: FixedArray::make(count, 0),
       spots: empty_ride_spots, owners_o: [], owners_x0: [], owners_x1: [],
       owners_tat: [], owners_tgen: [], owners_mk: [], reach: (0.0, 0.0, 0.0, 0.0),
       inside_x: true, inside_y: true, nodes: 1, kept: empty_ride_kept,

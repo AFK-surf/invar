@@ -72,6 +72,7 @@ test "memory_warning and background trim off-screen decoded images while preserv
   assert_mem_pressure(!image_cache.contains("offscreen.jpg"), "background entry drops off-screen image")
   assert_mem_pressure(image_cache.contains("visible.jpg"), "background entry preserves current-frame image")
   assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after background trim")
+  t.dispose()
 }
 
 test "memory_warning trims off-screen animated GIF expanded frames to zero budget while keeping visible GIF frames" {
@@ -108,4 +109,5 @@ test "memory_warning trims off-screen animated GIF expanded frames to zero budge
   assert_mem_pressure(!m_off.made[1], "memory_warning drops off-screen GIF expanded frames")
   assert_mem_pressure(m_vis.made[1], "memory_warning preserves visible GIF expanded frames")
   assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after GIF pressure trim")
+  t.dispose()
 }

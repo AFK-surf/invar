@@ -55,7 +55,10 @@ public final class Native {
     static native boolean adaptiveSettling();
     /** What drawing holds beyond its frames given back (GL thread, its context current: MBView.trim). */
     static native void trim();
-    /** Reads and clears sticky allocation-site GL_OUT_OF_MEMORY flag (1) without calling glGetError() (GL thread). */
+    /** GL thread, after drawing. Reads and clears sticky flags without a GL query:
+     * 1 for GL_OUT_OF_MEMORY, 2 for glass unavailable after retry and equivalent fallbacks.
+     * JNI also sets 4 (FramePacer.SolidWake.STARTED) only when a new 15-second window opens.
+     * This bit schedules the app frames for entry and expiry. It carries no error information. */
     static native int takeGpuError();
     /** What the app's thread waits for of the GL context done (GL thread: MBView.glSync). */
     static native void glSync();

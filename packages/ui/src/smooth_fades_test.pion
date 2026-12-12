@@ -1,0 +1,103 @@
+import "view"
+
+test "smooth fades keep the winning curve per edge through nesting and transforms" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  inst_fade(a, 0, 4.0, 40.0, 104.0, 40.0, true)
+  inst_fade(a, 0, 6.0, 12.0, 100.0, 40.0, false)
+  inst_fade_across(a, 0, 2.0, 40.0, 102.0, 40.0, false)
+  inst_fade_across(a, 0, 4.0, 40.0, 102.0, 10.0, true)
+  debug_assert(a[53] == -40.0f && a[55] == 40.0f && a[57] == -40.0f && a[59] == 40.0f, "retain either sign by reach")
+  debug_assert(inst_fade_at(a, 0, 14.0, 34.0) == 0.15625 * 0.84375, "smooth each edge before multiplying")
+  debug_assert(inst_fade_at(a, 0, 92.0, 90.0) == 0.0625, "linear right and bottom")
+  inst_fade_moved(a, 0, 4.0, 2.0, 6.0)
+  inst_fade_moved_across(a, 0, 4.0, 0.5, 2.0)
+  debug_assert(a[52] == 10.0f && a[53] == -80.0f && a[56] == 6.0f && a[57] == -20.0f, "move lengths with origins")
+  debug_assert(inst_fade_at(a, 0, 11.0, 70.0) == 0.15625 * 0.84375, "same sample after transform")
+  a[5] = 17.0f
+  inst_fade(a, 0, 0.0, 200.0, 0.0, 0.0, true)
+  inst_fade_moved_across(a, 0, 0.0, 2.0, 1.0)
+  debug_assert(a[53] == -80.0f && a[57] == -20.0f, "perspective slots are not fades")
+}
+
+test "smooth fades encode signed lengths only for descendants and expose magnitudes to Tester" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(160.0, 160.0).fades((40.0, 40.0, 40.0, 40.0), smooth=true)
+    root.box(fn(child) {
+      child.size(100.0, 80.0).bg(0x123456FFL)
+    })
+    root.box(fn(clear) {
+      clear.size(100.0, 60.0).bg(0x445566FFL).drawn_clear_of(root)
+    })
+  }, w=160.0, h=160.0, scale=3.0)
+  let sc = t.scene()
+  let down = t.drawn_fades()
+  let across = t.drawn_fades_across()
+  let mut found = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if sc.inst[b + 5] != 0.0f { continue }
+    if sc.inst[b + 3] == 80.0f {
+      debug_assert(sc.inst[b + 53] == -40.0f && sc.inst[b + 59] == -40.0f, "signed lengths")
+      debug_assert(down[i].4 == 40.0 && down[i].6 == 40.0 && across[i].3 == 40.0 && across[i].5 == 40.0, "public lengths")
+      found += 1
+    }
+    if sc.inst[b + 3] == 60.0f {
+      debug_assert(sc.inst[b + 53] == 0.0f && sc.inst[b + 59] == 0.0f, "clear of ancestor")
+      found += 1
+    }
+  }
+  debug_assert(found == 2, "both fills drawn once")
+  t.dispose()
+}
+
+test "smooth fades use the same curve for the window and ink audits" {
+  let rect = (0.0, 0.0, 100.0, 100.0)
+  let outer = wk_fade_apply(wk_fade_none(), rect, (0.0, 40.0, 0.0, 0.0), true)
+  let both = wk_fade_apply(outer, rect, (40.0, 20.0, 0.0, 0.0), false)
+  debug_assert(wk_fade_min(both, 10.0, 10.0, 30.0, 30.0) == 0.25 * 0.15625, "outer top and inner left")
+  debug_assert(wk_fade_min(outer, 0.0, 30.0, 100.0, 100.0) == 0.84375, "smooth opaque end")
+  debug_assert((fade_inset(-40.0, 0.15625) - 10.0).abs() < 1.0e-6, "ink threshold inverts smoothstep")
+}
+
+test "smooth fades have identical fast and slow retained movement masks" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  let clip = FixedArray::make(clip_n, 0.0)
+  for j in 0..<4 {
+    a[53 + 2 * j] = -20.0f
+    let fast = ride_moves_fast(a, 0, 0.0, 0.0, 0.0, 0.0, true, 0.0, 0.0, 0.0, 0.0)
+    debug_assert(fast == (512 << j) && ride_moves(a, 0, clip) == fast, "each signed length moves its edge")
+    a[53 + 2 * j] = 0.0f
+  }
+}
+
+test "smooth fades rebind on a transparent root without dropping linear descendants" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    roots.push(root)
+    root.fades((0.0, 40.0, 0.0, 0.0), smooth=true)
+    root.box(fn(child) {
+      child.size(100.0, 80.0).bg(0x123456FFL)
+    })
+  }, w=160.0, h=160.0, scale=3.0)
+  t.check_looks(false)
+  let check = fn(length : Float) {
+    let sc = t.scene()
+    let mut found = 0
+    for i in 0..<sc.ninst {
+      let b = i * inst_size
+      if sc.inst[b + 5] == 0.0f && sc.inst[b + 3] == 80.0f {
+        debug_assert(sc.inst[b + 53] == length, "expected top fade \{length}, got \{sc.inst[b + 53]}")
+        found += 1
+      }
+    }
+    debug_assert(found == 1, "one descendant drawn")
+  }
+  check(-40.0f)
+  roots[0].fades((0.0, 40.0, 0.0, 0.0))
+  t.frame()
+  check(40.0f)
+  roots[0].fades((0.0, 0.0, 0.0, 0.0))
+  t.frame()
+  check(0.0f)
+  t.dispose()
+}

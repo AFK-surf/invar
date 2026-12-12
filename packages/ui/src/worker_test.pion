@@ -377,3 +377,29 @@ test "ui::wake_now and EventQueue::drain_raw work without touching reactive sign
   let drained2 = q.drain_raw(fn(x : Int) -> Unit { sum += x })
   debug_assert(drained2 == 1 && sum == 100, "second drain_raw drains remaining item")
 }
+
+test "FakeHost::new observes direct ui::wake_now and Tester log isolation + mixed log order" {
+  // 1. Direct FakeHost::new + ui::wake_now without prior Worker/EventQueue setup
+  let f = FakeHost::new()
+  let n = f.wakes()
+  wake_now()
+  debug_assert(f.wakes() == n + 1, "FakeHost::wakes() must observe direct ui::wake_now()")
+
+  // 2. Cross-Tester log isolation: stale hostapi::log() in Tester A must not leak into Tester B
+  let ta = Tester::tree(fn(_r : view::View) -> Unit { () })
+  hostapi::log("stale")
+  ta.dispose()
+
+  let tb = Tester::tree(fn(_r : view::View) -> Unit { () })
+  let tb_initial = tb.logs()
+  for line in tb_initial {
+    debug_assert(line != "stale", "stale log from disposed Tester A must not leak into Tester B")
+  }
+
+  // 3. Mixed worker hostapi::log + render-thread h_log ordering in the same Tester
+  hostapi::log("worker first")
+  h_log("render second")
+  let mixed = tb.logs()
+  debug_assert(mixed.length() == 2 && mixed[0] == "worker first" && mixed[1] == "render second", "mixed worker + render logs must preserve exact FIFO order (got \{mixed.length()})")
+  tb.dispose()
+}

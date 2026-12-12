@@ -225,6 +225,9 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   let while_seen = while_seen.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::beside") {
+    return self
+  }
   n.set_beside_piece(piece)
   // (beside another anchor now, or as wide as what it holds: what it was made as wide as before none of its own; said
   // beside one for the first time, none kept of a node let go before at its index)
@@ -746,11 +749,15 @@ pub fn View::drawn_scale(self : View) -> Double {
 ///|
 /// A finger or a button went down in the window at `at`, wherever it lands (the host's, before it goes to
 /// what takes it): one change at that moment, told to what follows the window's presses (View::window_downs).
-pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double) -> Unit {
+/// `finger`: true when the press came from a touch finger rather than a mouse/pen.
+pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double, finger? : Bool) -> Unit {
   let x = x.unwrap_or(-1.0)
   let y = y.unwrap_or(-1.0)
+  let finger = finger.unwrap_or(false)
 
   self.event(at, fn() {
+    self.down_is_finger = finger
+    self.up_moved = false
     let (count, _, _) = self.pressed_anywhere.untracked()
     self.pressed_anywhere.set((count + 1, x, y))
     self.held_anywhere.set(true)
@@ -762,13 +769,28 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double) -> Un
 /// what follows it (View::window_held).
 /// `called_off`: the host called it off (the system took the touch, the pointer left the window, another finger came
 /// down while it was down), not one finger let go alone.
+/// `moved`: the pointer moved past touch slop between `went_down` and `went_up`.
 // called_off said to View::window_called_off (zz_invar_list_lift.pion)
-pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool) -> Unit {
+pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool, moved? : Bool) -> Unit {
   let called_off = called_off.unwrap_or(false)
+  let moved = moved.unwrap_or(false)
   self.event(at, fn() {
     let_go_called_off.v = called_off
+    self.up_moved = moved
     self.held_anywhere.set(false)
   })
+}
+
+///|
+/// Whether the most recent window press (`Tree::went_down`) came from a touch finger. Not followed.
+pub fn View::window_down_is_finger(self : View) -> Bool {
+  self.tree.down_is_finger
+}
+
+///|
+/// Whether the most recent released window press (`Tree::went_up`) moved past touch slop. Not followed.
+pub fn View::window_up_moved(self : View) -> Bool {
+  self.tree.up_moved
 }
 
 ///|

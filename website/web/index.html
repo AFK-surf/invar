@@ -113,7 +113,7 @@
           </div>
           <div class="dock-stats">
             <div class="dock-stat"><strong class="num">6</strong><span data-en="platforms, one pipeline" data-zh="个平台，一条管线">platforms, one pipeline</span></div>
-            <div class="dock-stat"><strong class="num">58</strong><span data-en="core packages" data-zh="个核心包">core packages</span></div>
+            <div class="dock-stat"><strong class="num">57</strong><span data-en="core packages" data-zh="个核心包">core packages</span></div>
             <div class="dock-stat"><strong class="num">259</strong><span data-en="Arc components" data-zh="个 Arc 组件">Arc components</span></div>
           </div>
         </div>
@@ -182,21 +182,17 @@
             <p class="sec-lede" data-en="A signal writes straight into the retained GPU tree. No re-render, no diff." data-zh="信号直接写入保留模式的 GPU 节点树。无需重渲染，无需比对。">A signal writes straight into the retained GPU tree. No re-render, no diff.</p>
           </header>
 
-          <div class="sig-grid" id="signals-vs-vdom">
-            <div class="panel sig-panel is-vdom reveal" style="--d:1" data-sig="vdom">
-              <div class="sig-top"><h3>Virtual DOM</h3><span class="label mono" data-en="re-render → diff → patch" data-zh="重渲染 → 比对 → 打补丁">re-render → diff → patch</span></div>
-              <div class="ui-mock" aria-hidden="true"></div>
-              <div class="sig-meter" aria-hidden="true"></div>
-              <div class="sig-count"><strong class="num" data-sig-count>0</strong><span><span data-en="of" data-zh="共">of</span> <span data-sig-total>35</span> <span data-en="components re-run" data-zh="个组件，全部重跑">components re-run</span></span></div>
+          <div class="sx reveal" id="signals-vs-vdom">
+            <div class="sx-side" data-sx="scan">
+              <div class="sx-head"><h3 class="sx-name" data-en="Whole-set diff" data-zh="逐格比对">Whole-set diff</h3><span class="sx-meter num" data-en="8 cells checked" data-zh="8 格">8 cells checked</span></div>
+              <div class="sx-grid" role="group" data-aria-en="Whole-set diff, 8 cells checked" data-aria-zh="逐格比对，8 格" aria-label="Whole-set diff, 8 cells checked"></div>
             </div>
-            <div class="panel sig-panel is-invar reveal" style="--d:2" data-sig="invar">
-              <div class="sig-top"><h3>Invar</h3><span class="label mono" data-en="signal → node → GPU" data-zh="信号 → 节点 → GPU">signal → node → GPU</span></div>
-              <div class="ui-mock" aria-hidden="true"></div>
-              <div class="sig-meter" aria-hidden="true"></div>
-              <div class="sig-count"><strong class="num" data-sig-count>1</strong><span><span data-en="of" data-zh="共">of</span> <span data-sig-total>35</span> <span data-en="nodes written" data-zh="个节点，只写这一个">nodes written</span></span></div>
+            <div class="sx-side" data-sx="direct">
+              <div class="sx-head"><h3 class="sx-name">Invar</h3><span class="sx-meter num" data-en="1 cell updated" data-zh="只更新 1 格">1 cell updated</span></div>
+              <div class="sx-grid" role="group" data-aria-en="Invar, 1 cell updated" data-aria-zh="Invar，只更新 1 格" aria-label="Invar, 1 cell updated"></div>
             </div>
           </div>
-          <p class="sig-hint reveal" data-en="Click any tile. Same state change, both architectures." data-zh="点击任意方块：同一次状态变化，两种架构各自的工作量。">Click any tile. Same state change, both architectures.</p>
+          <p class="sx-note reveal" data-en="Tap a number to add one and compare the updates." data-zh="点任意数字加 1，看看两种更新方式。">Tap a number to add one and compare the updates.</p>
         </div>
       </section>
 
@@ -424,7 +420,7 @@
           <div class="eco-top">
             <header class="sec-head reveal">
               <div class="eyebrow mono"><span class="eb-num">06</span><span class="eb-rule"></span><span data-en="Ecosystem" data-zh="生态">Ecosystem</span></div>
-              <h2 class="sec-title"><span data-en="58 packages," data-zh="58 个核心包，">58 packages,</span> <span class="t-dim" data-en="layer by layer." data-zh="层层分明。">layer by layer.</span></h2>
+              <h2 class="sec-title"><span data-en="57 packages," data-zh="57 个核心包，">57 packages,</span> <span class="t-dim" data-en="layer by layer." data-zh="层层分明。">layer by layer.</span></h2>
             </header>
             <div class="eco-actions reveal" style="--d:1">
               <a class="btn btn-ghost" href="https://github.com/AFK-surf/invar/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md ↗</a>
@@ -460,8 +456,8 @@
             <div class="wall-names"><span class="is-key">flex</span><span>pixels</span><span class="is-key">paint</span><span>damage</span><span>layer1a_check</span></div>
           </div>
           <div class="stratum is-base">
-            <div class="stratum-h"><span class="st-n">16</span><strong data-en="Foundations" data-zh="基础库">Foundations</strong></div>
-            <div class="wall-names"><span>collections</span><span>utf16</span><span>halt</span><span>redacted</span><span>causal</span><span>dmath</span><span>color</span><span>codec</span><span>zip</span><span>pdftext</span><span class="is-key">signals</span><span>machine</span><span>headless_core</span><span class="is-key">text</span><span>shader_source</span><span>layer0_check</span></div>
+            <div class="stratum-h"><span class="st-n">15</span><strong data-en="Foundations" data-zh="基础库">Foundations</strong></div>
+            <div class="wall-names"><span>collections</span><span>utf16</span><span>halt</span><span>redacted</span><span>causal</span><span>dmath</span><span>color</span><span>codec</span><span>zip</span><span class="is-key">signals</span><span>machine</span><span>headless_core</span><span class="is-key">text</span><span>shader_source</span><span>layer0_check</span></div>
           </div>
         </div>
 

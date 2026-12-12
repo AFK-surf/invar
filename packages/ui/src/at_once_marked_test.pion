@@ -3,7 +3,7 @@ import "view"
 
 // A structure's change said `at_once` (View::switch_by, pick's, show's, each's, a page's list's `at_once`) is there in
 // the frame it is told in. Told outside a transition where only a transition moves it, it is marked as an answer's
-// change is (transition.pion, answer_marked.pion), what is under it in its column stepping with it no jolt
+// change is (transition.pion, view's boxes_changed.pion), what is under it in its column stepping with it no jolt
 // (sizes_steady.pion), as when it says nothing; told in one, `at_once` is no cause of a mark, its step said as ever. One
 // told beside a way still going in that column is judged as ever.
 
@@ -575,7 +575,7 @@ test "at_once: what lies over the others, shown or let go at once, leaves no mar
       t.run_for(500.0)
     }
     let marks = match view_tree() {
-      Some(tr) => tr.answered_seen(from, 1.0e18).length()
+      Some(tr) => tr.props_answered_seen(from, 1.0e18).length() + tr.boxes_changed_seen(from, 1.0e18).length()
       Option::None => -1
     }
     t.dispose()
@@ -865,7 +865,7 @@ fn at_once_block_rows(v : view::View, items : signals::Signal[Array[Int]]) -> Un
 test "at_once: a block shown at once holding an each made empty, its items set after, is no jolt" {
   view::ways_at_checked(true)
   // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
-  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  // takes the new room, kept as the change of the box it is in however its inside comes (boxes_changed.pion))
   at_once_bare(fn() {
     let on = signals::signal(false)
     let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
@@ -880,7 +880,7 @@ test "at_once: a block shown at once holding an each made empty, its items set a
 test "at_once: a block shown at once holding a show of nothing, set to show after, is no jolt" {
   view::ways_at_checked(true)
   // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
-  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  // takes the new room, kept as the change of the box it is in however its inside comes (boxes_changed.pion))
   at_once_bare(fn() {
     let on = signals::signal(false)
     let inner = signals::signal(false)
@@ -899,7 +899,7 @@ test "at_once: a block shown at once holding a show of nothing, set to show afte
 test "at_once: a pick switched at once to a branch holding an each made empty, its items set after, is no jolt" {
   view::ways_at_checked(true)
   // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
-  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  // takes the new room, kept as the change of the box it is in however its inside comes (boxes_changed.pion))
   at_once_bare(fn() {
     let n = signals::signal(1)
     let items = signals::signal_by([], same=fn(a : Array[Int], b : Array[Int]) { a == b })
@@ -920,7 +920,7 @@ test "at_once: a pick switched at once to a branch holding an each made empty, i
 test "at_once: three deep at once, each set after the one holding it, is no jolt" {
   view::ways_at_checked(true)
   // (shown at once in a column laid out, what it holds made or filled after it as each write is told: the block's top
-  // takes the new room, marked there however its inside comes (Tree::mark_top))
+  // takes the new room, kept as the change of the box it is in however its inside comes (boxes_changed.pion))
   at_once_bare(fn() {
     let on = signals::signal(false)
     let inner = signals::signal(false)

@@ -1,5 +1,4 @@
-import "halt"
-// Tests for process-environment hooks in `tester_fps.pion` (`MBUI_TEST_FPS`,
+// Tests for the build-time switches in `tester_fps.pion` (`-D MBUI_TEST_FPS`,
 // `MBUI_TEST_MOTION`, `MBUI_TEST_BARS`, `MBUI_CORNERS_LOOK`).
 
 test "tester_fps: parse_fps_between parses positive finite JSON numbers only" {
@@ -85,7 +84,7 @@ test "tester_fps: live Tester with omitted loc fails closed to Judge under count
   if !had_probe {
     motion_counted_files.remove(probe_file)
   }
-  let motion_env = halt::get_env("MBUI_TEST_MOTION").unwrap_or("")
+  let motion_env = test_motion_defined.unwrap_or("")
   if motion_env == "count" {
     if omitted_motion != MotionJudged::Judge {
       panic("omitted loc must fail closed to Judge under MBUI_TEST_MOTION=count")
@@ -128,10 +127,10 @@ test "tester_fps: motion_runs and corners_looked env predicates" {
   }
 }
 
-test "tester_fps: live Tester respects MBUI_TEST_FPS and MBUI_TEST_MOTION env" {
+test "tester_fps: live Tester follows the MBUI_TEST_FPS, MBUI_TEST_MOTION and MBUI_CORNERS_LOOK defines" {
   let loc = "tester_fps_test.pion:1:1"
   let t = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0, loc=loc)
-  let fps_env = halt::get_env("MBUI_TEST_FPS").unwrap_or("")
+  let fps_env = test_fps_defined.unwrap_or("")
   let expected_between = parse_fps_between(fps_env)
   if (t.between - expected_between).abs() > 1.0e-9 {
     panic("Tester.between mismatch: got " + t.between.to_string() + ", expected " + expected_between.to_string())
@@ -139,12 +138,12 @@ test "tester_fps: live Tester respects MBUI_TEST_FPS and MBUI_TEST_MOTION env" {
   if test_at_a_rate() != (expected_between > 0.0) {
     panic("test_at_a_rate mismatch")
   }
-  let motion_env = halt::get_env("MBUI_TEST_MOTION").unwrap_or("")
+  let motion_env = test_motion_defined.unwrap_or("")
   let expected_motion = judge_motion_mode(motion_env, loc)
   if t.motion != expected_motion {
     panic("Tester.motion mismatch")
   }
-  let corners_env = halt::get_env("MBUI_CORNERS_LOOK").unwrap_or("")
+  let corners_env = corners_look_defined.unwrap_or("")
   let expected_corners = is_corners_looked_env(corners_env)
   let actual_corners = match corners_look.v {
     Some(_) => true

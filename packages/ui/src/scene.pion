@@ -34,6 +34,8 @@ import "view"
 //   52 and whole 53 below it; from its foot, 0 at 54 and whole 55 above it
 //   (none where 53, 55 are 0); 56-59 the same across: from its left, 0 at 56
 //   and whole 57 right of it; from its right, 0 at 58 and whole 59 left of it.
+//   Length slots 53, 55, 57, 59 store magnitudes with a negative sign for
+//   smoothstep, positive for linear. Kind 17 instead stores quad data here.
 // kinds: 0 rounded rect, 1 glyph (alpha mask), 2 shadow (12 > 0: only
 // outside its box, which is 13 above it; 12 < 0: only inside its box, cast by
 // its edge moved by 13, 14 and pulled in by 15, CSS's inset box-shadow:
@@ -465,7 +467,7 @@ fn clip_out_apply_inst(
   if kind == 12.0 || kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
   }
-  let pad = if kind == 17.0 {
+  let pad = if kind == 17.0 || kind == 18.0 {
     1.0
   } else if blur > 0.0 {
     3.0 * blur + 2.0
@@ -816,7 +818,7 @@ fn clip_cut_depth_raw(
       2 => os2
       _ => os3
     }
-    let reach = rr * (1.0 + (paint::smooth_scale - 1.0) * ss)
+    let reach = rr * (1.0 + (paint::smooth_scale - 1.0) * dmax(ss, 0.0))
     let left = j == 0 || j == 3
     let top = j < 2
     let kx = if left { ox0 } else { ox1 }
@@ -860,10 +862,11 @@ fn clip_cut_depth_raw(
         continue
       }
       // (the same corner, as round or rounder: its curve within that one's, the clip's own: no cut)
-      if cx == kx && cy == ky && sr >= rr {
+      if cx == kx && cy == ky && sr >= rr && !(ss < 0.0 && si >= 0.0) {
         continue
       }
-      let sreach = sr * (1.0 + (paint::smooth_scale - 1.0) * si)
+      let si0 = dmax(si, 0.0)
+      let sreach = sr * (1.0 + (paint::smooth_scale - 1.0) * si0)
       // (its curve's square, met by that one)
       let ax0 = if sl { cx } else { cx - sreach }
       let ax1 = if sl { cx + sreach } else { cx }
@@ -872,7 +875,7 @@ fn clip_cut_depth_raw(
       if ax1 < zx0 || ax0 > zx1 || ay1 < zy0 || ay0 > zy1 {
         continue
       }
-      let e = 2.0 / (2.0 + (paint::smooth_exponent - 2.0) * si)
+      let e = 2.0 / (2.0 + (paint::smooth_exponent - 2.0) * si0)
       clip_arc_powers(e)
       for q in 0..=clip_arc_steps {
         let ux = sreach * clip_arc_cos_e[q]
@@ -941,8 +944,21 @@ fn push_circle_clip(cx : Double, cy : Double, r : Double) -> Unit {
 
 ///|
 /// Node `n`'s clip pushed: its rect, its corners rounded as it draws them (radius_at), within the clip it is in.
-fn push_round_clip(n : Node) -> Unit {
-  push_box_clip(n.x, n.y, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3))
+fn push_round_clip(n : Node, inset~ : Double = 0.0) -> Unit {
+  if inset > 0.0 && n.fw > 2.0 * inset && n.fh > 2.0 * inset {
+    push_box_clip(
+      n.x + inset,
+      n.y + inset,
+      n.fw - 2.0 * inset,
+      n.fh - 2.0 * inset,
+      dmax(0.0, n.radius_at(0) - inset),
+      dmax(0.0, n.radius_at(1) - inset),
+      dmax(0.0, n.radius_at(2) - inset),
+      dmax(0.0, n.radius_at(3) - inset),
+    )
+  } else {
+    push_box_clip(n.x, n.y, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3))
+  }
 }
 
 ///|
@@ -951,7 +967,7 @@ fn push_round_clip(n : Node) -> Unit {
 /// the box's own edge, where its border is, which takes no room (what is laid out to its
 /// edge is all of it there, under its border, drawn over it: paint's border_over), as a layer's border over what it
 /// masks. An old view's box's (push_round_clip) and a node's of the window's tree (view_host.pion), the same.
-fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double) -> Unit {
+fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular~ : Bool = false) -> Unit {
   let k = clip_top()
   let s = clip_stack
   let x0 = dmax(x, s[k])
@@ -982,10 +998,10 @@ fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1
   let tr = if own1 && r1 >= p1 { r1 } else { p1 }
   let br = if own2 && r2 >= p2 { r2 } else { p2 }
   let bl = if own3 && r3 >= p3 { r3 } else { p3 }
-  let stl = if own0 && r0 >= p0 { paint::smoothness(r0, room) } else { clip_corner_smooth(k, 0, x0, y0) }
-  let s_tr = if own1 && r1 >= p1 { paint::smoothness(r1, room) } else { clip_corner_smooth(k, 1, x1, y0) }
-  let sbr = if own2 && r2 >= p2 { paint::smoothness(r2, room) } else { clip_corner_smooth(k, 2, x1, y1) }
-  let sbl = if own3 && r3 >= p3 { paint::smoothness(r3, room) } else { clip_corner_smooth(k, 3, x0, y1) }
+  let stl = if own0 && r0 >= p0 { if circular { -1.0 } else { paint::smoothness(r0, room) } } else { clip_corner_smooth(k, 0, x0, y0) }
+  let s_tr = if own1 && r1 >= p1 { if circular { -1.0 } else { paint::smoothness(r1, room) } } else { clip_corner_smooth(k, 1, x1, y0) }
+  let sbr = if own2 && r2 >= p2 { if circular { -1.0 } else { paint::smoothness(r2, room) } } else { clip_corner_smooth(k, 2, x1, y1) }
+  let sbl = if own3 && r3 >= p3 { if circular { -1.0 } else { paint::smoothness(r3, room) } } else { clip_corner_smooth(k, 3, x0, y1) }
   push_clip_raw(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
 }
 
@@ -1285,7 +1301,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   // the glyph after it, its line's first: Ctx::glyphs_by)
   // (an ink worked out as what holds it is painted, for its words, lines and shapes: Ctx::ink_by)
   let color = match ink_now.v {
-    Some(ink) if kind == 1.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 => ink
+    Some(ink) if kind == 1.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 18.0 => ink
     _ => color
   }
   let mut y = y
@@ -1294,7 +1310,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   if !glyph_pushing.v {
     match glyph_look.v {
       Some(f) => {
-        let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0 })
+        let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0, w: 0.0 })
         y = y + l.dy
         alpha = alpha * l.alpha
         if kind == 0.0 || kind == 16.0 {
@@ -1311,7 +1327,14 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   { a[b + 1] = y.to_float() }
   { a[b + 2] = w.to_float() }
   { a[b + 3] = h.to_float() }
-  { a[b + 4] = radius.to_float() }
+  // (a circular-corner node encodes its box-like instance radii negative for the renderers alone;
+  // lines/shapes/glyphs use slot 4 for stroke width or flags and stay untouched)
+  let inst_r = if self.corners_round && radius > 0.0 && (kind == 0.0 || kind == 2.0 || kind == 4.0 || kind == 5.0 || kind == 6.0 || kind == 9.0 || kind == 16.0 || kind == 17.0) {
+    -radius
+  } else {
+    radius
+  }
+  { a[b + 4] = inst_r.to_float() }
   { a[b + 5] = kind.to_float() }
   { a[b + 6] = bw.to_float() }
   { a[b + 7] = blur.to_float() }
@@ -1361,7 +1384,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
     { a[b + 34] = 0.0f }
     { a[b + 35] = 0.0f }
     // its corners all `radius` (a box's each its own: corners_last)
-    let rf = radius.to_float()
+    let rf = inst_r.to_float()
     { a[b + 36] = rf }
     { a[b + 37] = rf }
     { a[b + 38] = rf }
@@ -1408,11 +1431,20 @@ fn Ctx::corners_last_each(self : Ctx, r0 : Double, r1 : Double, r2 : Double, r3 
 fn Ctx::corners_each(self : Ctx, k : Int, r0 : Double, r1 : Double, r2 : Double, r3 : Double) -> Unit {
   let b = k * inst_size
   let a = self.inst
-  a[b + 4] = dmax(dmax(r0, r1), dmax(r2, r3)).to_float()
-  a[b + 36] = r0.to_float()
-  a[b + 37] = r1.to_float()
-  a[b + 38] = r2.to_float()
-  a[b + 39] = r3.to_float()
+  let rm = dmax(dmax(r0, r1), dmax(r2, r3))
+  if self.corners_round {
+    a[b + 4] = if rm > 0.0 { (-rm).to_float() } else { 0.0f }
+    a[b + 36] = if r0 > 0.0 { (-r0).to_float() } else { 0.0f }
+    a[b + 37] = if r1 > 0.0 { (-r1).to_float() } else { 0.0f }
+    a[b + 38] = if r2 > 0.0 { (-r2).to_float() } else { 0.0f }
+    a[b + 39] = if r3 > 0.0 { (-r3).to_float() } else { 0.0f }
+  } else {
+    a[b + 4] = rm.to_float()
+    a[b + 36] = r0.to_float()
+    a[b + 37] = r1.to_float()
+    a[b + 38] = r2.to_float()
+    a[b + 39] = r3.to_float()
+  }
 }
 
 ///|
@@ -1502,16 +1534,73 @@ fn Ctx::emit_rect(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
 
 ///|
 /// The next glyph's own look, where what is painted says one (Ctx::glyphs_by, View::glyphs_by), counted: its line's
-/// box from (x, y), `h` high; it on line `line` of its words, its middle `cx` along it (GlyphAt's).
-fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double) -> Option[view::GlyphLook] {
+/// box from (x, y), `h` high; it on line `line` of its words, its middle `cx` and advance width `w` along it (GlyphAt's).
+fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double, w : Double) -> Option[view::GlyphLook] {
   match glyph_look.v {
     Some(f) => {
       let gi = glyph_n.v
       glyph_n.v = gi + 1
-      Some(f({ index: gi, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: line, cx: cx }))
+      Some(f({ index: gi, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: line, cx: cx, w: w }))
     }
     Option::None => Option::None
   }
+}
+
+///|
+fn glyph_grad_rgba(cl : Int64, cr : Int64, u : Double, eff_alpha : Double) -> (Float, Float, Float, Float) {
+  let lr = ((cl >> 24) & 0xFFL).to_double() / 255.0
+  let lg = ((cl >> 16) & 0xFFL).to_double() / 255.0
+  let lb = ((cl >> 8) & 0xFFL).to_double() / 255.0
+  let la = (cl & 0xFFL).to_double() / 255.0
+  let rr = ((cr >> 24) & 0xFFL).to_double() / 255.0
+  let rg = ((cr >> 16) & 0xFFL).to_double() / 255.0
+  let rb = ((cr >> 8) & 0xFFL).to_double() / 255.0
+  let ra = (cr & 0xFFL).to_double() / 255.0
+  let pr = lr * la + (rr * ra - lr * la) * u
+  let pg = lg * la + (rg * ra - lg * la) * u
+  let pb = lb * la + (rb * ra - lb * la) * u
+  let pa = la + (ra - la) * u
+  if pa > 1.0e-6 {
+    ((pr / pa).to_float(), (pg / pa).to_float(), (pb / pa).to_float(), (pa * eff_alpha).to_float())
+  } else {
+    (0.0f, 0.0f, 0.0f, 0.0f)
+  }
+}
+
+///|
+/// Projects a horizontal `[cl, cr]` gradient defined over the glyph's advance cell `[cell_x0, cell_x0 + adv]`
+/// onto the rasterized ink quad `[set_x, set_x + gw_raw]` and encodes it into slots `b+4` (flag=1.0),
+/// `b+8..11` (left RGBA), and `b+36..39` (right RGBA) of instance `idx`.
+fn Ctx::apply_glyph_grad(
+  self : Ctx,
+  idx : Int,
+  cl : Int64,
+  cr : Int64,
+  set_x : Double,
+  gw_raw : Double,
+  cell_x0 : Double,
+  adv : Double,
+  ga : Double,
+) -> Unit {
+  let (u0, u1) = if adv > 0.0 {
+    (dclamp((set_x - cell_x0) / adv, 0.0, 1.0), dclamp((set_x + gw_raw - cell_x0) / adv, 0.0, 1.0))
+  } else {
+    (0.0, 1.0)
+  }
+  let eff_a = ga * words_alpha.v
+  let (r0, g0, b0, a0) = glyph_grad_rgba(cl, cr, u0, eff_a)
+  let (r1, g1, b1, a1) = glyph_grad_rgba(cl, cr, u1, eff_a)
+  let bi = idx * inst_size
+  let a = self.inst
+  a[bi + 4] = 1.0f
+  a[bi + 8] = r0
+  a[bi + 9] = g0
+  a[bi + 10] = b0
+  a[bi + 11] = a0
+  a[bi + 36] = r1
+  a[bi + 37] = g1
+  a[bi + 38] = b1
+  a[bi + 39] = a1
 }
 
 ///|
@@ -1651,7 +1740,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let line = tl.line_of[c]
     let top = oy + line.to_double() * tl.line_h
     // (its own look, where what holds it says one: numbered whether or not it shows, Ctx::glyphs_by)
-    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + tl.adv_at(c) / 2.0)
+    let adv = tl.adv_at(c)
+    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + adv / 2.0, adv)
     match own {
       Some(l) if l.alpha <= 0.002 => continue
       _ => ()
@@ -1680,7 +1770,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     if g.gw <= 0.0 {
       continue
     }
-    let mut gw = g.gw / z
+    let gw_raw = g.gw / z
+    let mut gw = gw_raw
     let mut gh = g.gh / z
     let mut gx = glyph_x(ox + dx + tl.pen_x(c), g.ox / z, sc, z=z)
     let mut gy = glyph_row(oy, line.to_double() * tl.line_h + tl.ascent, g.oy / z, sc)
@@ -1692,6 +1783,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let mut ga = alpha
     let mut g_turn = 0.0
     let mut g_color : Option[Int64] = None
+    let mut g_color_right : Option[Int64] = None
     match own {
       Some(l) => {
         let ink_x = gx + gw * (1.0 - l.scale) / 2.0
@@ -1704,6 +1796,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         ga = alpha * l.alpha
         g_turn = l.turn
         g_color = l.color
+        g_color_right = l.color_right
       }
       Option::None => ()
     }
@@ -1725,7 +1818,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)
     glyph_pushing.v = true
-    let has_custom_color = !g.color && g_color is Some(_)
+    let has_custom_color = !g.color && (g_color is Some(_) || g_color_right is Some(_))
     let glyph_kind = if g.color { 3.0 } else if has_custom_color { 1.0 } else if adaptive { 7.0 } else { 1.0 }
     let mut line_dx = 0.0
     let mut line_dy = 0.0
@@ -1737,25 +1830,36 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       }
       line_dy = top + tl.line_h * 0.5 - gcy
     }
+    let saved_ink = ink_now.v
     let glyph_col = if g.color {
       0xFFFFFFFFL
     } else {
       match g_color {
         Some(oc) => oc
-        Option::None =>
-        if spans.is_empty() {
+        Option::None => {
+          let base_col = if spans.is_empty() {
           color
         } else {
           span_color(spans, s.starts[c], color)
         }
+          match saved_ink {
+            Some(ink) => ink
+            Option::None => base_col
+          }
+        }
       }
     }
-    let saved_ink = ink_now.v
     if has_custom_color {
       ink_now.v = None
     }
     self.push_inst(gx, gy, gw, gh, 0.0, glyph_kind, line_dx, line_dy, glyph_col, ga, g.u, g.v, // (its pixels in the atlas: as many as the host made)
     g.gw * (sc / zoom), g.gh * (sc / zoom))
+    if !g.color {
+      match g_color_right {
+        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + dx + tl.xs[c], adv, ga)
+        Option::None => ()
+      }
+    }
     if has_custom_color {
       ink_now.v = saved_ink
       match glyph_color_locks.v {
@@ -2089,6 +2193,17 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     bg
   }
   let border_c = if n.bones != 0L { self.bone_ground(n.border_c, n.bones) } else { n.border_c }
+  let border_clip_inset = if border_over && !n.dashed && n.border_w > 0.0 {
+    let eff_c = if (bg & 0xFFL) != 0L { over(bg, border_c) } else { border_c }
+    let eff_a = (eff_c & 0xFFL).to_double() / 255.0 * alpha
+    if eff_a >= 0.999 {
+      opaque_edge_inset(n.border_w, self.scale, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3), false)
+    } else {
+      0.0
+    }
+  } else {
+    0.0
+  }
   if (bg & 0xFFL) != 0L || (n.border_w > 0.0 && !border_over) {
     // (where its border is drawn over what it holds, its ground stops at the border's inside, the border's band left
     // clear: a border seen through is over what is behind the box, as one drawn with its ground is, never over the
@@ -2208,7 +2323,13 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     return
   }
   if n.kind == kind_image {
-    self.paint_image(i, n, alpha)
+    if border_clip_inset > 0.0 {
+      push_round_clip(n, inset=border_clip_inset)
+      self.paint_image(i, n, alpha)
+      pop_clip()
+    } else {
+      self.paint_image(i, n, alpha)
+    }
     line_over()
     return
   }
@@ -2227,7 +2348,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   }
   let clipped = n.clip
   if clipped {
-    push_round_clip(n)
+    push_round_clip(n, inset=border_clip_inset)
   }
   // its scroll bar, where what it holds scrolls past it (scroll_bar.pion): drawn over what it holds, in its clip;
   // the bars of the boxes in its rows scrolled as one, along its foot
@@ -2303,67 +2424,84 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
 }
 
 ///|
+fn fade_length(length : Double, smooth : Bool) -> Double {
+  if smooth { -length } else { length }
+}
+
+///|
+fn fade_edge_at(distance : Double, length : Double) -> Double {
+  if length == 0.0 { return 1.0 }
+  let t = dclamp(distance / length.abs(), 0.0, 1.0)
+  if length < 0.0 { t * t * (3.0 - 2.0 * t) } else { t }
+}
+
+///|
 /// Instance `b` (in `a`) fading out towards a cut softly (52-55): from its top, 0 at `top` and whole `top_soft` below
 /// it; from its foot, 0 at `foot` and whole `foot_soft` above it (a soft of 0: none that way). Where it fades that way
 /// already (a cut inside this one), what fades it more there: the one reaching further in.
-fn inst_fade(a : FixedArray[Float], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double) -> Unit {
-  if top_soft > 0.0 && (a[b + 53] <= 0.0f || top + top_soft > a[b + 52].to_double() + a[b + 53].to_double()) {
+fn inst_fade(a : FixedArray[Float], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double, smooth : Bool) -> Unit {
+  if a[b + 5] == 17.0f { return }
+  if top_soft > 0.0 && (a[b + 53] == 0.0f || top + top_soft > a[b + 52].to_double() + a[b + 53].to_double().abs()) {
     a[b + 52] = top.to_float()
-    a[b + 53] = top_soft.to_float()
+    a[b + 53] = fade_length(top_soft, smooth).to_float()
   }
-  if foot_soft > 0.0 && (a[b + 55] <= 0.0f || foot - foot_soft < a[b + 54].to_double() - a[b + 55].to_double()) {
+  if foot_soft > 0.0 && (a[b + 55] == 0.0f || foot - foot_soft < a[b + 54].to_double() - a[b + 55].to_double().abs()) {
     a[b + 54] = foot.to_float()
-    a[b + 55] = foot_soft.to_float()
+    a[b + 55] = fade_length(foot_soft, smooth).to_float()
   }
 }
 
 ///|
 /// Instance `b`'s fading (52-55) moved as its rect is down the screen: about `oy` by `sy`, then by `dy`.
 fn inst_fade_moved(a : FixedArray[Float], b : Int, oy : Double, sy : Double, dy : Double) -> Unit {
-  if a[b + 53] > 0.0f {
+  if a[b + 5] == 17.0f { return }
+  if a[b + 53] != 0.0f {
     a[b + 52] = (oy + (a[b + 52].to_double() - oy) * sy + dy).to_float()
-    a[b + 53] = (a[b + 53].to_double() * sy).to_float()
+    a[b + 53] = (a[b + 53].to_double() * sy.abs()).to_float()
   }
-  if a[b + 55] > 0.0f {
+  if a[b + 55] != 0.0f {
     a[b + 54] = (oy + (a[b + 54].to_double() - oy) * sy + dy).to_float()
-    a[b + 55] = (a[b + 55].to_double() * sy).to_float()
+    a[b + 55] = (a[b + 55].to_double() * sy.abs()).to_float()
   }
 }
 
 ///|
 /// How much of instance `b` shows at (`x`, `y`) as it fades out towards a cut (52-59): 1 where it does not.
 fn inst_fade_at(a : FixedArray[Float], b : Int, x : Double, y : Double) -> Double {
-  let top = if a[b + 53] > 0.0f { dclamp((y - a[b + 52].to_double()) / a[b + 53].to_double(), 0.0, 1.0) } else { 1.0 }
-  let foot = if a[b + 55] > 0.0f { dclamp((a[b + 54].to_double() - y) / a[b + 55].to_double(), 0.0, 1.0) } else { 1.0 }
-  let start = if a[b + 57] > 0.0f { dclamp((x - a[b + 56].to_double()) / a[b + 57].to_double(), 0.0, 1.0) } else { 1.0 }
-  let end = if a[b + 59] > 0.0f { dclamp((a[b + 58].to_double() - x) / a[b + 59].to_double(), 0.0, 1.0) } else { 1.0 }
+  if a[b + 5] == 17.0f { return 1.0 }
+  let top = fade_edge_at(y - a[b + 52].to_double(), a[b + 53].to_double())
+  let foot = fade_edge_at(a[b + 54].to_double() - y, a[b + 55].to_double())
+  let start = fade_edge_at(x - a[b + 56].to_double(), a[b + 57].to_double())
+  let end = fade_edge_at(a[b + 58].to_double() - x, a[b + 59].to_double())
   top * foot * start * end
 }
 
 ///|
 /// Instance `b` fading out towards a cut across (56-59), as inst_fade does down: from its left, 0 at `start` and whole
 /// `start_soft` right of it; from its right, 0 at `end` and whole `end_soft` left of it.
-fn inst_fade_across(a : FixedArray[Float], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double) -> Unit {
-  if start_soft > 0.0 && (a[b + 57] <= 0.0f || start + start_soft > a[b + 56].to_double() + a[b + 57].to_double()) {
+fn inst_fade_across(a : FixedArray[Float], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double, smooth : Bool) -> Unit {
+  if a[b + 5] == 17.0f { return }
+  if start_soft > 0.0 && (a[b + 57] == 0.0f || start + start_soft > a[b + 56].to_double() + a[b + 57].to_double().abs()) {
     a[b + 56] = start.to_float()
-    a[b + 57] = start_soft.to_float()
+    a[b + 57] = fade_length(start_soft, smooth).to_float()
   }
-  if end_soft > 0.0 && (a[b + 59] <= 0.0f || end - end_soft < a[b + 58].to_double() - a[b + 59].to_double()) {
+  if end_soft > 0.0 && (a[b + 59] == 0.0f || end - end_soft < a[b + 58].to_double() - a[b + 59].to_double().abs()) {
     a[b + 58] = end.to_float()
-    a[b + 59] = end_soft.to_float()
+    a[b + 59] = fade_length(end_soft, smooth).to_float()
   }
 }
 
 ///|
 /// Instance `b`'s fading across (56-59) moved as its rect is: about `ox` by `sx`, then by `dx`.
 fn inst_fade_moved_across(a : FixedArray[Float], b : Int, ox : Double, sx : Double, dx : Double) -> Unit {
-  if a[b + 57] > 0.0f {
+  if a[b + 5] == 17.0f { return }
+  if a[b + 57] != 0.0f {
     a[b + 56] = (ox + (a[b + 56].to_double() - ox) * sx + dx).to_float()
-    a[b + 57] = (a[b + 57].to_double() * sx).to_float()
+    a[b + 57] = (a[b + 57].to_double() * sx.abs()).to_float()
   }
-  if a[b + 59] > 0.0f {
+  if a[b + 59] != 0.0f {
     a[b + 58] = (ox + (a[b + 58].to_double() - ox) * sx + dx).to_float()
-    a[b + 59] = (a[b + 59].to_double() * sx).to_float()
+    a[b + 59] = (a[b + 59].to_double() * sx.abs()).to_float()
   }
 }
 

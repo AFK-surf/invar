@@ -43,8 +43,18 @@ let node_each_row : Int = 1 << 15
 // (its View::grow said by its maker: no layout of a room's sets it then, room.pion; a flag of its own, no input part made
 // for it)
 let node_grow_said : Int = 1 << 16
+// (its corners circular arcs, CSS's border-radius, not the smooth corners drawn by default: View::circular_corners;
+// what is made in it takes it from it as it is made)
+let node_corners_round : Int = 1 << 17
+// (it said View::circular_corners itself: what it takes from where its context comes from (View::inherit_context_from)
+// leaves it as it said)
+let node_corners_said : Int = 1 << 18
+// (it has no box of its own: a slot, View::slot and View::contents; beside `slot` so what a box's property marks
+// reads one word for both it and node_structure_box)
+let node_no_box : Int = 1 << 19
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
-node_structure_own | node_structure_synced | node_each_row | node_grow_said
+node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
+node_no_box
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
@@ -391,6 +401,7 @@ struct LookExtra {
   mut turn : Double
   mut turn_drawn : Bool
   mut fades : (Double, Double, Double, Double)
+  mut fades_smooth : Bool
   mut stretch : Double
   mut drawn_off : (Double, Double)
   mut drawn_exact : Bool
@@ -509,6 +520,7 @@ fn LookExtra::fresh() -> LookExtra {
     turn: 0.0,
     turn_drawn: false,
     fades: (0.0, 0.0, 0.0, 0.0),
+    fades_smooth: false,
     drawn_off: (0.0, 0.0),
     drawn_exact: false,
     ground_drawn: ground_as_laid,
@@ -2296,9 +2308,12 @@ fn Node::set_look_ellipsis_past(self : Node, v : Bool) -> Unit {
 }
 
 ///|
-fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double)) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.fades {
-    self.look_mut().extra_mut().fades = v
+fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double), smooth : Bool) -> Unit {
+  let lengths = (dmax(v.0, 0.0), dmax(v.1, 0.0), dmax(v.2, 0.0), dmax(v.3, 0.0))
+  if !physical_equal(self.look.extra_part, default_look_extra) || lengths != default_look_extra.fades || smooth {
+    let extra = self.look_mut().extra_mut()
+    extra.fades = lengths
+    extra.fades_smooth = smooth
   }
 }
 
@@ -2633,6 +2648,26 @@ fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_look_words_inset(self : Node, v : Bool) -> Unit {
+  if self.look.words_inset() == v {
+    return
+  }
+  self.preserve_content()
+  self.look_mut().set_words_inset(v)
+}
+
+///|
+fn Node::set_look_words_middle(self : Node, v : Bool) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.set_words_middle(v)
+  } else if v != default_look.words_middle() {
+    self.preserve_content()
+    self.look_mut().set_words_middle(v)
+  }
+}
+
+///|
 fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
@@ -2961,6 +2996,7 @@ fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
   self.turn = d.turn
   self.turn_drawn = d.turn_drawn
   self.fades = d.fades
+  self.fades_smooth = d.fades_smooth
   self.stretch = d.stretch
   self.drawn_off = d.drawn_off
   self.drawn_exact = d.drawn_exact

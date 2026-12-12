@@ -403,7 +403,7 @@ test "live_into: generic View::measured takes bare values, signals, closures and
 }
 
 fn glyph_alpha_of(tree : Tree, id_ref : signals::Ref[Option[NodeId]]) -> Double {
-  let at = GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 16.0, top: 0.0, foot: 16.0, line: 0, cx: 5.0 }
+  let at = GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 16.0, top: 0.0, foot: 16.0, line: 0, cx: 5.0, w: 10.0 }
   match tree.glyphs_of(id_of(id_ref)) {
     Some(f) => f(at).alpha
     None => -1.0

@@ -94,6 +94,16 @@ public final class ImeRequestTest {
         expect("nothing focused: the view takes it", ImeRequest.takesFocus(false, false), true);
         expect("a container focused: the view takes it", ImeRequest.takesFocus(true, false), true);
         expect("a page's field focused: left to it", ImeRequest.takesFocus(true, true), false);
+        // Soft-keyboard inset baseline: edge-to-edge measures from the window bottom (no bars subtraction);
+        // non-edge subtracts barsBottom and clamps to 0.
+        expect("edge ime=0", ImeRequest.imeOverPx(true, 0, 144) == 0, true);
+        expect("edge ime<bars reports ime immediately", ImeRequest.imeOverPx(true, 60, 144) == 60, true);
+        expect("edge ime>bars keeps full ime height", ImeRequest.imeOverPx(true, 900, 144) == 900, true);
+        expect("edge negative ime clamped to 0", ImeRequest.imeOverPx(true, -10, 144) == 0, true);
+        expect("non-edge ime=0", ImeRequest.imeOverPx(false, 0, 144) == 0, true);
+        expect("non-edge ime<bars clamped to 0", ImeRequest.imeOverPx(false, 60, 144) == 0, true);
+        expect("non-edge ime==bars is 0", ImeRequest.imeOverPx(false, 144, 144) == 0, true);
+        expect("non-edge ime>bars subtracts bars", ImeRequest.imeOverPx(false, 900, 144) == 756, true);
         if (failures != 0) throw new AssertionError(failures + " IME request test(s) failed");
         System.out.println("IME request tests passed");
     }

@@ -1,0 +1,530 @@
+// The decimals Recharts works its ticks in: decimal.js-light 2.5.1 (MIT, THIRD_PARTY_NOTICES.md) as Recharts runs it,
+// at its default precision of 20 significant digits. Each of `plus`, `minus`, `times` and `div` gives the exact result
+// cut to 20 significant digits toward zero (decimal.js-light rounds them with no rounding mode, which truncates); `mod`
+// takes the whole quotient and its product exactly and cuts only the difference; a decimal is made from a Double's
+// shortest text and read back through its own text, as `new Decimal(x)` and `toNumber` do; a logarithm's floor is the
+// one `Math.floor(new Decimal(x).abs().log(10).toNumber())` gives, the 20 digits read as a Double before the floor.
+
+import "dmath"
+
+///|
+/// A decimal: `d` its digits, the first and last not 0 (none for 0), `e` the power of ten of the first, `neg` its sign
+/// (never for 0: decimal.js-light keeps no negative zero).
+struct Dec {
+  neg : Bool
+  d : Array[Int]
+  e : Int
+}
+
+///|
+/// The significant digits decimal.js-light keeps by default.
+let dec_digits : Int = 20
+
+///|
+fn dzero() -> Dec {
+  Dec::{ neg: false, d: [], e: 0 }
+}
+
+///|
+fn dis_zero(a : Dec) -> Bool {
+  a.d.length() == 0
+}
+
+///|
+/// `digits` (any leading or trailing zeros dropped) with the first at the power `e`.
+fn dmake(neg : Bool, digits : Array[Int], e : Int) -> Dec {
+  let mut lo = 0
+  while lo < digits.length() && digits[lo] == 0 {
+    lo = lo + 1
+  }
+  let mut hi = digits.length()
+  while hi > lo && digits[hi - 1] == 0 {
+    hi = hi - 1
+  }
+  if lo == hi {
+    return dzero()
+  }
+  let out : Array[Int] = []
+  for i in lo..<hi {
+    out.push(digits[i])
+  }
+  Dec::{ neg, d: out, e: e - lo }
+}
+
+///|
+/// The power of ten of `a`'s last digit.
+fn dlast(a : Dec) -> Int {
+  a.e - a.d.length() + 1
+}
+
+///|
+fn dneg(a : Dec) -> Dec {
+  if dis_zero(a) {
+    a
+  } else {
+    Dec::{ neg: !a.neg, d: a.d, e: a.e }
+  }
+}
+
+///|
+fn dabs(a : Dec) -> Dec {
+  Dec::{ neg: false, d: a.d, e: a.e }
+}
+
+///|
+/// 10 to the `k`.
+fn dpow10(k : Int) -> Dec {
+  Dec::{ neg: false, d: [1], e: k }
+}
+
+///|
+/// `n` as a decimal.
+fn dint(n : Int) -> Dec {
+  dint64(n.to_int64())
+}
+
+///|
+/// `n` as a decimal (|`n`| below 2^63).
+fn dint64(n : Int64) -> Dec {
+  let neg = n < 0L
+  let mut m = if neg { -n } else { n }
+  if m == 0L {
+    return dzero()
+  }
+  let rev : Array[Int] = []
+  while m > 0L {
+    rev.push((m % 10L).to_int())
+    m = m / 10L
+  }
+  let digits : Array[Int] = []
+  for i in 0..<rev.length() {
+    digits.push(rev[rev.length() - 1 - i])
+  }
+  dmake(neg, digits, rev.length() - 1)
+}
+
+///|
+/// The digit of `a` at the power `p` (0 past its ends).
+fn dat(a : Dec, p : Int) -> Int {
+  let i = a.e - p
+  if i >= 0 && i < a.d.length() {
+    a.d[i]
+  } else {
+    0
+  }
+}
+
+///|
+/// How `|a|` compares with `|b|`: −1, 0 or 1.
+fn dcmp_abs(a : Dec, b : Dec) -> Int {
+  if dis_zero(a) || dis_zero(b) {
+    return if dis_zero(a) && dis_zero(b) {
+      0
+    } else if dis_zero(a) {
+      -1
+    } else {
+      1
+    }
+  }
+  if a.e != b.e {
+    return if a.e < b.e { -1 } else { 1 }
+  }
+  let n = if a.d.length() > b.d.length() { a.d.length() } else { b.d.length() }
+  for i in 0..<n {
+    let x = if i < a.d.length() { a.d[i] } else { 0 }
+    let y = if i < b.d.length() { b.d[i] } else { 0 }
+    if x != y {
+      return if x < y { -1 } else { 1 }
+    }
+  }
+  0
+}
+
+///|
+/// How `a` compares with `b`: −1, 0 or 1.
+fn dcmp(a : Dec, b : Dec) -> Int {
+  if a.neg != b.neg && !(dis_zero(a) && dis_zero(b)) {
+    return if a.neg { -1 } else { 1 }
+  }
+  let c = dcmp_abs(a, b)
+  if a.neg {
+    -c
+  } else {
+    c
+  }
+}
+
+///|
+fn dlt(a : Dec, b : Dec) -> Bool {
+  dcmp(a, b) < 0
+}
+
+///|
+fn dlte(a : Dec, b : Dec) -> Bool {
+  dcmp(a, b) <= 0
+}
+
+///|
+/// Whether `a` is a whole number (decimal.js-light's `isint`).
+fn disint(a : Dec) -> Bool {
+  dis_zero(a) || dlast(a) >= 0
+}
+
+///|
+/// `a` cut to `sd` significant digits, toward zero.
+fn dtrunc(a : Dec, sd : Int) -> Dec {
+  if a.d.length() <= sd {
+    a
+  } else {
+    let out : Array[Int] = []
+    for i in 0..<sd {
+      out.push(a.d[i])
+    }
+    dmake(a.neg, out, a.e)
+  }
+}
+
+///|
+/// `a` + `b`, exactly.
+fn dadd_exact(a : Dec, b : Dec) -> Dec {
+  if dis_zero(a) {
+    return b
+  }
+  if dis_zero(b) {
+    return a
+  }
+  let hi = (if a.e > b.e { a.e } else { b.e }) + 1
+  let lo = if dlast(a) < dlast(b) { dlast(a) } else { dlast(b) }
+  let n = hi - lo + 1
+  let out = Array::make(n, 0)
+  if a.neg == b.neg {
+    let mut carry = 0
+    for k in 0..<n {
+      let p = lo + k
+      let s = dat(a, p) + dat(b, p) + carry
+      out[n - 1 - k] = s % 10
+      carry = s / 10
+    }
+    return dmake(a.neg, out, hi)
+  }
+  // (the smaller magnitude from the larger, the larger's sign)
+  let c = dcmp_abs(a, b)
+  if c == 0 {
+    return dzero()
+  }
+  let (big, small) = if c > 0 { (a, b) } else { (b, a) }
+  let mut borrow = 0
+  for k in 0..<n {
+    let p = lo + k
+    let mut s = dat(big, p) - dat(small, p) - borrow
+    if s < 0 {
+      s = s + 10
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    out[n - 1 - k] = s
+  }
+  dmake(big.neg, out, hi)
+}
+
+///|
+/// `a` × `b`, exactly.
+fn dmul_exact(a : Dec, b : Dec) -> Dec {
+  if dis_zero(a) || dis_zero(b) {
+    return dzero()
+  }
+  let la = a.d.length()
+  let lb = b.d.length()
+  let r = Array::make(la + lb, 0)
+  for i in 0..<la {
+    for j in 0..<lb {
+      r[i + j + 1] = r[i + j + 1] + a.d[i] * b.d[j]
+    }
+  }
+  let mut carry = 0
+  let mut k = la + lb - 1
+  while k >= 0 {
+    let s = r[k] + carry
+    r[k] = s % 10
+    carry = s / 10
+    k = k - 1
+  }
+  dmake(a.neg != b.neg, r, a.e + b.e + 1)
+}
+
+///|
+/// decimal.js-light's `plus`.
+fn dplus(a : Dec, b : Dec) -> Dec {
+  dtrunc(dadd_exact(a, b), dec_digits)
+}
+
+///|
+/// decimal.js-light's `minus`.
+fn dminus(a : Dec, b : Dec) -> Dec {
+  dtrunc(dadd_exact(a, dneg(b)), dec_digits)
+}
+
+///|
+/// decimal.js-light's `times`.
+fn dtimes(a : Dec, b : Dec) -> Dec {
+  dtrunc(dmul_exact(a, b), dec_digits)
+}
+
+///|
+/// How the whole numbers `x` and `y` (digits, the first the most significant, leading zeros allowed) compare.
+fn wcmp(x : Array[Int], y : Array[Int]) -> Int {
+  let mut i = 0
+  while i < x.length() && x[i] == 0 {
+    i = i + 1
+  }
+  let mut j = 0
+  while j < y.length() && y[j] == 0 {
+    j = j + 1
+  }
+  let lx = x.length() - i
+  let ly = y.length() - j
+  if lx != ly {
+    return if lx < ly { -1 } else { 1 }
+  }
+  for k in 0..<lx {
+    if x[i + k] != y[j + k] {
+      return if x[i + k] < y[j + k] { -1 } else { 1 }
+    }
+  }
+  0
+}
+
+///|
+/// The whole number `x` less `y` (`y` no more than `x`), as many digits as `x`.
+fn wsub(x : Array[Int], y : Array[Int]) -> Array[Int] {
+  let out = Array::make(x.length(), 0)
+  let mut borrow = 0
+  for k in 0..<x.length() {
+    let xi = x[x.length() - 1 - k]
+    let yi = if k < y.length() { y[y.length() - 1 - k] } else { 0 }
+    let mut s = xi - yi - borrow
+    if s < 0 {
+      s = s + 10
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    out[x.length() - 1 - k] = s
+  }
+  out
+}
+
+///|
+/// ⌊`n` / `m`⌋ of whole numbers as digits (`m` not 0), by long division.
+fn wdiv(n : Array[Int], m : Array[Int]) -> Array[Int] {
+  let q : Array[Int] = []
+  if m.length() <= 17 {
+    // (a divisor below 10^17: the remainder and ten times it fit 64 bits)
+    let mut mv = 0L
+    for x in m {
+      mv = mv * 10L + x.to_int64()
+    }
+    let mut r = 0L
+    for x in n {
+      r = r * 10L + x.to_int64()
+      q.push((r / mv).to_int())
+      r = r % mv
+    }
+    return q
+  }
+  let mut rem : Array[Int] = []
+  for x in n {
+    rem.push(x)
+    let mut k = 0
+    while wcmp(rem, m) >= 0 {
+      rem = wsub(rem, m)
+      k = k + 1
+    }
+    q.push(k)
+  }
+  q
+}
+
+///|
+/// `digits` followed by `k` zeros.
+fn wshift(digits : Array[Int], k : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in digits {
+    out.push(x)
+  }
+  for _ in 0..<k {
+    out.push(0)
+  }
+  out
+}
+
+///|
+/// `a` / `b` cut to `sd` significant digits, toward zero; None by 0 (decimal.js-light throws).
+fn ddiv_to(a : Dec, b : Dec, sd : Int) -> Option[Dec] {
+  if dis_zero(b) {
+    return None
+  }
+  if dis_zero(a) {
+    return Some(dzero())
+  }
+  // (|a| = A·10^lastA, |b| = B·10^lastB: ⌊A·10^s / B⌋ has more than `sd` digits)
+  let s = sd + b.d.length() + 2
+  let q = wdiv(wshift(a.d, s), b.d)
+  let r = dmake(a.neg != b.neg, q, dlast(a) - dlast(b) - s + q.length() - 1)
+  Some(dtrunc(r, sd))
+}
+
+///|
+/// decimal.js-light's `div`.
+fn ddiv(a : Dec, b : Dec) -> Option[Dec] {
+  ddiv_to(a, b, dec_digits)
+}
+
+///|
+/// decimal.js-light's `mod`: `a` less `b` times the whole part of `a` / `b` (both exact), cut to 20 digits; its sign
+/// `a`'s. None by 0 (decimal.js-light throws).
+fn dmod(a : Dec, b : Dec) -> Option[Dec] {
+  if dis_zero(b) {
+    return None
+  }
+  if dis_zero(a) {
+    return Some(dzero())
+  }
+  let shift = dlast(a) - dlast(b)
+  let q = if shift >= 0 {
+    wdiv(wshift(a.d, shift), b.d)
+  } else {
+    wdiv(a.d, wshift(b.d, -shift))
+  }
+  let whole = dmake(a.neg != b.neg, q, q.length() - 1)
+  Some(dminus(a, dmul_exact(whole, b)))
+}
+
+///|
+/// The digits and power of ten of `x`'s text (`x` finite, not 0) as JavaScript writes it (`String(x)`: the shortest
+/// digits that read back as `x`, the nearer where two as short do; `dmath::format_double_shortest`).
+fn text_digits(x : Double) -> Option[(Array[Int], Int)] {
+  let s = dmath::format_double_shortest(x)
+  let body = if s.slice(0, 1) == "-" { s.slice(1, s.length()) } else { s }
+  let parts = body.split("e")
+  // (`to_int` reads "+20" as 20)
+  let mut e = if parts.length() > 1 { parts[1].to_int()? } else { 0 }
+  let halves = parts[0].split(".")
+  let text = if halves.length() > 1 {
+    e = e - halves[1].length()
+    halves[0] + halves[1]
+  } else {
+    halves[0]
+  }
+  let digits : Array[Int] = []
+  for i in 0..<text.length() {
+    digits.push(text.slice(i, i + 1).to_int()?)
+  }
+  let d = dmake(false, digits, digits.length() - 1 + e)
+  if dis_zero(d) {
+    None
+  } else {
+    Some((d.d, d.e))
+  }
+}
+
+///|
+/// `x` as a decimal, as `new Decimal(x)` takes it: JavaScript's own text for the number (its shortest digits that read
+/// back as `x`, the nearer where two as short do). None for what is no finite number (decimal.js-light throws).
+fn dec(x : Double) -> Option[Dec] {
+  if !x.is_finite() {
+    return None
+  }
+  if x == 0.0 {
+    return Some(dzero())
+  }
+  let neg = x < 0.0
+  let (full, e) = text_digits(if neg { -x } else { x })?
+  Some(dmake(neg, full, e))
+}
+
+///|
+/// A decimal's number (decimal.js-light's `toNumber`: its text read as a Double, so correctly rounded; past a Double's
+/// range infinite or 0).
+fn dnum(a : Dec) -> Double {
+  if dis_zero(a) {
+    return 0.0
+  }
+  let last = dlast(a)
+  if a.d.length() <= 15 && last >= -22 && last <= 22 {
+    // (the digits exact in a Double, and 10^|last| too: one correctly rounded product or quotient)
+    let mut m = 0.0
+    for x in a.d {
+      m = m * 10.0 + x.to_double()
+    }
+    let mut p = 1.0
+    let k = if last < 0 { -last } else { last }
+    for _ in 0..<k {
+      p = p * 10.0
+    }
+    let v = if last < 0 { m / p } else { m * p }
+    return if a.neg { -v } else { v }
+  }
+  let mut s = if a.neg { "-" } else { "" }
+  for x in a.d {
+    s = s + x.to_string()
+  }
+  s = s + "e" + dlast(a).to_string()
+  match s.to_double() {
+    Some(v) => v
+    None => 0.0 / 0.0
+  }
+}
+
+///|
+/// log10(e) to 60 digits.
+let log10_e_text : String = "434294481903251827651128918916605082294397005803666566114453"
+
+///|
+/// `Math.floor(new Decimal(x).abs().log(10).toNumber())`: the exponent of `|x|`'s first digit, but where `|x|` is
+/// just short of a power of ten, its logarithm's 20 digits read as a Double may be that power's. None for 0 or what
+/// is no finite number (decimal.js-light throws).
+fn log10_floor(x : Double) -> Option[Int] {
+  let a = dabs(dec(x)?)
+  if dis_zero(a) {
+    return None
+  }
+  let k = a.e
+  if a.d.length() == 1 && a.d[0] == 1 {
+    return Some(k)
+  }
+  // (|x| = (1 − t)·10^(k + 1))
+  let t = dadd_exact(dint(1), dneg(Dec::{ neg: false, d: a.d, e: -1 }))
+  if dcmp(t, dpow10(-6)) > 0 {
+    // (δ above 4e-7: its 20 digits read as a Double stay below k + 1)
+    return Some(k)
+  }
+  Some(dnum(log10_close(t, k)?).floor().to_int())
+}
+
+///|
+/// `new Decimal(x).abs().log(10)` for `|x|` = (1 − `t`)·10^(`k` + 1), `t` no more than 1e-6: k + 1 − δ, δ =
+/// −log10(1 − t) = (t + t²/2 + t³/3 + …)·log10(e), its 20 significant digits toward zero (the terms past t³ below
+/// 1e-24 of δ).
+fn log10_close(t : Dec, k : Int) -> Option[Dec] {
+  let keep = 60
+  let t2 = dtrunc(dmul_exact(t, t), keep)
+  let t3 = dtrunc(dmul_exact(t2, t), keep)
+  let series = dadd_exact(dadd_exact(t, ddiv_to(t2, dint(2), keep)?), ddiv_to(t3, dint(3), keep)?)
+  let digits : Array[Int] = []
+  for i in 0..<log10_e_text.length() {
+    digits.push(log10_e_text.slice(i, i + 1).to_int()?)
+  }
+  let delta = dtrunc(dmul_exact(series, dmake(false, digits, -1)), keep)
+  Some(dtrunc(dadd_exact(dint(k + 1), dneg(delta)), dec_digits))
+}
+
+///|
+/// Recharts' `getDigitCount`: 1 for 0, else `log10_floor` + 1. None for what is no finite number.
+fn digit_count(x : Double) -> Option[Int] {
+  if x == 0.0 {
+    return Some(1)
+  }
+  Some(log10_floor(x)? + 1)
+}

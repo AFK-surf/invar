@@ -1,0 +1,100 @@
+import "hostapi"
+import "view"
+
+fn eviction_tile(points : Array[Double]) -> FixedArray[Float] {
+  let c = g()
+  c.ninst = 0
+  c.emit_shape(0.0, 0.0, [(points, true)], true, 0.0, false, 0x2266CCFFL, 1.0)
+  debug_assert(c.ninst == 1 && c.inst[5] == 11.0f, "one atlas tile")
+  let tile : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
+  for i in 0..<inst_size {
+    tile[i] = c.inst[i]
+  }
+  tile
+}
+
+fn eviction_present(tile : FixedArray[Float]) -> Unit {
+  let c = g()
+  c.ninst = 1
+  for i in 0..<inst_size {
+    c.inst[i] = tile[i]
+  }
+  h_present(c.inst, 1)
+}
+
+fn check_shape_reuse(trim : Bool) -> Unit {
+  let empty = fn(_root : view::View) { () }
+  let t = Tester::tree(empty, w=80.0, h=80.0, scale=2.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { empty })
+  let other = window_open_here("other")
+  debug_assert(other > 0, "opened second window")
+  t.atlas_pages_most(2)
+  t.draw()
+  t.record_host()
+  glyphs_forget()
+  let atlas = atlas_of(false)
+  // Keep the first page full so the two triangles use the same slot on a page given back and grown again.
+  let shelves = []
+  if trim {
+    let n = atlas.side() / hostapi::atlas_plot
+    for i in 0..<(n * n) {
+      guard atlas.place(i, hostapi::atlas_plot, hostapi::atlas_plot, glyph_gone) is Some((s, _, _)) else { panic("fill page") }
+      shelves.push(s)
+    }
+  }
+  let key = shapes_cache.next_glyph_key
+  let a = eviction_tile([2.0, 2.0, 22.0, 2.0, 2.0, 22.0])
+  debug_assert(shape_tile_cover_at(a, 0, 5.0, 5.0, g().scale) > 0.9, "first triangle covers sample")
+  for wid in [0, other] {
+    t.in_window(wid, fn() {
+      eviction_present(a)
+      eviction_present(a)
+      debug_assert(presented_share.v == 0.0 && host_parts_last.v.is_empty(), "stable before eviction")
+    })
+  }
+  if trim {
+    debug_assert(a[13].to_int() >= atlas.side(), "shape on second page")
+    atlas.next_frame()
+    for s in shelves {
+      atlas.drawn(s)
+    }
+    atlas.painted_now()
+    text_atlas_trim(30000.0)
+    debug_assert(atlas.pages() == 1, "second page trimmed")
+  } else {
+    glyphs_forget()
+    presented.forget()
+  }
+  debug_assert(!shapes_cache.glyph_to_tile.contains(key), "first tile evicted")
+  let b = eviction_tile([22.0, 2.0, 22.0, 22.0, 2.0, 22.0])
+  debug_assert(shape_tile_cover_at(b, 0, 5.0, 5.0, g().scale) < 0.1, "replacement misses sample")
+  for i in 0..<inst_size {
+    debug_assert(a[i] == b[i], "same slot, equal instance at " + i.to_string())
+  }
+  // Leave window 0 before it presents. Switching windows must not consume an eviction.
+  for wid in [other, 0] {
+    t.in_window(wid, fn() {
+      host_asked_next.v = false
+      looks_heads_only.v = wid == other
+      eviction_present(b)
+      debug_assert(presented_share.v == 1.0, "same slot replacement must repaint window " + wid.to_string())
+      debug_assert(host_parts_last.v.is_empty(), "unasked frame skipped")
+      host_asked_next.v = true
+      eviction_present(b)
+      debug_assert(presented_share.v == 0.0 && !host_parts_last.v.is_empty(), "same slot must repaint once when asked")
+      glyph_gone(999901)
+      glyph_gone(shapes_cache.next_glyph_key)
+      eviction_present(b)
+      debug_assert(presented_share.v == 0.0 && host_parts_last.v.is_empty(), "no redraw for text or an unknown key")
+    })
+  }
+  t.dispose()
+}
+
+test "shape: same slot after idle page trim repaints each window once" {
+  check_shape_reuse(true)
+}
+
+test "shape: same slot after atlas reset repaints the other window" {
+  check_shape_reuse(false)
+}

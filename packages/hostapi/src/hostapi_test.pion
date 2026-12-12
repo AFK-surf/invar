@@ -538,6 +538,19 @@ test "system_tray_activate and system_window_blur parse system_channel payloads"
     }
     None => panic("hostapi_test: expected Some(TrayActivate) for keyboard")
   }
+  // (a secondary click said as the app's, `"right": "event"`: its kind kept, so an app may tell it apart or not)
+  let right_json = "{\"tray_activate\":{\"kind\":\"secondary\",\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0}}"
+  match system_tray_activate(right_json) {
+    Some(ev) => {
+      ha_assert(ev.kind == "secondary", "kind secondary")
+      ha_assert(ev.x == 1180.0 && ev.w == 28.0 && ev.work_h == 958.0 && ev.scale == 2.0, "secondary: same anchor and work rect")
+    }
+    None => panic("hostapi_test: expected Some(TrayActivate) for secondary")
+  }
+  match system_tray_activate("{\"tray_activate\":{\"kind\":\"middle\",\"x\":1.0}}") {
+    Some(ev) => ha_assert(ev.kind == "primary", "an unknown kind reads as primary")
+    None => panic("hostapi_test: expected Some(TrayActivate) for an unknown kind")
+  }
   ha_assert(system_tray_activate("{\"menu\":\"quit\"}").is_none(), "unrelated system event returns None")
   ha_assert(system_tray_activate("not-json").is_none(), "invalid json returns None")
 
@@ -546,6 +559,17 @@ test "system_tray_activate and system_window_blur parse system_channel payloads"
   ha_assert(system_window_blur("{\"window_blur\":-1}").is_none(), "negative wid returns None")
   ha_assert(system_window_blur("{\"network\":true}").is_none(), "unrelated event returns None")
   ha_assert(system_window_blur("{").is_none(), "malformed json returns None")
+}
+
+test "system_display_changed parses system_channel display_changed payloads" {
+  ha_assert(system_display_changed("{\"display_changed\":true}"), "display_changed true")
+  ha_assert(!system_display_changed("{\"display_changed\":false}"), "display_changed false rejected")
+  ha_assert(!system_display_changed("{\"display_changed\":1}"), "non-bool number rejected")
+  ha_assert(!system_display_changed("{\"display_changed\":\"true\"}"), "non-bool string rejected")
+  ha_assert(!system_display_changed("{\"display_changed\":null}"), "null rejected")
+  ha_assert(!system_display_changed("{\"network\":true}"), "missing field rejected")
+  ha_assert(!system_display_changed("[true]"), "non-object json rejected")
+  ha_assert(!system_display_changed("not-json"), "invalid json rejected")
 }
 
 test "system_menu_window parses the key window a menu item was chosen in" {
@@ -1073,20 +1097,32 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   window_set_ignores_mouse(2, false)
   debug_assert(ign_calls.length() == 2, "negative wid ignored for ignores_mouse")
   debug_assert(ign_calls[0] == (0, true) && ign_calls[1] == (2, false), "ignores_mouse calls forwarded")
+  let hit_calls : Array[(Int, Int)] = []
+  set_window_overlay_hit_rects_hook(fn(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+    hit_calls.push((wid, rects.length()))
+  })
+  window_set_hit_rects(-1, [(10.0, 20.0, 100.0, 50.0)])
+  window_set_hit_rects(0, [(24.0, 24.0, 300.0, 120.0), (40.0, 160.0, 80.0, 40.0)])
+  window_set_hit_rects(2, [])
+  debug_assert(hit_calls.length() == 2, "negative wid ignored for hit_rects")
+  debug_assert(hit_calls[0] == (0, 2) && hit_calls[1] == (2, 0), "hit_rects calls forwarded")
   save_window_overlay_hooks()
   set_host_ext(HostExt::noop())
   debug_assert(screen_work_area(0) == (0.0, 0.0, 0.0, 0.0), "set_host_ext resets overlay hooks")
   debug_assert(screen_full_bounds(0) == (0.0, 0.0, 0.0, 0.0), "set_host_ext resets full bounds hook")
   window_set_level(0, WindowLevel::MainMenu)
   window_set_ignores_mouse(0, true)
-  debug_assert(calls.length() == 4 && ign_calls.length() == 2, "reset hooks do not call previous closures")
+  window_set_hit_rects(0, [(1.0, 2.0, 3.0, 4.0)])
+  debug_assert(calls.length() == 4 && ign_calls.length() == 2 && hit_calls.length() == 2, "reset hooks do not call previous closures")
   restore_window_overlay_hooks()
   debug_assert(screen_work_area(0) == (0.0, 25.0, 1440.0, 875.0), "restore_window_overlay_hooks restores hooks")
   debug_assert(screen_full_bounds(0) == (0.0, 0.0, 1440.0, 900.0), "restore_window_overlay_hooks restores full bounds")
   window_set_level(5, WindowLevel::MainMenu)
   window_set_ignores_mouse(5, true)
+  window_set_hit_rects(5, [(10.0, 10.0, 50.0, 50.0)])
   debug_assert(calls.length() == 5 && calls[4] == (5, 2), "restored level hook works")
   debug_assert(ign_calls.length() == 3 && ign_calls[2] == (5, true), "restored ignores_mouse hook works")
+  debug_assert(hit_calls.length() == 3 && hit_calls[2] == (5, 1), "restored hit_rects hook works")
 
   // Cursor-display & non-activating focus hooks: guards, NaN sanitization, and save/restore.
   debug_assert(screen_work_area_at_cursor() == (0.0, 0.0, 0.0, 0.0), "noop cursor work area is zero")
@@ -1823,4 +1859,95 @@ test "clipboard_set_image_then: requires explicit confirmation hook, noop report
   debug_assert(put.length() == 2 && put[0] == 104 && put[1] == 102, "own image_then hook used")
   debug_assert(told.length() == 3 && told[1] && !told[2], "own image_then answers passed on")
   set_host(Host::noop())
+}
+
+test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed true unless a host says" {
+  let previous = host()
+  let h = Host::noop()
+  set_host(h)
+  ha_assert(embed_attach(ptr_null(), true, opaque_fallback=true) == -1, "no embed_attach: -1")
+  ha_assert(render_composed(1), "no render_composed: true")
+  let said : Array[Int] = []
+  h.embed_attach = Some(fn(_p, clear_bg) {
+    said.push(clear_bg)
+    7
+  })
+  let composed : Array[Int] = []
+  h.render_composed = Some(fn(wid) {
+    composed.push(wid)
+    wid != 2
+  })
+  let got = [
+    embed_attach(ptr_null(), false),
+    embed_attach(ptr_null(), false, opaque_fallback=true),
+    embed_attach(ptr_null(), true),
+    embed_attach(ptr_null(), true, opaque_fallback=true),
+  ]
+  let one = render_composed(1)
+  let two = render_composed(2)
+  set_host(previous)
+  ha_assert(got == [7, 7, 7, 7], "the host's wid handed back")
+  ha_assert(said == [0, 0, 1, 2], "opaque surface 0 (opaque_fallback changes nothing), clear 1, clear opted in 2")
+  ha_assert(one && !two && composed == [1, 2], "render_composed asks the host for that surface")
+}
+
+test "render_log_hook save/restore/reset and native_bridge_hooks save/restore without retaining old sinks" {
+  let outer_logs : Array[String] = []
+  let inner_logs : Array[String] = []
+  set_render_log_hook(fn(s : String) -> Unit { outer_logs.push(s) })
+  log_render("outer-1")
+  save_render_log_hook()
+  set_host_ext(HostExt::noop())
+  log_render("dropped-while-reset")
+  set_render_log_hook(fn(s : String) -> Unit { inner_logs.push(s) })
+  log_render("inner-1")
+  restore_render_log_hook()
+  log_render("outer-2")
+  // Calling restore_render_log_hook() again is a no-op because the saved slot was cleared.
+  restore_render_log_hook()
+  ha_assert(outer_logs.length() == 2 && outer_logs[0] == "outer-1" && outer_logs[1] == "outer-2", "render_log_hook save/restore preserves outer sink")
+  ha_assert(inner_logs.length() == 1 && inner_logs[0] == "inner-1", "inner render_log_hook received its own line")
+  reset_render_log_hook()
+
+  // save_native_bridges / restore_native_bridges always preserves test_log_capture even before native C ptrs are set
+  set_test_log_capture(true)
+  save_native_bridges()
+  set_test_log_capture(false)
+  restore_native_bridges()
+  clear_test_logs()
+  log("restored-capture")
+  let got = take_test_logs()
+  ha_assert(got.length() == 1 && got[0] == "restored-capture", "restore_native_bridges preserves test_log_capture")
+  set_test_log_capture(false)
+
+  // Custom host calling ONLY set_native_log (never set_render_log_hook) still receives log_render across save/restore
+  c_test_log_reset_hostapi()
+  reset_render_log_hook()
+  set_native_log(c_test_log_cb_ptr_hostapi())
+  log_render("custom-host")
+  ha_assert(c_test_log_hits_hostapi() == 1L, "custom host with only set_native_log receives log_render")
+  save_native_bridges()
+  set_host_ext(HostExt::noop())
+  log_render("suppressed-during-host-ext-reset")
+  ha_assert(c_test_log_hits_hostapi() == 1L, "set_host_ext clears native log bridge and render log hook")
+  restore_native_bridges()
+  log_render("after-restore")
+  ha_assert(c_test_log_hits_hostapi() == 2L, "restore_native_bridges restores log_render forwarding for set_native_log host")
+  set_native_log(ptr_null())
+  c_test_log_reset_hostapi()
+}
+
+test "notice_claim asks only for the current tap and requires an explicit yes" {
+  let saved = host()
+  let h = Host::noop()
+  set_host(h)
+  let unsupported = notice_claim()
+  h.nt_state = fn(what) { if what == 5 { 1 } else { 0 } }
+  let claimed = notice_claim()
+  h.nt_state = fn(_) { -1 }
+  let unknown = notice_claim()
+  set_host(saved)
+  if unsupported || !claimed || unknown {
+    panic("expected only nt_state(5) == 1 to claim the tap")
+  }
 }

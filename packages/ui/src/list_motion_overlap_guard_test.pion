@@ -1,0 +1,517 @@
+// Unit tests for opt-in `list_motion_overlap_allowed` integrated into `words_over.pion` (`words_over_held=true`).
+
+fn lmo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("list_motion_overlap_guard_test: " + msg, loc="list_motion_overlap_guard_test.pion")
+  }
+}
+
+fn lmo_linear(t : Double) -> Double {
+  t
+}
+
+///|
+/// Draw one frame with `words_over.held` temporarily paused so we can assert the exact failure message
+/// `hold_words_over_said()` would have halted on.
+fn lmo_frame_expect_fault(t : Tester, ms : Double) -> Option[String] {
+  let prev = words_over.held
+  words_over.held = false
+  t.frame(ms=ms)
+  words_over.held = prev
+  t.hold_words_over_said()
+}
+
+test "list_motion_guard: default off rejects uncut leaving row words overlap at alpha=0.225" {
+  let items = signals::signal([1, 2])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(28.0)).alpha(fn() {
+              if k == 1 { alpha1.get() } else { 1.0 }
+            })
+            |> ignore
+            b.words(if k == 1 { "AlphaRow" } else { "BetaRow" }) |> ignore
+          })
+          |> ignore
+        },
+        leave=64.0,
+        uncut=true,
+        go_way=(64.0, lmo_linear),
+      )
+    })
+    |> ignore
+  })
+  lmo_check(!words_over.list_motion_allowed, "list_motion_overlap_allowed must default to false")
+  view::transition(fn() {
+    alpha1.set(0.225)
+    items.set([2])
+  })
+  let said = lmo_frame_expect_fault(t, 48.0)
+  lmo_check(said is Some(_), "default off must still reject words overlap at alpha=0.225")
+  lmo_check(!t.words_over_now().is_empty(), "words_over_now must report overlap when opt-in is off")
+  t.dispose()
+}
+
+test "list_motion_guard: opt-in allows same-container uncut leaving overlap at alpha=0.225 for <= 2 frames with multi-text rows" {
+  let items = signals::signal([1, 2])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.row(true).gap(8.0).width(Some(280.0)).height(Some(16.0)).alpha(fn() {
+              if k == 1 { alpha1.get() } else { 1.0 }
+            })
+            |> ignore
+            b.box(fn(c : view::View) { c.words(if k == 1 { "LeftOne" } else { "LeftTwo" }) |> ignore }) |> ignore
+            b.box(fn(c : view::View) { c.words(if k == 1 { "RightOne" } else { "RightTwo" }) |> ignore }) |> ignore
+          })
+          |> ignore
+        },
+        leave=60.0,
+        uncut=true,
+        go_way=(60.0, lmo_linear),
+      )
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  lmo_check(words_over.held, "words_over_held must remain true")
+  lmo_check(words_over.list_motion_allowed, "list_motion_overlap_allowed must be enabled")
+  view::transition(fn() {
+    alpha1.set(0.225)
+    items.set([2])
+  })
+  // 2 overlapping frames (32ms -> count=1, 48ms -> count=2) + settled frame (64ms): multiple text nodes deduplicate to 1 per frame
+  t.frame(ms=32.0)
+  lmo_check(t.words_over_now().is_empty(), "read-only words_over_now must exempt valid overlap on frame 1")
+  t.frame(ms=16.0)
+  lmo_check(t.words_over_now().is_empty(), "read-only words_over_now must exempt valid overlap on frame 2")
+  lmo_check(words_over.list_motion_pairs.size() == 1, "multi-text row pair must deduplicate to 1 pair key")
+  let mut frames_counted = 0
+  words_over.list_motion_pairs.each(fn(_, v) { frames_counted = frames_counted + v })
+  lmo_check(frames_counted == 2, "2 overlapping frames with multi-text rows must count exactly 2, got \{frames_counted}")
+  t.frame(ms=16.0)
+  lmo_check(t.words_over_now().is_empty(), "settled frame must have 0 overlaps")
+  t.dispose()
+}
+
+test "list_motion_guard: rejects static non-coming/leaving sibling overlap even at alpha=0.20 (guardrail 2)" {
+  let items = signals::signal([1, 2])
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(28.0)).alpha(if k == 1 { 0.20 } else { 1.0 }) |> ignore
+            if k == 2 {
+              b.drawn_off((0.0, -24.0)) |> ignore
+            }
+            b.words(if k == 1 { "StaticA" } else { "StaticB" }) |> ignore
+          })
+          |> ignore
+        },
+        at_once=true,
+      )
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  // Static overlap is never exempted even with list_motion_overlap_allowed=true
+  lmo_check(!t.words_over_now().is_empty(), "static non-motion sibling overlap must be rejected")
+  t.dispose()
+}
+
+test "list_motion_guard: rejects cross-container unoccluded overlap even when leaving at alpha=0.20 (guardrail 1)" {
+  let left_items = signals::signal([1, 2])
+  let right_items = signals::signal([10])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(stage : view::View) {
+      stage.width(Some(300.0)).height(Some(300.0)) |> ignore
+      stage.box(fn(c1 : view::View) {
+        c1.width(Some(300.0)).height(Some(120.0)) |> ignore
+        c1.each(
+          fn() { left_items.get() },
+          fn(x) { x },
+          fn(r : view::View, item : signals::Signal[Int]) {
+            let k = signals::untracked(fn() { item.get() })
+            r.box(fn(b : view::View) {
+              b.width(Some(280.0)).height(Some(28.0)).alpha(fn() {
+                if k == 1 { alpha1.get() } else { 1.0 }
+              })
+              |> ignore
+              b.words(if k == 1 { "ListOneA" } else { "ListOneB" }) |> ignore
+            })
+            |> ignore
+          },
+          leave=120.0,
+          uncut=true,
+          go_way=(120.0, lmo_linear),
+        )
+      })
+      |> ignore
+      stage.box(fn(c2 : view::View) {
+        c2.over(true).width(Some(300.0)).height(Some(120.0)) |> ignore
+        c2.each(
+          fn() { right_items.get() },
+          fn(x) { x },
+          fn(r : view::View, _item : signals::Signal[Int]) {
+            r.box(fn(b : view::View) {
+              b.width(Some(280.0)).height(Some(28.0)) |> ignore
+              b.words("ListTwoX") |> ignore
+            })
+            |> ignore
+          },
+          at_once=true,
+        )
+      })
+      |> ignore
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  view::transition(fn() {
+    alpha1.set(0.20)
+    left_items.set([2])
+  })
+  let said = lmo_frame_expect_fault(t, 16.0)
+  lmo_check(said is Some(_), "cross-container unoccluded overlap must be rejected even when leaving at alpha=0.20")
+  t.dispose()
+}
+
+test "list_motion_guard: rejects leaving overlap with alpha=0.55 > 0.40 (guardrail 3)" {
+  let items = signals::signal([1, 2])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(28.0)).alpha(fn() {
+              if k == 1 { alpha1.get() } else { 1.0 }
+            })
+            |> ignore
+            b.words(if k == 1 { "HighAlphaA" } else { "HighAlphaB" }) |> ignore
+          })
+          |> ignore
+        },
+        leave=64.0,
+        uncut=true,
+        go_way=(64.0, lmo_linear),
+      )
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  view::transition(fn() {
+    alpha1.set(0.55)
+    items.set([2])
+  })
+  let said = lmo_frame_expect_fault(t, 48.0)
+  lmo_check(said is Some(_), "leaving overlap with alpha=0.55 > 0.40 must be rejected")
+  t.dispose()
+}
+
+test "list_motion_guard: rejects same sibling pair overlapping > 2 frames on 3rd frame (guardrail 4)" {
+  let items = signals::signal([1, 2])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(16.0)).alpha(fn() {
+              if k == 1 { alpha1.get() } else { 1.0 }
+            })
+            |> ignore
+            b.words(if k == 1 { "ThreeFrameA" } else { "ThreeFrameB" }) |> ignore
+          })
+          |> ignore
+        },
+        leave=120.0,
+        uncut=true,
+        go_way=(120.0, lmo_linear),
+      )
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  view::transition(fn() {
+    alpha1.set(0.225)
+    items.set([2])
+  })
+  // Advance to first genuine glyph overlap (64ms -> count=1), then second (80ms -> count=2), then 3rd (96ms -> count=3) trips guardrail 4
+  t.frame(ms=64.0)
+  t.frame(ms=16.0)
+  let mut c_before = 0
+  words_over.list_motion_pairs.each(fn(_, v) { c_before = c_before + v })
+  lmo_check(c_before == 2, "first 2 overlapping frames must count 2 and pass, got \{c_before}")
+  let said = lmo_frame_expect_fault(t, 16.0)
+  let mut c_after = 0
+  words_over.list_motion_pairs.each(fn(_, v) { c_after = c_after + v })
+  lmo_check(c_after == 3 && said is Some(_), "3rd overlapping frame must be rejected by guardrail 4 (> 2 frames), c_after=\{c_after}")
+  t.dispose()
+}
+
+test "list_motion_guard: opaque overlay list over sidebar list produces zero false positives" {
+  let sidebar_items = signals::signal([1, 2])
+  let overlay_items = signals::signal([10, 20])
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(stage : view::View) {
+      stage.width(Some(300.0)).height(Some(300.0)) |> ignore
+      stage.box(fn(sidebar : view::View) {
+        sidebar.width(Some(300.0)).height(Some(120.0)) |> ignore
+        sidebar.each(
+          fn() { sidebar_items.get() },
+          fn(x) { x },
+          fn(r : view::View, item : signals::Signal[Int]) {
+            let k = signals::untracked(fn() { item.get() })
+            r.box(fn(b : view::View) {
+              b.width(Some(280.0)).height(Some(28.0)) |> ignore
+              b.words(if k == 1 { "SideOne" } else { "SideTwo" }) |> ignore
+            })
+            |> ignore
+          },
+          at_once=true,
+        )
+      })
+      |> ignore
+      stage.box(fn(overlay : view::View) {
+        overlay.over(true).width(Some(300.0)).height(Some(120.0)).ground(0xFFFFFFFFL) |> ignore
+        overlay.each(
+          fn() { overlay_items.get() },
+          fn(x) { x },
+          fn(r : view::View, item : signals::Signal[Int]) {
+            let k = signals::untracked(fn() { item.get() })
+            r.box(fn(b : view::View) {
+              b.width(Some(280.0)).height(Some(28.0)) |> ignore
+              b.words(if k == 10 { "MenuOne" } else { "MenuTwo" }) |> ignore
+            })
+            |> ignore
+          },
+          at_once=true,
+        )
+      })
+      |> ignore
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  t.frame(ms=16.0)
+  lmo_check(t.words_over_now().is_empty(), "opaque overlay list over sidebar list must have 0 false positives")
+  t.dispose()
+}
+
+test "list_motion_guard: group_alpha(0.225) on leaving row satisfies alpha <= 0.40 guardrail" {
+  let items = signals::signal([1, 2])
+  let g_alpha = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(16.0)).group_alpha(fn() {
+              if k == 1 { g_alpha.get() } else { 1.0 }
+            })
+            |> ignore
+            b.words(if k == 1 { "GroupOne" } else { "GroupTwo" }) |> ignore
+          })
+          |> ignore
+        },
+        leave=40.0,
+        uncut=true,
+        go_way=(40.0, lmo_linear),
+      )
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  view::transition(fn() {
+    g_alpha.set(0.225)
+    items.set([2])
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  lmo_check(t.words_over_now().is_empty(), "group_alpha(0.225) leaving row must pass with words_over_held=true")
+  t.dispose()
+}
+
+test "list_motion_guard: rejects overlap between two separate each lists in the same column" {
+  let list_a = signals::signal([1])
+  let list_b = signals::signal([2])
+  let alpha_a = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { list_a.get() },
+        fn(x) { x },
+        fn(r : view::View, _item : signals::Signal[Int]) {
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(16.0)).alpha(fn() { alpha_a.get() }) |> ignore
+            b.words("FirstListRow") |> ignore
+          })
+          |> ignore
+        },
+        leave=60.0,
+        uncut=true,
+        go_way=(60.0, lmo_linear),
+      )
+      col.each(
+        fn() { list_b.get() },
+        fn(x) { x },
+        fn(r : view::View, _item : signals::Signal[Int]) {
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(16.0)) |> ignore
+            b.words("SecondListRow") |> ignore
+          })
+          |> ignore
+        },
+        at_once=true,
+      )
+    })
+    |> ignore
+  }, list_motion_overlap_allowed=true)
+  view::transition(fn() {
+    alpha_a.set(0.225)
+    list_a.set([])
+  })
+  let said = lmo_frame_expect_fault(t, 48.0)
+  lmo_check(said is Some(_), "separate each lists in the same column must NOT exempt each other")
+  lmo_check(!t.words_over_now().is_empty(), "words_over_now must report cross-list overlap within the same column")
+  t.dispose()
+}
+
+test "list_motion_guard: words_over_held=false records frames so words_over_now allows 2 frames and rejects frames 3-4" {
+  let items = signals::signal([1, 2])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : view::View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          r.box(fn(b : view::View) {
+            b.width(Some(280.0)).height(Some(16.0)).alpha(fn() {
+              if k == 1 { alpha1.get() } else { 1.0 }
+            })
+            |> ignore
+            b.words(if k == 1 { "UnheldA" } else { "UnheldB" }) |> ignore
+          })
+          |> ignore
+        },
+        leave=200.0,
+        uncut=true,
+        go_way=(200.0, lmo_linear),
+      )
+    })
+    |> ignore
+  }, words_over_held=false, list_motion_overlap_allowed=true)
+  view::transition(fn() {
+    alpha1.set(0.225)
+    items.set([2])
+  })
+  // Step to first overlapping frame (t=112ms -> 16*(1-112/200)=7.04pt)
+  t.frame(ms=112.0)
+  lmo_check(t.words_over_now().is_empty(), "words_over_held=false frame 1 must be allowed")
+  t.frame(ms=16.0)
+  lmo_check(t.words_over_now().is_empty(), "words_over_held=false frame 2 must be allowed")
+  t.frame(ms=16.0)
+  lmo_check(!t.words_over_now().is_empty(), "words_over_held=false frame 3 must be rejected")
+  t.frame(ms=16.0)
+  lmo_check(!t.words_over_now().is_empty(), "words_over_held=false frame 4 must be rejected")
+  t.dispose()
+}
+
+test "list_motion_guard: secondary window_frame records frames so words_over_now allows 2 frames and rejects frames 3-4" {
+  let items = signals::signal([1, 2])
+  let alpha1 = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.words("Primary") |> ignore
+  }, windows_beside=true, list_motion_overlap_allowed=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(Some(300.0)).height(Some(300.0)) |> ignore
+        col.each(
+          fn() { items.get() },
+          fn(x) { x },
+          fn(r : view::View, item : signals::Signal[Int]) {
+            let k = signals::untracked(fn() { item.get() })
+            r.box(fn(b : view::View) {
+              b.width(Some(280.0)).height(Some(16.0)).alpha(fn() {
+                if k == 1 { alpha1.get() } else { 1.0 }
+              })
+              |> ignore
+              b.words(if k == 1 { "SideWinA" } else { "SideWinB" }) |> ignore
+            })
+            |> ignore
+          },
+          leave=200.0,
+          uncut=true,
+          go_way=(200.0, lmo_linear),
+        )
+      })
+      |> ignore
+    }
+  })
+  let wid = window_open_here("side_list")
+  lmo_check(wid > 0, "secondary window must open")
+  let t0 = t.time()
+  lmo_check(window_frame(wid, 300.0, 300.0, 2.0, t0 + 16.0), "initial secondary window_frame")
+  in_window(wid, fn() {
+    view::transition(fn() {
+      alpha1.set(0.225)
+      items.set([2])
+    })
+  })
+  let check_sec_now = fn() -> Int {
+    let mut n = 0
+    in_window(wid, fn() {
+      let out : Array[String] = []
+      for f in g().words_over_details() {
+        if words_over_list_motion_ok(f.7, f.8, f.9, f.10) {
+          continue
+        }
+        out.push(f.0)
+      }
+      n = out.length()
+    })
+    n
+  }
+  lmo_check(window_frame(wid, 300.0, 300.0, 2.0, t0 + 128.0), "secondary overlap frame 1")
+  lmo_check(check_sec_now() == 0, "secondary window overlap frame 1 must be allowed")
+  lmo_check(window_frame(wid, 300.0, 300.0, 2.0, t0 + 144.0), "secondary overlap frame 2")
+  lmo_check(check_sec_now() == 0, "secondary window overlap frame 2 must be allowed")
+  lmo_check(window_frame(wid, 300.0, 300.0, 2.0, t0 + 160.0), "secondary overlap frame 3")
+  lmo_check(check_sec_now() > 0, "secondary window overlap frame 3 must be rejected")
+  lmo_check(window_frame(wid, 300.0, 300.0, 2.0, t0 + 176.0), "secondary overlap frame 4")
+  lmo_check(check_sec_now() > 0, "secondary window overlap frame 4 must be rejected")
+  window_close_here(wid)
+  t.dispose()
+}

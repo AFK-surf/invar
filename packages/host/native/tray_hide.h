@@ -4,6 +4,7 @@
 #define MB_TRAY_HIDE_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 enum {
@@ -97,5 +98,41 @@ static inline void mb_tray_tip_put_words(char *out, size_t cap, const char *in, 
 // "event"). The menu said before the window was made could not put it then (no window to tell it to); left to the
 // identity alone here, it never came for an app without one.
 static inline int mb_tray_put_at_start(int has_app_id, int left_event) { return has_app_id || left_event; }
+
+// Whether the Windows host should (re-)add its notification-area icon (on startup, TaskbarCreated after Explorer
+// restart, or before hiding to tray): an app that explicitly hid its tray icon (`suppressed != 0`, via menu_setup
+// `"role":"tray"` with `"visible":false`) never has the icon silently re-added.
+static inline int mb_tray_should_readd(int has_app_id, int left_event, int suppressed) {
+  if (suppressed) return 0;
+  return mb_tray_put_at_start(has_app_id, left_event);
+}
+
+enum {
+  MB_TRAY_CLOSE_HIDE_TO_TRAY = 0,  // tray icon present: hide primary window to tray
+  MB_TRAY_CLOSE_MINIMIZE = 1,      // no tray icon, default policy: minimize primary window
+  MB_TRAY_CLOSE_QUIT = 2,          // no tray icon + opt-in ("close_without_tray":"quit"): let WM_CLOSE quit
+};
+
+// Decision when the primary window of an app closes (win_life.h put_away):
+// - If a tray icon is available (`can_tray != 0`), hide to the tray icon.
+// - Otherwise, if the app opted in (`close_without_tray_quit != 0`), let WM_CLOSE proceed and quit.
+// - Otherwise, keep the default fallback of minimizing to the taskbar.
+static inline int mb_tray_close_action(int can_tray, int close_without_tray_quit) {
+  if (can_tray) return MB_TRAY_CLOSE_HIDE_TO_TRAY;
+  return close_without_tray_quit ? MB_TRAY_CLOSE_QUIT : MB_TRAY_CLOSE_MINIMIZE;
+}
+
+#define MB_WIN_REG_BINARY 3u
+
+// Windows Task Manager / Settings StartupApproved\Run status decoding (win_life.h mb_host_auto_launch):
+// When a Run entry is disabled in Task Manager, Windows writes a REG_BINARY value (typically 12 bytes) under
+// HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run whose first byte has bit 0 set
+// (e.g. 0x03 or 0x07 = disabled; even values such as 0x02 or 0x06 = enabled).
+// Returns 1 if enabled (or absent / non-binary / empty, matching Windows default), 0 if disabled.
+static inline int mb_win_startup_approved_enabled(
+    int value_present, uint32_t reg_type, const uint8_t *data, size_t len) {
+  if (!value_present || reg_type != MB_WIN_REG_BINARY || !data || len < 1) return 1;
+  return (data[0] & 1u) == 0u ? 1 : 0;
+}
 
 #endif

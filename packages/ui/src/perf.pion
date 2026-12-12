@@ -352,7 +352,7 @@ pub fn Tester::wanted_why(self : Tester) -> String {
     why.push("an input's frame after")
   }
   if c.motion_left {
-    why.push("moving: " + c.moving_now().join("; "))
+    why.push("moving: " + c.motions_left().join("; "))
   }
   if c.cycling {
     why.push("cycling: " + self.cycles().join("; "))
@@ -410,6 +410,17 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
   let runs = text_runs.on
   text_runs.on = false
   text_runs.runs.clear()
+  // (nor box changes for sizes_steady/rows_steady, as a device keeps them not)
+  let boxes_track_was = boxes_change_track.v
+  boxes_change_track.v = false
+  let tree_boxes_was = match view_tree() {
+    Some(tr) => {
+      let was = tr.keeps_boxes_changed()
+      tr.keep_boxes_changed(false)
+      was
+    }
+    Option::None => false
+  }
   drive_start(script, "")
   // (a frame asked for the script's first step, as a host's start draws one: its steps are taken by the frames, each
   // asking for the next it waits for (drive_frame), but nothing asks for the first on a tree already at rest, and the
@@ -447,6 +458,11 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
   bench_measuring.v = false
   inst_owners.track = tracked
   text_runs.on = runs
+  boxes_change_track.v = boxes_track_was
+  match view_tree() {
+    Some(tr) => tr.keep_boxes_changed(tree_boxes_was)
+    Option::None => ()
+  }
   self.fake.logs_copy()
 }
 

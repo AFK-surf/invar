@@ -1,0 +1,79 @@
+// End-to-end UI tests for ScrollShift emission via hostapi::render_scroll_shift + FakeHost.
+
+fn ss_ui_build(root : view::View, scroll : view::Scroll) -> Unit {
+  root.fill().ground(0xFFFFFFFFL).box(fn(panel : view::View) {
+    panel.width(320.0).height(480.0).shrink(0.0).clips(true)
+    panel.scrolls(scroll, fn(held : view::View) {
+      held.as_col().gap(8.0).pad(12.0)
+      for i in 0..<40 {
+        let color = if i % 2 == 0 { 0xE8EEF5FFL } else { 0xDCE6F2FFL }
+        let _ = held.box(fn(row : view::View) {
+          row.width(296.0).height(44.0).shrink(0.0).ground(color)
+        })
+      }
+    })
+  })
+}
+
+test "ui: scrolled list emits FakeHost render_scroll_shift with exact dy_px" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  // Disable looks_ref_pass so Tester does not overwrite c.inst with flattened instances between frames
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) { ss_ui_build(root, scroll) })
+  t.draw()
+  // Warm up scroll so the list is kept whole as a group header
+  scroll.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  t.fake.clear_scroll_shifts()
+
+  // Scroll down by 20.0pt at scale=2.0 => dy_px = -40
+  scroll.put(30.0)
+  t.frame_at(48.0)
+
+  let shifts = t.fake.scroll_shifts()
+  debug_assert(shifts.length() == 1, "retained list scroll must emit 1 FakeHost render_scroll_shift")
+  let (cx, cy, cw, ch, dx_px, dy_px) = shifts[0]
+  debug_assert(cx == 0.0 && cy == 0.0 && cw == 320.0 && ch == 480.0, "scroll shift clip matches viewport")
+  debug_assert(dx_px == 0 && dy_px == -40, "vertical scroll by 20pt@2x must emit dy_px == -40")
+  t.dispose()
+}
+
+test "ui: scrolled list with ScrollShift enabled passes check_looks(true)" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) { ss_ui_build(root, scroll) })
+  t.draw()
+  scroll.put(10.0)
+  t.frame_at(16.0)
+  scroll.put(30.0)
+  t.frame_at(32.0)
+  scroll.put(18.0)
+  t.frame_at(48.0)
+  t.dispose()
+}
+
+test "ui: Host::noop default rn_scroll_shift fails open to whole-frame rn_dirty" {
+  let prev = hostapi::host()
+  let dirty_log : Array[(Double, Double, Double, Double)] = []
+  let h = hostapi::Host::noop()
+  h.rn_dirty = fn(x : Double, y : Double, w : Double, hh : Double) -> Unit {
+    dirty_log.push((x, y, w, hh))
+  }
+  hostapi::set_host(h)
+  // Zero shift does nothing
+  hostapi::render_scroll_shift(0.0, 0.0, 320.0, 480.0, 0, 0)
+  debug_assert(dirty_log.length() == 0, "zero shift must not trigger fallback dirty")
+  // Non-zero shift must fail-open to whole-frame dirty (-1, -1)
+  hostapi::render_scroll_shift(0.0, 0.0, 320.0, 480.0, 0, -40)
+  hostapi::set_host(prev)
+  debug_assert(dirty_log.length() == 1, "non-zero shift on default Host::noop must invoke rn_dirty")
+  let (x, y, w, hh) = dirty_log[0]
+  debug_assert(x == 0.0 && y == 0.0 && w < 0.0 && hh < 0.0, "fail-open must request whole-frame redraw")
+}

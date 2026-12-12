@@ -77,7 +77,9 @@ pub fn corner_middle(radius : Double, room : Double) -> Double {
 /// but room along it eases into its long edges (capsule_ease). The renderers' `mb_sd_corner` (src/host/corner.sl).
 pub fn sd_corner(px : Double, py : Double, hx : Double, hy : Double, r : Double, s : Double, band? : Double) -> Double {
   let band = band.unwrap_or(1.0e30)
-
+  if s < 0.0 {
+    return corner_shape(px, py, hx, hy, r, 0.0, band)
+  }
   let d = corner_shape(px, py, hx, hy, r, s, band)
   let rr = dmin(r * (1.0 + (smooth_scale - 1.0) * s), dmin(hx, hy))
   if s >= 1.0 || rr <= 0.0 {
@@ -224,7 +226,8 @@ fn smooth_b(t : Double) -> Double {
 /// corner point, the rect's edges straight. The renderers' `mb_sd_clip` (src/host/corner.sl).
 // hoist closure-free corner helper out of sd_clip to avoid per-call closure allocation
 fn sd_clip_corner(px : Double, py : Double, hx : Double, hy : Double, kx : Double, ky : Double, ix : Double, iy : Double, rr : Double, ss : Double, band : Double) -> Double {
-  let reach = rr * (1.0 + (smooth_scale - 1.0) * ss)
+  let s0 = dmax(ss, 0.0)
+  let reach = rr * (1.0 + (smooth_scale - 1.0) * s0)
   let vx = dmax(hx, reach)
   let vy = dmax(hy, reach)
   sd_corner(dmax(vx - (px - kx) * ix, 0.0), dmax(vy - (py - ky) * iy, 0.0), vx, vy, rr, ss, band=band)
@@ -279,6 +282,10 @@ pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, 
 /// as smooth as its size has room for. The renderers' `mb_sd_box`.
 pub fn sd_box(px : Double, py : Double, hx : Double, hy : Double, r : Double) -> Double {
   let room = dmin(hx, hy)
+  if r < 0.0 {
+    let rr = dmin(-r, room)
+    return sd_corner(px, py, hx, hy, rr, -1.0)
+  }
   let rr = dmin(r, room)
   sd_corner(px, py, hx, hy, rr, smoothness(rr, room))
 }

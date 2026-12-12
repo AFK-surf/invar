@@ -18,6 +18,8 @@ pub struct FakeHost {
   priv mut late : Double
   priv mut late_after : Double
   priv mut late_frame : Int
+  // (its advances' time taken as a host's clock, Tester::host_clock: read live by host_clock_now)
+  priv mut host_clock : Bool
   priv mut wall : Double
   priv mut scale : Double
   priv mut wants : Bool
@@ -109,9 +111,14 @@ pub struct FakeHost {
   priv mut windows_in_process : Bool
   priv mut window_ids : Int
   priv mut window_at : Int
+  // how many times the window in place was asked of it (window_current): what a run of one window never asks
+  priv mut window_current_asks : Int
+  // run as a window opens, its number given it, before window_open_id answers (a test's: the context let go of then)
+  priv mut window_opening : Option[() -> Unit]
   priv window_sizes : collections::OrderedMap[Int, (Double, Double)]
   priv window_insets : collections::OrderedMap[Int, Bool]
   priv window_zooms : collections::OrderedMap[Int, Bool]
+  priv window_hit_rects : collections::OrderedMap[Int, Array[(Double, Double, Double, Double)]]
   priv window_snaps : collections::OrderedMap[Int, Int]
   priv window_acts_by : collections::OrderedMap[Int, Array[Int]]
   priv window_ids_fronted : Array[Int]
@@ -261,6 +268,7 @@ pub struct FakeHost {
   priv mut clock_frame_wanted : Bool
   priv mut last_shape_style : Int
   priv mut back_enabled_calls : Int
+  priv scroll_shifts_log : Array[(Double, Double, Double, Double, Int, Int)]
   priv mut wake_count : Int
   priv mut seen_wake_seq : Int
   priv opened_urls : Array[String]
@@ -636,9 +644,14 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   let t0 = h_now()
   let la = signals::untracked(glass_light_angle)
   hostapi::set_glass_light_angle(la)
+  // A different shape can reuse the same atlas rectangle with every instance slot unchanged.
+  if shape_evict_seen.v != shape_evict_gen.v {
+    presented.forget()
+    shape_evict_seen.v = shape_evict_gen.v
+  }
   // (a frame of its looks alone with only lists moved by their headers (looks_frame): those headers compared alone)
   let moved = if looks_heads_only.v {
-    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, collections::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la, track_step=track_step)
+    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, collections::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la, track_step=track_step, shift_ok=true)
   } else {
     None
   }
@@ -647,13 +660,17 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   let parts = match moved {
     Some(parts) => parts
     Option::None =>
-    presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty(), known=damage_known, light_angle=la, track_step=track_step)
+    presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty() || !list_heads.is_empty(), known=damage_known, light_angle=la, track_step=track_step, shift_ok=true)
   }
   damage_known.clear()
   presented_ms.v = h_now() - t0
   presented_parts.v = parts.length()
   if presented.telling() && presented.why() == 5 {
     h_log("DAMAGE whole, the part more than half: \{presented.told()}")
+  }
+  match presented.shift() {
+    Some(s) => hostapi::render_scroll_shift(s.clip_x, s.clip_y, s.clip_w, s.clip_h, s.dx_px, s.dy_px)
+    Option::None => ()
   }
   let mut area = 0.0
   for p in parts {
@@ -1324,7 +1341,7 @@ fn outside_answered(id : Int) -> Unit {
 
 ///|
 fn h_log(s : String) -> Unit {
-  hostapi::log(s)
+  hostapi::log_render(s)
 }
 
 ///|

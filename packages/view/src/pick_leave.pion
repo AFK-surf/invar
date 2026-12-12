@@ -338,7 +338,6 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (what showed: not seen yet, let go at once (nothing seen goes); else over the place where it was, taking no
         // room, fading out over `leave` from as opaque as it is)
         if quiet {
-          tree.answer_mark(p.at)
           for e in leaving_faders {
             if e.0.alive() {
               p.leave(e.0, 0.0)
@@ -466,10 +465,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         let to = if now.none { 0.0 } else { 1.0 }
         let way = !at_once && tree.makes_way(p.at) && slot.comes(p, from, to, stays=now.none)
         // (said at once, no way made: its place marked as View::comes marks one, where an answer told it or only a
-        // transition moves it outside one (Tree::answer_mark_quiet); as it is now, before it may be laid out nowhere)
-        if at_once {
-          tree.answer_mark_quiet(p.at)
-        }
+        // transition moves it outside one (kept as its box's change, boxes_changed.pion); as it is now, before it may be laid out nowhere)
         // (it may wait for what fades: of no way said with it in its column, noted till the change is made
         // (Tree::come_group_settle))
         if way && waits > at {

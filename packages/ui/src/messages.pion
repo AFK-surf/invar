@@ -656,6 +656,7 @@ fn messages_reset() -> Unit {
   frame_woken.v = false
   frame_wake_asked.v = false
   system_bars_now.set(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 })
+  ime_said.set(0.0)
   system_size_class_now.set(None)
   system_fold_now.set(SystemFold::{ hinge: .NoHinge, divisions: [] })
   system_nav_action_now.set(None)
@@ -685,7 +686,7 @@ fn taping() -> Bool {
 /// A line of the run's tape, where it is kept.
 fn tape_line(s : String) -> Unit {
   if draw_logging() {
-    hostapi::log(s)
+    hostapi::log_render(s)
   }
   match tape.v {
     Some(lines) => lines.push(s)

@@ -29,9 +29,12 @@
   let cb = null;
   let modifiersSaid = 0;
   const MB_KIND_LIQUID_SINGLE = 13;
-  const MB_KIND_LIQUID_REG = 18;
-  const MB_KIND_LIQUID_CLEAR = 19;
-  const MB_KINDS = 20;
+  const MB_KIND_LIQUID_REG = 20;
+  const MB_KIND_LIQUID_CLEAR = 21;
+  const MB_KINDS = 22;
+  // Cache indices only, past the all-kinds program. Keep every index below 32 for startNeeded's bit mask.
+  const PLAIN_GLYPH = MB_KINDS + 1, PLAIN_BOX = MB_KINDS + 2;
+  const PROGRAM_COUNT = PLAIN_BOX + 1;
   const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
@@ -47,7 +50,7 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, vsAd, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   let extParallel = null, pvs = null, progsAll = false;
@@ -59,7 +62,7 @@
   let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
   let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
   let pendingFences = [];
-  let pendingProgs = new Array(MB_KINDS + 1).fill(null);
+  let pendingProgs = new Array(PROGRAM_COUNT).fill(null);
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
   const rtH = () => curH || canvas.height;
@@ -121,6 +124,7 @@
     cb.frame(cssW, Math.max(1, cssH - keyboardOver()), dpr, t);
     buildingFor = -1;
     inFrame = false;
+    if (stopped) return;
     frames++;
     if (shotAt === -2) {
       const fail = 'shot_at is a moment in ms on the run\'s clock, not ' + JSON.stringify(shotParam);
@@ -140,9 +144,28 @@
   }
   // (no frame before the host knows what it decodes: H.run)
   let known = false;
+  // The app's instance ended by what it threw (pion_host_bridge.mjs's fail-stop): the frame asked for called off, none
+  // asked for after it (a window beside the page's too: H.requestFrame asks for theirs), and no wait still due draws
+  // one. (The bridge enters the instance for none of them either.)
+  let stopped = false;
+  H.stop = () => {
+    stopped = true;
+    bootStageCb = null;
+    if (pendingRaf) cancelAnimationFrame(pendingRaf);
+    pending = false;
+    pendingRaf = 0;
+    if (typeof H.micStop === 'function') H.micStop();
+    if (shotAt >= 0 && window.__shot === undefined) {
+      const fail = 'app stopped after fatal error';
+      const t = buildingFor >= 0 ? buildingFor : clock;
+      window.__shot = { frame: frames, t, fail };
+      H.log('SHOT FAIL: ' + fail);
+    }
+  };
+  H.stopped = () => stopped;
   // (and one of each window open beside the page, at that window's own display frame: tickSlot)
   H.requestFrame = () => {
-    if (!cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
+    if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
     if (!pending) {
       pending = true;
       pendingRaf = requestAnimationFrame(tick);
@@ -176,7 +199,7 @@
   // the display's frame (ms), as two of its frames come apart while a wait is due (60 a second until one has)
   let displayFrame = 1000 / 60, lastDue = -1;
   H.wakeAfter = (ms) => {
-    if (shotAt >= 0) return;
+    if (stopped || shotAt >= 0) return;
     const wid = winActive, slot = wid === 0 ? null : wins[wid];
     const wake = slot ? slot.wake : wakes0;
     const raf = slot ? (f) => { if (!slot.closed) slot.win.requestAnimationFrame(f); } : requestAnimationFrame;
@@ -184,6 +207,7 @@
     if (wake.at >= 0 && wake.at <= at) return;
     wake.at = at;
     const due = (ts) => {
+      if (stopped) { wake.at = -1; lastDue = -1; return; }
       if (lastDue >= 0 && ts - lastDue > 0 && ts - lastDue < 100) displayFrame = ts - lastDue;
       lastDue = ts;
       if (wake.at !== at) return;
@@ -193,7 +217,7 @@
       }
       wake.at = -1;
       lastDue = -1;
-      if (!cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
+      if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
       if (slot) {
         if (!slot.closed && !slot.pending) tickSlot(slot);
       } else if (!pending) {
@@ -202,7 +226,7 @@
       }
     };
     const lead = Math.max(0, at - performance.now() - 2 * displayFrame);
-    setTimeout(() => raf(due), lead);
+    setTimeout(() => { if (!stopped) raf(due); }, lead);
   };
   H.now = () => (shotAt >= 0 ? clock : performance.now());
   H.ownClock = () => shotAt >= 0;
@@ -457,14 +481,14 @@
     return n;
   };
   H.post = (channel, json, bytes) => {
-    if (!channel) return;
+    if (stopped || !channel) return;
     const first = posted.length === 0;
     const ch = String(channel);
     const js = String(json);
     const bs = bytes ? new Uint8Array(bytes) : new Uint8Array(0);
     posted.push([ch, js, bs, postUtf8Len(ch) + postUtf8Len(js) + bs.length]);
     if (!first) return;
-    if (outside) queueMicrotask(() => outside(OUTSIDE_POSTED, 0, 0));
+    if (outside) queueMicrotask(() => { if (!stopped) outside(OUTSIDE_POSTED, 0, 0); });
     else H.requestFrame();
   };
   H.postTake = () => {
@@ -588,6 +612,7 @@ ${makeVSBody('', '')}`;
   // how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
+  flat out vec4 v_fade_lengths;
   void main() {
     int vid = gl_VertexID;
     vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
@@ -597,8 +622,6 @@ ${makeVSBody('', '')}`;
     float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));
     vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
-    // the pieces of shapes (kind 12): nothing drawn
-    if (kind == 12) pos = vec2(0.0);
     // turned (scene.mbt 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
     vec2 at = pos;
     vec4 vrot = vec4(0.0);
@@ -629,9 +652,9 @@ ${makeVSBody('', '')}`;
       float ep = 1.0 / max(u_scale, 0.25) + 0.5;
       bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
       vec2 c_hi = rc_pos ? max(a_clip.zw, a_clip.xy) : a_clip.zw;
-      if (kind != 12 && ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||
-                         qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||
-                         qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep)) {
+      if ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||
+          qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||
+          qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep) {
         off_clip = true;
       } else {
         if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&
@@ -658,17 +681,21 @@ ${makeVSBody('', '')}`;
     gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
     v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
-    // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)
-    if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;
+    // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not;
+    // for kind 1, preserve horizontal gradient flag a_p.x in v_p.w before overwriting v_p.x)
+    if (kind == 1) v_p.w = a_p.x;
+    if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
     v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
+    // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.
+    v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);
     if (kind == 17) {
       v_rr = a_fadex;
       v_ramp = vec4(pq, 0.0, 0.0);
     } else {
       vec2 cq = a_rot.w > 0.5 ? at : pos;
-      v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
-        a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
+      v_ramp = vec4(a_fadex.y != 0.0 ? (cq.x - a_fadex.x) / abs(a_fadex.y) : 2.0, a_fade.y != 0.0 ? (cq.y - a_fade.x) / abs(a_fade.y) : 2.0,
+        a_fadex.w != 0.0 ? (a_fadex.z - cq.x) / abs(a_fadex.w) : 2.0, a_fade.w != 0.0 ? (a_fade.z - cq.y) / abs(a_fade.w) : 2.0);
     }
   }`;
   }
@@ -767,6 +794,7 @@ ${makeVSBody('', '')}`;
   // The signed distance of p (from a box's middle) from that box (mb_corner_shape's), a capsule's end easing into its
   // long edges.
   float mb_sd_corner(float2 p, float2 hs, float r, float s, float band) {
+    if (s < 0.0) return mb_corner_shape(p, hs, r, 0.0, band);
     float d = mb_corner_shape(p, hs, r, s, band);
     float rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
     if (s >= 1.0 || rr <= 0.0) return d;
@@ -784,7 +812,7 @@ ${makeVSBody('', '')}`;
   // few points high sharing a frame's corner is cut by the frame's very curve, not by one flattened to its half height.
   // Each corner against its own corner point; the rect's edges straight.
   float mb_clip_corner(float2 p, float2 k, float2 inward, float2 hs, float r, float s, float band) {
-    float R = r * (1.0 + 0.25 * s);
+    float R = r * (1.0 + 0.25 * max(s, 0.0));
     float2 hv = max(hs, float2(R, R));
     return mb_sd_corner(max(hv - (p - k) * inward, float2(0.0, 0.0)), hv, r, s, band);
   }
@@ -795,26 +823,28 @@ ${makeVSBody('', '')}`;
     float2 tl = p - c.xy;
     float2 br = c.zw - p;
     if (r.x > 0.0) {
-      float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);
+      float lx = r.x * (s.x < 0.0 ? 1.0 : (s.x >= 1.0 ? 1.25 : 1.75));
       if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));
     }
     if (r.y > 0.0) {
-      float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);
+      float ly = r.y * (s.y < 0.0 ? 1.0 : (s.y >= 1.0 ? 1.25 : 1.75));
       if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));
     }
     if (r.z > 0.0) {
-      float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);
+      float lz = r.z * (s.z < 0.0 ? 1.0 : (s.z >= 1.0 ? 1.25 : 1.75));
       if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));
     }
     if (r.w > 0.0) {
-      float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);
+      float lw = r.w * (s.w < 0.0 ? 1.0 : (s.w >= 1.0 ? 1.25 : 1.75));
       if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));
     }
     return d;
   }
   // A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).
+  // Negative r encodes a circular-arc corner of radius -r (View::circular_corners).
   float mb_sd_box(float2 p, float2 hs, float r, float band) {
     float room = min(hs.x, hs.y);
+    if (r < 0.0) return mb_sd_corner(p, hs, min(-r, room), -1.0, band);
     float rr = min(r, room);
     return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);
   }
@@ -836,7 +866,7 @@ ${makeVSBody('', '')}`;
     return 0.5 * (mb_erf((x + curved) * k) - mb_erf((x - curved) * k));
   }
   float mb_shadow(float2 p, float2 hs, float r, float sigma) {
-    float rr = min(r, min(hs.x, hs.y));
+    float rr = min(abs(r), min(hs.x, hs.y));
     float lo = clamp(-3.0 * sigma, p.y - hs.y, p.y + hs.y);
     float hi = clamp(3.0 * sigma, p.y - hs.y, p.y + hs.y);
     float st = (hi - lo) / 4.0;
@@ -850,45 +880,26 @@ ${makeVSBody('', '')}`;
     return v;
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 10 || ONE_KIND == 11)
-  // A shape (packages/ui/src/shape.pion, scene.pion's kind 11): its pieces s (x0 y0 x1 y1 as shares of its band's rect r) worked
-  // into the pixel about p, scale its pixels a point. A fill's: each piece's crossings of 4 rows across the pixel, each
-  // counted by how much of the row lies left of it (+ going down, - going up); their sums over every piece, the rows'
-  // winding numbers across the pixel, make its cover (even_odd 1: by the even-odd rule, else the nonzero one).
-  // (mb4: v in all four; Direct3D's float4 takes no single number)
-  float4 mb4(float v) {
-    return float4(v, v, v, v);
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 18)
+  // A convex quad or triangle (kind 18, packages/ui/src/shape.pion): vertices v0..v3 in clockwise order (Y-down),
+  // local to the instance's rect; mask bits 0..3 enable analytic AA on exterior edges while interior shared
+  // triangulation diagonals clip hard (d <= 0) with zero seam.
+  float mb_quad_edge(float2 lp, float2 a, float2 b, int aa, float scale) {
+    float2 e = b - a;
+    float len = length(e);
+    if (len < 1e-6) return 1.0;
+    float d = dot(lp - a, float2(e.y, -e.x)) / len;
+    return aa != 0 ? clamp(0.5 - d * scale, 0.0, 1.0) : (d <= 0.0 ? 1.0 : 0.0);
   }
-  float4 mb_path_rows(float4 s, float4 r, float2 p, float scale) {
-    float2 a = r.xy + s.xy * r.zw;
-    float2 b = r.xy + s.zw * r.zw;
-    if (a.y == b.y) return mb4(0.0);
-    float dir = b.y > a.y ? 1.0 : -1.0;
-    float4 ys = mb4(p.y) + float4(-0.375, -0.125, 0.125, 0.375) / scale;
-    float4 in_ = step(mb4(min(a.y, b.y)), ys) * (mb4(1.0) - step(mb4(max(a.y, b.y)), ys));
-    float4 xs = mb4(a.x) + (ys - mb4(a.y)) * ((b.x - a.x) / (b.y - a.y));
-    return in_ * dir * clamp((xs - mb4(p.x)) * scale + mb4(0.5), mb4(0.0), mb4(1.0));
-  }
-  float mb_path_cover(float4 w, float even_odd) {
-    float4 a = abs(w);
-    float4 f = a - floor(a * 0.5) * 2.0;
-    float4 c = even_odd > 0.5 ? mb4(1.0) - abs(mb4(1.0) - f) : min(a, mb4(1.0));
-    return dot(c, mb4(0.25));
-  }
-  // A stroke's: how far p is from a piece (its ends round).
-  float mb_seg_dist(float4 s, float4 r, float2 p) {
-    float2 a = r.xy + s.xy * r.zw;
-    float2 ab = r.xy + s.zw * r.zw - a;
-    float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
-    return length(p - a - ab * h);
-  }
-  // Which of a data instance's (kind 12) fours piece i is in: 0, 2, 3, 4, 6, 7 (shape.pion seg_slots), six to an instance.
-  int mb_seg_slot(int i) {
-    int s = i - (i / 6) * 6;
-    return s + (s >= 1 ? 1 : 0) + (s >= 4 ? 1 : 0);
+  float mb_quad_cover(float2 lp, float2 v0, float2 v1, float2 v2, float2 v3, int mask, float scale) {
+    float c = mb_quad_edge(lp, v0, v1, mask & 1, scale);
+    c = min(c, mb_quad_edge(lp, v1, v2, mask & 2, scale));
+    c = min(c, mb_quad_edge(lp, v2, v3, mask & 4, scale));
+    c = min(c, mb_quad_edge(lp, v3, v0, mask & 8, scale));
+    return c;
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 18 || ONE_KIND == 19)
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
   // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
   // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
   // half a step either way. Without it a slope of a few steps across a wide frost is written as flat bands, an edge where
@@ -942,11 +953,12 @@ ${makeVSBody('', '')}`;
   // Skip the distance and search entirely along the straight parts of the edges and in the middle of the picture.
   bool mb_contained_corner(float2 p, float4 c, float4 r, float pad) {
     // A capsule's easing can reach two radii along its long edge.
-    float4 R = r * 2.5 + float4(pad, pad, pad, pad);
-    return (r.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||
-           (r.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||
-           (r.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||
-           (r.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);
+    float4 ar = abs(r);
+    float4 R = ar * 2.5 + float4(pad, pad, pad, pad);
+    return (ar.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||
+           (ar.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||
+           (ar.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||
+           (ar.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);
   }
   float2 mb_contained_point(float2 p, float4 box, float4 rr, float4 clip, float4 rc, float4 rs,
                             float4 outer, float4 orc, float4 ors, float pixel) {
@@ -1239,11 +1251,11 @@ ${makeVSBody('', '')}`;
         // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)
         v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))
                                     : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);
-      } else if (kind == 10 || kind == 11) {
+      } else if (kind == 10 || kind == 11 || kind == 18) {
         // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)
         if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);
         else if (a_pad.w < 0.0)
-          v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),
+          v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + ((kind == 11 || kind == 18) ? a_p.zw : vec2(0.0)),
                                                 vec2(max(-a_pad.w * 0.5, 1.0)));
       } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {
         vec4 col = a_color;
@@ -1281,20 +1293,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #endif
   // Liquid glass compile-time specialization:
   //   ONE_KIND 6  : merged liquid group (sd_group, no single shape, no droplet, no bubble tail)
-  //   ONE_KIND 18 : regular single liquid glass (col.a > 0.106, no bubble tail, no droplet, no clear branch)
-  //   ONE_KIND 19 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail, no regular glass branches)
+  //   ONE_KIND 20 : regular single liquid glass (col.a > 0.106, no bubble tail, no droplet, no clear branch)
+  //   ONE_KIND 21 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail, no regular glass branches)
   //   ONE_KIND 13 : full single liquid glass (bubble-tail liquid glass & full single-shape parity)
-  #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 18 || ONE_KIND == 19
+  #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 20 || ONE_KIND == 21
   #define MB_HAS_LIQUID 1
   #else
   #define MB_HAS_LIQUID 0
   #endif
-  #if ONE_KIND == 13 || ONE_KIND == 18 || ONE_KIND == 19
+  #if ONE_KIND == 13 || ONE_KIND == 20 || ONE_KIND == 21
   #define MB_SINGLE_LIQUID 1
   #else
   #define MB_SINGLE_LIQUID 0
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 13 || ONE_KIND == 19
+  #if ONE_KIND < 0 || ONE_KIND == 13 || ONE_KIND == 21
   #define MB_HAS_DROPLET 1
   #else
   #define MB_HAS_DROPLET 0
@@ -1304,12 +1316,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #else
   #define MB_HAS_BUBBLE 0
   #endif
-  #if ONE_KIND != 19
+  #if ONE_KIND != 21
   #define MB_HAS_REG_LIQUID 1
   #else
   #define MB_HAS_REG_LIQUID 0
   #endif
-  #if ONE_KIND != 18
+  #if ONE_KIND != 20
   #define MB_HAS_CLEAR_LIQUID 1
   #else
   #define MB_HAS_CLEAR_LIQUID 0
@@ -1318,6 +1330,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
   flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;
   in vec4 v_ramp;
+  flat in vec4 v_fade_lengths;
   uniform float u_scale;
   uniform float u_top;
   uniform vec2 u_origin;
@@ -1340,9 +1353,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform highp sampler2D u_ad;
   uniform vec4 u_ad_box[16];
   uniform int u_ad_n;
-  // the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 2040 fours
-  // (136 instances) a row
-  uniform highp sampler2D u_segs;
   out vec4 o;
   ${CORNERS}
   #if ONE_KIND == 4
@@ -1616,12 +1626,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
   #endif
+  #ifndef MB_PLAIN_CLIP
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
   float clip_cover(vec2 p, vec4 c, vec4 r, vec4 s, float scale) {
     float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);
     return clamp(0.5 - d * scale, 0.0, 1.0);
   }
+  #endif
   #if ONE_KIND < 0 || ONE_KIND == 10
   float mb_sd_quad_bezier(vec2 pos, vec2 A, vec2 B, vec2 C) {
     vec2 a = B - A;
@@ -1690,25 +1702,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   void shade(vec2 p, float fade_r, float cover) {
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     #if ONE_KIND < 0 || ONE_KIND == 9
-    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
+    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - v_rect.xy - hh, v_rr)), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
     #endif
     vec4 col = v_color;
-    #if ONE_KIND < 0 || ONE_KIND == 11
-    if (kind == 11) {
-      // a band of a shape (src/ui/shape.mbt): c2.y of its pieces from c2.x; p.x half its stroke's width (0: a fill,
-      // c2.z 1 by the even-odd rule)
-      int first = int(v_c2.x + 0.5), n = int(v_c2.y + 0.5);
-      float a;
-      if (v_p.x > 0.0) {
-        float d = 1e9;
-        for (int i = first; i < first + n; i++) { int t = (i / 6) * 15 + mb_seg_slot(i); d = min(d, mb_seg_dist(texelFetch(u_segs, ivec2(t % 2040, t / 2040), 0), v_rect, p)); }
-        a = clamp(0.5 - (d - v_p.x) * u_scale, 0.0, 1.0);
-      } else {
-        vec4 w = vec4(0.0);
-        for (int i = first; i < first + n; i++) { int t = (i / 6) * 15 + mb_seg_slot(i); w += mb_path_rows(texelFetch(u_segs, ivec2(t % 2040, t / 2040), 0), v_rect, p, u_scale); }
-        a = mb_path_cover(w, v_c2.z);
-      }
-      o = vec4(col.rgb, 1.0) * col.a * a;
+    #if ONE_KIND < 0 || ONE_KIND == 18
+    if (kind == 18) {
+      vec2 lp = p - v_rect.xy;
+      float a = mb_quad_cover(lp, v_c2.xy * v_rect.zw, v_c2.zw * v_rect.zw, v_rr.xy * v_rect.zw, v_rr.zw * v_rect.zw, int(v_p.x + 0.5), u_scale);
+      o = vec4(col.rgb, 1.0) * (col.a * a);
       return;
     }
     #endif
@@ -1732,8 +1733,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
-    #if ONE_KIND < 0 || ONE_KIND == 1 || ONE_KIND == 3 || ONE_KIND == 7
-    if (kind == 1 || kind == 3 || kind == 7) {
+    #if ONE_KIND < 0 || ONE_KIND == 1 || ONE_KIND == 3 || ONE_KIND == 7 || ONE_KIND == 11
+    if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
       // within its own cell (c2: where in the atlas, in texels), however its rect is stretched or turned: a sample
       // past the cell's edge texels would blend in what lies beside it (another glyph, one left from before the
       // atlas started over). One drawn as big as its picture, not turned, its corner on a pixel: each pixel its
@@ -1747,7 +1748,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 at = vec2(v_c2.x, v_c2.y - layer * ${ATLAS}.0);
       vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / ${ATLAS}.0;
       vec4 t = texture(u_atlas, vec3(uv, layer));
-      o = (kind == 1 || kind == 7) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
+      // Only true kind-1 glyphs support horizontal text gradients; kind-11 icons sharing ONE_KIND=1 may carry a
+      // non-zero offset in v_p.w and must not be mistaken for gradient text.
+      if (kind == 1 && int(v_p.y + 0.5) == 1 && v_p.w > 0.5) {
+        float gt = clamp((p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);
+        vec4 c0 = vec4(col.rgb * col.a, col.a);
+        vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);
+        o = mix(c0, c1, gt) * t.a;
+        return;
+      }
+      o = (kind == 1 || kind == 7 || kind == 11) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
       return;
     }
     #endif
@@ -1757,7 +1767,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // liquid_glass_final_render_core.glsl, Apache-2.0.
       float k = v_pad.w;
       #if ONE_KIND != 6
-      vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
       #endif
       float d;
       float halfMinor = 1e9;
@@ -2810,7 +2820,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 8
     if (kind == 8) {
-      vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      vec4 s_rr = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
       float d = sd_rr(p, v_rect, s_rr);
       float materialAlpha = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (materialAlpha < 0.005) discard;
@@ -2848,7 +2858,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
-    #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 2 || ONE_KIND == 4 || ONE_KIND == 5
+    #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 2 || ONE_KIND == 4 || ONE_KIND == 5 || ONE_KIND == 16
     vec2 hs = v_rect.zw * 0.5;
     vec2 c = v_rect.xy + hs;
     // worked out as near the curve as its cover, its edge or its blur reaches
@@ -2858,7 +2868,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float d = mb_sd_box(p - c, hs, rad, band);
     #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
     bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;
-    vec4 s_rr0 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+    vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
     if (tail_05) {
       d = sd_bubble_shape(p, v_rect, s_rr0, v_pad.w);
     } else if ((kind == 0 && v_pad.w >= 0.0) || kind == 5) {
@@ -2882,7 +2892,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
         pic *= v_pad.w * clamp(0.5 - pd * u_scale, 0.0, 1.0);
         pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);
-        if (v_pad.x < 0.5 && max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) <= 0.0 &&
+        if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&
             max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&
             all(greaterThanEqual(v_clip.xy, v_rect.xy)) && all(lessThanEqual(v_clip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;
       } else if (v_pad.z < -0.5) {
@@ -2901,7 +2911,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 sz = max(v_p.zw, vec2(1e-6));
       vec2 lhs = sz * 0.5;
       vec2 lq = lp - lhs;
-      vec4 r4 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      vec4 r4 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
       float kband = v_pad.z > 0.0 ? v_pad.z : 1e9;
       float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);
       float fw = max(length(vec2(dFdx(ld), dFdy(ld))), 1e-4);
@@ -2924,7 +2934,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (v_c2.x < -0.5) {
         vec2 q = p - c - v_c2.yz;
         vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));
-        float hr = max(mb_corner_of(q, v_rr) - v_c2.w, 0.0);
+        float r0 = mb_corner_of(q, v_rr); float hr_abs = max(abs(r0) - v_c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;
         float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);
         float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))
                                : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);
@@ -2943,10 +2953,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
-    #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
+    #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 16
     float a = clamp(0.5 - d * u_scale, 0.0, 1.0);
-    #if ONE_KIND < 0
-    if (kind == 16) {
+    #if ONE_KIND < 0 || ONE_KIND == 16
+    // Plain non-adaptive kind-0 boxes share ONE_KIND=16 on the base VS; gate the gradient path on the instance's
+    // real kind in v_p.y so kind-0 instances fall through to the fill/border/hollow path below.
+    if (kind == 16 && int(v_p.y + 0.5) == 16) {
       // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its
       // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)
       vec2 gd = v_pad.yz / max(length(v_pad.yz), 1e-6);
@@ -2985,7 +2997,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
-    #if ONE_KIND < 0 || ONE_KIND == 0
+    #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 16
     vec4 fill = vec4(col.rgb, 1.0) * col.a;
     if (v_p.z > 0.0) {
       float inner = clamp(0.5 - (d + v_p.z) * u_scale, 0.0, 1.0);
@@ -3015,10 +3027,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cp = rl > 2.0 ? at_p : p;
     }
     float cover = 1.0;
+  #ifndef MB_PLAIN_CLIP
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
       cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
       if (cover <= 0.0) discard;
-    } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+    } else
+  #endif
+    if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+  #ifndef MB_PLAIN_CLIP
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
     bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
@@ -3027,14 +3043,31 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cover *= orc_pos ? oc : (1.0 - oc);
       if (cover <= 0.0) discard;
     }
+  #endif
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     bool prog_glass = (kind == 5 && v_pad.z < -0.5);
     float fade_r = 1.0;
     if (kind != 17) {
       vec4 ramp = clamp(v_ramp, 0.0, 1.0);
+      bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));
+      bool in_smooth = false;
+      if (!prog_glass && any(eased)) {
+        // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.
+        in_smooth = any(lessThan(mix(vec4(1.0), ramp, eased), vec4(1.0)));
+        ramp = mix(ramp, ramp * ramp * (3.0 - 2.0 * ramp), eased);
+      }
       fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
       if (fade_r <= 0.0) discard;
+  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 16
+      // Plain boxes share ONE_KIND=16 with gradients. Check the actual instance.
+      // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.
+      if (in_smooth && int(v_p.y + 0.5) == 0) {
+        vec2 px = at_p * u_scale;
+        float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);
+        fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;
+      }
+  #endif
       if (!prog_glass) {
         cover *= fade_r;
         if (cover <= 0.0) discard;
@@ -3173,10 +3206,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (POST_MODE == 4 || u_a.z > 3.5) {
       vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;
       float ramp = 1.0;
-      if (u_c[1].y > 0.0) ramp *= clamp((p.y - u_c[1].x) / u_c[1].y, 0.0, 1.0);
-      if (u_c[1].w > 0.0) ramp *= clamp((u_c[1].z - p.y) / u_c[1].w, 0.0, 1.0);
-      if (u_c[2].y > 0.0) ramp *= clamp((p.x - u_c[2].x) / u_c[2].y, 0.0, 1.0);
-      if (u_c[2].w > 0.0) ramp *= clamp((u_c[2].z - p.x) / u_c[2].w, 0.0, 1.0);
+      if (u_c[1].y != 0.0) ramp *= clamp((p.y - u_c[1].x) / abs(u_c[1].y), 0.0, 1.0);
+      if (u_c[1].w != 0.0) ramp *= clamp((u_c[1].z - p.y) / abs(u_c[1].w), 0.0, 1.0);
+      if (u_c[2].y != 0.0) ramp *= clamp((p.x - u_c[2].x) / abs(u_c[2].y), 0.0, 1.0);
+      if (u_c[2].w != 0.0) ramp *= clamp((u_c[2].z - p.x) / abs(u_c[2].w), 0.0, 1.0);
       float sp = max(u_c[3].x, 1.0);
       float kf = u_c[3].y;
       vec4 m0 = u_c[4], m1 = u_c[5], m2 = u_c[6], m3 = u_c[7];
@@ -3594,7 +3627,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     startNeededGen = -1;
     startNeededScale = 0;
     startNeededPending = [];
-    pendingProgs = new Array(MB_KINDS + 1).fill(null);
+    pendingProgs = new Array(PROGRAM_COUNT).fill(null);
     pendingPostProgs = new Array(POST_MODES + 1).fill(null);
     pendingFlat = null;
     pendingRect = null;
@@ -3602,7 +3635,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     pendingAdPeak = null;
   }
 
-  const hasOwnProg = (kind) => kind >= 0 && kind <= 11;
+  const hasOwnProg = (kind) => (kind >= 0 && kind <= 11) || kind === 16;
   const isLiquidSpecKind = (kind) => kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG || kind === MB_KIND_LIQUID_CLEAR;
   // Specialize liquid glass (kind 6) into small, feature-pruned programs with a float32 safety band around col.a=0.105:
   //   6  : merged liquid group (a_pad.w = f32[o + 23] > 0)
@@ -3648,7 +3681,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_MAX_POLLS = 100;
   const SHADER_WAIT_MAX_MS = 20000;
   const SHADER_WAIT_FENCE_MAX_MS = 5000;
-  const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR];
+  const FULL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
+    MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS];
   const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
 
@@ -3663,11 +3697,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 18 || kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG;
   function startProg(idx) {
-    const kind = idx === MB_KINDS ? -1 : idx;
-    const pend = startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS_BODY, 'kind ' + kind);
-    pend.kind = idx;
+    const kind = idx === PLAIN_GLYPH ? 1 : idx === PLAIN_BOX ? 16 : idx === MB_KINDS ? -1 : idx;
+    const clip = idx === PLAIN_GLYPH || idx === PLAIN_BOX ? '#define MB_PLAIN_CLIP 1\n' : '';
+    const pend = startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + clip + FS_BODY, 'kind ' + kind + (clip ? ' plain clip' : ''));
+    pend.idx = idx;
     return pend;
   }
   function startPostMode(mode) {
@@ -3681,7 +3716,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const p = finishLink(pend);
     if (!p) return null;
     const u = {};
-    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_segs', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
+    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
       u[n] = gl.getUniformLocation(p, n);
     }
     gl.useProgram(p);
@@ -3690,7 +3725,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_img) gl.uniform1i(u.u_img, 1);
     if (u.u_img_mips) gl.uniform1i(u.u_img_mips, 1);
     if (u.u_bd) gl.uniform1i(u.u_bd, 2);
-    if (u.u_segs) gl.uniform1i(u.u_segs, 3);
     if (u.u_ad) gl.uniform1i(u.u_ad, 4);
     if (u.u_veil) gl.uniform1i(u.u_veil, 5);
     return { p, u, gen: progGen - 1, adCurSent: -1 };
@@ -3712,8 +3746,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   const progIdx = (kind) => (kind >= 0 && (hasOwnProg(kind) || isLiquidSpecKind(kind)) ? kind : MB_KINDS);
   // (one started adopted, else compiled now; null where the context is lost)
-  function getProg(kind) {
-    const idx = progIdx(kind);
+  function getProg(idx) {
     let k = progs[idx];
     if (k) return k;
     const pend = pendingProgs[idx] || startProg(idx);
@@ -3833,6 +3866,30 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return { isContained, isProgressive, isClearLiq, blur, dualW, isDual, dualWsp, sp, k, sg };
   }
 
+  // Routes plain non-adaptive tid===0 instances onto base-VS programs so typical first frames compile only ONE_KIND 1
+  // and 16 instead of also pulling in VS_AD for kinds 0 and 11:
+  //   - kind 11 with slot 23 === 0 (no adaptive ink) shares ONE_KIND 1 (base VS).
+  //   - kind 0 with slots 22 & 23 === 0 (no notch cut, bubble tail, or adaptive ink) shares ONE_KIND 16 (base VS).
+  // Shared by startNeeded and drawFrame so program pre-start and run batching stay in lockstep.
+  function basicKind(k, o) {
+    if (k === 11 && f32[o + 23] === 0) return 1;
+    if (k === 0 && f32[o + 23] === 0 && f32[o + 22] === 0) return 16;
+    return progIdx(k);
+  }
+
+  // The VS can only clear clip radii. Shape corners (36..39) are independent of these two clips.
+  function plainClip(o) {
+    return f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0 &&
+      f32[o + 44] === 0 && f32[o + 45] === 0 && f32[o + 46] === 0 && f32[o + 47] === 0;
+  }
+
+  // A ready full program covers both clips. A ready plain one needn't wait for speculative
+  // prewarm, but synchronous layer draws must honor a full program required elsewhere in the frame.
+  function clipProgram(base, plain, needed) {
+    const full = pendingProgs[base];
+    return progs[base] || (full && (!progs[plain] || needed.includes(full))) ? base : plain;
+  }
+
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
   // and returns the list of pending program handles this frame still needs (for non-blocking async polling).
   // Cached per (f32Gen, rtScale) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
@@ -3861,10 +3918,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     const needed = [];
     if (!veil.prog && veil.pending && !veil.pending.done) needed.push(veil.pending);
+    let plainBox = false, plainGlyph = false;
     let seenKinds = 0, seenPosts = 0, seenRect = false, seenFlat = false, seenAd = false, seenAdPeak = false;
     const track = (pend) => { if (pend && !pend.done) needed.push(pend); };
-    const start = (kind) => {
-      const idx = progIdx(kind);
+    const start = (idx) => {
       if (progs[idx]) return;
       const bit = 1 << idx;
       if (!pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
@@ -3918,13 +3975,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         for (let c = i + 1; c <= i + childN; c++) {
           const ck = Math.round(f32[c * INST + 5]);
           if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || (f32[c * INST + 20] | 0) < 0) continue;
-          start(hasOwnProg(ck) ? ck : -1);
+          start(hasOwnProg(ck) ? ck : MB_KINDS);
         }
         i += childN;
       } else if (kind === 15) {
         start(4);
       } else if (tid < 0) {
-        start(kind === 6 ? liquidKindFor(o) : kind);
+        start(kind === 6 ? liquidKindFor(o) : progIdx(kind));
         if (kind === 5 || kind === 6) {
           const bp = glassBlurPlan(o, kind, sc);
           if (bp.isDual) {
@@ -3946,7 +4003,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             }
             startPost(4);
           } else {
-            const contained = bp.isContained && (f32[o + 4] > 0 ||
+            const contained = bp.isContained && (f32[o + 4] !== 0 ||
               f32[o + 24] > 0 || f32[o + 25] > 0 || f32[o + 26] > 0 || f32[o + 27] > 0 ||
               f32[o + 44] > 0 || f32[o + 45] > 0 || f32[o + 46] > 0 || f32[o + 47] > 0);
             if (contained) startPost(3);
@@ -3959,7 +4016,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
         }
       } else if (kind === 6) {
-        start(-1);
+        start(MB_KINDS);
       } else if (tid === 0 && kind === 0 && isSimpleRect(i)) {
         if (!progRect && !seenRect) {
           seenRect = true;
@@ -3967,7 +4024,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           track(pendingRect);
         }
       } else {
-        start(kind);
+        const base = tid === 0 ? basicKind(kind, o) : progIdx(kind);
+        if (tid === 0 && base === 16 && plainClip(o)) plainBox = true;
+        else if (tid === 0 && base === 1 && plainClip(o)) plainGlyph = true;
+        else start(base);
         if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
           seenFlat = true;
           if (!pendingFlat) pendingFlat = startLink(vs, FS_FLAT, 'flat');
@@ -3975,10 +4035,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
     }
+    // Defer only the two optional variants until all runs (including textures and lenses) are known.
+    if (plainBox && !(seenKinds & (1 << 16))) start(clipProgram(16, PLAIN_BOX, needed));
+    if (plainGlyph && !(seenKinds & (1 << 1))) start(clipProgram(1, PLAIN_GLYPH, needed));
     if (!progsAll) {
       let missing = !adProg || !adPeakProg;
       if (!missing) {
-        for (const i of ALL_OWN_KINDS) if (!progs[i]) { missing = true; break; }
+        for (const i of FULL_PROGRAM_INDICES) if (!progs[i]) { missing = true; break; }
       }
       if (!missing) {
         for (let m = 1; m <= POST_MODES; m++) if (!postProgs[m]) { missing = true; break; }
@@ -4046,7 +4109,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < list.length; i++) {
       const pend = list[i];
       if (!pend || pend.done) continue;
-      if (pend.kind !== undefined) getProg(pend.kind === MB_KINDS ? -1 : pend.kind);
+      if (pend.idx !== undefined) getProg(pend.idx);
       else if (pend.postMode !== undefined) getPostMode(pend.postMode);
       else if (pend.label === 'rect') ensureProgRect();
       else if (pend.label === 'flat') ensureProgFlat();
@@ -4210,8 +4273,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     while (m > 1 && c < 16) { m >>= 1; c++; }
     return c;
   }
-  function useProg(kind) {
-    const k = getProg(kind);
+  function useProg(idx) {
+    const k = getProg(idx);
     if (!k) return;
     progCur = k;
     const needAll = k.gen !== progGen;
@@ -4279,7 +4342,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
     cv = null;
     cvOk = false;
-    progs = new Array(MB_KINDS + 1).fill(null);
+    progs = new Array(PROGRAM_COUNT).fill(null);
     postProgs = new Array(POST_MODES + 1).fill(null);
     progsAll = false;
     progFlat = null;
@@ -5069,6 +5132,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (w < 0 || h < 0) dirtyWhole = true;
     else if (w > 0 && h > 0) dirty.push([x, y, w, h]);
   };
+  H.renderScrollShift = (cx, cy, cw, ch, dxPx, dyPx) => {
+    // WebGL2 does not implement scroll-blit yet: fail-open to a whole-frame redraw on any non-zero shift.
+    if ((dxPx | 0) !== 0 || (dyPx | 0) !== 0) {
+      dirtyTold = true;
+      dirtyWhole = true;
+    }
+  };
   // the parts of the frame the next one draws, from what was said of them (taken: a frame nothing was said for is
   // drawn whole), each as `cut` is; null: all of it. `kept`: cv holds the frame before
   function takeParts(kept) {
@@ -5127,7 +5197,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         bx0 = f32[b] - m; by0 = f32[b + 1] - m; bx1 = f32[b] + f32[b + 2] + m; by1 = f32[b + 1] + f32[b + 3] + m;
         if (!boundsOnly && mergedLiquid && mN < 8) {
           for (let k = 0; k < 4; k++) mShape[mN * 4 + k] = f32[b + k];
-          if (Math.max(f32[b + 36], f32[b + 37], f32[b + 38], f32[b + 39]) > 0) {
+          if (Math.max(Math.abs(f32[b + 36]), Math.abs(f32[b + 37]), Math.abs(f32[b + 38]), Math.abs(f32[b + 39])) > 0) {
             for (let k = 0; k < 4; k++) mRad[mN * 4 + k] = f32[b + 36 + k];
           } else {
             for (let k = 0; k < 4; k++) mRad[mN * 4 + k] = f32[b + 4];
@@ -5179,7 +5249,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         continue;
       }
       if ((bk === 5 || bk === 6) && f32[b + 20] < 0 && f32[b + 20] !== f32[a + 20]) break;
-      if ((bk === 2 || bk === 7 || bk === 10 || bk === 11) && f32[b + 23] < 0 && (!donorOf || donorOf[i] >= 0)) {
+      if ((bk === 2 || bk === 7 || bk === 10 || bk === 11 || bk === 18) && f32[b + 23] < 0 && (!donorOf || donorOf[i] >= 0)) {
         let cx, cy, hx, hy;
         if (bk === 2 || bk === 7) {
           [cx, cy, hx, hy] = bareTextBox(f32, b);
@@ -5204,7 +5274,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
     if (cutOn && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return null;
     const w = px1 - px0, h = pb1 - pb0;
-    const contained = isContained && (f32[a + 4] > 0 ||
+    const contained = isContained && (f32[a + 4] !== 0 ||
       [24, 25, 26, 27, 44, 45, 46, 47].some((i) => f32[a + i] > 0));
     let edge = null;
     if (contained) {
@@ -5579,7 +5649,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (at) at.push(i);
         else tidAt.set(tid, [i]);
       }
-      if (tid < 0 || k === 8 || k === 7 || ((k === 10 || k === 11) && f32[b + 23] > 0)) wide[wideN++] = i;
+      if (tid < 0 || k === 8 || k === 7 || ((k === 10 || k === 11 || k === 18) && f32[b + 23] > 0)) wide[wideN++] = i;
       if (k === 9) holes[holesN++] = i;
     }
     fix.wideN = wideN; fix.holesN = holesN;
@@ -5694,7 +5764,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
               if (cy - hy < dep[1]) { dep[1] = cy - hy; grew = true; }
               if (cx + hx > dep[2]) { dep[2] = cx + hx; grew = true; }
               if (cy + hy > dep[3]) { dep[3] = cy + hy; grew = true; }
-            } else if (kj === 7 || ((kj === 10 || kj === 11) && f32[bj + 23] > 0)) {
+            } else if (kj === 7 || ((kj === 10 || kj === 11 || kj === 18) && f32[bj + 23] > 0)) {
               const rad = f32[bj + 23] + 4;
               if (f32[bj + 21] - rad < dep[0]) { dep[0] = f32[bj + 21] - rad; grew = true; }
               if (f32[bj + 22] - rad < dep[1]) { dep[1] = f32[bj + 22] - rad; grew = true; }
@@ -5734,22 +5804,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (blurHit || boxHits(box, i, dep)) {
           for (let j = i; j <= i + cn; j++) {
             if (unstableUnder(j)) return false;
-            if (kind[j] === 11 && rowsAll > 0) {
-              const f0 = Math.round(f32[j * INST + 12]);
-              const fn = Math.round(f32[j * INST + 13]);
-              if (fn > 0 && f0 >= 0) {
-                const r0 = Math.min(rowsAll, (f0 / 6) | 0), r1 = Math.min(rowsAll, ((f0 + fn + 5) / 6) | 0);
-                if (r1 > r0) {
-                  if (underRows.length < rowsN + 2) {
-                    const grown = new Int32Array(underRows.length * 2);
-                    grown.set(underRows.subarray(0, rowsN));
-                    underRows = grown;
-                  }
-                  underRows[rowsN++] = pieces + r0;
-                  underRows[rowsN++] = pieces + r1;
-                }
-              }
-            }
             underIdx[picked++] = j;
             floats += INST;
           }
@@ -5767,23 +5821,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       if (!hit) continue;
       if (unstableUnder(i)) return false;
-      if (k === 11 && rowsAll > 0) {
-        const f0 = Math.round(f32[i * INST + 12]);
-        const fn = Math.round(f32[i * INST + 13]);
-        if (fn > 0 && f0 >= 0) {
-          // (the rows of six pieces its pieces are in: shape.mbt seg_slots)
-          const r0 = Math.min(rowsAll, (f0 / 6) | 0), r1 = Math.min(rowsAll, ((f0 + fn + 5) / 6) | 0);
-          if (r1 > r0) {
-            if (underRows.length < rowsN + 2) {
-              const grown = new Int32Array(underRows.length * 2);
-              grown.set(underRows.subarray(0, rowsN));
-              underRows = grown;
-            }
-            underRows[rowsN++] = pieces + r0;
-            underRows[rowsN++] = pieces + r1;
-          }
-        }
-      }
       underIdx[picked++] = i;
       floats += INST;
     }
@@ -5951,7 +5988,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         } else if (kind === 6 && gMargin > curGlassMargin) {
           curGlassMargin = gMargin;
         }
-      } else if ((kind === 2 || kind === 7 || kind === 10 || kind === 11) && f32[o + 23] < 0 && f32[o + 32] === 0 &&
+      } else if ((kind === 2 || kind === 7 || kind === 10 || kind === 11 || kind === 18) && f32[o + 23] < 0 && f32[o + 32] === 0 &&
                  curGlassKind === 6 && elig.length > 0) {
         const dr0 = Math.max(f32[o], 0), dr1 = Math.max(f32[o + 1], 0);
         const dr2 = Math.min(f32[o] + f32[o + 2], vpW), dr3 = Math.min(f32[o + 1] + f32[o + 3], vpH);
@@ -6164,69 +6201,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, bdTex || standTex);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, segsTex || standTex);
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, adTex[adCur] || standTex);
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, veil.tex[veil.cur] || standTex);
     progGen++;
     progNow = null;
-  }
-
-  // The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), for the
-  // shader to read (u_segs): a float texture of SEGS_ROW fours a row (136 instances' 15), as many rows as they take.
-  // segsHad holds what the texture does (its first segsHadN floats the pieces last uploaded, -1: nothing yet): only
-  // the rows of it that differ from the frame's are uploaded, a run of them at a time, none where none does (a list
-  // scrolled, a canvas moved: their bands moved and not their shares, as the GLES host's segs_upload), not all of
-  // them again for a shape changed.
-  const SEGS_ROW = 2040;
-  let segsTex = null, segsRows = 0, segsHad = null, segsHadN = -1;
-  function segsUpload(n) {
-    let d = n;
-    while (d > 0 && Math.round(f32[(d - 1) * INST + 5]) === 12) d--;
-    if (d === n) return;
-    const len = (n - d) * INST, rowF = SEGS_ROW * 4;
-    const rows = Math.ceil(len / rowF);
-    gl.activeTexture(gl.TEXTURE3);
-    if (!segsTex || rows > segsRows || !segsHad) {
-      if (segsTex) gl.deleteTexture(segsTex);
-      segsTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, segsTex);
-      segsRows = rows * 2;
-      segsHad = new Float32Array(segsRows * rowF);
-      segsHadN = -1;
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, SEGS_ROW, segsRows);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    }
-    gl.bindTexture(gl.TEXTURE_2D, segsTex);
-    const from = d * INST, had = segsHadN;
-    // (compared as words: what the texture would hold, to the bit)
-    const now = new Int32Array(f32.buffer, f32.byteOffset + from * 4, len);
-    const was = new Int32Array(segsHad.buffer, segsHad.byteOffset, segsHad.length);
-    // (the first word that differs, in one pass; none, and the same length: nothing to upload)
-    const both = Math.min(len, had);
-    let first = 0;
-    while (first < both && now[first] === was[first]) first++;
-    if (first === both && len === had) return;
-    let run = -1;
-    for (let r = Math.floor(first / rowF); r <= rows; r++) {
-      let differs = false;
-      if (r < rows) {
-        const a0 = r * rowF, a1 = Math.min(len, a0 + rowF);
-        differs = a1 > had;
-        for (let j = a0; !differs && j < a1; j++) if (now[j] !== was[j]) differs = true;
-      }
-      if (differs) {
-        if (run < 0) run = r;
-      } else if (run >= 0) {
-        segsHad.set(f32.subarray(from + run * rowF, from + Math.min(len, r * rowF)), run * rowF);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, run, SEGS_ROW, r - run, gl.RGBA, gl.FLOAT, segsHad, run * rowF);
-        run = -1;
-      }
-    }
-    segsHadN = len;
   }
 
   // ---- banded scissor strips (src/host/bands.h) ----
@@ -6279,7 +6259,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const room = Math.min(hw, hh);
     if (room <= inset) return false;
     for (let i = 0; i < 4; i++) {
-      const rr = Math.min(f32[a + 36 + i], room);
+      const raw = f32[a + 36 + i];
+      if (raw < 0) { bandR[i] = Math.min(-raw, room) * scale; continue; }
+      const rr = Math.min(raw, room);
       if (rr <= 0) { bandR[i] = 0; continue; }
       if (room - rr < 0.25 * rr) return false;
       bandR[i] = Math.min(rr * 1.25, room) * scale;
@@ -6324,11 +6306,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function mbPieces(a, scale, toX0, toY0, toX1, toY1, out) {
     for (let k = 0; k < 4; k++) if (f32[a + 24 + k] > 0 || f32[a + 44 + k] > 0) return -1;
-    if (f32[a + 53] > 0 || f32[a + 55] > 0 || f32[a + 57] > 0 || f32[a + 59] > 0 || f32[a + 35] > 0.5) return -1;
+    if (f32[a + 53] !== 0 || f32[a + 55] !== 0 || f32[a + 57] !== 0 || f32[a + 59] !== 0 || f32[a + 35] > 0.5) return -1;
     mbWhole(a, 0, scale, toX0, toY0, toX1, toY1);
     const hw = f32[a + 2] * 0.5, hh = f32[a + 3] * 0.5, room = Math.min(hw, hh);
     for (let i = 0; i < 4; i++) {
-      const rr = Math.min(f32[a + 36 + i], room);
+      const raw = f32[a + 36 + i];
+      if (raw < 0) { bandR[i] = Math.min(-raw, room) * scale; continue; }
+      const rr = Math.min(raw, room);
       if (rr <= 0) { bandR[i] = 0; continue; }
       if (room - rr < 0.25 * rr) return -1;
       bandR[i] = Math.min(rr * 1.25, room) * scale;
@@ -6404,7 +6388,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (f32[b + 6] > 0 && f32[b + 15] !== 1) return -1;
         if (!mbCutAlike(a, b)) return -1;
         for (let k = 0; k < 4; k++) if (f32[b + 24 + k] > 0 || f32[b + 44 + k] > 0) return -1;
-        if (f32[b + 53] > 0 || f32[b + 55] > 0 || f32[b + 57] > 0 || f32[b + 59] > 0) return -1;
+        if (f32[b + 53] !== 0 || f32[b + 55] !== 0 || f32[b + 57] !== 0 || f32[b + 59] !== 0) return -1;
         if (!mbInside(b, 0, 0, scale, bandHole)) return -1;
       }
     } else if (kind === 0) {
@@ -6507,22 +6491,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return Math.round(f32[b + 5]) === 0 && f32[b + 6] <= 0 &&
       f32[b + 20] === 0 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] === 0 &&
       f32[b + 24] <= 0 && f32[b + 25] <= 0 && f32[b + 26] <= 0 && f32[b + 27] <= 0 &&
-      f32[b + 32] === 0 &&
-      f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
+      f32[b + 32] === 0 && f32[b + 4] >= 0 &&
+      f32[b + 36] === 0 && f32[b + 37] === 0 && f32[b + 38] === 0 && f32[b + 39] === 0 &&
       f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
-      f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0;
+      f32[b + 53] === 0 && f32[b + 55] === 0 && f32[b + 57] === 0 && f32[b + 59] === 0;
   }
 
   function isRedundantClearRect(i, cw, ch, cr, cg, cb) {
     if (!(cw > 0 && ch > 0)) return false;
     const b = i * INST;
-    return Math.round(f32[b + 5]) === 0 && f32[b + 2] > 0 && f32[b + 3] > 0 && f32[b + 4] <= 0 && f32[b + 6] <= 0 &&
+    return Math.round(f32[b + 5]) === 0 && f32[b + 2] > 0 && f32[b + 3] > 0 && f32[b + 4] === 0 && f32[b + 6] <= 0 &&
       f32[b + 20] === 0 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] === 0 &&
       f32[b + 24] <= 0 && f32[b + 25] <= 0 && f32[b + 26] <= 0 && f32[b + 27] <= 0 &&
       f32[b + 32] === 0 &&
-      f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
+      f32[b + 36] === 0 && f32[b + 37] === 0 && f32[b + 38] === 0 && f32[b + 39] === 0 &&
       f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
-      f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0 &&
+      f32[b + 53] === 0 && f32[b + 55] === 0 && f32[b + 57] === 0 && f32[b + 59] === 0 &&
       f32[b] <= 0 && f32[b + 1] <= 0 && f32[b] + f32[b + 2] >= cw && f32[b + 1] + f32[b + 3] >= ch &&
       f32[b + 16] <= 0 && f32[b + 17] <= 0 && f32[b + 18] >= cw && f32[b + 19] >= ch &&
       Math.abs(f32[b + 11] - 1) <= 1e-6 &&
@@ -7433,7 +7417,7 @@ void main() {
   }
 
   function micPump(gen) {
-    if (gen !== micGen || micState !== 2 || !micAnalyser) return;
+    if (stopped || gen !== micGen || micState !== 2 || !micAnalyser) return;
     micAnalyser.getFloatTimeDomainData(micTimeBuf);
     let sumSq = 0;
     let peak = 0;
@@ -7467,6 +7451,7 @@ void main() {
   }
 
   H.micStart = (bands) => {
+    if (stopped) return 0;
     const nb = Math.max(1, Math.min(MIC_MAX_BANDS, bands | 0));
     micGen++;
     const gen = micGen;
@@ -7478,18 +7463,19 @@ void main() {
     const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
     if (!md || typeof md.getUserMedia !== 'function') {
       queueMicrotask(() => {
-        if (gen === micGen) micSetState(4); // UNAVAILABLE
+        if (!stopped && gen === micGen) micSetState(4); // UNAVAILABLE
       });
       return 0;
     }
     const openStream = () => md.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     }).catch((err) => {
+      if (stopped || gen !== micGen) throw err;
       if (err && err.name === 'OverconstrainedError') return md.getUserMedia({ audio: true });
       throw err;
     });
     openStream().then((stream) => {
-      if (gen !== micGen) {
+      if (stopped || gen !== micGen) {
         for (const tr of stream.getTracks()) {
           try { tr.stop(); } catch (_) {}
         }
@@ -7574,7 +7560,7 @@ void main() {
         }, { once: true });
       }
       const beginActive = () => {
-        if (gen !== micGen || micState === 2 || !micCtx || micCtx.state !== 'running') return;
+        if (stopped || gen !== micGen || micState === 2 || !micCtx || micCtx.state !== 'running') return;
         if (micGestureCleanup) {
           micGestureCleanup();
           micGestureCleanup = null;
@@ -7603,7 +7589,7 @@ void main() {
         tryResume();
       }
     }).catch((err) => {
-      if (gen !== micGen) return;
+      if (stopped || gen !== micGen) return;
       const name = err && err.name ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         micSetState(3); // DENIED
@@ -7991,14 +7977,143 @@ void main() {
     lastPresentAt = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
     if (!presentedOnce) {
       presentedOnce = true;
-      if (winActive === 0 && onFirstPresented) {
-        const fn = onFirstPresented;
-        onFirstPresented = null;
-        fn();
+      if (winActive === 0) {
+        bootStageCb = null;
+        if (onFirstPresented) {
+          const fn = onFirstPresented;
+          onFirstPresented = null;
+          fn();
+        }
       }
     }
     return true;
   }
+
+  let bootStageCb = null;
+  function reportBootStage(stage, ready = -1, total = 0) {
+    if (!bootStageCb || winActive !== 0 || presentedOnce) return;
+    try { bootStageCb(stage, ready, total); } catch {}
+  }
+
+  const BOOT_STAGE_ORDER = {
+    runtime: 0,
+    fetch: 1,
+    compile: 2,
+    font: 3,
+    start: 4,
+    graphics: 5,
+    firstFrame: 6,
+    shaders: 7,
+    draw: 8,
+    ready: 9,
+  };
+  const BOOT_STAGE_TEXT = {
+    runtime: 'Loading runtime…',
+    fetch: 'Loading app…',
+    compile: 'Loading & compiling app…',
+    font: 'Loading font…',
+    start: 'Starting app…',
+    graphics: 'Preparing graphics…',
+    firstFrame: 'Preparing first frame…',
+    shaders: 'Compiling shaders…',
+    draw: 'Drawing first frame…',
+  };
+  const BOOT_STAGE_PCT = {
+    runtime: null,
+    fetch: 0.12,
+    compile: 0.28,
+    font: 0.42,
+    start: 0.48,
+    graphics: 0.56,
+    firstFrame: 0.62,
+    shaders: 0.65,
+    draw: 0.95,
+    ready: 1,
+  };
+
+  H.setBootStage = (fn) => {
+    bootStageCb = typeof fn === 'function' ? fn : null;
+  };
+  H.bootTracker = ({ bp, bs, bt, cfg } = {}) => {
+    const rawLoad = typeof cfg?.loading === 'string' ? cfg.loading.trim() : '';
+    const rawStart = typeof cfg?.starting === 'string' ? cfg.starting.trim() : '';
+    const customLoad = rawLoad !== '' && rawLoad !== BOOT_STAGE_TEXT.runtime;
+    const customStart = rawStart !== '' && rawStart !== BOOT_STAGE_TEXT.start;
+    let done = false;
+    let errStopped = false;
+    let maxOrder = -1;
+    let maxPct = -1;
+    let maxShaderReady = -1;
+    let lastShaderTotal = 0;
+    let lastText = (bs && bs.textContent) || (customLoad ? rawLoad : BOOT_STAGE_TEXT.runtime);
+    let lastPc = undefined;
+    let lastRun = undefined;
+    if (bt && lastText) bt.setAttribute('aria-valuetext', lastText);
+
+    const step = (stage, ready = -1, total = 0) => {
+      if (done || (errStopped && stage !== 'ready')) return;
+      const order = BOOT_STAGE_ORDER[stage];
+      if (order === undefined || order < maxOrder) return;
+      let pct = BOOT_STAGE_PCT[stage];
+      let text = '';
+      if (stage === 'shaders' && ready >= 0 && total > 0) {
+        if (total !== lastShaderTotal) {
+          lastShaderTotal = total;
+          maxShaderReady = -1;
+        } else if (order === maxOrder && ready < maxShaderReady) {
+          return;
+        }
+        const clamped = Math.min(ready, total);
+        maxShaderReady = Math.max(maxShaderReady, clamped);
+        pct = 0.65 + (clamped / total) * 0.29;
+        text = customStart ? rawStart : `Compiling shaders · ${clamped}/${total}`;
+      } else if (stage !== 'ready') {
+        text = order <= 3
+          ? (customLoad ? rawLoad : BOOT_STAGE_TEXT[stage])
+          : (customStart ? rawStart : BOOT_STAGE_TEXT[stage]);
+      }
+      const run = stage !== 'ready' && pct != null;
+      let pc = pct == null ? null : Math.max(0, Math.min(100, Math.round(pct * 100)));
+      if (pc !== null) {
+        if (stage !== 'ready' && pc >= 100) pc = 99;
+        if (pc < maxPct) pc = maxPct;
+        maxPct = pc;
+      }
+      maxOrder = order;
+      if (bp) {
+        if (pc === null) {
+          if (lastPc !== null) {
+            bp.className = 'ind';
+            bp.style.width = '';
+            bt?.removeAttribute('aria-valuenow');
+            lastPc = null;
+            lastRun = null;
+          }
+        } else if (pc !== lastPc || run !== lastRun) {
+          bp.className = run ? 'run' : '';
+          bp.style.width = pc + '%';
+          bt?.setAttribute('aria-valuenow', '' + pc);
+          lastPc = pc;
+          lastRun = run;
+        }
+      }
+      if (text && text !== lastText) {
+        if (bs) bs.textContent = text;
+        bt?.setAttribute('aria-valuetext', text);
+        lastText = text;
+      }
+      if (stage === 'ready') {
+        done = true;
+        if (bootStageCb === step) bootStageCb = null;
+      }
+    };
+    const stop = () => {
+      errStopped = true;
+      if (bootStageCb === step) bootStageCb = null;
+    };
+    H.setBootStage(step);
+    return { step, stop };
+  };
 
   H.isShaderWaiting = () => shaderWaitRaf !== 0;
   H.setOnFirstPresented = (fn) => {
@@ -8020,6 +8135,7 @@ void main() {
     // closed over them below and every part drawn use the same)
     veilAssign(n, adFrameSerial);
     const pendingProgsForFrame = startNeeded(n);
+    const reportMainBoot = winActive === 0 && !presentedOnce && bootStageCb !== null;
     if (n > 0 && pendingProgsForFrame.length > 0 && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
       const hasRaf = winActive === 0
         ? typeof requestAnimationFrame === 'function'
@@ -8032,6 +8148,9 @@ void main() {
           if (isPendReady(pendingProgsForFrame[i])) readyCount++;
         }
         if (readyCount < pendingProgsForFrame.length) {
+          if (reportMainBoot) {
+            reportBootStage('shaders', hasParallelExt() ? readyCount : -1, pendingProgsForFrame.length);
+          }
           if (!shaderWaitStart || readyCount > shaderWaitReadyCount) {
             shaderWaitStart = now;
             shaderWaitReadyCount = readyCount;
@@ -8044,6 +8163,8 @@ void main() {
             scheduleShaderWait(winActive, glGen);
             return false;
           }
+        } else if (reportMainBoot && hasParallelExt()) {
+          reportBootStage('shaders', readyCount, pendingProgsForFrame.length);
         }
       }
     }
@@ -8051,6 +8172,7 @@ void main() {
     shaderWaitStart = 0;
     shaderWaitReadyCount = 0;
     adoptPending(pendingProgsForFrame);
+    if (reportMainBoot) reportBootStage('draw');
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
     donorPlanReady = true;
     const whole = !dirtyTold || dirtyWhole || missing || shaderDeferred;
@@ -8187,7 +8309,7 @@ void main() {
     if (uploadedFor === n) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     gl.bufferData(gl.ARRAY_BUFFER, f32.subarray(0, n * INST + INST), gl.STREAM_DRAW);
-    segsUpload(n);
+    // (atlas-sampled shapes: no trailing kind 12 segment upload)
     uploadedFor = n;
   }
 
@@ -8249,7 +8371,9 @@ void main() {
       return;
     }
     // (what the frame draws with and is not linked yet, started side by side before any is waited for)
-    startNeeded(n);
+    const needed = startNeeded(n);
+    const boxProgram = clipProgram(16, PLAIN_BOX, needed);
+    const glyphProgram = clipProgram(1, PLAIN_GLYPH, needed);
     bdTex = null;
     gmap.fill(0); guvc.fill(0); ggb.fill(0); gn = 0; gthrough = 0;
     adCurMask = 0;
@@ -8405,7 +8529,7 @@ void main() {
         }
         blComp[20] = blComp[21] = blComp[22] = blComp[23] = 0;
         blComp.fill(0, 32, 40);
-        useProg(hasOwnProg(4) ? 4 : -1);
+        useProg(4);
         setImgMips(1);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, passthrough ? blTex[depth] : blPy[k].t);
@@ -8523,7 +8647,7 @@ void main() {
           }
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, ct);
-          useProg(cown ? ck : -1);
+          useProg(cown ? ck : MB_KINDS);
           setImgMips(cmips);
           drawRun(cs, ce - cs);
           cs = ce;
@@ -8569,6 +8693,12 @@ void main() {
       // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
       const own = tid >= 0 && kind !== 6 && hasOwnProg(kind);
       const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
+      const basic = tid === 0 && !simple;
+      const base = basic ? basicKind(kind, start * INST) : kind;
+      let pk = base;
+      if (basic && (base === 16 || base === 1) && plainClip(start * INST)) {
+        pk = base === 16 ? boxProgram : glyphProgram;
+      }
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;
@@ -8578,7 +8708,10 @@ void main() {
         if ((k === 9) !== h) break;
         if (tid < 0 ? k !== kind : (own ? k !== kind : (!h && hasOwnProg(k)))) break;
         if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;
+        if (basic && (kind === 0 || kind === 11) && basicKind(kind, end * INST) !== base) break;
         if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
+        // Keep the run intact. Any admitted curved clip needs the full program startNeeded requested for it.
+        if (pk !== base && !plainClip(end * INST)) pk = base;
         end++;
       }
       if (tid < 0) {
@@ -8612,7 +8745,7 @@ void main() {
               rs = re;
             }
           } else {
-            const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : -1);
+            const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : MB_KINDS);
             useProg(gkind);
             drawRun(start, mergedLiquid ? 1 : end - start);
           }
@@ -8663,7 +8796,7 @@ void main() {
         gl.uniform1f(urScale, sc);
         gl.uniform1f(urTop, th);
       } else {
-        useProg(own ? kind : -1);
+        useProg(own ? pk : MB_KINDS);
       }
       // a stream's picture (STREAM_TEX + its id): nothing until a frame of its own shows; a hole's image is its
       // view's (src/hostapi/host.mbt view_tex_base + its id), the element under the canvas here
@@ -8956,13 +9089,17 @@ void main() {
       });
       let going = false;
       const frame = () => {
+        if (stopped) { going = false; return; }
         stood(id);
-        if (!el.paused && !el.ended && views.has(id)) go();
+        if (!stopped && !el.paused && !el.ended && views.has(id)) go();
         else going = false;
       };
-      const go = () => (el.videoWidth && el.requestVideoFrameCallback ? el.requestVideoFrameCallback(frame)
-        : requestAnimationFrame(frame));
-      el.addEventListener('playing', () => { if (!going) { going = true; go(); } });
+      const go = () => {
+        if (stopped) { going = false; return; }
+        return el.videoWidth && el.requestVideoFrameCallback ? el.requestVideoFrameCallback(frame)
+          : requestAnimationFrame(frame);
+      };
+      el.addEventListener('playing', () => { if (!stopped && !going) { going = true; go(); } });
       v.el = el;
       v.type = arg;
       v.scrubbing = false;
@@ -9049,7 +9186,8 @@ void main() {
       height: Math.max(0, cy1 - cy0) + 'px', display: shown ? 'block' : 'none' });
     // (its corners round, each its own (top left, then round it), as the hole the app paints for it: the element cut
     // to them, what it shows with it)
-    const rs = [r0, r1, r2, r3].map((k) => Math.max(0, k)), round = rs.some((k) => k > 0);
+    const cap = Math.max(0, Math.min(w, h) / 2);
+    const rs = [r0, r1, r2, r3].map((k) => (k < 0 ? Math.min(-k, cap) : Math.max(0, k))), round = rs.some((k) => k > 0);
     // (a site laid out at its rect over its scale and drawn at it: view_control 8)
     const k = v.scale || 1;
     Object.assign(v.el.style, { left: x - cx0 + 'px', top: y - cy0 + 'px', width: w / k + 'px', height: h / k + 'px',
@@ -12297,9 +12435,16 @@ void main() {
     return seg ? seg.index * 4294967296 + seg.index + seg.segment.length : -1;
   };
   // a URL handed to the browser: a tab of its own (noopener: the page cannot reach this one; window.open then answers
-  // null whether or not it opened, so it is taken as handed over)
+  // null whether or not it opened, so it is taken as handed over). A mail or phone link (`mailto:`, `tel:`, any case)
+  // is handed to its app from this page instead: the browser shows no page for it, and a tab of its own would stay
+  // blank. Only those two, and only a string: any other scheme (`javascript:`, `data:`, one unknown) or value never
+  // navigates this page.
   H.openUrl = (u) => {
     window.__opened = (window.__opened || []).concat([u]);
+    if (typeof u === 'string' && /^(?:mailto|tel):/i.test(u)) {
+      window.location.assign(u);
+      return true;
+    }
     window.open(u, '_blank', 'noopener');
     return true;
   };
@@ -12404,7 +12549,7 @@ void main() {
     meshVbo = null;
     meshIbo = null;
     meshLoc = null;
-    segsTex = null; segsRows = 0; segsHad = null; segsHadN = -1;
+    // (no segsTex)
     uploadedFor = -1;
     textChanged();
     for (const s of streams.values()) { s.tex = null; uploadStream(s); }
@@ -13123,6 +13268,7 @@ void main() {
     pw = makePasswordInput(document, ta);
     canvas.addEventListener('webglcontextlost', contextLost);
     canvas.addEventListener('webglcontextrestored', () => inWin(0, contextRestored));
+    reportBootStage('graphics');
     setupGL();
     setupInput();
     setupPage();
@@ -13141,6 +13287,7 @@ void main() {
     cb = { frame, pointer, wheel, key: (code, mods) => { modifiersSaid = mods; key(code, mods); }, text };
     window.__mb = cb;
     resize();
+    reportBootStage('firstFrame');
     // (the app's first frame once the host knows what it decodes; terminal Wasm loads lazily on termOpen)
     h264Asked.then(() => {
       known = true;
@@ -13173,7 +13320,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadN, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     });
   }
@@ -13184,7 +13331,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadN, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     } = s);
   }
@@ -13391,7 +13538,7 @@ void main() {
     const sg = s.gl;
     if (sg) {
       try {
-        for (const t of [s.atlasTex, s.standTex, s.segsTex]) if (t) sg.deleteTexture(t);
+        for (const t of [s.atlasTex, s.standTex]) if (t) sg.deleteTexture(t);
         for (const l of s.lv || []) { sg.deleteTexture(l.t); sg.deleteFramebuffer(l.fb); }
         for (const l of s.blPy || []) { sg.deleteTexture(l.t); sg.deleteFramebuffer(l.fb); }
         for (const t of s.blTex || []) if (t) sg.deleteTexture(t);
@@ -13435,10 +13582,10 @@ void main() {
     clearPrewarmTimer(s.prewarmTimer, s.prewarmIsIdle);
     cancelShaderWaitSlot(s.shaderWaitRaf, s.win);
     Object.assign(s, {
-      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
+      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
-      progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
@@ -13558,9 +13705,9 @@ void main() {
     const s = {
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
-      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
+      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
@@ -13568,8 +13715,8 @@ void main() {
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cvOk: false, target: null, dirty: [],
-      dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false, segsTex: null,
-      segsRows: 0, segsHad: null, segsHadN: -1, uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
+      dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false,
+      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0,
     };
@@ -13628,7 +13775,7 @@ void main() {
     s.canvas.addEventListener('webglcontextrestored', () => inWin(wid, () => {
       setupGL();
       glassLost();
-      segsTex = null; segsRows = 0; segsHad = null; segsHadN = -1;
+      // (no segsTex)
       uploadedFor = -1;
       s.texs.clear();
       slotAtlas();

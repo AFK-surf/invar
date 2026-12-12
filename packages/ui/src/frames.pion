@@ -125,8 +125,14 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
       continue
     }
     out.push(collections::arr_makei(inst_size, fn(j) {
-      if j == 12 && c.inst[k * inst_size + 5] == 11.0f {
-        shape_pieces_key(c, k)
+      if c.inst[k * inst_size + 5] == 11.0f {
+        if j == 12 {
+          shape_pieces_key(c, k)
+        } else if j == 13 {
+          0.0
+        } else {
+          c.inst[k * inst_size + j].to_double()
+        }
       } else {
         c.inst[k * inst_size + j].to_double()
       }
@@ -136,19 +142,15 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
 }
 
 ///|
-/// A shape's band (instance `k`, kind 11): its pieces by what they are (a hash of them, in 64ths), not where they stand
-/// among the frame's (shape.pion: what drew before it, kept or built, puts them elsewhere).
+/// Content-based snapshot key for a `kind 11` shape atlas tile (independent of atlas row/col placement).
 fn shape_pieces_key(c : Ctx, k : Int) -> Double {
   let b = k * inst_size
-  let first = c.inst[b + 12].to_int()
-  let count = c.inst[b + 13].to_int()
-  let mut h = 0x811C9DC5
-  for v in (first * 4)..<((first + count) * 4) {
-    if v >= 0 && v < c.nsegs {
-      h = (h ^ (c.segs[v] * 64.0).round().to_int()) * 0x01000193
-    }
-  }
-  (h & 0x3FFFFFFF).to_double()
+  shape_tile_snapshot_key(
+    c.inst[b + 12].to_double(),
+    c.inst[b + 13].to_double(),
+    c.inst[b + 14].to_double(),
+    c.inst[b + 15].to_double(),
+  )
 }
 
 ///|
@@ -176,9 +178,11 @@ fn inst_named(c : Ctx, named : collections::OrderedMap[Int, Int], keys : collect
   let kind = c.inst[b + 5]
   if j == 20 && kind == 4.0f {
     named.get(c.inst[b + 20].to_int()).unwrap_or(-1).to_double()
-  } else if (j == 12 || j == 13) && (kind == 1.0f || kind == 3.0f || kind == 7.0f) {
+  } else if (j == 12 || j == 13) && (kind == 1.0f || kind == 3.0f || kind == 7.0f || kind == 11.0f) {
     if j == 13 {
       0.0
+    } else if kind == 11.0f {
+      shape_pieces_key(c, k)
     } else {
       keys.get("\{c.inst[b + 12].to_double().to_string()} \{c.inst[b + 13].to_double().to_string()}").unwrap_or(-1).to_double()
     }
@@ -245,10 +249,31 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     // MBUI_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
     if draw_logging() && hostapi::env("MBUI_DRAW_DUMP") == draw_frames.v.to_string() {
       for line in drawn_text().split("\n") {
-        hostapi::log("DRAWDUMP " + line)
+        hostapi::log_render("DRAWDUMP " + line)
       }
     }
   }
+}
+
+///|
+/// Parse a DRAWHASH tape record into `(frame_no, time, w, h, scale, hash, stable_opt)`.
+/// Non-record lines that happen to mention `DRAWHASH ` (such as debug logs) return `None`.
+fn drawhash_fields(line : String) -> Option[(Double, Double, Double, Double, Double, String, Option[String])] {
+  guard utf16::find(line, "DRAWHASH ") is Some(i) else { return Option::None }
+  let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
+  guard parts.length() >= 6 else { return Option::None }
+  let num = fn(s : String) -> Option[Double] {
+    match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
+      Some(.Number(d, _)) => Some(d)
+      _ => Option::None
+    }
+  }
+  guard (num(parts[0]), num(parts[1]), num(parts[2]), num(parts[3]), num(parts[4]))
+  is (Some(n), Some(t), Some(w), Some(h), Some(scale)) else {
+    return Option::None
+  }
+  let stable = if parts.length() >= 7 { Some(parts[6]) } else { Option::None }
+  Some((n, t, w, h, scale, parts[5], stable))
 }
 
 ///|
@@ -316,6 +341,16 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(d, _)) => Some(d)
       _ => Option::None
+    }
+  }
+  // Apply opening ENV lines (before the first valid DRAWHASH) before feeding any pre-first-frame INPUT,
+  // matching Tester::new's env_before_frames order even when replay_frames is called without `run=`.
+  for v in log.split("\n") {
+    if drawhash_fields(v) is Some(_) {
+      break
+    }
+    if utf16::find(v, "ENV ") is Some(_) {
+      replay_env(self.fake, v)
     }
   }
   for v in log.split("\n") {
@@ -388,19 +423,14 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       }
       None => ()
     }
-    guard utf16::find(line, "DRAWHASH ") is Some(i) else { continue }
+    guard drawhash_fields(line) is Some((n, t, w, h, scale, hash, stable)) else { continue }
     framed = true
-    let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
-    guard parts.length() >= 6 else { continue }
-    guard (num(parts[0]), num(parts[1]), num(parts[2]), num(parts[3]), num(parts[4]))
-    is (Some(n), Some(t), Some(w), Some(h), Some(scale)) else {
-      continue
-    }
     self.w = w
     self.h = h
     self.fake.scale = scale
-    if parts.length() >= 7 {
-      bench.mode = if parts[6] == "1" { -1 } else { 0 }
+    match stable {
+      Some(s) => bench.mode = if s == "1" { -1 } else { 0 }
+      Option::None => ()
     }
     // (the frame a Tester made at this time already, as it was made: its first, Tester::new's `time`, unless an input
     // came before it; any later one at the same time is drawn, as a Tester's tape has them: Tester::draw)
@@ -408,7 +438,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       self.frame_at(t)
     }
     fed = false
-    out.push((n.to_int(), parts[5], drawn_hash().to_string()))
+    out.push((n.to_int(), hash, drawn_hash().to_string()))
     // the scripts sent by now: the run's and this one's, the same in the same order
     let ours = self.fake.scripts_sent
     let k = ours.length() - sent_before

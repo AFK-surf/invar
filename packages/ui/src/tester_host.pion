@@ -65,6 +65,11 @@ fn host_presented_now(buf : FixedArray[Float], count : Int) -> Unit {
   }
   let c = g()
   let (r, gg, b) = c.clear
+  // An unasked frame leaves the recording host's previous picture and its atlas generation intact.
+  if host_shape_evict_seen.v != shape_evict_gen.v {
+    host_presented.v.forget()
+    host_shape_evict_seen.v = shape_evict_gen.v
+  }
   host_parts_last.v = host_presented.v.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, light_angle=signals::untracked(glass_light_angle))
 }
 
@@ -74,6 +79,7 @@ pub fn Tester::record_host(self : Tester) -> Unit {
   ignore(self)
   host_record.v = Some([])
   host_presented.v = damage::Damage::new()
+  host_shape_evict_seen.v = shape_evict_gen.v
   host_parts_last.v = []
   host_hash_last.v = drawn_hash()
 }

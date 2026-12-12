@@ -6,7 +6,7 @@ import "signals"
 // unless the change is told inside `transition` (a person's act in a handler, a live cause a page has judged so): what
 // comes or goes there then makes its way in or closes it, what is declared to resize goes its way, what moves for a
 // cause moves (@motion.moves_for), as anywhere else. Outside one, what it makes or lets go is there or gone at once and
-// marked as an answer's change is (Tree::answer_mark), so what judges how things move takes it as such. What is not so
+// kept as an answer's change is (its box's change, boxes_changed.pion), so what judges how things move takes it as such. What is not so
 // said goes as it always has: an answer's change at once (answering.pion), any other's on its way.
 //
 // A transition told inside a change being committed (a handler run by Tree::event, a watch run by a flush, an outer

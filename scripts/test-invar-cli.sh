@@ -848,6 +848,25 @@ d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_passed'] == 0 and d['total_failed'] == 0, f'zero-match filter failed: {d}'
 print('OK: zero-match filter')
 " "$ZERO_FLT_JSON"
+  cat > "$TMP/fake_pionc.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "test" ] && [ "${2:-}" = "--json" ]; then
+  printf '%s\n' "$*" > "$FAKE_PIONC_ARGS_FILE"
+  printf '{"ok": true, "passed": 1, "failed": 0, "tests": [{"pkg": "damage", "name": "t", "ok": true}]}\n'
+  exit 0
+fi
+printf -- '--only-pkg --jobs\n'
+EOF
+  chmod +x "$TMP/fake_pionc.sh"
+  DEF_PKG_JSON="$(PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_pkg_args.txt" "$INVAR" test --pkg damage -D MBUI_TEST_MOTION=count -D MBUI_TEST_FPS=120 --json)"
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+args = open(sys.argv[2]).read().strip()
+assert d['ok'] is True, f'fake pionc --pkg -D failed: {d}'
+assert '-D MBUI_TEST_MOTION=count' in args and '-D MBUI_TEST_FPS=120' in args, f'-D not forwarded in --pkg path: {args!r}'
+print('OK: invar test --pkg forwards -D defines')
+" "$DEF_PKG_JSON" "$TMP/fake_pionc_pkg_args.txt"
 ) > "$TMP/log_s5b_zero.txt" 2>&1 &
 PID_S5B_ZERO=$!
 
@@ -1115,6 +1134,7 @@ open(sys.argv[1], "wb").write(wasm)
   "loadingText": "Fetching",
   "startingText": "Warming GPU…",
   "errorTitle": "Launch failed",
+  "stoppedTitle": "Stopped <here>",
   "retryText": "Try again"
 }
 EOF
@@ -1135,6 +1155,7 @@ assert '<link rel=\"icon\" href=\"./boot-icon.svg\">' in idx, 'favicon updated'
 assert '--ac:#2563EB' in idx and '--b:#FFFFFF' in idx and '--b:#0B0D12' in idx, 'CSS theme vars injected'
 assert '<div id=\"boot-s\">Fetching</div>' in idx and 'Warming GPU…' in idx, 'custom stage labels'
 assert '<button id=\"boot-r\" type=\"button\">Try again</button>' in idx, 'custom retry label'
+assert '\"stoppedTitle\":\"Stopped <here>\"' in idx, 'custom stopped title in the boot config'
 " "$TMP/boot_res.json" "$BOOT_OUT"
 
   # Secondary template injection guard: user title containing internal markers + XSS loadingText must stay escaped (single-pass).
@@ -1684,7 +1705,7 @@ LOC = re.compile(r"^[^:\s]+:\d+$")
 
 # Verify real CLI subprocess entrypoint across all modes (topics, topic, symbol, search, miss exit 1),
 # then run the full assertion matrix in-process with a read-only symbol-scan cache to avoid spawning
-# 36 cold Python interpreters that each rescan all 58 packages on disk.
+# 36 cold Python interpreters that each rescan all 57 packages on disk.
 _SUBPROC_CASES = {
     (),
     ("desktop",),
@@ -1985,6 +2006,8 @@ d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['identical'] is True and d['changed_pixels'] == 0 and d['max_delta'] == 0
 print('OK: diff identical=True')
 " "$IDENT_JSON"
+
+python3 "$ROOT/scripts/test-invar-diff.py"
 
 echo "=== 10. scripts/install.sh symlink verification ==="
 INST_BIN="$TMP/bin"

@@ -584,7 +584,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_setShaderCacheDir(JNIEnv *env, jcla
 
 // (GL thread) whether the context was made anew under a drawing set up before (its textures lost: the app's thread
 // told by MBView, MBText.reset and Native.imagesUntold)
-static int64_t oom_solid_until_ns;
+static int64_t solid_until_ns;
 
 // (EGL is GLSurfaceView's, in the process already: its eglGetProcAddress looked up there, as latencyFrame's)
 static void *gs_proc(const char *name) {
@@ -597,7 +597,7 @@ static void *gs_proc(const char *name) {
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
-  __atomic_store_n(&oom_solid_until_ns, 0, __ATOMIC_RELAXED);
+  __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
   gl_setup();
   // (a frame drawn in sixteen timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages; one
@@ -613,6 +613,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_colourAtlasTexture(JNIEnv *env, jcl
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
   fm_shown(0);
+  canvas_invalidate();
   fb_w = w;
   fb_h = h;
   // (a surface made again or changed, the context kept: its framebuffer checked anew as the next frame is drawn)
@@ -626,7 +627,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_overOther(JNIEnv *env, jclass c, jb
 }
 
 // The device slowed for its heat (MainActivity's thermal listener: PowerManager's status moderate or worse; main thread),
-// or recovering from a GL_OUT_OF_MEMORY allocation failure (GL thread sets a bounded monotonic deadline so the next
+// or recovering from an allocation or glass failure (GL thread sets a bounded monotonic deadline so the next
 // frame switches glass to solid immediately without faking dropped frames), read as a frame begins
 // (@hostapi.thermal_throttled: glass drawn solid).
 static volatile int thermal_hot;
@@ -641,8 +642,16 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_thermal(JNIEnv *env, jclass c, jboo
 
 int32_t mb_host_thermal_throttled(void) {
   if (thermal_hot) return 1;
-  int64_t until = __atomic_load_n(&oom_solid_until_ns, __ATOMIC_RELAXED);
+  int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
   return (until > 0 && android_monotonic_ns() < until) ? 1 : 0;
+}
+
+// Only the drawing thread changes GL state. Let an unchanged app frame reach it at expiry too.
+static void android_retry_glass(void) {
+  int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
+  if (until && !gl_solid_step(until, android_monotonic_ns(), 0)) {
+    __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +672,11 @@ void mb_host_render_dirty(double x, double y, double w, double h) {
   else fm_said(x, y, w, h);
 }
 
+void mb_host_render_scroll_shift(double cx, double cy, double cw, double ch, int32_t dx_px, int32_t dy_px) {
+  if (one_thread) gl_shift_set(cx, cy, cw, ch, dx_px, dy_px);
+  else fm_said_shift(cx, cy, cw, ch, dx_px, dy_px);
+}
+
 void mb_host_glass_light_angle(double rad) {
   gl_set_glass_light_angle(rad);
 }
@@ -673,6 +687,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   if (one_thread) {
     // the glyphs placed in the atlas as the frame was painted, uploaded before it is drawn (MBText.flush)
     (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+    android_retry_glass();
     gl_present(buf, count, r, g, b);
     return;
   }
@@ -687,6 +702,8 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_publish(JNIEnv *env, jclass c) 
 // (the app's thread, under MBView's lock, as a frame ends) whether the frame made shows nothing new (frame_mail.h
 // fm_quiet): adaptive glass easing never is
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_quiet(JNIEnv *env, jclass c) {
+  int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
+  if (until && android_monotonic_ns() >= until) return JNI_FALSE;
   return fm_quiet(gl_adaptive_settling) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -715,6 +732,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) {
+  android_retry_glass();
   gl_present_kept(kept_count, kept_r, kept_g, kept_b);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
@@ -734,13 +752,20 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
   fm_shown(0);
 }
 
-// (MBView.drawOnGl, GL thread): reads & clears sticky allocation-site GL_OUT_OF_MEMORY flag (1) without calling
-// glGetError(); on OOM, arms a 15-second solid-glass fallback via mb_host_thermal_throttled() immediately on frame 1.
+// Both drawing modes consume the renderer's sticky flags on the GL thread.
+// JNI-only scheduling signal for FramePacer.SolidWake, outside the renderer's error bits.
+enum { SOLID_WINDOW_STARTED = 4 };
 JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c) {
   (void)env, (void)c;
   int err = mb_render_take_gpu_error();
-  if ((err & 1) != 0) {
-    __atomic_store_n(&oom_solid_until_ns, android_monotonic_ns() + 15000000000LL, __ATOMIC_RELAXED);
+  if (err) {
+    int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
+    int64_t next = gl_solid_step(until, android_monotonic_ns(), err);
+    if (next != until) {
+      __atomic_store_n(&solid_until_ns, next, __ATOMIC_RELAXED);
+      err |= SOLID_WINDOW_STARTED;
+      fm_shown(0);
+    }
   }
   return (jint)err;
 }
@@ -757,6 +782,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {
     fm_shown(0);
     return;
   }
+  android_retry_glass();
   if (gl_adaptive_settling()) {
     gl_adaptive_step();
   } else {
@@ -3721,6 +3747,9 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
+void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
+  (void)wid; (void)rects; (void)count;
+}
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
   (void)wid; (void)layer_id; (void)max_dim;
   return 0;

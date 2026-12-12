@@ -358,6 +358,7 @@ extern "C" fn c_screen_work_area(wid : Int, out : Ptr) -> Int = "mb_host_screen_
 extern "C" fn c_window_set_level(wid : Int, level : Int) -> Unit = "mb_host_window_set_level"
 extern "C" fn c_screen_full_bounds(wid : Int, out : Ptr) -> Int = "mb_host_screen_full_bounds"
 extern "C" fn c_window_set_ignores_mouse(wid : Int, ignores : Int) -> Unit = "mb_host_window_set_ignores_mouse"
+extern "C" fn c_window_set_hit_rects(wid : Int, rects : Ptr, count : Int) -> Unit = "mb_host_window_set_hit_rects"
 extern "C" fn c_display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int = "mb_host_display_capture"
 extern "C" fn c_screen_work_area_at_cursor(out : Ptr) -> Int = "mb_host_screen_work_area_at_cursor"
 extern "C" fn c_screen_full_bounds_at_cursor(out : Ptr) -> Int = "mb_host_screen_full_bounds_at_cursor"
@@ -492,6 +493,7 @@ extern "C" fn c_nt_text(what : Int) -> Ptr = "pion_host_nt_text"
 extern "C" fn c_nv_bar(spec : Ptr, spec_len : Int64) -> Int = "pion_host_nv_bar"
 extern "C" fn c_nv_able() -> Int = "mb_host_nav_able"
 extern "C" fn c_rn_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_host_render_dirty"
+extern "C" fn c_rn_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit = "mb_host_render_scroll_shift"
 extern "C" fn c_glass_light_angle(rad : Double) -> Unit = "mb_host_glass_light_angle"
 fn rn_glass_light_angle(rad : Double) -> Unit { c_glass_light_angle(rad) }
 
@@ -604,6 +606,23 @@ fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
 fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
   c_window_set_ignores_mouse(wid, if ignores { 1 } else { 0 })
 }
+fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  let n = rects.length()
+  if n <= 0 {
+    c_window_set_hit_rects(wid, ptr_null(), 0)
+    return
+  }
+  let buf : FixedArray[Double] = FixedArray::make(n * 4, 0.0)
+  for i in 0..<n {
+    let (x, y, w, h) = rects[i]
+    let base = i * 4
+    buf[base] = x
+    buf[base + 1] = y
+    buf[base + 2] = w
+    buf[base + 3] = h
+  }
+  c_window_set_hit_rects(wid, array_data_ptr(buf), n)
+}
 fn display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int {
   c_display_capture(wid, layer_id, max_dim)
 }
@@ -715,8 +734,8 @@ fn embed_start(
   )
 }
 
-fn embed_attach(parent_view : Ptr, clear_bg : Bool) -> Int {
-  c_embed_attach(parent_view, if clear_bg { 1 } else { 0 })
+fn embed_attach(parent_view : Ptr, clear_bg : Int) -> Int {
+  c_embed_attach(parent_view, clear_bg)
 }
 
 fn embed_attach_texture(pw : Int, ph : Int, scale : Double, clear_bg : Bool) -> Int {
@@ -1323,6 +1342,9 @@ fn nt_text(what : Int) -> String { take_c_str(c_nt_text(what)) }
 fn nv_bar(spec : String) -> Int { c_nv_bar(str_data_ptr(spec), spec.length().to_int64()) }
 fn nv_able() -> Int { c_nv_able() }
 fn rn_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit { c_rn_dirty(x, y, w, h) }
+fn rn_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit {
+  c_rn_scroll_shift(cx, cy, cw, ch, dx_px, dy_px)
+}
 
 fn view_site_next(id : Int) -> String { take_c_str(c_view_site_next(id)) }
 fn view_site_body(id : Int, req : Int) -> Bytes { take_mb_bytes(c_view_site_body(id, req)) }

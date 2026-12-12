@@ -15,11 +15,11 @@ FAILED=0
 echo "==> Invar multi-FPS determinism check (${RATES[*]} fps) on: ${PKGS[*]}"
 for rate in "${RATES[@]}"; do
   echo ""
-  echo "--- INVAR_TEST_FPS=${rate} ---"
+  echo "--- -D MBUI_TEST_FPS=${rate} ---"
   RATE_OK=1
   for pkg in "${PKGS[@]}"; do
     echo "  [pkg=${pkg}]"
-    if ! INVAR_TEST_FPS="${rate}" "${PIONC}" test "${pkg}"; then
+    if ! "${PIONC}" test -D "MBUI_TEST_FPS=${rate}" "${pkg}"; then
       RATE_OK=0
     fi
   done

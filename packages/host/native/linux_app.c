@@ -26,11 +26,13 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "role_size.h"
 #include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
 #include "linux_frame_math.h"
 #include "linux_wayland_layer.h"
 #include "non_mod_keys.h"
+#include "late_event.h"  // an event of a window that has closed: dropped; a window's key
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "frame_pace.h"
 #include "post.h"
@@ -39,6 +41,8 @@
 #include "done_watch.h"
 #include "keep_stage.h"  // a keep's part file, made exclusively
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
+#include "hit_rects.h"
+#include "linux_display_watch.h"
 static void lx_pointer_kinds_reread(void);
 
 mb_callbacks mb_cb;
@@ -105,7 +109,10 @@ typedef struct WinSlot {
   double drag_x, drag_y;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its size kept under
   // it as it closes), when it opened, its least size (points) and whether its top row is the app's (an inset window)
-  char role[64];
+  MbRoleSize size_role;
+#ifdef GDK_WINDOWING_X11
+  int normal_scale, shadow_w, shadow_h, pending_w, pending_h;
+#endif
   int opened;
   double min_w, min_h;
   int inset;
@@ -113,6 +120,8 @@ typedef struct WinSlot {
   int borderless;
   int desired_level;
   int no_activate;
+  int ignores_mouse;
+  MbHitRects hit_rects;
   int back_on;
   // Pending window frame in logical points (one-shot: cleared once applied to a mapped X11 surface
   // so subsequent hide/show cycles never overwrite user drags or resizes).
@@ -128,6 +137,13 @@ typedef struct WinSlot {
   double tip_box[4];
   // what its frames asked for glyphs refused (mb_text_window)
   mb_text_refusals refusals;
+  // which opening of this slot it is (win_key): each window opened beside the first takes the next of win_gen_next,
+  // kept past its closing (win_closed), so a handler or a callback of a window that has closed never meets the window
+  // opened after it in the same slot; the first's 0, it opens once
+  unsigned gen;
+  int closing;
+  int close_tell_pending;
+  unsigned close_tell_gen;
 } WinSlot;
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .paced_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
@@ -154,10 +170,29 @@ static void win_put_back(int wid) {
   if (wid > 0 && !win_slots[wid].win) wid = 0;
   win_use(wid);
 }
-// The window a handler is of (its data: the window's number) put in place, the one before given back to put back.
+// A window's key (mb_win_key, late_event.h): its number and which opening of its slot it is, what every handler of its
+// widgets and every callback for it is given as its data, never its number alone. The window it names now: its number
+// where that slot is open with the same opening, else -1 (closed, or another window opened since in its slot).
+_Static_assert(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS), "a window's number fits its key");
+static unsigned win_gen_next = 1;
+static unsigned win_close_gen_next = 1;
+static gpointer win_key(int wid) {
+  return GINT_TO_POINTER(mb_win_key(wid, wid >= 0 && wid < MB_WINS ? win_slots[wid].gen : 0));
+}
+static int win_of_key(gpointer data) {
+  int wid = mb_win_key_wid(GPOINTER_TO_INT(data));
+  int open = wid < MB_WINS && win_slots[wid].win != NULL && win_slots[wid].gen == mb_win_key_gen(GPOINTER_TO_INT(data));
+  return mb_event_window(wid, open);
+}
+// The one way in for what a window's handler or callback hands the app (its data: the window's key): that window put in
+// place, the one before given back to put back; -1 where it has closed or its slot is another's now: the handler hands
+// the app nothing, never as the first window's nor as the one opened after it (late_event.h). No static check holds a
+// new handler to it: review does.
 static int win_in(gpointer data) {
+  int wid = win_of_key(data);
+  if (wid < 0) return -1;
   int back = win_active;
-  win_use(GPOINTER_TO_INT(data));
+  win_use(wid);
   return back;
 }
 static int context_asked, context_new;  // the canvas's context asked anew, and made so (mb_host_drive 10, 11)
@@ -167,7 +202,6 @@ static const char *shot_dir;
 static double setup_w, setup_h, setup_min_w, setup_min_h;
 static int frames_drawn;
 static mb_outside_fn outside_cb;  // who is told as what the host does for the app is done (mb_host_set_outside)
-static uint64_t notice_front_seq;  // bumped when the app fronts a window so a notice tap skips bring_back
 static void (*state_cb)(int32_t);  // the app in front or not (@hostapi.set_app_state)
 // an inset window (@hostapi.window_setup's inset): no title bar of the system's, the app's top row is it
 static int setup_inset;
@@ -220,7 +254,9 @@ static gint64 last_stream_tick_ft;
 static int last_stream_more;
 static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   (void)w;
-  int wid = GPOINTER_TO_INT(data);
+  // (a clock of a window that has closed, or of one before it in its slot: stopped)
+  int wid = win_of_key(data);
+  if (wid < 0) return G_SOURCE_REMOVE;
   WinSlot *o = &win_slots[wid];
   if (wid > 0 && (!o->win || o->defer_hide || !gtk_widget_get_visible(o->win))) {
     o->want_frame = 0;
@@ -290,7 +326,7 @@ static void held_tick(void) {
 static void schedule(void) {
   ws->want_frame = 1;
   if (!ws->tick_id && ws->area)
-    ws->tick_id = gtk_widget_add_tick_callback(ws->area, on_tick, GINT_TO_POINTER(win_active), NULL);
+    ws->tick_id = gtk_widget_add_tick_callback(ws->area, on_tick, win_key(win_active), NULL);
   if (win_active == 0) held_tick();
 }
 
@@ -517,6 +553,14 @@ static void canvas_realize(GtkWidget *w) {
   ((Canvas *)w)->needs_render = 1;
 }
 
+static void linux_apply_input_region(int wid);
+
+static void canvas_size_allocate(GtkWidget *w, int width, int height, int baseline) {
+  GTK_WIDGET_CLASS(canvas_parent_class)->size_allocate(w, width, height, baseline);
+  int k = win_of_area(w);
+  if (k >= 0 && win_slots[k].hit_rects.active) linux_apply_input_region(k);
+}
+
 // its context let go: what was made in it with it (a texture GTK holds yet is left to GTK's release of it)
 static void canvas_unrealize(GtkWidget *w) {
   Canvas *c = (Canvas *)w;
@@ -540,6 +584,7 @@ static void canvas_class_init(CanvasClass *k) {
   GTK_WIDGET_CLASS(k)->snapshot = canvas_snapshot;
   GTK_WIDGET_CLASS(k)->realize = canvas_realize;
   GTK_WIDGET_CLASS(k)->unrealize = canvas_unrealize;
+  GTK_WIDGET_CLASS(k)->size_allocate = canvas_size_allocate;
 }
 
 static void canvas_init(Canvas *c) { c->texs = g_ptr_array_new(); }
@@ -564,8 +609,8 @@ static void gl_current(void) {
   if (a) gtk_gl_area_make_current(GTK_GL_AREA(a));
 }
 
-static int64_t linux_oom_solid_until_ns = 0;
-static guint linux_oom_timer_id = 0;
+static int64_t linux_solid_until_ns = 0;
+static guint linux_solid_timer_id = 0;
 static guint linux_oom_retry_timer_id = 0;
 
 static int64_t linux_monotonic_ns(void) {
@@ -574,13 +619,11 @@ static int64_t linux_monotonic_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-static gboolean linux_oom_expiry_cb(gpointer data) {
+static gboolean linux_solid_expiry_cb(gpointer data) {
   (void)data;
-  linux_oom_timer_id = 0;
-  if (linux_oom_solid_until_ns > 0 && linux_monotonic_ns() >= linux_oom_solid_until_ns) {
-    linux_oom_solid_until_ns = 0;
-    schedule_all();
-  }
+  linux_solid_timer_id = 0;
+  // Another window may already have reopened the shared programs. Wake the others as well.
+  schedule_all();
   return G_SOURCE_REMOVE;
 }
 
@@ -591,11 +634,11 @@ static gboolean linux_oom_retry_cb(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-// The run's first frame begun, the first window's: a view opened before it (in the app's first tree) is made once that
-// frame is done (linux_views.c mb_views_after_first_frame), on the main loop after it, not inside GL's drawing of it;
-// one opened in it or after (a before-frame hook's, a handler's) at once, as always.
-static int first_frame_begun, first_frame_done;
-int mb_app_first_frame_begun(void) { return first_frame_begun; }
+// The run's first frame done, the first window's: a view opened before or during it (in the app's first tree or first
+// frame) is made once that frame is done (linux_views.c mb_views_after_first_frame), on the main loop after it, not
+// inside GL's drawing of it; one opened after is made at once, as always.
+static int first_frame_done;
+int mb_app_first_frame_done(void) { return first_frame_done; }
 static gboolean after_first_frame_idle(gpointer data) {
   (void)data;
   mb_views_after_first_frame();
@@ -603,8 +646,25 @@ static gboolean after_first_frame_idle(gpointer data) {
 }
 static void after_first_frame(void) {
   if (first_frame_done || win_active != 0) return;
-  first_frame_begun = first_frame_done = 1;
+  first_frame_done = 1;
   g_idle_add(after_first_frame_idle, NULL);
+}
+
+static void linux_gpu_errors(void) {
+  int flags = mb_render_take_gpu_error();
+  if (!flags) return;
+  int64_t now = linux_monotonic_ns();
+  int already_solid = linux_solid_until_ns > now;
+  linux_solid_until_ns = mb_render_solid_step(linux_solid_until_ns, now, flags);
+  if (flags & 1) mb_render_trim();
+  if (!already_solid) {
+    if (linux_solid_timer_id) g_source_remove(linux_solid_timer_id);
+    linux_solid_timer_id = g_timeout_add(15050, linux_solid_expiry_cb, NULL);
+    schedule_all();
+  } else if ((flags & 1) && !linux_oom_retry_timer_id) {
+    // Back off on persistent OOM. Repeated glass failures need no additional frames.
+    linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
+  }
 }
 
 static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
@@ -612,6 +672,10 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   int app_wanted = ws->want_frame;
   ws->want_frame = 0;
   gl_current();
+  if (linux_solid_until_ns) {
+    linux_solid_until_ns = mb_render_solid_step(linux_solid_until_ns, linux_monotonic_ns(), 0);
+    if (!linux_solid_until_ns) app_wanted = 1;
+  }
   if (!app_wanted && ws->ad_stepping) {
     ws->ad_stepping = 0;
     int w = draw_lw, h = draw_lh;
@@ -621,6 +685,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
         ws->ad_stepping = 1;
         gtk_gl_area_queue_render(a);
       }
+      linux_gpu_errors();
     }
     return TRUE;
   }
@@ -651,7 +716,6 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   double prev_building = building_for;
   building_for = mb_now_ms();
   building++;
-  if (win_active == 0) first_frame_begun = 1;
   mb_cb.frame(w, h, ws->scale, now);
   building--;
   building_for = prev_building;
@@ -660,20 +724,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
     away_owed = 0;
     away_frame_soon();
   }
-  if ((mb_render_take_gpu_error() & 1) != 0) {
-    int64_t now_ns = linux_monotonic_ns();
-    int already_solid = (linux_oom_solid_until_ns > now_ns);
-    linux_oom_solid_until_ns = now_ns + 15000000000LL;
-    mb_render_trim();
-    if (linux_oom_timer_id) g_source_remove(linux_oom_timer_id);
-    linux_oom_timer_id = g_timeout_add(15050, linux_oom_expiry_cb, NULL);
-    if (!already_solid) {
-      schedule_all();
-    } else if (!linux_oom_retry_timer_id) {
-      // Already in solid-glass keep-alive: back off 250ms instead of tight-looping every frame on persistent OOM.
-      linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
-    }
-  }
+  linux_gpu_errors();
   // (a scripted run's steps go by the first window's frames)
   if (win_active == 0) {
     frames_drawn++;
@@ -759,7 +810,6 @@ static gboolean away_frame(gpointer data) {
     presenting = 0;
     double prev_building = building_for;
     building_for = mb_now_ms();
-    if (win_active == 0) first_frame_begun = 1;
     mb_cb.frame(o->frame_w, o->frame_h, o->scale, building_for);
     building_for = prev_building;
     presenting = was_presenting;
@@ -795,6 +845,7 @@ static void canvas_resized(int pw, int ph) {
   if (pw == ws->fb_pw && ph == ws->fb_ph) return;
   ws->fb_pw = pw;
   ws->fb_ph = ph;
+  if (ws->hit_rects.active) linux_apply_input_region(win_active);
   schedule();
 }
 
@@ -946,6 +997,11 @@ static gboolean on_delete_surrounding_here(GtkIMContext *c, int offset, int n, g
 static void paste_done_here(GObject *src, GAsyncResult *res, gpointer data);
 static void paste_done(GObject *src, GAsyncResult *res, gpointer data) {
   int back = win_in(data);
+  if (back < 0) {
+    // (the window it was asked for closed meanwhile: read, nothing put in)
+    g_free(gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, NULL));
+    return;
+  }
   paste_done_here(src, res, data);
   win_put_back(back);
 }
@@ -1052,7 +1108,7 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
                   gdk_content_formats_contain_gtype(f, GDK_TYPE_TEXTURE);
         gdk_content_formats_unref(f);
         if (app) linux_emit_key(keycode, 1000 + 'v', mods);
-        else gdk_clipboard_read_text_async(gtk_widget_get_clipboard(ws->area), NULL, paste_done, GINT_TO_POINTER(win_active));
+        else gdk_clipboard_read_text_async(gtk_widget_get_clipboard(ws->area), NULL, paste_done, win_key(win_active));
         return TRUE;
       }
     }
@@ -1194,9 +1250,11 @@ static void touch(GdkEvent *ev, GdkEventType t, double x, double y) {
 // (with the window it came to in place: a view's, of whichever window it is in)
 void mb_app_scroll(void *event) {
   GdkSurface *at = gdk_event_get_surface(event);
-  int k = 0;
+  int k = -1;
   for (int i = 0; i < MB_WINS; i++)
     if (win_slots[i].win && at && gtk_native_get_surface(GTK_NATIVE(win_slots[i].win)) == at) k = i;
+  // (of no open window's surface: a window that has closed, its view's last wheel; never the first's)
+  if (k < 0) return;
   int back = win_active;
   win_use(k);
   double x = 0, y = 0;
@@ -1294,38 +1352,48 @@ static void on_focus_out_here(GtkEventControllerFocus *f, gpointer data) {
 
 static void on_window_state(GObject *o, GParamSpec *p, gpointer data) {
   int back = win_in(data);
+  if (back < 0) return;
   on_window_state_here(o, p, data);
   win_put_back(back);
 }
 static void on_commit(GtkIMContext *c, const char *s, gpointer data) {
   int back = win_in(data);
+  if (back < 0) return;
   on_commit_here(c, s, data);
   win_put_back(back);
 }
 static void on_preedit(GtkIMContext *c, gpointer data) {
   int back = win_in(data);
+  if (back < 0) return;
   on_preedit_here(c, data);
   win_put_back(back);
 }
 static void on_preedit_end(GtkIMContext *c, gpointer data) {
   int back = win_in(data);
+  if (back < 0) return;
   on_preedit_end_here(c, data);
   win_put_back(back);
 }
 static gboolean on_surrounding(GtkIMContext *c, gpointer data) {
   int back = win_in(data);
+  // (its field gone: no words round the caret to give; FALSE, as where none are known)
+  if (back < 0) return FALSE;
   gboolean r = on_surrounding_here(c, data);
   win_put_back(back);
   return r;
 }
 static gboolean on_delete_surrounding(GtkIMContext *c, int offset, int n, gpointer data) {
   int back = win_in(data);
+  // (nothing deleted: FALSE, so the input method does not take the words as gone)
+  if (back < 0) return FALSE;
   gboolean r = on_delete_surrounding_here(c, offset, n, data);
   win_put_back(back);
   return r;
 }
 static gboolean on_key(GtkEventControllerKey *k, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
   int back = win_in(data);
+  // (not the app's: FALSE, the key not taken)
+  if (back < 0) return FALSE;
   gboolean r = on_key_here(k, keyval, keycode, state, data);
   win_put_back(back);
   return r;
@@ -1343,6 +1411,7 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
   GdkEventType type = gdk_event_get_event_type(event);
   if (type != GDK_KEY_PRESS && type != GDK_KEY_RELEASE) return FALSE;
   int back = win_in(data);
+  if (back < 0) return FALSE;
   guint keycode = gdk_key_event_get_keycode(event);
   if (type == GDK_KEY_RELEASE) {
     mb_non_mod_keys_up(&ws->phys_non_mod_keys, (uint32_t)keycode);
@@ -1370,24 +1439,30 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
 static gboolean on_modifiers(GtkEventControllerKey *k, GdkModifierType state, gpointer data) {
   (void)k;
   int back = win_in(data);
+  if (back < 0) return FALSE;
   mb_cb.key(0, mods_of(state));
   win_put_back(back);
   return FALSE;
 }
 static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   int back = win_in(data);
+  // (not the app's: FALSE, the event not taken)
+  if (back < 0) return FALSE;
   gboolean r = on_event_here(c, ev, data);
   win_put_back(back);
   return r;
 }
 static void on_focus_in(GtkEventControllerFocus *f, gpointer data) {
   int back = win_in(data);
+  if (back < 0) return;
   mb_cb.key(0, mb_host_mods_held());
   on_focus_in_here(f, data);
   win_put_back(back);
 }
 static void on_focus_out(GtkEventControllerFocus *f, gpointer data) {
   int back = win_in(data);
+  // (what it held went with it: late_event.h)
+  if (back < 0) return;
   release_space();
   linux_held_release_all();
   mb_cb.key(0, 0);
@@ -1478,8 +1553,8 @@ static void linux_emit_window_blur(int wid) {
 
 static void on_win_focus_enter(GtkEventControllerFocus *ctrl, gpointer data) {
   (void)ctrl;
-  int wid = GPOINTER_TO_INT(data);
-  if (wid > 0 && wid < MB_WINS) {
+  int wid = win_of_key(data);
+  if (wid > 0) {
     win_slots[wid].layer_blur_sent = 0;
     mb_linux_wayland_layer_on_focus(wid, 1);
   }
@@ -1487,12 +1562,13 @@ static void on_win_focus_enter(GtkEventControllerFocus *ctrl, gpointer data) {
 
 static void on_win_focus_leave(GtkEventControllerFocus *ctrl, gpointer data) {
   (void)ctrl;
-  int wid = GPOINTER_TO_INT(data);
-  if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].win) return;
+  int wid = win_of_key(data);
+  if (wid <= 0) return;
   mb_linux_wayland_layer_on_focus(wid, 0);
   if (!mb_linux_wayland_layer_has_surface(wid) || mb_linux_wayland_layer_is_remapping(wid)) return;
   linux_emit_window_blur(wid);
   int back = win_in(data);
+  if (back < 0) return;
   release_space();
   linux_held_release_all();
   win_put_back(back);
@@ -1501,8 +1577,8 @@ static void on_win_focus_leave(GtkEventControllerFocus *ctrl, gpointer data) {
 static void linux_attach_focus_blur(GtkWidget *win, int wid) {
   if (!win || wid <= 0) return;
   GtkEventController *fc = gtk_event_controller_focus_new();
-  g_signal_connect(fc, "enter", G_CALLBACK(on_win_focus_enter), GINT_TO_POINTER(wid));
-  g_signal_connect(fc, "leave", G_CALLBACK(on_win_focus_leave), GINT_TO_POINTER(wid));
+  g_signal_connect(fc, "enter", G_CALLBACK(on_win_focus_enter), win_key(wid));
+  g_signal_connect(fc, "leave", G_CALLBACK(on_win_focus_leave), win_key(wid));
   gtk_widget_add_controller(win, fc);
 }
 
@@ -1522,13 +1598,15 @@ static int first_minimized(void) {
 // (a window's is-active or visible changed, data its number: o the GtkWindow; or its surface's state, o the
 // GdkSurface: minimized or back)
 static void on_active(GObject *o, GParamSpec *p, gpointer data) {
+  // (a window that has closed, or one before it in its slot: nothing of it said; what is shown of the run told as
+  // that window's closing tells it, win_closed_told)
+  int wid = win_of_key(data);
+  if (wid < 0) return;
   sync_windows_visible();
   // (the first minimized by the desktop while the app hides to the tray: to its icon, once this notification is done)
-  if (!GTK_IS_WINDOW(o) && GPOINTER_TO_INT(data) == 0 && hide_to_tray_enabled && !minimize_to_tray_id &&
-      first_minimized())
+  if (!GTK_IS_WINDOW(o) && wid == 0 && hide_to_tray_enabled && !minimize_to_tray_id && first_minimized())
     minimize_to_tray_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, minimize_to_tray_cb, NULL, NULL);
   if (GTK_IS_WINDOW(o)) {
-    int wid = GPOINTER_TO_INT(data);
     if (gtk_window_is_active(GTK_WINDOW(o))) {
       // (the app in front again: what pointing devices it has read again, a device may have come while it was away)
       if (p && !strcmp(p->name, "is-active")) lx_pointer_kinds_reread();
@@ -1542,9 +1620,11 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
         linux_emit_window_blur(wid);
       }
       int back = win_in(data);
-      release_space();
-      linux_held_release_all();
-      win_put_back(back);
+      if (back >= 0) {
+        release_space();
+        linux_held_release_all();
+        win_put_back(back);
+      }
     }
   }
   app_state();
@@ -1630,8 +1710,8 @@ static int win_slot_wants_wayland_layer(const WinSlot *o, int wid) {
 static void linux_apply_window_frame(int wid);
 
 static gboolean deferred_remap_cb(gpointer data) {
-  int wid = GPOINTER_TO_INT(data);
-  if (wid <= 0 || wid >= MB_WINS) return G_SOURCE_REMOVE;
+  int wid = win_of_key(data);
+  if (wid <= 0) return G_SOURCE_REMOVE;
   WinSlot *o = &win_slots[wid];
   o->defer_remap_id = 0;
   if (!o->defer_remap || !o->win || o->defer_hide || !gtk_widget_get_visible(o->win)) {
@@ -1657,29 +1737,76 @@ static void linux_apply_window_frame(int wid) {
   if (rc == 2) {
     o->defer_remap = 1;
     if (!o->defer_remap_id) {
-      o->defer_remap_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_remap_cb, GINT_TO_POINTER(wid), NULL);
+      o->defer_remap_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_remap_cb, win_key(wid), NULL);
     }
   }
   linux_apply_x11_frame(wid);
 }
 
+static void linux_apply_input_region(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *o = &win_slots[wid];
+  if (!o->win) return;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surf) return;
+  if (o->ignores_mouse) {
+    cairo_region_t *empty = cairo_region_create();
+    gdk_surface_set_input_region(surf, empty);
+    cairo_region_destroy(empty);
+    return;
+  }
+  if (o->hit_rects.active) {
+    double nx = 0.0, ny = 0.0;
+    gtk_native_get_surface_transform(GTK_NATIVE(o->win), &nx, &ny);
+    double ox = nx, oy = ny;
+    if (o->area) {
+      graphene_point_t zero = GRAPHENE_POINT_INIT(0.0f, 0.0f), origin;
+      if (gtk_widget_compute_point(o->area, o->win, &zero, &origin)) {
+        ox = nx + (double)origin.x;
+        oy = ny + (double)origin.y;
+      }
+    }
+    cairo_region_t *reg = cairo_region_create();
+    for (int i = 0; i < o->hit_rects.n; i++) {
+      const double *r = o->hit_rects.rects + (size_t)i * 4;
+      cairo_rectangle_int_t cr;
+      if (mb_hit_rect_to_int_bounds(r[0] + ox, r[1] + oy, r[2], r[3], &cr.x, &cr.y, &cr.width, &cr.height)) {
+        cairo_region_union_rectangle(reg, &cr);
+      }
+    }
+    gdk_surface_set_input_region(surf, reg);
+    cairo_region_destroy(reg);
+    return;
+  }
+  gdk_surface_set_input_region(surf, NULL);
+}
+
 static void on_win_map(GtkWidget *w, gpointer data) {
   (void)w;
-  linux_apply_window_frame(GPOINTER_TO_INT(data));
+  int wid = win_of_key(data);
+  if (wid < 0) return;
+  linux_apply_window_frame(wid);
+  linux_apply_input_region(wid);
   away_back();
 }
 
+static void role_watch(GdkSurface *surface, gpointer key);
+
 static void on_win_realize(GtkWidget *w, gpointer data) {
-  int wid = GPOINTER_TO_INT(data);
+  int wid = win_of_key(data);
+  if (wid < 0) return;
   GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
   if (surf && GDK_IS_TOPLEVEL(surf)) {
+    if (wid > 0 && mb_role_set(&win_slots[wid].size_role)) role_watch(surf, data);
     g_signal_connect(surf, "notify::state", G_CALLBACK(on_active), data);
   }
   linux_apply_window_frame(wid);
+  linux_apply_input_region(wid);
   on_active(G_OBJECT(w), NULL, data);
 }
 
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
+static void roles_on_quit(void);
 #include "linux_life.h"
 #include "linux_update.h"
 // the system's idle seconds (hostapi::system_idle_seconds)
@@ -1934,8 +2061,8 @@ static GdkGLContext *canvas_context(GtkGLArea *a, gpointer data) {
 // Checked shown over a real X11 window (linux_frame_sni_test); never run on Wayland here.
 static gboolean on_query_tip(GtkWidget *w, int x, int y, gboolean keyboard, GtkTooltip *tip, gpointer data) {
   (void)w;
-  int k = GPOINTER_TO_INT(data);
-  if (keyboard || k < 0 || k >= MB_WINS || !win_slots[k].tip_text) return FALSE;
+  int k = win_of_key(data);
+  if (keyboard || k < 0 || !win_slots[k].tip_text) return FALSE;
   WinSlot *s = &win_slots[k];
   // (asked for a point outside the box said: none there)
   if (x < s->tip_box[0] || y < s->tip_box[1] || x >= s->tip_box[0] + s->tip_box[2] || y >= s->tip_box[1] + s->tip_box[3])
@@ -1972,11 +2099,11 @@ void mb_linux_test_tip_canvas(int32_t wid, GtkWidget *area) {
   win_slots[wid].area = area;
   if (!area) return;
   gtk_widget_set_has_tooltip(area, TRUE);
-  g_signal_connect(area, "query-tooltip", G_CALLBACK(on_query_tip), GINT_TO_POINTER(wid));
+  g_signal_connect(area, "query-tooltip", G_CALLBACK(on_query_tip), win_key(wid));
 }
 
 static void win_parts(void) {
-  gpointer wid = GINT_TO_POINTER(win_active);
+  gpointer wid = win_key(win_active);
   // an inset window: its decorations GTK's own (its shadow and the edges it is resized by), a title bar of nothing,
   // the app's top row its title bar and its buttons the app's (@ui.window_keys_own), as Windows' is
   if (ws->inset) {
@@ -2035,6 +2162,25 @@ static void win_parts(void) {
   gtk_window_set_child(GTK_WINDOW(ws->win), overlay);
 }
 
+static MbLinuxDisplayWatch linux_display_watch;
+
+static void linux_emit_display_changed(void *ctx) {
+  (void)ctx;
+  static const char k_msg[] = "{\"display_changed\":true}";
+  mb_post("system", k_msg, sizeof(k_msg) - 1, NULL, 0);
+}
+
+static void linux_display_watch_init(void) {
+  GdkDisplay *disp = gdk_display_get_default();
+  GListModel *ms = disp ? gdk_display_get_monitors(disp) : NULL;
+  if (ms) mb_linux_display_watch_start(&linux_display_watch, ms, linux_emit_display_changed, NULL);
+}
+
+static void linux_display_watch_cleanup(void) {
+  mb_linux_display_watch_stop(&linux_display_watch);
+}
+
+static void roles_begin(void);
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                  mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -2046,6 +2192,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // its icon's name its id (MBUI_APP_ID, as its desktop entry runs it: the Linux install script), which the
   // desktop knows its window by too (life_begin); when MBUI_SINGLE_INSTANCE=gui deferred registration, run it now.
   life_ensure_single();
+  roles_begin();
   gtk_init();
   if (*app_id()) gtk_window_set_default_icon_name(app_id());
   GtkSettings *gs = gtk_settings_get_default();
@@ -2055,6 +2202,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     g_signal_connect(gs, "notify::gtk-font-name", G_CALLBACK(on_font_name), NULL);
   }
   settings_watch();
+  linux_display_watch_init();
 
   ws->inset = setup_inset;
   ws->min_w = setup_min_w;
@@ -2104,6 +2252,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();
+  roles_on_quit();
+  linux_display_watch_cleanup();
   update_on_quit();
 }
 
@@ -2133,13 +2283,23 @@ static gboolean held_frame(gpointer data) {
 // off it, what it drew let go of (in the canvases' context), the app told between frames (MB_OUTSIDE_WINDOW; one the
 // app closed itself it knows of already).
 static gboolean win_closed_told(gpointer data) {
-  if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, GPOINTER_TO_INT(data), -1);
+  int key = GPOINTER_TO_INT(data);
+  int wid = mb_win_key_wid(key);
+  unsigned gen = mb_win_key_gen(key);
+  if (wid > 0 && wid < MB_WINS &&
+      mb_win_close_tell_valid(wid, gen, win_slots[wid].win != NULL,
+                              win_slots[wid].close_tell_pending, win_slots[wid].close_tell_gen)) {
+    win_slots[wid].close_tell_pending = 0;
+    if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
+  }
   // (a run whose first was hidden as it closed, with no icon to put it away to, ends as the last window beside it
   // closes: none is left to be seen)
   int beside = 0;
   for (int k = 1; k < MB_WINS; k++)
     if (win_slots[k].win) beside = 1;
   if (first_hidden_bare && !beside && !gtk_widget_get_visible(win_slots[0].win)) {
+    roles_on_quit();
+    linux_display_watch_cleanup();
     update_on_quit();
     exit(0);
   }
@@ -2147,46 +2307,183 @@ static gboolean win_closed_told(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-// How large each role's window last was as it closed (its default size, which GTK keeps as the person resizes it),
-// for the next of the role (win_open): the run's, the most recent kept.
-#define ROLES_KEPT 16
-static struct {
-  char role[64];
-  int w, h;
-  gint64 at;
-} roles_kept[ROLES_KEPT];
-static void role_keep(const WinSlot *o) {
-  if (!o->role[0] || !o->win || o->panel || o->borderless) return;
-  int w = 0, h = 0;
-  gtk_window_get_default_size(GTK_WINDOW(o->win), &w, &h);
-  if (w <= 0 || h <= 0) return;
-  int at = 0;
-  for (int i = 0; i < ROLES_KEPT; i++) {
-    if (!strcmp(roles_kept[i].role, o->role)) {
-      at = i;
-      break;
-    }
-    if (roles_kept[i].at < roles_kept[at].at) at = i;
+// Read once, before any frame. A missing state directory is made only by the writer.
+static char role_path[4096];
+static void role_write(const MbRoleSizes *sizes) {
+  char *dir = g_path_get_dirname(role_path);
+  if (g_mkdir_with_parents(dir, 0700) == 0)
+    g_file_set_contents_full(role_path, (const char *)sizes, sizeof *sizes, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  g_free(dir);
+}
+#include "role_store.h"
+
+static void roles_begin(void) {
+  if (looked_at_run() || window_run() || !g_application_id_is_valid(app_id())) return;
+  const char *root = g_get_user_state_dir();
+  if (!g_path_is_absolute(root)) return;
+  int n = g_snprintf(role_path, sizeof role_path, "%s/%s/window-sizes", root, app_id());
+  if (n < 0 || (size_t)n >= sizeof role_path) {
+    role_path[0] = 0;
+    return;
   }
-  snprintf(roles_kept[at].role, sizeof roles_kept[at].role, "%s", o->role);
-  roles_kept[at].w = w, roles_kept[at].h = h;
-  roles_kept[at].at = g_get_monotonic_time() | 1;
+  int fd = open(role_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) return;
+  struct stat st;
+  MbRoleSizes file;
+  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)sizeof file &&
+      read(fd, &file, sizeof file) == (ssize_t)sizeof file)
+    mb_role_load(&roles_kept, &file);
+  close(fd);
 }
-static void role_kept(const char *role, int *w, int *h) {
-  for (int i = 0; i < ROLES_KEPT; i++)
-    if (role[0] && roles_kept[i].at && !strcmp(roles_kept[i].role, role)) {
-      *w = roles_kept[i].w, *h = roles_kept[i].h;
-      return;
+
+// Match GTK's should_remember_size. In particular, tiling can affect just one edge.
+static int role_normal(const WinSlot *o, GdkSurface *surf) {
+  return !o->closing && gtk_widget_get_mapped(o->win) && surf && GDK_IS_TOPLEVEL(surf) &&
+         !(gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) &
+           (GDK_TOPLEVEL_STATE_MAXIMIZED | GDK_TOPLEVEL_STATE_FULLSCREEN | GDK_TOPLEVEL_STATE_MINIMIZED |
+            GDK_TOPLEVEL_STATE_TILED | GDK_TOPLEVEL_STATE_LEFT_TILED | GDK_TOPLEVEL_STATE_RIGHT_TILED |
+            GDK_TOPLEVEL_STATE_TOP_TILED | GDK_TOPLEVEL_STATE_BOTTOM_TILED));
+}
+
+// GTK's default size follows normal resizes. Capture it while mapped, before teardown.
+static void role_resized(GtkWindow *win, GParamSpec *prop, gpointer data) {
+  (void)prop;
+  int wid = win_of_key(data);
+  if (wid <= 0 || !role_normal(&win_slots[wid], gtk_native_get_surface(GTK_NATIVE(win)))) return;
+  int w, h;
+  gtk_window_get_default_size(win, &w, &h);
+  MbRoleSize *s = &win_slots[wid].size_role;
+  if (mb_role_valid(w, h)) s->w = w, s->h = h;
+}
+
+#ifdef GDK_WINDOWING_X11
+// X11 can deliver ConfigureNotify and WM_DELETE_WINDOW before GTK's next layout.
+// Keep the uncommitted size separate: a subsequent state change may invalidate it.
+static gboolean role_configure(GdkDisplay *display, XEvent *e, gpointer unused) {
+  (void)unused;
+  if (e->type != ConfigureNotify || e->xconfigure.event != e->xconfigure.window) return FALSE;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  GdkSurface *surf = gdk_x11_surface_lookup_for_display(display, e->xconfigure.window);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  int wid = surf ? win_of_key(g_object_get_data(G_OBJECT(surf), "mb-role-window")) : -1;
+  if (wid <= 0) return FALSE;
+  WinSlot *o = &win_slots[wid];
+  int scale = o->normal_scale;
+  if (scale > 0 && scale == gdk_surface_get_scale_factor(surf) && role_normal(o, surf) &&
+      surf == gtk_native_get_surface(GTK_NATIVE(o->win))) {
+    o->pending_w = (e->xconfigure.width + scale - 1) / scale - o->shadow_w;
+    o->pending_h = (e->xconfigure.height + scale - 1) / scale - o->shadow_h;
+  }
+  return FALSE;
+}
+
+static void role_layout(GdkSurface *surf, int width, int height, gpointer data) {
+  int wid = win_of_key(data);
+  if (wid <= 0) return;
+  WinSlot *o = &win_slots[wid];
+  o->pending_w = o->normal_scale = 0;
+  if (!role_normal(o, surf)) return;
+  // Only a committed, normal layout gives a matching surface and GTK default size.
+  int w, h;
+  gtk_window_get_default_size(GTK_WINDOW(o->win), &w, &h);
+  if (!mb_role_valid(w, h) || w > width || h > height) return;
+  o->shadow_w = width - w;
+  o->shadow_h = height - h;
+  o->normal_scale = gdk_surface_get_scale_factor(surf);
+}
+
+static void role_state(GdkSurface *surf, GParamSpec *prop, gpointer data) {
+  (void)prop;
+  int wid = win_of_key(data);
+  if (wid > 0 && !role_normal(&win_slots[wid], surf))
+    win_slots[wid].pending_w = win_slots[wid].normal_scale = 0;
+}
+#endif
+
+static void role_watch(GdkSurface *surf, gpointer key) {
+#ifdef GDK_WINDOWING_X11
+  if (!GDK_IS_X11_SURFACE(surf)) return;
+  GdkDisplay *display = gdk_surface_get_display(surf);
+  if (!g_signal_handler_find(display, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, G_CALLBACK(role_configure), NULL))
+    g_signal_connect(display, "xevent", G_CALLBACK(role_configure), NULL);
+  g_object_set_data(G_OBJECT(surf), "mb-role-window", key);
+  g_signal_connect_after(surf, "layout", G_CALLBACK(role_layout), key);
+  g_signal_connect(surf, "notify::state", G_CALLBACK(role_state), key);
+#else
+  (void)surf;
+  (void)key;
+#endif
+}
+
+static MbRoleSize role_now(const WinSlot *o) {
+  MbRoleSize size = o->size_role;
+#ifdef GDK_WINDOWING_X11
+  if (mb_role_valid(o->pending_w, o->pending_h) && role_normal(o, gtk_native_get_surface(GTK_NATIVE(o->win))))
+    size.w = o->pending_w, size.h = o->pending_h;
+#endif
+  return size;
+}
+
+static gboolean role_close(GtkWindow *win, gpointer data) {
+  (void)win;
+  int wid = win_of_key(data);
+  if (wid > 0) win_slots[wid].size_role = role_now(&win_slots[wid]);
+  return FALSE;
+}
+
+static void role_keep(const WinSlot *o, int quitting) {
+  if (!o->win || o->closing || !mb_role_set(&o->size_role)) return;
+  const WinSlot *same = role_same(o);
+  if (same && (!quitting || same->opened > o->opened)) return;
+  MbRoleSize size = role_now(o);
+  if (mb_role_keep(&roles_kept, &size) < 0) return;
+  roles_changed = 1;
+  if (!quitting) role_save(0);
+}
+
+static void roles_on_quit(void) {
+  for (int k = 1; k < MB_WINS; k++) role_keep(&win_slots[k], 1);
+  role_save(1);
+}
+
+static int32_t linux_monitor_bounds(int32_t wid, int work_area, double *out4);
+static void role_kept(WinSlot *o, int *w, int *h) {
+  const WinSlot *same = role_same(o);
+  int at = same ? -1 : mb_role_index(&roles_kept, &o->size_role);
+  if (!same && at < 0) return;
+  MbRoleSize size = same ? role_now(same) : roles_kept.sizes[at];
+  if (!mb_role_valid(size.w, size.h)) return;
+  *w = size.w;
+  *h = size.h;
+  double area[4];
+  if (linux_monitor_bounds(same ? (int)(same - win_slots) : 0, 1, area)) {
+    // GTK enforces the canvas minimum plus theme padding even when the
+    // default fits. Reduce only a request that cannot fit this work area.
+    if (o->min_w > 0 || o->min_h > 0) {
+      gtk_widget_realize(o->win);
+      int mw, mh, cw, ch;
+      gtk_widget_get_size_request(o->area, &cw, &ch);
+      gtk_widget_measure(o->win, GTK_ORIENTATION_HORIZONTAL, -1, &mw, NULL, NULL, NULL);
+      gtk_widget_measure(o->win, GTK_ORIENTATION_VERTICAL, -1, &mh, NULL, NULL, NULL);
+      if (mw > area[2]) cw = MAX(1, cw - (mw - (int)area[2]));
+      if (mh > area[3]) ch = MAX(1, ch - (mh - (int)area[3]));
+      gtk_widget_set_size_request(o->area, cw, ch);
+      *w = MAX(*w, mw);
+      *h = MAX(*h, mh);
     }
+    if (*w > area[2]) *w = (int)area[2];
+    if (*h > area[3]) *h = (int)area[3];
+  }
 }
+
 static void win_closed(GtkWidget *w, gpointer data) {
   (void)w;
-  int wid = GPOINTER_TO_INT(data);
-  if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].win) return;
+  int wid = win_of_key(data);
+  if (wid <= 0) return;
   if (win_active == wid) win_use(0);
   mb_views_forget(wid);
   WinSlot *o = &win_slots[wid];
-  role_keep(o);
+  role_keep(o, 0);
   // (in the run's context: the first's canvas, or, the first hidden, another window's, else its own yet)
   GtkWidget *with = area_with_context(wid);
   if (!with && o->area && gtk_widget_get_realized(o->area) && gtk_gl_area_get_context(GTK_GL_AREA(o->area)))
@@ -2206,11 +2503,22 @@ static void win_closed(GtkWidget *w, gpointer data) {
   mb_linux_wayland_layer_unregister_slot(wid);
   g_free(o->ime_words);
   g_free(o->tip_text);
+  mb_hit_rects_free(&o->hit_rects);
   if (o->im) g_object_unref(o->im);
+  unsigned gen = o->gen;
+  int was_app_closing = o->closing;
   memset(o, 0, sizeof *o);
+  o->gen = gen;  // (kept: what still comes keyed by this opening meets a closed slot, then the next opening's number)
   o->scale = 1;
   o->paced_at = -1.0;
-  g_idle_add(win_closed_told, GINT_TO_POINTER(wid));
+  if (mb_win_close_should_tell(was_app_closing)) {
+    unsigned cgen = mb_win_gen_next(&win_close_gen_next);
+    o->close_tell_pending = 1;
+    o->close_tell_gen = cgen;
+    g_idle_add(win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)));
+  } else {
+    g_idle_add(win_closed_told, GINT_TO_POINTER(0));
+  }
 }
 
 // A window of this run (@hostapi.window_open_id): its id, 0 where none. `what` a spec (a JSON object: role, title, w,
@@ -2242,7 +2550,7 @@ static int win_open(moonbit_string_t what) {
   if (!first->win || !area_with_context(-1)) return 0;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (!win_slots[k].win) {
+    if (mb_win_slot_can_open(win_slots[k].win != NULL, win_slots[k].close_tell_pending)) {
       wid = k;
       break;
     }
@@ -2260,9 +2568,9 @@ static int win_open(moonbit_string_t what) {
   int back = win_active;
   WinSlot *o = &win_slots[wid];
   memset(o, 0, sizeof *o);
+  o->gen = mb_win_gen_next(&win_gen_next);  // (this opening's: its handlers keyed by it, win_key)
   o->scale = first->scale;
   o->paced_at = -1.0;
-  snprintf(o->role, sizeof o->role, "%s", jtext(&spec, "role"));
   o->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   o->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
   const jv *panel_v = jget(&spec, "panel");
@@ -2272,6 +2580,8 @@ static int win_open(moonbit_string_t what) {
   int desired_level = parse_linux_window_level(jget(&spec, "level"), panel ? 3 : 0);
   const jv *no_act_v = jget(&spec, "noActivate");
   int no_activate = (no_act_v && no_act_v->kind == 't') ? 1 : 0;
+  const jv *ign_v = jget(&spec, "ignoresMouseEvents");
+  int ignores_mouse = (ign_v && ign_v->kind == 't') ? 1 : 0;
   const jv *vis_v = jget(&spec, "visible");
   int want_visible = !(vis_v && vis_v->kind == 'f');
   o->inset = (panel || borderless)
@@ -2281,6 +2591,7 @@ static int win_open(moonbit_string_t what) {
   o->borderless = borderless;
   o->desired_level = desired_level;
   o->no_activate = no_activate;
+  o->ignores_mouse = ignores_mouse;
   static int opened;
   o->opened = ++opened;
   o->refusals = (mb_text_refusals){0};
@@ -2295,8 +2606,13 @@ static int win_open(moonbit_string_t what) {
   double spec_w = jnum(&spec, "w", 0), spec_h = jnum(&spec, "h", 0);
   if (spec_w > 0) w = (int)lround(spec_w);
   if (spec_h > 0) h = (int)lround(spec_h);
-  if (!panel && !borderless) role_kept(o->role, &w, &h);
   double spec_x = jnum(&spec, "x", NAN), spec_y = jnum(&spec, "y", NAN);
+  mb_role_init(&o->size_role, jtext(&spec, "role"), panel, borderless, isfinite(spec_x) || isfinite(spec_y));
+  if (mb_role_set(&o->size_role)) {
+    g_signal_connect(o->win, "close-request", G_CALLBACK(role_close), win_key(wid));
+    g_signal_connect(o->win, "notify::default-width", G_CALLBACK(role_resized), win_key(wid));
+    g_signal_connect(o->win, "notify::default-height", G_CALLBACK(role_resized), win_key(wid));
+  }
   if (isfinite(spec_x) && isfinite(spec_y) && w > 0 && h > 0) {
     o->frame_pending = 1;
     o->frame_has_coords = 1;
@@ -2309,13 +2625,18 @@ static int win_open(moonbit_string_t what) {
   jv_free(&spec);
   g_free(u);
   if (life_app) gtk_window_set_application(GTK_WINDOW(o->win), life_app);
-  g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
-  g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
-  g_signal_connect_after(o->win, "realize", G_CALLBACK(on_win_realize), GINT_TO_POINTER(wid));
-  g_signal_connect_after(o->win, "map", G_CALLBACK(on_win_map), GINT_TO_POINTER(wid));
-  g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), GINT_TO_POINTER(wid));
+  g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), win_key(wid));
+  g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), win_key(wid));
+  g_signal_connect_after(o->win, "realize", G_CALLBACK(on_win_realize), win_key(wid));
+  g_signal_connect_after(o->win, "map", G_CALLBACK(on_win_map), win_key(wid));
+  g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), win_key(wid));
   linux_attach_focus_blur(o->win, wid);
   win_parts();
+  if (mb_role_set(&o->size_role)) {
+    role_kept(o, &w, &h);
+    gtk_window_set_default_size(GTK_WINDOW(o->win), w, h);
+    o->size_role.w = w, o->size_role.h = h;
+  }
   drop_start();
   if (want_visible) {
     linux_apply_window_frame(wid);
@@ -2337,8 +2658,9 @@ static int win_open(moonbit_string_t what) {
 // window's title set to `what` (`wid` -1: the window in place's). 2 with `wid` 0 brings the first back (put away or
 // hidden: bring_back).
 static gboolean win_close_later(gpointer data) {
-  int wid = GPOINTER_TO_INT(data);
-  if (wid > 0 && wid < MB_WINS && win_slots[wid].win) gtk_window_destroy(GTK_WINDOW(win_slots[wid].win));
+  // (the window it was asked of, never one opened in its slot meanwhile)
+  int wid = win_of_key(data);
+  if (wid > 0) gtk_window_destroy(GTK_WINDOW(win_slots[wid].win));
   return G_SOURCE_REMOVE;
 }
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
@@ -2361,7 +2683,13 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return 1;
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
-      if (w) g_idle_add(win_close_later, GINT_TO_POINTER(wid));
+      if (w && !win_slots[wid].closing) {
+        role_keep(&win_slots[wid], 0);
+        win_slots[wid].closing = 1;
+        g_idle_add(win_close_later, win_key(wid));
+      } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
+        win_slots[wid].close_tell_pending = 0;
+      }
       return 0;
     case 4: return win_active;
     case 5: {
@@ -2757,6 +3085,8 @@ int32_t mb_host_bench_mode(void) {
 
 void mb_host_exit(int32_t code) {
   life_quitting = 1;
+  roles_on_quit();
+  linux_display_watch_cleanup();
   if (code == 0) update_on_quit();
   exit(code);
 }
@@ -3091,7 +3421,7 @@ void mb_host_window_hide(void) {
       win_slots[0].defer_hide = 1;
       if (!win_slots[0].defer_hide_id) {
         win_slots[0].defer_hide_id =
-            g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, GINT_TO_POINTER(0), NULL);
+            g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, win_key(0), NULL);
       }
       return;
     }
@@ -3145,8 +3475,8 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
 }
 
 static gboolean deferred_hide_cb(gpointer data) {
-  int wid = GPOINTER_TO_INT(data);
-  if (wid < 0 || wid >= MB_WINS) return G_SOURCE_REMOVE;
+  int wid = win_of_key(data);
+  if (wid < 0) return G_SOURCE_REMOVE;
   WinSlot *o = &win_slots[wid];
   o->defer_hide_id = 0;
   if (!o->defer_hide || !o->win) return G_SOURCE_REMOVE;
@@ -3189,7 +3519,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
       win_slots[wid].defer_hide = 1;
       if (!win_slots[wid].defer_hide_id) {
         win_slots[wid].defer_hide_id =
-            g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, GINT_TO_POINTER(wid), NULL);
+            g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, win_key(wid), NULL);
       }
       return;
     }
@@ -3306,6 +3636,7 @@ void mb_linux_test_bind_window_slot_opts(
   mb_linux_wayland_layer_unregister_slot(wid);
   WinSlot *o = &win_slots[wid];
   memset(o, 0, sizeof *o);
+  if (wid > 0) o->gen = mb_win_gen_next(&win_gen_next);
   o->scale = 1;
   o->paced_at = -1.0;
   o->win = win;
@@ -3314,9 +3645,9 @@ void mb_linux_test_bind_window_slot_opts(
     o->borderless = (!panel && borderless) ? 1 : 0;
     o->desired_level = level;
     o->no_activate = no_activate ? 1 : 0;
-    g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
-    g_signal_connect_after(win, "realize", G_CALLBACK(on_win_realize), GINT_TO_POINTER(wid));
-    g_signal_connect_after(win, "map", G_CALLBACK(on_win_map), GINT_TO_POINTER(wid));
+    g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), win_key(wid));
+    g_signal_connect_after(win, "realize", G_CALLBACK(on_win_realize), win_key(wid));
+    g_signal_connect_after(win, "map", G_CALLBACK(on_win_map), win_key(wid));
     linux_attach_focus_blur(win, wid);
   }
 }
@@ -3365,8 +3696,17 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
-  (void)wid;
-  (void)ignores;
+  if (wid < 0 || wid >= MB_WINS) return;
+  if (wid > 0 && !win_slots[wid].win) return;
+  win_slots[wid].ignores_mouse = ignores ? 1 : 0;
+  linux_apply_input_region(wid);
+}
+
+void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  if (wid > 0 && !win_slots[wid].win) return;
+  (void)mb_hit_rects_set(&win_slots[wid].hit_rects, rects, count);
+  linux_apply_input_region(wid);
 }
 
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
@@ -3520,11 +3860,11 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 
 int32_t mb_host_reduce_transparency(void) { return 0; }
 int32_t mb_host_increase_contrast(void) { return 0; }
-// Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s post-OOM recovery
+// Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s GPU recovery
 // so glass switches immediately to solid fill (zero effect on normal hardware or CI llvmpipe renders).
 int32_t mb_host_thermal_throttled(void) {
   if (linux_sw_fallback()) return 1;
-  return (linux_oom_solid_until_ns > 0 && linux_monotonic_ns() < linux_oom_solid_until_ns) ? 1 : 0;
+  return (linux_solid_until_ns > 0 && linux_monotonic_ns() < linux_solid_until_ns) ? 1 : 0;
 }
 
 double mb_host_gpu_ms(void) { return -1; }
@@ -4510,10 +4850,12 @@ static void drop_left(int wid) {
   drop_post(b, (size_t)n);
 }
 
-// window `wid` brought to the front, its canvas given the keys (the first where it has closed meanwhile)
+// window `wid` brought to the front, its canvas given the keys (none where it has closed meanwhile: never the first in
+// its place)
 static void drop_front(int wid) {
-  WinSlot *o = &win_slots[wid >= 0 && wid < MB_WINS && win_slots[wid].win ? wid : 0];
-  if (o->win) gtk_window_present(GTK_WINDOW(o->win));
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
+  WinSlot *o = &win_slots[wid];
+  gtk_window_present(GTK_WINDOW(o->win));
   if (o->area) gtk_widget_grab_focus(o->area);
 }
 
@@ -4556,21 +4898,28 @@ static int drag_has_files(GtkDropTarget *t) {
 
 // (each window's target its own: data, the window's number, said with what it posts)
 static GdkDragAction on_drag_over(GtkDropTarget *t, double x, double y, gpointer data) {
+  // (a window that has closed: nothing taken over it, nothing said)
+  int wid = win_of_key(data);
+  if (wid < 0) return 0;
   // (words: nothing said till they are let go, no files held over the window)
   if (!drag_has_files(t)) return GDK_ACTION_COPY;
   char b[128];
-  int n = snprintf(b, sizeof b, "{\"type\":\"over\",\"x\":%.1f,\"y\":%.1f,\"wid\":%d}", x, y, GPOINTER_TO_INT(data));
+  int n = snprintf(b, sizeof b, "{\"type\":\"over\",\"x\":%.1f,\"y\":%.1f,\"wid\":%d}", x, y, wid);
   drop_post(b, (size_t)n);
   return GDK_ACTION_COPY;
 }
 
 static void on_drag_left(GtkDropTarget *t, gpointer data) {
-  if (drag_has_files(t)) drop_left(GPOINTER_TO_INT(data));
+  int wid = win_of_key(data);
+  if (wid < 0) return;
+  if (drag_has_files(t)) drop_left(wid);
 }
 
 static gboolean on_dropped(GtkDropTarget *t, const GValue *v, double x, double y, gpointer data) {
   (void)t;
-  int wid = GPOINTER_TO_INT(data);
+  // (let go over a window that has closed: not taken)
+  int wid = win_of_key(data);
+  if (wid < 0) return FALSE;
   if (G_VALUE_HOLDS(v, GDK_TYPE_FILE_LIST)) {
     GPtrArray *files = g_ptr_array_new_with_free_func(g_object_unref);
     for (GSList *l = gdk_file_list_get_files(g_value_get_boxed(v)); l; l = l->next)
@@ -4592,7 +4941,7 @@ static gboolean on_dropped(GtkDropTarget *t, const GValue *v, double x, double y
 
 // the canvas of the window in place takes what is let go on it: files first, else words
 static void drop_start(void) {
-  gpointer wid = GINT_TO_POINTER(win_active);
+  gpointer wid = win_key(win_active);
   GtkDropTarget *t = gtk_drop_target_new(G_TYPE_INVALID, GDK_ACTION_COPY);
   GType types[2] = {GDK_TYPE_FILE_LIST, G_TYPE_STRING};
   gtk_drop_target_set_gtypes(t, types, 2);

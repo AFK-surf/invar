@@ -1,0 +1,56 @@
+// A downstream board card's title (a node with words of its own and padding at its end): laid out and measured in the
+// room its padding leaves, two lines, and drawn so, not across its whole box on one line over its padding with a line
+// left empty under it. The same glyphs, where they are, as the same words in a box inside a box with that padding.
+
+import "view"
+
+///|
+/// The glyphs drawn (x, y, w, h) and how tall the node holding the words with its padding is laid out: the words on
+/// that node itself, or (`inner`) in a box of their own inside it.
+fn zwp_case(inner : Bool) -> (Array[(Double, Double, Double, Double)], Double) {
+  let said = "A title long enough to need the padding room"
+  let look = view::WordsLook::of(15.0, line=20.0, wrap=true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0)
+        p.box(fn(o : view::View) {
+          o.padding((0.0, 0.0, 60.0, 0.0)).says(Some(view::said(view::Role::Group, label="title")))
+          if inner {
+            o.box(fn(w : view::View) { w.words(said, look=look) |> ignore }) |> ignore
+          } else {
+            o.words(said, look=look) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+  )
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let node_h = t.get(view::Role::Group, label="title").rect.3
+  let glyphs = t.glyphs_shown()
+  t.dispose()
+  (glyphs, node_h)
+}
+
+///|
+test "words with padding of their own are drawn in the room the padding leaves, as they are laid out" {
+  let (own, own_h) = zwp_case(false)
+  let (boxed, boxed_h) = zwp_case(true)
+  debug_assert(own_h == boxed_h && own_h == 40.0, "laid out two lines tall either way: \{own_h} vs \{boxed_h}")
+  debug_assert(own.length() > 0 && own.length() == boxed.length(), "as many glyphs: \{own.length()} vs \{boxed.length()}")
+  let mut lines_y : Array[Double] = []
+  for i in 0..<own.length() {
+    let (p, q) = (own[i], boxed[i])
+    debug_assert(p == q, "glyph \{i} where it is in a padded box of its own: \{p.0},\{p.1},\{p.2},\{p.3} vs \{q.0},\{q.1},\{q.2},\{q.3}")
+    if !lines_y.contains(p.1) {
+      lines_y.push(p.1)
+    }
+  }
+  debug_assert(lines_y.length() == 2, "drawn on the two lines it is laid out on: \{lines_y.length()}")
+}

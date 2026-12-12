@@ -1,0 +1,128 @@
+import "signals"
+
+// View::scale's widest swing and whether it moves what is beside go with the scale they are said with, set by the
+// binding that has it.
+
+/// How big node `id` is drawn, as the paint goes through it.
+fn drawn_scale_of(tree : Tree, id : NodeId) -> Double {
+  let s = signals::ref_new(-1.0)
+  tree.each_drawn_paint_ord(fn(_, _, p, _, _, _, ps, _, _) {
+    if p.id == id { s.v = ps }
+    false
+  })
+  s.v
+}
+
+/// How big what goes beside node `id` takes it to be (View::beside's anchor: Tree::beside_place_of).
+fn beside_scale_of(tree : Tree, id : NodeId) -> Double {
+  match tree.beside_place_of(id) {
+    Some((_, _, _, _, s)) => s
+    None => -1.0
+  }
+}
+
+test "properties set together whose scale a later binding took over do not say whether it moves what is beside as they run again" {
+  let phase = signals::signal(false)
+  let marks : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.box(fn(v) {
+        marks.push(v)
+        v.size(20.0, 20.0).ground(0xFFFFFFFFL)
+        v.sets_together(fn() { phase.get() }, fn(on) {
+          if !on { v.radius(4.0) }
+          v.scale(2.0, about=Pivot::At(0.0, 0.0), moves_besides=!on)
+        })
+        // (taken over: this binding's from here on, what is beside it moved by it)
+        v.scale(2.0, about=Pivot::At(0.0, 0.0), moves_besides=true)
+      })
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  let id = marks[0].id()
+  let before = beside_scale_of(tree, id)
+  let places = tree.places_rev()
+  phase.set(true)
+  tree.frame(100.0, 100.0, now=16.0)
+  let after = beside_scale_of(tree, id)
+  if before != 2.0 { panic("what is beside it took it \{before} times as big before, not 2") }
+  if after != before { panic("what is beside it takes it \{after} times as big after the properties set together ran again: the binding that has the scale said nothing new") }
+  if tree.places_rev() != places { panic("places_rev \{places} -> \{tree.places_rev()} with nothing placed otherwise") }
+  tree.dispose()
+}
+
+test "properties set together whose scale a later binding took over do not begin its widest swing again as they run again" {
+  let phase = signals::signal(false)
+  let zoom = signals::signal(1.0)
+  // (100 a side about its middle, its corners 50 from it, kept within 5: a swing of 0.4 narrowed to a quarter)
+  let swung = fn(taken_over : Bool, again : Bool) {
+    phase.set(false)
+    zoom.set(1.0)
+    let marks : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      root.box(fn(col) {
+        col.box(fn(v) {
+          marks.push(v)
+          v.size(100.0, 100.0).ground(0xFFFFFFFFL)
+          v.sets_together(fn() { phase.get() }, fn(on) {
+            if !on { v.radius(4.0) }
+            if taken_over { v.scale(1.0, max_shift=5.0) }
+          })
+          v.scale(fn() { zoom.get() }, max_shift=5.0)
+        })
+      })
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    let id = marks[0].id()
+    zoom.set(1.4)
+    tree.frame(200.0, 200.0, now=16.0)
+    let out = drawn_scale_of(tree, id)
+    if again { phase.set(true) }
+    tree.frame(200.0, 200.0, now=32.0)
+    zoom.set(1.2)
+    tree.frame(200.0, 200.0, now=48.0)
+    let back = drawn_scale_of(tree, id)
+    tree.dispose()
+    (out, back)
+  }
+  let (out, back) = swung(true, true)
+  if (out - 1.1).abs() > 1.0e-9 { panic("drawn \{out} times as big at its widest, not 1.1") }
+  // (half way back in, half as far out: its widest still 0.4)
+  if (back - 1.05).abs() > 1.0e-9 { panic("drawn \{back} times as big half way back after the properties set together ran again, not 1.05") }
+  // (as where they never ran again, and where they never set its scale)
+  for other in [swung(true, false), swung(false, true)] {
+    if other != (out, back) { panic("drawn \{other.0}, then \{other.1} times as big otherwise: wanted \{out}, then \{back}") }
+  }
+}
+
+test "a scale said again by the properties set together that have it begins its widest swing again and says whether it moves what is beside" {
+  let phase = signals::signal(0)
+  let marks : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.box(fn(v) {
+        marks.push(v)
+        v.size(100.0, 100.0).ground(0xFFFFFFFFL)
+        v.sets_together(fn() { phase.get() }, fn(k) {
+          v.scale(if k == 0 { 1.4 } else { 1.2 }, max_shift=5.0, moves_besides=k != 2)
+        })
+      })
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let id = marks[0].id()
+  let first = (drawn_scale_of(tree, id), beside_scale_of(tree, id))
+  phase.set(1)
+  tree.frame(200.0, 200.0, now=16.0)
+  // (said anew: its widest swing its own, 0.2, narrowed to a half)
+  let second = (drawn_scale_of(tree, id), beside_scale_of(tree, id))
+  let places = tree.places_rev()
+  phase.set(2)
+  tree.frame(200.0, 200.0, now=32.0)
+  let third = (drawn_scale_of(tree, id), beside_scale_of(tree, id))
+  if (first.0 - 1.1).abs() > 1.0e-9 || (first.1 - 1.1).abs() > 1.0e-9 { panic("first drawn \{first.0}, beside \{first.1}: wanted 1.1") }
+  if (second.0 - 1.1).abs() > 1.0e-9 || (second.1 - 1.1).abs() > 1.0e-9 { panic("said again drawn \{second.0}, beside \{second.1}: wanted 1.1") }
+  if (third.0 - 1.1).abs() > 1.0e-9 || third.1 != 1.0 { panic("said not to move what is beside drawn \{third.0}, beside \{third.1}: wanted 1.1 and 1") }
+  if tree.places_rev() == places { panic("places_rev still \{places}: nothing told what is beside it") }
+  tree.dispose()
+}

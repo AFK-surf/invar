@@ -5,7 +5,7 @@ typedef struct {
 } MBContained;
 
 static int mb_contained_make(MBContained *c, const float *a, float x, float y, float dx, float dy) {
-  int rounded = a[4] > 0;
+  int rounded = a[4] != 0.0f;
   for (int i = 0; i < 4; i++) rounded |= a[24 + i] > 0 || a[44 + i] > 0;
   if ((int)(a[5] + 0.5f) != 5 || a[7] >= 0 || !rounded) return 0;
   c->map[0] = x; c->map[1] = y; c->map[2] = dx; c->map[3] = dy;

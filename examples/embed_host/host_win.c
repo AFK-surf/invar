@@ -68,6 +68,27 @@ static LRESULT CALLBACK host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(h, msg, wp, lp);
 }
 
+static LRESULT CALLBACK red_host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_ERASEBKGND) {
+    RECT rc;
+    GetClientRect(h, &rc);
+    HBRUSH br = CreateSolidBrush(RGB(255, 0, 0));
+    FillRect((HDC)wp, &rc, br);
+    DeleteObject(br);
+    return 1;
+  }
+  if (msg == WM_PAINT) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(h, &ps);
+    HBRUSH br = CreateSolidBrush(RGB(255, 0, 0));
+    FillRect(hdc, &ps.rcPaint, br);
+    DeleteObject(br);
+    EndPaint(h, &ps);
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+
 int main(int argc, const char **argv) {
   if (argc < 2) {
     fprintf(stderr, "Usage: %s <path/to/embed_guest.dll>\n", argv[0]);
@@ -94,7 +115,10 @@ int main(int argc, const char **argv) {
   frames_fn guest_btn_cy = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_y");
   focus_fn guest_focus = (focus_fn)GetProcAddress(lib, "guest_embed_focus");
   poke_fn guest_poke = (poke_fn)GetProcAddress(lib, "guest_embed_poke");
-  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke) {
+  frames_fn guest_composed = (frames_fn)GetProcAddress(lib, "guest_embed_composed");
+  typedef int (*env_match_fn)(const char *name, const char *expected);
+  env_match_fn guest_env_matches = (env_match_fn)GetProcAddress(lib, "guest_embed_env_matches");
+  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
   }
@@ -314,6 +338,182 @@ int main(int argc, const char **argv) {
     fprintf(stderr, "FAIL: Gate 5b reused slot did not build fresh tree (frames=%d labelOk=%d)\n",
             fReused, reusedLabelOk);
     return 1;
+  }
+
+  // Gate 8: real-desktop regression for opaque fallback (clear_bg=2) -> runtime switch back to DComp composed.
+  // Parent window paints solid red RGB(255,0,0). Start with MBUI_NO_DCOMP=1 so the surface draws an opaque light
+  // (#edeae5) frame on its dedicated HTTRANSPARENT child HWND (own_hwnd), verify hit-testing stays on target_hwnd,
+  // clear MBUI_NO_DCOMP so backoff switches back to DComp composed with a dark (#29251e) rounded card (radius=18),
+  // verify own_hwnd is destroyed, hit-testing still hits target_hwnd, and real desktop pixels on the rounded corner
+  // blend with the red parent (partial > 0) instead of a frozen stale opaque redirection surface.
+  {
+    WNDCLASSEXW rwc = {sizeof rwc};
+    rwc.lpfnWndProc = red_host_wndproc;
+    rwc.hInstance = GetModuleHandleW(NULL);
+    rwc.lpszClassName = L"InvarRedOpaqueFallbackParent";
+    RegisterClassExW(&rwc);
+
+    HWND winRed = CreateWindowExW(WS_EX_TOPMOST, rwc.lpszClassName, L"RedFallbackHost",
+                                  WS_POPUP | WS_VISIBLE, 120, 120, 220, 220,
+                                  NULL, NULL, rwc.hInstance, NULL);
+    if (!winRed) {
+      fprintf(stderr, "FAIL: Gate 8 CreateWindowExW red parent failed\n");
+      return 1;
+    }
+    ShowWindow(winRed, SW_SHOW);
+    UpdateWindow(winRed);
+    pump_ms(60);
+
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    int widOpt = guest_attach((void *)winRed, "OpaqueFallbackCard", 2);
+    HWND childOpt = widOpt > 0 ? (HWND)guest_view(widOpt) : NULL;
+    if (widOpt <= 0 || !childOpt) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 attach clear_bg=2 under MBUI_NO_DCOMP=1 failed (wid=%d)\n", widOpt);
+      return 1;
+    }
+    if (guest_composed(widOpt) != 0) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 expected composed=0 under MBUI_NO_DCOMP=1, got %d\n", guest_composed(widOpt));
+      return 1;
+    }
+    int fOpaque = pump_until_frame(guest_frames, widOpt, 0, 2000);
+    pump_ms(80);
+    if (fOpaque <= 0) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 no opaque frame drawn (frames=%d)\n", fOpaque);
+      return 1;
+    }
+    HWND ownChild = GetWindow(childOpt, GW_CHILD);
+    if (!ownChild) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 expected dedicated own_hwnd child during opaque fallback\n");
+      return 1;
+    }
+    POINT hitPt = {110, 110};
+    ClientToScreen(childOpt, &hitPt);
+    HWND hitOpaque = WindowFromPoint(hitPt);
+    if (hitOpaque != childOpt) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 mouse hit during opaque fallback went to %p instead of target_hwnd %p (own=%p)\n",
+              (void *)hitOpaque, (void *)childOpt, (void *)ownChild);
+      return 1;
+    }
+    if (!guest_has_label(widOpt, "OpaqueFallbackCard")) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 label check failed during opaque fallback\n");
+      return 1;
+    }
+
+    // Verify win_life.h app_env / mb_host_env dynamic buffer handles >=520-char (2048-char) values
+    // set via SetEnvironmentVariableW across the EXE/DLL boundary and clears cleanly.
+    {
+      WCHAR longW[2049];
+      char longA[2049];
+      for (int i = 0; i < 2048; i++) {
+        char c = (char)('a' + (i % 26));
+        longW[i] = (WCHAR)c;
+        longA[i] = c;
+      }
+      longW[2048] = 0;
+      longA[2048] = 0;
+      SetEnvironmentVariableW(L"INVAR_LONG_ENV_TEST", longW);
+      int longOk = guest_env_matches("INVAR_LONG_ENV_TEST", longA);
+      SetEnvironmentVariableW(L"INVAR_LONG_ENV_TEST", NULL);
+      int clearedOk = guest_env_matches("INVAR_LONG_ENV_TEST", "");
+      if (!longOk || !clearedOk) {
+        SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+        fprintf(stderr, "FAIL: Gate 8 long env (2048 chars) check failed (longOk=%d clearedOk=%d)\n", longOk, clearedOk);
+        return 1;
+      }
+    }
+
+    // Clear MBUI_NO_DCOMP and wait for backoff recovery back to DirectComposition composed mode AND
+    // destruction of own_hwnd (which happens only after the first composed frame Presents and commits).
+    int fBeforeClear = guest_frames(widOpt);
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    DWORD waitUntil = GetTickCount() + 4000;
+    while ((LONG)(waitUntil - GetTickCount()) > 0 && !g_quit_seen) {
+      pump_ms(20);
+      if (guest_composed(widOpt) == 1 && GetWindow(childOpt, GW_CHILD) == NULL) break;
+    }
+    if (guest_composed(widOpt) != 1) {
+      WCHAR envBuf[32] = {0};
+      DWORD envLen = GetEnvironmentVariableW(L"MBUI_NO_DCOMP", envBuf, 32);
+      fprintf(stderr,
+              "FAIL: Gate 8 did not recover to composed=1 after clearing MBUI_NO_DCOMP (fBefore=%d fNow=%d ownChild=%p envLen=%lu)\n",
+              fBeforeClear, guest_frames(widOpt), (void *)GetWindow(childOpt, GW_CHILD), (unsigned long)envLen);
+      return 1;
+    }
+    if (GetWindow(childOpt, GW_CHILD) != NULL) {
+      fprintf(stderr, "FAIL: Gate 8 own_hwnd was not destroyed after composed recovery\n");
+      return 1;
+    }
+    pump_ms(120);
+    int fAfterSwitch = guest_frames(widOpt);
+    if (fAfterSwitch <= fBeforeClear) {
+      fprintf(stderr, "FAIL: Gate 8 no composed frame drawn after recovery (%d -> %d)\n", fBeforeClear, fAfterSwitch);
+      return 1;
+    }
+    HWND hitComposed = WindowFromPoint(hitPt);
+    if (hitComposed != childOpt) {
+      fprintf(stderr, "FAIL: Gate 8 mouse hit after composed switch went to %p instead of target_hwnd %p\n",
+              (void *)hitComposed, (void *)childOpt);
+      return 1;
+    }
+
+    // Capture real desktop pixels over the top-left 48x48 of childOpt via GetDC(NULL) + BitBlt.
+    POINT tl = {0, 0};
+    ClientToScreen(childOpt, &tl);
+    const int capW = 48, capH = 48;
+    HDC screenDC = GetDC(NULL);
+    HDC memDC = CreateCompatibleDC(screenDC);
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = capW;
+    bmi.bmiHeader.biHeight = -capH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    unsigned char *bits = NULL;
+    HBITMAP dib = CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    HGDIOBJ oldBmp = SelectObject(memDC, dib);
+    BitBlt(memDC, 0, 0, capW, capH, screenDC, tl.x, tl.y, SRCCOPY);
+    SelectObject(memDC, oldBmp);
+    DeleteDC(memDC);
+    ReleaseDC(NULL, screenDC);
+    if (!bits) {
+      DeleteObject(dib);
+      fprintf(stderr, "FAIL: Gate 8 CreateDIBSection failed\n");
+      return 1;
+    }
+
+    // Inspect corner (1,1), interior (40,40), and 20x20 rounded corner arc for red-blended partial pixels.
+    int c1_idx = (1 * capW + 1) * 4;
+    int c1_r = bits[c1_idx + 2], c1_g = bits[c1_idx + 1], c1_b = bits[c1_idx + 0];
+    int in_idx = (40 * capW + 40) * 4;
+    int in_r = bits[in_idx + 2], in_g = bits[in_idx + 1], in_b = bits[in_idx + 0];
+    int partial = 0;
+    for (int y = 0; y < 20; y++) {
+      for (int x = 0; x < 20; x++) {
+        int idx = (y * capW + x) * 4;
+        int r = bits[idx + 2], g = bits[idx + 1], b = bits[idx + 0];
+        if (r > 55 && r < 240 && (r - b) >= 30 && g <= 50) partial++;
+      }
+    }
+    DeleteObject(dib);
+    printf("Gate 8 opaque->composed desktop readback: corner=(%d,%d,%d) interior=(%d,%d,%d) partial=%d\n",
+           c1_r, c1_g, c1_b, in_r, in_g, in_b, partial);
+    if (c1_r < 230 || c1_g > 25 || c1_b > 25 || partial <= 0 || in_r > 65 || in_g > 60 || in_b > 55) {
+      fprintf(stderr,
+              "FAIL: Gate 8 rounded corner did not blend with red parent (corner=(%d,%d,%d) interior=(%d,%d,%d) partial=%d)\n",
+              c1_r, c1_g, c1_b, in_r, in_g, in_b, partial);
+      return 1;
+    }
+    guest_detach(widOpt);
+    DestroyWindow(winRed);
+    pump_ms(60);
   }
 
   guest_detach(widB);

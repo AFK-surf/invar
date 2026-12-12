@@ -357,7 +357,34 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
 /// between frames, a message posted that no frame took (Tester::rest_why says which). Where run_for draws the frames
 /// on its way (MBUI_TEST_FPS): none while it asks none.
 fn Tester::asks_frames(self : Tester) -> Bool {
-  !g().frame_unasked || self.fake.wanted() || posted_left() != ""
+  if !g().frame_unasked || self.fake.wanted() || posted_left() != "" {
+    return true
+  }
+  if !windows_beside.is_empty() {
+    let cur = window_now.now
+    if cur != 0 {
+      let mut asks = false
+      as_window(0, fn() { asks = !g().frame_unasked })
+      if asks {
+        return true
+      }
+    }
+    for w in windows_open_here() {
+      let wid = w.0
+      if wid == cur {
+        continue
+      }
+      if !window_slots.contains(wid) {
+        return true
+      }
+      let mut asks = false
+      as_window(wid, fn() { asks = !g().frame_unasked })
+      if asks {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -506,17 +533,39 @@ fn Tester::on_grid(self : Tester, t : Double) -> Double {
 }
 
 ///|
-/// The earliest moment after now that something is due at: a wake the view asked for (Ctx::wake_in, wake_at), or the
-/// declared end of what is said to move (its rest: an event at its moment, as a host's frames show it, where what
-/// waits for it goes on); +inf when none. Where what moves is meanwhile needs no frame: it is a function of the time.
-fn Tester::next_due(self : Tester) -> Double {
+/// The earliest moment after `now` due in the window in place (wake_at or a mover's rest_at), capped by `due`.
+fn window_due_here(now : Double, due : Double) -> Double {
   let c = g()
-  let now = self.fake.time
-  let mut due = if c.wake_at > now { c.wake_at } else { Double::from_bits(0x7ff0000000000000L) }
+  let mut due = due
+  if c.wake_at > now && c.wake_at < due {
+    due = c.wake_at
+  }
   for e in c.movers {
     let r = e.m.rest_at(c.clock, c.frame_no)
     if r > now && r < due {
       due = r
+    }
+  }
+  due
+}
+
+///|
+/// The earliest moment after now that something is due at: a wake the view asked for (Ctx::wake_in, wake_at), or the
+/// declared end of what is said to move (its rest: an event at its moment, as a host's frames show it, where what
+/// waits for it goes on); +inf when none. Where what moves is meanwhile needs no frame: it is a function of the time.
+fn Tester::next_due(self : Tester) -> Double {
+  let now = self.fake.time
+  let mut due = window_due_here(now, Double::from_bits(0x7ff0000000000000L))
+  if !windows_beside.is_empty() {
+    let cur = window_now.now
+    if cur != 0 {
+      as_window(0, fn() { due = window_due_here(now, due) })
+    }
+    for w in windows_open_here() {
+      let wid = w.0
+      if wid != cur && window_slots.contains(wid) {
+        as_window(wid, fn() { due = window_due_here(now, due) })
+      }
     }
   }
   // (and a decode said to take a while, at its moment: Tester::decode_after)
@@ -562,7 +611,7 @@ pub fn Tester::idle_said(self : Tester) -> Option[String] {
   if c.frame_by is Some(_) {
     why.push("a frame asked for" + by_of(c.frame_by))
   } else if c.motion_left {
-    why.push("a motion said is not at rest: " + c.moving_now().join("; "))
+    why.push("a motion said is not at rest: " + c.motions_left().join("; "))
   } else if c.wants_frame && !c.cycling {
     why.push("a frame asked for" +
       (if c.took_input {
@@ -609,11 +658,11 @@ pub fn Tester::assert_idle(self : Tester) -> Unit {
   }
   let cycles = self.cycles()
   if cycles.length() > 0 {
-    halt::println(("Tester::assert_idle: idle, but for what never ends while shown: " + cycles.join("; ")).to_string())
+    tester_diag_emit(("Tester::assert_idle: idle, but for what never ends while shown: " + cycles.join("; ")).to_string())
   }
   let periodic = self.periodic()
   if periodic.length() > 0 {
-    halt::println(("Tester::assert_idle: idle, but for what comes again while shown: " + periodic.join("; ")).to_string())
+    tester_diag_emit(("Tester::assert_idle: idle, but for what comes again while shown: " + periodic.join("; ")).to_string())
   }
 }
 
@@ -665,7 +714,7 @@ fn Ctx::rest_why(self : Ctx) -> String {
     why.push("a frame asked for to paint (\{paint_said.v})")
   }
   if self.motion_left {
-    why.push("a motion said is not at rest: " + self.moving_now().join("; "))
+    why.push("a motion said is not at rest: " + self.motions_left().join("; "))
   }
   if self.waited_at() >= 0.0 {
     why.push("a wake in \{(self.waited_at() - self.clock).ceil().to_int()} ms" + self.waited_by())
@@ -675,6 +724,34 @@ fn Ctx::rest_why(self : Ctx) -> String {
     why.push(rt)
   }
   why.join("; ")
+}
+
+///|
+/// What keeps a motion going as the last frame ended (Ctx::motion_left), named: each said to move and not at rest
+/// (Ctx::moving_now); each read going as that frame was built or painted (Ctx::shows_motion: its mover's name, or
+/// where it was told) and what else read the clock so (a terminal's scroll bar fading); the nodes of the window's tree
+/// whose bindings read its clock followed (view's Tree::clock_readers: where each was made).
+fn Ctx::motions_left(self : Ctx) -> Array[String] {
+  let out = self.moving_now()
+  for m in self.motion_left_by {
+    let named = m.named()
+    out.push("read going: " + (if named == "" { "a motion of no name" } else { named }))
+  }
+  if self.motion_left_said != "" {
+    out.push("read going: " + self.motion_left_said)
+  }
+  match view_app.v {
+    Some(tree) if tree.clock_read() => {
+      for r in tree.clock_readers() {
+        out.push("the window's tree's clock read by " + r)
+      }
+    }
+    _ => ()
+  }
+  if out.is_empty() {
+    out.push("none named")
+  }
+  out
 }
 
 ///|
@@ -889,4 +966,14 @@ pub fn Tester::run_past_glides(self : Tester) -> Unit {
     Some(end) if end > self.time() => self.run_for(end - self.time())
     _ => ()
   }
+}
+
+///|
+/// This Tester's time taken as a host's clock, as a host's is: each tree it advances (a window's, a picture's, a
+/// snapshot's) asks `host_clock_now()` as its outermost advance begins, where a timer asked by a run over 100 ms late
+/// is not made up in a burst but done in the next advance (view::Tree::once_at_late). Off as a Tester is made, its time
+/// its own: every run taken, whatever steps it is run by. For a test of that rule itself.
+pub fn Tester::host_clock(self : Tester, on : Bool) -> Unit {
+  self.reads_own()
+  self.fake.host_clock = on
 }

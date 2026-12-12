@@ -272,8 +272,63 @@ fn update_node(node_id : Int) -> Bool {
   }
 }
 
-fn notify_noop_marked() -> Unit {
-  ()
+fn invoke_marked_if_alive(node_id : Int, node_gen : Int) -> Unit {
+  if node_id >= 0 && node_id < g.nodes.length() {
+    let slot = g.nodes[node_id]
+    if slot.alive && slot.gen == node_gen && slot.watch_id >= 0 && slot.watch_id < g.watches.length() {
+      let w = g.watches[slot.watch_id]
+      if !w.gone && !w.resting {
+        match w.marked {
+          Some(f) => f()
+          None => ()
+        }
+      }
+    }
+  }
+}
+
+fn run_marked_callbacks() -> Unit {
+  let n = g.marked_count
+  let first_id = g.marked_first_id
+  let first_gen = g.marked_first_gen
+  g.marked_count = 0
+  if n == 1 {
+    g.batch_depth += 1
+    invoke_marked_if_alive(first_id, first_gen)
+    g.batch_depth -= 1
+    return
+  }
+  let extra = g.marked_ids.length()
+  let ids : Array[Int] = Array::with_capacity(extra)
+  let gens : Array[Int] = Array::with_capacity(extra)
+  let mut i = 0
+  while i < extra {
+    ids.push(g.marked_ids[i])
+    gens.push(g.marked_gens[i])
+    i += 1
+  }
+  g.marked_ids.clear()
+  g.marked_gens.clear()
+  g.batch_depth += 1
+  invoke_marked_if_alive(first_id, first_gen)
+  let mut j = 0
+  while j < extra {
+    invoke_marked_if_alive(ids[j], gens[j])
+    j += 1
+  }
+  g.batch_depth -= 1
+}
+
+fn tag_queued_causes(start : Int, end : Int, cause : Int) -> Unit {
+  let mut i = start
+  while i < end {
+    let (eff, eff_gen) = g.queued[i]
+    if eff >= 0 {
+      g.queued_causes.set(eff, (eff_gen, cause))
+      g.has_queued_causes = true
+    }
+    i += 1
+  }
 }
 
 fn notify_node(first : Int) -> Unit {
@@ -283,9 +338,6 @@ fn notify_node(first : Int) -> Unit {
   let mut eff = first
   let mut insert_index = g.queued_length
   let mut first_inserted = insert_index
-  let mut has_single_marked = false
-  let mut single_marked : () -> Unit = notify_noop_marked
-  let mut extra_marked : Option[Array[() -> Unit]] = None
   while eff >= 0 && g.nodes[eff].alive {
     let slot = g.nodes[eff]
     let entry = (eff, slot.gen)
@@ -300,16 +352,15 @@ fn notify_node(first : Int) -> Unit {
       w.marked_by = g.setting
       if !w.resting {
         match w.marked {
-          Some(f) => {
-            if !has_single_marked {
-              has_single_marked = true
-              single_marked = f
+          Some(_) => {
+            if g.marked_count == 0 {
+              g.marked_first_id = eff
+              g.marked_first_gen = slot.gen
             } else {
-              match extra_marked {
-                Some(arr) => arr.push(f)
-                None => { extra_marked = Some([f]) }
-              }
+              g.marked_ids.push(eff)
+              g.marked_gens.push(slot.gen)
             }
+            g.marked_count += 1
           }
           None => ()
         }
@@ -327,6 +378,9 @@ fn notify_node(first : Int) -> Unit {
     }
   }
   g.queued_length = insert_index
+  if g.active_cause != 0 {
+    tag_queued_causes(first_inserted, insert_index, g.active_cause)
+  }
   insert_index -= 1
   while first_inserted < insert_index {
     let left = g.queued[first_inserted]
@@ -334,17 +388,6 @@ fn notify_node(first : Int) -> Unit {
     g.queued[insert_index] = left
     first_inserted += 1
     insert_index -= 1
-  }
-  if has_single_marked {
-    single_marked()
-  }
-  match extra_marked {
-    Some(arr) => {
-      for f in arr {
-        f()
-      }
-    }
-    None => ()
   }
 }
 
@@ -1086,8 +1129,16 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
   }
 }
 
+fn record_batch_read_dirty(s : Int) -> Unit {
+  g.batch_read_dirty.set(s, g.nodes[s].gen)
+  g.has_batch_read_dirty = true
+}
+
 fn update_signal[T](s : Int, state : SignalState[T]) -> Bool {
   g.nodes[s].flags = flag_mutable
+  if g.batch_depth > 0 {
+    record_batch_read_dirty(s)
+  }
   let was = state.current
   state.current = state.pending
   !(state.same)(was, state.current)
@@ -1229,18 +1280,59 @@ fn run_effect(e : Int) -> Unit {
   }
 }
 
-fn flush() -> Unit {
-  g.flushing += 1
+fn flush_with_causes() -> Unit {
   while g.notify_index < g.queued_length {
     let (eff, eff_gen) = g.queued[g.notify_index]
     g.queued[g.notify_index] = (-1, 0)
     g.notify_index += 1
     if eff >= 0 && g.nodes[eff].alive && g.nodes[eff].gen == eff_gen {
+      let entry_cause = if g.has_queued_causes {
+        match g.queued_causes.get(eff) {
+          Some((c_gen, c)) => {
+            g.queued_causes.remove(eff)
+            if g.queued_causes.length() == 0 {
+              g.has_queued_causes = false
+            }
+            if c_gen == eff_gen { c } else { 0 }
+          }
+          None => 0
+        }
+      } else {
+        0
+      }
+      let prev_cause = g.active_cause
+      g.active_cause = entry_cause
       run_effect(eff)
+      g.active_cause = prev_cause
     }
+  }
+}
+
+fn flush() -> Unit {
+  g.flushing += 1
+  if !g.has_queued_causes && g.active_cause == 0 {
+    while g.notify_index < g.queued_length && !g.has_queued_causes {
+      let (eff, eff_gen) = g.queued[g.notify_index]
+      g.queued[g.notify_index] = (-1, 0)
+      g.notify_index += 1
+      if eff >= 0 && g.nodes[eff].alive && g.nodes[eff].gen == eff_gen {
+        run_effect(eff)
+      }
+    }
+  }
+  if g.notify_index < g.queued_length {
+    flush_with_causes()
   }
   g.notify_index = 0
   g.queued_length = 0
+  if g.has_queued_causes {
+    g.queued_causes.clear()
+    g.has_queued_causes = false
+  }
+  if g.has_batch_read_dirty && g.batch_depth == 0 {
+    g.batch_read_dirty.clear()
+    g.has_batch_read_dirty = false
+  }
   g.flushing -= 1
   if g.flushing == 0 && g.batch_depth == 0 && !g.draining {
     g.draining = true
@@ -1265,6 +1357,30 @@ pub fn after_flush(f : () -> Unit) -> Unit {
   } else {
     f()
   }
+}
+
+/// Allocate a globally unique non-zero cause token for propagating provenance across reactive flushes.
+pub fn next_cause() -> Int {
+  g.next_cause += 1
+  if g.next_cause == 0 {
+    g.next_cause = 1
+  }
+  g.next_cause
+}
+
+/// Return the active cause token for the current execution (0 when none is active).
+pub fn current_cause() -> Int {
+  g.active_cause
+}
+
+/// Run `f` with `cause` as the active cause token, restoring the previous token on return.
+/// Any effect dirtied by signal writes inside `f` inherits `cause` when flushed (last-write-wins).
+pub fn with_cause[T](cause : Int, f : () -> T) -> T {
+  let prev = g.active_cause
+  g.active_cause = cause
+  let out = f()
+  g.active_cause = prev
+  out
 }
 
 pub fn after_computing(f : () -> Unit) -> Unit {
@@ -1515,6 +1631,16 @@ fn record_set(loc : String) -> Unit {
   g.sets_count += 1
 }
 
+fn signal_set_same_cause(node_id : Int) -> Unit {
+  if (g.nodes[node_id].flags & flag_dirty) != 0 ||
+    (g.has_batch_read_dirty && g.batch_read_dirty.get(node_id) == Some(g.nodes[node_id].gen)) {
+    let subs = g.nodes[node_id].subs
+    if subs >= 0 {
+      propagate_cause(subs)
+    }
+  }
+}
+
 pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
   let state = self.state
   let changed = !(state.same)(state.pending, value)
@@ -1531,6 +1657,8 @@ pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
   if changed {
     g.nodes[node_id].flags = flag_mutable | flag_dirty
     tell_set(node_id, loc)
+  } else if g.active_cause != 0 {
+    signal_set_same_cause(node_id)
   }
 }
 

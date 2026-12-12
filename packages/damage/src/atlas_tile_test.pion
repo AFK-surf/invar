@@ -1,0 +1,70 @@
+fn atlas_tile() -> FixedArray[Float] {
+  let a = mk_frame([(50.0, 50.0, 30.0, 8.0, 11)])
+  a[12] = 96.0
+  a[13] = 32.0
+  a[14] = 60.0
+  a[15] = 16.0
+  a
+}
+
+test "damage: a still atlas tile with positive v needs no pieces" {
+  let a = atlas_tile()
+  debug_assert(rects_eq(next_frame(seen_frame(a), copy_frame(a)), []), "still atlas tile")
+}
+
+test "damage: atlas source, ink and position changes dirty only the affected bounds" {
+  let a = atlas_tile()
+  for slot in [12, 13, 14, 15, 8] {
+    let b = copy_frame(a)
+    b[slot] = if slot == 8 { 0.5f } else { a[slot] + 1.0f }
+    let d = seen_frame(a)
+    debug_assert(rects_eq(next_frame(d, b), [(48.0, 48.0, 34.0, 12.0)]), "atlas slot " + slot.to_string())
+    debug_assert(rects_eq(next_frame(d, b), []), "atlas change kept")
+  }
+  let moved = copy_frame(a)
+  moved[0] = 54.0
+  moved[1] = 53.0
+  debug_assert(rects_eq(next_frame(seen_frame(a), moved), [(48.0, 48.0, 38.0, 15.0)]), "old and new tile bounds")
+}
+
+test "damage: inserting and removing a neighbor leaves an atlas tile clean" {
+  let a = atlas_tile()
+  let d = seen_frame(a)
+  for at in [0, 1] {
+    let b = mk_frame([(200.0, 80.0, 10.0, 10.0, 0), (200.0, 80.0, 10.0, 10.0, 0)])
+    blit_floats(a, 0, b, at * inst_size, inst_size)
+    debug_assert(rects_eq(next_frame(d, b), [(198.0, 78.0, 14.0, 14.0)]), "insert beside atlas tile")
+    debug_assert(rects_eq(next_frame(d, a), [(198.0, 78.0, 14.0, 14.0)]), "remove beside atlas tile")
+  }
+}
+
+test "damage: an atlas tile has no group bands but replacing it dirties the group" {
+  let a = atlas_tile()
+  debug_assert(group_info(a, 1).bands.length() == 0, "atlas tile has no band")
+  let d = Damage::new()
+  d.group_set(7, a, 1)
+  let frame = gd_frame([(7, 0, 1, 0.0, 10.0)])
+  let _ = gd_next(d, frame)
+  debug_assert(rects_eq(gd_next(d, frame), []), "still group")
+  let b = copy_frame(a)
+  b[13] = 64.0
+  d.group_set(7, b, 1)
+  debug_assert(rects_eq(gd_next(d, frame), [(48.0, 58.0, 34.0, 12.0)]), "replaced group tile")
+  debug_assert(rects_eq(gd_next(d, frame), []), "once")
+}
+
+test "damage: kind 11 without both atlas dimensions still compares kind 12 pieces" {
+  for slot in [14, 15] {
+    let a = mk_frame([(50.0, 50.0, 30.0, 8.0, 11), (0.0, 0.0, 0.0, 0.0, 12)])
+    a[13] = 1.0
+    a[slot] = 16.0
+    debug_assert(group_info(a, 1).bands.length() == 1, "incomplete atlas size remains a band")
+    let b = copy_frame(a)
+    b[inst_size] = 0.25
+    let eager = Damage::new()
+    let _ = eager.ref_next(a, 2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+    let want = eager.ref_next(b, 2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+    debug_assert(rects_eq(want, [(48.0, 48.0, 34.0, 12.0)]), "changed piece")
+    debug_assert(rects_eq(next_frame(seen_frame(a), b), want), "band matches reference")
+  }
+}

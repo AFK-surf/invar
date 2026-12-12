@@ -1,0 +1,100 @@
+// What a binding sets again as an answer wrote what it reads (Tree::queued's `answered`), kept where it is set
+// (Tree::prop_answered): no box's boxes change with it (those are kept as the box's, boxes_changed.pion), but what it
+// sets (a size, a clip, a turn) is the answer's change done at once all the same. What judges how what moves goes from
+// frame to frame (ui's sizes_steady.pion, rows_steady) reads them for the frame that shows them: a step there, in the
+// column of what was set, while nothing in that column was on its way, is that change's, done at once as it must be.
+// Kept only where the box holding it was laid out: in a tree never laid out, or in a block made whole in the change,
+// the box that took the block in keeps that change whole (boxes_changed.pion). What is let go since is read nowhere:
+// its box's change is kept as such.
+
+///|
+/// Node `at` set again by a binding whose read an answer wrote, at the moment of the change it is done in: kept once for
+/// that node at that moment, where the box holding it was laid out (see the top of this file).
+fn Tree::prop_answered(self : Tree, at : Int) -> Unit {
+  guard self.boxes_kept && at >= 0 && at < self.nodes.length() && self.nodes[0].flex.laid_out_at() >= 0 else { return }
+  let h = self.box_holder(at)
+  guard h >= 0 && self.nodes[h].flex.laid_out_at() >= 0 else { return }
+  let ats = self.props_answered_at
+  let times = self.props_answered_time
+  let gens = self.props_answered_gen
+  let t = self.cause_now()
+  let last = ats.length() - 1
+  if last >= 0 && ats[last] == at && gens[last] == self.nodes[at].gen && times[last] == t {
+    return
+  }
+  if ats.length() >= 4096 {
+    // (kept no further than the newest half where none were read)
+    for i in 0..<2048 {
+      ats[i] = ats[i + 2048]
+      times[i] = times[i + 2048]
+      gens[i] = gens[i + 2048]
+    }
+    ats.truncate(2048)
+    times.truncate(2048)
+    gens.truncate(2048)
+  }
+  ats.push(at)
+  times.push(t)
+  gens.push(self.nodes[at].gen)
+}
+
+///|
+/// Whether kept setting `i` (Tree::prop_answered) is read now: the node set, still that one, in the tree, laid out
+/// somewhere.
+fn Tree::prop_answered_now(self : Tree, i : Int) -> Bool {
+  let at = self.props_answered_at[i]
+  at >= 0 &&
+  at < self.nodes.length() &&
+  self.nodes[at].live &&
+  self.nodes[at].gen == self.props_answered_gen[i] &&
+  self.held_from_root(at) &&
+  !self.nowhere_at(at)
+}
+
+///|
+/// `at` put among `out` once.
+fn props_put(out : Array[Int], at : Int) -> Unit {
+  guard !out.contains(at) else { return }
+  out.push(at)
+}
+
+///|
+/// The nodes a binding set again as an answer wrote what it reads, at a moment from `from` to `to` (Tree::prop_answered),
+/// each once, still read, none let go of: for a judge of the frame that reads them before the one that takes them
+/// (ui's rows_steady.pion reads them, its sizes_steady.pion then takes them with Tree::props_answered_between).
+pub fn Tree::props_answered_seen(self : Tree, from : Double, to : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<self.props_answered_at.length() {
+    let time = self.props_answered_time[i]
+    if time >= from && time <= to && self.prop_answered_now(i) {
+      props_put(out, self.props_answered_at[i])
+    }
+  }
+  out
+}
+
+///|
+/// As Tree::props_answered_seen, each read so let go of, and those before `from` (a frame judged at `from` read what was
+/// kept by then: what is left at `from` was told after it, between frames at that one moment).
+pub fn Tree::props_answered_between(self : Tree, from : Double, to : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  let ats = self.props_answered_at
+  let times = self.props_answered_time
+  let gens = self.props_answered_gen
+  let mut keep = 0
+  for i in 0..<ats.length() {
+    let time = times[i]
+    if time > to {
+      ats[keep] = ats[i]
+      times[keep] = time
+      gens[keep] = gens[i]
+      keep += 1
+    } else if time >= from && self.prop_answered_now(i) {
+      props_put(out, ats[i])
+    }
+  }
+  ats.truncate(keep)
+  times.truncate(keep)
+  gens.truncate(keep)
+  out
+}

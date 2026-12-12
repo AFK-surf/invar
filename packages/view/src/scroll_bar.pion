@@ -212,8 +212,9 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
 ///|
 /// The bar of column `v` (View::scrolls'), scrolled by `s`, as `b` says: a thumb along its right, its edge's strip
 /// bringing it out where the pointer is along it. Across (Scroll::across): along its foot, `bar_in` in from either end,
-/// the pointer along its foot bringing it out.
-fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_in? : Double, bar_clear? : () -> (Double, Double)) -> Unit {
+/// the pointer along its foot bringing it out. `bar_extra`: what more it is reckoned to hold past what is loaded, read
+/// into its track alone (View::scrolls').
+fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_in? : Double, bar_clear? : () -> (Double, Double), bar_extra? : () -> Double) -> Unit {
   let bar_in = bar_in.unwrap_or(0.0)
   let bar_clear = match bar_clear { Some(v) => v, None => fn() { (0.0, 0.0) } }
 
@@ -259,7 +260,16 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       }
       Option::None => (0.0, 0.0)
     }
-    let content = vh + s.most_now()
+    // (and what more it is reckoned to hold, not loaded yet: `bar_extra`, none where it says less than nothing or
+    // what is no number or past all reckoning)
+    let extra = match bar_extra {
+      Some(f) => {
+        let e = f()
+        if e > 0.0 && e < 1.0e12 { e } else { 0.0 }
+      }
+      Option::None => 0.0
+    }
+    let content = vh + s.most_now() + extra
     // (down a column, what lies over its top and its foot kept clear: `bar_clear`, as ui's bar_track's start and end)
     let (start, end) = if across {
       (0.0, 0.0)
@@ -333,6 +343,8 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       // (how far the hand has gone past an end of the track since it took the thumb, in its own points: given back
       // first as it comes back, so the thumb stays under the point it took, as a web page's bar's does)
       let past = signals::ref_new(0.0)
+      let drag_most = signals::ref_new(0.0)
+      let drag_top = signals::ref_new(0.0)
       let long = fn() { Some(track(0.0).1 + b.grab * 2.0) }
       let thick = Is(Some(b.size + b.grab * 2.0))
       // (along its right; across, along its foot)
@@ -360,11 +372,24 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             bar.rested_at(b, self)
             held_y.v = if across { d.wx } else { d.wy }
             past.v = 0.0
+            drag_most.v = s.most_now()
+            drag_top.v = s.top_now()
             s.stopped(d.at) |> ignore
           }
           DragIs::Moved => {
             let (_, _, sc) = self.tree.placed(self.at)
-            let (_, _, ratio) = track(s.at(self.tree))
+            let at = s.at(self.tree)
+            let (_, _, ratio) = track(at)
+            // A page can extend the end that stopped the drag, or move the anchored
+            // offset away from that end (a prepend leaves the upper limit at zero).
+            let cur_most = s.most_now()
+            let cur_top = s.top_now()
+            if (past.v > 0.0 && (cur_most > drag_most.v || at < cur_most - 1.0e-6)) ||
+            (past.v < 0.0 && (cur_top < drag_top.v || at > cur_top + 1.0e-6)) {
+              past.v = 0.0
+            }
+            drag_most.v = cur_most
+            drag_top.v = cur_top
             let w = if across { d.wx } else { d.wy }
             let went = past.v + (w - held_y.v) / (if sc > 0.0 { sc } else { 1.0 })
             held_y.v = w

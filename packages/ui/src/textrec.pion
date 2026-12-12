@@ -63,7 +63,7 @@ fn nums(a : FixedArray[Double], n : Int) -> codec::Json {
 fn text_say(key : String, line : codec::Json) -> Unit {
   if !text_said.contains(key) {
     text_said.set(key, true)
-    hostapi::log("TEXTREC " + line.stringify())
+    hostapi::log_render("TEXTREC " + line.stringify())
   }
 }
 

@@ -43,8 +43,24 @@ fn Ctx::fixed_outgrown(self : Ctx) -> Array[String] {
         (_, Some(rl)) => rl.h
         _ => w.fh
       }
-      let top = w.y
-      let bottom = w.y + dmax(w.fh, words_h)
+      // (a node of the window's tree's own words: where they are drawn, set in its content box (its padding the words
+      // node's), down in the middle of it where it says (View::words_middle), past it above as below)
+      let own = if from >= 0 && i >= from && w.parent >= 0 {
+        match (tree_frame_ids.get(w.parent), view_tree()) {
+          (Some(id), Some(tree)) => Some(tree.words_frame(id).4)
+          _ => Option::None
+        }
+      } else {
+        Option::None
+      }
+      let (top, bottom) = match own {
+        Some(mid) => {
+          let room = dmax(w.fh - w.pad_t - w.pad_b, 0.0)
+          let top = w.y + w.pad_t + (if mid { (room - words_h) / 2.0 } else { 0.0 })
+          (top, top + words_h)
+        }
+        Option::None => (w.y, w.y + dmax(w.fh, words_h))
+      }
       // (the nearest of them and what holds them whose height is said, none where they lie apart from it on purpose)
       let mut k = i
       let mut held = -1

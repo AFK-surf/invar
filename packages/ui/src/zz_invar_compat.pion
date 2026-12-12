@@ -94,6 +94,7 @@ pub fn scroll_box(
   fill~ : Bool = true,
   bar~ : Bool = true,
   bar_by_hand~ : Bool = false,
+  bar_extra? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -103,7 +104,7 @@ pub fn scroll_box(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, bar_extra?=bar_extra, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
@@ -120,6 +121,7 @@ pub fn scroll_row(
   fill~ : Bool = true,
   bar~ : Bool = true,
   bar_by_hand~ : Bool = false,
+  bar_extra? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -129,7 +131,7 @@ pub fn scroll_row(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, bar_extra?=bar_extra, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
@@ -1084,19 +1086,7 @@ pub fn Tester::set_fps(self : Tester, rate : Double) -> Unit {
   }
 }
 
-pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
-  image_data.clear()
-  image_svg_keys.clear()
-  ui_causal_ring_reset()
-  press_rules.v = PressRules::{ finger: 44.0, mouse: 36.0, large_from: Option::None }
-  if !keep_glyph_atlas {
-    reset_glyph_atlas()
-  }
-  let restore = match host_outside.v {
-    Some(h) => h
-    Option::None => hostapi::host()
-  }
-  self.end_run(restore)
+fn restore_outer_host_ext() -> Unit {
   match host_ext_outside.v {
     Some(ext) => {
       host_ext_outside.v = Option::None
@@ -1111,10 +1101,45 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
       hostapi::restore_desktop_system_hooks()
       hostapi::restore_browser_cookie_hooks()
       hostapi::restore_display_capture_hook()
+      hostapi::restore_render_log_hook()
       hostapi::restore_native_bridges()
     }
     Option::None => ()
   }
+}
+
+///|
+/// Close any unclosed `Tester` run left behind by an earlier test in a shared batch and restore the
+/// outer host and all saved `hostapi` hook slots without allocating a temporary `Tester`.
+fn tester_restore_outer_host() -> Unit {
+  if fake.v is Some(_) {
+    let restore = match host_outside.v {
+      Some(h) => h
+      Option::None => hostapi::host()
+    }
+    end_active_tester_run(restore)
+  }
+  restore_outer_host_ext()
+}
+
+pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
+  tester_diag_buf.v = []
+  tester_diag_sink.v = Option::None
+  boxes_change_track.v = false
+  looks_fail_catch.v = Option::None
+  image_data.clear()
+  image_svg_keys.clear()
+  ui_causal_ring_reset()
+  press_rules.v = PressRules::{ finger: 44.0, mouse: 36.0, large_from: Option::None }
+  if !keep_glyph_atlas {
+    reset_glyph_atlas()
+  }
+  let restore = match host_outside.v {
+    Some(h) => h
+    Option::None => hostapi::host()
+  }
+  self.end_run(restore)
+  restore_outer_host_ext()
 }
 
 pub fn Tester::drawn(self : Tester) -> Array[view::Drawn] {
@@ -1305,11 +1330,13 @@ pub fn host_runs_least_measure(runs : Array[text::Run], look : view::WordsLook, 
 }
 
 pub fn set_system_bars(top : Double, bottom : Double, left : Double, right : Double) -> Unit {
-  system_bars_now.set(SystemBars::{ top, bottom, left, right })
-  match view_app.v {
-    Some(tree) => tree.clear_of(top, right, bottom, left)
-    Option::None => ()
-  }
+  signals::batch(fn() {
+    system_bars_now.set(SystemBars::{ top, bottom, left, right })
+    match view_app.v {
+      Some(tree) => tree.clear_of(top, right, clear_foot_above_ime(bottom, ime_said.untracked()), left)
+      Option::None => ()
+    }
+  })
 }
 
 pub fn window_closed_by_host(wid : Int) -> Unit {
@@ -1363,6 +1390,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     late: 0.0,
     late_after: -1.0,
     late_frame: -1,
+    host_clock: false,
     present_ms: 0.0,
     glyph_ms: 0.0,
     wall: tester_wall,
@@ -1471,9 +1499,12 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     windows_in_process: false,
     window_ids: 0,
     window_at: 0,
+    window_current_asks: 0,
+    window_opening: None,
     window_sizes: collections::ordered_map_new(),
     window_insets: collections::ordered_map_new(),
     window_zooms: collections::ordered_map_new(),
+    window_hit_rects: collections::ordered_map_new(),
     window_snaps: collections::ordered_map_new(),
     window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
@@ -1605,6 +1636,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     clock_frame_wanted: false,
     last_shape_style: 0,
     back_enabled_calls: 0,
+    scroll_shifts_log: [],
     wake_count: 0,
     seen_wake_seq: hostapi::wake_count(),
     opened_urls: [],
@@ -1623,6 +1655,12 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   self.ime_ext(ext)
   self.window_ext(ext)
   hostapi::set_host_ext(ext)
+  hostapi::set_render_log_hook(fn(s : String) -> Unit {
+    for line in hostapi::take_test_logs() {
+      self.logs.push(line)
+    }
+    self.logs.push(s)
+  })
   let (ww, wh) = match self.window_sizes.get(0) {
     Some(sz) => sz
     None => (1280.0, 800.0)
@@ -1721,6 +1759,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
       if kind == 2 {
         st.marked = ""
         st.marked_caret = 0
+        st.marked_ins_ranges = []
         st.retell = true
         st.words_told()
         return
@@ -1737,6 +1776,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
       Some(st) => {
         st.marked = ""
         st.marked_caret = 0
+        st.marked_ins_ranges = []
         st.retell = true
         st.words_told()
         c.sync_ime()
@@ -2090,6 +2130,7 @@ pub fn Field::compose(self : Field, text : String) -> Unit {
   } else {
     st.marked = text
     st.marked_caret = utf16::len(text)
+    st.marked_ins_ranges = [(0, utf16::len(text))]
   }
   self.app_edited()
 }

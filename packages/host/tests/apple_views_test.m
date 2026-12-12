@@ -1622,6 +1622,31 @@ static void run_native_view_backing(void) {
   CHECK(v.bg.layer.mask == nil && v.content.layer.mask == nil);
   check_bg_view(dark, 0x1E1E1EFFu, "browser dark, placed");
 
+  // circular corners (negative radii): first show installs circular mask, mode toggle changes path, zero clears mask
+  int32_t circ_v = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"bg\":505290495}"));
+  CHECK(circ_v > 0);
+  MBNative *cv = views[@(circ_v)];
+  mb_host_view_place(circ_v, 30, 40, 200, 120, 20, 30, 500, 400, -24, 0, -12, 0, 1);
+  CHECK([cv.bg.layer.mask isKindOfClass:CAShapeLayer.class] && [cv.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  CGPathRef circ_path = [cv.content.layer.mask isKindOfClass:CAShapeLayer.class]
+                            ? CGPathCreateCopy(((CAShapeLayer *)cv.content.layer.mask).path)
+                            : NULL;
+  CHECK(circ_path != NULL);
+  if ([cv.bg.layer.mask isKindOfClass:CAShapeLayer.class] && circ_path)
+    CHECK(CGPathEqualToPath(((CAShapeLayer *)cv.bg.layer.mask).path, circ_path));
+  mb_host_view_place(circ_v, 30, 40, 200, 120, 20, 30, 500, 400, 24, 0, 12, 0, 1);
+  CHECK([cv.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  if ([cv.content.layer.mask isKindOfClass:CAShapeLayer.class] && circ_path)
+    CHECK(!CGPathEqualToPath(((CAShapeLayer *)cv.content.layer.mask).path, circ_path));
+  mb_host_view_place(circ_v, 30, 40, 200, 120, 20, 30, 500, 400, -24, 0, -12, 0, 1);
+  CHECK([cv.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  if ([cv.content.layer.mask isKindOfClass:CAShapeLayer.class] && circ_path)
+    CHECK(CGPathEqualToPath(((CAShapeLayer *)cv.content.layer.mask).path, circ_path));
+  mb_host_view_place(circ_v, 30, 40, 200, 120, 20, 30, 500, 400, 0, 0, 0, 0, 1);
+  CHECK(cv.bg.layer.mask == nil && cv.content.layer.mask == nil);
+  if (circ_path) CGPathRelease(circ_path);
+  mb_host_view_close(circ_v);
+
   // its colour as the app asks (view_tell 8): another, transparent (hidden), back; words that are no colour change it
   // not; a page's (no browser's) stays
   mb_host_view_tell(dark, 8, u16(@"4278190335"));  // 0xFF0000FF

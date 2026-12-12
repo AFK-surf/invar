@@ -225,6 +225,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_run
     mb_host_present
     mb_host_render_dirty
+    mb_host_render_scroll_shift
     mb_host_layer_supported
     mb_host_layer_render
     mb_host_layer_destroy
@@ -250,6 +251,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_window_show
     mb_host_window_set_frame
     mb_host_window_set_visible
+    mb_host_window_set_hit_rects
     mb_host_wake_now
     mb_host_wake_now_ptr
     mb_host_set_ime
@@ -296,6 +298,7 @@ if [ -n "$NDK_CC" ]; then
     invar_hostapi_call_native_pk_release
     invar_hostapi_set_native_idle
     invar_hostapi_call_native_idle
+    invar_hostapi_env_get
     pion_host_run
     pion_host_present
     pion_host_shape

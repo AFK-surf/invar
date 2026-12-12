@@ -6,7 +6,9 @@
 // while the device and every other surface go on (win_render.cpp win_device_rebuild, win_chain_try). It tries again
 // after each of these, doubling from 100 ms up to 30 s: past a few tries a DirectComposition that stays away costs
 // one wake of that surface's in 30 s, and what can bring it back (a display changed, a session connected or unlocked,
-// the device made again) tries at once (mb_render_chains_retry_now). Pure, shared with
+// the device made again) tries at once (mb_render_chains_retry_now). A transparent surface opted in to an opaque chain
+// of its own meanwhile (clear_bg 2: hostapi embed_attach's opaque_fallback) is drawn on that one while it waits, its
+// composed chain tried on the same backoff and taken back once made (win_chain_back_try). Pure, shared with
 // hotkey_and_single_instance_test.c.
 #define MB_WIN_CHAIN_RETRY_FIRST_MS 100.0
 #define MB_WIN_CHAIN_RETRY_MOST_MS 30000.0

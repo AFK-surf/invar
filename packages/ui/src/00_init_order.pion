@@ -203,6 +203,8 @@ pub let contrast_mark_least : Double = 1.25
 
 pub let contrast_icon_least : Double = 3.0
 
+let icon_groups : collections::OrderedMap[Int, collections::OrderedSet[view::NodeId]] = collections::ordered_map_new()
+
 let icon_most : Double = 48.0
 
 let tree_window_corner : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
@@ -545,6 +547,7 @@ let text_float_end : Int = 11
 
 let text_ime_resync : Int = 12
 let text_static_menu_action : Int = 13
+let text_edit_op : Int = hostapi::text_edit_op
 
 let text_float_unit : Double = 64.0
 
@@ -1255,6 +1258,11 @@ let atlas_said : signals::Ref[Option[Int]] = signals::ref_new(None)
 let damage_known : Array[(Double, Double, Double, Double)] = []
 
 let lists_scrolled : Array[Int] = []
+
+// The atlas is shared. Each window compares against the generation of its own last presentation.
+let shape_evict_gen : signals::Ref[Int64] = signals::ref_new(0L)
+
+let shape_evict_seen : signals::Ref[Int64] = signals::ref_new(shape_evict_gen.v)
 
 let presented : damage::Damage = damage::Damage::new()
 
@@ -2025,7 +2033,6 @@ let reveal : Reveal = Reveal::{
   on: false,
   insts: FixedArray::make(1, 0.0),
   floats: 0,
-  segs: [],
   x: 0.0,
   y: 0.0,
   dark: false,
@@ -2225,19 +2232,7 @@ let bars_hand_kept : signals::Ref[Int] = signals::ref_new(0)
 
 let seen_whole : signals::Ref[String] = signals::ref_new("")
 
-let shape_band : Double = 8.0
-
-let seg_slots : FixedArray[Int] = [0, 2, 3, 4, 6, 7]
-
-let seg_inst : FixedArray[Float] = {
-  let a : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
-  a[5] = 12.0
-  a
-}
-
-let shape_bands_known : collections::OrderedMap[ShapeBandsKey, Array[ShapeBand]] = collections::ordered_map_new()
-
-let seg_runs : Array[SegRun] = []
+let shapes_cache : ShapeCache = ShapeCache::new()
 
 pub let shot_wait_most : Double = 10000.0
 
@@ -2276,6 +2271,37 @@ let sizes_steady : SizesSteady = SizesSteady::{
   puts: collections::ordered_map_new(),
   laids: collections::ordered_map_new(),
   judged: -1.0e9,
+  skip_enabled: true,
+  steady_armed: false,
+  steady_scale: -1.0,
+  steady_period: -1.0,
+  steady_tree_id: -1,
+  steady_ctx_count: -1,
+  steady_view_due: -1,
+  steady_offset_rev: -1,
+  steady_paint_made: -1,
+  steady_paint_copied: -1,
+  steady_paint_handed: -1,
+  steady_looks_frames: -1,
+  steady_paints_alone: -1,
+  sw_made: -1,
+  sw_let_go: -1,
+  sw_laid: -1,
+  sw_measured: -1,
+  sw_composed: -1,
+  sw_changes: -1,
+  sw_orders: -1,
+  sw_structure: -1,
+  sw_bindings_run: -1,
+  sw_passes: -1,
+  sw_computes: -1,
+  skip_ts: FixedArray::make(5, 0.0),
+  skip_count: 0,
+  skip_head: 0,
+  ran: 0,
+  steady_skipped: 0,
+  unheld_skipped: 0,
+  scratch: SizesScratch::new(),
 }
 
 let MEASURE_HEIGHT : Int = 0
@@ -2293,6 +2319,8 @@ let sizes_across_bars : collections::OrderedMap[String, Int] = collections::orde
 let frame_end_sets : signals::Ref[Int] = signals::ref_new(-1)
 
 let frame_quiet : signals::Ref[Bool] = signals::ref_new(false)
+
+let boxes_change_track : signals::Ref[Bool] = signals::ref_new(false)
 
 let stop_jerk : Double = 1.5
 
@@ -2414,6 +2442,8 @@ let host_record : signals::Ref[Option[Array[HostFrame]]] = signals::ref_new(None
 
 let host_asked_next : signals::Ref[Bool] = signals::ref_new(true)
 
+let host_shape_evict_seen : signals::Ref[Int64] = signals::ref_new(shape_evict_gen.v)
+
 let host_presented : signals::Ref[damage::Damage] = signals::ref_new(damage::Damage::new())
 
 let host_parts_last : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
@@ -2425,6 +2455,8 @@ let looks_check : signals::Ref[Bool] = signals::ref_new(false)
 let looks_nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)] = []
 
 let looks_made_at : signals::Ref[String] = signals::ref_new("")
+let tester_diag_buf : signals::Ref[Array[String]] = signals::ref_new([])
+let tester_diag_sink : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 let looks_unjudged : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -2472,6 +2504,8 @@ let words_beside_by : collections::OrderedMap[Int, String] = collections::ordere
 
 let words_beside_tree : signals::Ref[Int] = signals::ref_new(-1)
 
+let scroll_keyboard_scope : view::Lent[view::NodeId] = view::Lent::new()
+
 let shadow_on : signals::Ref[Int] = signals::ref_new(-1)
 
 let tree_frames_kept : Array[TreeFrame] = []
@@ -2496,6 +2530,7 @@ let text_cache : TextCache = TextCache::{
   colour_atlas: Option::None,
   fresh: [],
   generation: -1,
+  forget_gen: 0,
   frame: 0,
   thinned: -1,
   short: false,
@@ -2823,6 +2858,8 @@ let view_down2 : signals::Ref[Option[(Double, Double, Array[(Double, Double, Dou
 /// Tree::went_up's `called_off`).
 // kept across runs: a window's, put back with it (window_kept.pion); begun anew by each press
 let view_touch_joined : signals::Ref[Bool] = signals::ref_new(false)
+let view_press_origin : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+let view_press_moved : signals::Ref[Bool] = signals::ref_new(false)
 
 let view_down_extra : collections::OrderedMap[Int, (Double, Double, Array[(Double, Double, Double)])] = collections::ordered_map_new()
 
@@ -2909,13 +2946,11 @@ let old_scrolls_rects : Array[Double] = []
 
 let old_bars : Array[BarAt] = []
 
-let view_shape_bands : ByNode[ShapeBands] = ByNode::new()
+let view_shape_motion : ByNode[ShapeMotion] = ByNode::new()
 
 let view_pictures : ByNode[ViewPicture] = ByNode::new()
 
 let view_pictures_cut : signals::Ref[Int] = signals::ref_new(0)
-
-let view_bands_made : signals::Ref[Int] = signals::ref_new(0)
 
 let view_point : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
 
@@ -3075,7 +3110,7 @@ let fixed_outgrown_slack : Double = 0.5
 
 let words_over_seen_least : Double = 0.12
 
-let words_over : WordsOver = WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [] }
+let words_over : WordsOver = WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1 }
 
 let words_over_bars : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
@@ -3116,3 +3151,14 @@ let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::Browse
 // origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
 let frame_stats_hooks : Array[(Int, (FrameStats) -> Unit)] = []
 let frame_stats_next_id : signals::Ref[Int] = signals::ref_new(1)
+
+// MBUI_FLIGHT_TRACE read (-1: not yet) and the last line's moment (app.pion timers_late_trace)
+let timers_trace_on : signals::Ref[Int] = signals::ref_new(-1)
+let timers_trace_at : signals::Ref[Double] = signals::ref_new(0.0)
+
+// Monotonic sequence incremented on every Tester reference rebuild pass (`tester_looks.pion`)
+let looks_ref_seq : signals::Ref[Int] = signals::ref_new(0)
+
+// Shared read-only empty arrays for zero-alloc atomic-span fast paths
+let empty_spans : Array[AtomicSpan] = []
+let empty_edit_ops : Array[(Int, Int, String)] = []

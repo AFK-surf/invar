@@ -47,11 +47,11 @@ scope(world, fn(s : Scope) -> Unit {
 
 ---
 
-## 58 个包架构总览 / 58-Package Layout
+## 57 个包架构总览 / 57-Package Layout
 
 | 层级 | 包列表 | 数量 | 职责说明 |
 |---|---|---:|---|
-| **Layer 0（基础库）** | `collections`、`utf16`、`halt`、`redacted`、`causal`、`dmath`、`color`、`codec`、`zip`、`pdftext`、`signals`、`machine`、`headless_core`、`text`、`shader_source`、`layer0_check` | 16 | 零依赖集合与排序/迭代原语（`OrderedMap`/`OrderedSet`/`Cell`）、UTF-16/UTF-8 文本索引、中止与跨端 IO、敏感信息脱敏、因果追踪、确定性数学（含 0-ULP IEEE-754 编解码）、颜色空间、二进制与 JSON 编解码、inflate/SHA-256、PDF 文本抽取、细粒度响应式 Signals、有限状态机、无视图纯交互状态机（`headless_core`）、Unicode（Bidi/断行/字素）、可移植 GLSL→MSL/HLSL 着色器词法校验与转译（`shader_source`）及联合检查 |
+| **Layer 0（基础库）** | `collections`、`utf16`、`halt`、`redacted`、`causal`、`dmath`、`color`、`codec`、`zip`、`signals`、`machine`、`headless_core`、`text`、`shader_source`、`layer0_check` | 15 | 零依赖集合与排序/迭代原语（`OrderedMap`/`OrderedSet`/`Cell`）、UTF-16/UTF-8 文本索引、中止与跨端 IO、敏感信息脱敏、因果追踪、确定性数学（含 0-ULP IEEE-754 编解码）、颜色空间、二进制与 JSON 编解码、inflate/SHA-256、细粒度响应式 Signals、有限状态机、无视图纯交互状态机（`headless_core`）、Unicode（Bidi/断行/字素）、可移植 GLSL→MSL/HLSL 着色器词法校验与转译（`shader_source`）及联合检查 |
 | **Layer 1A（布局与绘制基础）** | `flex`、`pixels`、`paint`、`damage`、`layer1a_check` | 5 | Flexbox 布局、图像解码（PNG/JPEG/WebP）、矢量/圆角/液态玻璃绘制指令、脏区与遮挡裁剪及联合检查 |
 | **Layer 1B（图形与效果引擎）** | `shape`、`svg`、`ui_svg`、`font`、`skia`、`ui_effect`、`layer1b_check` | 7 | 文本塑形、SVG 解析与渲染、字体管理、2D 路径光栅化、后处理效果及联合检查 |
 | **Layer 2（节点树、动效、导航与交互框架）** | `view`、`ui_context`、`headless`、`ui`、`motion`、`editor`、`nav` | 7 | 保留模式纯节点树与 `ViewBlock` 快路径（`view`）、跨 Portal 响应式树作用域上下文（`ui_context`）、无头交互与无障碍原语（`headless`）、主题/输入法/只读选区与超链接/`ui::Worker`/6 道自动 UI 门禁/`InputTape` 回放/桌面缩放拖拽文件手柄/离屏 `Tester`（`ui`）、闭式弹簧与液态物理动效（`motion`，依赖 `view`/`ui`）、多行编辑器与光学放大镜（`editor`）、原生栈与手势导航（`nav`） |
@@ -59,7 +59,7 @@ scope(world, fn(s : Scope) -> Unit {
 | **领域组件与系统扩展** | `code_field`、`terminal`、`player`、`media`、`figure`、`webpage`、`updater`、`textdiff`、`runfs` | 9 | 语法高亮代码编辑器、VT100/ANSI 终端、媒体播放状态机、媒体容器与转码、图表/插图组件、网页容器与桥接、SHA-512 + Ed25519 自更新验签、Myers 文本差分、沙箱文件系统 |
 | **Liquid Glass 组件与展台** | `glass`、`lg`、`lg_pages`、`lg_shots`、`lg_web` | 5 | Liquid Glass 原语层（`glass`）与高层 iOS 27 液态玻璃组件库（`lg`，含单层液态玻璃编辑条 `edit_bar` 与 `audit_glass` 门禁）构成两层架构，以及展厅页面、Metal 离屏出图器、WebAssembly 展台 |
 | **站点与性能基准** | `site`、`bench`、`bench_gpu` | 3 | 官方展示站点、Layer-1 CPU 基准套件、Layer-2 同步 GPU 帧时基准套件 |
-| **合计** | `packages/*` | **58** | 全量纯 Pion 构建，零 MoonBit / `mbt_compat` 依赖 |
+| **合计** | `packages/*` | **57** | 全量纯 Pion 构建，零 MoonBit / `mbt_compat` 依赖 |
 
 ---
 
@@ -82,7 +82,7 @@ invar web dev                   # 启动本地 Web 预览
 
 # 3. 离屏出图/像素对比（packages/film 支持 macOS Metal 与 Linux EGL/GLES3 llvmpipe）与原生宿主门禁
 invar shot                      # --all：一次编译、逐 preset 出图到 <out>/<preset>/（默认 3x），逐项汇总
-invar diff
+invar diff                      # 单图或目录批量离屏 PNG 像素差分（--ratio-threshold / --top / --fail-above / --sbs）
 invar host-check
 ```
 

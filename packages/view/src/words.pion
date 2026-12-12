@@ -588,6 +588,9 @@ fn Tree::pointer_in(self : Tree, at : Int) -> Option[(Double, Double)] {
 /// otherwise. `piece` the first one asked, for as long as it lives.
 pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int {
   guard self.live() is Some(n) else { return -1 }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::pointer_piece") {
+    return -1
+  }
   let cell = match n.input.piece_cell {
     Some((c, _)) => c
     Option::None => {
@@ -651,6 +654,13 @@ pub fn View::runs_set_now(self : View) -> (Array[text::Run], WordsLook, RunsLook
 pub fn View::words_centered_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
   n.look.words_center()
+}
+
+///|
+/// The halo its words are drawn on as it is said now (View::words_halo: `(blur, ink)`).
+pub fn View::words_halo_now(self : View) -> (Double, Int64) {
+  guard self.live() is Some(n) else { return (0.0, 0L) }
+  n.look.extra_part.halo
 }
 
 ///|
@@ -1309,7 +1319,21 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
 
 pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .Nowhere, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.display = if on { flex::DisplayNone } else { flex::Flex }
+    let st = self.tree.nodes[self.at].flex.style
+    let d = if on { flex::DisplayNone } else { flex::Flex }
+    // (laid out nowhere or somewhere again, once its holder is laid out: what holds it lays out another set of boxes,
+    // a change of its: boxes_changed.pion)
+    if self.tree.boxes_kept && st.display != d {
+      let h = self.tree.box_holder(self.at)
+      if h >= 0 && self.tree.box_change_kept(h) {
+        if d == flex::Flex {
+          self.tree.box_changed(h, kid=self.at)
+        } else {
+          self.tree.box_changed(h)
+        }
+      }
+    }
+    st.display = d
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }
@@ -1442,6 +1466,9 @@ pub fn View::points(self : View, into on : Live[Bool]) -> View {
   // (what takes the pointer where, as whether it takes presses is (View::presses): said at the moment it changes, its
   // hits found anew, nothing laid out for it; said anew, what was said before let go of)
   guard self.live() is Some(n) else { return self }
+  if n.draw_flag(node_no_box) && self.no_box_refused("View::points") {
+    return self
+  }
   n.prop_stop(Prop::Points.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
@@ -1505,12 +1532,13 @@ pub struct GlyphLook {
   pub sx : Double
   pub turn : Double
   pub color : Option[Int64]
+  pub color_right : Option[Int64]
 }
 
 ///|
 /// A glyph drawn as laid out, with no offset, scale, rotation, or ink override.
 pub fn GlyphLook::still() -> GlyphLook {
-  GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0, turn: 0.0, color: None }
+  GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0, turn: 0.0, color: None, color_right: None }
 }
 
 ///|
@@ -1523,8 +1551,9 @@ pub fn GlyphLook::of(
   sx~ : Double = 1.0,
   turn~ : Double = 0.0,
   color? : Int64,
+  color_right? : Int64,
 ) -> GlyphLook {
-  GlyphLook::{ alpha, dx, dy, scale, sx, turn, color }
+  GlyphLook::{ alpha, dx, dy, scale, sx, turn, color, color_right }
 }
 ///|
 /// A glyph as it is painted, for its own look (View::glyphs_by; an old view's Ctx::glyphs_by):
@@ -1540,6 +1569,9 @@ pub fn GlyphLook::of(
 ///   nor a centred line's shift). What it is in the cells its words are cut into (ui's glyph_cells). 0 for what is not
 ///   a glyph.
 
+/// - `w`: its advance width along that line, in the same points as `cx` (`[cx - w * 0.5, cx + w * 0.5]` spans its
+///   advance cell). 0 for what is not a glyph.
+
 #derive(Eq)
 pub struct GlyphAt {
   pub index : Int
@@ -1550,6 +1582,7 @@ pub struct GlyphAt {
   pub foot : Double
   pub line : Int
   pub cx : Double
+  pub w : Double
 }
 ///|
 /// Each glyph of its words drawn with what `f` gives for `state` as it is said now and that glyph (GlyphAt): words

@@ -104,6 +104,61 @@ export function a11yRoleSpec(role) {
 
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
+  // ---- fail-stop: an instance that threw runs nothing again ----
+  // Whatever is thrown out of a call into the instance (a trap, `WebAssembly.RuntimeError`; a Pion panic or halt, an
+  // `Error` its runtime throws; anything else) left it part way through what it was doing: none of its state can be
+  // trusted again, not only what the throw was about. Every call into it from here (a frame, an input, a message, a
+  // timer's wake, an answer to what it asked of the host: clipboard, fetch, decode, …) goes through `wasm()`, so the
+  // first throw ends it: the host's frames and waits stop (host.js H.stop), every later call returns at once without
+  // entering it, answers still on their way are dropped where they arrive, and the page is told once
+  // (`console.error` with the error and its stack; `invar:fatal` on `window`, its `detail.error` the error). Nothing
+  // reloads it.
+  let dead = null;
+  let depth = 0;
+  const guarded = new WeakMap();
+  const die = (error) => {
+    if (dead) return;
+    dead = { error };
+    try { console.error("invar: the app stopped: its Wasm instance threw, and nothing runs in it again", error); } catch {}
+    try { const H = host(); if (H && H.stop) H.stop(); } catch {}
+    try {
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+        window.dispatchEvent(new CustomEvent("invar:fatal", { detail: { error }, cancelable: true }));
+      }
+    } catch {}
+  };
+  // `fn` run as a call into the instance: undefined, not run, once it is dead; a throw ends it. One thrown in a call
+  // made while another is under way (an import calling back in) is thrown on, out through the instance's frames
+  // below it, and the outermost call returns undefined.
+  const enter = (fn, self, args) => {
+    if (dead) return undefined;
+    depth++;
+    try {
+      return fn.apply(self, args);
+    } catch (e) {
+      die(e);
+      if (depth > 1) throw e;
+      return undefined;
+    } finally {
+      depth--;
+    }
+  };
+  // The instance's exports, each function a call through `enter`; null once it is dead.
+  const wasm = () => {
+    if (dead) return null;
+    const raw = rt.getExports();
+    if (!raw || typeof raw !== "object") return raw;
+    let g = guarded.get(raw);
+    if (!g) {
+      g = {};
+      for (const k of Object.keys(raw)) {
+        const v = raw[k];
+        g[k] = typeof v === "function" ? (...a) => enter(v, raw, a) : v;
+      }
+      guarded.set(raw, g);
+    }
+    return g;
+  };
   // A media query's `matches` as the host keeps its MediaQueryList (host.js H.mediaMatches: made once, read live);
   // without the host, a list made once here and kept. False where media queries cannot be asked.
   const bridgeMediaLists = new Map();
@@ -1114,7 +1169,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (keyUpEvents.length > 64) keyUpEvents.shift();
       // Legacy web-only trampoline (`host_web::set_key_up_handler`); cross-platform `ui::on_key_up`
       // uses `host.js`'s paired `OUTSIDE_KEY_UP = 19` channel via `web_outside` (no double delivery).
-      const exp = rt.getExports();
+      const exp = wasm();
       if (exp && exp.web_key_up) {
         exp.web_key_up(code | 0, modsHeld | 0);
         const H = host();
@@ -1178,10 +1233,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       H.run(
         title,
         (w, h, scale, now) => {
-          const exp = rt.getExports();
+          const exp = wasm();
           if (!exp || !exp.web_frame) return;
           const t0 = performance.now();
           exp.web_frame(w, h, scale, now);
+          if (dead) return;
           const dt = performance.now() - t0;
           frameTimes.push(dt);
           if (frameTimes.length > 240) frameTimes.shift();
@@ -1190,7 +1246,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
             if (perfHooks.onFirstFrame) {
               if (H && typeof H.isShaderWaiting === "function" && H.isShaderWaiting() && typeof H.setOnFirstPresented === "function") {
                 const startT = t0;
-                H.setOnFirstPresented(() => perfHooks.onFirstFrame(performance.now() - startT));
+                H.setOnFirstPresented(() => { if (!dead) perfHooks.onFirstFrame(performance.now() - startT); });
               } else {
                 perfHooks.onFirstFrame(dt);
               }
@@ -1199,34 +1255,35 @@ export function attachHostBridge(rt, perfHooks = {}) {
           if (perfHooks.onFrame) perfHooks.onFrame(dt);
         },
         (kind, x, y, btn) => {
-          const exp = rt.getExports();
+          const exp = wasm();
           if (!exp || !exp.web_pointer) return;
           exp.web_pointer(kind | 0, x, y, btn | 0);
           H.requestFrame();
         },
         (x, y, dx, dy, phase) => {
-          const exp = rt.getExports();
+          const exp = wasm();
           if (!exp || !exp.web_wheel) return;
           exp.web_wheel(x, y, dx, dy, phase | 0);
           H.requestFrame();
         },
         (code, mods) => {
           modsHeld = mods | 0;
-          const exp = rt.getExports();
+          const exp = wasm();
           if (!exp || !exp.web_key) return;
           exp.web_key(code | 0, mods | 0);
           H.requestFrame();
         },
         (kind, text, a, b) => {
-          const exp = rt.getExports();
+          const exp = wasm();
           if (!exp || !exp.web_text) return;
-          const cptr = rt.mkCStr(text);
+          const cptr = enter(rt.mkCStr, rt, [text]);
+          if (dead) return;
           try {
             exp.web_text(kind | 0, cptr, a | 0, b | 0);
           } finally {
-            rt.rawFree(Number(cptr));
+            if (!dead) rt.rawFree(Number(cptr));
           }
-          H.requestFrame();
+          if (!dead) H.requestFrame();
         },
       );
     },
@@ -1282,6 +1339,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     invar_hostapi_call_native_idle() {
       return -1;
+    },
+    // A page has no process environment: `hostapi::process_env(name)` is "" (its query parameters are `env`'s).
+    invar_hostapi_env_get() {
+      return -1n;
     },
     invar_hostapi_set_native_picked() {},
     invar_hostapi_get_native_pk_read() {
@@ -1596,6 +1657,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.renderDirty) H.renderDirty(x, y, w, h);
     },
+    mb_web_scroll_shift(cx, cy, cw, ch, dxPx, dyPx) {
+      const H = host();
+      if (!H) return;
+      if (H.renderScrollShift) {
+        H.renderScrollShift(cx, cy, cw, ch, dxPx | 0, dyPx | 0);
+      } else if (((dxPx | 0) !== 0 || (dyPx | 0) !== 0) && H.renderDirty) {
+        H.renderDirty(0, 0, -1, -1);
+      }
+    },
     mb_web_glass_light_angle(rad) {
       const H = host();
       if (H && H.glassLightAngle) H.glassLightAngle(rad);
@@ -1838,7 +1908,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           secretClearPending = false;
           state.lastClipboardText = s;
         });
-        const exp = rt.getExports();
+        const exp = wasm();
         if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
     },
@@ -1871,7 +1941,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           secretSeq = clearMs > 0 ? seq : 0;
           secretClearPending = false;
         });
-        const exp = rt.getExports();
+        const exp = wasm();
         if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
     },
@@ -1987,7 +2057,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           if (hasText) state.lastClipboardText = text;
         });
         if ((id | 0) !== 0) {
-          const exp = rt.getExports();
+          const exp = wasm();
           if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
         }
       });
@@ -2030,7 +2100,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           secretClearPending = false;
         });
         if ((id | 0) !== 0) {
-          const exp = rt.getExports();
+          const exp = wasm();
           if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
         }
       });
@@ -2841,7 +2911,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (!H || !H.setOutside) return 0;
       H.setOutside((kind, id, st) => {
-        const exp = rt.getExports();
+        const exp = wasm();
         if (exp && exp.web_outside) exp.web_outside(kind | 0, id | 0, st | 0);
       });
       return 1;
@@ -2850,7 +2920,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (!H || !H.setBack) return;
       H.setBack((kind, x, p, e) => {
-        const exp = rt.getExports();
+        const exp = wasm();
         if (exp && exp.web_back) exp.web_back(kind | 0, x, p, e | 0);
       });
     },
@@ -2867,7 +2937,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (!H || !H.setAppState) return;
       H.setAppState((st) => {
-        const exp = rt.getExports();
+        const exp = wasm();
         if (exp && exp.web_app_state) exp.web_app_state(st | 0);
       });
     },
@@ -2928,8 +2998,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_open_url(urlPtr, urlLen) {
       const H = host();
-      const url = rt.readUtf8(urlPtr, urlLen);
+      // (the URL as the app wrote it: a leading U+FEFF kept, so it is no mail or phone link here either)
+      const url = wsTextDecoder.decode(u8Slice(urlPtr, urlLen));
       if (H && H.openUrl) return H.openUrl(url) ? 1 : 0;
+      // (as host.js's H.openUrl: a mail or phone link handed to its app from this page, anything else a tab of its own)
+      if (/^(?:mailto|tel):/i.test(url)) {
+        window.location.assign(url);
+        return 1;
+      }
       window.open(url, "_blank", "noopener");
       return 1;
     },
@@ -2995,6 +3071,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
   Object.assign(rt.imports.pion_rt, bridge);
   return {
+    // A call into the instance from the page (its `main`): as every call the bridge makes, through the fail-stop.
+    enter: (fn, ...args) => enter(fn, undefined, args),
+    // The error that ended the instance, null while it runs.
+    dead: () => (dead ? dead.error : null),
     frameTimes,
     keyUpEvents,
     state,

@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # End-to-end verification of the pure-Pion Invar official website SSG, Wasm32 physics runtime,
-# and `website/phone_demo` Apple UI + 60fps motion gates, and `lg::Slider`'s finger / mouse input in a browser.
+# and `website/phone_demo` Apple UI + 60fps motion gates, the 02 Signals figure and `lg::Slider`'s finger / mouse input
+# in a browser.
 # Usage: sh website/run_e2e.sh [path/to/pionc]
 set -eu
 
@@ -129,7 +130,11 @@ if grep -qE '^import .*pion_wasm_rt_web\.mjs' "$TMPD/dist_shell/sculpture-hero.m
   exit 1
 fi
 
-# 4. In a browser: on a touch screen beside a mouse, `lg::Slider` answers each pointer's event by the hand it came from
+# 4. In a browser: the 02 Signals figure (plain DOM, so the shell-only site is enough). Fast clicks on both of its tables
+# each add exactly one and the two stay in sync; touch, keys, off screen, reduced motion and snap.
+node website/e2e/signals_sync.mjs "$TMPD/dist_shell"
+
+# 5. In a browser: on a touch screen beside a mouse, `lg::Slider` answers each pointer's event by the hand it came from
 # (the web host's @hostapi.event_finger): a finger's tap on the track leaves it, a mouse's click after it jumps and drags
 # on. It drives the Liquid Glass Studio (packages/lg_web). INVAR_E2E_LG_WEB_WASM names an lg_web.wasm built already (CI:
 # the web check's), INVAR_E2E_WAIT_FILE a file holding its build's exit status once it is written; else it is built here.

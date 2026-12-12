@@ -284,9 +284,9 @@ static inline int mb_clip_moved(double a, double b) { return a - b > MB_CLIP_HAI
 // (h0, h1, h2, h3) where `cut`.
 static void mb_group_inst_moved(float *e, int32_t m, float dx, float dy, float seg_by, int cut, float h0,
                                 float h1, float h2, float h3) {
+  (void)seg_by;
   e[0] += dx;
   e[1] += dy;
-  if (e[5] == 11.0f) e[12] += seg_by;
   if (e[5] == 17.0f) {
     e[32] += dx; e[33] += dy;
     e[34] += dx; e[35] += dy;

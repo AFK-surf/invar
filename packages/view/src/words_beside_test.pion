@@ -1,0 +1,114 @@
+// What Tree::words_beside_faults reads, kept as changed for the next look (Tree::flow_held_taken).
+
+test "words beside: a parked node let go is kept as changed as it is let go, not when its garbage is drained" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let parked = root.box(fn(_) { () })
+  root.park(parked) |> ignore
+  // (a look taken: each change kept from now on)
+  t.flow_held_taken() |> ignore
+  t.flow_held_taken() |> ignore
+  parked.retire_parked()
+  let at = parked.id().at
+  match t.flow_held_taken() {
+    Some(ats) =>
+    if !ats.contains(at) {
+      panic("the parked node let go is not kept as changed before its garbage is drained: \{ats.length()} kept")
+    }
+    Option::None => panic("each change was to be kept")
+  }
+  t.drain_parked_garbage()
+  t.dispose()
+}
+
+test "words padded tracking: order independence, lazy pruning, re-tracking, and slot recycling" {
+  let pad_sig = signals::signal((0.0, 0.0, 0.0, 0.0))
+  let show_first = signals::signal(true)
+  let show_second_plain = signals::signal(false)
+  let show_third_padded = signals::signal(false)
+  let t = Tree::new(
+    fn(root) {
+      // 1. words before padding
+      root.box(fn(b) {
+        b.width(20.0).height(10.0).words("A").padding(fn() { pad_sig.get() }) |> ignore
+      })
+      |> ignore
+      // 2. padding before words
+      root.box(fn(b) {
+        b.width(20.0).height(10.0).padding(fn() { pad_sig.get() }).words("B") |> ignore
+      })
+      |> ignore
+      // 3. dynamic subtree to exercise free + slot recycling
+      root.show(fn() { show_first.get() }, fn(host) {
+        host.box(fn(b) {
+          b.width(20.0).height(10.0).padding((0.0, 0.0, 0.0, 8.0)).words("C") |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.show(fn() { show_second_plain.get() }, fn(host) {
+        host.box(fn(b) {
+          b.width(20.0).height(10.0).words("plain recycled") |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.show(fn() { show_third_padded.get() }, fn(host) {
+        host.box(fn(b) {
+          b.width(20.0).height(10.0).padding((0.0, 0.0, 0.0, 8.0)).words("D") |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    measure=fn(_, _, _, _) { (20.0, 20.0) },
+    time=fn() { 0.0 },
+  )
+  t.frame(200.0, 200.0, now=0.0)
+
+  // Initially only C is padded (pad_sig is 0)
+  let f0 = t.words_over_padding_faults_with(fn(_, _) { () })
+  debug_assert(f0.length() == 1 && f0[0].contains("\"C\""), "only C initially: " + f0.join("; "))
+
+  // Turn on padding for both A (words before padding) and B (padding before words)
+  pad_sig.set((0.0, 0.0, 0.0, 8.0))
+  t.frame(200.0, 200.0, now=0.0)
+  let f1 = t.words_over_padding_faults_with(fn(_, _) { () })
+  debug_assert(f1.length() == 3, "A, B, C must all be tracked and fault: " + f1.join("; "))
+
+  // Remove padding from A and B -> lazily pruned from words_padded
+  pad_sig.set((0.0, 0.0, 0.0, 0.0))
+  t.frame(200.0, 200.0, now=0.0)
+  let f2 = t.words_over_padding_faults_with(fn(_, _) { () })
+  debug_assert(f2.length() == 1 && f2[0].contains("\"C\""), "A and B cleared: " + f2.join("; "))
+  match t.perf.words_padded {
+    Some(m) => debug_assert(m.length() == 1, "dead entries must be lazily pruned to 1, got \{m.length()}")
+    Option::None => panic("expected Some(tracked) with C")
+  }
+
+  // Re-add padding to A and B -> re-tracked and detected again
+  pad_sig.set((0.0, 0.0, 0.0, 8.0))
+  t.frame(200.0, 200.0, now=0.0)
+  let f3 = t.words_over_padding_faults_with(fn(_, _) { () })
+  debug_assert(f3.length() == 3, "re-adding padding must re-track A and B: " + f3.join("; "))
+
+  // Clear A and B, unmount C and mount plain recycled node in its slot -> zero faults, no false positive
+  pad_sig.set((0.0, 0.0, 0.0, 0.0))
+  show_first.set(false)
+  show_second_plain.set(true)
+  t.frame(200.0, 200.0, now=0.0)
+  let f4 = t.words_over_padding_faults_with(fn(_, _) { () })
+  debug_assert(f4.length() == 0, "recycled plain slot must not false-positive: " + f4.join("; "))
+  match t.perf.words_padded {
+    Some(m) => debug_assert(m.is_empty(), "all unframed/freed entries pruned, got \{m.length()}")
+    Option::None => ()
+  }
+
+  // Unmount plain recycled node and mount padded D in recycled slot -> detected, no false negative
+  show_second_plain.set(false)
+  show_third_padded.set(true)
+  t.frame(200.0, 200.0, now=0.0)
+  let f5 = t.words_over_padding_faults_with(fn(_, _) { () })
+  debug_assert(f5.length() == 1 && f5[0].contains("\"D\""), "recycled padded slot must still be detected: " + f5.join("; "))
+  t.dispose()
+}

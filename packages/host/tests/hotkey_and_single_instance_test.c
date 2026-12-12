@@ -31,6 +31,8 @@
 #include "win_chain_wait.h"
 #include "win_flight.h"
 #include "pointer_kinds.h"
+#include "late_event.h"
+#include "notice_front.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -840,14 +842,19 @@ int main(void) {
     }
     // The notification area icon chosen by the user (a click, Space / Enter on it) notes the same act; hovering it,
     // its balloon, its context menu opening, a mouse button's own message do not.
-    CHECK(mb_win_tray_event_is_intent(0x0400u) && mb_win_tray_event_is_intent(0x0401u));
-    CHECK(!mb_win_tray_event_is_intent(0x007Bu) && !mb_win_tray_event_is_intent(0x0406u));
-    CHECK(!mb_win_tray_event_is_intent(0x0402u) && !mb_win_tray_event_is_intent(0x0405u));
-    CHECK(!mb_win_tray_event_is_intent(0x0200u) && !mb_win_tray_event_is_intent(0x0201u) && !mb_win_tray_event_is_intent(0u));
+    CHECK(mb_win_tray_event_is_intent(0x0400u, 0) && mb_win_tray_event_is_intent(0x0401u, 0));
+    CHECK(!mb_win_tray_event_is_intent(0x007Bu, 0) && !mb_win_tray_event_is_intent(0x0406u, 0));
+    CHECK(!mb_win_tray_event_is_intent(0x0402u, 0) && !mb_win_tray_event_is_intent(0x0405u, 0));
+    // The context menu asked for (a right click, Shift+F10 on it) is the same act where the app takes it as a click
+    // (`"right": "event"`); nothing else changes with it.
+    CHECK(mb_win_tray_event_is_intent(0x007Bu, 1) && mb_win_tray_event_is_intent(0x0400u, 1));
+    CHECK(!mb_win_tray_event_is_intent(0x0406u, 1) && !mb_win_tray_event_is_intent(0x0402u, 1) && !mb_win_tray_event_is_intent(0x0205u, 1));
+    CHECK(!mb_win_tray_event_is_intent(0x0200u, 0) && !mb_win_tray_event_is_intent(0x0201u, 0) && !mb_win_tray_event_is_intent(0u, 0));
 #ifdef _WIN32
-    CHECK(mb_win_tray_event_is_intent(NIN_SELECT) && mb_win_tray_event_is_intent(NIN_KEYSELECT));
-    CHECK(!mb_win_tray_event_is_intent(NIN_POPUPOPEN) && !mb_win_tray_event_is_intent(NIN_BALLOONSHOW));
-    CHECK(!mb_win_tray_event_is_intent(WM_CONTEXTMENU) && !mb_win_tray_event_is_intent(WM_LBUTTONUP));
+    CHECK(mb_win_tray_event_is_intent(NIN_SELECT, 0) && mb_win_tray_event_is_intent(NIN_KEYSELECT, 0));
+    CHECK(!mb_win_tray_event_is_intent(NIN_POPUPOPEN, 0) && !mb_win_tray_event_is_intent(NIN_BALLOONSHOW, 0));
+    CHECK(!mb_win_tray_event_is_intent(WM_CONTEXTMENU, 0) && !mb_win_tray_event_is_intent(WM_LBUTTONUP, 0));
+    CHECK(mb_win_tray_event_is_intent(WM_CONTEXTMENU, 1) && !mb_win_tray_event_is_intent(WM_RBUTTONUP, 1));
 #endif
     // A click on the icon after a hotkey's chance was spent: a fresh act, recent again, the same rules after it.
     {
@@ -941,6 +948,66 @@ int main(void) {
     }
   }
 
+  // An event of a window beside the first that has closed (late_event.h): dropped (-1), never handed to the app as the
+  // first window, which is what the hosts did before (macOS win_use, Linux win_in leaving the first in place); the
+  // first's own, an open window's, and none at all as they were.
+  {
+    CHECK(mb_event_window(3, 0) == -1);  // closed: dropped (was the first's: 0)
+    CHECK(mb_event_window(3, 1) == 3);
+    CHECK(mb_event_window(0, 0) == 0 && mb_event_window(0, 1) == 0);  // the first is always the first
+    CHECK(mb_event_window(-1, 0) == -1 && mb_event_window(-1, 1) == -1);
+    // A window's key (Linux): its number and its slot's opening; a key of one opening never names the next in its slot.
+    unsigned next = 1;
+    unsigned g1 = mb_win_gen_next(&next), g2 = mb_win_gen_next(&next);
+    CHECK(g1 == 1 && g2 == 2);
+    int k1 = mb_win_key(3, g1), k2 = mb_win_key(3, g2);
+    CHECK(k1 != k2 && mb_win_key_wid(k1) == 3 && mb_win_key_wid(k2) == 3);
+    CHECK(mb_win_key_gen(k1) == g1 && mb_win_key_gen(k2) == g2);
+    CHECK(mb_win_key(0, 0) == 0);  // the first's key: 0, as its handlers given NULL have it
+    CHECK(mb_win_key_wid(mb_win_key(15, MB_WIN_KEY_GEN_MASK)) == 15 && mb_win_key(15, MB_WIN_KEY_GEN_MASK) > 0);
+    unsigned wrap = MB_WIN_KEY_GEN_MASK;
+    CHECK(mb_win_gen_next(&wrap) == MB_WIN_KEY_GEN_MASK && mb_win_gen_next(&wrap) == 1);  // never 0, the first's
+
+    // Async window-close notification (MB_OUTSIDE_WINDOW) vs slot reuse ABA guards (late_event.h):
+    // 1. App-initiated close (op=3) suppresses deferred MB_OUTSIDE_WINDOW; external close emits it.
+    CHECK(mb_win_close_should_tell(1) == 0);
+    CHECK(mb_win_close_should_tell(0) == 1);
+    // 2. Slot cannot be reopened while live or while an external close notification is still pending.
+    CHECK(mb_win_slot_can_open(0, 0) == 1);
+    CHECK(mb_win_slot_can_open(0, 1) == 0);
+    CHECK(mb_win_slot_can_open(1, 0) == 0);
+    CHECK(mb_win_slot_can_open(1, 1) == 0);
+    // 3. Matching (wid, gen) while slot is closed & pending passes validation (including key round-trip).
+    unsigned cnext = 1;
+    unsigned cg1 = mb_win_gen_next(&cnext);
+    int ckey1 = mb_win_key(2, cg1);
+    CHECK(mb_win_key_wid(ckey1) == 2 && mb_win_key_gen(ckey1) == cg1);
+    CHECK(mb_win_close_tell_valid(mb_win_key_wid(ckey1), mb_win_key_gen(ckey1), 0, 1, cg1) == 1);
+    // 4. Duplicate delivery (pending cleared), stale/wrong generation, or live reused slot are all rejected.
+    CHECK(mb_win_close_tell_valid(2, cg1, 0, 0, cg1) == 0);
+    unsigned cg2 = mb_win_gen_next(&cnext);
+    CHECK(mb_win_close_tell_valid(2, cg1, 0, 1, cg2) == 0);
+    CHECK(mb_win_close_tell_valid(2, cg1, 1, 1, cg1) == 0);
+    // 5. External close cancelled by app op=3 before queue drains: clearing pending allows immediate reuse and
+    //    rejects the queued stale notification both while reused and after a later external close with a new gen.
+    int slot_live = 0;
+    int slot_pending = 1;
+    unsigned slot_gen = cg1;
+    CHECK(mb_win_slot_can_open(slot_live, slot_pending) == 0);
+    slot_pending = 0;  // op=3 cancels pending close notification
+    CHECK(mb_win_slot_can_open(slot_live, slot_pending) == 1);
+    slot_live = 1;     // slot immediately reused by a new window
+    CHECK(mb_win_close_tell_valid(2, cg1, slot_live, slot_pending, slot_gen) == 0);
+    slot_live = 0;     // new window closes externally later with fresh gen cg2
+    slot_pending = 1;
+    slot_gen = cg2;
+    CHECK(mb_win_close_tell_valid(2, cg1, slot_live, slot_pending, slot_gen) == 0);
+    CHECK(mb_win_close_tell_valid(2, cg2, slot_live, slot_pending, slot_gen) == 1);
+    // 6. Primary window (wid == 0) and negative wid are always rejected.
+    CHECK(mb_win_close_tell_valid(0, cg1, 0, 1, cg1) == 0);
+    CHECK(mb_win_close_tell_valid(-1, cg1, 0, 1, cg1) == 0);
+  }
+
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".
   {
     const unsigned named[] = {0x1B, 0x0D, 0x09, 0x08, 0x2E, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x21, 0x22,
@@ -1019,6 +1086,30 @@ int main(void) {
     CHECK(!mb_win_pointer_kinds_stale(1, 1, 1));
     // A negative SM_MAXIMUMTOUCHES is no touch either.
     CHECK(!mb_win_used_as_tablet(-1, 0, 0, MB_ROLE_SLATE, 0));
+  }
+
+  // A nested claim belongs to the inner tap alone. An actual front still counts for both.
+  {
+    CHECK(!mb_notice_claim());
+    mb_notice_scope outer = mb_notice_begin();
+    mb_notice_scope inner = mb_notice_begin();
+    CHECK(mb_notice_claim() && !mb_notice_claim());
+    CHECK(!mb_notice_end(inner));
+    CHECK(mb_notice_end(outer));
+    CHECK(!mb_notice_claim());
+
+    outer = mb_notice_begin();
+    CHECK(mb_notice_claim());
+    inner = mb_notice_begin();
+    CHECK(mb_notice_end(inner));
+    CHECK(!mb_notice_claim());
+    CHECK(!mb_notice_end(outer));
+
+    outer = mb_notice_begin();
+    inner = mb_notice_begin();
+    notice_front_seq++;
+    CHECK(!mb_notice_end(inner));
+    CHECK(!mb_notice_end(outer));
   }
 
   if (failed) return 1;

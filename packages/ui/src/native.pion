@@ -1577,6 +1577,11 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     collections::arr_retain(stacked_views, fn(id) { id != self.id })
     // a grab it was asked and had not answered is answered no more (a host tells a closed view's nothing)
     outside_end(outside_grab, self.id)
+    // drop the closed view's native instance on the next frame instead of keeping it across looks-only frames
+    paint_watch_of().touch()
+    if self.wid >= 0 && self.wid != window_now.now && (self.wid == 0 || windows_beside.contains(self.wid)) {
+      as_window(self.wid, fn() { paint_watch_of().touch() })
+    }
   }
 }
 
@@ -1981,8 +1986,10 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
   v.at[5] = snap(y0)
   v.at[6] = snap(x1)
   v.at[7] = snap(y1)
+  let cap = dmin(cw, ch) * 0.5
   for k in 0..<4 {
-    v.at[8 + k] = radii[k]
+    let rk = radii[k]
+    v.at[8 + k] = if c.corners_round && rk > 0.0 { -dmin(rk, cap) } else { rk }
   }
   true
 }
@@ -2144,8 +2151,12 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
       // corner, then each corner (top left, then round it)
       if draw_logging() && shown {
         let px = StringBuilder()
-        let most = dmax(dmax(v.at[8], v.at[9]), dmax(v.at[10], v.at[11]))
-        for x in [v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], most, v.at[8], v.at[9], v.at[10], v.at[11]] {
+        let r0 = v.at[8].abs()
+        let r1 = v.at[9].abs()
+        let r2 = v.at[10].abs()
+        let r3 = v.at[11].abs()
+        let most = dmax(dmax(r0, r1), dmax(r2, r3))
+        for x in [v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], most, r0, r1, r2, r3] {
           px.write_string(" " + (x * self.scale).to_string())
         }
         h_log("VIEWTOLD \{v.id}" + px.to_string())
@@ -3033,9 +3044,9 @@ pub fn image_natural(src : String) -> Option[(Double, Double)] {
 }
 
 ///|
-/// A line on the host's log (a test's fake host keeps it).
+/// A line on the host's log (a test's fake host keeps it). `Send`-clean and safe from background `ui::Worker` threads.
 pub fn log(s : String) -> Unit {
-  h_log(s)
+  hostapi::log(s)
 }
 
 // ── a second finger ────────────────────────────────────────────────────

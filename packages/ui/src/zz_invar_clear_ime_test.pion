@@ -1,0 +1,732 @@
+// What the window's tree keeps clear of at its foot follows the soft keyboard: edge to edge (iOS, Android) the window's
+// foot is the keyboard's top while it is up, so what of the bars lies under the keyboard keeps nothing clear there
+// (View::clear, View::beside, Ctx::place), while system_bars stays what the host said.
+
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+fn cim_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_invar_clear_ime_test: " + msg)
+  }
+}
+
+fn cim_clear(root : signals::Ref[Option[view::View]]) -> (Double, Double, Double, Double) {
+  match root.v {
+    Some(r) => signals::untracked(fn() { r.clear() })
+    Option::None => (-1.0, -1.0, -1.0, -1.0)
+  }
+}
+
+fn cim_bars_bottom() -> Double {
+  signals::untracked(fn() { system_bars().bottom })
+}
+
+fn cim_show(c : (Double, Double, Double, Double)) -> String {
+  "(\{c.0}, \{c.1}, \{c.2}, \{c.3})"
+}
+
+///|
+test "clear foot keeps only what of the bars is above the soft keyboard" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) }, w=390.0, h=480.0, platform=2)
+  set_system_bars(59.0, 34.0, 0.0, 0.0)
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c == (59.0, 0.0, 34.0, 0.0), "keyboard down: clear \{cim_show(c)}")
+  cim_check(cim_bars_bottom() == 34.0, "keyboard down: system_bars().bottom")
+
+  // (the keyboard coming up: part of the bars still over the window above it)
+  t.set_ime_inset(20.0)
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c.2 == 14.0 && c.0 == 59.0, "keyboard at 20: clear \{cim_show(c)}")
+  cim_check(cim_bars_bottom() == 34.0, "keyboard at 20: system_bars().bottom stays the host's")
+
+  t.set_ime_inset(320.0)
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c.2 == 0.0 && c.0 == 59.0, "keyboard up: clear \{cim_show(c)}")
+  cim_check(cim_bars_bottom() == 34.0, "keyboard up: system_bars().bottom stays the host's")
+
+  // (bars said again while the keyboard is up: kept clear of above it at once, no frame between)
+  set_system_bars(59.0, 30.0, 0.0, 0.0)
+  let c = cim_clear(root)
+  cim_check(c.2 == 0.0, "bars said with keyboard up: clear \{cim_show(c)}")
+  cim_check(cim_bars_bottom() == 30.0, "bars said with keyboard up: system_bars().bottom")
+  set_system_bars(59.0, 34.0, 0.0, 0.0)
+
+  t.set_ime_inset(0.0)
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c == (59.0, 0.0, 34.0, 0.0), "keyboard down again: clear \{cim_show(c)}")
+  t.dispose()
+}
+
+///|
+test "bars said on the system channel keep clear above the soft keyboard" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) }, w=390.0, h=480.0, platform=2)
+  t.set_ime_inset(320.0)
+  t.frame(ms=16.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c == (59.0, 0.0, 0.0, 0.0), "keyboard up: clear \{cim_show(c)}")
+  cim_check(cim_bars_bottom() == 34.0, "keyboard up: system_bars().bottom stays the host's")
+
+  t.set_ime_inset(20.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c.2 == 14.0, "keyboard at 20: clear \{cim_show(c)}")
+
+  t.set_ime_inset(0.0)
+  t.frame(ms=16.0)
+  let c = cim_clear(root)
+  cim_check(c == (59.0, 0.0, 34.0, 0.0), "keyboard down: clear \{cim_show(c)}")
+  t.dispose()
+}
+
+///|
+test "beside and Ctx::place reach the window's foot over the soft keyboard" {
+  let anchor : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let pop : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(gap : view::View) { gap.height(Some(430.0)) |> ignore }) |> ignore
+    root.box(fn(a : view::View) {
+      anchor.v = Some(a.id())
+      a.width(Some(50.0)).height(Some(20.0)) |> ignore
+    })
+    |> ignore
+    root.box(fn(layer : view::View) {
+      layer.over(true) |> ignore
+      layer.box(fn(b : view::View) {
+        pop.v = Some(b.id())
+        match anchor.v {
+          Some(a) => b.width(Some(100.0)).height(Some(40.0)).beside(a, side=view::Side::Bottom, flip=false) |> ignore
+          Option::None => ()
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=390.0, h=480.0, platform=2)
+  set_system_bars(59.0, 34.0, 0.0, 0.0)
+  t.frame(ms=16.0)
+  let pop_foot = fn() {
+    match (view_tree(), pop.v) {
+      (Some(tree), Some(id)) =>
+      match tree.drawn_of(id) {
+        Some(d) => d.y + d.h
+        Option::None => -1.0
+      }
+      _ => -1.0
+    }
+  }
+  let place_foot = fn() {
+    let (_, y, _) = t.ctx().place((100.0, 430.0, 50.0, 20.0), 100.0, 40.0, side=view::Side::Bottom, flip=false)
+    y + 40.0
+  }
+  // (keyboard down: kept clear of the bars, padding 8 above them)
+  let f = pop_foot()
+  cim_check(f == 480.0 - 34.0 - 8.0, "keyboard down: beside foot \{f}")
+  let f = place_foot()
+  cim_check(f == 480.0 - 34.0 - 8.0, "keyboard down: place foot \{f}")
+
+  // (keyboard up: the window's foot is its top, the bars under it keep nothing clear)
+  t.set_ime_inset(320.0)
+  t.frame(ms=16.0)
+  let f = pop_foot()
+  cim_check(f == 480.0 - 8.0, "keyboard up: beside foot \{f}")
+  let f = place_foot()
+  cim_check(f == 480.0 - 8.0, "keyboard up: place foot \{f}")
+
+  t.set_ime_inset(0.0)
+  t.frame(ms=16.0)
+  let f = pop_foot()
+  cim_check(f == 480.0 - 34.0 - 8.0, "keyboard down again: beside foot \{f}")
+  t.dispose()
+}
+
+///|
+test "an effect reading the keyboard and the clear foot never sees them apart" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) }, w=390.0,h=800.0,platform=2)
+  set_system_bars(59.0,34.0,7.0,11.0)
+  t.frame(ms=16.0)
+  let r = collections::opt_unwrap(root.v)
+  let c = t.ctx()
+  let seen : Array[(Double,Double)] = []
+  let stop = signals::effect(fn() { seen.push((c.ime_inset(),r.clear().2)) })
+  t.set_ime_inset(320.0)
+  t.resize(390.0,480.0)
+  t.set_ime_inset(20.0)
+  t.resize(390.0,780.0)
+  t.set_ime_inset(0.0)
+  t.resize(390.0,800.0)
+  stop()
+  let mut log = ""
+  let mut ok = true
+  for pair in seen {
+    log = log + " (\{pair.0},\{pair.1})"
+    if pair.1 != dmax(0.0,34.0-pair.0) { ok = false }
+  }
+  t.dispose()
+  cim_check(ok && seen.length() >= 4,"ime effect:" + log)
+}
+
+///|
+test "bars set by hand change the clear foot as one with them" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) },w=390.0,h=800.0,platform=2)
+  t.set_ime_inset(20.0)
+  t.resize(390.0,780.0)
+  let r = collections::opt_unwrap(root.v)
+  let seen : Array[(Double,Double)] = []
+  let stop = signals::effect(fn() { seen.push((system_bars().bottom,r.clear().2)) })
+  set_system_bars(59.0,34.0,7.0,11.0)
+  set_system_bars(0.0,0.0,0.0,0.0)
+  stop()
+  let mut log = ""
+  let mut ok = true
+  for pair in seen {
+    log = log + " (\{pair.0},\{pair.1})"
+    if pair.1 != dmax(0.0,pair.0-20.0) { ok = false }
+  }
+  t.dispose()
+  cim_check(ok,"set bars effect:" + log)
+}
+
+///|
+test "before-frame hooks and every keyboard height see the clear foot of this frame" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) },w=390.0,h=800.0,platform=2)
+  set_system_bars(59.0,34.0,7.0,11.0)
+  t.frame(ms=16.0)
+  let c = t.ctx()
+  let r = collections::opt_unwrap(root.v)
+  let want_ime = signals::ref_new(0.0)
+  let want_foot = signals::ref_new(34.0)
+  let calls = signals::ref_new(0)
+  let hook = on_before_frame(fn() {
+    calls.v += 1
+    let h = 800.0 - dmax(0.0, want_ime.v)
+    let foot = r.clear().2
+    let ime = c.ime_inset()
+    let bottom = cim_place_bottom(c)
+    cim_check(ime == want_ime.v && foot == want_foot.v && r.window_h() == h && bottom == h - want_foot.v - 8.0,
+      "wanted keyboard \{want_ime.v}, got \{ime}, clear \{foot}, placement \{bottom}, height \{r.window_h()}")
+  })
+  for i in [0.0, 0.25, 20.5, 33.75, 34.0, 34.25, 320.0, 0.0, -2.0] {
+    want_ime.v = i
+    want_foot.v = dmax(0.0, 34.0 - dmax(i, 0.0))
+    let before = calls.v
+    t.set_ime_inset(i)
+    t.resize(390.0, 800.0 - dmax(i, 0.0))
+    let v = cim_clear(root)
+    cim_check(calls.v > before && v == (59.0, 11.0, want_foot.v, 7.0) && cim_bars_bottom() == 34.0, "after " + cim_show(v))
+  }
+  remove_before_frame(hook)
+  set_system_bars(0.0,0.0,0.0,0.0)
+  t.set_ime_inset(250.0)
+  t.resize(390.0,550.0)
+  cim_check(cim_clear(root) == (0.0,0.0,0.0,0.0),"non edge")
+  t.dispose()
+}
+
+///|
+test "a scroll bar keeps clear only of the bars above the soft keyboard" {
+  let f = Field::new(text=tfb_lines(40))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(320.0,240.0)
+    let fld = field(root,f,font_size=14.0,line=20.0,max_lines=12,trim=false,label="test")
+    ids.push(fld.id())
+  }, w=320.0,h=560.0,platform=2,pointing=Pointing::Mouse)
+  set_system_bars(0.0,34.0,0.0,0.0)
+  t.set_ime_inset(320.0)
+  t.resize(320.0,240.0)
+  let bar = collections::opt_unwrap(g().bar_drawn(tree_said_id(ids[0])))
+  t.dispose()
+  cim_check(bar.foot_in < 0.75,"scrollbar y1=\{bar.y1} foot_in=\{bar.foot_in}")
+}
+
+///|
+test "an effect on the clear foot places by this frame's window" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) }, w=390.0,h=800.0,platform=2)
+  set_system_bars(59.0,34.0,7.0,11.0)
+  t.frame(ms=16.0)
+  let r = collections::opt_unwrap(root.v)
+  let c = t.ctx()
+  let seen : Array[(Double,Double,Double)] = []
+  let stop = signals::effect(fn() {
+    let foot = r.clear().2
+    let (_,y,_) = c.place((100.0,700.0,50.0,20.0),100.0,40.0,side=view::Side::Bottom,flip=false)
+    seen.push((foot,c.window_size().1,y+40.0))
+  })
+  t.set_ime_inset(320.0)
+  t.resize(390.0,480.0)
+  let (_,y,_) = c.place((100.0,700.0,50.0,20.0),100.0,40.0,side=view::Side::Bottom,flip=false)
+  stop()
+  let mut log = ""
+  for pair in seen { log = log + " (\{pair.0},\{pair.1},\{pair.2})" }
+  let last = seen[seen.length()-1]
+  t.dispose()
+  cim_check(last == (0.0,480.0,472.0),"clear effect:" + log + " after=\{y+40.0}")
+}
+
+///|
+test "bars on the system channel change the clear foot as one with them" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) },w=390.0,h=800.0,platform=2)
+  t.set_ime_inset(20.0)
+  t.resize(390.0,780.0)
+  let r = collections::opt_unwrap(root.v)
+  let seen : Array[(Double,Double)] = []
+  let stop = signals::effect(fn() { seen.push((system_bars().bottom,r.clear().2)) })
+  t.post(hostapi::system_channel,"{\"bars\":{\"top\":59,\"bottom\":34,\"left\":7,\"right\":11}}")
+  t.frame(ms=16.0)
+  stop()
+  let mut log = ""
+  let mut ok = true
+  for pair in seen {
+    log = log + " (\{pair.0},\{pair.1})"
+    if pair.1 != dmax(0.0,pair.0-20.0) { ok = false }
+  }
+  let v = cim_clear(root)
+  t.dispose()
+  cim_check(ok && v == (59.0,11.0,14.0,7.0),"channel effect:" + log)
+}
+
+///|
+test "a show on the room above the clear foot stays as the keyboard moves the window" {
+  let mounts : Array[view::View] = []
+  let rooms : Array[(Double,Double)] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() {
+      let h = r.window_h()
+      let foot = r.clear().2
+      rooms.push((h,foot))
+      h - foot <= 780.0
+    },fn(child : view::View) {
+      mounts.push(child)
+      child.size(100.0,30.0)
+    },at_once=true)
+  },w=390.0,h=800.0,platform=2)
+  set_system_bars(59.0,34.0,0.0,0.0)
+  t.frame(ms=16.0)
+  let n = mounts.length()
+  let original = mounts[n-1]
+  rooms.clear()
+  t.set_ime_inset(20.0)
+  t.resize(390.0,780.0)
+  let mut log = ""
+  for pair in rooms { log = log + " (\{pair.0},\{pair.1})" }
+  let alive = original.alive()
+  let count = mounts.length()
+  t.dispose()
+  cim_check(alive && count == n,"window/clear " + log + " mounts \{n} -> \{count} alive=\{alive}")
+}
+
+///|
+test "an effect on the window height and the clear foot never sees them apart" {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(r : view::View) { root.v = Some(r) }, w=390.0,h=800.0,platform=2)
+  set_system_bars(59.0,34.0,0.0,0.0)
+  t.frame(ms=16.0)
+  let r = collections::opt_unwrap(root.v)
+  let seen : Array[(Double,Double)] = []
+  let stop = signals::effect(fn() { seen.push((r.window_h(),r.clear().2)) })
+  t.set_ime_inset(20.0)
+  t.resize(390.0,780.0)
+  t.set_ime_inset(0.0)
+  t.resize(390.0,800.0)
+  stop()
+  let mut log = ""
+  let mut ok = true
+  for pair in seen {
+    log = log + " (\{pair.0},\{pair.1})"
+    if pair.0-pair.1 != 766.0 { ok = false }
+  }
+  t.dispose()
+  cim_check(ok && seen.length() >= 3,"room and clear:" + log)
+}
+
+///|
+test "the first frame builds what reads the window in its own scale" {
+  let captured : Array[Double] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() { r.window_w() > 0.0 },fn(child : view::View) {
+      let scale = signals::untracked(fn() { child.pixel_scale() })
+      captured.push(scale)
+      child.size(100.0 * scale, 30.0)
+    },at_once=true)
+  }, w=390.0,h=800.0,scale=3.0,platform=2)
+  t.frame(ms=16.0)
+  t.dispose()
+  cim_check(captured == [3.0],"first frame captured \{captured[0]} count=\{captured.length()}")
+}
+
+///|
+test "moving to another screen builds what reads the window in the new scale" {
+  let captured : Array[Double] = []
+  let children : Array[view::View] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() { r.window_w() > 500.0 },fn(child : view::View) {
+      let scale = signals::untracked(fn() { child.pixel_scale() })
+      captured.push(scale)
+      children.push(child)
+      child.size(100.0 * scale, 30.0)
+    },at_once=true)
+  }, w=400.0,h=800.0,scale=2.0)
+  t.frame(ms=16.0)
+  t.set_scale(1.0)
+  t.resize(800.0,1600.0)
+  t.frame(ms=16.0)
+  let last = children[children.length()-1]
+  let w = last.rect().2
+  let scale = signals::untracked(fn() { last.pixel_scale() })
+  t.dispose()
+  cim_check(captured == [1.0] && scale == 1.0,"screen change captured \{captured[0]} count=\{captured.length()} final=\{scale} width=\{w}")
+}
+
+///|
+test "window size, keyboard and clear foot change as one each frame" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(r : view::View) { roots.push(r) },w=390.0,h=800.0,platform=2)
+  set_system_bars(59.0,34.0,0.0,0.0)
+  t.frame(ms=16.0)
+  let r = roots[0]
+  let widths : Array[Double] = []
+  let heights : Array[Double] = []
+  let stop_w = signals::effect(fn() { widths.push(r.window_w()) })
+  let stop_h = signals::effect(fn() {
+    let i = r.keyboard_inset()
+    let h = r.window_h()
+    let foot = r.clear().2
+    heights.push(h)
+    cim_check(h + i == 800.0 && foot == dmax(0.0,34.0-i) && r.window() == (390.0,h) && window_size_now()==r.window(),"mismatch h=\{h} i=\{i} foot=\{foot}")
+  })
+  for i in [0.0,1.25,20.0,34.0,34.25,320.0,320.0,34.0,20.0,0.0] {
+    t.set_ime_inset(i)
+    t.resize(390.0,800.0-i)
+    t.frame(ms=16.0)
+  }
+  stop_w()
+  stop_h()
+  t.dispose()
+  cim_check(widths.length()==1 && heights.length()==9,"widths=\{widths.length()} heights=\{heights.length()}")
+}
+
+///|
+test "a frame puts back a window size said ahead of it" {
+  let tree = view::Tree::new(fn(_r : view::View) { () })
+  tree.frame(390.0,800.0,now=0.0) |> ignore
+  tree.room_of(480.0,700.0)
+  tree.frame(390.0,800.0,now=16.0) |> ignore
+  let pair = signals::untracked(fn() { tree.root().window() })
+  let size = tree.room_signal().untracked()
+  tree.dispose()
+  cim_check(pair == (390.0,800.0) && pair == size,"size \{pair.0}x\{pair.1}")
+}
+
+///|
+test "fullscreen keeps a branch that follows width and window inset mounted" {
+  let mounts : Array[view::View] = []
+  let seen : Array[(Double,Bool)] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() {
+      let w = r.window_w()
+      let inset = window_inset_now()
+      seen.push((w,inset))
+      w < 700.0 || !inset
+    },fn(child : view::View) {
+      mounts.push(child)
+      child.size(100.0,30.0)
+    },at_once=true)
+  },w=600.0,h=500.0,window_inset=true)
+  t.frame(ms=16.0)
+  let n = mounts.length()
+  let original = mounts[n-1]
+  let mut log = ""
+  t.set_window_inset(false)
+  t.resize(980.0,720.0)
+  t.frame(ms=16.0)
+  for pair in seen { log = log + " (\{pair.0},\{pair.1})" }
+  let alive = original.alive()
+  let count = mounts.length()
+  t.dispose()
+  cim_check(alive && count == n,"fullscreen " + log + " mounts \{n} -> \{count} alive=\{alive}")
+}
+
+///|
+test "fullscreen builds a width-dependent branch with the new window inset" {
+  let children : Array[view::View] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() { r.window_w() >= 700.0 },fn(child : view::View) {
+      children.push(child)
+      let inset = signals::untracked(fn() { window_inset_now() })
+      child.size(if inset { 180.0 } else { 100.0 },30.0)
+    },at_once=true)
+  },w=600.0,h=500.0,window_inset=true)
+  t.frame(ms=16.0)
+  t.set_window_inset(false)
+  t.resize(980.0,720.0)
+  t.frame(ms=16.0)
+  let w = children[0].rect().2
+  let inset = signals::untracked(fn() { window_inset_now() })
+  t.dispose()
+  cim_check(!inset && w == 100.0,"fullscreen width \{w} inset=\{inset}")
+}
+
+///|
+test "a resize builds with the new scale, keyboard height and clear foot" {
+  let seen : Array[(Double,Double,Double)] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() { r.window_w() > 500.0 },fn(child : view::View) {
+      let snap = signals::untracked(fn() { (child.pixel_scale(),child.keyboard_inset(),child.clear().2) })
+      seen.push(snap)
+      child.size(100.0,30.0)
+    },at_once=true)
+  },w=390.0,h=800.0,scale=3.0,platform=2)
+  set_system_bars(59.0,34.0,0.0,0.0)
+  t.frame(ms=16.0)
+  t.set_scale(2.0)
+  t.set_ime_inset(20.0)
+  t.resize(700.0,780.0)
+  t.frame(ms=16.0)
+  t.dispose()
+  cim_check(seen == [(2.0,20.0,14.0)],"wrong size-triggered snapshot")
+}
+
+///|
+test "a resize publishes the window inset, keyboard height and clear foot together" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(r : view::View) { roots.push(r) }, w=600.0, h=500.0, window_inset=true)
+  set_system_bars(0.0, 34.0, 0.0, 0.0)
+  t.frame(ms=16.0)
+  let r = roots[0]
+  let seen : Array[(Double, Double, Bool, Double, Double)] = []
+  let stop = signals::effect(fn() {
+    let (w, h) = window_size_now()
+    cim_check(r.window() == (w, h), "tree and window sizes differ")
+    seen.push((w, h, window_inset_now(), r.keyboard_inset(), r.clear().2))
+  })
+  t.set_ime_inset(20.0)
+  t.set_window_inset(false)
+  t.resize(980.0, 720.0)
+  stop()
+  t.dispose()
+  cim_check(seen == [(600.0, 500.0, true, 0.0, 34.0), (980.0, 720.0, false, 20.0, 14.0)], "mixed frame state in \{seen.length()} snapshots")
+}
+
+///|
+fn cim_place_bottom(c : Ctx) -> Double {
+  let (_, y, _) = c.place((100.0, 800.0, 50.0, 20.0), 100.0, 40.0, side=view::Side::Bottom, flip=false)
+  y + 40.0
+}
+
+///|
+test "frame environment reaches placement and the tree before hooks run" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=390.0, h=800.0, platform=2)
+  set_system_bars(59.0, 34.0, 0.0, 0.0)
+  let r = collections::opt_unwrap(view_tree()).root()
+  let c = t.ctx()
+  let seen : Array[(Double, Double, Double, Double, Double)] = []
+  let hook = on_before_frame(fn() {
+    seen.push((c.window_size().1, c.ime_inset(), r.clear().2, cim_place_bottom(c), r.window_h()))
+  })
+  t.set_ime_inset(320.0)
+  t.resize(390.0, 480.0)
+  remove_before_frame(hook)
+  t.dispose()
+  cim_check(!seen.is_empty(), "missing frame hook")
+  for s in seen {
+    cim_check(s == (480.0, 320.0, 0.0, 472.0, 480.0), "height \{s.0}, keyboard \{s.1}, clear \{s.2}, placement \{s.3}, tree \{s.4}")
+  }
+}
+
+///|
+test "frame environment reaches old view hooks even without a tree" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=390.0, h=800.0, platform=2)
+  let c = t.ctx()
+  let seen : Array[Double] = []
+  let hook = on_before_frame(fn() { seen.push(c.ime_inset()) })
+  t.set_ime_inset(320.0)
+  t.resize(390.0, 480.0)
+  remove_before_frame(hook)
+  // Tester::new hosts an old view in a tree. Also exercise the host between trees.
+  view_forget()
+  let hook = on_before_frame(fn() { seen.push(c.ime_inset()) })
+  let split = seen.length()
+  t.set_ime_inset(20.0)
+  t.frame(ms=16.0)
+  remove_before_frame(hook)
+  t.dispose()
+  cim_check(split > 0 && seen.length() > split && seen[0] == 320.0 && seen[split] == 20.0, "stale keyboard in old view hook")
+}
+
+///|
+test "frame environment starts a new tester with the keyboard down" {
+  let t = Tester::tree(fn(_r : view::View) { () }, platform=2)
+  t.set_ime_inset(320.0)
+  t.frame(ms=16.0)
+  t.dispose()
+  let seen : Array[Double] = []
+  let t = Tester::tree(fn(_r : view::View) {
+    seen.push(ime_said.untracked())
+    on_before_frame(fn() { seen.push(g().ime_inset()) }) |> ignore
+  }, platform=2)
+  t.dispose()
+  cim_check(seen.length() >= 2 && seen[0] == 0.0 && seen[1] == 0.0, "keyboard at construction \{seen[0]}, first hook \{seen[1]}")
+}
+
+///|
+test "frame environment invalidates a visible list thumb when only the keyboard changes" {
+  let t = Tester::new(fn(c : Ctx) {
+    c.list("list", 40, 24.0, fn(i : Int) {
+      c.box(h=Size::Px(24.0), fn() { c.text("row \{i}") })
+    }, w=Size::Px(320.0), h=Size::Px(240.0)) |> ignore
+  }, w=320.0, h=240.0, platform=2, pointing=Pointing::Mouse)
+  t.check_looks(false)
+  set_system_bars(0.0, 34.0, 0.0, 0.0)
+  t.wheel(160.0, 120.0, 40.0)
+  t.move_to(318.0, 120.0)
+  for _ in 0..<25 {
+    t.frame(ms=50.0)
+  }
+  let c = t.ctx()
+  let bar = fn() { collections::opt_unwrap(c.bar_drawn(c.id("list"))) }
+  let before = bar()
+  cim_check(before.foot_in == 34.0 && c.bar_shows(before, t.fake.time) > 0.0, "expected a visible thumb above the bars")
+  t.set_ime_inset(320.0)
+  t.fake.time += 16.0
+  on_frame(320.0, 240.0, t.fake.scale, t.fake.time)
+  let updated = bar()
+  t.draw()
+  let rebuilt = bar()
+  t.dispose()
+  cim_check(updated.foot_in == 0.0 && updated.th == rebuilt.th && updated.th > before.th,
+    "thumb clearance \{updated.foot_in}, height \{updated.th}, rebuilt \{rebuilt.th}")
+}
+
+///|
+test "frame environment sizes the root before a resize mounts a branch" {
+  let widths : Array[Double] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() { r.window_w() > 500.0 }, fn(child : view::View) {
+      r.laid_before_causes()
+      child.size(100.0, 30.0)
+      widths.push(r.laid_window_now().2)
+    }, at_once=true)
+  }, w=400.0, h=800.0)
+  t.resize(800.0, 800.0)
+  t.dispose()
+  cim_check(widths == [800.0], "root width at mount \{widths[0]}")
+}
+
+///|
+test "frame environment sets the pixel grid before a resize mounts a branch" {
+  let grids : Array[Double] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.show(fn() { r.window_w() > 500.0 }, fn(child : view::View) {
+      grids.push(signals::untracked(fn() { child.tree.rows_grid_now() }))
+      child.size(100.0, 30.0)
+    }, at_once=true)
+  }, w=400.0, h=800.0, scale=2.0, platform=2)
+  t.set_rows_on_pixels(true)
+  t.frame(ms=16.0)
+  t.set_scale(1.0)
+  t.resize(800.0, 800.0)
+  t.dispose()
+  cim_check(grids == [1.0], "grid at mount \{grids[0]}")
+}
+
+///|
+test "frame environment publishes host window size with its insets" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=600.0, h=500.0, window_inset=true)
+  set_system_bars(0.0, 34.0, 0.0, 0.0)
+  let r = collections::opt_unwrap(view_tree()).root()
+  let seen : Array[(Double, Double, Bool, Double, Double)] = []
+  let stop = signals::effect(fn() {
+    let (w, h) = window_size_now()
+    seen.push((w, h, window_inset_now(), r.keyboard_inset(), r.clear().2))
+  })
+  t.set_ime_inset(20.0)
+  t.set_window_inset(false)
+  cim_check(window_frame(0, 980.0, 720.0, 2.0, 48.0), "host frame refused")
+  stop()
+  t.dispose()
+  cim_check(seen == [(600.0, 500.0, true, 0.0, 34.0), (980.0, 720.0, false, 20.0, 14.0)], "host frame snapshots \{seen.length()}")
+}
+
+///|
+test "frame environment publishes scale and row grid with size and insets" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=400.0, h=800.0, scale=2.0, window_inset=true)
+  t.set_rows_on_pixels(true)
+  set_system_bars(0.0, 34.0, 0.0, 0.0)
+  t.frame(ms=16.0)
+  let tree = collections::opt_unwrap(view_tree())
+  let r = tree.root()
+  let seen : Array[(Double, Double, Double, Bool, Double, Double)] = []
+  let stop = signals::effect(fn() {
+    seen.push((r.pixel_scale(), tree.rows_grid_now(), r.window_w(), window_inset_now(), r.keyboard_inset(), r.clear().2))
+  })
+  t.set_scale(1.0)
+  t.set_window_inset(false)
+  t.set_ime_inset(20.0)
+  t.resize(800.0, 780.0)
+  stop()
+  t.dispose()
+  cim_check(seen == [(2.0, 2.0, 400.0, true, 0.0, 34.0), (1.0, 1.0, 800.0, false, 20.0, 14.0)], "scale snapshots \{seen.length()}")
+}
+
+///|
+test "frame environment publishes content zoom with the new size and window inset" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=800.0, h=600.0, scale=1.0, window_inset=true)
+  let r = collections::opt_unwrap(view_tree()).root()
+  let seen : Array[(Double, Double, Bool, Double)] = []
+  let stop = signals::effect(fn() {
+    seen.push((window_points_to_content_now(100.0), r.window_w(), window_inset_now(), r.pixel_scale()))
+  })
+  set_window_zoom(2.0)
+  t.set_window_inset(false)
+  t.frame(ms=16.0)
+  stop()
+  t.dispose()
+  cim_check(seen == [(100.0, 800.0, true, 1.0), (50.0, 400.0, false, 2.0)], "zoom snapshots \{seen.length()}")
+}
+
+///|
+test "frame environment reaches a tree installed by a before-frame hook" {
+  for replace in [false, true] {
+    let t = Tester::tree(fn(_r : view::View) { () }, w=400.0, h=800.0, window_inset=true)
+    if !replace {
+      view_forget()
+    }
+    let mounted : Array[(Double, Double, Double, Bool)] = []
+    let hook = on_before_frame(fn() {
+      set_view_app(fn(r : view::View) {
+        r.show(fn() { r.window_w() > 500.0 }, fn(child : view::View) {
+          mounted.push(signals::untracked(fn() {
+            (r.window_h(), r.keyboard_inset(), r.clear().2, window_inset_now())
+          }))
+          child.size(100.0, 30.0)
+        }, at_once=true)
+      })
+      set_system_bars(0.0, 34.0, 0.0, 0.0)
+    })
+    t.set_ime_inset(20.0)
+    t.set_window_inset(false)
+    t.resize_next(800.0, 780.0)
+    t.frame(ms=16.0)
+    remove_before_frame(hook)
+    let size = signals::untracked(fn() { window_size_now() })
+    t.dispose()
+    cim_check(size == (800.0, 780.0) && mounted == [(780.0, 20.0, 14.0, false)], "wrong first frame after installing a tree")
+  }
+}

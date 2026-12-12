@@ -1,0 +1,90 @@
+import "signals"
+
+test "smooth fades rebind at equal lengths, ignore negatives and let go of old values" {
+  let lengths = signals::signal((-8.0, 40.0, 0.0, 0.0))
+  let tree = Tree::new(fn(root) {
+    root.fades(lengths, smooth=true)
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  let root = tree.root()
+  let id = root.id()
+  debug_assert(tree.fades_of(id) == (0.0, 40.0, 0.0, 0.0) && tree.fades_smooth_of(id), "no signed public length")
+  lengths.set((8.0, 24.0, 0.0, 0.0))
+  tree.frame(100.0, 100.0, now=1.0)
+  debug_assert(tree.fades_of(id).1 == 24.0 && tree.fades_smooth_of(id), "live update keeps the curve")
+  root.fades((8.0, 24.0, 0.0, 0.0))
+  lengths.set((0.0, 72.0, 0.0, 0.0))
+  tree.frame(100.0, 100.0, now=2.0)
+  debug_assert(!tree.fades_smooth_of(id) && tree.fades_of(id).1 == 24.0, "default rebind clears smooth and stops the old binding")
+  root.fades((8.0, 24.0, 0.0, 0.0), smooth=true)
+  debug_assert(tree.fades_smooth_of(id), "equal lengths can change curve alone")
+  tree.dispose()
+  debug_assert(!tree.fades_smooth_of(id), "released node")
+}
+
+test "smooth fades use the eased opacity at both press and coverage thresholds" {
+  let nodes : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(button) {
+      nodes.push(button)
+      button.over_xy(0.0, 0.0).size(200.0, 100.0).on_press(fn() { () })
+    })
+    root.box(fn(mask) {
+      nodes.push(mask)
+      mask.over_xy(0.0, 0.0).size(200.0, 100.0).fades((0.0, 40.0, 0.0, 0.0))
+      mask.box(fn(cover) {
+        nodes.push(cover)
+        cover.size(200.0, 100.0).bg(0xFFFFFFFFL).points(false)
+        ignore(cover.pointed())
+      })
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let button = nodes[0].id()
+  let cover = nodes[2].id()
+  let area = (90.0, 8.0, 110.0, 12.0)
+  debug_assert(tree.target_at(100.0, 16.0) == Target::Nothing, "linear 0.4 blocks")
+  debug_assert(tree.covered_under(button, cover, area), "linear 0.25 covers")
+  nodes[1].fades((0.0, 40.0, 0.0, 0.0), smooth=true)
+  tree.frame(200.0, 200.0, now=1.0)
+  debug_assert(tree.target_at(100.0, 16.0) == Target::Pressed(button), "smooth 0.352 passes")
+  debug_assert(tree.target_at(100.0, 20.0) == Target::Nothing, "smooth 0.5 blocks")
+  debug_assert(!tree.covered_under(button, cover, area), "smooth 0.15625 does not cover")
+  tree.dispose()
+}
+
+test "smooth fades use the furthest edge, outer on ties, and skip exempt ancestors" {
+  let nodes : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(button) {
+      nodes.push(button)
+      button.over_xy(0.0, 0.0).size(200.0, 100.0).on_press(fn() { () })
+    })
+    root.box(fn(outer) {
+      nodes.push(outer)
+      outer.over_xy(0.0, 0.0).size(200.0, 100.0).fades((0.0, 40.0, 0.0, 0.0), smooth=true)
+      outer.box(fn(inner) {
+        nodes.push(inner)
+        inner.size(200.0, 100.0).fades((0.0, 20.0, 0.0, 0.0))
+        inner.box(fn(cover) {
+          nodes.push(cover)
+          cover.size(200.0, 100.0).bg(0xFFFFFFFFL).points(false)
+          ignore(cover.pointed())
+        })
+      })
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  debug_assert(tree.target_at(100.0, 17.5) == Target::Nothing, "the shorter linear ramp cannot attenuate the winner")
+  let id = nodes[3].id()
+  nodes[2].fades((0.0, 40.0, 0.0, 0.0))
+  tree.frame(200.0, 200.0, now=1.0)
+  debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 0.15625, "outer wins ties")
+  nodes[2].drawn_clear_of(nodes[1])
+  tree.frame(200.0, 200.0, now=2.0)
+  debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 0.25, "only inner fade remains")
+  nodes[2].fades((0.0, 0.0, 0.0, 0.0))
+  tree.frame(200.0, 200.0, now=3.0)
+  debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 1.0, "clear of all")
+  tree.dispose()
+}

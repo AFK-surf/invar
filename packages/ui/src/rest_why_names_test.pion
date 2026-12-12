@@ -1,0 +1,53 @@
+import "view"
+import "signals"
+
+// What keeps a motion going as a frame ends is named where a test is told the app is not at rest (Tester::rest_why):
+// what is said to move, what was read going (Ctx::shows_motion's mover, by its name), and the nodes of the window's
+// tree that read its clock followed (view's Tree::clock_readers), not an empty list.
+
+///|
+fn rwn_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("rest_why_names_test: " + msg, loc="rest_why_names_test.pion")
+  }
+}
+
+test "rest why: a motion read going as the frame was built is named by its mover" {
+  let pulse = Mover::new()
+  pulse.told_as("a pulse", "rest_why_names_test.pion:16")
+  let again = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(Some(40.0)).height(Some(20.0)).alpha(fn() {
+        again.get() |> ignore
+        g().shows_motion(pulse, true)
+        1.0
+      }) |> ignore
+    }) |> ignore
+  })
+  again.set(1)
+  t.frame()
+  let why = t.rest_why()
+  rwn_check(why.contains("a motion said is not at rest: ") && why.contains("read going: a pulse, told at rest_why_names_test.pion:16"), "named: \{why}")
+  t.dispose()
+}
+
+test "rest why: a node of the window's tree reading its clock is named, and where it was made" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(Some(40.0)).height(Some(20.0)).alpha(fn() {
+        let at = b.drawn_while(fn(_) { true })
+        0.5 + 0.0 * at
+      }) |> ignore
+    }, loc="rest_why_names_test.pion:fading") |> ignore
+  })
+  t.frame()
+  let why = t.rest_why()
+  rwn_check(why.contains("the window's tree's clock read by node ") && why.contains("made at ") && why.contains("rest_why_names_test.pion:fading"), "named: \{why}")
+  rwn_check(!why.contains("none named"), "named: \{why}")
+  let idle = t.idle_said().unwrap_or("")
+  rwn_check(idle.contains("the window's tree's clock read by node ") && idle.contains("rest_why_names_test.pion:fading"), "idle_said named: \{idle}")
+  let wanted = t.wanted_why()
+  rwn_check(wanted.contains("the window's tree's clock read by node ") && wanted.contains("rest_why_names_test.pion:fading"), "wanted_why named: \{wanted}")
+  t.dispose()
+}

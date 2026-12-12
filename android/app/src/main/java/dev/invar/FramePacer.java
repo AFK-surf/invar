@@ -1,6 +1,7 @@
 package dev.invar;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Which vsync the app's next frame is drawn for, and what rate the surface says of the display (MBView's, kept apart
@@ -58,6 +59,40 @@ final class FramePacer {
         /** Whether a native view's picture recently redrew and needs high refresh. */
         default boolean pictureActive() {
             return false;
+        }
+    }
+
+    /** The GL thread opens a native solid-glass window. Its expiry runs on the main thread. */
+    abstract static class SolidWake {
+        static final int STARTED = 4;  // Native.takeGpuError scheduling bit, independent of the error flags
+        private final AtomicReference<Runnable> pending = new AtomicReference<>();
+        private volatile int generation;
+
+        abstract void postDelayed(Runnable wake, long delayMs);
+        abstract int currentContext();
+        abstract int currentGeneration();
+        abstract void requestIfActive();
+
+        private void requestIfCurrent(int context, int gen) {
+            if (context == currentContext() && gen == currentGeneration()) requestIfActive();
+        }
+
+        // A view can return with a new generation but its original context and native deadline.
+        void resume(int viewGen) {
+            generation = viewGen;
+        }
+
+        void onError(int flags, int context, int viewGen) {
+            if ((flags & STARTED) == 0) return;
+            generation = viewGen;
+            Runnable wake = new Runnable() {
+                @Override public void run() {
+                    if (pending.compareAndSet(this, null)) requestIfCurrent(context, generation);
+                }
+            };
+            pending.set(wake);
+            requestIfCurrent(context, viewGen);
+            postDelayed(wake, 15_050);  // allow for millisecond rounding after the native deadline
         }
     }
 

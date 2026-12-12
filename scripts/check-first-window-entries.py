@@ -80,6 +80,7 @@ TABLE = {
     "mb_host_window_set_frame": ("held", "the first's frame, put before it is shown, in the order said"),
     "mb_host_window_set_level": ("held", "the first's level, put before it is shown, in the order said"),
     "mb_host_window_set_ignores_mouse": ("held", "the first's click-through, put before it is shown, in the order said"),
+    "mb_host_window_set_hit_rects": ("held", "the first's hit rects, put before it is shown, in the order said"),
     "mb_host_set_badge": ("held", "the count kept, put as its taskbar button is made"),
     "mb_host_set_dark": ("held", "kept, its title bar drawn so as it is made"),
     # an answer true of a window not made yet

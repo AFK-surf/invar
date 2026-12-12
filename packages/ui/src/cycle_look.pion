@@ -26,6 +26,7 @@ struct CycleLook {
   resident : Bool
   held : Bool
   same_box : Bool
+  pure_turn : Bool
   node : Option[view::View]
   wake_from : Double
   look : (Double) -> Look
@@ -58,7 +59,7 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
     return
   }
   self.tick_said(true, period, loc, node=i)
-  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, node: None, wake_from: 0.0 })
+  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0 })
 }
 
 ///|
@@ -79,6 +80,18 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
 /// or a holder already part see-through is multiplied twice, each time rounded, and
 /// its opacity can be a last place off (far less than a shade).
 pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool = false, held~ : Bool = true, same_box~ : Bool = false, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
+  register_cycle_look(node, period, look, resident=resident, held=held, same_box=same_box, pure_turn=false, wake_from=wake_from, loc=loc)
+}
+
+///|
+/// Turn the node's own marks about their combined center. The callback maps phase [0, 1)
+/// to radians. The cycle sleeps when no rotation can reach the clip and resumes at the
+/// current clock phase. Timing, replacement and cycle_look_clear work as for cycle_look.
+pub fn cycle_turn(node : view::View, period : Double, angle : (Double) -> Double, resident~ : Bool = false, held~ : Bool = true, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
+  register_cycle_look(node, period, fn(p) { look(rot=angle(p)) }, resident=resident, held=held, same_box=false, pure_turn=true, wake_from=wake_from, loc=loc)
+}
+
+fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, loc~ : String) -> Unit {
   guard node.alive() else { return }
   if period <= 0.0 {
     cycle_look_clear(node)
@@ -103,7 +116,7 @@ pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, r
       }
     })
   }
-  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, node: Some(node), wake_from }))
+  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from }))
   tree.repaint_node(id)
 }
 
@@ -193,7 +206,19 @@ fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
     } else {
       next_step
     }
-    (if self.node is Some(_) { (sampled % self.period) / self.period } else { p - p.floor() }, next)
+    let phase = if self.node is Some(_) {
+      let mut rem = sampled - start
+      if rem < 0.0 {
+        rem = rem + self.period
+      } else if rem >= self.period {
+        rem = rem - self.period
+      }
+      let frac = rem / self.period
+      if frac < 0.0 || frac >= 1.0 { 0.0 } else { frac }
+    } else {
+      p - p.floor()
+    }
+    (phase, next)
   } else {
     let p = now / self.period
     (p - p.floor(), -1.0)
@@ -214,7 +239,7 @@ struct CycleBounds {
   mut cy1 : Double
 }
 
-fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
+fn CycleBounds::meets(self : CycleBounds, l : Look, all_angles~ : Bool = false) -> Bool {
   if self.cx1 <= self.cx0 || self.cy1 <= self.cy0 { return false }
   let px = self.x0 + l.ox * (self.x1 - self.x0)
   let py = self.y0 + l.oy * (self.y1 - self.y0)
@@ -225,7 +250,7 @@ fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
   let bx = (self.x1 - px) * l.sx
   let ay = (self.y0 - py) * l.sy
   let by = (self.y1 - py) * l.sy
-  if l.rot != 0.0 {
+  if all_angles || l.rot != 0.0 {
     let w = dmax(ax.abs(), bx.abs()) + pad
     let h = dmax(ay.abs(), by.abs()) + pad
     let r = (w * w + h * h).sqrt()
@@ -238,7 +263,10 @@ fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
 // An unconstrained callback can bring a mark back on a later step. A short
 // resident period has few enough distinct phases to check them all.
 fn CycleLook::can_enter(self : CycleLook, bounds : CycleBounds, current : Look) -> Bool {
-  if self.node is None || bounds.meets(current) { return true }
+  if self.node is None { return true }
+  // A center turn stays inside the same circle at every phase, including zero.
+  if self.pure_turn { return bounds.meets(current, all_angles=true) }
+  if bounds.meets(current) { return true }
   if self.same_box { return false }
   if !self.resident { return true }
   let steps = self.period / cycle_step_ms
@@ -282,9 +310,9 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     bounds.y1 = dmax(bounds.y1, y1)
     let kind = a[b + 5]
     let mut pad = if kind == 2.0f { 3.0 * a[b + 7].to_double().abs() + 2.0 }
-      else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
-      else if kind == 16.0f { 1.0 }
-      else { 0.0 } // Line and shape instances already include the stroke.
+    else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
+    else if kind == 16.0f { 1.0 }
+    else { 0.0 } // Line and shape instances already include the stroke.
     let angle = a[b + 32].to_double()
     if angle != 0.0 {
       let px = a[b + 33].to_double()
@@ -301,7 +329,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     // A local clip turns with its instance. Only screen-space clips can
     // narrow the viewport in these coordinates.
     let clip = (angle == 0.0 || a[b + 35] > 0.5f) &&
-      (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
+    (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
     bounds.cx0 = dmin(bounds.cx0, if clip { dmax(0.0, a[b + 16].to_double() - fringe) } else { 0.0 })
     bounds.cy0 = dmin(bounds.cy0, if clip { dmax(0.0, a[b + 17].to_double() - fringe) } else { 0.0 })
     bounds.cx1 = dmax(bounds.cx1, if clip { dmin(self.width, a[b + 18].to_double() + fringe) } else { self.width })
@@ -363,9 +391,11 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
   let kind = a[b + 5].to_double()
   if l.alpha != 1.0 {
     a[b + 11] = (a[b + 11].to_double() * l.alpha).to_float()
-    // (a rect's border colour, a gradient's end)
+    // (a rect's border colour, a gradient's end, or a horizontal-gradient glyph's right alpha)
     if kind == 0.0 || kind == 16.0 {
       a[b + 15] = (a[b + 15].to_double() * l.alpha).to_float()
+    } else if kind == 1.0 && a[b + 4] > 0.5f {
+      a[b + 39] = (a[b + 39].to_double() * l.alpha).to_float()
     }
   }
   let scales = l.sx != 1.0 || l.sy != 1.0
@@ -381,9 +411,12 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
     let sm = dmin(l.sx, l.sy)
     a[b + 2] = (a[b + 2].to_double() * l.sx).to_float()
     a[b + 3] = (a[b + 3].to_double() * l.sy).to_float()
-    a[b + 4] = (a[b + 4].to_double() * sm).to_float()
-    // Kind 10 stores a normalized Bezier control point in the corner slots.
-    if kind != 10.0 {
+    if kind != 1.0 {
+      a[b + 4] = (a[b + 4].to_double() * sm).to_float()
+    }
+    // Kind 10 stores a normalized Bezier control point in the corner slots;
+    // kind 1 stores the horizontal-gradient right-edge RGBA color in 36..39.
+    if kind != 1.0 && kind != 10.0 {
       for j in 36..<40 {
         a[b + j] = (a[b + j].to_double() * sm).to_float()
       }

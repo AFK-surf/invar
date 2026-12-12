@@ -18,12 +18,17 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
+#include <fcntl.h>
+#include <io.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "hit_rects.h"
+#include "win_backdrop.h"
+#include "win_display_change.h"
 
 static size_t test_out_bytes_len = 0;
 
@@ -89,6 +94,10 @@ static HRESULT test_qi_dxgi(ID3D11Device *d, IDXGIDevice1 **out) {
   return d->QueryInterface(__uuidof(IDXGIDevice1), (void **)out);
 }
 #define MB_WIN_QI_DXGI_DEVICE(d, out) test_qi_dxgi((d), (out))
+
+// a window's own chain refused on purpose for this one window while set (make_own_chain)
+static HWND own_chain_refused = NULL;
+#define MB_WIN_OWN_CHAIN_REFUSED(hwnd) (own_chain_refused && (hwnd) == own_chain_refused)
 
 static int dcomp_commit_calls = 0;
 static HRESULT test_dcomp_commit(void *) {
@@ -434,14 +443,12 @@ static void test_partial_redraw_cull(void) {
   sc[(size_t)path_idx * MB_INST + 8] = 0.20f;
   sc[(size_t)path_idx * MB_INST + 9] = 0.90f;
   sc[(size_t)path_idx * MB_INST + 10] = 0.45f;
-  int segs_before = segs_upload_calls;
   mb_host_render_dirty(0.0, 0.0, 96.0, 40.0);
   mb_host_render_dirty(12.0, 84.0, 32.0, 32.0);
   int np = 0;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20, &np) == 1);
   CHECK(np == 2);
   int partial_submitted = encode_inst_submitted;
-  int segs_delta = segs_upload_calls - segs_before;
   int lens_after_cull = encode_lens_drawn;
   uint8_t *px_partial = read_offscreen_bgra(W, H);
 
@@ -453,30 +460,26 @@ static void test_partial_redraw_cull(void) {
   uint8_t *px_ref = read_offscreen_bgra(W, H);
   CHECK(px_partial != NULL && px_ref != NULL);
   int diff_bytes = bgra_diff_bytes(px_partial, px_ref, W, H);
-  printf("win_vbuf: partial redraw full_sub=%d part_sub=%d lens_drawn=%d segs_delta=%d diff_bytes=%d\n",
-         full_submitted, partial_submitted, lens_after_cull, segs_delta, diff_bytes);
-  CHECK(segs_delta == 1);
+  printf("win_vbuf: partial redraw full_sub=%d part_sub=%d lens_drawn=%d diff_bytes=%d\n",
+         full_submitted, partial_submitted, lens_after_cull, diff_bytes);
   CHECK(lens_after_cull == 0);
   // Not culled, two parts would submit about twice the whole frame's instances; culled, fewer than it once.
   CHECK(partial_submitted < full_submitted);
   CHECK(diff_bytes == 0);
   free(px_partial);
 
-  // Three parts, one of them over the lens: the lens drawn (once), one segs upload, the same pixels.
+  // Three parts, one of them over the lens: the lens drawn (once), the same pixels.
   mb_host_render_dirty(100.0, 4.0, 20.0, 20.0);
   mb_host_render_dirty(80.0, 80.0, 44.0, 44.0);
   mb_host_render_dirty(40.0, 50.0, 16.0, 16.0);
-  segs_before = segs_upload_calls;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20, &np) == 1);
   CHECK(np == 3);
-  int three_segs = segs_upload_calls - segs_before;
   int three_lens = encode_lens_drawn;
   int three_submitted = encode_inst_submitted;
   uint8_t *px_three = read_offscreen_bgra(W, H);
   int diff_three = bgra_diff_bytes(px_three, px_ref, W, H);
-  printf("win_vbuf: partial redraw 3 parts part_sub=%d lens_drawn=%d segs_delta=%d diff_bytes=%d\n",
-         three_submitted, three_lens, three_segs, diff_three);
-  CHECK(three_segs == 1);
+  printf("win_vbuf: partial redraw 3 parts part_sub=%d lens_drawn=%d diff_bytes=%d\n",
+         three_submitted, three_lens, diff_three);
   CHECK(three_lens == 1);
   CHECK(three_submitted < full_submitted);
   CHECK(diff_three == 0);
@@ -1120,12 +1123,818 @@ static void test_strict_surface_waits_for_dcomp(void) {
   if (failed == f0) printf("win_vbuf: strict surface waits for its composed chain ok\n");
 }
 
+// A transparent surface opted in to an opaque chain of its own where its composed one cannot be made (clear_bg 2,
+// hostapi embed_attach's opaque_fallback): with DirectComposition it is drawn as a strict one is, pixel for pixel;
+// with DirectComposition gone as the device is made again (here MBUI_NO_DCOMP) it is drawn opaque, mb_render_composed
+// 0, the first frame after the change showing nothing and asking for the next (so what reads mb_render_composed in the
+// next frame's on_before_frame, an embedding host's region, comes before the first opaque frame); its composed chain
+// tried again on the strict one's backoff, its own drawn on meanwhile and kept where a try fails; once one is made,
+// taken back the same way (that frame showing nothing, its own chain kept on screen till a composed frame is drawn),
+// the device not made again. Attached with no DirectComposition at all (embedded), drawn opaque from its first frame.
+static IDXGISwapChain1 *chain_of(int wid) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  IDXGISwapChain1 *c = chain;
+  rw = back;
+  return c;
+}
+// A surface's frame presented as the host does, whether or not there is a device (its present may make it again).
+static int present_raw(int wid, double red) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  float r[MB_INST];
+  fill_p0_rect(r, 0.0, 0.0, 120.0, 120.0, 0.0, red, 0.2, 0.3, 1.0, 0.0);
+  mb_host_render_dirty(0.0, 0.0, 120.0, 120.0);
+  int ok = mb_render_present_opts(r, 1, 0.0, 0.0, 0.0, 0);
+  rw = back;
+  return ok;
+}
+static uint8_t *canvas_bgra(int wid, int *out_w, int *out_h) {
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  ID3D11Texture2D *cv = canvas;
+  rw = back;
+  if (!cv || !ctx) return NULL;
+  D3D11_TEXTURE2D_DESC d;
+  cv->GetDesc(&d);
+  d.Usage = D3D11_USAGE_STAGING;
+  d.BindFlags = 0;
+  d.MiscFlags = 0;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *st = NULL;
+  if (FAILED(dev->CreateTexture2D(&d, NULL, &st)) || !st) return NULL;
+  ctx->CopyResource(st, cv);
+  uint8_t *out = NULL;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+    out = (uint8_t *)malloc((size_t)d.Width * d.Height * 4u);
+    for (UINT y = 0; out && y < d.Height; y++) memcpy(out + (size_t)y * d.Width * 4u, (uint8_t *)m.pData + (size_t)y * m.RowPitch, (size_t)d.Width * 4u);
+    ctx->Unmap(st, 0);
+  }
+  st->Release();
+  *out_w = (int)d.Width;
+  *out_h = (int)d.Height;
+  return out;
+}
+static void test_opaque_fallback_surface(void) {
+  int f0 = failed;
+  win_device_teardown();
+  for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  HWND primary = CreateWindowExW(0, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
+                                 NULL, NULL, NULL);
+  HWND side = primary ? CreateWindowExW(0, L"STATIC", L"opted in", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
+                                        NULL, NULL, NULL) : NULL;
+  HWND strict = primary ? CreateWindowExW(0, L"STATIC", L"strict", WS_CHILD | WS_VISIBLE, 200, 0, 120, 120, primary,
+                                          NULL, NULL, NULL) : NULL;
+  CHECK(primary && side && strict);
+  if (!primary || !side || !strict || mb_render_init(primary) != 1 || !dcomp) {
+    printf("win_vbuf: opaque fallback: no DirectComposition here, skipped\n");
+  } else {
+    CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 1);
+    CHECK(mb_render_composed(1) == 1 && mb_render_composed(3) == 1 && render_wins[1].chain_wait_at == 0.0);
+    // With DirectComposition: drawn as the strict one is, pixel for pixel.
+    CHECK(strict_present_drawn(1, 0.9) == 1 && strict_present_drawn(3, 0.9) == 1);
+    int w1 = 0, h1 = 0, w3 = 0, h3 = 0;
+    uint8_t *p1 = canvas_bgra(1, &w1, &h1), *p3 = canvas_bgra(3, &w3, &h3);
+    CHECK(p1 && p3 && w1 == w3 && h1 == h3 && memcmp(p1, p3, (size_t)w1 * h1 * 4u) == 0);
+    free(p1);
+    free(p3);
+    uint32_t rebuilds0 = dev_rebuild_count;
+    test_present_time_ms = 50000.0;
+    strict_lose_device_no_dcomp();
+    CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);
+    // Composed -> opaque: its own chain made on a dedicated HTTRANSPARENT child HWND, read 0 at once; the strict one
+    // waits (as before).
+    CHECK(strict_has_chain(1) && mb_render_composed(1) == 0 && !render_win_composed(&render_wins[1]));
+    CHECK(render_wins[1].own_hwnd != NULL && GetParent(render_wins[1].own_hwnd) == side);
+    CHECK(SendMessageW(render_wins[1].own_hwnd, WM_NCHITTEST, 0, 0) == HTTRANSPARENT);
+    mb_render_sync_own_hwnd(1, 140, 130);
+    {
+      RECT orc = {};
+      GetClientRect(render_wins[1].own_hwnd, &orc);
+      CHECK(orc.right == 140 && orc.bottom == 130);
+    }
+    mb_render_sync_own_hwnd(1, 120, 120);
+    CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
+    CHECK(!strict_has_chain(3) && mb_render_composed(3) == 0);
+    // The first frame after the change shows nothing and asks for the next at once.
+    test_wake_window_last_wid = -1;
+    CHECK(strict_present(1, 0.5) == 0);
+    CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0 && render_wins[1].last_presented == 0);
+    // The next: the first opaque frame, drawn.
+    CHECK(strict_present_drawn(1, 0.5) == 1 && mb_render_composed(1) == 0);
+    // Before its time: drawn opaque, no try.
+    CHECK(strict_present_drawn(1, 0.45) == 1 && render_wins[1].chain_wait_n == 1);
+    // Its time come, DirectComposition still gone: its own chain kept and drawn on, the next try after 200 ms.
+    IDXGISwapChain1 *own = chain_of(1);
+    test_present_time_ms = render_wins[1].chain_wait_at;
+    double at = test_present_time_ms;
+    CHECK(strict_present_drawn(1, 0.4) == 1);
+    CHECK(chain_of(1) == own && mb_render_composed(1) == 0 && render_wins[1].own_held == NULL);
+    CHECK(render_wins[1].chain_wait_n == 2 && render_wins[1].chain_wait_at - at == 200.0);
+    // DirectComposition back: at its next try its composed chain made, that frame showing nothing (its own chain kept
+    // on screen), read 1 already; the next drawn composed, its own let go of, the device not made again.
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    test_present_time_ms = render_wins[1].chain_wait_at;
+    test_wake_window_last_wid = -1;
+    CHECK(strict_present(1, 0.3) == 0);
+    CHECK(mb_render_composed(1) == 1 && render_wins[1].own_held == own && chain_of(1) != own);
+    CHECK(render_wins[1].own_hwnd != NULL && IsWindow(render_wins[1].own_hwnd));
+    CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0 && render_wins[1].chain_wait_at == 0.0);
+    CHECK(strict_present_drawn(1, 0.3) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
+    CHECK(render_wins[1].own_hwnd == NULL);
+    CHECK(dev_rebuild_count == rebuilds0 + 1);
+    test_present_time_ms = 0.0;
+
+    // Changed back within one present, against what mb_render_composed said as the frame came, not the frame drawn
+    // last. (1) The device lost and not made again at once (its backoff), drawn composed before: read 0 meanwhile; the
+    // surface's own frame makes it again, composed: that frame shows nothing, the next asked for at once, the one
+    // after drawn composed. (2) One opened opted in during the backoff (no frame drawn yet), its frame making the device
+    // again: the same. (3) Its own chain refused as the device is made again (it waits, nothing drawn), its composed
+    // chain made by the try in its frame: the same, the next asked for (else nothing would ask for it).
+    HWND late = CreateWindowExW(0, L"STATIC", L"opted in late", WS_CHILD | WS_VISIBLE, 0, 130, 120, 120, primary,
+                                NULL, NULL, NULL);
+    CHECK(late != NULL);
+    for (int path = 1; late && path <= 2; path++) {
+      int wid = path == 1 ? 1 : 2;
+      dev_lost_until_ms = GetTickCount64() + 600000;
+      win_handle_device_lost();
+      CHECK(dev == NULL && mb_render_composed(wid) == 0);
+      if (path == 2) CHECK(mb_render_open_ex(2, late, 2) == 1 && render_wins[2].composed_shown == 0);
+      dev_lost_until_ms = 0;
+      test_wake_window_last_wid = -1;
+      int before = mb_render_composed(wid);
+      CHECK(before == 0 && present_raw(wid, 0.25) == 0);
+      CHECK(dev != NULL && mb_render_composed(wid) == 1);
+      CHECK(test_wake_window_last_wid == wid && test_wake_window_last_ms == 0.0 && render_wins[wid].last_presented == 0);
+      CHECK(strict_present_drawn(wid, 0.25) == 1 && mb_render_composed(wid) == 1);
+      if (failed != f0) printf("win_vbuf: opaque fallback: changed back within a present, path %d failed\n", path);
+    }
+    if (late) {
+      dev_lost_until_ms = GetTickCount64() + 600000;
+      win_handle_device_lost();
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      own_chain_refused = side;
+      dev_lost_until_ms = 0;
+      win_device_rebuild();
+      own_chain_refused = NULL;
+      CHECK(dev != NULL && !strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      mb_render_chains_retry_now();
+      test_wake_window_last_wid = -1;
+      CHECK(present_raw(1, 0.2) == 0 && mb_render_composed(1) == 1);
+      CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0);
+      CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 1);
+      if (failed != f0) printf("win_vbuf: opaque fallback: changed back within a present, path 3 failed\n");
+
+      // Path 3b: own_chain_refused during rebuild, then DComp stays absent while own_chain_refused clears:
+      // win_chain_try falls back to make_own_chain so the opted-in surface is not stranded blank, and keeps retrying.
+      dev_lost_until_ms = GetTickCount64() + 600000;
+      win_handle_device_lost();
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      own_chain_refused = side;
+      dev_lost_until_ms = 0;
+      win_device_rebuild();
+      own_chain_refused = NULL;
+      CHECK(dev != NULL && !strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
+      mb_render_chains_retry_now();
+      CHECK(present_raw(1, 0.2) == 0 && strict_has_chain(1) && render_wins[1].own_hwnd != NULL &&
+            render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
+      CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 0);
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      mb_render_chains_retry_now();
+      CHECK(present_raw(1, 0.2) == 0 && mb_render_composed(1) == 1);
+      CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_hwnd == NULL);
+    }
+
+    // Forgetting an opted-in surface directly while in opaque fallback destroys own_hwnd synchronously.
+    if (late) {
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      mb_render_forget(2);
+      CHECK(mb_render_open_ex(2, late, 2) == 1 && render_wins[2].own_hwnd != NULL);
+      HWND saved_own = render_wins[2].own_hwnd;
+      CHECK(IsWindow(saved_own) && strict_present_drawn(2, 0.6) == 1);
+      mb_render_forget(2);
+      CHECK(render_wins[2].own_hwnd == NULL && !IsWindow(saved_own));
+      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      DestroyWindow(late);
+    }
+
+    // Embedded, no DirectComposition at all: the opted-in one attached opaque, drawn from its first frame, its composed
+    // chain tried on its backoff; the strict one not attached (as before). DirectComposition back (a display changed):
+    // taken back as above.
+    win_device_teardown();
+    for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+    rw = &render_wins[0];
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
+    CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 0);
+    CHECK(mb_render_composed(1) == 0 && render_wins[1].chain_wait_at > 0.0);
+    CHECK(render_wins[1].own_hwnd != NULL && GetParent(render_wins[1].own_hwnd) == side);
+    CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 0);
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    mb_render_chains_retry_now();
+    CHECK(strict_present(1, 0.7) == 0 && mb_render_composed(1) == 1 && render_wins[1].own_held != NULL);
+    CHECK(render_wins[1].own_hwnd != NULL && IsWindow(render_wins[1].own_hwnd));
+    CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
+    CHECK(render_wins[1].own_hwnd == NULL);
+  }
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  test_present_time_ms = 0.0;
+  win_device_teardown();
+  for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  if (strict) DestroyWindow(strict);
+  if (side) DestroyWindow(side);
+  if (primary) DestroyWindow(primary);
+  if (failed == f0) printf("win_vbuf: opaque fallback surface ok\n");
+}
+
+static int acquire_active_luid(LUID *luid_out) {
+  uint64_t gen = 0;
+  ID3D11Device *d = (ID3D11Device *)mb_render_device_acquire(&gen);
+  if (!d) return 0;
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  DXGI_ADAPTER_DESC desc = {};
+  int ok = 0;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd &&
+      SUCCEEDED(xd->GetAdapter(&a)) && a && SUCCEEDED(a->GetDesc(&desc))) {
+    if (luid_out) *luid_out = desc.AdapterLuid;
+    ok = 1;
+  }
+  if (a) a->Release();
+  if (xd) xd->Release();
+  d->Release();
+  return ok;
+}
+
+struct StderrPipeCapture {
+  int saved_fd;
+  int pipe_fds[2];
+  bool active;
+  void begin() {
+    saved_fd = -1;
+    pipe_fds[0] = -1;
+    pipe_fds[1] = -1;
+    active = false;
+    fflush(stderr);
+    int fd = _fileno(stderr);
+    if (fd < 0) return;
+    if (_pipe(pipe_fds, 16384, _O_BINARY) != 0) return;
+    saved_fd = _dup(fd);
+    if (saved_fd < 0 || _dup2(pipe_fds[1], fd) != 0) {
+      if (saved_fd >= 0) _close(saved_fd);
+      _close(pipe_fds[0]);
+      _close(pipe_fds[1]);
+      saved_fd = -1;
+      pipe_fds[0] = pipe_fds[1] = -1;
+      return;
+    }
+    _close(pipe_fds[1]);
+    pipe_fds[1] = -1;
+    active = true;
+  }
+  void end(char *buf, size_t cap) {
+    if (buf && cap > 0) buf[0] = '\0';
+    if (!active) return;
+    fflush(stderr);
+    int fd = _fileno(stderr);
+    if (fd >= 0 && saved_fd >= 0) _dup2(saved_fd, fd);
+    if (saved_fd >= 0) {
+      _close(saved_fd);
+      saved_fd = -1;
+    }
+    size_t total = 0;
+    if (buf && cap > 1 && pipe_fds[0] >= 0) {
+      for (;;) {
+        int r = _read(pipe_fds[0], buf + total, (unsigned int)(cap - 1 - total));
+        if (r <= 0) break;
+        total += (size_t)r;
+        if (total + 1 >= cap) break;
+      }
+      buf[total] = '\0';
+    }
+    if (pipe_fds[0] >= 0) {
+      _close(pipe_fds[0]);
+      pipe_fds[0] = -1;
+    }
+    active = false;
+  }
+};
+
+static int g_probe_log_n = 0;
+static int g_probe_log_pref[8];
+static int g_probe_log_ok[8];
+static void record_probe_log(int is_preferred, int ok) {
+  if (g_probe_log_n < 8) {
+    g_probe_log_pref[g_probe_log_n] = is_preferred;
+    g_probe_log_ok[g_probe_log_n] = ok;
+    g_probe_log_n++;
+  }
+}
+static uint64_t g_test_pref_now_ms = 1000ULL;
+static uint64_t test_pref_clock_ms(void) { return g_test_pref_now_ms; }
+
+static void test_preferred_adapter_luid(void) {
+  int f0 = failed;
+  win_device_teardown();
+  for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
+  mb_render_set_preferred_adapter_luid(0, 0);
+  test_treat_adapter_as_hardware = 0;
+  test_force_adapter_software = 0;
+  test_fail_pipeline_count = 0;
+  test_fail_preferred_create_device = 0;
+  test_fail_default_hardware_device = 0;
+  test_force_warm_luid_mismatch = 0;
+  test_force_default_luid_mismatch = 0;
+  test_probe_log_fn = NULL;
+  test_preferred_now_ms_fn = NULL;
+
+  IDXGIFactory1 *factory = NULL;
+  CHECK(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory)) && factory != NULL);
+  LUID luid0 = {0, 0};
+  LUID luid1 = {0, 0};
+  LUID sw_luid = {0, 0};
+  bool have_luid0 = false;
+  bool have_luid1 = false;
+  bool have_sw = false;
+  if (factory) {
+    for (UINT i = 0; i < 16; i++) {
+      IDXGIAdapter1 *cand = NULL;
+      if (FAILED(factory->EnumAdapters1(i, &cand)) || !cand) break;
+      DXGI_ADAPTER_DESC1 desc = {};
+      if (SUCCEEDED(cand->GetDesc1(&desc))) {
+        if (!have_luid0) {
+          luid0 = desc.AdapterLuid;
+          have_luid0 = true;
+        } else if (!have_luid1 &&
+                   (desc.AdapterLuid.LowPart != luid0.LowPart || desc.AdapterLuid.HighPart != luid0.HighPart)) {
+          luid1 = desc.AdapterLuid;
+          have_luid1 = true;
+        }
+        if (!have_sw && win_adapter_is_software(cand)) {
+          sw_luid = desc.AdapterLuid;
+          have_sw = true;
+        }
+      }
+      cand->Release();
+    }
+    factory->Release();
+  }
+  CHECK(have_luid0);
+  if (!have_luid0) return;
+  LUID target_luid = have_luid1 ? luid1 : luid0;
+
+  char err_buf[8192];
+  StderrPipeCapture cap;
+  LUID got = {0, 0};
+
+  // 0. Real software adapter rejection: never preempts hardware and never passes WARP hardware recovery probe.
+  if (have_sw) {
+    mb_render_set_preferred_adapter_luid(sw_luid.LowPart, sw_luid.HighPart);
+    cap.begin();
+    int ok_sw = mb_render_init(NULL);
+    cap.end(err_buf, sizeof err_buf);
+    CHECK(ok_sw == 1);
+    CHECK(strstr(err_buf, "is a software adapter; falling back to default hardware adapter") != NULL);
+
+    // WARP recovery probe must reject software-only adapters instead of falsely clearing using_warp_fallback.
+    test_hw_probe_fn = NULL;
+    is_offscreen_mode = 0;
+    initial_device_is_warp = 0;
+    using_warp_fallback = 1;
+    g_probe_log_n = 0;
+    test_probe_log_fn = record_probe_log;
+    int sw_rec = win_try_recover_hardware();
+    test_probe_log_fn = NULL;
+    if (device_is_software) {
+      CHECK(sw_rec == 0 && using_warp_fallback == 1);
+      CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 0);
+    }
+    using_warp_fallback = 0;
+    win_device_teardown();
+  }
+
+  // On GPU-less CI runners where every enumerated adapter is software, treat adapters as hardware for the
+  // multi-GPU hardware selection, pipeline-fallback, and recovery-probe path tests below.
+  test_treat_adapter_as_hardware = 1;
+
+  // 1. Existing hardware adapter LUID selects that adapter and win_adapter_say prints luid=0x...:0x...
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  cap.begin();
+  int ok1 = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok1 == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  char want_luid_str[64];
+  snprintf(want_luid_str, sizeof want_luid_str, "luid=0x%08lx:0x%08lx",
+           (unsigned long)(uint32_t)target_luid.HighPart, (unsigned long)target_luid.LowPart);
+  CHECK(strstr(err_buf, want_luid_str) != NULL);
+
+  // 2a. Non-existent LUID falls back to default hardware adapter (Option B) and logs.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
+  cap.begin();
+  int ok2a = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok2a == 1);
+  CHECK(acquire_active_luid(&got) && !(got.LowPart == 0xdeadbeefu && got.HighPart == 0x12345678));
+  CHECK(strstr(err_buf, "preferred adapter luid=0x12345678:0xdeadbeef not found") != NULL);
+
+  // 2b. Found LUID whose D3D11CreateDevice fails falls back to default hardware adapter (Option B) and logs hr=.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  test_fail_preferred_create_device = 2;
+  cap.begin();
+  int ok2b = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  test_fail_preferred_create_device = 0;
+  CHECK(ok2b == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(strstr(err_buf, "D3D11CreateDevice failed (hr=0x") != NULL);
+
+  // 2c. Cold start (no WarmStart): found LUID whose D3D11CreateDevice succeeds but make_pipeline() fails falls back
+  // to default hardware in the same mb_render_init() call, marks preferred LUID degraded, and fires device_restored
+  // notifications so resources invalidated by the failed attempt's win_device_teardown() are reloaded.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  int cold_img_rest0 = test_image_restored_calls;
+  int cold_st_rest0 = test_stream_restored_calls;
+  int cold_vw_rest0 = test_views_restored_calls;
+  test_fail_pipeline_count = 1;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  cap.begin();
+  int ok2c = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  test_force_default_luid_mismatch = 0;
+  test_fail_pipeline_count = 0;
+  CHECK(ok2c == 1 && using_warp_fallback == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  CHECK(test_image_restored_calls == cold_img_rest0 + 1);
+  CHECK(test_stream_restored_calls == cold_st_rest0 + 1);
+  CHECK(test_views_restored_calls == cold_vw_rest0 + 1);
+  CHECK(strstr(err_buf, "failed pipeline/surface init; falling back to default hardware adapter") != NULL);
+
+  // 3. (0, 0) clears preference (and degraded state) and restores default adapter with no preferred-adapter log.
+  mb_render_set_preferred_adapter_luid(0, 0);
+  uint32_t chk_lo = 1;
+  int32_t chk_hi = 1;
+  CHECK(!preferred_luid_get(&chk_lo, &chk_hi) && chk_lo == 0u && chk_hi == 0);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  win_device_teardown();
+  cap.begin();
+  int ok3 = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok3 == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(strstr(err_buf, "preferred adapter") == NULL);
+
+  // 4a. WarmStart always warms default adapter even if a preferred LUID was set earlier, so clearing to (0, 0)
+  // before mb_render_init() never inherits a stale non-default adapter.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  mb_render_set_preferred_adapter_luid(0, 0);
+  CHECK(mb_render_init(NULL) == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // 4b. WarmStart mismatch with non-existent LUID keeps the warmed default device (no redundant teardown).
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0, 0);
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  uint64_t gen_warm_keep = mb_render_device_gen();
+  mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
+  cap.begin();
+  int ok4b = mb_render_init(NULL);
+  cap.end(err_buf, sizeof err_buf);
+  CHECK(ok4b == 1);
+  CHECK(mb_render_device_gen() == gen_warm_keep);
+  CHECK(strstr(err_buf, "keeping warmed default adapter") != NULL);
+
+  // 4c. WarmStart mismatch with existing target LUID tears down, rebuilds onto target LUID, and fires
+  // device_restored notifications so pre-init uploaded resources are not stranded in needs_reload.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0, 0);
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  uint64_t gen_warm_rebuild = mb_render_device_gen();
+  int img_restored_before = test_image_restored_calls;
+  int st_restored_before = test_stream_restored_calls;
+  int vw_restored_before = test_views_restored_calls;
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  if (!have_luid1) test_force_warm_luid_mismatch = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_force_warm_luid_mismatch = 0;
+  CHECK(mb_render_device_gen() > gen_warm_rebuild);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(test_image_restored_calls == img_restored_before + 1);
+  CHECK(test_stream_restored_calls == st_restored_before + 1);
+  CHECK(test_views_restored_calls == vw_restored_before + 1);
+
+  // 4d. win_device_rebuild() honors preferred LUID, and falls back to default hardware in the same call when
+  // preferred adapter's pipeline fails (marking preferred degraded without falling back to WARP).
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  win_device_teardown();
+  dev_lost_until_ms = 0;
+  dev_lost_streak = 0;
+  hw_rebuild_fails = 0;
+  initial_device_is_warp = 0;
+  is_offscreen_mode = 0;
+  CHECK(win_device_rebuild() == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+
+  win_device_teardown();
+  dev_lost_until_ms = 0;
+  dev_lost_streak = 0;
+  hw_rebuild_fails = 0;
+  g_test_pref_now_ms = 1000ULL;
+  test_preferred_now_ms_fn = test_pref_clock_ms;
+  test_fail_pipeline_count = 1;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  cap.begin();
+  int rb_pipe_ok = win_device_rebuild();
+  cap.end(err_buf, sizeof err_buf);
+  test_force_default_luid_mismatch = 0;
+  test_fail_pipeline_count = 0;
+  CHECK(rb_pipe_ok == 1 && using_warp_fallback == 0 && hw_rebuild_fails == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  CHECK(strstr(err_buf, "failed pipeline/swapchain rebuild; falling back to default hardware adapter") != NULL);
+
+  // 4e. win_try_recover_hardware(): degraded preferred LUID is skipped during cooldown (probes default only, never
+  // thrashes WARP); once the bounded cooldown expires it is retried automatically without re-calling the setter,
+  // recovers onto target_luid, and clears the degraded state.
+  test_hw_probe_fn = NULL;
+  is_offscreen_mode = 0;
+  initial_device_is_warp = 0;
+  g_test_pref_now_ms = 1000ULL + 60000ULL;
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  g_probe_log_n = 0;
+  test_probe_log_fn = record_probe_log;
+  using_warp_fallback = 1;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0);
+  test_force_default_luid_mismatch = 0;
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // Cooldown expired: without calling mb_render_set_preferred_adapter_luid(), preferred GPU is retried and restored.
+  g_test_pref_now_ms = 1000ULL + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  g_probe_log_n = 0;
+  using_warp_fallback = 1;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 1 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
+  g_probe_log_n = 0;
+  using_warp_fallback = 1;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+  test_probe_log_fn = NULL;
+  test_preferred_now_ms_fn = NULL;
+
+  // 4f. Embed host mode (mb_render_init(NULL)): DirectComposition is optional, so missing DComp on the preferred GPU
+  // keeps the preferred adapter (never tears down or switches to default hardware) so shared-texture hosts stay on the
+  // requested adapter.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+  CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+
+  // 4g. Cold-start preferred pipeline failure + default hardware failure falls back to WARP with using_warp_fallback=1
+  // (not locked in initial_device_is_warp=1): steps along the real 60s frame probe gate across the 5-minute degraded
+  // cooldown (60s..240s stay on WARP), then recovers onto the preferred hardware adapter at 300s.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4g_start = 5000ULL;
+  g_test_pref_now_ms = t4g_start;
+  test_preferred_now_ms_fn = test_pref_clock_ms;
+  test_fail_pipeline_count = 1;
+  test_fail_default_hardware_device = 1;
+  int ok4g = mb_render_init(NULL);
+  test_fail_pipeline_count = 0;
+  CHECK(ok4g == 1);
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(warp_hw_probe_at_ms == t4g_start + 60000ULL);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  test_probe_log_fn = record_probe_log;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  for (uint64_t step = 1; step <= 4; step++) {
+    g_test_pref_now_ms = t4g_start + step * 60000ULL;
+    CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+    CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+    g_probe_log_n = 0;
+    CHECK(win_try_recover_hardware() == 0 && using_warp_fallback == 1);
+    CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 0 && g_probe_log_ok[0] == 0);
+    CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+  }
+  test_force_default_luid_mismatch = 0;
+
+  g_test_pref_now_ms = t4g_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0 && initial_device_is_warp == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 1 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+  CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  // 4h. Cold-start preferred + default hardware D3D11CreateDevice double-failure falls back to recoverable WARP
+  // (using_warp_fallback=1, initial_device_is_warp=0, armed probe) and recovers onto preferred once healthy.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4h_start = 400000ULL;
+  g_test_pref_now_ms = t4h_start;
+  test_fail_preferred_create_device = 2;
+  test_fail_default_hardware_device = 1;
+  int ok4h = mb_render_init(NULL);
+  test_fail_preferred_create_device = 0;
+  test_fail_default_hardware_device = 0;
+  CHECK(ok4h == 1);
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(warp_hw_probe_at_ms > t4h_start && warp_hw_probe_at_ms == t4h_start + 60000ULL);
+  g_test_pref_now_ms = t4h_start + 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 1 && using_warp_fallback == 0 && initial_device_is_warp == 0);
+  CHECK(g_probe_log_n == 1 && g_probe_log_pref[0] == 1 && g_probe_log_ok[0] == 1);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+
+  // 4i. Cold-start preferred + default hardware pipeline double-failure falls through Stage 2 to Stage 3 WARP and
+  // returns 1 (never returns 0 while healthy WARP is available), with recoverable WARP armed.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4i_start = 500000ULL;
+  g_test_pref_now_ms = t4i_start;
+  test_fail_pipeline_count = 2;
+  if (!have_luid1) test_force_default_luid_mismatch = 1;
+  int ok4i = mb_render_init(NULL);
+  test_force_default_luid_mismatch = 0;
+  CHECK(ok4i == 1 && test_fail_pipeline_count == 0);
+  test_fail_pipeline_count = 0;
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(warp_hw_probe_at_ms == t4i_start + 60000ULL);
+  CHECK(preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
+
+  // 4j. Preferred == system default (no mismatch hook): respects 5-minute cooldown with zero probes and zero teardowns,
+  // synchronously falls back to WARP (never device-less, returns 0) if post-cooldown rebuild still fails pipeline,
+  // re-arms cooldown for another 5 minutes, and recovers cleanly once healthy.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+  const uint64_t t4j_start = 600000ULL;
+  g_test_pref_now_ms = t4j_start;
+  test_force_default_luid_mismatch = 0;
+  test_fail_default_hardware_device = 0;
+  test_fail_pipeline_count = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_pipeline_count = 0;
+  CHECK(initial_device_is_warp == 0 && device_is_software == 0 && using_warp_fallback == 1 && render_software == 1);
+  CHECK(preferred_luid_is_degraded(luid0.LowPart, luid0.HighPart));
+  uint64_t gen_warp = mb_render_device_gen();
+
+  for (uint64_t step = 1; step <= 4; step++) {
+    g_test_pref_now_ms = t4j_start + step * 60000ULL;
+    CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+    g_probe_log_n = 0;
+    CHECK(win_try_recover_hardware() == 0);
+    CHECK(g_probe_log_n == 0);
+    CHECK(mb_render_device_gen() == gen_warp);
+    CHECK(using_warp_fallback == 1);
+    CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+  }
+
+  g_test_pref_now_ms = t4j_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  test_fail_pipeline_count = 1;
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 0);
+  test_fail_pipeline_count = 0;
+  CHECK(dev != NULL && ctx != NULL);
+  CHECK(using_warp_fallback == 1 && initial_device_is_warp == 0);
+  CHECK(preferred_luid_is_degraded(luid0.LowPart, luid0.HighPart));
+  CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+  uint64_t gen_warp2 = mb_render_device_gen();
+
+  g_test_pref_now_ms = t4j_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS + 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 0);
+  CHECK(g_probe_log_n == 0);
+  CHECK(mb_render_device_gen() == gen_warp2);
+  CHECK(using_warp_fallback == 1);
+
+  g_test_pref_now_ms = t4j_start + 2ULL * MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  test_fail_pipeline_count = 0;
+  g_probe_log_n = 0;
+  CHECK(win_try_recover_hardware() == 1);
+  CHECK(using_warp_fallback == 0 && initial_device_is_warp == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // 4k. Synchronous WARP restore inside win_try_recover_hardware() also fails: must NOT poison hw_rebuild_fails to 3,
+  // so once hardware recovers a subsequent win_device_rebuild() retries hardware and succeeds.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+  const uint64_t t4k_start = 1300000ULL;
+  g_test_pref_now_ms = t4k_start;
+  test_force_default_luid_mismatch = 0;
+  test_fail_default_hardware_device = 0;
+  test_fail_pipeline_count = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_pipeline_count = 0;
+  CHECK(initial_device_is_warp == 0 && using_warp_fallback == 1);
+
+  g_test_pref_now_ms = t4k_start + MB_WIN_PREFERRED_DEGRADED_COOLDOWN_MS;
+  test_fail_pipeline_count = 2;
+  CHECK(win_try_recover_hardware() == 0);
+  CHECK(test_fail_pipeline_count == 0);
+  CHECK(dev == NULL && hw_rebuild_fails == 1);
+
+  mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+  dev_lost_until_ms = 0;
+  CHECK(win_device_rebuild() == 1);
+  CHECK(dev != NULL && ctx != NULL && using_warp_fallback == 0 && initial_device_is_warp == 0 && hw_rebuild_fails == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == luid0.LowPart && got.HighPart == luid0.HighPart);
+
+  // 4l. Hardware recovery rebuild gets a software adapter (e.g. Microsoft Basic Render Driver): win_try_recover_hardware()
+  // returns 0, keeps using_warp_fallback=1 and the 60s probe schedule, and later recovers onto hardware once healthy.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
+  const uint64_t t4l_start = 1700000ULL;
+  g_test_pref_now_ms = t4l_start;
+  test_fail_preferred_create_device = 2;
+  test_fail_default_hardware_device = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_preferred_create_device = 0;
+  test_fail_default_hardware_device = 0;
+  CHECK(initial_device_is_warp == 0 && using_warp_fallback == 1);
+
+  g_test_pref_now_ms = t4l_start + 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  test_hw_probe_fn = []() -> int { return 1; };
+  test_force_adapter_software = 1;
+  CHECK(win_try_recover_hardware() == 0);
+  test_force_adapter_software = 0;
+  test_hw_probe_fn = NULL;
+  CHECK(dev != NULL && ctx != NULL);
+  CHECK(device_is_software == 1 && using_warp_fallback == 1 && initial_device_is_warp == 0);
+  CHECK(warp_hw_probe_at_ms == g_test_pref_now_ms + 60000ULL);
+
+  g_test_pref_now_ms += 60000ULL;
+  CHECK(win_preferred_now_ms() >= warp_hw_probe_at_ms);
+  CHECK(win_try_recover_hardware() == 1);
+  CHECK(using_warp_fallback == 0 && device_is_software == 0 && initial_device_is_warp == 0);
+  CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
+
+  // True WARP-only machine (no preferred hardware device created): keeps initial_device_is_warp == 1.
+  win_device_teardown();
+  mb_render_set_preferred_adapter_luid(0, 0);
+  test_fail_default_hardware_device = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  CHECK(initial_device_is_warp == 1 && using_warp_fallback == 0);
+
+  test_fail_default_hardware_device = 0;
+  test_force_default_luid_mismatch = 0;
+  test_force_adapter_software = 0;
+  test_hw_probe_fn = NULL;
+  test_probe_log_fn = NULL;
+  test_preferred_now_ms_fn = NULL;
+  test_treat_adapter_as_hardware = 0;
+  mb_render_set_preferred_adapter_luid(0, 0);
+  win_device_teardown();
+  if (failed == f0) printf("win_vbuf: preferred adapter luid ok\n");
+}
+
 // mb_render_init on a device that answers no IDXGIDevice1 (a driver reset left it half made): 0, everything let go
 // (no NULL called through), and a device made again after
 static void test_render_init_no_dxgi(void) {
-  fail_qi_dxgi_count = 1;
+  fail_qi_dxgi_count = 10;
   CHECK(mb_render_init(NULL) == 0);
-  CHECK(fail_qi_dxgi_count == 0);
+  CHECK(fail_qi_dxgi_count < 10);
+  fail_qi_dxgi_count = 0;
   CHECK(dev == NULL && ctx == NULL && dxgi_factory == NULL);
   printf("win_vbuf: mb_render_init without a DXGI device ok\n");
 }
@@ -2021,11 +2830,124 @@ static void test_atlas_flush_and_gpu_time(void) {
   }
 }
 
+static void test_hit_rects_and_ignores_style(void) {
+  int f0 = failed;
+  MbHitRects hr;
+  memset(&hr, 0, sizeof hr);
+
+  // Valid + invalid rects mixed: NaN, Inf, zero/negative dimensions filtered out
+  double mixed[20] = {
+      24.0, 24.0, 120.0, 48.0,
+      NAN, 10.0, 20.0, 20.0,
+      10.0, INFINITY, 20.0, 20.0,
+      0.0, 0.0, 0.0, 30.0,
+      0.0, 0.0, 30.0, -1.0,
+  };
+  CHECK(mb_hit_rects_set(&hr, mixed, 5) == 1);
+  CHECK(hr.active == 1 && hr.n == 1);
+  CHECK(mb_hit_rects_contains(&hr, 24.0, 24.0) == 1);
+  CHECK(mb_hit_rects_contains(&hr, 143.5, 71.5) == 1);
+  CHECK(mb_hit_rects_contains(&hr, 144.0, 24.0) == 0);
+  CHECK(mb_hit_rects_contains(&hr, 24.0, 72.0) == 0);
+  CHECK(mb_hit_rects_contains(&hr, 10.0, 10.0) == 0);
+  CHECK(mb_hit_rects_contains(&hr, NAN, 30.0) == 0);
+
+  // Integer region rounding helper
+  int bx = 0, by = 0, bw = 0, bh = 0;
+  CHECK(mb_hit_rect_to_int_bounds(24.2, 10.7, 100.4, 50.1, &bx, &by, &bw, &bh) == 1);
+  CHECK(bx == 24 && by == 10 && bw == 101 && bh == 51);
+  CHECK(mb_hit_rect_to_int_bounds(0.0, 0.0, 0.0, 10.0, &bx, &by, &bw, &bh) == 0);
+
+  // Combined effective_ignores + mb_win_ignores_mouse_ex_style (no_redir=1: DComp, no LWA)
+  int owned = 0, need_lwa = 0;
+  uint32_t ex = 0x00200000u;  // WS_EX_NOREDIRECTIONBITMAP
+  int eff = mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 5.0, 5.0), 0);
+  CHECK(eff == 1);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+  CHECK(owned == 1 && need_lwa == 0);
+
+  // Cursor moves inside -> clickable, clears owned WS_EX_LAYERED | WS_EX_TRANSPARENT
+  eff = mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 0);
+  CHECK(eff == 0);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == 0u && owned == 0 && need_lwa == 0);
+
+  // Drag active while cursor outside -> stays clickable
+  eff = mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 2.0, 2.0), 1);
+  CHECK(eff == 0);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & MB_WIN_EX_TRANSPARENT) == 0u);
+
+  // Explicit ignores_mouse overrides both inside cursor and active drag
+  eff = mb_hit_rects_effective_ignores(1, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 1);
+  CHECK(eff == 1);
+  ex = mb_win_ignores_mouse_ex_style(ex, eff, &owned, 1, &need_lwa);
+  CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+
+  // GDI-redirected (no_redir=0) requests SetLayeredWindowAttributes when adding WS_EX_LAYERED
+  int owned_gdi = 0, need_lwa_gdi = 0;
+  uint32_t ex_gdi = 0u;
+  ex_gdi = mb_win_ignores_mouse_ex_style(ex_gdi, 1, &owned_gdi, 0, &need_lwa_gdi);
+  CHECK(owned_gdi == 1 && need_lwa_gdi == 1 &&
+        (ex_gdi & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+
+  // Non-empty array of all-invalid rects -> active with 0 rects (full pass-through unless drag)
+  double all_bad[8] = {0.0, 0.0, -5.0, 10.0, NAN, NAN, 10.0, 10.0};
+  CHECK(mb_hit_rects_set(&hr, all_bad, 2) == 1 && hr.active == 1 && hr.n == 0);
+  CHECK(mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 0) == 1);
+  CHECK(mb_hit_rects_effective_ignores(0, hr.active, mb_hit_rects_contains(&hr, 40.0, 40.0), 1) == 0);
+
+  // Empty array clears region mode -> restores full-window clickability
+  CHECK(mb_hit_rects_set(&hr, NULL, 0) == 1 && hr.active == 0 && hr.n == 0);
+  CHECK(mb_hit_rects_effective_ignores(0, hr.active, 0, 0) == 0);
+  CHECK(mb_hit_rects_effective_ignores(1, hr.active, 1, 1) == 1);
+
+  mb_hit_rects_free(&hr);
+  if (failed == f0) printf("win_vbuf: hit_rects and ignores style ok\n");
+}
+
+static void test_win_display_change_filter(void) {
+  int f0 = failed;
+  CHECK(MB_DISPLAY_CHANGED_JSON_LEN == 24);
+  CHECK(strcmp(MB_DISPLAY_CHANGED_JSON, "{\"display_changed\":true}") == 0);
+
+  // WM_DISPLAYCHANGE emits on primary window only (never duplicated on secondary windows).
+  CHECK(mb_win_should_emit_display_changed(
+            WM_DISPLAYCHANGE, 0, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA) == 1);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_DISPLAYCHANGE, 0, 0, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA) == 0);
+
+  // WM_SETTINGCHANGE emits only for SPI_SETWORKAREA on primary window; unrelated settings never emit.
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 1);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA, 0, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, 0, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETSCREENREADER, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SETTINGCHANGE, (uintptr_t)SPI_SETHIGHCONTRAST, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+  CHECK(mb_win_should_emit_display_changed(
+            WM_SIZE, (uintptr_t)SPI_SETWORKAREA, 1, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            (uintptr_t)SPI_SETWORKAREA) == 0);
+
+  if (failed == f0) printf("win_vbuf: display_changed filter ok\n");
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
   test_frame_late_logic();
-  mb_render_init_offscreen(128.0, 128.0, 1.0);
+  if (!mb_render_init_offscreen(128.0, 128.0, 1.0)) {
+    fprintf(stderr, "FAIL: win_vbuf_test offscreen initialization failed\n");
+    return 1;
+  }
   CHECK(dev != NULL && ctx != NULL && rtv != NULL);
   if (!dev || !ctx || !rtv) return 1;
 
@@ -2766,6 +3688,91 @@ int main(void) {
     off_ok = 1;
     mb_host_layer_destroy(42);
     CHECK(rw->shown_ok == 0 && canvas_ok == 0 && off_ok == 0);
+  }
+
+  // 18c2. An adaptive slot's backdrop changed only past its box, within its glass's blur reach (3 sigma and 2: blur 6,
+  //       20 pt): settling begun (its samples are of that blur). One changed past the reach: none.
+  {
+    mb_render_adaptive_reset();
+    static float sc[3 * MB_INST];
+    fill_p0_rect(sc + 0 * MB_INST, 0.0, 0.0, 200.0, 120.0, 0.0, 0.9, 0.9, 0.9, 1.0, 0.0);
+    fill_p0_rect(sc + 1 * MB_INST, 112.0, 40.0, 6.0, 20.0, 0.0, 0.1, 0.1, 0.1, 1.0, 0.0);
+    fill_p0_rect(sc + 2 * MB_INST, 20.0, 20.0, 88.0, 60.0, 6.0, 1.0, 1.0, 1.0, 103.0 / 255.0, -531.0);
+    sc[2 * MB_INST + 4] = 18.0;
+    sc[2 * MB_INST + 6] = 1.0;
+    sc[2 * MB_INST + 7] = 6.0;
+    sc[2 * MB_INST + 14] = -1.0;  // adaptive liquid glass
+    sc[2 * MB_INST + 15] = 1.0;
+    CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+    int sid = -1;
+    for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+      if (rw->ad_slots[i].active) { sid = i; break; }
+    CHECK(sid >= 0);
+    int within = -1, past = -1;
+    if (sid >= 0) {
+      // (the strip 4 pt right of the glass: in its blur's reach)
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.6f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      within = rw->ad_slots[sid].settle_left > 0.0;
+      // (moved 40 pt past the glass, changed again: past its reach)
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 0] = 148.0;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.2f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      past = rw->ad_slots[sid].settle_left > 0.0;
+    }
+    CHECK(within == 1 && past == 0);
+    printf("win_vbuf: adaptive backdrop changed in the blur's reach settles %d, past it %d\n", within, past);
+    CHECK(fence_drain(rw) == 1);
+  }
+
+  // 18c3. Dual-scale wide blur (40x40 neutral adaptive glass, blur=2, tint_a=0.404, refract=40 -> wide sigma=14 pt):
+  //       a strip 12 pt right of the glass (past single-scale 3*2+2=8 pt, within wide reach 3*14+8=50 pt) changes its
+  //       sampled backdrop -> settling begun; one moved 60 pt past -> none.
+  {
+    mb_render_adaptive_reset();
+    static float sc[3 * MB_INST];
+    fill_p0_rect(sc + 0 * MB_INST, 0.0, 0.0, 200.0, 120.0, 0.0, 0.9, 0.9, 0.9, 1.0, 0.0);
+    fill_p0_rect(sc + 1 * MB_INST, 72.0, 20.0, 12.0, 40.0, 0.0, 0.05, 0.05, 0.05, 1.0, 0.0);
+    fill_p0_rect(sc + 2 * MB_INST, 20.0, 20.0, 40.0, 40.0, 6.0, 1.0, 1.0, 1.0, 0.404, -532.0);
+    sc[2 * MB_INST + 4] = 16.0;
+    sc[2 * MB_INST + 6] = 1.0;
+    sc[2 * MB_INST + 7] = 2.0;
+    sc[2 * MB_INST + 14] = -1.0;  // adaptive liquid glass
+    sc[2 * MB_INST + 15] = 1.0;
+    sc[2 * MB_INST + 21] = 40.0;  // capture margin covers the 12 pt strip
+    CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+    int sid = -1;
+    for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+      if (rw->ad_slots[i].active) { sid = i; break; }
+    CHECK(sid >= 0);
+    int dual_within = -1, dual_past = -1;
+    if (sid >= 0) {
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.95f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      dual_within = rw->ad_slots[sid].settle_left > 0.0;
+      // (moved 60 pt right of the glass, past wide reach 50 pt, changed again: none)
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 0] = 120.0;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      rw->ad_slots[sid].settle_left = 0.0;
+      rw->ad_settling = 0;
+      sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.05f;
+      CHECK(mb_render_present_opts(sc, 3, 0.9, 0.9, 0.9, 1) == 1);
+      dual_past = rw->ad_slots[sid].settle_left > 0.0;
+    }
+    CHECK(dual_within == 1 && dual_past == 0);
+    printf("win_vbuf: dual-scale wide blur reach settles %d, past it %d\n", dual_within, dual_past);
+    CHECK(fence_drain(rw) == 1);
   }
 
   // 18d. Real mb_render_adaptive_step(0) over a layered video stream:
@@ -3729,7 +4736,6 @@ int main(void) {
     mb_render_trim();
     CHECK(vbuf == NULL && vbuf_cap == 0);
     CHECK(layer_vbuf == NULL && layer_vbuf_cap == 0);
-    CHECK(segs_buf == NULL && segs_srv == NULL && segs_cap == 0);
     CHECK(gpu_q_ok == 0 && gpu_q_init_done == 0 && mb_host_gpu_ms() == -1.0);
     CHECK(dxgi3_trim_count == tr0 + 1);
     CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
@@ -4648,10 +5654,14 @@ int main(void) {
     if (failed == f0) printf("win_vbuf: external_dxgi_shared_texture_cross_device ok\n");
   }
 
-  // (last: both tear down the offscreen device)
+  // (last: tear down the offscreen device)
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
   test_strict_surface_waits_for_dcomp();
+  test_opaque_fallback_surface();
+  test_preferred_adapter_luid();
+  test_hit_rects_and_ignores_style();
+  test_win_display_change_filter();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

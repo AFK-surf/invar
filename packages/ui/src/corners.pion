@@ -945,6 +945,8 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // by concentric, or the ladder's least where concentric would be squarer than that. Where it says none, exactly
       // concentric, as before)
       let least = c.ladder_least()
+      let want_local = dmax(paint::concentric(ra / u, dmax(dx, dy) / u), dmin(least, ra / u))
+      let want = want_local * u
       let in_step = if round {
         let ra_r = dmin(ra, room_a)
         if least > 0.0 {
@@ -953,7 +955,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
           (ra_r - (dmax(dx, dy) + rb)).abs() <= 0.5
         }
       } else {
-        (rb - dmax(paint::concentric(ra, dmax(dx, dy)), dmin(least, ra))).abs() <= 0.5
+        (rb - want).abs() <= 0.5
       }
       let corner = corner_names[k]
       // none of the theme's ranges makes it concentric there (Theme::corner_fit: the container too square for it, or
@@ -1005,7 +1007,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // nor one that holds a circle in its own corner there which could not follow it if it followed this one (a
       // composer's send in a window's corner too square for the send: following it, its corner too square for what is
       // in it; the user, 2026-10-25: the corner followed the window's, the send did not): it stands alone
-      if !round && !in_step && c.holds_unfollowing(holds, i, k, paint::concentric(ra, dmax(dx, dy))) {
+      if !round && !in_step && c.holds_unfollowing(holds, i, k, want) {
         continue
       }
       // and one that does follow it, so square there that the circle in its own corner cannot follow it in turn: it
@@ -1065,11 +1067,17 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
           (
             if in_step || round {
               ""
-            } else if c.corner_fits(paint::concentric(ra, dmax(dx, dy))) {
-              ", wants corner \{paint::concentric(ra, dmax(dx, dy)).to_string()}"
+            } else if c.corner_fits(want_local) {
+              ", wants corner \{want.to_string()}"
             } else {
               // (concentric there, a corner the ranges do not let it have: where it would fit)
-              ", too far in to follow it; \{c.fit_place(ra, dmax(dx, dy)).to_string()} in, it would be \{paint::concentric(ra, c.fit_place(ra, dmax(dx, dy))).to_string()}"
+              let place = c.fit_place(ra / u, dmax(dx, dy) / u) * u
+              let why = if c.corner_fits_least(want_local) {
+                "too near the edge to follow it"
+              } else {
+                "too far in to follow it"
+              }
+              ", \{why}; \{place.to_string()} in, it would be \{paint::concentric(ra, place).to_string()}"
             }
           )
         },)
@@ -1119,8 +1127,8 @@ fn Ctx::too_square(self : Ctx, ra : Double, rb : Double) -> Bool {
 /// then round it) and how round it is (its half). One in its corner as far from both its edges, where what follows a
 /// corner may stand (Theme::corner_fit far), whether the box is round enough for it there or not (a composer's send
 /// 10 in, its corner following a window's 6).
-fn Ctx::round_held(self : Ctx, grounds : collections::OrderedMap[Int, Int], pictures : collections::OrderedSet[Int]) -> collections::OrderedMap[Int, Array[(Int, Double)]] {
-  let out : collections::OrderedMap[Int, Array[(Int, Double)]] = collections::ordered_map_new()
+fn Ctx::round_held(self : Ctx, grounds : collections::OrderedMap[Int, Int], pictures : collections::OrderedSet[Int]) -> collections::OrderedMap[Int, Array[(Int, Double, Double)]] {
+  let out : collections::OrderedMap[Int, Array[(Int, Double, Double)]] = collections::ordered_map_new()
   for j in 0..<self.count {
     let b = self.nodes[j]
     if !(b.shows_ground() || b.lit_ground()) || b.layer {
@@ -1143,6 +1151,8 @@ fn Ctx::round_held(self : Ctx, grounds : collections::OrderedMap[Int, Int], pict
       Some(f) => f.far
       Option::None => 0.0
     }
+    let uh = self.corner_scale_shared(j, ct)
+    let uh = if uh > 0.0 { uh } else { 1.0 }
     for k in 0..<4 {
       let ra = self.container_r(ct, k)
       // (as the rule has them: one in the middle of the box along an axis it is not round all along is in none of its
@@ -1158,13 +1168,13 @@ fn Ctx::round_held(self : Ctx, grounds : collections::OrderedMap[Int, Int], pict
         continue
       }
       let (dx, dy) = corner_gaps(a, b, k)
-      let near_both = (dx < ra && dy < ra) || ((dx - dy).abs() <= 0.5 && dx <= far + 0.5)
+      let near_both = (dx < ra && dy < ra) || ((dx - dy).abs() <= 0.5 && dx / uh <= far + 0.5)
       // (a circle there: one whose corner there is its half; one round elsewhere but following the corner there, a
       // block in it, InnerOr's, is no circle there)
       if b.corner_at(k) >= half - 0.5 && dx >= -0.5 && dy >= -0.5 && near_both && nearest_corner(k, l, t, r, d) {
         match out.get(ct.node) {
-          Some(list) => list.push((k, half))
-          Option::None => out.set(ct.node, [(k, half)])
+          Some(list) => list.push((k, half, uh))
+          Option::None => out.set(ct.node, [(k, half, uh)])
         }
       }
     }
@@ -1175,11 +1185,15 @@ fn Ctx::round_held(self : Ctx, grounds : collections::OrderedMap[Int, Int], pict
 ///|
 /// Whether box `i` holds in its corner `k` a circle or a capsule (round_held) that could not follow that corner were
 /// it `rb` round (as following its own container's would make it): one too round for it there.
-fn Ctx::holds_unfollowing(self : Ctx, holds : collections::OrderedMap[Int, Array[(Int, Double)]], i : Int, k : Int, rb : Double) -> Bool {
+fn Ctx::holds_unfollowing(self : Ctx, holds : collections::OrderedMap[Int, Array[(Int, Double, Double)]], i : Int, k : Int, rb : Double) -> Bool {
   match holds.get(i) {
     Some(list) => {
       let b = self.nodes[i]
-      collections::arr_iter(list).any(fn(h) { h.0 == k && self.too_square(dmin(rb, dmin(b.fw, b.fh) / 2.0), h.1) })
+      let cap = dmin(rb, dmin(b.fw, b.fh) / 2.0)
+      collections::arr_iter(list).any(fn(h) {
+        let uh = if h.2 > 0.0 { h.2 } else { 1.0 }
+        h.0 == k && self.too_square(cap / uh, h.1 / uh)
+      })
     }
     Option::None => false
   }
