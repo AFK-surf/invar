@@ -348,6 +348,11 @@ PID_GROUPS=$!
   fi
   if command -v xvfb-run >/dev/null 2>&1; then
     GDK_BACKEND=x11 xvfb-run -a "$OUT_DIR/linux_clipboard_files_test" --clipboard-files-only
+  elif [ "${CI:-}" = "true" ]; then
+    echo "ERROR: clipboard file tests need xvfb-run for an isolated clipboard" >&2
+    exit 1
+  else
+    echo "  SKIP: clipboard file tests need xvfb-run for an isolated clipboard"
   fi
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then

@@ -2887,6 +2887,10 @@ void mb_host_clipboard_files_free(void *prepared) {
 }
 
 int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+  if (!hwnd) {
+    fprintf(stderr, "window: putting files on the clipboard before the app's window was made: refused\n");
+    return 0;
+  }
   if (!win_publish_drop(hwnd, (HGLOBAL *)prepared, expected)) return 0;
   secret_has_token = 0;
   if (secret_off_pending) {
