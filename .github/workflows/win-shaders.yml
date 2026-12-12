@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: sh packages/host/tools/fetch-webview2.sh
 
-      - name: Build changed Windows binaries, running the tests on cached programs beside them
+      - name: Build changed Windows binaries, starting long tests as their programs become ready
         id: build
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
@@ -270,6 +270,14 @@ jobs:
             }
           }
 
+          function Write-TestResult($r, $context = '') {
+            $out = $r.OutTask.GetAwaiter().GetResult()
+            $err = $r.ErrTask.GetAwaiter().GetResult()
+            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s{5}) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended, $context)
+            if ($out) { Write-Host $out.TrimEnd() }
+            if ($err) { Write-Host $err.TrimEnd() }
+          }
+
           # Ordered longest-first (LPT from CI measurements) so win_views_cookie_test (47s) runs alongside pass1_warp_smoke (62s).
           $specs = @(
             @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Env = @{
@@ -327,12 +335,6 @@ jobs:
           '@
           . .\build_win_shaders\tests.ps1
 
-          # The builds share the runner with the two longest tests (pass1_warp_smoke and win_views_cookie_test, ~50 s
-          # each) when their programs are cached: they start with the builds and nothing else starts here, so they run
-          # side by side, as on a run with nothing to build, instead of one here and one in the test step. A long test
-          # whose program is being rebuilt runs in the test step and no shorter test takes its place (a few seconds of
-          # gain for a build slot). The step ends when all of them have; the cache is saved (next step) and the test
-          # step runs the rest.
           function Start-BuildItem($entry) {
             $t = $entry.Target
             New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
@@ -357,14 +359,7 @@ jobs:
           $completed = [System.Collections.Generic.List[object]]::new()
           $done = [System.Collections.Generic.List[object]]::new()
           $nextIdx = 0
-          $early = @()
-          if ($dirty.Count -gt 0) {
-            # (specs are listed longest first)
-            $early = @($specs | Select-Object -First 2 | Where-Object {
-              -not $dirtyOut.ContainsKey([System.IO.Path]::GetFullPath($_.Exe).ToLowerInvariant())
-            })
-            foreach ($spec in $early) { $running.Add((Start-TestProc $spec)) }
-          }
+          $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
           # --- Runner load while the builds run (only when there is something to build) ---------------------------------
           # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
           # Started before the builds, stopped after them; printed at the end of this step.
@@ -461,6 +456,15 @@ jobs:
             }
           }
           while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
+            # Only the two longest tests can overlap builds. A dirty program may still have a stale executable.
+            # Check before filling build slots, including on the first iteration and after each batch of exits.
+            foreach ($spec in $specs[0..1]) {
+              if ($running.Count -ge $maxProcs) { break }
+              if ($running.Name -contains $spec.Name -or $done.Name -contains $spec.Name) { continue }
+              $exeKey = [System.IO.Path]::GetFullPath($spec.Exe).ToLowerInvariant()
+              if ($dirtyOut.ContainsKey($exeKey) -and $buildState[$dirtyOut[$exeKey]] -ne 'ok') { continue }
+              $running.Add((Start-TestProc $spec))
+            }
             # Tests still running count against the cores, so builds that compute do not crowd tests that have time
             # limits; their slots go back to the builds as each ends (job 149401728568 built 13 programs two at a time
             # for 79 s after its two tests beside them had ended at +10 s).
@@ -480,6 +484,7 @@ jobs:
                   $buildState[$r.Name] = if ($r.Proc.ExitCode -eq 0) { 'ok' } else { 'failed' }
                   $completed.Add($r)
                 } else {
+                  Write-TestResult $r ', beside the builds'
                   $done.Add($r)
                 }
                 $running.RemoveAt($i)
@@ -533,11 +538,6 @@ jobs:
           # The tests run here are reported here; the test step does not run them again and counts their failures.
           $earlyFailedNames = [System.Collections.Generic.List[string]]::new()
           foreach ($r in $done) {
-            $out = $r.OutTask.GetAwaiter().GetResult()
-            $err = $r.ErrTask.GetAwaiter().GetResult()
-            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s, beside the builds) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
-            if ($out) { Write-Host $out.TrimEnd() }
-            if ($err) { Write-Host $err.TrimEnd() }
             if ($r.Proc.ExitCode -ne 0) { $earlyFailedNames.Add($r.Name) }
           }
           $earlyFailed = $earlyFailedNames.Count
@@ -591,7 +591,7 @@ jobs:
           Write-Host "win-shaders: $($early.Count) tests ran beside the builds ($earlyFailed failed); running the other $($rest.Count)"
           $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
           $running = [System.Collections.Generic.List[object]]::new()
-          $done = [System.Collections.Generic.List[object]]::new()
+          $failed = $earlyFailed -gt 0
           $nextIdx = 0
           while ($nextIdx -lt $rest.Count -or $running.Count -gt 0) {
             while ($nextIdx -lt $rest.Count -and $running.Count -lt $maxProcs) {
@@ -601,9 +601,11 @@ jobs:
             $exited = $false
             for ($i = $running.Count - 1; $i -ge 0; $i--) {
               if ($running[$i].Proc.HasExited) {
-                $running[$i].Sw.Stop()
-                $running[$i].Ended = $stepSw.Elapsed.TotalSeconds
-                $done.Add($running[$i])
+                $r = $running[$i]
+                $r.Sw.Stop()
+                $r.Ended = $stepSw.Elapsed.TotalSeconds
+                Write-TestResult $r
+                if ($r.Proc.ExitCode -ne 0) { $failed = $true }
                 $running.RemoveAt($i)
                 $exited = $true
               }
@@ -611,15 +613,6 @@ jobs:
             if (-not $exited -and $running.Count -gt 0) {
               Start-Sleep -Milliseconds 25
             }
-          }
-          $failed = $earlyFailed -gt 0
-          foreach ($r in $done) {
-            $out = $r.OutTask.GetAwaiter().GetResult()
-            $err = $r.ErrTask.GetAwaiter().GetResult()
-            Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended)
-            if ($out) { Write-Host $out.TrimEnd() }
-            if ($err) { Write-Host $err.TrimEnd() }
-            if ($r.Proc.ExitCode -ne 0) { $failed = $true }
           }
           if ($earlyFailed -gt 0) {
             Write-Host "::error::Run beside the builds and failed (output in the build step's log): $($earlyFailedNames -join ', ')"
