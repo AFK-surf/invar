@@ -26,6 +26,7 @@ struct CycleLook {
   resident : Bool
   held : Bool
   same_box : Bool
+  pure_turn : Bool
   node : Option[view::View]
   wake_from : Double
   look : (Double) -> Look
@@ -58,7 +59,7 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
     return
   }
   self.tick_said(true, period, loc, node=i)
-  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, node: None, wake_from: 0.0 })
+  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0 })
 }
 
 ///|
@@ -72,6 +73,18 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
 /// opacity alone). The mark then sleeps outside the current clip at any rate.
 /// Re-registering replaces the previous decoration; a recycled row can clear it.
 pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool = false, held~ : Bool = true, same_box~ : Bool = false, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
+  register_cycle_look(node, period, look, resident=resident, held=held, same_box=same_box, pure_turn=false, wake_from=wake_from, loc=loc)
+}
+
+///|
+/// Turn the node's own marks about their combined center. The callback maps phase [0, 1)
+/// to radians. The cycle sleeps when no rotation can reach the clip and resumes at the
+/// current clock phase. Timing, replacement and cycle_look_clear work as for cycle_look.
+pub fn cycle_turn(node : view::View, period : Double, angle : (Double) -> Double, resident~ : Bool = false, held~ : Bool = true, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
+  register_cycle_look(node, period, fn(p) { look(rot=angle(p)) }, resident=resident, held=held, same_box=false, pure_turn=true, wake_from=wake_from, loc=loc)
+}
+
+fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, loc~ : String) -> Unit {
   guard node.alive() else { return }
   if period <= 0.0 {
     cycle_look_clear(node)
@@ -96,7 +109,7 @@ pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, r
       }
     })
   }
-  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, node: Some(node), wake_from }))
+  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from }))
   tree.repaint_node(id)
 }
 
@@ -207,7 +220,7 @@ struct CycleBounds {
   mut cy1 : Double
 }
 
-fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
+fn CycleBounds::meets(self : CycleBounds, l : Look, all_angles~ : Bool = false) -> Bool {
   if self.cx1 <= self.cx0 || self.cy1 <= self.cy0 { return false }
   let px = self.x0 + l.ox * (self.x1 - self.x0)
   let py = self.y0 + l.oy * (self.y1 - self.y0)
@@ -218,7 +231,7 @@ fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
   let bx = (self.x1 - px) * l.sx
   let ay = (self.y0 - py) * l.sy
   let by = (self.y1 - py) * l.sy
-  if l.rot != 0.0 {
+  if all_angles || l.rot != 0.0 {
     let w = dmax(ax.abs(), bx.abs()) + pad
     let h = dmax(ay.abs(), by.abs()) + pad
     let r = (w * w + h * h).sqrt()
@@ -231,7 +244,10 @@ fn CycleBounds::meets(self : CycleBounds, l : Look) -> Bool {
 // An unconstrained callback can bring a mark back on a later step. A short
 // resident period has few enough distinct phases to check them all.
 fn CycleLook::can_enter(self : CycleLook, bounds : CycleBounds, current : Look) -> Bool {
-  if self.node is None || bounds.meets(current) { return true }
+  if self.node is None { return true }
+  // A center turn stays inside the same circle at every phase, including zero.
+  if self.pure_turn { return bounds.meets(current, all_angles=true) }
+  if bounds.meets(current) { return true }
   if self.same_box { return false }
   if !self.resident { return true }
   let steps = self.period / cycle_step_ms

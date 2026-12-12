@@ -1,0 +1,117 @@
+import "collections"
+import "signals"
+import "view"
+
+fn turn_mark(t : Tester) -> Array[Double] {
+  collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 20.0 && row[8] == 1.0 }))
+}
+
+test "cycle turn sleeps at zero and nonzero angles and resumes on the current clock" {
+  let x = signals::signal(500.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (x.get(), 20.0) })
+      cycle_turn(mark, 800.0, fn(p) { p * 2.0 })
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  t.frame_at(800.0)
+  let start = turn_mark(t)
+  debug_assert(start[0] == 500.0 && start[32] == 0.0, "retained offscreen at zero")
+  let at_zero = t.wanted_after()
+  t.frame_at(1000.0)
+  let turned = turn_mark(t)
+  debug_assert(turned[0] == 500.0 && turned[32] == 0.5, "retained offscreen while turning")
+  let at_angle = t.wanted_after()
+  debug_assert(at_zero == inf && at_angle == inf, "offscreen requests at zero and nonzero: \{at_zero}, \{at_angle}")
+  let frames = t.frames_on()
+  t.run_as_host(200.0, skip_unasked=true)
+  debug_assert(t.frames_on() == frames, "idle host presents no frames")
+  x.set(24.0)
+  t.frame_at(1300.0)
+  let shown = turn_mark(t)
+  debug_assert(shown[0] == 24.0 && shown[32] == 1.25 && t.wanted_after() == 0.0, "resume at current phase")
+  t.dispose()
+}
+
+test "cycle turn keeps a corner that can enter the viewport awake even at zero" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (202.0, 20.0) })
+      cycle_turn(mark, 800.0, fn(p) { p * 6.283185307179586 })
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.frame_at(800.0)
+  let start = turn_mark(t)
+  debug_assert(start[0] == 202.0 && start[32] == 0.0 && t.wanted_after() == 0.0, "outside before rotation")
+  t.frame_at(900.0)
+  let row = turn_mark(t)
+  debug_assert((row[32] - 0.7853981633974483).abs() < 1.0e-6 && row[33] == 212.0 && row[34] == 30.0, "turn about center")
+  // At 45 degrees the leftmost corner is half a diagonal left of the pivot.
+  debug_assert(row[33] - (row[2] * row[2] + row[3] * row[3]).sqrt() * 0.5 < 200.0, "corner enters")
+  t.dispose()
+}
+
+test "cycle turn replaces and clears without constraining an arbitrary continuous look" {
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (500.0, 20.0) })
+      saved.v = Some(mark)
+      cycle_turn(mark, 800.0, fn(p) { p })
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  let mark = collections::opt_unwrap(saved.v)
+  cycle_look(mark, 800.0, fn(p) { look(dx=if p < 0.5 { 0.0 } else { -480.0 }) })
+  t.frame_at(200.0)
+  debug_assert(turn_mark(t)[0] == 500.0 && t.wanted_after() == 0.0, "arbitrary callback may enter")
+  t.frame_at(400.0)
+  debug_assert(turn_mark(t)[0] == 20.0, "translation entered")
+  cycle_turn(mark, 800.0, fn(p) { p })
+  t.draw()
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  debug_assert(turn_mark(t)[32] == 0.5 && t.wanted_after() == inf, "replacement sleeps")
+  cycle_look_clear(mark)
+  t.draw()
+  debug_assert(turn_mark(t)[32] == 0.0 && t.cycles().is_empty() && t.wanted_after() == inf, "decoration removed")
+  t.dispose()
+}
+
+test "cycle turn respects resident wake, reduced motion and held override" {
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL)
+      saved.v = Some(mark)
+      cycle_turn(mark, 800.0, fn(p) { if p < 0.5 { 0.0 } else { p } }, resident=true, wake_from=400.0, loc="turn")
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.frame_at(100.0)
+  debug_assert(t.wanted_after() == 400.0 && t.cycles().contains("800 ms by turn"), "resident wake and location")
+  t.frame_at(450.0)
+  debug_assert(turn_mark(t)[32] == 0.5 && t.wanted_after() == 500.0, "resident step")
+  set_motion_chosen(Some(true))
+  t.draw()
+  debug_assert(turn_mark(t)[32] == 0.0 && t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "held")
+  cycle_turn(collections::opt_unwrap(saved.v), 800.0, fn(p) { p }, held=false)
+  t.draw()
+  debug_assert(turn_mark(t)[32] == 0.5625 && t.wanted_after() == 0.0, "held override")
+  set_motion_chosen(None)
+  t.dispose()
+}
+
+test "cycle turn does not sample other resident phases to decide visibility" {
+  let probed = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (500.0, 20.0) })
+      cycle_turn(mark, 800.0, fn(p) {
+        if p != 0.0 { probed.v = true }
+        p
+      }, resident=true)
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.frame_at(800.0)
+  debug_assert(!probed.v && t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "no phase probes or wake")
+  t.dispose()
+}
