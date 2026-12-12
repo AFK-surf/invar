@@ -866,6 +866,17 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
 }
 
 ///|
+/// A hidden spare keeps its slot and measurements. While a fill is deferred,
+/// draw the old contents of the slot with the spare still frozen.
+fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
+  guard self.live() is Some(n) && n.draw_flag(node_spare_hidden) != hidden else { return false }
+  n.set_draw_flag(node_spare_hidden, hidden)
+  self.tree.touched(self.at, words=false)
+  self.tree.hits_bump()
+  true
+}
+
+///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
 fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
@@ -1050,6 +1061,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     showing.set(k, true)
     superseded.remove(v.at)
     parked_blocks.remove(v.at)
+    if v.set_spare_hidden(false) { self.tree.marked() }
   }
   let is_showing_owner = fn(k : Int, v : View) -> Bool {
     !collections::ordered_map_contains_mapkey(superseded, v.at) && (collections::ordered_map_get_mapkey(showing_block, k) is Some(cur) && cur.same(v))
@@ -3217,6 +3229,25 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let flip_pending_qhf_conflict : signals::Ref[Bool] = signals::ref_new(false)
   let yielded_frame : signals::Ref[Int] = signals::ref_new(-1)
   let yielded_incomplete : signals::Ref[Bool] = signals::ref_new(false)
+  // Scrolling can bring a measured row back before the budget admits its fill.
+  // Keep the last contents of attached spares available until coverage catches up,
+  // without claiming them or waking their bindings.
+  let set_yielded_incomplete = fn(pending : Bool) {
+    if yielded_incomplete.v == pending { return }
+    yielded_incomplete.v = pending
+    let mut changed = false
+    spare.each(fn(_, all) {
+      for entry in all {
+        let v = entry.0
+        if entry.3 is Some(slot) && slot.alive() && v.live() is Some(n) && n.parent == slot.at &&
+        collections::ordered_map_contains_mapkey(parked_blocks, v.at) && v.set_spare_hidden(!pending) {
+          changed = true
+        }
+      }
+    })
+    // A host can take a frame synchronously. Finish walking the pool before notifying it.
+    if changed { self.tree.marked() }
+  }
   let yielded_this_frame = fn() -> Bool {
     let seq = self.tree.frame_seq()
     seq > 0 && yielded_frame.v == seq
@@ -4466,7 +4497,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if needs_new_mount {
         if self.tree.frame_hydration_blocked(self.at) {
           yielded_frame.v = self.tree.frame_seq()
-          yielded_incomplete.v = true
+          set_yielded_incomplete(true)
           self.tree.defer_fill_next_frame(self.id())
           return
         }
@@ -5825,7 +5856,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       filled_rev.v = laid_rev.v
     }
     let was_yielded_incomplete = yielded_incomplete.v
-    yielded_incomplete.v = budget_yielded || (was_yielded_incomplete && incomplete)
+    set_yielded_incomplete(budget_yielded || (was_yielded_incomplete && incomplete))
     if was_yielded_incomplete && !yielded_incomplete.v {
       self.tree.sight_owe(self.tree.logic_said())
     }
@@ -8168,17 +8199,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     all
                   }
                 }
-                // (left where it is, in its slot out of sight, what it binds at rest: nothing drawn changes as it goes,
-                // so it is drawn again for nothing; moved only as the next to show takes it)
                 if all.length() < spare_most && v.alive() {
                   // (kept in its slot while the slot lives; if the slot is later let go on split/removal,
                   // `slot.before_let_go` parks it into `spare`; a slot counted at `est` parks immediately so a taller
                   // block cannot overflow `est` into sight)
                   if (slot_keys.untracked().contains(k) && collections::ordered_map_contains_mapkey(heights, k)) || !collections::ordered_map_contains_mapkey(laid_at, k) {
                     let wake = v.rests()
-                    if v.alive() && !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {
+                    // Rest hooks can reenter the list. Only hide a block still held by this slot.
+                    if slot.alive() && v.live() is Some(n) && n.parent == slot.at &&
+                    !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {
                       parked_blocks.set(v.at, true)
                       all.push((v, key, wake, Some(slot), stale, false))
+                      if v.set_spare_hidden(!yielded_incomplete.v) { self.tree.marked() }
                     }
                   } else {
                     // (its slot no more among those kept (found anew in the same change, let go as it is told), or its

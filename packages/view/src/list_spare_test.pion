@@ -1,0 +1,210 @@
+import "collections"
+import "signals"
+
+test "scrolls_reused spare stays measured but leaves drawing and input until claimed" {
+  let s = Scroll::list()
+  let keys = signals::signal(collections::arr_makei(24, fn(i) { i }))
+  let blocks : Array[View] = []
+  let ticks = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_reused(
+      s,
+      fn() { keys.get() },
+      fn(row : View, key : () -> Int) {
+        row.height(40.0)
+        if row.reused_kind() == Some(0) {
+          blocks.push(row)
+          row.box(fn(button : View) {
+            button.width(100.0).height(40.0).words(fn() { "Key " + key().to_string() })
+            button.on_press(fn() { })
+            button.alpha(fn() { 0.8 + 0.2 * button.cycle(1000.0) })
+            button.while_active_every(20.0, fn() { ticks.v += 1 })
+          })
+        }
+      },
+      shape=fn(k) { if k == 0 || k == 12 { 0 } else { 1 } },
+      est=40.0,
+      at_once=true,
+    )
+  })
+  let frame = fn(offset : Double, now : Double) {
+    s.put(offset)
+    tree.frame(240.0, 160.0, now=now) |> ignore
+  }
+  tree.frame(240.0, 160.0, now=0.0)
+  let row = blocks[0]
+  guard row.parent() is Some(slot) else { abort("missing initial slot") }
+  let id = row.kids()[0].id()
+  let check = fn(visible : Bool) {
+    if tree.drawn_one(id).is_some() != visible {
+      abort("drawn_one disagrees with row visibility \{visible}")
+    }
+    for full in [false, true] {
+      if full { tree.shared_moving.set("unrelated", 0) }
+      let mut seen = false
+      tree.each_drawn_scaled(fn(c, _, _, _, _) {
+        if c.id == id { seen = true }
+      }, inputs_only=true)
+      if full { tree.shared_moving.clear() }
+      if seen != visible { abort("input walk disagrees with row visibility \{visible}, full=\{full}") }
+    }
+  }
+  let wake = row.rests()
+  check(true)
+  wake()
+  if tree.target_at(20.0, 20.0) != Target::Pressed(id) { abort("missing initial button") }
+  frame(41.0, 16.0)
+  if !row.parent().unwrap_or(row).same(slot) || row.left_out() || !tree.effective_frozen(row.at) {
+    abort("the spare must still be in its measured slot at rest")
+  }
+  check(false)
+  let stopped = ticks.v
+  frame(41.0, 64.0)
+  if ticks.v != stopped || tree.cycle_read() { abort("a spare kept its clocks running") }
+  frame(0.0, 80.0)
+  check(true)
+  frame(0.0, 112.0)
+  if !row.parent().unwrap_or(row).same(slot) || tree.target_at(20.0, 20.0) != Target::Pressed(id) ||
+  ticks.v == stopped || !tree.cycle_read() {
+    abort("same-slot wake must restore input and both clocks")
+  }
+  // Evict the old slot before another key of the same shape enters the window.
+  frame(41.0, 128.0)
+  frame(280.0, 144.0)
+  if slot.alive() || !row.alive() || row.parent().is_some() { abort("expected a detached spare") }
+  frame(440.0, 160.0)
+  check(true)
+  guard blocks.length() == 1 && tree.drawn_one(id) is Some(drawn) && drawn.0.words == "Key 12" else {
+    abort("a new slot must draw the same button bound to its new key")
+  }
+  frame(521.0, 176.0)
+  check(false)
+  keys.set([])
+  tree.frame(240.0, 160.0, now=192.0)
+  if row.alive() || tree.drawn_one(id).is_some() { abort("removed spare survived its slot") }
+  keys.set([0])
+  tree.frame(240.0, 160.0, now=208.0)
+  if blocks.length() != 2 || tree.drawn_one(blocks[1].kids()[0].id()).is_none() {
+    abort("a new block inherited spare state")
+  }
+  tree.dispose()
+}
+
+///|
+/// A measured row can scroll back under the pointer before its list gets a turn to mount it.
+fn check_spare_return(defer : Bool, offset : Double) -> Unit {
+  let s = Scroll::list()
+  let keys = collections::arr_makei(24, fn(i) { i })
+  let rows : Array[View] = []
+  let ticks = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_reused(
+      s,
+      fn() { keys },
+      fn(row : View, _key : () -> Int) {
+        row.height(40.0)
+        if row.reused_kind() == Some(0) {
+          rows.push(row)
+          row.words("First").on_press(fn() { })
+          row.alpha(fn() { 0.8 + 0.2 * row.cycle(1000.0) })
+          row.while_active_every(20.0, fn() { ticks.v += 1 })
+        }
+      },
+      shape=fn(k) { if k == 0 { 0 } else { 1 } },
+      est=40.0,
+      at_once=true,
+    )
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let row = rows[0]
+  let id = row.id()
+  let at = if offset == 0.0 { 20.0 } else { 0.5 }
+  let check = fn(visible : Bool, y : Double) {
+    let mut seen = false
+    tree.each_drawn(fn(c, _, top, _) {
+      if c.id == id && top == y { seen = true }
+    })
+    let hit = tree.target_at(20.0, at) == Target::Pressed(id)
+    if seen != visible || hit != visible || tree.drawn_one(id).is_some() != visible {
+      abort("row at \{y}: expected visible=\{visible}, drawn=\{seen}, hit=\{hit}")
+    }
+  }
+  check(true, 0.0)
+  s.put(41.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  check(false, -41.0)
+  let stopped = ticks.v
+  for now in [32.0, 48.0] {
+    tree.begin_frame_budget(1.0, fn() { 2.0 })
+    if defer { tree.set_frame_defer_hydration(true) } else { tree.note_frame_work_done() }
+    s.put(offset)
+    tree.frame(240.0, 160.0, now=now)
+    if !tree.has_deferred_fills() || !tree.effective_frozen(row.at) || tree.cycle_read() || ticks.v != stopped {
+      abort("drawing the pending row must leave its bindings and clocks asleep")
+    }
+    check(true, -offset)
+    tree.end_frame_budget()
+  }
+  tree.begin_frame_budget(10.0, fn() { 2.0 })
+  tree.frame(240.0, 160.0, now=64.0)
+  tree.end_frame_budget()
+  check(true, -offset)
+  if tree.has_deferred_fills() || tree.effective_frozen(row.at) || rows.length() != 1 {
+    abort("the next fill must claim the original row")
+  }
+  s.put(41.0)
+  tree.frame(240.0, 160.0, now=80.0)
+  check(false, -41.0)
+  tree.dispose()
+}
+
+test "scrolls_reused spare returns while hydration is deferred" {
+  check_spare_return(true, 0.0)
+}
+
+test "scrolls_reused spare returns after earlier work exhausted the frame" {
+  check_spare_return(false, 0.0)
+}
+
+test "scrolls_reused spare returns by one point while hydration is deferred" {
+  check_spare_return(true, 39.0)
+}
+
+test "scrolls_reused draws a removed row until its exit ends" {
+  let keys = signals::signal([10, 20, 30])
+  let middle : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_reused(
+      Scroll::list(),
+      fn() { keys.get() },
+      fn(row : View, key : () -> Int) {
+        row.height(40.0)
+        if signals::untracked(key) == 20 {
+          middle.push(row)
+          row.words("Leaving")
+        }
+      },
+      est=40.0,
+      goes=fn(_) { true },
+    )
+  })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  let id = middle[0].id()
+  if tree.drawn_one(id).is_none() { abort("missing middle row before removal") }
+  keys.set([10, 30])
+  tree.frame(300.0, 400.0, now=116.0)
+  let mut at = id.at
+  while at >= 0 && !(tree.nodes[at].coming && tree.nodes[at].left_at >= 0.0) {
+    at = tree.nodes[at].parent
+  }
+  guard at >= 0 else { abort("the removed row never started leaving") }
+  let start = tree.nodes[at].left_at
+  let end = tree.nodes[at].flex.style.come_ends()
+  guard end > start else { abort("the exit must have a positive duration") }
+  tree.frame(300.0, 400.0, now=(start + end) / 2.0)
+  if tree.drawn_one(id).is_none() { abort("the leaving row must still draw halfway through its transition") }
+  tree.frame(300.0, 400.0, now=end + 1.0)
+  if tree.drawn_one(id).is_some() { abort("the removed row still draws after its exit") }
+  tree.dispose()
+}

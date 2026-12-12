@@ -1,0 +1,66 @@
+import "collections"
+import "paint"
+import "view"
+
+test "scrolls_reused spare glass no longer prevents a whole list group" {
+  let s = view::Scroll::list()
+  let keys = collections::arr_makei(20, fn(i) { i })
+  let t = Tester::tree(w=240.0, h=160.0, fn(root : view::View) {
+    root.scrolls_reused(
+      s,
+      fn() { keys },
+      fn(row : view::View, key : () -> Int) {
+        row.height(40.0)
+        if row.reused_kind() == Some(0) {
+          row.glass(paint::Glass::liquid(blur=4.0)).words("Glass row")
+        } else {
+          row.words(fn() { "Plain " + key().to_string() })
+        }
+      },
+      shape=fn(k) { if k == 0 { 0 } else { 1 } },
+      est=40.0,
+      at_once=true,
+    )
+  })
+  t.set_groups(true)
+  t.check_looks(false)
+  t.draw()
+  let grouped = fn() -> Bool { list_heads.length() == 1 && list_heads[0].loose.is_none() }
+  if t.drawn_glass().is_empty() || grouped() {
+    abort("the visible glass row must keep the list flat")
+  }
+  // The next row has a different shape. The glass row stays in its slot for reuse.
+  s.put(41.0)
+  t.frame(ms=16.0)
+  let glass = t.drawn_glass().length()
+  let words = t.rect_of("Glass row").is_some()
+  let kept = grouped()
+  if glass != 0 || words || !kept {
+    abort("spare row: glass=\{glass}, words=\{words}, list grouped=\{kept}")
+  }
+  // Move within the same rows, reusing the whole column's group, then reverse
+  // with the frame already spent. The retained group must give way immediately.
+  let group = list_heads[0].head[12]
+  s.put(42.0)
+  t.frame(ms=16.0)
+  if !grouped() || list_heads[0].head[12] != group {
+    abort("the scroll must reuse the whole list group")
+  }
+  guard view_tree() is Some(tree) else { abort("missing list tree") }
+  let hook = on_before_frame(fn() {
+    tree.begin_frame_budget(1.0, fn() { 2.0 })
+    tree.note_frame_work_done()
+    s.put(0.0)
+  })
+  t.frame(ms=16.0)
+  remove_before_frame(hook)
+  if !tree.has_deferred_fills() { abort("the returning row must still be waiting for its fill") }
+  if t.drawn_glass().is_empty() || t.rect_of("Glass row").is_none() || grouped() {
+    abort("the cached list group hid the returning glass and words during the deferred fill")
+  }
+  t.frame(ms=16.0)
+  if tree.has_deferred_fills() || t.drawn_glass().is_empty() || t.rect_of("Glass row").is_none() || grouped() {
+    abort("returning glass and words must remain after the fill completes")
+  }
+  t.dispose()
+}

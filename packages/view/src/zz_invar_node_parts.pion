@@ -40,8 +40,10 @@ let node_structure_box : Int = 1 << 12
 let node_structure_own : Int = 1 << 13
 let node_structure_synced : Int = 1 << 14
 let node_each_row : Int = 1 << 15
+// A spare omitted from drawing and input. Attached spares draw again while their list's fill is pending.
+let node_spare_hidden : Int = 1 << 20
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
-node_structure_own | node_structure_synced | node_each_row
+node_structure_own | node_structure_synced | node_each_row | node_spare_hidden
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
