@@ -277,15 +277,17 @@ jobs:
               MBUI_SHADERS = "$root\build_win_shaders\gen_cso"
             }},
             @{ Name = 'win_views_cookie_test'; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }},
-            @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1' }},
+            @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
             @{ Name = 'pass2_baked_default'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
               MBUI_NO_WARM = '1'
               INVAR_IGNORE_BAKED = $null
+              INVAR_REQUIRE_BAKED = '1'
               MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
             }},
             @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
               MBUI_NO_WARM = '1'
               INVAR_IGNORE_BAKED = $null
+              INVAR_REQUIRE_BAKED = '1'
               MBUI_ATLAS_SIZE = '1024'
               MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
             }},

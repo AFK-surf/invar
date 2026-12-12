@@ -3198,8 +3198,22 @@ static ID3DBlob *shader_from_baked(UINT64 key) {
   return NULL;
 }
 
+#ifdef MB_NO_MOONBIT_H
+// Some specialized shaders are optional in the host. A baked-only test must fail on those misses too.
+static volatile LONG test_baked_miss = 0;
+#endif
+
 static ID3DBlob *compile_uncached(const char *entry, const char *target, const char *src,
                                   const D3D_SHADER_MACRO *defines, UINT64 key) {
+#ifdef MB_NO_MOONBIT_H
+  // Workers cannot use the test hosts' shared mb_win_env buffer.
+  wchar_t require_baked[2];
+  if (GetEnvironmentVariableW(L"INVAR_REQUIRE_BAKED", require_baked, 2) == 1 && require_baked[0] == L'1') {
+    fprintf(stderr, "missing baked shader: %s %s key=%016llx\n", entry, target, (unsigned long long)key);
+    InterlockedExchange(&test_baked_miss, 1);
+    return NULL;
+  }
+#endif
   wchar_t path[MAX_PATH * 2 + 32];
   bool kept = shader_path(path, MAX_PATH * 2, key);
   if (kept) {
@@ -10376,6 +10390,10 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   }
   // (with every kind's pixel shader: what is drawn here is what a window draws once they are made)
   if (kinds_thread) WaitForSingleObject(kinds_thread, INFINITE);
+#ifdef MB_NO_MOONBIT_H
+  // A missing specialized shader can otherwise fall back to the general pixel shader.
+  if (InterlockedCompareExchange(&test_baked_miss, 0, 0)) return 0;
+#endif
   vw = w;
   vh = h;
   vscale = scale;

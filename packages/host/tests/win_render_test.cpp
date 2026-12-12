@@ -2602,7 +2602,31 @@ static int run_smooth_fades(void) {
            abs(part[q1] - 40) <= 1 && abs(part[q3] - 215) <= 1 && abs(part[corner] - 10) <= 1;
   printf("  [%s] smooth fades: linear=%d,%d smooth=%d,%d corner=%d scissor=%dx%d diff=%d/%d\n",
          ok ? "PASS" : "FAIL", linear[q1], linear[q3], part[q1], part[q3], part[corner], sw, sh, diff, PW * PH);
-  return ok;
+
+  // Progressive glass already eases the ramp. Force both the canvas and the blur cache cold on each draw.
+  int n = 0;
+  push_inst(frame, &n, 0.0, 0.0, 160.0, 80.0, 0.0, 5.0, 1.0, 8.0,
+            1.0, 1.0, 1.0, 0.8, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, -1.0, 0.0);
+  frame[54] = 80.0f;
+  auto draw_glass = [&](float length, uint8_t *out) {
+    frame[55] = length;
+    invar_win_reset_canvas_kept();
+    invar_win_glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(frame, n, 0, 0, 0);
+    return invar_win_offscreen_read_rgba(out, bytes);
+  };
+  if (!draw_glass(80.0f, linear) || !draw_glass(-80.0f, cold)) return 0;
+  const int top = linear[4 * (4 * PW + 160)], mid = linear[4 * (80 * PW + 160)];
+  const int edge = linear[4 * (158 * PW + 160)];
+  int glass_diff = 0;
+  for (int i = 0; i < bytes; i += 4) {
+    if (memcmp(linear + i, cold + i, 4) != 0) glass_diff++;
+  }
+  int glass_ok = top > 128 && mid > 5 && mid < top && edge <= 5 && glass_diff == 0;
+  printf("  [%s] progressive glass: top=%d mid=%d edge=%d diff=%d/%d\n",
+         glass_ok ? "PASS" : "FAIL", top, mid, edge, glass_diff, PW * PH);
+  return ok && glass_ok;
 }
 
 int main(int argc, char **argv) {
