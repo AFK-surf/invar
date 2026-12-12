@@ -472,7 +472,7 @@ static void srv_dd_noop_drag(struct wl_client *c, struct wl_resource *r, struct 
 static void srv_dd_selection(struct wl_client *c, struct wl_resource *r, struct wl_resource *s, uint32_t ser) {
   (void)c; (void)s; (void)ser;
   SrvState *st = wl_resource_get_user_data(r);
-  st->log->selections++;
+  __atomic_add_fetch(&st->log->selections, 1, __ATOMIC_RELEASE);
 }
 static void srv_dd_release(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
 static const struct wl_data_device_interface srv_dd_impl = {srv_dd_noop_drag, srv_dd_selection, srv_dd_release};
@@ -1321,7 +1321,7 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(!mb_host_clipboard_files_publish(files, gen));
   CHECK(!mb_host_clipboard_files_publish(files, -1));
   gdk_display_sync(disp);
-  CHECK(mb_host_clipboard_gen() == gen && log->selections == 0);
+  CHECK(mb_host_clipboard_gen() == gen && __atomic_load_n(&log->selections, __ATOMIC_ACQUIRE) == 0);
 
   // Case G: window_front_here (op=2) on mapped overlay re-commits EXCLUSIVE keyboard interactivity.
   int enters_before_g = log->kb_enter_count;
@@ -1334,7 +1334,7 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(mb_host_clipboard_files_publish(files, gen));
   CHECK(!mb_host_clipboard_files_publish(files, gen));
   gdk_display_sync(disp);
-  CHECK(mb_host_clipboard_gen() > gen && log->selections == 1);
+  CHECK(mb_host_clipboard_gen() > gen && __atomic_load_n(&log->selections, __ATOMIC_ACQUIRE) == 1);
   if (files) mb_host_clipboard_files_free(files);
   if (log->commit_count >= 1) {
     CHECK(log->commits[log->commit_count - 1].kb_mode == 1);
