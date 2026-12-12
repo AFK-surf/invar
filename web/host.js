@@ -548,6 +548,7 @@ ${makeVSBody('', '')}`;
   // how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
+  flat out vec4 v_fade_lengths;
   void main() {
     int vid = gl_VertexID;
     vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
@@ -620,13 +621,15 @@ ${makeVSBody('', '')}`;
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
     v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
+    // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.
+    v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);
     if (kind == 17) {
       v_rr = a_fadex;
       v_ramp = vec4(pq, 0.0, 0.0);
     } else {
       vec2 cq = a_rot.w > 0.5 ? at : pos;
-      v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
-        a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
+      v_ramp = vec4(a_fadex.y != 0.0 ? (cq.x - a_fadex.x) / abs(a_fadex.y) : 2.0, a_fade.y != 0.0 ? (cq.y - a_fade.x) / abs(a_fade.y) : 2.0,
+        a_fadex.w != 0.0 ? (a_fadex.z - cq.x) / abs(a_fadex.w) : 2.0, a_fade.w != 0.0 ? (a_fade.z - cq.y) / abs(a_fade.w) : 2.0);
     }
   }`;
   }
@@ -827,7 +830,7 @@ ${makeVSBody('', '')}`;
     return c;
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13)
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13)
   // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
   // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
   // half a step either way. Without it a slope of a few steps across a wide frost is written as flat bands, an edge where
@@ -1230,6 +1233,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
   flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;
   in vec4 v_ramp;
+  flat in vec4 v_fade_lengths;
   uniform float u_scale;
   uniform float u_top;
   uniform vec2 u_origin;
@@ -2897,8 +2901,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float fade_r = 1.0;
     if (kind != 17) {
       vec4 ramp = clamp(v_ramp, 0.0, 1.0);
+      bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));
+      bool in_smooth = false;
+      if (!prog_glass && any(eased)) {
+        // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.
+        in_smooth = any(lessThan(mix(vec4(1.0), ramp, eased), vec4(1.0)));
+        ramp = mix(ramp, ramp * ramp * (3.0 - 2.0 * ramp), eased);
+      }
       fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
       if (fade_r <= 0.0) discard;
+  #if ONE_KIND < 0 || ONE_KIND == 0
+      // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.
+      if (kind == 0 && in_smooth) {
+        vec2 px = at_p * u_scale;
+        float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);
+        fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;
+      }
+  #endif
       if (!prog_glass) {
         cover *= fade_r;
         if (cover <= 0.0) discard;
@@ -3021,10 +3040,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u_a.z > 3.5) {
       vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;
       float ramp = 1.0;
-      if (u_c[1].y > 0.0) ramp *= clamp((p.y - u_c[1].x) / u_c[1].y, 0.0, 1.0);
-      if (u_c[1].w > 0.0) ramp *= clamp((u_c[1].z - p.y) / u_c[1].w, 0.0, 1.0);
-      if (u_c[2].y > 0.0) ramp *= clamp((p.x - u_c[2].x) / u_c[2].y, 0.0, 1.0);
-      if (u_c[2].w > 0.0) ramp *= clamp((u_c[2].z - p.x) / u_c[2].w, 0.0, 1.0);
+      if (u_c[1].y != 0.0) ramp *= clamp((p.y - u_c[1].x) / abs(u_c[1].y), 0.0, 1.0);
+      if (u_c[1].w != 0.0) ramp *= clamp((u_c[1].z - p.y) / abs(u_c[1].w), 0.0, 1.0);
+      if (u_c[2].y != 0.0) ramp *= clamp((p.x - u_c[2].x) / abs(u_c[2].y), 0.0, 1.0);
+      if (u_c[2].w != 0.0) ramp *= clamp((u_c[2].z - p.x) / abs(u_c[2].w), 0.0, 1.0);
       float sp = max(u_c[3].x, 1.0);
       float kf = u_c[3].y;
       vec4 m0 = u_c[4], m1 = u_c[5], m2 = u_c[6], m3 = u_c[7];
@@ -5633,7 +5652,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function mbPieces(a, scale, toX0, toY0, toX1, toY1, out) {
     for (let k = 0; k < 4; k++) if (f32[a + 24 + k] > 0 || f32[a + 44 + k] > 0) return -1;
-    if (f32[a + 53] > 0 || f32[a + 55] > 0 || f32[a + 57] > 0 || f32[a + 59] > 0 || f32[a + 35] > 0.5) return -1;
+    if (f32[a + 53] !== 0 || f32[a + 55] !== 0 || f32[a + 57] !== 0 || f32[a + 59] !== 0 || f32[a + 35] > 0.5) return -1;
     mbWhole(a, 0, scale, toX0, toY0, toX1, toY1);
     const hw = f32[a + 2] * 0.5, hh = f32[a + 3] * 0.5, room = Math.min(hw, hh);
     for (let i = 0; i < 4; i++) {
@@ -5713,7 +5732,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (f32[b + 6] > 0 && f32[b + 15] !== 1) return -1;
         if (!mbCutAlike(a, b)) return -1;
         for (let k = 0; k < 4; k++) if (f32[b + 24 + k] > 0 || f32[b + 44 + k] > 0) return -1;
-        if (f32[b + 53] > 0 || f32[b + 55] > 0 || f32[b + 57] > 0 || f32[b + 59] > 0) return -1;
+        if (f32[b + 53] !== 0 || f32[b + 55] !== 0 || f32[b + 57] !== 0 || f32[b + 59] !== 0) return -1;
         if (!mbInside(b, 0, 0, scale, bandHole)) return -1;
       }
     } else if (kind === 0) {
@@ -5819,7 +5838,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       f32[b + 32] === 0 &&
       f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
       f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
-      f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0;
+      f32[b + 53] === 0 && f32[b + 55] === 0 && f32[b + 57] === 0 && f32[b + 59] === 0;
   }
 
   function isRedundantClearRect(i, cw, ch, cr, cg, cb) {
@@ -5831,7 +5850,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       f32[b + 32] === 0 &&
       f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
       f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
-      f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0 &&
+      f32[b + 53] === 0 && f32[b + 55] === 0 && f32[b + 57] === 0 && f32[b + 59] === 0 &&
       f32[b] <= 0 && f32[b + 1] <= 0 && f32[b] + f32[b + 2] >= cw && f32[b + 1] + f32[b + 3] >= ch &&
       f32[b + 16] <= 0 && f32[b + 17] <= 0 && f32[b + 18] >= cw && f32[b + 19] >= ch &&
       Math.abs(f32[b + 11] - 1) <= 1e-6 &&

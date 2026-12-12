@@ -39,26 +39,26 @@ fn wk_fade_none() -> WkFade {
 
 ///|
 /// Combine an ancestor fade rect with an accumulated `WkFade`, mirroring `inst_fade` / `inst_fade_across`.
-fn wk_fade_apply(cur : WkFade, rect : (Double, Double, Double, Double), soft : (Double, Double, Double, Double)) -> WkFade {
+fn wk_fade_apply(cur : WkFade, rect : (Double, Double, Double, Double), soft : (Double, Double, Double, Double), smooth : Bool) -> WkFade {
   let (x0, y0, x1, y1) = rect
   let (start_soft, top_soft, end_soft, foot_soft) = soft
-  let (top, ts) = if top_soft > 0.0 && (cur.top_soft <= 0.0 || y0 + top_soft > cur.top + cur.top_soft) {
-    (y0, top_soft)
+  let (top, ts) = if top_soft > 0.0 && (cur.top_soft == 0.0 || y0 + top_soft > cur.top + cur.top_soft.abs()) {
+    (y0, fade_length(top_soft, smooth))
   } else {
     (cur.top, cur.top_soft)
   }
-  let (foot, fs) = if foot_soft > 0.0 && (cur.foot_soft <= 0.0 || y1 - foot_soft < cur.foot - cur.foot_soft) {
-    (y1, foot_soft)
+  let (foot, fs) = if foot_soft > 0.0 && (cur.foot_soft == 0.0 || y1 - foot_soft < cur.foot - cur.foot_soft.abs()) {
+    (y1, fade_length(foot_soft, smooth))
   } else {
     (cur.foot, cur.foot_soft)
   }
-  let (start, ss) = if start_soft > 0.0 && (cur.start_soft <= 0.0 || x0 + start_soft > cur.start + cur.start_soft) {
-    (x0, start_soft)
+  let (start, ss) = if start_soft > 0.0 && (cur.start_soft == 0.0 || x0 + start_soft > cur.start + cur.start_soft.abs()) {
+    (x0, fade_length(start_soft, smooth))
   } else {
     (cur.start, cur.start_soft)
   }
-  let (end, es) = if end_soft > 0.0 && (cur.end_soft <= 0.0 || x1 - end_soft < cur.end - cur.end_soft) {
-    (x1, end_soft)
+  let (end, es) = if end_soft > 0.0 && (cur.end_soft == 0.0 || x1 - end_soft < cur.end - cur.end_soft.abs()) {
+    (x1, fade_length(end_soft, smooth))
   } else {
     (cur.end, cur.end_soft)
   }
@@ -68,9 +68,7 @@ fn wk_fade_apply(cur : WkFade, rect : (Double, Double, Double, Double), soft : (
 ///|
 fn wk_fade_axis_min(lo : Double, hi : Double, a : Double, a_soft : Double, b : Double, b_soft : Double) -> Double {
   let at = fn(v : Double) -> Double {
-    let f0 = if a_soft > 0.0 { dclamp((v - a) / a_soft, 0.0, 1.0) } else { 1.0 }
-    let f1 = if b_soft > 0.0 { dclamp((b - v) / b_soft, 0.0, 1.0) } else { 1.0 }
-    f0 * f1
+    fade_edge_at(v - a, a_soft) * fade_edge_at(b - v, b_soft)
   }
   dmin(at(lo), at(hi))
 }
@@ -164,7 +162,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
   // using composite opacity (fill alpha * node alpha), paint clip bounds, and ancestor fade ramps.
   let draw_idx : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let occluders : Array[(Int, view::NodeId, Double, Double, Double, Double, Double, Double, WkFade)] = []
-  let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
+  let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)] = []
   for i, d in drawn {
     draw_idx.set(d.id.at, i)
     while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, d.id) {
@@ -173,7 +171,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     let mut node_fade = wk_fade_none()
     for f in fading {
       if !tree.drawn_clear_of(d.id, f.0) {
-        node_fade = wk_fade_apply(node_fade, f.1, f.2)
+        node_fade = wk_fade_apply(node_fade, f.1, f.2, f.3)
       }
     }
     if !is_owner(d.id) {
@@ -207,14 +205,12 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
       }
     }
     let s = scales[i]
-    let (f_start, f_top, f_end, f_foot) = match tree.cut_soft_of(d.id) {
-      Some((over_top, over_foot, h)) => (0.0, cut_soft(over_top, h / 2.0), 0.0, cut_soft(over_foot, h / 2.0))
-      Option::None => tree.fades_of(d.id)
-    }
+    let (lengths, smooth) = edge_fades(tree, d.id)
+    let (f_start, f_top, f_end, f_foot) = lengths
     if f_start > 0.0 || f_top > 0.0 || f_end > 0.0 || f_foot > 0.0 {
       let past = if d.clips && !d.clips_self { tree.clips_past_of(d.id) } else { 0.0 }
       let fh = dmax(0.0, d.h + past * s)
-      fading.push((d.id, (d.x, d.y, d.x + d.w, d.y + fh), (f_start * s, f_top * s, f_end * s, f_foot * s)))
+      fading.push((d.id, (d.x, d.y, d.x + d.w, d.y + fh), (f_start * s, f_top * s, f_end * s, f_foot * s), smooth))
     }
   }
   let is_occluded = fn(id : view::NodeId, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {

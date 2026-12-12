@@ -1170,6 +1170,12 @@ MB_CORNER_SL
 "  c.rgb = clamp(c.rgb, float3(0.0), float3(c.a));\n"
 "  return c;\n"
 "}\n"
+"float mb_fade_edge(float d, float len, bool progressive, thread bool& in_smooth) {\n"
+"  float t = clamp(d / abs(len), 0.0, 1.0);\n"
+"  if (len >= 0.0 || progressive) return t;\n"
+"  if (t > 0.0 && t < 1.0) in_smooth = true;\n"
+"  return t * t * (3.0 - 2.0 * t);\n"
+"}\n"
 "fragment float4 fmain(VOut in [[stage_in]], const device Inst* inst [[buffer(0)]],\n"
 "    constant U& u [[buffer(1)]], constant G& g [[buffer(2)]], texture2d_array<float> atlas [[texture(0)]],\n"
 "    texture2d<float> img [[texture(1)]], texture2d<float> bd [[texture(2)]], texture2d_array<float> catlas [[texture(3)]],\n"
@@ -1203,11 +1209,18 @@ MB_CORNER_SL
 "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
 "  float fade_r = 1.0;\n"
 "  if (kind != 17) {\n"
-"    if (I.fade.y > 0.0) fade_r *= clamp((cp.y - I.fade.x) / I.fade.y, 0.0, 1.0);\n"
-"    if (I.fade.w > 0.0) fade_r *= clamp((I.fade.z - cp.y) / I.fade.w, 0.0, 1.0);\n"
-"    if (I.fadex.y > 0.0) fade_r *= clamp((cp.x - I.fadex.x) / I.fadex.y, 0.0, 1.0);\n"
-"    if (I.fadex.w > 0.0) fade_r *= clamp((I.fadex.z - cp.x) / I.fadex.w, 0.0, 1.0);\n"
+"    bool in_smooth = false;\n"
+"    if (I.fade.y != 0.0) fade_r *= mb_fade_edge((cp.y - I.fade.x), I.fade.y, prog_glass, in_smooth);\n"
+"    if (I.fade.w != 0.0) fade_r *= mb_fade_edge((I.fade.z - cp.y), I.fade.w, prog_glass, in_smooth);\n"
+"    if (I.fadex.y != 0.0) fade_r *= mb_fade_edge((cp.x - I.fadex.x), I.fadex.y, prog_glass, in_smooth);\n"
+"    if (I.fadex.w != 0.0) fade_r *= mb_fade_edge((I.fadex.z - cp.x), I.fadex.w, prog_glass, in_smooth);\n"
 "    if (fade_r <= 0.0) discard_fragment();\n"
+"    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
+"    if (kind == 0 && in_smooth) {\n"
+"      float2 px = at_p * u.scale;\n"
+"      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
+"      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
+"    }\n"
 "    if (!prog_glass) {\n"
 "      cover *= fade_r;\n"
 "      if (cover <= 0.0) discard_fragment();\n"
@@ -2445,10 +2458,10 @@ MB_CORNER_SL
 "  if (u.a.z > 3.5) {\n"
 "    float2 p = u.map.xy + pos.xy * u.map.zw;\n"
 "    float ramp = 1.0;\n"
-"    if (u.box.y > 0.0) ramp *= clamp((p.y - u.box.x) / u.box.y, 0.0, 1.0);\n"
-"    if (u.box.w > 0.0) ramp *= clamp((u.box.z - p.y) / u.box.w, 0.0, 1.0);\n"
-"    if (u.rr.y > 0.0) ramp *= clamp((p.x - u.rr.x) / u.rr.y, 0.0, 1.0);\n"
-"    if (u.rr.w > 0.0) ramp *= clamp((u.rr.z - p.x) / u.rr.w, 0.0, 1.0);\n"
+"    if (u.box.y != 0.0) ramp *= clamp((p.y - u.box.x) / abs(u.box.y), 0.0, 1.0);\n"
+"    if (u.box.w != 0.0) ramp *= clamp((u.box.z - p.y) / abs(u.box.w), 0.0, 1.0);\n"
+"    if (u.rr.y != 0.0) ramp *= clamp((p.x - u.rr.x) / abs(u.rr.y), 0.0, 1.0);\n"
+"    if (u.rr.w != 0.0) ramp *= clamp((u.rr.z - p.x) / abs(u.rr.w), 0.0, 1.0);\n"
 "    float sp = max(u.clip.x, 1.0);\n"
 "    float kf = u.clip.y;\n"
 "    float4 m0 = u.rc, m1 = u.rs, m2 = u.outer, m3 = u.orc;\n"
@@ -5483,7 +5496,7 @@ static int is_simple_rect(const float *f, int32_t i) {
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
         b[32] == 0.0f && b[4] <= 0.0f &&
         b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
@@ -5501,7 +5514,7 @@ static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, 
          b[32] == 0.0f &&
          b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
          b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
-         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f &&
+         b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f &&
          b[0] <= 0.0f && b[1] <= 0.0f && b[0] + b[2] >= w && b[1] + b[3] >= h &&
          b[16] <= 0.0f && b[17] <= 0.0f && b[18] >= w && b[19] >= h &&
          fabsf(b[11] - 1.0f) <= 1e-6f &&

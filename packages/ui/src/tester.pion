@@ -3495,7 +3495,7 @@ pub fn Tester::drawn_fades(self : Tester) -> Array[(Int, Double, Double, Double,
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 52].to_double(), a[b + 53].to_double(), a[b + 54].to_double(), a[b + 55].to_double()))
+    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 52].to_double(), a[b + 53].to_double().abs(), a[b + 54].to_double(), a[b + 55].to_double().abs()))
   }
   out
 }
@@ -3512,7 +3512,7 @@ pub fn Tester::drawn_fades_across(self : Tester) -> Array[(Int, Double, Double, 
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 57].to_double(), a[b + 56].to_double(), a[b + 59].to_double(), a[b + 58].to_double()))
+    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 57].to_double().abs(), a[b + 56].to_double(), a[b + 59].to_double().abs(), a[b + 58].to_double()))
   }
   out
 }

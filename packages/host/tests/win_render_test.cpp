@@ -2228,6 +2228,47 @@ static int run_warp_smoke(void) {
   return ok;
 }
 
+// Exercise both freshly compiled and baked shaders. Only the top changes curve, the left remains linear.
+static int run_smooth_fades(void) {
+  const int PW = 320, PH = 240, bytes = PW * PH * 4;
+  static uint8_t linear[bytes], smooth[bytes];
+  float frame[INST_SIZE] = {};
+  frame[2] = 80.0f; frame[3] = 72.0f;
+  frame[8] = frame[9] = frame[10] = frame[11] = 1.0f;
+  frame[18] = 160.0f; frame[19] = 120.0f;
+  frame[53] = frame[57] = 15.0f;
+  if (!render_rgba(frame, 1, 0, 0, 0, 2.0, PW, PH, linear)) return 0;
+  frame[53] = -15.0f;
+  if (!render_rgba(frame, 1, 0, 0, 0, 2.0, PW, PH, smooth)) return 0;
+  const int q1 = 4 * (7 * PW + 48), q3 = 4 * (22 * PW + 48), corner = 4 * (7 * PW + 7);
+  int ok = abs(linear[q1] - 64) <= 1 && abs(linear[q3] - 191) <= 1 &&
+           abs(smooth[q1] - 40) <= 1 && abs(smooth[q3] - 215) <= 1 && abs(smooth[corner] - 10) <= 1;
+  printf("  [%s] smooth fades: linear=%d,%d smooth=%d,%d corner=%d\n",
+         ok ? "PASS" : "FAIL", linear[q1], linear[q3], smooth[q1], smooth[q3], smooth[corner]);
+
+  // Progressive glass already eases the ramp. Force both the canvas and the blur cache cold on each draw.
+  int n = 0;
+  push_inst(frame, &n, 0.0, 0.0, 160.0, 80.0, 0.0, 5.0, 1.0, 8.0,
+            1.0, 1.0, 1.0, 0.8, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, -1.0, 0.0);
+  frame[54] = 80.0f;
+  auto draw_glass = [&](float length, uint8_t *out) {
+    frame[55] = length;
+    invar_win_glass_forget();
+    return render_rgba(frame, n, 0, 0, 0, 2.0, PW, PH, out);
+  };
+  if (!draw_glass(80.0f, linear) || !draw_glass(-80.0f, smooth)) return 0;
+  const int top = linear[4 * (4 * PW + 160)], mid = linear[4 * (80 * PW + 160)];
+  const int edge = linear[4 * (158 * PW + 160)];
+  int glass_diff = 0;
+  for (int i = 0; i < bytes; i += 4) {
+    if (memcmp(linear + i, smooth + i, 4) != 0) glass_diff++;
+  }
+  int glass_ok = top > 128 && mid > 5 && mid < top && edge <= 5 && glass_diff == 0;
+  printf("  [%s] progressive glass: top=%d mid=%d edge=%d diff=%d/%d\n",
+         glass_ok ? "PASS" : "FAIL", top, mid, edge, glass_diff, PW * PH);
+  return ok && glass_ok;
+}
+
 int main(int argc, char **argv) {
   int pass = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
@@ -2274,6 +2315,10 @@ int main(int argc, char **argv) {
     ok = 0;
   }
 
+  if (!run_smooth_fades()) {
+    fprintf(stderr, "FAIL: WARP smooth fades failed\n");
+    ok = 0;
+  }
   if (!ok) return 1;
   printf("win_render_test pass=%d: ALL PASSED\n", pass);
   return 0;

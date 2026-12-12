@@ -332,6 +332,7 @@ static const char *VS =
     "// how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked\n"
     "// out where it is drawn at its corners and taken across it as it goes straight\n"
     "out vec4 v_ramp;\n"
+    "flat out vec4 v_fade_lengths;\n"
     "void main() {\n"
     "  int vid = gl_VertexID;\n"
     "  vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
@@ -446,13 +447,15 @@ static const char *VS =
     "  // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not)\n"
     "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;\n"
     "  v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;\n"
+    "  // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.\n"
+    "  v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);\n"
     "  if (kind == 17) {\n"
     "    v_rr = a_fadex;\n"
     "    v_ramp = vec4(pq, 0.0, 0.0);\n"
     "  } else {\n"
     "    vec2 cq = a_rot.w > 0.5 ? at : pos;\n"
-    "    v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,\n"
-    "      a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);\n"
+    "    v_ramp = vec4(a_fadex.y != 0.0 ? (cq.x - a_fadex.x) / abs(a_fadex.y) : 2.0, a_fade.y != 0.0 ? (cq.y - a_fade.x) / abs(a_fade.y) : 2.0,\n"
+    "      a_fadex.w != 0.0 ? (a_fadex.z - cq.x) / abs(a_fadex.w) : 2.0, a_fade.w != 0.0 ? (a_fade.z - cq.y) / abs(a_fade.w) : 2.0);\n"
     "  }\n"
     "}\n";
 
@@ -468,6 +471,7 @@ static const char *FS =
     "flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;\n"
     "flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;\n"
     "in vec4 v_ramp;\n"
+    "flat in vec4 v_fade_lengths;\n"
     "uniform float u_scale;\n"
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
@@ -2079,8 +2083,21 @@ static const char *FS =
     "  float fade_r = 1.0;\n"
     "  if (kind != 17) {\n"
     "    vec4 ramp = clamp(v_ramp, 0.0, 1.0);\n"
+    "    bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));\n"
+    "    bool in_smooth = false;\n"
+    "    if (!prog_glass && any(eased)) {\n"
+    "      // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.\n"
+    "      in_smooth = any(lessThan(mix(vec4(1.0), ramp, eased), vec4(1.0)));\n"
+    "      ramp = mix(ramp, ramp * ramp * (3.0 - 2.0 * ramp), eased);\n"
+    "    }\n"
     "    fade_r = ramp.x * ramp.y * ramp.z * ramp.w;\n"
     "    if (fade_r <= 0.0) discard;\n"
+    "    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
+    "    if (kind == 0 && in_smooth) {\n"
+    "      vec2 px = at_p * u_scale;\n"
+    "      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
+    "      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
+    "    }\n"
     "    if (!prog_glass) {\n"
     "      cover *= fade_r;\n"
     "      if (cover <= 0.0) discard;\n"
@@ -2271,10 +2288,10 @@ static const char *PFS =
     "  if (u_a.z > 3.5) {\n"
     "    vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;\n"
     "    float ramp = 1.0;\n"
-    "    if (u_c[1].y > 0.0) ramp *= clamp((p.y - u_c[1].x) / u_c[1].y, 0.0, 1.0);\n"
-    "    if (u_c[1].w > 0.0) ramp *= clamp((u_c[1].z - p.y) / u_c[1].w, 0.0, 1.0);\n"
-    "    if (u_c[2].y > 0.0) ramp *= clamp((p.x - u_c[2].x) / u_c[2].y, 0.0, 1.0);\n"
-    "    if (u_c[2].w > 0.0) ramp *= clamp((u_c[2].z - p.x) / u_c[2].w, 0.0, 1.0);\n"
+    "    if (u_c[1].y != 0.0) ramp *= clamp((p.y - u_c[1].x) / abs(u_c[1].y), 0.0, 1.0);\n"
+    "    if (u_c[1].w != 0.0) ramp *= clamp((u_c[1].z - p.y) / abs(u_c[1].w), 0.0, 1.0);\n"
+    "    if (u_c[2].y != 0.0) ramp *= clamp((p.x - u_c[2].x) / abs(u_c[2].y), 0.0, 1.0);\n"
+    "    if (u_c[2].w != 0.0) ramp *= clamp((u_c[2].z - p.x) / abs(u_c[2].w), 0.0, 1.0);\n"
     "    float sp = max(u_c[3].x, 1.0);\n"
     "    float kf = u_c[3].y;\n"
     "    vec4 m0 = u_c[4], m1 = u_c[5], m2 = u_c[6], m3 = u_c[7];\n"
@@ -2642,7 +2659,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
         b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
@@ -6524,7 +6541,7 @@ static int inst_shift_eq(const float *u, const float *s, float dx, float dy, con
       case 52: case 54: case 56: case 58: {
         // (where a fade starts, in the window: moved with it where it fades; as it was where it does not)
         float d = (i == 56 || i == 58) ? dx : dy;
-        if (u[i + 1] > 0.0f || s[i + 1] > 0.0f ? !shift_near(u[i], s[i] + d) : !bits_eq(u[i], s[i])) return 0;
+        if (u[i + 1] != 0.0f || s[i + 1] != 0.0f ? !shift_near(u[i], s[i] + d) : !bits_eq(u[i], s[i])) return 0;
         break;
       }
       default:
@@ -6627,10 +6644,10 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
       int fades_ok = 1;
       for (int q = 0; q < 4 && fades_ok; q += 2) {
         if (!bits_eq(m->fade[q + 1], g->fade[q + 1]) || !bits_eq(m->fadex[q + 1], g->fadex[q + 1])) fades_ok = 0;
-        else if (m->fade[q + 1] > 0.0f && !shift_near(m->fade[q], g->fade[q] + dy)) fades_ok = 0;
-        else if (m->fade[q + 1] <= 0.0f && !bits_eq(m->fade[q], g->fade[q])) fades_ok = 0;
-        else if (m->fadex[q + 1] > 0.0f && !shift_near(m->fadex[q], g->fadex[q] + dx)) fades_ok = 0;
-        else if (m->fadex[q + 1] <= 0.0f && !bits_eq(m->fadex[q], g->fadex[q])) fades_ok = 0;
+        else if (m->fade[q + 1] != 0.0f && !shift_near(m->fade[q], g->fade[q] + dy)) fades_ok = 0;
+        else if (m->fade[q + 1] == 0.0f && !bits_eq(m->fade[q], g->fade[q])) fades_ok = 0;
+        else if (m->fadex[q + 1] != 0.0f && !shift_near(m->fadex[q], g->fadex[q] + dx)) fades_ok = 0;
+        else if (m->fadex[q + 1] == 0.0f && !bits_eq(m->fadex[q], g->fadex[q])) fades_ok = 0;
       }
       if (!fades_ok) continue;
     }

@@ -455,7 +455,7 @@ static const char *shader_src =
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
     "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
     "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  float4 ramp : INST12; };\n"
+    "  float4 ramp : INST12; nointerpolation float4 fade_lengths : INST13; };\n"
     "float4 backdrop4(float2 p) {\n"
     "  return bd.SampleLevel(samp, clamp(p * gmap.xy + gmap.zw, guvc.xy, guvc.zw), 0);\n"
     "}\n"
@@ -820,16 +820,17 @@ static const char *shader_src =
     "  if (kind == 1 || kind == 11) o.prm.x = I.rot.x;\n"
     "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
     "  o.oclip = I.oclip; o.orc = orc; o.ors = I.ors;\n"
+    "  o.fade_lengths = float4(I.fadex.y, I.fade.y, I.fadex.w, I.fade.w);\n"
     "  if (kind == 17) {\n"
     "    o.rr = I.fadex;\n"
     "    o.ramp = float4(pq, 0.0, 0.0);\n"
     "  } else {\n"
     "    float2 cq = I.rot.w > 0.5 ? at : pos;\n"
     "    o.ramp = float4(\n"
-    "      I.fadex.y > 0.0 ? (cq.x - I.fadex.x) / I.fadex.y : 2.0,\n"
-    "      I.fade.y > 0.0 ? (cq.y - I.fade.x) / I.fade.y : 2.0,\n"
-    "      I.fadex.w > 0.0 ? (I.fadex.z - cq.x) / I.fadex.w : 2.0,\n"
-    "      I.fade.w > 0.0 ? (I.fade.z - cq.y) / I.fade.w : 2.0);\n"
+    "      I.fadex.y != 0.0 ? (cq.x - I.fadex.x) / abs(I.fadex.y) : 2.0,\n"
+    "      I.fade.y != 0.0 ? (cq.y - I.fade.x) / abs(I.fade.y) : 2.0,\n"
+    "      I.fadex.w != 0.0 ? (I.fadex.z - cq.x) / abs(I.fadex.w) : 2.0,\n"
+    "      I.fade.w != 0.0 ? (I.fade.z - cq.y) / abs(I.fade.w) : 2.0);\n"
     "  }\n"
     "  return o;\n"
     "}\n"
@@ -1209,8 +1210,21 @@ static const char *shader_src =
     "  float fade_r = 1.0;\n"
     "  if (kind != 17) {\n"
     "    float4 rmp = saturate(I.ramp);\n"
+    "    bool in_smooth = false;\n"
+    "    if (!prog_glass && any(I.fade_lengths < 0.0)) {\n"
+    "      // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.\n"
+    "      in_smooth = any(((I.fade_lengths < 0.0) ? rmp : 1.0) < 1.0);\n"
+    "      float4 eased = rmp * rmp * (3.0 - 2.0 * rmp);\n"
+    "      rmp = (I.fade_lengths < 0.0) ? eased : rmp;\n"
+    "    }\n"
     "    fade_r = rmp.x * rmp.y * rmp.z * rmp.w;\n"
     "    if (fade_r <= 0.0) discard;\n"
+    "    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
+    "    [branch] if (kind == 0 && in_smooth) {\n"
+    "      float2 px = at_p * scale;\n"
+    "      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
+    "      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
+    "    }\n"
     "    if (!prog_glass) {\n"
     "      cover *= fade_r;\n"
     "      if (cover <= 0.0) discard;\n"
@@ -2717,10 +2731,10 @@ static const char *prog_src =
     "  }\n"
     "  float2 p = pc[0].xy + pos.xy * pc[0].zw;\n"
     "  float ramp = 1.0;\n"
-    "  if (pc[1].y > 0.0) ramp *= saturate((p.y - pc[1].x) / pc[1].y);\n"
-    "  if (pc[1].w > 0.0) ramp *= saturate((pc[1].z - p.y) / pc[1].w);\n"
-    "  if (pc[2].y > 0.0) ramp *= saturate((p.x - pc[2].x) / pc[2].y);\n"
-    "  if (pc[2].w > 0.0) ramp *= saturate((pc[2].z - p.x) / pc[2].w);\n"
+    "  if (pc[1].y != 0.0) ramp *= saturate((p.y - pc[1].x) / abs(pc[1].y));\n"
+    "  if (pc[1].w != 0.0) ramp *= saturate((pc[1].z - p.y) / abs(pc[1].w));\n"
+    "  if (pc[2].y != 0.0) ramp *= saturate((p.x - pc[2].x) / abs(pc[2].y));\n"
+    "  if (pc[2].w != 0.0) ramp *= saturate((pc[2].z - p.x) / abs(pc[2].w));\n"
     "  float sp = max(pc[3].x, 1.0);\n"
     "  float kf = pc[3].y;\n"
     "  float4 m0 = pc[4], m1 = pc[5], m2 = pc[6], m3 = pc[7];\n"
@@ -2816,7 +2830,7 @@ static const char *rect_src =
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
     "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
     "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  float4 ramp : INST12; };\n"
+    "  float4 ramp : INST12; nointerpolation float4 fade_lengths : INST13; };\n"
     "struct FOut { float4 c : SV_Target0; float4 w : SV_Target1; };\n"
     "FOut frect(VOut I) {\n"
     "  float2 p = I.pos.xy / scale + origin;\n"
@@ -2869,7 +2883,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
         b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
@@ -3048,6 +3062,11 @@ extern "C" void invar_win_shader_stats_reset(void) {
   InterlockedExchange(&shader_runtime_compiles, 0);
 }
 
+#ifdef MB_NO_MOONBIT_H
+// Some specialized shaders are optional in the host. A baked-only test must fail on those misses too.
+static volatile LONG test_baked_miss = 0;
+#endif
+
 static ID3DBlob *compile(const char *entry, const char *target, const char *src = shader_src,
                          const D3D_SHADER_MACRO *defines = NULL) {
   UINT64 key = shader_fnv(src, strlen(src), shader_fnv_start);
@@ -3081,6 +3100,15 @@ static ID3DBlob *compile(const char *entry, const char *target, const char *src 
       }
     }
   }
+#ifdef MB_NO_MOONBIT_H
+  // Workers cannot use the test hosts' shared mb_win_env buffer.
+  wchar_t require_baked[2];
+  if (GetEnvironmentVariableW(L"INVAR_REQUIRE_BAKED", require_baked, 2) == 1 && require_baked[0] == L'1') {
+    fprintf(stderr, "missing baked shader: %s %s key=%016llx\n", entry, target, (unsigned long long)key);
+    InterlockedExchange(&test_baked_miss, 1);
+    return NULL;
+  }
+#endif
   wchar_t path[MAX_PATH * 2 + 32];
   bool kept = shader_path(path, MAX_PATH * 2, key);
   if (kept) {
@@ -8631,6 +8659,10 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   }
   // (with every kind's pixel shader: what is drawn here is what a window draws once they are made)
   if (kinds_thread) WaitForSingleObject(kinds_thread, INFINITE);
+#ifdef MB_NO_MOONBIT_H
+  // A missing specialized shader can otherwise fall back to the general pixel shader.
+  if (InterlockedCompareExchange(&test_baked_miss, 0, 0)) return 0;
+#endif
   vw = w;
   vh = h;
   vscale = scale;

@@ -2021,7 +2021,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let perspectiving : Array[PerspectiveAt] = []
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
   // fades, the innermost last: View::fades)
-  let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
+  let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)] = []
   // (the nodes what they hold is drawn stretched in, as Android's list at an end, the innermost last: its stretch, where
   // its top is drawn, how tall, and the clip it cuts what it holds to: View::stretches)
   let stretching : Array[(view::NodeId, Double, Double, Double, Double, Double)] = []
@@ -2557,10 +2557,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if has_raised {
       lift_to(Some(c.id))
     }
-    // (the root, the window, is drawn only when it carries its own content/ground)
+    // A transparent window can still start a fade scope for its descendants.
     let cid = c.id
     let cat = cid.at
-    if cat == 0 && !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None {
+    if cat == 0 && !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None &&
+    (pflags & view::PAINT_FADES_OR_SOFT) == 0 {
       return false
     }
     let cycle_mark = cycle_nodes is Some(nodes) && nodes.get_at(cat, cid.gen) is Some(Some(_))
@@ -3332,14 +3333,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // nothing drawn (a culled node): nothing to fade, no ancestor walk (drawn_clear_of) asked per scope
     if (rare_open.v & rm_fading) != 0 && self.ninst > k0 {
       for f in fading {
-        let (by, part_1, part_2) = f; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
+        let (by, part_1, part_2, smooth) = f; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
         // (what is drawn clear of it, none of its fading: View::drawn_clear_of)
         if tree.drawn_clear_of(c.id, by) {
           continue
         }
-        for k in k0..<self.ninst {
-          inst_fade(self.inst, k * inst_size, y0, top, y1, foot)
-          inst_fade_across(self.inst, k * inst_size, x0, start, x1, end)
+        if top > 0.0 || foot > 0.0 {
+          for k in k0..<self.ninst {
+            inst_fade(self.inst, k * inst_size, y0, top, y1, foot, smooth)
+          }
+        }
+        if start > 0.0 || end > 0.0 {
+          for k in k0..<self.ninst {
+            inst_fade_across(self.inst, k * inst_size, x0, start, x1, end, smooth)
+          }
         }
       }
     }
@@ -3364,20 +3371,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if (pflags & view::PAINT_FADES_OR_SOFT) != 0 {
-      let (start, top, end, foot) = match tree.cut_soft_of(c.id) {
-        // (what it holds past its top and foot faded towards them, as far as it reaches past, no further than half of
-        // what shows: View::cuts_softly)
-        // (what it holds past its top and foot faded towards them, as far as it reaches past, no further than half of
-        // what shows: View::cuts_softly)
-        Some((over_top, over_foot, h)) => (0.0, cut_soft(over_top, h / 2.0), 0.0, cut_soft(over_foot, h / 2.0))
-        None => tree.fades_of(c.id)
-      }
+      let (lengths, smooth) = edge_fades(tree, c.id)
+      let (start, top, end, foot) = lengths
       if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
         ride_spoil()
         // (towards its foot where it cuts what it holds: past it as far as it says, View::clips_past)
         let past = if c.clips && !c.clips_self { tree.clips_past_of(c.id) } else { 0.0 }
         let fh = dmax(0.0, c.h + past)
-        fading.push((c.id, (x, y, x + c.w * s, y + fh * s), (start * s, top * s, end * s, foot * s)))
+        fading.push((c.id, (x, y, x + c.w * s, y + fh * s), (start * s, top * s, end * s, foot * s), smooth))
         rare_open.v = rare_open.v | rm_fading
       }
     }
@@ -11417,5 +11418,14 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
       tree.event(at, fn() { view_point_tell(tree) })
     }
     _ => ()
+  }
+}
+
+///|
+/// A soft cut overrides explicit fades and keeps its linear ramp, in paint and in the window controls audit.
+fn edge_fades(tree : view::Tree, id : view::NodeId) -> ((Double, Double, Double, Double), Bool) {
+  match tree.cut_soft_of(id) {
+    Some((over_top, over_foot, h)) => ((0.0, cut_soft(over_top, h / 2.0), 0.0, cut_soft(over_foot, h / 2.0)), false)
+    None => (tree.fades_of(id), tree.fades_smooth_of(id))
   }
 }

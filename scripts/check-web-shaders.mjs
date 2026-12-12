@@ -346,11 +346,39 @@ function buildHtmlPage(programs) {
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
         const center = readPx(8, 8);
         const corner = readPx(0, 0);
+        const renderFade = (progName, inst) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        inst[53] = -34;
+        const mono = renderFade('FS(ONE_KIND=-1)', inst);
+        const specialized = renderFade('FS(ONE_KIND=0)', inst);
+        const same = specialized.every((v, i) => v === mono[i]);
+        const alpha = specialized[((H - 1 - 8) * W + 8) * 4 + 3];
         const errs = drainErr();
         const expected = [51, 128, 230, 255];
-        const ok = errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
+        const ok = same && Math.abs(alpha - 40) <= 1 && errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
         if (ok) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=0)', ok, center, corner, expected, glErrors: errs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=0)', ok, center, corner, expected, same, alpha, glErrors: errs });
       }
 
       // 4. FS(ONE_KIND=13) Liquid Glass over blue & red backdrop textures (proves real u_bd sampling). An unmerged
@@ -1778,10 +1806,22 @@ function buildHtmlPage(programs) {
           const rMid = chAt(160, 80);
           const rEdge = chAt(160, 158);
           const rOut = chAt(160, 190);
-          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 && rEdge <= 5 && rOut === 0;
-          pushVec('V16 progressive .soft scroll-edge midpoint attenuation (fade_r~=0.5)', v16Ok,
-            [rTop, rMid, rEdge, rOut],
-            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0');
+          // Progressive glass owns its easing. A smooth fade must not ease the input a second time.
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.vertexAttrib4f(13, 0.0, 0.0, 80.0, -80.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const smoothF = new Uint8Array(outF.length);
+          gl.readPixels(0, 0, Wf, Hf, gl.RGBA, gl.UNSIGNED_BYTE, smoothF);
+          let diffPixels = 0;
+          for (let i = 0; i < outF.length; i += 4) {
+            if (outF[i] !== smoothF[i] || outF[i + 1] !== smoothF[i + 1] ||
+                outF[i + 2] !== smoothF[i + 2] || outF[i + 3] !== smoothF[i + 3]) diffPixels++;
+          }
+          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 &&
+            rEdge <= 5 && rOut === 0 && diffPixels === 0;
+          pushVec('V16 progressive .soft scroll-edge midpoint attenuation and smooth fade parity', v16Ok,
+            [rTop, rMid, rEdge, rOut, diffPixels],
+            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0, diffPixels==0');
           gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
         }
 
@@ -2017,7 +2057,7 @@ function buildHtmlPage(programs) {
             [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
             'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
 
-          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 14 varyings,
+          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 15 varyings,
           // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
           const pqTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);
@@ -2546,13 +2586,63 @@ function buildHtmlPage(programs) {
             glErrors: errs,
           });
         }
+
+        {
+          const cw = hostCanvas.width, ch = hostCanvas.height;
+          const dpr = typeof H.scale === 'function' && H.scale() > 0 ? H.scale() : (window.devicePixelRatio || 1);
+          // A 30px fade sampled at 1/4 and 3/4. Change only the top edge, keeping the left linear.
+          const frame = new Float64Array(INST);
+          setRect(frame, 0, 0, 0, 52 / dpr, 52 / dpr, 1, 1, 1, 1);
+          frame[53] = frame[57] = 30 / dpr;
+          const drawFade = (whole) => {
+            H.renderDirty(0, 0, whole ? -1 : 53 / dpr, whole ? -1 : 31 / dpr);
+            H.present(frame, 1, 0, 0, 0);
+          };
+          const readFrame = () => {
+            const pixels = new Uint8Array(cw * ch * 4);
+            hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+            hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+            return pixels;
+          };
+          drawFade(true);
+          drawFade(false); // build the retained canvas
+          const first = readFrame();
+          const linear = [pxAt(first, cw, 48, ch - 8)[0], pxAt(first, cw, 48, ch - 23)[0]];
+          frame[53] = -30 / dpr;
+          hgl.scissor(0, 0, cw, ch);
+          drawFade(false);
+          const scissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+          const partial = readFrame();
+          drawFade(true);
+          const cold = readFrame();
+          const smooth = [pxAt(partial, cw, 48, ch - 8)[0], pxAt(partial, cw, 48, ch - 23)[0]];
+          const corner = pxAt(partial, cw, 7, ch - 8)[0];
+          let diffPixels = 0;
+          for (let i = 0; i < partial.length; i += 4) {
+            if (partial[i] !== cold[i] || partial[i + 1] !== cold[i + 1] ||
+                partial[i + 2] !== cold[i + 2] || partial[i + 3] !== cold[i + 3]) diffPixels++;
+          }
+          // The smooth top ramp is complete here. Its linear left neighbor must remain bit-exact.
+          const leftUnchanged = first.subarray((ch - 48) * cw * 4, (ch - 32) * cw * 4)
+              .every((v, i) => v === cold[(ch - 48) * cw * 4 + i]);
+          const levels = new Set();
+          for (let x = 32; x < 48; x++) levels.add(pxAt(partial, cw, x, ch - 8)[0]);
+          const fadeErrors = drainHostErr();
+          const fadeOk = fadeErrors.length === 0 && diffPixels === 0 && leftUnchanged && levels.size > 1 &&
+            scissor[2] > 0 && scissor[2] < cw && scissor[3] > 0 && scissor[3] < ch &&
+            Math.abs(linear[0] - 64) <= 1 && Math.abs(linear[1] - 191) <= 1 &&
+            Math.abs(smooth[0] - 40) <= 1 && Math.abs(smooth[1] - 215) <= 1 && Math.abs(corner - 10) <= 1;
+          if (fadeOk) hostPassed++;
+          hostChecks.push({ name: 'host:smooth_fades_partial', ok: fadeOk, linear, smooth, corner,
+                            scissor, diffPixels, leftUnchanged, levels: [...levels], glErrors: fadeErrors });
+        }
       }
     } catch (err) {
       hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 7,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 8,
       passed,
       total: programs.length,
       drawPassed,
@@ -2709,7 +2799,7 @@ runCheck()
       }
       for (const hc of report.hostChecks || []) {
         const tag = hc.ok ? 'PASS' : 'FAIL';
-        const detail = hc.error
+        const detail = hc.smooth ? ` ${JSON.stringify(hc)}` : hc.error
           ? ` error=${hc.error}`
           : hc.pxLeft
             ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`

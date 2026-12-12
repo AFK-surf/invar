@@ -6051,10 +6051,13 @@ pub fn View::turn(self : View, into r : Live[Double], drawn? : Bool, loc~ : Stri
 /// How far before its edges what it holds fades out towards them, each pixel by where it is (its start, top, end and
 /// foot; 0: up to it whole), as it changes: not its own drawing, what it holds where it goes on past what shows of it
 /// (a room opening on what comes, cut softly at both ends: as an old view's Ctx::fade_to). Where it is drawn, nothing
-/// of it made again. Place's.
+/// of it made again. Place's. Non-positive lengths disable that edge. By default each ramp is linear. With
+/// `smooth=true` it eases at both ends (smoothstep) before the four edges multiply. Progressive glass keeps
+/// its own curve.
 
-pub fn View::fades(self : View, into f : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Fades, f, .Place, fn(f) { self.tree.nodes[self.at].set_look_fades(f) })
+pub fn View::fades(self : View, into f : Live[(Double, Double, Double, Double)], smooth? : Bool, loc~ : String = "") -> View {
+  let smooth = smooth.unwrap_or(false)
+  self.bind(loc=loc, .Fades, f, .Place, fn(v) { self.tree.nodes[self.at].set_look_fades(v, smooth) })
   self
 }
 
@@ -6087,6 +6090,12 @@ pub fn Tree::fades_of(self : Tree, id : NodeId) -> (Double, Double, Double, Doub
   } else {
     (0.0, 0.0, 0.0, 0.0)
   }
+}
+
+///|
+/// Whether node `id` smooths its edge fades (View::fades). False for a node let go.
+pub fn Tree::fades_smooth_of(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && self.nodes[id.at].look.extra_part.fades_smooth
 }
 
 ///|

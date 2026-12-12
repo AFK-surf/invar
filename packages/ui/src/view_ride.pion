@@ -618,7 +618,7 @@ fn ride_moves(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> Int {
         m = m | 256
       }
       for j in 0..<4 {
-        if a[b + 53 + 2 * j] > 0.0f {
+        if a[b + 53 + 2 * j] != 0.0f {
           m = m | (512 << j)
         }
       }
@@ -706,10 +706,10 @@ fn ride_moves_fast(a : FixedArray[Float], b : Int, e0 : Double, e1 : Double, e2 
     mv = mv | 8192
   } else {
     if a[b + 32] != 0.0f { mv = mv | 256 }
-    if a[b + 53] > 0.0f { mv = mv | 512 }
-    if a[b + 55] > 0.0f { mv = mv | 1024 }
-    if a[b + 57] > 0.0f { mv = mv | 2048 }
-    if a[b + 59] > 0.0f { mv = mv | 4096 }
+    if a[b + 53] != 0.0f { mv = mv | 512 }
+    if a[b + 55] != 0.0f { mv = mv | 1024 }
+    if a[b + 57] != 0.0f { mv = mv | 2048 }
+    if a[b + 59] != 0.0f { mv = mv | 4096 }
   }
   mv
 }
@@ -780,10 +780,10 @@ fn ride_scan_range(
       mv = mv | 8192
     } else {
       if inst[b + 32] != 0.0f { mv = mv | 256 }
-      if inst[b + 53] > 0.0f { mv = mv | 512 }
-      if inst[b + 55] > 0.0f { mv = mv | 1024 }
-      if inst[b + 57] > 0.0f { mv = mv | 2048 }
-      if inst[b + 59] > 0.0f { mv = mv | 4096 }
+      if inst[b + 53] != 0.0f { mv = mv | 512 }
+      if inst[b + 55] != 0.0f { mv = mv | 1024 }
+      if inst[b + 57] != 0.0f { mv = mv | 2048 }
+      if inst[b + 59] != 0.0f { mv = mv | 4096 }
     }
     moves[i] = mv
     moves_union = moves_union | mv

@@ -124,10 +124,10 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
             if a[mb + 32] != 0.0f {
               a[mb + 34] = a[mb + 34] + dyf
             }
-            if a[mb + 53] > 0.0f {
+            if a[mb + 53] != 0.0f {
               a[mb + 52] = a[mb + 52] + dyf
             }
-            if a[mb + 55] > 0.0f {
+            if a[mb + 55] != 0.0f {
               a[mb + 54] = a[mb + 54] + dyf
             }
           }
@@ -182,10 +182,10 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
     if a[b + 32] != 0.0f {
       a[b + 34] = a[b + 34] + dyf
     }
-    if a[b + 53] > 0.0f {
+    if kind != 17.0f && a[b + 53] != 0.0f {
       a[b + 52] = a[b + 52] + dyf
     }
-    if a[b + 55] > 0.0f {
+    if kind != 17.0f && a[b + 55] != 0.0f {
       a[b + 54] = a[b + 54] + dyf
     }
     k += 1

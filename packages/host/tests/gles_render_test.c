@@ -3920,7 +3920,7 @@ int main(void) {
       }
 
       // kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard
-      // (verifies flip_layer_uvs for kind==17, v_ramp reuse within 14 varyings, projective midpoint x=82pt, r=12 clip).
+      // (verifies flip_layer_uvs for kind==17, v_ramp reuse within 15 varyings, projective midpoint x=82pt, r=12 clip).
       {
         int f0 = failed;
         const int LID = 2097152;
@@ -6864,6 +6864,51 @@ int main(void) {
     if (failed == f0) printf("gles_render: shape_atlas_and_quad ok\n");
   }
 
+  // A 30px top fade changes curve while the left stays linear. Pixel centers 7.5 and 22.5 sample 1/4 and 3/4.
+  {
+    const int W = 150, H = 300, PW = fb_w, PH = fb_h;
+    const size_t nbytes = (size_t)PW * PH * 4;
+    CHECK(PW == W * 2 && PH == H * 2 && cur_scale == 2.0);
+    int saved_offscreen = offscreen;
+    GLuint saved_target = target_fb;
+    offscreen = 1;
+    target_fb = test_fb;
+    float frame[MB_INST];
+    rect_at(frame, 0, 0, 80, 72, 0, 1, 1, 1, 0, W, H);
+    frame[53] = frame[57] = 15.0f;
+    const int q1 = 4 * ((PH - 1 - 7) * PW + 48), q3 = 4 * ((PH - 1 - 22) * PW + 48);
+    const int corner = 4 * ((PH - 1 - 7) * PW + 7);
+    gl_adaptive_reset();
+    canvas_ok = 0;
+    gl_dirty_add(0, 0, -1, -1);
+    gl_present(frame, 1, 0, 0, 0);
+    unsigned char *linear = pixels_of_fb(test_fb);
+    frame[53] = -15.0f;
+    cut[2] = cut[3] = 0;
+    gl_dirty_add(0, 0, 80, 16);
+    gl_present(frame, 1, 0, 0, 0);
+    unsigned char *part = pixels_of_fb(test_fb);
+    int sw = cut[2], sh = cut[3];
+    canvas_ok = 0;
+    gl_dirty_add(0, 0, -1, -1);
+    gl_present(frame, 1, 0, 0, 0);
+    unsigned char *cold = pixels_of_fb(test_fb);
+    int diff = max_pixel_diff(part, cold, nbytes);
+    printf("smooth fades: linear=%d,%d smooth=%d,%d corner=%d scissor=%dx%d max_diff=%d\n",
+           linear[q1], linear[q3], part[q1], part[q3], part[corner], sw, sh, diff);
+    CHECK(sw > 0 && sw < PW && sh > 0 && sh < PH && diff == 0);
+    CHECK(abs(linear[q1] - 64) <= 1 && abs(linear[q3] - 191) <= 1);
+    CHECK(abs(part[q1] - 40) <= 1 && abs(part[q3] - 215) <= 1 && abs(part[corner] - 10) <= 1);
+    free(linear);
+    free(part);
+    free(cold);
+    canvas_ok = 0;
+    offscreen = saved_offscreen;
+    target_fb = saved_target;
+    gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
   // ScrollShift 0-diff pixel parity test:
   // Tests scrolled rounded cards inside clip (0, 0, 150, 300) at 2x scale with:
   // - fixed frosted glass top bar (0..44) and bottom bar (256..300)
@@ -6888,6 +6933,7 @@ int main(void) {
         double b_c = 0.85 - 0.06 * ci; \
         rect_at(sc + sn * MB_INST, 10, cy, 126, 34, 0, r_c, g_c, b_c, 0, 150.0, 300.0); \
         sc[sn * MB_INST + 4] = 8.0f; /* rounded corners */ \
+        sc[sn * MB_INST + 53] = -24.0f; /* smooth fade fixed to the viewport */ \
         sn++; \
         rect_at(sc + sn * MB_INST, 18, cy + 10, 72, 12, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0); \
         sc[sn * MB_INST + 4] = 3.0f; \

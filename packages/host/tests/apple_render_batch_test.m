@@ -1528,6 +1528,43 @@ static void test_shared_glass_binding(int kind) {
   free(s.d);
 }
 
+static void test_smooth_fades_partial(void) {
+  const int W = 160, H = 120, scale = 2;
+  mb_render_init_offscreen(W, H, scale);
+  at_w = W; at_h = H; at_scale = scale; at_through_n = 0;
+  ensure_canvas(rw, W * scale, H * scale);
+  Scene s = {.W = W, .H = H};
+  float *fade = add(&s, 0, 0, 80, 72, 0, 1, 1, 1, 0);
+  fade[53] = fade[57] = 15.0f;
+  MBDirty whole = { .told = 1, .whole = 1 };
+  MBDirty part = { .told = 1 };
+  dirty_add(&part, 0, 0, 80, 16);
+  id<MTLBuffer> old = ring_put(s.d, s.n, 0, 0, 0, 1);
+  id<MTLCommandBuffer> warm = [queue commandBuffer];
+  draw_parts(warm, rw->cv, old, s.n, 0, 0, 0, 0, &whole, -1, 0);
+  [warm commit]; [warm waitUntilCompleted];
+  fade[53] = -15.0f;
+  id<MTLBuffer> buf = ring_put(s.d, s.n, 0, 0, 0, 1);
+  id<MTLCommandBuffer> partial = [queue commandBuffer];
+  int np = draw_parts(partial, rw->cv, buf, s.n, 0, 0, 0, 1, &part, -1, 0);
+  [partial commit]; [partial waitUntilCompleted];
+  CHECK(np == 1 && sc.width > 0 && sc.width < W * scale && sc.height > 0 && sc.height < H * scale);
+  int w = 0, h = 0, fw = 0, fh = 0;
+  uint8_t *px = read_texture(rw->cv, &w, &h);
+  id<MTLCommandBuffer> ref = [queue commandBuffer];
+  draw_parts(ref, off_target, buf, s.n, 0, 0, 0, 0, &whole, -1, 0);
+  [ref commit]; [ref waitUntilCompleted];
+  uint8_t *all = read_texture(off_target, &fw, &fh);
+  CHECK(px && all && w == W * scale && h == H * scale && fw == w && fh == h);
+  if (px && all && fw == w && fh == h && w == W * scale && h == H * scale) {
+    int different = 0;
+    for (int i = 0; i < w * h; i++) different += memcmp(px + 4 * i, all + 4 * i, 4) != 0;
+    printf("smooth fades: pixels different %d/%d\n", different, w * h);
+    CHECK(different == 0 && abs(px[4 * (7 * w + 48)] - 40) <= 1);
+  }
+  free(px); free(all); free(s.d);
+}
+
 static void test_glass_overlay_damage(void) {
   const int W = 320, H = 230, scale = 2;
   mb_render_init_offscreen(W, H, scale);
@@ -1622,6 +1659,7 @@ int main(void) {
     test_shared_glass_binding(4);
     test_shared_glass_binding(8);
     test_shared_glass_binding(14);
+    test_smooth_fades_partial();
     test_glass_overlay_damage();
   }
   if (failed) {

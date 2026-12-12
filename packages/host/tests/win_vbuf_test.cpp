@@ -344,6 +344,33 @@ static int bgra_diff_bytes(const uint8_t *a, const uint8_t *b, int w, int h) {
   return n;
 }
 
+static void test_smooth_fades_partial(void) {
+  const int W = 128, H = 128;
+  float frame[MB_INST] = {};
+  frame[2] = 80.0f; frame[3] = 72.0f;
+  frame[8] = frame[9] = frame[10] = frame[11] = 1.0f;
+  frame[18] = W; frame[19] = H;
+  frame[53] = frame[57] = 30.0f;
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  CHECK(submit(frame, 1, 0, 0, 0) == 1);
+  frame[53] = -30.0f;
+  mb_host_render_dirty(0, 0, 80, 31);
+  int np = 0;
+  CHECK(submit(frame, 1, 0, 0, 0, &np) == 1);
+  CHECK(np == 1);
+  uint8_t *part = read_offscreen_bgra(W, H);
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  CHECK(submit(frame, 1, 0, 0, 0) == 1);
+  uint8_t *cold = read_offscreen_bgra(W, H);
+  int diff = bgra_diff_bytes(part, cold, W, H);
+  printf("win_vbuf: smooth fades parts=%d diff_bytes=%d\n", np, diff);
+  CHECK(diff == 0 && part && abs(part[4 * (7 * W + 48)] - 40) <= 1);
+  free(part);
+  free(cold);
+}
+
 // encode_rects(): a partial redraw leaves out, on the CPU, the instances and the lens (kind 8) that cannot reach the
 // part being drawn, uploads the path segments once for all its parts, and draws (on WARP) exactly the pixels a
 // whole-frame redraw of the same scene does.
@@ -1819,7 +1846,10 @@ int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
   test_frame_late_logic();
-  mb_render_init_offscreen(128.0, 128.0, 1.0);
+  if (!mb_render_init_offscreen(128.0, 128.0, 1.0)) {
+    fprintf(stderr, "FAIL: win_vbuf_test offscreen initialization failed\n");
+    return 1;
+  }
   CHECK(dev != NULL && ctx != NULL && rtv != NULL);
   if (!dev || !ctx || !rtv) return 1;
 
@@ -1831,6 +1861,8 @@ int main(void) {
   // 1. Normal frame succeeds and allocates vbuf.
   CHECK(submit(inst, 16, 1.0, 1.0, 1.0) == 1);
   CHECK(vbuf != NULL && vbuf_cap >= 17u * MB_INST * sizeof(float));
+
+  test_smooth_fades_partial();
 
   // 2. Overflow count (> UINT_MAX bytes) fails cleanly without crashing.
   uint8_t px[16 * 16 * 4];

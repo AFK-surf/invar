@@ -34,6 +34,8 @@ import "view"
 //   52 and whole 53 below it; from its foot, 0 at 54 and whole 55 above it
 //   (none where 53, 55 are 0); 56-59 the same across: from its left, 0 at 56
 //   and whole 57 right of it; from its right, 0 at 58 and whole 59 left of it.
+//   Length slots 53, 55, 57, 59 store magnitudes with a negative sign for
+//   smoothstep, positive for linear. Kind 17 instead stores quad data here.
 // kinds: 0 rounded rect, 1 glyph (alpha mask), 2 shadow (12 > 0: only
 // outside its box, which is 13 above it; 12 < 0: only inside its box, cast by
 // its edge moved by 13, 14 and pulled in by 15, CSS's inset box-shadow:
@@ -2055,67 +2057,84 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
 }
 
 ///|
+fn fade_length(length : Double, smooth : Bool) -> Double {
+  if smooth { -length } else { length }
+}
+
+///|
+fn fade_edge_at(distance : Double, length : Double) -> Double {
+  if length == 0.0 { return 1.0 }
+  let t = dclamp(distance / length.abs(), 0.0, 1.0)
+  if length < 0.0 { t * t * (3.0 - 2.0 * t) } else { t }
+}
+
+///|
 /// Instance `b` (in `a`) fading out towards a cut softly (52-55): from its top, 0 at `top` and whole `top_soft` below
 /// it; from its foot, 0 at `foot` and whole `foot_soft` above it (a soft of 0: none that way). Where it fades that way
 /// already (a cut inside this one), what fades it more there: the one reaching further in.
-fn inst_fade(a : FixedArray[Float], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double) -> Unit {
-  if top_soft > 0.0 && (a[b + 53] <= 0.0f || top + top_soft > a[b + 52].to_double() + a[b + 53].to_double()) {
+fn inst_fade(a : FixedArray[Float], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double, smooth : Bool) -> Unit {
+  if a[b + 5] == 17.0f { return }
+  if top_soft > 0.0 && (a[b + 53] == 0.0f || top + top_soft > a[b + 52].to_double() + a[b + 53].to_double().abs()) {
     a[b + 52] = top.to_float()
-    a[b + 53] = top_soft.to_float()
+    a[b + 53] = fade_length(top_soft, smooth).to_float()
   }
-  if foot_soft > 0.0 && (a[b + 55] <= 0.0f || foot - foot_soft < a[b + 54].to_double() - a[b + 55].to_double()) {
+  if foot_soft > 0.0 && (a[b + 55] == 0.0f || foot - foot_soft < a[b + 54].to_double() - a[b + 55].to_double().abs()) {
     a[b + 54] = foot.to_float()
-    a[b + 55] = foot_soft.to_float()
+    a[b + 55] = fade_length(foot_soft, smooth).to_float()
   }
 }
 
 ///|
 /// Instance `b`'s fading (52-55) moved as its rect is down the screen: about `oy` by `sy`, then by `dy`.
 fn inst_fade_moved(a : FixedArray[Float], b : Int, oy : Double, sy : Double, dy : Double) -> Unit {
-  if a[b + 53] > 0.0f {
+  if a[b + 5] == 17.0f { return }
+  if a[b + 53] != 0.0f {
     a[b + 52] = (oy + (a[b + 52].to_double() - oy) * sy + dy).to_float()
-    a[b + 53] = (a[b + 53].to_double() * sy).to_float()
+    a[b + 53] = (a[b + 53].to_double() * sy.abs()).to_float()
   }
-  if a[b + 55] > 0.0f {
+  if a[b + 55] != 0.0f {
     a[b + 54] = (oy + (a[b + 54].to_double() - oy) * sy + dy).to_float()
-    a[b + 55] = (a[b + 55].to_double() * sy).to_float()
+    a[b + 55] = (a[b + 55].to_double() * sy.abs()).to_float()
   }
 }
 
 ///|
 /// How much of instance `b` shows at (`x`, `y`) as it fades out towards a cut (52-59): 1 where it does not.
 fn inst_fade_at(a : FixedArray[Float], b : Int, x : Double, y : Double) -> Double {
-  let top = if a[b + 53] > 0.0f { dclamp((y - a[b + 52].to_double()) / a[b + 53].to_double(), 0.0, 1.0) } else { 1.0 }
-  let foot = if a[b + 55] > 0.0f { dclamp((a[b + 54].to_double() - y) / a[b + 55].to_double(), 0.0, 1.0) } else { 1.0 }
-  let start = if a[b + 57] > 0.0f { dclamp((x - a[b + 56].to_double()) / a[b + 57].to_double(), 0.0, 1.0) } else { 1.0 }
-  let end = if a[b + 59] > 0.0f { dclamp((a[b + 58].to_double() - x) / a[b + 59].to_double(), 0.0, 1.0) } else { 1.0 }
+  if a[b + 5] == 17.0f { return 1.0 }
+  let top = fade_edge_at(y - a[b + 52].to_double(), a[b + 53].to_double())
+  let foot = fade_edge_at(a[b + 54].to_double() - y, a[b + 55].to_double())
+  let start = fade_edge_at(x - a[b + 56].to_double(), a[b + 57].to_double())
+  let end = fade_edge_at(a[b + 58].to_double() - x, a[b + 59].to_double())
   top * foot * start * end
 }
 
 ///|
 /// Instance `b` fading out towards a cut across (56-59), as inst_fade does down: from its left, 0 at `start` and whole
 /// `start_soft` right of it; from its right, 0 at `end` and whole `end_soft` left of it.
-fn inst_fade_across(a : FixedArray[Float], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double) -> Unit {
-  if start_soft > 0.0 && (a[b + 57] <= 0.0f || start + start_soft > a[b + 56].to_double() + a[b + 57].to_double()) {
+fn inst_fade_across(a : FixedArray[Float], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double, smooth : Bool) -> Unit {
+  if a[b + 5] == 17.0f { return }
+  if start_soft > 0.0 && (a[b + 57] == 0.0f || start + start_soft > a[b + 56].to_double() + a[b + 57].to_double().abs()) {
     a[b + 56] = start.to_float()
-    a[b + 57] = start_soft.to_float()
+    a[b + 57] = fade_length(start_soft, smooth).to_float()
   }
-  if end_soft > 0.0 && (a[b + 59] <= 0.0f || end - end_soft < a[b + 58].to_double() - a[b + 59].to_double()) {
+  if end_soft > 0.0 && (a[b + 59] == 0.0f || end - end_soft < a[b + 58].to_double() - a[b + 59].to_double().abs()) {
     a[b + 58] = end.to_float()
-    a[b + 59] = end_soft.to_float()
+    a[b + 59] = fade_length(end_soft, smooth).to_float()
   }
 }
 
 ///|
 /// Instance `b`'s fading across (56-59) moved as its rect is: about `ox` by `sx`, then by `dx`.
 fn inst_fade_moved_across(a : FixedArray[Float], b : Int, ox : Double, sx : Double, dx : Double) -> Unit {
-  if a[b + 57] > 0.0f {
+  if a[b + 5] == 17.0f { return }
+  if a[b + 57] != 0.0f {
     a[b + 56] = (ox + (a[b + 56].to_double() - ox) * sx + dx).to_float()
-    a[b + 57] = (a[b + 57].to_double() * sx).to_float()
+    a[b + 57] = (a[b + 57].to_double() * sx.abs()).to_float()
   }
-  if a[b + 59] > 0.0f {
+  if a[b + 59] != 0.0f {
     a[b + 58] = (ox + (a[b + 58].to_double() - ox) * sx + dx).to_float()
-    a[b + 59] = (a[b + 59].to_double() * sx).to_float()
+    a[b + 59] = (a[b + 59].to_double() * sx.abs()).to_float()
   }
 }
 

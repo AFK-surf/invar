@@ -1149,10 +1149,10 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     for k in i0..<self.ninst {
       let b = k * inst_size
       if top || foot {
-        inst_fade(a, b, n.y + n.fh - e.bottom + dy, if top { e.cut_soft } else { 0.0 }, n.y + e.top + dy, if foot { e.cut_soft } else { 0.0 })
+        inst_fade(a, b, n.y + n.fh - e.bottom + dy, if top { e.cut_soft } else { 0.0 }, n.y + e.top + dy, if foot { e.cut_soft } else { 0.0 }, false)
       }
       if start || end {
-        inst_fade_across(a, b, n.x + n.fw - cut_right + dx, if start { e.cut_soft } else { 0.0 }, n.x + cut_left + dx, if end { e.cut_soft } else { 0.0 })
+        inst_fade_across(a, b, n.x + n.fw - cut_right + dx, if start { e.cut_soft } else { 0.0 }, n.x + cut_left + dx, if end { e.cut_soft } else { 0.0 }, false)
       }
     }
   }
@@ -1167,8 +1167,8 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     }
     for k in i0..<self.ninst {
       let b = k * inst_size
-      inst_fade(a, b, o.y, top, o.y + o.fh, foot)
-      inst_fade_across(a, b, o.x, start, o.x + o.fw, end)
+      inst_fade(a, b, o.y, top, o.y + o.fh, foot, false)
+      inst_fade_across(a, b, o.x, start, o.x + o.fw, end, false)
     }
   }
   match e.keep {
@@ -1191,17 +1191,19 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
         d.insts[q + 18] = d.insts[q + 18] - lxf
         d.insts[q + 19] = d.insts[q + 19] - lyf
         // (what it fades towards, where it fades)
-        if d.insts[q + 53] > 0.0f {
-          d.insts[q + 52] = d.insts[q + 52] - lyf
-        }
-        if d.insts[q + 55] > 0.0f {
-          d.insts[q + 54] = d.insts[q + 54] - lyf
-        }
-        if d.insts[q + 57] > 0.0f {
-          d.insts[q + 56] = d.insts[q + 56] - lxf
-        }
-        if d.insts[q + 59] > 0.0f {
-          d.insts[q + 58] = d.insts[q + 58] - lxf
+        if d.insts[q + 5] != 17.0f {
+          if d.insts[q + 53] != 0.0f {
+            d.insts[q + 52] = d.insts[q + 52] - lyf
+          }
+          if d.insts[q + 55] != 0.0f {
+            d.insts[q + 54] = d.insts[q + 54] - lyf
+          }
+          if d.insts[q + 57] != 0.0f {
+            d.insts[q + 56] = d.insts[q + 56] - lxf
+          }
+          if d.insts[q + 59] != 0.0f {
+            d.insts[q + 58] = d.insts[q + 58] - lxf
+          }
         }
         // where it turns about, as its rect is
         if d.insts[q + 32] != 0.0f {
@@ -1283,21 +1285,23 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
     a[b] = oxf + (a[b] - oxf) * sxf + dxf
     a[b + 1] = oyf + (a[b + 1] - oyf) * syf + dyf
     // what it fades towards, cut in its subtree: moved with it
-    if a[b + 53] > 0.0f {
-      a[b + 52] = oyf + (a[b + 52] - oyf) * syf + dyf
-      a[b + 53] = a[b + 53] * syf
-    }
-    if a[b + 55] > 0.0f {
-      a[b + 54] = oyf + (a[b + 54] - oyf) * syf + dyf
-      a[b + 55] = a[b + 55] * syf
-    }
-    if a[b + 57] > 0.0f {
-      a[b + 56] = oxf + (a[b + 56] - oxf) * sxf + dxf
-      a[b + 57] = a[b + 57] * sxf
-    }
-    if a[b + 59] > 0.0f {
-      a[b + 58] = oxf + (a[b + 58] - oxf) * sxf + dxf
-      a[b + 59] = a[b + 59] * sxf
+    if a[b + 5] != 17.0f {
+      if a[b + 53] != 0.0f {
+        a[b + 52] = oyf + (a[b + 52] - oyf) * syf + dyf
+        a[b + 53] = a[b + 53] * syf.abs()
+      }
+      if a[b + 55] != 0.0f {
+        a[b + 54] = oyf + (a[b + 54] - oyf) * syf + dyf
+        a[b + 55] = a[b + 55] * syf.abs()
+      }
+      if a[b + 57] != 0.0f {
+        a[b + 56] = oxf + (a[b + 56] - oxf) * sxf + dxf
+        a[b + 57] = a[b + 57] * sxf.abs()
+      }
+      if a[b + 59] != 0.0f {
+        a[b + 58] = oxf + (a[b + 58] - oxf) * sxf + dxf
+        a[b + 59] = a[b + 59] * sxf.abs()
+      }
     }
     // turned already (a look inside this one's): where it turns about moves as its rect does
     if a[b + 32] != 0.0f {
