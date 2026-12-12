@@ -611,6 +611,61 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_atlasTexture(JNIEnv *env, jclass c)
 
 JNIEXPORT jint JNICALL Java_dev_invar_Native_colourAtlasTexture(JNIEnv *env, jclass c) { return (jint)catlas; }
 
+// Only the window GLSurfaceView has just sized can offer a back buffer. EGL is already loaded.
+static struct {
+  EGLDisplay (*display)(void);
+  EGLContext (*context)(void);
+  EGLSurface (*surface)(EGLint);
+  const char *(*extensions)(EGLDisplay, EGLint);
+  EGLBoolean (*query)(EGLDisplay, EGLSurface, EGLint, EGLint *);
+} window_api;
+
+static _Thread_local struct {
+  EGLDisplay dpy;
+  EGLContext ctx;
+  EGLSurface draw;
+} window_egl;
+
+static void window_api_load(void) {
+  void *egl = dlopen("libEGL.so", RTLD_NOW);
+  if (!egl) return;
+  *(void **)&window_api.display = dlsym(egl, "eglGetCurrentDisplay");
+  *(void **)&window_api.context = dlsym(egl, "eglGetCurrentContext");
+  *(void **)&window_api.surface = dlsym(egl, "eglGetCurrentSurface");
+  *(void **)&window_api.extensions = dlsym(egl, "eglQueryString");
+  *(void **)&window_api.query = dlsym(egl, "eglQuerySurface");
+}
+
+static void window_age_setup(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, window_api_load);
+  window_egl.draw = EGL_NO_SURFACE;
+  if (!window_api.display || !window_api.context || !window_api.surface || !window_api.query || !window_api.extensions)
+    return;
+  window_egl.dpy = window_api.display();
+  window_egl.ctx = window_api.context();
+  if (!window_egl.dpy || !window_egl.ctx) return;
+  const char *ext = window_api.extensions(window_egl.dpy, EGL_EXTENSIONS);
+  const char name[] = "EGL_EXT_buffer_age";
+  for (const char *p = ext; p && (p = strstr(p, name)); p += sizeof name - 1) {
+    char end = p[sizeof name - 1];
+    if ((p == ext || p[-1] == ' ') && (!end || end == ' ')) {
+      window_egl.draw = window_api.surface(EGL_DRAW);
+      break;
+    }
+  }
+}
+
+static int window_age(void) {
+  EGLDisplay d = window_egl.dpy;
+  EGLSurface s = window_egl.draw;
+  EGLint w, h, age;
+  if (!s || window_api.display() != d || window_api.context() != window_egl.ctx || window_api.surface(EGL_DRAW) != s ||
+      !window_api.query(d, s, EGL_WIDTH, &w) || w != fb_w || !window_api.query(d, s, EGL_HEIGHT, &h) || h != fb_h ||
+      !window_api.query(d, s, 0x313D /* EGL_BUFFER_AGE_EXT */, &age)) return 0;
+  return age;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
   fm_shown(0);
   canvas_invalidate();
@@ -618,6 +673,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint 
   fb_h = h;
   // (a surface made again or changed, the context kept: its framebuffer checked anew as the next frame is drawn)
   gl_surface_told();
+  if (!one_thread) window_age_setup();
 }
 
 // Over another app (OverActivity: Native.overOther): what the app does not paint stays clear, the app under it shows.
@@ -726,14 +782,18 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
 // (GL thread, MBView.finishSwap: right after the swap, the context current) a frame timed by stage has its swap stage
 // ended (gles_render.h gl_gpu_stages_swapped)
-JNIEXPORT void JNICALL Java_dev_invar_Native_gpuStagesSwapped(JNIEnv *env, jclass c) { gl_gpu_stages_swapped(); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_gpuStagesSwapped(JNIEnv *env, jclass c) {
+  surface_swapped();
+  gl_gpu_stages_swapped();
+}
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env, jclass c) {
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) {
+JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
-  gl_present_kept(kept_count, kept_r, kept_g, kept_b);
+  int can_age = !one_thread && window_egl.draw && !target_fb && !__atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
+  gl_present_window(view_gen, can_age ? window_age : NULL);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
 }
@@ -773,6 +833,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c)
 // (MBView.onDrawFrame, GL thread: only a native view's picture changed since the last frame, or nothing to draw but the
 // surface to fill)
 JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {
+  surface_forget();
   // (no frame of the app's yet, a new surface's first not come in a while: left clear, the window's ground under it)
   if (!fbuf) {
     glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
@@ -865,7 +926,10 @@ static int32_t gl_sync_run(void) {
   return 0;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) { sync_ask.result = gl_sync_run(); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) {
+  surface_forget();
+  sync_ask.result = gl_sync_run();
+}
 
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out) {

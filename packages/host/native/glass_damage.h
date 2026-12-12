@@ -261,9 +261,12 @@ static void mb_damage_trim_strips(double rects[][4], int n) {
 // Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
 // dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
 // contain grab_of's captures, with padding for host rounding.
-static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4], int *pn,
+// With fixed scratch, require an exact cached capture for every group, even outside the damage.
+// A direct surface pass cannot grow its repair rectangle or rebuild a capture from an old buffer.
+static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[][4], int *pn,
                                 double width, double height, double scale, const int *donor_of,
-                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int)) {
+                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int),
+                                MBGlassDamage *scratch, int capacity) {
   int n = pn ? *pn : 0;
   if (n <= 0) {
     if (pn) *pn = 0;
@@ -285,7 +288,8 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
   int total = 0;
   for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
   if (!total) return 1;
-  MBGlassDamage *groups = (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
+  if (scratch && (total > capacity || !probe)) return 0;
+  MBGlassDamage *groups = scratch ? scratch : (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
   if (!groups) return 0;
   int ng = 0;
   int32_t pieces = count;
@@ -328,7 +332,11 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
           g->x1 = fmin(width, box[2] + pad); g->y1 = fmin(height, box[3] + pad);
           g->start = start; g->end = end; g->cached = -1;
           g->can_probe = !depth && (kind == 5 || kind == 6);
-        }
+          if (scratch) {
+            if (!g->can_probe || !probe(f, start, end, count, pieces, key, NULL)) return 0;
+            g->cached = 1;
+          }
+        } else if (scratch) return 0;
         bound = tid;
       }
       start = end;
@@ -391,8 +399,14 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
     rects[i][3] -= rects[i][1];
   }
   *pn = n;
-  free(groups);
+  if (!scratch) free(groups);
   return 1;
+}
+
+static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4], int *pn,
+                                double width, double height, double scale, const int *donor_of,
+                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int)) {
+  return mb_glass_damage_plan_in(f, count, rects, pn, width, height, scale, donor_of, probe, key, host_backdrop, NULL, 0);
 }
 static inline int mb_glass_damage_expand(const float *f, int32_t count, double rects[][4], int *pn,
                                          double width, double height, double scale, const int *donor_of) {

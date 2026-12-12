@@ -202,8 +202,12 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   epoxy_glDrawArrays(mode, first, count);
 }
 
+static GLuint age_target;
+static int age_ground;
 static int instanced_draws;
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
+  if (age_target && current_draw_fb == age_target && !age_ground)
+    age_ground = epoxy_glIsEnabled(GL_SCISSOR_TEST) ? (int)px_in_view() : -1;
   instanced_draws++;
   sim_tiles_unloaded();
   pass_first(PO_LOAD);
@@ -1910,7 +1914,9 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
     int cold = cases[i].cold, raw = persistent && fault == POST_LINK;
     injected = bad_uses = 0;
     bad_shader = bad_program = 0;
+    surface_run.pending = surface_run.shown = 3;
     gl_setup();
+    CHECK(!surface_run.pending && !surface_run.shown);
     CHECK(gl_offscreen(W, H, scale));
     gl_set_fixed_dt(1.0 / 120.0);
     int compiles = 0;
@@ -1998,7 +2004,201 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
   }
 }
 
+// Real rotating color attachments, simulated EGL_EXT_buffer_age. Record the first target draw's
+// actual scissor (the ground), independently of the renderer's choice of repair path.
+static int test_age, age_queries;
+static int query_age(void) { age_queries++; return test_age; }
+
+static void age_sequence(const GLuint *fb, const char *order, const char *events, const char *expected, int glass) {
+  unsigned char *cold[64];
+  int frames = (int)strlen(order);
+  CHECK(frames <= 64 && strlen(expected) == strlen(order) && (!events || strlen(events) == strlen(order)));
+  for (int pass = 0; pass <= 2; pass++) {
+    int last[4] = {-1, -1, -1, -1}, view_gen = 1;
+    int hits = 0, area = 0, draws = 0, programs = 0, blits = 0, binds = 0, captures = 0, canvas = 0;
+    glass_forget();
+    canvas_invalidate();
+    pictures_missing = 0;
+    fm_shown(0);
+    age_queries = 0;
+    for (int i = 0; i < frames; i++) {
+      int slot = order[i] - '0';
+      target_fb = fb[slot];
+      char op = events ? events[i] : '.';
+      test_age = last[slot] < 0 || op == '0' ? 0 : i - last[slot];
+      last[slot] = i;
+      double x = op == 'M' ? 90 : op == 'E' ? 0 : 80;
+      double y = op == 'K' ? 252 : 257;
+      double h = op == 'K' ? 270 : 300;
+      double scale = op == 'S' ? 2.25 : 2;
+      double r = op == 'B' ? 0.1 : 0.97;
+      over_other = op == 'O';
+      gl_set_glass_light_angle(op == 'L' ? 0.5 : 0);
+      float sc[128 * MB_INST];
+      int n = glass ? plain_chain_scene(sc, 0, 0, 0) : 0;
+      if (op == 'V' || op == 'P')
+        rect_at(sc + n++ * MB_INST, 10, 10, 8, 8, op == 'V' ? 9 : 4, 1, 1, 1, op == 'V' ? MB_VIEW_TEX + 1 : 7, 150, h);
+      if (op == 'N') {
+        rect_at(sc + n++ * MB_INST, 10, 10, 10, 10, 14, 0, 0, 0, 0, 150, h);
+        rect_at(sc + n++ * MB_INST, 10, 10, 10, 10, 15, 0, 0, 0, 0, 150, h);
+      }
+      rect_at(sc + n++ * MB_INST, x + 2, y + 2, 2, 12, 0, (i % 5) * 0.2, 0.4, 1, 0, 150, h);
+      if (!pass) {
+        glass_forget();
+        cur_w = 150; cur_h = h; cur_scale = scale;
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(sc, n, r, 0.97, 0.98);
+        cold[i] = pixels_of_fb(target_fb);
+        continue;
+      }
+
+      handed_frame got;
+      if (op == 'R' || op == 'D' || op == 'J') {
+        fm_made_frame((double[]){0, 0, 0, 0}, 1, 150, 300, r, 0.97, 0.98);
+        fm_made.scale = 2;
+        CHECK(fm_publish());
+        if (op == 'R') {
+          CHECK(fm_take(&got));
+          fm_keep(&got, 0); // unshown readback
+        } else if (op == 'D') fm_drop_pending(); // J: overwritten
+      }
+      if (op == 'A') fm_shown(0); // reactivated
+      if (op == 'C') gl_surface_told();
+      if (op == 'T') mb_render_trim();
+      if (op == 'G') glass_forget();
+      if (op == 'Y') view_gen++;
+      if (op == 'U') __atomic_store_n(&veil_settling, 1, __ATOMIC_RELEASE); // previous frame still easing
+      if (op == 'Q') gl_record_oom();
+      if (op == 'F') fm_said_shift(0, 0, 150, h, 0, -2);
+      if (op == '2') fm_said(1, 1, 2, 2);
+      fm_said(x, y, op == 'W' ? 60 : 6, 28.75);
+      float *f = fm_present(gl_frame_floats(n), n, r, 0.97, 0.98, 150, h, scale);
+      fm_made.count = mb_groups_floats(f, sc, n);
+      CHECK(fm_publish());
+      CHECK(fm_take(&got));
+      fm_keep(&got, 1);
+
+      chat_stats_begin(target_fb);
+      current_draw_fb = (GLuint)-1;
+      age_target = target_fb;
+      age_ground = 0;
+      int before = blurs_made, q = age_queries;
+      gl_present_window(op == 'Z' ? 0 : view_gen, pass == 2 && op != '-' ? query_age : NULL);
+      if (op == 'Q') {
+        CHECK(mb_render_take_gpu_error() == 1);
+        CHECK(!gl_solid_step(1, 2, 0)); // recovery invalidates the captures and requires a full draw
+      }
+      fm_shown(!encode_missing);
+      if (op != 'X') surface_swapped(); // no swap confirmation: next draw must not reuse
+      chat_stats st;
+      chat_stats_end(&st, 1, before, 0);
+      age_target = 0;
+      int hit = age_ground > 0 && !st.ops[PC_TARGET][PO_CLEAR_FULL];
+      int want = pass == 2 && expected[i] == '+';
+      if (hit != want) fprintf(stderr, "age frame=%d op=%c age=%d hit=%d expected=%d shown=%d\n",
+                               i, op, test_age, hit, want, surface_run.shown);
+      CHECK(hit == want);
+      if (hit) {
+        CHECK(age_ground == (x == 0 ? 13 : 14) * 60);
+        CHECK(!st.fb_blits && !st.blurs && !canvas_ok && st.ops[PC_TARGET][PO_LOAD] == 1);
+      }
+      if (canvas_ok || strchr("W2SPVONZUQG", op)) CHECK(age_queries == q);
+      if (op == 'F') CHECK(canvas_ok && shift_warm_ttl == 4);
+      if (!strchr(events ? events : "", 'F')) CHECK(!canvas_ok);
+      hits += hit;
+      area += hit ? age_ground : fb_w * fb_h;
+      binds += st.fb_binds; blits += st.fb_blits; captures += st.blurs;
+      draws += st.draws; programs += st.programs;
+      for (int o = 0; o < PO_N; o++) canvas += st.ops[PC_CANVAS][o];
+      unsigned char *px = pixels_of_fb(target_fb);
+      CHECK(memcmp(px, cold[i], (size_t)fb_w * fb_h * 4) == 0);
+      free(px);
+      if (pass == 2) free(cold[i]);
+      CHECK(glGetError() == GL_NO_ERROR);
+    }
+    if (!pass) continue;
+    printf("gles_render_test: simulated_age order=%s events=%s enabled=%d hits=%d/%d queries=%d "
+           "target_px=%d/%d canvas=%d blits=%d blurs=%d draws=%d programs=%d binds=%d\n",
+           order, events ? events : "caret", pass == 2, hits, frames, age_queries, area, frames * fb_w * fb_h,
+           canvas, blits, captures, draws, programs, binds);
+  }
+}
+
+static void surface_age_test(void) {
+  GLuint fb[4], tex[4], saved = target_fb;
+  int saved_off = offscreen;
+  offscreen = 0;
+  gl_parts_whole = 1;
+  glGenFramebuffers(4, fb);
+  glGenTextures(4, tex);
+  for (int i = 0; i < 4; i++) {
+    glBindTexture(GL_TEXTURE_2D, tex[i]);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb[i]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  }
+  age_sequence(fb, "010101010101", NULL, "....++++++++", 1);
+  age_sequence(fb, "012012012012", NULL, "......++++++", 1);
+  age_sequence(fb, "012301230123", NULL, "........++++", 1);
+  // Rotation changes, including age 1, an age >4 and too little fresh history immediately afterwards.
+  age_sequence(fb, "0123012301122211111100111", NULL, "........+++..+.+++++...++", 1);
+  age_sequence(fb, "000000000000", "...0..-..G..", "..+..+..+..+", 1);
+  // A new physical rectangle, a changed ground or light, the left edge and keyboard overlap.
+  age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", "..+.+..+...+..+.....+", 0);
+  // Re-entry, resize, a missing swap report, an unshown take, a discarded frame and an overwritten one.
+  age_sequence(fb, "000000000000000000", "...A.C.X.R.D..J...", "..+.+.++..+..+.+++", 0);
+  // Excessive damage, multiple parts, transparency, native picture, absent texture and a nonlocal layer.
+  age_sequence(fb, "0000000000000000000000", "...W..2..O..V..P...N..", "..+..+..+..+..+...+..+", 0);
+  // Two frames also servicing redraws, then a different view and a return after unobserved swaps.
+  age_sequence(fb, "000000000000", "...ZZ..Y.Y..", "..+...+.+.++", 1);
+  // Dynamic settling, then a reported failure and recovery. No queries until glass is valid again.
+  age_sequence(fb, "0000000000", "...U..Q...", "..+..+...+", 1);
+  // A shift after a direct draw warms its own canvas. The next four frames still use that canvas.
+  age_sequence(fb, "000000000000", "...F......T.", "..+......+.+", 0);
+  surface_forget();
+  glass_forget();
+  canvas_invalidate();
+  glDeleteFramebuffers(4, fb);
+  glDeleteTextures(4, tex);
+  glBindFramebuffer(GL_FRAMEBUFFER, saved);
+  target_fb = saved;
+  gl_parts_whole = 0;
+  offscreen = saved_off;
+}
+
+// A previous view's GL thread can report its swap after another view has drawn.
+// Creation and join order all accesses even on a renderer that wrongly shares the run.
+static void *late_surface_swap(void *arg) {
+  int *isolated = arg;
+  *isolated = !surface_run.shown && !surface_run.pending;
+  surface_run.pending = 2;
+  surface_swapped();
+  *isolated &= surface_run.shown == 2 && !surface_run.pending;
+  surface_forget();
+  return NULL;
+}
+
+static void surface_thread_test(void) {
+  pthread_t old;
+  int isolated = 0;
+  surface_run.shown = 3;
+  surface_run.pending = 4;
+  int err = pthread_create(&old, NULL, late_surface_swap, &isolated);
+  CHECK(!err);
+  if (err) return;
+  CHECK(!pthread_join(old, NULL));
+  CHECK(isolated);
+  CHECK(surface_run.shown == 3 && surface_run.pending == 4);
+  surface_swapped();
+  CHECK(surface_run.shown == 4 && !surface_run.pending);
+  surface_forget();
+}
+
 int main(void) {
+  surface_thread_test();
+  if (failed) return 1;
+  puts("gles_render: surface_thread ok");
   EGLDisplay dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
     fprintf(stderr, "gles_render_test: no surfaceless EGL display\n");
@@ -2745,6 +2945,7 @@ int main(void) {
     gl_parts_whole = 0;
     offscreen = saved_off;
   }
+  surface_age_test();
 
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
   {
