@@ -1537,6 +1537,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (whether the last working out changed anything: worked out again with the same keys and no height told otherwise
   // (woken from rest, View::on_rest), what follows it is told nothing)
   let laid_changed = signals::ref_new(true)
+  let room_changed = signals::ref_new(false)
   let laid = signals::computed_by(fn(_) {
     told.get()
     let ks = keys()
@@ -1549,7 +1550,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let cur_gap = if raw_gap > 0.0 { rows_slot_on(raw_gap, g) } else { 0.0 }
     let gap_changed = laid_gap.v >= 0.0 && cur_gap != laid_gap.v
     if physical_equal(ks, laid_keys.v) && g == laid_grid.v && column.length() == ks.length() {
-      laid_changed.v = !heights_changed.is_empty() || est_changed || gap_changed
+      laid_changed.v = !heights_changed.is_empty() || est_changed || gap_changed || room_changed.v
       if laid_changed.v {
         laid_rev.v = laid_rev.v + 1
       }
@@ -2211,6 +2212,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     laid_est.v = cur_est
     laid_gap.v = cur_gap
     heights_changed.clear()
+    room_changed.v = false
     column
   }, same=fn(_, _) {
     // (worked out anew once after it rested: the same as it was told nothing; else told each time, as ever)
@@ -2718,6 +2720,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // and its last, then: blocks come or gone since at its foot, where it follows it, followed again)
   let pin_with : signals::Ref[(Int, Option[Int])] = signals::ref_new((0, Option::None))
   let pin_foot = signals::ref_new(false)
+  let pin_explicit = signals::ref_new(false)
   // (whether the press opens what was pressed (it said itself shut as it was pressed) and it said it opens in sight
   // (View::opens_in_sight): at its foot, followed there as it opens, so what it opens to is seen over what covers the
   // foot, not grown under it)
@@ -2796,7 +2799,30 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       cause + flex::move_most_ms
     }
   }
-  s.pressed_said = fn(v) {
+  // An explicit hold can start in a short, bottom-aligned list. Count the space
+  // above the rows in the column as well as in the spacer that draws them.
+  let room_key : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let room_above = fn() { if room_key.v is Some(_) { column.start - head_tall.untracked() } else { 0.0 } }
+  let keep_above = fn(k : Int, space : Double) {
+    room_key.v = if space > 0.0 { Some(k) } else { None }
+    let start = head_tall.untracked() + space
+    if start != column.start {
+      room_changed.v = true
+      column.start_at(start)
+      tell()
+    }
+  }
+  // Wait for layout to measure the change above the held view. Until then
+  // another hold must still see the previous frame's column and anchor.
+  let pin_room = fn(all : Places[Int], i : Int, off : Double, vh : Double) {
+    let mut want = all.top(i) + off
+    if pin_explicit.v && from_end && want < 0.0 {
+      keep_above(all.key(i), room_above() - want)
+      want = all.top(i) + off
+    }
+    foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+  }
+  s.pressed_said = fn(v, explicit) {
     // (the block it is in, made here, and what lies over it there: none, nothing held)
     let over : Array[View] = []
     let up_at : Array[(View, Int)] = []
@@ -2912,13 +2938,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       (u.0, u.1, under)
     })
     let x_then = signals::untracked(at)
-    let foot_then = s.at_foot() && signals::untracked(follows)
-    let opens_then = self.tree.opens_in_sight(v.at) &&
+    // A hold replaces the following offset with a finite one. Carry following
+    // through another change of the same row until the reader scrolls away.
+    let foot_then = (if explicit {
+      s.at_foot_now() ||
+      (pin_explicit.v && pin_foot.v && pin.v is Some((key, _, _, _)) && key == k && (x_then - pin_x.v).abs() <= 0.000001)
+    } else {
+      s.at_foot()
+    }) && signals::untracked(follows)
+    let opens_then = !explicit && self.tree.opens_in_sight(v.at) &&
     (match self.tree.nodes[v.at].input.said {
       Some(said) => said.expanded == Some(false)
       Option::None => false
     })
+    let gen_then = pin_gen.v
     fn() {
+      // The press handler may have chosen its own hold after this one was captured.
+      if !explicit && pin_gen.v != gen_then && pin_explicit.v && pin.v is Some(_) { return }
       clear_pins()
       room_held.v = Option::None
       pin.v = Some((k, below, over, was))
@@ -2928,6 +2964,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       pin_x.v = x_then
       let ks = signals::untracked(keys)
       pin_with.v = (ks.length(), collections::arr_last(ks))
+      pin_explicit.v = explicit
       pin_foot.v = foot_then
       pin_opens.v = opens_then
       // (all it set off ended: held so once more, in the layout of that moment, then no more. Its end the latest any
@@ -3442,6 +3479,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if foot_room.untracked() != 0.0 {
             foot_room.set(0.0, loc="ui/src/view/list_window.pion:3139:13")
           }
+          if pin_explicit.v && pin.v is Some(_) {
+            clear_pins()
+          }
+          if room_key.v is Some(k) {
+            keep_above(k, 0.0)
+          }
           clear_section_pin()
           sec_off_cache_clear()
           (floor_end.v)()
@@ -3863,6 +3906,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard !s.at_foot() && anchor_x.v is Some(was) && held_at(all) is Some(_) else { return }
     let x = signals::untracked(at)
     guard (x - was).abs() > 0.000001 else { return }
+    // A scroll within the mounted rows can skip fill. Release the hold
+    // before putting the anchor at the reader's new position.
+    if pin_explicit.v && pin.v is Some(_) && (x - pin_x.v).abs() > 0.000001 {
+      clear_pins()
+    }
     // (moved off where a limit held it: the reader took it, the limit let go of, before the anchor is put where it is
     // now and the move is no longer seen)
     // (not by its glide back to its foot, which ends where the limit holds it)
@@ -4524,7 +4572,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let bounds = made.get()
     let all = laid.get()
     let top = signals::untracked(fn() { window_top(places(all), x, vh) })
-    if past_made_at(top, vh, bounds) { Some(top) } else { None }
+    // A scroll within the mounted rows normally needs no layout. While it
+    // consumes leading space the column and the scroll offset must move together.
+    if (room_key.v is Some(_) && x > head_tall.untracked()) || past_made_at(top, vh, bounds) { Some(top) } else { None }
   }, loc="ui/src/view/list_window.pion:4076:19")
   let row_ready = fn(k : Int) { collections::ordered_map_contains_mapkey(showing, k) && collections::ordered_map_contains_mapkey(heights, k) }
   let coverage_due = signals::ref_new(false)
@@ -5005,7 +5055,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if pin.v is Some(_) && pin_foot.v && !asked {
       let ks = signals::untracked(keys)
-      if pin_with.v != (ks.length(), collections::arr_last(ks)) {
+      // Prepending history should not count as an append during an explicit hold.
+      if pin_with.v.1 != collections::arr_last(ks) || (!pin_explicit.v && pin_with.v.0 != ks.length()) {
         pin.v = Option::None
         (unpin.v)()
         s.to_foot()
@@ -5024,6 +5075,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       (section_pin_active.v && section_pin.v is Some((pk, _, _, _, _, _)) && collections::ordered_map_contains_mapkey(laid_at, pk))) {
       follows_foot = false
       held = false
+    }
+    // Keep visible space when the pin expires. Removing only the part scrolled
+    // past moves the anchor and fill_put by the same amount, including mid-drag.
+    if room_key.v is Some(k) {
+      if asked || !collections::ordered_map_contains_mapkey(laid_at, k) || (follows_foot && pin.v is None) {
+        keep_above(k, 0.0)
+      } else if x > head_tall.untracked() && !s.at_foot() {
+        keep_above(k, dmax(0.0, column.start - x))
+      }
     }
     // (its foot followed no further than a block's top `margin` under what covers its top: held there, off its foot,
     // once it would go further, and followed no further after)
@@ -5116,16 +5176,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         match head_v.v {
           Some(hv) if hv.alive() => {
             let hh = rows_slot_on(self.tree.height_in(hv.at, self.at, w), self.tree.rows_grid_now())
-            if hh != column.start {
+            let start = hh + room_above()
+            if start != column.start {
               let was = places(laid.untracked())
               if was.length() > 0 {
                 let i = collections::int_max(collections::int_min(ai, was.length() - 1), 0)
                 let shown_from = was.top(i) + aoff
                 if shown_from < column.start || shown_from <= 0.0 {
-                  aoff = aoff - (hh - column.start)
+                  aoff = aoff - (start - column.start)
                 }
               }
-              column.start_at(hh)
+              column.start_at(start)
               head_tall.set(hh, loc="ui/src/view/list_window.pion:4637:13")
               tell()
             }
@@ -5203,8 +5264,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         aoff = over_h(over) - (was - pin_less.v) - below
         // (where its top is at the list's top or over it, held there with nothing under its foot: the list's top is
         // where it shows already, no room under it asked for)
-        let want = all.top(i) + aoff
-        foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+        pin_room(all, i, aoff, vh)
       } else if floor.v is Some((lk, e0)) {
         // (a key come at its foot: the stretch from the last that stayed as long as it was, it and what is under it and
         // the foot as they show now)
@@ -5902,8 +5962,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         ak = Some(all.key(ai))
         pressed_holds = true
         aoff = over_h(over) - (was - pin_less.v) - below
-        let want = all.top(i) + aoff
-        foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+        pin_room(all, i, aoff, vh)
       } else if floor.v is Some((lk, e0)) {
         match collections::ordered_map_get_mapkey(laid_at, lk) {
           Some(i) if i < all.length() => foot_room.set(dmax(0.0, e0 - (blocks_foot(all) - all.top(i))), loc="ui/src/view/list_window.pion:4710:42")
@@ -6110,6 +6169,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let has_pin = (pin.v is Some((k, _, _, _)) && collections::ordered_map_contains_mapkey(laid_at, k)) ||
     (section_pin_active.v && section_pin.v is Some((pk, _, _, _, _, _)) && collections::ordered_map_contains_mapkey(laid_at, pk))
     s.fill_put = fn() {
+      let explicit_hold = has_pin && pin_explicit.v && pin.v is Some(_) && !asked && !s.in_hand()
+      if explicit_hold {
+        // A layout correction moves the held offset without a scroll by the reader.
+        pin_x.v = top
+      }
       if held {
         // (held where it is at its foot: put there once what it holds has grown under it, its foot further down now;
         // till then at its foot as it was)
@@ -6136,7 +6200,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !binds &&
       !ask_cut.v &&
       !budget_yielded &&
-      !has_pin &&
+      (!has_pin || (explicit_hold && !read_moved)) &&
       signals::untracked(follows) &&
       vh > 0.0 &&
       s.rest_now() is Option::None &&
@@ -6145,7 +6209,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           room_held.v = Option::None
         }
         let at_end = top >= dmax(0.0, whole_now() - vh) - 0.5
-        if foot_room.untracked() > 0.5 {
+        if has_pin {
+          // A new hold can shrink back to the natural foot after an earlier
+          // hold expired. Let the next append follow from there.
+          if at_end && foot_room.untracked() <= 0.5 {
+            pin_foot.v = true
+          }
+        } else if foot_room.untracked() > 0.5 {
           if at_end && room_held.v is Option::None {
             let ks = signals::untracked(keys)
             room_held.v = Some((top, ks.length(), collections::arr_last(ks)))
@@ -8142,7 +8212,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         o.reacts(fn() { top_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, st, on) }, at_start=true)
       }
       o
-      .height(Live::By(fn() { Some(top_spacer_state().1) }))
+      .height(Live::By(fn() { Some(top_spacer_state().1 + room_above()) }))
       .shrink(Live::Is(0.0))
       |> ignore
     })
