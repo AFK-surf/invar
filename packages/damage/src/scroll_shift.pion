@@ -228,6 +228,22 @@ fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rec
   self.reach_of(a, j, into, old=old)
 }
 
+// Match the host's Float32 addition, including the rounding of every
+// intermediate header. Hard clip edges must also stay clear of pixel centers.
+fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool) -> Bool {
+  let old_c = (c + old_off).to_double()
+  let new_c = (c + new_off).to_double()
+  if exact_scale {
+    if new_c != old_c + delta { return false }
+  } else if ((new_c - (old_c + delta)) * scale).abs() >= 1.0e-2 {
+    return false
+  }
+  let a = old_c * scale
+  let b = new_c * scale
+  if (b + 0.5).floor() - (a + 0.5).floor() != pixels { return false }
+  !hard || ((a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05)
+}
+
 /// Header unit `k` of the frame `inst` (shapes up to `seg`), only moved from where unit `k` of the kept frame `prev`
 /// drew its group (offset_only, the units of both frames in the same places): whether the move is said as a shift of
 /// the kept pixels (Damage::shift, set so), the parts the shift cannot carry added to `parts` (in the order of what
@@ -264,12 +280,15 @@ fn Damage::shift_try(
   let dy_px = dys.round()
   // A snapped k / scale need not survive two Float32 header stores exactly.
   // Bound both displacement errors in physical pixels, then check every leaf.
-  if (dxs - dx_px).abs() >= 1.0e-3 || (dys - dy_px).abs() >= 1.0e-3 || (dx_px == 0.0 && dy_px == 0.0) {
+  let exact_scale = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let tolerance = if exact_scale { 1.0e-7 } else { 1.0e-3 }
+  let tolerance_f32 = if exact_scale { 1.0e-6 } else { 1.0e-3 }
+  if (dxs - dx_px).abs() >= tolerance || (dys - dy_px).abs() >= tolerance || (dx_px == 0.0 && dy_px == 0.0) {
     return false
   }
   let dx_f32 = dx.to_float().to_double() * scale
   let dy_f32 = dy.to_float().to_double() * scale
-  if (dx_f32 - dx_px).abs() >= 1.0e-3 || (dy_f32 - dy_px).abs() >= 1.0e-3 {
+  if (dx_f32 - dx_px).abs() >= tolerance_f32 || (dy_f32 - dy_px).abs() >= tolerance_f32 {
     return false
   }
   let bx0 = (clip.x0 * scale - 1.0e-6).ceil()
@@ -314,56 +333,32 @@ fn Damage::shift_try(
           }
         }
         if dx != 0.0 && fit[0] {
-          let old_off = old_x.to_double()
-          let new_off = at.dx
+          let new_x = at.dx.to_float()
           for c in f.px {
-            let old_c = (c.to_double() + old_off).to_float().to_double()
-            let new_c = (c.to_double() + new_off).to_float().to_double()
-            if ((new_c - (old_c + dx)) * scale).abs() >= 1.0e-2 || (new_c * scale + 0.5).floor() - (old_c * scale + 0.5).floor() != dx_px {
+            if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, false) {
               fit[0] = false
               break
             }
           }
-          if fit[0] {
-            for c in f.mx {
-              let old_c = (c.to_double() + old_off).to_float().to_double()
-              let new_c = (c.to_double() + new_off).to_float().to_double()
-              let frac_old = old_c * scale - (old_c * scale).floor()
-              let frac_new = new_c * scale - (new_c * scale).floor()
-              if ((new_c - (old_c + dx)) * scale).abs() >= 1.0e-2 ||
-              (new_c * scale + 0.5).floor() - (old_c * scale + 0.5).floor() != dx_px ||
-              (frac_old - 0.5).abs() <= 0.05 ||
-              (frac_new - 0.5).abs() <= 0.05 {
-                fit[0] = false
-                break
-              }
+          for c in f.mx {
+            if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
+              fit[0] = false
+              break
             }
           }
         }
         if dy != 0.0 && fit[0] {
-          let old_off = old_y.to_double()
-          let new_off = at.dy
+          let new_y = at.dy.to_float()
           for c in f.py {
-            let old_c = (c.to_double() + old_off).to_float().to_double()
-            let new_c = (c.to_double() + new_off).to_float().to_double()
-            if ((new_c - (old_c + dy)) * scale).abs() >= 1.0e-2 || (new_c * scale + 0.5).floor() - (old_c * scale + 0.5).floor() != dy_px {
+            if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, false) {
               fit[0] = false
               break
             }
           }
-          if fit[0] {
-            for c in f.my {
-              let old_c = (c.to_double() + old_off).to_float().to_double()
-              let new_c = (c.to_double() + new_off).to_float().to_double()
-              let frac_old = old_c * scale - (old_c * scale).floor()
-              let frac_new = new_c * scale - (new_c * scale).floor()
-              if ((new_c - (old_c + dy)) * scale).abs() >= 1.0e-2 ||
-              (new_c * scale + 0.5).floor() - (old_c * scale + 0.5).floor() != dy_px ||
-              (frac_old - 0.5).abs() <= 0.05 ||
-              (frac_new - 0.5).abs() <= 0.05 {
-                fit[0] = false
-                break
-              }
+          for c in f.my {
+            if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
+              fit[0] = false
+              break
             }
           }
         }

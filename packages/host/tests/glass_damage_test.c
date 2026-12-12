@@ -133,17 +133,22 @@ int main(void) {
     CHECK(mb_glass_damage_expand(f, 1, r, &n, 300, 600, 2.0, NULL));
     CHECK(n == 3 && r[0][3] == 80 && r[1][3] == 80 && r[2][2] == 0.5);
   }
-  // A strip reaching into a bar is trimmed before capture expansion,
+  // A strip reaching into a bar is trimmed to the expanded capture,
   // whichever of the two is visited first.
   for (int i = 0; i < 2; i++) {
     float f[MB_INST];
     scene(f);
-    double r[2][4] = {0};
-    r[i][0] = 299.5; r[i][2] = 0.5; r[i][3] = 600;
-    r[1 - i][2] = 300; r[1 - i][3] = 80;
-    int n = 2;
-    CHECK(mb_glass_damage_expand(f, 1, r, &n, 300, 600, 2.0, NULL));
-    CHECK(n == 2 && r[i][1] == 80 && r[i][2] == 0.5 && r[i][3] == 520 && r[1 - i][2] == 300);
+    for (int padded = 0; padded <= 1; padded++) {
+      double r[2][4] = {0};
+      double *strip = r[i], *bar = r[1 - i];
+      strip[0] = 299.5; strip[2] = 0.5; strip[3] = 600;
+      bar[2] = 300; bar[3] = padded ? 45 : 80;
+      int n = 2;
+      CHECK(mb_glass_damage_expand(f, 1, r, &n, 300, 600, 2.0, NULL));
+      double edge = padded ? 49 : 80;
+      CHECK(n == 2 && bar[0] == 0 && bar[1] == 0 && bar[2] == 300 && bar[3] == edge);
+      CHECK(strip[0] == 299.5 && strip[1] == edge && strip[2] == 0.5 && strip[3] == 600 - edge);
+    }
   }
   // 5) rects off the target dropped, overlapping ones merged
   {
