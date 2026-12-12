@@ -8,6 +8,7 @@
 #include "url_parts.h"
 #include "browser_settings.h"
 #include "download_guard.h"
+#include "download_target.h"
 #ifdef __cplusplus
 #include "win_cookie_buf.h"
 #endif
@@ -30,7 +31,67 @@ static int reads(const char *json) {
   return ok;
 }
 
+static void download_targets(void) {
+  const char *save = NULL;
+  CHECK(mb_dl_answer("1", &save) == 1 && !save);
+  CHECK(mb_dl_answer("34\n/folder\nitem", &save) == 34 && !strcmp(save, "/folder\nitem"));
+  CHECK(!mb_dl_answer("2147483648", &save) && !mb_dl_answer("1x", &save));
+  CHECK(!mb_dl_leaf("/x\n") && !mb_dl_leaf("/x\n..") && !mb_dl_leaf("/x\n../x"));
+  CHECK(!mb_dl_leaf("/x\nsub/file") && !mb_dl_leaf("/x\nsub\\file") && !mb_dl_leaf("/x\nx:y"));
+  CHECK(!mb_dl_leaf("/x\nfile\nother") && !mb_dl_leaf("/x\nx..y"));
+  CHECK(mb_dl_scheme("blob:https://example.org/a") && mb_dl_scheme("data:,hi"));
+  CHECK(!mb_dl_scheme("file:///file") && !mb_dl_scheme("https://user@example.org/"));
+#ifndef _WIN32
+  char root[] = "/tmp/invar-dl-XXXXXX";
+  if (!mkdtemp(root)) { CHECK(0); return; }
+  char dir[PATH_MAX], request[PATH_MAX + 64];
+  if (!realpath(root, dir)) { CHECK(0); rmdir(root); return; }
+  int parent = mb_dl_open_dir(dir);
+  CHECK(parent >= 0);
+  CHECK(!mb_dl_prepare("relative\nx"));
+  snprintf(request, sizeof request, "%s/missing\nx", dir);
+  CHECK(!mb_dl_prepare(request));
+  CHECK(!symlinkat("/", parent, "escape"));
+  snprintf(request, sizeof request, "%s/escape\nitem", dir);
+  CHECK(!mb_dl_prepare(request));
+  snprintf(request, sizeof request, "%s\nescape", dir);
+  CHECK(!mb_dl_prepare(request));
+  unlinkat(parent, "escape", 0);
+  snprintf(request, sizeof request, "%s\nitem", dir);
+  for (int i = 0; i < 4; ++i) {
+    MBDownloadTarget *t = mb_dl_prepare(request);
+    CHECK(t);
+    if (!t) break;
+    if (i == 0) {
+      CHECK(!symlinkat("/", t->stage, t->leaf));
+      CHECK(!mb_dl_finish(t, 1));
+      continue;
+    }
+    int fd = open(t->path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    CHECK(fd >= 0 && write(fd, "ok", 2) == 2);
+    if (fd >= 0) close(fd);
+    if (i == 1) {
+      CHECK(!mb_dl_finish(t, 0));
+      CHECK(faccessat(parent, "item", F_OK, 0) < 0);
+    } else if (i == 2) {
+      CHECK(!symlinkat("elsewhere", parent, "item"));
+      CHECK(!mb_dl_finish(t, 1));
+      unlinkat(parent, "item", 0);
+    } else {
+      CHECK(mb_dl_finish(t, 1));
+      CHECK(!mb_dl_prepare(request));
+      snprintf(request, sizeof request, "%s/item\nchild", dir);
+      CHECK(!mb_dl_prepare(request));
+      CHECK(!unlinkat(parent, "item", 0));
+    }
+  }
+  close(parent);
+  CHECK(!rmdir(root)); // includes partial files and private directories
+#endif
+}
+
 int main(void) {
+  download_targets();
   char *p = NULL, **z = NULL;
   size_t n = 0;
   CHECK(mb_browser_settings("{\"partition\":\"alice@example.com\",\"leave_zones\":[\"app.example\",\"\",\"b.example\"]}", &p, &z, &n));
@@ -96,6 +157,9 @@ int main(void) {
     CHECK(mb_browser_settings_opts("{\"partition\":\"alice\",\"persistent\":true,\"open_tab\":true,\"hover\":false,\"bg\":4294967295}", &pp, &zz, &nn, &o));
     CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.download == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
     mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"download_ask\":true}", &pp, &zz, &nn, &o) && o.download_ask && !o.download);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(!mb_browser_settings_opts("{\"download_ask\":1}", &pp, &zz, &nn, &o));
     CHECK(mb_browser_settings_opts("{\"download\":true}", &pp, &zz, &nn, &o) && o.download == 1 && !o.open_tab && !o.media_ask);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"media_ask\":true}", &pp, &zz, &nn, &o) && o.media_ask == 1 && !o.download);
