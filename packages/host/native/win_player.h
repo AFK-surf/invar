@@ -927,6 +927,24 @@ static bool mp4_find_box(const uint8_t *buf, size_t s, size_t e, const char tag[
 // can also tell us how long the same picture may legitimately remain.
 struct WinFrameTiming {
   double first_ms = 0, last_ms = 0, max_gap_ms = 0;
+  static constexpr double min_stall_ms = 1000.0, gap_count = 8.0;
+  std::vector<double> pts_ms = {};
+
+  static WinFrameTiming from_sorted(std::vector<double> ms) {
+    if (ms.empty()) return {};
+    WinFrameTiming span{ms.front(), ms.back(), 0};
+    double min_gap_ms = span.last_ms - span.first_ms;
+    for (size_t i = 1; i < ms.size(); ++i) {
+      double gap = ms[i] - ms[i - 1];
+      min_gap_ms = (std::min)(min_gap_ms, gap);
+      span.max_gap_ms = (std::max)(span.max_gap_ms, gap);
+    }
+    // Only variable spacing with long frames needs the schedule. Ignore
+    // rounding differences smaller than one Media Foundation tick (100 ns).
+    if (span.max_gap_ms > min_stall_ms / gap_count && span.max_gap_ms - min_gap_ms > 0.0001)
+      span.pts_ms = std::move(ms);
+    return span;
+  }
 };
 
 static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *timing = nullptr) {
@@ -1073,21 +1091,18 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *t
       ms[i] = ((double)(dts[i] + cto[i] - shift) / (double)ts + empty) * 1000.0;
     }
     std::sort(ms.begin(), ms.end());
-    span = {ms.front(), ms.back(), 0};
-    if (span.first_ms < 0 || (edited && span.last_ms >= edit_ms)) trusted = false;
+    if (ms.front() < 0 || (edited && ms.back() >= edit_ms)) trusted = false;
     out.reserve((size_t)count * 9u);
     wchar_t num[32];
     for (uint32_t i = 0; i < count; i++) {
-      if (i > 0) {
-        out += L',';
-        span.max_gap_ms = (std::max)(span.max_gap_ms, ms[i] - ms[i - 1]);
-      }
+      if (i > 0) out += L',';
       swprintf(num, 32, L"%.3f", ms[i]);
       out += num;
     }
     if (!timing || !trusted) return out;
+    span = WinFrameTiming::from_sorted(std::move(ms));
   }
-  if (timing && trusted && tpos == len) *timing = span;
+  if (timing && trusted && tpos == len) *timing = std::move(span);
   return out;
 }
 
@@ -1278,9 +1293,17 @@ struct WinPlayer {
     if (ms == watch_last_ms) return false;
     watch_last_ms = ms;
     if (observations < 3) ++observations;
-    double bound = (std::max)(1000.0, 8 * timing.max_gap_ms);
+    if (observations < 3) return false;
     double picture = presented_pts >= 0 ? presented_pts / 10000.0 : timing.first_ms;
-    return observations >= 3 && ms - watch_start_ms >= bound && ms - picture >= bound;
+    double lag = (std::min)(ms - watch_start_ms, ms - picture);
+    if (lag < timing.min_stall_ms) return false;
+    if (lag >= timing.gap_count * timing.max_gap_ms) return true;
+    if (timing.pts_ms.empty()) return false;
+    if (presented_pts < 0) return true;  // the first frame is already overdue
+    // A later hold cannot excuse missing the next frame after the one shown.
+    // Allow for sub-millisecond rounding between MF and the MP4 timestamps.
+    auto next = std::upper_bound(timing.pts_ms.begin(), timing.pts_ms.end(), picture + 1.0);
+    return next != timing.pts_ms.end() && ms >= *next + timing.min_stall_ms;
   }
 
   static LONGLONG clock_pts(double seconds) {
@@ -2358,7 +2381,7 @@ static void win_player_frames_done_ui(void *arg) {
   View *v = find(d->vid);
   if (v && !v->closed && v->kind == 1 && v->player) {
     v->player->frames_running = false;
-    v->player->timing = d->timing;
+    v->player->timing = std::move(d->timing);
     v->frames.swap(d->frames);
     v->frames_said = true;
     vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
@@ -2372,7 +2395,7 @@ static void CALLBACK win_player_frames_worker(PTP_CALLBACK_INSTANCE, void *arg) 
   WinFrameTiming timing;
   std::wstring out = win_mp4_parse_frames(j->cache, &timing);
   j->cache->release();
-  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out), timing};
+  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out), std::move(timing)};
   delete j;
   if (!mb_app_call(win_player_frames_done_ui, done)) delete done;
 }
