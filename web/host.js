@@ -57,7 +57,7 @@
   let extParallel = null, pvs = null;
   let pendingFlat = null, pendingRect = null, pendingPostProgs = new Array(POST_MODES + 1).fill(null), pendingAd = null, pendingAdPeak = null;
   let pendingProgs = new Array(PROGRAM_COUNT).fill(null);
-  let shaders = newShaderState(), pageHidden = false;
+  let shaders = newShaderState(), pageHidden = false, pageFrozen = false;
   let presentedOnce = false, onFirstPresented = null;
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
@@ -3569,6 +3569,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     };
   }
   function pauseShaders(state, win) {
+    endColdTurn(state.cold);
     if (state.raf !== null) {
       try { win.cancelAnimationFrame(state.raf); } catch (e) { /* window gone */ }
       state.raf = null;
@@ -3650,13 +3651,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   const progIdx = (kind) => (kind >= 0 && hasOwnProg(kind) ? kind : MB_KINDS);
   // (one started adopted, else compiled now; null where the context is lost)
-  function getProg(idx) {
+  function getProg(idx, vertexOnly = false) {
     let k = progs[idx];
     if (k) return k;
     const pend = pendingProgs[idx] || startProg(idx);
     pendingProgs[idx] = null;
-    k = finishProg(pend);
-    if (k) progs[idx] = k;
+    if (pend.prepared) {
+      k = pend.prepared;
+      pend.done = true;
+    } else k = finishProg(pend);
+    if (k && vertexOnly) {
+      // The link is finished, but the raster pass is still owed. A layer or
+      // replacement frame can take the same program without linking it again.
+      pend.prepared = k;
+      pend.fs = null;
+      pend.done = false;
+      pendingProgs[idx] = pend;
+    } else if (k) progs[idx] = k;
     return k;
   }
 
@@ -4049,7 +4060,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   function shaderSuspended() {
-    return pageHidden || doc.hidden || hostWin.closed || wins[winActive]?.closing;
+    return pageHidden || (pageFrozen && shaders.cold) || doc.hidden || hostWin.closed || wins[winActive]?.closing;
   }
   function scheduleShaderWait() {
     const state = shaders, wid = winActive;
@@ -4058,6 +4069,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (shaders !== state || state.raf !== id) return;
       state.raf = null;
       if (state.deferred && !shaderSuspended()) presentCached(true);
+      else endColdTurn(state.cold);
     }));
     state.raf = id;
   }
@@ -4116,31 +4128,104 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cold.overdue = true;
     } else if (status === gl.SIGNALED) cold.overdue = false;
     else shaders.cold = null;
-    if (cold.draw) cold.used = true;
+    if (cold.draw) {
+      endColdTurn(cold);
+      if (!cold.vertexOnly) cold.used = true;
+    }
     cold.draw = false;
     dropFence(shaders, gl);
     shaders.since = null;
     return true;
   }
 
-  function startColdDraw(pend) {
-    const isPost = pend.postMode !== undefined;
-    // Keep real compile/link failures visible. Only the optional draw may fail open.
-    const program = isPost ? getPostMode(pend.postMode) : getProg(pend.idx);
-    if (gl.isContextLost()) return false;
+  function endColdTurn(cold) {
+    const turn = cold?.turn;
+    if (!turn) return;
+    cold.turn = null;
     try {
-      if (program && blCompVao && blCompBuf && standTex && drawFirstUse(pend, program, isPost) &&
-          !gl.isContextLost() && issueFence()) {
-        shaders.cold.draw = true;
-        shaders.since = performance.now();
-        return true;
-      }
-    } catch (e) { /* draw the frame normally */ }
-    shaders.cold = null;
-    return false;
+      if (turn.timer !== undefined) clearTimeout(turn.timer);
+    } catch (e) { cold.unlocked = true; }
+    if (turn.release) turn.release();
+    else if (turn.controller) {
+      try { turn.controller.abort(); } catch (e) { cold.unlocked = true; }
+    } else cold.unlocked = true; // Cannot cancel the outstanding request.
   }
 
-  function drawFirstUse(pend, program, isPost) {
+  // One origin-wide turn per private draw. The callback only grants the turn:
+  // the existing frame loop still decides what to draw. Bound both queueing
+  // and ownership even if the page stops getting animation frames.
+  function coldTurnReady(cold, pend) {
+    if (cold.unlocked) return true;
+    if (cold.turn) return !!cold.turn.release;
+    const turn = cold.turn = { pend };
+    const giveUp = () => {
+      if (cold.turn !== turn) return;
+      cold.unlocked = true;
+      endColdTurn(cold);
+    };
+    try {
+      const locks = globalThis.navigator?.locks;
+      if (!locks?.request) {
+        giveUp();
+        return true;
+      }
+      if (typeof AbortController === 'function') turn.controller = new AbortController();
+      turn.timer = setTimeout(() => {
+        if (!turn.release) giveUp();
+      }, SHADER_WAIT_FENCE_MAX_MS);
+      locks.request('invar-swiftshader-first-draw', turn.controller ? { signal: turn.controller.signal } : {}, lock => {
+        if (cold.turn !== turn) return;
+        if (!lock) return giveUp();
+        if (pageHidden || pageFrozen || document.hidden || window.closed || wins[0]?.closing ||
+            pend.done || mainGl()?.isContextLost()) {
+          endColdTurn(cold);
+          return;
+        }
+        // Time spent waiting for other pages must not shorten this draw's deadline.
+        const queued = turn.timer;
+        turn.timer = undefined;
+        try {
+          clearTimeout(queued);
+          turn.timer = setTimeout(giveUp, SHADER_WAIT_FENCE_MAX_MS);
+        } catch (e) {
+          return giveUp();
+        }
+        return new Promise(resolve => { turn.release = resolve; });
+      }).catch(giveUp);
+      return false;
+    } catch (e) {
+      giveUp();
+      return true;
+    }
+  }
+
+  function startColdDraw(pend) {
+    const cold = shaders.cold;
+    if (!coldTurnReady(cold, pend)) return true;
+    const isPost = pend.postMode !== undefined;
+    const vertexOnly = !isPost && !pend.prepared &&
+      (pend.kind === MB_KIND_LIQUID_SINGLE || pend.kind === 0 || pend.kind === 1);
+    // Keep real compile/link failures visible. Only the optional draw may fail open.
+    try {
+      const program = isPost ? getPostMode(pend.postMode) : getProg(pend.idx, vertexOnly);
+      if (gl.isContextLost()) return false;
+      try {
+        if (program && blCompVao && blCompBuf && standTex && drawFirstUse(pend, program, isPost, vertexOnly) &&
+            !gl.isContextLost() && issueFence()) {
+          cold.draw = true;
+          cold.vertexOnly = vertexOnly;
+          shaders.since = performance.now();
+          return true;
+        }
+      } catch (e) { /* draw the frame normally */ }
+      shaders.cold = null;
+      return false;
+    } finally {
+      if (!shaders.fence) endColdTurn(cold);
+    }
+  }
+
+  function drawFirstUse(pend, program, isPost, vertexOnly) {
     let dst;
     try {
       gl.activeTexture(gl.TEXTURE0);
@@ -4157,7 +4242,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.disable(gl.SCISSOR_TEST);
       if (isPost) {
         gl.disable(gl.BLEND);
-        return postPass({ t: standTex, w: 1, h: 1 }, 1, 1, dst, 1, 1, pend.postMode, 1, 1, 0);
+        // Contained blur divides by the pixel step in u_c[0].zw.
+        const edge = pend.postMode === 3 ? new Float32Array(36) : null;
+        if (edge) edge.set([0, 1, 1, -1, 0, 0, 1, 1]);
+        return postPass({ t: standTex, w: 1, h: 1 }, 1, 1, dst, 1, 1, pend.postMode, 1, 1, 0, false, edge);
       }
       gl.enable(gl.BLEND);
       gl.viewport(0, 0, 1, 1);
@@ -4165,13 +4253,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       inst.set([0, 0, 1, 1, 0, pend.kind === MB_KIND_LIQUID_SINGLE ? 6 : pend.kind, 0, 1, 1, 1, 1, 1]);
       inst.set([0, 0, 1, 1], 16);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
-      // finishProg bound this program and set its sampler units. Leave its generation
+      // Another pass may have run since the vertex draw. Keep the generation
       // stale so the first real draw sends the complete frame uniforms.
+      if (progNow !== program.p) {
+        gl.useProgram(program.p);
+        progNow = program.p;
+      }
       const u = program.u;
       gl.uniform2f(u.u_vp, 1, 1);
       gl.uniform1f(u.u_scale, 1);
       gl.uniform1f(u.u_top, 1);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+      // Let the heavier vertex pipelines compile separately from rasterization.
+      try {
+        if (vertexOnly) gl.enable(gl.RASTERIZER_DISCARD);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+      } finally {
+        if (vertexOnly) gl.disable(gl.RASTERIZER_DISCARD);
+      }
       return true;
     } finally {
       if (dst) {
@@ -4193,6 +4291,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       shaders.cold = detectColdDraws();
     }
     const paced = canWait && fence && shaders.cold;
+    if (paced && pageFrozen) {
+      shaders.deferred = true;
+      pauseShaders(shaders, hostWin);
+      return false;
+    }
+    if (!paced) endColdTurn(shaders.cold);
     // Poll before scanning even a replacement frame. A synchronous capture
     // cancels the wait without changing the renderer choice for later frames.
     if (paced && shaders.fence) {
@@ -4214,10 +4318,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       shaders.h = canvas.height;
     }
     if (list.links) startFrameBatch(list, paced && shaders.cold);
+    if (paced?.turn && (paced.turn.pend.done || !list.includes(paced.turn.pend))) endColdTurn(paced);
     if (!list.length && !shaders.deferred) return true;
     if (paced) {
-      if (gl.isContextLost()) return false;
+      if (gl.isContextLost()) {
+        endColdTurn(paced);
+        return false;
+      }
       if (shaders.cold && list.some(p => !p.done && p.serial > shaders.fenced)) {
+        endColdTurn(paced);
         if (!issueFence()) shaders.cold = null;
         else if (!pollColdFence(paced, false)) return deferShaderFrame();
       }
@@ -5045,6 +5154,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (fix.kind.length > 16384) frameIndexFree();
   }
   document.addEventListener('visibilitychange', () => inWin(0, shaderVisibilityChanged));
+  document.addEventListener('freeze', () => {
+    pageFrozen = true;
+    inWin(0, () => { if (shaders.cold) pauseShaders(shaders, hostWin); });
+  });
+  document.addEventListener('resume', () => {
+    pageFrozen = false;
+    if (!document.hidden) inWin(0, shaderVisibilityChanged);
+  });
   function ensureLevels(w, h) {
     if (lv && lvW >= w && lvH >= h) return;
     if (lv) for (const l of lv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
@@ -6622,6 +6739,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       frameUpload(count);
       drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale, needed);
     } finally {
+      if (shaders.cold?.turn?.pend.done && !shaders.fence) endColdTurn(shaders.cold);
       f32 = savedF32;
       target = savedTarget;
       adMode = savedAdMode;
@@ -7357,7 +7475,10 @@ void main() {
   // Reuse f32 for a deferred frame or an adaptive glass tick. frameUpload still runs on the first actual draw.
   function presentCached(fromCache = false) {
     const n = lastN, r = lastR, g = lastG, b = lastB;
-    if ((fromCache && !lastKept) || !gl || gl.isContextLost()) return;
+    if ((fromCache && !lastKept) || !gl || gl.isContextLost()) {
+      endColdTurn(shaders.cold);
+      return;
+    }
     adMode = 1;
     const interactive = shotAt < 0 && !globalThis.__mbrender && !globalThis.navigator?.webdriver && !rendering && refFrameName === null;
     if (interactive && shaderSuspended()) {
