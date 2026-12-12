@@ -3475,7 +3475,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function newShaderState() {
     return {
       raf: null, deferred: false, since: null, ready: 0, serial: 0, fence: null, fenced: 0,
-      frame: 0, planned: -1, needed: [], scale: 0, w: 0, h: 0,
+      cold: undefined, frame: 0, planned: -1, needed: [], scale: 0, w: 0, h: 0,
     };
   }
   function pauseShaders(state, win) {
@@ -3534,6 +3534,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const vertex = box ? ensureVs() : instanceVertex(kind);
     const pend = startLink(vertex, fragmentSource(kind, short, box), 'kind ' + kind + (short ? ' short clip' : ''));
     pend.idx = idx;
+    pend.kind = kind;
     return pend;
   }
 
@@ -3699,14 +3700,40 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
+  // Only the current scan retains unstarted indices. The one shared post
+  // program uses -1. The list itself contains only real pending links.
+  function startFrameLink(needed, idx) {
+    if (idx < 0 ? post : progs[idx]) return false;
+    const p = idx < 0 ? (pendingPost ||= startLink(ensurePvs(), PFS, 'post')) :
+      (pendingProgs[idx] ||= startProg(idx));
+    if (!needed.includes(p)) needed.push(p);
+    return true;
+  }
+
+  function needsFirstDraw(p) {
+    return !p.done && (p.label === 'post' || (p.idx !== undefined && p.idx !== MB_KINDS));
+  }
+
+  // Even a signaled link from a replaced frame needs its own first draw.
+  function startFrameBatch(needed, paced) {
+    if (paced && needed.some(needsFirstDraw)) return;
+    const links = needed.links;
+    while (links.length) {
+      if (startFrameLink(needed, links.shift()) && paced) break;
+    }
+    if (!links.length) needed.links = null;
+  }
+
   // Match drawFrame's ONE_KIND routing, including lens children, glass passes and auxiliary programs.
-  function startNeeded(n, sc, w, h, flip, needed) {
+  function startNeeded(n, sc, w, h, flip, needed, paced = false) {
     stripsOn = H.env('MBUI_STRIPS') !== '0';
     fastRectOn = H.env('MBUI_FAST_RECT') !== '0';
     needed.length = 0;
+    needed.links = null;
     const track = (p) => { if (!needed.includes(p)) needed.push(p); };
     const start = (idx) => {
-      if (!progs[idx]) track(pendingProgs[idx] ||= startProg(idx));
+      if (paced) (needed.links ||= []).push(idx);
+      else startFrameLink(needed, idx);
     };
     // Keep first-use order, but let any later run (including a texture or lens child)
     // require the full program before starting a link for this kind.
@@ -3728,8 +3755,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       else if (base === BASE_BOX && plainClip(o, sc)) plainBox = true;
       else request(base, child ? -1 : o);
     };
+    let needPost = !post;
     const startPost = () => {
-      if (!post) track(pendingPost ||= startLink(ensurePvs(), PFS, 'post'));
+      if (needPost) start(-1);
+      needPost = false;
     };
     let needFlat = stripsOn && !progFlat, needVeil = adMode > 0 && !veil.prog;
     const startVeil = (kind, o) => {
@@ -3805,8 +3834,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (const base of order) {
       start(fullKinds & (1 << base) ? base : clipProgram(base, SHORT_INDEX[base], needed));
     }
-    if (plainBox) start(clipProgram(BASE_BOX, PLAIN_BOX, needed));
-    if (plainGlyph) start(clipProgram(1, PLAIN_GLYPH, needed));
+    if (plainBox && !(seenKinds & (1 << BASE_BOX))) start(clipProgram(BASE_BOX, PLAIN_BOX, needed));
+    if (plainGlyph && !(seenKinds & (1 << 1))) start(clipProgram(1, PLAIN_GLYPH, needed));
   }
 
   function shaderSuspended() {
@@ -3823,43 +3852,176 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     state.raf = id;
   }
 
+  function issueFence() {
+    try {
+      shaders.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!shaders.fence) return false;
+      shaders.fenced = shaders.serial;
+      gl.flush();
+      return true;
+    } catch (e) {
+      dropFence(shaders, gl);
+      return false;
+    }
+  }
+
   // One fence covers all links submitted through its serial. A newer batch supersedes the older fence.
   function fenceReady(list) {
     if (!shaders.fence || list.some(p => !p.done && p.serial > shaders.fenced)) {
       dropFence(shaders, gl);
-      try { shaders.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); }
-      catch (e) { return true; }
-      if (!shaders.fence) return true;
-      shaders.fenced = shaders.serial;
-      gl.flush();
-      return false;
+      return !issueFence();
     }
-    return gl.getSyncParameter(shaders.fence, gl.SYNC_STATUS) === gl.SIGNALED;
+    try { return gl.getSyncParameter(shaders.fence, gl.SYNC_STATUS) !== gl.UNSIGNALED; }
+    catch (e) { return true; }
+  }
+
+  // SwiftShader can compile a pipeline on its first draw even after the link fence signals.
+  function detectColdDraws() {
+    if (gl.SYNC_GPU_COMMANDS_COMPLETE !== 0x9117 || gl.UNSIGNALED !== 0x9118 ||
+        typeof gl.flush !== 'function' || typeof gl.deleteSync !== 'function') return null;
+    try {
+      const renderer = H.renderInfo();
+      if (typeof renderer === 'string' && /\bSwiftShader\b/i.test(renderer)) {
+        return { draw: false, overdue: false, used: false, failedCanvas: null };
+      }
+    } catch (e) { /* unknown renderer */ }
+    return null;
+  }
+
+  function deferShaderFrame() {
+    shaders.deferred = true;
+    scheduleShaderWait();
+    return false;
+  }
+
+  function pollColdFence(cold, fromCache) {
+    let status;
+    try { status = gl.getSyncParameter(shaders.fence, gl.SYNC_STATUS); } catch (e) { /* invalid sync */ }
+    if (status === gl.UNSIGNALED) {
+      // After one timeout, advance one unsignaled fence per rAF until the
+      // driver really signals again. Replacement frames must wait.
+      const now = performance.now();
+      if (shaders.since === null) shaders.since = now;
+      if (!fromCache || (!cold.overdue && now - shaders.since < SHADER_WAIT_FENCE_MAX_MS)) return false;
+      cold.overdue = true;
+    } else if (status === gl.SIGNALED) cold.overdue = false;
+    else shaders.cold = null;
+    if (cold.draw) cold.used = true;
+    cold.draw = false;
+    dropFence(shaders, gl);
+    shaders.since = null;
+    return true;
+  }
+
+  function startColdDraw(pend) {
+    const isPost = pend.label === 'post';
+    // Keep real compile/link failures visible. Only the optional draw may fail open.
+    const program = isPost ? ensurePost() : getProg(pend.idx);
+    if (gl.isContextLost()) return false;
+    try {
+      if (program && blCompVao && blCompBuf && standTex && drawFirstUse(pend, program, isPost) &&
+          !gl.isContextLost() && issueFence()) {
+        shaders.cold.draw = true;
+        shaders.since = performance.now();
+        return true;
+      }
+    } catch (e) { /* draw the frame normally */ }
+    shaders.cold = null;
+    return false;
+  }
+
+  function drawFirstUse(pend, program, isPost) {
+    let dst;
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      dst = colorTarget(isPost ? gl.RGB10_A2 : gl.RGBA8, 1, 1, true);
+      if (!dst) return false;
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
+      for (let unit = 1; unit <= 5; unit++) {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, standTex);
+      }
+      gl.bindVertexArray(blCompVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
+      gl.disable(gl.SCISSOR_TEST);
+      if (isPost) {
+        gl.disable(gl.BLEND);
+        gl.useProgram(post);
+        postPass({ t: standTex, w: 1, h: 1 }, 1, 1, dst, 1, 1, 1, 1, 1, 0);
+        return true;
+      }
+      gl.enable(gl.BLEND);
+      gl.viewport(0, 0, 1, 1);
+      const inst = new Float32Array(INST);
+      inst.set([0, 0, 1, 1, 0, pend.kind === MB_KIND_LIQUID_SINGLE ? 6 : pend.kind, 0, 1, 1, 1, 1, 1]);
+      inst.set([0, 0, 1, 1], 16);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+      // finishProg bound this program and set its sampler units. Leave its generation
+      // stale so the first real draw sends the complete frame uniforms.
+      const u = program.u;
+      gl.uniform2f(u.u_vp, 1, 1);
+      gl.uniform1f(u.u_scale, 1);
+      gl.uniform1f(u.u_top, 1);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+      return true;
+    } finally {
+      if (dst) {
+        gl.deleteFramebuffer(dst.fb);
+        gl.deleteTexture(dst.t);
+      }
+      unbindPostExtra();
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      mainState();
+    }
   }
 
   const SHADER_WAIT_MAX_MS = 20000, SHADER_WAIT_FENCE_MAX_MS = 5000;
-  function prepareShaders(n) {
-    const interactive = shotAt < 0 && !globalThis.__mbrender && !globalThis.navigator?.webdriver && !rendering && refFrameName === null;
-    if (interactive && shaderSuspended()) {
-      shaders.deferred = true;
-      pauseShaders(shaders, hostWin);
-      return false;
+  function prepareShaders(n, fromCache, canWait) {
+    const parallel = typeof extParallel?.COMPLETION_STATUS_KHR === 'number';
+    const fence = typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function' &&
+      gl.SYNC_STATUS === 0x9114 && gl.SIGNALED === 0x9119;
+    if (winActive === 0 && shaders.cold === undefined && n > 0 && canWait && !parallel && fence) {
+      shaders.cold = detectColdDraws();
+    }
+    const paced = canWait && fence && shaders.cold;
+    // Poll before scanning even a replacement frame. A synchronous capture
+    // cancels the wait without changing the renderer choice for later frames.
+    if (paced && shaders.fence) {
+      if (!pollColdFence(paced, fromCache)) return deferShaderFrame();
+      if (gl.isContextLost()) return false;
+    } else if (!paced && shaders.cold && shaders.fence) {
+      if (!shaders.cold.draw) shaders.fenced = 0;
+      shaders.cold.draw = false;
+      dropFence(shaders, gl);
     }
     // A layer or another window may have advanced f32Gen. Only this window's own H.present replaces its buffer.
     const list = shaders.needed;
     const fresh = shaders.planned !== shaders.frame;
     if (fresh || shaders.scale !== dpr || shaders.w !== canvas.width || shaders.h !== canvas.height) {
-      startNeeded(n, dpr, canvas.width, canvas.height, fresh, list);
+      startNeeded(n, dpr, canvas.width, canvas.height, fresh, list, !!(paced && shaders.cold));
       shaders.planned = shaders.frame;
       shaders.scale = dpr;
       shaders.w = canvas.width;
       shaders.h = canvas.height;
     }
+    if (list.links) startFrameBatch(list, paced && shaders.cold);
     if (!list.length && !shaders.deferred) return true;
-    const parallel = typeof extParallel?.COMPLETION_STATUS_KHR === 'number';
-    const fence = typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function' &&
-      gl.SYNC_STATUS === 0x9114 && gl.SIGNALED === 0x9119;
-    if (list.length && interactive && (parallel || fence) && typeof hostWin.requestAnimationFrame === 'function') {
+    if (paced) {
+      if (gl.isContextLost()) return false;
+      if (shaders.cold && list.some(p => !p.done && p.serial > shaders.fenced)) {
+        if (!issueFence()) shaders.cold = null;
+        else if (!pollColdFence(paced, false)) return deferShaderFrame();
+      }
+      if (gl.isContextLost()) return false;
+      const first = shaders.cold && list.find(needsFirstDraw);
+      if (first && startColdDraw(first)) return deferShaderFrame();
+      if (gl.isContextLost()) return false;
+      // The all-kinds fallback needs no private draw. Yield after its link,
+      // but drain everything immediately if a fence or a private draw failed.
+      if (shaders.cold && list.links) return deferShaderFrame();
+      if (list.links) startFrameBatch(list, false);
+    } else if (list.length && canWait && (parallel || fence)) {
       let ready = 0;
       if (parallel) {
         for (const p of list) if (p.done || gl.getProgramParameter(p.p, extParallel.COMPLETION_STATUS_KHR)) ready++;
@@ -3872,16 +4034,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
         // A broken completion signal must not leave the canvas blank forever.
         if (now - shaders.since < (parallel ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS)) {
-          shaders.deferred = true;
-          scheduleShaderWait();
-          return false;
+          return deferShaderFrame();
         }
       }
     }
     pauseShaders(shaders, hostWin);
     dropFence(shaders, gl);
     if (gl.isContextLost()) return false;
-    // Adopt the whole batch before the first draw or blit, including programs for later passes.
+    // Adopt all remaining programs before drawing the actual frame, including later passes.
     for (const p of list) {
       if (p.done) continue;
       if (p.idx !== undefined) getProg(p.idx);
@@ -4594,12 +4754,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
   }
-  function glassForget() {
-    slotsInvalidate();
-    adForget();
-    veilForget();
-  }
-  function glassLost() {
+  function glassLost(keepFrame = false) {
     lv = null; lvW = 0; lvH = 0; bdTex = null;
     lensLv = null; lensW = 0; lensH = 0;
     blTex = [null, null, null, null]; blFb = [null, null, null, null]; blW = 0; blH = 0;
@@ -4609,11 +4764,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adPeakTex = null; adPeakFb = null; adCur = 0;
-    veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
-    lastKept = false;
-    glassForget();
+    slotsInvalidate();
+    adForget();
+    if (!keepFrame) {
+      veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
+      veilForget();
+      lastKept = false;
+    }
   }
-  function glassFree() {
+  function glassFree(keepFrame = false) {
     if (lv && gl) for (const l of lv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     if (lensLv && gl) for (const l of lensLv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     if (blPy && gl) for (const l of blPy) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
@@ -4630,13 +4789,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let i = 0; i < 2; i++) {
         if (adFb[i]) gl.deleteFramebuffer(adFb[i]);
         if (adTex[i]) gl.deleteTexture(adTex[i]);
-        if (veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
-        if (veil.tex[i]) gl.deleteTexture(veil.tex[i]);
+        if (!keepFrame && veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
+        if (!keepFrame && veil.tex[i]) gl.deleteTexture(veil.tex[i]);
       }
       if (adPeakFb) gl.deleteFramebuffer(adPeakFb);
       if (adPeakTex) gl.deleteTexture(adPeakTex);
     }
-    glassLost();
+    glassLost(keepFrame);
   }
   function glassIdleTick() {
     glassFrameSeq++;
@@ -4665,7 +4824,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     pauseShaders(shaders, hostWin);
-    if (!shaders.deferred) {
+    if (shaders.deferred && shaders.cold && lastKept) {
+      // Drop the large targets, but keep the frame and any assigned bare-ink rows.
+      glassFree(true);
+    } else if (!shaders.deferred) {
       glassFree();
       if (f32.length > INST * 8192) f32 = new Float32Array(INST * 4096);
     }
@@ -4727,7 +4889,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.activeTexture(gl.TEXTURE0);
   }
   // ---- partial redraw ----
-  // Whole-screen frames draw straight into the default framebuffer (null) without allocating or blitting cv.
+  // Whole frames normally draw straight to the window, except on a matching first-use target (presentCached).
   // Once the app reports partial dirty rects (H.renderDirty), we allocate cv, draw a baseline if !cvOk, and
   // scissor-redraw only dirty rects into cv before blitting to null (matching gles_render.h:1526-1542).
   let cv = null, cvOk = false, target = null;
@@ -4769,21 +4931,45 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return out;
   }
+  // A private first draw and the canvas baseline it prepares must never fall through
+  // to drawing into the default framebuffer on an incomplete allocation.
+  function colorTarget(format, w, h, check) {
+    let t, fb;
+    try {
+      t = gl.createTexture();
+      if (!t) return null;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
+      fb = gl.createFramebuffer();
+      if (fb) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        if (!check || gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) return { t, fb, w, h };
+      }
+    } catch (e) {
+      if (!check) throw e;
+    }
+    if (fb) gl.deleteFramebuffer(fb);
+    if (t) gl.deleteTexture(t);
+    return null;
+  }
   // cv the canvas's size: made again at another, what it held lost
-  function ensureCanvas() {
+  function ensureCanvas(check = false) {
     const W = canvas.width, Hh = canvas.height;
     if (cv && cv.w === W && cv.h === Hh) return;
     if (cv) { gl.deleteTexture(cv.t); gl.deleteFramebuffer(cv.fb); }
     cv = null;
     cvOk = false;
-    if (W <= 0 || Hh <= 0) return;
-    const t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, W, Hh);
-    const fb = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-    cv = { t, fb, w: W, h: Hh };
+    if (!(W > 0 && Hh > 0)) return;
+    // After a failed full-size allocation, don't retry it on every frame.
+    // A new size or a new context gets a fresh attempt.
+    const cold = shaders.cold;
+    if (cold && cold.failedCanvas) {
+      if (cold.failedCanvas.w === W && cold.failedCanvas.h === Hh) return;
+      cold.failedCanvas = null;
+    }
+    cv = colorTarget(gl.RGBA8, W, Hh, check);
+    if (check && !cv) cold.failedCanvas = { w: W, h: Hh };
   }
 
   function grabOf(start, end, count, donorOf = null, boundsOnly = false) {
@@ -6999,7 +7185,14 @@ void main() {
     const n = lastN, r = lastR, g = lastG, b = lastB;
     if ((fromCache && !lastKept) || !gl || gl.isContextLost()) return;
     adMode = 1;
-    if (!prepareShaders(n)) return;
+    const interactive = shotAt < 0 && !globalThis.__mbrender && !globalThis.navigator?.webdriver && !rendering && refFrameName === null;
+    if (interactive && shaderSuspended()) {
+      shaders.deferred = true;
+      pauseShaders(shaders, hostWin);
+      return;
+    }
+    const canWait = interactive && typeof hostWin.requestAnimationFrame === 'function';
+    if (!prepareShaders(n, fromCache, canWait)) return;
     adCurDt = adNextDt();
     adFrameSerial++;
     // (the bare words' slots in their place, and the frame's donors, once a frame: before it is uploaded, the damage
@@ -7020,7 +7213,11 @@ void main() {
         if (v.who !== 0 && v.settleLeft > 0) dirty.push([v.cx - v.hx - 2, v.cy - v.hy - 2, v.hx * 2 + 4, v.hy * 2 + 4]);
       }
     }
-    if (whole) {
+    // Keep interactive whole frames on RGBA8 after resize or trim. Switching
+    // back to the default framebuffer can compile the same pipeline again.
+    const reuse = whole && canWait && shaders.cold?.used;
+    if (!whole || reuse) ensureCanvas(reuse);
+    if (!cv || (whole && !reuse)) {
       dirtyTold = false;
       dirtyWhole = false;
       dirty = [];
@@ -7035,23 +7232,7 @@ void main() {
       glassIdleTick();
       return finishPresent();
     }
-    ensureCanvas();
-    if (!cv) {
-      dirtyTold = false;
-      dirtyWhole = false;
-      dirty = [];
-      cvOk = false;
-      target = null;
-      frameUpload(n);
-      glassDrawn = false;
-      drawFrame(n, r, g, b, false);
-      donorPlanReady = false;
-      missing = drewMissing;
-      adFinalizeFrame(true, adFrameSerial);
-      glassIdleTick();
-      return finishPresent();
-    }
-    const parts = takeParts(cvOk);
+    const parts = takeParts(!whole && cvOk);
     damagePinnedSlots.clear();
     damageHits.clear();
     curW = canvas.width; curH = canvas.height; curScale = dpr;
@@ -7093,7 +7274,7 @@ void main() {
     finishPresent();
   }
 
-  // A frame presented: whole-screen frames straight onto the default framebuffer (null); once the app reports partial
+  // A frame presented: whole frames normally straight onto the default framebuffer (null); once the app reports partial
   // dirty rects, into cv (building a baseline if !cvOk, then scissor-updating dirty rects) and blitted onto null.
   H.present = (buf, n, r, g, b) => {
     if (!shaders.deferred && presentQuiet()) {
@@ -11928,9 +12109,12 @@ void main() {
       pageHidden = false;
       if (!document.hidden) inWin(0, shaderVisibilityChanged);
     });
-    window.addEventListener('pagehide', () => {
+    window.addEventListener('pagehide', (e) => {
       pageHidden = true;
-      inWin(0, () => pauseShaders(shaders, hostWin));
+      inWin(0, () => {
+        pauseShaders(shaders, hostWin);
+        if (shaders.cold && !e.persisted) dropFence(shaders, gl);
+      });
       for (let i = 1; i < MB_WINS; i++) {
         const s = wins[i];
         if (s && !s.closed) { slotGone(s, false); try { s.win.close(); } catch (e) { /* gone already */ } }
