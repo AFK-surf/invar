@@ -1431,6 +1431,8 @@ let hang_tell : signals::Ref[Option[(Hang) -> Unit]] = signals::ref_new(None)
 
 let hang_summary_tell : signals::Ref[Option[(HangSummary) -> Unit]] = signals::ref_new(None)
 
+let touch_move_tell : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
+
 let journal_tree_work : signals::Ref[(Int, Int, Int, Int)] = signals::ref_new((0, 0, 0, 0))
 
 let journal_passes : signals::Ref[Int] = signals::ref_new(0)
