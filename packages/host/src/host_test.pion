@@ -1781,3 +1781,22 @@ test "native_host shape, text_key, and glyphs_ahead handle stack and heap paths 
   }
   hostapi::glyphs_ahead(large_keys, 300)
 }
+
+test "native clipboard files: wait for metadata and preserve a reentrant copy" {
+  let h = native_host()
+  assert(h.clipboard_files_supported(), "desktop file copies supported")
+  let told : Array[Bool] = []
+  h.clipboard_set_files_then([], fn(ok) { told.push(ok) })
+  assert(told.length() == 1 && !told[0], "empty copy rejected synchronously")
+  let slot = FileCopy::{ pending: Some(fn(ok : Bool) { told.push(ok) }) }
+  slot.take(fn() { -1 })
+  assert(told.length() == 1, "not ready")
+  slot.take(fn() {
+    assert(slot.pending is None, "no callback to supersede during publication")
+    slot.pending = Some(fn(ok : Bool) { told.push(ok) })
+    1
+  })
+  slot.take(fn() { 0 })
+  slot.take(fn() { 1 })
+  assert(told.length() == 3 && told[1] && !told[2], "each answered exactly once")
+}

@@ -242,6 +242,10 @@ struct FakeDevice {
   haptics : Array[Haptic]
   mut clip_png : Option[Bytes]
   mut clip_label : String
+  mut clip_gen : Int64
+  mut clip_files : Array[String]
+  mut clip_available : Option[Array[String]]
+  mut clip_files_supported : Bool
   mut copy_shown : Bool
   mut ime_inset : Double
   mut key_catch : Bool
@@ -268,6 +272,10 @@ fn FakeDevice::new(copy_shown : Bool) -> FakeDevice {
     haptics: [],
     clip_png: Option::None,
     clip_label: "",
+    clip_gen: 0L,
+    clip_files: [],
+    clip_available: Option::None,
+    clip_files_supported: true,
     copy_shown: copy_shown,
     ime_inset: 0.0,
     key_catch: false,
@@ -394,6 +402,7 @@ fn clip_of_line(line : String) -> Option[Clipboard] {
 /// The clipboard holds `clip` for the app's read asked first and not answered yet (else for its next read): taken
 /// from the next frame.
 fn fake_clip_give(f : FakeHost, clip : Clipboard) -> Unit {
+  f.dev.clip_gen += 1L
   for a in f.dev.reads {
     if a.answer is Option::None {
       a.answer = Some((clip, g().frame_no))
@@ -439,6 +448,23 @@ pub fn Tester::clipboard_gives_clip(self : Tester, clip : Clipboard) -> Unit {
 /// How many times the app asked to read the clipboard.
 pub fn Tester::clipboard_reads(self : Tester) -> Int {
   self.fake.dev.reads.length()
+}
+
+///|
+/// Local files available to copy. By default the fake host accepts any well-formed path.
+pub fn Tester::clipboard_available_files(self : Tester, paths : Array[String]) -> Unit {
+  self.fake.dev.clip_available = Some(paths.copy())
+}
+
+///|
+pub fn Tester::clipboard_files_supported(self : Tester, on : Bool) -> Unit {
+  self.fake.dev.clip_files_supported = on
+}
+
+///|
+/// The paths currently copied, in order.
+pub fn Tester::clipboard_files(self : Tester) -> Array[String] {
+  self.fake.dev.clip_files.copy()
 }
 
 ///|

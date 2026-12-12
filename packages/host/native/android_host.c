@@ -1583,6 +1583,9 @@ void mb_host_text_menu_own(moonbit_string_t words) {
   (*env)->DeleteLocalRef(env, j);
 }
 
+int32_t mb_host_clipboard_files_supported(void) { return 0; }
+int64_t mb_host_clipboard_gen(void) { return -1; }
+
 // A picture on the clipboard (@hostapi.clipboard_set_image): none here (Android's clipboard takes a picture only as a
 // content URI another app can read).
 void mb_host_clipboard_image(moonbit_bytes_t data) { (void)data; }

@@ -2226,6 +2226,9 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   } ];
 }
 
+int32_t mb_host_clipboard_files_supported(void) { return 0; }
+int64_t mb_host_clipboard_gen(void) { return -1; }
+
 // A picture on the clipboard (@hostapi.clipboard_set_image): the image the bytes are, as other apps paste one.
 void mb_host_clipboard_image(moonbit_bytes_t data) {
   UIImage *img = [UIImage imageWithData:[NSData dataWithBytes:data length:Moonbit_array_length(data)]];

@@ -21,6 +21,7 @@ test "set_key_up_handler wires web_cb_key_up trampoline" {
 
 test "web_host populates desktop hostapi::Host platform and slots" {
   let h = web_host()
+  debug_assert(!h.clipboard_files_supported() && h.clipboard_gen() == -1L, "web cannot publish local paths")
   debug_assert((h.platform)() == 4, "web platform is 4")
   debug_assert((h.keyboard)() == -1, "browser keyboard is -1")
   debug_assert(!(h.rows_on_pixels)(), "browser rows_on_pixels is false")

@@ -38,6 +38,7 @@ extern "C" fn pion_cb_window_close() -> Int = "pion_host_cb_window_close" {
 }
 
 extern "C" fn pion_cb_frame(w : Double, h : Double, s : Double, t : Double) -> Unit = "pion_host_cb_frame" {
+  file_copy.take(c_clipboard_files_take)
   (cb_slots.frame)(w, h, s, t)
 }
 
@@ -202,6 +203,10 @@ extern "C" fn c_set_ime(
   sel_end : Int,
 ) -> Unit = "pion_host_set_ime"
 
+extern "C" fn c_clipboard_files_supported() -> Int = "mb_host_clipboard_files_supported"
+extern "C" fn c_clipboard_gen() -> Int64 = "mb_host_clipboard_gen"
+extern "C" fn c_clipboard_files_start(paths : Ptr, len : Int64, count : Int, expected : Int64) -> Int = "pion_host_clipboard_files_start"
+extern "C" fn c_clipboard_files_take() -> Int = "pion_host_clipboard_files_take"
 extern "C" fn c_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "pion_host_clipboard_set"
 extern "C" fn c_clipboard_set_result(s : Ptr, s_len : Int64) -> Int = "pion_host_clipboard_set_result"
 extern "C" fn c_clipboard_set_html(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64) -> Unit = "pion_host_clipboard_set_html"
@@ -797,6 +802,39 @@ fn text_menu_own(words : String) -> Unit {
 }
 
 fn edit_can(can : Int) -> Unit { c_edit_can(can) }
+
+// Only the host thread touches callbacks. Retire the previous request after installing
+// its replacement so a callback can itself copy again.
+struct FileCopy {
+  mut pending : Option[(Bool) -> Unit]
+}
+
+let file_copy : FileCopy = FileCopy::{ pending: Option::None }
+
+fn clipboard_set_files_then(paths : Array[String], done : (Bool) -> Unit, expected : Int64) -> Unit {
+  let packed = paths.join("\x00")
+  let old = file_copy.pending
+  let started = c_clipboard_files_start(str_data_ptr(packed), packed.length().to_int64(), paths.length(), expected) != 0
+  file_copy.pending = if started { Some(done) } else { Option::None }
+  if old is Some(cancel) { cancel(false) }
+  if !started { done(false) }
+}
+
+fn FileCopy::take(self : FileCopy, publish : () -> Int) -> Unit {
+  if self.pending is Some(done) {
+    // Publishing can synchronously notify observers. A new copy from one of them
+    // must neither cancel this answer nor lose its own callback.
+    self.pending = Option::None
+    let result = publish()
+    if result < 0 {
+      // Still preparing: the host only checked readiness, no observers ran.
+      self.pending = Some(done)
+    } else {
+      done(result != 0)
+    }
+  }
+}
+
 fn clipboard_set(s : String) -> Unit { c_clipboard_set(str_data_ptr(s), s.length().to_int64()) }
 // (the native hosts know at once whether the system took the words: said before this returns)
 fn clipboard_set_then(s : String, done : (Bool) -> Unit) -> Unit {

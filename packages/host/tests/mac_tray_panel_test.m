@@ -1266,10 +1266,51 @@ static void test_role_sizes(const char *executable) {
   [NSWindow removeFrameUsingName:[@"MBWindow_" stringByAppendingString:role]];
 }
 
+// This test uses a private pasteboard even when run in a logged-in desktop session.
+static void test_clip_files(void) {
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+  NSFileManager *fm = NSFileManager.defaultManager;
+  CHECK([fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:nil]);
+  NSString *first = [dir stringByAppendingPathComponent:@"one #.mp4"];
+  NSString *second = [dir stringByAppendingPathComponent:@"二.mov"];
+  NSData *contents = [@"sample" dataUsingEncoding:NSUTF8StringEncoding];
+  CHECK([contents writeToFile:first atomically:YES] && [contents writeToFile:second atomically:YES]);
+  NSMutableData *paths = [NSMutableData data];
+  [paths appendBytes:first.UTF8String length:strlen(first.UTF8String) + 1];
+  [paths appendBytes:second.UTF8String length:strlen(second.UTF8String) + 1];
+  [paths appendBytes:"" length:1];
+  void *files = mb_host_clipboard_files_prepare(paths.bytes);
+  CHECK(files != NULL);
+  NSInteger old = pb.changeCount;
+  [pb clearContents];
+  CHECK([pb setString:@"new" forType:NSPasteboardTypeString]);
+  CHECK(!mac_publish_files(pb, files, old));
+  CHECK([[pb stringForType:NSPasteboardTypeString] isEqualToString:@"new"]);
+  CHECK(mac_publish_files(pb, files, pb.changeCount));
+  NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+  CHECK(urls.count == 2);
+  if (urls.count == 2) {
+    CHECK([urls[0].lastPathComponent isEqualToString:first.lastPathComponent]);
+    CHECK([urls[1].lastPathComponent isEqualToString:second.lastPathComponent]);
+    CHECK([[NSData dataWithContentsOfURL:urls[0]] isEqualToData:contents]);
+  }
+  if (files) mb_host_clipboard_files_free(files);
+  NSInteger generation = pb.changeCount;
+  CHECK([fm removeItemAtPath:second error:nil]);
+  CHECK(!mb_host_clipboard_files_prepare(paths.bytes));
+  CHECK(!mb_host_clipboard_files_prepare(dir.UTF8String));
+  CHECK(pb.changeCount == generation);
+  CHECK([fm removeItemAtPath:dir error:nil]);
+  [pb releaseGlobally];
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   install_crash_handlers();
   @autoreleasepool {
+    test_clip_files();
+    if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];
     // Wire both mb_cb.frame and app_cb.key: when >0.25s elapses between requestFrame calls on a
