@@ -1454,3 +1454,145 @@ test "shape_kept_glyphs_forget_gen_prevents_aba_after_glyphs_forget" {
   debug_assert(glyphs_there(kept_b, 2.0) && glyphs_still(kept_b, 2.0), "current-gen kept_b must remain valid")
   t.dispose()
 }
+
+///|
+test "shape_raster: rich InlineDrawing snaps to exact device pixels across fractional ViewBlock offsets" {
+  let plus_v : Array[(Array[Double], Bool)] = [([0.36, 0.14, 0.40, 0.14, 0.40, 0.86, 0.36, 0.86], true)]
+  let plus_h : Array[(Array[Double], Bool)] = [([0.04, 0.48, 0.72, 0.48, 0.72, 0.52, 0.04, 0.52], true)]
+  let stroke_bar = text::inline_stroke([([0.1, 0.2, 0.7, 0.8], false)], 0.08)
+  let d = text::InlineDrawing::{ width: 0.8, height: 1.0, baseline: 0.85, paths: [plus_v, plus_h], words: [] }
+  let dx = signals::signal(10.0)
+  let dy = signals::signal(10.0)
+  let sc = 2.0
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::By(fn() { (dx.get(), dy.get()) }))
+          .width(view::Live::Is(Some(140.0)))
+          .words_runs(
+            view::Live::Is([
+              text::span("a ", color=0x1B1B1BFFL),
+              text::span("+", drawing=Some(d), drawing_strokes=[stroke_bar], color=0x1B1B1BFFL),
+              text::span(" b", color=0x1B1B1BFFL),
+            ]),
+            look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 24.0 },
+          )
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=sc,
+  )
+  // Fractional logical positions that land on 0.25px / 0.75px device-pixel boundaries at scale=2.0.
+  let shifts : Array[(Double, Double)] = [
+    (10.125, 10.0),
+    (10.125, 10.125),
+    (10.375, 12.375),
+    (15.25, 13.625),
+  ]
+  for sh in shifts {
+    dx.set(sh.0)
+    dy.set(sh.1)
+    t.draw()
+    let scene = t.scene()
+    let mut k11 = 0
+    for i in 0..<scene.ninst {
+      let b = i * inst_size
+      if (scene.inst[b + 5].to_double() - 11.0).abs() < 0.01 {
+        k11 += 1
+        let rx_px = scene.inst[b].to_double() * sc
+        let ry_px = scene.inst[b + 1].to_double() * sc
+        let rw_px = scene.inst[b + 2].to_double() * sc
+        let rh_px = scene.inst[b + 3].to_double() * sc
+        let aw = scene.inst[b + 14].to_double()
+        let ah = scene.inst[b + 15].to_double()
+        debug_assert(
+          (rx_px - rx_px.round()).abs() <= 1.0e-3 && (ry_px - ry_px.round()).abs() <= 1.0e-3,
+          "InlineDrawing kind=11 must align to integer device pixels at (\{sh.0},\{sh.1}), got (\{rx_px}, \{ry_px})",
+        )
+        debug_assert(
+          (rw_px - aw).abs() <= 1.0e-3 && (rh_px - ah).abs() <= 1.0e-3,
+          "InlineDrawing kind=11 rect size must match atlas cell (\{rw_px}x\{rh_px} vs \{aw}x\{ah})",
+        )
+      }
+    }
+    debug_assert(k11 == 3, "expected 2 filled paths + 1 stroke as kind=11, got \{k11}")
+  }
+  t.dispose()
+}
+
+///|
+test "shape_raster: rich InlineDrawing in cached ViewBlock recovers from atlas reset via warm L1 LRU" {
+  let bar : Array[(Array[Double], Bool)] = [([0.2, 0.2, 0.8, 0.2, 0.8, 0.8, 0.2, 0.8], true)]
+  let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [bar], words: [] }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((12.125, 10.125)))
+          .width(view::Live::Is(Some(120.0)))
+          .words_runs(
+            view::Live::Is([text::span("x", drawing=Some(d), color=0x1B1B1BFFL)]),
+            look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 24.0 },
+          )
+      })
+    },
+    w=160.0,
+    h=80.0,
+    scale=2.0,
+  )
+  let (r0, l1_0, _, _) = t.shape_stats()
+  debug_assert(r0 >= 1, "initial InlineDrawing rasterization occurred")
+  debug_assert(sr_count_kind(t.scene(), 11.0) == 1, "expected 1 kind=11 instance")
+
+  t.glyphs_moved_on()
+  t.draw()
+  let (r1, l1_1, _, _) = t.shape_stats()
+  debug_assert(r1 == r0, "atlas reset must reuse warm L1 LRU without re-rasterizing (r0=\{r0}, r1=\{r1})")
+  debug_assert(l1_1 > l1_0, "atlas reset must record L1 hit (l1_0=\{l1_0}, l1_1=\{l1_1})")
+  debug_assert(sr_count_kind(t.scene(), 11.0) == 1, "InlineDrawing still drawn after atlas reset")
+  t.dispose()
+}
+
+///|
+test "shape_raster: wrapped rich torn_outline background snaps to exact device pixels at fractional ViewBlock offset" {
+  let sc = 2.0
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.125, 10.125)))
+          .width(view::Live::Is(Some(90.0)))
+          .words_runs(
+            view::Live::Is([
+              text::span("alpha beta gamma delta epsilon", code=true, bg=0xE8ECEFFFL, color=0x1B1B1BFFL),
+            ]),
+            look=view::WordsLook::{ ..view::words_plain, size: 14.0, line: 20.0, wrap: true },
+          )
+      })
+    },
+    w=140.0,
+    h=120.0,
+    scale=sc,
+  )
+  let scene = t.scene()
+  let mut k11 = 0
+  for i in 0..<scene.ninst {
+    let b = i * inst_size
+    if (scene.inst[b + 5].to_double() - 11.0).abs() < 0.01 {
+      k11 += 1
+      let rx_px = scene.inst[b].to_double() * sc
+      let ry_px = scene.inst[b + 1].to_double() * sc
+      debug_assert(
+        (rx_px - rx_px.round()).abs() <= 1.0e-3 && (ry_px - ry_px.round()).abs() <= 1.0e-3,
+        "torn_outline kind=11 must align to integer device pixels, got (\{rx_px}, \{ry_px})",
+      )
+    }
+  }
+  debug_assert(k11 >= 2, "wrapped code background must emit >= 2 torn_outline kind=11 shapes, got \{k11}")
+  t.dispose()
+}
