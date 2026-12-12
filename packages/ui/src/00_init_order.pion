@@ -1486,7 +1486,7 @@ let arranged_said : signals::Ref[(String, Double, Double)] = signals::ref_new(("
 
 let shown_counts : FixedArray[Int] = FixedArray::make(4 * (shown_names_most + 2), 0)
 
-let hang_tell : signals::Ref[Option[(Hang) -> Unit]] = signals::ref_new(None)
+let hang_tell : signals::Ref[Option[(Hang, Bool) -> Unit]] = signals::ref_new(None)
 
 let hang_summary_tell : signals::Ref[Option[(HangSummary) -> Unit]] = signals::ref_new(None)
 
