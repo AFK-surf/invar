@@ -408,17 +408,68 @@ static GLsync checked_fence_sync(GLenum cond, GLbitfield flags) {
 #undef glFenceSync
 #define glFenceSync checked_fence_sync
 
+// Force real driver failures: invalidate the shared glass VS or detach the target FS before linking.
+enum { NO_FAULT, GLASS_VS, POST_LINK, PLAIN_LINK };
+static int fault, persistent, injected, bad_uses, glass_compiles;
+static GLuint bad_shader, bad_program, detach_fs;
+static void checked_link_program(GLuint p) {
+  if (detach_fs) {
+    glDetachShader(p, detach_fs);
+    detach_fs = 0;
+    bad_program = p;
+    injected++;
+  }
+  epoxy_glLinkProgram(p);
+}
+
+// GL can reuse a name as soon as its object is deleted.
+static void checked_delete_shader(GLuint s) {
+  epoxy_glDeleteShader(s);
+  if (s == bad_shader) bad_shader = 0;
+}
+static void checked_delete_program(GLuint p) {
+  epoxy_glDeleteProgram(p);
+  if (p == bad_program) bad_program = 0;
+}
+#undef glDeleteShader
+#define glDeleteShader checked_delete_shader
+#undef glDeleteProgram
+#define glDeleteProgram checked_delete_program
+
 // (shaders compiled: a context set up compiles none, a frame only what it draws with, one from the binary cache none)
 static int shader_compiles;
 static void checked_compile_shader(GLuint s) {
   shader_compiles++;
+  if (fault != NO_FAULT) {
+    char src[16384];
+    glGetShaderSource(s, sizeof src, NULL, src);
+    int glass_vs = strstr(src, "#define MB_VS_ADAPTIVE 2") != NULL;
+    int post_fs = strstr(src, "u_lv3") != NULL;
+    int single = strstr(src, "#define ONE_KIND 13") != NULL;
+    if (glass_vs || post_fs || single) glass_compiles++;
+    if ((persistent || !injected) && ((fault == POST_LINK && post_fs) ||
+        (fault == PLAIN_LINK && single && strstr(src, "#define MB_HAS_DROPLET 0")))) detach_fs = s;
+    if (fault == GLASS_VS && glass_vs && !injected) {
+      const char *invalid = "#version 300 es\n#error injected\n";
+      glShaderSource(s, 1, &invalid, NULL);
+      bad_shader = s;
+      injected++;
+    }
+  }
   epoxy_glCompileShader(s);
 }
 static int use_program_calls;
 static void checked_use_program(GLuint p) {
   use_program_calls++;
+  if (p && fault != NO_FAULT) {
+    GLint linked = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    if (!linked || p == bad_program) bad_uses++;
+  }
   epoxy_glUseProgram(p);
 }
+#undef glLinkProgram
+#define glLinkProgram checked_link_program
 #undef glUseProgram
 #define glUseProgram checked_use_program
 #undef glCompileShader
@@ -1612,6 +1663,114 @@ static void scroll_density_test(double scale, int keyboard) {
   glDeleteFramebuffers(1, &fb);
   glDeleteTextures(1, &tex);
   CHECK(glGetError() == GL_NO_ERROR);
+}
+
+// A progressive header and a plain liquid capsule over fine strokes. Each case gets a new, unshared context.
+// The second frame changes just the strokes under the capsule; compare both to independent cold full frames.
+static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs) {
+  const int W = 160, H = 300, scale = 3;
+  const size_t bytes = W * H * scale * scale * 4;
+  unsigned char *ref[2][2] = {{NULL}};
+  const struct { int fault, persistent, cold; } cases[] = {
+      {NO_FAULT, 0, 1}, {POST_LINK, 0, 0}, {PLAIN_LINK, 0, 0}, {GLASS_VS, 0, 0},
+      {PLAIN_LINK, 1, 0}, {POST_LINK, 1, 1}, {POST_LINK, 1, 0}, {NO_FAULT, 0, 0}};
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, attrs);
+    if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+      CHECK(0);
+      break;
+    }
+    fault = cases[i].fault;
+    persistent = cases[i].persistent;
+    int cold = cases[i].cold, raw = persistent && fault == POST_LINK;
+    injected = bad_uses = 0;
+    bad_shader = bad_program = 0;
+    gl_setup();
+    CHECK(gl_offscreen(W, H, scale));
+    gl_set_fixed_dt(1.0 / 120.0);
+    int compiles = 0;
+    for (int frame = 0; frame < 2; frame++) {
+      float scene[24 * MB_INST];
+      int n = 0;
+      for (int x = 30; x < 130; x += 5)
+        rect_at(scene + n++ * MB_INST, x + frame, 247, 2, 14, 0, .08, .09, .1, 0, W, H);
+      float *d = scene + n++ * MB_INST;
+      rect_at(d, 0, 0, W, 76, 5, .96, .96, .94, -1, W, H);
+      d[6] = 1; d[7] = 8.5; d[11] = .96; d[15] = 1; d[22] = -1; d[54] = 76; d[55] = 46;
+      d = scene + n++ * MB_INST;
+      liquid_at(d, 10, 226, 140, 56, 28, -2, W, H, 0);
+      d[6] = 1; d[7] = .60; d[12] = .65; d[13] = 20; d[14] = 0; d[15] = 1; d[21] = 32;
+      if (cold) {
+        glass_forget();
+        gl_adaptive_reset();
+      } else if (frame) {
+        cut[2] = cut[3] = 0;
+        gl_dirty_add(30, 247, 100, 14);
+      }
+      gl_present(scene, n, .96, .96, .94);
+      unsigned char *px = pixels_of_fb(target_fb);
+      if (!cold && frame) CHECK(cut[2] > 0 && cut[3] > 0 && cut[3] < fb_h);
+      int diff = -1;
+      if (cold) ref[raw][frame] = px;
+      else {
+        diff = 0;
+        for (size_t j = 0; j < bytes; j += 4) diff += memcmp(ref[raw][frame] + j, px + j, 4) != 0;
+        CHECK(diff == 0);
+      }
+      // Bright paper at the top, no sharp black strokes visible through the blurred capsule below.
+      int top = px[4 * ((fb_h - 1 - 71 * scale) * fb_w + 12 * scale)];
+      int low = 255;
+      for (int x = 40 * scale; x < 120 * scale; x++) {
+        int v = px[4 * ((fb_h - 1 - 254 * scale) * fb_w + x)];
+        if (v < low) low = v;
+      }
+      printf("gles recovery: fault=%d persistent=%d frame=%d injected=%d bad_uses=%d top=%d low=%d diff=%d\n",
+             fault, persistent, frame, injected, bad_uses, top, low, diff);
+      CHECK(top > 210);
+      CHECK(low > 60);
+      CHECK(injected == (persistent ? 2 : fault != NO_FAULT));
+      CHECK(!bad_uses && !bad_shader && !bad_program);
+      CHECK((post != 0) == !raw);
+      if (persistent && fault == PLAIN_LINK) CHECK(!progs[MB_PROG_LIQUID_PLAIN].p && progs[MB_PROG_LIQUID_SINGLE].p);
+      CHECK(glGetError() == GL_NO_ERROR && !feedback_loops);
+      if (frame) CHECK(glass_compiles == compiles);
+      compiles = glass_compiles;
+      if (!cold) free(px);
+    }
+    if (raw) {
+      // Post is still unavailable. Both a layer and a lens must composite their original children.
+      float a[5 * MB_INST];
+      rect_at(a, 10, 10, 40, 40, 14, 0, 0, 0, 0, W, H);
+      a[7] = 6;
+      rect_at(a + MB_INST, 20, 20, 10, 10, 0, 0, 1, 0, 0, W, H);
+      rect_at(a + 2 * MB_INST, 10, 10, 40, 40, 15, 0, 0, 0, 0, W, H);
+      rect_at(a + 3 * MB_INST, 60, 10, 40, 40, 8, 1, 1, 1, 0, W, H);
+      a[3 * MB_INST + 7] = 6;
+      a[3 * MB_INST + 12] = 1;
+      rect_at(a + 4 * MB_INST, 70, 20, 10, 10, 0, 0, 0, 1, 0, W, H);
+      gl_present(a, 5, 1, 1, 1);
+      unsigned char *px = pixels_of_fb(target_fb);
+      unsigned char *row = px + 4 * (fb_h - 1 - 25 * scale) * fb_w;
+      CHECK(!memcmp(row + 4 * 25 * scale, (unsigned char[]){0, 255, 0, 255}, 4));
+      CHECK(!memcmp(row + 4 * 75 * scale, (unsigned char[]){0, 0, 255, 255}, 4));
+      CHECK(injected == 2 && glGetError() == GL_NO_ERROR && !feedback_loops);
+      free(px);
+      if (cold) {
+        // Trim drops the fallback captures and permits a fresh attempt even with the same context.
+        fault = NO_FAULT;
+        mb_render_trim();
+        gl_dirty_add(70, 20, 1, 1);
+        gl_present(a, 5, 1, 1, 1);
+        CHECK(post && glGetError() == GL_NO_ERROR);
+      }
+    }
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(dpy, ctx);
+  }
+  for (int j = 0; j < 2; j++) {
+    free(ref[j][0]);
+    free(ref[j][1]);
+  }
 }
 
 int main(void) {
@@ -7699,6 +7858,7 @@ int main(void) {
   if (test_pic_tex) glDeleteTextures(1, &test_pic_tex);
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglDestroyContext(dpy, ctx);
+  program_recovery(dpy, ncfg > 0 ? cfg : EGL_NO_CONFIG_KHR, ctx_attrs);
   eglTerminate(dpy);
 
   // (in every frame above: the adaptive capsules' and the bare words' states and peaks never discarded,
