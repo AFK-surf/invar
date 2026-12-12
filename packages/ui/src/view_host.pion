@@ -2729,9 +2729,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if has_raised {
       lift_to(Some(cid))
     }
-    // A transparent window can still start a smooth fade scope for its descendants.
+    // A transparent window can still start a fade scope for its descendants.
     if cat == 0 && !p.clips && p.ground == 0L && !p.has_words_or_runs && !p.has_picture && !p.has_glass &&
-    ((pflags & view::PAINT_FADES_OR_SOFT) == 0 || !tree.fades_smooth_of(cid)) {
+    (pflags & view::PAINT_FADES_OR_SOFT) == 0 {
       return false
     }
     let cw = p.w
@@ -3602,9 +3602,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if tree.drawn_clear_of(cid, by) {
           continue
         }
-        for k in k0..<self.ninst {
-          inst_fade(self.inst, k * inst_size, y0, top, y1, foot, smooth)
-          inst_fade_across(self.inst, k * inst_size, x0, start, x1, end, smooth)
+        if top > 0.0 || foot > 0.0 {
+          for k in k0..<self.ninst {
+            inst_fade(self.inst, k * inst_size, y0, top, y1, foot, smooth)
+          }
+        }
+        if start > 0.0 || end > 0.0 {
+          for k in k0..<self.ninst {
+            inst_fade_across(self.inst, k * inst_size, x0, start, x1, end, smooth)
+          }
         }
       }
     }

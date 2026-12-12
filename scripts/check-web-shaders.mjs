@@ -2151,10 +2151,22 @@ function buildHtmlPage(programs) {
           const rMid = chAt(160, 80);
           const rEdge = chAt(160, 158);
           const rOut = chAt(160, 190);
-          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 && rEdge <= 5 && rOut === 0;
-          pushVec('V16 progressive .soft scroll-edge midpoint attenuation (fade_r~=0.5)', v16Ok,
-            [rTop, rMid, rEdge, rOut],
-            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0');
+          // Progressive glass owns its easing. A smooth fade must not ease the input a second time.
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.vertexAttrib4f(13, 0.0, 0.0, 80.0, -80.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const smoothF = new Uint8Array(outF.length);
+          gl.readPixels(0, 0, Wf, Hf, gl.RGBA, gl.UNSIGNED_BYTE, smoothF);
+          let diffPixels = 0;
+          for (let i = 0; i < outF.length; i += 4) {
+            if (outF[i] !== smoothF[i] || outF[i + 1] !== smoothF[i + 1] ||
+                outF[i + 2] !== smoothF[i + 2] || outF[i + 3] !== smoothF[i + 3]) diffPixels++;
+          }
+          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 &&
+            rEdge <= 5 && rOut === 0 && diffPixels === 0;
+          pushVec('V16 progressive .soft scroll-edge midpoint attenuation and smooth fade parity', v16Ok,
+            [rTop, rMid, rEdge, rOut, diffPixels],
+            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0, diffPixels==0');
           gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
         }
 

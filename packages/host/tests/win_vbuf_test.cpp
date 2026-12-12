@@ -2944,7 +2944,10 @@ int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
   test_frame_late_logic();
-  mb_render_init_offscreen(128.0, 128.0, 1.0);
+  if (!mb_render_init_offscreen(128.0, 128.0, 1.0)) {
+    fprintf(stderr, "FAIL: win_vbuf_test offscreen initialization failed\n");
+    return 1;
+  }
   CHECK(dev != NULL && ctx != NULL && rtv != NULL);
   if (!dev || !ctx || !rtv) return 1;
 

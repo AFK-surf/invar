@@ -69,3 +69,35 @@ test "smooth fades have identical fast and slow retained movement masks" {
     a[53 + 2 * j] = 0.0f
   }
 }
+
+test "smooth fades rebind on a transparent root without dropping linear descendants" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    roots.push(root)
+    root.fades((0.0, 40.0, 0.0, 0.0), smooth=true)
+    root.box(fn(child) {
+      child.size(100.0, 80.0).bg(0x123456FFL)
+    })
+  }, w=160.0, h=160.0, scale=3.0)
+  t.check_looks(false)
+  let check = fn(length : Float) {
+    let sc = t.scene()
+    let mut found = 0
+    for i in 0..<sc.ninst {
+      let b = i * inst_size
+      if sc.inst[b + 5] == 0.0f && sc.inst[b + 3] == 80.0f {
+        debug_assert(sc.inst[b + 53] == length, "expected top fade \{length}, got \{sc.inst[b + 53]}")
+        found += 1
+      }
+    }
+    debug_assert(found == 1, "one descendant drawn")
+  }
+  check(-40.0f)
+  roots[0].fades((0.0, 40.0, 0.0, 0.0))
+  t.frame()
+  check(40.0f)
+  roots[0].fades((0.0, 0.0, 0.0, 0.0))
+  t.frame()
+  check(0.0f)
+  t.dispose()
+}

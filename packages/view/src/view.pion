@@ -6888,7 +6888,16 @@ pub fn View::turn(self : View, into r : Live[Double], drawn? : Bool, loc~ : Stri
 
 pub fn View::fades(self : View, into f : Live[(Double, Double, Double, Double)], smooth? : Bool, loc~ : String = "") -> View {
   let smooth = smooth.unwrap_or(false)
-  self.bind(loc=loc, .Fades, f, .Place, fn(f) { self.tree.nodes[self.at].set_look_fades(f, smooth) })
+  match f {
+    Live::Is(v) => {
+      let mode = self.bind_is_begin(.Fades, loc)
+      if mode != 0 {
+        self.tree.nodes[self.at].set_look_fades(v, smooth)
+        self.bind_is_finish(.Fades, .Place, mode)
+      }
+    }
+    Live::By(_) => self.bind(loc=loc, .Fades, f, .Place, fn(v) { self.tree.nodes[self.at].set_look_fades(v, smooth) })
+  }
   self
 }
 
