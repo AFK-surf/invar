@@ -42,6 +42,7 @@ struct WinPlayer;
 
 struct DeliveryProbe {
   bool watch = false, first = false, second = false;
+  bool hold = false;
   bool reject_next_playing_frame = false;
   LONGLONG anchor = -1;
   double resume_ms = -1;
@@ -245,13 +246,20 @@ static void win_player_test_presented(View *v) {
   CHECK(SUCCEEDED(p->chain->GetLastPresentCount(&count)) && count > 0);
   vlog("visible gen=%d pts=%lld pos=%.1f presents=%u back(60,12) RGB=%d,%d,%d", p->gen,
        (long long)p->presented_pts, v->pos, count, d.r, d.g, d.b);
+  if (d.hold) {
+    double ms = p->presented_pts / 10000.0;
+    double nearest = 1e9;
+    for (double t : p->timing.pts_ms) nearest = (std::min)(nearest, fabs(t - ms));
+    vlog("hold presented gen=%d pts=%lld nearest_delta_ms=%.4f", p->gen, (long long)p->presented_pts, nearest);
+    CHECK(nearest <= 1.0);
+  }
   if (!d.first && p->presented_pts >= 0 && p->presented_pts < 10000000 && v->pos < 1000 &&
       d.r > 185 && d.g > 95 && d.g < 155 && d.b < 30) {
     d.first = true;
     d.first_count = count;
     d.first_ms = v->pos;
   }
-  if (d.first && count > d.first_count && p->presented_pts >= 10000000 && v->pos > d.first_ms &&
+  if (d.first && count > d.first_count && p->presented_pts >= (d.hold ? 25000000 : 10000000) && v->pos > d.first_ms &&
       d.r > 50 && d.r < 125 && d.g > 50 && d.g < 125 && d.b > 15 && d.b < 70)
     d.second = true;
 }
@@ -949,6 +957,59 @@ static void check_delivery_timing() {
     *flag = !*flag;
     CHECK(!stalled(3500));
   }
+
+  // Ten frames per second, except for a three-second hold on frame ten.
+  std::vector<double> ms;
+  for (int i = 0; i < 60; ++i) ms.push_back(i * 100 + (i < 10 ? 0 : 2900));
+  p.timing = WinFrameTiming::from_sorted(ms);
+  CHECK(p.timing.max_gap_ms == 3000 && p.timing.pts_ms == ms);
+  p.accept_seek(0, false, 0);
+  CHECK(!stalled(0) && !stalled(500) && !stalled(999) && stalled(1000));  // missing first frame
+  show(900);
+  for (int t = 900; t < 3900; t += 250) CHECK(!stalled(t));
+  CHECK(!stalled(3900) && !stalled(4899) && stalled(4900));  // exclude the hold itself
+  show(4100);
+  CHECK(!stalled(4100) && !stalled(4350) && !stalled(4600) && !stalled(5100) && !stalled(5199) && stalled(5200));
+  show(4200);
+  CHECK(!stalled(4100) && !stalled(4600) && !stalled(5100) && stalled(5300));  // picture ahead of clock
+  for (double t : ms) {
+    show((int)t);
+    CHECK(!stalled((int)t));
+  }
+  CHECK(!stalled(9000) && !stalled(9500) && !stalled(10500));  // audio tail
+
+  // Five fps with a hold. Observe for a full second even if a frame was
+  // already overdue when observation began.
+  ms.clear();
+  for (int i = 0; i < 30; ++i) ms.push_back(i * 200 + (i < 10 ? 0 : 2800));
+  p.timing = WinFrameTiming::from_sorted(std::move(ms));
+  show(4800);
+  CHECK(!stalled(4800) && !stalled(5200) && !stalled(5999) && stalled(6000));
+  show(5000);
+  CHECK(!stalled(6300) && !stalled(6800) && !stalled(7299) && stalled(7300));
+
+  // Notifications miss the exact end of a run. The missing frame at 4100
+  // remains overdue during the next hold.
+  p.timing = WinFrameTiming::from_sorted({0, 1000, 4000, 4100, 4200, 4300, 4400, 4500, 4600, 4700,
+                                         4800, 4900, 5000, 8000});
+  show(4000);
+  for (int t = 4050; t <= 5050; t += 250) CHECK(!stalled(t));
+  CHECK(stalled(5300));
+  p.timing = WinFrameTiming::from_sorted({5500, 5600, 5700, 5800, 5900, 6000, 9000, 9100, 9200, 9300, 9400});
+  show(5500);
+  CHECK(!stalled(5500) && !stalled(6000) && !stalled(6599) && stalled(6600));
+  p.sample_pts = 59992500;  // MF reports the 6000 ms frame slightly early
+  p.did_present();
+  CHECK(!stalled(6000) && !stalled(7000) && !stalled(8999) && !stalled(9000));
+  show(9000);
+  CHECK(!stalled(9000) && !stalled(9150) && !stalled(9400) && !stalled(10500));
+
+  CHECK(WinFrameTiming::from_sorted({0, 100, 225, 325}).pts_ms.empty());
+  CHECK(WinFrameTiming::from_sorted({0, 200, 400.00001, 600}).pts_ms.empty());
+  p.timing = WinFrameTiming::from_sorted({0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000});
+  CHECK(p.timing.pts_ms.empty());
+  show(0);
+  CHECK(!stalled(0) && !stalled(500) && !stalled(1999) && stalled(2000));
 }
 
 static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
@@ -1171,13 +1232,14 @@ static void check_stream_loss() {
   CHECK(win_player_lost_video(&streams, true));  // previously known picture size
 }
 
-enum class DeliveryCase { Continuous, Resume, Close, Stall };
+enum class DeliveryCase { Continuous, Resume, Close, Stall, Hold };
 
 static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryCase test) {
   WinPlayer *p = v->player;
   DeliveryProbe &d = v->probe;
-  bool stall = test == DeliveryCase::Stall;
-  if (test == DeliveryCase::Resume || stall) win_player_control(v, 3, 200);  // nonzero anchor before play
+  d.hold = test == DeliveryCase::Hold;
+  bool stall = test == DeliveryCase::Stall || d.hold;
+  if (test == DeliveryCase::Resume || stall) win_player_control(v, 3, d.hold ? 600 : 200);
   p->cache->start_probe();
   if (!await_player(v, bytes, "delivery preroll", [&] {
         return v->ready && !p->seeking && !p->has_pending_seek && p->frame_current;
@@ -1185,8 +1247,15 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
   if (stall) {
     win_player_control(v, 20, 0);
     if (!await_player(v, bytes, "stall frame table", [&] { return v->frames_said; })) return;
-    REQUIRE(p->timing.first_ms == 0 && p->timing.last_ms == 1900 && fabs(p->timing.max_gap_ms - 100) < 0.001);
-    REQUIRE(fabs(p->engine->GetCurrentTime() - 0.2) < 0.1);
+    if (d.hold) {
+      const auto &pts = p->timing.pts_ms;
+      REQUIRE(pts.size() == 20 && p->timing.first_ms == 0 && fabs(p->timing.last_ms - 3400) < 0.001);
+      REQUIRE(fabs(p->timing.max_gap_ms - 1600) < 0.001 && fabs(pts[6] - 600) < 0.001 && fabs(pts[7] - 2200) < 0.001);
+      REQUIRE(fabs(p->engine->GetCurrentTime() - 0.6) < 0.1);
+    } else {
+      REQUIRE(p->timing.first_ms == 0 && p->timing.last_ms == 1900 && fabs(p->timing.max_gap_ms - 100) < 0.001);
+      REQUIRE(fabs(p->engine->GetCurrentTime() - 0.2) < 0.1);
+    }
   }
   REQUIRE(!v->drawn && !p->presented && !win_player_can_copy_frame(v));
   win_player_placed(v, 64, 36);
@@ -1215,10 +1284,18 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
       } video;
       d.anchor = p->presented_pts;
       REQUIRE(d.anchor > 0 && p->engine->IsPaused() && !p->software_only);
+      if (d.hold) {
+        double delta = d.anchor / 10000.0 - p->timing.pts_ms[6];
+        vlog("hold preroll pts=%lld table_ms=%.3f delta_ms=%.4f", (long long)d.anchor, p->timing.pts_ms[6], delta);
+        REQUIRE(fabs(delta) <= 1.0);
+      }
       p->use_dxgi = p->want_play = true;
       v->playing = 1;
-      for (int elapsed : {0, 250, 500, 900, 1100}) {
-        video.seconds = d.anchor / 10000000.0 + elapsed / 1000.0;
+      // Hold uses absolute media times. The next picture is due at 2200 ms.
+      const std::vector<int> clocks = d.hold ? std::vector<int>{600, 850, 1100, 1500, 1700, 2199, 2200, 2950, 3199, 3200}
+                                             : std::vector<int>{0, 250, 500, 900, 1100};
+      for (int ms : clocks) {
+        video.seconds = d.hold ? ms / 1000.0 : d.anchor / 10000000.0 + ms / 1000.0;
         v->pos = video.seconds * 1000.0;
         int before = d.ticks;
         win_player_tick_frame(v, &video, false, true);
@@ -1230,11 +1307,12 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
           if (retry->vid == v->vid && retry->gen == original) ++queued;
         }
         LeaveCriticalSection(&g_call_mu);
-        vlog("inject stall gen=%d last present=%lld clock=%.3f tick=S_FALSE queued=%d pos=%.3f",
-             original, (long long)d.anchor, video.seconds, queued, v->pos);
+        vlog("inject %s gen=%d last present=%lld clock=%.3f tick=S_FALSE queued=%d pos=%.3f",
+             d.hold ? "hold" : "stall", original, (long long)d.anchor, video.seconds, queued, v->pos);
+        bool expected = ms == (d.hold ? 3200 : 1100);
         REQUIRE(!v->failed && p->gen == original && d.ticks == before + 1 && d.successes == 1);
-        REQUIRE(p->presented_pts == d.anchor && p->recovering == (elapsed == 1100));
-        REQUIRE(queued == (elapsed == 1100 ? 1 : 0));
+        REQUIRE(p->presented_pts == d.anchor && p->recovering == expected);
+        REQUIRE(queued == (expected ? 1 : 0));
       }
       REQUIRE(p->want_play && p->has_pending_seek && !win_player_can_copy_frame(v));
       REQUIRE(fabs(v->pos - d.anchor / 10000.0) < 0.001);
@@ -1244,13 +1322,14 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
     }
     // No further control. A new engine must resume playback and reach scene two.
     if (!await_player(v, bytes, "automatic resume", [&] {
-          return p->gen != original && d.second && v->pos >= 1000 && (v->playing || v->ended);
+          return p->gen != original && d.second && v->pos >= (d.hold ? 2500 : 1000) && (v->playing || v->ended);
         })) return;
     vlog("resumed %s gen=%d->%d anchor=%lld resume=%.3f pts=%lld pos=%.3f RGB=%d,%d,%d",
-         stall ? "stall" : "transfer", original, p->gen, (long long)d.anchor, d.resume_ms,
+         d.hold ? "hold" : stall ? "stall" : "transfer", original, p->gen, (long long)d.anchor, d.resume_ms,
          (long long)p->presented_pts, v->pos, d.r, d.g, d.b);
     REQUIRE(d.anchor > 0 && fabs(d.resume_ms - d.anchor / 10000.0) < 0.001);
     REQUIRE(p->software_only && !p->use_dxgi && p->presented_pts > d.anchor && p->presented_pts >= 10000000);
+    if (d.hold) REQUIRE(p->presented_pts >= 25000000);
     REQUIRE(win_player_can_copy_frame(v) && (v->ended || (p->want_play && !p->engine->IsPaused())));
     int red = red_at(v, 60, 12);
     REQUIRE(red >= 0 && red < 150);
@@ -1304,6 +1383,27 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
   REQUIRE(d.attempts == attempts + 2 && d.ticks == ticks + 1 && !win_player_pacer_thread);
 }
 
+// Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
+// second ctts run covers one sample, with a timescale of 10240 ticks/s.
+static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_t> &bytes) {
+  const uint8_t tag[] = {'c', 't', 't', 's'};
+  auto run = std::search(bytes.begin(), bytes.end(), tag, tag + 4);
+  REQUIRE(bytes.end() - run >= 28);
+  REQUIRE(mp4_u32(&run[20]) == 1 && mp4_u32(&run[24]) == 4096);
+  uint8_t offset[] = {0, 0, 0x12, 0};  // 4608 ticks
+  EnterCriticalSection(&cache->mu);
+  CHECK(cache->write_store_locked((size_t)(run - bytes.begin()) + 24, offset, sizeof(offset)));
+  LeaveCriticalSection(&cache->mu);
+  WinPlayer p;
+  p.use_dxgi = p.visible = p.video = p.want_play = true;
+  auto frames = win_mp4_parse_frames(cache, &p.timing);
+  CHECK(frames.find(L"200.000,350.000,400.000") != std::wstring::npos);
+  CHECK(p.timing.max_gap_ms == 150 && p.timing.pts_ms.size() == 20);
+  p.sample_pts = 2000000;
+  p.did_present();
+  CHECK(!p.video_stalled(200) && !p.video_stalled(700) && !p.video_stalled(1349) && p.video_stalled(1350));
+}
+
 int main(void) {
   InitializeCriticalSection(&g_call_mu);
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -1331,6 +1431,7 @@ int main(void) {
     WinFrameTiming timing;
     std::wstring frames = win_mp4_parse_frames(cache, &timing);
     CHECK(timing.first_ms == 0 && timing.last_ms == 900 && timing.max_gap_ms == 100);
+    CHECK(timing.pts_ms.empty());
     CHECK(frames == L"0.000,100.000,200.000,300.000,400.000,500.000,600.000,700.000,800.000,900.000");
     // Reduce this fixture's single stts run from ten samples to nine.
     // The padded last timestamp still looks right to frames().
@@ -1342,7 +1443,9 @@ int main(void) {
       EnterCriticalSection(&cache->mu);
       CHECK(cache->write_store_locked((size_t)(run - mp4.begin()) + 15, &nine, 1));
       LeaveCriticalSection(&cache->mu);
+      timing.pts_ms = {0, 1000, 1100};
       CHECK(win_mp4_parse_frames(cache, &timing) == frames && !timing.max_gap_ms);
+      CHECK(timing.pts_ms.empty());
     }
     cache->close();
     cache->release();
@@ -1402,6 +1505,7 @@ int main(void) {
       LeaveCriticalSection(&c->mu);
       WinFrameTiming timing;
       std::wstring f = win_mp4_parse_frames(c, &timing);
+      if (expected_count == 20) check_variable_frames(c, bytes);
       c->close();
       c->release();
       if (expected_count == 0) {
@@ -1518,13 +1622,18 @@ int main(void) {
   if (g_dc) {
     std::vector<uint8_t> bytes;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bytes));
+    // Same packets as playcheck-bframes.mp4, remuxed at 600 ticks/s with
+    // PTS and DTS from 700 ms shifted by 1500 ms. Frame seven lasts 1600 ms.
+    std::vector<uint8_t> hold_bytes;
+    CHECK(load_file("packages/host/tests/fixtures/playcheck-hold.mp4", hold_bytes));
     int vid = 5;
-    for (DeliveryCase test : {DeliveryCase::Continuous, DeliveryCase::Resume, DeliveryCase::Close, DeliveryCase::Stall}) {
+    for (DeliveryCase test : {DeliveryCase::Continuous, DeliveryCase::Resume, DeliveryCase::Close, DeliveryCase::Stall,
+                              DeliveryCase::Hold}) {
       View v;
       v.vid = vid++;
       if (!win_player_init(&v, L"video/mp4")) { CHECK(false); continue; }
       views[v.vid] = &v;
-      check_delivery(&v, bytes, test);
+      check_delivery(&v, test == DeliveryCase::Hold ? hold_bytes : bytes, test);
       int gen = win_player_next_gen;
       views.erase(v.vid);
       v.closed = true;
