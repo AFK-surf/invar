@@ -150,7 +150,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'getShaderParameter') {
           return (s, pname) => {
             ops.push(['getShaderParameter', s.id, pname]);
-            return !(failLink && s.type === FRAGMENT_SHADER && failLink(shaderSrc.get(s.id) || ''));
+            return !(failLink && failLink(shaderSrc.get(s.id) || ''));
           };
         }
         if (name === 'getShaderInfoLog') return (s) => `shader-log-${s.id}`;
@@ -472,6 +472,117 @@ test('startup, clear-only frames and late first use submit nothing speculative',
   assert.equal(b.gl.count('linkProgram'), 6);
 });
 
+// Get the actual vertex object attached to each instance program (including pending links).
+function instanceVertices(g) {
+  const vertices = new Map();
+  for (const shaders of g.progShaders.values()) {
+    const fs = shaders.find((s) => s.type === FRAGMENT_SHADER);
+    const kind = fs && g.shaderSrc.get(fs.id).match(/^#define ONE_KIND (-?\d+)$/m);
+    if (kind) vertices.set(Number(kind[1]), shaders.find((s) => s.type === VERTEX_SHADER));
+  }
+  return vertices;
+}
+
+test('adaptive vertices specialize only requested physical kinds and share liquid links', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const clear = makeInst(6, 0, -4);
+  clear[11] = 0;
+  const items = [makeInst(0, -8), makeInst(7, 8), makeInst(10, 8), makeInst(11, 8),
+    makeInst(6, 0, -1), makeInst(6, -1, -2), makeInst(6, 12, -3), clear,
+    makeInst(18), makeInst(17), makeInst(1), makeInst(16)];
+  b.H.present(frameOf(...items), items.length, 1, 1, 1);
+  assertDeferred(b);
+  const vertices = instanceVertices(b.gl);
+  for (const kind of [0, 6, 7, 10, 11, 18]) {
+    const src = b.gl.shaderSrc.get(vertices.get(kind).id);
+    assert.equal(src.split('\n')[1], '#define MB_VERTEX_KIND ' + kind);
+    assert.match(preprocess(src, kind), /const int kind = MB_VERTEX_KIND;/);
+  }
+  assert.equal(vertices.get(13), vertices.get(6));
+  assert.doesNotMatch(b.gl.shaderSrc.get(vertices.get(1).id), /mb_adaptive_ink_at/);
+  assert.ok(!vertices.has(16));
+  const fallback = b.gl.shaderSrc.get(vertices.get(-1).id);
+  assert.match(preprocess(fallback, -1), /int kind = int\(a_p.y \+ 0.5\);/);
+  assert.match(fallback, /kind == 18/);
+  const adaptive = () => [...b.gl.createdVs].filter((id) => b.gl.shaderSrc.get(id).includes('mb_adaptive_ink_at'));
+  assert.equal(adaptive().length, 7, 'six fixed vertices and one dynamic fallback');
+  assert.equal(b.gl.count('getShaderParameter'), 0);
+  ready = true;
+  assert.equal(b.runNextRaf(), true);
+  b.H.present(frameOf(...items), items.length, 1, 1, 1);
+  assert.equal(adaptive().length, 7, 'adoption and reuse compile nothing');
+});
+
+test('regular single liquid uses the short clip only until a mixed run needs full', () => {
+  const b = makeBrowser({ parallel: false });
+  const regular = makeInst(6, 0, -1);
+  b.H.present(regular, 1, 1, 1, 1);
+  assert.deepEqual(instanceDraws(b), [['13:plain', 1]]);
+  const merged = makeInst(6, 4, -1);
+  b.H.present(frameOf(regular, merged), 2, 1, 1, 1);
+  assert.deepEqual(instanceDraws(b).at(-1), ['13', 2]);
+  assert.deepEqual(b.gl.oneKinds(), [13, 13, 6]);
+});
+
+test('adaptive vertex caches belong to one window and one context generation', async () => {
+  const single = frameOf(makeInst(6, 0, -1));
+  const merged = frameOf(makeInst(6, 12, -1));
+  const b = makeBrowser({
+    parallel: false,
+    onFrame(H) {
+      if (H.windows(4, 0, '') === 1) H.present(single, 1, 1, 1, 1);
+    },
+  });
+  await flushMicrotasks();
+  b.H.present(single, 1, 1, 1, 1);
+  const main = instanceVertices(b.gl).get(13);
+  assert.ok(main);
+  const wid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  const popup = b.popups[0];
+  popup.rafs.shift()(16);
+  const child = instanceVertices(popup.gl).get(13);
+  assert.ok(child);
+  assert.notEqual(child, main);
+  b.H.windows(3, wid, '');
+  await flushMicrotasks();
+  assert.equal(popup.gl.ops.filter(([op, id]) => op === 'deleteShader' && id === child.id).length, 1);
+  b.H.present(merged, 1, 1, 1, 1);
+  assert.equal(instanceVertices(b.gl).get(6), main);
+  assert.ok(!b.gl.deletedShaders.has(main.id));
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  b.gl.setLost(false);
+  b.canvas.dispatch('webglcontextrestored', {});
+  b.H.present(single, 1, 1, 1, 1);
+  const restored = instanceVertices(b.gl).get(13);
+  assert.notEqual(restored, main);
+  b.H.present(merged, 1, 1, 1, 1);
+  assert.equal(instanceVertices(b.gl).get(6), restored);
+});
+
+test('a failed adaptive vertex is evicted, a failed fragment keeps its shared vertex', () => {
+  for (const vertex of [true, false]) {
+    const marker = vertex ? '#define MB_VERTEX_KIND 6\n' : '#define ONE_KIND 13\n';
+    let failing = true;
+    const b = makeBrowser({ parallel: false, failLink: (src) => failing && src.includes(marker) });
+    b.H.present(makeInst(10), 1, 1, 1, 1);
+    const line = instanceVertices(b.gl).get(10);
+    assert.throws(() => b.H.present(frameOf(makeInst(6, 0, -1)), 1, 1, 1, 1),
+      vertex ? /VS: shader-log-\d+\nprog-log-/ : /FS: shader-log-\d+\nprog-log-/);
+    const shader = instanceVertices(b.gl).get(13);
+    assert.equal(b.gl.deletedShaders.has(shader.id), vertex);
+    failing = false;
+    b.H.present(frameOf(makeInst(6, 12, -2), makeInst(6, 0, -1)), 2, 1, 1, 1);
+    const vertices = instanceVertices(b.gl);
+    assert.equal(vertices.get(6), vertices.get(13));
+    assert.equal(vertices.get(6) === shader, !vertex);
+    b.H.present(makeInst(10), 1, 1, 1, 1);
+    assert.equal(instanceVertices(b.gl).get(10), line);
+    assert.ok(!b.gl.deletedShaders.has(line.id));
+  }
+});
+
 test('mixed plain and adaptive runs keep distinct programs and split in either direction', () => {
   const b = makeBrowser();
   const box = makeInst(0);
@@ -488,10 +599,13 @@ test('mixed plain and adaptive runs keep distinct programs and split in either d
   b.H.present(frameOf(...mixed), mixed.length, 1, 1, 1);
   assert.deepEqual(b.gl.oneKinds(), [0, 1, 0, 11]);
   const [plainBox, glyph, fullBox, fullIcon] = b.gl.createdProgs;
-  const [base, adaptive] = b.gl.createdVs;
-  assert.ok(adaptive && adaptive !== base);
-  for (const id of [plainBox, glyph, fullBox, fullIcon]) {
-    assert.equal(b.gl.progShaders.get(id)[0].id, id === plainBox || id === glyph ? base : adaptive);
+  const [base, boxVs, iconVs] = b.gl.createdVs;
+  assert.equal(b.gl.createdVs.size, 3);
+  assert.equal(b.gl.progShaders.get(plainBox)[0].id, base);
+  assert.equal(b.gl.progShaders.get(glyph)[0].id, base);
+  for (const [id, vs, kind] of [[fullBox, boxVs, 0], [fullIcon, iconVs, 11]]) {
+    assert.equal(b.gl.progShaders.get(id)[0].id, vs);
+    assert.equal(b.gl.shaderSrc.get(vs).split('\n')[1], '#define MB_VERTEX_KIND ' + kind);
   }
   const draws = [];
   let current;
@@ -557,6 +671,10 @@ test('plain clip variants preserve mixed runs and wait for every program before 
 });
 
 function kindDraws(b) {
+  return instanceDraws(b, true);
+}
+
+function instanceDraws(b, checkBasic = false) {
   const draws = [];
   let bound;
   for (const [op, id, , , count] of b.gl.ops) {
@@ -566,8 +684,9 @@ function kindDraws(b) {
     const key = src.match(/#define ONE_KIND (-?\d+)/)[1];
     const plain = src.includes('#define MB_PLAIN_CLIP');
     const vs = b.gl.shaderSrc.get(b.gl.progShaders.get(bound)[0].id);
-    if (plain || count > 1) assert.doesNotMatch(vs, /mb_adaptive_ink_at/);
-    draws.push([plain ? key + ':plain' : key, count]);
+    if (checkBasic && (plain || count > 1)) assert.doesNotMatch(vs, /mb_adaptive_ink_at/);
+    const round = src.includes('#define MB_ROUND_CLIP');
+    draws.push([plain ? key + ':plain' : round ? key + ':round' : key, count]);
   }
   return draws;
 }
@@ -575,6 +694,167 @@ function kindDraws(b) {
 function plainSources(b) {
   return [...b.gl.shaderSrc.values()].filter(src => src.includes('#define MB_PLAIN_CLIP'));
 }
+
+const clipKinds = [0, 2, 7, 11, 13];
+function clipInstances() {
+  return clipKinds.map((k) => {
+    const inst = k === 13 ? makeInst(6, 0, -1) : makeInst(k, k === 0 ? -8 : k === 2 ? 0 : 8);
+    if (k === 2 || k === 13) inst.fill(1, 28, 32); // smoothness is unused without radii
+    else inst.set([3, 7, 4, 5], 24);
+    return inst;
+  });
+}
+const shortDraws = ['0:round', '2:plain', '7:round', '11:round', '13:plain'];
+test('five clip variants start once per kind, then draw with the same programs', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const frame = frameOf(...clipInstances().flatMap((it) => [it, it]));
+  b.H.present(frame, 10, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), clipKinds);
+  assertDeferred(b);
+  assert.deepEqual(instanceDraws(b), []);
+  ready = true;
+  assert.equal(b.runNextRaf(), true);
+  assert.deepEqual(instanceDraws(b), shortDraws.map((key) => [key, 2]));
+  b.H.present(frame, 10, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), clipKinds);
+  for (const src of b.gl.shaderSrc.values()) {
+    if (!src.includes('#define MB_ROUND_CLIP')) continue;
+    const code = preprocess(src, Number(src.match(/#define ONE_KIND (\d+)/)[1]));
+    assert.match(code, /clip_cover\(cp, v_clip, v_rc, vec4\(0\.0\), u_scale\)/);
+    assert.doesNotMatch(code, /clip_cover\(cp, v_oclip/);
+  }
+});
+
+test('any nonzero clip component forces the entire kind to full across mixed and separate runs', () => {
+  for (const outer of [false, true]) for (let corner = 0; corner < 4; corner++) {
+    for (const value of [-1, 0.5, 1]) {
+      const b = makeBrowser({ parallel: false });
+      const safe = clipInstances();
+      const mixed = safe.flatMap((it, i) => {
+        const other = it.slice();
+        const rect = clipKinds[i] === 2 || clipKinds[i] === 13;
+        other[(outer ? 44 : rect ? 24 : 28) + corner] = value;
+        return value < 0 ? [other, it] : [it, other];
+      });
+      mixed.at(-1)[20] = mixed.at(-2)[20] = -2;
+      b.H.present(frameOf(...clipInstances(), ...mixed), 15, 1, 1, 1);
+      const draws = (n) => clipKinds.map((k) => [String(k), n]);
+      assert.deepEqual(instanceDraws(b), [...draws(1), ...draws(2)], JSON.stringify({ outer, corner, value }));
+      const links = b.gl.count('linkProgram');
+      b.H.present(frameOf(...clipInstances()), 5, 1, 1, 1);
+      assert.deepEqual(instanceDraws(b).slice(-5), draws(1));
+      assert.deepEqual(b.gl.oneKinds(), clipKinds);
+      assert.equal(b.gl.count('linkProgram'), links);
+    }
+  }
+});
+
+test('texture runs and lens children force full clips for earlier regular draws too', () => {
+  for (const lens of [false, true]) {
+    const b = makeBrowser({ parallel: false });
+    const regular = clipInstances().slice(0, 4);
+    const children = regular.map((it) => it.slice());
+    const items = [...regular];
+    if (lens) {
+      const head = makeInst(8);
+      head[12] = children.length;
+      items.push(head);
+    } else {
+      for (const child of children) child[20] = 7;
+    }
+    items.push(...children);
+    b.H.present(frameOf(...items), items.length, 1, 1, 1);
+    const kinds = clipKinds.slice(0, 4);
+    assert.deepEqual(b.gl.oneKinds(), lens ? [...kinds, 8] : kinds);
+    const full = kinds.map((k) => [String(k), 1]);
+    assert.deepEqual(instanceDraws(b).filter(([key]) => key !== '8'), [...full, ...full]);
+  }
+});
+
+test('synchronous layers select one clip per kind even with short programs cached', () => {
+  const b = makeBrowser({ parallel: false });
+  const safe = clipInstances();
+  assert.equal(b.H.layerRender(1, 192, 192, 2, frameOf(...safe), 5), 1);
+  assert.deepEqual(instanceDraws(b), shortDraws.map((k) => [k, 1]));
+  const other = clipInstances();
+  for (const it of other) it[44] = 1;
+  other.at(-1)[20] = -2;
+  assert.equal(b.H.layerRender(2, 192, 192, 2, frameOf(...safe, ...other), 10), 1);
+  const full = clipKinds.map((k) => [String(k), 1]);
+  assert.deepEqual(instanceDraws(b).slice(-10), [...full, ...full]);
+  assert.deepEqual(b.gl.oneKinds(), [...clipKinds, ...clipKinds]);
+});
+
+test('only regular single liquid with zero pad and valid opacity may skip droplet and tail', () => {
+  for (const alpha of [0.106001, 0.4, 1]) {
+    const b = makeBrowser({ parallel: false });
+    const single = makeInst(6, 0, -1);
+    single[11] = alpha;
+    single.set([0.16, 40, 30, 1], 32);
+    b.H.present(single, 1, 1, 1, 1);
+    assert.deepEqual(instanceDraws(b), [['13:plain', 1]]);
+    const code = preprocess(plainSources(b)[0], 13);
+    assert.match(code, /#define MB_REGULAR_SINGLE 1/);
+    assert.doesNotMatch(code, /mb_droplet_snell|mb_cbez_dw|tail_side|clip_cover\(/);
+    assert.match(code, /float regMix = smoothstep\(0.105, 0.305, col.a\)/);
+  }
+  for (const [slot, values] of [
+    [11, [-1, 0, 0.104, 0.105, 0.106, 1.001, NaN, Infinity]],
+    [23, [-2, -1, -0.5, -0.01, NaN]],
+    [24, [1, -1, NaN]], [47, [-3, 2, NaN]],
+  ]) {
+    for (const value of values) {
+      const b = makeBrowser({ parallel: false });
+      const single = makeInst(6, 0, -1);
+      const other = single.slice();
+      other[slot] = value;
+      b.H.present(frameOf(single, other, single, makeInst(6, 0, -2)), 4, 1, 1, 1);
+      assert.deepEqual(instanceDraws(b), [['13', 3], ['13', 1]], 'slot ' + slot + ' = ' + value);
+      assert.deepEqual(b.gl.oneKinds(), [13]);
+    }
+  }
+});
+
+test('merged liquid alone never starts 13 and separate captures keep their own routing', () => {
+  const b = makeBrowser({ parallel: false });
+  const merged = makeInst(6, 4, -1);
+  b.H.present(frameOf(merged, merged), 2, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), [6]);
+  assert.deepEqual(instanceDraws(b), [['6', 1]]);
+  b.H.present(frameOf(makeInst(6, 0, -2), merged), 2, 1, 1, 1);
+  assert.deepEqual(instanceDraws(b).slice(-2), [['13:plain', 1], ['6', 1]]);
+  assert.deepEqual(b.gl.oneKinds(), [6, 13]);
+  const vertices = instanceVertices(b.gl);
+  assert.equal(vertices.get(6), vertices.get(13));
+  b.H.present(frameOf(makeInst(6), makeInst(6, 0, 7)), 2, 1, 1, 1);
+  assert.deepEqual(instanceDraws(b).slice(-2), [['-1', 1], ['-1', 1]]);
+});
+
+test('replacement frames reuse pending full links unless short programs are ready', () => {
+  for (const cached of [false, true]) {
+    let ready = cached;
+    const b = makeBrowser({ completionStatus: () => ready });
+    const frame = frameOf(...clipInstances());
+    if (cached) b.H.present(frame, 5, 1, 1, 1);
+    const excluded = clipInstances();
+    for (const it of excluded) it[47] = -3;
+    ready = false;
+    b.H.present(frameOf(...excluded), 5, 1, 1, 1);
+    const links = b.gl.count('linkProgram');
+    const checks = b.gl.count('getProgramParameter');
+    b.H.present(frame, 5, 1, 1, 1);
+    if (cached) {
+      assert.equal(b.gl.count('getProgramParameter'), checks);
+      assert.deepEqual(instanceDraws(b).slice(-5), shortDraws.map((k) => [k, 1]));
+      b.H.present(frameOf(...excluded), 5, 1, 1, 1);
+    } else assertDeferred(b);
+    ready = true;
+    assert.ok(b.runNextRaf());
+    assert.deepEqual(instanceDraws(b).slice(-5), clipKinds.map((k) => [String(k), 1]));
+    assert.equal(b.gl.count('linkProgram'), links);
+  }
+});
 
 function clipPairs() {
   const box = makeInst(0), icon = makeInst(11);
