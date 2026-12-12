@@ -1936,3 +1936,18 @@ test "render_log_hook save/restore/reset and native_bridge_hooks save/restore wi
   set_native_log(ptr_null())
   c_test_log_reset_hostapi()
 }
+
+test "notice_claim asks only for the current tap and requires an explicit yes" {
+  let saved = host()
+  let h = Host::noop()
+  set_host(h)
+  let unsupported = notice_claim()
+  h.nt_state = fn(what) { if what == 5 { 1 } else { 0 } }
+  let claimed = notice_claim()
+  h.nt_state = fn(_) { -1 }
+  let unknown = notice_claim()
+  set_host(saved)
+  if unsupported || !claimed || unknown {
+    panic("expected only nt_state(5) == 1 to claim the tap")
+  }
+}

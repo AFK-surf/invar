@@ -32,6 +32,7 @@
 #include "win_flight.h"
 #include "pointer_kinds.h"
 #include "late_event.h"
+#include "notice_front.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -1085,6 +1086,30 @@ int main(void) {
     CHECK(!mb_win_pointer_kinds_stale(1, 1, 1));
     // A negative SM_MAXIMUMTOUCHES is no touch either.
     CHECK(!mb_win_used_as_tablet(-1, 0, 0, MB_ROLE_SLATE, 0));
+  }
+
+  // A nested claim belongs to the inner tap alone. An actual front still counts for both.
+  {
+    CHECK(!mb_notice_claim());
+    mb_notice_scope outer = mb_notice_begin();
+    mb_notice_scope inner = mb_notice_begin();
+    CHECK(mb_notice_claim() && !mb_notice_claim());
+    CHECK(!mb_notice_end(inner));
+    CHECK(mb_notice_end(outer));
+    CHECK(!mb_notice_claim());
+
+    outer = mb_notice_begin();
+    CHECK(mb_notice_claim());
+    inner = mb_notice_begin();
+    CHECK(mb_notice_end(inner));
+    CHECK(!mb_notice_claim());
+    CHECK(!mb_notice_end(outer));
+
+    outer = mb_notice_begin();
+    inner = mb_notice_begin();
+    notice_front_seq++;
+    CHECK(!mb_notice_end(inner));
+    CHECK(!mb_notice_end(outer));
   }
 
   if (failed) return 1;

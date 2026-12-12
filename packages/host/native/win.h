@@ -257,6 +257,8 @@ const wchar_t *mb_win_data_root(void);
 const wchar_t *mb_win_data_said(void);
 const wchar_t *mb_win_program_tag(void);
 #define WM_MB_TAPPED (0x8000 + 4)  /* WM_APP + 4 */
+// win_app.c: take responsibility for fronting a window during WM_MB_TAPPED.
+int mb_win_notice_claim(void);
 // notifications (win_notify.cpp): worker startup/refresh, and a scripted run's tap (1) or look (0) at the one whose
 // words hold `text`: 1 found
 void mb_win_notify_start(void);
