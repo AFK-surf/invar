@@ -4012,6 +4012,8 @@ static int win_open(NSString *what) {
                               NSWindowStyleMaskMiniaturizable;
     if (inset) style |= NSWindowStyleMaskFullSizeContentView;
     w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    // AppKit can ignore toggleFullScreen: at floating levels unless the window is explicitly primary.
+    w.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
   }
   w.releasedWhenClosed = NO;
   w.title = given_title.length ? given_title : (first.title ?: @"");

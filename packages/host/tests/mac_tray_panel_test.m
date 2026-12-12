@@ -4948,6 +4948,40 @@ static void test_idle_pointer_frame(void) {
   outside_frame_asked = NO;
 }
 
+static void check_secondary_full_screen(NSString *fields, NSWindowLevel level, NSWindowCollectionBehavior expected) {
+  int wid = win_open([NSString stringWithFormat:@"{\"visible\":false,\"w\":320,\"h\":220,%@}", fields]);
+  CHECK(wid > 0);
+  if (wid <= 0) return;
+  NSWindow *w = win_slots[@(wid)].win;
+  NSWindowCollectionBehavior mask =
+      NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary;
+  CHECK(w.level == level);
+  CHECK((w.collectionBehavior & mask) == expected);
+  if (expected == NSWindowCollectionBehaviorFullScreenPrimary) {
+    CHECK((w.styleMask & NSWindowStyleMaskTitled) && (w.styleMask & NSWindowStyleMaskResizable));
+    mb_host_window_set_level(wid, 1);
+    CHECK(w.level == NSFloatingWindowLevel);
+    CHECK((w.collectionBehavior & mask) == expected);
+    mb_host_window_set_level(wid, 0);
+    CHECK(w.level == NSNormalWindowLevel);
+    CHECK((w.collectionBehavior & mask) == expected);
+  }
+  mb_host_windows(3, wid, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid)] == nil);
+}
+
+static void test_secondary_full_screen_behavior(void) {
+  BOOL saved_in_bundle = fake_in_bundle;
+  fake_in_bundle = YES;
+  check_secondary_full_screen(@"\"inset\":false", NSNormalWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"inset\":true", NSNormalWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"level\":\"floating\"", NSFloatingWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"panel\":true", NSStatusWindowLevel, NSWindowCollectionBehaviorFullScreenAuxiliary);
+  check_secondary_full_screen(@"\"borderless\":true", NSNormalWindowLevel, NSWindowCollectionBehaviorDefault);
+  fake_in_bundle = saved_in_bundle;
+}
+
 static void test_mac_window_close_aba_guard(void) {
   void (*saved_outside)(int32_t, int32_t, int32_t) = outside_cb;
   BOOL saved_in_bundle = fake_in_bundle;
@@ -6160,6 +6194,7 @@ int main(int argc, char **argv) {
       test_mac_system_tip(v0, s0);
       test_mac_reentrant_win_slots_close(v0, s0);
       test_mac_window_close_aba_guard();
+      test_secondary_full_screen_behavior();
       test_role_sizes();
     }
   }
