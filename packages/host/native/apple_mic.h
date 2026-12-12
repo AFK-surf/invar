@@ -179,6 +179,7 @@ static void mb_mic_begin_engine_on_queue(uint64_t gen) {
     os_unfair_lock_unlock(&g_mic_lock);
     [input removeTapOnBus:0];
     [engine stop];
+    mb_mic_unclaim();
     return;
   }
   g_mic_engine = engine;

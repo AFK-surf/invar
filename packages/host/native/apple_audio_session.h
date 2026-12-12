@@ -13,37 +13,46 @@ static MBAudioApplied g_as_applied;
 
 static BOOL mb_as_apply(void);
 
+// (session queue) the system taking the session away, watched: it is first touched here, never on the thread that
+// first asks for the queue
+static void mb_as_watch(dispatch_queue_t q) {
+  NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+  [nc addObserverForName:AVAudioSessionInterruptionNotification
+                  object:[AVAudioSession sharedInstance]
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                NSNumber *t = note.userInfo[AVAudioSessionInterruptionTypeKey];
+                if (t.unsignedIntegerValue != AVAudioSessionInterruptionTypeBegan) return;
+                os_unfair_lock_lock(&g_as_lock);
+                mb_audio_interrupted(&g_as_applied);
+                os_unfair_lock_unlock(&g_as_lock);
+              }];
+  [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification
+                  object:[AVAudioSession sharedInstance]
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                (void)note;
+                os_unfair_lock_lock(&g_as_lock);
+                mb_audio_reset(&g_as_applied);
+                os_unfair_lock_unlock(&g_as_lock);
+                dispatch_async(q, ^{ (void)mb_as_apply(); });
+              }];
+}
+
 static dispatch_queue_t mb_as_queue(void) {
   static dispatch_queue_t q;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     q = dispatch_queue_create("dev.invar.audio.session", DISPATCH_QUEUE_SERIAL);
-    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    [nc addObserverForName:AVAudioSessionInterruptionNotification
-                    object:[AVAudioSession sharedInstance]
-                     queue:nil
-                usingBlock:^(NSNotification *note) {
-                  NSNumber *t = note.userInfo[AVAudioSessionInterruptionTypeKey];
-                  if (t.unsignedIntegerValue != AVAudioSessionInterruptionTypeBegan) return;
-                  os_unfair_lock_lock(&g_as_lock);
-                  mb_audio_interrupted(&g_as_applied);
-                  os_unfair_lock_unlock(&g_as_lock);
-                }];
-    [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification
-                    object:[AVAudioSession sharedInstance]
-                     queue:nil
-                usingBlock:^(NSNotification *note) {
-                  (void)note;
-                  os_unfair_lock_lock(&g_as_lock);
-                  mb_audio_reset(&g_as_applied);
-                  os_unfair_lock_unlock(&g_as_lock);
-                  dispatch_async(mb_as_queue(), ^{ (void)mb_as_apply(); });
-                }];
+    // (the first apply queues behind it)
+    dispatch_queue_t queue = q;
+    dispatch_async(queue, ^{ mb_as_watch(queue); });
   });
   return q;
 }
 
-// (session queue) the session set as the claims want it now; whether it all went through
+// (session queue) the session set as the claims want it now; whether it all went through (and was still wanted: not
+// undone by an interruption or reset meanwhile)
 static BOOL mb_as_apply(void) {
   os_unfair_lock_lock(&g_as_lock);
   MBAudioClaims c = g_as_claims;
@@ -52,7 +61,7 @@ static BOOL mb_as_apply(void) {
   MBAudioAction r = mb_audio_decide(&c, &a);
   AVAudioSession *session = [AVAudioSession sharedInstance];
   NSError *err = nil;
-  BOOL set_ok = YES, act_ok = YES;
+  BOOL set_tried = NO, set_ok = YES, act_tried = NO, act_ok = YES;
   if (r.target != MB_AS_NONE) {
     NSString *cat = AVAudioSessionCategoryPlayback;
     AVAudioSessionCategoryOptions opts = 0;
@@ -64,17 +73,31 @@ static BOOL mb_as_apply(void) {
     } else if (r.target == MB_AS_AMBIENT) {
       cat = AVAudioSessionCategoryAmbient;
     }
-    if (r.set_cat || ![session.category isEqualToString:cat] || session.categoryOptions != opts)
+    if (r.set_cat || ![session.category isEqualToString:cat] || session.categoryOptions != opts) {
+      set_tried = YES;
       set_ok = [session setCategory:cat mode:AVAudioSessionModeDefault options:opts error:&err];
-    if (set_ok && r.activate) act_ok = [session setActive:YES error:&err];
+    }
+    if (set_ok && r.activate) {
+      act_tried = YES;
+      act_ok = [session setActive:YES error:&err];
+    }
   } else if (r.deactivate) {
     [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
   }
   os_unfair_lock_lock(&g_as_lock);
-  mb_audio_commit(&g_as_applied, &r, c.gen, set_ok, act_ok);
+  int recorded = mb_audio_commit(&g_as_applied, &r, c.gen, a.lost, set_tried, set_ok, act_tried, act_ok);
   os_unfair_lock_unlock(&g_as_lock);
-  if (!set_ok || !act_ok) NSLog(@"mbui audio session: not set: %@", err.localizedDescription);
-  return set_ok && act_ok;
+  BOOL ok = set_ok && act_ok;
+  if (!ok) {
+    // (while interrupted every packet of a stream tries again: at most one line a second; this queue's alone)
+    static CFAbsoluteTime logged;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - logged >= 1.0) {
+      logged = now;
+      NSLog(@"mbui audio session: not set: %@", err.localizedDescription);
+    }
+  }
+  return ok && recorded;
 }
 
 // the microphone's or a stream's claim, from their own queues (never the main thread): taking it returns once the

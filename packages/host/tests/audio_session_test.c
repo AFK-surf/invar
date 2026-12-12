@@ -19,22 +19,37 @@ static int checks;
 static MBAudioClaims c;
 static MBAudioApplied a;
 static MBAudioAction last;
-static int fail_set, fail_act, deactivations;
+static int fail_set, fail_act, deactivations, live_off, mid_lost, last_ok;
 
-// the session queue's block: decide, "call" the session, commit
+// the session queue's block, as mb_as_apply is: snapshot, decide, "call" the session (a category set when planned or when
+// the live one is not it: `live_off`; an activation only after a category that went through), commit. `mid_lost`: 1
+// an interruption, 2 a reset, lands between the calls and the commit.
 static void apply(void) {
-  unsigned gen = c.gen;
+  unsigned gen = c.gen, lost0 = a.lost;
   last = mb_audio_decide(&c, &a);
-  int set_ok = !(last.set_cat && fail_set), act_ok = !(last.activate && fail_act);
+  int set_tried = 0, set_ok = 1, act_tried = 0, act_ok = 1;
+  if (last.target != MB_AS_NONE) {
+    if (last.set_cat || live_off) {
+      set_tried = 1;
+      set_ok = !fail_set;
+    }
+    if (set_ok && last.activate) {
+      act_tried = 1;
+      act_ok = !fail_act;
+    }
+  }
   if (last.deactivate) deactivations++;
-  mb_audio_commit(&a, &last, gen, set_ok, act_ok);
+  if (mid_lost == 1) mb_audio_interrupted(&a);
+  if (mid_lost == 2) mb_audio_reset(&a);
+  mid_lost = 0;
+  last_ok = mb_audio_commit(&a, &last, gen, lost0, set_tried, set_ok, act_tried, act_ok) && set_ok && act_ok;
 }
 static void reset(void) {
   MBAudioClaims z = {0, 0, 0, 0, 0};
-  MBAudioApplied za = {MB_AS_NONE, 0, 0};
+  MBAudioApplied za = {MB_AS_NONE, 0, 0, 0};
   c = z;
   a = za;
-  fail_set = fail_act = deactivations = 0;
+  fail_set = fail_act = deactivations = live_off = mid_lost = 0;
   apply();
 }
 static void media(int audible, int running) { c.media_audible = audible; c.media_running = running; c.gen++; apply(); }
@@ -172,12 +187,87 @@ int main(void) {
   CHECK(mb_audio_ready(&c, &a));
   // no sound wanted at all: nothing to wait for
   reset();
-  c.media_running = 1;
+  CHECK(mb_audio_ready(&c, &a));
   c.gen++;
   CHECK(mb_audio_ready(&c, &a));
+
+  // a muted play waits for Ambient too: after an audible play was paused (Playback stays set, deactivated) it must
+  // not start in that category (AVPlayer would activate it, stopping other apps' music)
   reset();
+  media(1, 1);
+  media(0, 0);
+  CHECK(a.cat == MB_AS_PLAYBACK && !a.active);
   c.media_running = 1;
-  CHECK(mb_audio_ready(&c, &a));
+  c.gen++;
+  CHECK(!mb_audio_ready(&c, &a));
+  apply();
+  CHECK(a.cat == MB_AS_AMBIENT && a.active && mb_audio_ready(&c, &a));
+
+  // unmuted directly while it plays: no deactivation, Ambient to Playback
+  reset();
+  media(0, 1);
+  CHECK(a.cat == MB_AS_AMBIENT && a.active);
+  media(1, 1);
+  CHECK(a.cat == MB_AS_PLAYBACK && a.active && deactivations == 0 && last.set_cat && !last.activate && !last.deactivate);
+
+  // interrupted, then all claims let go: nothing to deactivate
+  reset();
+  media(1, 1);
+  mb_audio_interrupted(&a);
+  media(0, 0);
+  CHECK(!a.active && deactivations == 0 && !last.deactivate);
+
+  // a corrective set (the live category was changed by another) that fails: not active, no category recorded, and the
+  // next decision sets and activates again
+  reset();
+  c.media_audible = c.media_running = 1;
+  c.gen++;
+  a.cat = MB_AS_PLAYBACK;
+  a.active = 0;
+  live_off = 1;
+  fail_set = 1;
+  apply();
+  CHECK(!a.active && a.cat == MB_AS_NONE && !mb_audio_ready(&c, &a) && !last_ok);
+  fail_set = live_off = 0;
+  last = mb_audio_decide(&c, &a);
+  CHECK(last.set_cat && last.activate);
+  apply();
+  CHECK(a.active && a.cat == MB_AS_PLAYBACK && last_ok);
+
+  // an interruption landing between the session calls and the commit is not overwritten (and the apply says so)
+  reset();
+  c.media_audible = c.media_running = 1;
+  c.gen++;
+  mid_lost = 1;
+  apply();
+  CHECK(!a.active && !last_ok && a.gen == c.gen && !mb_audio_ready(&c, &a));
+  last = mb_audio_decide(&c, &a);
+  CHECK(last.activate);
+  apply();
+  CHECK(a.active && last_ok);
+  // a media services reset likewise
+  reset();
+  c.media_audible = c.media_running = 1;
+  c.gen++;
+  mid_lost = 2;
+  apply();
+  CHECK(!a.active && a.cat == MB_AS_NONE && !last_ok);
+  last = mb_audio_decide(&c, &a);
+  CHECK(last.set_cat && last.activate);
+
+  // an apply of older claims committing after the claims changed: the next apply corrects it
+  reset();
+  media(1, 1);
+  {
+    MBAudioClaims old = c;
+    MBAudioAction ra = mb_audio_decide(&old, &a);
+    media(0, 0);  // the claims let go, applied (deactivated)
+    CHECK(!a.active);
+    mb_audio_commit(&a, &ra, old.gen, a.lost, 1, 1, 1, 1);  // the stale apply lands late: activated, Playback
+    CHECK(a.active && a.cat == MB_AS_PLAYBACK && a.gen == old.gen && a.gen != c.gen);
+    apply();
+    CHECK(!a.active && deactivations == 2 && a.gen == c.gen);
+  }
 
   printf("audio_session_test: %d checks passed\n", checks);
   return 0;
