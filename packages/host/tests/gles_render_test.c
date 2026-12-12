@@ -1299,6 +1299,63 @@ static void frame_mail_quiet_test(void) {
   CHECK(fm_quiet(fm_still));
   CHECK(fm_settle_asked == 1 && fm_settle_saw_shown == 1);
   fm_drop_made();
+  // Pending damage follows only the second shift, including when the sum cancels.
+  {
+    said_parts was = {0}, now = {0};
+    said_add(&was, 10, 95, 60, 5);
+    said_add(&now, 10, 90, 60, 10);
+    said_parts both = now;
+    said_join(&both, &was, 2);
+    CHECK(!both.whole && !both.has_shift && both.n == 2 && both.r[1][1] == 95);
+    said_shift(&now, 10, 10, 60, 90, 0, -20);
+    both = now;
+    said_join(&both, &was, 2);
+    CHECK(!both.whole && both.has_shift && both.shift_dy_px == -20 && both.n == 2 && both.r[1][1] == 85);
+    said_shift(&was, 10, 10, 60, 90, 0, -10);
+    both = (said_parts){0};
+    said_add(&both, 20, 12, 4, 2);
+    said_join(&both, &was, 2);
+    CHECK(!both.whole && both.has_shift && both.shift_dy_px == -10 && both.n == 2 && both.r[1][1] == 95);
+    both = now;
+    said_join(&both, &was, 2);
+    CHECK(!both.whole && both.has_shift && both.shift_dy_px == -30 && both.n == 2);
+    CHECK(both.r[1][1] == 85 && both.r[1][3] == 5);
+    both = now;
+    both.shift_dy_px = 10;
+    said_join(&both, &was, 2);
+    CHECK(!both.whole && !both.has_shift && both.n == 1); // older strip moved out
+    for (int i = 0; i < 5; i++) {
+      both = now;
+      if (i == 0) both.shift_cx++;
+      if (i == 1) both.shift_dy_px = -169; // 179 == height * scale - 1
+      if (i == 2) both.whole = 1;
+      if (i == 3) both.shift_dy_px = INT32_MIN;
+      if (i == 4) both.told = 0;
+      said_join(&both, &was, 2);
+      CHECK(both.told && both.whole && !both.has_shift);
+    }
+    was = (said_parts){0};
+    said_add(&was, 5, 15, 20, 20);
+    both = now;
+    both.shift_dx_px = 4;
+    said_join(&both, &was, 2);
+    CHECK(both.n == 3 && both.r[1][0] == 5 && both.r[1][1] == 15 && both.r[1][2] == 5 && both.r[1][3] == 20);
+    CHECK(both.r[2][0] == 12 && both.r[2][1] == 10 && both.r[2][2] == 15 && both.r[2][3] == 15);
+  }
+  // Exercise both handoff points with matching layouts.
+  {
+    const double strip[4] = {0, 795, 351, 10};
+    for (int i = 0; i < 3; i++) {
+      fm_said_shift(0, 0, 351, 805, 0, -30);
+      fm_made_frame(strip, 1, 351, 805, 1, 1, 1);
+      if (i != 1) CHECK(fm_publish());
+    }
+    CHECK(fm_take(&got));
+    CHECK(!got.said.whole && got.said.has_shift && got.said.shift_dy_px == -90 && got.said.n == 3);
+    CHECK(got.said.r[0][1] == 795 && got.said.r[1][1] == 785 && got.said.r[2][1] == 775);
+    fm_keep(&got, 1);
+    shift_has = dirty_told = dirty_whole = dirty_n = 0;
+  }
   // ScrollShift + frame_mail overwrite / drop / glSync fallback tests
   {
     fm_shown(1);
@@ -1316,7 +1373,7 @@ static void frame_mail_quiet_test(void) {
     CHECK(dirty_told && !dirty_whole && dirty_n == 1);
     shift_has = 0;
 
-    // 2) fm_publish overwriting pending when pending has shift -> whole=1, has_shift=0
+    // 2) A different scale still invalidates a pending shift.
     fm_said_shift(0, 0, 351, 805, 0, -20);
     fm_said(0, 785, 351, 20);
     sf = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
@@ -1329,7 +1386,7 @@ static void frame_mail_quiet_test(void) {
     fm_keep(&got, 1);
     CHECK(dirty_whole && !shift_has);
 
-    // 3) fm_publish overwriting pending when new frame has shift -> whole=1, has_shift=0
+    // 3) A different scale still invalidates the newer shift.
     fm_made_frame(part, 1, 351, 805, 1, 1, 1);
     CHECK(fm_publish());
     fm_said_shift(0, 0, 351, 805, 0, -24);
@@ -1372,6 +1429,94 @@ static void frame_mail_quiet_test(void) {
   dirty_told = dirty_whole = dirty_n = 0;
   shift_has = 0;
   if (failed == f0) printf("gles_render: frame_mail_quiet ok\n");
+}
+
+// A list header containing row headers, with fixed glass above both ends.
+// Compare a real ping-pong swap with a cold full render at the same offset.
+static void scroll_density_test(double scale, int keyboard) {
+  const int rows = 12;
+  const double w = 351, h = keyboard ? 565 : 805;
+  offscreen = 0;
+  mb_render_trim();
+  gl_parts_whole = 1;
+  cur_w = w;
+  cur_h = h;
+  cur_scale = scale;
+  fb_w = (int)round(w * scale);
+  fb_h = (int)round(805 * scale);
+  GLuint tex, fb;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  target_fb = fb;
+  float headers[12 * MB_INST] = {0}, sc[14 * MB_INST] = {0};
+  double mask[12] = {0};
+  for (int i = 0; i < rows; i++) {
+    float leaf[MB_INST], *a = headers + i * MB_INST;
+    rect_at(leaf, 0, 4, 351, 63, 0, 0.2 + i * 0.05, 0.4, 0.8 - i * 0.04, 0, w, h);
+    leaf[4] = 9;
+    mb_host_group_set(9200 + i, leaf, mask, 1);
+    a[1] = (float)(i * 72);
+    a[5] = 13;
+    a[12] = (float)(9200 + i);
+    a[14] = 1;
+  }
+  mb_host_group_set(9212, headers, mask, rows);
+  sc[5] = 13;
+  sc[12] = 9212;
+  sc[14] = (float)rows;
+  sc[16] = (float)(0.5 / scale);
+  sc[18] = (float)w;
+  sc[19] = (float)h;
+  for (int i = 0; i < 2; i++) {
+    float *bar = sc + (rows + i) * MB_INST;
+    rect_at(bar, 0, i ? h - 48 : 0, w, 48, 5, 1, 1, 1, -810 - i, w, h);
+    bar[7] = 3;
+    bar[11] = 0.25f;
+  }
+  sc[1] = (float)(-41 / scale);
+  mb_host_render_dirty(0, 0, -1, -1);
+  gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
+  unsigned char *ref = pixels_of_fb(fb);
+  CHECK(!canvas_ok);
+  mb_render_trim();
+  GLuint first = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    sc[1] = (float)((pass ? -41 : -10) / scale);
+    mb_host_render_scroll_shift(sc[16], 0, w - sc[16], h, 0, pass ? -31 : -10);
+    mb_host_render_dirty(0, 0, w, 90);
+    mb_host_render_dirty(0, h - 90, w, 90);
+    mb_host_render_dirty(sc[16], 0, 1 / scale - sc[16], h - 31 / scale);
+    double edge = floor(w * scale) / scale;
+    if (edge < w) mb_host_render_dirty(edge, 0, w - edge, h - 31 / scale);
+    gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
+    CHECK(canvas_ok && canvas_fb && vy0 == fb_h - (int)round(h * scale));
+    if (!pass) first = canvas_fb;
+  }
+  CHECK(canvas_fb != first && canvas_fb2 == first);
+  unsigned char *got = pixels_of_fb(fb);
+  int pixels = fb_w * fb_h, changed = 0, large = 0, peak = 0;
+  for (int i = 0; i < pixels; i++) {
+    int delta = max_pixel_diff(got + 4 * i, ref + 4 * i, 4);
+    if (delta > peak) peak = delta;
+    changed += delta != 0;
+    large += delta >= 2;
+  }
+  printf("scroll_density %.1fx keyboard=%d max_diff=%d changed=%d/%d >=2=%d\n",
+         scale, keyboard, peak, changed, pixels, large);
+  CHECK(!large && changed * 200 < pixels);
+  if (scale <= 2) CHECK(!changed);
+  free(got);
+  free(ref);
+  for (int i = 0; i <= rows; i++) mb_host_group_drop(9200 + i);
+  mb_render_trim();
+  glDeleteFramebuffers(1, &fb);
+  glDeleteTextures(1, &tex);
+  CHECK(glGetError() == GL_NO_ERROR);
 }
 
 int main(void) {
@@ -7442,6 +7587,11 @@ int main(void) {
     if (failed == f0) printf("gles_render: scroll_shift_review_regressions ok\n");
   }
 
+  scroll_density_test(1, 0);
+  scroll_density_test(2, 0);
+  scroll_density_test(3, 0);
+  scroll_density_test(3.6, 0);
+  scroll_density_test(2, 1);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);

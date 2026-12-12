@@ -138,6 +138,15 @@ static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamag
   return ng;
 }
 
+// Bounds in edge form. Keep crossing strips separate when their bounding
+// box would spend more than half as much again on unmodified pixels.
+static inline int mb_damage_mergeable(const double *a, const double *b) {
+  if (a[0] >= b[2] || b[0] >= a[2] || a[1] >= b[3] || b[1] >= a[3]) return 0;
+  double w = fmax(a[2], b[2]) - fmin(a[0], b[0]);
+  double h = fmax(a[3], b[3]) - fmin(a[1], b[1]);
+  return w * h <= 1.5 * ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]));
+}
+
 // Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
 // dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
 // contain grab_of's captures, with padding for host rounding.
@@ -220,6 +229,26 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
     rects[i][2] += rects[i][0];
     rects[i][3] += rects[i][1];
   }
+  // Remove ends of edge strips already drawn by wider parts before
+  // closing over captures. Otherwise one crossing a glass bar would
+  // itself expand to the entire width of that bar.
+  for (int i = 0; i < n; i++) {
+    double *a = rects[i];
+    for (int j = 0; j < n; j++) {
+      const double *b = rects[j];
+      // Trim the thinner part only, independently of their order.
+      if ((a[2] - a[0]) * (a[3] - a[1]) >= (b[2] - b[0]) * (b[3] - b[1]) ||
+          mb_damage_mergeable(a, b)) continue;
+      for (int axis = 0; axis < 2; axis++) {
+        int cross = 1 - axis;
+        if (b[cross] > a[cross] || b[cross + 2] < a[cross + 2]) continue;
+        if (b[axis] <= a[axis] && a[axis] < b[axis + 2] && b[axis + 2] < a[axis + 2])
+          a[axis] = b[axis + 2];
+        if (a[axis] < b[axis] && b[axis] < a[axis + 2] && a[axis + 2] <= b[axis + 2])
+          a[axis + 2] = b[axis];
+      }
+    }
+  }
   int changed;
   do {
     changed = 0;
@@ -240,8 +269,7 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
     }
     for (int i = 0; i < n; i++) {
       for (int j = i + 1; j < n;) {
-        if (rects[i][0] <= rects[j][2] && rects[j][0] <= rects[i][2] &&
-            rects[i][1] <= rects[j][3] && rects[j][1] <= rects[i][3]) {
+        if (mb_damage_mergeable(rects[i], rects[j])) {
           rects[i][0] = fmin(rects[i][0], rects[j][0]);
           rects[i][1] = fmin(rects[i][1], rects[j][1]);
           rects[i][2] = fmax(rects[i][2], rects[j][2]);

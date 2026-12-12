@@ -142,20 +142,63 @@ static void said_shift(said_parts *d, double cx, double cy, double cw, double ch
   d->shift_dy_px = dy_px;
 }
 
-// What frame `d` said differs joined with what the one it takes the place of (`was`, never drawn) said.
-static void said_join(said_parts *d, const said_parts *was) {
-  if (d->has_shift || was->has_shift) {
-    d->told = 1;
-    d->whole = 1;
-    d->has_shift = 0;
+// Only the interior moves. Split a straddling rectangle into up to four stationary
+// margins and its translated, clipped interior. Keep the same whole-pixel bounds
+// as canvas_shift_blit, including the stationary fractional pixels along the rim.
+static void said_moved(said_parts *d, const double r[4], double scale) {
+  double x = r[0], y = r[1], right = x + r[2], bottom = y + r[3];
+  double l = ceil(d->shift_cx * scale - 1e-6) / scale;
+  double t = ceil(d->shift_cy * scale - 1e-6) / scale;
+  double b = floor((d->shift_cy + d->shift_ch) * scale + 1e-6) / scale;
+  double end = floor((d->shift_cx + d->shift_cw) * scale + 1e-6) / scale;
+  double x0 = fmax(x, l), y0 = fmax(y, t), x1 = fmin(right, end), y1 = fmin(bottom, b);
+  if (x1 <= x0 || y1 <= y0) {
+    said_add(d, x, y, r[2], r[3]);
     return;
   }
-  if (!d->told || d->whole) return;
-  if (!was->told || was->whole) {
-    d->whole = 1;
-    return;
+  said_add(d, x, y, r[2], y0 - y);
+  said_add(d, x, y1, r[2], bottom - y1);
+  said_add(d, x, y0, x0 - x, y1 - y0);
+  said_add(d, x1, y0, right - x1, y1 - y0);
+  double dx = d->shift_dx_px / scale, dy = d->shift_dy_px / scale;
+  x0 = fmax(l, x0 + dx);
+  y0 = fmax(t, y0 + dy);
+  x1 = fmin(end, x1 + dx);
+  y1 = fmin(b, y1 + dy);
+  if (x1 > x0 && y1 > y0) said_add(d, x0, y0, x1 - x0, y1 - y0);
+}
+
+// Frame d replaces was before it is drawn. Its damage is relative to was,
+// so carry the older damage by the newer shift alone, even on reversal.
+static void said_join(said_parts *d, const said_parts *was, double scale) {
+  int64_t dx = d->has_shift ? d->shift_dx_px : 0;
+  int64_t dy = d->has_shift ? d->shift_dy_px : 0;
+  if (!d->told || !was->told || d->whole || was->whole || !(scale > 0.0)) goto whole;
+  if (d->has_shift && was->has_shift) {
+    if (d->shift_cx != was->shift_cx || d->shift_cy != was->shift_cy ||
+        d->shift_cw != was->shift_cw || d->shift_ch != was->shift_ch) goto whole;
+    dx += was->shift_dx_px;
+    dy += was->shift_dy_px;
+    if (dx < INT32_MIN || dx > INT32_MAX || dy < INT32_MIN || dy > INT32_MAX ||
+        fabs((double)dx) >= d->shift_cw * scale - 1.0 || fabs((double)dy) >= d->shift_ch * scale - 1.0)
+      goto whole;
   }
-  for (int i = 0; i < was->n; i++) said_add(d, was->r[i][0], was->r[i][1], was->r[i][2], was->r[i][3]);
+  for (int i = 0; i < was->n; i++) {
+    const double *r = was->r[i];
+    if (d->has_shift) said_moved(d, r, scale);
+    else said_add(d, r[0], r[1], r[2], r[3]);
+  }
+  if (d->has_shift) {
+    d->shift_dx_px = (int32_t)dx;
+    d->shift_dy_px = (int32_t)dy;
+    d->has_shift = dx != 0 || dy != 0;
+  } else if (was->has_shift) {
+    said_shift(d, was->shift_cx, was->shift_cy, was->shift_cw, was->shift_ch, was->shift_dx_px, was->shift_dy_px);
+  }
+  return;
+whole:
+  d->whole = d->told = 1;
+  d->has_shift = 0;
 }
 
 // (the app's thread) a part of the frame being made said to differ (w or h below 0: all of it)
@@ -173,7 +216,8 @@ static float *fm_present(size_t need, int32_t count, double r, double g, double 
   if (fm_made.has) {
     said_parts was = fm_made.said;
     fm_made.said = fm_said_now;
-    said_join(&fm_made.said, &was);
+    if (fm_made.w != w || fm_made.h != h || fm_made.scale != scale) was.whole = 1;
+    said_join(&fm_made.said, &was, scale);
   } else {
     fm_made.said = fm_said_now;
   }
@@ -229,10 +273,11 @@ static int fm_publish(void) {
   fm_last_g = fm_made.g;
   fm_last_b = fm_made.b;
   if (fm_pending.has) {
-    said_join(&fm_made.said, &fm_pending.said);
     if (fm_pending.w != fm_made.w || fm_pending.h != fm_made.h || fm_pending.scale != fm_made.scale) {
       fm_made.said.whole = fm_made.said.told = 1;
       fm_made.said.has_shift = 0;
+    } else {
+      said_join(&fm_made.said, &fm_pending.said, fm_made.scale);
     }
   }
   if (fm_dropped) {

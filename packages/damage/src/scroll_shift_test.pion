@@ -269,7 +269,7 @@ test "scroll_shift: rotated instance inside scrolled group rejects ScrollShift e
   debug_assert(d.shift() is None, "rotated instance inside scrolled group must reject ScrollShift")
 }
 
-test "scroll_shift: subpixel 2.0008px displacement is rejected by 1e-5 tolerance" {
+test "scroll_shift: subpixel 2.01px displacement is rejected by 1e-3 tolerance" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let mk = fn(y : Double) -> FixedArray[Float] {
@@ -278,9 +278,9 @@ test "scroll_shift: subpixel 2.0008px displacement is rejected by 1e-5 tolerance
     f
   }
   let _ = d.next(mk(0.0), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  // 1.0004pt * 2.0 = 2.0008px (diff 8e-4 >= 1e-5)
-  let _ = d.next(mk(1.0004), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d.shift() is None, "2.0008px subpixel displacement must reject ScrollShift")
+  // 1.005pt * 2.0 = 2.01px (diff 1e-2 >= 1e-3)
+  let _ = d.next(mk(1.005), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is None, "2.01px subpixel displacement must reject ScrollShift")
 }
 
 test "scroll_shift: continuous rounded clip extends compensation band by corner_sl.h multiplier" {
@@ -349,18 +349,58 @@ test "scroll_shift: moving clip edge with Float32 rounding drift rejects ScrollS
   debug_assert(d2.shift() is Some(_), "exact moving clip edge must accept ScrollShift")
 }
 
-test "scroll_shift: subpixel 2.000008px displacement is rejected by 1e-7 tolerance" {
+test "scroll_shift: reject one pixel of drift from rounding a nested header before its leaf" {
   let d = Damage::new()
-  d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let mk = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(60, Float::from_int(0))
-    ss_head(f, 0, 1, 1, 0.0, y, 0.0, 0.0, 400.0, 600.0)
-    f
+  let leaf = FixedArray::make(60, Float::from_int(0))
+  ss_rect(leaf, 0, 16.0, 10.5, 120.0, 32.0)
+  d.group_set(1, leaf, 1)
+  let group = FixedArray::make(60, Float::from_int(0))
+  ss_head(group, 0, 1, 1, 0.0, 120.0, 0.0, 0.0, 150.0, 300.0)
+  d.group_set(2, group, 1)
+  let f = FixedArray::make(60, Float::from_int(0))
+  ss_head(f, 0, 2, 1, 0.0, -1.0 / 3.0, 0.0, 0.0, 150.0, 300.0)
+  let _ = d.next(f, 1, 150.0, 300.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[1] = (-32.0 / 3.0).to_float()
+  let _ = d.next(f, 1, 150.0, 300.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  // Rounding once gives 391 -> 360. The host rounds twice and sees 390 -> 360.
+  debug_assert(d.shift() is None, "a 30px row move cannot be carried by a 31px blit")
+}
+
+test "scroll_shift: nested rows at fractional point offsets stay within the repaint budget" {
+  for scale in [3.0, 3.6] {
+    let d = Damage::new()
+    let rows = ss_rows()
+    d.group_set(1, rows, 2, moves=ss_moves_all(2))
+    let group = FixedArray::make(60, Float::from_int(0))
+    ss_head(group, 0, 1, 2, 0.0, 240.0, 0.0, 0.0, 351.0, 805.0)
+    d.group_set(2, group, 1)
+    let f = FixedArray::make(4 * 60, Float::from_int(0))
+    ss_head(f, 0, 2, 2, 0.0, -400.0 / scale, 0.0, 0.0, 351.0, 805.0)
+    ss_rect(f, 2, 0.0, 0.0, 351.0, 95.0)
+    ss_rect(f, 3, 0.0, 710.0, 351.0, 95.0)
+    f[3 * 60 + 19] = 805.0
+    for k in 2..<4 {
+      f[k * 60 + 5] = 5.0
+      f[k * 60 + 7] = 2.0
+      f[k * 60 + 20] = Float::from_int(-k)
+    }
+    let _ = d.next(f, 4, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    f[1] = (-431.0 / scale).to_float()
+    let parts = d.next(f, 4, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    match d.shift() {
+      Some(s) => debug_assert(s.dy_px == -31, "snapped displacement")
+      None => debug_assert(false, "fractional point offsets should shift")
+    }
+    let mut area = 0.0
+    for p in parts {
+      area += p.2 * p.3
+    }
+    let share = area / (351.0 * 805.0)
+    debug_assert(share >= 0.24 && share <= 0.30, "only the bars and fractional edge need repaint")
+    if scale == 3.6 {
+      debug_assert(ss_covers(parts, 1263.0 / scale, 110.0, 351.0, 690.0), "right edge retained")
+    }
   }
-  let _ = d.next(mk(0.0), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  // 1.000004pt * 2.0 = 2.000008px (diff 8e-6 >= 1e-7)
-  let _ = d.next(mk(1.000004), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d.shift() is None, "2.000008px subpixel displacement must reject ScrollShift")
 }
 
 test "scroll_shift: fixed rotated overlay or group above scrolled list rejects ScrollShift" {
@@ -400,7 +440,7 @@ test "scroll_shift: fixed rotated overlay or group above scrolled list rejects S
   debug_assert(d2.shift() is None, "fixed rotated group above list must reject ScrollShift")
 }
 
-test "scroll_shift: rotated underlay group, nested kind-13 group, and leaf Float32 drift all reject ScrollShift" {
+test "scroll_shift: rotated underlay and one-pixel leaf drift reject a shift, stable nested rows pass" {
   // 1) Rotated fixed group drawn BEFORE scrolled list (outside clip) is rejected by whole-frame zero-rotation gate
   let d1 = Damage::new()
   d1.group_set(124, ss_rows(), 2, moves=ss_moves_all(2))
@@ -421,7 +461,7 @@ test "scroll_shift: rotated underlay group, nested kind-13 group, and leaf Float
   let _ = d1.next(f1, 3, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d1.shift() is None, "rotated underlay group must reject ScrollShift")
 
-  // 2) Nested kind-13 group inside scrolled group is rejected
+  // 2) Stable nested row groups are checked recursively
   let d2 = Damage::new()
   d2.group_set(123, ss_rows(), 2, moves=ss_moves_all(2))
   let inner = FixedArray::make(60, Float::from_int(0))
@@ -432,7 +472,7 @@ test "scroll_shift: rotated underlay group, nested kind-13 group, and leaf Float
   let _ = d2.next(f2, 1, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f2[1] = 12.0
   let _ = d2.next(f2, 1, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d2.shift() is None, "nested kind-13 group inside scrolled group must reject ScrollShift")
+  debug_assert(d2.shift() is Some(_), "stable nested rows must shift")
 
   // 3) Single-layer leaf y with Float32 rounding drift (120.24999237060547f + 12.0f -> 132.25f) is rejected
   let d3 = Damage::new()
@@ -446,7 +486,7 @@ test "scroll_shift: rotated underlay group, nested kind-13 group, and leaf Float
   let _ = d3.next(f3, 1, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f3[1] = 12.0
   let _ = d3.next(f3, 1, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d3.shift() is None, "leaf y Float32 rounding drift must reject ScrollShift")
+  debug_assert(d3.shift() is None, "a 25px leaf displacement for a 24px header shift must be rejected")
 }
 
 test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject ScrollShift while half-point leaf stays allowed" {
@@ -516,4 +556,19 @@ test "smooth fades exclude the entire fixed band from a shift and reject moving 
   debug_assert(!n.live && n.cy0 == 20.0 && n.cy1 == 190.0 && n.cx0 == 8.0 && n.cx1 == 94.0, "fixed fades")
   n.note(a, 0, 0, 512)
   debug_assert(n.live, "moving fade cannot ride a shift")
+}
+
+test "scroll_shift: a capture touching only an edge strip gets its own part" {
+  let d = Damage::new()
+  let window = Rect::{ x0: 0.0, y0: 0.0, x1: 351.0, y1: 805.0 }
+  let strip = Rect::{ x0: 350.8, y0: 0.0, x1: 351.0, y1: 805.0 }
+  let glass = Rect::{ x0: 0.0, y0: 0.0, x1: 351.0, y1: 60.0 }
+  let parts = [strip]
+  let orders = [1]
+  d.close_captures(parts, orders, [glass], [(2, 4)], window)
+  debug_assert(parts.length() == 2 && parts[1].holds(glass) && orders[1] == 2, "one separate capture")
+  debug_assert(parts_area(parts) < 0.1 * window.area(), "edge stays narrow")
+  orders[1] = 5
+  d.close_captures(parts, orders, [glass], [(2, 4)], window)
+  debug_assert(parts.length() == 2 && orders[1] == 2, "reuse the covering part at the earliest draw")
 }

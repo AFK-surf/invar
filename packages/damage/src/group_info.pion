@@ -66,6 +66,9 @@ struct GroupAt {
   dx : Double
   dy : Double
   seg_by : Double
+  // Only a scroll comparison carries both frames' offsets, rounded at
+  // each nested header like mb_group_out in groups.h.
+  shift_from : Option[(Float, Float)]
   cut : Bool
   clip : Rect
 }
@@ -86,6 +89,7 @@ fn group_at(a : FixedArray[Float], k : Int) -> GroupAt {
     dx: a[o].to_double(),
     dy: a[o + 1].to_double(),
     seg_by: a[o + 15].to_double(),
+    shift_from: None,
     cut: !(clip.x0 == 0.0 && clip.y0 == 0.0 && clip.x1 == 0.0 && clip.y1 == 0.0),
     clip,
   }
@@ -97,8 +101,12 @@ fn GroupAt::inner(self : GroupAt, h : GroupAt, room : Int) -> GroupAt {
     id: h.id,
     first: h.first,
     n: if h.n > room { room } else { h.n },
-    dx: self.dx + h.dx,
-    dy: self.dy + h.dy,
+    dx: if self.shift_from is Some(_) { (self.dx + h.dx).to_float().to_double() } else { self.dx + h.dx },
+    dy: if self.shift_from is Some(_) { (self.dy + h.dy).to_float().to_double() } else { self.dy + h.dy },
+    shift_from: match self.shift_from {
+      Some((x, y)) => Some((x + h.dx.to_float(), y + h.dy.to_float()))
+      None => None
+    },
     seg_by: self.seg_by + h.seg_by,
     cut: self.cut || h.cut,
     clip: if self.cut && h.cut { h.clip.within(self.clip) } else if self.cut { self.clip } else { h.clip },
