@@ -253,21 +253,41 @@ pub fn Tester::browser_tells(self : Tester, id : Int) -> (Bool, Bool) {
 /// Browser view `id`'s host says `event` (view_site_next's JSON) as it is, whatever it is: what a host that went wrong
 /// might say, for the app's own checks of it to be tested.
 pub fn Tester::browser_says(self : Tester, id : Int, event : String) -> Unit {
+  if self.fake.browsers.get(id) is Some(b) && b.download_ask {
+    if codec::parse_json(event) is Ok(.Object(m)) {
+      if m.get("download_event") is Some(.Number(n, _)) && m.get("state") is Some(.String(state)) {
+        if state == "completed" || state == "failed" { b.download_requests.remove(n.to_int()) }
+      }
+    }
+  }
   fake_site_push(self.fake, id, event)
   g().wants_frame = true
 }
 
 ///|
-/// Browser view `id`'s page sets a download off (a link with `download`, an attachment, a type no web view shows, a
-/// `blob:` or `data:` address), of `url`, its server suggesting `name` (`""` none), as its host says it begins: always
-/// cancelled, nothing written (counted: Tester::browser_downloads_cancelled; noted in Tester::views "browser ID
-/// download cancelled[ told]"), told to the app (`{"download":…,"name":…}`) only where it opened the browser with
-/// `download` and `url` is an http(s) address its host tells (`browser_url_allowed`), with the name made safe as its
-/// host makes it (`browser_download_name`).
+/// Simulate a native download. With download_ask, the fake host tracks
+/// pending requests and records answers without touching the filesystem.
+/// Otherwise it cancels, optionally reporting the legacy HTTP(S) intent.
 pub fn Tester::browser_downloads(self : Tester, id : Int, url : String, name? : String) -> Unit {
   let name = name.unwrap_or("")
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
+  if b.download_ask {
+    let scheme = if url.starts_with("blob:") { "blob" } else if url.starts_with("data:") {
+      "data"
+    } else if browser_url_allowed(url) {
+      if utf16::to_lower(url).starts_with("https:") { "https" } else { "http" }
+    } else {
+      ""
+    }
+    if scheme != "" && b.download_requests.length() < 16 {
+      b.download_seq += 1
+      let ask = b.download_seq
+      b.download_requests.set(ask, false)
+      self.browser_says(id, codec::Json::object(collections::ordered_map_from_array([("download_ask", codec::Json::number(ask.to_double())), ("name", codec::Json::string(browser_download_name(name))), ("scheme", codec::Json::string(scheme))])).stringify())
+      return
+    }
+  }
   b.downloads += 1
   let told = b.download && browser_url_allowed(url)
   f.views.push("browser \{id} download cancelled" + (if told { " told" } else { "" }))

@@ -1,0 +1,33 @@
+/// An explicit destination in an existing absolute directory. None selects the
+/// suggested leaf. An empty or unsafe name is an error, as is an existing file.
+pub enum DownloadChoice {
+  SaveTo(String, Option[String])
+  Cancel
+}
+
+/// Progress is in thousandths, or -1 when the size is unknown.
+pub enum DownloadEvent {
+  Progress(Int, Int)
+  Completed(Int)
+  Cancelled(Int)
+  Failed(Int, String)
+}
+
+/// Answer a native browser download. Command 11 carries the id alone for
+/// cancellation or three lines for saving. Invalid fields fail without
+/// forwarding a truncated path through a native string.
+pub fn view_download_answer(view : Int, id : Int, choice : DownloadChoice, suggested~ : String = "") -> Unit {
+  if view <= 0 || id <= 0 { return }
+  let text = match choice {
+    Cancel => id.to_string()
+    SaveTo(dir, requested) => {
+      let name = requested.unwrap_or(suggested)
+      if dir == "" || name == "" || dir.contains("\n") || name.contains("\n") || dir.contains("\u{00}") || name.contains("\u{00}") {
+        "\{id}\n\n"
+      } else {
+        "\{id}\n\{dir}\n\{name}"
+      }
+    }
+  }
+  view_tell(view, 11, text)
+}

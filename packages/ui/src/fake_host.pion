@@ -2093,6 +2093,9 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       open_tab: set.open_tab,
       hover: set.hover,
       download: set.download,
+      download_ask: set.download_ask,
+      download_seq: 0,
+      download_requests: collections::ordered_map_new(),
       downloads: 0,
       media_ask: set.media_ask,
       media_ask_seq: 0,
@@ -2133,6 +2136,9 @@ struct FakeBrowser {
   open_tab : Bool
   hover : Bool
   download : Bool
+  download_ask : Bool
+  mut download_seq : Int
+  download_requests : collections::OrderedMap[Int, Bool]
   mut downloads : Int
   media_ask : Bool
   mut media_ask_seq : Int
@@ -2196,6 +2202,7 @@ struct FakeBrowserSettings {
   open_tab : Bool
   hover : Bool
   download : Bool
+  download_ask : Bool
   media_ask : Bool
   background : Int64
   user_agent_app : String
@@ -2203,7 +2210,7 @@ struct FakeBrowserSettings {
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L, user_agent_app: "" }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "" }
 }
 
 ///|
@@ -2252,6 +2259,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     }
   }
   guard (flag("persistent"), flag("open_tab"), flag("hover"), flag("download"), flag("media_ask")) is (Some(persistent), Some(open_tab), Some(hover), Some(download), Some(media_ask)) else { return None }
+  guard flag("download_ask") is Some(download_ask) else { return None }
   let background = match m.get("bg") {
     Option::None => -1L
     Option::Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 && n.floor() == n && fake_bg_digits(settings) => n.to_int64()
@@ -2262,7 +2270,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     Option::Some(codec::Json::String(ua)) if browser_user_agent_app_ok(ua) => ua
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, media_ask: media_ask, background: background, user_agent_app: user_agent_app })
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, media_ask: media_ask, background: background, user_agent_app: user_agent_app })
 }
 
 ///|
@@ -2424,6 +2432,10 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
   let closed = self.browsers.get(id)
   match closed {
     Some(b) => {
+      for ask in b.download_requests.keys() {
+        self.views.push("browser \{id} download \{ask} closed")
+      }
+      b.download_requests.clear()
       for ask in b.media_asks.keys() {
         b.media_answers.push((ask, false))
         self.views.push("browser \{id} media \{ask} deny closed")
@@ -2584,6 +2596,20 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
     Some(b) if what == 9 => {
       b.finds.push(text)
       self.views.push("find \{id} \{utf16::len(text)}")
+      return
+    }
+    Some(b) if what == 11 => {
+      for ask in b.download_requests.keys() {
+        if text == ask.to_string() {
+          b.download_requests.remove(ask)
+          b.downloads += 1
+          fake_site_push(self, id, "{\"download_event\":\{ask},\"state\":\"cancelled\"}")
+          self.views.push("browser \{id} download \{ask} cancelled")
+        } else if text.starts_with("\{ask}\n") && b.download_requests.get(ask) == Some(false) {
+          b.download_requests.set(ask, true)
+          self.views.push("browser \{id} download save \{text}")
+        }
+      }
       return
     }
     Some(b) if what == 10 => {

@@ -89,6 +89,9 @@ pub struct NativeView {
   priv hover : Option[(String) -> Unit]
   // (who is told of a download its page set off, each cancelled by its host all the same: `download`)
   priv download : Option[(String, String) -> Unit]
+  priv download_ask : Option[(Int, String, String) -> Unit]
+  priv download_event : Option[(hostapi::DownloadEvent) -> Unit]
+  priv downloads : collections::OrderedMap[Int, (String, Bool)]
   // (who is told of a site media capture permission request (`media_ask`), host cancellation (`media_gone`), and
   // pending ask ids awaiting `media_answer`)
   priv media_ask : Option[(Int, String, Option[Bool], Array[String]) -> Unit]
@@ -245,7 +248,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -266,6 +269,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     open_tab: open_tab,
     hover: hover,
     download: download,
+    download_ask: download_ask.unwrap_or(None),
+    download_event: download_event.unwrap_or(None),
+    downloads: collections::ordered_map_new(),
     media_ask: media_ask,
     media_gone: media_gone,
     media_asks: collections::ordered_map_new(),
@@ -495,17 +501,11 @@ fn site_start_ok(start : String) -> Bool {
 /// (POST) still loaded in this view, its data kept. `hover_url`, where given, is told the link the pointer is over
 /// as the system's web view says it, `""` as it leaves it (Windows' WebView2 status text, Linux's
 /// `mouse-target-changed`; Apple's and Android's web views say none in their public API: never told there).
-/// No download its page sets off is ever written anywhere, whatever the app asks: a link with `download`, a response
-/// its web view would not show as a page (a type it cannot show, or one sent as an attachment), a `blob:` or `data:`
-/// one, a redirect to any of them, each cancelled by its host as the system's web view says it begins (Apple's
-/// `shouldPerformDownload` and its responses, Windows' WebView2 `DownloadStarting`, Linux's WebKitGTK
-/// `download-started` and its responses; Android's WebView starts none, its download listener given only where the app
-/// asked, which writes nothing). `download`, where
-/// given, is only told of one, as a wish the app may act on (ask the person, open it in the system's browser): its
-/// address, an `http:` / `https:` one alone (`browser_url_allowed`, checked again here: `blob:`, `data:`, `file:`,
-/// `javascript:` and the rest never told), and the name its server or its address suggests for it, made safe to show
-/// (`browser_download_name`: its last part alone, no control, path or direction-turning character, `""` where none is
-/// left). Nothing is written for it; any file is the app's to fetch, if at all.
+/// By default downloads are cancelled. The optional `download(url, name)` reports only cancelled HTTP(S)
+/// intents. On desktop `download_ask(id, suggested_name, scheme)` takes precedence for http, https, blob and
+/// data downloads. Answer with `download_answer` inside the callback or later. Only an explicit SaveTo allows
+/// the original browser transfer to proceed. `download_event` receives progress and the terminal result.
+/// Closing the view cancels outstanding requests. Mobile and web hosts never save through this API.
 /// `background` (`0xRRGGBBAAL`, as the app's colours are) is what the web view shows before and around its page
 /// (its under-page area), white where none is given: a dark one keeps a dark app from a white flash as a page loads
 /// (`set_background` changes it).
@@ -546,7 +546,7 @@ fn site_start_ok(start : String) -> Bool {
 /// `"Version/18.4 Safari/605.1.15"`), appends that application identifier to the platform WebView's default User-Agent
 /// (Apple `applicationNameForUserAgent`, WebView2 `put_UserAgent`, WebKitGTK `webkit_settings_set_user_agent`,
 /// Android `WebSettings.setUserAgentString`). Invalid strings refuse the view with `page_error`.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -567,8 +567,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, media_ask=media_ask, media_gone=media_gone, background=background)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, media_gone=media_gone, background=background)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -585,6 +585,7 @@ struct BrowserOpts {
   open_tab : Bool
   hover : Bool
   download : Bool
+  download_ask : Bool
   media_ask : Bool
   background : Int64
   user_agent_app : String
@@ -684,7 +685,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L, user_agent_app: "" } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "" } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -692,7 +693,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.media_ask || opts.background >= 0L || opts.user_agent_app != ""
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.media_ask || opts.background >= 0L || opts.user_agent_app != ""
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -714,6 +715,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.download {
     fields.push(("download", codec::Json::boolean(true)))
+  }
+  if opts.download_ask {
+    fields.push(("download_ask", codec::Json::boolean(true)))
   }
   if opts.media_ask {
     fields.push(("media_ask", codec::Json::boolean(true)))
@@ -1022,6 +1026,25 @@ pub fn browser_drop_partition(partition : String) -> Unit {
   if browser_partition_ok(partition) {
     h_browser_drop_partition(partition)
   }
+}
+
+///|
+pub use hostapi::DownloadChoice
+pub use hostapi::DownloadEvent
+
+/// Answer once, including from inside download_ask. Cancel also stops an
+/// accepted transfer. Stale answers and answers after close are ignored.
+pub fn NativeView::download_answer(self : NativeView, id : Int, choice : hostapi::DownloadChoice) -> Unit {
+  if self.closed || self.kind != 5 || id <= 0 { return }
+  guard self.downloads.get(id) is Some((name, accepted)) else { return }
+  match choice {
+    .SaveTo(_, _) => {
+      if accepted { return }
+      self.downloads.set(id, (name, true))
+    }
+    .Cancel => ()
+  }
+  hostapi::view_download_answer(self.id, id, choice, suggested=name)
 }
 
 ///|
@@ -1565,6 +1588,7 @@ pub fn NativeView::close(self : NativeView) -> Unit {
   }
   self.closed = true
   self.media_asks.clear()
+  self.downloads.clear()
   // its reads under way stopped: nothing more of them is wanted
   let reading = self.reading.values()
   self.reading.clear()
@@ -2526,6 +2550,39 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         let u = str("open_tab")
         match v.open_tab {
           Some(f) if browser_url_allowed(u) && !browser_in_zones(u, v.zones) => f(u, m.get("gesture") is Option::Some(.True))
+          _ => ()
+        }
+        continue
+      }
+      .Object(m) if v.kind == 5 && m.contains("download_ask") => {
+        let id = num("download_ask")
+        let scheme = str("scheme")
+        if id > 0 && !v.closed && !v.downloads.contains(id) {
+          match v.download_ask {
+            Some(f) if scheme == "http" || scheme == "https" || scheme == "blob" || scheme == "data" => {
+              let name = browser_download_name(str("name"))
+              // Register before calling the app so a synchronous answer works.
+              v.downloads.set(id, (name, false))
+              f(id, name, scheme)
+            }
+            _ => hostapi::view_download_answer(v.id, id, .Cancel)
+          }
+        }
+        continue
+      }
+      .Object(m) if v.kind == 5 && m.contains("download_event") => {
+        let id = num("download_event")
+        guard v.downloads.get(id) is Some((_, accepted)) else { continue }
+        let event : hostapi::DownloadEvent = match str("state") {
+          "progress" if accepted => .Progress(id, num("progress"))
+          "completed" if accepted => .Completed(id)
+          "cancelled" => .Cancelled(id)
+          "failed" => .Failed(id, str("reason"))
+          _ => continue
+        }
+        if str("state") != "progress" { v.downloads.remove(id) }
+        match v.download_event {
+          Some(f) if !v.closed => f(event)
           _ => ()
         }
         continue

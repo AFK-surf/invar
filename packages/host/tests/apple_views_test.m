@@ -1090,6 +1090,9 @@ static void *dl_serve(void *arg) {
                "a.href=URL.createObjectURL(new Blob(['secret'],{type:'application/octet-stream'}));"
                "a.download='%s-blob.bin';document.body.appendChild(a);a.click()</script></body></html>", dl_tag);
       dl_reply(c, "text/html", "", body);
+    } else if (!strcmp(path, "/data")) {
+      dl_reply(c, "text/html", "", "<a id=a href='data:application/octet-stream,secret' download='data.bin'>x</a>"
+                                 "<script>document.getElementById('a').click()</script>");
     } else if (!strncmp(path, "/att", 4)) {
       // (text a web view could show, sent as an attachment with a name that climbs out of its folder)
       snprintf(extra, sizeof extra, "Content-Disposition: attachment; filename=\"../../..\\\\%s-att.txt\"\r\n", dl_tag);
@@ -1139,7 +1142,7 @@ static NSDictionary *dl_load(MBNative *v, int port, NSString *path, double secs)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     if (v.web.loading) idle = 0;
     else if (!idle) idle = CFAbsoluteTimeGetCurrent();
-    else if (CFAbsoluteTimeGetCurrent() - idle > 0.5) break;
+    else if (!v.downloads && CFAbsoluteTimeGetCurrent() - idle > 0.5) break;
   }
   // (a little longer: anything else it would say said too)
   for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < 0.2;)
@@ -1167,6 +1170,53 @@ static BOOL dl_name_safe(NSString *name) {
   if (!n || !*n) return NO;
   mb_download_name_clean(n, again, sizeof again);
   return !strcmp(n, again) && strstr(n, dl_tag) && !strchr(n, '/') && !strchr(n, '\\') && n[0] != '.';
+}
+
+static void run_download_choices(int port, NSString *home) {
+  // The system temporary directory may be under the /var symlink.
+  char physical[PATH_MAX];
+  if (!realpath(NSTemporaryDirectory().fileSystemRepresentation, physical)) { CHECK(0); return; }
+  NSString *dir = [@(physical) stringByAppendingPathComponent:@(dl_tag)];
+  NSFileManager *fm = NSFileManager.defaultManager;
+  BOOL created = [fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:nil];
+  CHECK(created);
+  if (!created) return;
+  int32_t vid = mb_host_view_open(5, u16([home stringByAppendingString:@"\n{\"download_ask\":true}"]));
+  MBNative *v = views[@(vid)];
+  CHECK(vid > 0 && v.downloads);
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); v.web.loading && CFAbsoluteTimeGetCurrent() - t < 5;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  for (NSString *path in @[ @"/att", @"/blob", @"/data" ]) {
+    NSDictionary *ask = dl_load(v, port, path, 10);
+    NSNumber *key = ask[@"download_ask"];
+    NSString *scheme = [path isEqualToString:@"/att"] ? @"http" : [path substringFromIndex:1];
+    CHECK(key.intValue > 0 && [ask[@"scheme"] isEqualToString:scheme] && !ask[@"url"]);
+    if (!key) break;
+    CHECK([fm contentsOfDirectoryAtPath:dir error:nil].count == 0);
+    mb_host_view_tell(vid, 11, u16([NSString stringWithFormat:@"%@\n%@\nitem.bin", key, dir]));
+    BOOL completed = NO, terminal = NO;
+    for (CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - start < 8;) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      for (NSString *line in v.said) {
+        NSDictionary *e = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding]
+                                                         options:0 error:nil];
+        if (![e[@"download_event"] isEqual:key] || [e[@"state"] isEqual:@"progress"]) continue;
+        terminal = YES;
+        completed = [e[@"state"] isEqual:@"completed"];
+        if (!completed) NSLog(@"download %@ failed: %@", scheme, e[@"reason"]);
+      }
+      if (terminal) break;
+    }
+    NSString *file = [dir stringByAppendingPathComponent:@"item.bin"];
+    CHECK(completed && [[fm contentsAtPath:file] isEqualToData:[@"secret" dataUsingEncoding:NSUTF8StringEncoding]]);
+    CHECK([fm removeItemAtPath:file error:nil]);
+  }
+  NSNumber *cancel = dl_load(v, port, @"/att", 10)[@"download_ask"];
+  CHECK(cancel.intValue > 0);
+  if (cancel) mb_host_view_tell(vid, 11, u16(cancel.stringValue));
+  CHECK(!v.downloads.count);
+  mb_host_view_close(vid);
+  CHECK(!rmdir(dir.fileSystemRepresentation));
 }
 
 static void run_browser_downloads(void) {
@@ -1211,6 +1261,7 @@ static void run_browser_downloads(void) {
   CHECK(!dl_on_disk(downloads));
   mb_host_view_close(told);
   mb_host_view_close(quiet);
+  if (@available(macOS 11.3, *)) run_download_choices(port, home);
 }
 
 static NSArray<NSHTTPCookie *> *all_cookies_of(WKWebsiteDataStore *store) {

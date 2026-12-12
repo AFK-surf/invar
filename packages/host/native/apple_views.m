@@ -604,9 +604,13 @@ void mb_views_forget(int wid) {
 // a browser's: its partition kept on the device (browser_store), its new windows told to the app (`open_tab`)
 @property(nonatomic) BOOL persistent;
 @property(nonatomic) BOOL openTab;
-// a browser's: its downloads (each cancelled, never written) told to the app (`download`), and site media capture
+// a browser's: cancelled download intents told to the app (`download`), and site media capture
 // permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;
+#if TARGET_OS_OSX
+@property(nonatomic) NSMutableDictionary<NSNumber *, id> *downloads;
+@property(nonatomic) int downloadSeq;
+#endif
 @property(nonatomic) BOOL mediaAsk;
 @property(nonatomic) BOOL unbridged;
 @property(nonatomic) int32_t mediaAskSeq;
@@ -757,7 +761,7 @@ static int32_t player_failure(NSError *error) {
   return -1;
 }
 
-// A download a web view began all the same (none is ever asked for): its destination refused, and it cancelled.
+// A download without an opted-in handler: its destination refused, and it cancelled.
 API_AVAILABLE(macos(11.3), ios(14.5))
 @interface MBDownloadRefuser : NSObject <WKDownloadDelegate>
 @end
@@ -779,6 +783,10 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   [d cancel:nil];
   vlog(@"view %d: a download begun was cancelled", v.vid);
 }
+
+#if TARGET_OS_OSX
+#import "mac_browser_download.h"
+#endif
 
 @implementation MBNative {
   double _stoodSaid[10];  // mb_host_view_info's numbers as the app was last told (stood)
@@ -1314,6 +1322,14 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 - (void)webView:(WKWebView *)wv
     decidePolicyForNavigationAction:(WKNavigationAction *)a
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+#if TARGET_OS_OSX
+  if (@available(macOS 11.3, *)) {
+    if (self.downloads && a.shouldPerformDownload && mb_dl_scheme(a.request.URL.absoluteString.UTF8String)) {
+      decide(WKNavigationActionPolicyDownload);
+      return;
+    }
+  }
+#endif
   if (self.kind == 5 && [self refusesDownload:a]) {
     decide(WKNavigationActionPolicyCancel);
     return;
@@ -1353,7 +1369,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
-// ---- a browser's downloads: none ever written (download_guard.h) ----
+// ---- a browser's downloads: cancel by default ----
 
 // Whether the navigation `a` is a download (a link with `download`, macOS 11.3 / iOS 14.5's shouldPerformDownload):
 // then cancelled, never followed nor written, and told to the app where it asked.
@@ -1367,7 +1383,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 }
 
 // A response its view would not show as a page (a type it cannot show, or one sent as an attachment): a browser's
-// cancelled, never downloaded, and told to the app where it asked; the other kinds' as WebKit has it by default (one
+// cancelled unless the app opted into download requests; the other kinds' as WebKit has it by default (one
 // it cannot show cancelled).
 - (void)webView:(WKWebView *)wv
     decidePolicyForNavigationResponse:(WKNavigationResponse *)r
@@ -1392,20 +1408,33 @@ static void refuse_download(MBNative *v, WKDownload *d) {
     decide(WKNavigationResponsePolicyCancel);
     return;
   }
+#if TARGET_OS_OSX
+  if (@available(macOS 11.3, *)) {
+    if (self.downloads && mb_dl_scheme(r.response.URL.absoluteString.UTF8String)) {
+      decide(WKNavigationResponsePolicyDownload);
+      return;
+    }
+  }
+#endif
   [self tellDownload:r.response.URL name:r.response.suggestedFilename];
   decide(WKNavigationResponsePolicyCancel);
 }
 
-// (never asked for: no policy here says download; were one to begin all the same, cancelled before it is written)
 - (void)webView:(WKWebView *)wv
     navigationAction:(WKNavigationAction *)a
     didBecomeDownload:(WKDownload *)d API_AVAILABLE(macos(11.3), ios(14.5)) {
+#if TARGET_OS_OSX
+  if (mb_start_download(self, d)) return;
+#endif
   refuse_download(self, d);
 }
 
 - (void)webView:(WKWebView *)wv
     navigationResponse:(WKNavigationResponse *)r
      didBecomeDownload:(WKDownload *)d API_AVAILABLE(macos(11.3), ios(14.5)) {
+#if TARGET_OS_OSX
+  if (mb_start_download(self, d)) return;
+#endif
   refuse_download(self, d);
 }
 
@@ -3147,7 +3176,7 @@ static BOOL browser_ua_app_ok(NSString *s) {
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, mediaAsk, hasBg;
+  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, hasBg;
   uint32_t bg;
   char userAgentApp[257];
 } MBBrowserOpts;
@@ -3172,7 +3201,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   // (`persistent`, `open_tab`, `hover`, `download`, `media_ask` true or false; `bg` a whole number from 0 to
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
   id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
-  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(ma)) return nil;
+  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma)) return nil;
   if (ua && (![ua isKindOfClass:NSString.class] || !browser_ua_app_ok(ua))) return nil;
   if (bg) {
     if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
@@ -3195,6 +3224,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->openTab = [tab boolValue];
   opts->hover = [hover boolValue];
   opts->download = [dl boolValue];
+  opts->downloadAsk = [o[@"download_ask"] boolValue];
   opts->mediaAsk = [ma boolValue];
   return [arg substringToIndex:nl.location];
 }
@@ -3291,6 +3321,9 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.persistent = keep;
   v.openTab = opts.openTab;
   v.downloadTold = opts.download;
+#if TARGET_OS_OSX
+  if (opts.downloadAsk) v.downloads = [NSMutableDictionary new];
+#endif
   v.mediaAsk = opts.mediaAsk;
   v.mediaAsks = [NSMutableDictionary new];
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
@@ -3453,6 +3486,9 @@ static void detach_views_of_window(int wid) {
     if (v.closed || v.wid != wid) continue;
     if (is_page(v)) {
 #if TARGET_OS_OSX
+      if (@available(macOS 11.3, *)) {
+        for (MBBrowserDownload *x in v.downloads.allValues) [x cancel];
+      }
       leave_page_hover(v, nil);
       resign_page_focus(v);
       set_page_ignores_mouse_move(v, YES);
@@ -3776,6 +3812,11 @@ void mb_host_view_close(int32_t vid) {
   if (!v) return;
   [views removeObjectForKey:@(vid)];
   v.closed = YES;
+#if TARGET_OS_OSX
+  if (@available(macOS 11.3, *)) {
+    for (MBBrowserDownload *x in v.downloads.allValues) [x cancel];
+  }
+#endif
   v.grabGen++;
   if (v.kind == 1) {
     if (v.webVideo) {
@@ -4255,6 +4296,17 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
             (void)r;
           }];
     }
+    return;
+  }
+  if (what == 11) {
+#if TARGET_OS_OSX
+    if (@available(macOS 11.3, *)) {
+      const char *save;
+      int ask = mb_dl_answer(t.UTF8String, &save);
+      MBBrowserDownload *x = v.downloads[@(ask)];
+      [x answer:save ? @(save) : nil];
+    }
+#endif
     return;
   }
   // a browser's or a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
