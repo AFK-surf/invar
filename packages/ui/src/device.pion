@@ -481,6 +481,7 @@ fn clip_of_line(line : String) -> Option[Clipboard] {
 /// from the next frame.
 fn fake_clip_give(f : FakeHost, clip : Clipboard) -> Unit {
   f.dev.clip_gen += 1L
+  f.dev.clip_files = []
   for a in f.dev.reads {
     if a.answer is Option::None {
       a.answer = Some((clip, g().frame_no))

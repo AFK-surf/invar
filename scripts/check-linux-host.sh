@@ -509,6 +509,11 @@ PID_GROUPS=$!
   # Never replace a user's clipboard, even when DISPLAY is set.
   if command -v xvfb-run >/dev/null 2>&1; then
     run_t env GDK_BACKEND=x11 xvfb-run -a "$OUT_DIR/linux_frame_sni_test" --clipboard-files-only
+  elif [ "${CI:-}" = "true" ]; then
+    echo "ERROR: clipboard file tests need xvfb-run for an isolated clipboard" >&2
+    exit 1
+  else
+    echo "  SKIP: clipboard file tests need xvfb-run for an isolated clipboard"
   fi
   if [ -n "${DISPLAY:-}" ]; then
     run_t env GDK_BACKEND=x11 "$OUT_DIR/linux_frame_sni_test"
