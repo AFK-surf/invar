@@ -57,7 +57,7 @@ fn list_uniform_window(n : Int, rh : Double, stride : Double, top : Double, x : 
 /// `i()` (or is kept by the caller, by number), never only what `make` set up for the row it was first made for.
 /// `head` / `foot`: built over the first row and under the last, each as tall as what it holds. `count()` shrinking puts
 /// it no further than it can go then. Its scroll (`scroll`, else a `Scroll::list()`) is a page's list's: its bar (`bar`,
-/// `bar_by_hand`), its keys (Home, End, Page Up, Page Down), what a test reads of it (Tree::lists_seen,
+/// `bar_by_hand`, `bar_extra`), its keys (Home, End, Page Up, Page Down), what a test reads of it (Tree::lists_seen,
 /// Tester::list_row_boxes) and asks of it (Tree::list_bring, Tree::list_to_end). `fill` (true): View::fill on it first.
 /// Rows of different heights: View::list_reused.
 pub fn View::list_uniform(
@@ -72,6 +72,7 @@ pub fn View::list_uniform(
   overscan? : Int,
   bar? : ScrollBar,
   bar_by_hand? : Bool,
+  bar_extra? : () -> Double,
   fill? : Bool,
   head? : (View) -> Unit,
   foot? : (View) -> Unit,
@@ -320,7 +321,7 @@ pub fn View::list_uniform(
     })
   }
   s.whole = Some(whole_now)
-  let out = self.scrolls(s, bar?=bar, bar_by_hand?=bar_by_hand, fn(held : View) {
+  let out = self.scrolls(s, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, fn(held : View) {
     match head {
       Some(make_head) =>
       held.box(fn(o : View) {

@@ -1,0 +1,511 @@
+// A paged list's bar reckoning the pages not come yet (View::scrolls' `bar_extra`): 90 rows 40pt tall, loaded 30 at
+// first and 20 more a page (30 → 50 → 70 → 90), its bar told `(90 - loaded) * 40` more. Each page come, the thumb
+// keeps its length and its place (no jump back up), and dragged past what is loaded it stays as the page comes, then
+// moves by the next drag into the new rows. Nothing else of the column moves by it: how far it goes, whether it has
+// a bar, what it asks near its foot. Told less than nothing, no number or past all reckoning, none; not told, as
+// before. Each case beside the same without `bar_extra`: the thumb jumping back as each page comes.
+
+import "view"
+
+///|
+/// The bar's ink of these tests alone: what is drawn of it found by it.
+let sbx_ink : Int64 = 0x2468ACFFL
+
+///|
+let sbx_row_h : Double = 40.0
+
+///|
+let sbx_total : Int = 90
+
+///|
+fn sbx_bar() -> view::ScrollBar {
+  let b = tree_scroll_bar()
+  view::ScrollBar::{ ..b, ink: fn() { sbx_ink }, ink_held: fn() { sbx_ink } }
+}
+
+///|
+fn sbx_check(cond : Bool, msg : String) -> Unit {
+  debug_assert(cond, "scroll_bar_extra: " + msg)
+}
+
+///|
+/// What more the bar is told of: the rows not loaded yet, each as tall as a row.
+fn sbx_more(loaded : signals::Signal[Int]) -> () -> Double {
+  fn() { (sbx_total - loaded.get()).to_double() * sbx_row_h }
+}
+
+///|
+/// The thumb's ink as drawn now: its centre across, its top, how long.
+fn sbx_thumb() -> Option[(Double, Double, Double)] {
+  guard view_tree() is Some(tree) else { return Option::None }
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if d.ground == sbx_ink && d.h > 4.0 && d.alpha > 0.0 {
+      return Some((d.x + d.w * 0.5, d.y, d.h))
+    }
+  }
+  Option::None
+}
+
+///|
+/// Loaded keys run from first (default 0) up to loaded, exclusive. Count requests near the foot.
+fn sbx_list(s : view::Scroll, loaded : signals::Signal[Int], extra : Option[() -> Double], asked : signals::Ref[Int], first? : signals::Signal[Int]) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      root.scrolls_reused(
+        s,
+        fn() {
+          let keys : Array[Int] = []
+          let start = match first { Some(id) => id.get(), None => 0 }
+          for i in start..<loaded.get() {
+            keys.push(i)
+          }
+          keys
+        },
+        fn(row : view::View, k : () -> Int) {
+          row.width(380.0).height(sbx_row_h).words(view::Live::By(fn() { "Row \{k()}" }), look=view::words_plain) |> ignore
+        },
+        est=sbx_row_h,
+        bar=sbx_bar(),
+        bar_extra?=extra,
+        near_foot=(1.0, fn() { true }, fn() { asked.v = asked.v + 1 }),
+        at_once=true,
+      )
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+  )
+}
+
+///|
+fn sbx_tree() -> view::Tree {
+  match view_tree() {
+    Some(tr) => tr
+    None => abort("scroll_bar_extra: no tree")
+  }
+}
+
+///|
+/// The pointer along its right edge, the bar brought out and kept out by it.
+fn sbx_bring_out(t : Tester) -> Unit {
+  t.move_to(395.0, 160.0)
+  for _ in 0..<20 {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+fn sbx_rows_in_sight(t : Tester) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  for list in t.list_row_boxes() {
+    for b in list {
+      let (_, y, _, h) = b
+      if y + h > 0.0 && y < 320.0 {
+        out.push((y, h))
+      }
+    }
+  }
+  out
+}
+
+///|
+fn sbx_same_rows(a : Array[(Double, Double)], b : Array[(Double, Double)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    let (ya, ha) = a[i]
+    let (yb, hb) = b[i]
+    if (ya - yb).abs() > 0.01 || (ha - hb).abs() > 0.01 {
+      return false
+    }
+  }
+  true
+}
+
+test "scroll_bar_extra: wheeled down through 30 → 50 → 70 → 90, the thumb keeps its length and never goes back" {
+  for with_extra in [true, false] {
+    let what = if with_extra { "bar_extra" } else { "without bar_extra" }
+    let loaded = signals::signal(30)
+    let s = view::Scroll::list()
+    let asked = signals::ref_new(0)
+    let t = sbx_list(s, loaded, if with_extra { Some(sbx_more(loaded)) } else { None }, asked)
+    t.frame(ms=16.0)
+    let tree = sbx_tree()
+    sbx_bring_out(t)
+    let (_, y_first, h_first) = match sbx_thumb() {
+      Some(p) => p
+      None => { sbx_check(false, what + ": a thumb in sight"); return }
+    }
+    let mut prev_y = y_first
+    let mut prev_at = s.at(tree)
+    let mut pages = 0
+    let mut backs = 0
+    let mut steps = 0
+    while steps < 400 && !(loaded.get() == sbx_total && s.at(tree) >= s.most() - 0.5) {
+      steps += 1
+      t.wheel(395.0, 160.0, 50.0)
+      t.frame(ms=16.0)
+      let (_, y, h) = match sbx_thumb() {
+        Some(p) => p
+        None => { sbx_check(false, what + ": a thumb in sight at step \{steps}"); return }
+      }
+      let at = s.at(tree)
+      if with_extra {
+        sbx_check((h - h_first).abs() < 0.01, what + ": the thumb keeps its length (\{h_first} → \{h} at \{at})")
+        if at > prev_at + 0.5 {
+          sbx_check(y > prev_y, what + ": scrolled down, the thumb goes down (\{prev_y} → \{y} at \{prev_at} → \{at})")
+        }
+      }
+      if y < prev_y - 0.01 {
+        backs += 1
+      }
+      prev_y = y
+      prev_at = at
+      // (at the foot of what is loaded: the next page comes)
+      if loaded.get() < sbx_total && at >= s.most() - 0.5 {
+        let rows_before = sbx_rows_in_sight(t)
+        let most_before = s.most()
+        loaded.set(loaded.get() + 20)
+        t.frame(ms=16.0)
+        pages += 1
+        let (_, y2, h2) = match sbx_thumb() {
+          Some(p) => p
+          None => { sbx_check(false, what + ": a thumb in sight after page \{pages}"); return }
+        }
+        sbx_check(s.most() > most_before + 700.0, what + ": page \{pages} came (\{most_before} → \{s.most()})")
+        sbx_check((s.at(tree) - at).abs() < 0.01, what + ": a page come leaves where it is (\{at} → \{s.at(tree)})")
+        sbx_check(sbx_same_rows(rows_before, sbx_rows_in_sight(t)), what + ": the rows in sight stay put as page \{pages} comes")
+        if with_extra {
+          sbx_check((y2 - y).abs() < 0.01, what + ": page \{pages} come, the thumb stays (\{y} → \{y2})")
+          sbx_check((h2 - h_first).abs() < 0.01, what + ": page \{pages} come, the thumb keeps its length (\{h_first} → \{h2})")
+        } else {
+          // (the old reckoning: the thumb jumps back up and grows shorter as each page comes)
+          sbx_check(y2 < y - 5.0, what + ": page \{pages} come, the thumb jumps back up (\{y} → \{y2})")
+          sbx_check(h2 < h - 1.0, what + ": page \{pages} come, the thumb grows shorter (\{h} → \{h2})")
+        }
+        if y2 < prev_y - 0.01 {
+          backs += 1
+        }
+        prev_y = y2
+      }
+    }
+    sbx_check(pages == 3, what + ": three pages came (\{pages})")
+    sbx_check(s.at(tree) >= s.most() - 0.5 && loaded.get() == sbx_total, what + ": at the foot of all 90 (\{s.at(tree)} of \{s.most()})")
+    if with_extra {
+      sbx_check(backs == 0, what + ": the thumb never went back (\{backs})")
+      let (_, y_end, h_end) = sbx_thumb().unwrap_or((0.0, 0.0, 0.0))
+      // (at the foot of all of it: the thumb at its track's foot, as long as at first)
+      sbx_check(y_end + h_end > 300.0 && (h_end - h_first).abs() < 0.01, what + ": at the foot of its track (\{y_end} + \{h_end})")
+    } else {
+      sbx_check(backs >= 3, what + ": the thumb went back as each page came (\{backs})")
+    }
+    t.dispose()
+  }
+}
+
+test "scroll_bar_extra: dragged past what is loaded, the thumb stays as the page comes, then goes on into it" {
+  for with_extra in [true, false] {
+    let what = if with_extra { "bar_extra" } else { "without bar_extra" }
+    let loaded = signals::signal(30)
+    let s = view::Scroll::list()
+    let asked = signals::ref_new(0)
+    let t = sbx_list(s, loaded, if with_extra { Some(sbx_more(loaded)) } else { None }, asked)
+    t.frame(ms=16.0)
+    let tree = sbx_tree()
+    sbx_bring_out(t)
+    let (x, y0, h0) = match sbx_thumb() {
+      Some(p) => p
+      None => { sbx_check(false, what + ": a thumb in sight"); return }
+    }
+    let grab = y0 + h0 * 0.5
+    t.press_at(x, grab)
+    // (down past the foot of what is loaded, 30 rows of 90: 880pt of 3280, by the thumb's reckoning a tenth or so of
+    // its track; without bar_extra all its track)
+    let far = if with_extra { 90.0 } else { 300.0 }
+    let mut k = 1
+    while k.to_double() * 10.0 <= far {
+      t.fake.time = t.fake.time + 16.0
+      t.move_to(x, grab + k.to_double() * 10.0)
+      t.frame(ms=16.0)
+      k += 1
+    }
+    let most_30 = s.most()
+    sbx_check((s.at(tree) - most_30).abs() < 0.5, what + ": dragged to the foot of what is loaded (\{s.at(tree)} of \{most_30})")
+    let (_, y1, h1) = sbx_thumb().unwrap_or((0.0, 0.0, 0.0))
+    // (the next page comes while the thumb is held past it)
+    loaded.set(50)
+    t.frame(ms=16.0)
+    let (_, y2, h2) = sbx_thumb().unwrap_or((0.0, 0.0, 0.0))
+    sbx_check(s.most() > most_30 + 700.0, what + ": the page came (\{most_30} → \{s.most()})")
+    sbx_check((s.at(tree) - most_30).abs() < 0.5, what + ": the page come leaves where it is (\{s.at(tree)})")
+    if with_extra {
+      sbx_check((y2 - y1).abs() < 0.01 && (h2 - h1).abs() < 0.01, what + ": the page come, the thumb stays (\{y1}, \{h1} → \{y2}, \{h2})")
+    } else {
+      sbx_check(y2 < y1 - 5.0, what + ": the page come, the thumb jumps back up (\{y1} → \{y2})")
+    }
+    // (on down: into the rows come, the thumb never back)
+    let mut prev_y = y2
+    let mut prev_at = s.at(tree)
+    let mut hand = grab + far
+    for _ in 0..<4 {
+      hand = hand + 10.0
+      t.fake.time = t.fake.time + 16.0
+      t.move_to(x, hand)
+      t.frame(ms=16.0)
+      let (_, y, _) = sbx_thumb().unwrap_or((0.0, 0.0, 0.0))
+      let at = s.at(tree)
+      sbx_check(at > prev_at + 0.5, what + ": dragged on, it scrolls on (\{prev_at} → \{at})")
+      sbx_check(y >= prev_y - 0.01, what + ": dragged on, the thumb never goes back (\{prev_y} → \{y})")
+      prev_y = y
+      prev_at = at
+    }
+    sbx_check(s.at(tree) > most_30 + 1.0, what + ": into the rows come (\{s.at(tree)} past \{most_30})")
+    if with_extra {
+      // The hand was ahead of the thumb at the loaded end. Only the next 40pt count.
+      sbx_check((prev_y - y2 - 40.0).abs() < 0.01, "the thumb moves by the new drag alone")
+    }
+    t.release(x, hand)
+    t.frame(ms=16.0)
+    t.dispose()
+  }
+}
+
+///|
+/// Hold the thumb 140pt below the grab point. Only 880pt of content can scroll at first, so the
+/// hand gets well ahead of the thumb. After each page, check the very first move in isolation.
+fn sbx_page_drag(dx : Double, dy : Double) -> Unit {
+  let loaded = signals::signal(30)
+  let s = view::Scroll::list()
+  let t = sbx_list(s, loaded, Some(sbx_more(loaded)), signals::ref_new(0))
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  sbx_bring_out(t)
+  let tree = sbx_tree()
+  let (x, top, len) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = top + len * 0.5
+  let drag = fn(across : Double, down : Double) {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x + across, grab + down)
+    t.frame(ms=16.0)
+  }
+  t.press_at(x, grab)
+  for i in 1..=14 {
+    drag(0.0, i.to_double() * 10.0)
+  }
+  // 3600pt of content in a 320pt window. The thumb is above its minimum length.
+  let ratio = sbx_total.to_double() * sbx_row_h / 320.0
+  let mut hand = 140.0
+  for n in [50, 70, 90] {
+    let old = s.at(tree)
+    let thumb = sbx_thumb()
+    sbx_check(old == (n - 20).to_double() * sbx_row_h - 320.0 && thumb is Some(_), "at the loaded end before \{n}")
+    loaded.set(n)
+    for _ in 0..<6 {
+      t.frame(ms=16.0)
+      sbx_check(s.most() == old + 800.0 && s.at(tree) == old && sbx_thumb() == thumb, "page \{n} while held")
+    }
+    hand += dy
+    drag(dx, hand)
+    let at = s.at(tree)
+    let (_, y, h) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    let step = y - thumb.unwrap_or((-1.0, -1.0, -1.0)).1
+    sbx_check((at - old - dy * ratio).abs() < 0.01 && (step - dy).abs() < 0.01 && h == len,
+      "page \{n}, move (\{dx}, \{dy}), content step \{at - old}, thumb step \{step}")
+    if dy <= 0.0 { break }
+    for _ in 0..<8 {
+      let next = dmin(s.most(), s.at(tree) + 10.0 * ratio)
+      hand += 10.0
+      drag(dx, hand)
+      let (_, py, ph) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      sbx_check((s.at(tree) - next).abs() < 0.01 && (py - top - next / ratio).abs() < 0.01 && ph == len, "drag through page \{n}")
+    }
+  }
+  t.release(x + dx, grab + hand)
+  t.dispose()
+}
+
+test "scroll_bar_extra: a sideways move after loading leaves the thumb still" {
+  sbx_page_drag(1.0, 0.0)
+}
+
+test "scroll_bar_extra: pulling back after loading scrolls back immediately" {
+  sbx_page_drag(0.0, -1.0)
+}
+
+test "scroll_bar_extra: each forward move through three pages uses only its own distance" {
+  sbx_page_drag(0.0, 1.0)
+}
+
+///|
+/// Prepending rows keeps the same row in sight by moving the offset away from zero.
+/// The upper limit itself stays at zero throughout the drag.
+fn sbx_prepend_drag(dx : Double, dy : Double) -> Unit {
+  let first = signals::signal(20)
+  let s = view::Scroll::list()
+  let t = sbx_list(s, signals::signal(50), Some(fn() { first.get().to_double() * sbx_row_h }), signals::ref_new(0), first=first)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  s.put(200.0)
+  sbx_bring_out(t)
+  let tree = sbx_tree()
+  let (x, y, h) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = y + h * 0.5
+  sbx_check(s.at(tree) == 200.0 && h > 0.0, "grab the thumb below the top")
+  t.press_at(x, grab)
+  for i in 1..=10 {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab - i.to_double() * 10.0)
+    t.frame(ms=16.0)
+  }
+  sbx_check(s.at(tree) == 0.0, "dragged past the top")
+  first.set(0)
+  t.frame(ms=16.0)
+  let (_, before, _) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbx_check(s.at(tree) == 800.0 && before > y, "prepend while holding the thumb")
+  t.fake.time = t.fake.time + 16.0
+  t.move_to(x + dx, grab - 100.0 + dy)
+  t.frame(ms=16.0)
+  let (_, after, len) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let ratio = 50.0 * sbx_row_h / 320.0
+  sbx_check((s.at(tree) - 800.0 - dy * ratio).abs() < 0.01 && (after - before - dy).abs() < 0.01 && len == h,
+    "after prepend, move (\{dx}, \{dy}), offset \{s.at(tree)}, thumb step \{after - before}")
+  t.release(x + dx, grab - 100.0 + dy)
+  t.dispose()
+}
+
+test "scroll_bar_extra: moving sideways after a prepend holds the anchored offset" {
+  sbx_prepend_drag(1.0, 0.0)
+}
+
+test "scroll_bar_extra: dragging down after a prepend uses only the new movement" {
+  sbx_prepend_drag(0.0, 1.0)
+}
+
+test "scroll_bar_extra: dragging up after a prepend uses only the new movement" {
+  sbx_prepend_drag(0.0, -1.0)
+}
+
+test "scroll_bar_extra: at the real end the hand must come back to the thumb" {
+  let s = view::Scroll::list()
+  let t = sbx_list(s, signals::signal(sbx_total), None, signals::ref_new(0))
+  t.frame(ms=16.0)
+  sbx_bring_out(t)
+  let tree = sbx_tree()
+  let (x, top, len) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = top + len * 0.5
+  let travel = 320.0 - 2.0 * top - len
+  t.press_at(x, grab)
+  for by in [10.0, 5.0, 0.0, -1.0] {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab + travel + by)
+    t.frame(ms=16.0)
+    let (_, y, _) = sbx_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    let back = dmin(by, 0.0)
+    sbx_check((y - top - travel - back).abs() < 0.01 && (s.at(tree) - s.most() - back * s.most() / travel).abs() < 0.01, "real end \{by}")
+  }
+  t.release(x, grab + travel - 1.0)
+  t.dispose()
+}
+
+test "scroll_bar_extra: how far it goes, its bar's being and what it asks near its foot are its own" {
+  // (less than a screen loaded: no bar however much more is reckoned, nothing to drag)
+  let loaded = signals::signal(5)
+  let s = view::Scroll::list()
+  let asked = signals::ref_new(0)
+  let t = sbx_list(s, loaded, Some(sbx_more(loaded)), asked)
+  t.frame(ms=16.0)
+  let tree = sbx_tree()
+  sbx_bring_out(t)
+  sbx_check(s.most() == 0.0 && s.reach() == 0.0, "short: goes nowhere (\{s.most()}, \{s.reach()})")
+  sbx_check(sbx_thumb() is None, "short: no thumb shows for what is not loaded")
+  t.press_at(393.0, 20.0)
+  for k in 1..=10 {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(393.0, 20.0 + k.to_double() * 20.0)
+    t.frame(ms=16.0)
+  }
+  t.release(393.0, 220.0)
+  t.frame(ms=16.0)
+  sbx_check(s.at(tree) == 0.0, "short: its edge dragged scrolls nothing (\{s.at(tree)})")
+  t.dispose()
+  // (30 loaded, wheeled down to its foot alike with and without: how far it goes and what it asks the same each step)
+  let runs : Array[Array[(Double, Double, Double, Int)]] = []
+  for with_extra in [true, false] {
+    let loaded = signals::signal(30)
+    let s = view::Scroll::list()
+    let asked = signals::ref_new(0)
+    let t = sbx_list(s, loaded, if with_extra { Some(sbx_more(loaded)) } else { None }, asked)
+    t.frame(ms=16.0)
+    let tree = sbx_tree()
+    sbx_bring_out(t)
+    let seen : Array[(Double, Double, Double, Int)] = []
+    for _ in 0..<24 {
+      t.wheel(395.0, 160.0, 50.0)
+      t.frame(ms=16.0)
+      seen.push((s.at(tree), s.most(), s.reach(), asked.v))
+    }
+    runs.push(seen)
+    t.dispose()
+  }
+  for i in 0..<runs[0].length() {
+    let (a0, m0, r0, q0) = runs[0][i]
+    let (a1, m1, r1, q1) = runs[1][i]
+    sbx_check(a0 == a1 && m0 == m1 && r0 == r1 && q0 == q1, "step \{i}: the same with and without (\{a0}, \{m0}, \{r0}, \{q0}) vs (\{a1}, \{m1}, \{r1}, \{q1})")
+  }
+  let (a_end, m_end, _, q_end) = runs[0][runs[0].length() - 1]
+  sbx_check(m_end == 880.0 && a_end == m_end, "wheeled to the foot of the 30 loaded (\{a_end} of \{m_end})")
+  sbx_check(q_end > 0, "near its foot it asked for more (\{q_end})")
+}
+
+test "scroll_bar_extra: less than nothing, no number or past all reckoning is none; not told, as before" {
+  let loaded = signals::signal(30)
+  let asked = signals::ref_new(0)
+  // (as without: the thumb where and as long as with none told)
+  let shapes : Array[(Double, Double)] = []
+  let bad : Array[Option[() -> Double]] = [
+    None,
+    Some(fn() { 0.0 }),
+    Some(fn() { -2400.0 }),
+    Some(fn() { 0.0 / 0.0 }),
+    Some(fn() { 1.0 / 0.0 }),
+    Some(fn() { -1.0 / 0.0 }),
+    Some(fn() { 1.0e13 }),
+  ]
+  for extra in bad {
+    let s = view::Scroll::list()
+    let t = sbx_list(s, loaded, extra, asked)
+    t.frame(ms=16.0)
+    let tree = sbx_tree()
+    sbx_bring_out(t)
+    s.put(400.0)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    let (_, y, h) = match sbx_thumb() {
+      Some(p) => p
+      None => { sbx_check(false, "a thumb in sight"); return }
+    }
+    sbx_check(y == y && h == h && h > 0.0, "a number, its thumb (\{y}, \{h})")
+    sbx_check(s.at(tree) == 400.0 && s.most() == 880.0, "how far it goes untouched (\{s.at(tree)} of \{s.most()})")
+    shapes.push((y, h))
+    t.dispose()
+  }
+  let (y0, h0) = shapes[0]
+  for i in 1..<shapes.length() {
+    let (y, h) = shapes[i]
+    sbx_check(y == y0 && h == h0, "case \{i}: as with none told (\{y}, \{h} vs \{y0}, \{h0})")
+  }
+  // (and a sane amount told: a shorter thumb, further up for the same place)
+  let s = view::Scroll::list()
+  let t = sbx_list(s, loaded, Some(fn() { 2400.0 }), asked)
+  t.frame(ms=16.0)
+  sbx_bring_out(t)
+  s.put(400.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let (_, y, h) = sbx_thumb().unwrap_or((0.0, 0.0, 0.0))
+  sbx_check(h < h0 - 1.0 && y < y0 - 1.0, "2400 more told: shorter and further up (\{y}, \{h} vs \{y0}, \{h0})")
+  t.dispose()
+}
