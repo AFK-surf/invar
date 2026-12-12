@@ -330,7 +330,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
       reach(inst, k, r, cut=false)
       layers.push(r)
       items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 }, head: None })
-    } else if kind == 11 && inst[o + 13] > f0 {
+    } else if kind == 11 && is_kind11_band(inst, o) {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       let turned = inst[o + 32] != f0

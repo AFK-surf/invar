@@ -283,6 +283,7 @@ fn shape_glyph_gone(k : Int) -> Unit {
   if k <= shape_glyph_key_base {
     match shapes_cache.glyph_to_tile.get(k) {
       Some((rkey, _, _, sx, sy, sw, sh)) => {
+        shape_evict_gen.v += 1L
         let tkey = ShapeTileKey::{
           content_id: rkey.content_id,
           sc_bits: rkey.sc_bits,
@@ -307,6 +308,9 @@ fn shape_glyph_gone(k : Int) -> Unit {
 /// Clear L2 tile bindings on atlas generation reset while keeping the L1 A8 raster LRU warm
 /// (re-uploads on the next frame without re-rasterising).
 fn shapes_atlas_forget() -> Unit {
+  if !shapes_cache.glyph_to_tile.is_empty() {
+    shape_evict_gen.v += 1L
+  }
   shapes_cache.next_glyph_key = shape_glyph_key_base
   shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
