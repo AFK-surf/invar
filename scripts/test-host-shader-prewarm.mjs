@@ -524,6 +524,38 @@ function softwareBrowser(options = {}) {
   return b;
 }
 
+function compactKinds(g) {
+  return [...g.shaderSrc.values()].filter(src => src.includes('#define MB_COMPACT 1\n'))
+    .map(src => Number(src.match(/#define ONE_KIND (-?\d+)/)[1]));
+}
+
+test('compact fragments follow main-context detection and reuse the original program slots', () => {
+  const b = softwareBrowser();
+  let queries = 0;
+  b.H.renderInfo = () => { queries++; return 'SwiftShader'; };
+  const layer = inst => b.H.layerRender(1, 192, 192, 2, inst, 1);
+  assert.equal(layer(makeInst(10)), 1);
+  assert.deepEqual(compactKinds(b.gl), []);
+  assert.equal(queries, 0);
+  b.H.present(makeInst(7, 8), 1, 1, 1, 1);
+  assert.deepEqual(compactKinds(b.gl), [7]);
+  assert.ok(b.runNextRaf());
+  assert.equal(layer(makeInst(7, 8)), 1);
+  b.H.present(makeInst(10), 1, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), [10, 7]);
+  assert.equal(queries, 1);
+
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  b.gl.setLost(false);
+  b.canvas.dispatch('webglcontextrestored');
+  b.H.renderInfo = () => { queries++; return 'ANGLE (Metal)'; };
+  b.H.present(makeInst(7, 8), 1, 1, 1, 1);
+  assert.equal(queries, 2);
+  assert.deepEqual(b.gl.oneKinds(), [10, 7, 7]);
+  assert.deepEqual(compactKinds(b.gl), [7]);
+});
+
 test('SwiftShader finishes each link and first draw before starting the next program', () => {
   let ready = false, first = 0;
   const b = softwareBrowser({ syncStatus: () => ready });
@@ -1026,6 +1058,7 @@ test('SwiftShader first draws the requested post modes, then each liquid slot as
   }
   assert.deepEqual(instances.map(([, inst]) => inst[5]), [6, 6, 6]);
   assert.deepEqual(kindDraws(b.gl), [['20:plain', 1], ['21', 1], ['13', 1]]);
+  assert.deepEqual(compactKinds(b.gl), [20, 21, 13]);
   const { RGBA8, RGB10_A2 } = b.gl.gl;
   const formats = b.gl.ops.filter(([op]) => op === 'texStorage2D').map(op => op.slice(3));
   assert.deepEqual(formats, [RGB10_A2, RGB10_A2, RGBA8, RGBA8, RGBA8].map(f => [f, 1, 1]));
@@ -1383,6 +1416,7 @@ test('unknown renderers, hardware, parallel links and synchronous paths skip fir
     assert.equal(b.H.isShaderWaiting(), false, path);
     assert.equal(b.gl.count('drawArraysInstanced'), 2, path);
     assert.equal(b.gl.count('blitFramebuffer'), 0, path);
+    assert.deepEqual(compactKinds(b.gl), [], path);
     if (path === 'reference') {
       assert.equal(reads, 2);
       assert.equal(b.win.__mbref.ref10, 'data:image/png,1');
@@ -1408,11 +1442,13 @@ test('unknown renderers, hardware, parallel links and synchronous paths skip fir
       assert.ok(b.runNextRaf());
       assert.equal(queries, 1);
       assert.equal(reads, 3);
+      assert.deepEqual(compactKinds(b.gl), [7, 2, 11]);
     }
   }
   const b = softwareBrowser();
   b.H.present(makeInst(17), 1, 1, 1, 1);
   assert.deepEqual(b.gl.oneKinds(), [-1]);
+  assert.deepEqual(compactKinds(b.gl), [-1]);
   assert.equal(b.H.isShaderWaiting(), false);
   assert.equal(b.gl.count('drawArraysInstanced'), 1);
 });
@@ -1434,6 +1470,8 @@ test('synchronous layers and child windows leave the main first-use wait alone',
   popup.rafs.shift()(16);
   assert.equal(popup.gl.count('drawArraysInstanced'), 1);
   assert.equal(popup.gl.createdSyncs.size, 1);
+  assert.deepEqual(compactKinds(popup.gl), []);
+  assert.deepEqual(compactKinds(b.gl), [10, 1]);
   assert.deepEqual(popup.gl.createdSyncs, popup.gl.deletedSyncs);
   b.H.windows(3, wid, '');
   await flushMicrotasks();

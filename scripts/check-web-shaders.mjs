@@ -295,6 +295,27 @@ function buildHtmlPage(programs) {
       };
       drainErr();
 
+      // Compare the same vertex, clip specialization and inputs with only the fragment mode changed.
+      const compareCompact = (name, label, scale, draw, hole = false) => {
+        const full = draw(name);
+        const compact = draw(name + ' compact');
+        let maxDiff = 0, visible = 0, partial = 0;
+        for (let i = 0; i < full.length; i++) {
+          maxDiff = Math.max(maxDiff, Math.abs(full[i] - compact[i]));
+          if (i % 4 === 3 && full[i]) {
+            visible++;
+            if (full[i] < 255) partial++;
+          }
+        }
+        const center = full[((canvas.height / 2) * canvas.width + canvas.width / 2) * 4 + 3];
+        const glErrors = drainErr();
+        const ok = !glErrors.length && maxDiff === 0 && visible > 0 && visible < full.length / 4 &&
+          partial > 0 && (hole ? center === 0 : center > 0);
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:compact ' + name + ' ' + label + ' @' + scale + 'x',
+          ok, maxDiff, visible, partial, center, glErrors });
+      };
+
       // 1. FS_FLAT solid rect (1.0, 0.25, 0.5, 1.0) -> [255, 64, 128, 255]
       {
         const p = linkProg('FS_FLAT');
@@ -663,6 +684,25 @@ function buildHtmlPage(programs) {
             sample.fill(3, 24, 28);
             compare('straight edge', true);
           }
+          const box = new Float32Array(INST);
+          box.set([0, 0, W, H, 0, 0, 0, 0, 0.2, 0.5, 0.9, 1]);
+          box.set([1.25, 1.5, 14.75, 14.5], 16);
+          box.set([2, 3, 4, 5], 24);
+          box.set([-1, 0, 0.5, 1], 28);
+          const drawBox = name => render(name, box, scale, true);
+          compareCompact('FS(ONE_KIND=0)', 'unequal smooth corners', scale, drawBox);
+          box.set([2.5, 0.75, 13.5, 15.25], 40);
+          box.set([4, 5, 2, 3], 44);
+          box.set([1, 0.5, 0, -1], 48);
+          compareCompact('FS(ONE_KIND=0)', 'intersection', scale, drawBox);
+          box[45] = -2;
+          compareCompact('FS(ONE_KIND=-1)', 'positive outer radius wins', scale, drawBox);
+          box.set([4.25, 4.5, 11.75, 11.5], 40);
+          box.set([-1, -2, -3, -1.5], 44);
+          compareCompact('FS(ONE_KIND=0)', 'rounded exclusion', scale, drawBox, true);
+          box.fill(0, 24, 28);
+          compareCompact('FS(ONE_KIND=-1)', 'hard edge and exclusion', scale, drawBox, true);
+
           // Compare the host's fixed vertex and short fragment together against the
           // dynamic adaptive vertex and the original two-clip fragment, byte for byte.
           const compareClip = (kind, sample, label) => {
@@ -681,6 +721,7 @@ function buildHtmlPage(programs) {
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:short clip ' + kind + ' ' + label + ' @' + scale + 'x',
               ok, maxDiff, center, outside, partial, glErrors });
+            compareCompact(name + ' short clip', label, scale, prog => render(prog, sample, scale, true));
           };
           const shadow = new Float32Array(INST);
           shadow.set([2, 2, 12, 12, 0, 2, 0, 1.5, 0.1, 0.2, 0.3, 0.8]);
@@ -723,6 +764,13 @@ function buildHtmlPage(programs) {
             const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+            if (kind === 18 || kind === 6) {
+              sample.set([2.25, 2.5, 13.75, 13.5], 16);
+              sample.set([3, 4, 5, 2], 24);
+              sample.set([1, -1, 0, 0.5], 28);
+              compareCompact(kind === 18 ? 'FS(ONE_KIND=-1)' : name, kind === 18 ? 'quad' : 'merged',
+                scale, prog => render(prog, sample, scale, true));
+            }
             if (kind === 0 || kind === 7 || kind === 11 || kind === 20) {
               sample.set([4 + 0.5 / scale, 2, 14 + 0.5 / scale, 14], 16);
               compareClip(kind, sample, 'hard edge');
@@ -888,14 +936,14 @@ function buildHtmlPage(programs) {
         canvas.height = PH;
         gl.viewport(0, 0, PW, PH);
 
-        const renderLiquid = (progName, inst) => {
+        const renderLiquid = (progName, inst, scale = 1) => {
           const p = linkProg(progName);
           gl.useProgram(p);
           const loc = (n) => gl.getUniformLocation(p, n);
           gl.uniform2f(loc('u_vp'), PW, PH);
           gl.uniform2f(loc('u_origin'), 0, 0);
-          gl.uniform1f(loc('u_scale'), 1.0);
-          gl.uniform1f(loc('u_top'), PH);
+          gl.uniform1f(loc('u_scale'), scale);
+          gl.uniform1f(loc('u_top'), PH * scale);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 0);
           if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
@@ -915,8 +963,8 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
-          const buf = new Uint8Array(PW * PH * 4);
-          gl.readPixels(0, 0, PW, PH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          const buf = new Uint8Array(PW * PH * scale * scale * 4);
+          gl.readPixels(0, 0, PW * scale, PH * scale, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           return buf;
         };
         const maxByteDiff = (a, b) => {
@@ -968,6 +1016,25 @@ function buildHtmlPage(programs) {
         const clrOk = clrErrs.length === 0 && dClr === 0;
         if (clrOk) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=21)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
+
+        for (const scale of [2, 3]) {
+          canvas.width = PW * scale;
+          canvas.height = PH * scale;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          const check = (name, label, inst) =>
+            compareCompact(name, label, scale, prog => renderLiquid(prog, inst, scale));
+          check('FS(ONE_KIND=13)', 'transition', mkLiq(i => { i[11] = 0.105; }));
+          for (const side of [-1, -2]) {
+            check('FS(ONE_KIND=13)', 'tail ' + side, mkLiq(i => { i[23] = side; }));
+          }
+          check('FS(ONE_KIND=20) short clip', 'regular', regCases[0]);
+          check('FS(ONE_KIND=20)', 'rounded clip', mkLiq(i => {
+            i.set([6.25, 5.5, 58.75, 59.5], 16);
+            i.set([20, 18, 16, 22], 24);
+            i.set([0, 0.5, 1, -1], 28);
+          }));
+          for (const [i, inst] of clrCases.entries()) check('FS(ONE_KIND=21)', 'clear ' + i, inst);
+        }
 
         gl.deleteTexture(bdPatTex);
         canvas.width = W;
@@ -3445,6 +3512,15 @@ async function runCheck() {
       programs.push({ name: name + ' short clip', vs: host.vertexFor(kind), fs: host.fragmentSource(kind, true) });
     }
   }
+  const addCompact = (kind, short) => {
+    const host = kind === 7 || kind === 11 ? small : shaders;
+    const name = 'FS(ONE_KIND=' + kind + (host === small ? ',ATLAS=8)' : ')') + (short ? ' short clip' : '');
+    const fs = host.fragmentSource(kind, short, true);
+    if (!fs.includes('#define MB_COMPACT 1\n')) throw new Error('Missing compact fragment for ' + name);
+    programs.push({ name: name + ' compact', vs: host.vertexFor(kind), fs });
+  };
+  for (const kind of [-1, 0, 6, 13, 20, 21]) addCompact(kind, false);
+  for (const kind of [0, 2, 7, 11, 20]) addCompact(kind, true);
   const html = buildHtmlPage(programs);
 
   let resolveResult;
