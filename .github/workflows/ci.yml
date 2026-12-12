@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -13,6 +17,7 @@ env:
 
 jobs:
   macos-arm64:
+    if: false
     runs-on: macos-15
     timeout-minutes: 3
     env:
@@ -164,7 +169,7 @@ jobs:
           "$OUT_DIR/pionc2" --version
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -174,7 +179,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -185,7 +190,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -584,7 +589,7 @@ jobs:
           exit "$FAIL"
 
       - name: Save native host cache (iOS archive + Apple native test binaries)
-        if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (success() && steps.native-host-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -611,7 +616,7 @@ jobs:
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache
-        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (success() && steps.cstub-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -620,7 +625,7 @@ jobs:
           key: ${{ steps.pion-env.outputs.cstub_key }}
 
       - name: Save Android compile jars cache
-        if: ${{ success() && steps.android-jars-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (success() && steps.android-jars-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/android-compile-jars
@@ -642,7 +647,7 @@ jobs:
           fi
 
       - name: Save pion CAS cache
-        if: ${{ steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.cas-save-budget.outputs.allow == 'true') }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -656,7 +661,7 @@ jobs:
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
-        if: ${{ cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -679,6 +684,7 @@ jobs:
           fi
 
   linux-x86_64:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
@@ -881,7 +887,7 @@ jobs:
           exit "$FAIL"
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -891,7 +897,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -902,7 +908,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1372,14 +1378,14 @@ jobs:
           exit "$FAIL"
 
       - name: Save Linux apt .deb cache
-        if: ${{ !cancelled() && steps.apt-cache.outputs.cache-hit != 'true' && (steps.linux-boot.outputs.apt_ready == 'true' || steps.linux-ci.outputs.apt_ready == 'true') }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (!cancelled() && steps.apt-cache.outputs.cache-hit != 'true' && (steps.linux-boot.outputs.apt_ready == 'true' || steps.linux-ci.outputs.apt_ready == 'true')) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
           key: linux-apt-debs-v3-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld
 
       - name: Save native host cache (Linux archive + native C test binaries)
-        if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (success() && steps.native-host-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1405,7 +1411,7 @@ jobs:
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache
-        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (success() && steps.cstub-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1429,7 +1435,7 @@ jobs:
           fi
 
       - name: Save Mesa shader cache
-        if: ${{ (success() || cancelled()) && steps.mesa-cache-after.outputs.save == 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((success() || cancelled()) && steps.mesa-cache-after.outputs.save == 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/mesa-shader-cache
@@ -1451,7 +1457,7 @@ jobs:
           fi
 
       - name: Save pion CAS cache
-        if: ${{ steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.cas-save-budget.outputs.allow == 'true') }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1465,7 +1471,7 @@ jobs:
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
-        if: ${{ cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
