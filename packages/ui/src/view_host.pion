@@ -1271,12 +1271,9 @@ fn view_words_rescaled_for_face(face : Int) -> Unit {
 }
 
 ///|
-/// A resize can mount a branch immediately. Set the clock first, then publish the grid, scale, window and
+/// A resize can mount a branch immediately. Publish the grid, scale, window and
 /// keyboard together so layout and before-frame hooks see the same dimensions.
-fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Double, h : Double, scale : Double, t : Double, z : Double) -> Unit {
-  if initial_tree is Some(tree) {
-    signals::untracked(fn() { tree.at(t) })
-  }
+fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Double, h : Double, scale : Double, z : Double) -> Unit {
   signals::batch(fn() {
     if tree_window_zoom.v.untracked() != z {
       tree_window_zoom.v.set(z)
@@ -1313,8 +1310,14 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // Sample the logic time once, even if a hook installs another tree before layout.
   view_logic_at.v = h_now()
   let initial_tree = view_app.v
-  publish_frame_environment(c, initial_tree, w, h, scale, t, z)
-  run_before_frame_hooks()
+  let prepare = fn() {
+    publish_frame_environment(c, initial_tree, w, h, scale, z)
+    run_before_frame_hooks()
+  }
+  match initial_tree {
+    Some(tree) => tree.defer_drawing_clock(prepare)
+    Option::None => prepare()
+  }
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
     Some(tree) => tree
@@ -1323,10 +1326,13 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       return
     }
   }
+  // Let worker replies mark their bindings before the drawing clock can mark them for the same frame.
+  // Only the tree that survived the hooks is drawn at t, which can be ahead of the logic time.
+  signals::untracked(fn() { tree.at(t) })
   // Replacing a tree resets the window signals. The new tree needs this frame before its first layout.
   match initial_tree {
     Some(prev) if physical_equal(tree, prev) => ()
-    _ => publish_frame_environment(g(), Some(tree), w, h, scale, t, z)
+    _ => publish_frame_environment(g(), Some(tree), w, h, scale, z)
   }
   if frame_skip_deferred_fills_for_msgs() {
     tree.set_frame_defer_hydration(true)

@@ -1645,3 +1645,35 @@ test "lg_page_shell_not_scrollable_keeps_the_bar_title_with_large_title" {
   t.dispose()
   set_dark(None)
 }
+
+test "lg_split_shell_im_mouse_roundtrip" {
+  let show_detail = signals::signal(true)
+  let field = ui::Field::new(text="Draft")
+  let scroll = view::Scroll::new()
+  let sent = signals::signal(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      build_benchmark_im_scene(root, show_detail, field, scroll, sent)
+    },
+    w=800.0,
+    h=844.0,
+    scale=2.0,
+    pointing=ui::Pointing::Mouse,
+    theme=ui_theme,
+  )
+  let send = require_drawn(t, "Send", view::Role::Button)
+  t.move_to(send.x + send.w / 2.0, send.y + send.h / 2.0)
+  for w in [390.0, 800.0] {
+    t.resize_next(w, 844.0)
+    t.frame(ms=16.0)
+    debug_assert(field.text() == "Draft", "the composer keeps its draft across the breakpoint")
+    let button = require_drawn(t, "Send", view::Role::Button)
+    debug_assert(button.x < w, "the composer is visible in the current pane")
+    assert_apple_ui(t, label="split shell IM at \{w}")
+  }
+  let restored = require_drawn(t, "Send", view::Role::Button)
+  t.tap(restored.x + restored.w / 2.0, restored.y + restored.h / 2.0)
+  t.frame()
+  debug_assert(sent.get() == 1, "only the live composer sends the draft")
+  t.dispose()
+}

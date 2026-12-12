@@ -386,10 +386,10 @@ pub fn split_shell_node(
       let w = split.window_w()
       if w <= 0.0 { true } else { w >= breakpoint }
     }
-    // Wide layout: fixed sidebar (solid + 0.5pt hairline, or floating Tahoe glass island) + fill detail
-    split.show(
-      is_wide,
-      fn(wide : view::View) -> Unit {
+    // A shared editor must leave the old pane before the new pane can mount it.
+    split.switch_by(is_wide, fn(pane : view::View, wide_layout : Bool) -> Unit {
+      if wide_layout {
+        let wide = pane
         wide.fill().row(view::Live::Is(true)).clips(view::Live::Is(true))
         if floating_sidebar {
           wide.ground(view::Live::By(fn() { surface_in(wide).grouped_bg }))
@@ -453,13 +453,8 @@ pub fn split_shell_node(
             detail(dt)
           })
         }
-      },
-      at_once=true,
-    )
-    // Narrow layout: full-screen sidebar or full-screen detail controlled by `show_detail()`
-    split.show(
-      fn() { !is_wide() },
-      fn(narrow : view::View) -> Unit {
+      } else {
+        let narrow = pane
         narrow.fill().clips(view::Live::Is(true))
         narrow.show(
           fn() { !show_detail() },
@@ -483,9 +478,8 @@ pub fn split_shell_node(
           },
           at_once=true,
         )
-      },
-      at_once=true,
-    )
+      }
+    })
   })
 }
 

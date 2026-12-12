@@ -597,6 +597,8 @@ pub struct Tree {
   mut point_then : (Target) -> Unit
   mut hits : Int
   mut ticking : Bool
+  mut clock_deferred : Bool
+  mut clock_from : Double
   mut laying : Bool
   mut binding_running : Int
   mut bound_by_clock : Bool
@@ -802,6 +804,7 @@ pub struct Bound {
   priv mut told_at : Double
   priv mut by_clock : Bool
   priv mut answered : Bool
+  priv mut answered_at : Double
   priv mut moved : Array[Int]
   priv mut watch : Option[signals::Watch]
   priv mut run : () -> Unit
@@ -1076,6 +1079,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     point_then: fn(_) { },
     hits: 0,
     ticking: false,
+    clock_deferred: false,
+    clock_from: -1.0e30,
     laying: false,
     binding_running: 0,
     bound_by_clock: false,
@@ -2313,6 +2318,10 @@ fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
   signals::start_batch()
   let ticking_was = self.ticking
   self.ticking = true
+  // Only forward drawing steps delimit replies. Layout can borrow the clock and restore it.
+  if !beat && ms > self.clock.untracked() {
+    self.clock_from = self.clock.untracked()
+  }
   self.clock.set(ms)
   if beat {
     self.beat.set(ms)
@@ -3607,6 +3616,7 @@ fn Tree::bound_init(self : Tree, b : Bound) -> signals::Watch {
     (answering_now() ||
       (b.at >= 0 && !(self.ticking || (self.laying && !self.settling_unsettled) || self.handing) && !self.transition_gate(b.at))) {
       b.answered = true
+      b.answered_at = -1.0
     }
     if b.live && answering_depth.v > 0 && answer_held.v.is_empty() {
       self.answer_unsettled = true
@@ -3702,6 +3712,7 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
     told_at: -1.0,
     by_clock: false,
     answered: false,
+    answered_at: -1.0,
     moved: [],
     watch: Option::None,
     run: bound_runs_not,
@@ -4007,6 +4018,7 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
       Option::None => self.logic
     }
   }
+  signals::start_batch()
   if !already_in_cause && !already_in_flush {
     self.advance_logic(at)
     self.flush_cause_at = at
@@ -4016,7 +4028,6 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   // change, so a child already queued by the new data cannot run before its parent has had the chance to let it go.
   let held_was = answer_held.v
   cause_open.v += 1
-  signals::start_batch()
   self.advance_clock(at)
   let was = self.cause_at
   self.cause_at = at
@@ -4823,6 +4834,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         told_at: -1.0,
         by_clock: false,
         answered: false,
+        answered_at: -1.0,
         moved: [],
         watch: Option::None,
         run: bound_runs_not,
@@ -4846,13 +4858,21 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         tree.looks_reading = looks_was
         tree.binding_reading = reading_was
         let was = tree.cause_at
-        tree.cause_at = b.told_at
+        let told_at = b.told_at
+        tree.cause_at = told_at
         b.told_at = -1.0
         let by_clock_was = tree.bound_by_clock
         tree.bound_by_clock = b.by_clock
         let answered_was = tree.binding_answered
+        let carried_at = b.answered_at
+        b.answered_at = -1.0
         tree.binding_answered = b.answered
         b.answered = false
+        // A delayed read may still belong to the step that crossed the reply time,
+        // including a predicted presentation. A step starting there or later cannot.
+        if carried_at >= 0.0 && tree.clock.untracked() >= carried_at && tree.clock_from >= carried_at {
+          tree.binding_answered = false
+        }
         tree.binding_running = tree.binding_running + 1
         let was_sub = signals::push_untracked()
         let n = tree.nodes[at]
@@ -4879,6 +4899,22 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
             }
           } else {
             work.same = work.same + 1
+            // Layout can pull a reply before the drawing clock reaches its cause.
+            // Keep the answer for the binding's read at that time.
+            if tree.binding_answered {
+              let at_now = if told_at >= 0.0 {
+                told_at
+              } else {
+                match tree.time {
+                  Some(now) => now()
+                  Option::None => tree.logic
+                }
+              }
+              if tree.clock.untracked() < at_now {
+                b.answered = true
+                b.answered_at = at_now
+              }
+            }
           }
         }
         signals::pop_untracked(was_sub)
@@ -16042,8 +16078,19 @@ fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
 }
 
 ///|
+/// Keep structural changes at their logical time while the host publishes the frame's
+/// environment and drains replies. This defers only advance_clock. A direct Tree::at
+/// still sets the drawing clock, as the host does on the surviving tree.
+pub fn Tree::defer_drawing_clock(self : Tree, f : () -> Unit) -> Unit {
+  let was = self.clock_deferred
+  self.clock_deferred = true
+  f()
+  self.clock_deferred = was
+}
+
+///|
 fn Tree::advance_clock(self : Tree, upto : Double) -> Unit {
-  if !self.advancing && upto > self.clock.untracked() {
+  if !self.clock_deferred && !self.advancing && upto > self.clock.untracked() {
     self.at(upto)
   }
 }
