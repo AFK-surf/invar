@@ -552,3 +552,55 @@ test "paged atlas: a page's square in use made smaller for tests keeps the host'
   }
   page_host_done()
 }
+
+///|
+/// Place one glyph per plot. Check the first page is a permutation and the next begins in row order.
+fn check_page_order(b : PagedAtlas, n : Int, small : Bool) -> Unit {
+  let seen = Array::make(n * n, false)
+  b.next_frame()
+  for k in 0..<(n * n + n) {
+    guard b.place(k, 512, 512, fn(_) { panic("evicted a visible plot") }) is Some((_, x, y)) else {
+      panic("missing plot")
+    }
+    let i = k % (n * n)
+    let top = if k < n * n { 0 } else { b.side() }
+    let row = (y - top) / 512
+    let col = x / 512
+    ha_assert(x == col * 512 && y == top + row * 512 && col >= 0 && col < n && row >= 0 && row < n, "plot bounds")
+    if top == 0 {
+      ha_assert(!seen[row * n + col], "duplicate plot")
+      seen[row * n + col] = true
+    }
+    if small && top == 0 && i < 16 {
+      ha_assert(col == i % 4 && row == i / 4, "first sixteen plots")
+    } else if !small || top > 0 || i == 63 {
+      ha_assert(col == i % n && row == i / n, "row order")
+    } else if i == 16 {
+      ha_assert(col >= 4 || row >= 4, "seventeenth plot outside the small texture")
+    }
+  }
+  ha_assert(b.pages() == 2, "one full page and the next row")
+}
+
+test "paged atlas: only the first full macOS page starts in the small texture" {
+  for os in 0..<6 {
+    let _host = PageHost::install(2)
+    let h = Host::noop()
+    h.platform = fn() { os }
+    h.atlas_size = fn(_) { 4096 }
+    set_host(h)
+    let b = PagedAtlas::new(false, 4096, fn() { () })
+    check_page_order(b, 8, os == 0)
+    b.clear()
+    check_page_order(b, 8, os == 0)
+    if os == 0 {
+      set_atlas_page_use(2048)
+      b.clear()
+      check_page_order(b, 4, false)
+      set_atlas_page_use(0)
+      b.clear()
+      check_page_order(b, 8, true)
+    }
+    page_host_done()
+  }
+}
