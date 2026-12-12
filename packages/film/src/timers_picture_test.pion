@@ -7,7 +7,7 @@ import "view"
 
 test "film: a picture at 400 ms takes every run of a 16 ms timer asking itself again" {
   let n = signals::ref_new(0)
-  let made = "/tmp/invar_film_test_timers_picture.png"
+  let made = film_test_tmp("invar_film_test_timers_picture.png")
   let ok = picture(fn(root : view::View) {
     let _ = root.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
     let tick : Array[() -> Unit] = []

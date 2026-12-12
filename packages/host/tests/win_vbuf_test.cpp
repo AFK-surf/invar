@@ -899,7 +899,7 @@ static void test_win_triple_buffer_headroom(void) {
   win_device_teardown();
   rw = &render_wins[0];
   render_win_fresh(rw);
-  HWND hw = CreateWindowExW(0, L"STATIC", L"win_triple_buf_test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 160, 160,
+  HWND hw = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"win_triple_buf_test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 160, 160,
                             NULL, NULL, NULL, NULL);
   CHECK(hw != NULL);
   if (hw) {
@@ -1046,7 +1046,7 @@ static void test_strict_surface_waits_for_dcomp(void) {
   rw = &render_wins[0];
   SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
   SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-  HWND primary = CreateWindowExW(0, L"STATIC", L"strict primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL, NULL,
+  HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"strict primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL, NULL,
                                  NULL, NULL);
   HWND side = primary ? CreateWindowExW(0, L"STATIC", L"strict side", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
                                         NULL, NULL, NULL) : NULL;
@@ -1183,7 +1183,7 @@ static void test_opaque_fallback_surface(void) {
   rw = &render_wins[0];
   SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
   SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-  HWND primary = CreateWindowExW(0, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
+  HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
                                  NULL, NULL, NULL);
   HWND side = primary ? CreateWindowExW(0, L"STATIC", L"opted in", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
                                         NULL, NULL, NULL) : NULL;
@@ -4744,8 +4744,8 @@ int main(void) {
 
     // 24b–24d. Real Win32 HWNDs + FakeSwapChain to verify multi-window visibility, WM_SHOWWINDOW(FALSE) hiding_hwnd,
     // IsIconic (minimized without transparent Present), and any_visible gating of IDXGIDevice3::Trim().
-    HWND h0 = CreateWindowExW(0, L"STATIC", L"g5_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
-    HWND h1 = CreateWindowExW(0, L"STATIC", L"g5_w1", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    HWND h0 = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"g5_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    HWND h1 = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"g5_w1", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
     CHECK(h0 != NULL && h1 != NULL);
     if (h0 && h1) {
       int prev_off = is_offscreen_mode;
@@ -5039,7 +5039,7 @@ int main(void) {
     CHECK(mb_win_paced_fallback_ms(60.0) == 0.0);
 
     // 26d. Real D3D11 WARP + visible HWND: mb_render_trim_all() trims even visible windows without presenting 16x16.
-    HWND hs = CreateWindowExW(0, L"STATIC", L"suspend_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64,
+    HWND hs = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"suspend_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64,
                               NULL, NULL, NULL, NULL);
     CHECK(hs != NULL);
     if (hs) {

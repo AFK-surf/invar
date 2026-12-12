@@ -9,7 +9,7 @@ import "ui"
 import "view"
 
 fn a3b_unique_png(tag : String) -> String {
-  "/tmp/invar_wave_a3b_" + tag + "_" + hostapi::now().to_int().to_string() + ".png"
+  film_test_tmp("invar_wave_a3b_" + tag + "_" + hostapi::now().to_int().to_string() + ".png")
 }
 
 fn a3b_read_px(path : String, x : Int, y : Int) -> (Int, Int, Int) {

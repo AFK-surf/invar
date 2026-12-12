@@ -43,6 +43,7 @@ extern "C" fn c_film_read_file(path : Ptr, path_len : Int64, out : Ptr, cap : In
 extern "C" fn c_film_pid() -> Int = "pion_film_pid"
 extern "C" fn c_film_remove_file(path : Ptr, path_len : Int64) -> Int = "pion_film_remove_file"
 extern "C" fn c_film_ensure_parent_dir(path : Ptr, path_len : Int64) -> Int = "pion_film_ensure_parent_dir"
+extern "C" fn c_film_run_dir(out : Ptr, cap : Int64) -> Int64 = "pion_film_run_dir"
 
 pub fn is_supported() -> Bool {
   c_film_supported() != 0
@@ -182,4 +183,17 @@ pub fn remove_file(path : String) -> Bool {
 
 pub fn ensure_parent_dir(path : String) -> Bool {
   c_film_ensure_parent_dir(str_data_ptr(path), path.length().to_int64()) != 0
+}
+
+///|
+/// This run's own directory for files it writes and lets go (made once, under TMPDIR or /tmp, %TEMP% on Windows, with
+/// a name no other run takes, and removed with what is in it when the process exits), or "" when it could not be made.
+pub fn run_dir() -> String {
+  let cap = 4096
+  let buf = Array::make(cap, 0 as Byte)
+  let n = c_film_run_dir(array_data_ptr(buf), cap.to_int64())
+  if n <= 0L || n > cap.to_int64() {
+    return ""
+  }
+  bytes_from_ptr(array_data_ptr(buf), n.to_int()).to_string()
 }

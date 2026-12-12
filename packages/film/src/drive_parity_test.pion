@@ -10,7 +10,7 @@ test "film_drive_utf8_tap_exact_until_and_type" {
   let tapped_draft = ui::ref_new(false)
   let tapped_exact = ui::ref_new(false)
   let fld = ui::Field::new()
-  let path = "/tmp/invar_film_drive_utf8_\{process_id()}.png"
+  let path = film_test_tmp("invar_film_drive_utf8_\{process_id()}.png")
 
   let ok = picture(
     fn(root : view::View) -> Unit {
@@ -74,7 +74,7 @@ test "film_drive_utf8_tap_exact_until_and_type" {
 
 test "film_drive_timeout_exit_back_icon_and_negative_coords" {
   // 1. Short `timeout` fails fast on missing target.
-  let fail_path = "/tmp/invar_film_drive_timeout_fail_\{process_id()}.png"
+  let fail_path = film_test_tmp("invar_film_drive_timeout_fail_\{process_id()}.png")
   let ok_timeout_fail = picture(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(b : view::View) -> Unit {
@@ -98,7 +98,7 @@ test "film_drive_timeout_exit_back_icon_and_negative_coords" {
   let drag_start_x = ui::ref_new(0.0)
   let drag_start_y = ui::ref_new(0.0)
   let drag_end_x = ui::ref_new(0.0)
-  let ok_path = "/tmp/invar_film_drive_directives_\{process_id()}.png"
+  let ok_path = film_test_tmp("invar_film_drive_directives_\{process_id()}.png")
 
   let ok = picture(
     fn(root : view::View) -> Unit {
@@ -171,9 +171,9 @@ test "film_drive_timeout_exit_back_icon_and_negative_coords" {
 
 test "film_mp4_and_frame_capture_with_utf8_prepare_and_exit" {
   let step = signals::signal(0)
-  let mp4_path = "/tmp/invar_film_drive_utf8_clip_\{process_id()}.mp4"
-  let last_path = "/tmp/invar_film_drive_utf8_last_\{process_id()}.png"
-  let frame_path = "/tmp/invar_film_drive_utf8_frame_\{process_id()}.png"
+  let mp4_path = film_test_tmp("invar_film_drive_utf8_clip_\{process_id()}.mp4")
+  let last_path = film_test_tmp("invar_film_drive_utf8_last_\{process_id()}.png")
+  let frame_path = film_test_tmp("invar_film_drive_utf8_frame_\{process_id()}.png")
 
   let make_scene = fn() -> (view::View) -> Unit {
     fn(root : view::View) -> Unit {

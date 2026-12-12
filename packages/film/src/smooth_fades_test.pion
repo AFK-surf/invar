@@ -6,7 +6,7 @@ import "view"
 // At 3x a 42pt fade spans 126 pixels. Pixel centers 31.5 and 94.5 are exactly a quarter and three quarters in.
 fn fade_picture(smooth : Bool, glass : Bool, name : String) -> FixedArray[Byte] {
   let dir = hostapi::process_env("INVAR_FADE_SHOTS")
-  let path = if dir == "" { "/tmp/invar_fade_\{process_id()}_\{name}.png" } else { dir + "/" + name + ".png" }
+  let path = if dir == "" { film_test_tmp("invar_fade_\{process_id()}_\{name}.png") } else { dir + "/" + name + ".png" }
   let ok = picture(fn(root : view::View) {
     root.bg(0x000000FFL)
     if glass {

@@ -32,6 +32,7 @@ int64_t pion_film_read_file(const char *path, int64_t path_len, uint8_t *out, in
 int32_t pion_film_pid(void);
 int32_t pion_film_remove_file(const char *path, int64_t path_len);
 int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len);
+int64_t pion_film_run_dir(char *out, int64_t cap);
 
 #ifdef __cplusplus
 }
