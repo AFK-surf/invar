@@ -9,8 +9,8 @@ import "signals"
 /// frame by frame from the last frame held on (the hand let go after it), then where it is drawn once caught again
 /// after the last of those, before any frame. A page's list as on `feel` (the desktop's, iOS's, Android's at 3 pixels
 /// a point).
-fn hand_moment_run(ahead : Double, late : Double, feel : ListFeel) -> (Array[Double], Double) {
-  let scroll = Scroll::new()
+fn hand_moment_run(ahead : Double, late : Double, feel : ListFeel, plain? : Bool) -> (Array[Double], Double) {
+  let scroll = if plain.unwrap_or(false) { Scroll::plain() } else { Scroll::new() }
   let host_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
     root.width(300.0).height(300.0).scrolls(scroll, fn(held : View) {
@@ -52,6 +52,10 @@ fn hand_moment_run(ahead : Double, late : Double, feel : ListFeel) -> (Array[Dou
   y = y - 2.0
   tree.drag_at(id, Moved, 150.0, y, now + 4.0 - late, finger=0)
   tree.drag_at(id, Up, 150.0, y, now + 4.0 - late, finger=0)
+  // (read at the event's own moment, before the fling set out: where it was let go, nothing gone back)
+  let let_go = seen[0] + 4.0
+  let read = scroll.at(tree)
+  debug_assert((read - let_go).abs() < 0.01, "late \{late.to_string()}: let go at \{let_go.to_string()}, read at \{read.to_string()} before the next frame")
   for let mut i = 0; i < 6; i = i + 1 {
     now = now + 16.0
     seen.push(drawn(now))
@@ -90,4 +94,17 @@ test "scrolls: let go at the frames' own moments, flung from the touch's as ever
   let step = seen[1] - seen[0]
   // (moved 4 points and let go 4 ms after the last frame, the next 12 ms on: 12 ms of a fling at 1 point a ms)
   debug_assert(step > 15.0 && step < 16.1, "moved \{step.to_string()} by the frame 12 ms after it was let go")
+}
+
+test "scrolls: a box kept to a height let go with its touches behind the frames: read before the next frame where it was let go, then on by a frame's way" {
+  for late in [0.0, 16.0, 80.0] {
+    let (seen, caught) = hand_moment_run(16.0, late, Desktop, plain=true)
+    for let mut i = 1; i < seen.length(); i = i + 1 {
+      let step = seen[i] - seen[i - 1]
+      let most = if i == 1 { 20.5 } else { 16.5 }
+      debug_assert(step > 8.0 && step <= most, "late \{late.to_string()}: frame \{i.to_string()} after the last held moved \{step.to_string()}, \{most.to_string()} at most")
+    }
+    let last = seen[seen.length() - 1]
+    debug_assert((caught - last).abs() < 0.01, "late \{late.to_string()}: caught at \{caught.to_string()}, drawn last at \{last.to_string()}")
+  }
 }

@@ -387,8 +387,12 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
 
 ///|
 /// How far a fling from `x0` at `v0` has gone `t` ms on, slowing by scroll_friction a ms: solved for the time, the same
-/// at any frame rate.
+/// at any frame rate. Before it set out (a moment read that is earlier: an event's own time, the fling set out at the
+/// last frame's, Tree::shown_by), where it set out from.
 fn scroll_fling_at(x0 : Double, v0 : Double, t : Double) -> Double {
+  if t <= 0.0 {
+    return x0
+  }
   x0 + v0 * (dmath::pow(scroll_friction, t) - 1.0) / dmath::ln(scroll_friction)
 }
 
@@ -656,7 +660,7 @@ fn Scroll::fling_speed_at(self : Scroll, t : Double) -> Double {
     Some(f) if t < f.end_t =>
     match f.way {
       Some(w) => (if f.v0 < 0.0 { -1.0 } else { 1.0 }) * w.speed(f.v0, t - f.t0)
-      Option::None => f.v0 * dmath::pow(scroll_friction, t - f.t0)
+      Option::None => f.v0 * dmath::pow(scroll_friction, dmax(t - f.t0, 0.0))
     }
     _ => 0.0
   }
