@@ -171,9 +171,16 @@ static double px_in_view(void) {
   }
   return w * h;
 }
+// (shift_trim) blits into either canvas and the pixels they write: a scroll's copy (canvas_shift_blit)
+static int canvas_blit_n;
+static double canvas_blit_px;
 static void checked_blit_fb(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
                             GLbitfield mask, GLenum filter) {
   fb_blits++;
+  if (current_draw_fb && pass_cat(current_draw_fb) == PC_CANVAS) {
+    canvas_blit_n++;
+    canvas_blit_px += fabs((double)(dx1 - dx0) * (double)(dy1 - dy0));
+  }
   age_target_note();
   if (pass_ops_on) pass_px[pass_cat(current_draw_fb)] += fabs((double)(dx1 - dx0) * (double)(dy1 - dy0));
   if (pass_log)
@@ -2436,6 +2443,349 @@ static void surface_thread_test(void) {
   surface_swapped();
   CHECK(surface_run.shown == 4 && !surface_run.pending);
   surface_forget();
+}
+
+// shift_trim: a scroll's copy (canvas_shift_blit) leaves out what the parts redrawn right after cover across a strip
+// whole, the result the same as the frame drawn cold and whole, byte for byte (RGBA), the canvas copied into filled
+// with magenta first so a pixel neither copied nor redrawn shows. A page (150 x 300 pt @2x) of rows scrolling in a
+// box between a fixed top bar, a fixed foot and a fixed bar at the right.
+enum { TRIM_GLASS = 1, TRIM_OVER = 2, TRIM_NO_SIDE = 4 };
+static int trim_scene(float *sc, double sx, double sy, double h, int flags) {
+  const double w = 150;
+  int n = 0, over = flags & TRIM_OVER;
+  if (!over) rect_at(sc + n++ * MB_INST, 0, 0, w, h, 0, 0.94, 0.95, 0.97, 0, w, h);
+  for (int i = 0; i < 16; i++) {
+    float *a = sc + n++ * MB_INST;
+    rect_at(a, 8 + (i % 3) * 6 - sx, 4 + i * 22 - sy, 100 + (i % 4) * 4, 16, 0, 0.2 + 0.05 * (i % 5),
+            0.45 + 0.04 * (i % 7), 0.85 - 0.05 * (i % 6), 0, w, h);
+    a[4] = 4 + (i % 3);
+    if (over) a[11] = 0.6f;
+    float *t = sc + n++ * MB_INST;
+    rect_at(t, 14 + (i % 3) * 6 - sx, 9 + i * 22 - sy, 40 + (i % 5) * 7, 5, 0, 0.05, 0.05, 0.05, 0, w, h);
+    if (over) t[11] = 0.8f;
+  }
+  float *bar = sc + n++ * MB_INST;
+  rect_at(bar, 0, 0, w, 24, 0, 0.98, 0.9, 0.8, 0, w, h);
+  if (over) bar[11] = 0.5f;
+  bar = sc + n++ * MB_INST;
+  rect_at(bar, 0, h - 24, w, 24, 0, 0.8, 0.9, 0.98, 0, w, h);
+  if (over) bar[11] = 0.5f;
+  if (!(flags & TRIM_NO_SIDE)) {
+    bar = sc + n++ * MB_INST;
+    rect_at(bar, 142, 20, 6, h - 40, 0, 0.3, 0.3, 0.3, 0, w, h);
+    bar[4] = 3;
+  }
+  if (flags & TRIM_GLASS) {
+    // (one over the rows, its capture made again as they move; one over the foot alone, the same each frame)
+    liquid_at(sc + n++ * MB_INST, 20, 26, 60, 22, 11, -31, w, h, 0);
+    liquid_at(sc + n++ * MB_INST, 40, h - 21, 70, 18, 9, -32, w, h, 0);
+  }
+  return n;
+}
+
+// The pixels canvas_shift_blit copied before it left anything out: its outer strips and the interior moved.
+static double shift_untrimmed_px(void) {
+  int vh = gl_view_height();
+  int bx0 = (int)ceil(shift_cx * cur_scale - 1.0e-6), by0 = (int)ceil(shift_cy * cur_scale - 1.0e-6);
+  int bx1 = (int)floor((shift_cx + shift_cw) * cur_scale + 1.0e-6);
+  int by1 = (int)floor((shift_cy + shift_ch) * cur_scale + 1.0e-6);
+  if (bx0 < 0) bx0 = 0;
+  if (by0 < 0) by0 = 0;
+  if (bx1 > fb_w) bx1 = fb_w;
+  if (by1 > vh) by1 = vh;
+  double bw = bx1 - bx0, bh = by1 - by0;
+  return (double)fb_w * fb_h - bw * bh + (bw - abs(shift_dx_px)) * (bh - abs(shift_dy_px));
+}
+
+static void trim_poison(GLuint fb) {
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glDisable(GL_SCISSOR_TEST);
+  glClearColor(1, 0, 1, 1);
+  epoxy_glClear(GL_COLOR_BUFFER_BIT);
+}
+
+typedef struct {
+  const char *name;
+  int offscreen, flags;
+  double h;              // the app's height (pt): under 300, the soft keyboard under it
+  double clip[4];        // what scrolls
+  double step_x, step_y; // the content's move each frame (pt)
+  int n_dirty;
+  double dirty[4][4];    // said each scroll frame, besides nothing else
+  int whole_after;       // 1: shift said with the whole frame dirty; 2: shift said with pictures missing
+  double want_px;        // > 0: the pixels the copy must write, worked out by hand
+} trim_case;
+
+static float sc_empty_dummy[MB_INST];
+
+static void shift_trim_case(const trim_case *c) {
+  const double scale = 2;
+  static float sc[64 * MB_INST];
+  offscreen = c->offscreen;
+  over_other = (c->flags & TRIM_OVER) != 0;
+  gl_parts_whole = 0;
+  cur_w = 150;
+  cur_h = c->h;
+  cur_scale = scale;
+  double clear[3] = {0.94, 0.95, 0.97};
+  size_t bytes = (size_t)fb_w * fb_h * 4;
+  // the frame cold and whole where the content has moved two steps
+  mb_render_trim();
+  glass_forget();
+  gl_adaptive_reset();
+  int n = trim_scene(sc, 2 * c->step_x, 2 * c->step_y, c->h, c->flags);
+  mb_host_render_dirty(0, 0, -1, -1);
+  gl_present(sc, n, clear[0], clear[1], clear[2]);
+  unsigned char *ref = pixels_of_fb(target_fb);
+  // its start, a step, and the step measured: the canvas it is copied into magenta
+  mb_render_trim();
+  glass_forget();
+  gl_adaptive_reset();
+  double before = 0, after = 0;
+  int blits = 0;
+  for (int f = 0; f < 3; f++) {
+    n = trim_scene(sc, f * c->step_x, f * c->step_y, c->h, c->flags);
+    if (f == 0) {
+      // (a part only: a window's canvas made and drawn whole; offscreen, the target)
+      if (c->offscreen) mb_host_render_dirty(0, 0, -1, -1);
+      else mb_host_render_dirty(0, 0, 10, 10);
+    } else {
+      mb_host_render_scroll_shift(c->clip[0], c->clip[1], c->clip[2], c->clip[3], (int32_t)(-c->step_x * scale),
+                                  (int32_t)(-c->step_y * scale));
+      for (int i = 0; i < c->n_dirty; i++)
+        mb_host_render_dirty(c->dirty[i][0], c->dirty[i][1], c->dirty[i][2], c->dirty[i][3]);
+      if (f == 2 && c->whole_after == 1) mb_host_render_dirty(0, 0, -1, -1);
+    }
+    if (f == 2) {
+      CHECK(canvas_ok && canvas_fb2);
+      trim_poison(canvas_fb2);
+      if (c->whole_after == 2) pictures_missing = 1;
+      before = shift_untrimmed_px();
+      canvas_blit_n = 0;
+      canvas_blit_px = 0;
+    }
+    gl_present(sc, n, clear[0], clear[1], clear[2]);
+    if (f == 1) CHECK(canvas_ok && canvas_fb2);
+  }
+  after = canvas_blit_px;
+  blits = canvas_blit_n;
+  unsigned char *got = pixels_of_fb(target_fb);
+  int diff = 0, magenta = 0;
+  for (size_t i = 0; i < bytes; i += 4) {
+    diff += memcmp(got + i, ref + i, 4) != 0;
+    magenta += got[i] == 255 && got[i + 1] == 0 && got[i + 2] == 255 && got[i + 3] == 255;
+  }
+  if (c->whole_after) {
+    printf("gles_render: shift_trim %s: shift blits=%d diff=%d/%d\n", c->name, blits, diff, fb_w * fb_h);
+    CHECK(blits == 0);
+  } else {
+    printf("gles_render: shift_trim %s: blit px untrimmed=%.0f trimmed=%.0f (-%.1f%%) blits=%d diff=%d/%d magenta=%d\n",
+           c->name, before, after, 100.0 * (before - after) / before, blits, diff, fb_w * fb_h, magenta);
+    CHECK(after < before && blits > 0);
+    if (c->want_px > 0) CHECK(after == c->want_px);
+  }
+  CHECK(diff == 0 && magenta == 0);
+  free(got);
+  free(ref);
+  over_other = 0;
+  pictures_missing = 0;
+  mb_render_trim();
+  CHECK(glGetError() == GL_NO_ERROR);
+}
+
+// shift_trim_quad: bare adaptive quads (kind 18) after liquid glass sample a box of their own, which grows the glass's
+// capture (grab_of): the part the glass is in must grow over that box (glass_damage.h) where the capture is not probed
+// (settling; a frame whose app's height changed), or its capture reads the other part before it is redrawn, what the
+// copy left out for it. Each `variant` drawn twice, its last frame whole and then scrolled, compared byte for byte:
+// 0: a window's canvas on a tiler (gl_parts_whole) while settling; 1: offscreen, the app 1 pt shorter until the last
+// frame, the canvas copied into magenta.
+static int quad_scene(float *sc, int f) {
+  const double w = 150, h = 300;
+  static const double grey[3] = {1, 0.01, 0.02};
+  int n = 0;
+  if (f == 0) rect_at(sc + n++ * MB_INST, 0, 250, w, 48, 0, 1, 1, 1, 0, w, h);
+  rect_at(sc + n++ * MB_INST, 20, 26, 60, 22, 0, grey[f], grey[f], grey[f], 0, w, h);
+  liquid_at(sc + n++ * MB_INST, 20, 26, 60, 22, 11, -31, w, h, 0);
+  if (f == 2) {
+    float *q = sc + n++ * MB_INST;
+    rect_at(q, 40, 277, 20, 20, 18, 1, 1, 1, 0, w, h);
+    q[4] = 15;
+    q[12] = 0; q[13] = 0; q[14] = 1; q[15] = 0;
+    q[36] = 1; q[37] = 1; q[38] = 0; q[39] = 1;
+    q[21] = 50; q[22] = 287; q[23] = -10;
+  }
+  return n;
+}
+
+static void shift_trim_quad_case(int variant) {
+  float sc[8 * MB_INST];
+  int saved_pw = gl_parts_whole;
+  double saved_dt = ad_fixed_dt;
+  unsigned char *px[2] = {NULL, NULL};
+  int blits = 0, magenta = 0;
+  gl_set_fixed_dt(1.0 / 120.0);
+  for (int run = 0; run < 2; run++) {
+    offscreen = variant;
+    gl_parts_whole = !variant;
+    cur_w = 150;
+    cur_scale = 2;
+    mb_render_trim();
+    glass_forget();
+    gl_adaptive_reset();
+    for (int f = 0; f < 3; f++) {
+      cur_h = variant && f < 2 ? 299 : 300;
+      int n = quad_scene(sc, f);
+      if (f == 2) {
+        if (!variant) __atomic_store_n(&ad_settling, 1, __ATOMIC_RELEASE);
+        if (run && variant) {
+          CHECK(canvas_ok && canvas_fb2);
+          trim_poison(canvas_fb2);
+        }
+        canvas_blit_n = 0;
+      }
+      if (f == 2 && !run) {
+        mb_host_render_dirty(0, 0, -1, -1);
+      } else if (variant && f == 0) {
+        mb_host_render_dirty(0, 0, -1, -1);
+      } else {
+        mb_host_render_scroll_shift(0, 90, 150, 160, 0, -16);
+        if (f) mb_host_render_dirty(0, 0, 150, 60);
+        mb_host_render_dirty(0, 240, 150, 60);
+      }
+      gl_present(sc, n, 0, 0, 0);
+    }
+    if (run) blits = canvas_blit_n;
+    px[run] = pixels_of_fb(target_fb);
+    __atomic_store_n(&ad_settling, 0, __ATOMIC_RELEASE);
+  }
+  size_t bytes = (size_t)fb_w * fb_h * 4;
+  int diff = 0;
+  for (size_t i = 0; i < bytes; i += 4) {
+    diff += memcmp(px[0] + i, px[1] + i, 4) != 0;
+    magenta += px[1][i] == 255 && px[1][i + 1] == 0 && px[1][i + 2] == 255 && px[1][i + 3] == 255;
+  }
+  printf("gles_render: shift_trim quad_%s: shift blits=%d diff=%d/%d magenta=%d\n", variant ? "offscreen_resized" : "window_settling",
+         blits, diff, fb_w * fb_h, magenta);
+  // (blits: 0 once the glass's part has grown over the quad's box and with it the foot's part, the frame whole)
+  CHECK(diff == 0 && magenta == 0);
+  free(px[0]);
+  free(px[1]);
+  gl_set_fixed_dt(saved_dt);
+  gl_parts_whole = saved_pw;
+  cur_h = 300;
+  mb_render_trim();
+  CHECK(glGetError() == GL_NO_ERROR);
+}
+
+// shift_trim_no_ui: the UI program not to be had (its first compile failed) in a frame drawn in parts after a copy:
+// each part cleared to the ground still, nothing the copy left out shown as it was (magenta), the frame known to miss
+// pictures and the canvas not kept.
+static void shift_trim_no_ui_case(int off) {
+  const trim_case *c = &(const trim_case){"no_ui", off, 0, 300, {0, 24, 140, 252}, 0, 8, 3,
+                                          {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0};
+  offscreen = off;
+  over_other = 0;
+  gl_parts_whole = 0;
+  cur_w = 150;
+  cur_h = 300;
+  cur_scale = 2;
+  mb_render_trim();
+  glass_forget();
+  kprog saved = {0};
+  for (int f = 0; f < 3; f++) {
+    if (f == 0) {
+      if (off) mb_host_render_dirty(0, 0, -1, -1);
+      else mb_host_render_dirty(0, 0, 10, 10);
+    } else {
+      mb_host_render_scroll_shift(c->clip[0], c->clip[1], c->clip[2], c->clip[3], 0, -16);
+      for (int i = 0; i < c->n_dirty; i++)
+        mb_host_render_dirty(c->dirty[i][0], c->dirty[i][1], c->dirty[i][2], c->dirty[i][3]);
+    }
+    if (f == 2) {
+      CHECK(canvas_ok && canvas_fb2 && progs[MB_PROG_UI].p);
+      trim_poison(canvas_fb2);
+      saved = progs[MB_PROG_UI];
+      memset(&progs[MB_PROG_UI], 0, sizeof progs[MB_PROG_UI]);
+      prog_failed[MB_PROG_UI] = 1;
+      canvas_blit_n = 0;
+    }
+    gl_present(sc_empty_dummy, 0, 0, 0, 0);
+  }
+  int blits = canvas_blit_n, missing = pictures_missing, kept = canvas_ok;
+  progs[MB_PROG_UI] = saved;
+  prog_failed[MB_PROG_UI] = 0;
+  unsigned char *got = pixels_of_fb(target_fb);
+  int magenta = 0;
+  for (size_t i = 0; i < (size_t)fb_w * fb_h * 4; i += 4)
+    magenta += got[i] == 255 && got[i + 1] == 0 && got[i + 2] == 255 && got[i + 3] == 255;
+  printf("gles_render: shift_trim no_ui_%s: shift blits=%d magenta=%d pictures_missing=%d canvas_ok=%d\n",
+         off ? "offscreen" : "window", blits, magenta, missing, kept);
+  CHECK(blits > 0 && magenta == 0 && missing && !kept);
+  free(got);
+  pictures_missing = 0;
+  mb_render_trim();
+  CHECK(glGetError() == GL_NO_ERROR);
+}
+
+static void shift_trim_test(void) {
+  int f0 = failed;
+  int saved_w = fb_w, saved_h = fb_h, saved_off = offscreen, saved_pw = gl_parts_whole;
+  double saved_cw = cur_w, saved_ch = cur_h, saved_sc = cur_scale;
+  GLuint saved_target = target_fb;
+  fb_w = 300;
+  fb_h = 600;
+  GLuint tex, fb;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  target_fb = fb;
+  // (the bars along the top and the foot and the one at the right said each frame, the strip the rows leave in them)
+  static const trim_case cases[] = {
+      {"window_vertical", 0, 0, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      {"offscreen_vertical", 1, 0, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      {"window_back", 0, 0, 300, {0, 24, 140, 252}, 0, -8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      {"window_glass", 0, TRIM_GLASS, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      {"offscreen_glass", 1, TRIM_GLASS, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      // (the foot's part runs on under the soft keyboard, 240 pt down)
+      {"window_keyboard", 0, 0, 240, {0, 24, 140, 192}, 0, 8, 3, {{0, 0, 150, 40}, {0, 190, 150, 110}, {140, 0, 10, 300}}, 0, 0},
+      {"window_keyboard_glass", 0, TRIM_GLASS, 240, {0, 24, 140, 192}, 0, 8, 3, {{0, 0, 150, 40}, {0, 190, 150, 110}, {140, 0, 10, 300}}, 0, 0},
+      {"window_over_other", 0, TRIM_OVER, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      {"offscreen_over_other", 1, TRIM_OVER, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 0, 0},
+      // (sideways: the strips at the left and the right said whole down, the bars across)
+      {"window_sideways", 0, 0, 300, {0, 24, 140, 252}, 8, 0, 4, {{0, 0, 20, 300}, {124, 0, 26, 300}, {0, 0, 150, 30}, {0, 270, 150, 30}}, 0, 0},
+      {"offscreen_sideways", 1, 0, 300, {0, 24, 140, 252}, -8, 0, 4, {{0, 0, 20, 300}, {124, 0, 26, 300}, {0, 0, 150, 30}, {0, 270, 150, 30}}, 0, 0},
+      // (the whole surface scrolls, the parts at the top and the foot across it: no strip around it, the interior
+      // moved 16 px up (GL's [16, 600)) cut by the foot's part (500 - 1 px down: GL's [0, 101)) and the top's (to
+      // 80 + 1 px: GL's [519, 600)), 300 x (519 - 101) = 125 400 px, one blit)
+      {"window_full", 0, TRIM_NO_SIDE, 300, {0, 0, 150, 300}, 0, 8, 2, {{0, 0, 150, 40}, {0, 250, 150, 50}}, 0, 125400},
+      {"offscreen_full", 1, TRIM_NO_SIDE, 300, {0, 0, 150, 300}, 0, 8, 2, {{0, 0, 150, 40}, {0, 250, 150, 50}}, 0, 125400},
+      // (the fallback's contract kept: a frame drawn whole or with pictures missing never copies, the same as before
+      // the copy was trimmed; gl_present_drawn's gates keep these off the copy before take_parts is asked)
+      {"window_whole", 0, 0, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 1, 0},
+      {"offscreen_whole", 1, 0, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 1, 0},
+      {"window_pictures_missing", 0, 0, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 2, 0},
+      {"offscreen_pictures_missing", 1, 0, 300, {0, 24, 140, 252}, 0, 8, 3, {{0, 0, 150, 40}, {0, 250, 150, 50}, {140, 0, 10, 300}}, 2, 0},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) shift_trim_case(&cases[i]);
+  shift_trim_quad_case(0);
+  shift_trim_quad_case(1);
+  shift_trim_no_ui_case(0);
+  shift_trim_no_ui_case(1);
+  glDeleteFramebuffers(1, &fb);
+  glDeleteTextures(1, &tex);
+  fb_w = saved_w;
+  fb_h = saved_h;
+  cur_w = saved_cw;
+  cur_h = saved_ch;
+  cur_scale = saved_sc;
+  offscreen = saved_off;
+  gl_parts_whole = saved_pw;
+  target_fb = saved_target;
+  if (failed == f0) printf("gles_render: shift_trim ok\n");
 }
 
 int main(void) {
@@ -8695,6 +9045,7 @@ int main(void) {
     if (failed == f0) printf("gles_render: scroll_shift_review_regressions ok\n");
   }
 
+  shift_trim_test();
   cur_h = 1.0e30;
   cur_scale = 3;
   CHECK(gl_view_height() == fb_h && shift_stretched());
