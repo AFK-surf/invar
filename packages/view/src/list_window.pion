@@ -1370,7 +1370,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let anchor_moved : signals::Ref[(collections::OrderedMap[Int, Bool]) -> Unit] = signals::ref_new(fn(_) { })
   // (the anchor, where it is gone or moved past the others that showed with it, put on the first of them still in the
   // order they showed in, whatever the change and however it is shown: anchor_stable, below)
-  let anchor_stable : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (those that moved among them, where any did, not taken to hold it while one in sight that did not is there)
+  let anchor_stable : signals::Ref[(Option[collections::OrderedMap[Int, Bool]]) -> Unit] = signals::ref_new(fn(_) { })
+  // (its keys as they were when the anchor and its stand-ins were last put: the keys may change more than once before
+  // they are put again, those moved among them then found against these, as the stand-ins were)
+  let anchor_keys : signals::Ref[Array[Int]] = signals::ref_new([])
+  // (the anchor and its start as they were put then: the keys changed more than once since, it is chosen again from
+  // these, not from what an earlier of those changes made of it)
+  let anchor_base : signals::Ref[Option[(Int, Double)]] = signals::ref_new(Option::None)
+  let anchor_base_start : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  // (the anchor and its start put back to those: anchor_back, below)
+  let anchor_back : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let laid_grid = signals::ref_new(-1.0)
   // (whether the last working out changed anything: worked out again with the same keys and no height told otherwise
   // (woken from rest, View::on_rest), what follows it is told nothing)
@@ -1564,46 +1574,73 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         curtain_tail_spans.clear()
         curtain_tail_spans.extend(remapped)
       }
-      // (those that stay and moved among them, the fewest (the rest kept in their order), its page saying they reorder:
-      // come by this change where they are, gone where they were, each its row split, as it is seen)
+      // (those that stay and moved among them, the fewest (the rest kept in their order), however the change is shown:
+      // what is read is held by those in sight that kept their order, not by one gone far off. Looked for only where a
+      // key stays from p on: those that stay all in the order they were in (keys put in or gone, none moved among them),
+      // found so in one pass, with nothing made)
       if moved_now.v.length() > 0 {
         moved_now.v = collections::ordered_map_new()
       }
-      if laid_once &&
-      !at_once &&
-      gate &&
-      p < was.length() &&
-      p < ks.length() &&
-      !quiet_answer &&
-      !signals::untracked(self.tree.motion_reduced) {
-        let was_index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
-        for j in p..<was.length() {
-          was_index.set(was[j], j)
-        }
-        let stay : Array[Int] = []
-        let stay_was : Array[Int] = []
-        for i in p..<ks.length() {
-          match collections::ordered_map_get_mapkey(was_index, ks[i]) {
-            Some(j) => {
-              stay.push(ks[i])
-              stay_was.push(j)
+      let mut step_moved : Option[collections::OrderedMap[Int, Bool]] = Option::None
+      if laid_once && p < was.length() && p < ks.length() {
+        match list_moved_among(was, ks, laid_at, p) {
+          Some((stay, kept)) => {
+            let moved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+            // (its page saying they reorder, the move shown: each come by this change where it is, gone where it was,
+            // its row split, as it is seen)
+            let shown = !at_once &&
+            gate &&
+            !quiet_answer &&
+            !signals::untracked(self.tree.motion_reduced)
+            for n, k in stay {
+              if !kept[n] {
+                moved.set(k, true)
+                if shown && signals::untracked(fn() { reorders(k) }) {
+                  moved_now.v.set(k, true)
+                  came_by_data.v.set(k, true)
+                }
+              }
             }
-            Option::None => ()
+            if moved.length() > 0 {
+              step_moved = Some(moved)
+            }
           }
-        }
-        let kept = in_order_most(stay_was)
-        for n, k in stay {
-          if !kept[n] && signals::untracked(fn() { reorders(k) }) {
-            moved_now.v.set(k, true)
-            came_by_data.v.set(k, true)
-          }
-        }
-        if moved_now.v.length() > 0 {
-          (anchor_moved.v)(moved_now.v)
+          Option::None => ()
         }
       }
+      // (for the anchor, those moved since its stand-ins were put: by this change alone where the keys were those then,
+      // else against the keys then (changed more than once since, one moved back where it was is no more moved))
+      let ak = anchor_keys.v
+      let stay_moved = if !laid_once || ak.length() == 0 || physical_equal(ak, was) {
+        step_moved
+      } else {
+        (anchor_back.v)()
+        let mut ap = 0
+        while ap < ak.length() && ap < ks.length() && ak[ap] == ks[ap] {
+          ap = ap + 1
+        }
+        if ap < ak.length() && ap < ks.length() {
+          match list_moved_among(ak, ks, laid_at, ap) {
+            Some((stay, kept)) => {
+              let moved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+              for n, k in stay {
+                if !kept[n] {
+                  moved.set(k, true)
+                }
+              }
+              if moved.length() > 0 { Some(moved) } else { Option::None }
+            }
+            Option::None => Option::None
+          }
+        } else {
+          Option::None
+        }
+      }
+      if stay_moved is Some(mv) {
+        (anchor_moved.v)(mv)
+      }
       if laid_once && keys_diff {
-        (anchor_stable.v)()
+        (anchor_stable.v)(stay_moved)
       }
       // (those that showed and are gone, each over the first after it still among them (none: at their foot), as far
       // under the top of what showed as it was; those moved, over the first after it that stays where it was)
@@ -3463,6 +3500,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     anchor_x.v = Some(x)
     scrolled_from_anchor.v = false
+    anchor_keys.v = all.col.keys
+    anchor_base.v = anchor.v
+    anchor_base_start.v = anchor_start.v
     anchor_else.clear()
     anchor_else_start.clear()
     anchor_else_h.clear()
@@ -3490,7 +3530,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
   }
-  anchor_stable.v = fn() {
+  anchor_stable.v = fn(moved) {
     guard !s.at_foot() else { return }
     guard anchor.v is Some((a, a_off)) else { return }
     let pk = pinned_key.untracked()
@@ -3513,6 +3553,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       cands.push((a, a_off, anchor_start.v, (drawn_dy.v)(a) - a_off))
     }
     guard cands.length() > 0 else { return }
+    // (one moved far off among them (a move not shown carries no drawn place of its own) not taken while one in sight
+    // that stays and did not move is there: what is read held by those that kept their order)
+    if moved is Some(mv) {
+      let mut any_moved = false
+      let mut any_stays = false
+      for c in cands {
+        if collections::ordered_map_contains_mapkey(mv, c.0) {
+          any_moved = true
+        } else if collections::ordered_map_contains_mapkey(laid_at, c.0) {
+          any_stays = true
+        }
+      }
+      if any_moved && any_stays {
+        let still : Array[(Int, Double, Option[Double], Double)] = []
+        for c in cands {
+          if !collections::ordered_map_contains_mapkey(mv, c.0) {
+            still.push(c)
+          }
+        }
+        cands.clear()
+        cands.extend(still)
+      }
+    }
     // (top to bottom as drawn)
     for i in 1..<cands.length() {
       let mut j = i
@@ -3543,6 +3606,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (the anchor one of the keys that moved among them: what shows held by the first of its stand-ins that stayed, where it
   // showed, not by one gone elsewhere taking what shows with it)
+  anchor_back.v = fn() {
+    anchor.v = anchor_base.v
+    anchor_start.v = anchor_base_start.v
+  }
   anchor_moved.v = fn(moved) {
     guard !s.at_foot() else { return }
     guard anchor.v is Some((a, _)) && collections::ordered_map_contains_mapkey(moved, a) else { return }
@@ -8260,7 +8327,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_again.v = fn(_) { }
     seen_before.v = fn(_) { [] }
     anchor_moved.v = fn(_) { }
-    anchor_stable.v = fn() { }
+    anchor_stable.v = fn(_) { }
+    anchor_keys.v = []
+    anchor_back.v = fn() { }
+    anchor_base.v = Option::None
+    anchor_base_start.v = Option::None
     drawn_dy.v = fn(_) { 0.0 }
     ways_off.v = fn() { }
     unpin.v = fn() { }
@@ -8585,6 +8656,44 @@ pub fn ListPlace::follow_from[K : collections::Hash + Eq + collections::MapKey](
 /// laid out again, measured and made in each.
 // kept across runs: only counted on, each test reading how far it went
 // moved to 00_init_order.pion: fill_passes
+
+///|
+/// Those of `ks` from `p` on that were in `was` from `p` on too (the keys before `p` the same), each with whether it is
+/// among the most still in the order it had (in_order_most), `laid_at` where each of `ks` is: none where all that stay
+/// are in the order they were in (keys put in or gone, none moved among them), found so in one pass, with nothing made.
+fn list_moved_among(was : Array[Int], ks : Array[Int], laid_at : collections::OrderedMap[Int, Int], p : Int) -> Option[(Array[Int], Array[Bool])] {
+  let mut prev = -1
+  let mut ordered = true
+  for j in p..<was.length() {
+    match collections::ordered_map_get_mapkey(laid_at, was[j]) {
+      Some(i) if i >= p && i < ks.length() && ks[i] == was[j] => {
+        if i <= prev {
+          ordered = false
+          break
+        }
+        prev = i
+      }
+      _ => ()
+    }
+  }
+  guard !ordered else { return Option::None }
+  let was_index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for j in p..<was.length() {
+    was_index.set(was[j], j)
+  }
+  let stay : Array[Int] = []
+  let stay_was : Array[Int] = []
+  for i in p..<ks.length() {
+    match collections::ordered_map_get_mapkey(was_index, ks[i]) {
+      Some(j) => {
+        stay.push(ks[i])
+        stay_was.push(j)
+      }
+      Option::None => ()
+    }
+  }
+  Some((stay, in_order_most(stay_was)))
+}
 
 ///|
 /// Which of `was` (where those that stay were among them before, in their order now) are among the most still in the
