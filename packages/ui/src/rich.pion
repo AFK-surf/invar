@@ -2661,8 +2661,9 @@ fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Do
 /// The grounds of a paragraph's runs laid out in `lay` at (ox, oy) (code's, a label's; a link's while `pressed(k)` says
 /// run `k` is held, its pressed ground), under its words; each piece of a link's line told `piece` (its run, where it
 /// is drawn: x0, y0, x1, y1), as drawn. A ground carried on to the next line, or from the last, torn there.
-fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, pressed : (Int) -> Bool, piece : (Int, Double, Double, Double, Double) -> Unit, center_in? : Double) -> Unit {
+fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, pressed : (Int) -> Bool, piece : (Int, Double, Double, Double, Double) -> Unit, center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
+  let bstart = block_start.unwrap_or(0)
 
   let mut k = 0
   while k < r.runs.length() {
@@ -2726,7 +2727,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
             let tooth = torn_tooth(bh)
             let gx0 = if from { bx0 - tooth } else { bx0 }
             let gx1 = if on { bx1 + tooth } else { bx1 }
-            self.emit_shape(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha)
+            self.emit_shape_or_defer(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart)
           } else {
             self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
           }
@@ -2786,7 +2787,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           let tooth = torn_tooth(bh)
           let gx0 = if from { bx0 - tooth } else { bx0 }
           let gx1 = if on { bx1 + tooth } else { bx1 }
-          self.emit_shape(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha)
+          self.emit_shape_or_defer(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart)
         } else {
           self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
         }
@@ -2879,8 +2880,9 @@ fn link_piece(c : Ctx, id : Int, x : Double, y : Double) -> (Double, Double, Dou
 /// (`colors`), as opaque as `alpha`, those of lines between `cy0` and `cy1`: set on the pixels where they are made, and
 /// each told to `unplaced` where it is before that (instance, x, the line's baseline, the glyph's own offset down), for
 /// what places it again elsewhere (a node's words, view_blit), as emit_text tells its own.
-fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : UnplacedGlyphs, center_in? : Double) -> Unit {
+fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : UnplacedGlyphs, center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
+  let bstart = block_start.unwrap_or(0)
 
   let sc = self.scale
   let zoom = words_zoom.v
@@ -2948,11 +2950,11 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
             rec_line(self.ninst, y - max_hw, d.height + 2.0 * max_hw)
           }
           let color = colors[lay.run_of[c]]
-          for path in d.paths { self.emit_shape(x, y, path, true, 0.0, false, color, alpha) }
+          for path in d.paths { self.emit_shape_or_defer(x, y, path, true, 0.0, false, color, alpha, unplaced_shapes, bstart) }
           for s in strokes {
             let stroke_color = if s.color != 0L { s.color } else { color }
             if (stroke_color & 0xFFL) != 0L {
-              self.emit_shape(x, y, s.outlines, false, s.width * 0.5, false, stroke_color, alpha)
+              self.emit_shape_or_defer(x, y, s.outlines, false, s.width * 0.5, false, stroke_color, alpha, unplaced_shapes, bstart)
             }
           }
           for word in d.words {
