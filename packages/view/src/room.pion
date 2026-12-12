@@ -310,24 +310,52 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
 /// what runs the queue (Tree::laid_out, Tree::measured_now) is in the middle of it, this layout come of a binding it
 /// ran, the queue is left as it stands, those run in it no more queued, for it to go on through from where it was.
 fn Tree::room_bindings_run(self : Tree) -> Unit {
+  self.round_entered()
+  // (the round under way cut short already: none run, the queue left as it stands for the next)
+  if self.bindings_round_cut {
+    self.round_left()
+    self.boxes_flushed()
+    return
+  }
+  let outer = self.draining == 0
+  // (as many as a round of the tree's work runs at most, set as it began, counted with the rest of it:
+  // Tree::bindings_due_run)
+  let most = self.bindings_round_most
+  self.draining += 1
   let rest : Array[Bound] = []
   let mut i = 0
   while i < self.bindings_due.length() {
     let b = self.bindings_due[i]
-    i = i + 1
     if !b.queued {
+      i = i + 1
       continue
     }
     if b.at >= 0 && self.under_node(b.at, self.rooming) {
+      if self.bindings_ran >= most {
+        break
+      }
+      self.bindings_ran = self.bindings_ran + 1
       (b.run)()
     } else {
       rest.push(b)
     }
+    i = i + 1
   }
-  if self.draining == 0 {
+  self.draining -= 1
+  if outer {
+    let cut = i < self.bindings_due.length()
+    // (cut short: those of the room not run yet left due after the rest, as they are, each once, for the next frame)
+    for j in i..<self.bindings_due.length() {
+      rest.push(self.bindings_due[j])
+    }
     self.bindings_due.clear()
     self.bindings_due.extend(rest)
+    if cut {
+      compact_live_queued_bounds(self.bindings_due, 0)
+      self.round_cut()
+    }
   }
+  self.round_left()
   self.boxes_flushed()
 }
 

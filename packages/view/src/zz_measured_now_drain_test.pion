@@ -1,0 +1,1025 @@
+// What a binding following a way's clock lays out as of the logic's moment (View::laid_size, laid_window_now,
+// laid_place_now: Tree::measured_now) while the tree runs its bindings with its clock at a moment other than the
+// logic's (a change told at its own moment as a drawer slides in, drawn at the frame's): read as it stands, the clock
+// never set to the logic's moment and back inside that run, which told the binding again each time round, the run
+// never ending.
+
+import "signals"
+
+test "measured_now: a binding following a way's clock reads its laid size as bindings run off the logic's moment" {
+  let from = signals::signal(-1.0)
+  let wide = signals::signal(100.0)
+  let runs = ref_new(0)
+  let node : signals::Ref[Option[View]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<2 {
+      root.box(fn(n : View) {
+        if i == 0 {
+          node.v = Some(n)
+        }
+        n.width(By(fn() { Some(wide.get()) })).height(Is(Some(40.0)))
+        n.words(By(fn() {
+          runs.v = runs.v + 1
+          let f = from.get()
+          let at = n.drawn_while(fn(now) { f >= 0.0 && now < f + 300.0 })
+          let (w, h) = n.laid_size()
+          let (_, _, lw, _) = n.laid_window_now()
+          let (_, _, pw, _) = n.laid_place_now()
+          "\{at} \{w} \{h} \{lw} \{pw}"
+        }), look=words_plain)
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  let r0 = runs.v
+  // (a change told at 15 while what is drawn is drawn at the frame's 10: its bindings run there)
+  t.cause_at = 15.0
+  from.set(15.0)
+  wide.set(160.0)
+  t.bound_at(10.0)
+  t.cause_at = -1.0
+  debug_assert(runs.v - r0 < 20, "the bindings ran \{runs.v - r0} times for one change")
+  debug_assert(t.clock.untracked() == 10.0, "its clock left at \{t.clock.untracked()}")
+  t.frame(300.0, 300.0, now=26.0)
+  match node.v {
+    Some(n) => debug_assert(n.laid_size().0 == 160.0, "laid out \{n.laid_size().0} wide")
+    None => abort("no node")
+  }
+  t.dispose()
+}
+
+///|
+/// Two bindings, each writing what the other reads while `on` holds (`last` what each read last, `runs` how many runs
+/// of them), and a third of its own reading `z`; `in_room`: made in a room's fill (View::by_room).
+fn feedback_tree(x : signals::Signal[Int], y : signals::Signal[Int], z : signals::Signal[Int], on : signals::Signal[Bool], last : Array[Int], runs : signals::Ref[Int], in_room : Bool) -> Tree {
+  let make = fn(root : View) {
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = x.get()
+        runs.v = runs.v + 1
+        last[0] = v
+        if on.get() {
+          signals::untracked(fn() { y.set(v + 1) })
+        }
+        "a\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = y.get()
+        runs.v = runs.v + 1
+        last[1] = v
+        if on.get() {
+          signals::untracked(fn() { x.set(v + 1) })
+        }
+        "b\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = z.get()
+        last[2] = v
+        "c\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  }
+  Tree::new(fn(root : View) {
+    if in_room {
+      root.by_room(fn(held, _room) { make(held) }) |> ignore
+    } else {
+      make(root)
+    }
+  })
+}
+
+///|
+/// Once they stop writing each other: each binding told again (what was left due or marked ran, what it reads tells it
+/// still), the third as ever, frame by frame.
+fn feedback_recovers(t : Tree, x : signals::Signal[Int], z : signals::Signal[Int], on : signals::Signal[Bool], last : Array[Int], now : Double) -> Unit {
+  on.set(false)
+  t.frame(300.0, 300.0, now~)
+  for k in 2..=5 {
+    x.set(k * 1000)
+    z.set(k)
+    t.frame(300.0, 300.0, now=now + k.to_double() * 16.0)
+    debug_assert(last[0] == k * 1000 && last[2] == k, "frame \{k}: a read \{last[0]}, c read \{last[2]}")
+  }
+  debug_assert(t.bindings_due.is_empty() && t.pulls_marked.is_empty(), "nothing left due or marked once settled")
+}
+
+test "bindings_due_run: bindings writing each other without end stop at their most in a frame, left due, and recover" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let t = feedback_tree(x, y, z, on, last, runs, false)
+  t.frame(300.0, 300.0, now=10.0)
+  debug_assert(t.bindings_cut == 0, "nothing cut short in a frame of bindings that settle")
+  on.set(true)
+  t.frame(300.0, 300.0, now=26.0)
+  debug_assert(t.bindings_cut >= 1, "cut short: \{t.bindings_cut}")
+  // (left as they are, each once: never one of them pushed again for each time it was told)
+  debug_assert(t.draining == 0 && t.pulling == 0, "draining \{t.draining}, pulling \{t.pulling}")
+  debug_assert(t.bindings_due.length() <= 2 && t.pulls_marked.length() <= 2, "left due \{t.bindings_due.length()}, marked \{t.pulls_marked.length()}")
+  // (the third, reading nothing of theirs, told as ever)
+  z.set(7)
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(last[2] == 7, "c read \{last[2]}")
+  feedback_recovers(t, x, z, on, last, 58.0)
+  t.dispose()
+}
+
+test "bindings_due_run: one run runs as many as its most, exactly" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let t = feedback_tree(x, y, z, on, last, runs, false)
+  t.frame(300.0, 300.0, now=10.0)
+  on.set(true)
+  let r0 = runs.v
+  t.bindings_due_run()
+  // (a tree this small: the least most, 65536)
+  debug_assert(t.bindings_due_most() == 65536 && runs.v - r0 == 65536, "ran \{runs.v - r0} of \{t.bindings_due_most()}")
+  debug_assert(t.bindings_cut == 1 && t.bindings_due.length() <= 2, "cut \{t.bindings_cut}, left \{t.bindings_due.length()}")
+  feedback_recovers(t, x, z, on, last, 26.0)
+  t.dispose()
+}
+
+test "pull: bindings marking each other without end as they are pulled stop at their most, left marked, and recover" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let t = feedback_tree(x, y, z, on, last, runs, false)
+  t.frame(300.0, 300.0, now=10.0)
+  let cut0 = t.bindings_cut
+  // (both marked, then pulled: each run marks the other again)
+  on.set(true)
+  debug_assert(!t.pulls_marked.is_empty(), "both marked to be pulled")
+  let r0 = runs.v
+  t.pull()
+  debug_assert(t.bindings_cut == cut0 + 1 && runs.v - r0 == t.bindings_due_most(), "cut \{t.bindings_cut - cut0}, ran \{runs.v - r0}")
+  debug_assert(t.pulling == 0 && t.pulls_marked.length() <= 2, "pulling \{t.pulling}, \{t.pulls_marked.length()} left marked")
+  feedback_recovers(t, x, z, on, last, 26.0)
+  t.dispose()
+}
+
+test "room_bindings_run: bindings made in a room's fill writing each other stop at their most in its first layout" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(true))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let t = feedback_tree(x, y, z, on, last, runs, true)
+  t.frame(300.0, 300.0, now=10.0)
+  debug_assert(t.bindings_cut >= 1 && t.draining == 0, "cut \{t.bindings_cut}, draining \{t.draining}")
+  debug_assert(t.bindings_due.length() <= 2 && t.pulls_marked.length() <= 2, "left due \{t.bindings_due.length()}, marked \{t.pulls_marked.length()}")
+  feedback_recovers(t, x, z, on, last, 26.0)
+  t.dispose()
+}
+
+test "measured_now: a binding reading its node's laid size, set in the same run of the bindings, reads it as set" {
+  let w = signals::signal(100.0)
+  let read : Array[Double] = [0.0, 0.0, 0.0]
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      n.width(By(fn() { Some(w.get()) })).height(Is(Some(40.0)))
+      n.words(By(fn() {
+        let v = w.get()
+        let (sw, _) = n.laid_size()
+        let (_, _, ww, _) = n.laid_window_now()
+        let (_, _, pw, _) = n.laid_place_now()
+        read[0] = sw
+        read[1] = ww
+        read[2] = pw
+        "\{v} \{sw} \{ww} \{pw}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  w.set(160.0)
+  t.frame(300.0, 300.0, now=26.0)
+  debug_assert(read[0] == 160.0 && read[1] == 160.0 && read[2] == 160.0, "read \{read[0]} \{read[1]} \{read[2]} once 160 wide")
+  t.dispose()
+}
+
+test "pull: asked again by what it runs (Tree::reads_out, Tree::said_order), pulled inside it no deeper than its most" {
+  let x = signals::signal(0)
+  let y = signals::signal(0)
+  let on = signals::signal(false)
+  let depth = [0, 0]
+  let tree : signals::Ref[Option[Tree]] = ref_new(None)
+  let at : signals::Ref[Option[NodeId]] = ref_new(None)
+  let side = fn(read : signals::Signal[Int], write : signals::Signal[Int], by_order : Bool) {
+    fn(n : View) {
+      if at.v is None {
+        at.v = Some(n.id())
+      }
+      n.words(By(fn() {
+        let v = read.get()
+        depth[0] = depth[0] + 1
+        depth[1] = if depth[0] > depth[1] { depth[0] } else { depth[1] }
+        if on.get() && v < 40 {
+          signals::untracked(fn() {
+            write.set(v + 1)
+            match (tree.v, at.v) {
+              (Some(t), Some(id)) => if by_order { t.said_order() |> ignore } else { t.reads_out(id) |> ignore }
+              _ => ()
+            }
+          })
+        }
+        depth[0] = depth[0] - 1
+        "\{v}"
+      }), look=words_plain)
+      |> ignore
+    }
+  }
+  let t = Tree::new(fn(root : View) {
+    root.box(side(x, y, false)) |> ignore
+    root.box(side(y, x, true)) |> ignore
+  })
+  tree.v = Some(t)
+  t.frame(300.0, 300.0, now=10.0)
+  depth[1] = 0
+  on.set(true)
+  t.pull()
+  t.frame(300.0, 300.0, now=26.0)
+  debug_assert(x.get() >= 40 || y.get() >= 40, "they wrote each other to 40 (\{x.get()}, \{y.get()})")
+  // (pulled one inside another as a binding reads what the tree says at once, but no deeper than pulls_most, however
+  // long they go on writing each other)
+  debug_assert(depth[1] >= 1 && depth[1] <= pulls_most, "bindings run \{depth[1]} deep")
+  t.dispose()
+}
+
+test "marked: a host taking a frame at once as it is told is told once for a round cut short, never again at once" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let t = feedback_tree(x, y, z, on, last, runs, false)
+  t.frame(300.0, 300.0, now=10.0)
+  let dues = ref_new(0)
+  let at = ref_new(10.0)
+  t.on_due(fn() {
+    dues.v = dues.v + 1
+    if dues.v < 50 {
+      at.v = at.v + 16.0
+      t.frame(300.0, 300.0, now=at.v) |> ignore
+    }
+  })
+  let cut0 = t.bindings_cut
+  on.set(true)
+  debug_assert(dues.v == 1 && t.bindings_cut == cut0 + 1, "told \{dues.v} times, cut \{t.bindings_cut - cut0}")
+  t.on_due(fn() { })
+  feedback_recovers(t, x, z, on, last, at.v + 16.0)
+  t.dispose()
+}
+
+test "pull: asked by Tree::reads_out three times over bindings writing each other, each left once" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let at : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      at.v = Some(n.id())
+      n.words(By(fn() {
+        let v = x.get()
+        runs.v = runs.v + 1
+        if on.get() {
+          signals::untracked(fn() { y.set(v + 1) })
+        }
+        "a\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = y.get()
+        if on.get() {
+          signals::untracked(fn() { x.set(v + 1) })
+        }
+        "b\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  on.set(true)
+  let id = match at.v {
+    Some(i) => i
+    None => abort("no node")
+  }
+  for k in 0..<3 {
+    t.reads_out(id) |> ignore
+    debug_assert(t.bindings_due.length() <= 2 && t.pulls_marked.length() <= 2, "after \{k + 1}: due \{t.bindings_due.length()}, marked \{t.pulls_marked.length()}")
+  }
+  on.set(false)
+  t.frame(300.0, 300.0, now=26.0)
+  x.set(1000)
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(last_read_ok(t, runs), "settled")
+  ignore(last)
+  ignore(z)
+  t.dispose()
+}
+
+///|
+fn last_read_ok(t : Tree, runs : signals::Ref[Int]) -> Bool {
+  runs.v > 0 && t.bindings_due.is_empty() && t.pulls_marked.is_empty()
+}
+
+test "round: bring_to, bound_at, settle_bindings_at and a room's first layout each run at most one round's bindings, cut once" {
+  for way in 0..<4 {
+    let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(way == 3))
+    let last = [0, 0, 0]
+    let runs = ref_new(0)
+    let t = feedback_tree(x, y, z, on, last, runs, way == 3)
+    let cut0 = t.bindings_cut
+    let r0 = runs.v
+    if way == 3 {
+      t.frame(300.0, 300.0, now=10.0) |> ignore
+    } else {
+      t.frame(300.0, 300.0, now=10.0) |> ignore
+      // (a change at 15 between frames, not run: each way runs it as one round)
+      t.cause_at = 15.0
+      signals::batch(fn() { on.set(true) })
+      t.cause_at = -1.0
+      let r1 = runs.v
+      match way {
+        0 => t.bring_to(15.0)
+        1 => t.bound_at(10.0)
+        _ => t.settle_bindings_at(15.0)
+      }
+      debug_assert(runs.v - r1 == t.bindings_due_most(), "way \{way}: ran \{runs.v - r1} of \{t.bindings_due_most()}")
+    }
+    debug_assert(t.bindings_cut == cut0 + 1, "way \{way}: cut \{t.bindings_cut - cut0} times")
+    // (in a room's first layout: each made, run once as it is made, then a round's most)
+    debug_assert(way != 3 || runs.v - r0 == t.bindings_due_most() + 2, "room: ran \{runs.v - r0} of \{t.bindings_due_most()} and 2 made")
+    t.dispose()
+  }
+}
+
+///|
+/// Two bindings writing each other (`limit` runs of them at most, the last of which writes `final`), in `rooms` rooms'
+/// fills (turned on there) or the window (turned on after its first frame), their words `a<value>` when `changing`.
+fn feedback_rooms(rooms : Int, changing : Bool, limit : Int, runs : signals::Ref[Int], final : signals::Signal[Int]) -> (Tree, signals::Signal[Bool], signals::Signal[Int]) {
+  let x = signals::signal(0)
+  let y = signals::signal(0)
+  let on = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    let build = fn(holder : View) {
+      for i in 0..<2 {
+        holder.box(fn(n : View) {
+          n.words(By(fn() {
+            let v = if i == 0 { x.get() } else { y.get() }
+            if on.get() && runs.v < limit {
+              runs.v = runs.v + 1
+              signals::untracked(fn() {
+                if runs.v == limit {
+                  final.set(1)
+                }
+                if i == 0 { y.set(v + 1) } else { x.set(v + 1) }
+              })
+            }
+            if changing { "a\{v}" } else { "a" }
+          }), look=words_plain)
+          |> ignore
+        })
+        |> ignore
+      }
+    }
+    if rooms == 0 {
+      build(root)
+    }
+    for _ in 0..<rooms {
+      root.by_room(fn(h : View, _room : Room) {
+        build(h)
+        on.set(true)
+      })
+      |> ignore
+    }
+  })
+  (t, on, x)
+}
+
+test "round: a frame cut short leaves a frame asked once all of it is done, what it said changing or not, and recovers" {
+  for changing in [false, true] {
+    let runs = ref_new(0)
+    let (t, on, x) = feedback_rooms(0, changing, 800000, runs, signals::signal(0))
+    let asked = ref_new(0)
+    t.on_due(fn() { asked.v = asked.v + 1 })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    on.set(true)
+    t.frame(300.0, 300.0, now=26.0) |> ignore
+    debug_assert(runs.v == 65536 && t.bindings_cut == 1 && t.due, "changing \{changing}: ran \{runs.v}, cut \{t.bindings_cut}, due \{t.due}")
+    debug_assert(t.bindings_due.length() + t.pulls_marked.length() <= 2, "left \{t.bindings_due.length()} due, \{t.pulls_marked.length()} marked")
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(runs.v == 2 * 65536 && t.due, "changing \{changing}: next frame ran \{runs.v - 65536}")
+    on.set(false)
+    t.frame(300.0, 300.0, now=58.0) |> ignore
+    x.set(5)
+    t.frame(300.0, 300.0, now=74.0) |> ignore
+    debug_assert(t.bindings_due.is_empty() && t.pulls_marked.is_empty(), "settled")
+    t.on_due(fn() { })
+    t.dispose()
+  }
+}
+
+test "round: rooms' first layout, however many, runs one round's most, cut once" {
+  for rooms in [1, 2, 4] {
+    let runs = ref_new(0)
+    let (t, _on, _x) = feedback_rooms(rooms, false, 800000, runs, signals::signal(0))
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    // (each of its bindings run once as it is made, outside the round's count, on in the rooms made after the first)
+    debug_assert(runs.v <= 65536 + 2 * rooms && t.bindings_cut == 1, "\{rooms} rooms: ran \{runs.v}, cut \{t.bindings_cut}")
+    t.dispose()
+  }
+}
+
+test "round: a host taking a frame at once as it is told, from a frame cut short, runs none of them in it" {
+  let runs = ref_new(0)
+  let (t, on, _x) = feedback_rooms(0, false, 800000, runs, signals::signal(0))
+  t.frame(300.0, 300.0, now=10.0) |> ignore
+  on.set(true)
+  let asked = ref_new(0)
+  t.on_due(fn() {
+    asked.v = asked.v + 1
+    if asked.v < 8 {
+      t.frame(300.0, 300.0, now=26.0 + asked.v.to_double()) |> ignore
+    }
+  })
+  t.frame(300.0, 300.0, now=26.0) |> ignore
+  t.on_due(fn() { })
+  debug_assert(asked.v <= 1 && runs.v == 65536, "told \{asked.v} times, ran \{runs.v}")
+  t.dispose()
+}
+
+test "round: what a run cut short leaves runs next in the order it was told" {
+  for limit in [65534, 65536, 65538] {
+    let runs = ref_new(0)
+    let final = signals::signal(0)
+    let x = signals::signal(0)
+    let y = signals::signal(0)
+    let gate = signals::signal(false)
+    let seen = ref_new(0)
+    let copied = ref_new(-1)
+    let t = Tree::new(fn(root : View) {
+      for i in 0..<2 {
+        root.box(fn(n : View) {
+          n.words(By(fn() {
+            let v = if i == 0 { x.get() } else { y.get() }
+            if gate.get() {
+              if runs.v < limit {
+                runs.v = runs.v + 1
+                signals::untracked(fn() {
+                  if runs.v == limit {
+                    final.set(1)
+                  }
+                  if i == 0 { y.set(v + 1) } else { x.set(v + 1) }
+                })
+              } else {
+                copied.v = seen.v
+              }
+            }
+            "a"
+          }), look=words_plain)
+          |> ignore
+        })
+        |> ignore
+      }
+      // (told by the last write before what writes the other: run before it next, as it was told first)
+      root.box(fn(n : View) {
+        n.words(By(fn() {
+          seen.v = final.get()
+          "c"
+        }), look=words_plain)
+        |> ignore
+      })
+      |> ignore
+    })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    gate.set(true)
+    t.frame(300.0, 300.0, now=26.0) |> ignore
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(copied.v == 1 && seen.v == 1, "limit \{limit}: copied \{copied.v}, final \{seen.v}")
+    t.dispose()
+  }
+}
+
+test "pull: what a binding set together reads out at once is as it set it, in a frame, brought or pulled" {
+  for way in 0..<3 {
+    let start = signals::signal(false)
+    let hidden = signals::signal(false)
+    let seen = ref_new(true)
+    let id : signals::Ref[Option[NodeId]] = ref_new(None)
+    let t = Tree::new(fn(root : View) {
+      let target = root.box(fn(n : View) {
+        n.width(30.0).height(20.0).hides(By(fn() { hidden.get() })) |> ignore
+      })
+      id.v = Some(target.id())
+      root.box(fn(n : View) {
+        n.sets_together(fn() { start.get() }, fn(on : Bool) {
+          n.width(if on { 30.0 } else { 40.0 }) |> ignore
+          if on {
+            hidden.set(true)
+            seen.v = n.tree.reads_out(target.id())
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    start.set(true)
+    if way == 0 {
+      t.bring_to(20.0)
+    } else if way == 1 {
+      t.pull()
+    }
+    t.frame(300.0, 300.0, now=26.0) |> ignore
+    let out = match id.v {
+      Some(i) => t.reads_out(i)
+      None => true
+    }
+    debug_assert(!seen.v && !out, "way \{way}: read out as set \{seen.v}, after \{out}")
+    t.dispose()
+  }
+}
+
+test "round: bindings set together bringing the tree to a moment as they write each other run no deeper than a bound" {
+  let x = signals::signal(0)
+  let y = signals::signal(0)
+  let active = ref_new(0)
+  let peak = ref_new(0)
+  let calls = ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<2 {
+      root.box(fn(v : View) {
+        v.sets_together(fn() { if i == 0 { x.get() } else { y.get() } }, fn(k : Int) {
+          v.width(30.0 + k.to_double()) |> ignore
+          if k > 0 && k <= 40 {
+            active.v = active.v + 1
+            calls.v = calls.v + 1
+            if active.v > peak.v {
+              peak.v = active.v
+            }
+            if i == 0 { y.set(k + 1) } else { x.set(k + 1) }
+            v.tree.bring_to(26.0)
+            active.v = active.v - 1
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.frame(300.0, 300.0, now=10.0) |> ignore
+  x.set(1)
+  t.frame(300.0, 300.0, now=26.0) |> ignore
+  t.frame(300.0, 300.0, now=42.0) |> ignore
+  debug_assert(calls.v == 40 && peak.v <= pulls_most + drains_most, "\{calls.v} calls, \{peak.v} deep")
+  t.dispose()
+}
+
+test "measured_now: read first from outside, then by a binding in the frame's run of them, its laid size is as set there" {
+  let saved : signals::Ref[Option[View]] = ref_new(None)
+  let w = signals::signal(100.0)
+  let read : Array[Double] = [0.0, 0.0, 0.0]
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      saved.v = Some(n)
+      n.width(By(fn() { Some(w.get()) })).height(Is(Some(40.0)))
+      n.words(By(fn() {
+        let v = w.get()
+        let (sw, _) = n.laid_size()
+        let (_, _, ww, _) = n.laid_window_now()
+        let (_, _, pw, _) = n.laid_place_now()
+        read[0] = sw
+        read[1] = ww
+        read[2] = pw
+        "\{v} \{sw} \{ww} \{pw}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  w.set(160.0)
+  let n = match saved.v { Some(v) => v
+    None => abort("missing") }
+  let got = n.laid_size().0
+  debug_assert(got == 160.0, "outer read wrong")
+  t.frame(300.0, 300.0, now=26.0)
+  debug_assert(read[0] == 160.0 && read[1] == 160.0 && read[2] == 160.0, "read \{read[0]} \{read[1]} \{read[2]} once 160 wide")
+  t.dispose()
+}
+test "pull: what a pull cut short leaves runs next in the order it was told" {
+  for limit in [65536] {
+    let runs = ref_new(0)
+    let final = signals::signal(0)
+    let x = signals::signal(0)
+    let y = signals::signal(0)
+    let gate = signals::signal(false)
+    let seen = ref_new(0)
+    let copied = ref_new(-1)
+    let t = Tree::new(fn(root : View) {
+      for i in 0..<2 {
+        root.box(fn(n : View) {
+          n.words(By(fn() {
+            let v = if i == 0 { x.get() } else { y.get() }
+            if gate.get() {
+              if runs.v < limit {
+                runs.v = runs.v + 1
+                signals::untracked(fn() {
+                  if runs.v == limit {
+                    final.set(1)
+                  }
+                  if i == 0 { y.set(v + 1) } else { x.set(v + 1) }
+                })
+              } else {
+                copied.v = seen.v
+              }
+            }
+            "a"
+          }), look=words_plain)
+          |> ignore
+        })
+        |> ignore
+      }
+      // (told by the last write before what writes the other: run before it next, as it was told first)
+      root.box(fn(n : View) {
+        n.words(By(fn() {
+          seen.v = final.get()
+          "c"
+        }), look=words_plain)
+        |> ignore
+      })
+      |> ignore
+    })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    gate.set(true)
+    t.pull() |> ignore
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(copied.v == 1 && seen.v == 1, "limit \{limit}: copied \{copied.v}, final \{seen.v}")
+    t.dispose()
+  }
+}
+test "marked: a host told once of a round cut short, as it took a frame at once, is told again as more is marked" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let t = feedback_tree(x, y, z, on, last, runs, false)
+  t.frame(300.0, 300.0, now=10.0)
+  let dues = ref_new(0)
+  let at = ref_new(10.0)
+  t.on_due(fn() {
+    dues.v = dues.v + 1
+    if dues.v < 50 {
+      at.v = at.v + 16.0
+      t.frame(300.0, 300.0, now=at.v) |> ignore
+    }
+  })
+  let cut0 = t.bindings_cut
+  on.set(true)
+  debug_assert(dues.v == 1 && t.bindings_cut == cut0 + 1, "told \{dues.v} times, cut \{t.bindings_cut - cut0}")
+  on.set(false)
+  z.set(7)
+  debug_assert(last[2] == 7, "z read \{last[2]}, wakes \{dues.v}, due \{t.due}, pending \{t.bindings_due.length()}")
+  t.on_due(fn() { })
+  feedback_recovers(t, x, z, on, last, at.v + 16.0)
+  t.dispose()
+}
+test "pull: once Tree::reads_out cut a round short, the next reads out what was set since" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let at : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      at.v = Some(n.id())
+      n.words(By(fn() {
+        let v = x.get()
+        runs.v = runs.v + 1
+        if on.get() {
+          signals::untracked(fn() { y.set(v + 1) })
+        }
+        "a\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = y.get()
+        if on.get() {
+          signals::untracked(fn() { x.set(v + 1) })
+        }
+        "b\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  on.set(true)
+  let id = match at.v {
+    Some(i) => i
+    None => abort("no node")
+  }
+  for k in 0..<1 {
+    t.reads_out(id) |> ignore
+    debug_assert(t.bindings_due.length() <= 2 && t.pulls_marked.length() <= 2, "after \{k + 1}: due \{t.bindings_due.length()}, marked \{t.pulls_marked.length()}")
+  }
+  on.set(false)
+  x.set(999)
+  let before = runs.v
+  t.reads_out(id) |> ignore
+  debug_assert(runs.v > before, "pre \{before}, post \{runs.v}, marks \{t.pulls_marked.length()}, depth \{t.bindings_round}, cut \{t.bindings_round_cut}")
+  t.frame(300.0, 300.0, now=26.0)
+  x.set(1000)
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(last_read_ok(t, runs), "settled")
+  ignore(last)
+  ignore(z)
+  t.dispose()
+}
+test "round: Tree::laid_now cut short asks a frame once all of it is done, and recovers" {
+  for changing in [false, true] {
+    let runs = ref_new(0)
+    let (t, on, x) = feedback_rooms(0, changing, 800000, runs, signals::signal(0))
+    let asked = ref_new(0)
+    t.on_due(fn() { asked.v = asked.v + 1 })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    on.set(true)
+    t.laid_now() |> ignore
+    debug_assert(runs.v == 65536 && t.bindings_cut == 1 && t.due, "changing \{changing}: ran \{runs.v}, cut \{t.bindings_cut}, due \{t.due}")
+    debug_assert(t.bindings_due.length() + t.pulls_marked.length() <= 2, "left \{t.bindings_due.length()} due, \{t.pulls_marked.length()} marked")
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(runs.v == 2 * 65536 && t.due, "changing \{changing}: next frame ran \{runs.v - 65536}")
+    on.set(false)
+    t.frame(300.0, 300.0, now=58.0) |> ignore
+    x.set(5)
+    t.frame(300.0, 300.0, now=74.0) |> ignore
+    debug_assert(t.bindings_due.is_empty() && t.pulls_marked.is_empty(), "settled")
+    t.on_due(fn() { })
+    t.dispose()
+  }
+}
+
+fn eager_feedback_rooms(rooms : Int, changing : Bool, limit : Int, runs : signals::Ref[Int], final : signals::Signal[Int]) -> (Tree, signals::Signal[Bool], signals::Signal[Int]) {
+  let x = signals::signal(0)
+  let y = signals::signal(0)
+  let on = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.laid_before_causes()
+    let build = fn(holder : View) {
+      for i in 0..<2 {
+        holder.box(fn(n : View) {
+          n.words(By(fn() {
+            let v = if i == 0 { x.get() } else { y.get() }
+            if on.get() && runs.v < limit {
+              runs.v = runs.v + 1
+              signals::untracked(fn() {
+                if runs.v == limit {
+                  final.set(1)
+                }
+                if i == 0 { y.set(v + 1) } else { x.set(v + 1) }
+              })
+            }
+            if changing { "a\{v}" } else { "a" }
+          }), look=words_plain)
+          |> ignore
+        })
+        |> ignore
+      }
+    }
+    if rooms == 0 {
+      build(root)
+    }
+    for _ in 0..<rooms {
+      root.by_room(fn(h : View, _room : Room) {
+        build(h)
+        on.set(true)
+      })
+      |> ignore
+    }
+  })
+  (t, on, x)
+}
+test "round: an event settled before its causes (laid_before_causes) cut short asks a frame, no fault in the frames after" {
+  for changing in [false, true] {
+    let runs = ref_new(0)
+    let (t, on, x) = eager_feedback_rooms(0, changing, 800000, runs, signals::signal(0))
+    let asked = ref_new(0)
+    t.on_due(fn() { asked.v = asked.v + 1 })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    t.event(26.0, fn() { on.set(true) })
+    let before = runs.v
+    let due = t.due
+    debug_assert(before == 65536 && due, "after event ran \{before} due \{due}, cut \{t.bindings_cut} queued \{t.bindings_due.length()} marked \{t.pulls_marked.length()}")
+    t.frame(300.0, 300.0, now=26.0) |> ignore
+    debug_assert(before == 65536 && due && runs.v > before, "event \{before} due \{due}, next frame total \{runs.v}, queue \{t.bindings_due.length()} changing \{changing}: ran \{runs.v}, cut \{t.bindings_cut}, due \{t.due}")
+    debug_assert(t.bindings_due.length() + t.pulls_marked.length() <= 2, "left \{t.bindings_due.length()} due, \{t.pulls_marked.length()} marked")
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(runs.v == 3 * 65536 && t.due, "third round total \{runs.v}")
+    on.set(false)
+    t.frame(300.0, 300.0, now=58.0) |> ignore
+    x.set(5)
+    t.frame(300.0, 300.0, now=74.0) |> ignore
+    debug_assert(t.bindings_due.is_empty() && t.pulls_marked.is_empty(), "settled")
+    t.on_due(fn() { })
+    t.dispose()
+  }
+}
+test "pull: what is hidden after Tree::reads_out cut a round short is read out so, across Tree::said_order" {
+  let (x, y, z, on) = (signals::signal(0), signals::signal(0), signals::signal(0), signals::signal(false))
+  let last = [0, 0, 0]
+  let runs = ref_new(0)
+  let hidden = signals::signal(false)
+  let at : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      at.v = Some(n.id())
+      n.hides(By(fn() { hidden.get() })) |> ignore
+      n.words(By(fn() {
+        let v = x.get()
+        runs.v = runs.v + 1
+        if on.get() {
+          signals::untracked(fn() { y.set(v + 1) })
+        }
+        "a\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = y.get()
+        if on.get() {
+          signals::untracked(fn() { x.set(v + 1) })
+        }
+        "b\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  on.set(true)
+  let id = match at.v {
+    Some(i) => i
+    None => abort("no node")
+  }
+  for k in 0..<1 {
+    t.reads_out(id) |> ignore
+    debug_assert(t.bindings_due.length() <= 2 && t.pulls_marked.length() <= 2, "after \{k + 1}: due \{t.bindings_due.length()}, marked \{t.pulls_marked.length()}")
+  }
+  on.set(false)
+  hidden.set(true)
+  let first = t.reads_out(id)
+  t.said_order() |> ignore
+  let second = t.reads_out(id)
+  debug_assert(!first && !second, "hidden true, reads_out \{first} and \{second} across said_order, marks \{t.pulls_marked.length()}")
+  t.frame(300.0, 300.0, now=26.0)
+  x.set(1000)
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(last_read_ok(t, runs), "settled")
+  ignore(last)
+  ignore(z)
+  t.dispose()
+}
+test "pull: what Tree::said_order cut short leaves runs next in the order it was told" {
+  for limit in [65536] {
+    let runs = ref_new(0)
+    let final = signals::signal(0)
+    let x = signals::signal(0)
+    let y = signals::signal(0)
+    let gate = signals::signal(false)
+    let seen = ref_new(0)
+    let copied = ref_new(-1)
+    let t = Tree::new(fn(root : View) {
+      for i in 0..<2 {
+        root.box(fn(n : View) {
+          n.words(By(fn() {
+            let v = if i == 0 { x.get() } else { y.get() }
+            if gate.get() {
+              if runs.v < limit {
+                runs.v = runs.v + 1
+                signals::untracked(fn() {
+                  if runs.v == limit {
+                    final.set(1)
+                  }
+                  if i == 0 { y.set(v + 1) } else { x.set(v + 1) }
+                })
+              } else {
+                copied.v = seen.v
+              }
+            }
+            "a"
+          }), look=words_plain)
+          |> ignore
+        })
+        |> ignore
+      }
+      // (told by the last write before what writes the other: run before it next, as it was told first)
+      root.box(fn(n : View) {
+        n.words(By(fn() {
+          seen.v = final.get()
+          "c"
+        }), look=words_plain)
+        |> ignore
+      })
+      |> ignore
+    })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    gate.set(true)
+    t.said_order() |> ignore
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(copied.v == 1 && seen.v == 1, "limit \{limit}: copied \{copied.v}, final \{seen.v}")
+    t.dispose()
+  }
+}
+test "round: a frame cut short tells a host taking no frame at once of it once" {
+  for changing in [false, true] {
+    let runs = ref_new(0)
+    let (t, on, x) = feedback_rooms(0, changing, 800000, runs, signals::signal(0))
+    let asked = ref_new(0)
+    t.on_due(fn() { asked.v = asked.v + 1 })
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    on.set(true)
+    let a0 = asked.v
+    t.frame(300.0, 300.0, now=26.0) |> ignore
+    debug_assert(asked.v == a0 + 1, "asked \{a0} then \{asked.v}")
+    debug_assert(runs.v == 65536 && t.bindings_cut == 1 && t.due, "changing \{changing}: ran \{runs.v}, cut \{t.bindings_cut}, due \{t.due}")
+    debug_assert(t.bindings_due.length() + t.pulls_marked.length() <= 2, "left \{t.bindings_due.length()} due, \{t.pulls_marked.length()} marked")
+    t.frame(300.0, 300.0, now=42.0) |> ignore
+    debug_assert(runs.v == 2 * 65536 && t.due, "changing \{changing}: next frame ran \{runs.v - 65536}")
+    on.set(false)
+    t.frame(300.0, 300.0, now=58.0) |> ignore
+    x.set(5)
+    t.frame(300.0, 300.0, now=74.0) |> ignore
+    debug_assert(t.bindings_due.is_empty() && t.pulls_marked.is_empty(), "settled")
+    t.on_due(fn() { })
+    t.dispose()
+  }
+}
+fn grow_feedback_rooms(rooms : Int, changing : Bool, limit : Int, runs : signals::Ref[Int], final : signals::Signal[Int]) -> (Tree, signals::Signal[Bool], signals::Signal[Int]) {
+  let x = signals::signal(0)
+  let y = signals::signal(0)
+  let on = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    let build = fn(holder : View) {
+      for i in 0..<2 {
+        holder.box(fn(n : View) {
+          n.words(By(fn() {
+            let v = if i == 0 { x.get() } else { y.get() }
+            if on.get() && runs.v < limit {
+              runs.v = runs.v + 1
+              signals::untracked(fn() {
+                if runs.v == limit {
+                  final.set(1)
+                }
+                if i == 0 { y.set(v + 1) } else { x.set(v + 1) }
+              })
+            }
+            if changing { "a\{v}" } else { "a" }
+          }), look=words_plain)
+          |> ignore
+        })
+        |> ignore
+      }
+    }
+    if rooms == 0 {
+      build(root)
+    }
+    for _ in 0..<rooms {
+      root.by_room(fn(h : View, _room : Room) {
+        if runs.v > 0 { final.set(h.tree.bindings_ran * 10 + h.tree.bindings_cut) }
+        for _ in 0..<550 { h.box(fn(_) { }) |> ignore }
+        build(h)
+        on.set(true)
+      })
+      |> ignore
+    }
+  })
+  (t, on, x)
+}
+test "round: rooms growing the tree in its first layout keep the most it began with, cut once" {
+  for rooms in [2] {
+    let runs = ref_new(0)
+    let at_second = signals::signal(0)
+    let (t, _on, _x) = grow_feedback_rooms(rooms, false, 800000, runs, at_second)
+    t.frame(300.0, 300.0, now=10.0) |> ignore
+    // (each of its bindings run once as it is made, outside the round's count, on in the rooms made after the first)
+    debug_assert(runs.v <= 65536 + 2 * rooms && t.bindings_cut == 1, "before second room \{at_second.get()/10} cuts \{at_second.get()%10}, counted \{t.bindings_ran} in \{rooms} rooms: ran \{runs.v}, cut \{t.bindings_cut}")
+    t.dispose()
+  }
+}

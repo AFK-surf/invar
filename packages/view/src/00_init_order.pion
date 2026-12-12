@@ -348,6 +348,16 @@ let tree_moment_waits : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
 
 let told_passes_most : Int = 4
 
+///|
+/// How deep those marked are pulled one inside another at most (Tree::pull asked by what a pulled binding runs, as it
+/// reads what the tree says at once): past it, left to the pulls under way.
+let pulls_most : Int = 8
+
+///|
+/// How deep the bindings due are run one inside another at most (Tree::bindings_due_run asked by what a binding it runs
+/// does, bringing the tree to a moment): past it, left to the runs under way.
+let drains_most : Int = 4
+
 let laid_passes_most : Int = 64
 
 let pointer_passes_check : Int = 32
