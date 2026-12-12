@@ -155,6 +155,8 @@ void *mb_render_dcomp(void);
 void *mb_render_views_visual(void);
 // window `wid`'s (NULL: none, or no composition)
 void *mb_render_views_visual_of(int wid);
+// Window `wid` is waiting to retry its composed swap chain, possibly drawing opaque meanwhile.
+int mb_render_views_retrying(int wid);
 void mb_render_commit(void);  // the composition's changes shown
 // the composition's changes shown with the next frame presented (just after its Present): a view moved as the hole
 // the canvas paints for it moves, not a frame before it
