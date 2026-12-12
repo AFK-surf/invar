@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: win-shaders-${{ github.ref }}
@@ -13,7 +14,90 @@ permissions:
   contents: read
 
 jobs:
+  win-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      shaders: ${{ steps.decide.outputs.shaders }}
+      embed: ${{ steps.decide.outputs.embed }}
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout Windows gate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/ci-win-relevant.py
+            .github/workflows/win-shaders.yml
+
+      - name: Decide which Windows jobs to run
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        shell: bash
+        run: |
+          python3 scripts/ci-win-relevant.py --self-test
+          run_both() {
+            echo "Running both Windows jobs ($1)"
+            printf 'shaders=true\nembed=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # Include both sides of renames. Bound API calls so a stalled request
+          # leaves time to run both jobs inside the gate's one-minute budget.
+          files="$RUNNER_TEMP/windows-paths"
+          if [[ "$EVENT" == pull_request ]]; then
+            # Read current labels on reruns and check that this is still the same head.
+            info=$(timeout 10s gh api "repos/$REPO/pulls/$PR" \
+              --jq '[.head.sha, .changed_files, any(.labels[]; .name == "ci:windows")] | @tsv') || run_both "PR unreadable"
+            read -r sha count labelled <<< "$info"
+            [[ "$labelled" == false ]] || run_both "ci:windows or missing labels"
+            [[ "$sha" == "$PR_HEAD" && "$count" =~ ^[1-9][0-9]*$ && "$count" -lt 3000 ]] || run_both "PR changed or file list incomplete"
+            timeout 20s gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+              --jq '.[] | [.filename, (.previous_filename | select(type == "string" and length > 0))] | @json' \
+              > "$files.jsonl" || run_both "PR files unreadable"
+            # Count records before expanding renames into two paths.
+            [[ $(wc -l < "$files.jsonl") -eq "$count" ]] || run_both "incomplete PR files"
+            jq -er '.[] | select(type == "string" and length > 0)' "$files.jsonl" > "$files" || run_both "invalid PR files"
+          elif [[ "$EVENT" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] || run_both "no previous commit"
+            # The compare endpoint lists at most 300 files. A non-forward
+            # update can omit removed inputs, so require a forward comparison.
+            timeout 20s gh api "repos/$REPO/compare/${BEFORE}...${HEAD}" \
+              --jq 'select(.status == "ahead" and (.files | length) < 300) | .files[] | (.filename, .previous_filename) | select(type == "string" and length > 0)' \
+              > "$files" || run_both "comparison unreadable"
+          else
+            run_both "$EVENT"
+          fi
+          [[ -s "$files" ]] || run_both "empty or incomplete comparison"
+          for job in shaders embed; do
+            run=$(python3 scripts/ci-win-relevant.py --job "$job" < "$files")
+            echo "$job=$run" | tee -a "$GITHUB_OUTPUT"
+          done
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job win-gate duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::win-gate took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
+          fi
+
   win-shaders:
+    needs: win-gate
+    if: needs.win-gate.outputs.shaders == 'true'
     runs-on: windows-latest
     timeout-minutes: 3
     steps:
@@ -40,7 +124,7 @@ jobs:
           path: |
             build_win_shaders/bin
             build_win_shaders/stamps
-          key: win-shaders-bin-v4-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/pion.toml', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tools/fetch-webview2.sh', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/host/tests/midi_buf_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v4-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/pion.toml', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tools/fetch-webview2.sh', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/first_window_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/host/tests/midi_buf_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml') }}
           restore-keys: |
             win-shaders-bin-v4-${{ steps.win-env.outputs.env_fp }}-
 
@@ -722,6 +806,8 @@ jobs:
           }
 
   win-embed-smoke:
+    needs: win-gate
+    if: needs.win-gate.outputs.embed == 'true'
     runs-on: windows-2022
     timeout-minutes: 3
     permissions:
