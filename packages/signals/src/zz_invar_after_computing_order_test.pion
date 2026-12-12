@@ -1,0 +1,902 @@
+// What after_computing puts off runs only once the computed that asked it is up to date and has marked its readers
+// dirty: a write it makes flushes effects, and one reading a reader of that computed must see the reader's new value,
+// not its old one taken as clean (src -> c1 -> c2, c1 writing `other` after it is worked out).
+
+fn after_computing_chain() -> (Signal[Int], Signal[Int], Computed[Int], Computed[Int]) {
+  let src = signal(0)
+  let other = signal(0)
+  let c1 = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    after_computing(fn() { other.set(v) })
+    v
+  })
+  let c2 = computed(fn(_prev : Option[Int]) { c1.get() * 10 })
+  (src, other, c1, c2)
+}
+
+test "after_computing: a computed read directly (Computed::get) has told its readers before the put-off write runs" {
+  let (src, other, _c1, c2) = after_computing_chain()
+  debug_assert(c2.get() == 0, "c2 first")
+  // (reads c2 untracked: only `other` brings it back, so c2 is brought up to date by the direct read below alone)
+  let seen : Array[(Int, Int)] = []
+  let stop = effect(fn() {
+    let o = other.get()
+    seen.push((o, untracked(fn() { c2.get() })))
+  })
+  seen.clear()
+  src.set(1)
+  debug_assert(c2.get() == 10, "c2 after src = 1")
+  src.set(2)
+  debug_assert(c2.get() == 20, "c2 after src = 2")
+  debug_assert(seen.length() == 2, "the effect ran once per write of other: \{seen.length()}")
+  for p in seen {
+    let (o, v) = p
+    debug_assert(v == o * 10, "the effect read c2 = \{v} with other = \{o} (c2's old value, taken as clean)")
+  }
+  stop()
+}
+
+test "after_computing: computeds brought up to date by check_dirty have told their readers before the put-off write runs" {
+  let (src, other, _c1, c2) = after_computing_chain()
+  // `reader` brings c1 and c2 up to date through check_dirty (it reads c2); `both` reads c2 and other
+  let reads = [0]
+  let stop_reader = effect(fn() { reads[0] += c2.get() })
+  let seen : Array[(Int, Int)] = []
+  let stop_both = effect(fn() {
+    let o = other.get()
+    seen.push((o, c2.get()))
+  })
+  seen.clear()
+  src.set(1)
+  src.set(2)
+  debug_assert(seen.length() > 0, "both ran")
+  for p in seen {
+    let (o, v) = p
+    // (other is c1's value once c1 is worked out: c2, read after, is never older than it)
+    debug_assert(v >= o * 10, "an effect read c2 = \{v} with other = \{o} (c2's old value, taken as clean)")
+  }
+  let (lo, lv) = seen[seen.length() - 1]
+  debug_assert(lo == 2 && lv == 20, "settled at other = \{lo}, c2 = \{lv}")
+  stop_reader()
+  stop_both()
+}
+
+test "after_computing: a write it puts off inside a batch is seen once the batch ends, c2 never older than it" {
+  let (src, other, _c1, c2) = after_computing_chain()
+  let seen : Array[(Int, Int)] = []
+  let stop = effect(fn() {
+    let o = other.get()
+    seen.push((o, c2.get()))
+  })
+  seen.clear()
+  batch(fn() {
+    src.set(3)
+    debug_assert(c2.get() == 30, "c2 read inside the batch")
+  })
+  debug_assert(other.untracked() == 3, "other written by the batch's end: \{other.untracked()}")
+  debug_assert(seen.length() > 0, "the effect ran")
+  for p in seen {
+    let (o, v) = p
+    debug_assert(v >= o * 10, "an effect read c2 = \{v} with other = \{o}")
+  }
+  let (lo, lv) = seen[seen.length() - 1]
+  debug_assert(lo == 3 && lv == 30, "settled at other = \{lo}, c2 = \{lv}")
+  stop()
+}
+
+test "after_computing: c1 worked out to the same value leaves c2 alone, and what it put off still runs" {
+  let src = signal(0)
+  let ran = [0]
+  let c2_runs = [0]
+  let c1 = computed(fn(_prev : Option[Int]) {
+    let v = src.get() / 10
+    after_computing(fn() { ran[0] += 1 })
+    v
+  })
+  let c2 = computed(fn(_prev : Option[Int]) {
+    c2_runs[0] += 1
+    c1.get() + 1
+  })
+  let stop = effect(fn() { c2.get() |> ignore })
+  let ran0 = ran[0]
+  let runs0 = c2_runs[0]
+  src.set(3) // c1 still 0
+  debug_assert(ran[0] == ran0 + 1, "what c1 put off ran (\{ran[0] - ran0} times)")
+  debug_assert(c2_runs[0] == runs0, "c2 worked out again \{c2_runs[0] - runs0} times for c1's same value")
+  debug_assert(c2.get() == 1, "c2 still 1")
+  src.set(12) // c1 now 1
+  debug_assert(ran[0] == ran0 + 2 && c2.get() == 2 && c2_runs[0] == runs0 + 1, "c1 changed: c2 once (\{c2_runs[0] - runs0})")
+  stop()
+}
+
+test "after_computing: put off from inside one it put off, in order, none lost, none looping" {
+  let src = signal(0)
+  let mid = signal(0)
+  let order : Array[String] = []
+  let ca = computed(fn(_prev : Option[Int]) {
+    let v = mid.get()
+    after_computing(fn() { order.push("b:\{v}") })
+    v
+  })
+  let cb = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    after_computing(fn() {
+      order.push("a:\{v}")
+      mid.set(v)
+      order.push("a-read:\{ca.get()}")
+    })
+    v
+  })
+  let stop = effect(fn() { cb.get() |> ignore })
+  let stop2 = effect(fn() { ca.get() |> ignore })
+  order.clear()
+  src.set(5)
+  debug_assert(mid.untracked() == 5 && ca.get() == 5, "mid and ca followed (\{mid.untracked()}, \{ca.get()})")
+  let joined = order.join(",")
+  debug_assert(order.length() == 3 && order[0] == "a:5" && order.contains("b:5") && order.contains("a-read:5"), "order: \{joined}")
+  stop()
+  stop2()
+}
+
+///|
+/// src -> c (src / 10, writing `other` = src after it is worked out): a write of src that leaves c as it was changes
+/// `other` alone, from inside the check that found c the same.
+fn after_computing_same() -> (Signal[Int], Signal[Int], Computed[Int]) {
+  let src = signal(0)
+  let other = signal(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    after_computing(fn() { other.set(v) })
+    v / 10
+  })
+  (src, other, c)
+}
+
+test "after_computing: a write it puts off while its effect is checked is not lost, the effect's reads either way round" {
+  for c_first in [true, false] {
+    let (src, other, c) = after_computing_same()
+    let seen : Array[(Int, Int)] = []
+    let stop = effect(fn() {
+      if c_first {
+        let cv = c.get()
+        seen.push((cv, other.get()))
+      } else {
+        let o = other.get()
+        seen.push((c.get(), o))
+      }
+    })
+    debug_assert(seen.length() == 1 && seen[0] == (0, 0), "first (c first: \{c_first})")
+    src.set(1)
+    debug_assert(seen.length() == 2 && seen[1] == (0, 1), "other written as c was checked seen once (c first: \{c_first}): \{seen.length()} runs")
+    other.set(2)
+    debug_assert(seen.length() == 3 && seen[2] == (0, 2), "still told of other after (c first: \{c_first}): \{seen.length()} runs")
+    stop()
+  }
+}
+
+test "after_computing: a write it puts off while a watch is checked is not lost, told and changed_now, in a batch or not" {
+  for c_first in [true, false] {
+    for in_batch in [false, true] {
+      let (src, other, c) = after_computing_same()
+      let told = [0]
+      let w = watch(fn() { told[0] += 1 })
+      let marked = [0]
+      w.on_marked(fn() { marked[0] += 1 })
+      let read = fn() {
+        w.read(fn() {
+          if c_first {
+            let cv = c.get()
+            (cv, other.get())
+          } else {
+            let o = other.get()
+            (c.get(), o)
+          }
+        })
+      }
+      debug_assert(read() == (0, 0), "first")
+      let told0 = told[0]
+      if in_batch {
+        let ch = batch(fn() {
+          src.set(1)
+          w.changed_now()
+        })
+        debug_assert(ch, "changed_now in a batch (c first: \{c_first})")
+      } else {
+        src.set(1)
+      }
+      debug_assert(other.untracked() == 1, "other written")
+      debug_assert(in_batch || told[0] > told0, "the watch told (c first: \{c_first}): \{told[0] - told0}")
+      debug_assert(read() == (0, 1), "read again")
+      let told1 = told[0]
+      other.set(2)
+      debug_assert(told[0] > told1 || w.changed_now(), "still told of other after (c first: \{c_first}, batch: \{in_batch})")
+      debug_assert(marked[0] > 0, "marked")
+      w.stop()
+    }
+  }
+}
+
+test "after_computing: a write it puts off that leaves what reads it the same runs the effect no more" {
+  let (src, other, c) = after_computing_same()
+  let mid = computed(fn(_prev : Option[Int]) { other.get() / 10 })
+  let runs = [0]
+  let stop = effect(fn() {
+    runs[0] += 1
+    c.get() |> ignore
+    mid.get() |> ignore
+  })
+  let runs0 = runs[0]
+  src.set(1) // c stays 0, other 1, mid stays 0
+  debug_assert(other.untracked() == 1 && runs[0] == runs0, "the effect ran \{runs[0] - runs0} more times for nothing changed")
+  src.set(25) // c 2
+  debug_assert(runs[0] == runs0 + 1, "c changed: once (\{runs[0] - runs0})")
+  stop()
+}
+
+test "after_computing: what it puts off stopping the effect or the watch being checked leaks nothing" {
+  let base_links = live_link_count()
+  let (src, _other, c) = after_computing_same()
+  let stop_ref : Ref[Option[() -> Unit]] = ref_new(None)
+  let w_ref : Ref[Option[Watch]] = ref_new(None)
+  let c2 = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    after_computing(fn() {
+      if v == 1 {
+        match stop_ref.v {
+          Some(stop) => stop()
+          None => ()
+        }
+        match w_ref.v {
+          Some(w) => w.stop()
+          None => ()
+        }
+      }
+    })
+    v / 10
+  })
+  let runs = [0]
+  stop_ref.v = Some(effect(fn() {
+    runs[0] += 1
+    c.get() |> ignore
+    c2.get() |> ignore
+  }))
+  let w = watch(fn() { () })
+  w.read(fn() { c2.get() }) |> ignore
+  w_ref.v = Some(w)
+  let nodes = live_node_count()
+  src.set(1)
+  debug_assert(runs[0] == 1 && w.gone(), "stopped by what was put off (\{runs[0]} runs, gone: \{w.gone()})")
+  // (the effect and the watch let go, and with them every link this made: c and c2 read by nothing now)
+  debug_assert(live_node_count() <= nodes - 2, "nodes \{nodes} -> \{live_node_count()}")
+  debug_assert(live_link_count() == base_links, "links \{base_links} -> \{live_link_count()}")
+  src.set(2)
+  debug_assert(runs[0] == 1, "a stopped effect runs no more")
+}
+
+test "after_computing: a watch stopped by the getter it reads leaves nothing put off waiting" {
+  let src = signal(0)
+  let out = signal(0)
+  let w = watch(fn() { () })
+  let c = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    if v == 1 {
+      after_computing(fn() { out.set(v) })
+      w.stop()
+    }
+    v
+  })
+  w.read(fn() { c.get() }) |> ignore
+  src.set(1)
+  let at_return = out.untracked()
+  let dummy = computed(fn(_prev : Option[Int]) { 2 })
+  dummy.get() |> ignore
+  debug_assert(w.gone() && at_return == 1, "watch gone=\{w.gone()} at return=\{at_return}, unrelated get=\{out.untracked()}")
+}
+
+test "after_computing: an effect stopped by the getter it reads leaves nothing put off waiting" {
+  let src = signal(0)
+  let out = signal(0)
+  let stop : Ref[Option[() -> Unit]] = ref_new(None)
+  let c = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    if v == 1 {
+      after_computing(fn() { out.set(v) })
+      match stop.v {
+        Some(dispose) => dispose()
+        None => ()
+      }
+    }
+    v
+  })
+  stop.v = Some(effect(fn() { c.get() |> ignore }))
+  src.set(1)
+  let at_return = out.untracked()
+  let dummy = computed(fn(_prev : Option[Int]) { 2 })
+  dummy.get() |> ignore
+  debug_assert(at_return == 1, "effect at return=\{at_return}, unrelated get=\{out.untracked()}")
+}
+
+test "after_computing: a same reading another computed runs nothing put off before the readers are told" {
+  let src = signal(0)
+  let other = signal(0)
+  let eq = computed(fn(_prev : Option[Int]) { 0 })
+  eq.get() |> ignore
+  let c1 = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    after_computing(fn() { other.set(v) })
+    v
+  }, same=fn(a,b) { a - b == eq.untracked() })
+  let c2 = computed(fn(_prev : Option[Int]) { c1.get() * 10 })
+  c2.get() |> ignore
+  let seen = ref_new(-1)
+  let stop = effect(fn() {
+    other.get() |> ignore
+    seen.v = c2.untracked()
+  })
+  src.set(1)
+  let result = c2.get()
+  stop()
+  debug_assert(seen.v == 10 && result == 10, "same: other=\{other.untracked()} effect=\{seen.v} result=\{result}")
+}
+
+test "after_computing: a getter reading its reader, in a batch, runs what it put off once that reader is up to date" {
+  let src = signal(0)
+  let hook : Ref[Option[Computed[Int]]] = ref_new(None)
+  let last = ref_new(-1)
+  let actual = ref_new(-1)
+  let c1 = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    match hook.v {
+      Some(down) => {
+        last.v = down.untracked()
+        after_computing(fn() { actual.v = down.untracked() })
+      }
+      None => ()
+    }
+    v
+  })
+  let c2 = computed(fn(_prev : Option[Int]) { c1.get() + 10 })
+  c2.get() |> ignore
+  hook.v = Some(c2)
+  batch(fn() {
+    src.set(1)
+    c1.get() |> ignore
+  })
+  debug_assert(last.v == 10 && actual.v == 11 && c2.get() == 11, "last \{last.v} actual \{actual.v}")
+}
+
+test "after_computing: what it put off reads nothing for the effect being run" {
+  let a = signal(1)
+  let b = signal(2)
+  let count = ref_new(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() { b.get() |> ignore })
+    a.get()
+  })
+  let stop = effect(fn() {
+    c.get() |> ignore
+    count.v = count.v + 1
+  })
+  b.set(9)
+  a.set(2)
+  b.set(10)
+  stop()
+  debug_assert(count.v == 2, "count=\{count.v}")
+}
+
+test "after_computing: Watch::changed_now asked by what was put off leaves its watch told" {
+  let a = signal(0)
+  let b = signal(0)
+  let calls = ref_new(0)
+  let checked = ref_new(false)
+  let w = watch(fn() { calls.v = calls.v + 1 })
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = a.get()
+    if x > 0 {
+      after_computing(fn() {
+        b.set(x)
+        checked.v = w.changed_now()
+      })
+    }
+    x / 10
+  })
+  w.read(fn() { (b.get(), c.get()) }) |> ignore
+  a.set(1)
+  let stale = w.is_stale()
+  let now = w.changed_now()
+  w.stop()
+  debug_assert(calls.v == 1 && stale, "inside \{checked.v} calls \{calls.v} stale \{stale} now \{now} b \{b.untracked()}")
+}
+
+test "after_computing: a computed writing what it reads, from what it put off, coming out the same, is followed till it stops" {
+  let a = signal(0)
+  let calls = ref_new(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = a.get()
+    if x > 0 && x < 4096 {
+      after_computing(fn() { a.set(x + 1) })
+    }
+    calls.v = calls.v + 1
+    0
+  })
+  let stop = effect(fn() { c.get() |> ignore })
+  a.set(1)
+  stop()
+  // (as an effect writing what it reads: followed as long as it goes on, no further; one turn each write)
+  debug_assert(a.untracked() == 4096 && calls.v == 4097, "a at return=\{a.untracked()} calls: \{calls.v} getter calls")
+}
+
+fn after_computing_chain_of(n : Int) -> Unit {
+  let inputs : Array[Signal[Int]] = []
+  let chain : Array[Computed[Int]] = []
+  for _ in 0..<(n + 1) { inputs.push(signal(0)) }
+  for i in 0..<n {
+    let from = inputs[i]
+    let to = inputs[i + 1]
+    chain.push(computed(fn(_prev : Option[Int]) {
+      let x = from.get()
+      if x > 0 { after_computing(fn() { to.set(x) }) }
+      0
+    }))
+  }
+  let result = ref_new(-1)
+  let stop = effect(fn() {
+    for c in chain { c.get() |> ignore }
+    result.v = inputs[n].get()
+  })
+  inputs[0].set(1)
+  let before_read = result.v
+  let final_value = inputs[n].untracked()
+  stop()
+  debug_assert(before_read == 1 && final_value == 1, "acyclic n=\{n} effect=\{before_read} actual=\{final_value}")
+}
+test "after_computing: a chain of 63 computeds each putting off a write to the next runs to its end" { after_computing_chain_of(63) }
+test "after_computing: a chain of 64 computeds each putting off a write to the next runs to its end" { after_computing_chain_of(64) }
+test "after_computing: a chain of 65 computeds each putting off a write to the next runs to its end" { after_computing_chain_of(65) }
+
+test "after_computing: an effect over a computed that stopped writing what it reads is told of later writes" {
+  let src = signal(0)
+  let calls = ref_new(0)
+  let seen = ref_new(-1)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    calls.v = calls.v + 1
+    if x > 0 && x < 128 { after_computing(fn() { src.set(x+1) }) }
+    if x >= 1000 { x } else { 0 }
+  })
+  let stop = effect(fn() { seen.v = c.get() })
+  src.set(1)
+  let at_cut = calls.v
+  src.set(1000)
+  let after = seen.v
+  src.set(1001)
+  let again = seen.v
+  stop()
+  debug_assert(after == 1000 && again == 1001, "calls at cut=\{at_cut} total=\{calls.v} after 1000=\{after} after 1001=\{again}")
+}
+test "after_computing: a watch over a computed that stopped writing what it reads is told of later writes" {
+  let src = signal(0)
+  let calls = ref_new(0)
+  let told = ref_new(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    calls.v = calls.v + 1
+    if x > 0 && x < 128 { after_computing(fn() { src.set(x+1) }) }
+    if x >= 1000 { x } else { 0 }
+  })
+  let w = watch(fn() { told.v = told.v + 1 })
+  w.read(fn() { c.get() }) |> ignore
+  src.set(1)
+  let at_cut = calls.v
+  src.set(1000)
+  src.set(1001)
+  let changed = w.changed_now()
+  w.stop()
+  debug_assert(changed && told.v > 0, "calls at cut=\{at_cut} total=\{calls.v} told=\{told.v} changed=\{changed}")
+}
+test "after_computing: Watch::changed_now asked by what was put off, again and again, runs one deep" {
+  let src = signal(0)
+  let calls = ref_new(0)
+  let depth = ref_new(0)
+  let high = ref_new(0)
+  let w = watch(fn() { () })
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    calls.v = calls.v + 1
+    if x > 0 && x < 128 {
+      after_computing(fn() {
+        depth.v = depth.v + 1
+        if depth.v > high.v { high.v = depth.v }
+        src.set(x + 1)
+        w.changed_now() |> ignore
+        depth.v = depth.v - 1
+      })
+    }
+    0
+  })
+  w.read(fn() { c.get() }) |> ignore
+  src.set(1)
+  w.stop()
+  debug_assert(src.untracked() == 128 && high.v == 1, "calls=\{calls.v} src=\{src.untracked()} callback_depth=\{high.v}")
+}
+test "after_computing: what a same puts off runs once the readers are told" {
+  let src = signal(0)
+  let other = signal(0)
+  let c1 = computed(fn(_prev : Option[Int]) { src.get() }, same=fn(a,b) {
+    after_computing(fn() { other.set(b) })
+    a == b
+  })
+  let c2 = computed(fn(_prev : Option[Int]) { c1.get() * 10 })
+  c2.get() |> ignore
+  let seen = ref_new(-1)
+  let stop = effect(fn() {
+    other.get() |> ignore
+    seen.v = c2.untracked()
+  })
+  src.set(1)
+  let result = c2.get()
+  stop()
+  debug_assert(seen.v == 10 && result == 10, "same: other=\{other.untracked()} effect=\{seen.v} result=\{result}")
+}
+
+test "after_computing: a computed putting off writes to what it reads for 64 turns, then changing, is seen changed" {
+  let a = signal(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = a.get()
+    if x >= 1 && x <= 64 {
+      after_computing(fn() { a.set(x + 1) })
+    }
+    if x >= 65 { 1 } else { 0 }
+  })
+  let seen = ref_new(-1)
+  let stop = effect(fn() { seen.v = c.get() })
+  a.set(1)
+  stop()
+  debug_assert(seen.v == 1 && a.untracked() == 65, "seen \{seen.v} at a = \{a.untracked()}")
+}
+
+test "after_computing: Watch::changed_now in a batch over a computed writing what it reads follows it till it stops" {
+  let src = signal(0)
+  let calls = ref_new(0)
+  let w = watch(fn() { () })
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    calls.v = calls.v + 1
+    if x > 0 && x < 256 { after_computing(fn() { src.set(x+1) }) }
+    0
+  })
+  w.read(fn() { c.get() }) |> ignore
+  let at_return = batch(fn() {
+    src.set(1)
+    w.changed_now() |> ignore
+    calls.v
+  })
+  w.stop()
+  debug_assert(src.untracked() == 256, "batch changed_now: getter=\{at_return} src=\{src.untracked()}")
+}
+
+test "after_computing: one getter bringing 96 computeds up to date, putting off something for each, runs all of it" {
+  let src = signal(0)
+  let told = ref_new(0)
+  let deps : Array[Computed[Int]] = []
+  for _ in 0..<96 {
+    let d = computed(fn(_prev : Option[Int]) { src.get() })
+    d.get() |> ignore
+    deps.push(d)
+  }
+  let outer = computed(fn(_prev : Option[Int]) {
+    let mut sum = 0
+    for d in deps {
+      sum += d.get()
+      after_computing(fn() { told.v = told.v + 1 })
+    }
+    sum
+  })
+  src.set(1)
+  let v = outer.get()
+  debug_assert(v == 96 && told.v == 96, "one getter sum=\{v} callbacks=\{told.v}/96")
+}
+
+test "after_computing: computeds made and let go one after another in one slot run all they put off" {
+  let told = ref_new(0)
+  let src = signal(0)
+  let driver = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() {
+      for _ in 0..<96 {
+        let d = computed(fn(_prev : Option[Int]) {
+          after_computing(fn() { told.v = told.v + 1 })
+          src.get()
+        })
+        d.get() |> ignore
+        src.set(src.untracked()+1)
+        d.get() |> ignore
+        d.dispose()
+      }
+    })
+    0
+  })
+  driver.get() |> ignore
+  debug_assert(told.v == 192, "distinct instances callbacks=\{told.v}/192")
+}
+
+test "after_computing: what is put off by what runs from it runs after what was put off before, in order" {
+  let log : Array[Int] = []
+  let c = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() {
+      log.push(1)
+      after_computing(fn() { log.push(3) })
+    })
+    after_computing(fn() { log.push(2) })
+    1
+  })
+  c.get() |> ignore
+  debug_assert(log.length() == 3 && log[1] == 2, "order=\{log[0]},\{log[1]},\{log[2]}")
+}
+
+test "after_computing: a watch read writing what it reads, over a computed writing it too, follows it till it stops" {
+  let src = signal(0)
+  let calls = ref_new(0)
+  let w = watch(fn() { () })
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    calls.v = calls.v + 1
+    if x > 0 && x < 256 { after_computing(fn() { src.set(x+1) }) }
+    0
+  })
+  w.read(fn() { c.get() |> ignore; src.set(1) })
+  w.stop()
+  debug_assert(src.untracked() == 256, "read finish calls=\{calls.v} src=\{src.untracked()}")
+}
+
+test "after_computing: what a computed brought up to date by what runs from it puts off runs after, in order" {
+  let log : Array[Int] = []
+  let inner = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() { log.push(3) })
+    0
+  })
+  let c = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() {
+      log.push(1)
+      inner.get() |> ignore
+    })
+    after_computing(fn() { log.push(2) })
+    0
+  })
+  c.get() |> ignore
+  debug_assert(log.length() == 3 && log[0] == 1 && log[1] == 2 && log[2] == 3, "order=\{log[0]},\{log[1]},\{log[2]}")
+}
+
+test "after_computing: one computed writing what it reads in two waves follows each till it stops" {
+  let src = signal(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    if (x > 0 && x < 256) || (x > 1000 && x < 1256) { after_computing(fn() { src.set(x+1) }) }
+    0
+  })
+  let stop = effect(fn() { c.get() |> ignore })
+  src.set(1)
+  let first = src.untracked()
+  src.set(1001)
+  let second = src.untracked()
+  stop()
+  debug_assert(first == 256 && second == 1256, "first=\{first} second=\{second}")
+}
+
+test "after_computing: a computed read 96 times by what runs from it, each after a write, puts off each, the last kept" {
+  let src = signal(0)
+  let out = signal(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    after_computing(fn() { out.set(x) })
+    x
+  })
+  let driver = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() {
+      for i in 1..<97 {
+        src.set(i)
+        c.get() |> ignore
+      }
+    })
+    0
+  })
+  driver.get() |> ignore
+  let final_value = c.get()
+  debug_assert(final_value == 96 && out.untracked() == 96, "input=\{src.untracked()} computed=\{final_value} out=\{out.untracked()}")
+}
+
+test "after_computing: 96 computeds made by what runs from it, each read twice, run all they put off" {
+  let told = ref_new(0)
+  let src = signal(0)
+  let ds : Array[Computed[Int]] = []
+  let driver = computed(fn(_prev : Option[Int]) {
+    after_computing(fn() {
+      for _ in 0..<96 {
+        let d = computed(fn(_prev : Option[Int]) {
+          after_computing(fn() { told.v = told.v + 1 })
+          src.get()
+        })
+        d.get() |> ignore
+        src.set(src.untracked()+1)
+        d.get() |> ignore
+        ds.push(d)
+      }
+    })
+    0
+  })
+  driver.get() |> ignore
+  for d in ds { d.dispose() }
+  debug_assert(told.v == 192, "kept alive callbacks=\{told.v}/192")
+}
+
+fn after_computing_changed_now_of(two : Bool, by_hand : Bool) -> Unit {
+  let a = signal(0)
+  let reads = ref_new(0)
+  let w = watch(fn() { reads.v = reads.v + 1 })
+  let inside = ref_new(false)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = a.get()
+    if x == 1 { after_computing(fn() { inside.v = w.changed_now() }) }
+    x
+  })
+  w.read(fn() { c.get() }) |> ignore
+  let other = watch(fn() { () })
+  if two { other.read(fn() { c.get() }) |> ignore }
+  if by_hand {
+    batch(fn() { a.set(1); w.changed_now() |> ignore })
+  } else {
+    a.set(1)
+  }
+  let stale = w.is_stale()
+  let now = w.changed_now()
+  let actual = c.get()
+  w.stop()
+  other.stop()
+  debug_assert(inside.v && actual == 1 && now, "two=\{two} manual=\{by_hand} inside=\{inside.v} actual=\{actual} now=\{now} stale=\{stale} told=\{reads.v}")
+}
+test "after_computing: Watch::changed_now asked by what was put off, its watch reading one computed, says changed" { after_computing_changed_now_of(false,false) }
+test "after_computing: Watch::changed_now asked by what was put off, another watch reading the computed too, says changed" { after_computing_changed_now_of(true,false) }
+test "after_computing: Watch::changed_now asked by what was put off in a batch, its watch reading one computed, says changed" { after_computing_changed_now_of(false,true) }
+test "after_computing: Watch::changed_now asked by what was put off in a batch, another watch reading the computed too, says changed" { after_computing_changed_now_of(true,true) }
+
+test "after_computing: an effect told by what was put off reads a watch it asks changed_now of as changed" {
+  let a = signal(0)
+  let prompt = signal(0)
+  let model = ref_new(-1)
+  let seen = ref_new(-1)
+  let w = watch(fn() { () })
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = a.get()
+    if x == 1 { after_computing(fn() { prompt.set(x) }) }
+    x * 10
+  })
+  model.v = w.read(fn() { c.get() })
+  let stop = effect(fn() {
+    if prompt.get() == 1 {
+      if w.changed_now() { model.v = w.read(fn() { c.get() }) }
+      seen.v = model.v
+    }
+  })
+  a.set(1)
+  let now = w.changed_now()
+  let actual = c.untracked()
+  stop()
+  w.stop()
+  debug_assert(seen.v == 10, "prompt=\{prompt.untracked()} seen=\{seen.v} actual=\{actual} now=\{now}")
+}
+
+test "after_computing: Watch::changed_now asked by what was put off, and by what that puts off, says changed" {
+  let src = signal(0)
+  let other = signal(0)
+  let w = watch(fn() { () })
+  let init = ref_new(false)
+  let tail = ref_new(false)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    if x == 1 {
+      after_computing(fn() {
+        other.set(1)
+        init.v = w.changed_now()
+        after_computing(fn() { tail.v = w.changed_now() })
+      })
+    }
+    0
+  })
+  w.read(fn() { (c.get(),other.get()) }) |> ignore
+  src.set(1)
+  let final_value = w.changed_now()
+  w.stop()
+  debug_assert(init.v && tail.v && final_value, "initial=\{init.v} tail=\{tail.v} now=\{final_value}")
+}
+
+test "after_computing: a watch read again by what was put off is not told of what that read took" {
+  let src = signal(0)
+  let told = ref_new(0)
+  let w = watch(fn() { told.v = told.v + 1 })
+  let last = ref_new(-1)
+  let reader : Ref[Option[() -> Unit]] = ref_new(None)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    if x == 1 { after_computing(fn() { match reader.v { Some(f) => f()
+      None => () } }) }
+    x
+  })
+  let read = fn() { last.v = w.read(fn() { c.get() }) }
+  reader.v = Some(read)
+  read()
+  src.set(1)
+  let seen = last.v
+  let before = told.v
+  let stale = w.is_stale()
+  src.set(2)
+  let after = told.v
+  w.stop()
+  debug_assert(seen == 1 && !stale && before == 0 && after == 1, "seen=\{seen} stale=\{stale} before=\{before} after=\{after}")
+}
+
+test "after_computing: two effects over one computed each see every write it puts off, either order of reads" {
+  let src = signal(0)
+  let out = signal(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    if x > 0 { after_computing(fn() { out.set(x) }) }
+    0
+  })
+  let a : Array[Int] = []
+  let b : Array[Int] = []
+  let sa = effect(fn() { c.get() |> ignore; a.push(out.get()) })
+  let sb = effect(fn() { b.push(out.get()); c.get() |> ignore })
+  src.set(1)
+  src.set(2)
+  sa()
+  sb()
+  debug_assert(a == [0,1,2] && b == [0,1,2], "a=\{a.length()} b=\{b.length()} last=\{a[a.length()-1]} \{b[b.length()-1]}")
+}
+
+test "after_computing: a watch stopped by what was put off, its slot taken by one made after, tells only the new one" {
+  let src = signal(0)
+  let other = signal(0)
+  let hits = ref_new(0)
+  let old = watch(fn() { hits.v = hits.v + 100 })
+  let keep : Ref[Option[Watch]] = ref_new(None)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = src.get()
+    if x == 1 {
+      after_computing(fn() {
+        old.stop()
+        after_computing(fn() {
+          let fresh = watch(fn() { hits.v = hits.v + 1 })
+          fresh.read(fn() { other.get() }) |> ignore
+          keep.v = Some(fresh)
+        })
+      })
+    }
+    x
+  })
+  old.read(fn() { c.get() }) |> ignore
+  src.set(1)
+  src.set(2)
+  other.set(1)
+  match keep.v { Some(q) => q.stop()
+    None => () }
+  debug_assert(old.gone() && hits.v == 1, "hits=\{hits.v}")
+}
+
+test "after_computing: Watch::changed_now asked as its watch is marked, a write put off between, says changed" {
+  let a = signal(0)
+  let b = signal(0)
+  let c = computed(fn(_prev : Option[Int]) {
+    let x = a.get()
+    if x > 0 { after_computing(fn() { b.set(x) }) }
+    0
+  })
+  let hits = ref_new(0)
+  let w = watch(fn() { hits.v = hits.v + 1 })
+  w.read(fn() { (b.get(),c.get()) }) |> ignore
+  let ch = ref_new(false)
+  w.on_marked(fn() { ch.v = w.changed_now() })
+  a.set(1)
+  let stale = w.is_stale()
+  let now = w.changed_now()
+  w.stop()
+  debug_assert(ch.v && stale && now && hits.v == 1, "marked=\{ch.v} hits=\{hits.v} now=\{now} stale=\{stale}")
+}

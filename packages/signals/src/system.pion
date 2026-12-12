@@ -111,6 +111,11 @@ struct GraphState {
   mut draining : Bool
   mut computing : Int
   computed_afters : Array[Option[() -> Unit]]
+  // (how deep what after_computing put off is held: a computed brought up to date whose same is still to be asked or
+  // whose readers are still to be told, by Computed::get or check_dirty)
+  mut afters_held : Int
+  // (what after_computing put off being run: one put off meanwhile is run by the same run, after, never one inside it)
+  mut draining_afters : Bool
   mut held_at : Int
   mut watch_read_depth : Int
   watch_read_sets : Array[String]
@@ -168,6 +173,8 @@ let g : GraphState = GraphState::{
   draining: false,
   computing: 0,
   computed_afters: [],
+  afters_held: 0,
+  draining_afters: false,
   held_at: 0,
   watch_read_depth: 0,
   watch_read_sets: [],
@@ -656,6 +663,16 @@ fn abort_check_dirty(depth : Int, start_sub : Int, start_sub_gen : Int) -> Check
 }
 
 fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
+  // (what after_computing put off held through it: each computed it brings up to date has its same asked and its
+  // readers told before any of it runs)
+  g.afters_held += 1
+  let res = check_dirty_held(start, start_sub)
+  g.afters_held -= 1
+  res
+}
+
+///|
+fn check_dirty_held(start : Int, start_sub : Int) -> CheckDirty {
   if start < 0 || start_sub < 0 || !g.links[start].alive || !g.nodes[start_sub].alive {
     return CheckDirty::Clean
   }
