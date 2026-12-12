@@ -108,9 +108,18 @@ static void pass_first(int op) {
 }
 static int fb_blits;
 static int fb_binds;
+// (age_sequence) the surface simulated: draws, clears and blits into it this frame, and the scissor of each pass's ground
+// (the first draw of a pass drawn in part: draw_into_rects), in the order drawn
+static GLuint age_target;
+static int age_target_ops;
+static int age_grounds_n;
+static GLint age_grounds[16][4];
+static GLuint current_draw_fb;
+static void age_target_note(void) {
+  if (age_target && current_draw_fb == age_target) age_target_ops++;
+}
 static int target_fb_resolves;
 static GLuint tracked_target_fb;
-static GLuint current_draw_fb;
 
 static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
   if (target == GL_ARRAY_BUFFER) {
@@ -165,6 +174,7 @@ static double px_in_view(void) {
 static void checked_blit_fb(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
                             GLbitfield mask, GLenum filter) {
   fb_blits++;
+  age_target_note();
   if (pass_ops_on) pass_px[pass_cat(current_draw_fb)] += fabs((double)(dx1 - dx0) * (double)(dy1 - dy0));
   if (pass_log)
     printf("gles_render_test:     blit into %s %dx%d (%.0fk px)\n", pc_names[pass_cat(current_draw_fb)], dx1 - dx0,
@@ -186,6 +196,7 @@ static void sim_tiles_unloaded_ex(int is_draw);
 static float mode7_sg_max;
 static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   plain_draws++;
+  age_target_note();
   if (u4_last[0][2] == 7.0f && u4_last[0][3] > mode7_sg_max) mode7_sg_max = u4_last[0][3];
   sim_tiles_unloaded_ex(1);
   if (pass_log) {
@@ -202,12 +213,17 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   epoxy_glDrawArrays(mode, first, count);
 }
 
-static GLuint age_target;
 static int age_ground;
 static int instanced_draws;
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
   if (age_target && current_draw_fb == age_target && !age_ground)
     age_ground = epoxy_glIsEnabled(GL_SCISSOR_TEST) ? (int)px_in_view() : -1;
+  if (age_target && current_draw_fb == age_target && n == 1 && count == 6 && epoxy_glIsEnabled(GL_SCISSOR_TEST) &&
+      !epoxy_glIsEnabled(GL_BLEND) && age_grounds_n < 16) {
+    epoxy_glGetIntegerv(GL_SCISSOR_BOX, age_grounds[age_grounds_n]);
+    age_grounds_n++;
+  }
+  age_target_note();
   instanced_draws++;
   sim_tiles_unloaded_ex(1);
   pass_first(PO_LOAD);
@@ -474,6 +490,7 @@ static int fb_scratch_clears_unscissored;
 static int fb_scratch_clear_max_w;
 static int fb_scratch_clear_max_h;
 static void checked_clear(GLbitfield mask) {
+  age_target_note();
   if (chain_on_lv0()) chain_lv0_discards++;
   pass_first(glIsEnabled(GL_SCISSOR_TEST) ? PO_CLEAR_PART : PO_CLEAR_FULL);
   // (sim_sticky_discard: a clear of a part begins the pass as a draw does; one of all of it leaves nothing to load)
@@ -2097,18 +2114,94 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
   }
 }
 
-// Real rotating color attachments, simulated EGL_EXT_buffer_age. Record the first target draw's
-// actual scissor (the ground), independently of the renderer's choice of repair path.
+// Real rotating color attachments, simulated EGL_EXT_buffer_age and EGL_KHR_partial_update. Record each pass's ground
+// (its actual scissor), independently of the renderer's choice of repair path, and the damage it tells the surface.
 static int test_age, age_queries;
 static int query_age(void) { age_queries++; return test_age; }
+// (spy_set_damage, each frame: how often told, what of it was wrong, its parts, and the age queries before the frame)
+static int dmg_calls, dmg_bad, dmg_n, dmg_q0;
+static int dmg_rects[MB_PARTS][4];
+static void spy_set_damage(const int (*rects)[4], int n) {
+  dmg_calls++;
+  // (the buffer's age asked first, nothing yet drawn, cleared or copied onto the surface this frame)
+  if (age_queries <= dmg_q0 || age_target_ops != 0 || !rects || n <= 0 || n > MB_PARTS) {
+    dmg_bad++;
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    const int *d = rects[i];
+    if (d[0] < 0 || d[1] < 0 || d[2] <= 0 || d[3] <= 0 || d[0] + d[2] > fb_w || d[1] + d[3] > fb_h) dmg_bad++;
+    memcpy(dmg_rects[i], d, sizeof dmg_rects[i]);
+  }
+  dmg_n = n;
+}
 
-static void age_sequence(const GLuint *fb, const char *order, const char *events, const char *expected, int glass) {
+// age_sequence's own content on top of the scene, frame `i` of `mode` (default '.': one short stroke at `x`, `y`, a new
+// color each frame; 'c' a caret typing along lines, leaving a glyph behind it; 's' a message streaming in, growing down;
+// 'm' three small marks apart, changing in turn; 'o' two large squares a point apart, both moving a point right a frame,
+// what the buffers lack overlapping from frame to frame): appended to `sc` from `n`, how many there are then; what it changed
+// against frame i - 1 (or all of it, frame 0) said with fm_said, as an app does.
+static int age_content(char mode, int i, double x, double y, double px, double py, float *sc, int n, double h) {
+  const double W = 150.0;
+  if (mode == 'c') {
+    for (int j = 0; j <= i; j++) {
+      double cx = 20 + 6 * (j % 16), cy = 90 + 16 * (j / 16);
+      if (j < i) rect_at(sc + n++ * MB_INST, cx, cy + 2, 4, 8, 0, 0.1, 0.1, 0.12, 0, W, h);
+      else rect_at(sc + n++ * MB_INST, cx, cy, 2, 12, 0, 0.1, 0.4, 1, 0, W, h);
+      if (j >= i - 1) fm_said(cx - 1, cy - 2, 8, 16);
+    }
+    return n;
+  }
+  if (mode == 's') {
+    double grow = 10 + 4 * i, was = i ? 10 + 4 * (i - 1) : 0;
+    float *bub = sc + n++ * MB_INST;
+    rect_at(bub, 12, 80, 120, grow, 0, 0.86, 0.9, 1, 0, W, h);
+    bub[4] = 6.0;
+    rect_at(sc + n++ * MB_INST, 18, 80 + grow - 7, 8 + 3 * (i % 5), 4, 0, 0.1, 0.1, 0.12, 0, W, h);
+    if (i) fm_said(12, 80 + was - 10, 120, grow - was + 11);
+    else fm_said(12, 80, 120, grow + 1);
+    return n;
+  }
+  if (mode == 'm') {
+    static const double at[3][2] = {{20, 90}, {100, 140}, {40, 190}};
+    for (int k = 0; k < 3; k++) {
+      int c = 0, now = 0;
+      for (int j = 0; j <= i; j++) {
+        now = j % 3 == k || (k == 2 && j % 2 == 0);
+        c += now;
+      }
+      rect_at(sc + n++ * MB_INST, at[k][0], at[k][1], 10, 10, 0, 0.1 + 0.15 * (c % 6), 0.3, 0.7, 0, W, h);
+      if (now || !i) fm_said(at[k][0] - 1, at[k][1] - 1, 12, 12);
+    }
+    return n;
+  }
+  if (mode == 'o') {
+    for (int k = 0; k < 2; k++) {
+      double ox = 10 + i % 8 + k, was = 10 + (i ? (i - 1) % 8 : 0) + k;
+      rect_at(sc + n++ * MB_INST, ox, 70, 100, 100, 0, 0.2 + 0.1 * (i % 6), 0.5 - 0.2 * k, 0.6, 0, W, h);
+      fm_said(ox, 70, 100, 100);
+      if (i) fm_said(was, 70, 100, 100);
+    }
+    return n;
+  }
+  rect_at(sc + n++ * MB_INST, x + 2, y + 2, 2, 12, 0, (i % 5) * 0.2, 0.4, 1, 0, W, h);
+  fm_said(x, y, 6, 28.75);
+  // (where the stroke was, gone)
+  if (i && (px != x || py != y)) fm_said(px, py, 6, 28.75);
+  return n;
+}
+
+static void age_sequence(const GLuint *fb, const char *order, const char *events, const char *expected, int glass,
+                         char mode) {
   unsigned char *cold[64];
   int frames = (int)strlen(order);
   CHECK(frames <= 64 && strlen(expected) == strlen(order) && (!events || strlen(events) == strlen(order)));
   for (int pass = 0; pass <= 2; pass++) {
     int last[4] = {-1, -1, -1, -1}, view_gen = 1;
-    int hits = 0, area = 0, draws = 0, programs = 0, blits = 0, binds = 0, captures = 0, canvas = 0;
+    int hits = 0, draws = 0, programs = 0, blits = 0, binds = 0, captures = 0, canvas = 0, damages = 0;
+    double area = 0.0, hit_area = 0.0;
+    double px = 80, py = 257;
+    char got_at[65] = {0};
     glass_forget();
     canvas_invalidate();
     pictures_missing = 0;
@@ -2118,7 +2211,9 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       int slot = order[i] - '0';
       target_fb = fb[slot];
       char op = events ? events[i] : '.';
-      test_age = last[slot] < 0 || op == '0' ? 0 : i - last[slot];
+      char was_op = events && i ? events[i - 1] : '.';
+      // ('?': the surface cannot say, or is not the run's)
+      test_age = op == '?' ? -1 : last[slot] < 0 || op == '0' ? 0 : i - last[slot];
       last[slot] = i;
       double x = op == 'M' ? 90 : op == 'E' ? 0 : 80;
       double y = op == 'K' ? 252 : 257;
@@ -2127,7 +2222,7 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       double r = op == 'B' ? 0.1 : 0.97;
       over_other = op == 'O';
       gl_set_glass_light_angle(op == 'L' ? 0.5 : 0);
-      float sc[128 * MB_INST];
+      float sc[160 * MB_INST];
       int n = glass ? plain_chain_scene(sc, 0, 0, 0) : 0;
       if (op == 'V' || op == 'P')
         rect_at(sc + n++ * MB_INST, 10, 10, 8, 8, op == 'V' ? 9 : 4, 1, 1, 1, op == 'V' ? MB_VIEW_TEX + 1 : 7, 150, h);
@@ -2135,8 +2230,11 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
         rect_at(sc + n++ * MB_INST, 10, 10, 10, 10, 14, 0, 0, 0, 0, 150, h);
         rect_at(sc + n++ * MB_INST, 10, 10, 10, 10, 15, 0, 0, 0, 0, 150, h);
       }
-      rect_at(sc + n++ * MB_INST, x + 2, y + 2, 2, 12, 0, (i % 5) * 0.2, 0.4, 1, 0, 150, h);
       if (!pass) {
+        n = age_content(mode, i, x, y, px, py, sc, n, h);
+        memset(&fm_said_now, 0, sizeof fm_said_now);
+        px = x;
+        py = y;
         glass_forget();
         cur_w = 150; cur_h = h; cur_scale = scale;
         gl_dirty_add(0, 0, -1, -1);
@@ -2164,7 +2262,13 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       if (op == 'Q') gl_record_oom();
       if (op == 'F') fm_said_shift(0, 0, 150, h, 0, -2);
       if (op == '2') fm_said(1, 1, 2, 2);
-      fm_said(x, y, op == 'W' ? 60 : 6, 28.75);
+      // (a quarter of the view and more: drawn whole)
+      if (op == 'W') fm_said(0, 160, 150, 120);
+      // (the extra instance of a frame, and where it was the frame after)
+      if (strchr("VPN", op) || (strchr("VPN", was_op) && i)) fm_said(10, 10, 10, 10);
+      n = age_content(mode, i, x, y, px, py, sc, n, h);
+      px = x;
+      py = y;
       float *f = fm_present(gl_frame_floats(n), n, r, 0.97, 0.98, 150, h, scale);
       fm_made.count = mb_groups_floats(f, sc, n);
       CHECK(fm_publish());
@@ -2175,8 +2279,13 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       current_draw_fb = (GLuint)-1;
       age_target = target_fb;
       age_ground = 0;
+      age_target_ops = 0;
+      age_grounds_n = 0;
+      dmg_calls = dmg_bad = dmg_n = 0;
+      dmg_q0 = age_queries;
       int before = blurs_made, q = age_queries;
-      gl_present_window(op == 'Z' ? 0 : view_gen, pass == 2 && op != '-' ? query_age : NULL);
+      gl_present_window_damage(op == 'Z' ? 0 : view_gen, pass == 2 && op != '-' ? query_age : NULL,
+                               pass == 2 ? spy_set_damage : NULL);
       if (op == 'Q') {
         CHECK(mb_render_take_gpu_error() == 1);
         CHECK(!gl_solid_step(1, 2, 0)); // recovery invalidates the captures and requires a full draw
@@ -2188,32 +2297,50 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       age_target = 0;
       int hit = age_ground > 0 && !st.ops[PC_TARGET][PO_CLEAR_FULL];
       int want = pass == 2 && expected[i] == '+';
-      if (hit != want) fprintf(stderr, "age frame=%d op=%c age=%d hit=%d expected=%d shown=%d\n",
-                               i, op, test_age, hit, want, surface_run.shown);
+      if (hit != want) fprintf(stderr, "age mode=%c frame=%d op=%c age=%d hit=%d expected=%d shown=%d\n",
+                               mode, i, op, test_age, hit, want, surface_run.shown);
       CHECK(hit == want);
+      // (the buffer's age asked at most once, the surface told of the damage only in a frame drawn in part, all of it
+      // first, exactly the rectangles then drawn in, nothing discarded or copied onto it whole)
+      CHECK(age_queries - q <= 1);
+      CHECK(!dmg_bad);
+      CHECK(dmg_calls == hit);
+      // (nothing of a frame whose buffer's age could not be asked kept: the next drawn whole before any in part)
+      if (op == '?' && pass == 2) CHECK(age_queries - q == 1 && !surface_run.shown && !surface_run.pending);
+      if (hit && mode == 'o') CHECK(dmg_n == 1);
       if (hit) {
-        CHECK(age_ground == (x == 0 ? 13 : 14) * 60);
-        CHECK(!st.fb_blits && !st.blurs && !canvas_ok && st.ops[PC_TARGET][PO_LOAD] == 1);
+        CHECK(dmg_n > 0 && age_grounds_n == dmg_n);
+        for (int k = 0; k < dmg_n && k < age_grounds_n; k++)
+          CHECK(!memcmp(dmg_rects[k], age_grounds[k], sizeof dmg_rects[k]));
+        CHECK(!st.fb_blits && !st.blurs && !canvas_ok && !st.invalidates && st.ops[PC_TARGET][PO_LOAD] >= 1);
+        double part = 0.0;
+        for (int k = 0; k < dmg_n; k++) part += (double)dmg_rects[k][2] * dmg_rects[k][3];
+        CHECK(part <= 0.31 * fb_w * fb_h);
+        hit_area += part;
+        area += part;
+        damages += dmg_n;
+      } else {
+        area += (double)fb_w * fb_h;
       }
-      if (canvas_ok || strchr("W2SPVONZUQG", op)) CHECK(age_queries == q);
+      if (canvas_ok || strchr("WSPVONZUQG", op)) CHECK(age_queries == q);
       if (op == 'F') CHECK(canvas_ok && shift_warm_ttl == 4);
       if (!strchr(events ? events : "", 'F')) CHECK(!canvas_ok);
       hits += hit;
-      area += hit ? age_ground : fb_w * fb_h;
+      got_at[i] = hit ? '+' : '.';
       binds += st.fb_binds; blits += st.fb_blits; captures += st.blurs;
       draws += st.draws; programs += st.programs;
       for (int o = 0; o < PO_N; o++) canvas += st.ops[PC_CANVAS][o];
-      unsigned char *px = pixels_of_fb(target_fb);
-      CHECK(memcmp(px, cold[i], (size_t)fb_w * fb_h * 4) == 0);
-      free(px);
+      unsigned char *pix = pixels_of_fb(target_fb);
+      CHECK(memcmp(pix, cold[i], (size_t)fb_w * fb_h * 4) == 0);
+      free(pix);
       if (pass == 2) free(cold[i]);
       CHECK(glGetError() == GL_NO_ERROR);
     }
     if (!pass) continue;
-    printf("gles_render_test: simulated_age order=%s events=%s enabled=%d hits=%d/%d queries=%d "
-           "target_px=%d/%d canvas=%d blits=%d blurs=%d draws=%d programs=%d binds=%d\n",
-           order, events ? events : "caret", pass == 2, hits, frames, age_queries, area, frames * fb_w * fb_h,
-           canvas, blits, captures, draws, programs, binds);
+    printf("gles_render_test: simulated_age mode=%c order=%s events=%s enabled=%d at=%s hits=%d/%d queries=%d damages=%d "
+           "target_px=%.0f/%d hit_px=%.0f canvas=%d blits=%d blurs=%d draws=%d programs=%d binds=%d\n",
+           mode, order, events ? events : "caret", pass == 2, got_at, hits, frames, age_queries, damages, area,
+           frames * fb_w * fb_h, hit_area, canvas, blits, captures, draws, programs, binds);
   }
 }
 
@@ -2231,24 +2358,47 @@ static void surface_age_test(void) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
   }
-  age_sequence(fb, "010101010101", NULL, "....++++++++", 1);
-  age_sequence(fb, "012012012012", NULL, "......++++++", 1);
-  age_sequence(fb, "012301230123", NULL, "........++++", 1);
+  // Double, triple and quadruple buffering: a frame drawn whole starts the run, and what each frame after it changed
+  // is kept, so a buffer older than one frame is repaired as soon as the frames since it are known.
+  age_sequence(fb, "010101010101", NULL, "..++++++++++", 1, '.');
+  age_sequence(fb, "012012012012", NULL, "...+++++++++", 1, '.');
+  age_sequence(fb, "012301230123", NULL, "....++++++++", 1, '.');
   // Rotation changes, including age 1, an age >4 and too little fresh history immediately afterwards.
-  age_sequence(fb, "0123012301122211111100111", NULL, "........+++..+.+++++...++", 1);
-  age_sequence(fb, "000000000000", "...0..-..G..", "..+..+..+..+", 1);
-  // A new physical rectangle, a changed ground or light, the left edge and keyboard overlap.
-  age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", "..+.+..+...+..+.....+", 0);
+  age_sequence(fb, "0123012301122211111100111", NULL, "....+++++++.++++++++.++++", 1, '.');
+  age_sequence(fb, "000000000000", "...0..-..G..", ".++.++..+.++", 1, '.');
+  // A moved rectangle, a changed ground or light, the left edge and keyboard overlap.
+  age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", ".++++++++..+..+..+..+", 0, '.');
   // Re-entry, resize, a missing swap report, an unshown take, a discarded frame and an overwritten one.
-  age_sequence(fb, "000000000000000000", "...A.C.X.R.D..J...", "..+.+.++..+..+.+++", 0);
+  age_sequence(fb, "000000000000000000", "...A.C.X.R.D..J...", ".++.+.++..+.++.+++", 0, '.');
   // Excessive damage, multiple parts, transparency, native picture, absent texture and a nonlocal layer.
-  age_sequence(fb, "0000000000000000000000", "...W..2..O..V..P...N..", "..+..+..+..+..+...+..+", 0);
+  age_sequence(fb, "0000000000000000000000", "...W..2..O..V..P...N..", ".++.+++++..+..+..++.++", 0, '.');
   // Two frames also servicing redraws, then a different view and a return after unobserved swaps.
-  age_sequence(fb, "000000000000", "...ZZ..Y.Y..", "..+...+.+.++", 1);
+  age_sequence(fb, "000000000000", "...ZZ..Y.Y..", ".++...+.+.++", 1, '.');
   // Dynamic settling, then a reported failure and recovery. No queries until glass is valid again.
-  age_sequence(fb, "0000000000", "...U..Q...", "..+..+...+", 1);
+  age_sequence(fb, "0000000000", "...U..Q...", ".++.++..++", 1, '.');
   // A shift after a direct draw warms its own canvas. The next four frames still use that canvas.
-  age_sequence(fb, "000000000000", "...F......T.", "..+......+.+", 0);
+  age_sequence(fb, "000000000000", "...F......T.", ".++......+.+", 0, '.');
+  // Typing: the caret moves right and down a line, leaving a glyph, in each rotation, over the scene's glass.
+  age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 1, 'c');
+  age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 'c');
+  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'c');
+  // A message streaming in, growing down a line a frame.
+  age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 's');
+  age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 0, 's');
+  // Marks apart changing in turn: what the frames since the buffer's changed, together.
+  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'm');
+  age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 0, 'm');
+  // Large squares moving a point a frame: what four buffers lack overlaps, merged into one part, the passes drawn all
+  // told held to the budget.
+  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 0, 'o');
+  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'o');
+  // A buffer whose age cannot be asked (another surface current): nothing recorded, the next frame drawn whole.
+  age_sequence(fb, "000000000000", "...?....?...", ".++..+++..++", 1, '.');
+  age_sequence(fb, "012012012012", "....?.......", "...+....++++", 1, 'c');
+  // A frame drawn whole, its run begun again (a new surface, glass forgotten), then at once one drawn in part.
+  age_sequence(fb, "000000000000", "..C..G..C...", ".+.++.++.+++", 1, 'c');
+  // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
+  age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++...", 0, 'c');
   surface_forget();
   glass_forget();
   canvas_invalidate();
