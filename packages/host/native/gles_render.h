@@ -3955,19 +3955,8 @@ static void gl_dirty_add(double x, double y, double w, double h) {
   dirty_told = 1;
   if (w < 0 || h < 0) {
     dirty_whole = 1;
-  } else if (w > 0 && h > 0) {
-    // (more than it keeps: the last one grown round it)
-    if (dirty_n == MB_PARTS) {
-      double *d = dirty[MB_PARTS - 1];
-      double x1 = fmax(d[0] + d[2], x + w), y1 = fmax(d[1] + d[3], y + h);
-      d[0] = fmin(d[0], x);
-      d[1] = fmin(d[1], y);
-      d[2] = x1 - d[0];
-      d[3] = y1 - d[1];
-    } else {
-      double *d = dirty[dirty_n++];
-      d[0] = x; d[1] = y; d[2] = w; d[3] = h;
-    }
+  } else {
+    mb_dirty_part_add(dirty, &dirty_n, MB_PARTS, x, y, w, h);
   }
 }
 
