@@ -199,7 +199,7 @@ static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamag
         g->blur = fmax(g->blur, blur); g->refract = fmax(g->refract, refract); g->rim = fmax(g->rim, rim);
       }
       if (kind == 5 || kind == 6) cur_g = k;
-    } else if (cur_g >= 0 && (kind == 2 || kind == 7 || kind == 10 || kind == 11) && a[23] < 0.0f &&
+    } else if (cur_g >= 0 && (kind == 2 || kind == 7 || kind == 10 || kind == 11 || kind == 18) && a[23] < 0.0f &&
                (!donor_of || donor_of[i] == 0)) {
       double cx, cy, hx, hy;
       if (kind == 2 || kind == 7) {

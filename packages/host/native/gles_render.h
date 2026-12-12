@@ -4254,11 +4254,35 @@ static int shift_stretched(void) {
          fabs(cur_w * cur_scale - fb_w) >= 0.5 || fabs(cur_h * cur_scale - gl_view_height()) >= 0.5;
 }
 
+// One rectangle of a scroll-blit, destination [dx0, dx1) x [dy0, dy1) read from (dx + ox, dy + oy) (GL's way up), its
+// ends that any of `cov` ([x0, y0, x1, y1), the parts the frame redraws right after) spans whole across taken off
+// until none does, then copied if anything is left: what a redraw covers is never copied first.
+static void shift_blit_trimmed(int dx0, int dy0, int dx1, int dy1, int ox, int oy, const int cov[][4], int n_cov) {
+  for (int changed = 1; changed && dx1 > dx0 && dy1 > dy0;) {
+    changed = 0;
+    for (int j = 0; j < n_cov && dx1 > dx0 && dy1 > dy0; j++) {
+      const int *c = cov[j];
+      if (c[0] <= dx0 && c[2] >= dx1) {
+        if (c[1] <= dy0 && c[3] > dy0) dy0 = c[3], changed = 1;
+        if (c[3] >= dy1 && c[1] < dy1) dy1 = c[1], changed = 1;
+      }
+      if (dy1 > dy0 && c[1] <= dy0 && c[3] >= dy1) {
+        if (c[0] <= dx0 && c[2] > dx0) dx0 = c[2], changed = 1;
+        if (c[2] >= dx1 && c[0] < dx1) dx1 = c[0], changed = 1;
+      }
+    }
+  }
+  if (dx1 > dx0 && dy1 > dy0)
+    glBlitFramebuffer(dx0 + ox, dy0 + oy, dx1 + ox, dy1 + oy, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+}
+
 // Ping-pong scroll-blit: copy unchanged outer margins (up to 4 non-overlapping strips) plus the shifted interior of
-// `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST). Returns 1 on success, 0 to fall back
-// to a whole-frame redraw.
-static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
+// `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST), less what the `n_parts` parts the
+// frame redraws next (take_parts: draw_into_rects) cover whole across a strip's ends. Returns 1 on success, 0 to fall
+// back to a whole-frame redraw.
+static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb, const int (*parts)[4], int n_parts) {
   if (fb_w <= 0 || fb_h <= 0 || shift_stretched()) return 0;
+  int vh = gl_view_height(), yv0 = fb_h - vh;
   int bx0 = (int)ceil(shift_cx * cur_scale - 1.0e-6);
   int by0 = (int)ceil(shift_cy * cur_scale - 1.0e-6);
   int bx1 = (int)floor((shift_cx + shift_cw) * cur_scale + 1.0e-6);
@@ -4266,11 +4290,27 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
   if (bx0 < 0) bx0 = 0;
   if (by0 < 0) by0 = 0;
   if (bx1 > fb_w) bx1 = fb_w;
-  if (by1 > gl_view_height()) by1 = gl_view_height();
+  if (by1 > vh) by1 = vh;
   int bw = bx1 - bx0;
   int bh = by1 - by0;
   int64_t adx = llabs((long long)shift_dx_px), ady = llabs((long long)shift_dy_px);
   if (bw <= 0 || bh <= 0 || (adx == 0 && ady == 0) || adx >= bw || ady >= bh) return 0;
+  // (the parts as edges, cut to the app's part of the surface: draw_into_rects redraws only within it (its viewport,
+  // vy0 = yv0 once it runs; vy0 and vhp still the frame before's now), never under the soft keyboard)
+  int cov[MB_PARTS][4], n_cov = 0;
+  for (int j = 0; j < n_parts && j < MB_PARTS; j++) {
+    int rx0 = parts[j][0], ry0 = parts[j][1], rx1 = parts[j][0] + parts[j][2], ry1 = parts[j][1] + parts[j][3];
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < yv0) ry0 = yv0;
+    if (rx1 > fb_w) rx1 = fb_w;
+    if (ry1 > fb_h) ry1 = fb_h;
+    if (rx1 <= rx0 || ry1 <= ry0) continue;
+    cov[n_cov][0] = rx0;
+    cov[n_cov][1] = ry0;
+    cov[n_cov][2] = rx1;
+    cov[n_cov][3] = ry1;
+    n_cov++;
+  }
   int by0_gl = fb_h - by1;
   int by1_gl = fb_h - by0;
   int dx_gl = shift_dx_px;
@@ -4278,25 +4318,22 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
   glDisable(GL_SCISSOR_TEST);
   gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
   gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
-  // Never discarded first (glInvalidateFramebuffer), though the blits below cover all of it but the newly exposed strip:
-  // draw_parts(dst_fb, 1) follows with a scissored redraw of the damaged parts, and on a tiler (Adreno and other mobile
-  // TBDR GPUs) a glBlitFramebuffer runs apart from the 3D pass (a 2D blitter) and does not use up the discard, so that
-  // pass begins without a load and writes back its tiles as they were: the shifted interior it did not redraw left
-  // undefined, a screen of noise as it scrolls (#849: a discard outlasts a copy; #598).
+  // Never discarded first (glInvalidateFramebuffer), though the blits below cover all of it but the newly exposed strip
+  // and the parts redrawn: draw_into_rects(dst_fb, parts) follows with a scissored redraw of the damaged parts, and on
+  // a tiler (Adreno and other mobile TBDR GPUs) a glBlitFramebuffer runs apart from the 3D pass (a 2D blitter) and does
+  // not use up the discard, so that pass begins without a load and writes back its tiles as they were: the shifted
+  // interior it did not redraw left undefined, a screen of noise as it scrolls (#849: a discard outlasts a copy; #598).
   // Up to 4 non-overlapping outer strips around the clip box
-  if (by0_gl > 0) glBlitFramebuffer(0, 0, fb_w, by0_gl, 0, 0, fb_w, by0_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (by1_gl < fb_h) glBlitFramebuffer(0, by1_gl, fb_w, fb_h, 0, by1_gl, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (bx0 > 0) glBlitFramebuffer(0, by0_gl, bx0, by1_gl, 0, by0_gl, bx0, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (bx1 < fb_w) glBlitFramebuffer(bx1, by0_gl, fb_w, by1_gl, bx1, by0_gl, fb_w, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (by0_gl > 0) shift_blit_trimmed(0, 0, fb_w, by0_gl, 0, 0, (const int (*)[4])cov, n_cov);
+  if (by1_gl < fb_h) shift_blit_trimmed(0, by1_gl, fb_w, fb_h, 0, 0, (const int (*)[4])cov, n_cov);
+  if (bx0 > 0) shift_blit_trimmed(0, by0_gl, bx0, by1_gl, 0, 0, (const int (*)[4])cov, n_cov);
+  if (bx1 < fb_w) shift_blit_trimmed(bx1, by0_gl, fb_w, by1_gl, 0, 0, (const int (*)[4])cov, n_cov);
   // Shifted interior inside the clip box
   int dx0 = bx0 + dx_gl > bx0 ? bx0 + dx_gl : bx0;
   int dx1 = bx1 + dx_gl < bx1 ? bx1 + dx_gl : bx1;
   int dy0 = by0_gl + dy_gl > by0_gl ? by0_gl + dy_gl : by0_gl;
   int dy1 = by1_gl + dy_gl < by1_gl ? by1_gl + dy_gl : by1_gl;
-  if (dx1 > dx0 && dy1 > dy0) {
-    glBlitFramebuffer(dx0 - dx_gl, dy0 - dy_gl, dx1 - dx_gl, dy1 - dy_gl, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT,
-                      GL_NEAREST);
-  }
+  if (dx1 > dx0 && dy1 > dy0) shift_blit_trimmed(dx0, dy0, dx1, dy1, -dx_gl, -dy_gl, (const int (*)[4])cov, n_cov);
   gl_bind_fb(GL_FRAMEBUFFER, dst_fb);
   return 1;
 }
@@ -9910,17 +9947,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, const 
   }
   if (offscreen) {
     if (do_shift && canvas_ok && dirty_told && !dirty_whole && !pictures_missing) {
-      ensure_canvas2();
-      if (canvas_fb2 && canvas_shift_blit(target_fb, canvas_fb2)) {
-        draw_parts(canvas_fb2, 1);
+      // (the parts taken first: the blit leaves out what they redraw)
+      int parts[MB_PARTS][4];
+      int n_parts = take_parts(1, parts);
+      if (n_parts >= 0) ensure_canvas2();
+      if (n_parts >= 0 && canvas_fb2 && canvas_shift_blit(target_fb, canvas_fb2, (const int (*)[4])parts, n_parts)) {
+        if (n_parts > 0) {
+          draw_into_rects(canvas_fb2, (const int (*)[4])parts, n_parts);
+          pictures_missing = encode_missing;
+        }
         glDisable(GL_SCISSOR_TEST);
         gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb2);
         gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
         glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         gl_bind_fb(GL_FRAMEBUFFER, target_fb);
       } else {
-        dirty_whole = 1;
-        draw_parts(target_fb, 0);
+        draw_into_rects(target_fb, NULL, -1);
+        pictures_missing = encode_missing;
       }
     } else {
       draw_parts(target_fb, canvas_ok);
@@ -9955,17 +9998,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, const 
       draw_into(target_fb, 0);
       pictures_missing = encode_missing;
     } else if (do_shift && canvas_ok) {
-      ensure_canvas2();
-      if (canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2)) {
-        draw_parts(canvas_fb2, 1);
+      // (the parts taken first: the blit leaves out what they redraw)
+      int parts[MB_PARTS][4];
+      int n_parts = take_parts(1, parts);
+      if (n_parts >= 0) ensure_canvas2();
+      if (n_parts >= 0 && canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2, (const int (*)[4])parts, n_parts)) {
+        if (n_parts > 0) {
+          draw_into_rects(canvas_fb2, (const int (*)[4])parts, n_parts);
+          pictures_missing = encode_missing;
+        }
         GLuint tmp_fb = canvas_fb, tmp_tex = canvas_tex;
         canvas_fb = canvas_fb2;
         canvas_tex = canvas_tex2;
         canvas_fb2 = tmp_fb;
         canvas_tex2 = tmp_tex;
       } else {
-        dirty_whole = 1;
-        draw_parts(canvas_fb, 0);
+        draw_into_rects(canvas_fb, NULL, -1);
+        pictures_missing = encode_missing;
       }
     } else {
       draw_parts(canvas_fb, canvas_ok);
@@ -10509,8 +10558,22 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     ad_fill_uniforms();
     main_state();
     if (cut_on) {
-      // (the ground a rect: the UI program's)
-      if (!use_prog(MB_PROG_UI)) continue;
+      // (the ground a rect: the UI program's; without it, cleared to the ground within the app's part of the surface,
+      // the rect's pass not drawn: what canvas_shift_blit left out for it never shown as it was)
+      if (!use_prog(MB_PROG_UI)) {
+        int cx0 = cut[0], cy0 = cut[1] > vy0 ? cut[1] : vy0;
+        int cx1 = cut[0] + cut[2] < fb_w ? cut[0] + cut[2] : fb_w;
+        int cy1 = cut[1] + cut[3] < vy0 + vhp ? cut[1] + cut[3] : vy0 + vhp;
+        if (cx0 < 0) cx0 = 0;
+        if (cx1 > cx0 && cy1 > cy0) {
+          glEnable(GL_SCISSOR_TEST);
+          glScissor(cx0, cy0, cx1 - cx0, cy1 - cy0);
+          if (over_other) glClearColor(0, 0, 0, 0);
+          else glClearColor((float)r, (float)g, (float)b, 1);
+          glClear(GL_COLOR_BUFFER_BIT);
+        }
+        continue;
+      }
       for (int i = 0; i < MB_INST / 4; i++)
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
       glDisable(GL_BLEND);
