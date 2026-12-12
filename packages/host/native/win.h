@@ -68,6 +68,25 @@ void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
 void mb_embed_tick(void);
 void mb_embed_set_host_pump(int active);
+// A receipt of an embedded surface's next frame presented (mb_embed_attach's child window; a texture surface's ask
+// returns 0), for a host that keeps something of its own over the surface until the surface's content is presented (a
+// placeholder, a native control): asked once that content is there, never each frame. mb_embed_request_presented(wid)
+// returns a ticket (nonzero, unique in the process; 0: no such surface) and asks a frame; the first frame begun after
+// the ask presented as the receipt counts it (its own Present succeeded and was not occluded, the child shown with its
+// ancestors and its root window not minimized) tells it once, mb_embed_presented_fn(wid, ticket), on the UI thread,
+// from a message or a timer of the embed message window: wherever the thread's loop runs (the host's own, or one the
+// host or the system spins inside a call), never inside the app's frame (put off till the outermost one ends), the
+// ticket cleared before it is told. It says the present of what the app built was submitted, not that the pixels were
+// seen nor that what the frame waits on from outside (a picture still decoding) is in it. A frame carrying a ticket not
+// told yet is presented even if it is the one shown. A frame not counted tells nothing; its frame asked again on a
+// back-off of its own (250 ms), one unseen drawn again only once it would be seen, and a later frame counted tells it.
+// Asked again before it is told, the newer ticket takes its place; mb_embed_cancel_presented(wid, ticket) withdraws it
+// (0 is no ticket). The surface detached, or another opened in its slot, its ticket is told never. Nothing asked,
+// nothing changes.
+typedef void (*mb_embed_presented_fn)(int32_t wid, uint64_t ticket);
+void mb_embed_set_presented_callback(mb_embed_presented_fn fn);
+uint64_t mb_embed_request_presented(int32_t wid);
+void mb_embed_cancel_presented(int32_t wid, uint64_t ticket);
 // Headless DXGI shared-texture embed mode (zero child HWND, zero-copy into host compositor):
 // Called on the UI thread after Invar finishes copying a frame into a KeyedMutex-synchronized
 // DXGI_FORMAT_B8G8R8A8_UNORM shared NT handle (`AcquireSync(0)` / `ReleaseSync(0)`).

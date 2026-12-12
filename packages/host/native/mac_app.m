@@ -42,6 +42,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "non_mod_keys.h"
 #include "late_event.h"  // an event of a window that has closed: dropped
 #include "hit_rects.h"
+#include "embed_receipt.h"  // the host's receipt of an embedded view's next frame presented
 #include "notice_front.h"
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
@@ -154,6 +155,9 @@ static NSView *the_box;
  @public
   MBNonModKeys physNonModKeys;
   MbHitRects hitRects;
+  // an embedded view's receipt of its next frame presented (mb_embed_request_presented): its slot's own, gone
+  // with it
+  MbReceipt receipt;
 }
 @property(nonatomic) int wid;
 @property(nonatomic, strong) NSWindow *win;
@@ -807,6 +811,8 @@ static double settle_clock;        // ms, the frames' clock
 static double settle_wake = -1;    // when the app asked to be woken, on that clock (-1: not)
 static BOOL app_wants;             // the app (or the host for it) asked for a frame since the last one began
 static BOOL in_app_frame;          // the app's frame is being built (what it asks for there, its frame's end says)
+static BOOL presented_deferred;    // an embedded view's receipt presented as the app's frame was built: told after it
+static void presented_tell_soon(void);
 // A frame from outside asked while the app's frame was being built (a nested run loop's: a sheet the frame ran), with no
 // window shown: built once that frame is done (away_frame), not inside it, nor left till another comes.
 static BOOL away_frame_after;
@@ -1093,6 +1099,14 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (o == self.window && self.window.visible) [self requestFrame];
 }
 
+// (shown again, itself or an ancestor: an embedded view's receipt still asked has its frame asked, its frames while
+// hidden counting for none)
+- (void)viewDidUnhide {
+  [super viewDidUnhide];
+  MBWinSlot *slot = embed_mode && self.wid > 0 && win_slots ? win_slots[@(self.wid)] : nil;
+  if (slot && slot.view == self && slot->receipt.want) [self requestFrame];
+}
+
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   [self.link invalidate];
@@ -1238,6 +1252,13 @@ static double record_t0 = -1;
 }
 
 - (void)drawFrameHere {
+  // (an embedded view's receipt: the ticket asked as the frame begins is the frame's, one asked in it the next's)
+  MBWinSlot *receipt_slot = embed_mode && self.wid > 0 ? win_slots[@(self.wid)] : nil;
+  if (receipt_slot.view != self) receipt_slot = nil;
+  // (the same view's frame drawn inside its own (a link's tick run in it): the outer frame's armed ticket put back as
+  // this one ends, on every way out)
+  uint64_t outer_armed = receipt_slot ? receipt_slot->receipt.armed : 0;
+  if (receipt_slot) receipt_slot->receipt.armed = 0;
   NSSize s = self.bounds.size;
   double scale = self.window.backingScaleFactor ?: 2.0;
   ((CAMetalLayer *)self.layer).contentsScale = scale;
@@ -1264,11 +1285,16 @@ static double record_t0 = -1;
     if (record_n >= record_from + record_frames) exit(0);
     // every frame drawn, moving or not: the video's clock
     self.wantFrame = YES;
+    if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
     return;
   }
   if (settle) app_wants = NO;
   MBWinSlot *drawn_slot = win_slots[@(self.wid)];
   BOOL was_revealing = (drawn_slot && drawn_slot.revealing);
+  if (receipt_slot && !settle) mb_receipt_arm(&receipt_slot->receipt);
+  // (a frame drawn inside another's (a link's tick run in it): the outer frame still under way as this one ends, its
+  // state put back, not cleared)
+  BOOL outer_in_app_frame = in_app_frame;
   in_app_frame = YES;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends
@@ -1283,7 +1309,13 @@ static double record_t0 = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet)
   if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
-  in_app_frame = NO;
+  in_app_frame = outer_in_app_frame;
+  if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
+  // (a receipt presented while the frame was built, in a loop run inside it: told once the outermost frame ends)
+  if (presented_deferred && !in_app_frame) {
+    presented_deferred = NO;
+    presented_tell_soon();
+  }
   if (away_frame_after) {
     away_frame_after = NO;
     away_frame_soon();
@@ -5774,11 +5806,79 @@ void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn) {
   embed_unhandled_key_cb = fn;
 }
 
+// The host's receipts of an embedded view's next frame presented (apple.h mb_embed_request_presented): asked by ticket,
+// snapshot as a frame begins (drawFrameHere), carried by the frame presented to the presenting queue (apple_render.m
+// mb_render_present_receipt: never handed on to the frame that takes its place before it is drawn), said back on the
+// main queue once it had a drawable, was not degraded and its commands completed, its window still in its slot (forget
+// epoch), then found still asked in the slot there (the slot object: one made again in the wid has none), and told
+// outside the app's frame, cleared before it is told.
+static mb_embed_presented_fn presented_fn;
+static uint64_t presented_seq;
+static BOOL presented_queued;
+
+MB_EMBED_RECEIPT_API void mb_embed_set_presented_callback(mb_embed_presented_fn fn) { presented_fn = fn; }
+
+MB_EMBED_RECEIPT_API uint64_t mb_embed_request_presented(int32_t wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return 0;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.embedded || !slot.view) return 0;
+  uint64_t t = mb_receipt_ask(&slot->receipt, &presented_seq);
+  // (a frame for it, presented even if nothing changed; nothing more asked if it is not presented)
+  [slot.view requestFrame];
+  return t;
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket) {
+  if (wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (slot) mb_receipt_cancel(&slot->receipt, ticket);
+}
+
+static void presented_tell(void) {
+  if (in_app_frame) {
+    presented_deferred = YES;
+    return;
+  }
+  // (by wid, each looked up again: what one is told may detach or attach any)
+  for (int k = 1; k < MB_WINS; k++) {
+    MBWinSlot *slot = win_slots[@(k)];
+    uint64_t t = slot ? mb_receipt_take(&slot->receipt) : 0;
+    mb_embed_presented_fn fn = presented_fn;
+    if (t && fn) fn((int32_t)k, t);
+  }
+}
+
+static void presented_tell_soon(void) {
+  if (presented_queued) return;
+  presented_queued = YES;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    presented_queued = NO;
+    presented_tell();
+  });
+}
+
+// (the renderer's word, on the main queue: a frame of ticket `t` presented for window `wid`)
+// (the renderer's retry of window `wid`'s failed frame as it comes due: its receipt still asked, that view's frame
+// asked, mb_host_gpu_failed asking the window in place's)
+static void embed_retry(int wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (slot && slot.view && slot->receipt.want) [slot.view requestFrame];
+}
+
+static void embed_presented(int wid, uint64_t t) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (slot && mb_receipt_presented(&slot->receipt, t)) presented_tell();
+}
+
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
   embed_mode = YES;
   window_content_zoom = 1.0;
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
+  mb_render_set_presented_hook(embed_presented);
+  mb_render_set_retry_hook(embed_retry);
   mac_install_key_up_monitor();
   if (!win_slots) win_slots = [NSMutableDictionary new];
   if (!win_slots[@0]) {
@@ -6464,7 +6564,13 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     mb_render_skip_hidden();
     return;
   }
-  mb_render_present(buf, count, r, g, b);
+  // (an embedded view's receipt the frame was begun with, still asked: carried by the frame to its present)
+  // (presented as before, but a receipt counted only of a view seen: not hidden, nor any of its ancestors (the host's
+  // own views); shown again, viewDidUnhide asks the frame that counts)
+  uint64_t receipt = embed_mode && win_active > 0 && slot && in_app_frame && !v.hiddenOrHasHiddenAncestor
+                         ? mb_receipt_frame_ticket(&slot->receipt)
+                         : 0;
+  mb_render_present_receipt(buf, count, r, g, b, receipt);
 }
 
 // What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the

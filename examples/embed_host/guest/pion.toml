@@ -34,4 +34,9 @@ flags = [
   "-Wl,/EXPORT:guest_embed_poke",
   "-Wl,/EXPORT:guest_embed_composed",
   "-Wl,/EXPORT:guest_embed_env_matches",
+  "-Wl,/EXPORT:guest_embed_tick",
+  "-Wl,/EXPORT:guest_embed_set_host_pump",
+  "-Wl,/EXPORT:mb_embed_set_presented_callback",
+  "-Wl,/EXPORT:mb_embed_request_presented",
+  "-Wl,/EXPORT:mb_embed_cancel_presented",
 ]

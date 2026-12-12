@@ -231,6 +231,7 @@ static void record_clip(void *clip, float l, float t, float r, float b, float ra
 }
 #define MB_WIN_PANEL_CLIP_APPLIED record_clip
 #include "win_render.cpp"
+#include "embed_receipt.h"
 #include "frame_late.h"
 
 static int failed = 0;
@@ -4139,6 +4140,15 @@ int main(void) {
   CHECK(fake_sc0.present_full_calls == 1 && fake_sc0.present1_calls == 0);
   CHECK(dirty_told == 0 && dirty_whole == 0 && dirty_n == 0);
   CHECK(rw->ad_frame_serial == serial_before);
+  // 10b. an embedded child's receipt asks the next frame presented (mb_render_present_unskipped_next): the identical
+  //      frame presented and visible, once; the one after it skipped again.
+  int shown_before = fake_sc0.present_full_calls + fake_sc0.present1_calls;
+  mb_render_present_unskipped_next();
+  CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0) == 1);
+  CHECK(mb_render_last_presented(0) == 1);
+  CHECK(fake_sc0.present_full_calls + fake_sc0.present1_calls == shown_before + 1);
+  CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0) == 0);
+  CHECK(fake_sc0.present_full_calls + fake_sc0.present1_calls == shown_before + 1);
 
   // 11. Left-side shared UV overwrite + right-side-only cursor damage: must invalidate the canvas,
   //     and pixels inside the left glass-covered region must match a fresh uncached full draw.
@@ -4264,6 +4274,53 @@ int main(void) {
   CHECK(mb_render_last_presented(0) == 0 && rw->swap_needs_full == 1);
   CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 1) == 1);
   CHECK(mb_render_last_presented(0) == 1 && rw->swap_needs_full == 0);
+
+  // 16a. an embedded child's receipt (embed_receipt.h, as win_app.c mb_host_present drives it) over this renderer's own
+  //      present results: an identical frame presented occluded (DXGI_STATUS_OCCLUDED: submitted, not visible) is a
+  //      retry, done as a swap chain test alone (mb_render_present_test: DXGI_PRESENT_TEST, nothing drawn) while that
+  //      answers occluded; once it answers shown, the frame drawn and presented visible makes the ticket due once.
+  {
+    MbReceipt rc = {0};
+    uint64_t rc_seq = 0;
+    int occ = 0;
+    uint64_t t = mb_receipt_ask(&rc, &rc_seq);
+    mb_receipt_arm(&rc);
+    fake_sc0.next_hr = DXGI_STATUS_OCCLUDED;
+    mb_render_present_unskipped_next();
+    int p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 1 && mb_render_last_presented(0) == 0);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, p && mb_render_last_presented(0), 0, &occ) ==
+          MB_RECEIPT_RETRY);
+    CHECK(occ == 1 && rc.due == 0);
+    UINT shown_n = fake_sc0.present_count;
+    int full_n = fake_sc0.present_full_calls, p1_n = fake_sc0.present1_calls;
+    fake_sc0.next_hr = DXGI_STATUS_OCCLUDED;
+    CHECK(mb_receipt_retry(&rc, occ, mb_render_present_test(0)) == MB_RECEIPT_RETRY_LATER);
+    CHECK(fake_sc0.last_present_flags == DXGI_PRESENT_TEST && fake_sc0.present_count == shown_n);
+    CHECK(fake_sc0.present_full_calls == full_n + 1 && fake_sc0.present1_calls == p1_n);
+    CHECK(mb_receipt_retry(&rc, occ, mb_render_present_test(0)) == MB_RECEIPT_RETRY_DRAW);
+    mb_receipt_arm(&rc);
+    mb_render_present_unskipped_next();
+    p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 1 && mb_render_last_presented(0) == 1);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, p && mb_render_last_presented(0), 0, &occ) ==
+          MB_RECEIPT_DUE);
+    CHECK(occ == 0 && mb_receipt_take(&rc) == t);
+    // (a refused present: Map(vbuf) failing, not presented: a retry, nothing due)
+    uint64_t t2 = mb_receipt_ask(&rc, &rc_seq);
+    mb_receipt_arm(&rc);
+    fail_map_vbuf_count = 1;
+    mb_render_present_unskipped_next();
+    p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 0 && mb_render_last_presented(0) == 0);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, 0, 0, &occ) == MB_RECEIPT_RETRY && occ == 0);
+    mb_receipt_arm(&rc);
+    mb_render_present_unskipped_next();
+    p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 1 && mb_render_last_presented(0) == 1);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, 1, 0, &occ) == MB_RECEIPT_DUE);
+    CHECK(mb_receipt_take(&rc) == t2);
+  }
 
   // 16b. Host reveal state machine (win_reveal.h): 9 consecutive Map(vbuf) failures stay cloaked,
   //      exhaust fast retries onto the 250 ms paced_at backoff timer, and uncloak on attempt 10 recovery;

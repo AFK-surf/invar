@@ -380,6 +380,8 @@ struct RenderWin {
   uint64_t ad_frame_serial;
   int ad_settling;
   int last_presented;
+  // the next frame presented even if it is the one shown (mb_render_present_unskipped_next)
+  int present_unskipped;
   int shown_ok;
   int shown_streams;
   int32_t shown_stream_sids[8];
@@ -9370,6 +9372,19 @@ static int win_record_present_stats(HRESULT hr) {
   return visible_ok;
 }
 
+void mb_render_present_unskipped_next(void) {
+  if (rw) rw->present_unskipped = 1;
+}
+
+int mb_render_present_test(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return -1;
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  HRESULT hr = chain ? chain->Present(0, DXGI_PRESENT_TEST) : E_FAIL;
+  rw = back;
+  return hr == DXGI_STATUS_OCCLUDED ? 0 : hr == S_OK ? 1 : -1;
+}
+
 extern "C" int mb_render_last_presented(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   return render_wins[wid].last_presented;
@@ -9561,6 +9576,9 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
+  // (a receipt's frame: not let go of as the one shown below, whatever else it is)
+  int unskipped = rw->present_unskipped;
+  rw->present_unskipped = 0;
   // (whether it is composed as this frame comes, as mb_render_composed said it to the frame's on_before_frame: before
   // the device or its composed chain may be made again below)
   int composed_at_entry = mb_render_composed((int)(rw - render_wins));
@@ -9672,6 +9690,8 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
           same = 1;
       }
     }
+    // (the frame shown asked to be presented again, a receipt's: drawn as any other, never one held back as a retry)
+    if (same && unskipped && !can_pending_retry) same = 0;
     if (same) {
       dirty_told = dirty_whole = dirty_n = 0;
       if (!can_pending_retry) {

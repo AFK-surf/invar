@@ -12,6 +12,7 @@
 #define _UNICODE
 #include <windows.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 typedef int (*init_fn)(void);
@@ -22,6 +23,41 @@ typedef int (*frames_fn)(int wid);
 typedef int (*has_str_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
 typedef void (*poke_fn)(int wid);
+typedef void (*tick_fn)(void);
+typedef void (*pump_fn)(int on);
+// the host's receipt of a surface's next frame presented (win.h mb_embed_request_presented), the library's own calls
+typedef void (*presented_fn)(int32_t wid, uint64_t ticket);
+typedef void (*set_presented_fn)(presented_fn fn);
+typedef uint64_t (*request_presented_fn)(int32_t wid);
+typedef void (*cancel_presented_fn)(int32_t wid, uint64_t ticket);
+
+// What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
+// (none of the calls the gate makes runs a loop, so none may: the receipt comes from the embed message window's own
+// message or timer, as the host's loop dispatches it), and a surface to detach from inside its own receipt.
+#define RC_MAX 64
+static int rc_n, rc_in_call, rc_told_in_call, rc_detach_wid;
+static int rc_wids[RC_MAX];
+static uint64_t rc_ts[RC_MAX];
+static detach_fn rc_detach;
+static void rc_told(int32_t wid, uint64_t ticket) {
+  if (rc_n < RC_MAX) {
+    rc_wids[rc_n] = wid;
+    rc_ts[rc_n] = ticket;
+  }
+  rc_n++;
+  if (rc_in_call) rc_told_in_call++;
+  if (rc_detach_wid == wid) {
+    rc_detach_wid = 0;
+    rc_detach(wid);
+  }
+}
+// How many times (wid, ticket) was told since rc_n was last set to 0.
+static int rc_count(int wid, uint64_t ticket) {
+  int c = 0;
+  for (int i = 0; i < rc_n && i < RC_MAX; i++)
+    if (rc_wids[i] == wid && rc_ts[i] == ticket) c++;
+  return c;
+}
 
 static int g_quit_seen = 0;
 
@@ -118,6 +154,15 @@ int main(int argc, const char **argv) {
   frames_fn guest_composed = (frames_fn)GetProcAddress(lib, "guest_embed_composed");
   typedef int (*env_match_fn)(const char *name, const char *expected);
   env_match_fn guest_env_matches = (env_match_fn)GetProcAddress(lib, "guest_embed_env_matches");
+  tick_fn guest_tick = (tick_fn)GetProcAddress(lib, "guest_embed_tick");
+  pump_fn guest_set_host_pump = (pump_fn)GetProcAddress(lib, "guest_embed_set_host_pump");
+  set_presented_fn set_presented = (set_presented_fn)GetProcAddress(lib, "mb_embed_set_presented_callback");
+  request_presented_fn request_presented = (request_presented_fn)GetProcAddress(lib, "mb_embed_request_presented");
+  cancel_presented_fn cancel_presented = (cancel_presented_fn)GetProcAddress(lib, "mb_embed_cancel_presented");
+  if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented exports\n");
+    return 1;
+  }
   if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
@@ -289,6 +334,264 @@ int main(int argc, const char **argv) {
     guest_detach(widC);
     DestroyWindow(winC);
     pump_ms(60);
+  }
+
+  // Gate 9: the host's receipt of a surface's next frame presented (mb_embed_request_presented), as a host that keeps a
+  // control of its own over a surface till its content is presented uses it, with the library's own clock (its timer)
+  // and with the host's (guest_embed_set_host_pump + guest_embed_tick every 16 ms), real presents only. Each
+  // (wid, ticket) told exactly once where it is told:
+  //   (1) at rest, content unchanged: by the frame the ask asked, and no frames asked after it;
+  //   (2) withdrawn at once: never; withdrawn and asked again: only the new one;
+  //   (3) its host (root) window minimized: never told while minimized (a child's present may still succeed there: it
+  //       is not seen), its retry asking without drawing (no frame in the 600 ms after the asked frame has settled);
+  //       told once restored, with nothing else asked; (3b) the child itself hidden: never told while hidden, told once
+  //       shown; (3c) an ancestor container hidden under a sibling placeholder, then shown, and the child hidden and
+  //       shown by SetWindowPos: the same. (A refused or occluded receipt frame's retry over the renderer's own present
+  //       results: packages/host/tests/win_vbuf_test.cpp 16a and embed_receipt_test.c.)
+  //   (4) continuous changes: once;
+  //   (5) two surfaces, one detached from inside its own receipt: each told once, its own ticket;
+  //   (6) a surface detached and its slot given to another: the old ticket never told, the new surface's own told once.
+  //   (7) its host window closed under a ticket (before guest_detach): never told; the next surface's own told once.
+  // None comes inside a call of the host's into the library (none of them runs a loop).
+  {
+    rc_detach = guest_detach;
+    set_presented(rc_told);
+    for (int host_pump = 0; host_pump < 2; host_pump++) {
+      const char *clock = host_pump ? "host pump" : "own timer";
+      guest_set_host_pump(host_pump);
+      HWND winR = CreateWindowExW(0, wc.lpszClassName, L"Host R", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 120, 640, 320,
+                                  300, NULL, NULL, wc.hInstance, NULL);
+      int widR = winR ? guest_attach((void *)winR, "Receipt-R", 0) : -1;
+      if (widR <= 0) {
+        fprintf(stderr, "FAIL: Gate 9 (%s) attach failed\n", clock);
+        return 1;
+      }
+#define R_PUMP(ms)                                                 \
+  do {                                                             \
+    DWORD r_until = GetTickCount() + (ms);                         \
+    while ((LONG)(r_until - GetTickCount()) > 0 && !g_quit_seen) { \
+      if (host_pump) {                                             \
+        rc_in_call = 1;                                            \
+        guest_tick();                                              \
+        rc_in_call = 0;                                            \
+      }                                                            \
+      pump_ms(16);                                                 \
+    }                                                              \
+  } while (0)
+#define R_UNTIL(cond, ms)                                                                \
+  do {                                                                                   \
+    DWORD r_until2 = GetTickCount() + (ms);                                              \
+    while (!(cond) && (LONG)(r_until2 - GetTickCount()) > 0 && !g_quit_seen) R_PUMP(16); \
+  } while (0)
+#define R_FAIL(...)               \
+  do {                            \
+    fprintf(stderr, __VA_ARGS__); \
+    return 1;                     \
+  } while (0)
+      R_UNTIL(guest_frames(widR) > 0, 3000);
+      R_PUMP(300);
+      if (guest_frames(widR) <= 0) R_FAIL("FAIL: Gate 9 (%s) surface R drew no frame\n", clock);
+      // (1)
+      rc_n = 0;
+      rc_in_call = 1;
+      uint64_t t1 = request_presented(widR);
+      rc_in_call = 0;
+      int f0 = guest_frames(widR);
+      R_UNTIL(rc_n > 0, 3000);
+      int f1 = guest_frames(widR);
+      R_PUMP(300);
+      if (t1 == 0 || request_presented(0) != 0 || rc_n != 1 || rc_count(widR, t1) != 1 || f1 <= f0 ||
+          guest_frames(widR) - f1 > 1)
+        R_FAIL("FAIL: Gate 9(1) %s — at rest: ticket %llu told %d of %d, frames %d -> %d -> %d\n", clock,
+               (unsigned long long)t1, rc_count(widR, t1), rc_n, f0, f1, guest_frames(widR));
+      // (2)
+      rc_n = 0;
+      uint64_t t2 = request_presented(widR);
+      cancel_presented(widR, t2);
+      R_PUMP(250);
+      uint64_t t3a = request_presented(widR);
+      cancel_presented(widR, t3a);
+      uint64_t t3b = request_presented(widR);
+      R_UNTIL(rc_n > 0, 3000);
+      R_PUMP(150);
+      if (rc_n != 1 || rc_count(widR, t3b) != 1 || t2 == 0 || t3a == 0)
+        R_FAIL("FAIL: Gate 9(2) %s — withdrawn / asked again: told %d, new ticket told %d\n", clock, rc_n,
+               rc_count(widR, t3b));
+      // (3)
+      rc_n = 0;
+      ShowWindow(winR, SW_MINIMIZE);
+      R_PUMP(150);
+      int fm0 = guest_frames(widR);
+      uint64_t tm = request_presented(widR);
+      // (the asked frame and what the app's frame asks after it, done by 300 ms; then 600 ms, two or three of the
+      // receipt's 250 ms retries, in which nothing may be drawn: the retry only asks)
+      R_PUMP(300);
+      int fm1 = guest_frames(widR);
+      R_PUMP(600);
+      int drawn_min = guest_frames(widR) - fm1;
+      printf("Gate 9(3) %s: root minimized, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+             fm1 - fm0, drawn_min);
+      int told_min = rc_n;
+      ShowWindow(winR, SW_RESTORE);
+      R_UNTIL(rc_n > 0, 3000);
+      R_PUMP(150);
+      if (told_min != 0 || drawn_min != 0 || rc_n != 1 || rc_count(widR, tm) != 1)
+        R_FAIL("FAIL: Gate 9(3) %s — root minimized: told %d while minimized (want 0), %d frame(s) drawn in its retries' "
+               "600 ms (want 0: the retry only asks), after restore told %d, its ticket %d (want 1, 1)\n", clock, told_min,
+               drawn_min, rc_n, rc_count(widR, tm));
+      // (3b)
+      rc_n = 0;
+      HWND childR = (HWND)guest_view(widR);
+      ShowWindow(childR, SW_HIDE);
+      R_PUMP(150);
+      int fh0 = guest_frames(widR);
+      uint64_t th = request_presented(widR);
+      R_PUMP(300);
+      int fh1 = guest_frames(widR);
+      R_PUMP(600);
+      int told_hid = rc_n, drawn_hid = guest_frames(widR) - fh1;
+      printf("Gate 9(3b) %s: child hidden, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+             fh1 - fh0, drawn_hid);
+      ShowWindow(childR, SW_SHOW);
+      R_UNTIL(rc_n > 0, 3000);
+      R_PUMP(150);
+      if (!childR || told_hid != 0 || drawn_hid != 0 || rc_n != 1 || rc_count(widR, th) != 1)
+        R_FAIL("FAIL: Gate 9(3b) %s — child hidden: told %d while hidden (want 0), %d frame(s) built in its retries' "
+               "600 ms (want 0), after shown told %d, its ticket %d (want 1, 1)\n", clock, told_hid, drawn_hid, rc_n,
+               rc_count(widR, th));
+      // (3c) an ancestor of the surface hidden (the host's own container, a sibling placeholder over it), shown again
+      // with ShowWindow; and the surface's own child hidden and shown by SetWindowPos (SWP_HIDEWINDOW / SWP_SHOWWINDOW):
+      // never told while hidden, at most one frame built then, told once shown, with nothing else asked
+      {
+        HWND box = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 300, 260,
+                                   winR, NULL, wc.hInstance, NULL);
+        int widK = box ? guest_attach((void *)box, "Receipt-K", 0) : -1;
+        R_UNTIL(widK > 0 && guest_frames(widK) > 0, 3000);
+        if (widK <= 0 || guest_frames(widK) <= 0)
+          R_FAIL("FAIL: Gate 9(3c) %s — surface K in a host container not attached or drew nothing\n", clock);
+        HWND childK = (HWND)guest_view(widK);
+        for (int way = 0; way < 2; way++) {
+          rc_n = 0;
+          HWND cover = NULL;
+          if (way == 0) {
+            ShowWindow(box, SW_HIDE);
+            cover = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 300, 260, winR, NULL,
+                                    wc.hInstance, NULL);
+          } else {
+            SetWindowPos(childK, NULL, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+          }
+          R_PUMP(150);
+          int fk0 = guest_frames(widK);
+          uint64_t tk = request_presented(widK);
+          R_PUMP(300);
+          int fk1 = guest_frames(widK);
+          R_PUMP(600);
+          int told_k = rc_n, drawn_k = guest_frames(widK) - fk1;
+          printf("Gate 9(3c) %s: %s, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+                 way ? "SetWindowPos hidden" : "container hidden", fk1 - fk0, drawn_k);
+          if (way == 0) {
+            DestroyWindow(cover);
+            ShowWindow(box, SW_SHOW);
+          } else {
+            SetWindowPos(childK, NULL, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+          }
+          R_UNTIL(rc_n > 0, 3000);
+          R_PUMP(150);
+          if (tk == 0 || told_k != 0 || drawn_k != 0 || rc_n != 1 || rc_count(widK, tk) != 1)
+            R_FAIL("FAIL: Gate 9(3c) %s — %s: told %d while hidden (want 0), %d frame(s) in its retries' 600 ms (want 0), after "
+                   "shown told %d, its ticket %d (want 1, 1)\n", clock, way ? "SetWindowPos hidden" : "container hidden",
+                   told_k, drawn_k, rc_n, rc_count(widK, tk));
+        }
+        guest_detach(widK);
+        DestroyWindow(box);
+      }
+      // (4)
+      rc_n = 0;
+      uint64_t t5 = request_presented(widR);
+      for (int k = 0; k < 12; k++) {
+        guest_poke(widR);
+        R_PUMP(16);
+      }
+      R_UNTIL(rc_n > 0, 3000);
+      R_PUMP(150);
+      if (rc_n != 1 || rc_count(widR, t5) != 1)
+        R_FAIL("FAIL: Gate 9(4) %s — continuous changes: told %d, its ticket %d (want 1, 1)\n", clock, rc_n,
+               rc_count(widR, t5));
+      // (5)
+      HWND winS = CreateWindowExW(0, wc.lpszClassName, L"Host S", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 460, 640, 320,
+                                  300, NULL, NULL, wc.hInstance, NULL);
+      int widS = winS ? guest_attach((void *)winS, "Receipt-S", 0) : -1;
+      R_UNTIL(widS > 0 && guest_frames(widS) > 0, 3000);
+      if (widS <= 0 || widS == widR || guest_frames(widS) <= 0)
+        R_FAIL("FAIL: Gate 9(5) %s — surface S not attached or drew nothing (wid %d)\n", clock, widS);
+      rc_n = 0;
+      uint64_t tS = request_presented(widS);
+      uint64_t tR = request_presented(widR);
+      rc_detach_wid = widS;
+      R_UNTIL(rc_n >= 2, 3000);
+      R_PUMP(200);
+      if (tS == 0 || tR == 0 || tS == tR || rc_n != 2 || rc_count(widS, tS) != 1 || rc_count(widR, tR) != 1 ||
+          rc_detach_wid != 0 || request_presented(widS) != 0)
+        R_FAIL("FAIL: Gate 9(5) %s — two surfaces: told %d, S's %d, R's %d (want 2, 1, 1), S detached in its "
+               "receipt %d\n", clock, rc_n, rc_count(widS, tS), rc_count(widR, tR), rc_detach_wid == 0);
+      // (6)
+      int widF = guest_attach((void *)winS, "Receipt-F", 0);
+      R_UNTIL(widF > 0 && guest_frames(widF) > 0, 3000);
+      if (widF <= 0 || guest_frames(widF) <= 0)
+        R_FAIL("FAIL: Gate 9(6) %s — surface F not attached or drew nothing (wid %d)\n", clock, widF);
+      rc_n = 0;
+      uint64_t tF = request_presented(widF);
+      rc_in_call = 1;
+      guest_detach(widF);
+      int widG = guest_attach((void *)winS, "Receipt-G", 0);
+      rc_in_call = 0;
+      R_UNTIL(widG > 0 && guest_frames(widG) > 0, 3000);
+      R_PUMP(250);
+      if (tF == 0 || widG != widF || guest_frames(widG) <= 0 || rc_n != 0)
+        R_FAIL("FAIL: Gate 9(6) %s — ticket %llu of detached wid %d: given to %d (want the same), G drew %d, told %d "
+               "(want 0)\n", clock, (unsigned long long)tF, widF, widG, guest_frames(widG), rc_n);
+      uint64_t tG = request_presented(widG);
+      R_UNTIL(rc_n > 0, 3000);
+      R_PUMP(200);
+      if (tG == 0 || tG == tF || rc_n != 1 || rc_count(widG, tG) != 1 || rc_count(widF, tF) != 0)
+        R_FAIL("FAIL: Gate 9(6) %s — G's own ticket: told %d, G's %d, F's old %d (want 1, 1, 0)\n", clock, rc_n,
+               rc_count(widG, tG), rc_count(widF, tF));
+      // (7)
+      HWND winX = CreateWindowExW(0, wc.lpszClassName, L"Host X", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 800, 640, 320,
+                                  300, NULL, NULL, wc.hInstance, NULL);
+      int widX = winX ? guest_attach((void *)winX, "Receipt-X", 0) : -1;
+      R_UNTIL(widX > 0 && guest_frames(widX) > 0, 3000);
+      if (widX <= 0 || guest_frames(widX) <= 0)
+        R_FAIL("FAIL: Gate 9(7) %s — surface X not attached or drew nothing (wid %d)\n", clock, widX);
+      rc_n = 0;
+      uint64_t tX = request_presented(widX);
+      DestroyWindow(winX);
+      R_PUMP(250);
+      int widY = guest_attach((void *)winS, "Receipt-Y", 0);
+      R_UNTIL(widY > 0 && guest_frames(widY) > 0, 3000);
+      uint64_t tY = widY > 0 ? request_presented(widY) : 0;
+      R_UNTIL(rc_n > 0, 3000);
+      R_PUMP(200);
+      if (tX == 0 || widY <= 0 || tY == 0 || rc_count(widX, tX) != 0 || rc_n != 1 || rc_count(widY, tY) != 1)
+        R_FAIL("FAIL: Gate 9(7) %s — host window closed under a ticket: X's %d (want 0); Y (wid %d, X was %d) told %d, "
+               "its own %d (want 1, 1)\n", clock, rc_count(widX, tX), widY, widX, rc_n, rc_count(widY, tY));
+      guest_detach(widY);
+      guest_detach(widG);
+      guest_detach(widR);
+      DestroyWindow(winS);
+      DestroyWindow(winR);
+      pump_ms(60);
+#undef R_FAIL
+#undef R_UNTIL
+#undef R_PUMP
+    }
+    guest_set_host_pump(0);
+    if (rc_told_in_call != 0) {
+      fprintf(stderr, "FAIL: Gate 9 — %d receipt(s) told inside a call into the library\n", rc_told_in_call);
+      return 1;
+    }
+    set_presented(NULL);
+    printf("Gate 9 receipts ok (own timer and host pump)\n");
   }
 
   // 50 attach/detach cycles (including real NULL parent -> SetParent -> ShowWindow path).

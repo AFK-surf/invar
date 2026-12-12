@@ -102,6 +102,12 @@ void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(int wid);
 int mb_render_adaptive_step(int wid);
 int mb_render_last_presented(int wid);
+// The next frame of the window in place presented even if it is the one shown (not let go as unchanged): for an
+// embedded child's receipt (win_app.c mb_embed_request_presented), taken by that frame's present
+void mb_render_present_unskipped_next(void);
+// Whether window `wid`'s swap chain would be shown, asked of it without presenting (DXGI_PRESENT_TEST): 1 shown, 0
+// occluded, -1 no chain to ask or another answer
+int mb_render_present_test(int wid);
 int mb_frame_beats(void);
 // renders the last presented frame again and reads the rectangle x, y, w × h of its pixels (from its top left) into
 // `out`: RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels); 1 when read
