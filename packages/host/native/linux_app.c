@@ -2963,7 +2963,27 @@ static GdkContentProvider *clipboard_bytes(const char *mime, GString *data) {
   return provider;
 }
 
+#ifdef GDK_WINDOWING_WAYLAND
+// While unfocused, GTK can miss another client's selection and accept a local
+// provider even when the compositor rejects our old input serial. An embedded
+// host's active window need not be one of the framework's window slots.
+static gboolean clipboard_has_active_window(GdkDisplay *display) {
+  GListModel *windows = gtk_window_get_toplevels();
+  for (guint i = 0, n = g_list_model_get_n_items(windows); i < n; ++i) {
+    GtkWindow *window = g_list_model_get_item(windows, i);
+    gboolean active = gtk_widget_get_display(GTK_WIDGET(window)) == display && gtk_window_is_active(window);
+    g_object_unref(window);
+    if (active) return TRUE;
+  }
+  return FALSE;
+}
+#endif
+
 int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+#ifdef GDK_WINDOWING_WAYLAND
+  GdkDisplay *display = gdk_display_get_default();
+  if (display && GDK_IS_WAYLAND_DISPLAY(display) && !clipboard_has_active_window(display)) return 0;
+#endif
   GdkClipboard *cb = files_clipboard();
   if (!cb || !prepared) return 0;
   linux_clip_files *list = prepared;
