@@ -61,6 +61,26 @@ final class FramePacer {
         }
     }
 
+    /** One app wake per solid-glass period. Drawing can switch contexts or views while it waits. */
+    static final class SolidWake {
+        final int context, generation;
+        final long at;
+
+        SolidWake(int context, int generation, long now) {
+            this.context = context;
+            this.generation = generation;
+            at = now + 15_000_000_000L;
+        }
+
+        boolean current(int ctx, int gen) {
+            return context == ctx && generation == gen;
+        }
+
+        boolean pending(int ctx, int gen, long now) {
+            return current(ctx, gen) && now < at;
+        }
+    }
+
     /** Timed wake request: merges same-deadline requests in place under scheduler lock while preserving external demand. */
     static final class WakeReq {
         final long gen;
