@@ -472,6 +472,8 @@ function buildHtmlPage(programs) {
         const boxCases = [
           // solid rounded rect
           mkBox(() => {}),
+          // A smooth top fade on a plain box also runs through the shared gradient program.
+          mkBox((i) => { i[53] = -34; }),
           // rounded rect with 2px border
           mkBox((i) => { i[6] = 2.0; i.set([0.15, 0.7, 0.4, 1.0], 8); i.set([0.95, 0.3, 0.2, 1.0], 12); }),
           // hollow / border_over inverse compensation (v_c2.a < 0)
@@ -482,12 +484,15 @@ function buildHtmlPage(programs) {
         for (const inst of boxCases) {
           const a16 = renderBox('FS(ONE_KIND=16)', inst);
           const a0 = renderBox('FS(ONE_KIND=0)', inst);
-          for (let k = 0; k < a16.length; k++) maxDiff = Math.max(maxDiff, Math.abs(a16[k] - a0[k]));
+          const all = renderBox('FS(ONE_KIND=-1)', inst);
+          for (let k = 0; k < a16.length; k++) {
+            maxDiff = Math.max(maxDiff, Math.abs(a16[k] - a0[k]), Math.abs(all[k] - a0[k]));
+          }
           const ci = ((H - 1 - 8) * W + 8) * 4;
           centers.push([a16[ci], a16[ci + 1], a16[ci + 2], a16[ci + 3]]);
         }
         const errs = drainErr();
-        const nonTrivial = centers[0][2] > 200 && centers[1][1] > 150 && centers[2][0] > 150;
+        const nonTrivial = centers[0][2] > 200 && Math.abs(centers[1][3] - 40) <= 1 && centers[2][1] > 150 && centers[3][0] > 150;
         const ok = errs.length === 0 && maxDiff === 0 && nonTrivial;
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=16,kind0)==FS(0)', ok, centers, maxDiff, glErrors: errs });
@@ -3117,7 +3122,8 @@ function buildHtmlPage(programs) {
             };
             drawFade(true);
             drawFade(false); // build the retained canvas
-            const linear = [readGl(48, ch - 8)[0], readGl(48, ch - 23)[0]];
+            const first = readFrame();
+            const linear = [pxAt(first, cw, 48, ch - 8)[0], pxAt(first, cw, 48, ch - 23)[0]];
             frame[53] = -30 / dpr;
             hgl.scissor(0, 0, cw, ch);
             drawFade(false);
@@ -3132,14 +3138,19 @@ function buildHtmlPage(programs) {
               if (partial[i] !== cold[i] || partial[i + 1] !== cold[i + 1] ||
                   partial[i + 2] !== cold[i + 2] || partial[i + 3] !== cold[i + 3]) diffPixels++;
             }
+            // The smooth top ramp is complete here. Its linear left neighbor must remain bit-exact.
+            const leftUnchanged = first.subarray((ch - 48) * cw * 4, (ch - 32) * cw * 4)
+                .every((v, i) => v === cold[(ch - 48) * cw * 4 + i]);
+            const levels = new Set();
+            for (let x = 32; x < 48; x++) levels.add(pxAt(partial, cw, x, ch - 8)[0]);
             const fadeErrors = drainHostErr();
-            const fadeOk = fadeErrors.length === 0 && diffPixels === 0 &&
+            const fadeOk = fadeErrors.length === 0 && diffPixels === 0 && leftUnchanged && levels.size > 1 &&
               scissor[2] > 0 && scissor[2] < cw && scissor[3] > 0 && scissor[3] < ch &&
               Math.abs(linear[0] - 64) <= 1 && Math.abs(linear[1] - 191) <= 1 &&
               Math.abs(smooth[0] - 40) <= 1 && Math.abs(smooth[1] - 215) <= 1 && Math.abs(corner - 10) <= 1;
             if (fadeOk) hostPassed++;
             hostChecks.push({ name: 'host:smooth_fades_partial', ok: fadeOk, linear, smooth, corner,
-                              scissor, diffPixels, glErrors: fadeErrors });
+                              scissor, diffPixels, leftUnchanged, levels: [...levels], glErrors: fadeErrors });
           } finally {
             if (prevMbRender === undefined) delete globalThis.__mbrender;
             else globalThis.__mbrender = prevMbRender;
