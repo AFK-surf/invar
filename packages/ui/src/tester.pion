@@ -1853,6 +1853,15 @@ pub fn Tester::type_text(self : Tester, s : String) -> Unit {
 }
 
 ///|
+/// Move the selection to UTF-16 offsets `a`..`b` as the input method does. With `from_menu`, send
+/// the range chosen by the iOS edit menu's Select action.
+pub fn Tester::ime_select(self : Tester, a : Int, b : Int, from_menu~ : Bool = false) -> Unit {
+  posted_tell()
+  on_text(if from_menu { text_menu_select } else { 3 }, "", a, b)
+  self.draw()
+}
+
+///|
 /// The input method's composition, with the caret at its end.
 pub fn Tester::compose(self : Tester, s : String) -> Unit {
   posted_tell()

@@ -244,6 +244,26 @@ test "doc_surface_cross_block_drag_shift_click_double_triple_click_and_atom" {
   t.dispose()
 }
 
+test "doc_surface_ios_menu_select_and_keyboard_ranges_reach_the_focus_block" {
+  let h = TestDocHarness::new([("b0", "hello world")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(doc : view::View) -> Unit {
+      doc_surface(doc, ds) |> ignore
+      doc.width(300.0)
+      doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+    })
+  }, w=390.0, h=700.0, platform=1, pointing=Pointing::Finger)
+  t.draw()
+  ds.focus()
+  t.draw()
+  t.ime_select(0, 5, from_menu=true)
+  debug_assert(h.sel.untracked() == Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))), "Select picks hello")
+  t.ime_select(6, 11)
+  debug_assert(h.sel.untracked() == Some(DocSelection::range(DocPos::new("b0", 6), DocPos::new("b0", 11))), "keyboard picks world")
+  t.dispose()
+}
+
 test "doc_surface_keyboard_cross_block_arrows_and_pref_x" {
   let h = TestDocHarness::new([
     ("b0", "one two three four five six seven eight nine ten"),
@@ -889,9 +909,9 @@ test "doc_surface_compose_per_block_measure_mid_compose_keys_and_scoped_keymap" 
       root.keymap(km) |> ignore
       root.box(fn(doc : view::View) -> Unit {
         doc.key_context("Offers")
-          .on_action("offers.down", fn(_a : view::ActionAt) { offers_down.v = offers_down.v + 1; true }, can=fn() { offers_open.get() })
-          .on_action("offers.take", fn(_a : view::ActionAt) { offers_enter.v = offers_enter.v + 1; true }, can=fn() { offers_open.get() })
-          |> ignore
+        .on_action("offers.down", fn(_a : view::ActionAt) { offers_down.v = offers_down.v + 1; true }, can=fn() { offers_open.get() })
+        .on_action("offers.take", fn(_a : view::ActionAt) { offers_enter.v = offers_enter.v + 1; true }, can=fn() { offers_open.get() })
+        |> ignore
         doc_surface(doc, ds) |> ignore
         for p in pairs {
           let kk = p.0
@@ -1111,7 +1131,6 @@ test "doc_surface_cmd_v_clipboard_files_and_png_paste" {
   debug_assert(h.pastes.length() == 2 && h.pastes[1].2 == 2, "Cmd+V with 2 files delivered 2 files to on_paste, got \{h.pastes.length()}")
   t.dispose()
 }
-
 
 test "doc_surface_paint_cache_never_keeps_lines_the_clip_culled" {
   // A block painted while its lower lines lie past the scroller's clip (emit_text culls them) must not cache that
@@ -2404,9 +2423,9 @@ test "doc_surface_independent_grouped_list_scrolls_after_handle_raise" {
         bar_host.over(true).over_all(true).points(false).presses(false) |> ignore
         bar_host.show(at_once=true, fn() { field_menu_now() is Some(_) }, fn(at : view::View) -> Unit {
           at.over(true).offset((20.0, 20.0)).width(Some(160.0)).height(Some(38.0)).radius(19.0)
-            .glass(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL)))
-            .words("COPYBAR")
-            |> ignore
+          .glass(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL)))
+          .words("COPYBAR")
+          |> ignore
         })
       }) |> ignore
     },
@@ -2477,7 +2496,7 @@ test "doc_surface_handles_preserve_sibling_liquid_glass_fusion" {
       for pos in [10.0, 51.0] {
         root.box(fn(pill : view::View) {
           pill.over(true).offset((pos, 350.0)).width(40.0).height(30.0).radius(15.0)
-            .glass(paint::Glass::liquid(blur=8.0, layer=1, merge=28.0, break_gap=3.2))
+          .glass(paint::Glass::liquid(blur=8.0, layer=1, merge=28.0, break_gap=3.2))
           pill.box(fn(icon) { icon.width(8.0).height(8.0).ground(0xCC3311FFL) }) |> ignore
         }) |> ignore
       }

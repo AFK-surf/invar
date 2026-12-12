@@ -77,6 +77,55 @@ int main(void) {
   @autoreleasepool {
     FakeImeView *v = [FakeImeView new];
 
+    // 0. The edit menu's Select (select:; its word is UIKit's tokenizer's: scripts/test-ios-edit-menu.sh): offered
+    // only over a caret in words, nothing composed, not a secret's, the field focused; the word put in the keyboard's
+    // copy with its delegate told.
+    {
+      FakeImeView *s = [FakeImeView new];
+      CHECK(!mb_ime_can_select(s, NO));  // not focused
+      mb_ime_set(s, YES, CGRectMake(0, 0, 2, 18), @"hello world", 11, 11);
+      CHECK(mb_ime_can_select(s, NO));
+      CHECK(!mb_ime_can_select(s, YES));  // a secret's
+      s.sel = NSMakeRange(0, 5);
+      CHECK(!mb_ime_can_select(s, NO));  // something picked
+      s.sel = NSMakeRange(11, 0);
+      s.marked = NSMakeRange(6, 5);
+      CHECK(!mb_ime_can_select(s, NO));  // composing
+      s.marked = NSMakeRange(NSNotFound, 0);
+      [s.delegate.events removeAllObjects];
+      mb_ime_put_sel(s, NSMakeRange(6, 5));
+      CHECK(NSEqualRanges(s.sel, NSMakeRange(6, 5)));
+      CHECK(([s.delegate.events isEqualToArray:@[@"selectionWillChange", @"selectionDidChange"]]));
+      [s.delegate.events removeAllObjects];
+      mb_ime_put_sel(s, NSMakeRange(6, 5));  // unchanged: nothing told
+      CHECK(s.delegate.events.count == 0);
+      CHECK([s.doc isEqualToString:@"hello world"]);
+      mb_ime_set(s, YES, CGRectMake(0, 0, 2, 18), @"", 0, 0);
+      CHECK(!mb_ime_can_select(s, NO));  // empty: paste alone
+    }
+
+    // 0b. What is composed ended by the person's hand on the field (editor.pion's commit_composing_by_hand): the host
+    // told to let go first (hostapi ime_let_go), then the words and the pick: nothing marked left, the pick the
+    // field's; told the pick alone, the marked words would stay the input method's to put its result over.
+    {
+      FakeImeView *s = [FakeImeView new];
+      mb_ime_set(s, YES, CGRectZero, @"hello ", 6, 6);
+      s.doc = @"hello ni";
+      s.marked = NSMakeRange(6, 2);
+      s.sel = NSMakeRange(8, 0);
+      mb_ime_set(s, YES, CGRectZero, @"hello ni", 0, 5);
+      CHECK(NSEqualRanges(s.marked, NSMakeRange(6, 2)) && NSEqualRanges(s.sel, NSMakeRange(8, 0)));
+      [s.delegate.events removeAllObjects];
+      mb_ime_let_go(s);
+      mb_ime_set(s, YES, CGRectZero, @"hello ni", 0, 5);
+      CHECK(s.marked.location == NSNotFound && NSEqualRanges(s.sel, NSMakeRange(0, 5)));
+      CHECK(([s.delegate.events isEqualToArray:@[ @"textWillChange", @"textDidChange", @"selectionWillChange",
+                                                  @"selectionDidChange" ]]));
+      [s.delegate.events removeAllObjects];
+      mb_ime_let_go(s);  // nothing marked: nothing told
+      CHECK(s.delegate.events.count == 0);
+    }
+
     // 1. Idle view cannot become first responder (blocks UIKit modal/tab/window auto-restore).
     CHECK(!mb_ime_can_become_first_responder(v));
     CHECK(![v becomeFirstResponder]);

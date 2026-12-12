@@ -454,7 +454,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           }
         }
         Option::None =>
-          Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
+        Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
       }
     }))
     // (a press on it: taken as it goes down where the field takes it so, else a tap's as it is let go: tree_field_down)
@@ -1013,7 +1013,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
 
 ///|
 /// A primary press went down on field node `id` at (`x`, `y`) at `at`, as an old view's field takes it (app.pion's): on
-/// Android's, nothing yet: a tap's as the finger is let go where it went down (tree_field_tapped), a hold of
+/// Android's, and a finger's on iOS's (field_finger_waits), nothing yet: a tap's as the finger is let go where it went down (tree_field_tapped), a hold of
 /// long_press_ms there the word there picked (tree_field_held), a finger moving on what holds it's to take over
 /// (Compose's); elsewhere at once: the focus its, the caret put there (Shift held: what is picked widened to there; a
 /// double click's second the word there, a triple's third the paragraph), what is picked dragged on from there, the
@@ -1038,7 +1038,7 @@ fn tree_field_down(id : view::NodeId, x : Double, y : Double, at : Double, press
   // (its words flung on: stopped where they are, as an old view's field's are as a finger goes down, sideways_down)
   sideways_down(tree_said_id(id))
   let st = tf.st
-  if field_touch_feel() {
+  if field_finger_waits() {
     // (held still long_press_ms where it went down: at that moment, on the tree's timeline, whatever frames come)
     tf.hold_off = tf.view.at_moment(at + long_press_ms, fn() { pointed_edits(fn() { tree_field_held(id) }) })
     return false
@@ -1662,9 +1662,9 @@ fn desk_orphan_pasting() -> Unit {
 fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
   match desk.pasting {
     Some((_, prev)) =>
-      if prev.got() is Option::None {
-        desk.stale_pasting.push(prev)
-      }
+    if prev.got() is Option::None {
+      desk.stale_pasting.push(prev)
+    }
     Option::None => ()
   }
   desk.pasting = Some((said, r))
@@ -1878,22 +1878,22 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   let centered = tf.view.words_centered_now()
   let halo = tf.view.words_halo_now()
   let cache_eligible = view_blocks_enabled.v &&
-    !focused &&
-    !parked &&
-    halo.0 <= 0.0 &&
-    glass_paint.ink_r <= 0.0 &&
-    !glass_paint.ink_line &&
-    glyph_look.v is Option::None &&
-    words_zoom.v == 1.0 &&
-    !has_scroll &&
-    st.marked == "" &&
-    st.floating is Option::None &&
-    !st.menu &&
-    !st.handle &&
-    !st.sel_handles &&
-    st.scroll == 0.0 &&
-    st.scroll_x == 0.0 &&
-    tf.measured_rev > 0
+  !focused &&
+  !parked &&
+  halo.0 <= 0.0 &&
+  glass_paint.ink_r <= 0.0 &&
+  !glass_paint.ink_line &&
+  glyph_look.v is Option::None &&
+  words_zoom.v == 1.0 &&
+  !has_scroll &&
+  st.marked == "" &&
+  st.floating is Option::None &&
+  !st.menu &&
+  !st.handle &&
+  !st.sel_handles &&
+  st.scroll == 0.0 &&
+  st.scroll_x == 0.0 &&
+  tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
   let raw_line = (tf.line)()
   let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
@@ -1904,30 +1904,30 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   if cache_eligible {
     match tf.paint_cache {
       Some(c) if c.drawn_rev == tf.drawn_rev &&
-        c.measured_rev == tf.measured_rev &&
-        c.shaped_in == shaped_in &&
-        c.text == st.text &&
-        c.secret == st.secret &&
-        c.words == st.words &&
-        c.mono == st.mono &&
-        (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
-        c.w == w &&
-        c.h == h &&
-        c.font_size == font_size &&
-        c.line_h == line_h &&
-        c.wrap == wrap &&
-        c.trim == tf.trim &&
-        c.centered == centered &&
-        c.color == st.color &&
-        c.alpha == alpha &&
-        c.scale == self.scale &&
-        (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
-        (!keep_runs || c.has_runs) &&
-        ride_whole(ux_origin - c.ux_origin, self.scale) &&
-        ride_whole(uy - c.uy, self.scale) &&
-        (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
-        st.tl is Some(_) &&
-        self.editors.contains(said) => {
+      c.measured_rev == tf.measured_rev &&
+      c.shaped_in == shaped_in &&
+      c.text == st.text &&
+      c.secret == st.secret &&
+      c.words == st.words &&
+      c.mono == st.mono &&
+      (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
+      c.w == w &&
+      c.h == h &&
+      c.font_size == font_size &&
+      c.line_h == line_h &&
+      c.wrap == wrap &&
+      c.trim == tf.trim &&
+      c.centered == centered &&
+      c.color == st.color &&
+      c.alpha == alpha &&
+      c.scale == self.scale &&
+      (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
+      (!keep_runs || c.has_runs) &&
+      ride_whole(ux_origin - c.ux_origin, self.scale) &&
+      ride_whole(uy - c.uy, self.scale) &&
+      (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
+      st.tl is Some(_) &&
+      self.editors.contains(said) => {
         st.placed_x = ux
         st.placed_y = uy
         st.ox = ux + c.pad_x
