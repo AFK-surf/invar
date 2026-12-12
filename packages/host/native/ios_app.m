@@ -2246,6 +2246,9 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   (void)mb_host_clipboard_set_html_result(text, html);
 }
 
+int32_t mb_host_clipboard_files_supported(void) { return 0; }
+int64_t mb_host_clipboard_gen(void) { return -1; }
+
 // A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): the image the bytes are, as
 // other apps paste one. 1 put, 0 not (no bytes, not a picture UIImage reads, no pasteboard).
 int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {

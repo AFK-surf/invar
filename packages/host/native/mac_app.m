@@ -6482,6 +6482,43 @@ void mb_host_clipboard_secret_off(void) {
   secret_count = -1;
 }
 
+int32_t mb_host_clipboard_files_supported(void) { return 1; }
+
+int64_t mb_host_clipboard_gen(void) {
+  NSPasteboard *pb = [NSPasteboard generalPasteboard];
+  return pb ? pb.changeCount : -1;
+}
+
+// Run all path resolution and metadata queries on the worker. Only URLs cross to AppKit.
+void *mb_host_clipboard_files_prepare(const char *paths) {
+  @autoreleasepool {
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    for (const char *p = paths; *p; p += strlen(p) + 1) {
+      NSString *path = [NSString stringWithUTF8String:p];
+      NSURL *url = path ? [NSURL fileURLWithPath:path isDirectory:NO] : nil;
+      struct stat info;
+      if (!url || !url.fileSystemRepresentation || stat(url.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode))
+        return NULL;
+      [urls addObject:url];
+    }
+    return urls.count ? (__bridge_retained void *)[urls copy] : NULL;
+  }
+}
+
+void mb_host_clipboard_files_free(void *prepared) { CFRelease(prepared); }
+
+static int mac_publish_files(NSPasteboard *pb, void *prepared, int64_t expected) {
+  if (!pb || !prepared || (expected >= 0 && pb.changeCount != expected)) return 0;
+  // As for secret_off, AppKit provides no cross-process compare-and-clear.
+  [pb clearContents];
+  secret_count = -1;
+  return [pb writeObjects:(__bridge NSArray *)prepared] ? 1 : 0;
+}
+
+int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+  return mac_publish_files([NSPasteboard generalPasteboard], prepared, expected);
+}
+
 // A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): write raw PNG on
 // NSPasteboardTypePNG first so modern consumers (Slack, Electron, browsers, Preview) receive the exact compressed PNG
 // with pHYs/DPI intact instead of a huge uncompressed TIFF, while keeping TIFF on the same pasteboard item for legacy

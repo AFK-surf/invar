@@ -1951,3 +1951,23 @@ test "notice_claim asks only for the current tap and requires an explicit yes" {
     panic("expected only nt_state(5) == 1 to claim the tap")
   }
 }
+
+test "clipboard files: noop, unsupported and malformed writes never reach the backend" {
+  let h = Host::noop()
+  let results : Array[Bool] = []
+  let done = fn(ok : Bool) { results.push(ok) }
+  debug_assert(!h.clipboard_files_supported() && h.clipboard_gen() == -1L, "noop")
+  h.clipboard_set_files_then(["file"], done)
+  let generations : Array[Int64] = []
+  h.clipboard_set_files_then = fn(_, cb, gen) { generations.push(gen); cb(true) }
+  h.clipboard_set_files_then(["file"], done)
+  h.clipboard_files_supported = fn() { true }
+  h.clipboard_set_files_then([], done)
+  h.clipboard_set_files_then(["file", ""], done)
+  h.clipboard_set_files_then(["file\x00more"], done)
+  debug_assert(results.length() == 5 && generations.is_empty(), "no writes")
+  for ok in results { debug_assert(!ok, "refused") }
+  h.clipboard_set_files_then(["file"], done)
+  h.clipboard_set_files_then(["file"], done, expected_gen=4294967297L)
+  debug_assert(generations.length() == 2 && generations[0] == -1L && generations[1] == 4294967297L, "generation")
+}

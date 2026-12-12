@@ -1421,7 +1421,40 @@ fn FakeHost::edit_can(self : FakeHost, can : Int) -> Unit {
 }
 
 ///|
+fn FakeHost::clipboard_changed(self : FakeHost) -> Unit {
+  self.dev.clip_gen += 1L
+  self.dev.clip_files = []
+  self.dev.clip_png = Option::None
+  self.dev.clip_label = ""
+  self.clipboard_secret = -1.0
+  self.clipboard_html = ""
+  self.clipboard_image = -1
+  self.clipboard = ""
+}
+
+///|
+fn FakeHost::clipboard_set_files_then(self : FakeHost, paths : Array[String], done : (Bool) -> Unit, expected : Int64) -> Unit {
+  self.clipboard_writes += 1
+  if self.clipboard_refuses || (expected >= 0L && expected != self.dev.clip_gen) {
+    done(false)
+    return
+  }
+  if self.dev.clip_available is Some(available) {
+    for path in paths {
+      if !available.contains(path) {
+        done(false)
+        return
+      }
+    }
+  }
+  self.clipboard_changed()
+  self.dev.clip_files = paths.copy()
+  done(true)
+}
+
+///|
 fn FakeHost::clipboard_set(self : FakeHost, s : String) -> Unit {
+  self.clipboard_changed()
   self.clipboard = s
   self.clipboard_secret = -1.0
   self.clipboard_html = ""
@@ -1444,6 +1477,7 @@ fn FakeHost::clipboard_set_then(self : FakeHost, s : String, done : (Bool) -> Un
 ///|
 /// Words on the clipboard with their HTML (Tester::clipboard, Tester::clipboard_html).
 fn FakeHost::clipboard_set_html(self : FakeHost, text : String, html : String) -> Unit {
+  self.clipboard_changed()
   self.clipboard = text
   self.clipboard_secret = -1.0
   self.clipboard_html = html
@@ -3376,6 +3410,7 @@ fn FakeHost::app_version(self : FakeHost) -> Int {
 ///|
 /// A secret on the clipboard: kept as any words (Tester::clipboard), said to be a secret (Tester::clipboard_secret).
 fn FakeHost::clipboard_set_secret(self : FakeHost, s : String, clear_ms : Double) -> Unit {
+  self.clipboard_changed()
   self.clipboard = s
   self.clipboard_html = ""
   self.clipboard_secret = clear_ms
@@ -3398,6 +3433,7 @@ fn FakeHost::clipboard_set_secret_then(self : FakeHost, s : String, clear_ms : D
 /// The last secret taken off while it is there still (Tester::clipboard empty again, Tester::clipboard_secret None).
 fn FakeHost::clipboard_secret_off(self : FakeHost) -> Unit {
   if self.clipboard_secret >= 0.0 {
+    self.clipboard_changed()
     self.clipboard = ""
     self.clipboard_secret = -1.0
   }
@@ -3406,6 +3442,7 @@ fn FakeHost::clipboard_secret_off(self : FakeHost) -> Unit {
 ///|
 /// A picture on the clipboard: how long it was kept (Tester::clipboard_image).
 fn FakeHost::clipboard_set_image(self : FakeHost, data : Bytes) -> Unit {
+  self.clipboard_changed()
   self.clipboard_image = data.length()
 }
 
@@ -3699,6 +3736,7 @@ fn FakeHost::dv_ime_let_go(self : FakeHost) -> Unit {
 /// Words or a picture put on the clipboard (@hostapi.clip_set_text, clip_set_png), held with their label
 /// (Tester::clipboard, clipboard_png, clipboard_label).
 fn FakeHost::cl_set(self : FakeHost, text : String, png : Bytes, label : String) -> Unit {
+  self.clipboard_changed()
   if png.length() > 0 {
     self.clipboard = ""
     self.dev.clip_png = Some(png)
@@ -4772,6 +4810,9 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.clipboard_secret_off = fn() { self.clipboard_secret_off() }
   h.clipboard_id = self.clipboard_id
   h.clipboard_set_image = fn(a0) { self.clipboard_set_image(a0) }
+  h.clipboard_files_supported = fn() { self.dev.clip_files_supported }
+  h.clipboard_gen = fn() { if self.dev.clip_files_supported { self.dev.clip_gen } else { -1L } }
+  h.clipboard_set_files_then = fn(paths, done, expected) { self.clipboard_set_files_then(paths, done, expected) }
   h.clipboard_set_image_then = Some(fn(a0, a1) { self.clipboard_set_image_then(a0, a1) })
   h.present = fn(a0, a1, a2, a3, a4) { self.present(a0, a1, a2, a3, a4) }
   h.over_done = fn(a0) { self.over_done(a0) }
