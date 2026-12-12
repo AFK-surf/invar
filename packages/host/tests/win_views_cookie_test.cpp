@@ -24,6 +24,9 @@ static std::deque<PendingAppCall> g_calls;
 static std::vector<std::string> g_posted_system;
 // (Part 3's composition doubles: NULL, as the host without a device, outside it)
 static void *g_stub_dcomp, *g_stub_ctx, *g_stub_under;
+static ID3D11Device *g_stub_device;
+static IDCompositionVisual *g_side_under;
+static int g_stub_wid, g_side_retrying;
 static int g_commits, g_frame_commits;
 
 extern "C" {
@@ -62,14 +65,15 @@ int mb_app_call(void (*fn)(void *), void *arg) {
 void *mb_app_hwnd(void) { return NULL; }
 void *mb_app_hwnd_now(void) { return NULL; }
 void *mb_app_hwnd_of(int) { return NULL; }
-double mb_app_scale(void) { return 1.0; }
-int mb_app_wid(void) { return 0; }
+double mb_app_scale(void) { return g_stub_wid == 1 ? 1.5 : 1.0; }
+int mb_app_wid(void) { return g_stub_wid; }
 // (the run's first frame begun: a view opened here is made at once, as one opened after it)
 int mb_app_first_frame_begun(void) { return 1; }
-void *mb_render_device(void) { return NULL; }
+void *mb_render_device(void) { return g_stub_device; }
 void *mb_render_context(void) { return g_stub_ctx; }
 void *mb_render_dcomp(void) { return g_stub_dcomp; }
-void *mb_render_views_visual_of(int wid) { return wid == 0 ? g_stub_under : NULL; }
+void *mb_render_views_visual_of(int wid) { return wid == 1 ? g_side_under : wid == 0 ? g_stub_under : NULL; }
+int mb_render_views_retrying(int wid) { return wid == 1 && g_side_retrying; }
 void mb_render_commit(void) { g_commits++; }
 void mb_render_commit_with_frame(void) { g_frame_commits++; }
 void mb_render_commit_soon(void) {}
@@ -1355,6 +1359,7 @@ struct FakeUnk {
 class FakeVisual : public IDCompositionVisual {
  public:
   FakeUnk u;
+  bool reject_add = false;
   float ox = 0, oy = 0;
   bool has_rect = false;
   D2D_RECT_F rect = {0, 0, 0, 0};
@@ -1388,6 +1393,7 @@ class FakeVisual : public IDCompositionVisual {
   HRESULT STDMETHODCALLTYPE SetContent(IUnknown *c) override { content = c; return S_OK; }
   // (no reference visual: insertAbove TRUE puts it under all the others, FALSE over them; else over or under it)
   HRESULT STDMETHODCALLTYPE AddVisual(IDCompositionVisual *v, BOOL above, IDCompositionVisual *ref) override {
+    if (reject_add) return E_FAIL;
     if (!v || std::find(kids.begin(), kids.end(), v) != kids.end()) return E_INVALIDARG;
     if (!ref) {
       if (above) kids.insert(kids.begin(), v);
@@ -1495,12 +1501,14 @@ static std::vector<FakeSurface *> g_fake_surfaces;
 class FakeDComp : public IDCompositionDevice {
  public:
   FakeUnk u;
+  bool reject_create = false;
   FAKE_IUNKNOWN(FakeDComp)
   HRESULT STDMETHODCALLTYPE Commit(void) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE WaitForCommitCompletion(void) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE GetFrameStatistics(DCOMPOSITION_FRAME_STATISTICS *) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE CreateTargetForHwnd(HWND, BOOL, IDCompositionTarget **) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE CreateVisual(IDCompositionVisual **out) override {
+    if (reject_create) return E_FAIL;
     FakeVisual *v = new FakeVisual;
     g_fake_visuals.push_back(v);
     *out = v;
@@ -1614,6 +1622,67 @@ static void check_backing(FakeVisual *root, View *v, uint32_t want, const char *
   CHECK(bg_pixel(s, s->off.x, s->off.y) == want);
   CHECK(bg_pixel(s, 0, 0) == 0);  // nothing drawn but at its offset in its atlas
   CHECK(bg_pixel(s, s->off.x + 1, s->off.y) == 0);
+}
+
+// Rebuild the secondary window's player while the first window is current.
+// Only its layer is needed here. The device used by the removal check is real WARP.
+static void test_player_layers(FakeDComp &dcomp) {
+  FakeVisual side;
+  g_stub_device = g_bg_dev;
+  for (int path = 0; path < 4; ++path) {
+    g_stub_wid = 1;
+    g_side_under = &side;
+    View *v = new View;
+    v->vid = ++next_vid;
+    v->kind = v->wid = v->ready = 1;
+    WinPlayer *p = v->player = new WinPlayer;
+    p->video = true;
+    views[v->vid] = v;
+    win_player_create_layer(v);
+    stack(v);
+    mb_host_view_place(v->vid, 0, 0, 326, 188, 2, 4, 322, 184, 0, 0, 0, 0, 1);
+    CHECK(p->visible && v->raster == 1.5 && kid_of(&side, v->box));
+    g_stub_wid = 0;
+    int commits = g_frame_commits;
+    auto placed = [&] {
+      FakeVisual *box = fv(v->box);
+      return box && kid_of(&side, v->box) && box->has_rect && box->ox == 3 && box->oy == 6 &&
+             box->rect.right == 480 && box->rect.bottom == 270 && p->place_w == 489 && p->place_h == 282;
+    };
+    mb_views_device_lost();
+    CHECK(!v->box && !p->pic && side.kids.empty());
+    mb_views_device_restored();
+    CHECK(placed() && p->pic && !v->failed && g_frame_commits == commits);
+
+    mb_views_device_lost();
+    g_side_under = NULL;
+    g_side_retrying = 1;
+    mb_views_device_restored();
+    size_t visuals = g_fake_visuals.size();
+    mb_views_waiting();
+    CHECK(p->layer_waiting && !v->failed && !v->box && g_fake_visuals.size() == visuals);
+    g_side_retrying = 0;
+    g_stub_device = NULL;
+    mb_views_waiting();
+    CHECK(p->layer_waiting && !v->failed);
+    g_stub_device = g_bg_dev;
+    if (path != 1) g_side_under = &side;
+    dcomp.reject_create = path == 2;
+    side.reject_add = path == 3;
+    mb_views_waiting();
+    CHECK(!p->layer_waiting && g_frame_commits == commits);
+    if (path == 0) {
+      CHECK(placed() && p->pic && !v->failed && !p->want_play);
+    } else {
+      // Retry ended without a parent, CreateVisual failed, or AddVisual failed.
+      CHECK(v->failed && win_player_state(v) == -1 && p->layer_failed && side.kids.empty());
+    }
+    dcomp.reject_create = side.reject_add = false;
+    mb_host_view_close(v->vid);
+    CHECK(side.kids.empty());
+  }
+  g_side_under = NULL;
+  g_stub_device = NULL;
 }
 
 static void test_native_view_backing(void) {
@@ -1775,6 +1844,7 @@ static void test_native_view_backing(void) {
   for (int vid : opened) mb_host_view_close(vid);
   CHECK(root->kids.empty());
   CHECK(g_bg_held_over_end == 0 && g_bg_begins == g_bg_ends);
+  test_player_layers(dcomp);
 
   // (as it was: no device, no views, nothing told)
   g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;

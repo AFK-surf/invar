@@ -4708,6 +4708,10 @@ void *mb_render_views_visual_of(int wid) {
   return v;
 }
 
+int mb_render_views_retrying(int wid) {
+  return wid >= 0 && wid < MB_WINS && render_wins[wid].chain_wait_at > 0.0;
+}
+
 // The kinds drawn by a pixel shader of their own: the shader with its kind fixed (ONE_KIND), so each is compiled to its
 // kind's branch alone and a pixel of it is shaded with the registers that branch needs, not the most any kind's does
 // (as Metal's: apple_render.m kind_pipe says what it saved there), what it draws the same to the byte. Compiled after
