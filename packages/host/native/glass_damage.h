@@ -274,6 +274,9 @@ static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4]
           changed = 1;
         }
       }
+      // A later capture may have reached an earlier one. Finish growing
+      // compact parts before trimming strips and expanding the remainder.
+      if (pass == 0 && changed) break;
     }
     for (int i = 0; i < n; i++) {
       for (int j = i + 1; j < n;) {

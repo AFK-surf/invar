@@ -2349,6 +2349,13 @@ fn Damage::changed(
   res
 }
 
+fn Damage::note_capture(self : Damage, gr : Rect) -> Unit {
+  if self.telling {
+    self.seen.push("glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
+      " to " + gr.x1.to_string() + "," + gr.y1.to_string())
+  }
+}
+
 // A capture shared by several shapes can change the pixels of its first member.
 // Carry that earliest draw order through the closure and through rectangle merges.
 fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int], groups : Array[Rect], spans : Array[(Int, Int)], window : Rect) -> Unit {
@@ -2379,6 +2386,7 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
             }
           }
           if !compact_pair(parts[target], g) && parts.length() < most_parts {
+            self.note_capture(gr)
             parts.push(g)
             orders.push(first)
             grew = true
@@ -2390,10 +2398,7 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
           grew = true
         }
         if !parts[target].holds(g) {
-          if self.telling {
-            self.seen.push("glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
-              " to " + gr.x1.to_string() + "," + gr.y1.to_string())
-          }
+          self.note_capture(gr)
           parts[target].add(g.x0, g.y0, g.x1, g.y1)
           grew = true
         }

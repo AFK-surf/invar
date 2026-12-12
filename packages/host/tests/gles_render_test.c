@@ -7840,6 +7840,9 @@ int main(void) {
     if (failed == f0) printf("gles_render: scroll_shift_review_regressions ok\n");
   }
 
+  cur_h = 1.0e30;
+  cur_scale = 3;
+  CHECK(gl_view_height() == fb_h && shift_stretched());
   scroll_density_test(1, 0);
   scroll_density_test(2, 0);
   scroll_density_test(3, 0);

@@ -4164,8 +4164,9 @@ static void ensure_canvas2(void) {
 // The app occupies the top of the surface above the soft keyboard. Compute
 // this before drawing as vhp still describes the preceding frame.
 static int gl_view_height(void) {
-  int vh = (int)(cur_h * cur_scale + 0.5);
-  return vh > 0 && vh < fb_h ? vh : fb_h;
+  double height = cur_h * cur_scale;
+  if (!(height >= 0.5 && height < (double)fb_h)) return fb_h;
+  return (int)(height + 0.5);
 }
 
 static int shift_stretched(void) {
@@ -7710,8 +7711,8 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
   for (int gi = 0; gi < groups_n; gi++) {
     if (groups[gi].tid == tid && groups[gi].start == start) { g_idx = gi; break; }
   }
-  double stretch_w = ((int)(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
-  double stretch_h = (vhp == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
+  double stretch_w = (floor(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
+  double stretch_h = (vhp == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
   double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
   int switched = 0;
   if (!s) {
@@ -9279,8 +9280,8 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   damage_pins.mask = 0;
   if (!whole && !dirty_whole && dirty_n) {
     int height = gl_view_height();
-    double stretch_w = (int)(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
-    double stretch_h = height == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
+    double stretch_w = floor(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
+    double stretch_h = height == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
     double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
     int probe = !cut_on && vhp == height && vy0 == fb_h - height && !gl_adaptive_settling();
     if (!mb_glass_damage_plan(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
@@ -9857,8 +9858,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       if (ad_mode > 0 && ad_cur_dt >= 0.0 && groups_n > 0) {
         gl_ad_batch pre_batch[MB_ADAPTIVE_MAX];
         int pre_n = 0;
-        double stretch_w = ((int)(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
-        double stretch_h = (vhp == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
+        double stretch_w = (floor(cur_w * cur_scale + 0.5) != fb_w) ? cur_w : 0.0;
+        double stretch_h = (vhp == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h) ? cur_h : 0.0;
         double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
         for (int gi = 0; gi < groups_n; gi++) {
           gl_glass_group *gg = &groups[gi];

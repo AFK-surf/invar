@@ -128,7 +128,7 @@ typedef struct {
   int canvas_w, canvas_h, canvas2_w, canvas2_h, canvas_ok;
   double dirty[MB_PARTS][4];
   int dirty_n, dirty_whole, dirty_told, pictures_missing;
-  int shift_has;
+  int shift_has, shift_warm_ttl;
   double shift_cx, shift_cy, shift_cw, shift_ch;
   int32_t shift_dx_px, shift_dy_px;
   float *fbuf;
@@ -165,6 +165,7 @@ static void render_take(RenderWin *w) {
   w->canvas_w = canvas_w, w->canvas_h = canvas_h, w->canvas2_w = canvas2_w, w->canvas2_h = canvas2_h, w->canvas_ok = canvas_ok;
   memcpy(w->dirty, dirty, sizeof dirty);
   w->dirty_n = dirty_n, w->dirty_whole = dirty_whole, w->dirty_told = dirty_told;
+  w->shift_warm_ttl = shift_warm_ttl;
   w->shift_has = shift_has, w->shift_cx = shift_cx, w->shift_cy = shift_cy, w->shift_cw = shift_cw, w->shift_ch = shift_ch;
   w->shift_dx_px = shift_dx_px, w->shift_dy_px = shift_dy_px;
   w->pictures_missing = pictures_missing;
@@ -184,6 +185,7 @@ static void render_put(const RenderWin *w) {
   canvas_w = w->canvas_w, canvas_h = w->canvas_h, canvas2_w = w->canvas2_w, canvas2_h = w->canvas2_h, canvas_ok = w->canvas_ok;
   memcpy(dirty, w->dirty, sizeof dirty);
   dirty_n = w->dirty_n, dirty_whole = w->dirty_whole, dirty_told = w->dirty_told;
+  shift_warm_ttl = w->shift_warm_ttl;
   shift_has = w->shift_has, shift_cx = w->shift_cx, shift_cy = w->shift_cy, shift_cw = w->shift_cw, shift_ch = w->shift_ch;
   shift_dx_px = w->shift_dx_px, shift_dy_px = w->shift_dy_px;
   pictures_missing = w->pictures_missing;
@@ -236,7 +238,7 @@ void mb_render_setup(void) {
   for (int k = 0; k < MB_WINS; k++) {
     render_wins[k].canvas_fb = render_wins[k].canvas_tex = 0;
     render_wins[k].canvas_fb2 = render_wins[k].canvas_tex2 = 0;
-    render_wins[k].canvas_ok = 0;
+    render_wins[k].canvas_ok = render_wins[k].shift_warm_ttl = 0;
     render_wins[k].canvas_w = render_wins[k].canvas_h = 0;
     render_wins[k].canvas2_w = render_wins[k].canvas2_h = 0;
     render_wins[k].shift_has = 0;
