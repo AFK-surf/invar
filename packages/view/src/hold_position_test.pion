@@ -1,0 +1,567 @@
+import "signals"
+
+///|
+fn check_held_rect(v : View, top : Double, height : Double) -> Unit {
+  let (_, y, _, h) = v.rect()
+  if (y - top).abs() > 0.01 || (h - height).abs() > 0.01 {
+    panic("expected top \{top}, height \{height}, got top \{y}, height \{h}")
+  }
+}
+
+///|
+fn hold_window(above : Double, initial : Double, follows~ : Bool = true, place? : ListPlace[Int], head? : (View) -> Unit, keys~ : () -> Array[Int] = fn() { [0, 1] }) -> (Tree, Scroll, View, signals::Signal[Double]) {
+  let sc = Scroll::list()
+  let height = signals::signal(initial)
+  let target : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    root.scrolls_window(
+      sc,
+      keys,
+      fn(row : View, k : Int) {
+        if k != 1 {
+          row.height(above)
+        } else {
+          target.push(row.box(fn(v : View) {
+            v.height(fn() { Some(height.get()) })
+          }))
+        }
+      },
+      est=80.0,
+      head?=head,
+      follows=fn() { follows },
+      place?=place,
+      from_end=true,
+      at_once=true,
+    )
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  (tree, sc, target[0], height)
+}
+
+///|
+test "hold_position keeps a short list's last row in place as it grows past the viewport" {
+  let (tree, _, v, height) = hold_window(40.0, 80.0)
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 260.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position keeps a growing row at its screen position at the foot" {
+  let (tree, _, v, height) = hold_window(240.0, 80.0)
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(140.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 140.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position keeps a short list's last row in place while the list still fits" {
+  let (tree, _, v, height) = hold_window(40.0, 80.0)
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(110.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 110.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position batches changes outside an event and holds on shrink" {
+  let (tree, sc, v, height) = hold_window(240.0, 140.0)
+  check_held_rect(v, 60.0, 140.0)
+  let seen : Array[Double] = []
+  let stop = signals::effect(fn() { seen.push(height.get()) })
+  v.hold_position(fn() {
+    height.set(120.0)
+    height.set(60.0)
+    if seen.length() != 1 {
+      panic("observer ran before the hold was committed")
+    }
+  })
+  if seen != [140.0, 60.0] {
+    panic("observer missed the final value")
+  }
+  stop()
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 60.0, 60.0)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  tree.frame(300.0, 200.0, now=1016.0)
+  check_held_rect(v, 60.0, 60.0)
+  sc.put(100.0)
+  tree.frame(300.0, 200.0, now=1032.0)
+  check_held_rect(v, 140.0, 60.0)
+  sc.put(180.0)
+  tree.frame(300.0, 200.0, now=1048.0)
+  check_held_rect(v, 140.0, 60.0)
+  if sc.most() != 100.0 { panic("trailing space was not released") }
+  tree.dispose()
+}
+
+///|
+test "hold_position keeps its offset away from the foot" {
+  let (tree, sc, v, height) = hold_window(240.0, 140.0)
+  sc.put(100.0)
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 140.0, 140.0)
+  v.hold_position(fn() { height.set(220.0) })
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 140.0, 220.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position keeps space after expiry and consumes it during a drag with and without a head" {
+  for with_head in [false, true] {
+    let head : Option[(View) -> Unit] = if with_head { Some(fn(v : View) { v.height(20.0) }) } else { None }
+    let (tree, sc, v, height) = hold_window(40.0, 80.0, head?=head)
+    check_held_rect(v, 120.0, 80.0)
+    v.hold_position(fn() { height.set(260.0) })
+    tree.frame(300.0, 200.0, now=32.0)
+    check_held_rect(v, 120.0, 260.0)
+    tree.advance(1000.0)
+    tree.frame(300.0, 200.0, now=1000.0)
+    tree.frame(300.0, 200.0, now=1016.0)
+    check_held_rect(v, 120.0, 260.0)
+    if sc.most() != 180.0 {
+      panic("wrong reach after growth: \{sc.most()}")
+    }
+    let id = tree.root().id()
+    tree.drag_at(id, Down, 150.0, 190.0, 1032.0)
+    tree.drag_at(id, Moved, 150.0, 140.0, 1048.0)
+    tree.frame(300.0, 200.0, now=1048.0)
+    check_held_rect(v, 70.0, 260.0)
+    tree.drag_at(id, Moved, 150.0, 10.0, 1064.0)
+    tree.frame(300.0, 200.0, now=1064.0)
+    check_held_rect(v, -60.0, 260.0)
+    tree.drag_at(id, Up, 150.0, 10.0, 1300.0)
+    tree.frame(300.0, 200.0, now=1300.0)
+    sc.put(0.0)
+    tree.frame(300.0, 200.0, now=1316.0)
+    check_held_rect(v, if with_head { 60.0 } else { 40.0 }, 260.0)
+    tree.dispose()
+  }
+}
+
+///|
+test "hold_position releases on scroll while short and returns to following new rows" {
+  let keys = signals::signal([0, 1])
+  let (tree, sc, v, height) = hold_window(40.0, 80.0, keys=fn() { keys.get() })
+  v.hold_position(fn() { height.set(110.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 110.0)
+  sc.put(30.0)
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 90.0, 110.0)
+  tree.frame(300.0, 200.0, now=64.0)
+  check_held_rect(v, 90.0, 110.0)
+  keys.set([0, 1, 2])
+  tree.frame(300.0, 200.0, now=80.0)
+  check_held_rect(v, 50.0, 110.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position does not accumulate space on repeated changes or block following on a no-op" {
+  let keys = signals::signal([0, 1])
+  let (tree, sc, v, height) = hold_window(40.0, 80.0, keys=fn() { keys.get() })
+  let mut now = 16.0
+  for h in [260.0, 80.0, 110.0, 80.0, 80.0] {
+    now += 16.0
+    v.hold_position(fn() { height.set(h) })
+    tree.frame(300.0, 200.0, now~)
+    check_held_rect(v, 120.0, h)
+    if sc.most() != h - 80.0 {
+      panic("extra scroll space: \{sc.most()}")
+    }
+  }
+  keys.set([0, 1, 2])
+  tree.frame(300.0, 200.0, now=now + 16.0)
+  check_held_rect(v, 80.0, 80.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position leaves automatic disclosure presses unchanged" {
+  let (tree, _, v, height) = hold_window(40.0, 80.0)
+  v.says(said(Role::Button, label="expand", expanded=false))
+  v.on_press(fn() { height.set(260.0) })
+  v.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 40.0, 260.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position inside a disclosure press takes precedence over its automatic hold" {
+  let (tree, _, v, height) = hold_window(40.0, 80.0)
+  v.says(said(Role::Button, label="expand", expanded=false))
+  v.on_press(fn() { v.hold_position(fn() { height.set(260.0) }) })
+  check_held_rect(v, 120.0, 80.0)
+  v.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 260.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position compensates for a sibling above in a plain scroll column" {
+  let sc = Scroll::new()
+  let above = signals::signal(80.0)
+  let target : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(body : View) {
+      body.box(fn(v : View) { v.height(fn() { Some(above.get()) }) })
+      target.push(body.box(fn(v : View) { v.height(240.0) }))
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let v = target[0]
+  check_held_rect(v, 80.0, 240.0)
+  v.hold_position(fn() { above.set(120.0) })
+  tree.frame(300.0, 200.0, now=16.0)
+  check_held_rect(v, 80.0, 240.0)
+  v.hold_position(fn() { above.set(80.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 80.0, 240.0)
+  if sc.at(tree) != 0.0 { panic("column did not return to its start") }
+  tree.dispose()
+}
+
+///|
+test "hold_position runs once without a scroll column and after disposal" {
+  let tree = Tree::new(fn(_ : View) { })
+  let v = tree.root()
+  let mut runs = 0
+  v.hold_position(fn() { runs += 1 })
+  if runs != 1 {
+    panic("expected one change without a scroll column")
+  }
+  tree.dispose()
+  v.hold_position(fn() { runs += 1 })
+  if runs != 2 {
+    panic("expected one change after disposal")
+  }
+}
+
+///|
+test "hold_position follows a new row after shrinking back to the original height" {
+  let keys = signals::signal([0, 1])
+  let (tree, _, v, height) = hold_window(40.0, 80.0, keys=fn() { keys.get() })
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 260.0)
+  v.hold_position(fn() { height.set(80.0) })
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 120.0, 80.0)
+  keys.set([0, 1, 2])
+  tree.frame(300.0, 200.0, now=64.0)
+  check_held_rect(v, 80.0, 80.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position does not pull the reader back after scrolling away" {
+  let keys = signals::signal([0, 1])
+  let (tree, sc, v, height) = hold_window(240.0, 80.0, keys=fn() { keys.get() })
+  v.hold_position(fn() { height.set(220.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 220.0)
+  sc.put(100.0)
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 140.0, 220.0)
+  v.hold_position(fn() { height.set(140.0) })
+  tree.frame(300.0, 200.0, now=64.0)
+  check_held_rect(v, 140.0, 140.0)
+  keys.set([0, 1, 2])
+  tree.frame(300.0, 200.0, now=80.0)
+  check_held_rect(v, 140.0, 140.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position releases space when the held key leaves" {
+  let keys = signals::signal([0, 1])
+  let (tree, sc, v, height) = hold_window(40.0, 80.0, keys=fn() { keys.get() })
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 260.0)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  keys.set([2, 3, 4, 5, 6, 7])
+  tree.frame(300.0, 200.0, now=1016.0)
+  if (sc.keys_start)() != 0.0 {
+    panic("old leading space survived replacement")
+  }
+  // Bring the last row into view so its measured 40 replaces the estimate of 80.
+  sc.put(40.0)
+  tree.frame(300.0, 200.0, now=1032.0)
+  if sc.most() != 40.0 {
+    panic("old space survived replacement: \{sc.most()}")
+  }
+  tree.dispose()
+}
+
+///|
+test "hold_position keeps hit testing aligned with a slice under a head" {
+  let sc = Scroll::list()
+  let target : Array[View] = []
+  let height = signals::signal(80.0)
+  let mut hits = 0
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    root.scrolls_window(
+      sc,
+      fn() { [0] },
+      fn(_ : View, _ : Int) { panic("expected slices") },
+      head=fn(h : View) { h.height(20.0) },
+      slices=fn(_) { 2 },
+      make_slice=fn(row : View, _, i) {
+        if i == 0 {
+          row.height(40.0)
+        } else {
+          target.push(row.box(fn(v : View) {
+            v.height(fn() { Some(height.get()) }).on_press(fn() { hits += 1 })
+          }))
+        }
+      },
+      follows=fn() { true },
+      from_end=true,
+      at_once=true,
+    )
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let v = target[0]
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=16.0)
+  check_held_rect(v, 120.0, 260.0)
+  tree.press(150.0, 119.0)
+  if hits != 0 { panic("hit above the held slice") }
+  tree.press(150.0, 121.0)
+  if hits != 1 { panic("missed the held slice") }
+  tree.dispose()
+}
+
+///|
+test "hold_position does not reveal trailing space again when a drag reverses" {
+  let (tree, sc, v, height) = hold_window(240.0, 140.0)
+  v.hold_position(fn() { height.set(60.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 60.0, 60.0)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  check_held_rect(v, 60.0, 60.0)
+  let id = tree.root().id()
+  tree.drag_at(id, Down, 150.0, 80.0, 1016.0)
+  tree.drag_at(id, Moved, 150.0, 160.0, 1032.0)
+  tree.frame(300.0, 200.0, now=1032.0)
+  check_held_rect(v, 140.0, 60.0)
+  tree.drag_at(id, Moved, 150.0, 80.0, 1048.0)
+  tree.frame(300.0, 200.0, now=1048.0)
+  check_held_rect(v, 140.0, 60.0)
+  if sc.most() != 100.0 { panic("trailing space was not released on reversal") }
+  tree.drag_at(id, Up, 150.0, 80.0, 1300.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position follows an immediate append after an expired hold shrinks back to the foot" {
+  let keys = signals::signal([0, 1])
+  let (tree, sc, v, height) = hold_window(40.0, 80.0, keys=fn() { keys.get() })
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  tree.frame(300.0, 200.0, now=1016.0)
+  check_held_rect(v, 120.0, 260.0)
+  v.hold_position(fn() { height.set(80.0) })
+  tree.frame(300.0, 200.0, now=1032.0)
+  check_held_rect(v, 120.0, 80.0)
+  if !sc.at_foot_now() || sc.most() != 0.0 { panic("not at the natural foot") }
+  keys.set([0, 1, 2])
+  tree.frame(300.0, 200.0, now=1048.0)
+  check_held_rect(v, 80.0, 80.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position twice before layout keeps the original screen top without following" {
+  let (tree, _, v, height) = hold_window(40.0, 80.0, follows=false)
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(110.0) })
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 260.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position releases the leading space and the hold when a list rests" {
+  let place : ListPlace[Int] = ListPlace::new()
+  let (tree, sc, v, height) = hold_window(40.0, 80.0, place~)
+  v.hold_position(fn() { height.set(260.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 260.0)
+  place.rest()
+  place.wake()
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 40.0, 260.0)
+  if sc.most() != 100.0 { panic("space left after rest") }
+  tree.dispose()
+}
+
+///|
+test "hold_position on a scroll column holds its top in the outer column" {
+  let outer = Scroll::list()
+  let inner = Scroll::new()
+  let height = signals::signal(80.0)
+  let target : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    root.scrolls_window(
+      outer,
+      fn() { [0, 1] },
+      fn(row : View, k : Int) {
+        if k == 0 {
+          row.height(240.0)
+        } else {
+          target.push(row.box(fn(v : View) {
+            v.height(fn() { Some(height.get()) })
+            v.scrolls(inner, fn(body : View) { body.height(400.0) })
+          }))
+        }
+      },
+      follows=fn() { true },
+      from_end=true,
+      at_once=true,
+    )
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  inner.put(30.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  let v = target[0]
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(160.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 160.0)
+  if inner.at(tree) != 30.0 { panic("inner scroll moved") }
+  tree.dispose()
+}
+
+///|
+test "hold_position measures siblings above the target within the same row" {
+  let above = signals::signal(40.0)
+  let height = signals::signal(80.0)
+  let target : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    root.scrolls_window(
+      Scroll::list(),
+      fn() { [0] },
+      fn(row : View, _) {
+        row.box(fn(v : View) { v.height(20.0) })
+        row.box(fn(v : View) { v.height(fn() { Some(above.get()) }) })
+        target.push(row.box(fn(v : View) { v.height(fn() { Some(height.get()) }) }))
+      },
+      follows=fn() { true },
+      from_end=true,
+      at_once=true,
+    )
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let v = target[0]
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(200.0) })
+  tree.frame(300.0, 200.0, now=16.0)
+  check_held_rect(v, 120.0, 200.0)
+  v.hold_position(fn() { above.set(20.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 200.0)
+  v.hold_position(fn() { above.set(60.0) })
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 120.0, 200.0)
+  tree.dispose()
+}
+
+///|
+test "hold_position batches observer notifications even without a scroll column" {
+  let tree = Tree::new(fn(_ : View) { })
+  let v = tree.root()
+  let n = signals::signal(0)
+  let seen : Array[Int] = []
+  let stop = signals::effect(fn() { seen.push(n.get()) })
+  v.hold_position(fn() { n.set(1); n.set(2) })
+  tree.dispose()
+  v.hold_position(fn() { n.set(3); n.set(4) })
+  if seen != [0, 2, 4] { panic("observer saw an intermediate change") }
+  stop()
+}
+
+///|
+fn held_after_prepend() -> (Tree, Scroll, View, signals::Signal[Double], signals::Signal[Array[Int]], Array[Int]) {
+  let rows = fn(first : Int, end : Int) {
+    let ks : Array[Int] = []
+    for k in first..<end {
+      ks.push(k)
+    }
+    ks
+  }
+  let keys = signals::signal(rows(-12, 2))
+  let (tree, sc, v, height) = hold_window(80.0, 80.0, keys=fn() { keys.get() })
+  check_held_rect(v, 120.0, 80.0)
+  v.hold_position(fn() { height.set(170.0) })
+  tree.frame(300.0, 200.0, now=32.0)
+  check_held_rect(v, 120.0, 170.0)
+  keys.set(rows(-32, 2))
+  tree.frame(300.0, 200.0, now=48.0)
+  check_held_rect(v, 120.0, 170.0)
+  (tree, sc, v, height, keys, rows(-32, 3))
+}
+
+///|
+test "hold_position keeps the last row steady on prepend and follows a real append" {
+  let (tree, sc, v, _, keys, appended) = held_after_prepend()
+  keys.set(appended)
+  tree.frame(300.0, 200.0, now=64.0)
+  check_held_rect(v, -50.0, 170.0)
+  if !sc.at_foot_now() { panic("did not follow the new last row") }
+  tree.dispose()
+}
+
+///|
+test "hold_position after prepend follows the next append across a second hold" {
+  let (tree, sc, v, height, keys, appended) = held_after_prepend()
+  v.hold_position(fn() { height.set(140.0) })
+  tree.frame(300.0, 200.0, now=64.0)
+  check_held_rect(v, 120.0, 140.0)
+  keys.set(appended)
+  tree.frame(300.0, 200.0, now=80.0)
+  check_held_rect(v, -20.0, 140.0)
+  if !sc.at_foot_now() { panic("not following after the second hold") }
+  tree.dispose()
+}
+
+///|
+test "hold_position after prepend releases on a drag before the next append" {
+  let (tree, sc, v, height, keys, appended) = held_after_prepend()
+  v.hold_position(fn() { height.set(140.0) })
+  tree.frame(300.0, 200.0, now=64.0)
+  check_held_rect(v, 120.0, 140.0)
+  let id = tree.root().id()
+  tree.drag_at(id, Down, 150.0, 80.0, 68.0)
+  tree.drag_at(id, Moved, 150.0, 100.0, 72.0)
+  tree.frame(300.0, 200.0, now=72.0)
+  check_held_rect(v, 140.0, 140.0)
+  tree.drag_at(id, Up, 150.0, 100.0, 172.0)
+  keys.set(appended)
+  tree.frame(300.0, 200.0, now=176.0)
+  check_held_rect(v, 140.0, 140.0)
+  if sc.at_foot_now() { panic("followed the new row after a drag") }
+  tree.dispose()
+}
