@@ -146,6 +146,18 @@ static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
 static int kept_presented;
 
+// Only on the drawing thread. A context's programs and captures are shared, its windows' canvases are not.
+int64_t mb_render_solid_step(int64_t until, int64_t now, int flags) {
+  int64_t next = gl_solid_step(until, now, flags);
+  if (until && !next) {
+    for (int i = 0; i < MB_WINS; i++) {
+      render_wins[i].canvas_ok = 0;
+      render_wins[i].pictures_missing = 1;
+    }
+  }
+  return next;
+}
+
 static void render_take(RenderWin *w) {
   w->fb_w = fb_w, w->fb_h = fb_h, w->cur_w = cur_w, w->cur_h = cur_h, w->cur_scale = cur_scale;
   w->target_fb = target_fb, w->canvas_fb = canvas_fb, w->canvas_tex = canvas_tex;

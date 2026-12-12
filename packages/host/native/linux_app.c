@@ -609,8 +609,8 @@ static void gl_current(void) {
   if (a) gtk_gl_area_make_current(GTK_GL_AREA(a));
 }
 
-static int64_t linux_oom_solid_until_ns = 0;
-static guint linux_oom_timer_id = 0;
+static int64_t linux_solid_until_ns = 0;
+static guint linux_solid_timer_id = 0;
 static guint linux_oom_retry_timer_id = 0;
 
 static int64_t linux_monotonic_ns(void) {
@@ -619,13 +619,11 @@ static int64_t linux_monotonic_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-static gboolean linux_oom_expiry_cb(gpointer data) {
+static gboolean linux_solid_expiry_cb(gpointer data) {
   (void)data;
-  linux_oom_timer_id = 0;
-  if (linux_oom_solid_until_ns > 0 && linux_monotonic_ns() >= linux_oom_solid_until_ns) {
-    linux_oom_solid_until_ns = 0;
-    schedule_all();
-  }
+  linux_solid_timer_id = 0;
+  // Another window may already have reopened the shared programs. Wake the others as well.
+  schedule_all();
   return G_SOURCE_REMOVE;
 }
 
@@ -652,11 +650,32 @@ static void after_first_frame(void) {
   g_idle_add(after_first_frame_idle, NULL);
 }
 
+static void linux_gpu_errors(void) {
+  int flags = mb_render_take_gpu_error();
+  if (!flags) return;
+  int64_t now = linux_monotonic_ns();
+  int already_solid = linux_solid_until_ns > now;
+  linux_solid_until_ns = mb_render_solid_step(linux_solid_until_ns, now, flags);
+  if (flags & 1) mb_render_trim();
+  if (!already_solid) {
+    if (linux_solid_timer_id) g_source_remove(linux_solid_timer_id);
+    linux_solid_timer_id = g_timeout_add(15050, linux_solid_expiry_cb, NULL);
+    schedule_all();
+  } else if ((flags & 1) && !linux_oom_retry_timer_id) {
+    // Back off on persistent OOM. Repeated glass failures need no additional frames.
+    linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
+  }
+}
+
 static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   (void)c, (void)data;
   int app_wanted = ws->want_frame;
   ws->want_frame = 0;
   gl_current();
+  if (linux_solid_until_ns) {
+    linux_solid_until_ns = mb_render_solid_step(linux_solid_until_ns, linux_monotonic_ns(), 0);
+    if (!linux_solid_until_ns) app_wanted = 1;
+  }
   if (!app_wanted && ws->ad_stepping) {
     ws->ad_stepping = 0;
     int w = draw_lw, h = draw_lh;
@@ -666,6 +685,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
         ws->ad_stepping = 1;
         gtk_gl_area_queue_render(a);
       }
+      linux_gpu_errors();
     }
     return TRUE;
   }
@@ -704,20 +724,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
     away_owed = 0;
     away_frame_soon();
   }
-  if ((mb_render_take_gpu_error() & 1) != 0) {
-    int64_t now_ns = linux_monotonic_ns();
-    int already_solid = (linux_oom_solid_until_ns > now_ns);
-    linux_oom_solid_until_ns = now_ns + 15000000000LL;
-    mb_render_trim();
-    if (linux_oom_timer_id) g_source_remove(linux_oom_timer_id);
-    linux_oom_timer_id = g_timeout_add(15050, linux_oom_expiry_cb, NULL);
-    if (!already_solid) {
-      schedule_all();
-    } else if (!linux_oom_retry_timer_id) {
-      // Already in solid-glass keep-alive: back off 250ms instead of tight-looping every frame on persistent OOM.
-      linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
-    }
-  }
+  linux_gpu_errors();
   // (a scripted run's steps go by the first window's frames)
   if (win_active == 0) {
     frames_drawn++;
@@ -3853,11 +3860,11 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 
 int32_t mb_host_reduce_transparency(void) { return 0; }
 int32_t mb_host_increase_contrast(void) { return 0; }
-// Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s post-OOM recovery
+// Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s GPU recovery
 // so glass switches immediately to solid fill (zero effect on normal hardware or CI llvmpipe renders).
 int32_t mb_host_thermal_throttled(void) {
   if (linux_sw_fallback()) return 1;
-  return (linux_oom_solid_until_ns > 0 && linux_monotonic_ns() < linux_oom_solid_until_ns) ? 1 : 0;
+  return (linux_solid_until_ns > 0 && linux_monotonic_ns() < linux_solid_until_ns) ? 1 : 0;
 }
 
 double mb_host_gpu_ms(void) { return -1; }

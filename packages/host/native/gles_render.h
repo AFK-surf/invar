@@ -2756,7 +2756,7 @@ static void set_img_mips(int mips) {
   if (prog_cur && prog_cur->img_mips >= 0) glUniform1i(prog_cur->img_mips, mips > 0 ? mips : 1);
 }
 static float *fbuf;
-static int gl_oom_seen;
+static int gl_oom_seen, gl_glass_failed;
 static int gl_oom_trim_pending;
 
 static void gl_record_oom(void);
@@ -3660,7 +3660,7 @@ static void gl_setup(void) {
   prog_bin_checked = 0;
   prog_bin_ok = 0;
   prog_gen++;
-  gl_oom_seen = 0;
+  gl_oom_seen = gl_glass_failed = 0;
   gl_oom_trim_pending = 0;
   glass_lost();
   canvas_lost();
@@ -4790,7 +4790,8 @@ static int blur_into(const Grab *m, level *out) {
   }
   if (raw_copy) return 1;
   if (!ensure_post()) {
-    // Keep the unfiltered capture until trim or context loss. The slot may be padded, and progressive
+    gl_glass_failed = 1;
+    // Keep the unfiltered capture until recovery. The slot may be padded, and progressive
     // glass samples level zero even when the blur pyramid would have reached a smaller level.
     int lw[4], lh[4];
     grab_levels(m, lw, lh);
@@ -7761,6 +7762,8 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         s = slot_blur(&m, frame_clock, tid);
         if (!s) {
           lookahead_slot_mask = prev_pre_mask;
+          // A speculative miss alone need not affect the frame. Only report a missing visible capture.
+          if (!gl_oom_trim_pending) gl_glass_failed = 1;
           encode_missing = 1;
           kept_ok = 0;
           bd_tex = 0;
@@ -8050,6 +8053,8 @@ static int use_prog(int group) {
       if (!k->p) *k = make_prog(MB_PROG_LIQUID_SINGLE);
     }
     if (!k->p) {
+      if (g == MB_PROG_FROSTED || g == MB_PROG_LIQUID_MERGED || g == MB_PROG_LIQUID_SINGLE ||
+          g == MB_PROG_LIQUID_PLAIN) gl_glass_failed = 1;
       encode_missing = 1;
       return 0;
     }
@@ -9793,12 +9798,30 @@ static void gl_drain_errors(void) {
   if (saw_oom) gl_record_oom();
 }
 
-// Reads and clears sticky allocation-site OOM flag (1 = GL_OUT_OF_MEMORY seen) without calling glGetError().
+// Sticky, independent flags: an actual GL_OUT_OF_MEMORY (1), or no usable glass after recovery (2).
 int mb_render_take_gpu_error(void) {
   gl_finish_oom_trim();
-  int oom = gl_oom_seen ? 1 : 0;
-  gl_oom_seen = 0;
-  return oom;
+  int flags = (gl_oom_seen ? 1 : 0) | (gl_glass_failed ? 2 : 0);
+  gl_oom_seen = gl_glass_failed = 0;
+  return flags;
+}
+
+// GL thread only. The host also reads this deadline when choosing solid glass for the app frame.
+// Repeated glass failures while drawing a queued frame must not move the deadline.
+static int64_t gl_solid_step(int64_t until, int64_t now, int flags) {
+  if (until > now) return until;
+  if (flags) return now + 15000000000LL;
+  if (until) {
+    prog_failed[MB_SLOT_POST] = 0;
+    prog_failed[MB_PROG_FROSTED] = 0;
+    prog_failed[MB_PROG_LIQUID_PLAIN] = 0;
+    prog_failed[MB_PROG_LIQUID_SINGLE] = 0;
+    prog_failed[MB_PROG_LIQUID_MERGED] = 0;
+    slots_invalidate();
+    canvas_ok = 0;
+    pictures_missing = 1;
+  }
+  return 0;
 }
 
 // What drawing holds beyond what frames need given back (the window hidden, the app put away; its context current):

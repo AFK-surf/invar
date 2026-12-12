@@ -2548,7 +2548,19 @@ public final class FramePacerTest {
                         + ", reset=" + resetClears + ", matrix=" + timingMatrix);
     }
 
+    private static void solidGlassWake() {
+        long now = 100_000_000L;
+        FramePacer.SolidWake wake = new FramePacer.SolidWake(4, 7, now);
+        check("glass failure requests one frame now and permits another recovery at 15 seconds",
+                wake.pending(4, 7, now) && wake.pending(4, 7, now + 14_999_999_999L)
+                        && !wake.pending(4, 7, now + 15_000_000_000L), "");
+        check("a replaced view or context ignores the old wake and can arm its own",
+                !wake.current(5, 7) && !wake.current(4, 8) && !wake.pending(5, 7, now)
+                        && !wake.pending(4, 8, now), "");
+    }
+
     public static void main(String[] args) throws IOException {
+        solidGlassWake();
         motionCase("a motion of 1 ms CPU and 1 ms GPU a frame shows a new frame at every refresh", 1, 1, true);
         motionCase("a motion of 0.5 ms CPU and 7 ms GPU a frame (the GPU under a refresh) shows a new frame at every refresh", 0.5, 7, true);
         motionCase("the same, a driver whose swap does not wait for the GPU", 0.5, 7, false);
