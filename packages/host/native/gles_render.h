@@ -3929,6 +3929,15 @@ static GLuint canvas_fb2, canvas_tex2;
 static int canvas_w, canvas_h, canvas2_w, canvas2_h, offscreen;
 // what the canvas (or the offscreen framebuffer) holds is the last frame given
 static int canvas_ok;
+// On a tiler, bridge brief interruptions in a scroll without keeping a
+// second full-frame copy indefinitely once scrolling stops.
+static int shift_warm_ttl;
+
+static void canvas_invalidate(void) {
+  canvas_ok = 0;
+  shift_warm_ttl = 0;
+}
+
 // the parts of the next frame that differ (points: x, y, w, h), all of it (`dirty_whole`), and whether any was said
 #define MB_PARTS 8
 static double dirty[MB_PARTS][4];
@@ -4084,7 +4093,7 @@ static void canvas_lost(void) {
   canvas_fb2 = canvas_tex2 = 0;
   canvas_w = canvas_h = 0;
   canvas2_w = canvas2_h = 0;
-  canvas_ok = 0;
+  canvas_invalidate();
   shift_has = 0;
   blur_layers_lost();
   gl_layers_lost();
@@ -4106,7 +4115,7 @@ static void ensure_canvas(void) {
   canvas_fb = canvas_tex = 0;
   canvas_fb2 = canvas_tex2 = 0;
   canvas2_w = canvas2_h = 0;
-  canvas_ok = 0;
+  canvas_invalidate();
   canvas_w = fb_w;
   canvas_h = fb_h;
   if (fb_w <= 0 || fb_h <= 0) return;
@@ -8189,7 +8198,7 @@ static void gl_layer_destroy(int32_t id) {
     if (gl_layers[i].tex) glDeleteTextures(1, &gl_layers[i].tex);
     gl_layers[i] = gl_layers[--gl_layers_n];
     slots_invalidate_layer(id);
-    canvas_ok = 0;
+    canvas_invalidate();
     return;
   }
 }
@@ -8395,7 +8404,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   free(lf);
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   slots_invalidate_layer(id);
-  canvas_ok = 0;
+  canvas_invalidate();
   return 1;
 }
 
@@ -8711,7 +8720,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   prog_now = 0;
   prog_cur = NULL;
   slots_invalidate_layer(target_layer_id);
-  canvas_ok = 0;
+  canvas_invalidate();
   return 1;
 }
 
@@ -9345,6 +9354,7 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   int do_shift = shift_has;
   shift_has = 0;
   if (views_drawn_in()) {
+    canvas_invalidate();
     dirty_told = 0;
     do_shift = 0;
   }
@@ -9366,16 +9376,28 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
       draw_parts(target_fb, canvas_ok);
     }
     canvas_ok = 1;
+    shift_warm_ttl = 0;
   } else if (!dirty_told || dirty_whole || pictures_missing || (gl_parts_whole && !do_shift)) {
     dirty_told = dirty_whole = dirty_n = 0;
-    canvas_ok = 0;
-    draw_into(target_fb, 0);
-    pictures_missing = encode_missing;
+    // Redraw the entire current frame. Only a fresh canvas may source
+    // the next shift, even when the previous frame was a full repaint.
+    if (gl_parts_whole && !do_shift && shift_warm_ttl > 0 && canvas_ok && canvas_fb &&
+        canvas_w == fb_w && canvas_h == fb_h && !pictures_missing && !shift_stretched()) {
+      shift_warm_ttl--;
+      draw_into_rects(canvas_fb, NULL, -1);
+      pictures_missing = encode_missing;
+      canvas_shown();
+    } else {
+      canvas_invalidate();
+      draw_into(target_fb, 0);
+      pictures_missing = encode_missing;
+    }
   } else {
     ensure_canvas();
     if (!canvas_fb) {
       dirty_told = dirty_whole = dirty_n = 0;
       draw_into(target_fb, 0);
+      pictures_missing = encode_missing;
     } else if (do_shift && canvas_ok) {
       ensure_canvas2();
       if (canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2)) {
@@ -9385,20 +9407,20 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
         canvas_tex = canvas_tex2;
         canvas_fb2 = tmp_fb;
         canvas_tex2 = tmp_tex;
-        canvas_ok = 1;
-        canvas_shown();
       } else {
         dirty_whole = 1;
         draw_parts(canvas_fb, 0);
-        canvas_ok = 1;
-        canvas_shown();
       }
     } else {
       draw_parts(canvas_fb, canvas_ok);
+    }
+    if (canvas_fb) {
       canvas_ok = 1;
+      if (gl_parts_whole && do_shift) shift_warm_ttl = 4;
       canvas_shown();
     }
   }
+  if (pictures_missing) canvas_invalidate();
   gl_finish_oom_trim();
 }
 
@@ -9466,7 +9488,7 @@ static void gl_finish_oom_trim(void) {
     canvas_fb2 = canvas_tex2 = 0;
     canvas2_w = canvas2_h = 0;
   }
-  canvas_ok = 0;
+  canvas_invalidate();
   shift_has = 0;
 }
 
@@ -9533,7 +9555,7 @@ void mb_render_trim(void) {
     canvas_fb2 = canvas_tex2 = 0;
     canvas2_w = canvas2_h = 0;
   }
-  shift_has = 0;
+  shift_has = shift_warm_ttl = 0;
   if (!offscreen) {
     if (canvas_fb) {
       glDeleteFramebuffers(1, &canvas_fb);
@@ -9541,7 +9563,7 @@ void mb_render_trim(void) {
     }
     canvas_fb = canvas_tex = 0;
     canvas_w = canvas_h = 0;
-    canvas_ok = 0;
+    canvas_invalidate();
     dirty_told = dirty_whole = dirty_n = 0;
   }
   if (vbo) {
@@ -9636,7 +9658,7 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 // straight onto it as a frame presented whole is (gl_present): the canvas then holds no frame.
 static void draw_kept(void) {
   draw_into(target_fb, 0);
-  if (!offscreen) canvas_ok = 0;
+  if (!offscreen) canvas_invalidate();
 }
 
 // The frame kept drawn into framebuffer `fb` (the surface's size): `part` 1, only the part `cut` over what it holds
@@ -10622,7 +10644,7 @@ static int gl_offscreen(double w, double h, double scale) {
   if (ph <= 0) ph = 1;
   fb_w = pw;
   fb_h = ph;
-  canvas_ok = 0;
+  canvas_invalidate();
   slots_invalidate();
   gl_adaptive_reset();
   if (!off_fb || pw != off_pw || ph != off_ph) {
