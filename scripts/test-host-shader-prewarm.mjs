@@ -431,6 +431,38 @@ function softwareBrowser(options = {}) {
   return b;
 }
 
+function compactKinds(g) {
+  return [...g.shaderSrc.values()].filter(src => src.includes('#define MB_COMPACT 1\n'))
+    .map(src => Number(src.match(/#define ONE_KIND (-?\d+)/)[1]));
+}
+
+test('compact fragments follow main-context detection and reuse the original program slots', () => {
+  const b = softwareBrowser();
+  let queries = 0;
+  b.H.renderInfo = () => { queries++; return 'SwiftShader'; };
+  const layer = inst => b.H.layerRender(1, 192, 192, 2, inst, 1);
+  assert.equal(layer(makeInst(10)), 1);
+  assert.deepEqual(compactKinds(b.gl), []);
+  assert.equal(queries, 0);
+  b.H.present(makeInst(7, 8), 1, 1, 1, 1);
+  assert.deepEqual(compactKinds(b.gl), [7]);
+  assert.ok(b.runNextRaf());
+  assert.equal(layer(makeInst(7, 8)), 1);
+  b.H.present(makeInst(10), 1, 1, 1, 1);
+  assert.deepEqual(b.gl.oneKinds(), [10, 7]);
+  assert.equal(queries, 1);
+
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  b.gl.setLost(false);
+  b.canvas.dispatch('webglcontextrestored');
+  b.H.renderInfo = () => { queries++; return 'ANGLE (Metal)'; };
+  b.H.present(makeInst(7, 8), 1, 1, 1, 1);
+  assert.equal(queries, 2);
+  assert.deepEqual(b.gl.oneKinds(), [10, 7, 7]);
+  assert.deepEqual(compactKinds(b.gl), [7]);
+});
+
 test('SwiftShader finishes each link and first draw before starting the next program', () => {
   let ready = false, first = 0;
   const b = softwareBrowser({ syncStatus: () => ready });
@@ -933,6 +965,7 @@ test('SwiftShader first draws the shared post program, then single and merged li
     if (i < 3) assert.ok(b.runNextRaf());
   }
   assert.deepEqual(instances.map(([, inst]) => inst[5]), [6, 6]);
+  assert.deepEqual(compactKinds(b.gl), [13, 6]);
   assert.deepEqual(instanceDraws(b), [['13', 1], ['6', 1]]);
   const { RGBA8, RGB10_A2 } = b.gl.gl;
   const formats = b.gl.ops.filter(([op]) => op === 'texStorage2D').map(op => op.slice(3));
@@ -957,6 +990,7 @@ test('SwiftShader keeps the box, single liquid and kind 18 distinct from the fal
     assert.deepEqual(b.gl.oneKinds(), [], 'post comes first');
     for (let i = 0; i < 4; i++) assert.ok(b.runNextRaf());
     const keys = full ? ['0', '13', '-1', '18'] : ['13:plain', '-1', '18', '0:plain'];
+    assert.deepEqual(compactKinds(b.gl), keys.map(k => parseInt(k, 10)));
     assert.deepEqual(b.gl.oneKinds(), keys.map(k => parseInt(k, 10)));
     assert.deepEqual(instanceDraws(b).map(([k]) => k), keys.filter(k => k !== '-1'));
     assert.deepEqual(instances.map(([, data]) => data[5]), full ? [0, 6, 18] : [6, 18, 0]);
@@ -1345,6 +1379,7 @@ test('unknown renderers, hardware, parallel links and synchronous paths skip fir
     assert.equal(queries, ['hardware', 'unknown', 'throw'].includes(path) ? 1 : 0, path);
     assert.equal(b.waiting(), false, path);
     assert.equal(b.gl.count('blitFramebuffer'), 0, path);
+    assert.deepEqual(compactKinds(b.gl), [], path);
     if (path === 'reference') {
       assert.equal(reads, 2);
       assert.equal(b.win.__mbref.ref10, 'data:image/png,1');
@@ -1369,11 +1404,13 @@ test('unknown renderers, hardware, parallel links and synchronous paths skip fir
       assert.equal(b.waiting(), true, 'a capture does not disable future first draws');
       assert.ok(b.runNextRaf());
       assert.equal(queries, 1);
+      assert.deepEqual(compactKinds(b.gl), [7, 2, 11]);
       assert.equal(reads, 3);
     }
   }
   const b = softwareBrowser();
   b.H.present(makeInst(17), 1, 1, 1, 1);
+  assert.deepEqual(compactKinds(b.gl), [-1]);
   assert.deepEqual(b.gl.oneKinds(), [-1]);
   assert.equal(b.waiting(), false);
   assert.equal(b.gl.count('drawArraysInstanced'), 1);
@@ -1397,6 +1434,8 @@ test('synchronous layers and child windows leave the main first-use wait alone',
   assertDeferred(popup);
   popup.rafs.shift()(32);
   assert.equal(popup.gl.count('drawArraysInstanced'), 1);
+  assert.deepEqual(compactKinds(popup.gl), []);
+  assert.deepEqual(compactKinds(b.gl), [10, 1]);
   assert.equal(popup.gl.createdSyncs.size, 1);
   assert.deepEqual(popup.gl.createdSyncs, popup.gl.deletedSyncs);
   b.H.windows(3, wid, '');
