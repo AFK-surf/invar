@@ -41,6 +41,7 @@
 #include "non_mod_keys.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
+#include "role_size.h"
 #include "relaunch_argv.h"  // the app run again (win_life.h relaunch)
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
@@ -204,7 +205,8 @@ typedef struct WinSlot {
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
   // kept under it as it closes, a second of the role set down and to the right of the one before), when it opened,
   // its least size (points) and whether its top row is the app's (an inset window: WM_NCCALCSIZE and the rest)
-  char role[64];
+  MbRoleSize size_role;
+  int tray_menu;
   int opened;
   double min_w, min_h;
   int inset;
@@ -545,13 +547,7 @@ static void send_text(int kind, const WCHAR *s, int n, int a, int b) {
 static void run_script_step(int step);
 static void ime_place(void);
 
-// The window's size for a client area of `r` (pixels, at `dpi`): the system's frame around it; an inset window's
-// without its title bar and its top border, which its client area takes (WM_NCCALCSIZE)
-static void window_for_client(RECT *r, UINT dpi, int inset) {
-  LONG top = r->top;
-  AdjustWindowRectExForDpi(r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
-  if (inset) r->top = top;
-}
+static void window_for_client(RECT *r, UINT dpi, int inset);
 
 // How thick the system's frame is at the window's top (its resize border with its padding), in pixels: what a
 // maximized window has past the screen's edge, and the band an inset window is resized by at its top
@@ -1341,6 +1337,7 @@ static int win_take_foreground(HWND h) {
   return took;
 }
 
+static void roles_on_quit(void);
 #include "win_life.h"
 #define MB_WIN_OCCLUSION_WIN32
 #include "win_occlusion.h"
@@ -2839,6 +2836,7 @@ static void run_script_step(int step) {
 // ---------------------------------------------------------------------------
 // The host API MoonBit calls
 
+static void roles_begin(void);
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
                  mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -2851,6 +2849,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
   // default, or here when MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
   life_ensure_started();
+  roles_begin();
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // (OLE's, for the drop target: COM's single-threaded apartment with it)
@@ -3673,46 +3672,7 @@ void *mb_app_hwnd_of(int wid) { return wid >= 0 && wid < MB_WINS ? win_slots[wid
 
 // ---- the windows of one run (win_use, above) ----
 
-// Window `wid` gone (closed by the person, or by the app: mb_host_windows' 3; its WM_DESTROY): its views taken off it,
-// what it drew let go of, the app told between frames (MB_OUTSIDE_WINDOW; one the app closed itself it knows of
-// already).
-// Where each role's window was last left as it closed (screen pixels, its frame; its normal place where it was
-// maximized, minimized or filling its monitor), for the next of the role (win_open): the run's, the most recent kept.
-#define ROLES_KEPT 16
-static struct {
-  char role[64];
-  RECT rect;
-  ULONGLONG at;
-} roles_kept[ROLES_KEPT];
-static void role_keep(const WinSlot *w) {
-  if (!w->role[0] || !w->h || w->panel || w->borderless) return;
-  RECT r;
-  WINDOWPLACEMENT pl;
-  memset(&pl, 0, sizeof pl);
-  pl.length = sizeof pl;
-  if (w->full_screen) {
-    r = w->saved_place.rcNormalPosition;
-  } else if (IsIconic(w->h) || IsZoomed(w->h) || !GetWindowRect(w->h, &r)) {
-    if (!GetWindowPlacement(w->h, &pl)) return;
-    r = pl.rcNormalPosition;
-  }
-  int at = 0;
-  for (int i = 0; i < ROLES_KEPT; i++) {
-    if (!strcmp(roles_kept[i].role, w->role)) {
-      at = i;
-      break;
-    }
-    if (roles_kept[i].at < roles_kept[at].at) at = i;
-  }
-  snprintf(roles_kept[at].role, sizeof roles_kept[at].role, "%s", w->role);
-  roles_kept[at].rect = r;
-  roles_kept[at].at = GetTickCount64() | 1;
-}
-static const RECT *role_kept(const char *role) {
-  for (int i = 0; i < ROLES_KEPT; i++)
-    if (role[0] && roles_kept[i].at && !strcmp(roles_kept[i].role, role)) return &roles_kept[i].rect;
-  return NULL;
-}
+#include "win_role_size.h"
 
 // The window of another process in front now, before `s` takes the foreground (NULL: none, or one of ours).
 static HWND win_external_fg(const WinSlot *s) {
@@ -3766,6 +3726,7 @@ static int win_front_panel(WinSlot *s, int keep_fg) {
   return took;
 }
 
+// A secondary window was destroyed by the system or the app.
 static void win_closed(int wid) {
   if (wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
   if (win_slots[wid].embed_resize_reconcile_at >= 0.0) {
@@ -3775,7 +3736,7 @@ static void win_closed(int wid) {
   win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
   if (win_active == wid) win_use(0);
-  if (closed_h) role_keep(&win_slots[wid]);
+  if (closed_h) role_keep(&win_slots[wid], 0);
   drop_stop(wid);
   mb_views_forget(wid);
   mb_a11y_forget(wid);
@@ -4200,7 +4161,10 @@ static int win_open(moonbit_string_t what) {
   const jv *inset_v = jget(&spec, "inset");
   WinSlot *w = &win_slots[wid];
   win_slot_fresh(w);
-  snprintf(w->role, sizeof w->role, "%s", jtext(&spec, "role"));
+  const char *role = jtext(&spec, "role");
+  w->tray_menu = !strcmp(role, "tray_menu");
+  w->clear = clear;
+  mb_role_init(&w->size_role, role, panel, borderless, has_x || has_y);
   w->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   w->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
   w->inset = (panel || clear || borderless) ? 0
@@ -4233,22 +4197,8 @@ static int win_open(moonbit_string_t what) {
   if (has_x || has_y) {
     if (has_x) x = (int)lround(spec_x * k);
     if (has_y) y = (int)lround(spec_y * k);
-  } else if (!panel && !borderless) {
-    // its place: down and to the right of the last of its role open now, else where the last of it was left
-    const WinSlot *same = NULL;
-    for (int i = 1; i < MB_WINS && w->role[0]; i++)
-      if (i != wid && win_slots[i].h && !win_slots[i].closing && !strcmp(win_slots[i].role, w->role) &&
-          (!same || win_slots[i].opened > same->opened))
-        same = &win_slots[i];
-    const RECT *kept = role_kept(w->role);
-    if (same) {
-      RECT sr;
-      GetWindowRect(same->h, &sr);
-      int step = (int)lround(28 * (GetDpiForWindow(same->h) / 96.0));
-      x = sr.left + step, y = sr.top + step;
-    } else if (kept) {
-      x = kept->left, y = kept->top, cx = kept->right - kept->left, cy = kept->bottom - kept->top;
-    }
+  } else {
+    role_kept(w, &x, &y, &cx, &cy);
   }
   jv_free(&spec);
   free(u);
@@ -4264,7 +4214,6 @@ static int win_open(moonbit_string_t what) {
     return 0;
   }
   w->h = h;
-  w->clear = clear;
   w->panel = panel;
   w->borderless = borderless;
   w->desired_level = desired_level;
@@ -4347,7 +4296,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         WinSlot *s = &win_slots[wid];
         win_restore_external_fg(s);
         // (where it was, kept for the next of its role now: one opened as it closes goes there, not beside it)
-        role_keep(s);
+        role_keep(s, 0);
         s->closing = 1;
         s->want_frame = 0;
         s->paced_at = -1.0;

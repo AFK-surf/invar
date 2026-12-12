@@ -107,6 +107,8 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_grab_page_test" ] \
   && [ -x "$OUT_DIR/linux_pick_test" ] \
   && [ -x "$OUT_DIR/linux_frame_sni_test" ] \
+  && [ -x "$OUT_DIR/role_size_test" ] \
+  && [ -x "$OUT_DIR/linux_role_size_test" ] \
   && [ -x "$OUT_DIR/linux_away_test" ] \
   && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
@@ -510,6 +512,22 @@ PID_GROUPS=$!
     run_t env GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_frame_sni_test"
   else
     run_t "$OUT_DIR/linux_frame_sni_test"
+  fi
+  echo "==> Secondary window sizes across runs"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    cc_link "$CC" packages/host/tests/role_size_test.c "$OUT_DIR/role_size_test" \
+      -std=c11 -Wall -Wextra -Werror -Ipackages/host/native --
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_role_size_test.c "$OUT_DIR/linux_role_size_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$LIB" $(pkg-config --libs $PKG_LIBS x11) -lm -ldl -lpthread
+  fi
+  run_t "$OUT_DIR/role_size_test"
+  if command -v xvfb-run >/dev/null 2>&1; then
+    run_t env LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" \
+      bash packages/host/tests/linux_role_size_test.sh "$OUT_DIR/linux_role_size_test"
+  else
+    echo "  SKIP: linux_role_size_test needs a private X server (xvfb-run)"
   fi
   echo "==> Linux no window on the screen: outside wakes build an unpresented frame (linux_app.c away_frame) test"
   if [ "$REUSE_OK" -ne 1 ]; then

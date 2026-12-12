@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Invoked inside xvfb-run. Give both GTK and the app a private home.
+set -euo pipefail
+SECONDS=0
+root=$(mktemp -d)
+wm=
+cleanup() {
+  local status=$?
+  if [[ $wm =~ ^[1-9][0-9]*$ ]]; then
+    if grep -qx "PPid:[[:space:]]*$BASHPID" "/proc/$wm/status" 2>/dev/null; then
+      kill -TERM -- "$wm" 2>/dev/null || :
+    fi
+    wait "$wm" 2>/dev/null || :
+  fi
+  rm -rf "$root" || :
+  echo "  [timing] linux_role_size_test: ${SECONDS}s"
+  exit "$status"
+}
+trap cleanup EXIT
+export HOME="$root" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state"
+export MBUI_APP_ID=dev.invar.WindowTest MBUI_NO_SINGLE_INSTANCE=1 GTK_A11Y=none GDK_BACKEND=x11 GDK_SCALE=1
+unset MBUI_WINDOW MBUI_WINDOW_OF MBUI_DRIVE MBUI_DRIVE_B64 MBUI_SCRIPT MBUI_RECORD MBUI_BENCH MBUI_SHOT_DIR MBUI_WIN
+"$1" fast
+"$1" reopen
+GDK_SCALE=2 MBUI_APP_ID=dev.invar.Scale "$1" fast
+MBUI_APP_ID=dev.invar.Scale "$1" reopen
+"$1" large
+GDK_SCALE=2 "$1" small
+if command -v openbox >/dev/null; then
+  openbox --sm-disable >/dev/null 2>&1 &
+  wm=$!
+fi
+file="$XDG_STATE_HOME/$MBUI_APP_ID/window-sizes"
+"$1" save
+test -s "$file"
+if [[ -n $wm ]]; then
+  "$1" maximize
+  "$1" fullscreen
+  "$1" minimize
+else
+  echo 'linux_role_size_test: SKIP WM transitions (no openbox)'
+fi
+cp "$file" "$root/saved"
+MBUI_APP_ID=dev.invar.Other "$1" default
+MBUI_WIN=600x400 "$1" default
+MBUI_WINDOW=standalone "$1" default
+MBUI_APP_ID='' "$1" default
+cmp "$file" "$root/saved"
+"$1" verify
+"$1" minimum
+"$1" oversize
+printf broken > "$file"
+"$1" default
+XDG_STATE_HOME="$root/saved" "$1" default
+echo 'linux_role_size_test: ok'

@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "role_size.h"
 #include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
 #include "linux_frame_math.h"
@@ -108,7 +109,10 @@ typedef struct WinSlot {
   double drag_x, drag_y;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its size kept under
   // it as it closes), when it opened, its least size (points) and whether its top row is the app's (an inset window)
-  char role[64];
+  MbRoleSize size_role;
+#ifdef GDK_WINDOWING_X11
+  int normal_scale, shadow_w, shadow_h, pending_w, pending_h;
+#endif
   int opened;
   double min_w, min_h;
   int inset;
@@ -1780,11 +1784,14 @@ static void on_win_map(GtkWidget *w, gpointer data) {
   away_back();
 }
 
+static void role_watch(GdkSurface *surface, gpointer key);
+
 static void on_win_realize(GtkWidget *w, gpointer data) {
   int wid = win_of_key(data);
   if (wid < 0) return;
   GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
   if (surf && GDK_IS_TOPLEVEL(surf)) {
+    if (wid > 0 && mb_role_set(&win_slots[wid].size_role)) role_watch(surf, data);
     g_signal_connect(surf, "notify::state", G_CALLBACK(on_active), data);
   }
   linux_apply_window_frame(wid);
@@ -1793,6 +1800,7 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
 }
 
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
+static void roles_on_quit(void);
 #include "linux_life.h"
 #include "linux_update.h"
 // the system's idle seconds (hostapi::system_idle_seconds)
@@ -2166,6 +2174,7 @@ static void linux_display_watch_cleanup(void) {
   mb_linux_display_watch_stop(&linux_display_watch);
 }
 
+static void roles_begin(void);
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                  mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -2177,6 +2186,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // its icon's name its id (MBUI_APP_ID, as its desktop entry runs it: the Linux install script), which the
   // desktop knows its window by too (life_begin); when MBUI_SINGLE_INSTANCE=gui deferred registration, run it now.
   life_ensure_single();
+  roles_begin();
   gtk_init();
   if (*app_id()) gtk_window_set_default_icon_name(app_id());
   GtkSettings *gs = gtk_settings_get_default();
@@ -2236,6 +2246,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();
+  roles_on_quit();
   linux_display_watch_cleanup();
   update_on_quit();
 }
@@ -2281,6 +2292,7 @@ static gboolean win_closed_told(gpointer data) {
   for (int k = 1; k < MB_WINS; k++)
     if (win_slots[k].win) beside = 1;
   if (first_hidden_bare && !beside && !gtk_widget_get_visible(win_slots[0].win)) {
+    roles_on_quit();
     linux_display_watch_cleanup();
     update_on_quit();
     exit(0);
@@ -2289,38 +2301,175 @@ static gboolean win_closed_told(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-// How large each role's window last was as it closed (its default size, which GTK keeps as the person resizes it),
-// for the next of the role (win_open): the run's, the most recent kept.
-#define ROLES_KEPT 16
-static struct {
-  char role[64];
-  int w, h;
-  gint64 at;
-} roles_kept[ROLES_KEPT];
-static void role_keep(const WinSlot *o) {
-  if (!o->role[0] || !o->win || o->panel || o->borderless) return;
-  int w = 0, h = 0;
-  gtk_window_get_default_size(GTK_WINDOW(o->win), &w, &h);
-  if (w <= 0 || h <= 0) return;
-  int at = 0;
-  for (int i = 0; i < ROLES_KEPT; i++) {
-    if (!strcmp(roles_kept[i].role, o->role)) {
-      at = i;
-      break;
-    }
-    if (roles_kept[i].at < roles_kept[at].at) at = i;
+// Read once, before any frame. A missing state directory is made only by the writer.
+static char role_path[4096];
+static void role_write(const MbRoleSizes *sizes) {
+  char *dir = g_path_get_dirname(role_path);
+  if (g_mkdir_with_parents(dir, 0700) == 0)
+    g_file_set_contents_full(role_path, (const char *)sizes, sizeof *sizes, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  g_free(dir);
+}
+#include "role_store.h"
+
+static void roles_begin(void) {
+  if (looked_at_run() || window_run() || !g_application_id_is_valid(app_id())) return;
+  const char *root = g_get_user_state_dir();
+  if (!g_path_is_absolute(root)) return;
+  int n = g_snprintf(role_path, sizeof role_path, "%s/%s/window-sizes", root, app_id());
+  if (n < 0 || (size_t)n >= sizeof role_path) {
+    role_path[0] = 0;
+    return;
   }
-  snprintf(roles_kept[at].role, sizeof roles_kept[at].role, "%s", o->role);
-  roles_kept[at].w = w, roles_kept[at].h = h;
-  roles_kept[at].at = g_get_monotonic_time() | 1;
+  int fd = open(role_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) return;
+  struct stat st;
+  MbRoleSizes file;
+  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)sizeof file &&
+      read(fd, &file, sizeof file) == (ssize_t)sizeof file)
+    mb_role_load(&roles_kept, &file);
+  close(fd);
 }
-static void role_kept(const char *role, int *w, int *h) {
-  for (int i = 0; i < ROLES_KEPT; i++)
-    if (role[0] && roles_kept[i].at && !strcmp(roles_kept[i].role, role)) {
-      *w = roles_kept[i].w, *h = roles_kept[i].h;
-      return;
+
+// Match GTK's should_remember_size. In particular, tiling can affect just one edge.
+static int role_normal(const WinSlot *o, GdkSurface *surf) {
+  return !o->closing && gtk_widget_get_mapped(o->win) && surf && GDK_IS_TOPLEVEL(surf) &&
+         !(gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) &
+           (GDK_TOPLEVEL_STATE_MAXIMIZED | GDK_TOPLEVEL_STATE_FULLSCREEN | GDK_TOPLEVEL_STATE_MINIMIZED |
+            GDK_TOPLEVEL_STATE_TILED | GDK_TOPLEVEL_STATE_LEFT_TILED | GDK_TOPLEVEL_STATE_RIGHT_TILED |
+            GDK_TOPLEVEL_STATE_TOP_TILED | GDK_TOPLEVEL_STATE_BOTTOM_TILED));
+}
+
+// GTK's default size follows normal resizes. Capture it while mapped, before teardown.
+static void role_resized(GtkWindow *win, GParamSpec *prop, gpointer data) {
+  (void)prop;
+  int wid = win_of_key(data);
+  if (wid <= 0 || !role_normal(&win_slots[wid], gtk_native_get_surface(GTK_NATIVE(win)))) return;
+  int w, h;
+  gtk_window_get_default_size(win, &w, &h);
+  MbRoleSize *s = &win_slots[wid].size_role;
+  if (mb_role_valid(w, h)) s->w = w, s->h = h;
+}
+
+#ifdef GDK_WINDOWING_X11
+// X11 can deliver ConfigureNotify and WM_DELETE_WINDOW before GTK's next layout.
+// Keep the uncommitted size separate: a subsequent state change may invalidate it.
+static gboolean role_configure(GdkDisplay *display, XEvent *e, gpointer unused) {
+  (void)unused;
+  if (e->type != ConfigureNotify || e->xconfigure.event != e->xconfigure.window) return FALSE;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  GdkSurface *surf = gdk_x11_surface_lookup_for_display(display, e->xconfigure.window);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  int wid = surf ? win_of_key(g_object_get_data(G_OBJECT(surf), "mb-role-window")) : -1;
+  if (wid <= 0) return FALSE;
+  WinSlot *o = &win_slots[wid];
+  int scale = o->normal_scale;
+  if (scale > 0 && scale == gdk_surface_get_scale_factor(surf) && role_normal(o, surf) &&
+      surf == gtk_native_get_surface(GTK_NATIVE(o->win))) {
+    o->pending_w = (e->xconfigure.width + scale - 1) / scale - o->shadow_w;
+    o->pending_h = (e->xconfigure.height + scale - 1) / scale - o->shadow_h;
+  }
+  return FALSE;
+}
+
+static void role_layout(GdkSurface *surf, int width, int height, gpointer data) {
+  int wid = win_of_key(data);
+  if (wid <= 0) return;
+  WinSlot *o = &win_slots[wid];
+  o->pending_w = o->normal_scale = 0;
+  if (!role_normal(o, surf)) return;
+  // Only a committed, normal layout gives a matching surface and GTK default size.
+  int w, h;
+  gtk_window_get_default_size(GTK_WINDOW(o->win), &w, &h);
+  if (!mb_role_valid(w, h) || w > width || h > height) return;
+  o->shadow_w = width - w;
+  o->shadow_h = height - h;
+  o->normal_scale = gdk_surface_get_scale_factor(surf);
+}
+
+static void role_state(GdkSurface *surf, GParamSpec *prop, gpointer data) {
+  (void)prop;
+  int wid = win_of_key(data);
+  if (wid > 0 && !role_normal(&win_slots[wid], surf))
+    win_slots[wid].pending_w = win_slots[wid].normal_scale = 0;
+}
+#endif
+
+static void role_watch(GdkSurface *surf, gpointer key) {
+#ifdef GDK_WINDOWING_X11
+  if (!GDK_IS_X11_SURFACE(surf)) return;
+  GdkDisplay *display = gdk_surface_get_display(surf);
+  if (!g_signal_handler_find(display, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, G_CALLBACK(role_configure), NULL))
+    g_signal_connect(display, "xevent", G_CALLBACK(role_configure), NULL);
+  g_object_set_data(G_OBJECT(surf), "mb-role-window", key);
+  g_signal_connect_after(surf, "layout", G_CALLBACK(role_layout), key);
+  g_signal_connect(surf, "notify::state", G_CALLBACK(role_state), key);
+#else
+  (void)surf;
+  (void)key;
+#endif
+}
+
+static MbRoleSize role_now(const WinSlot *o) {
+  MbRoleSize size = o->size_role;
+#ifdef GDK_WINDOWING_X11
+  if (mb_role_valid(o->pending_w, o->pending_h) && role_normal(o, gtk_native_get_surface(GTK_NATIVE(o->win))))
+    size.w = o->pending_w, size.h = o->pending_h;
+#endif
+  return size;
+}
+
+static gboolean role_close(GtkWindow *win, gpointer data) {
+  (void)win;
+  int wid = win_of_key(data);
+  if (wid > 0) win_slots[wid].size_role = role_now(&win_slots[wid]);
+  return FALSE;
+}
+
+static void role_keep(const WinSlot *o, int quitting) {
+  if (!o->win || o->closing || !mb_role_set(&o->size_role)) return;
+  const WinSlot *same = role_same(o);
+  if (same && (!quitting || same->opened > o->opened)) return;
+  MbRoleSize size = role_now(o);
+  if (mb_role_keep(&roles_kept, &size) < 0) return;
+  roles_changed = 1;
+  if (!quitting) role_save(0);
+}
+
+static void roles_on_quit(void) {
+  for (int k = 1; k < MB_WINS; k++) role_keep(&win_slots[k], 1);
+  role_save(1);
+}
+
+static int32_t linux_monitor_bounds(int32_t wid, int work_area, double *out4);
+static void role_kept(WinSlot *o, int *w, int *h) {
+  const WinSlot *same = role_same(o);
+  int at = same ? -1 : mb_role_index(&roles_kept, &o->size_role);
+  if (!same && at < 0) return;
+  MbRoleSize size = same ? role_now(same) : roles_kept.sizes[at];
+  if (!mb_role_valid(size.w, size.h)) return;
+  *w = size.w;
+  *h = size.h;
+  double area[4];
+  if (linux_monitor_bounds(same ? (int)(same - win_slots) : 0, 1, area)) {
+    // GTK enforces the canvas minimum plus theme padding even when the
+    // default fits. Reduce only a request that cannot fit this work area.
+    if (o->min_w > 0 || o->min_h > 0) {
+      gtk_widget_realize(o->win);
+      int mw, mh, cw, ch;
+      gtk_widget_get_size_request(o->area, &cw, &ch);
+      gtk_widget_measure(o->win, GTK_ORIENTATION_HORIZONTAL, -1, &mw, NULL, NULL, NULL);
+      gtk_widget_measure(o->win, GTK_ORIENTATION_VERTICAL, -1, &mh, NULL, NULL, NULL);
+      if (mw > area[2]) cw = MAX(1, cw - (mw - (int)area[2]));
+      if (mh > area[3]) ch = MAX(1, ch - (mh - (int)area[3]));
+      gtk_widget_set_size_request(o->area, cw, ch);
+      *w = MAX(*w, mw);
+      *h = MAX(*h, mh);
     }
+    if (*w > area[2]) *w = (int)area[2];
+    if (*h > area[3]) *h = (int)area[3];
+  }
 }
+
 static void win_closed(GtkWidget *w, gpointer data) {
   (void)w;
   int wid = win_of_key(data);
@@ -2328,7 +2477,7 @@ static void win_closed(GtkWidget *w, gpointer data) {
   if (win_active == wid) win_use(0);
   mb_views_forget(wid);
   WinSlot *o = &win_slots[wid];
-  role_keep(o);
+  role_keep(o, 0);
   // (in the run's context: the first's canvas, or, the first hidden, another window's, else its own yet)
   GtkWidget *with = area_with_context(wid);
   if (!with && o->area && gtk_widget_get_realized(o->area) && gtk_gl_area_get_context(GTK_GL_AREA(o->area)))
@@ -2416,7 +2565,6 @@ static int win_open(moonbit_string_t what) {
   o->gen = mb_win_gen_next(&win_gen_next);  // (this opening's: its handlers keyed by it, win_key)
   o->scale = first->scale;
   o->paced_at = -1.0;
-  snprintf(o->role, sizeof o->role, "%s", jtext(&spec, "role"));
   o->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   o->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
   const jv *panel_v = jget(&spec, "panel");
@@ -2452,8 +2600,13 @@ static int win_open(moonbit_string_t what) {
   double spec_w = jnum(&spec, "w", 0), spec_h = jnum(&spec, "h", 0);
   if (spec_w > 0) w = (int)lround(spec_w);
   if (spec_h > 0) h = (int)lround(spec_h);
-  if (!panel && !borderless) role_kept(o->role, &w, &h);
   double spec_x = jnum(&spec, "x", NAN), spec_y = jnum(&spec, "y", NAN);
+  mb_role_init(&o->size_role, jtext(&spec, "role"), panel, borderless, isfinite(spec_x) || isfinite(spec_y));
+  if (mb_role_set(&o->size_role)) {
+    g_signal_connect(o->win, "close-request", G_CALLBACK(role_close), win_key(wid));
+    g_signal_connect(o->win, "notify::default-width", G_CALLBACK(role_resized), win_key(wid));
+    g_signal_connect(o->win, "notify::default-height", G_CALLBACK(role_resized), win_key(wid));
+  }
   if (isfinite(spec_x) && isfinite(spec_y) && w > 0 && h > 0) {
     o->frame_pending = 1;
     o->frame_has_coords = 1;
@@ -2473,6 +2626,11 @@ static int win_open(moonbit_string_t what) {
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), win_key(wid));
   linux_attach_focus_blur(o->win, wid);
   win_parts();
+  if (mb_role_set(&o->size_role)) {
+    role_kept(o, &w, &h);
+    gtk_window_set_default_size(GTK_WINDOW(o->win), w, h);
+    o->size_role.w = w, o->size_role.h = h;
+  }
   drop_start();
   if (want_visible) {
     linux_apply_window_frame(wid);
@@ -2520,6 +2678,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
       if (w && !win_slots[wid].closing) {
+        role_keep(&win_slots[wid], 0);
         win_slots[wid].closing = 1;
         g_idle_add(win_close_later, win_key(wid));
       } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
@@ -2920,6 +3079,7 @@ int32_t mb_host_bench_mode(void) {
 
 void mb_host_exit(int32_t code) {
   life_quitting = 1;
+  roles_on_quit();
   linux_display_watch_cleanup();
   if (code == 0) update_on_quit();
   exit(code);

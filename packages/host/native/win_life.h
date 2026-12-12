@@ -1308,7 +1308,7 @@ static HICON own_icon(int size) {
 static int tray_menu_shown(void) {
   for (int k = 1; k < MB_WINS; k++) {
     const WinSlot *s = &win_slots[k];
-    if (!s->h || strcmp(s->role, "tray_menu") != 0) continue;
+    if (!s->h || !s->tray_menu) continue;
     if (mb_tray_menu_window_shown(1, s->closing, s->hidden_by_app, IsWindowVisible(s->h) != 0, IsIconic(s->h) != 0))
       return 1;
   }
@@ -1451,12 +1451,17 @@ static void win_quit_flush_stdio(void) { fflush(NULL); }
 
 static void win_quit_terminate(uint32_t code) { TerminateProcess(GetCurrentProcess(), (UINT)code); }
 
+static void win_quit_keep(void) {
+  place_keep();
+  roles_on_quit();
+}
+
 static void win_quit_clean(int32_t code) {
   MbWinQuitHooks hooks = {
       .embed_mode = embed_mode,
       .is_embedded_dll = win_is_embedded_dll(),
       .arm_failsafe = win_quit_arm_failsafe,
-      .place_keep = place_keep,
+      .place_keep = win_quit_keep,
       .hide_windows = win_quit_hide_windows,
       .tray_gone = tray_gone,
       .hotkeys_clear_all = hotkeys_clear_all,
