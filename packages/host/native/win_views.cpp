@@ -234,7 +234,7 @@ struct View {
   // then the one in place as it is placed (a view a window's frames place goes there); -1, its window closed (hidden,
   // under none, till the app closes it)
   int wid = 0;
-  double raster = 0;  // the scale its web view draws at (its window's, as it was last placed there)
+  double raster = 0;  // web or video scale when last placed in its own window
   int sid = 0;  // a stream's picture's (kind 4): the stream's id
   WinPlayer *player = NULL;  // native Media Foundation player (kind 1)
   long long z = 0;  // where it is stacked: over those of a lower z (opened later, or raised later: view_tell 5)
@@ -577,6 +577,15 @@ static double scale_now(void) { return mb_app_scale(); }
 // (AddVisual with no reference visual and insertAbove TRUE puts it under all of them: FALSE, over them.)
 static void stack(View *v) {
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+  if (v->player) {
+    WinPlayer *p = v->player;
+    if (!under) {
+      p->presented = false;
+      p->layer_failed = mb_render_device() != NULL;
+    } else if (!v->box && !p->layer_failed) {
+      win_player_create_layer(v);
+    }
+  }
   if (!under || !v->box) return;
   View *over = NULL;
   for (auto &kv : views) {
@@ -584,7 +593,8 @@ static void stack(View *v) {
     if (o != v && o->wid == v->wid && o->box && o->z > v->z && (!over || o->z < over->z)) over = o;
   }
   under->RemoveVisual(v->box.Get());
-  under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
+  HRESULT hr = under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
+  if (v->player) v->player->layer_failed = FAILED(hr);
 }
 
 // How the views are stacked, the lowest first (VIEWSTACK: scripts/host_contract.sh HOST views compares it with the
@@ -715,10 +725,16 @@ static void apply_visibility(View *v) {
 
 // Placed as it was last told: its box at the clip, the web view at its rect within it, hidden by an empty clip.
 static void apply_place(View *v) {
+  // A device rebuild replaces every window's clip, even if layout never
+  // changes again. Restore other players at their own last physical scale.
+  bool here = v->wid == mb_app_wid();
+  if (!here && (v->kind != 1 || v->raster <= 0)) return;
+  double s = here ? scale_now() : v->raster;
+  if (v->kind == 1) {
+    v->raster = s;
+    if (!v->box) return apply_visibility(v);
+  }
   if (!v->box || (!v->ctl && v->kind != 4 && v->kind != 1)) return;
-  // (a window's scale is its own: a view in another than the one in place is placed as it is taken there)
-  if (v->wid != mb_app_wid()) return;
-  double s = scale_now();
   ComPtr<ICoreWebView2Controller3> c3;
   if (v->ctl && v->raster != s && SUCCEEDED(v->ctl.As(&c3))) c3->put_RasterizationScale(s), v->raster = s;
   double bx = round(v->cx0 * s), by = round(v->cy0 * s);
@@ -761,6 +777,7 @@ static void apply_place(View *v) {
     v->round.Reset();
   }
   apply_visibility(v);
+  if (!here) return win_player_placed(v, pw, ph);  // device restoration commits all windows together
   // (the view under the mouse, this one or one it now covers or uncovers, asked again)
   sync_hover_for_window(v->wid);
   mb_render_commit_with_frame();
@@ -2340,6 +2357,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;
     stack(v);
+    if (v->player) win_player_layer_ok(v);
     sync_hover_for_window(v->wid);
     mb_render_commit();
     say_stack();
@@ -2823,10 +2841,17 @@ extern "C" void mb_views_device_lost(void) {
 extern "C" void mb_views_device_restored(void) {
   win_player_device_restored_global();
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  if (!dc) return;
+  if (!dc && !mb_render_device()) return;
   for (auto &kv : views) {
     View *v = kv.second;
     if (!v || v->closed || v->wid < 0) continue;
+    if (v->player) {
+      stack(v);
+      win_player_device_restored(v);
+      if (v->placed) apply_place(v);
+      continue;
+    }
+    if (!dc) continue;
     IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
     if (!under) continue;
     if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
@@ -2839,7 +2864,6 @@ extern "C" void mb_views_device_restored(void) {
     stack(v);
     if (v->comp) v->comp->put_RootVisualTarget(v->content.Get());
     if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, v->content.Get());
-    if (v->kind == 1 && v->player) win_player_device_restored(v);
     if (v->placed) apply_place(v);
   }
   mb_render_commit();
