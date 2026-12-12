@@ -568,12 +568,12 @@ function buildHtmlPage(programs) {
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=1,kind11)==FS(11)', ok, center, edge, maxDiff, glErrors: errs });
         // Compare every byte with the original programs, including rotated local and screen-space
-        // clip bounds, a smooth box fade, a gradient glyph and a solid icon using the same atlas.
+        // clip bounds, a smooth box fade, a linear gradient, a gradient glyph and a solid icon.
         for (const scale of [2, 3]) {
           canvas.width = W * scale;
           canvas.height = H * scale;
           gl.viewport(0, 0, canvas.width, canvas.height);
-          for (const kind of [0, 1, 11]) {
+          for (const kind of [0, 1, 11, 16]) {
             const sample = inst.slice();
             sample[5] = kind;
             sample.set([5, 3, 13, 14], 16);
@@ -583,14 +583,22 @@ function buildHtmlPage(programs) {
               sample.set([4, 0, 1, 0], 4);
               sample.set([0.1, 0.8, 0.4, 1], 12);
               sample.set([4, 2, 4, 2], 36);
+            } else if (kind === 16) {
+              sample.set([4, 16, 0, 0], 4);
+              sample.set([0.1, 0.3, 0.9, 1], 12);
+              sample.set([0, 1, 0.5, 0], 20);
+              sample.set([4, 4, 4, 4], 36);
+              sample.fill(0, 52, 56);
             } else if (kind === 1) sample[4] = 1;
-            const full = render(kind === 0 ? 'FS(ONE_KIND=16)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
-            const plain = render(kind === 0 ? 'FS(ONE_KIND=16,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
+            const box = kind === 0 || kind === 16;
+            const full = render(box ? 'FS(ONE_KIND=16)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
+            const plain = render(box ? 'FS(ONE_KIND=16,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
             let maxDiff = 0;
             for (let i = 0; i < full.length; i++) maxDiff = Math.max(maxDiff, Math.abs(full[i] - plain[i]));
-            const alpha = (x) => plain[((H * scale - 1 - 8 * scale) * W * scale + x * scale) * 4 + 3];
+            const channel = (x, c) => plain[((H * scale - 1 - 8 * scale) * W * scale + x * scale) * 4 + c];
+            const gradient = kind !== 16 || (channel(6, 0) > channel(10, 0) && channel(6, 2) < channel(10, 2));
             const glErrors = drainErr();
-            const ok = !glErrors.length && maxDiff === 0 && alpha(3) === 0 && alpha(8) > 0;
+            const ok = !glErrors.length && maxDiff === 0 && channel(3, 3) === 0 && channel(8, 3) > 0 && gradient;
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:plain clip kind ' + kind + ' @' + scale + 'x', ok, maxDiff, glErrors });
           }
