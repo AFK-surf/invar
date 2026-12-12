@@ -372,6 +372,8 @@ pub struct Tree {
   room : signals::Signal[(Double, Double)]
   clock : signals::Signal[Double]
   mut frame_ms : Double
+  // the latest moment a frame was drawn for (Tree::frame, the clock as its host set it for the frame): Tree::shown_by
+  mut shown_ms : Double
   beat : signals::Signal[Double]
   resident : signals::Signal[Double]
   resident_readers : collections::OrderedMap[Int, (Int, Double)]
@@ -793,6 +795,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     room: signals::signal_by((0.0, 0.0), same=pair_dd_eq),
     clock: signals::signal(start, same=fn(a, b) { a == b }),
     frame_ms: start,
+    shown_ms: start,
     beat: signals::signal(start, same=fn(a, b) { a == b }),
     resident: signals::signal(resident_of(start), same=fn(a, b) { a == b }),
     resident_readers: collections::ordered_map_new(),
@@ -1427,6 +1430,20 @@ fn Tree::logic_said(self : Tree) -> Double {
     self.cause_at
   } else {
     self.logic
+  }
+}
+
+///|
+/// Moment `at` (an input's own time), no earlier than the latest a frame was drawn for (when it is shown; the clock
+/// and Tree::at's frame_ms are set back by the events since: Tree::bring_to, Tree::advance_clock): when what the input does to something that goes on by the time is done. What was drawn for a later
+/// moment was drawn with that not yet done; done as of the earlier one, the next frame would show all that lay between
+/// the two gone by at once.
+fn Tree::shown_by(self : Tree, at : Double) -> Double {
+  let shown = self.shown_ms
+  if at > shown {
+    at
+  } else {
+    shown
   }
 }
 
@@ -14702,6 +14719,11 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
   let upto = match now {
     Some(n) => n
     Option::None => self.clock.untracked()
+  }
+  // (what this frame is drawn for, the clock as its host set it: Tree::shown_by)
+  let shown = self.clock.untracked()
+  if shown > self.shown_ms {
+    self.shown_ms = shown
   }
   self.changed.clear()
   self.composed.clear()

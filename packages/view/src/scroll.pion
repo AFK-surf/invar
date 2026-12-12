@@ -385,8 +385,12 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
 
 ///|
 /// How far a fling from `x0` at `v0` has gone `t` ms on, slowing by scroll_friction a ms: solved for the time, the same
-/// at any frame rate.
+/// at any frame rate. Before it set out (a moment read that is earlier: an event's own time, the fling set out at the
+/// last frame's, Tree::shown_by), where it set out from.
 fn scroll_fling_at(x0 : Double, v0 : Double, t : Double) -> Double {
+  if t <= 0.0 {
+    return x0
+  }
   x0 + v0 * (dmath::pow(scroll_friction, t) - 1.0) / dmath::ln(scroll_friction)
 }
 
@@ -654,7 +658,7 @@ fn Scroll::fling_speed_at(self : Scroll, t : Double) -> Double {
     Some(f) if t < f.end_t =>
     match f.way {
       Some(w) => (if f.v0 < 0.0 { -1.0 } else { 1.0 }) * w.speed(f.v0, t - f.t0)
-      Option::None => f.v0 * dmath::pow(scroll_friction, t - f.t0)
+      Option::None => f.v0 * dmath::pow(scroll_friction, dmax(t - f.t0, 0.0))
     }
     _ => 0.0
   }
@@ -1796,6 +1800,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (held, its own terms: what it holds moved as far as the hand, as big as it is drawn; multiple fingers at once, the
   // last down leading it, others' moves kept without moving it, velocity tracked over cumulative driven deltas)
   .on_drag(fn(d) {
+    // (what the hand does to it is done no earlier than the frame last shown: a host's frames are for when they are on
+    // the screen, a touch comes at its own time, before that, on a clock a host may not keep on the frames'. Let go as
+    // of the touch's time, the first frame after would carry it on by all that lay between at once, and a fling caught
+    // would go back by it. The hand's speed, and how long since it caught a fling, are by the touches' own times, as
+    // they are apart)
+    let at = self.tree.shown_by(d.at)
     // route 2D pan and two-finger pinch through scroll_zoom
     guard !s.zoom_hand(d, self.tree, slop()) else { return }
     // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
@@ -1809,7 +1819,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.hand_fingers.clear()
           // (the hand on it: what it kept in sight for the focus kept no more, Tree::holds_now)
           self.tree.focus_holds.remove(self.at) |> ignore
-          let gv = s.fling_speed_at(d.at)
+          let gv = s.fling_speed_at(at)
           if gv != 0.0 {
             s.caught_v = gv
             s.caught_at = d.at
@@ -1819,10 +1829,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           }
           // (what shows past an end of a page's list caught where it shows: held by the finger from there)
           if s.as_list {
-            s.past_held(d.at)
+            s.past_held(at)
           }
-          s.stopped(d.at) |> ignore
-          s.hand_anew(d.at)
+          s.stopped(at) |> ignore
+          s.hand_anew(at)
           s.hand_v = 0.0
           s.hand_on.set(true)
         }
@@ -1873,9 +1883,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.pull_free = false
         }
         if s.as_list {
-          s.dragged(self, d.at, -dy)
+          s.dragged(self, at, -dy)
         } else {
-          s.moved(d.at, -dy) |> ignore
+          s.moved(at, -dy) |> ignore
         }
       }
       // (let go: flung at the cumulative driven speed as of then, chained with caught glide momentum when repeated
@@ -1918,9 +1928,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.caught_v = 0.0
         s.caught_at = -1.0e9
         if s.as_list {
-          s.let_go(self, d.at)
+          s.let_go(self, at)
         } else {
-          s.flung(self, d.at)
+          s.flung(self, at)
         }
       }
       // (called off: a page's list's let go of still; told once a finger down (Tree::drag_at), let go once)
@@ -1937,9 +1947,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.pull_free = false
         if s.as_list {
           s.hand_v = 0.0
-          s.let_go(self, d.at)
+          s.let_go(self, at)
         } else {
-          s.stopped(d.at) |> ignore
+          s.stopped(at) |> ignore
         }
       }
     }
