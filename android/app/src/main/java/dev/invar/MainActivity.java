@@ -133,6 +133,7 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout());
+            final int barsBottom = bars.bottom;
             if (over()) {
                 sayBars(bars);
                 bars = Insets.NONE;
@@ -158,11 +159,19 @@ public class MainActivity extends Activity {
             // the keyboard put away by the person (its own key, Back, a swipe), not by the app: what was typed into
             // lets go of the focus, as the Android app's composer does; tapped again, it takes it and the keyboard
             // comes back (the app's own hiding comes after its focus went: Host.imeActive is off by then; a hiding seen
-            // after the app asked for it again, the app's still under way: Host.imeAwaited)
+            // after the app asked for it again, the app's still under way: Host.imeAwaited). With a physical keyboard
+            // attached (or a compact candidate/shortcut strip under SOFT_KB_MIN_DP, or after a hardware keypress),
+            // hiding the IME inset does not blur the focused field.
+            int imeInset = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            int overPx = ImeRequest.imeOverPx(false, imeInset, barsBottom);
+            float overDp = mbView.density > 0f ? overPx / mbView.density : 0f;
             boolean shown = insets.isVisible(WindowInsets.Type.ime());
             final int epoch = Host.imeSession.mainSession;
             final int vgen = mbView.viewGen;
-            if (imeShown && !shown && Host.imeSession.mainActive && !Host.imeAwaited && mbView.hasWindowFocus() && epoch != 0) {
+            boolean hasHwKb = (shown || softKbShown) && Host.keyboard() != 0;
+            if (ImeRequest.shouldBlurOnImeHide(
+                    softKbShown, shown, Host.imeSession.mainActive, Host.imeAwaited,
+                    mbView.hasWindowFocus(), epoch, hasHwKb)) {
                 mbView.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
                     Native.text(7, "", 0, 0);
@@ -178,6 +187,7 @@ public class MainActivity extends Activity {
             }
             boolean turned = shown != imeShown;
             imeShown = shown;
+            softKbShown = ImeRequest.nextSoftKbShown(shown, overDp, Host.imeSession.mainActive, hasHwKb);
             Host.imeVisible = shown;
             // (the keyboard up: what is typed drawn at the display's highest; gone, let go of as a motion's end is)
             if (turned) mbView.typingChanged();
@@ -401,6 +411,13 @@ public class MainActivity extends Activity {
     private boolean imeMoving;
     /** Whether the soft keyboard was shown, as the insets last said. */
     private boolean imeShown;
+    /** Whether a docked on-screen soft keyboard (>= SOFT_KB_MIN_DP) was shown for the active field. */
+    private boolean softKbShown;
+
+    /** Clears soft-keyboard hide-to-blur tracking when a physical key is pressed or a hardware keyboard connects. */
+    void onHardwareKeyActive() {
+        softKbShown = false;
+    }
     /** The app lays itself out round the system bars (its manifest's dev.invar.edge): its view under them. */
     private static boolean edge;
 
