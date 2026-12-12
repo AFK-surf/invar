@@ -2601,30 +2601,30 @@ fn Ctx::paint_rich(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
   }
   let ox = n.x + n.pad_l
   let oy = n.y + n.pad_t
-  // a passage selected in the words it is in (words.pion), behind everything of it
-  if !words_sel.is_empty() {
-    self.paint_selection(i, lay, ox, oy, alpha)
-  }
   let k = clip_top()
   let cx0 = clip_stack[k]
   let cy0 = clip_stack[k + 1]
   let cx1 = clip_stack[k + 2]
   let cy1 = clip_stack[k + 3]
   keep_rich_runs(lay, ox, oy, cy0, cy1)
-  // its words picked with the pointer: where it is for the next press, what of it is picked under its words
+  let colors = r.run_colors(n.color)
+  // grounds (code, a label, a pressed link) first, then selection highlights over them, then the words and lines;
+  // links' pieces are hit targets
+  self.paint_run_grounds(r, lay, ox, oy, alpha, fn(k) {
+    let run = r.runs[k]
+    run.link != "" && self.pressed(link_id(r.base, r.runs, k))
+  }, fn(k, x0, y0, x1, y1) { self.rich_link_target(link_id(r.base, r.runs, k), x0, y0, x1, y1, cx0, cy0, cx1, cy1) })
+  // a passage selected in the words it is in (words.pion), over grounds and under words
+  if !words_sel.is_empty() {
+    self.paint_selection(i, lay, ox, oy, alpha)
+  }
+  // its words picked with the pointer: where it is for the next press, what of it is picked over its grounds and under its words
   if r.select {
     selectable_painted(SelKey::Para(r.base), .OldLayer(self.layer_of(i)), n.island, self.page_order(i), lay, n.text, ox, oy, dmax(n.x, cx0), dmax(n.y, cy0), dmin(n.x + n.fw, cx1), dmin(n.y + n.fh, cy1))
     for rect in selected_rects(SelKey::Para(r.base), lay) {
       self.emit_rect(ox + rect.0, oy + rect.1, rect.2, rect.3, 0.0, desk.sel_color, 0.0, 0L, alpha)
     }
   }
-  let colors = r.run_colors(n.color)
-  // grounds (code, a pressed link), then the words, then the lines through or under them; links' pieces are hit
-  // targets
-  self.paint_run_grounds(r, lay, ox, oy, alpha, fn(k) {
-    let run = r.runs[k]
-    run.link != "" && self.pressed(link_id(r.base, r.runs, k))
-  }, fn(k, x0, y0, x1, y1) { self.rich_link_target(link_id(r.base, r.runs, k), x0, y0, x1, y1, cx0, cy0, cx1, cy1) })
   self.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1)
   self.paint_run_lines(r, lay, ox, oy, colors, alpha)
 }
