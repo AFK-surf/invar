@@ -2801,8 +2801,8 @@ static volatile int over_other;
 #define MB_SLOTS (MB_PROGS + 6)
 // (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 VS with MB_VS_ADAPTIVE, 2 PVS)
 static GLuint vs_main, vs_main_ad, vs_main_glass, vs_post;
-// (the plain rect's program failed to link in this context: drawn by kind 0's own from then on)
-static int prog_rect_failed;
+// (GL thread) a slot that exhausted its source builds stays unavailable until trim or a new context.
+static unsigned char prog_failed[MB_SLOTS];
 
 // (every slot there is, as a mask: what the programs made ahead stop at)
 static unsigned slots_all(void) { return (1u << MB_SLOTS) - 1u; }
@@ -2962,7 +2962,7 @@ static void prog_cache_path(char *out, size_t out_sz, const char *dir, const cha
   snprintf(out, out_sz, "%s/%s.glbin", dir, digest);
 }
 
-static GLuint prog_cache_load(const char *path) {
+static GLuint prog_cache_load(const char *path, const char *tag) {
   FILE *f = fopen(path, "rb");
   if (!f) return 0;
   uint32_t hdr[3] = {0, 0, 0};
@@ -2986,12 +2986,18 @@ static GLuint prog_cache_load(const char *path) {
     return 0;
   }
   GLuint p = glCreateProgram();
+  if (!p) {
+    LOG("program %s: create for binary failed", tag);
+    free(buf);
+    return 0;
+  }
   glProgramBinary(p, (GLenum)hdr[1], buf, (GLsizei)hdr[2]);
   free(buf);
   GLint ok = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &ok);
   for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
   if (ok != GL_TRUE) {
+    LOG("program %s: binary link failed", tag);
     glDeleteProgram(p);
     unlink(path);
     return 0;
@@ -3032,7 +3038,12 @@ static int prog_cache_save(const char *dir, const char *path, GLuint p) {
 }
 
 static GLuint compile2(GLenum type, const char *head, const char *body, const char *label) {
+  const char *stage = type == GL_VERTEX_SHADER ? "vertex" : "fragment";
   GLuint s = glCreateShader(type);
+  if (!s) {
+    LOG("program %s: create %s shader failed", label, stage);
+    return 0;
+  }
   if (head) {
     const char *srcs[2] = {head, body + strlen("#version 300 es\n")};
     glShaderSource(s, 2, srcs, NULL);
@@ -3043,9 +3054,11 @@ static GLuint compile2(GLenum type, const char *head, const char *body, const ch
   GLint ok = 0;
   glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
   if (!ok) {
-    char log[2048];
+    char log[2048] = {0};
     glGetShaderInfoLog(s, sizeof log, NULL, log);
-    LOG("shader (%s): %s", label, log);
+    LOG("program %s: %s compile failed: %s", label, stage, log);
+    glDeleteShader(s);
+    return 0;
   }
   return s;
 }
@@ -3191,32 +3204,51 @@ static GLuint ahead_take_if_ready(int slot) {
   return p;
 }
 
-static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_head, const char *vs_body,
-                             const char *fs_head, const char *fs_body, int cache_only) {
-  char path[640], dir[512];
-  int use_cache = prog_cache_dir_copy(dir) && prog_bin_capable();
-  if (use_cache) {
-    prog_cache_path(path, sizeof path, dir, tag, vs_head, vs_body, fs_head, fs_body);
-    GLuint cached = prog_cache_load(path);
-    if (cached) return cached;
-    if (cache_only) return 0;
-    prog_cache_misses++;
-  } else if (cache_only) {
+// Both contexts publish only linked programs. Each owns its own set of shared vertex shaders.
+static GLuint link_source(const prog_src *s, GLuint *vs, int retrievable) {
+  if (!*vs) *vs = compile2(GL_VERTEX_SHADER, s->vs_head, s->vs_body, s->tag);
+  if (!*vs) return 0;
+  GLuint fs = compile2(GL_FRAGMENT_SHADER, s->fs_head, s->fs_body, s->tag);
+  if (!fs) return 0;
+  GLuint p = glCreateProgram();
+  if (!p) {
+    LOG("program %s: create failed", s->tag);
+    glDeleteShader(fs);
     return 0;
   }
-  if (!*vs_slot) *vs_slot = compile2(GL_VERTEX_SHADER, vs_head, vs_body, tag);
-  GLuint fs = compile2(GL_FRAGMENT_SHADER, fs_head, fs_body, tag);
-  GLuint p = glCreateProgram();
-  if (use_cache) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-  glAttachShader(p, *vs_slot);
+  if (retrievable) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+  glAttachShader(p, *vs);
   glAttachShader(p, fs);
   glLinkProgram(p);
   glDeleteShader(fs);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (ok == GL_TRUE) return p;
+  char log[2048] = {0};
+  glGetProgramInfoLog(p, sizeof log, NULL, log);
+  LOG("program %s: link failed: %s", s->tag, log);
+  glDeleteProgram(p);
+  return 0;
+}
+
+static GLuint link_prog_impl(const prog_src *s, GLuint *vs, int cache_only) {
+  char path[640], dir[512];
+  int use_cache = prog_cache_dir_copy(dir) && prog_bin_capable();
   if (use_cache) {
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (ok == GL_TRUE && prog_cache_save(dir, path, p)) prog_cache_stores++;
+    prog_cache_path(path, sizeof path, dir, s->tag, s->vs_head, s->vs_body, s->fs_head, s->fs_body);
+    GLuint cached = prog_cache_load(path, s->tag);
+    if (cached) return cached;
+    if (!cache_only) prog_cache_misses++;
   }
+  if (cache_only) return 0;
+  GLuint p = link_source(s, vs, use_cache);
+  if (!p) {
+    // One clean source build on the drawing thread only, without a binary hint or either old shader.
+    if (*vs) glDeleteShader(*vs);
+    *vs = 0;
+    return link_source(s, vs, 0);
+  }
+  if (use_cache && prog_cache_save(dir, path, p)) prog_cache_stores++;
   return p;
 }
 
@@ -3225,6 +3257,7 @@ static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_he
 // - mode 1 (gl_setup preload): binary cache only, never compiled
 // - mode 2 (tiny-frame fast path): already-linked ahead program only (zero disk I/O, zero SHA-256)
 static GLuint slot_prog(int slot, int mode) {
+  if (prog_failed[slot]) return 0;
   if (mode == 2) {
     GLuint p = ahead_take_if_ready(slot);
     if (p) {
@@ -3246,7 +3279,8 @@ static GLuint slot_prog(int slot, int mode) {
   GLuint *vs_slots[4] = {&vs_main, &vs_main_ad, &vs_post, &vs_main_glass};
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
-  GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, mode != 0);
+  GLuint p = link_prog_impl(&s, vs_slots[s.vs], mode != 0);
+  if (!p && mode == 0) prog_failed[slot] = 1;
   if (p && mode != 0) ahead_take(slot);
   // (what a frame waited for a program, in the host's log: a stall to be found there, not guessed at)
   if (p && mode == 0) {
@@ -3258,14 +3292,14 @@ static GLuint slot_prog(int slot, int mode) {
 }
 
 // The program of group `slot` (MB_PROG_*), made (or loaded from the binary cache, or taken as made ahead) on first use,
-// its textures' units set; none (p 0) where `cache_only` and it is not in the cache.
+// its textures' units set; none (p 0) on failure or a cache-only miss.
 static kprog make_prog_impl(int slot, int cache_only) {
   GLuint p = slot_prog(slot, cache_only);
   if (!p) {
     kprog empty = {0};
     return empty;
   }
-  kprog k = {p};
+  kprog k = {.p = p};
   k.vp = glGetUniformLocation(k.p, "u_vp");
   k.origin = glGetUniformLocation(k.p, "u_origin");
   k.scale = glGetUniformLocation(k.p, "u_scale");
@@ -3312,16 +3346,9 @@ static void ensure_prog_flat_impl(int cache_only) {
 static void ensure_prog_flat(void) { ensure_prog_flat_impl(0); }
 
 static void ensure_prog_rect_impl(int cache_only) {
-  if (prog_rect || prog_rect_failed) return;
+  if (prog_rect) return;
   GLuint p = slot_prog(MB_SLOT_RECT, cache_only);
   if (!p) return;
-  GLint ok = 0;
-  glGetProgramiv(p, GL_LINK_STATUS, &ok);
-  if (!ok) {
-    glDeleteProgram(p);
-    prog_rect_failed = 1;
-    return;
-  }
   prog_rect = p;
   ur_vp = glGetUniformLocation(prog_rect, "u_vp");
   ur_scale = glGetUniformLocation(prog_rect, "u_scale");
@@ -3356,7 +3383,10 @@ static void ensure_post_impl(int cache_only) {
   pu_c = glGetUniformLocation(post, "u_c");
 }
 
-static void ensure_post(void) { ensure_post_impl(0); }
+static int ensure_post(void) {
+  ensure_post_impl(0);
+  return post != 0;
+}
 
 static void ensure_ad_prog_impl(int cache_only) {
   if (ad_prog) return;
@@ -3431,20 +3461,8 @@ static int gl_progs_ahead(unsigned gen) {
     if (claimed) continue;
     char fs_head[MB_FS_HEAD];
     prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
-    if (!vs[s.vs]) vs[s.vs] = compile2(GL_VERTEX_SHADER, s.vs_head, s.vs_body, s.tag);
-    GLuint fs = compile2(GL_FRAGMENT_SHADER, s.fs_head, s.fs_body, s.tag);
-    GLuint p = glCreateProgram();
-    if (use_cache) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-    glAttachShader(p, vs[s.vs]);
-    glAttachShader(p, fs);
-    glLinkProgram(p);
-    glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (ok != GL_TRUE) {
-      glDeleteProgram(p);
-      continue;
-    }
+    GLuint p = link_source(&s, &vs[s.vs], use_cache);
+    if (!p) continue;
     if (use_cache) {
       char path[640];
       prog_cache_path(path, sizeof path, dir, s.tag, s.vs_head, s.vs_body, s.fs_head, s.fs_body);
@@ -3632,7 +3650,7 @@ static void gl_setup(void) {
   prog_flat = 0;
   uf_vp = -1;
   prog_rect = 0;
-  prog_rect_failed = 0;
+  memset(prog_failed, 0, sizeof prog_failed);
   ur_vp = ur_scale = ur_top = ur_fc = -1;
   post = 0;
   ad_prog = 0;
@@ -4560,7 +4578,7 @@ static const gl_chain_draw *blur_chain;
 // (runs of instances other than glass drawn into lv[0] by chains, more of a capture bound so drawn, and instances drawn
 // there in strips: chat_scroll_profile, plain_chain)
 static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
-static void use_prog(int group);
+static int use_prog(int group);
 static void draw_run(int32_t first, int32_t n);
 static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
 static void main_bindings(void);
@@ -4615,7 +4633,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       // (as the frame draws a run of the capture bound again: no capture made, the mask advanced on)
       ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
       if (o->drawn) {
-        use_prog(glass_run_prog(fbuf, o->start, o->end));
+        if (!use_prog(glass_run_prog(fbuf, o->start, o->end))) continue;
         draw_run(o->start, kind == 6 && a[23] > 0.0f ? 1 : o->end - o->start);
         lookahead_chain_more++;
       }
@@ -4630,7 +4648,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       prog_gen++;
       ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
       if (o->type == MB_CHAIN_GLASS) {
-        use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]));
+        if (!use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]))) continue;
         draw_run(c->start[g], merged_liquid ? 1 : c->end[g] - c->start[g]);
       }
       continue;
@@ -4649,7 +4667,7 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
       glUniform1f(ur_top, (float)(vy0 + vhp));
       glUniform2f(ur_fc, cur_fcx, cur_fcy);
     } else {
-      use_prog(prog_group_of(kind, a[23], a[11]));
+      if (!use_prog(prog_group_of(kind, a[23], a[11]))) continue;
     }
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, t);
@@ -4769,7 +4787,17 @@ static int blur_into(const Grab *m, level *out) {
     }
   }
   if (raw_copy) return 1;
-  ensure_post();
+  if (!ensure_post()) {
+    // Keep the unfiltered capture until trim or context loss. The slot may be padded, and progressive
+    // glass samples level zero even when the blur pyramid would have reached a smaller level.
+    int lw[4], lh[4];
+    grab_levels(m, lw, lh);
+    int sk = m->progressive ? 0 : k;
+    gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, lw[sk], lh[sk], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    return 1;
+  }
   glUseProgram(post);
   prog_now = post;
   prog_cur = NULL;
@@ -7615,7 +7643,7 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       int k = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
       if (k == 8 || k == 14 || k == 15) break;
       if (prog_group_of(k, f[(size_t)e * MB_INST + 23], f[(size_t)e * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind)) break;
-      if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_rect_failed)) && fast_rect_enabled() &&
+      if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
           is_simple_rect(f, e) != fast)
         break;
       if ((donor_of ? donor_of[e] : 0) != run_donor) break;
@@ -8017,15 +8045,26 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
 
 // The program of `group` (MB_PROG_*: prog_group_of) used, made on first use, its uniforms set if they changed since it
 // was last.
-static void use_prog(int group) {
+static int use_prog(int group) {
   int g = group >= 0 && group < MB_PROGS ? group : MB_PROG_UI;
   kprog *k = &progs[g];
   // (made on first use: gl_setup compiles none)
-  if (!k->p) *k = make_prog(g);
+  if (!k->p) {
+    *k = make_prog(g);
+    if (!k->p && g == MB_PROG_LIQUID_PLAIN) {
+      // The general single-liquid program also draws every non-droplet.
+      k = &progs[MB_PROG_LIQUID_SINGLE];
+      if (!k->p) *k = make_prog(MB_PROG_LIQUID_SINGLE);
+    }
+    if (!k->p) {
+      encode_missing = 1;
+      return 0;
+    }
+  }
   prog_cur = k;
   int need_all = (k->gen != prog_gen);
   int need_ad_cur = (k->ad_cur >= 0 && k->ad_cur_sent != ad_cur_mask);
-  if (prog_now == k->p && !need_all && !need_ad_cur) return;
+  if (prog_now == k->p && !need_all && !need_ad_cur) return 1;
   if (prog_now != k->p) {
     prog_now = k->p;
     glUseProgram(k->p);
@@ -8035,7 +8074,7 @@ static void use_prog(int group) {
       k->ad_cur_sent = ad_cur_mask;
       glUniform1i(k->ad_cur, (int)ad_cur_mask);
     }
-    return;
+    return 1;
   }
   k->gen = prog_gen;
   if (k->vp >= 0) glUniform2f(k->vp, cur_vpw > 0.0f ? cur_vpw : (float)cur_w, cur_vph > 0.0f ? cur_vph : (float)cur_h);
@@ -8060,6 +8099,7 @@ static void use_prog(int group) {
     k->ad_cur_sent = ad_cur_mask;
     glUniform1i(k->ad_cur, (int)ad_cur_mask);
   }
+  return 1;
 }
 
 static void main_bindings(void);
@@ -9773,6 +9813,11 @@ int mb_render_take_gpu_error(void) {
 void mb_render_trim(void) {
   gl_oom_trim_pending = 0;
   gl_surface_told();
+  // Allow a fresh attempt after dropping all fallback captures. Redraw even an offscreen canvas in full.
+  for (int i = 0; i < MB_SLOTS; i++) {
+    if (prog_failed[i]) canvas_ok = 0;
+    prog_failed[i] = 0;
+  }
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
@@ -10188,7 +10233,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     main_state();
     if (cut_on) {
       // (the ground a rect: the UI program's)
-      use_prog(MB_PROG_UI);
+      if (!use_prog(MB_PROG_UI)) continue;
       for (int i = 0; i < MB_INST / 4; i++)
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
       glDisable(GL_BLEND);
@@ -10284,7 +10329,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           start++;
           continue;
         }
-        if (L.sigma < 0.0f) {
+        if (L.sigma < 0.0f || !ensure_post()) {
           float sc = (float)cur_scale;
           target_fb = L.prev_fb;
           cut_on = L.prev_cut_on;
@@ -10311,7 +10356,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          use_prog(MB_PROG_UI);
+          if (!use_prog(MB_PROG_UI)) { start++; continue; }
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_lv[bdepth].t);
@@ -10344,7 +10389,6 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             lw[j] = (lw[j - 1] + 1) / 2;
             lh[j] = (lh[j - 1] + 1) / 2;
           }
-          ensure_post();
           glUseProgram(post);
           prog_now = post;
           prog_cur = NULL;
@@ -10388,7 +10432,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          use_prog(MB_PROG_UI);
+          if (!use_prog(MB_PROG_UI)) { start++; continue; }
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_py[k].t);
@@ -10563,7 +10607,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (ctid > 0 && ctid <= MB_STREAM_TEX && !ct) encode_missing = 1;
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, ct ? ct : stand_tex);
-          use_prog(cgrp);
+          if (!use_prog(cgrp)) { cs = ce; continue; }
           set_img_mips(ct ? image_mips(ctid) : 1);
           draw_run(cs, ce - cs);
           cs = ce;
@@ -10579,9 +10623,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         float sk_f = sp / (float)(1 << lk);
         float pre = lk > 0 ? 0.75f * (1.0f - powf(0.25f, (float)lk)) / 3.0f + 1.0f / 6.0f : 0.0f;
         float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));
-        if (sp > 0.25f) {
+        if (sp > 0.25f && ensure_post()) {
           glDisable(GL_BLEND);
-          ensure_post();
           glUseProgram(post);
           prog_now = post;
           prog_cur = NULL;
@@ -10605,8 +10648,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         guvc[0] = 0.5f / W; guvc[1] = 0.5f / H;
         guvc[2] = ((float)lw[lk] - 0.5f) / W; guvc[3] = ((float)lh[lk] - 0.5f) / H;
         main_state();
-        use_prog(MB_PROG_LENS);
-        draw_run(start, 1);
+        if (use_prog(MB_PROG_LENS)) draw_run(start, 1);
         bd_tex = prev_bd;
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
@@ -10624,7 +10666,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23], fbuf[end * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind))) break;
-        if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_rect_failed)) && fast_rect_enabled() &&
+        if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
             is_simple_rect(fbuf, end) != fast_rect) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
@@ -10714,7 +10756,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (bdepth == 0) ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
-          use_prog(glass_run_prog(fbuf, start, end));
+          if (!use_prog(glass_run_prog(fbuf, start, end))) { start = end; continue; }
           for (int i = 0; i < MB_INST / 4; i++)
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
           // (a merged group drawn as one: its pieces' rects, what it covers)
@@ -10765,8 +10807,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glUniform1f(ur_scale, (float)cur_scale);
             glUniform1f(ur_top, (float)(vy0 + vhp));
             glUniform2f(ur_fc, cur_fcx, cur_fcy);
-          } else {
-            use_prog(grp);
+          } else if (!use_prog(grp)) {
+            goto restore_donor;
           }
           if (is_view) view_parts_in(tid, start, end);
           glActiveTexture(GL_TEXTURE1);
@@ -10807,6 +10849,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
 #ifdef MB_VIEWS_UNDER
           if (under) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 #endif
+        restore_donor:
           if (swapped_donor) {
             bd_tex = prev_bd_d;
             memcpy(gmap, prev_gmap_d, sizeof gmap);
