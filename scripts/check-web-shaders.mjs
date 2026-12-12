@@ -325,6 +325,90 @@ function buildHtmlPage(programs) {
         drawChecks.push({ name: 'draw:FS_RECT', ok, center, corner, expected, glErrors: errs });
       }
 
+      // The two plain routes must retain every channel, including antialiased edges and atlas coverage.
+      {
+        const atlas = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 8, 8, 1);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        const texels = new Uint8Array(8 * 8 * 4);
+        for (let i = 0; i < 64; i++) texels[i * 4 + 3] = 32 + 3 * i;
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 8, 8, 1, gl.RGBA, gl.UNSIGNED_BYTE, texels);
+        const render = (name, inst, scale = 1) => {
+          const p = linkProg(name);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), scale);
+          gl.uniform1f(loc('u_top'), H * scale);
+          gl.uniform1i(loc('u_atlas'), 6);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const px = new Uint8Array(W * H * scale * scale * 4);
+          gl.readPixels(0, 0, W * scale, H * scale, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return px;
+        };
+        const check = (before, after, inst, label) => {
+          const a = render(before, inst), b = render(after, inst);
+          let maxDiff = 0;
+          for (let i = 0; i < a.length; i++) maxDiff = Math.max(maxDiff, Math.abs(a[i] - b[i]));
+          const errs = drainErr();
+          const center = readPx(8, 8);
+          const ok = !errs.length && !maxDiff && center[3] > 50 && a.some((v, i) => i % 4 === 3 && v > 0 && v < 255);
+          if (ok) drawPassed++;
+          drawChecks.push({ name: 'draw:plain ' + label + ' maxDiff=' + maxDiff, ok, center, maxDiff, glErrors: errs });
+        };
+        const inst = new Float32Array(INST);
+        inst.set([2, 2, 12, 12, 4, 0, 0, 0, 0.2, 0.5, 0.9, 1, 0.9, 0.3, 0.2, 1, 0, 0, W, H]);
+        inst.set([4, 4, 4, 4], 36);
+        check('FS(ONE_KIND=0)', 'FS(ONE_KIND=0,base)', inst, 'box');
+        inst[6] = 2;
+        check('FS(ONE_KIND=0)', 'FS(ONE_KIND=0,base)', inst, 'border');
+        inst[15] = -0.6;
+        check('FS(ONE_KIND=0)', 'FS(ONE_KIND=0,base)', inst, 'hollow');
+        inst.set([0, 11, 2, 3.5], 4);
+        inst.set([0, 0, 8, 8], 12);
+        check('FS(ONE_KIND=11,ATLAS=8)', 'FS(ONE_KIND=1,ATLAS=8)', inst, 'icon');
+        // Compare every byte with the original programs, including rotated local and screen-space
+        // clip bounds, a box border, a glyph and a solid icon using the same atlas.
+        for (const scale of [2, 3]) {
+          canvas.width = W * scale;
+          canvas.height = H * scale;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          for (const kind of [0, 1, 11]) {
+            const sample = inst.slice();
+            sample[5] = kind;
+            sample.set([5, 3, 13, 14], 16);
+            sample.set([0.23, 8, 8, kind === 1 ? 0 : 1], 32);
+            sample.set([2, -10, 14, 4], 52);
+            if (kind === 0) {
+              sample.set([4, 0, 1, 0], 4);
+              sample.set([0.1, 0.8, 0.4, 1], 12);
+              sample.set([4, 2, 4, 2], 36);
+            } else if (kind === 1) sample[4] = 1;
+            const full = render(kind === 0 ? 'FS(ONE_KIND=0)' : kind === 11 ? 'FS(ONE_KIND=11,ATLAS=8)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
+            const plain = render(kind === 0 ? 'FS(ONE_KIND=0,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
+            let maxDiff = 0;
+            for (let i = 0; i < full.length; i++) maxDiff = Math.max(maxDiff, Math.abs(full[i] - plain[i]));
+            const alpha = (x) => plain[((H * scale - 1 - 8 * scale) * W * scale + x * scale) * 4 + 3];
+            const glErrors = drainErr();
+            const ok = !glErrors.length && maxDiff === 0 && alpha(3) === 0 && alpha(8) > 0;
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:plain clip kind ' + kind + ' @' + scale + 'x maxDiff=' + maxDiff, ok, maxDiff, glErrors });
+          }
+        }
+        canvas.width = W;
+        canvas.height = H;
+        gl.viewport(0, 0, W, H);
+        gl.deleteTexture(atlas);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
       {
         const p = linkProg('FS(ONE_KIND=0)');
@@ -2310,6 +2394,8 @@ function buildHtmlPage(programs) {
       if (!H || typeof H.run !== 'function' || typeof H.layerRender !== 'function') {
         hostChecks.push({ name: 'host:boot', ok: false, error: '__mbhost unavailable' });
       } else {
+        let presented = 0;
+        H.setOnFirstPresented(() => { presented++; });
         H.run('host-e2e', () => {}, () => {}, () => {}, () => {}, () => {});
         const hostCanvas = document.getElementById('c');
         const hgl = hostCanvas.getContext('webgl2');
@@ -2461,7 +2547,9 @@ function buildHtmlPage(programs) {
           const ch = Math.max(1, hostCanvas.height);
           const sc = (typeof H.scale === 'function' && H.scale() > 0) ? H.scale() : (window.devicePixelRatio || 1);
           setLayerImage(presentBuf, 0, 0, 0, cw / sc, ch / sc, 1, 0, 0, 1, 1);
+          if (presented) throw new Error('Offscreen rendering reported a main-canvas presentation');
           H.present(presentBuf, 1, 0, 0, 0);
+          if (presented !== 1) throw new Error('First presentation not reported before readback');
           const mainTop = new Uint8Array(4);
           const mainBot = new Uint8Array(4);
           hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
@@ -2587,6 +2675,150 @@ function buildHtmlPage(programs) {
           });
         }
 
+        // A texture id forces the original kind 0 program without changing box sampling.
+        // Check both tail directions and a real notch, interleaved with ordinary boxes.
+        for (const scale of [2, 3]) {
+          const side = 112 * scale;
+          const frame = new Float64Array(5 * INST);
+          setRect(frame, 0, 0, 0, 112, 112, 1, 1, 1, 1);
+          frame[5] = 8;
+          frame.set([4, 10, 0], 12);
+          for (let i = 0; i < 4; i++) {
+            const x = 8 + (i % 2) * 56, y = 8 + (i >> 1) * 56;
+            setRect(frame, i + 1, x, y, 40, 40, 0.2, 0.6, 0.9, 1);
+            frame.fill(8, (i + 1) * INST + 36, (i + 1) * INST + 40);
+          }
+          frame[2 * INST + 23] = -1;
+          frame[3 * INST + 23] = -2;
+          frame.set([2, 10, 3], 4 * INST + 21);
+          for (const lens of [false, true]) {
+            const renderBoxes = (tid) => {
+              for (let i = 1; i <= 4; i++) frame[i * INST + 20] = tid;
+              const rows = lens ? frame : frame.subarray(INST);
+              const rgba = new Uint8Array(side * side * 4);
+              if (!H.layerRender(9, side, side, scale, rows, rows.length / INST) || H.layerReadRgba(9, rgba) !== rgba.length)
+                throw new Error('box readback failed');
+              H.layerDestroy(9);
+              return rgba;
+            };
+            const original = renderBoxes(1), actual = renderBoxes(0);
+            let maxDiff = 0;
+            for (let i = 0; i < actual.length; i++) maxDiff = Math.max(maxDiff, Math.abs(original[i] - actual[i]));
+            const alpha = (x, y) => pxAt(actual, side, x * scale, y * scale)[3];
+            const samples = [alpha(28, 10), alpha(84, 66), alpha(84, 84)];
+            // Both tails extend beyond their boxes. Probe the two-pixel-high curved tips.
+            let left = 0, right = 0;
+            for (let y = 46 * scale; y < 48 * scale; y++) {
+              left = Math.max(left, pxAt(actual, side, 6 * scale, y + 56 * scale)[3]);
+              right = Math.max(right, pxAt(actual, side, 106 * scale, y)[3]);
+            }
+            samples.push(left, right);
+            const glErrors = drainHostErr();
+            const ok = !glErrors.length && maxDiff === 0 && samples[0] === 255 && samples[1] === 0 &&
+              samples[2] === 255 && left > 0 && right > 0;
+            if (ok) hostPassed++;
+            hostChecks.push({ name: 'host:box_shapes' + (lens ? '_lens' : '') + ' @' + scale + 'x', ok, maxDiff, samples, glErrors });
+          }
+        }
+
+        // Lens children used their original kind programs before the base VS optimization.
+        // A positive texture id forces that path. Kinds 0/1/11 read only box data or the glyph atlas.
+        for (const scale of [2, 3]) {
+          const side = 64 * scale;
+          const frame = new Float64Array(10 * INST);
+          setRect(frame, 0, 0, 0, 64, 64, 1, 1, 1, 1);
+          frame[5] = 8;
+          frame.set([9, 10, 2], 12);
+          const atlasReady = H.atlasPut(0, 0, 1, 1, new Uint8Array([255]));
+          for (let i = 0; i < 9; i++) {
+            const x = 4 + i % 3 * 20, y = 4 + Math.floor(i / 3) * 20;
+            const o = (i + 1) * INST;
+            const kind = [0, 11, 1, 0, 0, 11, 11, 1, 1][i];
+            setRect(frame, i + 1, x, y, 16, 16, +(kind === 0), +(kind === 11), +(kind === 1), 1);
+            frame[o + 5] = kind;
+            if (kind === 0) frame.fill(3, o + 36, o + 40);
+            else frame.set([0, 0, 1, 1], o + 12);
+            frame.set([x + 2, y, x + 16, y + 16], o + 16);
+            if (i === 4 || i === 8) frame.fill(6, o + 24, o + 28);
+            if (i === 6) {
+              frame.set([x + 3, y + 3, x + 13, y + 13], o + 40);
+              frame.fill(-5, o + 44, o + 48);
+            }
+          }
+          const renderLens = (tid) => {
+            for (let i = 1; i <= 9; i++) frame[i * INST + 20] = tid;
+            const rgba = new Uint8Array(side * side * 4);
+            if (!H.layerRender(8, side, side, scale, frame, 10) || H.layerReadRgba(8, rgba) !== rgba.length)
+              throw new Error('lens readback failed');
+            H.layerDestroy(8);
+            return rgba;
+          };
+          const old = renderLens(1), actual = renderLens(0);
+          let maxDiff = 0;
+          for (let i = 0; i < old.length; i++) maxDiff = Math.max(maxDiff, Math.abs(old[i] - actual[i]));
+          const at = (x, y) => pxAt(actual, side, x * scale, y * scale);
+          const glErrors = drainHostErr();
+          const ok = atlasReady && !glErrors.length && maxDiff === 0 &&
+            nearRgba(at(12, 12), [255, 0, 0, 255]) && nearRgba(at(32, 12), [0, 255, 0, 255]) &&
+            nearRgba(at(52, 12), [0, 0, 255, 255]) && at(25, 12)[3] === 0 &&
+            at(32, 32)[3] === 255 && at(26, 24)[3] === 0 && at(12, 52)[3] === 0 && at(52, 52)[3] === 255;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:lens_clips @' + scale + 'x', ok, maxDiff, glErrors,
+            samples: [[12,12],[32,12],[52,12],[25,12],[32,32],[26,24],[12,52],[52,52]].map(([x,y]) => at(x,y)) });
+        }
+
+        {
+          const cw = hostCanvas.width, ch = hostCanvas.height;
+          const dpr = (typeof H.scale === 'function' && H.scale() > 0) ? H.scale() : (window.devicePixelRatio || 1);
+          const readFrame = () => {
+            const pixels = new Uint8Array(cw * ch * 4);
+            hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+            hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+            return pixels;
+          };
+          const prevMbRender = globalThis.__mbrender;
+          globalThis.__mbrender = true;
+          try {
+            // Keep a glyph run intact across a rounded intersection and an exclusion on a partial frame.
+            const glyphs = new Float64Array(4 * INST);
+            const atlasReady = H.atlasPut(0, 0, 1, 1, new Uint8Array([255]));
+            for (let i = 0; i < 4; i++) {
+              const x = 4 + i * 14;
+              setRect(glyphs, i, x / dpr, 6 / dpr, 12 / dpr, 12 / dpr, 1, 1, 1, 1);
+              glyphs[i * INST + 5] = 1;
+              glyphs.set([0, 0, 1, 1], i * INST + 12);
+            }
+            glyphs[3 * INST + 5] = 11; // plain icon following the mixed glyph run
+            const drawGlyphs = (whole) => {
+              H.renderDirty(18 / dpr, 6 / dpr, whole ? -1 : 40 / dpr, whole ? -1 : 12 / dpr);
+              H.present(glyphs, 4, 0, 0, 0);
+              return readFrame();
+            };
+            const uncut = drawGlyphs(false); // retained baseline
+            glyphs.set([18 / dpr, 6 / dpr, 30 / dpr, 18 / dpr], INST + 16);
+            glyphs.fill(6 / dpr, INST + 24, INST + 28);
+            glyphs.set([32 / dpr, 6 / dpr, 44 / dpr, 18 / dpr], 2 * INST + 40);
+            glyphs.fill(-6 / dpr, 2 * INST + 44, 2 * INST + 48);
+            hgl.scissor(0, 0, cw, ch);
+            glyphs[3 * INST + 8] = 0; // white to cyan
+            const clipped = drawGlyphs(false);
+            const clipScissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            const full = drawGlyphs(true);
+            const clipErrors = drainHostErr();
+            const red = (buf, x, y) => buf[((ch - 1 - y) * cw + x) * 4];
+            const identical = clipped.every((v, i) => v === full[i]);
+            const clipOk = atlasReady && !clipErrors.length && identical && clipScissor[2] > 0 && clipScissor[2] < cw &&
+              red(uncut, 18, 6) === 255 && red(uncut, 38, 12) === 255 && red(clipped, 10, 12) === 255 &&
+              red(clipped, 18, 6) < 255 && red(clipped, 24, 12) === 255 && red(clipped, 38, 12) === 0 &&
+              red(uncut, 52, 12) === 255 && nearRgba(pxAt(clipped, cw, 52, ch - 13), [0, 255, 255, 255], 0);
+            if (clipOk) hostPassed++;
+            hostChecks.push({ name: 'host:glyph_clips_partial', ok: clipOk, identical, scissor: clipScissor, glErrors: clipErrors });
+          } finally {
+            if (prevMbRender === undefined) delete globalThis.__mbrender;
+            else globalThis.__mbrender = prevMbRender;
+          }
+        }
+
         {
           const cw = hostCanvas.width, ch = hostCanvas.height;
           const dpr = typeof H.scale === 'function' && H.scale() > 0 ? H.scale() : (window.devicePixelRatio || 1);
@@ -2642,7 +2874,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 8,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 15,
       passed,
       total: programs.length,
       drawPassed,
@@ -2675,13 +2907,27 @@ async function runCheck() {
   const chromeBin = findChromeBinary();
   const shaders = extractShaders(HOST_JS_PATH);
   const programs = buildTestPrograms(shaders);
-  // the colour-glyph program with 8-texel atlas pages: a glyph a page down drawn from the array's next layer
-  const small = extractShaders(HOST_JS_PATH, 8);
   programs.push({
-    name: 'FS(ONE_KIND=3,ATLAS=8)',
-    vs: small.VS,
-    fs: `#version 300 es\n#define ONE_KIND 3\n${small.FS.slice('#version 300 es\n'.length)}`,
+    name: 'FS(ONE_KIND=0,base)',
+    vs: shaders.VS,
+    fs: `#version 300 es\n#define ONE_KIND 0\n#define MB_BASIC_BOX 1\n${shaders.FS.slice('#version 300 es\n'.length)}`,
   });
+  // Small atlas variants for the multi-page glyph and plain icon parity checks.
+  const small = extractShaders(HOST_JS_PATH, 8);
+  for (const kind of [3, 1, 11]) {
+    programs.push({
+      name: `FS(ONE_KIND=${kind},ATLAS=8)`,
+      vs: kind === 11 ? small.VS_AD : small.VS,
+      fs: `#version 300 es\n#define ONE_KIND ${kind}\n${small.FS.slice('#version 300 es\n'.length)}`,
+    });
+  }
+  for (const [kind, shader] of [[0, shaders], [1, small]]) {
+    programs.push({
+      name: kind === 0 ? 'FS(ONE_KIND=0,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)',
+      vs: shader.VS,
+      fs: `#version 300 es\n#define ONE_KIND ${kind}\n#define MB_PLAIN_CLIP 1\n${kind === 0 ? '#define MB_BASIC_BOX 1\n' : ''}${shader.FS.slice('#version 300 es\n'.length)}`,
+    });
+  }
   const html = buildHtmlPage(programs);
 
   let resolveResult;
@@ -2785,7 +3031,7 @@ runCheck()
       }
       for (const d of report.drawChecks || []) {
         const tag = d.ok ? 'PASS' : 'FAIL';
-        const extra = d.corner
+        const extra = d.maxDiff !== undefined && !d.center ? '' : d.corner
           ? ` center=${JSON.stringify(d.center)} corner=${JSON.stringify(d.corner)}`
           : d.redCenter
             ? ` blue=${JSON.stringify(d.center)} red=${JSON.stringify(d.redCenter)}`
@@ -2799,7 +3045,7 @@ runCheck()
       }
       for (const hc of report.hostChecks || []) {
         const tag = hc.ok ? 'PASS' : 'FAIL';
-        const detail = hc.smooth ? ` ${JSON.stringify(hc)}` : hc.error
+        const detail = hc.smooth || hc.samples || hc.scissor ? ' ' + JSON.stringify(hc) : hc.error
           ? ` error=${hc.error}`
           : hc.pxLeft
             ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`
