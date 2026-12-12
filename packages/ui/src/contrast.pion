@@ -1085,6 +1085,40 @@ fn Ctx::contrast_where(self : Ctx, i : Int) -> String {
 }
 
 ///|
+/// Mark the root of one composite icon whose pieces draw on separate nodes.
+/// The contrast audit checks its strongest piece at 3:1. Never mark a row or
+/// toolbar: each icon must stand on its own. Words and lines stay independent.
+pub fn icon_group(node : view::View) -> Unit {
+  guard node.alive() else { return }
+  let tid = node.tree_id()
+  let id = node.id()
+  let roots = match icon_groups.get(tid) {
+    Some(roots) => roots
+    None => {
+      let roots : collections::OrderedSet[view::NodeId] = collections::ordered_set_from_array([])
+      icon_groups.set(tid, roots)
+      roots
+    }
+  }
+  if roots.add_and_check(id) {
+    node.owns(fn() {
+      roots.remove(id)
+      if roots.is_empty() { icon_groups.remove(tid) }
+    })
+  }
+}
+
+// Walk physical parents only. A portal can inherit context from a different subtree.
+fn contrast_icon_owner(tree : view::Tree, roots : collections::OrderedSet[view::NodeId], id : view::NodeId) -> view::NodeId {
+  let mut cur = tree.view_of(id)
+  while cur is Some(node) {
+    if roots.contains(node.id()) { return node.id() }
+    cur = node.parent()
+  }
+  id
+}
+
+///|
 /// Where the frame Tester::contrast_faults drew stands too faint off what it lies on (see the file's head), each once:
 /// what it is and where, its colour as drawn on its ground, the ratio and the least. `marks`: the least for what has
 /// nothing in it. Words are measured at their faintest letter; a line (Ctx::lines) or an icon at its strongest piece,
@@ -1122,6 +1156,10 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   // view_host.pion); its shapes at their strongest piece, as an old view's icon or line)
   let tree_lines : collections::OrderedMap[(view::NodeId, Int), (Double, String)] = collections::ordered_map_new_pair()
   let tree_order : Array[(view::NodeId, Int)] = []
+  let icon_roots = match view_app.v {
+    Some(tree) => icon_groups.get(tree.phys_id())
+    None => None
+  }
   // Collect both tree_off and tree_pictured in a single tree.said_order() pass.
   let tree_off : Array[view::NodeId] = []
   let tree_pictured : Array[view::NodeId] = []
@@ -1296,7 +1334,11 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           ""
         }
         // (words at their faintest letter, an icon or a line at its strongest piece)
-        let key = (id, mark)
+        let key = if !is_words && mark == 1 && icon_roots is Some(roots) && view_app.v is Some(tree) {
+          (contrast_icon_owner(tree, roots, id), mark)
+        } else {
+          (id, mark)
+        }
         match tree_lines.get(key) {
           Some((had, _)) if (is_words && had <= r) || (!is_words && had >= r) => ()
           Some(_) => tree_lines.set(key, (r, said))

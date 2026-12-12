@@ -1,0 +1,126 @@
+import "paint"
+import "signals"
+import "view"
+
+fn icon_piece(node : view::View, x : Double, gray : Int, width~ : Double = 8.0) -> Unit {
+  let shape = paint::Shape::{
+    outlines: [([0.0, 0.0, width, 0.0, width, 8.0, 0.0, 8.0], true)],
+    fill: rgba(gray, gray, gray, 255),
+    stroke: 0L,
+    width: 0.0,
+    even_odd: false,
+  }
+  node.over(true, edges=(Some(x), Some(0.0), None, None)).size(width, 8.0).shapes([shape])
+}
+
+fn split_icon(parent : view::View, gray : Int) -> view::View {
+  parent.box(fn(icon : view::View) {
+    icon.size(24.0, 12.0)
+    icon.box(fn(piece) { icon_piece(piece, 0.0, gray) })
+    icon.box(fn(piece) { icon_piece(piece, 12.0, 216) })
+  })
+}
+
+test "icon_group: a split icon passes when its strongest piece reaches 3:1" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    icon_group(split_icon(root, 148))
+  })
+  let faults = t.contrast_faults()
+  debug_assert(faults.is_empty(), faults.join(" | "))
+  t.dispose()
+}
+
+test "icon_group: below 3:1 report the strongest piece once" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    icon_group(split_icon(root, 150))
+  })
+  let faults = t.contrast_faults()
+  debug_assert(faults.length() == 1 && faults[0].starts_with("icon ") && faults[0].contains("#969696 on #ffffff") && faults[0].contains("under 3"), faults.join(" | "))
+  t.dispose()
+}
+
+test "icon_group: words and lines inside an icon still fail independently" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    root.box(fn(icon) {
+      icon_group(icon)
+      icon.size(150.0, 64.0)
+      split_icon(icon, 0)
+      icon.box(fn(label) { label.words("First", ink=rgba(200, 200, 200, 255)) })
+      icon.box(fn(label) { label.words("Second", ink=rgba(200, 200, 200, 255)) })
+      icon.box(fn(line) { icon_piece(line, 30.0, 238, width=52.0) })
+      icon.box(fn(line) { icon_piece(line, 90.0, 0, width=52.0) })
+    })
+  })
+  let faults = t.contrast_faults()
+  let mut words = 0
+  let mut lines = 0
+  for f in faults {
+    if f.starts_with("words ") { words = words + 1 }
+    if f.starts_with("line ") { lines = lines + 1 }
+  }
+  debug_assert(faults.length() == 3 && words == 2 && lines == 1, faults.join(" | "))
+  t.dispose()
+}
+
+test "icon_group: sibling and nested icons use the nearest root including self" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    let outer = split_icon(root, 0)
+    icon_group(outer)
+    outer.size(48.0, 12.0)
+    outer.box(fn(inner) {
+      icon_group(inner)
+      icon_piece(inner, 24.0, 180)
+      inner.box(fn(dot) { icon_piece(dot, 12.0, 216) })
+    })
+    icon_group(split_icon(root, 160))
+  })
+  let faults = t.contrast_faults()
+  let said = faults.join(" | ")
+  debug_assert(faults.length() == 2 && said.contains("#b4b4b4") && said.contains("#a0a0a0"), said)
+  t.dispose()
+}
+
+test "icon_group: recycled slots and Tester reset keep other trees intact" {
+  let other = view::Tree::new(fn(root) { icon_group(root) })
+  let shown = signals::signal(true)
+  let mounts : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    root.show(fn() { shown.get() }, fn(branch) {
+      let icon = split_icon(branch, 0)
+      if mounts.is_empty() {
+        let before = icon.owned_count()
+        icon_group(icon)
+        icon_group(icon)
+        debug_assert(icon.owned_count() == before + 1, "duplicate registration")
+      }
+      mounts.push(icon)
+    }, at_once=true)
+  })
+  debug_assert(t.contrast_faults().is_empty(), "first mount grouped")
+  shown.set(false)
+  t.frame()
+  icon_group(mounts[0])
+  debug_assert(!icon_groups.contains(mounts[0].tree_id()), "dead root must be removed")
+  shown.set(true)
+  t.frame()
+  let old = mounts[0].id()
+  let fresh = mounts[1].id()
+  debug_assert(old.at == fresh.at && old.gen != fresh.gen, "expected recycled slot")
+  debug_assert(t.contrast_faults().length() == 1, "new generation must be ungrouped")
+  icon_group(mounts[1])
+  t.dispose()
+  let next = Tester::tree(fn(root) {
+    root.ground(rgba(255, 255, 255, 255))
+    split_icon(root, 0)
+  })
+  debug_assert(next.contrast_faults().length() == 1, "other tree must not group these pieces")
+  debug_assert(icon_groups.length() == 1 && icon_groups.contains(other.phys_id()), "reset must keep only the other tree")
+  next.dispose()
+  other.dispose()
+  debug_assert(icon_groups.is_empty(), "all roots removed")
+}
