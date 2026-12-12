@@ -2332,12 +2332,43 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+static void test_download_target() {
+  wchar_t temp[MAX_PATH], dir[MAX_PATH];
+  if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"ivd", 0, dir) ||
+      !DeleteFileW(dir) || !CreateDirectoryW(dir, NULL)) {
+    CHECK(false);
+    return;
+  }
+  std::string prefix = utf8(dir) + "\n";
+  for (const char *bad : {"", "..", "..\\file", "a/b", "file:stream", "CON.txt", "nul", "LPT1"}) {
+    WinDownloadTarget t;
+    CHECK(!t.prepare(prefix + bad));
+  }
+  for (int i = 0; i < 2; ++i) {
+    WinDownloadTarget t;
+    bool ready = t.prepare(prefix + "item.bin");
+    CHECK(ready);
+    if (!ready) break;
+    HANDLE file = CreateFileW(t.path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    if (file == INVALID_HANDLE_VALUE) break;
+    CloseHandle(file);
+    if (i == 0) continue; // cancellation cleans the partial file
+    CHECK(t.publish());
+    WinDownloadTarget conflict;
+    CHECK(!conflict.prepare(prefix + "item.bin"));
+    CHECK(DeleteFileW(t.dest.c_str()));
+  }
+  CHECK(RemoveDirectoryW(dir));
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
   SetUnhandledExceptionFilter(crash_filter);
   HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(hr));
+  test_download_target();
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
   printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (web view backing doubles)...\n", g_failed);

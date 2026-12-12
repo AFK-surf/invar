@@ -234,6 +234,7 @@ struct Req {
 };
 
 struct WinPlayer;
+struct WinDownload;
 
 struct View {
   int vid, kind;
@@ -274,7 +275,7 @@ struct View {
   double progress = 0;
   std::wstring find_term, hovered;
   bool creating = false;  // its web view asked for and not made yet (one ask at most)
-  // its downloads watched (WebView2's DownloadStarting, each cancelled: download_guard.h), let go of as it closes
+  // its downloads watched (WebView2's DownloadStarting, cancelled by default), let go of as it closes
   EventRegistrationToken dl_tok = {};
   bool dl_watched = false;
   // its site media capture permission requests (WebView2's PermissionRequested, deferred until view_tell 10 or closed)
@@ -293,6 +294,8 @@ struct View {
   bool fav_watched = false;
   int media_ask_seq = 0;
   bool unbridged = false;
+  std::map<int, std::shared_ptr<WinDownload>> downloads;
+  int download_seq = 0;
   std::map<int, MediaAsk> media_asks;
   // a page's and a site's: when a person's own input last reached it (GetTickCount64, ms: a mouse button pressed down
   // on it, handed to it by mb_views_input; a key WebView2 offers as an accelerator while it has the focus), never a
@@ -380,6 +383,8 @@ static View *find(int vid) {
   auto it = views.find(vid);
   return it == views.end() ? NULL : it->second;
 }
+
+#include "win_browser_download.h"
 
 static void run_scripts(View *v);
 static void apply_visibility(View *v);
@@ -1654,11 +1659,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   // a new window asked for (target=_blank, window.open): none opens; a site's is said as a link left by; a browser's
   // goes there in this view, as a link followed (its address through the same rule: on_nav_start). WebView2 (SDK
   // 1.0.4258.31, WebView2.h) says nothing of such a request but its address: ICoreWebView2NewWindowRequestedEventArgs
-  // a download its page sets off (a link with `download`, an attachment, a type no web view shows, a `blob:` or
-  // `data:` one, a redirect to any of them), any kind's: cancelled before anything is written and its download
-  // window kept shut, whatever the app asked and whatever its address; told to the app only for a browser that asked
-  // (`download`) and an http(s) address, with the name WebView2 would have given its file (its last part alone) made
-  // safe to show. No WebView2 with downloads (ICoreWebView2_4, 1.0.902): no view at all, never one that writes.
+  // Cancel by default. Only a deferred, approved download gets an explicit destination.
   {
     ComPtr<ICoreWebView2_4> w4;
     if (FAILED(v->web.As(&w4)) ||
@@ -1666,19 +1667,23 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             Callback<ICoreWebView2DownloadStartingEventHandler>(
                 [vid](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *a) -> HRESULT {
                   if (!a) return S_OK;
-                  a->put_Cancel(TRUE);
-                  a->put_Handled(TRUE);
+                  if (FAILED(a->put_Cancel(TRUE)) || FAILED(a->put_Handled(TRUE))) return E_FAIL;
                   View *v = find(vid);
                   bool tell = v && !v->closed && v->kind == 5 && v->opts.download;
                   ComPtr<ICoreWebView2DownloadOperation> op;
                   LPWSTR uri = NULL, path = NULL;
                   std::string u, name;
-                  if (tell && SUCCEEDED(a->get_DownloadOperation(&op)) && op && SUCCEEDED(op->get_Uri(&uri)) && uri) {
+                  bool ask = v && !v->closed && v->kind == 5 && v->opts.download_ask;
+                  if ((ask || tell) && SUCCEEDED(a->get_DownloadOperation(&op)) && op && SUCCEEDED(op->get_Uri(&uri)) && uri) {
                     u = utf8(uri);
                     if (SUCCEEDED(a->get_ResultFilePath(&path)) && path) name = utf8(path);
                   }
                   CoTaskMemFree(uri);
                   CoTaskMemFree(path);
+                  if (ask) {
+                    download_begin(v, a, op.Get(), mb_dl_scheme(u.c_str()), name.c_str());
+                    return S_OK;
+                  }
                   tell = tell && !u.empty() && mb_download_url_ok(u.c_str());
                   vlog("view %d: download cancelled%s", vid, tell ? ", told" : "");
                   if (!tell) return S_OK;
@@ -2652,6 +2657,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   if (!v) return;
   views.erase(vid);
   v->closed = true;
+  while (!v->downloads.empty()) download_end(v, v->downloads.begin()->first, false, true);
   v->grab_gen++;
   for (auto &kv : v->reqs) {
     if (kv.second->deferral) kv.second->deferral->Complete();
@@ -4330,6 +4336,10 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     }
     return;
   }
+  if (what == 11) {
+    download_answer(v, utf8(t.c_str()));
+    return;
+  }
   // a browser's or a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
   if (what == 10) {
     std::string s = utf8(t.c_str());
@@ -4811,6 +4821,11 @@ extern "C" void mb_views_forget(int wid) {
     if (captured == v->vid) {
       captured = 0;
       ReleaseCapture();
+    }
+    while (!v->downloads.empty()) {
+      int id = v->downloads.begin()->first;
+      download_event(v, id, L"cancelled", 0, L"");
+      download_end(v, id, false, true);
     }
     clear_hover_view(v);
     v->wid = -1;

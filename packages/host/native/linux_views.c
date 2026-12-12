@@ -32,7 +32,8 @@
 #include "mini_json.h"  // the app's head of an answer
 #include "url_parts.h"  // a browser's zones (leave_zones)
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
-#include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
+#include "download_guard.h"
+#include "download_target.h"
 #include "web_audio_hook.h"
 
 void mb_host_request_frame(void);
@@ -111,6 +112,9 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(guint, webkit_uri_response_get_status_code, (void *))                                                            \
   X(const char *, webkit_uri_response_get_suggested_filename, (void *))                                              \
   X(SoupMessageHeaders *, webkit_uri_response_get_http_headers, (void *))                                            \
+  X(void, webkit_download_set_destination, (void *, const char *)) \
+  X(double, webkit_download_get_estimated_progress, (void *)) \
+  X(void, webkit_policy_decision_download, (void *)) \
   X(void, webkit_download_cancel, (void *))                                                                          \
   X(void *, webkit_download_get_request, (void *))                                                                   \
   X(void *, webkit_download_get_web_view, (void *))                                                                  \
@@ -482,6 +486,8 @@ typedef struct View {
   // the links hovered told to the app, its background); what it was last asked to find (NULL none) and the link last
   // told as hovered (NULL none)
   mb_browser_opts opts;
+  GList *transfers;
+  int transfer_seq;
   int unbridged;
   char *find;
   char *hovered;
@@ -966,7 +972,7 @@ static int site_own(const char *u) {
   return own;
 }
 
-// ---- downloads: none ever written (download_guard.h) ----
+#include "linux_browser_download.h"
 
 // A download its page set off, cancelled (by its address `u`, the name its server suggests `name`, NULL: its
 // address's): told to the app where `v` is a browser that asked (`download`) and `u` an http(s) address alone, with
@@ -993,13 +999,16 @@ static gboolean on_download_destination(void *dl, const char *name, gpointer dat
   return TRUE;
 }
 
-// A download a view of `session` began (a link with `download`, a `blob:` or `data:` one, any WebKit sets off past
-// on_response): cancelled at once, any view's, whatever the app asked, before it has anywhere to be written; told
-// where its view (WebKit's word of it, matched to this host's own views alone) is a browser that asked.
+// Keep the default cancellation path for every view without an active handler.
 static void on_download(void *session, void *dl, gpointer data) {
   (void)session, (void)data;
   void *req = wk.webkit_download_get_request(dl);
   char *u = g_strdup(req ? wk.webkit_uri_request_get_uri(req) : NULL);
+  void *owner = wk.webkit_download_get_web_view(dl);
+  if (owner && transfer_begin(of_web(owner), dl, u)) {
+    g_free(u);
+    return;
+  }
   g_signal_connect(dl, "decide-destination", G_CALLBACK(on_download_destination), NULL);
   wk.webkit_download_cancel(dl);
   void *web = wk.webkit_download_get_web_view(dl);
@@ -1028,11 +1037,16 @@ static int response_is_attachment(void *resp) {
 }
 
 // A response its view would not show as a page (a type it cannot show, or one sent as an attachment, which WebKit's
-// own default would download), any view's: ignored, never downloaded; told where `v` is a browser that asked.
+// own default would download), cancelled unless the browser opted into a download request.
 static gboolean on_response(View *v, void *decision) {
   void *resp = wk.webkit_response_policy_decision_get_response(decision);
   if (v && wk.webkit_response_policy_decision_is_mime_type_supported(decision) && !response_is_attachment(resp)) {
     wk.webkit_policy_decision_use(decision);
+    return TRUE;
+  }
+  if (v && v->kind == 5 && v->opts.download_ask && resp &&
+      wk.webkit_uri_response_get_status_code(resp) != 204 && mb_dl_scheme(wk.webkit_uri_response_get_uri(resp))) {
+    wk.webkit_policy_decision_download(decision);
     return TRUE;
   }
   wk.webkit_policy_decision_ignore(decision);
@@ -1063,6 +1077,11 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     // never let go on, the page's or a frame's alike: WebKitGTK does not say which, so none of them is)
     char rule = browser_rule(u);
     int nav = wk.webkit_navigation_action_get_navigation_type(action);
+    if (v->opts.download_ask && nav == WK_NAV_LINK &&
+        (!g_ascii_strncasecmp(u, "blob:", 5) || !g_ascii_strncasecmp(u, "data:", 5))) {
+      wk.webkit_policy_decision_download(decision);
+      return TRUE;
+    }
     int person = nav == WK_NAV_LINK || nav == WK_NAV_FORM || nav == WK_NAV_FORM_AGAIN;
     // (a person's gesture: WebKit's own word of this navigation itself, none where it has none to say; a redirect's
     // as WebKit says it, nothing taken over from a navigation before)
@@ -2755,6 +2774,7 @@ void mb_host_view_close(int32_t vid) {
   View *v = *p;
   if (!v) return;
   *p = v->next;
+  while (v->transfers) transfer_end(v, v->transfers->data, 0, 1);
   // what the app had not answered ends broken off (the page sees a network error)
   while (v->reqs) {
     Req *q = v->reqs;
@@ -2947,6 +2967,11 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   char *t = utf8(text);
   if (!t) return;
+  if (what == 11) {
+    transfer_answer(v, t);
+    g_free(t);
+    return;
+  }
   // a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny): its request answered and let go of
   if (what == 10) {
     int ask = 0, grant = 0;
@@ -3264,6 +3289,11 @@ void mb_views_forget(int wid) {
   GtkWidget *under = mb_app_under_of(wid);
   for (View *v = views; v; v = v->next) {
     if (v->wid != wid) continue;
+    while (v->transfers) {
+      GtkTransfer *x = v->transfers->data;
+      transfer_event(v, x->id, "cancelled", 0, "");
+      transfer_end(v, x, 0, 1);
+    }
     sync_audio_mute(v, 1);
     if (v->box && under) {
       g_object_ref(v->box);
