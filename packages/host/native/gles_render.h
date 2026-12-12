@@ -3730,26 +3730,70 @@ static void slots_invalidate(void);
 static void slots_drop_textures(void);
 static void glass_forget(void);
 
+// After a failed retry, let the next frame try again, not each capture in this one.
+static int level_failed;
+
+static void drop_levels(level *a, int n) {
+  for (int i = 0; i < n; i++) {
+    if (a[i].fb) glDeleteFramebuffers(1, &a[i].fb);
+    if (a[i].t) glDeleteTextures(1, &a[i].t);
+    a[i] = (level){0};
+  }
+}
+
 static level level_tex(GLenum format, int w, int h) {
-  level l = {0, 0, w > 0 ? w : 1, h > 0 ? h : 1, format};
-  glGenTextures(1, &l.t);
-  glBindTexture(GL_TEXTURE_2D, l.t);
-  glTexStorage2D(GL_TEXTURE_2D, 1, format, l.w, l.h);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  glGenFramebuffers(1, &l.fb);
-  gl_bind_fb(GL_FRAMEBUFFER, l.fb);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.t, 0);
-  // Initialize newly allocated storage once with scissor off (avoiding glCheckFramebufferStatus here so
-  // scroll_blur stays flush-free) so unwritten padding in bucketed textures starts cleanly zeroed.
-  GLboolean sc_was = glIsEnabled(GL_SCISSOR_TEST);
-  if (sc_was) glDisable(GL_SCISSOR_TEST);
-  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-  glClear(GL_COLOR_BUFFER_BIT);
-  if (sc_was) glEnable(GL_SCISSOR_TEST);
-  return l;
+  if (level_failed) return (level){0};
+  for (int attempt = 0; attempt < 2; attempt++) {
+    level l = {0, 0, w > 0 ? w : 1, h > 0 ? h : 1, format};
+    glGenTextures(1, &l.t);
+    if (l.t) {
+      glBindTexture(GL_TEXTURE_2D, l.t);
+      glTexStorage2D(GL_TEXTURE_2D, 1, format, l.w, l.h);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glGenFramebuffers(1, &l.fb);
+    }
+    if (l.fb) {
+      gl_bind_fb(GL_FRAMEBUFFER, l.fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.t, 0);
+      // A name alone does not imply storage. Check only on creation, before clearing the padding.
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        GLboolean sc_was = glIsEnabled(GL_SCISSOR_TEST);
+        if (sc_was) glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (sc_was) glEnable(GL_SCISSOR_TEST);
+        return l;
+      }
+    }
+    gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+    drop_levels(&l, 1);
+    gl_drain_errors();
+    if (gl_oom_trim_pending) break;
+  }
+  level_failed = 1;
+  return (level){0};
+}
+
+// The last level is full size. Publish dimensions only once every attachment is usable.
+static int rebuild_levels(level *a, int n, int *aw, int *ah, int w, int h, GLenum format) {
+  if (level_failed) return 0;
+  drop_levels(a, n);
+  *aw = *ah = 0;
+  for (int j = 0; j < n; j++) {
+    int k = j == n - 1 ? 0 : j;
+    a[j] = level_tex(j ? format : GL_RGBA8, (w + (1 << k) - 1) >> k, (h + (1 << k) - 1) >> k);
+    if (!a[j].t) {
+      drop_levels(a, j);
+      return 0;
+    }
+  }
+  *aw = w;
+  *ah = h;
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  return 1;
 }
 
 static void level_target_size(int w, int h, int *out_w, int *out_h) {
@@ -3767,36 +3811,24 @@ static void level_target_size(int w, int h, int *out_w, int *out_h) {
   *out_h = nh;
 }
 
-static void ensure_levels(int w, int h) {
-  if (lv[0].t && lv_w >= w && lv_h >= h) return;
-  for (int j = 0; j < 5; j++)
-    if (lv[j].t) {
-      glDeleteTextures(1, &lv[j].t);
-      glDeleteFramebuffers(1, &lv[j].fb);
-    }
+static int ensure_levels(int w, int h) {
+  if (lv[0].t && lv_w >= w && lv_h >= h) return 1;
+  if (level_failed) return 0;
   int nw = 0, nh = 0;
   level_target_size(w, h, &nw, &nh);
-  lv_w = nw > lv_w ? nw : lv_w;
-  lv_h = nh > lv_h ? nh : lv_h;
+  if (nw < lv_w) nw = lv_w;
+  if (nh < lv_h) nh = lv_h;
   levels_rebuilt++;
   lv_shrink_frames = 0;
   lv_win_max_w = lv_win_max_h = 0;
   lv_frame_max_w = lv_frame_max_h = 0;
   // Each cached slot owns its own texture (`bt` + `bw`/`bh`) and `show_blur` reads `bw`/`bh` directly,
   // so growing the shared scratch pyramid must not invalidate cached glass slots.
-  for (int j = 0; j < 4; j++)
-    lv[j] = level_tex(j == 0 ? GL_RGBA8 : GL_RGB10_A2, (lv_w + (1 << j) - 1) >> j, (lv_h + (1 << j) - 1) >> j);
-  lv[4] = level_tex(GL_RGB10_A2, lv_w, lv_h);
-  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  return rebuild_levels(lv, 5, &lv_w, &lv_h, nw, nh, GL_RGB10_A2);
 }
 
-static void ensure_lens_levels(int w, int h) {
-  if (lens_lv[0].t && lens_w >= w && lens_h >= h) return;
-  for (int j = 0; j < 4; j++)
-    if (lens_lv[j].t) {
-      glDeleteTextures(1, &lens_lv[j].t);
-      glDeleteFramebuffers(1, &lens_lv[j].fb);
-    }
+static int ensure_lens_levels(int w, int h) {
+  if (lens_lv[0].t && lens_w >= w && lens_h >= h) return 1;
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   int max_w = fb_w > 2048 ? fb_w : 2048;
@@ -3805,13 +3837,10 @@ static void ensure_lens_levels(int w, int h) {
   if (nh > max_h) nh = max_h;
   if (nw < w) nw = w;
   if (nh < h) nh = h;
-  lens_w = nw > lens_w ? nw : lens_w;
-  lens_h = nh > lens_h ? nh : lens_h;
+  if (nw < lens_w) nw = lens_w;
+  if (nh < lens_h) nh = lens_h;
   lens_levels_rebuilt++;
-  for (int j = 0; j < 3; j++)
-    lens_lv[j] = level_tex(GL_RGBA8, (lens_w + (1 << j) - 1) >> j, (lens_h + (1 << j) - 1) >> j);
-  lens_lv[3] = level_tex(GL_RGBA8, lens_w, lens_h);
-  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  return rebuild_levels(lens_lv, 4, &lens_w, &lens_h, nw, nh, GL_RGBA8);
 }
 
 static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
@@ -4038,58 +4067,32 @@ static void blur_layers_lost(void) {
 }
 
 static void blur_layers_free(void) {
-  for (int j = 0; j < MB_BLUR_LAYERS; j++)
-    if (bl_lv[j].t) {
-      glDeleteTextures(1, &bl_lv[j].t);
-      glDeleteFramebuffers(1, &bl_lv[j].fb);
-    }
-  for (int j = 0; j < 5; j++)
-    if (bl_py[j].t) {
-      glDeleteTextures(1, &bl_py[j].t);
-      glDeleteFramebuffers(1, &bl_py[j].fb);
-    }
+  drop_levels(bl_lv, MB_BLUR_LAYERS);
+  drop_levels(bl_py, 5);
   blur_layers_lost();
 }
 
 static int ensure_blur_layer(int depth, int tw, int th) {
   if (depth < 0 || depth >= MB_BLUR_LAYERS || tw <= 0 || th <= 0) return 0;
   if (bl_w != tw || bl_h != th) {
-    for (int j = 0; j < MB_BLUR_LAYERS; j++)
-      if (bl_lv[j].t) {
-        glDeleteTextures(1, &bl_lv[j].t);
-        glDeleteFramebuffers(1, &bl_lv[j].fb);
-      }
-    memset(bl_lv, 0, sizeof bl_lv);
+    drop_levels(bl_lv, MB_BLUR_LAYERS);
     bl_w = tw;
     bl_h = th;
   }
-  if (!bl_lv[depth].t) {
-    bl_lv[depth] = level_tex(GL_RGBA8, tw, th);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-      glDeleteTextures(1, &bl_lv[depth].t);
-      glDeleteFramebuffers(1, &bl_lv[depth].fb);
-      bl_lv[depth] = (level){0};
-      gl_drain_errors();
-    }
-  }
-  return bl_lv[depth].t != 0 && bl_lv[depth].fb != 0;
+  if (!bl_lv[depth].t) bl_lv[depth] = level_tex(GL_RGBA8, tw, th);
+  return bl_lv[depth].t != 0;
 }
 
-static int ensure_blur_py(int w, int h) {
+static int ensure_blur_py(int w, int h, float full_w, float full_h) {
   if (w <= 0 || h <= 0) return 0;
   if (bl_py[0].t && bl_py_w >= w && bl_py_h >= h) return 1;
-  for (int j = 0; j < 5; j++)
-    if (bl_py[j].t) {
-      glDeleteTextures(1, &bl_py[j].t);
-      glDeleteFramebuffers(1, &bl_py[j].fb);
-    }
-  memset(bl_py, 0, sizeof bl_py);
-  bl_py_w = w > bl_py_w ? w : bl_py_w;
-  bl_py_h = h > bl_py_h ? h : bl_py_h;
-  for (int j = 0; j < 4; j++)
-    bl_py[j] = level_tex(GL_RGBA8, (bl_py_w + (1 << j) - 1) >> j, (bl_py_h + (1 << j) - 1) >> j);
-  bl_py[4] = level_tex(GL_RGBA8, bl_py_w, bl_py_h);
-  return bl_py[0].t != 0 && bl_py[4].t != 0;
+  // A layer entering the viewport grows every frame. Reserve its full bounds once, allowing for
+  // the two edges rounding outwards at fractional offsets. Keep all passes at the clipped size.
+  if (w < full_w) w = (int)fminf(ceilf(full_w) + 1.0f, (float)fb_w);
+  if (h < full_h) h = (int)fminf(ceilf(full_h) + 1.0f, (float)fb_h);
+  if (w < bl_py_w) w = bl_py_w;
+  if (h < bl_py_h) h = bl_py_h;
+  return rebuild_levels(bl_py, 5, &bl_py_w, &bl_py_h, w, h, GL_RGBA8);
 }
 
 // The canvas gone with the context it was made in (a new one: gl_setup), nothing of it given back.
@@ -4728,16 +4731,15 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
 // (1: every level drawn and every Gaussian in two passes, as before modes 7 and 8: gles_render_test's, to compare)
 static int blur_fused_off;
 static int blur_into(const Grab *m, level *out) {
+  if (!out->fb || !lv[0].fb) return 0;
   blurs_made++;
   int w = m->w, h = m->h, k = m->k, contained = m->contained;
-  ensure_levels(w, h);
   glDisable(GL_BLEND);
   // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
   glDisable(GL_SCISSOR_TEST);
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
   const gl_chain_draw *chain = blur_chain && blur_chain->n > 0 ? blur_chain : NULL;
   level *blit_dst = raw_copy && !chain ? out : &lv[0];
-  if (!out->fb || (!(raw_copy && !chain) && !lv[0].fb)) return 0;
   gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
   gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
 #ifdef GL_ES_VERSION_3_0
@@ -5794,6 +5796,7 @@ static void glass_forget(void) {
 
 // a new context has none of the old textures
 static void glass_lost(void) {
+  level_failed = 0;
   memset(lv, 0, sizeof lv);
   lv_w = lv_h = 0;
   memset(lens_lv, 0, sizeof lens_lv);
@@ -5820,18 +5823,9 @@ static void glass_lost(void) {
 }
 
 static void shrink_levels(int w, int h) {
-  for (int j = 0; j < 5; j++)
-    if (lv[j].t) {
-      glDeleteTextures(1, &lv[j].t);
-      glDeleteFramebuffers(1, &lv[j].fb);
-    }
-  lv_w = w > 0 ? w : 1;
-  lv_h = h > 0 ? h : 1;
+  if (level_failed) return;
   levels_rebuilt++;
-  for (int j = 0; j < 4; j++)
-    lv[j] = level_tex(j == 0 ? GL_RGBA8 : GL_RGB10_A2, (lv_w + (1 << j) - 1) >> j, (lv_h + (1 << j) - 1) >> j);
-  lv[4] = level_tex(GL_RGB10_A2, lv_w, lv_h);
-  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  if (!rebuild_levels(lv, 5, &lv_w, &lv_h, w, h, GL_RGB10_A2)) return;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (!s->bt) continue;
@@ -5850,16 +5844,8 @@ static void shrink_levels(int w, int h) {
 // the same to the byte (a blur is of what is drawn under it, not of what was kept).
 static void under_scratch_free(void);
 static void glass_free(void) {
-  for (int j = 0; j < 5; j++)
-    if (lv[j].t) {
-      glDeleteTextures(1, &lv[j].t);
-      glDeleteFramebuffers(1, &lv[j].fb);
-    }
-  for (int j = 0; j < 4; j++)
-    if (lens_lv[j].t) {
-      glDeleteTextures(1, &lens_lv[j].t);
-      glDeleteFramebuffers(1, &lens_lv[j].fb);
-    }
+  drop_levels(lv, 5);
+  drop_levels(lens_lv, 4);
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (s->bt) {
@@ -5906,6 +5892,8 @@ static void glass_idle_tick(void) {
         level_target_size(lv_win_max_w, lv_win_max_h, &tw, &th);
         if ((size_t)tw * (size_t)th * 2 < (size_t)lv_w * (size_t)lv_h) {
           shrink_levels(tw, th);
+          // This allocation runs after gl_present_drawn has already handled any OOM from drawing.
+          gl_finish_oom_trim();
         }
         lv_shrink_frames = 0;
         lv_win_max_w = lv_win_max_h = 0;
@@ -7160,8 +7148,8 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
 // Picks and prepares the cache slot least lately shown (reusing a compact 128-px-aligned texture when sized cleanly;
 // GLES3 uses 128px buckets rather than Metal/D3D11's 64px to avoid mid-spring FBO reallocations on Android GPUs)
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
-static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *blur_ok) {
-  ensure_levels(m->w, m->h);
+static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid) {
+  if (!ensure_levels(m->w, m->h)) return NULL;
   level *L = grab_blurred(m);
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
@@ -7234,6 +7222,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
         (size_t)s->bw * (size_t)s->bh <= 2 * b_area)) {
     slot_drop_tex(s);
     level nl = level_tex(fmt, bw, bh);
+    if (!nl.t) return NULL;
     s->bt = nl.t;
     s->bfb = nl.fb;
     s->bw = nl.w;
@@ -7242,8 +7231,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
   }
   s->tid = tid;
   level out = {s->bt, s->bfb, s->bw, s->bh, s->bf};
-  int ok = blur_into(m, &out);
-  if (blur_ok) *blur_ok = ok;
+  if (!blur_into(m, &out)) return NULL;
   slots_evict_budget(idx, frame_clock, 0);
   return s;
 }
@@ -7770,10 +7758,16 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         }
         uint32_t prev_pre_mask = lookahead_slot_mask;
         lookahead_slot_mask |= pre_pins;
-        int blur_ok = 0;
-        s = slot_blur(&m, frame_clock, tid, &blur_ok);
-        if (!blur_ok) encode_missing = 1;
-        int known = blur_ok && !encode_missing ? under_take(f, start, count, pieces, &m, 0.0f) : 0;
+        s = slot_blur(&m, frame_clock, tid);
+        if (!s) {
+          lookahead_slot_mask = prev_pre_mask;
+          encode_missing = 1;
+          kept_ok = 0;
+          bd_tex = 0;
+          main_state();
+          return 0;
+        }
+        int known = !encode_missing ? under_take(f, start, count, pieces, &m, 0.0f) : 0;
         // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
         // to be shown again as theirs)
         if (known && !encode_missing) slot_keep(s, &m, key, f + (size_t)start * MB_INST);
@@ -7900,7 +7894,6 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             if (!sj) gshow = gg->gm;
             if (!sj) {
               sj_rebl = 1;
-              int blur_okj = 0;
               // (liquid glass and adaptive ink drawn in the chain read the adaptive state: the updates gathered so far,
               // the glass's own among them, made first; each slot's row is its own, so the batch split is the same as
               // one)
@@ -7909,11 +7902,11 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
                 la_ad_n = 0;
               }
               blur_chain = chain.n > 0 ? &chain : NULL;
-              sj = slot_blur(&gg->gm, frame_clock, gg->tid, &blur_okj);
+              sj = slot_blur(&gg->gm, frame_clock, gg->tid);
               blur_chain = NULL;
+              if (!sj) break;  // leave this group to capture in draw order, releasing temporary pins below
               if (chain.n > 0) lookahead_chained++;
-              if (!blur_okj) encode_missing = 1;
-              int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm, 0.0f) : 0;
+              int knownj = !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm, 0.0f) : 0;
               if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key, f + (size_t)gg->start * MB_INST);
               sj->used = ++slots_clock;
               lookahead_batched++;
@@ -10029,6 +10022,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   GLuint was = target_fb;
   target_fb = fb;
   encode_missing = 0;
+  level_failed = 0;
   cut_on = 0;
   // Validate external/default targets once pre-pass (before any draws) instead of per-blur mid-pass in blur_into;
   // canvas_fb and offscreen FBOs are already verified complete at creation time, the surface's own (0) once a surface
@@ -10245,7 +10239,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     // capture of glass (negative); GLES has no base instance, so the attributes start at the run instead
     typedef struct {
       int px0, pb0, w, h, top, active;
-      float sigma;
+      float sigma, full_w, full_h;
       GLuint prev_fb;
       int prev_cut_on;
       int prev_cut[4];
@@ -10288,8 +10282,11 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (pb0 < vy0) pb0 = vy0;
         if (pb1 > top) pb1 = top;
         int bw = px1 - px0, bh = pb1 - pb0;
-        BlurLayer L = {px0, pb0, bw, bh, top, 0, passthrough ? -1.0f : sigma, target_fb, cut_on, {cut[0], cut[1], cut[2], cut[3]}};
-        if ((passthrough || sigma > 0.0f) && bw > 0 && bh > 0 && ensure_blur_layer(bdepth, fb_w, fb_h)) {
+        BlurLayer L = {px0, pb0, bw, bh, top, 0, passthrough ? -1.0f : sigma,
+                       (a[2] + 2 * margin) * sc, (a[3] + 2 * margin) * sc,
+                       target_fb, cut_on, {cut[0], cut[1], cut[2], cut[3]}};
+        int visible = (passthrough || sigma > 0.0f) && bw > 0 && bh > 0;
+        if (visible && ensure_blur_layer(bdepth, fb_w, fb_h)) {
           L.active = 1;
           target_fb = bl_lv[bdepth].fb;
           cut_on = 1;
@@ -10301,6 +10298,10 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
           glClear(GL_COLOR_BUFFER_BIT);
         } else {
+          if (visible) {
+            encode_missing = 1;
+            main_state();
+          }
           cut_on = 1;
           cut[0] = 0; cut[1] = 0; cut[2] = 0; cut[3] = 0;
           glEnable(GL_SCISSOR_TEST);
@@ -10329,7 +10330,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           start++;
           continue;
         }
-        if (L.sigma < 0.0f || !ensure_post()) {
+        int blur = L.sigma >= 0.0f && ensure_post();
+        if (blur && !ensure_blur_py(L.w, L.h, L.full_w, L.full_h)) {
+          encode_missing = 1;
+          blur = 0;
+        }
+        if (!blur) {
           float sc = (float)cur_scale;
           target_fb = L.prev_fb;
           cut_on = L.prev_cut_on;
@@ -10367,7 +10373,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
-        } else if (ensure_blur_py(L.w, L.h)) {
+        } else {
           glDisable(GL_BLEND);
           // Each level cleared only where it is written and the texel past it (the layer drawn back samples a level
           // halved k times with LINEAR across its last texel: that column and row stay clear, as the whole level was),
@@ -10443,11 +10449,6 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
-        } else {
-          target_fb = L.prev_fb;
-          cut_on = L.prev_cut_on;
-          memcpy(cut, L.prev_cut, sizeof cut);
-          main_state();
         }
         start++;
         continue;
@@ -10564,7 +10565,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             continue;
           }
         }
-        ensure_lens_levels(pw, ph);
+        if (!ensure_lens_levels(pw, ph)) {
+          encode_missing = 1;
+          main_state();
+          start += 1 + child_n;
+          continue;
+        }
         GLuint prev_bd = bd_tex;
         // Pass 1: render children into lens_lv[0]
         gl_bind_fb(GL_FRAMEBUFFER, lens_lv[0].fb);
