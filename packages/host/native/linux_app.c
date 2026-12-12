@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "late_event.h"
 #include "linux_launch.h"
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "frame_pace.h"
@@ -96,6 +97,8 @@ typedef struct WinSlot {
   // it as it closes), when it opened, its least size (points) and whether its top row is the app's (an inset window)
   MbRoleSize size_role;
   int opened, closing;
+  int close_tell_pending;
+  unsigned close_tell_gen;
   int desired_level, level_requested;
 #ifdef GDK_WINDOWING_X11
   int normal_scale, shadow_w, shadow_h, pending_w, pending_h;
@@ -108,6 +111,8 @@ typedef struct WinSlot {
   // what its frames asked for glyphs refused (mb_text_window)
   mb_text_refusals refusals;
 } WinSlot;
+_Static_assert(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS), "a window's number fits its key");
+static unsigned win_close_gen_next = 1;
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .paced_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
@@ -1734,8 +1739,17 @@ static gboolean held_frame(gpointer data) {
 // Window `wid` gone (closed by the person, or by the app: mb_host_windows' 3; its GtkWindow destroyed): its views taken
 // off it, what it drew let go of (in the canvases' context), the app told between frames (MB_OUTSIDE_WINDOW; one the
 // app closed itself it knows of already).
+// Defer both close and notification, but run them before redraws so continuous painting cannot starve them.
 static gboolean win_closed_told(gpointer data) {
-  if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, GPOINTER_TO_INT(data), -1);
+  int key = GPOINTER_TO_INT(data);
+  int wid = mb_win_key_wid(key);
+  unsigned gen = mb_win_key_gen(key);
+  if (wid > 0 && wid < MB_WINS &&
+      mb_win_close_tell_valid(wid, gen, win_slots[wid].win != NULL,
+                              win_slots[wid].close_tell_pending, win_slots[wid].close_tell_gen)) {
+    win_slots[wid].close_tell_pending = 0;
+    if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
+  }
   // (a run whose first was hidden as it closed, with no icon to put it away to, ends as the last window beside it
   // closes: none is left to be seen)
   int beside = 0;
@@ -1977,10 +1991,18 @@ static void win_closed(GtkWidget *w, gpointer data) {
   }
   g_free(o->ime_words);
   if (o->im) g_object_unref(o->im);
+  int was_app_closing = o->closing;
   memset(o, 0, sizeof *o);
   o->scale = 1;
   o->paced_at = -1.0;
-  g_idle_add(win_closed_told, GINT_TO_POINTER(wid));
+  if (mb_win_close_should_tell(was_app_closing)) {
+    unsigned cgen = mb_win_gen_next(&win_close_gen_next);
+    o->close_tell_pending = 1;
+    o->close_tell_gen = cgen;
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)), NULL);
+  } else {
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(0), NULL);
+  }
 }
 
 // A window of this run (@hostapi.window_open_id): its id, 0 where none. `what` a spec (a JSON object: role, title, w,
@@ -1995,7 +2017,7 @@ static int win_open(moonbit_string_t what) {
   if (!first->win || !area_with_context(-1)) return 0;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (!win_slots[k].win) {
+    if (mb_win_slot_can_open(win_slots[k].win != NULL, win_slots[k].close_tell_pending)) {
       wid = k;
       break;
     }
@@ -2109,7 +2131,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (w && !win_slots[wid].closing) {
         role_keep(&win_slots[wid], 0);
         win_slots[wid].closing = 1;
-        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, win_close_later, g_object_ref(w), g_object_unref);
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_close_later, g_object_ref(w), g_object_unref);
+      } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
+        win_slots[wid].close_tell_pending = 0;
       }
       return 0;
     case 4: return win_active;

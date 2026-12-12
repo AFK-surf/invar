@@ -11,6 +11,7 @@ extern void mb_host_run(moonbit_string_t, mb_frame_fn, mb_pointer_fn, mb_wheel_f
 extern int32_t mb_host_windows(int32_t, int32_t, moonbit_string_t);
 extern void mb_host_window_set_level(int32_t, int32_t);
 extern void mb_host_window_set_visible(int32_t, int32_t);
+extern int32_t mb_host_set_outside(mb_outside_fn);
 extern void mb_host_exit(int32_t);
 extern void mb_host_present(float *, int32_t, double, double, double);
 
@@ -59,6 +60,145 @@ static GtkWindow *open_role(const char *role, const char *options, int w, int h)
     }
   }
   abort();
+}
+
+// A ready redraw must not keep a close or its notification waiting for an idle desktop.
+static GtkWindow *app_window, *user_window;
+static int app_id, user_id, app_told, user_told;
+static int app_removed, user_notified;
+
+static gboolean listed(GtkWindow *win) {
+  GList *windows = gtk_window_list_toplevels();
+  gboolean found = g_list_find(windows, win) != NULL;
+  g_list_free(windows);
+  return found;
+}
+
+static void outside(int32_t kind, int32_t id, int32_t value) {
+  if (kind != MB_OUTSIDE_WINDOW) return;
+  fprintf(stderr, "busy-close: outside id=%d value=%d\n", id, value);
+  assert(value == -1 && (id == app_id || id == user_id));
+  if (id == user_id) user_told++;
+  else app_told++;
+}
+
+static void check_primary(void) {
+  assert(mb_host_windows(4, 0, NULL) == 0);
+  assert(mb_host_windows(8, 0, NULL) & 1);
+}
+
+static gboolean close_done(gpointer data) {
+  // Catch duplicates after the redraws stop. A late delivery cannot repair a missed redraw.
+  fprintf(stderr, "busy-close: after redraws app=%d user=%d\n", app_told, user_told);
+  check_primary();
+  assert(!mb_host_windows(8, app_id, NULL) && !mb_host_windows(8, user_id, NULL));
+  assert(app_told == 0 && user_told == 1);
+  mb_host_exit(app_removed && user_notified ? 0 : 1);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean busy_redraw(gpointer data) {
+  static int step;
+  check_primary();
+  if (++step == 1) {
+    assert(listed(app_window) && listed(user_window));
+    assert(mb_host_windows(8, app_id, NULL) & 1);
+    assert(mb_host_windows(8, user_id, NULL) & 1);
+    fprintf(stderr, "busy-close: redraw 1 app=%d user=%d\n", app_id, user_id);
+    mb_host_windows(3, app_id, NULL);
+    mb_host_windows(3, app_id, NULL);
+    assert(listed(app_window) && (mb_host_windows(8, app_id, NULL) & 1));
+    assert(!app_told && !user_told);
+    return G_SOURCE_CONTINUE;
+  }
+  if (step == 2) {
+    int present = listed(app_window), state = mb_host_windows(8, app_id, NULL);
+    app_removed = !present && !state;
+    fprintf(stderr, "busy-close: redraw 2 app listed=%d state=%d\n", present, state);
+    assert(listed(user_window) && (mb_host_windows(8, user_id, NULL) & 1));
+    gtk_window_close(user_window);
+    assert(!user_told);
+    return G_SOURCE_CONTINUE;
+  }
+  user_notified = user_told == 1;
+  fprintf(stderr, "busy-close: redraw 3 user notifications=%d\n", user_told);
+  assert(!listed(user_window) && !mb_host_windows(8, user_id, NULL));
+  g_idle_add_full(G_PRIORITY_LOW, close_done, NULL, NULL);
+  return G_SOURCE_REMOVE;
+}
+
+static void painted(GdkFrameClock *clock, gpointer data) {
+  static int count;
+  g_signal_handlers_disconnect_by_func(clock, painted, data);
+  if (++count == 2) g_idle_add_full(GDK_PRIORITY_REDRAW, busy_redraw, NULL, NULL);
+}
+
+static int open_for_close(GtkWindow **slot) {
+  GtkWindow *win = open_role("", "", 340, 260);
+  g_set_weak_pointer(slot, win);  // A strong reference could delay destroy.
+  g_signal_connect(gtk_widget_get_frame_clock(GTK_WIDGET(win)), "after-paint", G_CALLBACK(painted), win);
+  return wid;
+}
+
+static void busy_close(void) {
+  assert(!mb_host_windows(18, 0, NULL));  // bare X server
+  app_id = open_for_close(&app_window);
+  user_id = open_for_close(&user_window);
+  assert(app_id != user_id && app_window != user_window);
+  mb_host_set_outside(outside);
+}
+
+// The app may dismiss a window the user just closed and reuse its slot before the queued close is delivered.
+static int old_id, stale, closing_new, new_told;
+
+static void reuse_outside(int32_t kind, int32_t id, int32_t value) {
+  if (kind != MB_OUTSIDE_WINDOW) return;
+  fprintf(stderr, "reuse-close: outside id=%d value=%d listed=%d open=%d\n",
+          id, value, listed(window), mb_host_windows(8, id, NULL) & 1);
+  assert(id == old_id && value == -1);
+  if (closing_new) new_told++;
+  else stale++;
+}
+
+static gboolean reuse_finish(gpointer data) {
+  check_primary();
+  int state = mb_host_windows(8, old_id, NULL);
+  fprintf(stderr, "reuse-close: closed=%d listed=%d state=%d stale=%d new_told=%d\n",
+          old_id, listed(window), state, stale, new_told);
+  assert(!listed(window) && !state && new_told == 1);
+  mb_host_exit(stale ? 1 : 0);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean reuse_done(gpointer data) {
+  check_primary();
+  int open = mb_host_windows(8, wid, NULL) & 1;
+  fprintf(stderr, "reuse-close: new=%d listed=%d open=%d stale=%d\n", wid, listed(window), open, stale);
+  assert(wid == old_id && listed(window) && open);
+  closing_new = 1;
+  gtk_window_close(window);
+  assert(!new_told);
+  g_idle_add_full(G_PRIORITY_LOW, reuse_finish, NULL, NULL);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean reuse_slot(gpointer data) {
+  check_primary();
+  assert(listed(window) && (mb_host_windows(8, old_id, NULL) & 1));
+  gtk_window_close(window);
+  int state = mb_host_windows(8, old_id, NULL);
+  fprintf(stderr, "reuse-close: old=%d listed=%d state=%d stale=%d\n", old_id, listed(window), state, stale);
+  assert(!listed(window) && !state && !stale);
+  mb_host_windows(3, old_id, NULL);
+  g_set_weak_pointer(&window, open_role("", "", 340, 260));
+  assert(wid == old_id && listed(window) && (mb_host_windows(8, wid, NULL) & 1) && !stale);
+  g_idle_add_full(G_PRIORITY_LOW, reuse_done, NULL, NULL);
+  return G_SOURCE_REMOVE;
+}
+
+static void reuse_painted(GdkFrameClock *clock, gpointer data) {
+  g_signal_handlers_disconnect_by_func(clock, reuse_painted, data);
+  g_idle_add_full(G_PRIORITY_HIGH_IDLE, reuse_slot, NULL, NULL);
 }
 
 static gboolean in_state(gpointer data) {
@@ -247,6 +387,17 @@ static void mapped(GdkFrameClock *clock, gpointer data) {
 }
 
 static gboolean exercise(gpointer unused) {
+  if (!strcmp(phase, "reuse-close")) {
+    g_set_weak_pointer(&window, open_role("", "", 340, 260));
+    old_id = wid;
+    mb_host_set_outside(reuse_outside);
+    g_signal_connect(gtk_widget_get_frame_clock(GTK_WIDGET(window)), "after-paint", G_CALLBACK(reuse_painted), NULL);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(phase, "busy-close")) {
+    busy_close();
+    return G_SOURCE_REMOVE;
+  }
   if (!strcmp(phase, "levels")) {
     g_timeout_add(20, check_levels, NULL);
     return G_SOURCE_REMOVE;
