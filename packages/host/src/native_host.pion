@@ -365,6 +365,11 @@ pub fn native_host_ext() -> hostapi::HostExt {
   ext.update_mark_ready = update_mark_ready
   ext.window_set_frame = window_set_frame
   ext.window_set_visible = window_set_visible
+  ext.window_set_level = window_set_level
+  ext.window_level_supported = fn() {
+    let os = platform()
+    os == 0 || os == 3 || (os == 5 && windows(18, 0, "") != 0)
+  }
   ext.browser_drop_partition = browser_drop_partition
   ext
 }

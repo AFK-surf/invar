@@ -25,6 +25,8 @@ pub struct HostExt {
   pub mut update_mark_ready : () -> Unit
   pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
   pub mut window_set_visible : (Int, Bool) -> Unit
+  pub mut window_set_level : (Int, Int) -> Unit
+  pub mut window_level_supported : () -> Bool
   pub mut browser_drop_partition : (String) -> Unit
 }
 
@@ -55,6 +57,8 @@ pub fn HostExt::noop() -> HostExt {
     update_mark_ready: fn() -> Unit { () },
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
     window_set_visible: fn(_wid : Int, _visible : Bool) -> Unit { () },
+    window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
+    window_level_supported: fn() { false },
     browser_drop_partition: fn(_partition : String) -> Unit { () },
   }
 }
@@ -550,6 +554,48 @@ pub fn window_set_visible(wid : Int, visible : Bool) -> Unit {
     return
   }
   (current_host_ext.ext.window_set_visible)(wid, visible)
+}
+
+/// Stacking tier for desktop windows (window_set_level).
+/// - `Normal`: regular application window (`NSNormalWindowLevel` / `HWND_NOTOPMOST`)
+/// - `Floating`: floating palette/utility tier (`NSFloatingWindowLevel` / `HWND_TOPMOST`)
+/// - `MainMenu`: fullscreen overlay tier above dock/normal windows (`NSMainMenuWindowLevel` / `HWND_TOPMOST`)
+/// - `Status`: menubar/status-item panel tier (`NSStatusWindowLevel` / `HWND_TOPMOST`)
+#derive(Eq)
+pub enum WindowLevel {
+  Normal
+  Floating
+  MainMenu
+  Status
+}
+
+/// Integer wire code for `WindowLevel` (`0=Normal, 1=Floating, 2=MainMenu, 3=Status`).
+pub fn WindowLevel::to_int(self : WindowLevel) -> Int {
+  match self {
+    Normal => 0
+    Floating => 1
+    MainMenu => 2
+    Status => 3
+  }
+}
+
+/// Whether this host can request that a window stay above normal windows. On Linux, query
+/// after GTK opens the display. The X11 window manager decides whether to honor each request.
+pub fn window_level_supported() -> Bool {
+  (current_host_ext.ext.window_level_supported)()
+}
+
+/// Updates the desired OS stacking level of window `wid` (`0` = primary window, `> 0` = secondary
+/// window from `window_open_id`).
+/// - macOS: maps all four `WindowLevel` tiers to `NSWindowLevel` (`Normal`/`Floating`/`MainMenu`/`Status`).
+/// - Windows: maps `Normal` to `HWND_NOTOPMOST` and elevated tiers (`Floating`/`MainMenu`/`Status`) to `HWND_TOPMOST`.
+/// - Linux X11: requests EWMH ABOVE for all elevated tiers and removes it for Normal.
+/// - Native Wayland / iOS / Android / Web: no-op.
+pub fn window_set_level(wid : Int, level : WindowLevel) -> Unit {
+  if wid < 0 {
+    return
+  }
+  (current_host_ext.ext.window_set_level)(wid, level.to_int())
 }
 
 /// The browsers' (`view_open` kind 5) data kept under `partition` (their cookies, storage and cache; `""` the

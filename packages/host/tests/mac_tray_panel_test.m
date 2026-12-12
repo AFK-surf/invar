@@ -1109,6 +1109,38 @@ static void drain_main_queue_once(void) {
   CHECK(drained);
 }
 
+static void check_secondary_full_screen(NSString *fields, NSWindowLevel level, NSWindowCollectionBehavior expected) {
+  int wid = win_open([NSString stringWithFormat:@"{\"visible\":false,\"w\":320,\"h\":220,%@}", fields]);
+  CHECK(wid > 0);
+  if (wid <= 0) return;
+  NSWindow *w = win_slots[@(wid)].win;
+  NSWindowCollectionBehavior mask =
+      NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary;
+  CHECK(w.level == level);
+  CHECK((w.collectionBehavior & mask) == expected);
+  if (expected == NSWindowCollectionBehaviorFullScreenPrimary) {
+    CHECK((w.styleMask & NSWindowStyleMaskTitled) && (w.styleMask & NSWindowStyleMaskResizable));
+    mb_host_window_set_level(wid, 1);
+    CHECK(w.level == NSFloatingWindowLevel);
+    CHECK((w.collectionBehavior & mask) == expected);
+    mb_host_window_set_level(wid, 0);
+    CHECK(w.level == NSNormalWindowLevel);
+    CHECK((w.collectionBehavior & mask) == expected);
+  }
+  mb_host_windows(3, wid, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid)] == nil);
+}
+
+static void test_secondary_full_screen_behavior(void) {
+  BOOL saved_in_bundle = fake_in_bundle;
+  fake_in_bundle = YES;
+  check_secondary_full_screen(@"\"inset\":false", NSNormalWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"inset\":true", NSNormalWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"panel\":true", NSStatusWindowLevel, NSWindowCollectionBehaviorFullScreenAuxiliary);
+  fake_in_bundle = saved_in_bundle;
+}
+
 // Exercise old AppKit preferences without changing the preference used by the quit test.
 static void role_legacy(NSWindow *zoom, NSString *role) {
   NSString *old = [role stringByAppendingString:@"-legacy"];
@@ -2079,6 +2111,7 @@ int main(int argc, char **argv) {
       test_multiwindow_phase2a(v0, s0);
       test_fallback_display_link(v0);
       test_mac_native_view_canvas_leave(v0, s0);
+      test_secondary_full_screen_behavior();
       test_role_sizes(argv[0]);
     }
   }

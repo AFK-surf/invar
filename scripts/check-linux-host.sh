@@ -230,6 +230,7 @@ REQUIRED_SYMS=(
   mb_host_window_show
   mb_host_window_set_frame
   mb_host_window_set_visible
+  mb_host_window_set_level
 )
 
 MISSING=0

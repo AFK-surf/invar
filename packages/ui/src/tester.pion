@@ -732,6 +732,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     shot_sizes: [],
     shot_drawn: [],
     lifecycle_log: [],
+    level_supported: false,
     shape_log: [],
     glyphs_put: 0,
     ime_trace: [],

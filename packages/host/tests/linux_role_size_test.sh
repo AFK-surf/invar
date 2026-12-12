@@ -42,6 +42,7 @@ if [[ -n $wm ]]; then
   "$1" maximize
   "$1" fullscreen
   "$1" minimize
+  "$1" levels
 else
   echo 'linux_role_size_test: SKIP WM transitions (no openbox)'
 fi

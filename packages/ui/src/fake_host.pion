@@ -54,6 +54,12 @@ fn FakeHost::window_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
   ext.set_window_close = fn(f : () -> Bool) -> Unit { self.window_close_hook = Some(f) }
   ext.window_hide = fn() -> Unit { self.window_shown_by_app(0, false) }
   ext.window_set_visible = fn(wid : Int, visible : Bool) -> Unit { self.window_shown_by_app(wid, visible) }
+  ext.window_level_supported = fn() { self.level_supported }
+  ext.window_set_level = fn(wid : Int, level : Int) -> Unit {
+    if wid >= 0 && level >= 0 && level <= 3 {
+      self.lifecycle_log.push("window_level:" + wid.to_string() + ":" + level.to_string())
+    }
+  }
   // (the browsers' data of a partition let go of: noted, its browsers open cleared as a host clears them)
   ext.browser_drop_partition = fn(partition : String) -> Unit { self.browser_drop_partition(partition) }
 }

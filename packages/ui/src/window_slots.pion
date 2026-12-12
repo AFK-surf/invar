@@ -60,6 +60,19 @@ pub fn current_window_id() -> Int {
 }
 
 ///|
+/// Whether this host can request a window above normal windows. Query after startup on Linux.
+pub fn window_level_supported() -> Bool {
+  hostapi::window_level_supported()
+}
+
+///|
+/// Updates the desired OS stacking level of window `wid` (`0` = primary window, or a secondary window id;
+/// see `window_level_supported` for availability).
+pub fn window_set_level(wid : Int, level : hostapi::WindowLevel) -> Unit {
+  hostapi::window_set_level(wid, level)
+}
+
+///|
 /// What a package over the window's runtime keeps of each window apart (a window's layers, its notices): `take` takes
 /// what the window in place keeps out of its globals and gives back its putting back; `fresh` puts in them what a window
 /// made anew starts with. Said once, as the program starts (before any window beside the first opens); a window open

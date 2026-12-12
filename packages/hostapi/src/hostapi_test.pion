@@ -994,3 +994,25 @@ test "clipboard files: noop, unsupported and malformed writes never reach the ba
   h.clipboard_set_files_then(["file"], done, expected_gen=4294967297L)
   debug_assert(generations.length() == 2 && generations[0] == -1L && generations[1] == 4294967297L, "generation")
 }
+
+test "window levels: no host, wire codes and dispatch" {
+  let prev = host_ext()
+  let ext = HostExt::noop()
+  set_host_ext(ext)
+  ha_assert(!window_level_supported(), "unsupported by default")
+  window_set_level(0, .Floating)
+  let calls : Array[(Int, Int)] = []
+  ext.window_set_level = fn(wid : Int, level : Int) -> Unit { calls.push((wid, level)) }
+  ext.window_level_supported = fn() { true }
+  ha_assert(window_level_supported(), "host capability")
+  window_set_level(-1, .Status)
+  window_set_level(0, .Normal)
+  window_set_level(1, .Floating)
+  window_set_level(2, .MainMenu)
+  window_set_level(3, .Status)
+  ha_assert(calls.length() == 4, "negative ids ignored")
+  for i = 0; i < 4; i = i + 1 {
+    ha_assert(calls[i] == (i, i), "window id and level code forwarded")
+  }
+  set_host_ext(prev)
+}
