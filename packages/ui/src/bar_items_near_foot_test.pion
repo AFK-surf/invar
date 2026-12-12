@@ -1,0 +1,160 @@
+// A paged list whose bar is reckoned in its items (View::scrolls_window's `bar_items`) and whose next page is asked
+// near its foot (`near_foot`) of a source that answers as it is asked, its keys given more in the ask itself: each time
+// it comes near its foot one page comes, never the whole of it in one frame by a `near` read as it was before that
+// page came (what the bar's total is told by is the list as laid out, not a signal written while it is worked out).
+
+import "view"
+
+test "bar_items with near_foot answered at once: a page each time the foot is near, never all of it in one frame" {
+  let total = 1210
+  let page = 20
+  let days = sbm_days([3, 1, 7, 2], total)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(50)
+  let asked = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      let keys = fn() { sbm_keys(days, 0, loaded.get()) }
+      let make = fn(row : view::View, k : String) {
+        row.width(380.0).height(sbm_height(k)).words(view::Live::Is(k), look=view::words_plain) |> ignore
+      }
+      root.scrolls_window(
+        s,
+        keys,
+        make,
+        est=sbm_row_h,
+        bar=sbm_bar(),
+        at_once=true,
+        bar_items=view::BarItems::{ counts: fn(k) { k.starts_with("r/") }, total: fn() { (total.to_double(), sbm_row_h) } },
+        near_foot=(1.0, fn() { loaded.untracked() < total }, fn() {
+          asked.v = asked.v + 1
+          loaded.set(collections::int_min(loaded.untracked() + page, total))
+        }),
+      )
+      |> ignore
+    },
+    w=400.0,
+    h=sbm_win_h,
+  )
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_check(loaded.get() == 50 && asked.v == 0, "at its top nothing asked (\{loaded.get()}, \{asked.v})")
+  // (down to near its foot a notch at a time: in each frame at most what one coming near asks)
+  let mut steps = 0
+  let mut most_in_a_frame = 0
+  while asked.v == 0 && steps < 200 {
+    steps += 1
+    let before = loaded.get()
+    t.wheel(395.0, 160.0, 120.0)
+    t.frame(ms=16.0)
+    most_in_a_frame = collections::int_max(most_in_a_frame, loaded.get() - before)
+  }
+  sbm_check(asked.v > 0, "near its foot a page asked (at \{s.at(tree)} of \{s.most()})")
+  for _ in 0..<4 {
+    let before = loaded.get()
+    t.frame(ms=16.0)
+    most_in_a_frame = collections::int_max(most_in_a_frame, loaded.get() - before)
+  }
+  sbm_check(most_in_a_frame <= page, "one frame took \{most_in_a_frame} messages (a page is \{page}), \{asked.v} asks")
+  sbm_check(loaded.get() <= 50 + 2 * page, "coming near its foot once took it to \{loaded.get()} of \{total} (\{asked.v} asks)")
+  t.dispose()
+}
+
+test "bar_items with near_foot answered at once: paged to its end a page at a time, nothing asked past it" {
+  let total = 250
+  let page = 20
+  let days = sbm_days([3, 1, 7, 2], total)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(50)
+  let asked = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      let keys = fn() { sbm_keys(days, 0, loaded.get()) }
+      let make = fn(row : view::View, k : String) {
+        row.width(380.0).height(sbm_height(k)).words(view::Live::Is(k), look=view::words_plain) |> ignore
+      }
+      root.scrolls_window(
+        s,
+        keys,
+        make,
+        est=sbm_row_h,
+        bar=sbm_bar(),
+        at_once=true,
+        bar_items=view::BarItems::{ counts: fn(k) { k.starts_with("r/") }, total: fn() { (total.to_double(), sbm_row_h) } },
+        near_foot=(1.0, fn() { loaded.untracked() < total }, fn() {
+          asked.v = asked.v + 1
+          loaded.set(collections::int_min(loaded.untracked() + page, total))
+        }),
+      )
+      |> ignore
+    },
+    w=400.0,
+    h=sbm_win_h,
+  )
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_check(loaded.get() == 50 && asked.v == 0, "at its top nothing asked (\{loaded.get()}, \{asked.v})")
+  // (down to near its foot a notch at a time: in each frame at most what one coming near asks)
+
+  let mut steps = 0
+  while loaded.get() < total && steps < 400 {
+    steps += 1
+    let before = loaded.get()
+    let count = asked.v
+    t.wheel(395.0, 160.0, 120.0)
+    t.frame(ms=16.0)
+    sbm_check(asked.v - count <= 1 && loaded.get() - before <= page, "step \{steps} took \{loaded.get() - before} messages (\{asked.v - count} asks), at \{s.at(tree)}")
+  }
+  sbm_check(loaded.get() == total && asked.v == 10, "got \{loaded.get()} in \{steps} steps, \{asked.v} asks")
+  for _ in 0..<20 {
+    t.wheel(395.0,160.0,120.0)
+    t.frame(ms=16.0)
+  }
+  sbm_check(asked.v == 10, "at end \{asked.v}")
+  t.dispose()
+}
+
+///|
+// (rows of other heights than estimated: what it reaches changes as they are measured, scrolled into view, and its bar,
+// its total with it, follows that; with none, scrolling alone asks nothing again)
+test "bar_items: rows as tall as estimated, its total asked again as its keys change to as many others, never as it scrolls" {
+  let days = sbm_days([1], 240)
+  let first = signals::signal(0)
+  let loaded = signals::signal(90)
+  let asks = signals::ref_new(0)
+  let s = view::Scroll::list()
+
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    root.scrolls_window(s, fn() { sbm_keys(days,first.get(),loaded.get()) }, fn(row : view::View, k : String) {
+      row.width(380.0).height(40.0).words(view::Live::Is(k),look=view::words_plain) |> ignore
+    }, est=sbm_row_h, bar=sbm_bar(), at_once=true, bar_items=view::BarItems::{
+      counts: fn(k) { k.starts_with("r/") },
+      total: fn() { asks.v = asks.v + 1; (240.0,sbm_row_h) },
+    }) |> ignore
+  },w=400.0,h=sbm_win_h)
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_bring_out(t)
+  let m0 = s.most()
+  let initial = asks.v
+  for _ in 0..<24 {
+    t.wheel(395.0,160.0,30.0)
+    t.frame(ms=16.0)
+  }
+  let m1 = s.most()
+  let during = asks.v
+  sbm_check(s.at(tree) > 0.0 && initial > 0, "not scrolled")
+  signals::batch(fn() { first.set(13); loaded.set(103) })
+  t.frame(ms=16.0)
+  let moved = asks.v
+  sbm_check(moved > initial, "moved=\{moved} initial=\{initial}")
+  for _ in 0..<24 {
+    t.wheel(395.0,160.0,30.0)
+    t.frame(ms=16.0)
+  }
+  sbm_check(during == initial && asks.v == moved, "initial=\{initial} during=\{during} reach=\{m0} -> \{m1} moved=\{moved} scrolled=\{asks.v}")
+  t.dispose()
+}

@@ -1,0 +1,48 @@
+// What a button hidden by a computed (View::hides) reads out as (Tree::reads_out), asked by what that computed put off
+// (signals::after_computing) as it was worked out, as the write that hid it returns, and in the next frame: hidden in all
+// three, its binding the computed's one reader or not.
+
+import "signals"
+fn after_computing_reads_out_hidden(two : Bool) -> Unit {
+  let src = signals::signal(false)
+  let id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let seen = signals::ref_new(-1)
+  let ask : signals::Ref[Option[() -> Bool]] = signals::ref_new(None)
+  let hidden = signals::computed(fn(_prev : Option[Bool]) {
+    let value = src.get()
+    if value {
+      signals::after_computing(fn() {
+        match ask.v {
+          Some(f) => seen.v = if f() { 1 } else { 0 }
+          Option::None => ()
+        }
+      })
+    }
+    value
+  })
+  let tree = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
+    let _ = root.box(fn(b : View) {
+      id.v = b.id()
+      let _ = b.width(Live::Is(Some(80.0))).height(Live::Is(Some(30.0)))
+      .hides(Live::By(fn() { hidden.get() }))
+      .says(Live::Is(Some(said(Role::Button, label="Read"))))
+      .on_press(fn() { () })
+    })
+  })
+  tree.frame(400.0,300.0,now=0.0)
+  let before = tree.reads_out(id.v)
+  let second = signals::watch(fn() { () })
+  if two { second.read(fn() { hidden.get() }) |> ignore }
+  ask.v = Some(fn() { tree.reads_out(id.v) })
+  src.set(true)
+  let after = tree.reads_out(id.v)
+  tree.frame(400.0,300.0,now=16.0)
+  let frame = tree.reads_out(id.v)
+  let value = hidden.untracked()
+  second.stop()
+  tree.dispose()
+  debug_assert(before && seen.v == 0 && !after && !frame, "two=\{two} hidden=\{value} before=\{before} inside=\{seen.v} after=\{after} frame=\{frame}")
+}
+test "reads_out: a button hidden by a computed reads out hidden at once, from what that computed put off, after and in the next frame" { after_computing_reads_out_hidden(false) }
+test "reads_out: a button hidden by a computed another watch reads too reads out hidden at once, after and in the next frame" { after_computing_reads_out_hidden(true) }
