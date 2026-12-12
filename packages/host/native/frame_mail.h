@@ -33,7 +33,7 @@
 #endif
 
 typedef struct {
-  int told, whole, n;
+  int told, whole, n, joined;
   double r[MB_PARTS][4];
   int has_shift;
   double shift_cx, shift_cy, shift_cw, shift_ch;
@@ -158,6 +158,7 @@ static void said_moved(said_parts *d, const double r[4], double scale) {
 // Frame d replaces was before it is drawn. Its damage is relative to was,
 // so carry the older damage by the newer shift alone, even on reversal.
 static void said_join(said_parts *d, const said_parts *was, double scale) {
+  d->joined = 1;
   int64_t dx = d->has_shift ? d->shift_dx_px : 0;
   int64_t dy = d->has_shift ? d->shift_dy_px : 0;
   if (!d->told || !was->told || d->whole || was->whole || !(scale > 0.0)) goto whole;
@@ -306,6 +307,7 @@ static void fm_drop_pending(void) {
 static void fm_keep(handed_frame *got, int shown) {
   // (the surface shows it whole only once it is drawn so, android_host.c: till then no frame is let go as showing
   // nothing new)
+  if (!shown || got->said.joined || !__atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE)) surface_forget();
   fm_shown(0);
   float *was = fbuf;
   size_t was_cap = fcap;

@@ -1061,7 +1061,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         NativeViews.latch();
         if (t.took) {
             MBText.upload(t.glyphs);
-            Native.draw();
+            Native.draw(t.redraw ? 0 : viewGen);
         } else {
             // (glyphs handed over alone: an atlas's pages given back, the frame kept drawing none of them)
             MBText.upload(mail.takeGlyphs());
