@@ -1,0 +1,158 @@
+import "collections"
+import "signals"
+
+struct ListProbeKey {
+  value : Int
+  mut hashes : Int
+}
+
+impl Eq for ListProbeKey {
+  fn equal(a : ListProbeKey, b : ListProbeKey) -> Bool {
+    a.value % 10 == b.value % 10
+  }
+}
+
+impl collections::Hash for ListProbeKey {
+  fn hash_combine(self : ListProbeKey, hasher : collections::Hasher) -> Unit {
+    hasher.combine_int(self.value % 10)
+  }
+}
+
+impl collections::MapKey for ListProbeKey {
+  fn key_hash(self : ListProbeKey) -> Int {
+    self.hashes = self.hashes + 1
+    self.value
+  }
+  fn key_eq(self : ListProbeKey, other : ListProbeKey) -> Bool {
+    self.value == other.value
+  }
+}
+
+test "list ids use map equality even when Eq accepts a different key" {
+  let ids : ListKeys[ListProbeKey] = ListKeys::new()
+  let a = ListProbeKey::{ value: 1, hashes: 0 }
+  let b = ListProbeKey::{ value: 11, hashes: 0 }
+  let keys = [a]
+  let first = ids.all(keys)
+  keys[0] = b
+  let next = ids.all(keys)
+  if a != b || first == next || next != [ids.id(b)] {
+    panic("the saved number must agree with the map lookup")
+  }
+}
+
+test "list ids skip hashing the unchanged prefix and keep old snapshots" {
+  let ids : ListKeys[ListProbeKey] = ListKeys::new()
+  let a = ListProbeKey::{ value: 1, hashes: 0 }
+  let b = ListProbeKey::{ value: 2, hashes: 0 }
+  let c = ListProbeKey::{ value: 3, hashes: 0 }
+  let keys = [a, b]
+  let first = ids.all(keys)
+  // Small maps compare linearly. Reserve c and enough other keys to exercise hashing.
+  ids.id(c)
+  for i in 4..<12 {
+    ids.id(ListProbeKey::{ value: i, hashes: 0 })
+  }
+  c.hashes = 0
+  a.hashes = 0
+  b.hashes = 0
+  let same = ids.all(keys)
+  if a.hashes != 0 || b.hashes != 0 {
+    panic("unchanged prefix hashed \{a.hashes + b.hashes} times")
+  }
+  let equal = ids.all([a, ListProbeKey::{ value: 2, hashes: 0 }])
+  if !physical_equal(first, same) || !physical_equal(first, equal) {
+    panic("equal keys should keep the same numbers array")
+  }
+  ids.all(keys)
+  keys.push(c)
+  let more = ids.all(keys)
+  keys.truncate(2)
+  if ids.all(keys) != [0, 1] || a.hashes != 0 || b.hashes != 0 || c.hashes == 0 {
+    panic("only the appended key should need a lookup")
+  }
+  keys[0] = b
+  keys[1] = a
+  if ids.all(keys) != [1, 0] || ids.all([b, b, c]) != [1, 1, 2] {
+    panic("in-place reorder or reinsertion changed key numbers")
+  }
+  if first != [0, 1] || more != [0, 1, 2] {
+    panic("a previous frame's numbers changed")
+  }
+}
+
+test "list ids match full slice expansion across duplicate keys and early requests" {
+  let ids = SliceIds::new()
+  let reference = SliceIds::new()
+  ids.on = true
+  reference.on = true
+  let early = ids.sid(7, 4)
+  reference.sid(7, 4)
+  let clamped = fn(n : Int) { if n < 1 { 1 } else { n } }
+  let check = fn(kids : Array[Int], counts : Array[Int]) {
+    let calls : Array[Int] = []
+    let got = ids.all(kids, fn(kid) {
+      let i = calls.length()
+      if i > 0 && ids.count_of(kids[i - 1]) != clamped(counts[i - 1]) {
+        panic("previous count not visible to the next read")
+      }
+      calls.push(kid)
+      counts[i]
+    })
+    let want : Array[Int] = []
+    for i, kid in kids {
+      for b in 0..<clamped(counts[i]) {
+        want.push(reference.sid(kid, b))
+      }
+    }
+    if calls != kids || got != want {
+      panic("slice reads or expansion differ from a full pass")
+    }
+    got
+  }
+  let original = check([7, 7, 2], [2, 1, 0])
+  let saved = original.copy()
+  if !physical_equal(original, check([7, 7, 2], [2, 1, -3])) {
+    panic("unchanged expansion lost its identity")
+  }
+  check([7, 7, 2], [1, 2, 1])
+  check([7, 7, 2, 3], [1, 2, 1, 2])
+  check([7, 7], [1, 2])
+  check([2, 7], [3, 5])
+  if ids.ends_of(early) != (ids.sid(7, 0), early) {
+    panic("the preallocated slice should now be the last")
+  }
+  check([2, 7], [3, 1])
+  if ids.ends_of(early) != (ids.sid(7, 0), ids.sid(7, 0)) {
+    panic("shrinking should immediately change the ends")
+  }
+  check([], [])
+  let back = check([7], [5])
+  if back[4] != early || original != saved {
+    panic("slice numbers or an old snapshot changed")
+  }
+}
+
+test "list ids keep slice dependencies when keys and counts change together" {
+  let keys = signals::signal([1])
+  let n = signals::signal(1)
+  let ids : ListKeys[Int] = ListKeys::new()
+  let slices = SliceIds::new()
+  slices.on = true
+  let frames : Array[Array[Int]] = []
+  let stop = signals::effect(fn() {
+    frames.push(slices.all(ids.all(keys.get()), fn(kid) {
+      if kid == 0 { n.get() } else { 1 }
+    }))
+  })
+  n.set(0)
+  signals::batch(fn() {
+    keys.set([1, 2])
+    n.set(3)
+  })
+  n.set(2)
+  stop()
+  if frames != [[0], [0], [0, 1, 2, 3], [0, 1, 3]] || !physical_equal(frames[0], frames[1]) {
+    panic("a slice count was stale or its dependency was lost")
+  }
+}
