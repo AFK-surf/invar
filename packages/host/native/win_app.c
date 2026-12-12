@@ -27,6 +27,7 @@
 #include "frame_pace.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
+#include "notice_front.h"
 #include "win_ime.h"
 #include "win_pointer_route.h"
 #include "term.h"
@@ -345,7 +346,6 @@ double mb_host_mem_bytes(void);
 
 
 static mb_outside_fn outside_cb;  // who is told as what the host does for the app is done (mb_host_set_outside)
-static uint64_t notice_front_seq;  // bumped when the app fronts a window so a notice tap skips bring_back
 static void device_tell(mb_outside_fn tell);  // win_device.h: the clipboard's reads done
 static void pick_tell(mb_outside_fn tell);    // win_files.h: the picks read
 static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goes
@@ -2183,6 +2183,8 @@ void mb_app_wake(void) { PostMessageW(hwnd, WM_APP, 0, 0); }
 
 // immediate wake entry point for ui::wake_now()
 void mb_host_wake_now(void) { mb_app_wake(); }
+
+int mb_win_notice_claim(void) { return mb_notice_claim(); }
 
 // A message posted from outside the frames (post.h), on whatever thread: the app told on the window's thread
 // (told_between), which takes what changes only signals (a remote screen's frame) without a frame.

@@ -13,6 +13,7 @@
 
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
+#include "notice_front.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -25,6 +26,30 @@ static int failed;
 
 int main(void) {
   mb_hotkey_spec s;
+
+  // A nested claim belongs to the inner tap alone. An actual front still counts for both.
+  {
+    CHECK(!mb_notice_claim());
+    mb_notice_scope outer = mb_notice_begin();
+    mb_notice_scope inner = mb_notice_begin();
+    CHECK(mb_notice_claim() && !mb_notice_claim());
+    CHECK(!mb_notice_end(inner));
+    CHECK(mb_notice_end(outer));
+    CHECK(!mb_notice_claim());
+
+    outer = mb_notice_begin();
+    CHECK(mb_notice_claim());
+    inner = mb_notice_begin();
+    CHECK(mb_notice_end(inner));
+    CHECK(!mb_notice_claim());
+    CHECK(!mb_notice_end(outer));
+
+    outer = mb_notice_begin();
+    inner = mb_notice_begin();
+    notice_front_seq++;
+    CHECK(!mb_notice_end(inner));
+    CHECK(!mb_notice_end(outer));
+  }
 
   // 1. Core CmdOrCtrl / modifier / alphanumeric / function / named navigation keys.
   CHECK(mb_hotkey_parse("CmdOrCtrl+Shift+Space", 1, &s) == 1);

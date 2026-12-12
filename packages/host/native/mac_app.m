@@ -31,6 +31,7 @@
 #include "update_delta.h"  // (the Updates' delta)
 #include "app_calls.h"  // the app's own calls
 #include "hotkey_parse.h"
+#include "notice_front.h"
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
 // own moon.pkg names, which need not be Network)
@@ -341,7 +342,6 @@ static void tell_state(void);
 static void tell_state_with_rebind(BOOL already_rebound);
 static void bring_back(void);  // the window out again (below: the app's life on the Mac)
 static void bring_slot_front(MBWinSlot *slot);
-static uint64_t notice_front_seq;
 static BOOL window_is_full_screen(NSWindow *w);
 static void cancel_pending_hide(MBWinSlot *slot);
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
@@ -6611,11 +6611,9 @@ static void notice_perm_finish_auth(BOOL granted) {
     }]];
     fprintf(stdout, "NOTICE TAP %s\n", tag.UTF8String);
     fflush(stdout);
-    uint64_t front_before = notice_front_seq;
+    mb_notice_scope tap = mb_notice_begin();
     mb_host_outside(MB_OUTSIDE_NOTICE, 0, 0);
-    if (notice_front_seq == front_before) {
-      bring_back();
-    }
+    if (mb_notice_end(tap)) bring_back();
     mb_host_request_frame();
   });
   done();
@@ -6718,7 +6716,9 @@ void mb_host_notice_cancel(moonbit_string_t tag) {
 // 0: what the system allows (1 granted, 2 denied, 3 not asked, 5 pending initial refresh, 0 not known: always so for a
 // bare executable); 1: ask it (1 when asked: not asked before); 2: its answer to the ask, once (1, 0; -1 none yet);
 // 3: System Settings' Notifications opened (1); 4: the app's number shown on its icon (1: the Dock's tile, mb_host_set_badge).
+// 5: claim this tap during synchronous delivery (1 once).
 int32_t mb_host_notice_state(int32_t what) {
+  if (what == 5) return mb_notice_claim();
   if (what == 0) {
     int32_t a = notice_allowed;
     return a < 0 ? (notice_system() ? 5 : 0) : a;

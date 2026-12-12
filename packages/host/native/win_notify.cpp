@@ -403,6 +403,7 @@ int32_t mb_host_notice_state(int32_t what) {
     case 3:
       if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
       return mb_win_launch_url(L"ms-settings:notifications");
+    case 5: return mb_win_notice_claim();
     // the number on the app's icon: not shown here (the taskbar's overlay is not drawn)
     default: return 0;
   }

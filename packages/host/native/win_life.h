@@ -1485,11 +1485,11 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_MB_QUIT:
       quit();
       return 1;
-    // a notification tapped (win_notify.cpp): deliver between frames first, then bring back window 0 if no other window was fronted
+    // a notification tapped (win_notify.cpp): deliver between frames first, bring back window 0 unless the app fronted a window or claimed the tap
     case WM_MB_TAPPED: {
-      uint64_t front_before = notice_front_seq;
+      mb_notice_scope tap = mb_notice_begin();
       told_between(MB_OUTSIDE_NOTICE, 0);
-      if (notice_front_seq == front_before) bring_back();
+      if (mb_notice_end(tap)) bring_back();
       *r = 0;
       return 1;
     }

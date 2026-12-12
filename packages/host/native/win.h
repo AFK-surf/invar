@@ -223,6 +223,8 @@ const wchar_t *mb_win_env(const wchar_t *name);
 // words hold `text`: 1 found
 void mb_win_notify_start(void);
 void mb_win_notify_refresh(void);
+// win_app.c: take responsibility for fronting a window during WM_MB_TAPPED.
+int mb_win_notice_claim(void);
 int32_t mb_notice_drive(int32_t tap, const wchar_t *text);
 // background shell launch queue (win_notify.cpp, unrelated to notifications: lives there to reuse the existing
 // Windows C++17 translation unit without changing build scripts): opens URLs and reveals files on a dedicated STA thread

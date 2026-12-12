@@ -32,6 +32,7 @@
 #include <signal.h>
 #include "mini_json.h"  // the menu the app gives (menu_setup)
 #include "single_instance_env.h"
+#include "notice_front.h"
 
 static GtkApplication *life_app;  // the app's, registered as the program started (NULL: the program is none)
 static char *started_link;        // the link the program was started with (NULL: none)
@@ -233,12 +234,13 @@ static void notice_clicked(const char *tag, const char *opens) {
   g_free(notice_opened);
   notice_opened = g_strdup(opens);
   notice_drop(tag);
-  uint64_t front_before = notice_front_seq;
+  mb_notice_scope tap = mb_notice_begin();
   if (outside_cb) outside_cb(MB_OUTSIDE_NOTICE, 0, 0);
+  if (!mb_notice_end(tap)) return;
 #ifdef MB_NOTICE_BRING_BACK
-  if (notice_front_seq == front_before) MB_NOTICE_BRING_BACK();
+  MB_NOTICE_BRING_BACK();
 #else
-  if (notice_front_seq == front_before) bring_back();
+  bring_back();
 #endif
 }
 
@@ -309,8 +311,9 @@ static int notice_settings(void) {
 
 // 0: what the desktop allows (1 where the program is an app, 0 not known); 1: ask it (nothing to ask here: 0); 2: its
 // answer to an ask (none: -1); 3: its settings of notifications opened (1); 4: the number on the app's icon shown (not
-// drawn here: 0)
+// drawn here: 0); 5: claim this tap during synchronous delivery (1 once).
 int32_t mb_host_notice_state(int32_t what) {
+  if (what == 5) return mb_notice_claim();
   if (what == 0) return life_app ? 1 : 0;
   if (what == 2) return -1;
   if (what == 3) return notice_settings();
