@@ -2390,7 +2390,7 @@ function buildHtmlPage(programs) {
             [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
             'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
 
-          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 14 varyings,
+          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 15 varyings,
           // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
           const pqTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);
@@ -3089,6 +3089,45 @@ function buildHtmlPage(programs) {
               scissorAfterEmpty,
               glErrors: errs,
             });
+            // A 30px fade sampled at 1/4 and 3/4. Change only the top edge, keeping the left linear.
+            const frame = new Float64Array(INST);
+            setRect(frame, 0, 0, 0, 52 / dpr, 52 / dpr, 1, 1, 1, 1);
+            frame[53] = frame[57] = 30 / dpr;
+            const drawFade = (whole) => {
+              H.renderDirty(0, 0, whole ? -1 : 53 / dpr, whole ? -1 : 31 / dpr);
+              H.present(frame, 1, 0, 0, 0);
+            };
+            const readFrame = () => {
+              const pixels = new Uint8Array(cw * ch * 4);
+              hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+              hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+              return pixels;
+            };
+            drawFade(true);
+            drawFade(false); // build the retained canvas
+            const linear = [readGl(48, ch - 8)[0], readGl(48, ch - 23)[0]];
+            frame[53] = -30 / dpr;
+            hgl.scissor(0, 0, cw, ch);
+            drawFade(false);
+            const scissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            const partial = readFrame();
+            drawFade(true);
+            const cold = readFrame();
+            const smooth = [pxAt(partial, cw, 48, ch - 8)[0], pxAt(partial, cw, 48, ch - 23)[0]];
+            const corner = pxAt(partial, cw, 7, ch - 8)[0];
+            let diffPixels = 0;
+            for (let i = 0; i < partial.length; i += 4) {
+              if (partial[i] !== cold[i] || partial[i + 1] !== cold[i + 1] ||
+                  partial[i + 2] !== cold[i + 2] || partial[i + 3] !== cold[i + 3]) diffPixels++;
+            }
+            const fadeErrors = drainHostErr();
+            const fadeOk = fadeErrors.length === 0 && diffPixels === 0 &&
+              scissor[2] > 0 && scissor[2] < cw && scissor[3] > 0 && scissor[3] < ch &&
+              Math.abs(linear[0] - 64) <= 1 && Math.abs(linear[1] - 191) <= 1 &&
+              Math.abs(smooth[0] - 40) <= 1 && Math.abs(smooth[1] - 215) <= 1 && Math.abs(corner - 10) <= 1;
+            if (fadeOk) hostPassed++;
+            hostChecks.push({ name: 'host:smooth_fades_partial', ok: fadeOk, linear, smooth, corner,
+                              scissor, diffPixels, glErrors: fadeErrors });
           } finally {
             if (prevMbRender === undefined) delete globalThis.__mbrender;
             else globalThis.__mbrender = prevMbRender;
@@ -3100,7 +3139,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 9,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 10,
       passed,
       total: programs.length,
       drawPassed,
@@ -3270,7 +3309,7 @@ runCheck()
       }
       for (const hc of report.hostChecks || []) {
         const tag = hc.ok ? 'PASS' : 'FAIL';
-        const detail = hc.error
+        const detail = hc.smooth ? ` ${JSON.stringify(hc)}` : hc.error
           ? ` error=${hc.error}`
           : hc.pxLeft
             ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`

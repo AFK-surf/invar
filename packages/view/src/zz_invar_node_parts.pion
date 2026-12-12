@@ -401,6 +401,7 @@ struct LookExtra {
   mut turn : Double
   mut turn_drawn : Bool
   mut fades : (Double, Double, Double, Double)
+  mut fades_smooth : Bool
   mut stretch : Double
   mut drawn_off : (Double, Double)
   mut drawn_exact : Bool
@@ -519,6 +520,7 @@ fn LookExtra::fresh() -> LookExtra {
     turn: 0.0,
     turn_drawn: false,
     fades: (0.0, 0.0, 0.0, 0.0),
+    fades_smooth: false,
     drawn_off: (0.0, 0.0),
     drawn_exact: false,
     ground_drawn: ground_as_laid,
@@ -2306,9 +2308,11 @@ fn Node::set_look_ellipsis_past(self : Node, v : Bool) -> Unit {
 }
 
 ///|
-fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double)) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.fades {
-    self.look_mut().extra_mut().fades = v
+fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double), smooth : Bool) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.fades || smooth {
+    let extra = self.look_mut().extra_mut()
+    extra.fades = (dmax(v.0, 0.0), dmax(v.1, 0.0), dmax(v.2, 0.0), dmax(v.3, 0.0))
+    extra.fades_smooth = smooth
   }
 }
 
@@ -2991,6 +2995,7 @@ fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
   self.turn = d.turn
   self.turn_drawn = d.turn_drawn
   self.fades = d.fades
+  self.fades_smooth = d.fades_smooth
   self.stretch = d.stretch
   self.drawn_off = d.drawn_off
   self.drawn_exact = d.drawn_exact

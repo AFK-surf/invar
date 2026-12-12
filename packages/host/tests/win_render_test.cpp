@@ -2568,6 +2568,43 @@ static int run_pass1_sanity_smoke(void) {
   return 1;
 }
 
+// Exercise both freshly compiled and baked shaders. Only the top changes curve, the left remains linear.
+static int run_smooth_fades(void) {
+  const int PW = 320, PH = 240, bytes = PW * PH * 4;
+  static uint8_t linear[bytes], part[bytes], cold[bytes];
+  if (!invar_win_offscreen_resize(160.0, 120.0, 2.0)) return 0;
+  float frame[INST_SIZE] = {};
+  frame[2] = 80.0f; frame[3] = 72.0f;
+  frame[8] = frame[9] = frame[10] = frame[11] = 1.0f;
+  frame[18] = 160.0f; frame[19] = 120.0f;
+  frame[53] = frame[57] = 15.0f;
+  invar_win_reset_canvas_kept();
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(frame, 1, 0, 0, 0);
+  if (!invar_win_offscreen_read_rgba(linear, bytes)) return 0;
+  frame[53] = -15.0f;
+  mb_host_render_dirty(0, 0, 80, 16);
+  mb_render_present(frame, 1, 0, 0, 0);
+  int sw = 0, sh = 0;
+  int parts = invar_win_last_part_rect(&sw, &sh);
+  if (!invar_win_offscreen_read_rgba(part, bytes)) return 0;
+  invar_win_reset_canvas_kept();
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(frame, 1, 0, 0, 0);
+  if (!invar_win_offscreen_read_rgba(cold, bytes)) return 0;
+  const int q1 = 4 * (7 * PW + 48), q3 = 4 * (22 * PW + 48), corner = 4 * (7 * PW + 7);
+  int diff = 0;
+  for (int i = 0; i < bytes; i += 4) {
+    if (memcmp(part + i, cold + i, 4) != 0) diff++;
+  }
+  int ok = parts == 1 && sw > 0 && sw < PW && sh > 0 && sh < PH && diff == 0 &&
+           abs(linear[q1] - 64) <= 1 && abs(linear[q3] - 191) <= 1 &&
+           abs(part[q1] - 40) <= 1 && abs(part[q3] - 215) <= 1 && abs(part[corner] - 10) <= 1;
+  printf("  [%s] smooth fades: linear=%d,%d smooth=%d,%d corner=%d scissor=%dx%d diff=%d/%d\n",
+         ok ? "PASS" : "FAIL", linear[q1], linear[q3], part[q1], part[q3], part[corner], sw, sh, diff, PW * PH);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   int pass = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
@@ -2619,6 +2656,10 @@ int main(int argc, char **argv) {
     ok = 0;
   }
 
+  if (!run_smooth_fades()) {
+    fprintf(stderr, "FAIL: WARP smooth fades failed\n");
+    ok = 0;
+  }
   if (!ok) return 1;
   printf("win_render_test pass=%d: ALL PASSED\n", pass);
   return 0;

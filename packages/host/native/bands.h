@@ -163,7 +163,7 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
 static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
   // Reject negative outer clip radii (clip_out rounded exclusion), fades, and external clip from rotated ancestor (slot 35).
   if (a[44] < 0.0f || a[45] < 0.0f || a[46] < 0.0f || a[47] < 0.0f) return -1;
-  if (a[53] > 0 || a[55] > 0 || a[57] > 0 || a[59] > 0 || a[35] > 0.5f) return -1;
+  if (a[53] != 0 || a[55] != 0 || a[57] != 0 || a[59] != 0 || a[35] > 0.5f) return -1;
   int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
   int has_orc = (a[44] > 0.0f || a[45] > 0.0f || a[46] > 0.0f || a[47] > 0.0f);
   int tail = mb_is_tail_bubble(a);
@@ -309,7 +309,7 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       if (!mb_cut_alike(a, b)) return -1;
       for (int k = 0; k < 4; k++)
         if (b[24 + k] > 0 || b[44 + k] > 0) return -1;
-      if (b[53] > 0 || b[55] > 0 || b[57] > 0 || b[59] > 0) return -1;
+      if (b[53] != 0 || b[55] != 0 || b[57] != 0 || b[59] != 0) return -1;
       if (!mb_inside(b, 0, 0, scale, &hole)) return -1;
     }
   } else if (kind == 0) {

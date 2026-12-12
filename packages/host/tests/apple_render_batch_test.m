@@ -1623,6 +1623,12 @@ static void build_partial_scene(Scene *s, int tick, int with_missing_kind) {
   // Shadow (kind == 2) whose base rect is outside dirty rect #4 (x=214..240) but blur reach (sigma=5 -> 17pt) reaches inside!
   float *reach_sh = add(s, 198.0, H * 0.65, 10.0, 14.0, 2, 0.0, 0.0, 0.0, 0);
   reach_sh[4] = 4.0f; reach_sh[7] = 5.0f; reach_sh[11] = 0.45f;
+  // A fifth indicator changes only its top curve. Draw it within dirty rect #2.
+  float *fade = add(s, W - 47.0, 117.0, 18.0, 18.0, 0, 1, 1, 1, 0);
+  fade[52] = 117.0f;
+  fade[53] = (tick & 1) ? -18.0f : 18.0f;
+  fade[56] = (float)W - 47.0f;
+  fade[57] = -8.0f;
   // 4 small mutable indicators in disjoint dirty regions
   if (tick & 1) add(s, 30.0, H - 96.0, 3.0, 18.0, 0, 0.1, 0.45, 0.95, 0);
   add(s, W - 44.0, 120.0, 12.0, 12.0, 0, (tick & 1) ? 0.9 : 0.2, 0.3, 0.5, 0);
