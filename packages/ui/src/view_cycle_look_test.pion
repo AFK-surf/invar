@@ -315,7 +315,7 @@ test "view cycle look tags remain exact and stale drawings cannot capture a reus
   let c = Ctx::new()
   c.nodes.push(Node::new())
   push_clip(0.0, 0.0, 100.0, 100.0)
-  let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, node: None,
+  let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, pure_turn: false, node: None,
     wake_from: 0.0, look: fn(_) { look(alpha=0.25) }, loc: "" }
   let record = Drawing::new()
   cycle_looks_begin()
@@ -500,7 +500,7 @@ test "view cycle look scales only the geometry and stroke width of a quadratic B
   c.height = 200.0
   let before = inst_copy(c.inst, 0, inst_size)
   cycle_looks_begin()
-  let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, node: None,
+  let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, pure_turn: false, node: None,
     wake_from: 0.0, look: fn(_) { look(scale=0.25) }, loc: "" }
   cycle_tag(c.inst, 0, 1, cy)
   c.cycle_looks()
@@ -552,6 +552,7 @@ test "view cycle look resident phase wraps cleanly across zero, period, large mu
     resident: true,
     held: false,
     same_box: false,
+    pure_turn: false,
     node: saved.v,
     wake_from: 0.0,
     look: fn(p) { look(alpha=0.5 + 0.5 * p) },
