@@ -27,8 +27,10 @@ static inline double mb_rect_merge_waste(const double a[4], const double b[4]) {
 
 static inline void mb_dirty_part_add(double parts[][4], int *n, int cap,
                                      double x, double y, double w, double h) {
-  if (cap <= 0 || !(w > 0.0 && h > 0.0)) return;
+  if (cap <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) ||
+      !(w > 0.0 && h > 0.0)) return;
   double x1 = x + w, y1 = y + h;
+  if (!isfinite(x1) || !isfinite(y1)) return;
   for (int i = 0; i < *n; i++) {
     const double *d = parts[i];
     if (d[0] <= x && d[1] <= y && d[0] + d[2] >= x1 && d[1] + d[3] >= y1) return;
@@ -76,8 +78,22 @@ static inline void mb_dirty_part_add(double parts[][4], int *n, int cap,
   }
   memcpy(a, box, sizeof(box));
   if (best_b < cap) memcpy(parts[best_b], inc, sizeof(inc));
-  *n = cap;
+  // The merged box can also cover a third rectangle that crossed the pair.
+  kept = 0;
+  for (int i = 0; i < cap; i++) {
+    const double *d = parts[i];
+    if (i != best_a && box[0] <= d[0] && box[1] <= d[1] &&
+        box[0] + box[2] >= d[0] + d[2] && box[1] + box[3] >= d[1] + d[3]) continue;
+    if (kept != i) memcpy(parts[kept], d, sizeof(parts[i]));
+    kept++;
+  }
+  *n = kept;
 }
+#endif // MB_GLASS_DAMAGE_H
+
+// The frame mailbox can include the rectangle helpers before a renderer defines its stride.
+#if defined(MB_INST) && !defined(MB_GLASS_DAMAGE_INST_H)
+#define MB_GLASS_DAMAGE_INST_H
 
 // Bare adaptive text (kind 7, slot 23 below 0) samples one box for the whole text it is of: its centre in slots
 // 21-22, half its width and height packed in slot 23 as -(hw * 4096 + hh) (packages/ui glass.pion bare_text_ink).
@@ -382,4 +398,4 @@ static inline int mb_glass_damage_expand(const float *f, int32_t count, double r
                                          double width, double height, double scale, const int *donor_of) {
   return mb_glass_damage_plan(f, count, rects, pn, width, height, scale, donor_of, NULL, NULL, NULL);
 }
-#endif
+#endif // MB_GLASS_DAMAGE_INST_H
