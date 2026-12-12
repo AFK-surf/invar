@@ -13867,26 +13867,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
 
   let tree = self.tree
   // (in a block of a page's list said `flips`: there at once, the list setting it out with the rest of its column)
-  if tree.flip_lists.length() > 0 {
-    let mut p = v.at
-    while p >= 0 {
-      match collections::ordered_map_get_mapkey(tree.flip_lists, p) {
-        Some(tell) => {
-          // (made or let go as an answer told it, or outside a transition where only one moves it: at once, nothing
-          // set out, answering.pion, transition.pion)
-          let quiet = answered.v || tree.answer_holds(v.at) || !tree.transition_gate(v.at)
-          if v.live() is Some(_) &&
-          !signals::untracked(tree.by_host.motion_reduced) &&
-          !quiet &&
-          !tree.nowhere_at(self.at) {
-            tell(v.at)
-          } else if quiet {
-          }
-          return false
-        }
-        Option::None => p = tree.nodes[p].parent
-      }
-    }
+  if self.flip_list_told(v) {
+    return false
   }
   // (what is shared by an id flies to its place instead: View::shared)
   guard self.alive() &&
@@ -14557,6 +14539,33 @@ fn Tree::nowhere_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `v` lies in a block of a page's list said `flips` (Tree's flip_lists): that list told it comes or goes
+/// at this moment (its column set out with the rest of it, the block drawn where it was), but where it is made or let
+/// go as an answer told it, outside a transition where only one moves it (answering.pion, transition.pion), with
+/// motion reduced, or in what is laid out nowhere: there or gone at once, nothing set out.
+fn View::flip_list_told(self : View, v : View) -> Bool {
+  let tree = self.tree
+  guard tree.flip_lists.length() > 0 else { return false }
+  let mut p = v.at
+  while p >= 0 {
+    match collections::ordered_map_get_mapkey(tree.flip_lists, p) {
+      Some(tell) => {
+        let quiet = answered.v || tree.answer_holds(v.at) || !tree.transition_gate(v.at)
+        if v.live() is Some(_) &&
+        !signals::untracked(tree.by_host.motion_reduced) &&
+        !quiet &&
+        !tree.nowhere_at(self.at) {
+          tell(v.at)
+        }
+        return true
+      }
+      Option::None => p = tree.nodes[p].parent
+    }
+  }
+  false
+}
+
+///|
 /// Node `v`, one this slot's show or each lets go: down a column (View::comes) closing its way as it leaves over as
 /// long as that takes and no shorter than `ms` (View::leave), what it and what it holds bind at rest meanwhile where
 /// nothing of it was said to go over a time (`ms` 0: drawn as it was, nothing of it worked out again); else, or
@@ -14575,6 +14584,13 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
     return false
   }
   if !at_once && v.live() is Some(n) {
+    // (in a block of a page's list said `flips`, taking room where it is laid out (down a column or along a row, however
+    // small, its gap and margins with it): that list told, as it is as one comes (View::comes), the rest of its column
+    // set out with it as it goes, not moved by it in one frame)
+    if self.tree.takes_room(v.at) && self.flip_list_told(v) {
+      self.leave(v, ms)
+      return ms > 0.0
+    }
     // (as tall as it is at this moment: on its way, where that way has it (flex's come_state), whether a frame has laid
     // it out since or not; else as it was laid out last)
     let tall = self.tree.along_now(v.at, self.tree.cause_now())
