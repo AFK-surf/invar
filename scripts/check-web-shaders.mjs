@@ -120,7 +120,7 @@ function extractShaders(hostJsPath, atlasSide) {
   if (cStart < 0 || cEnd < 0) throw new Error('Could not locate CUSTOM_VS/CUSTOM_FS_PRE/CUSTOM_FS_SUF in web/host.js');
 
   const liquidKinds = src.match(/const MB_KIND_LIQUID_\w+ = \d+;/g);
-  const snippet = `${liquidKinds.join('\n')}\n${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\nreturn { VS, VS_AD, fragmentSource, vertexFor: (kind) => vertexSource(vertexKind(kind)), CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF };`;
+  const snippet = `${liquidKinds.join('\n')}\n${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\nreturn { VS, VS_AD, fragmentSource, vertexFor: (kind) => vertexSource(vertexKind(kind)), CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, postSource, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF };`;
   const shaders = new Function(snippet)();
   for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS', 'CUSTOM_VS', 'CUSTOM_FS_PRE', 'CUSTOM_FS_SUF']) {
     if (typeof shaders[key] !== 'string' || !shaders[key].length) {
@@ -142,6 +142,9 @@ function buildTestPrograms(shaders) {
       vs: shaders.vertexFor(kind),
       fs: shaders.fragmentSource(kind, false),
     });
+  }
+  for (let mode = 1; mode <= 6; mode++) {
+    programs.push({ name: `PFS(POST_MODE=${mode})`, vs: shaders.PVS, fs: shaders.postSource(mode) });
   }
   programs.push(
     { name: 'FS_FLAT', vs: shaders.VS, fs: shaders.FS_FLAT },
@@ -873,6 +876,90 @@ function buildHtmlPage(programs) {
       gl.bindVertexArray(null);
       gl.deleteBuffer(vbo);
       gl.deleteVertexArray(vao);
+
+      // Compare each production pass against the same PFS with runtime selection.
+      // Distinct premultiplied levels make swapped samplers visible in the two blends.
+      gl.disable(gl.BLEND);
+      for (const scale of [2, 3]) {
+        const w = 40 * scale, h = 32 * scale;
+        canvas.width = w;
+        canvas.height = h;
+        const levels = [];
+        for (let j = 0; j <= 3; j++) {
+          const tw = w >> j, th = h >> j;
+          const data = new Uint8Array(tw * th * 4);
+          for (let y = 0; y < th; y++) {
+            for (let x = 0; x < tw; x++) {
+              const a = x < tw / 5 ? 0 : x > tw * 0.8 ? 255 : 48 + (x * 7 + y * 3) % 184;
+              const off = (y * tw + x) * 4;
+              data[off] = a * x / tw;
+              data[off + 1] = a * y / th;
+              data[off + 2] = a * (j + 1) / 4;
+              data[off + 3] = a;
+            }
+          }
+          gl.activeTexture(gl.TEXTURE0 + j);
+          const tex = makeTex1x1([0, 0, 0, 0]);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+          levels.push({ tex, tw, th, data });
+        }
+        const comparePost = (mode, label, sg, dx, dy, params) => {
+          const width = mode === 1 ? w / 2 : w, height = mode === 1 ? h / 2 : h;
+          gl.viewport(0, 0, width, height);
+          const render = p => {
+            gl.useProgram(p);
+            const loc = name => gl.getUniformLocation(p, name);
+            for (let j = 0; j < 4; j++) gl.uniform1i(loc(j ? 'u_lv' + j : 'u_src'), j);
+            gl.uniform4f(loc('u_a'), 1 / w, 1 / h, mode, sg);
+            gl.uniform4f(loc('u_b'), 1 - 0.5 / w, 1 - 0.5 / h, dx, dy);
+            if (params) gl.uniform4fv(loc('u_c'), params);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            const rgba = new Uint8Array(width * height * 4);
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+            return rgba;
+          };
+          const full = render(linkProg('PFS'));
+          const split = render(linkProg('PFS(POST_MODE=' + mode + ')'));
+          let maxDiff = 0, partial = 0, colored = 0, changed = 0;
+          for (let i = 0; i < full.length; i++) {
+            maxDiff = Math.max(maxDiff, Math.abs(full[i] - split[i]));
+            if (i % 4 === 3 && full[i] > 0 && full[i] < 255) partial++;
+            if (i % 4 === 2 && full[i]) colored++;
+            if (full[i] !== levels[0].data[i]) changed++;
+          }
+          const glErrors = drainErr();
+          const ok = !glErrors.length && maxDiff === 0 && partial > 0 && colored > 0 && changed > 0;
+          if (ok) drawPassed++;
+          drawChecks.push({ name: 'draw:post ' + mode + ' ' + label + ' @' + scale + 'x',
+            width, height, ok, maxDiff, partial, colored, changed, glErrors });
+        };
+        comparePost(1, 'downsample', 0, 0, 0);
+        for (const [mode, sigma] of [[2, 1.25], [6, 1.75]]) {
+          comparePost(mode, 'horizontal', sigma * scale, 1, 0);
+          comparePost(mode, 'vertical', sigma * scale, 0, 1);
+        }
+        const origin = [0, 32, 1 / scale, -1 / scale];
+        comparePost(3, 'contained inner and outer corners', 0, 0, 0, [
+          ...origin, 0, 0, 40, 32, 7, 3, 9, 5,
+          2, 0, 39, 31, 4, 10, 6, 2, 1, 0.5, 0, 1,
+          0, 1, 40, 30, 9, 2, 11, 7, 0.25, 1, 0, 0.75,
+        ]);
+        const progressive = [...origin, 1, 9, 29, 7, 2, 11, 39, 14, 8 * scale, 3, 0, 0];
+        for (const { tw, th } of levels) progressive.push(1 / w, 1 / h, 1 - 0.5 / tw, 1 - 0.5 / th);
+        comparePost(4, 'progressive', 0, 0, 0, progressive);
+        const dual = new Float32Array(24);
+        const { tw, th } = levels[3];
+        dual.set([1 - 0.5 / tw, 1 - 0.5 / th, 0.43, 0, 1 / w, 1 / h, 1 / tw, 1 / th], 16);
+        comparePost(5, 'dual sharp', 0, 0, 0, dual);
+        dual[19] = 0.277;
+        comparePost(5, 'dual filtered', 0, 0, 0, dual);
+        comparePost(5, 'dual Gaussian', 1.4, 0, 1, dual);
+        for (const { tex } of levels) gl.deleteTexture(tex);
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      gl.enable(gl.BLEND);
     }
 
     // Real WebGL2 production-shader readback smoke (V1..V9 2D ROI) using FS(ONE_KIND=13), the unmerged liquid's program

@@ -36,6 +36,7 @@
   const SHORT_INDEX = [];
   SHORT_KINDS.forEach((kind, i) => { SHORT_INDEX[kind] = PLAIN_BOX + 1 + i; });
   const PROGRAM_COUNT = PLAIN_BOX + 1 + SHORT_KINDS.length;
+  const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
   // height packed in 23 as -(hw * 4096 + hh) (packages/ui glass.pion bare_text_ink; glass_damage.h mb_bare_text_box)
@@ -50,11 +51,11 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, post, vao, instBuf, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   let extParallel = null, pvs = null;
-  let pendingFlat = null, pendingRect = null, pendingPost = null, pendingAd = null, pendingAdPeak = null;
+  let pendingFlat = null, pendingRect = null, pendingPostProgs = new Array(POST_MODES + 1).fill(null), pendingAd = null, pendingAdPeak = null;
   let pendingProgs = new Array(PROGRAM_COUNT).fill(null);
   let shaders = newShaderState(), pageHidden = false;
   let presentedOnce = false, onFirstPresented = null;
@@ -62,7 +63,7 @@
   const rtW = () => curW || canvas.width;
   const rtH = () => curH || canvas.height;
   const rtScale = () => curScale || dpr;
-  let U = {}, PU = {};
+  let U = {};
   let cssW = 0, cssH = 0, dpr = 1;
   let rectLeft = 0, rectTop = 0, rectValid = false;
   // the document and window of the window drawn or handled now (winUse: the page's own, but while a window opened beside
@@ -3083,24 +3084,36 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
   }`;
   const PFS = `#version 300 es
+  #ifndef POST_MODE
+  #define POST_MODE 0
+  #endif
   precision highp float;
   precision highp int;
+  #if POST_MODE == 0 || POST_MODE == 3
   ${CORNERS}
   ${CONTAINED_GLSL}
+  #endif
   // The backdrop's passes: u_a.xy the source's texel, u_a.z 1 halving (dual Kawase's down), 2 a Gaussian along u_b.zw
   // of deviation u_a.w (texels); u_b.xy the last texel's centre of what the source holds
   uniform highp sampler2D u_src;
+  #if POST_MODE == 0 || POST_MODE == 4
   uniform highp sampler2D u_lv1;
   uniform highp sampler2D u_lv2;
+  #endif
+  #if POST_MODE == 0 || POST_MODE == 4 || POST_MODE == 5
   uniform highp sampler2D u_lv3;
+  #endif
   uniform vec4 u_a;
   uniform vec4 u_b;
+  #if POST_MODE == 0 || POST_MODE == 3 || POST_MODE == 4 || POST_MODE == 5
   uniform vec4 u_c[9];
+  #endif
   out vec4 o;
   void main() {
     vec2 ts = u_a.xy;
     vec2 lo = ts * 0.5, hi = u_b.xy;
-    if (u_a.z > 5.5) {
+    #if POST_MODE == 0 || POST_MODE == 6
+    if (POST_MODE == 6 || u_a.z > 5.5) {
       vec2 uv = gl_FragCoord.xy * ts;
       vec2 dir = u_b.zw * ts;
       float sg = u_a.w;
@@ -3128,7 +3141,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = vec4(mix(outS.rgb, outL, bw), outS.a);
       return;
     }
-    if (u_a.z > 4.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 5
+    if (POST_MODE == 5 || u_a.z > 4.5) {
       vec4 cSharp;
       float sg = u_a.w;
       if (sg > 0.3) {
@@ -3162,7 +3177,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = mix(cWide, cSharp, u_c[4].z);
       return;
     }
-    if (u_a.z > 3.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 4
+    if (POST_MODE == 4 || u_a.z > 3.5) {
       vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;
       float ramp = 1.0;
       if (u_c[1].y != 0.0) ramp *= clamp((p.y - u_c[1].x) / abs(u_c[1].y), 0.0, 1.0);
@@ -3258,13 +3275,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = mix(c0, c1, f);
       return;
     }
-    if (u_a.z > 2.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 3
+    if (POST_MODE == 3 || u_a.z > 2.5) {
       vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;
       p = mb_contained_point(p, u_c[1], u_c[2], u_c[3], u_c[4], u_c[5], u_c[6], u_c[7], u_c[8], u_c[0].z);
       o = texture(u_src, clamp((p - u_c[0].xy) / u_c[0].zw * ts, lo, hi));
       return;
     }
-    if (u_a.z < 1.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 1
+    if (POST_MODE == 1 || u_a.z < 1.5) {
       vec2 uv = gl_FragCoord.xy * 2.0 * ts;
       vec4 s = texture(u_src, clamp(uv, lo, hi)) * 4.0;
       s += texture(u_src, clamp(uv - ts, lo, hi));
@@ -3274,6 +3295,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = s / 8.0;
       return;
     }
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 2
     vec2 uv = gl_FragCoord.xy * ts;
     vec2 dir = u_b.zw * ts;
     float sg = u_a.w;
@@ -3290,7 +3313,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       wsum += 2.0 * w;
     }
     o = s / wsum;
+    #endif
   }`;
+
+  // Mode zero keeps the complete shader for comparison. Draws link only the passes they use.
+  const PFS_BODY = PFS.slice('#version 300 es\n'.length);
+  function postSource(mode) {
+    return `#version 300 es\n#define POST_MODE ${mode}\n` + PFS_BODY;
+  }
 
   const AD_PEAK_FS = `#version 300 es
   precision highp float;
@@ -3555,7 +3585,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     pendingProgs = new Array(PROGRAM_COUNT).fill(null);
     pendingFlat = null;
     pendingRect = null;
-    pendingPost = null;
+    pendingPostProgs = new Array(POST_MODES + 1).fill(null);
     pendingAd = null;
     pendingAdPeak = null;
   }
@@ -3648,17 +3678,37 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     urTop = gl.getUniformLocation(p, 'u_top');
     return true;
   }
-  function ensurePost() {
-    if (post) return true;
-    const pend = pendingPost || startLink(ensurePvs(), PFS, 'post');
-    pendingPost = null;
-    const p = finishLink(pend);
-    if (!p) return false;
-    post = p;
-    PU = {};
-    for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) PU[n] = gl.getUniformLocation(p, n);
-    return true;
+
+  function startPostMode(mode) {
+    const pend = startLink(ensurePvs(), postSource(mode), 'post ' + mode);
+    pend.postMode = mode;
+    return pend;
   }
+
+  function finishPostMode(pend) {
+    const p = finishLink(pend);
+    if (!p) return null;
+    const u = {};
+    for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) u[n] = gl.getUniformLocation(p, n);
+    gl.useProgram(p);
+    progNow = p;
+    if (u.u_src) gl.uniform1i(u.u_src, 0);
+    if (u.u_lv1) gl.uniform1i(u.u_lv1, 1);
+    if (u.u_lv2) gl.uniform1i(u.u_lv2, 2);
+    if (u.u_lv3) gl.uniform1i(u.u_lv3, 3);
+    return { p, u };
+  }
+
+  function getPostMode(mode) {
+    let pm = postProgs[mode];
+    if (pm) return pm;
+    const pend = pendingPostProgs[mode] || startPostMode(mode);
+    pendingPostProgs[mode] = null;
+    pm = finishPostMode(pend);
+    if (pm) postProgs[mode] = pm;
+    return pm;
+  }
+
   function ensureAdProg() {
     if (adProg) return true;
     const pend = pendingAd || startLink(ensurePvs(), AD_FS, 'adaptive');
@@ -3754,18 +3804,75 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
-  // Only the current scan retains unstarted indices. The one shared post
-  // program uses -1. The list itself contains only real pending links.
-  function startFrameLink(needed, idx) {
-    if (idx < 0 ? post : progs[idx]) return false;
-    const p = idx < 0 ? (pendingPost ||= startLink(ensurePvs(), PFS, 'post')) :
-      (pendingProgs[idx] ||= startProg(idx));
+  function calcDualGlassW(o, kind, blur, isClearLiq) {
+    if (kind !== 6 || isClearLiq) return 0;
+    const colCh = Math.max(f32[o + 8], f32[o + 9], f32[o + 10]) - Math.min(f32[o + 8], f32[o + 9], f32[o + 10]);
+    let gLo = Math.min(Math.max((f32[o + 11] - 0.02) / 0.085, 0), 1); gLo = gLo * gLo * (3 - 2 * gLo);
+    let gNeu = Math.min(Math.max((f32[o + 11] - 0.405) / 0.095, 0), 1); gNeu = 1 - gNeu * gNeu * (3 - 2 * gNeu);
+    let gCh = Math.min(Math.max((colCh - 0.08) / 0.08, 0), 1); gCh = gCh * gCh * (3 - 2 * gCh);
+    let gTa = Math.min(Math.max((f32[o + 11] - 0.72) / 0.08, 0), 1); gTa = 1 - gTa * gTa * (3 - 2 * gTa);
+    let dualB = Math.min(Math.max((blur - 0.2) / 0.7, 0), 1); dualB = dualB * dualB * (3 - 2 * dualB);
+    let dualHi = Math.min(Math.max((blur - 3.5) / 1.0, 0), 1); dualHi = 1 - dualHi * dualHi * (3 - 2 * dualHi);
+    const minDim = Math.min(f32[o + 2], f32[o + 3]);
+    let dualSz = Math.min(Math.max((minDim - 16.0) / 12.0, 0), 1); dualSz = dualSz * dualSz * (3 - 2 * dualSz);
+    let tallT = Math.min(Math.max((minDim - 44.0) / 18.0, 0), 1); tallT = tallT * tallT * (3 - 2 * tallT);
+    const dualBase = 0.68 + 0.18 * tallT;
+    return dualBase * dualB * dualHi * dualSz * gLo * Math.max(gNeu, gCh * gTa);
+  }
+
+  function blurDownsamplePlan(sp, maxK, thresh24) {
+    let k = 0;
+    if (thresh24 && sp >= 2.4) k = 1;
+    while (k < maxK && sp / (1 << (k + 1)) >= 2) k++;
+    const sk = sp / (1 << k);
+    const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+    return { k, sg: Math.sqrt(Math.max(sk * sk - pre, 0)) };
+  }
+
+  function glassBlurPlan(o, kind, sc) {
+    const isContained = kind === 5 && f32[o + 7] < 0;
+    const isProgressive = kind === 5 && f32[o + 22] < -0.5;
+    const rawBlur = (kind === 6 && f32[o + 7] < 0) ? 0 : Math.abs(f32[o + 7]);
+    const isClearLiq = kind === 6 && f32[o + 7] >= -0.001 && f32[o + 7] <= 0.1 && f32[o + 11] < 0.12;
+    const blur = (isClearLiq && f32[o + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
+    let dualW = calcDualGlassW(o, kind, blur, isClearLiq);
+    let isDual = dualW > 0.005;
+    let dualWsp = isDual ? 14.0 : 0.0;
+    let sharpFade = Math.min(Math.max((blur - 1.5) / 1.5, 0), 1);
+    sharpFade = sharpFade * sharpFade * (3 - 2 * sharpFade);
+    const crisp = Math.min(dualW / 0.10, 1.0);
+    const sp = blur * (1.0 - crisp * (1.0 - sharpFade)) * sc;
+    let k = 0;
+    if (sp >= 2.4) k = 1;
+    while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
+    if (isDual && k === 0 && sc >= 2.0) k = 1;
+    if (isProgressive) {
+      if (sp >= 2.5 && k < 2) k = 2;
+      else if (k === 0 && sp > 0.5) k = 1;
+    }
+    if (k >= 3) { isDual = false; dualW = 0; dualWsp = 0; }
+    const sk = sp / (1 << k);
+    const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+    const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
+    const contained = isContained && (f32[o + 4] > 0 ||
+      f32[o + 24] > 0 || f32[o + 25] > 0 || f32[o + 26] > 0 || f32[o + 27] > 0 ||
+      f32[o + 44] > 0 || f32[o + 45] > 0 || f32[o + 46] > 0 || f32[o + 47] > 0);
+    return { isContained, isProgressive, contained, blur, dualW, isDual, dualWsp, sp, k, sg };
+  }
+
+  // Keep unstarted requests separate from real handles. Nonnegative keys are
+  // program indices, negative keys are post modes (which start at one).
+  function startFrameLink(needed, key) {
+    const post = key < 0, i = post ? -key : key;
+    if (post ? postProgs[i] : progs[i]) return false;
+    const pending = post ? pendingPostProgs : pendingProgs;
+    const p = pending[i] || (pending[i] = post ? startPostMode(i) : startProg(i));
     if (!needed.includes(p)) needed.push(p);
     return true;
   }
 
   function needsFirstDraw(p) {
-    return !p.done && (p.label === 'post' || (p.idx !== undefined && p.idx !== MB_KINDS));
+    return !p.done && (p.postMode !== undefined || (p.idx !== undefined && p.idx !== MB_KINDS));
   }
 
   // Even a signaled link from a replaced frame needs its own first draw.
@@ -3809,10 +3916,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       else if (base === BASE_BOX && plainClip(o, sc)) plainBox = true;
       else request(base, child ? -1 : o);
     };
-    let needPost = !post;
-    const startPost = () => {
-      if (needPost) start(-1);
-      needPost = false;
+    let seenPosts = 0, bound = 0;
+    const startPost = (mode) => {
+      if (postProgs[mode]) return;
+      const bit = 1 << mode;
+      if (!(seenPosts & bit)) {
+        seenPosts |= bit;
+        start(-mode);
+      }
     };
     let needFlat = stripsOn && !progFlat, needVeil = adMode > 0 && !veil.prog;
     const startVeil = (kind, o) => {
@@ -3829,9 +3940,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const o = i * INST;
       const kind = Math.round(f32[o + 5]);
       if (flip) flipLayerUV(o, kind);
+      if (resetsGlassBinding(kind)) bound = 0;
       if (kind === 12) continue;
       if (kind === 14) {
-        if (Math.abs(f32[o + 7]) > 0) startPost();
+        const sigma = Math.abs(f32[o + 7]);
+        if (sigma > 0) {
+          const { k, sg } = blurDownsamplePlan(sigma * sc, 3, false);
+          if (k >= 1) startPost(1);
+          if (sg > 0.3) startPost(2);
+        }
         continue;
       }
       const tid = f32[o + 20] | 0;
@@ -3840,7 +3957,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const visible = childN > 0 && f32[o + 11] > 0.001 && f32[o + 2] > 0 && f32[o + 3] > 0;
         if (visible) {
           request(8);
-          if (f32[o + 7] * sc > 0.25) startPost();
+          const sp = f32[o + 7] * sc;
+          if (sp > 0.25) {
+            const { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
+            if (lk >= 1) startPost(1);
+            if (sg > 0.3) startPost(2);
+          }
         }
         for (let c = i + 1; c <= i + childN; c++) {
           const ck = Math.round(f32[c * INST + 5]);
@@ -3863,7 +3985,34 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
           request(merged ? 6 : MB_KIND_LIQUID_SINGLE, o);
         } else request(progIdx(kind));
-        startPost();
+        // Only the first run sharing a capture chooses the blur passes.
+        if (tid !== bound) {
+          bound = tid;
+          const bp = glassBlurPlan(o, kind, sc);
+          if (bp.isDual) {
+            startPost(1);
+            const wsk = ((bp.dualWsp > 0 ? bp.dualWsp : 14.0) * sc) / 8.0;
+            const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
+            if (Math.sqrt(Math.max(wsk * wsk - wpre, 0)) > 0.3) startPost(6);
+            if (bp.sg > (bp.k > 0 ? 0.55 : 0.3)) startPost(2);
+            startPost(5);
+          } else if (bp.isProgressive) {
+            let prevVar = 0;
+            for (let j = 1; j <= bp.k; j++) {
+              startPost(1);
+              const targetPx = Math.pow(Math.max(bp.sp, 1), j / bp.k);
+              const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
+              const needVar = Math.max(targetPx * targetPx - haveVar, 0);
+              if (Math.sqrt(needVar) / (1 << j) > 0.3) startPost(2);
+              prevVar = Math.max(haveVar, targetPx * targetPx);
+            }
+            startPost(4);
+          } else {
+            if (bp.contained) startPost(3);
+            if (bp.k >= 1) startPost(1);
+            if (bp.sg > 0.3) startPost(2);
+          }
+        }
         if (adMode > 0 && kind === 6 && f32[o + 14] < -0.5 && !(f32[o + 7] <= 0.1 && f32[o + 11] < 0.12)) {
           if (!adProg) track(pendingAd ||= startLink(ensurePvs(), AD_FS, 'adaptive'));
           const lum = 0.2126 * f32[o + 8] + 0.7152 * f32[o + 9] + 0.0722 * f32[o + 10];
@@ -3968,9 +4117,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   function startColdDraw(pend) {
-    const isPost = pend.label === 'post';
+    const isPost = pend.postMode !== undefined;
     // Keep real compile/link failures visible. Only the optional draw may fail open.
-    const program = isPost ? ensurePost() : getProg(pend.idx);
+    const program = isPost ? getPostMode(pend.postMode) : getProg(pend.idx);
     if (gl.isContextLost()) return false;
     try {
       if (program && blCompVao && blCompBuf && standTex && drawFirstUse(pend, program, isPost) &&
@@ -4001,9 +4150,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.disable(gl.SCISSOR_TEST);
       if (isPost) {
         gl.disable(gl.BLEND);
-        gl.useProgram(post);
-        postPass({ t: standTex, w: 1, h: 1 }, 1, 1, dst, 1, 1, 1, 1, 1, 0);
-        return true;
+        return postPass({ t: standTex, w: 1, h: 1 }, 1, 1, dst, 1, 1, pend.postMode, 1, 1, 0);
       }
       gl.enable(gl.BLEND);
       gl.viewport(0, 0, 1, 1);
@@ -4101,7 +4248,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (p.idx !== undefined) getProg(p.idx);
       else if (p.label === 'rect') ensureProgRect();
       else if (p.label === 'flat') ensureProgFlat();
-      else if (p.label === 'post') ensurePost();
+      else if (p.postMode !== undefined) getPostMode(p.postMode);
       else if (p.label === 'adaptive') ensureAdProg();
       else if (p.label === 'ad_peak') ensureAdPeakProg();
       else if (p.label === 'veil') ensureVeilProg();
@@ -4193,14 +4340,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     ufVp = null;
     progRect = null;
     urVp = urScale = urTop = null;
-    post = null;
+    postProgs = new Array(POST_MODES + 1).fill(null);
     adProg = null;
     adPeakProg = null;
     pvs = null;
     prog = null;
     progCur = null;
     U = {};
-    PU = {};
     ADU = {};
     ADPU = {};
     vs = null;
@@ -4918,7 +5064,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     ];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
-  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear) {
+  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null) {
+    const pm = getPostMode(mode);
+    if (!pm) return false;
+    if (progNow !== pm.p) {
+      progNow = pm.p;
+      gl.useProgram(pm.p);
+    }
+    const u = pm.u;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
     // Do not call gl.invalidateFramebuffer on pooled blur FBOs.
     // Safari WebKit stalls about 1 ms per call, and postPass writes only a sub-rect.
@@ -4929,10 +5082,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.viewport(0, 0, w, h);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, src.t);
-    gl.uniform1i(PU.u_src, 0);
-    gl.uniform4f(PU.u_a, 1 / src.w, 1 / src.h, mode, sg);
-    gl.uniform4f(PU.u_b, (sw - 0.5) / src.w, (sh - 0.5) / src.h, dx, dy);
+    if (u.u_a) gl.uniform4f(u.u_a, 1 / src.w, 1 / src.h, mode, sg);
+    if (u.u_b) gl.uniform4f(u.u_b, (sw - 0.5) / src.w, (sh - 0.5) / src.h, dx, dy);
+    if (cArr && u.u_c) gl.uniform4fv(u.u_c, cArr);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return true;
   }
   // The post program's other units (u_lv1..3) let go of the levels: a level still bound to an active sampler while a
   // later pass draws into it is a feedback loop (INVALID_OPERATION on WebGL2, the draw dropped).
@@ -5030,25 +5184,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const a = start * INST;
     // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
     const kind = Math.round(f32[a + 5]);
-    const isContained = kind === 5 && f32[a + 7] < 0;
-    const isProgressive = kind === 5 && f32[a + 22] < -0.5;
-    const rawBlur = (kind === 6 && f32[a + 7] < 0) ? 0 : Math.abs(f32[a + 7]);
-    const isClearLiq = kind === 6 && f32[a + 7] >= -0.001 && f32[a + 7] <= 0.1 && f32[a + 11] < 0.12;
-    const colCh = Math.max(f32[a + 8], f32[a + 9], f32[a + 10]) - Math.min(f32[a + 8], f32[a + 9], f32[a + 10]);
-    const blur = (isClearLiq && f32[a + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
-    let gLo = Math.min(Math.max((f32[a + 11] - 0.02) / 0.085, 0), 1); gLo = gLo * gLo * (3 - 2 * gLo);
-    let gNeu = Math.min(Math.max((f32[a + 11] - 0.405) / 0.095, 0), 1); gNeu = 1 - gNeu * gNeu * (3 - 2 * gNeu);
-    let gCh = Math.min(Math.max((colCh - 0.08) / 0.08, 0), 1); gCh = gCh * gCh * (3 - 2 * gCh);
-    let gTa = Math.min(Math.max((f32[a + 11] - 0.72) / 0.08, 0), 1); gTa = 1 - gTa * gTa * (3 - 2 * gTa);
-    let dualB = Math.min(Math.max((blur - 0.2) / 0.7, 0), 1); dualB = dualB * dualB * (3 - 2 * dualB);
-    let dualHi = Math.min(Math.max((blur - 3.5) / 1.0, 0), 1); dualHi = 1 - dualHi * dualHi * (3 - 2 * dualHi);
-    const minDim = Math.min(f32[a + 2], f32[a + 3]);
-    let dualSz = Math.min(Math.max((minDim - 16.0) / 12.0, 0), 1); dualSz = dualSz * dualSz * (3 - 2 * dualSz);
-    let tallT = Math.min(Math.max((minDim - 44.0) / 18.0, 0), 1); tallT = tallT * tallT * (3 - 2 * tallT);
-    const dualBase = 0.68 + 0.18 * tallT;
-    let dualW = (kind === 6 && !isClearLiq) ? (dualBase * dualB * dualHi * dualSz * gLo * Math.max(gNeu, gCh * gTa)) : 0;
-    let isDual = dualW > 0.005;
-    let dualWsp = isDual ? 14.0 : 0.0;
+    const sc = rtScale();
+    const { isContained, isProgressive, contained, blur, dualW, isDual, dualWsp, sp, k, sg } = glassBlurPlan(a, kind, sc);
     const mergedLiquid = kind === 6 && f32[a + 23] > 0;
     const unmergedLiquid = kind === 6 && !mergedLiquid;
     const clearRefractScale = (kind === 6 && Math.abs(f32[a + 7]) < 0.01 && f32[a + 11] > 0.005 && f32[a + 11] < 0.31) ? 2.20 : 1.0;
@@ -5134,7 +5271,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       i++;
     }
-    const W = rtW(), Hh = rtH(), sc = rtScale();
+    const W = rtW(), Hh = rtH();
     // in the canvas's pixels, from its foot (GL's way up)
     const px0 = Math.max(0, Math.floor((capX0 - margin) * sc)), px1 = Math.min(W, Math.ceil((capX1 + margin) * sc));
     const pb0 = Math.max(0, Hh - Math.ceil((capY1 + margin) * sc)), pb1 = Math.min(Hh, Hh - Math.floor((capY0 - margin) * sc));
@@ -5143,8 +5280,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
     if (cutOn && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return null;
     const w = px1 - px0, h = pb1 - pb0;
-    const contained = isContained && (f32[a + 4] > 0 ||
-      [24, 25, 26, 27, 44, 45, 46, 47].some((i) => f32[a + i] > 0));
     let edge = null;
     if (contained) {
       edge = grabEdge;
@@ -5156,22 +5291,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         edge[24 + i] = f32[a + 40 + i]; edge[28 + i] = f32[a + 44 + i]; edge[32 + i] = f32[a + 48 + i];
       }
     }
-    let sharpFade = Math.min(Math.max((blur - 1.5) / 1.5, 0), 1);
-    sharpFade = sharpFade * sharpFade * (3 - 2 * sharpFade);
-    const crisp = Math.min(dualW / 0.10, 1.0);
-    const sp = blur * (1.0 - crisp * (1.0 - sharpFade)) * sc;
-    let k = 0;
-    if (sp >= 2.4) k = 1;
-    while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-    if (isDual && k === 0 && sc >= 2.0) k = 1;
-    if (isProgressive) {
-      if (sp >= 2.5 && k < 2) k = 2;
-      else if (k === 0 && sp > 0.5) k = 1;
-    }
-    if (k >= 3) { isDual = false; dualW = 0; dualWsp = 0; }
-    const sk = sp / (1 << k);
-    const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-    const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
     const fade = isProgressive ? [f32[a + 52], f32[a + 53], f32[a + 54], f32[a + 55]] : null;
     const fadex = isProgressive ? [f32[a + 56], f32[a + 57], f32[a + 58], f32[a + 59]] : null;
     let visX = 0, visY = 0, visW = w, visH = h;
@@ -5351,21 +5470,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
     // Skip gl.invalidateFramebuffer here too (see postPass).
     gl.blitFramebuffer(m.px0, m.pb0, m.px0 + w, m.pb0 + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    if (!ensurePost()) return;
-    gl.useProgram(post);
     unbindPostExtra();
     const [lw, lh] = grabLevels(m);
     if (m.dualScale) {
       for (let j = 1; j <= 3; j++) {
-        postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0);
+        if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
       }
       const wsp = (m.dualWsp > 0 ? m.dualWsp : 14.0) * rtScale();
       const wsk = wsp / 8.0;
       const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
       const wsg = Math.sqrt(Math.max(wsk * wsk - wpre, 0.0));
       if (wsg > 0.3) {
-        postPass(lv[3], lw[3], lh[3], lv[4], lw[3], lh[3], 6, wsg, 1, 0);
-        postPass(lv[4], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1);
+        if (!postPass(lv[3], lw[3], lh[3], lv[4], lw[3], lh[3], 6, wsg, 1, 0)) return;
+        if (!postPass(lv[4], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1)) return;
       }
       const dual = blurParams;
       dual.fill(0);
@@ -5379,14 +5496,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       dual[22] = 1.0 / tw3;        dual[23] = 1.0 / th3;
       const dualCut = k > 0 ? 0.55 : 0.3;
       if (m.sg > dualCut) {
-        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 2, m.sg, 1, 0);
-        gl.uniform4fv(PU.u_c, dual);
-        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t); gl.uniform1i(PU.u_lv3, 3);
-        postPass(lv[4], lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1);
+        if (!postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 2, m.sg, 1, 0)) return;
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
+        postPass(lv[4], lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual);
       } else {
-        gl.uniform4fv(PU.u_c, dual);
-        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t); gl.uniform1i(PU.u_lv3, 3);
-        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 5, 0.0, 0, 0);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
+        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 5, 0.0, 0, 0, false, dual);
       }
       unbindPostExtra();
       return;
@@ -5394,14 +5509,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (m.progressive) {
       let prevVar = 0;
       for (let j = 1; j <= k; j++) {
-        postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0);
+        if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
         const targetPx = Math.pow(Math.max(m.sp, 1), j / k);
         const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
         const needVar = Math.max(targetPx * targetPx - haveVar, 0);
         const sgJ = Math.sqrt(needVar) / (1 << j);
         if (sgJ > 0.3) {
-          postPass(lv[j], lw[j], lh[j], lv[4], lw[j], lh[j], 2, sgJ, 1, 0);
-          postPass(lv[4], lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1);
+          if (!postPass(lv[j], lw[j], lh[j], lv[4], lw[j], lh[j], 2, sgJ, 1, 0)) return;
+          if (!postPass(lv[4], lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
         }
         prevVar = Math.max(haveVar, targetPx * targetPx);
       }
@@ -5419,27 +5534,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         prog[16 + j * 4 + 2] = (lw[j] - 0.5) / tw;
         prog[16 + j * 4 + 3] = (lh[j] - 0.5) / th;
       }
-      gl.uniform4fv(PU.u_c, prog);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[1].t); gl.uniform1i(PU.u_lv1, 1);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lv[2].t); gl.uniform1i(PU.u_lv2, 2);
-      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t); gl.uniform1i(PU.u_lv3, 3);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[1].t);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lv[2].t);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(m.visX, m.visY, m.visW, m.visH);
-      postPass(lv[0], w, h, lv[4], w, h, 4, 0, 0, 0);
+      postPass(lv[0], w, h, lv[4], w, h, 4, 0, 0, 0, false, prog);
       gl.disable(gl.SCISSOR_TEST);
       unbindPostExtra();
       return;
     }
     if (contained) {
-      gl.uniform4fv(PU.u_c, m.edge);
-      postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0);
+      if (!postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
     }
     for (let j = 1; j <= k; j++) {
-      postPass(j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0);
+      if (!postPass(j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
     }
     if (m.sg > 0.3) {
       const from = grabBlurred(m), tmp = contained && k === 0 ? lv[0] : lv[4];
-      postPass(from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0);
+      if (!postPass(from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0)) return;
       postPass(tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m.sg, 0, 1);
     }
   }
@@ -7530,11 +7643,9 @@ void main() {
         let k = 0;
         if (!passthrough) {
           ensureBlurPy(L.w, L.h);
-          const sp = L.sigma * sc;
-          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-          const sk = sp / (1 << k);
-          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-          const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
+          const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
+          k = bp.k;
+          const sg = bp.sg;
           const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
           for (let j = 1; j <= 3; j++) {
             lw[j] = (lw[j - 1] + 1) >> 1;
@@ -7549,18 +7660,15 @@ void main() {
           gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
           gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
           // (no passes where the context is lost: the copy shown as it is)
-          if (ensurePost()) {
-            gl.useProgram(post);
-            for (let j = 1; j <= k; j++) {
-              postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
-            }
-            if (sg > 0.3) {
-              postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
-              postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
-            }
-          } else {
-            k = 0;
+          let postOk = true;
+          for (let j = 1; j <= k && postOk; j++) {
+            postOk = postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
           }
+          if (postOk && sg > 0.3) {
+            postOk = postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) &&
+              postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+          }
+          if (!postOk) k = 0;
         }
         let parent = bstack.length - 1;
         while (parent >= 0 && !bstack[parent].active) parent--;
@@ -7732,23 +7840,19 @@ void main() {
         const lw = [pw, (pw + 1) >> 1, (((pw + 1) >> 1) + 1) >> 1];
         const lh = [ph, (ph + 1) >> 1, (((ph + 1) >> 1) + 1) >> 1];
         const sp = blurPt * scF;
-        let lk = 0;
-        if (sp >= 2.4) lk = 1;
-        while (lk < 2 && sp / (1 << (lk + 1)) >= 2) lk++;
-        const skF = sp / (1 << lk);
-        const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
-        const sg = Math.sqrt(Math.max(skF * skF - pre, 0));
-        if (sp > 0.25 && ensurePost()) {
+        let { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
+        if (sp > 0.25) {
           gl.disable(gl.BLEND);
-          gl.useProgram(post);
           unbindPostExtra();
-          for (let j = 1; j <= lk; j++) {
-            postPass(lensLv[j - 1], lw[j - 1], lh[j - 1], lensLv[j], lw[j], lh[j], 1, 0, 0, 0);
+          let postOk = true;
+          for (let j = 1; j <= lk && postOk; j++) {
+            postOk = postPass(lensLv[j - 1], lw[j - 1], lh[j - 1], lensLv[j], lw[j], lh[j], 1, 0, 0, 0);
           }
-          if (sg > 0.3) {
-            postPass(lensLv[lk], lw[lk], lh[lk], lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0);
-            postPass(lensLv[3], lw[lk], lh[lk], lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1);
+          if (postOk && sg > 0.3) {
+            postOk = postPass(lensLv[lk], lw[lk], lh[lk], lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0) &&
+              postPass(lensLv[3], lw[lk], lh[lk], lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1);
           }
+          if (!postOk) lk = 0;
         } else {
           lk = 0;
         }
@@ -12206,8 +12310,8 @@ void main() {
   const rolesKept = new Map();
   function winSave(s) {
     Object.assign(s, {
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
-      extParallel, pvs, shaders, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd, pendingAdPeak,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      extParallel, pvs, shaders, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -12217,8 +12321,8 @@ void main() {
   }
   function winLoad(s) {
     ({
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
-      extParallel, pvs, shaders, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd, pendingAdPeak,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      extParallel, pvs, shaders, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -12452,11 +12556,12 @@ void main() {
         for (const kp of s.progs || []) if (kp && kp.p) sg.deleteProgram(kp.p);
         for (const pend of s.pendingProgs || []) dropPending(pend, sg);
         // (and what was started and not yet drawn with, where it closes before a frame took them)
-        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingPost, s.pendingAd, s.pendingAdPeak]) dropPending(pend, sg);
+        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingAd, s.pendingAdPeak]) dropPending(pend, sg);
         if (s.pvs) sg.deleteShader(s.pvs);
         if (s.progFlat) sg.deleteProgram(s.progFlat);
         if (s.progRect) sg.deleteProgram(s.progRect);
-        if (s.post) sg.deleteProgram(s.post);
+        for (const pm of s.postProgs || []) if (pm) sg.deleteProgram(pm.p);
+        for (const pend of s.pendingPostProgs || []) dropPending(pend, sg);
         if (s.adProg) sg.deleteProgram(s.adProg);
         if (s.adPeakProg) sg.deleteProgram(s.adPeakProg);
         if (s.veil) {
@@ -12473,9 +12578,9 @@ void main() {
     }
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
-      extParallel: null, pvs: null, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null, pendingAdPeak: null,
+      extParallel: null, pvs: null, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       shaders: newShaderState(), pendingProgs: new Array(PROGRAM_COUNT).fill(null),
-      progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
+      progGen: 0, progNow: null, postProgs: new Array(POST_MODES + 1).fill(null), vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
@@ -12596,10 +12701,10 @@ void main() {
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), progFlat: null,
-      extParallel: null, pvs: null, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null, pendingAdPeak: null,
+      extParallel: null, pvs: null, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       shaders: newShaderState(), pendingProgs: new Array(PROGRAM_COUNT).fill(null),
-      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
-      U: {}, PU: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
+      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, postProgs: new Array(POST_MODES + 1).fill(null), vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
+      U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),

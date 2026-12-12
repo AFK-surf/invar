@@ -202,8 +202,11 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   const oneKinds = () => ops
     .filter((op) => op[0] === 'shaderSource' && /^#version 300 es\n#define ONE_KIND -?\d+\n/.test(op[2]))
     .map((op) => Number(op[2].match(/#define ONE_KIND (-?\d+)/)[1]));
+  const postModes = () => ops
+    .filter((op) => op[0] === 'shaderSource' && /^#version 300 es\n#define POST_MODE \d+\n/.test(op[2]))
+    .map((op) => Number(op[2].match(/#define POST_MODE (\d+)/)[1]));
   return {
-    gl, ops, shaderSrc, progShaders, createdProgs, createdShaders, createdVs, deletedProgs, deletedShaders, createdSyncs, deletedSyncs, count, oneKinds,
+    gl, ops, shaderSrc, progShaders, createdProgs, createdShaders, createdVs, deletedProgs, deletedShaders, createdSyncs, deletedSyncs, count, oneKinds, postModes,
     setLost(v) { lost = v; },
   };
 }
@@ -795,9 +798,10 @@ test('only kind and post links consume the software budget, even with adaptive i
     const word = makeInst(7, -(40 * 4096 + 12));
     word[6] = 42;
     b.H.present(frameOf(glass, dark, word, makeInst(10)), 4, 1, 1, 1);
-    assert.equal([...b.gl.shaderSrc.values()].filter(src => src.includes('sampler2D u_lv1;')).length, 1);
+    assert.equal([...b.gl.shaderSrc.values()].filter(src => src.includes('sampler2D u_lv1;')).length, software ? 1 : 2);
+    assert.deepEqual(b.gl.postModes(), software ? [1] : [1, 2]);
     assert.deepEqual(b.gl.oneKinds(), software ? [] : [5, 13, 7, 10]);
-    assert.equal(b.gl.count('linkProgram') - before, software ? 4 : 8);
+    assert.equal(b.gl.count('linkProgram') - before, software ? 4 : 9);
     assert.equal(b.gl.count('fenceSync'), 1);
     assert.equal(b.gl.count('drawArraysInstanced'), 0);
   }
@@ -943,7 +947,7 @@ test('hidden pages pause links and a restored context discards the old requests'
   assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
 });
 
-test('SwiftShader first draws the shared post program, then single and merged liquid as physical kind 6', () => {
+test('SwiftShader first draws the requested post modes, then single and merged liquid as physical kind 6', () => {
   const b = softwareBrowser();
   const { draws, instances, uploads } = traceFirstUse(b);
   const regular = makeInst(6, 0, -1);
@@ -953,23 +957,24 @@ test('SwiftShader first draws the shared post program, then single and merged li
   const tail = makeInst(6, -1, -3);
   const merged = makeInst(6, 8, -4);
   b.H.present(frameOf(regular, clear, tail, merged), 4, 1, 1, 1);
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 4; i++) {
     assert.equal(b.gl.count('linkProgram'), i);
-    assert.deepEqual(b.gl.oneKinds(), [13, 6].slice(0, i - 1));
+    assert.deepEqual(b.gl.postModes(), [1, 2].slice(0, i));
+    assert.deepEqual(b.gl.oneKinds(), [13, 6].slice(0, Math.max(0, i - 2)));
     assert.equal(draws.length, i);
     assert.equal(uploads.length, 0);
-    assert.equal(draws.at(-1).op, i === 1 ? 'drawArrays' : 'drawArraysInstanced');
+    assert.equal(draws.at(-1).op, i <= 2 ? 'drawArrays' : 'drawArraysInstanced');
     assert.ok(draws.at(-1).fb && !draws.at(-1).feedback);
     assert.equal(b.gl.count('deleteFramebuffer'), i);
     assert.equal(b.gl.count('deleteTexture'), i);
-    if (i < 3) assert.ok(b.runNextRaf());
+    if (i < 4) assert.ok(b.runNextRaf());
   }
   assert.deepEqual(instances.map(([, inst]) => inst[5]), [6, 6]);
   assert.deepEqual(compactKinds(b.gl), [13, 6]);
   assert.deepEqual(instanceDraws(b), [['13', 1], ['6', 1]]);
   const { RGBA8, RGB10_A2 } = b.gl.gl;
   const formats = b.gl.ops.filter(([op]) => op === 'texStorage2D').map(op => op.slice(3));
-  assert.deepEqual(formats, [RGB10_A2, RGBA8, RGBA8].map(f => [f, 1, 1]));
+  assert.deepEqual(formats, [RGB10_A2, RGB10_A2, RGBA8, RGBA8].map(f => [f, 1, 1]));
   assert.ok(b.runNextRaf());
   assert.equal(uploads.length, 1);
   assert.equal(b.waiting(), false);
@@ -988,7 +993,8 @@ test('SwiftShader keeps the box, single liquid and kind 18 distinct from the fal
     const frame = frameOf(box, liquid, makeInst(16), makeInst(18));
     b.H.present(frame, 4, 1, 1, 1);
     assert.deepEqual(b.gl.oneKinds(), [], 'post comes first');
-    for (let i = 0; i < 4; i++) assert.ok(b.runNextRaf());
+    for (let i = 0; i < 5; i++) assert.ok(b.runNextRaf());
+    assert.deepEqual(b.gl.postModes(), [1, 2]);
     const keys = full ? ['0', '13', '-1', '18'] : ['13:plain', '-1', '18', '0:plain'];
     assert.deepEqual(compactKinds(b.gl), keys.map(k => parseInt(k, 10)));
     assert.deepEqual(b.gl.oneKinds(), keys.map(k => parseInt(k, 10)));
@@ -997,8 +1003,8 @@ test('SwiftShader keeps the box, single liquid and kind 18 distinct from the fal
     assert.equal(uploads.length, 0);
     assert.ok(b.runNextRaf());
     assert.equal(uploads.length, 1);
-    assert.equal(b.gl.count('linkProgram'), 5);
-    assert.equal(b.gl.count('fenceSync'), 9);
+    assert.equal(b.gl.count('linkProgram'), 6);
+    assert.equal(b.gl.count('fenceSync'), 11);
     assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
   }
 });
@@ -1494,7 +1500,9 @@ test('startup, clear-only frames and late first use submit nothing speculative',
   const from = b.gl.ops.length;
   const lens = makeInst(8);
   lens[12] = 1;
-  const frame = frameOf(makeInst(5, 0, -1), lens, makeInst(10), makeInst(4, 0, 7));
+  const glass = makeInst(5, 0, -1);
+  glass[7] = 0.5;
+  const frame = frameOf(glass, lens, makeInst(10), makeInst(4, 0, 7));
   b.H.present(frame, 4, 1, 1, 1);
   const ops = b.gl.ops.slice(from);
   assert.deepEqual(b.gl.oneKinds(), [1, 5, 8, 10, 4]);
@@ -2166,6 +2174,254 @@ test('a superseded plain compile does not hold up a mixed frame', () => {
   assert.equal(b.gl.ops.slice(from).filter(([, , param]) => param === 0x91b1).length, 2);
 });
 
+function postGlass(blur, kind = 5, tid = -1) {
+  const item = makeInst(kind, 0, tid);
+  item[7] = blur;
+  if (kind === 6) item[11] = 0.2;
+  return item;
+}
+
+// Record the bound program independently of the mode sent in u_a.
+function tracePost(b) {
+  const { gl, progShaders, shaderSrc } = b.gl;
+  const draws = [], samplers = new Map();
+  let active, mode, params, coefficients;
+  const use = gl.useProgram, draw = gl.drawArrays;
+  gl.useProgram = p => {
+    use(p);
+    active = p?.id;
+    const fs = progShaders.get(active)?.[1];
+    mode = Number(shaderSrc.get(fs?.id)?.match(/^#version 300 es\n#define POST_MODE (\d+)/)?.[1]);
+  };
+  gl.uniform1i = (loc, unit) => {
+    if (!mode) return;
+    assert.equal(loc.p, active);
+    samplers.set(active + loc.u, unit);
+  };
+  gl.uniform4f = (loc, x, y, z) => {
+    if (mode && loc.u === 'u_a') {
+      assert.equal(loc.p, active);
+      params = z;
+    }
+  };
+  gl.uniform4fv = (loc, values) => {
+    if (mode && loc.u === 'u_c') {
+      assert.equal(loc.p, active);
+      coefficients = values.length;
+    }
+  };
+  gl.drawArrays = (...args) => {
+    if (mode) {
+      assert.equal(params, mode);
+      for (const unit of mode === 4 ? [0, 1, 2, 3] : mode === 5 ? [0, 3] : [0]) {
+        assert.equal(samplers.get(active + (unit ? 'u_lv' + unit : 'u_src')), unit);
+      }
+      draws.push({ mode, coefficients });
+      params = coefficients = undefined;
+    }
+    draw(...args);
+  };
+  return draws;
+}
+
+test('post plans match actual passes, including the first run of a shared capture', () => {
+  const progressive = postGlass(2);
+  progressive[22] = -1;
+  const square = postGlass(-0.5);
+  square[4] = -1;
+  const outer = square.slice();
+  outer[47] = 5;
+  const lens = makeInst(8);
+  lens[12] = 1;
+  for (const [label, items, expected] of [
+    ['zero blur', [postGlass(0)], []],
+    ['square', [square], [2]],
+    ['outer corner', [outer], [3, 2]],
+    ['contained', [postGlass(-3)], [3, 1, 2]],
+    ['progressive', [progressive], [1, 2, 4]],
+    ['dual sharp', [postGlass(1, 6)], [1, 6, 5]],
+    ['dual Gaussian', [postGlass(3, 6)], [1, 6, 2, 5]],
+    ['shared capture', [postGlass(0.5), makeInst(1), progressive], [2]],
+    ['lens resets capture', [postGlass(0.5), lens, makeInst(1), progressive], [2, 1, 4]],
+  ]) {
+    let ready = false;
+    const b = makeBrowser({ completionStatus: () => ready });
+    const draws = tracePost(b);
+    b.H.present(frameOf(...items), items.length, 1, 1, 1);
+    assertDeferred(b);
+    assert.deepEqual(b.gl.postModes(), expected, label);
+    const submitted = new Set(b.gl.createdProgs);
+    ready = true;
+    assert.ok(b.runNextRaf(), label);
+    assert.deepEqual(b.gl.createdProgs, submitted, label + ': no late link during draw');
+    assert.deepEqual([...new Set(draws.map(d => d.mode))], expected, label);
+    for (const { mode, coefficients } of draws) {
+      assert.equal(!!coefficients, [3, 4, 5].includes(mode), label);
+    }
+  }
+});
+
+test('an invisible lens skips its progressive child without starting a shader wait', () => {
+  const b = makeBrowser({ completionStatus: () => false });
+  const hidden = makeInst(8);
+  hidden[7] = 5;
+  hidden[11] = 0;
+  hidden[12] = 1;
+  const progressive = postGlass(2);
+  progressive[22] = -1;
+  b.H.present(frameOf(hidden, progressive), 2, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), []);
+  assert.equal(b.gl.count('compileShader'), 0);
+  assert.equal(b.gl.count('linkProgram'), 0);
+  assert.equal(b.gl.count('drawArrays'), 0);
+  assert.equal(b.gl.count('drawArraysInstanced'), 0);
+  assert.equal(b.runNextRaf(), false);
+});
+
+test('a replacement waits for the post fence and only draws the latest modes', () => {
+  let ready = false;
+  const b = softwareBrowser({ syncStatus: () => ready });
+  const draws = tracePost(b);
+  let first = 0;
+  b.H.setOnFirstPresented(() => first++);
+  b.H.present(postGlass(-3), 1, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), [3]);
+  b.H.present(postGlass(1, 6), 1, 1, 1, 1);
+  b.H.present(postGlass(0.5), 1, 1, 1, 1);
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(b.gl.postModes(), [3]);
+  ready = true;
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(b.gl.postModes(), [3, 2]);
+  assert.deepEqual(draws.map(d => d.mode), [2]);
+  ready = false;
+  b.H.present(postGlass(-0.5), 1, 1, 1, 1);
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(b.gl.oneKinds(), []);
+  ready = true;
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(draws.map(d => d.mode), [2, 3], 'adopt the skipped link without relinking');
+  assert.equal(first, 0);
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(b.gl.oneKinds(), [5]);
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(draws.map(d => d.mode), [2, 3, 3, 2, 2]);
+  assert.deepEqual(b.gl.postModes(), [3, 2]);
+  assert.equal(first, 1);
+  assert.equal(b.waiting(), false);
+  assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+});
+
+test('a synchronous layer adopts a pending post at its own scale without draining the frame', () => {
+  let ready = false;
+  const b = softwareBrowser({ syncStatus: () => ready });
+  const item = postGlass(-1.5);
+  b.H.present(item, 1, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), [3]);
+  assert.equal(b.H.layerRender(1, 160, 120, 1, item, 1), 1);
+  assert.deepEqual(b.gl.postModes(), [3, 2]);
+  assert.equal(b.gl.count('fenceSync'), 1);
+  ready = true;
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(b.gl.postModes(), [3, 2, 1]);
+  assert.ok(b.runNextRaf());
+  assert.equal(b.waiting(), false);
+  assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+});
+
+test('stalled post modes advance one fence at a time, invalid or missing fences draw synchronously', () => {
+  for (const path of ['timeout', 'invalid', 'absent']) {
+    const nowRef = { now: 0 };
+    const b = softwareBrowser({ nowRef, fenceSync: path !== 'absent', syncStatus: () => false });
+    if (path === 'invalid') b.gl.gl.getSyncParameter = () => null;
+    let first = 0;
+    b.H.setOnFirstPresented(() => first++);
+    b.H.present(postGlass(-3), 1, 1, 1, 1);
+    if (path === 'timeout') {
+      nowRef.now = 5000;
+      for (let i = 0; i < 8; i++) {
+        assert.equal(first, 0);
+        assert.equal(b.gl.createdSyncs.size, i + 1);
+        assert.deepEqual(b.gl.postModes(), [3, 1, 2].slice(0, 1 + Math.floor(i / 2)));
+        assert.ok(b.runNextRaf());
+      }
+    }
+    assert.equal(first, 1);
+    assert.deepEqual(b.gl.postModes(), [3, 1, 2]);
+    assert.equal(b.waiting(), false);
+    assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+  }
+});
+
+test('a failed post link is discarded alone and retried with its shared vertex', () => {
+  let fail = true;
+  const b = makeBrowser({ parallel: false, failLink: src => fail && src.includes('#define POST_MODE 1\n') });
+  const item = postGlass(-3);
+  assert.throws(() => b.H.present(item, 1, 1, 1, 1), /post 1: FS: shader-log-\d+\nprog-log-/);
+  const [kept, failed] = b.gl.createdProgs;
+  const [vs, fs] = b.gl.progShaders.get(failed);
+  assert.ok(b.gl.deletedProgs.has(failed) && b.gl.deletedShaders.has(fs.id));
+  assert.ok(!b.gl.deletedProgs.has(kept) && !b.gl.deletedShaders.has(vs.id));
+  fail = false;
+  b.H.present(item, 1, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), [3, 1, 2, 1]);
+  assert.equal(b.gl.progShaders.get([...b.gl.createdProgs].at(-1))[0], vs);
+});
+
+test('post programs and pending links belong to one window and context generation', async () => {
+  let ready = true;
+  const b = makeBrowser({ completionStatus: () => ready, onFrame(H) {
+    if (H.windows(4, 0, '') > 0) H.present(postGlass(-5), 1, 1, 1, 1);
+  } });
+  await flushMicrotasks();
+  b.H.present(postGlass(0.5), 1, 1, 1, 1);
+  for (const pending of [false, true]) {
+    ready = !pending;
+    const wid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+    const popup = b.popups.at(-1);
+    popup.rafs.shift()(16);
+    assert.deepEqual(popup.gl.postModes(), [3, 1, 2]);
+    if (pending) assertDeferred(popup);
+    b.H.windows(3, wid, '');
+    await flushMicrotasks();
+    assert.deepEqual(popup.gl.deletedProgs, popup.gl.createdProgs);
+    assert.deepEqual(popup.gl.deletedShaders, popup.gl.createdShaders);
+  }
+  b.H.present(postGlass(-5), 1, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), [2, 3, 1]);
+  const stale = b.mainRafs.at(-1);
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  b.gl.setLost(false);
+  b.canvas.dispatch('webglcontextrestored', {});
+  ready = true;
+  b.H.present(postGlass(-5), 1, 1, 1, 1);
+  stale.fn();
+  assert.deepEqual(b.gl.postModes(), [2, 3, 1, 3, 1, 2]);
+});
+
+test('post modes link once per requested pass before the first draw', () => {
+  let ready = false;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const blur = makeInst(14);
+  blur[7] = 1.5; // At 2x a layer skips downsampling, unlike a lens.
+  const lens = makeInst(8);
+  lens[7] = 1.5;
+  lens[12] = 1;
+  const body = [blur, makeInst(1), makeInst(15)];
+  const frame = frameOf(...body, lens, makeInst(1), ...body);
+  b.H.present(frame, 8, 1, 1, 1);
+  assertDeferred(b);
+  assert.deepEqual(b.gl.postModes(), [2, 1]);
+  const submitted = new Set(b.gl.createdProgs);
+  ready = true;
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(new Set(linkChecks(b).map(op => op[1])), submitted);
+  assert.deepEqual(b.gl.createdProgs, submitted);
+  b.H.present(frame, 8, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), [2, 1]);
+});
+
 test('blur, lens, veil and dark adaptive passes join the same batch before any adoption', () => {
   let ready = false;
   const b = makeBrowser({ completionStatus: () => ready });
@@ -2185,7 +2441,8 @@ test('blur, lens, veil and dark adaptive passes join the same batch before any a
   assertDeferred(b);
   const submitted = new Set(b.gl.createdProgs);
   assert.deepEqual(b.gl.oneKinds(), [4, 13, 7, 8, 11, 1]);
-  assert.equal(submitted.size, 11, 'six kinds plus rect, post, adaptive, peak and veil');
+  assert.deepEqual(b.gl.postModes(), [2, 1]);
+  assert.equal(submitted.size, 12, 'six kinds plus rect, two post modes, adaptive, peak and veil');
   ready = true;
   b.runNextRaf();
   assert.deepEqual(new Set(linkChecks(b).map(op => op[1])), submitted);
