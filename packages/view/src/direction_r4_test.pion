@@ -1,0 +1,201 @@
+// Regressions from a third independent review of the direction work, kept: what is bound as it changes before the
+// first direction and turns later, what another writes over a group's side, a node with its own direction moved into
+// a column, one notification per move, 160 boxes of logical sides alone not woken by their holder's row.
+
+import "signals"
+
+fn r4_late(kind : Int, seed : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if seed { root.dir(Some(Direction::Ltr)) |> ignore }
+  let on = signals::signal(false)
+  let side = fn() { if on.get() { Some(Along::Start) } else { Some(Along::Middle) } }
+  let p = root.box(fn(v : View) {
+    v.width(200.0).height(60.0)
+    if kind == 0 { v.row(fn() { on.get() }) |> ignore }
+    if kind == 1 { v.lines_up(side) |> ignore }
+  })
+  let k = p.box(fn(v : View) {
+    v.width(40.0).height(20.0)
+    if kind == 2 { v.lined_up(side) |> ignore }
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  let before = k.rect().0
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  on.set(true)
+  tree.frame(300.0,300.0,now=32.0)
+  let after = k.rect().0
+  let rtl = k.dir_is_rtl()
+  tree.dispose()
+  debug_assert(rtl && after == 160.0, "kind=\{kind} seed=\{seed} before=\{before} rtl=\{rtl} after=\{after}")
+}
+test "direction r4: row false at catch up" { r4_late(0,false) }
+test "direction r4: lines middle at catch up" { r4_late(1,false) }
+test "direction r4: lined middle at catch up" { r4_late(2,false) }
+test "direction r4: row seeded" { r4_late(0,true) }
+test "direction r4: lines seeded" { r4_late(1,true) }
+test "direction r4: lined seeded" { r4_late(2,true) }
+
+fn r4_override(tick : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(Some(Direction::Ltr)) |> ignore
+  let on = signals::signal(false)
+  let p = root.box(fn(k : View) {
+    k.sets_together(fn() { on.get() },fn(v) { k.width(if v {200.0} else {180.0}).pad(7.0) |> ignore })
+    k.padding_logical((0.0,4.0,0.0,10.0)) |> ignore
+  })
+  let a = p.box(fn(v : View) { v.width(40.0).height(10.0) |> ignore })
+  tree.frame(300.0,300.0,now=0.0)
+  let start = a.rect().0
+  if tick { on.set(true) }
+  tree.frame(300.0,300.0,now=16.0)
+  let mid = a.rect().0
+  root.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=32.0)
+  let end = a.rect().0
+  tree.dispose()
+  debug_assert(start == 10.0 && mid == 10.0 && end == 4.0,"tick=\{tick} x=\{start}->\{mid}->\{end}")
+}
+test "direction r4: group lost padding then reruns" { r4_override(true) }
+test "direction r4: group lost padding no rerun" { r4_override(false) }
+
+fn r4_axis(own : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl)) |> ignore
+  let a = root.box(fn(k : View) { k.width(200.0).height(60.0).row(true) |> ignore })
+  let b = root.box(fn(k : View) { k.width(200.0).height(60.0) |> ignore })
+  let h = a.slot("a")
+  let to = b.slot("b")
+  let v = h.box(fn(k : View) {
+    if own { k.dir(Some(Direction::Rtl)) |> ignore }
+    k.width(40.0).height(20.0).lined_up(Some(Along::Start)) |> ignore
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  let start = v.rect().0
+  let wake = h.park(v)
+  to.take_in(v)
+  wake()
+  tree.frame(300.0,300.0,now=16.0)
+  let right = v.rect().0 - b.rect().0
+  let row = v.in_row()
+  tree.dispose()
+  debug_assert(!row && right == 160.0,"own=\{own} before=\{start} in_row=\{row} after=\{right}")
+}
+test "direction r4: move into column same rtl" { r4_axis(false) }
+test "direction r4: move into column with own rtl" { r4_axis(true) }
+
+fn r4_topology(said : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if said { root.dir(Some(Direction::Rtl)) |> ignore }
+  let a = root.slot("one")
+  let b = root.slot("two")
+  let child = a.box(fn(v : View) { v.width(20.0).height(20.0) |> ignore })
+  let calls = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    let _ = child.context_parent_step()
+    calls.v = calls.v + 1
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  let wake = a.park(child)
+  let before = calls.v
+  b.take_in(child)
+  let changed = calls.v-before
+  wake()
+  tree.frame(300.0,300.0,now=16.0)
+  stop()
+  tree.dispose()
+  debug_assert(changed == 1,"said=\{said} count during take_in=\{changed}")
+}
+test "direction r4: physical edge once plain" { r4_topology(false) }
+test "direction r4: physical edge once rtl" { r4_topology(true) }
+
+fn r4_row(said : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if said { root.dir(Some(Direction::Ltr)) |> ignore }
+  let holder = root.box(fn(k : View) { k.width(200.0).height(200.0).row(false) |> ignore })
+  for _ in 0..<160 {
+    holder.box(fn(v : View) { v.width(1.0).height(1.0).padding_logical((0.0,0.0,0.0,0.0)) |> ignore }) |> ignore
+  }
+  tree.frame(300.0,300.0,now=0.0)
+  let fan = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_, n) { fan.v = n }))
+  holder.row(true) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  tree.dispose()
+  debug_assert(fan.v == 0,"said=\{said} row change FAN_OUT=\{fan.v}")
+}
+test "direction r4: unrelated parent axis plain" { r4_row(false) }
+test "direction r4: unrelated parent axis ltr" { r4_row(true) }
+
+test "direction r4: nested logical links retarget and release" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let a = root.box(fn(_ : View) { () })
+  let b = root.box(fn(_ : View) { () })
+  let p = root.box(fn(v : View) { v.inherit_context_from(a) |> ignore })
+  let q = root.box(fn(v : View) { v.inherit_context_from(p) |> ignore })
+  let c = q.box(fn(v : View) { v.words("abc.") |> ignore })
+  a.dir(Some(Direction::Rtl)) |> ignore
+  b.dir(Some(Direction::Ltr)) |> ignore
+  tree.frame(300.0,300.0,now=0.0)
+  let x = c.words_rtl_now()
+  p.inherit_context_from(b) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let y = c.words_rtl_now()
+  p.inherit_context_from(a) |> ignore
+  tree.frame(300.0,300.0,now=32.0)
+  let z = c.words_rtl_now()
+  root.drop(a)
+  tree.frame(300.0,300.0,now=48.0)
+  let last = c.words_rtl_now()
+  tree.dispose()
+  debug_assert(x && !y && z && !last,"nested words \{x}->\{y}->\{z}->\{last}")
+}
+test "direction r4: group 64 and 128 independent" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let flip = signals::signal(false)
+  let a = tree.root().box(fn(k : View) {
+    k.sets_together(fn() { flip.get() },fn(on) {
+      k.words_middle(on).opens(Some(1.0)) |> ignore
+    }) |> ignore
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  a.opens(Option::None) |> ignore
+  flip.set(true)
+  tree.frame(300.0,300.0,now=16.0)
+  let middle = tree.nodes[a.id().at].look.words_middle()
+  tree.dispose()
+  debug_assert(middle, "group lost 128 when 64 changed")
+}
+test "direction r4: group updates logical sides in both directions" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let active = signals::signal(false)
+  let p = tree.root().box(fn(k : View) {
+    k.width(200.0).height(60.0)
+    k.sets_together(fn() { active.get() },fn(on) {
+      k.padding_logical((0.0, if on { 5.0 } else { 4.0 }, 0.0, if on { 11.0 } else { 10.0 })) |> ignore
+    }) |> ignore
+  })
+  let a = p.box(fn(k : View) { k.width(20.0).height(10.0) |> ignore })
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().0
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=16.0)
+  let y = a.rect().0
+  active.set(true)
+  tree.frame(300.0,300.0,now=32.0)
+  let z = a.rect().0
+  p.dir(Some(Direction::Ltr)) |> ignore
+  tree.frame(300.0,300.0,now=48.0)
+  let w = a.rect().0
+  tree.dispose()
+  debug_assert(x==10.0 && y==4.0 && z==5.0 && w==11.0,"x=\{x} y=\{y} z=\{z} w=\{w}")
+}

@@ -1343,7 +1343,7 @@ pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "")
 
 ///|
 /// How what it holds lines up across it (None: stretched across it; their starts, middles or ends), as it changes:
-/// layout's.
+/// layout's. Across a column right to left (View::dir) its start is its right and its end its left.
 
 pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, along, .Layout, fn(a) {
@@ -1353,8 +1353,25 @@ pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : Stri
       Some(Along::Middle) => .Center
       Some(Along::End) => .FlexEnd
     }
+    // (across a column right to left, its start its right: View::dir_box)
+    if self.tree.dirs_touched {
+      self.dir_intent_lines(a)
+    }
   })
+  if self.tree.dir_said_n > 0 {
+    self.dir_box_follow()
+  }
   self
+}
+
+///|
+/// Its start for its end and its end for its start (across a column right to left).
+fn along_mirrored(a : Option[Along]) -> Option[Along] {
+  match a {
+    Some(Along::Start) => Some(Along::End)
+    Some(Along::End) => Some(Along::Start)
+    other => other
+  }
 }
 
 ///|
@@ -1374,8 +1391,8 @@ pub fn View::fills_across(self : View, into on : Live[Bool], loc~ : String = "")
 /// Where it lines up across what holds it, whatever that lines up what it holds by (View::lines_up), as it changes:
 /// at its start, in its middle or at its end there, as big across as what it holds comes to, never stretched (flex's
 /// align-self: flex-start, center, flex-end; CSS's w-fit in a column); None, as what holds it lines it up. Its start
-/// and end are those View::lines_up says: one said of each lands in the same place (a view's layout has no direction of
-/// its own: right to left, Start is still the left of a column, as it is for View::lines_up). It and
+/// and end are those View::lines_up says: one said of each lands in the same place (right to left, View::dir, Start is
+/// the right of a column, as it is for View::lines_up). It and
 /// View::fills_across say the same thing of it, so the last of them said stands. Layout's.
 pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .FillsAcross, along, .Layout, fn(a) {
@@ -1385,7 +1402,14 @@ pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : Stri
       Some(Along::Middle) => .Center
       Some(Along::End) => .FlexEnd
     }
+    // (across a column right to left, its start its right: View::dir_box)
+    if self.tree.dirs_touched {
+      self.dir_intent_lined(a)
+    }
   })
+  if self.tree.dir_said_n > 0 {
+    self.dir_box_follow()
+  }
   self
 }
 

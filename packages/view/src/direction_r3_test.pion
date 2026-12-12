@@ -1,0 +1,143 @@
+// Regressions from a second independent review of the direction work, kept: subtrees made before any direction and
+// then taken in or linked under one, 160 of them moved at once, and what View::sets_together sets with a direction.
+
+import "signals"
+
+fn r3_move(portal : Bool, seeded : Bool, many : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if seeded { root.dir(Some(Direction::Ltr)) |> ignore }
+  let a = root.box(fn(_ : View) { () })
+  let b = root.box(fn(_ : View) { () })
+  let h = a.slot("a")
+  let into_b = b.slot("b")
+  let container = if portal { root.box(fn(k : View) { k.inherit_context_from(a) |> ignore }) } else { h.box(fn(_ : View) { () }) }
+  let r = container.box(fn(k : View) { k.width(200.0).height(20.0).row(true) |> ignore })
+  let k = r.box(fn(k : View) { k.width(40.0).height(10.0).words("a.") |> ignore })
+  if many {
+    for _ in 0..<159 { container.box(fn(v : View) { v.words("test") |> ignore }) |> ignore }
+  }
+  let c = signals::computed(fn(_ : Option[Bool]) { k.dir_is_rtl() })
+  let start = c.get()
+  tree.frame(400.0,400.0,now=0.0)
+  b.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(400.0,400.0,now=12.0)
+  let fan = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_, n) { fan.v = n }))
+  if portal {
+    container.inherit_context_from(b) |> ignore
+  } else {
+    let wake = h.park(container)
+    into_b.take_in(container)
+    wake()
+  }
+  tree.frame(400.0,400.0,now=24.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  let direct = k.dir_is_rtl()
+  let read = c.get()
+  let words = k.words_rtl_now()
+  let x = k.rect().0 - r.rect().0
+  c.dispose()
+  tree.dispose()
+  debug_assert(!start && direct && read && words && x == 160.0 && fan.v == 0, "portal=\{portal} seed=\{seeded} many=\{many} direct=\{direct} read=\{read} words=\{words} x=\{x} FAN_OUT=\{fan.v}")
+}
+test "direction r3: move into first declared" { r3_move(false,false,false) }
+test "direction r3: retarget into first declared" { r3_move(true,false,false) }
+test "direction r3: move seeded" { r3_move(false,true,false) }
+test "direction r3: retarget seeded" { r3_move(true,true,false) }
+test "direction r3: move 160" { r3_move(false,true,true) }
+test "direction r3: retarget 160" { r3_move(true,true,true) }
+
+fn r3_group(seed : Bool, late : Bool) -> Unit {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  if seed { root.dir(Some(Direction::Rtl)) |> ignore }
+  let active = signals::signal(true)
+  let p = root.box(fn(p : View) {
+    p.width(200.0).height(80.0).sets_together(fn() { active.get() }, fn(v) { p.row(v) |> ignore }) |> ignore
+  })
+  let a = p.box(fn(v : View) { v.width(40.0).height(20.0) |> ignore })
+  let b = p.box(fn(v : View) { v.width(40.0).height(20.0) |> ignore })
+  if late { p.dir(Some(Direction::Rtl)) |> ignore }
+  tree.frame(400.0,400.0,now=0.0)
+  let initial = a.rect().0
+  active.set(false)
+  tree.frame(400.0,400.0,now=16.0)
+  let y = b.rect().1 - a.rect().1
+  tree.dispose()
+  debug_assert(y == 20.0, "seed=\{seed} late=\{late} initial x=\{initial}, second y delta=\{y}")
+}
+test "direction r3: sets together row seed" { r3_group(true,false) }
+test "direction r3: sets together row first dir" { r3_group(false,true) }
+test "direction r3: sets together row plain" { r3_group(false,false) }
+
+test "direction r3: same group direction and cuts_softly independent" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let flip = signals::signal(false)
+  let a = tree.root().box(fn(k : View) {
+    k.sets_together(fn() { flip.get() },fn(on) {
+      k.dir(Some(if on { Direction::Rtl } else { Direction::Ltr })).cuts_softly(true) |> ignore
+    }) |> ignore
+  })
+  tree.frame(300.0,300.0,now=0.0)
+  a.cuts_softly(false) |> ignore
+  flip.set(true)
+  tree.frame(300.0,300.0,now=16.0)
+  let rtl = a.dir_is_rtl()
+  let cut = tree.cut_soft_of(a.id()).is_some()
+  tree.dispose()
+  debug_assert(rtl && !cut,"rtl=\{rtl} cut=\{cut}")
+}
+test "direction r3: dir_said_n removal and reuse" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  for i in 0..<100 {
+    let a = root.box(fn(k : View) { k.dir(Some(Direction::Rtl)).dir(Option::None) |> ignore })
+    let b = a.box(fn(k : View) { k.words("abc").dir(Some(Direction::Rtl)) |> ignore })
+    tree.frame(300.0, 300.0, now=i.to_double() * 16.0)
+    debug_assert(root.dirs_said() && b.words_rtl_now() && !a.dir_is_rtl(),"on \{i}")
+    root.drop(a)
+    debug_assert(!root.dirs_said(),"off \{i}")
+    let x = root.box(fn(k : View) { k.words("abc") |> ignore })
+    debug_assert(!x.words_rtl_now() && !x.dir_is_rtl(),"reuse \{i}")
+    root.drop(x)
+  }
+  tree.dispose()
+}
+test "direction r3: late direction group alignment" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let start = signals::signal(true)
+  let p = tree.root().box(fn(k : View) {
+    k.width(200.0).height(50.0).sets_together(fn() { start.get() }, fn(v) { k.lines_up(Some(if v { Along::Start } else { Along::End })) |> ignore }) |> ignore
+  })
+  let a = p.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  p.dir(Some(Direction::Rtl)) |> ignore
+  tree.frame(300.0,300.0,now=0.0)
+  let x = a.rect().0
+  start.set(false)
+  tree.frame(300.0,300.0,now=16.0)
+  let y = a.rect().0
+  tree.dispose()
+  debug_assert(x == 160.0 && y == 0.0, "group x=\{x} end=\{y}")
+}
+test "direction r3: later explicit override wins over grouped row" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(Some(Direction::Ltr)) |> ignore
+  let on = signals::signal(false)
+  let p = root.box(fn(k : View) {
+    k.sets_together(fn() { on.get() }, fn(v) { k.width(if v { 200.0 } else { 180.0 }).row(v) |> ignore }) |> ignore
+    k.row(false) |> ignore
+  })
+  let a = p.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  let b = p.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  tree.frame(300.0,300.0,now=0.0)
+  on.set(true)
+  tree.frame(300.0,300.0,now=16.0)
+  let y = b.rect().1 - a.rect().1
+  let w = p.rect().2
+  tree.dispose()
+  debug_assert(w == 200.0 && y == 10.0, "w=\{w} y=\{y}")
+}

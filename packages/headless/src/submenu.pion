@@ -55,7 +55,7 @@ pub struct Submenu {
   priv open_delay_ms : Double
   priv close_delay_ms : Double
   priv corridor_ms : Double
-  priv rtl : Bool
+  priv rtl : Option[Bool]
   priv waiting : signals::Ref[() -> Unit]
   priv opener : signals::Signal[Option[view::View]]
   priv shown : signals::Signal[Option[view::View]]
@@ -74,7 +74,6 @@ pub fn Submenu::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_ms?
   let open_delay_ms = open_delay_ms.unwrap_or(180.0)
   let close_delay_ms = close_delay_ms.unwrap_or(150.0)
   let corridor_ms = corridor_ms.unwrap_or(300.0)
-  let rtl = rtl.unwrap_or(false)
 
   Submenu::{
     now: open,
@@ -218,9 +217,9 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let in_node = in_node.unwrap_or(false)
 
-  let key_open = match open_key {
-    Some(k) => k
-    Option::None => if rtl.unwrap_or(sub.rtl) { group_key_left } else { group_key_right }
+  let rtl = match rtl {
+    Some(r) => Some(r)
+    Option::None => sub.rtl
   }
   let off = fn() { (self.off)() || disabled() }
   // (pressed: by Enter or Space the keys go into it, as they came; by the pointer, or asked, they stay where they are:
@@ -234,6 +233,11 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
     }
   })
   node.on_key(fn(k) {
+    // (→ opens it, ← right to left: as said, else as its direction is when the key comes)
+    let key_open = match open_key {
+      Some(k) => k
+      Option::None => if rtl_at(rtl, node) { group_key_left } else { group_key_right }
+    }
     if k.mods == 0 && k.code == key_open && !off() && node.focused() {
       sub.open_now(true)
       true
@@ -299,9 +303,22 @@ pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Me
   let wraps = wraps.unwrap_or(true)
   let typeahead = typeahead.unwrap_or(true)
 
-  let key_close = match close_key {
-    Some(k) => k
-    Option::None => if rtl.unwrap_or(self.rtl) { group_key_right } else { group_key_left }
+  let rtl = match rtl {
+    Some(r) => Some(r)
+    Option::None => self.rtl
+  }
+  // (← closes it, → right to left: as said, else as its direction is when the key comes)
+  let key_close = fn() {
+    match close_key {
+      Some(k) => k
+      Option::None => {
+        let at = match self.shown.untracked() {
+          Some(m) => m
+          Option::None => parent
+        }
+        if rtl_at(rtl, at) { group_key_right } else { group_key_left }
+      }
+    }
   }
   let v = menu(parent, fn(v, m) {
     // (the pointer over its padding is over it, and a press there is its own, not one outside it: before its look, which
@@ -323,7 +340,7 @@ pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Me
       Some(o) => o.ask_focus(visible=true) |> ignore
       Option::None => ()
     }
-  }, close_key=key_close, wraps=wraps, typeahead=typeahead, made_for=made_for.unwrap_or(loc), loc=loc)
+  }, close_key_by=key_close, wraps=wraps, typeahead=typeahead, made_for=made_for.unwrap_or(loc), loc=loc)
   // (touch-opened submenu stays open without hover until an outside press, selection, or Escape)
   window_downs_while(v, fn() { self.by_hand.v && (self.now)() }, fn(x, y) {
     if press_on(v, x, y) {

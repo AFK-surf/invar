@@ -22,7 +22,7 @@ pub struct RovingFocus {
   priv axis : GroupAxis
   priv roving : Bool
   priv wraps : Bool
-  priv rtl : Bool
+  priv rtl : Option[Bool]
   priv last : signals::Signal[Option[view::NodeId]]
   priv made : signals::Signal[Int]
   priv recovery : FocusRecovery
@@ -30,13 +30,12 @@ pub struct RovingFocus {
 
 ///|
 /// Create a new `RovingFocus` along `axis`. When `roving` is true, Tab stops on a single member (last focused live
-/// member, else first preferred, else first enabled). When `rtl` is true, horizontal arrow keys (`←`/`→`) are flipped.
+/// member, else first preferred, else first enabled). When `rtl` is true, horizontal arrow keys (`←`/`→`) are flipped;
+/// not said, as the focused member's direction is when the key comes (view::View::dir).
 pub fn RovingFocus::new(axis? : GroupAxis, roving? : Bool, wraps? : Bool, rtl? : Bool) -> RovingFocus {
   let axis = match axis { Some(v) => v, None => GroupAxis::Vertical }
   let roving = roving.unwrap_or(true)
   let wraps = wraps.unwrap_or(false)
-  let rtl = rtl.unwrap_or(false)
-
   RovingFocus::{
     items: [],
     axis: axis,
@@ -262,7 +261,7 @@ pub fn RovingFocus::step(self : RovingFocus, code : Int) -> Option[view::View] {
     }
   }
   guard n > 0 && focused_idx is Some(i) else { return Option::None }
-  let (prev, next) = axis_keys(self.axis, self.rtl)
+  let (prev, next) = axis_keys(self.axis, rtl_at(self.rtl, live[i]))
   let to = if prev.contains(code) {
     Some(if i > 0 { i - 1 } else if self.wraps { n - 1 } else { 0 })
   } else if next.contains(code) {

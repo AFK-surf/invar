@@ -167,6 +167,8 @@ pub struct Beside {
   pub host : Option[NodeId]
   pub flip : Bool
   pub while_seen : Bool
+  // (right to left, its start the anchor's right: said, or None as it and its anchor say, View::dir)
+  pub rtl : Option[Bool]
 }
 ///|
 /// How wide what goes beside another is (View::beside's `width`): as wide as what it holds says (`Own`), or as wide as
@@ -212,7 +214,7 @@ pub enum BesideWidth {
 /// as that is seen again. What stands for a pick by where it ends (a quote's pill: @ui's picked_end_piece), which a
 /// layer over all of the window holds, is never left over what is round what scrolls its words; leaving, where it last
 /// went, as ever, unless it was out of sight then.
-pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, flip? : Bool, while_seen? : Bool) -> View {
+pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, flip? : Bool, while_seen? : Bool, rtl? : Bool) -> View {
   let side = match side { Some(v) => v, None => Side::Bottom }
   let along = match along { Some(v) => v, None => Along::Middle }
   let offset = offset.unwrap_or(4.0)
@@ -257,6 +259,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
     host: host,
     flip: flip,
     while_seen: while_seen,
+    rtl: rtl,
   })
   if !self.tree.besides_at.contains(self.at) {
     self.tree.besides_at.push(self.at)
@@ -308,7 +311,7 @@ pub fn View::beside_slide(self : View, slide : () -> Option[(Double, Double, Dou
 /// Float over what holds it (`View::over(Is(true))`) and, when `anchor` is `Some`, place it beside `anchor`
 /// (`View::beside` with the same placement parameters).
 
-pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, loc~ : String = "") -> View {
+pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, rtl? : Bool, loc~ : String = "") -> View {
   let side = match side { Some(v) => v, None => Side::Bottom }
   let along = match along { Some(v) => v, None => Along::Middle }
   let offset = offset.unwrap_or(4.0)
@@ -321,7 +324,7 @@ pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, alon
   self.over(Live::Is(true), loc=loc)
   match anchor {
     Some(a) =>
-    self.beside(a.id(), side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host)
+    self.beside(a.id(), side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host, rtl?=rtl)
     Option::None => self
   }
 }
@@ -335,7 +338,7 @@ pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, alon
 /// before kept, and as wide as the new one where `width` says `Anchor`. What carries it there on a way is its own
 /// (@motion's moves_for, by the same that says its anchor): where it is placed is only ever beside its anchor now.
 
-pub fn View::beside_by(self : View, into anchor : Live[NodeId], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, loc~ : String = "") -> View {
+pub fn View::beside_by(self : View, into anchor : Live[NodeId], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, rtl? : Bool, loc~ : String = "") -> View {
   let side = match side { Some(v) => v, None => Side::Bottom }
   let along = match along { Some(v) => v, None => Along::Middle }
   let offset = offset.unwrap_or(4.0)
@@ -346,7 +349,7 @@ pub fn View::beside_by(self : View, into anchor : Live[NodeId], side? : Side, al
   let holds_side = holds_side.unwrap_or(false)
 
   self.bind(loc=loc, .BesideOf, anchor, .Place, fn(a) {
-    self.beside(a, side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host)
+    self.beside(a, side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host, rtl?=rtl)
     |> ignore
   })
   self
@@ -479,7 +482,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
     _ => rect
   }
   let on = if b.holds_side || b.lock_side { n.motion.went } else { None }
-  let (x, y, _) = place_beside(rect, self.laid_width_of(at), n.flex.height, self.last_w, self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset, padding=b.padding, flip=b.flip, clear=self.clear.untracked(), away?=self.away)
+  let (x, y, _) = place_beside(rect, self.laid_width_of(at), n.flex.height, self.last_w, self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset, padding=b.padding, flip=b.flip, rtl=self.beside_rtl(at, b), clear=self.clear.untracked(), away?=self.away)
   Some((x, y))
 }
 
@@ -1186,13 +1189,13 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   } else {
     (ct, cr, cb, cl)
   }
-  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=self_cap.away)
+  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, rtl=self_cap.beside_rtl(at, b), clear=beside_clear, away?=self_cap.away)
   let (x, y) = match n.input.beside_slide {
     Some(f) =>
     match signals::untracked(f) {
       Some((x_from, y_from, w_to, h_to, sp)) if sp < 0.999 =>
       if w_to > 0.0 && h_to > 0.0 {
-        let (x_to, y_to, _) = place_beside(rect, w_to * hs, h_to * hs, self_cap.last_w, self_cap.last_h, side=b.side, on=went, lock_side=true, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=self_cap.away)
+        let (x_to, y_to, _) = place_beside(rect, w_to * hs, h_to * hs, self_cap.last_w, self_cap.last_h, side=b.side, on=went, lock_side=true, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, rtl=self_cap.beside_rtl(at, b), clear=beside_clear, away?=self_cap.away)
         (x_from + (x_to - x_from) * sp, y_from + (y_to - y_from) * sp)
       } else {
         (x_from, y_from)
@@ -1227,4 +1230,24 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   }
   state_cap.set(at, 2)
   true
+}
+
+///|
+/// Whether node `at`, beside another as `b` says, goes beside it right to left: as `b` says, else as it says (View::dir,
+/// what holds it or the anchor an overlay is linked to: View::inherit_context_from), else as its anchor does; left to
+/// right where no node of the tree says a direction.
+fn Tree::beside_rtl(self : Tree, at : Int, b : Beside) -> Bool {
+  match b.rtl {
+    Some(v) => return v
+    Option::None => ()
+  }
+  if self.dir_said_n == 0 {
+    return false
+  }
+  signals::untracked(fn() {
+    match self.handle(at).dir_said() {
+      Some(d) => d == Direction::Rtl
+      Option::None => self.alive_id(b.anchor) && View::{ tree: self, at: b.anchor.at, gen: b.anchor.gen }.dir_is_rtl()
+    }
+  })
 }

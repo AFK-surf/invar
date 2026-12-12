@@ -47,6 +47,8 @@ struct Rich {
   shaped_in : Int
   cjk_override : Option[view::CjkOverride]
   code_cjk_override : Option[view::CjkOverride]
+  // (read as a paragraph right to left: its levels from a paragraph that runs so, View::dir)
+  rtl : Bool
 }
 
 ///|
@@ -75,7 +77,7 @@ fn link_first(runs : Array[text::Run], k : Int) -> Int {
 /// How far the line of a paragraph laid out in `lay` at `y` (in its terms; the last where under all of them) is moved
 /// across where each line stands in the middle of `center_in` (rich_line_x's; none where not given).
 fn rich_shift_at(lay : RichLayout, y : Double, center_in : Double) -> Double {
-  if center_in < 0.0 || lay.line_y.length() == 0 {
+  if !words_lined_in(center_in) || lay.line_y.length() == 0 {
     return 0.0
   }
   let mut l = lay.line_y.length() - 1
@@ -583,7 +585,7 @@ fn rich_kept_of(r : Rich) -> RichKept {
         rich_kept_thin()
       }
       // (its runs as they are now: what it was given may be changed in place after)
-      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
+      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override, rtl: base_1.rtl } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
       rich_kept.set(key, k)
       k
     }
@@ -784,7 +786,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
   }
   if a.size != b.size || a.weight != b.weight || a.line != b.line || a.trim != b.trim ||
   a.wrap != b.wrap || a.code_scale != b.code_scale || a.spacing != b.spacing ||
-  a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in ||
+  a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in || a.rtl != b.rtl ||
   !cjk_ov_eq(a.cjk_override, b.cjk_override) || !cjk_ov_eq(a.code_cjk_override, b.code_cjk_override) ||
   a.runs.length() != b.runs.length() {
     return false
@@ -818,6 +820,7 @@ fn rich_key(r : Rich) -> Int64 {
   h = mix(h, r.spacing.reinterpret_as_int64())
   h = mix(h, r.faces.to_int64())
   h = mix(h, r.shaped_in.to_int64())
+  h = mix(h, if r.rtl { 1L } else { 0L })
   match r.cjk_override {
     Some(ov) => {
       h = mix(h, ov.face.to_int64() + 1L)
@@ -1473,7 +1476,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let brk : Array[Int] = []
   // a label (a run on a ground of its own shape) is one thing, as CSS's inline-block is: a line breaks before it
   // (right to left: each line's clusters put in their visual order, rich_lines)
-  let bd = if all_simple_ltr { None } else { text::bidi_mixed(text) }
+  let bd = if r.rtl { Some(text::Bidi::new(text, dir=1)) } else if all_simple_ltr { None } else { text::bidi_mixed(text) }
   RichPrep::{
     text: text,
     run_start: run_start,
@@ -2375,6 +2378,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     shaped_in: words_shaped_in.get(),
     cjk_override: Option::None,
     code_cjk_override: Option::None,
+    rtl: false,
   }
   n.color = rich.color
   n.rich = Some(rich)
@@ -2650,8 +2654,8 @@ fn Rich::run_colors(self : Rich, words : Int64) -> Array[Int64] {
 /// Where line `l` of a paragraph laid out in `lay` starts across from `ox`: there, or in the middle of `center_in`
 /// where given, by its width without the spaces it ends in (emit_rich_glyphs').
 fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Double {
-  if center_in >= 0.0 && l < lay.line_w.length() {
-    ox + dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+  if l < lay.line_w.length() {
+    ox + words_line_dx(center_in, lay.line_w[l])
   } else {
     ox
   }
@@ -2905,8 +2909,8 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
       if top > cy1 || top + lay.line_h[l] < cy0 {
         continue
       }
-      let ox = if center_in >= 0.0 && l < lay.line_w.length() {
-        ox0 + dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+      let ox = if l < lay.line_w.length() {
+        ox0 + words_line_dx(center_in, lay.line_w[l])
       } else {
         ox0
       }
@@ -2921,8 +2925,8 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
   for c in 0..<rn {
     // (each line in the middle of `center_in` where given, by its width without the spaces it ends in: as emit_text's)
     let line = lay.line_of[c]
-    let ox = if center_in >= 0.0 && line < lay.line_w.length() {
-      ox0 + dmax((center_in - lay.line_w[line]) / 2.0, 0.0)
+    let ox = if line < lay.line_w.length() {
+      ox0 + words_line_dx(center_in, lay.line_w[line])
     } else {
       ox0
     }

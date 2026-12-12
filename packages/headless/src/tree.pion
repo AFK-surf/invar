@@ -434,7 +434,6 @@ fn tree_check_to_said(state : Option[TreeCheckState]) -> Option[view::Check] {
 /// typeahead, `Enter`/`Space` activate) and parent-first focus recovery when collapsing unmounts a focused descendant.
 
 pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K) -> Bool, pick : (K) -> Unit, is_expanded : (K) -> Bool, set_expanded : (K, Bool) -> Unit, look : (view::View, Tree[K]) -> Unit, rtl? : Bool, multiple? : Bool, on_select_many? : (Array[K]) -> Unit, typeahead_ms? : Double, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let rtl = rtl.unwrap_or(false)
   let multiple = multiple.unwrap_or(false)
   let typeahead_ms = typeahead_ms.unwrap_or(500.0)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -453,8 +452,6 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
     typeahead: Typeahead::new(window_ms=typeahead_ms),
     selection: SelectionModel::new(multiple=multiple),
   }
-  let expand_key = if rtl { group_key_left } else { group_key_right }
-  let collapse_key = if rtl { group_key_right } else { group_key_left }
   let setup = fn(v : view::View) {
     look(v, tr)
     v
@@ -463,6 +460,10 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
       if disabled() || !focus_in(v, false) {
         return false
       }
+      // (→ expands and ← collapses, mirrored right to left: as said, else as its direction is when the key comes)
+      let rtl = rtl_at(rtl, v)
+      let expand_key = if rtl { group_key_left } else { group_key_right }
+      let collapse_key = if rtl { group_key_right } else { group_key_left }
       if multiple && on_select_many is Some(many) {
         let is_select_all = (k.code == listbox_key_select_all && (k.mods == 0 || k.mods == mod_ctrl || k.mods == mod_cmd)) ||
         ((k.mods == mod_ctrl || k.mods == mod_cmd) &&

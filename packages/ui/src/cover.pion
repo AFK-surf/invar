@@ -23,7 +23,7 @@ pub struct CoverAsk {
   priv p : Double
   priv look : (Ctx, Double, Double) -> Unit
   priv theme : Theme
-  priv direction : Direction
+  priv direction : view::Direction
 }
 
 ///|

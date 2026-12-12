@@ -1029,15 +1029,15 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
 /// The lines a node's own plain words `shown` (looked `look`, at the host's size of words `scale`) are drawn as in the
 /// box of its words `tw` wide (Tree::words_frame): wrapped in it, or on one line cut to it ending in an ellipsis, as an
 /// old view's words on one line are. Ctx::view_made draws them so; Tester::lines_of and text_runs read them so.
-fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool]) -> TextLayout {
+fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool], rtl~ : Bool = false) -> TextLayout {
   let size = view_sp(scale, look.size)
   let line = view_line(scale, look)
   let style = view_words_style_for(tabular, look)
   let spacing = view_spacing(scale, look)
   let words = view_words_set(shown, look, breaks)
-  let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
+  let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
   if !look.wrap && tl.w > tw + 0.5 {
-    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=rtl) })
   } else {
     tl
   }
@@ -1108,7 +1108,7 @@ fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsL
 /// node's are at (view_words_measure's), in the theme's digits where they are the app's own words (view_words_style),
 /// in the face chosen for a person's words where they are those (faces_style, as Ctx::rich's `words`); their line
 /// breaks kept where `kept` (View::words_breaks).
-fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool]) -> Rich {
+fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool], rtl~ : Bool = false) -> Rich {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
   // (on one line where they do not wrap: what breaks them run on with a space across all of them at once, a break and
@@ -1144,6 +1144,7 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
     shaped_in: words_shaped_in.get(),
     cjk_override: set.cjk,
     code_cjk_override: set.code_cjk,
+    rtl: rtl,
   }
 }
 
@@ -1169,11 +1170,11 @@ fn runs_past(r : Rich, lay : RichLayout) -> Bool {
 /// paragraph is where it is placed (Node::rich_layout's), cut after the last of the lines it says it is drawn on (and
 /// whether they were); on one line wider than it, cut to it, ending in an ellipsis, as its plain words are (and whether
 /// they were), at `scale` (view_rich's), its breaks kept where `kept`.
-fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool]) -> (Rich, RichLayout, Bool) {
+fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool], rtl? : Bool) -> (Rich, RichLayout, Bool) {
   let kept = kept.unwrap_or(false)
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  let r = view_rich(runs, look, set, scale, kept, tabular=tabular)
+  let r = view_rich(runs, look, set, scale, kept, tabular=tabular, rtl=rtl.unwrap_or(false))
   let lay = layout_rich(r, if r.wrap { w } else { 1.0e9 })
   if runs_over(r, lay, w) {
     let cut_r = cut_rich(Rich::{ ..r, max_lines: 1 }, lay, w)
@@ -5081,6 +5082,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut pw_ink = -1L
   let mut pw_look = view::words_plain
   let mut pw_center = false
+  let mut pw_rtl = false
   let mut pw_breaks = false
   let mut pw_optical = false
   let mut pw_tabular : Option[Bool] = Option::None
@@ -5092,6 +5094,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       pw_ink = c.ink
       pw_look = c.words_look
       pw_center = c.words_center
+      pw_rtl = c.words_rtl
       pw_breaks = c.words_breaks
       pw_optical = c.words_optical
       pw_tabular = c.words_tabular
@@ -5105,6 +5108,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         pw_ink = view_paint_words_cur.ink
         pw_look = view_paint_words_cur.words_look
         pw_center = view_paint_words_cur.words_center
+        pw_rtl = view_paint_words_cur.words_rtl
         pw_breaks = view_paint_words_cur.words_breaks
         pw_optical = view_paint_words_cur.words_optical
         pw_tabular = view_paint_words_cur.words_tabular
@@ -5363,7 +5367,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         // (as their words are laid out to be drawn, below: one line given less than it is wide cut to it, its ellipsis's
         // bar with it)
         if c.words != "" && !c.runs.is_empty() {
-          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular)
+          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
           let lay = layout_rich(r, if r.wrap { tw } else { 1.0e9 })
           let lay = if runs_over(r, lay, tw) {
             layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, tw), 1.0e9)
@@ -5385,10 +5389,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           } else {
             tl
           }
-          let bone_center = pw_center
+          let bone_in = words_align_in(pw_center, pw_rtl, tw)
           self.emit_bone_text(tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) {
-            if bone_center && l < tl.line_w.length() {
-              dmax((tw - tl.line_w[l]) / 2.0, 0.0)
+            if l < tl.line_w.length() {
+              words_line_dx(bone_in, tl.line_w[l])
             } else {
               0.0
             }
@@ -5429,7 +5433,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(c) => {
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
           // ending in an ellipsis, as its plain words are)
-          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular)
+          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
           let (rx, ry) = (tx, ty + words_mid(th, lay.h, tmid))
           // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
           let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
@@ -5441,7 +5445,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
           let k = clip_top()
           let from = self.ninst - start
-          let center_in = if c.words_center { tw } else { -1.0 }
+          let center_in = words_align_in(c.words_center, c.words_rtl, tw)
           // (its grounds under its words (code's, a label's), the lines through or under them over them: as an old view's
           // paragraph's, Ctx::paint_rich's)
           // (what of it is marked, under all of it and under what is picked of it: View::runs_marks, each part its ground and
@@ -5495,7 +5499,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
             let sel_c = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { desk.sel_color }
             for rect in lay.rects(pa, pb) {
               // (each line where it is drawn: in its middle where it stands so)
-              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { tw } else { -1.0 })
+              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, words_align_in(c.words_center, c.words_rtl, tw))
               self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, 0.0, sel_c, 0.0, 0L, 1.0)
             }
           }
@@ -5560,7 +5564,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       let style = view_words_style_for(pw_tabular, k)
       let spacing = view_spacing(words_scale, k)
       // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
-      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular)
+      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular, rtl=pw_rtl)
       // (the halo they are drawn on, under them, not cut with them where they are cut short: View::words_halo,
       // halo.pion)
       let mut halo_blur = 0.0
@@ -5598,12 +5602,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         let n_was = glyph_n.v
         for o in words_edge_ways {
           glyph_n.v = n_was
-          self.emit_text(tl, tx + o.0 * edge_out, ty + words_mid(th, tl.h, tmid) + o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=if pw_center { tw } else { -1.0 }, font?=emit_font)
+          self.emit_text(tl, tx + o.0 * edge_out, ty + words_mid(th, tl.h, tmid) + o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=words_align_in(pw_center, pw_rtl, tw), font?=emit_font)
         }
         glyph_n.v = n_was
       }
       // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
-      self.emit_text(tl, tx, ty + words_mid(th, tl.h, tmid) + dy, ink, 1.0, unplaced=glyphs, center_in=if pw_center { tw } else { -1.0 }, font?=emit_font)
+      self.emit_text(tl, tx, ty + words_mid(th, tl.h, tmid) + dy, ink, 1.0, unplaced=glyphs, center_in=words_align_in(pw_center, pw_rtl, tw), font?=emit_font)
       self.scale = saved_scale
       words_zoom.v = saved_zoom
       if halo_at >= 0 {
@@ -6083,10 +6087,11 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         words_scale,
         kept=c.words_breaks,
         tabular=c.words_tabular,
+        rtl=c.words_rtl,
       )
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
       let colors = r.run_colors(ink)
-      let center_in = if c.words_center { tw } else { -1.0 }
+      let center_in = words_align_in(c.words_center, c.words_rtl, tw)
       words_zoom.v = raster_zoom
       let zoomed = rich_zoomed_keys(r, lay)
       words_zoom.v = zoom
@@ -6104,8 +6109,8 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         if top > cy1 || top + lay.line_h[l] * s < cy0 {
           continue
         }
-        let dx = if center_in >= 0.0 && l < lay.line_w.length() {
-          dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+        let dx = if l < lay.line_w.length() {
+          words_line_dx(center_in, lay.line_w[l])
         } else {
           0.0
         }
@@ -6157,7 +6162,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         Some(big) => (big, raster_zoom)
         Option::None => (s_shaped.keys, 1.0)
       }
-      let center_in = if c.words_center { tw } else { -1.0 }
+      let center_in = words_align_in(c.words_center, c.words_rtl, tw)
       let n = s_shaped.starts.length()
       for i in 0..<n {
         if paint_ahead_buf.length() >= glyphs_ahead_most {
@@ -6172,8 +6177,8 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         if top > cy1 || top + tl.line_h * s < cy0 {
           continue
         }
-        let dx = if center_in >= 0.0 && ln < tl.line_w.length() {
-          dmax((center_in - tl.line_w[ln]) / 2.0, 0.0)
+        let dx = if ln < tl.line_w.length() {
+          words_line_dx(center_in, tl.line_w[ln])
         } else {
           0.0
         }

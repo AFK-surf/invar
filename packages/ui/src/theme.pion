@@ -1,4 +1,5 @@
 import "dmath"
+import "view"
 import "paint"
 
 // What the views built under it look like unless they say (SwiftUI's environment, Compose's CompositionLocal, egui's
@@ -774,33 +775,13 @@ pub fn Ctx::with_theme(self : Ctx, t : Theme, body : () -> Unit) -> Unit {
 }
 
 ///|
-/// Which way words and rows run (Radix's DirectionProvider, CSS's `dir`).
-
-#derive(Eq)
-pub enum Direction {
-  Ltr
-  Rtl
-}
-
-///|
-/// By its name, as the gallery writes it: what `derive(Show)` wrote.
-pub fn Direction::to_string(self : Direction) -> String {
-  let logger = StringBuilder()
-  let show_run : () -> Unit = fn() -> Unit {
-    logger.write_string(
-      match self {
-        Direction::Ltr => "Ltr"
-        Direction::Rtl => "Rtl"
-      },
-    )
-  }
-  show_run()
-  logger.to_string()
-}
+/// Which way words and rows run (Radix's DirectionProvider, CSS's `dir`): view's, the one a view's node says
+/// (view::View::dir) and an old view builds in (Ctx::set_direction).
+pub use view::Direction
 
 ///|
 /// The direction in force where the view is building.
-pub fn Ctx::direction(self : Ctx) -> Direction {
+pub fn Ctx::direction(self : Ctx) -> view::Direction {
   self.direction
 }
 
@@ -808,18 +789,18 @@ pub fn Ctx::direction(self : Ctx) -> Direction {
 /// Whether rows run right to left where the view is building: a row's first child is at its right, its start
 /// padding the right one, and the arrows that move along a row go the other way (focus.pion).
 pub fn Ctx::rtl(self : Ctx) -> Bool {
-  self.direction == Direction::Rtl
+  self.direction == view::Direction::Rtl
 }
 
 ///|
 /// The direction from here on, until set again (the app's language's).
-pub fn Ctx::set_direction(self : Ctx, d : Direction) -> Unit {
+pub fn Ctx::set_direction(self : Ctx, d : view::Direction) -> Unit {
   self.direction = d
 }
 
 ///|
 /// `body` built in direction `d` (a part in another language), the direction as it was after it.
-pub fn Ctx::with_direction(self : Ctx, d : Direction, body : () -> Unit) -> Unit {
+pub fn Ctx::with_direction(self : Ctx, d : view::Direction, body : () -> Unit) -> Unit {
   let saved = self.direction
   self.direction = d
   body()

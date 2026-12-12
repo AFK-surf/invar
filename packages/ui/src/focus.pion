@@ -427,7 +427,7 @@ fn Ctx::roved_to(self : Ctx, code : Int) -> Option[Int] {
       at = k
     }
   }
-  let rtl = self.direction == Direction::Rtl
+  let rtl = self.direction == view::Direction::Rtl
   let horizontal = gr.orientation != Orientation::Vertical
   let vertical = gr.orientation != Orientation::Horizontal
   let step = if horizontal && code == key_right {

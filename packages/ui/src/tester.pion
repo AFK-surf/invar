@@ -2635,6 +2635,7 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
             tree.words_scale_of(d.id),
             kept=d.words_breaks,
             tabular=d.words_tabular,
+            rtl=d.words_rtl,
           )
           found.v = Some(
             collections::arr_makei(lay.line_count(), fn(l) {
@@ -2650,7 +2651,7 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
           return
         }
         // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
-        let tl = view_words_drawn_layout(shown, d.words_look, tree.words_scale_of(d.id), tw, d.words_breaks, d.words_tabular)
+        let tl = view_words_drawn_layout(shown, d.words_look, tree.words_scale_of(d.id), tw, d.words_breaks, d.words_tabular, rtl=d.words_rtl)
         found.v = Some(
           collections::arr_makei(tl.line_start.length(), fn(l) {
             let (a, b) = tl.line_range(l)
@@ -3523,7 +3524,7 @@ pub fn Tester::rich_of(self : Tester, s : String) -> Option[(RichLayout, Double,
         guard found.v is Option::None && !c.runs.is_empty() && a > 0.0 && c.bones == 0L else { return }
         // (set in its content box, in its middle where it says so: view_made's)
         let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
-        let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+        let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
         if lay.text.contains(s) {
           let oy = ty + words_mid(th, lay.h, tmid)
           // (where it is drawn in the window, as Tree::drawn_of has it: a page's list's rows' too)
@@ -3589,13 +3590,13 @@ fn tree_run_rects(s : String) -> Array[(Double, Double, Double, Double)] {
     }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
-    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
     let oy = ty + words_mid(th, lay.h, tmid)
     match utf16::find(lay.text, s) {
       Some(i) =>
       { for r in lay.rects(i, i + utf16::len(s)) {
         // (each line where it is drawn: in the middle of the node where it says so, view_host's picked rects')
-        let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, if c.words_center { tw } else { -1.0 })
+        let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, words_align_in(c.words_center, c.words_rtl, tw))
         out.push((x + (tx + r.0 + dx) * sc, y + (oy + r.1) * sc, r.2 * sc, r.3 * sc))
       } }
       None => ()

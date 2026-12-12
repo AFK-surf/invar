@@ -26,6 +26,7 @@ fn opt_kept_rich(runs : Array[text::Run]) -> Rich {
     shaped_in: words_shaped_in.get(),
     cjk_override: Option::None,
     code_cjk_override: Option::None,
+    rtl: false,
   }
 }
 

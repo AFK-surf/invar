@@ -77,7 +77,6 @@ pub fn data_cursor(
 ) -> DataCursor {
   let page = page.unwrap_or(0)
   let wraps = wraps.unwrap_or(false)
-  let rtl = rtl.unwrap_or(false)
   let pointer = pointer.unwrap_or(true)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let keyed = signals::signal(-1)
@@ -116,7 +115,7 @@ pub fn data_cursor(
     if disabled() {
       return false
     }
-    match headless_core::data_step_of(k.code, k.mods, rtl=rtl) {
+    match headless_core::data_step_of(k.code, k.mods, rtl=rtl_at(rtl, plot)) {
       Some(headless_core::DataStep::Clear) if keyed.untracked() < 0 => false
       Some(s) =>
       match walk(s) {

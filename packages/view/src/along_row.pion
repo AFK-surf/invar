@@ -23,7 +23,7 @@ fn View::along_row_said(slot : View, along_row : Bool, at_once : Bool, kind : St
     let p = slot.tree.column_of(slot.at)
     guard p >= 0 else { return }
     let st = slot.tree.nodes[p].flex.style
-    if st.direction != flex::FlexDirection::Row {
+    if st.direction != flex::FlexDirection::Row && st.direction != flex::FlexDirection::RowReverse {
       slot.fault("View::\{kind} at \{loc}: along_row=true where what lays it out is no row")
     }
   })
@@ -84,7 +84,7 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
     while item >= 0 && self.nodes[item].parent != p {
       item = self.nodes[item].parent
     }
-    if ps.direction == flex::FlexDirection::Row {
+    if ps.direction == flex::FlexDirection::Row || ps.direction == flex::FlexDirection::RowReverse {
       guard ps.wrap == flex::FlexWrap::NoWrap else { return false }
       for k in self.nodes[p].kids() {
         if k != item && self.takes_room(k) {

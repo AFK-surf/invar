@@ -149,6 +149,8 @@ pub struct Content {
   pub clips_self : Bool
   pub clips_way : Int
   pub words_center : Bool
+  // (its words read as a paragraph right to left and stand at its right: View::dir)
+  pub words_rtl : Bool
   pub words_breaks : Bool
   pub words_optical : Bool
   pub words_tabular : Option[Bool]
@@ -254,6 +256,8 @@ pub struct Drawn {
   pub clips_self : Bool
   pub clips_way : Int
   pub words_center : Bool
+  // (its words read as a paragraph right to left and stand at its right: View::dir)
+  pub words_rtl : Bool
   pub words_breaks : Bool
   pub words_optical : Bool
   pub words_tabular : Option[Bool]
@@ -637,6 +641,20 @@ pub struct Tree {
   priv parked_slots : collections::OrderedMap[Int, Int]
   priv context_origins : collections::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], signals::Ref[() -> Unit])]
   priv parent_revs : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
+  // (the direction each node said one for says, by its place: its generation and what it says now, None as what holds
+  // it says; empty, every node's is left to right and nothing is looked up: View::dir)
+  priv dirs : collections::OrderedMap[Int, (Int, signals::Signal[Option[Direction]])]
+  // (the nodes that said a direction, by place: their generation; none, nothing is looked up: View::dirs_said)
+  priv dir_explicit : collections::OrderedMap[Int, Int]
+  // (how many nodes say a direction, and whether any of the tables above were ever written: read without a call where
+  // every node is made, said and let go)
+  priv mut dir_said_n : Int
+  priv mut dirs_touched : Bool
+  // (what a node said that a direction turns, as it says it, by its place: its generation and it, View::dir_box)
+  priv dir_intents : collections::OrderedMap[Int, (Int, DirIntent)]
+  // (the direction each node that was read for one comes to, by its place: its generation and what works it out,
+  // View::dir_said)
+  priv dir_memos : collections::OrderedMap[Int, (Int, signals::Computed[Option[Direction]])]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -1092,6 +1110,12 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     parked_slots: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
     parent_revs: collections::ordered_map_new(),
+    dirs: collections::ordered_map_new(),
+    dir_explicit: collections::ordered_map_new(),
+    dir_said_n: 0,
+    dirs_touched: false,
+    dir_intents: collections::ordered_map_new(),
+    dir_memos: collections::ordered_map_new(),
     said_revs: 1,
     said_seen: 0,
     said_modal: (-3, -3, -3, -3),
@@ -2478,6 +2502,13 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.parked_slots.clear()
   self.context_origins.clear()
   self.parent_revs.clear()
+  self.dirs.clear()
+  self.dir_explicit.clear()
+  self.dir_said_n = 0
+  self.dirs_touched = false
+  self.dir_intents.clear()
+  self.dir_memos.each(fn(_, e) { e.1.dispose() })
+  self.dir_memos.clear()
   self.combobox_scope_lenders = 0
   self.combobox_scope_reparented = false
   self.combobox_scope_revs.clear()
@@ -2619,8 +2650,8 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
 /// A node with no box of its own, holding what `make` makes in it: what it holds laid out by what holds it as though
 /// held there itself (in its line, with its gap, its order, stretched across it), as CSS's `display: contents` and
 /// Radix's Slot; nothing drawn of it, nothing pressed, nothing read out but what it holds. What it holds is held by it
-/// all the same: its contexts (ui::Context), what it owns, keys going up through it, focus and reading order. A node
-/// to hang a context or a life on that must not be a box. It is one as `show`, `pick` and `each` hold what comes and
+/// all the same: its contexts (ui::Context), its direction (View::dir), what it owns, keys going up through it, focus
+/// and reading order. A node to hang a context, a direction or a life on that must not be a box. It is one as `show`, `pick` and `each` hold what comes and
 /// goes in (a slot), made once, what it holds made by `make`. Where it stands (View::rect, View::seen_place) is where
 /// what it holds stands, all of it. Nothing that says how a box is laid out, looks or answers may be said of it
 /// (halted: say it of what it holds).
@@ -4134,6 +4165,9 @@ enum Prop {
   Rects
   WordsOptical
   WordsMiddle
+  Dir // View::dir
+  WordsDir // the way its words run, as its direction says (View::dir)
+  BoxDir // its row, its lining up and its logical sides, as its direction says (View::dir)
   WordsTabular
   ContentLens
   CutMiddle
@@ -4292,6 +4326,9 @@ pub fn Prop::to_string(self : Prop) -> String {
       .JoinedMember => "JoinedMember" // View::joined_member
       .LineBeforeInset => "LineBeforeInset" // View::line_before_inset
       .MarginAuto => "MarginAuto" // View::margin_auto
+      .Dir => "Dir"
+      .WordsDir => "WordsDir"
+      .BoxDir => "BoxDir"
     })
   }
   show_run()
@@ -4343,6 +4380,7 @@ fn Prop::affects_sel(self : Prop) -> Bool {
     | .WordsLook
     | .WordsCentered
     | .WordsMiddle
+    | .WordsDir
     | .WordsBreaks
     | .WordsTabular
     | .WordsOptical
@@ -4491,13 +4529,16 @@ fn Prop::ord(self : Prop) -> Int {
     .LineBeforeInset => 126 // View::line_before_inset
     .MarginAuto => 127 // View::margin_auto
     .WordsMiddle => 128 // View::words_middle (past the masks: Node::prop_has looks it up among its props)
+    .Dir => 129 // View::dir
+    .WordsDir => 130 // its words' direction (View::dir)
+    .BoxDir => 131 // its box's direction (View::dir)
   }
 }
 
 ///|
 /// Properties set together on one node (View::sets_together): each set as what sets them says it now (Is), all of them
 /// set again in one binding as what that read changes; one bound again by another (By or Is) is theirs no more, and the
-/// binding goes with the last of them. Which are theirs: a bit each, by its Prop::ord (two words: up to 128); which
+/// binding goes with the last of them. Which are theirs: a bit each, by its Prop::ord (three words: up to 192); which
 /// were theirs and are no more (`gone_*`: never taken again).
 struct SetsTogether {
   at : Int
@@ -4505,8 +4546,11 @@ struct SetsTogether {
   mut first : Bool
   mut owned_lo : Int64
   mut owned_hi : Int64
+  // (past the two words: Prop::ord 128 to 191)
+  mut owned_top : Int64
   mut gone_lo : Int64
   mut gone_hi : Int64
+  mut gone_top : Int64
   mut left : Int
   mut stop : () -> Unit
 }
@@ -4515,8 +4559,10 @@ struct SetsTogether {
 fn SetsTogether::owns(self : SetsTogether, k : Int) -> Bool {
   if k < 64 {
     (self.owned_lo & (1L << k)) != 0L
-  } else {
+  } else if k < 128 {
     (self.owned_hi & (1L << (k - 64))) != 0L
+  } else {
+    (self.owned_top & (1L << (k - 128))) != 0L
   }
 }
 
@@ -4525,8 +4571,10 @@ fn SetsTogether::owns(self : SetsTogether, k : Int) -> Bool {
 fn SetsTogether::gone(self : SetsTogether, k : Int) -> Bool {
   if k < 64 {
     (self.gone_lo & (1L << k)) != 0L
-  } else {
+  } else if k < 128 {
     (self.gone_hi & (1L << (k - 64))) != 0L
+  } else {
+    (self.gone_top & (1L << (k - 128))) != 0L
   }
 }
 
@@ -4542,10 +4590,15 @@ fn SetsTogether::own(self : SetsTogether, k : Int, on : Bool) -> Unit {
     if !on {
       self.gone_lo = self.gone_lo | (1L << k)
     }
-  } else {
+  } else if k < 128 {
     self.owned_hi = self.owned_hi ^ (1L << (k - 64))
     if !on {
       self.gone_hi = self.gone_hi | (1L << (k - 64))
+    }
+  } else {
+    self.owned_top = self.owned_top ^ (1L << (k - 128))
+    if !on {
+      self.gone_top = self.gone_top | (1L << (k - 128))
     }
   }
   self.left = self.left + (if on { 1 } else { -1 })
@@ -4580,8 +4633,10 @@ pub fn View::sets_together[T : Eq](self : View, read : () -> T, set : (T) -> Uni
     first: true,
     owned_lo: 0L,
     owned_hi: 0L,
+    owned_top: 0L,
     gone_lo: 0L,
     gone_hi: 0L,
+    gone_top: 0L,
     left: 0,
     stop: fn() { },
   }
@@ -4638,7 +4693,8 @@ fn View::slot_said(self : View, what : String, loc : String) -> Unit {
 ///|
 fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
   guard self.live() is Some(n) else { return 0 }
-  if !self.mark_structure_own() {
+  // (a direction is said of what it holds, as a context is: a node of no box takes it, and it makes no box its own)
+  if !(prop is Prop::Dir) && !self.mark_structure_own() {
     self.slot_said(prop.to_string(), loc)
     return 0
   }
@@ -4652,6 +4708,9 @@ fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
       let ord = prop.ord()
       if !g.first {
         if g.owns(ord) {
+          if self.tree.dirs_touched {
+            self.dir_intent_drop(prop)
+          }
           return 1
         }
         if g.gone(ord) || n.prop_has(ord) {
@@ -4659,10 +4718,16 @@ fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
         }
       }
       n.prop_stop(ord)
+      if self.tree.dirs_touched {
+        self.dir_intent_drop(prop)
+      }
       2
     }
     _ => {
       n.prop_stop(prop.ord())
+      if self.tree.dirs_touched {
+        self.dir_intent_drop(prop)
+      }
       1
     }
   }
@@ -4701,9 +4766,12 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
     }
     Live::By(f) => {
       guard self.live() is Some(n) else { return }
-      if !self.mark_structure_own() {
+      if !(prop is Prop::Dir) && !self.mark_structure_own() {
         self.slot_said(prop.to_string(), loc)
         return
+      }
+      if self.tree.dirs_touched {
+        self.dir_intent_drop(prop)
       }
       match n.life.source {
         Some(s) => s.said.set(prop.ord(), (prop, loc))
@@ -4945,17 +5013,21 @@ pub fn View::padding(self : View, into p : Live[(Double, Double, Double, Double)
 /// were that much smaller (or bigger).
 
 pub fn View::margin(self : View, into m : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Margin, m, .Layout, fn(m) {
-    let s = self.tree.nodes[self.at].flex.style
-    // (a side said to take the room left over keeps doing so: View::margin_auto)
-    let auto = s.margin_auto()
-    s.set_margin_left(.Pt(m.0))
-    s.set_margin_top(.Pt(m.1))
-    s.set_margin_right(.Pt(m.2))
-    s.set_margin_bottom(.Pt(m.3))
-    s.set_margin_auto(auto)
-  })
+  self.bind(loc=loc, .Margin, m, .Layout, fn(m) { self.apply_margin(m) })
   self
+}
+
+///|
+/// Room outside it `m` (left, top, right, bottom: View::margin's).
+fn View::apply_margin(self : View, m : (Double, Double, Double, Double)) -> Unit {
+  let s = self.tree.nodes[self.at].flex.style
+  // (a side said to take the room left over keeps doing so: View::margin_auto)
+  let auto = s.margin_auto()
+  s.set_margin_left(.Pt(m.0))
+  s.set_margin_top(.Pt(m.1))
+  s.set_margin_right(.Pt(m.2))
+  s.set_margin_bottom(.Pt(m.3))
+  s.set_margin_auto(auto)
 }
 
 ///|
@@ -5010,6 +5082,10 @@ pub fn View::sides(self : View, into lr : Live[(Double, Double)], loc~ : String 
 fn View::apply_row(self : View, a : Bool) -> Unit {
   let n = self.tree.nodes[self.at]
   n.flex.style.direction = if a { flex::FlexDirection::Row } else { .Column }
+  // (from its right at once where it follows a direction that runs right to left: View::dir_box)
+  if a && self.tree.dirs_touched {
+    self.dir_box_now()
+  }
   // (what reads whether what it holds is in a row told: View::in_row)
   match n.input.row_cell {
     Some(s) => s.set(a)
@@ -5033,6 +5109,10 @@ pub fn View::row(self : View, into across : Live[Bool], loc~ : String = "") -> V
     }
     Live::By(_) => self.bind(loc=loc, Prop::Row, across, .Layout, fn(a) { self.apply_row(a) })
   }
+  // (right to left a row runs from its right, followed: View::dir_box)
+  if self.tree.dir_said_n > 0 {
+    self.dir_box_follow()
+  }
   self
 }
 
@@ -5043,13 +5123,29 @@ pub fn View::row(self : View, into across : Live[Bool], loc~ : String = "") -> V
 /// once let go.
 pub fn View::in_row(self : View) -> Bool {
   guard self.live() is Some(_) else { return false }
-  let h = self.tree.box_holder(self.at)
+  // (where it is held followed, and the slots between, where a direction turns it: taken in elsewhere, read again,
+  // View::take_in)
+  let follow = self.tree.dirs_touched
+  let mut cur = self.at
+  if follow {
+    self.tree.track_parent_of(cur, self.gen)
+  }
+  let mut h = self.tree.nodes[cur].parent
+  while h >= 0 && self.tree.nodes[h].slot {
+    cur = h
+    if follow {
+      self.tree.track_parent_of(cur, self.tree.nodes[cur].gen)
+    }
+    h = self.tree.nodes[h].parent
+  }
   guard h >= 0 else { return false }
   let hn = self.tree.nodes[h]
   let s = match hn.input.row_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal((match hn.flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }), same=fn(a, b) { a == b })
+      // (read by all it holds that line up by it: a subtree's, told once, a broadcast)
+      s.set_broadcast(true)
       hn.input_mut().row_cell = Some(s)
       s
     }
@@ -5391,7 +5487,14 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
 /// others, laid out again where it comes out otherwise, nothing made again for it.
 
 pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Double], Option[Double], Option[Double])], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Over, edges, .Layout, fn(e) {
+  self.bind(loc=loc, .Over, edges, .Layout, fn(e) { self.apply_over_at(e) })
+  self
+}
+
+///|
+/// Laid over what holds it at `e` (left, top, right, bottom) in from its edges (View::over_at's).
+fn View::apply_over_at(self : View, e : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
+  {
     let s = self.tree.nodes[self.at].flex.style
     let at = fn(d : Option[Double]) -> flex::Dim {
       match d {
@@ -5411,8 +5514,7 @@ pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Doub
     s.set_inset_right(at(r))
     s.set_inset_bottom(at(b))
     self.tree.soft_min_applied(self.at)
-  })
-  self
+  }
 }
 
 fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
@@ -8888,6 +8990,10 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
   guard self.live() is Some(n) else { return self }
   n.set_look_ink(ink)
   n.set_look_words_look(if one_line { WordsLook::{ ..look, wrap: false } } else { look })
+  // (read right to left where its direction says so: View::dir)
+  if self.tree.dir_said_n > 0 {
+    self.words_dir_follow()
+  }
   if optical {
     n.set_look_words_optical(true)
   }
@@ -11442,6 +11548,9 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.parked_slots.remove(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
+  if self.dirs_touched {
+    self.drop_dir_at(at)
+  }
   if n.slot {
     self.slot_order_revs.remove(at)
   }
@@ -11714,6 +11823,9 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
+  if self.dirs_touched {
+    self.drop_dir_at(at)
+  }
   if n.input.bit(input_default_press) {
     self.defaults_set -= 1
   }
@@ -19444,6 +19556,7 @@ fn unfolded_with_turn(
     clips_self: c.clips_self,
     clips_way: c.clips_way,
     words_center: c.words_center,
+    words_rtl: c.words_rtl,
     words_breaks: c.words_breaks,
     words_optical: c.words_optical,
     words_tabular: c.words_tabular,
@@ -19556,6 +19669,7 @@ fn node_unfolded_with_turn(
         clips_self: n.draw_flag(content_clips_self),
         clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
         words_center: look.words_center(),
+        words_rtl: look.words_rtl(),
         words_breaks: look.words_breaks(),
         words_optical: look.words_optical(),
         words_tabular: look.words_tabular,
@@ -22961,15 +23075,15 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
   m.set_draw_flag(draw_box_own, draws)
   m.set_drawn_off((m.look.dx + m.motion.moved.0 + m.motion.flip_across.0, m.look.dy + m.motion.moved.1 + m.motion.flip_in.0, m.look.extra_part.sx, m.look.extra_part.sy))
   if draws && m.flex.width > 0.0 && m.flex.height > 0.0 {
-    // (lines: one that draws only words draws its lines across, not its box: as wide as the widest, at its start or
-    // in its middle as its words stand)
+    // (lines: one that draws only words draws its lines across, not its box: as wide as the widest, at its start, in
+    // its middle, or right to left at its end, as its words stand)
     let (x0, x1) = if lines_cap && m.flex.has_measure() && words_alone(m) {
       // (in its content box, where its words are set: Tree::words_frame)
       let (il, _, ir, _, _) = self_cap_2.words_frame(NodeId::{ at: i, gen: m.gen })
       let cw = dmax(m.flex.width - il - ir, 0.0)
       let (lw, lh) = m.flex.call_measure(cw, flex::MeasureMode::AtMost, m.flex.height, flex::MeasureMode::Exactly)
       let lw = if lw < cw { lw } else { cw }
-      let at = il + (if m.look.words_center() { (cw - lw) / 2.0 } else { 0.0 })
+      let at = il + (if m.look.words_center() { (cw - lw) / 2.0 } else if m.look.words_rtl() { cw - lw } else { 0.0 })
       // (the widest: how it is laid shows where it is on several lines, or on one shorter than its node by more than
       // a point)
       let line = m.look.words_look.line * (if m.draw_flag(node_words_as_said) { 1.0 } else { (self_cap_2.env.words_scale)() })
@@ -23062,6 +23176,7 @@ let look_words_breaks : Int = 8
 let look_words_optical : Int = 16
 let look_words_middle : Int = 32
 let look_words_inset : Int = 64
+let look_words_rtl : Int = 128
 
 ///|
 fn Look::owned(self : Look) -> Bool {
@@ -23082,6 +23197,17 @@ pub fn Look::clips(self : Look) -> Bool {
 ///|
 pub fn Look::set_clips(self : Look, value : Bool) -> Unit {
   self.set_bit(look_clips, value)
+}
+
+///|
+/// Whether its words read as a paragraph right to left and stand at its right (View::dir).
+pub fn Look::words_rtl(self : Look) -> Bool {
+  (self.bits & look_words_rtl) != 0
+}
+
+///|
+pub fn Look::set_words_rtl(self : Look, value : Bool) -> Unit {
+  self.set_bit(look_words_rtl, value)
 }
 
 ///|

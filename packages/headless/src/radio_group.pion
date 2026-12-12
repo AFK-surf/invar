@@ -158,7 +158,6 @@ pub fn RadioItem::press(self : RadioItem) -> Unit {
 pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : () -> K, choose : (K) -> Unit, look : (view::View, RadioGroup[K]) -> Unit, kind? : GroupKind, axis? : GroupAxis, rtl? : Bool, shown? : () -> Bool, selected? : Bool, in_node? : Bool, disabled? : () -> Bool, manual? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let kind = match kind { Some(v) => v, None => GroupKind::Radio }
   let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
-  let rtl = rtl.unwrap_or(false)
   let shown = match shown { Some(v) => v, None => fn() { true } }
   let selected = selected.unwrap_or(false)
   let in_node = in_node.unwrap_or(false)
@@ -167,7 +166,7 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
 
   let setup = fn(v : view::View) {
     let items : Array[GroupEntry[K]] = []
-    let rove = RovingFocus::new(axis=axis, roving=false, wraps=true, rtl=rtl)
+    let rove = RovingFocus::new(axis=axis, roving=false, wraps=true, rtl?=rtl)
     let building = signals::ref_new(true)
     let stops : Array[(view::View, () -> Unit)] = []
     let refocus : signals::Ref[Option[(view::View, K)]] = signals::ref_new(Option::None)
