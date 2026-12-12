@@ -420,3 +420,31 @@ test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy re
   hostapi::set_host(orig_host)
   t9.dispose()
 }
+
+test "clipboard files: stale, missing and refused writes preserve the last contents" {
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.words("files") })
+  let h = hostapi::host()
+  let results : Array[Bool] = []
+  let done = fn(ok : Bool) { results.push(ok) }
+  let paths = ["/a b", "/二"]
+  t.clipboard_available_files(paths)
+  let gen = h.clipboard_gen()
+  h.clipboard_set_files_then(paths, done, expected_gen=gen)
+  paths[0] = "/gone"
+  debug_assert(results[0] && h.clipboard_gen() > gen && t.clipboard_files().join(",") == "/a b,/二", "copied snapshot")
+  h.clipboard_set_files_then(["/二"], done, expected_gen=gen)
+  h.clipboard_set_files_then(["/二", "/gone"], done)
+  t.clipboard_refuses(true)
+  h.clipboard_set_files_then(["/二"], done)
+  t.clipboard_refuses(false)
+  debug_assert(t.clipboard_files().length() == 2, "old files kept")
+  let next = h.clipboard_gen()
+  hostapi::clipboard_set("new")
+  h.clipboard_set_files_then(["/二"], done, expected_gen=next)
+  t.clipboard_files_supported(false)
+  h.clipboard_set_files_then(["/二"], done)
+  debug_assert(!h.clipboard_files_supported() && h.clipboard_gen() == -1L, "unsupported")
+  debug_assert(results.length() == 6 && t.clipboard() == "new" && t.clipboard_files().is_empty(), "new copy kept")
+  for i in 1..<6 { debug_assert(!results[i], "refused") }
+  t.dispose()
+}

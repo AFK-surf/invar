@@ -111,6 +111,9 @@ pub struct Host {
   pub mut clipboard_secret_off : () -> Unit
   pub mut clipboard_id : Int
   pub mut clipboard_set_image : (Bytes) -> Unit
+  pub mut clipboard_files_supported : () -> Bool
+  pub mut clipboard_gen : () -> Int64
+  pub mut clipboard_set_files_then : (Array[String], (Bool) -> Unit, Int64) -> Unit
   pub mut clipboard_set_image_then : Option[(Bytes, (Bool) -> Unit) -> Unit]
   pub mut bench_mode : () -> Int
   pub mut set_outside : ((Int, Int, Int) -> Unit) -> Bool
@@ -467,6 +470,9 @@ pub fn Host::noop() -> Host {
     clipboard_secret_off: fn() { () },
     clipboard_id: next_clipboard_id(),
     clipboard_set_image: fn(_) { () },
+    clipboard_files_supported: fn() { false },
+    clipboard_gen: fn() { -1L },
+    clipboard_set_files_then: fn(_, done, _) { done(false) },
     clipboard_set_image_then: Option::None,
     bench_mode: fn() { 0 },
     set_outside: fn(_) { false },
@@ -907,6 +913,38 @@ pub fn Host::clipboard_set_html_then(self : Host, text : String, html : String, 
       done(false)
     }
   }
+}
+
+///|
+/// Whether this host can copy local file references to the system clipboard.
+pub fn Host::clipboard_files_supported(self : Host) -> Bool {
+  (self.clipboard_files_supported)()
+}
+
+///|
+/// The clipboard's generation, or -1 when unavailable. Capture it before preparing a delayed copy.
+pub fn Host::clipboard_gen(self : Host) -> Int64 {
+  (self.clipboard_gen)()
+}
+
+///|
+/// Copy local regular files by reference. Keep them available for paste. A nonnegative expected_gen
+/// must still match just before publication. Without it the write is unconditional.
+/// The answer may arrive later on the host thread. A new desktop file request supersedes
+/// one still being prepared, which answers false. Windows checks under the clipboard lock.
+/// AppKit and GTK cannot exclude other processes between the last observed change and publication.
+pub fn Host::clipboard_set_files_then(self : Host, paths : Array[String], done : (Bool) -> Unit, expected_gen? : Int64) -> Unit {
+  if paths.is_empty() || !self.clipboard_files_supported() {
+    done(false)
+    return
+  }
+  for path in paths {
+    if path == "" || path.contains("\x00") {
+      done(false)
+      return
+    }
+  }
+  (self.clipboard_set_files_then)(paths, done, expected_gen.unwrap_or(-1L))
 }
 
 ///|
