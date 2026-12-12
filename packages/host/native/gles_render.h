@@ -3820,6 +3820,7 @@ static int ensure_levels(int w, int h) {
 
 static int ensure_lens_levels(int w, int h) {
   if (lens_lv[0].t && lens_w >= w && lens_h >= h) return 1;
+  if (level_failed) return 0;
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   int max_w = fb_w > 2048 ? fb_w : 2048;
