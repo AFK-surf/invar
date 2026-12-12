@@ -576,10 +576,57 @@ test "scroll_shift: a capture touching only an edge strip gets its own part" {
   let glass = Rect::{ x0: 0.0, y0: 0.0, x1: 351.0, y1: 60.0 }
   let parts = [strip]
   let orders = [1]
+  d.tell(true)
   d.close_captures(parts, orders, [glass], [(2, 4)], window)
   debug_assert(parts.length() == 2 && parts[1].holds(glass) && orders[1] == 2, "one separate capture")
   debug_assert(parts_area(parts) < 0.1 * window.area(), "edge stays narrow")
   orders[1] = 5
   d.close_captures(parts, orders, [glass], [(2, 4)], window)
   debug_assert(parts.length() == 2 && orders[1] == 2, "reuse the covering part at the earliest draw")
+  debug_assert(d.seen.length() == 1, "report the new capture only once")
+}
+
+test "scroll_shift: reject nested cancellation that moves a rounded edge by an extra 0.0078px" {
+  let d = Damage::new()
+  let leaf = FixedArray::make(60, Float::from_int(0))
+  ss_rect(leaf, 0, 16.0, -130972.0 + 0.1, 368.0, 60.0)
+  leaf[4] = 12.0
+  d.group_set(1, leaf, 1)
+  let inner = FixedArray::make(60, Float::from_int(0))
+  ss_head(inner, 0, 1, 1, 0.0, 131072.0, 0.0, 0.0, 400.0, 600.0)
+  d.group_set(2, inner, 1)
+  let f = FixedArray::make(60, Float::from_int(0))
+  ss_head(f, 0, 2, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+  let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[1] = (-31.0 / 3.0).to_float()
+  let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is None, "large nested offsets lose too much precision for antialiasing")
+}
+
+test "scroll_shift: reject repeated 31.0009px steps near the origin" {
+  let d = Damage::new()
+  d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
+  let f = FixedArray::make(60, Float::from_int(0))
+  ss_head(f, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+  for i in 0..<21 {
+    f[1] = (-31.0009 * i.to_double() / 3.0).to_float()
+    let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    debug_assert(d.shift() is None, "fractional error must not accumulate across blits")
+  }
+}
+
+test "scroll_shift: a snapped 31px step at 5000pt tolerates Float32 quantization" {
+  let d = Damage::new()
+  let leaf = FixedArray::make(60, Float::from_int(0))
+  ss_rect(leaf, 0, 16.0, 5100.0, 368.0, 60.0)
+  d.group_set(1, leaf, 1)
+  let f = FixedArray::make(60, Float::from_int(0))
+  ss_head(f, 0, 1, 1, 0.0, -15000.0 / 3.0, 0.0, 0.0, 400.0, 600.0)
+  let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[1] = (-15031.0 / 3.0).to_float()
+  let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == -31, "deep scroll step")
+    None => debug_assert(false, "snapped steps still shift far from the origin")
+  }
 }
