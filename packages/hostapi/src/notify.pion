@@ -97,6 +97,15 @@ pub fn notice_opened() -> String {
 }
 
 ///|
+/// Takes responsibility for bringing a window to the front after a notification tap. True only on the first
+/// call during synchronous `outside_notice` delivery on a desktop host that supports it. The host then skips
+/// bringing back the main window for this tap. If waiting for an asynchronous reply, front a window explicitly
+/// on both success and failure. A later call, e.g. from a frame or the reply itself, returns false.
+pub fn notice_claim() -> Bool {
+  nt_state(5) == 1
+}
+
+///|
 /// This device's push token for the app ("" none: no push service in this build).
 pub fn push_token() -> String {
   nt_text(1)

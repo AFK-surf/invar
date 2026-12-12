@@ -87,7 +87,6 @@ static int bring_back_calls = 0;
 static void test_notice_bring_back(void) { bring_back_calls++; }
 #define MB_NOTICE_BRING_BACK() test_notice_bring_back()
 static void (*outside_cb)(int32_t, int32_t, int32_t) = NULL;
-static uint64_t notice_front_seq = 0;
 enum { MB_OUTSIDE_NOTICE = 24 };
 
 // linux_app.c's: whether someone stands for the run (scripted, driven…); here as each case sets it
@@ -103,6 +102,14 @@ static void on_test_outside(int32_t kind, int32_t id, int32_t state) {
   (void)state;
   g_notice_cb_kind = kind;
   if (g_notice_cb_front) notice_front_seq++;
+}
+
+static void claim_notice(int32_t kind, int32_t id, int32_t state) {
+  on_test_outside(kind, id, state);
+  uint64_t before = notice_front_seq;
+  g_assert_cmpint(mb_host_notice_state(5), ==, 1);
+  g_assert_cmpint(mb_host_notice_state(5), ==, 0);
+  g_assert_cmpuint(notice_front_seq, ==, before + 1);
 }
 
 static int test_notice_clicked_front_seq(void) {
@@ -123,6 +130,18 @@ static int test_notice_clicked_front_seq(void) {
     fprintf(stderr, "ERROR: expected bring_back skipped when callback fronted a window\n");
     return 0;
   }
+  g_notice_cb_front = 0;
+  g_notice_cb_kind = 0;
+  outside_cb = claim_notice;
+  notice_clicked("claimed", "/later");
+  g_assert_cmpint(g_notice_cb_kind, ==, MB_OUTSIDE_NOTICE);
+  g_assert_cmpint(bring_back_calls, ==, 0);
+  g_assert_cmpstr(notice_opened, ==, "/later");
+  g_assert_cmpint(mb_host_notice_state(5), ==, 0);
+  outside_cb = on_test_outside;
+  notice_clicked("next", "/next");
+  g_assert_cmpint(bring_back_calls, ==, 1);
+  g_assert_cmpint(mb_host_notice_state(5), ==, 0);
   outside_cb = NULL;
   g_clear_pointer(&notice_opened, g_free);
   return 1;
