@@ -124,6 +124,27 @@ int main(void) {
     CHECK(mb_glass_damage_expand(f, 2, r, &rn, 300, 600, 2.0, NULL));
     CHECK(rn == 1 && r[0][0] == 10.0 && r[0][2] == 4.0);
   }
+  // A shared edge or one pixel of overlap with each bar must not dirty the middle.
+  for (int overlap = 0; overlap <= 1; overlap++) {
+    float f[MB_INST];
+    scene(f);
+    double r[][4] = {{0, 0, 300, 80}, {0, 520, 300, 80}, {299.5, 80 - 0.5 * overlap, 0.5, 440 + overlap}};
+    int n = 3;
+    CHECK(mb_glass_damage_expand(f, 1, r, &n, 300, 600, 2.0, NULL));
+    CHECK(n == 3 && r[0][3] == 80 && r[1][3] == 80 && r[2][2] == 0.5);
+  }
+  // A strip reaching into a bar is trimmed before capture expansion,
+  // whichever of the two is visited first.
+  for (int i = 0; i < 2; i++) {
+    float f[MB_INST];
+    scene(f);
+    double r[2][4] = {0};
+    r[i][0] = 299.5; r[i][2] = 0.5; r[i][3] = 600;
+    r[1 - i][2] = 300; r[1 - i][3] = 80;
+    int n = 2;
+    CHECK(mb_glass_damage_expand(f, 1, r, &n, 300, 600, 2.0, NULL));
+    CHECK(n == 2 && r[i][1] == 80 && r[i][2] == 0.5 && r[i][3] == 520 && r[1 - i][2] == 300);
+  }
   // 5) rects off the target dropped, overlapping ones merged
   {
     float f[1 * MB_INST] = {0};
