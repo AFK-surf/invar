@@ -4135,7 +4135,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
-        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes)
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -5060,7 +5060,7 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_runs`, `!p.has_picture`,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false, base_scale~ : Double = 0.0) -> ViewBlock {
   guard content is Some(_) ||
     (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
     halt::saying(
@@ -5526,14 +5526,17 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           } else {
             Option::None
           }
-          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start)
+          let eff_base = if base_scale > 0.0 { base_scale } else { self.scale }
+          let ground_scale_mult = if eff_base > 0.0 { self.scale / eff_base } else { 1.0 }
+          let rich_scale_mult = if eff_base > 0.0 { glyph_scale / eff_base } else { 1.0 }
+          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult)
           // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
           let halo_at = self.halo_start(c.halo.0, c.halo.1)
           let saved_scale = self.scale
           let saved_zoom = words_zoom.v
           self.scale = glyph_scale
           words_zoom.v = glyph_zoom
-          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start)
+          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=rich_scale_mult)
           self.scale = saved_scale
           words_zoom.v = saved_zoom
           self.halo_fill(halo_at, c.halo.0)
@@ -5714,6 +5717,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     inst_idx: slot,
                     ox: 0.0,
                     oy: 0.0,
+                    scale_mult: 1.0,
                     content: sc_content,
                     hw: 0.0,
                     has_ink_center: has_ic,
@@ -5765,6 +5769,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     inst_idx: slot,
                     ox: 0.0,
                     oy: 0.0,
+                    scale_mult: 1.0,
                     content: sc_content,
                     hw: hw,
                     has_ink_center: has_ic,
