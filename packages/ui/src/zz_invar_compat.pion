@@ -1522,6 +1522,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     window_corner: 0.0,
     window_corners: Option::None,
     backdrop_supported: false,
+    level_supported: false,
     backdrop: 0,
     font_scale: 1.0,
     utc_offset: 0,

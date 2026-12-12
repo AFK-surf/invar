@@ -517,6 +517,13 @@ pub fn Tester::nav_said(self : Tester) -> String {
 }
 
 ///|
+/// Configure the fake host's window level capability (off by default).
+pub fn Tester::set_window_level_supported(self : Tester, supported : Bool) -> Unit {
+  self.fake.level_supported = supported
+  self.fake.wants = true
+}
+
+///|
 /// Configure whether the fake host advertises native window backdrop material support (`hostapi::window_backdrop_supported`).
 pub fn Tester::set_window_backdrop_supported(self : Tester, supported : Bool) -> Unit {
   self.fake.backdrop_supported = supported

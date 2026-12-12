@@ -239,8 +239,14 @@ pub fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
 }
 
 ///|
+/// Whether this host can request a window above normal windows. Query after startup on Linux.
+pub fn window_level_supported() -> Bool {
+  hostapi::window_level_supported()
+}
+
+///|
 /// Updates the desired OS stacking level of window `wid` (`0` = primary window, or a secondary window id;
-/// supported on macOS and Windows, no-op on Linux/mobile/web).
+/// see `window_level_supported` for availability).
 pub fn window_set_level(wid : Int, level : hostapi::WindowLevel) -> Unit {
   hostapi::window_set_level(wid, level)
 }
