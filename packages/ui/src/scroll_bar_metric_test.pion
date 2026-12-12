@@ -1,0 +1,1043 @@
+// A paged list's bar reckoned in its items (View::scrolls_window's `bar_items`, View::scrolls' `bar_metric`): a chat
+// of messages under a heading for each day, loaded a page at a time. Its thumb as long as all of the messages would
+// make it, page come or not, and as far along its track as the messages above the view are of those not in it: never
+// back as a page comes, at its track's top at the top and its foot at the foot of all, wheeled or dragged. Beside it
+// the same list reckoned in points (`bar_extra`): the thumb shrinking and going back as the days thin out.
+
+import "view"
+
+///|
+let sbm_ink : Int64 = 0x13579BFFL
+
+///|
+let sbm_row_h : Double = 40.0
+
+///|
+let sbm_head_h : Double = 24.0
+
+///|
+let sbm_cap_h : Double = 30.0
+
+///|
+let sbm_win_h : Double = 320.0
+
+///|
+fn sbm_bar() -> view::ScrollBar {
+  let b = tree_scroll_bar()
+  view::ScrollBar::{ ..b, ink: fn() { sbm_ink }, ink_held: fn() { sbm_ink } }
+}
+
+///|
+fn sbm_check(cond : Bool, msg : String) -> Unit {
+  debug_assert(cond, "scroll_bar_metric: " + msg)
+}
+
+///|
+/// The day of each of `total` messages, the days' sizes `groups` in turn (the last one's size again past them).
+fn sbm_days(groups : Array[Int], total : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut day = 0
+  let mut left = groups[0]
+  for _ in 0..<total {
+    if left == 0 {
+      day += 1
+      left = groups[if day < groups.length() { day } else { groups.length() - 1 }]
+    }
+    out.push(day)
+    left -= 1
+  }
+  out
+}
+
+///|
+/// The list's keys with messages `first` up to `loaded` (exclusive): what heads it, each day's heading over its first
+/// message loaded, the messages, what foots it.
+fn sbm_keys(days : Array[Int], first : Int, loaded : Int, capped? : Bool) -> Array[String] {
+  let capped = capped.unwrap_or(true)
+  let keys = if capped { ["top"] } else { [] }
+  for i in first..<loaded {
+    if i == first || days[i] != days[i - 1] {
+      keys.push("h/\{days[i]}")
+    }
+    keys.push("r/\{i}")
+  }
+  if capped {
+    keys.push("foot")
+  }
+  keys
+}
+
+///|
+fn sbm_height(k : String) -> Double {
+  if k.starts_with("r/") {
+    sbm_row_h
+  } else if k.starts_with("h/") {
+    sbm_head_h
+  } else {
+    sbm_cap_h
+  }
+}
+
+///|
+/// How the list's bar is reckoned: in items (`bar_items`, its total counted as `total()` is asked), in points with
+/// what is not loaded told (`bar_extra`), or as it is loaded alone.
+enum SbmWay {
+  Items
+  Extra
+  Plain
+}
+
+///|
+/// A chat of `total` messages, days `groups`, loaded `first` up to `loaded`; `step` the nominal step its items are
+/// reckoned at; `asks` counts what asks the total.
+fn sbm_list(s : view::Scroll, days : Array[Int], total : Int, first : signals::Signal[Int], loaded : signals::Signal[Int], way : SbmWay, asks : signals::Ref[Int], step? : Double, capped? : Bool, tucked? : Bool) -> Tester {
+  let step = step.unwrap_or(sbm_row_h)
+  let capped = capped.unwrap_or(true)
+  let tucked = tucked.unwrap_or(false)
+  Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      let keys = fn() { sbm_keys(days, first.get(), loaded.get(), capped=capped) }
+      let make = fn(row : view::View, k : String) {
+        row.width(380.0).height(sbm_height(k)).words(view::Live::Is(k), look=view::words_plain) |> ignore
+        // (what heads it a search tucked out of sight over its top, as iOS's: its resting top past it)
+        if tucked && k == "top" {
+          s.tucks(row, fn() { 0.0 })
+        }
+      }
+      match way {
+        Items =>
+        root.scrolls_window(s, keys, make, est=sbm_row_h, bar=sbm_bar(), at_once=true, bar_items=view::BarItems::{
+          counts: fn(k) { k.starts_with("r/") },
+          total: fn() {
+            asks.v = asks.v + 1
+            (total.to_double(), step)
+          },
+        })
+        |> ignore
+        Extra =>
+        root.scrolls_window(s, keys, make, est=sbm_row_h, bar=sbm_bar(), at_once=true, bar_extra=fn() {
+          // (what is not loaded reckoned in points: its messages, as many as there are; their days' headings not
+          // known till they come)
+          (total - loaded.get()).to_double() * sbm_row_h
+        })
+        |> ignore
+        Plain => root.scrolls_window(s, keys, make, est=sbm_row_h, bar=sbm_bar(), at_once=true) |> ignore
+      }
+    },
+    w=400.0,
+    h=sbm_win_h,
+  )
+}
+
+///|
+/// The thumb's ink as drawn now: its centre across, its top, how long.
+fn sbm_thumb() -> Option[(Double, Double, Double)] {
+  guard view_tree() is Some(tree) else { return Option::None }
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if d.ground == sbm_ink && d.h > 4.0 && d.alpha > 0.0 {
+      return Some((d.x + d.w * 0.5, d.y, d.h))
+    }
+  }
+  Option::None
+}
+
+///|
+fn sbm_tree() -> view::Tree {
+  match view_tree() {
+    Some(tr) => tr
+    None => abort("scroll_bar_metric: no tree")
+  }
+}
+
+///|
+fn sbm_bring_out(t : Tester) -> Unit {
+  t.move_to(395.0, 160.0)
+  for _ in 0..<20 {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+/// What a run down by the wheel saw: how much the thumb's length changed at most, how often it went back, how far it
+/// went back at most, pages come, where it is at the end (top, length), and where it was at the top.
+struct SbmRun {
+  dh : Double
+  backs : Int
+  back_most : Double
+  pages : Int
+  end : (Double, Double)
+  start : (Double, Double)
+  shrink : Double
+}
+
+///|
+/// Wheeled down `by` a notch from the top to the foot of all, a page of `page` more messages coming as it is at the
+/// foot of what is loaded.
+fn sbm_wheel_down(t : Tester, s : view::Scroll, loaded : signals::Signal[Int], total : Int, page : Int, by : Double) -> SbmRun {
+  let tree = sbm_tree()
+  sbm_bring_out(t)
+  let (_, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let mut prev_y = y0
+  let mut prev_h = h0
+  let mut dh = 0.0
+  let mut shrink = 0.0
+  let mut backs = 0
+  let mut back_most = 0.0
+  let mut pages = 0
+  let mut steps = 0
+  let seen = fn(y : Double, h : Double) {
+    dh = dmax(dh, (h - h0).abs())
+    shrink = dmax(shrink, prev_h - h)
+    if y < prev_y - 1.0e-6 {
+      backs += 1
+      back_most = dmax(back_most, prev_y - y)
+    }
+    prev_y = y
+    prev_h = h
+  }
+  while steps < 600 && !(loaded.get() == total && s.at(tree) >= s.most() - 0.01) {
+    steps += 1
+    t.wheel(395.0, 160.0, by)
+    t.frame(ms=16.0)
+    let (_, y, h) = sbm_thumb().unwrap_or((-1.0, prev_y, prev_h))
+    seen(y, h)
+    if loaded.get() < total && s.at(tree) >= s.most() - 0.5 {
+      loaded.set(collections::int_min(loaded.get() + page, total))
+      t.frame(ms=16.0)
+      pages += 1
+      let (_, y2, h2) = sbm_thumb().unwrap_or((-1.0, prev_y, prev_h))
+      seen(y2, h2)
+    }
+  }
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let (_, ye, he) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  SbmRun::{ dh: dh, backs: backs, back_most: back_most, pages: pages, end: (ye, he), start: (y0, h0), shrink: shrink }
+}
+
+///|
+/// The thumb's top at the foot of its track: as far from the window's foot as it is from its top at the top.
+fn sbm_at_foot(run : SbmRun) -> Bool {
+  let (y0, _) = run.start
+  let (ye, he) = run.end
+  (ye + he - (sbm_win_h - y0)).abs() < 0.01
+}
+
+test "scroll_bar_metric: 40 messages in days of 27, 5, 5, 1, 1, 1, loaded 30 then 40, wheeled down" {
+  let days = sbm_days([27, 5, 5, 1, 1, 1], 40)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(30)
+  let t = sbm_list(s, days, 40, signals::signal(0), loaded, Items, signals::ref_new(0))
+  t.frame(ms=16.0)
+  let run = sbm_wheel_down(t, s, loaded, 40, 10, 30.0)
+  let (y0, h0) = run.start
+  sbm_check(h0 > 0.0 && y0 >= 0.0, "a thumb at the top (\{y0}, \{h0})")
+  sbm_check(run.pages == 1, "the page came (\{run.pages})")
+  sbm_check(run.dh == 0.0, "the thumb keeps its length (\{run.dh})")
+  sbm_check(run.backs == 0, "the thumb never goes back (\{run.backs}, \{run.back_most})")
+  sbm_check(sbm_at_foot(run), "at the foot of all, at the foot of its track (\{run.end.0}, \{run.end.1})")
+  t.dispose()
+}
+
+test "scroll_bar_metric: 90 messages, 30 on one day then a day each, 20 a page: never back, never shorter" {
+  let days = sbm_days([30, 1], 90)
+  let runs : Array[SbmRun] = []
+  for way in [Items, Extra] {
+    let s = view::Scroll::list()
+    let loaded = signals::signal(30)
+    let t = sbm_list(s, days, 90, signals::signal(0), loaded, way, signals::ref_new(0))
+    t.frame(ms=16.0)
+    runs.push(sbm_wheel_down(t, s, loaded, 90, 20, 30.0))
+    t.dispose()
+  }
+  let items = runs[0]
+  sbm_check(items.pages == 3, "items: three pages came (\{items.pages})")
+  sbm_check(items.dh == 0.0, "items: the thumb keeps its length (\{items.dh})")
+  sbm_check(items.backs == 0, "items: the thumb never goes back (\{items.backs}, \{items.back_most})")
+  sbm_check(sbm_at_foot(items), "items: at the foot of its track (\{items.end.0}, \{items.end.1})")
+  // (reckoned in points, the days thinning out past what is loaded unknown: the thumb shrinks and goes back)
+  let extra = runs[1]
+  sbm_check(extra.pages == 3, "points: three pages came (\{extra.pages})")
+  sbm_check(extra.backs > 0 && extra.back_most > 10.0, "points: the thumb goes back as pages come (\{extra.backs} times, at most \{extra.back_most})")
+}
+
+test "scroll_bar_metric: 90 messages dragged down in 100 moves, the pages coming as it is held" {
+  let days = sbm_days([30, 1], 90)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(30)
+  let t = sbm_list(s, days, 90, signals::signal(0), loaded, Items, signals::ref_new(0))
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  sbm_bring_out(t)
+  let tree = sbm_tree()
+  let (x, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let travel = sbm_win_h - 2.0 * y0 - h0
+  let grab = y0 + h0 * 0.5
+  t.press_at(x, grab)
+  let mut hand = 0.0
+  let mut prev_y = y0
+  let mut pages = 0
+  let page_moves : Array[Double] = []
+  let drag_by = fn(dy : Double) {
+    hand = hand + dy
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab + hand)
+    t.frame(ms=16.0)
+  }
+  for _ in 0..<100 {
+    drag_by(travel * 1.2 / 100.0)
+    let (_, y, h) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    sbm_check(h == h0, "dragged, the thumb keeps its length (\{h0} → \{h})")
+    sbm_check(y >= prev_y - 1.0e-6, "dragged down, the thumb never goes back (\{prev_y} → \{y})")
+    prev_y = y
+    if loaded.get() < 90 && s.at(tree) >= s.most() - 0.01 {
+      // (at the foot of what is loaded, the hand ahead of it: the page comes while it is held, nothing moves, and
+      // the next move goes by its own distance alone)
+      let at = s.at(tree)
+      loaded.set(loaded.get() + 20)
+      let mut y2 = y
+      for _ in 0..<3 {
+        t.frame(ms=16.0)
+        let (_, yp, h2) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+        sbm_check(s.at(tree) == at && yp >= y - 1.0e-6 && h2 == h0, "page come while held: it stays, the thumb never back (\{at} → \{s.at(tree)}, \{y} → \{yp})")
+        page_moves.push(yp - y)
+        y2 = yp
+      }
+      pages += 1
+      drag_by(1.0)
+      let (_, y3, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      sbm_check((y3 - y2 - 1.0).abs() < 1.0e-6 && s.at(tree) > at, "after page \{pages}, a point's move moves it a point (\{y2} → \{y3})")
+      prev_y = y3
+    }
+  }
+  sbm_check(pages == 3, "three pages came while held (\{pages})")
+  // (what the column held in sight past the items loaded, read as theirs, is the page's items' now: the thumb a little
+  // on, never back, as each page comes; well under the two points it would take to be seen to move)
+  for m in page_moves {
+    sbm_check(m >= 0.0 && m < 2.0, "a page come while held moves the thumb on a little at most (\{m})")
+  }
+  sbm_check(loaded.get() == 90 && s.at(tree) == s.most(), "at the foot of all (\{s.at(tree)} of \{s.most()})")
+  let (_, ye, he) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check((ye - y0 - travel).abs() < 0.01 && he == h0, "at the foot of its track (\{ye} vs \{y0 + travel})")
+  // (past the foot of all, the hand comes back to the thumb before it moves)
+  drag_by(-1.0)
+  sbm_check(s.at(tree) == s.most(), "the hand ahead past the real end comes back first")
+  t.release(x, grab + hand)
+  t.frame(ms=16.0)
+  t.dispose()
+}
+
+test "scroll_bar_metric: a page come while the hand is ahead, a pull back scrolls back at once" {
+  let days = sbm_days([30, 1], 90)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(30)
+  let t = sbm_list(s, days, 90, signals::signal(0), loaded, Items, signals::ref_new(0))
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  sbm_bring_out(t)
+  let tree = sbm_tree()
+  let (x, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = y0 + h0 * 0.5
+  t.press_at(x, grab)
+  let mut hand = 0.0
+  for _ in 0..<30 {
+    hand = hand + 10.0
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab + hand)
+    t.frame(ms=16.0)
+  }
+  let at = s.at(tree)
+  sbm_check(at == s.most(), "dragged to the foot of what is loaded (\{at} of \{s.most()})")
+  loaded.set(50)
+  t.frame(ms=16.0)
+  let (_, y, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  hand = hand - 1.0
+  t.fake.time = t.fake.time + 16.0
+  t.move_to(x, grab + hand)
+  t.frame(ms=16.0)
+  let (_, y2, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(s.at(tree) < at && (y2 - y + 1.0).abs() < 1.0e-6, "pulled back a point, back a point at once (\{at} → \{s.at(tree)}, \{y} → \{y2})")
+  t.release(x, grab + hand)
+  t.dispose()
+}
+
+test "scroll_bar_metric: messages put in over the top while held, the next move goes by its own distance" {
+  let days = sbm_days([1], 50)
+  let first = signals::signal(20)
+  let s = view::Scroll::list()
+  let t = sbm_list(s, days, 50, first, signals::signal(50), Items, signals::ref_new(0), capped=false)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  s.put(300.0)
+  sbm_bring_out(t)
+  let tree = sbm_tree()
+  let (x, y, h) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = y + h * 0.5
+  t.press_at(x, grab)
+  for i in 1..=12 {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab - i.to_double() * 10.0)
+    t.frame(ms=16.0)
+  }
+  sbm_check(s.at(tree) == 0.0, "dragged past the top (\{s.at(tree)})")
+  first.set(0)
+  t.frame(ms=16.0)
+  let anchored = s.at(tree)
+  let (_, before, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(anchored > 1000.0 && before > y, "put in over the top, held where it was (\{anchored}, \{y} → \{before})")
+  for dy in [1.0, -1.0] {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab - 120.0 + dy)
+    t.frame(ms=16.0)
+    let (_, after, len) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    sbm_check((after - before - dy).abs() < 1.0e-6 && len == h, "after the messages came, move \{dy}: thumb step \{after - before}")
+    sbm_check(if dy > 0.0 { s.at(tree) > anchored } else { s.at(tree) <= anchored }, "move \{dy} scrolls its way (\{anchored} → \{s.at(tree)})")
+  }
+  t.release(x, grab - 121.0)
+  t.dispose()
+}
+
+test "scroll_bar_metric: 1210 messages, the least thumb, wheeled down and back up over the days" {
+  let days = sbm_days([3, 1, 7, 2], 1210)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(1210)
+  let t = sbm_list(s, days, 1210, signals::signal(0), loaded, Items, signals::ref_new(0))
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_bring_out(t)
+  let (_, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let b = sbm_bar()
+  sbm_check(h0 == b.least - 2.0 * b.inset, "the least thumb (\{h0} vs \{b.least - 2.0 * b.inset})")
+  let mut prev = y0
+  for _ in 0..<80 {
+    t.wheel(395.0, 160.0, 300.0)
+    t.frame(ms=16.0)
+    let (_, y, h) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    sbm_check(h == h0 && y >= prev - 1.0e-6, "down: as long, never back (\{prev} → \{y}, \{h})")
+    prev = y
+  }
+  sbm_check(s.at(tree) > 0.0, "down some way (\{s.at(tree)})")
+  // (back up over the days: never down again, at its track's top at the top)
+  let mut steps = 0
+  while s.at(tree) > 0.0 && steps < 400 {
+    steps += 1
+    t.wheel(395.0, 160.0, -300.0)
+    t.frame(ms=16.0)
+    let (_, y, h) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    sbm_check(h == h0 && y <= prev + 1.0e-6, "up: as long, never down (\{prev} → \{y})")
+    prev = y
+  }
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let (_, yt, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(s.at(tree) == 0.0 && yt == y0, "back at the top, at its track's top (\{yt} vs \{y0})")
+  t.dispose()
+}
+
+test "scroll_bar_metric: its total is not asked as it scrolls, and a place left and come back to is the same" {
+  let days = sbm_days([30, 1], 90)
+  let s = view::Scroll::list()
+  let loaded = signals::signal(90)
+  let asks = signals::ref_new(0)
+  let t = sbm_list(s, days, 90, signals::signal(0), loaded, Items, asks)
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_bring_out(t)
+  let asked = asks.v
+  sbm_check(asked > 0, "its total asked as it was laid out (\{asked})")
+  for _ in 0..<30 {
+    t.wheel(395.0, 160.0, 30.0)
+    t.frame(ms=16.0)
+  }
+  sbm_check(s.at(tree) > 0.0 && asks.v == asked, "wheeled \{s.at(tree)}: its total asked no more (\{asked} → \{asks.v})")
+  // (a place, then further, then back to it: the thumb where it was)
+  let here = s.at(tree)
+  let (_, y1, h1) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  s.put(here + 900.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  s.put(here)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let (_, y2, h2) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check((y2 - y1).abs() < 1.0e-6 && (h2 - h1).abs() < 1.0e-6, "back to \{here}: (\{y1}, \{h1}) → (\{y2}, \{h2})")
+  t.dispose()
+}
+
+test "scroll_bar_metric: few messages under many headings, past the window: its thumb has room, it scrolls and drags" {
+  // (8 messages of 40 fit the window's 320, but their 8 days' headings and what heads and foots it run past it)
+  let days = sbm_days([1], 8)
+  let s = view::Scroll::list()
+  let t = sbm_list(s, days, 8, signals::signal(0), signals::signal(8), Items, signals::ref_new(0))
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_bring_out(t)
+  sbm_check(s.most() > 0.0, "runs past the window (\{s.most()})")
+  let (x, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let travel = sbm_win_h - 2.0 * y0 - h0
+  sbm_check(h0 > 0.0 && travel > 10.0, "its thumb has room to run (\{h0}, \{travel})")
+  let run = sbm_wheel_down(t, s, signals::signal(8), 8, 0, 30.0)
+  let (_, he) = run.end
+  sbm_check(run.backs == 0 && he > 0.0 && sbm_win_h - 2.0 * y0 - he > 10.0, "wheeled down: never back, room to run (\{run.backs}, \{he})")
+  sbm_check(sbm_at_foot(run), "at the foot of its track (\{run.end.0}, \{run.end.1})")
+  // (dragged up to its top)
+  let (_, ye, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = ye + h0 * 0.5
+  t.press_at(x, grab)
+  for i in 1..=20 {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab - i.to_double() * travel / 10.0)
+    t.frame(ms=16.0)
+  }
+  let (_, yt, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(s.at(tree) == 0.0 && (yt - y0).abs() < 1.0e-6, "dragged to its top (\{s.at(tree)}, \{yt} vs \{y0})")
+  t.release(x, grab - 2.0 * travel)
+  t.dispose()
+}
+
+test "scroll_bar_metric: a total of nothing, no step, no number or past reckoning reckons in points" {
+  let days = sbm_days([30, 1], 90)
+  let shapes : Array[(Double, Double)] = []
+  let totals : Array[Option[(Double, Double)]] = [None, Some((0.0, 40.0)), Some((-5.0, 40.0)), Some((90.0, 0.0)), Some((0.0 / 0.0, 40.0)), Some((90.0, 0.0 / 0.0)), Some((1.0e13, 40.0)), Some((90.0, 1.0e10))]
+  for total in totals {
+    let s = view::Scroll::list()
+    let loaded = signals::signal(30)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill() |> ignore
+        let make = fn(row : view::View, k : String) {
+          row.width(380.0).height(sbm_height(k)).words(view::Live::Is(k), look=view::words_plain) |> ignore
+        }
+        let keys = fn() { sbm_keys(days, 0, loaded.get()) }
+        match total {
+          Some(tt) =>
+          root.scrolls_window(s, keys, make, est=sbm_row_h, bar=sbm_bar(), at_once=true, bar_items=view::BarItems::{
+            counts: fn(k) { k.starts_with("r/") },
+            total: fn() { tt },
+          })
+          |> ignore
+          None => root.scrolls_window(s, keys, make, est=sbm_row_h, bar=sbm_bar(), at_once=true) |> ignore
+        }
+      },
+      w=400.0,
+      h=sbm_win_h,
+    )
+    t.frame(ms=16.0)
+    sbm_bring_out(t)
+    s.put(400.0)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    let (_, sy, sh) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    shapes.push((sy, sh))
+    t.dispose()
+  }
+  let (y0, h0) = shapes[0]
+  sbm_check(h0 > 0.0, "a thumb in points (\{y0}, \{h0})")
+  for i in 1..<shapes.length() {
+    let (y, h) = shapes[i]
+    sbm_check(y == y0 && h == h0, "case \{i}: as in points (\{y}, \{h} vs \{y0}, \{h0})")
+  }
+}
+
+test "scroll_bar_metric: what says items out of order or no number keeps the thumb on its track" {
+  let wild : Array[(Double) -> Double] = [
+    fn(y) { if (y / 100.0).floor() % 2.0 == 0.0 { 50.0 } else { 3.0 } },
+    fn(_) { 0.0 / 0.0 },
+    fn(y) { -y },
+    fn(y) { y * 1.0e9 },
+  ]
+  for at in wild {
+    let s = view::Scroll::list()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill() |> ignore
+        root.scrolls_reused(s, fn() {
+          let keys : Array[Int] = []
+          for i in 0..<60 {
+            keys.push(i)
+          }
+          keys
+        }, fn(row : view::View, k : () -> Int) {
+          row.width(380.0).height(sbm_row_h).words(view::Live::By(fn() { "Row \{k()}" }), look=view::words_plain) |> ignore
+        }, est=sbm_row_h, bar=sbm_bar(), at_once=true, bar_metric=view::BarMetric::{ total: fn() { (60.0, sbm_row_h) }, at: at })
+        |> ignore
+      },
+      w=400.0,
+      h=sbm_win_h,
+    )
+    t.frame(ms=16.0)
+    sbm_bring_out(t)
+    let (_, _, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    for to in [0.0, 333.0, 1000.0, 2080.0] {
+      s.put(to)
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      let (_, y, h) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      sbm_check(y == y && h == h0 && y >= 0.0 && y + h <= sbm_win_h, "at \{to}: on its track (\{y}, \{h})")
+    }
+    t.dispose()
+  }
+}
+
+test "scroll_bar_metric: under a search tucked over its top, the thumb starts at its track's top and runs on evenly" {
+  let days = sbm_days([30, 1], 90)
+  // (where the thumb's track starts: the same list with nothing tucked, at its top)
+  let s0 = view::Scroll::list()
+  let t0 = sbm_list(s0, days, 90, signals::signal(0), signals::signal(90), Items, signals::ref_new(0))
+  t0.frame(ms=16.0)
+  sbm_bring_out(t0)
+  let (_, track_top, h_ref) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  t0.dispose()
+  let s = view::Scroll::list()
+  let t = sbm_list(s, days, 90, signals::signal(0), signals::signal(90), Items, signals::ref_new(0), tucked=true)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let tree = sbm_tree()
+  sbm_bring_out(t)
+  let top = s.tuck_height()
+  sbm_check(top == sbm_cap_h && s.at(tree) == top, "rests with the search tucked (\{s.at(tree)}, top \{top})")
+  let (x, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(y0 == track_top && h0 == h_ref, "at its resting top, at its track's top (\{y0} vs \{track_top})")
+  // (the first notches: on by as much as the next, nothing jumped)
+  let steps : Array[Double] = []
+  let mut prev = y0
+  for _ in 0..<3 {
+    t.wheel(395.0, 160.0, 30.0)
+    t.frame(ms=16.0)
+    let (_, y, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    steps.push(y - prev)
+    prev = y
+  }
+  sbm_check(steps[0] > 0.0 && steps[0] < 2.0 * steps[1] && steps[1] < 2.0 * steps[0], "the first notch on as far as the next (\{steps[0]}, \{steps[1]}, \{steps[2]})")
+  let run = sbm_wheel_down(t, s, signals::signal(90), 90, 0, 60.0)
+  sbm_check(run.backs == 0 && run.dh == 0.0, "wheeled down: never back, as long (\{run.backs}, \{run.dh})")
+  sbm_check(s.at(tree) == s.most() && (run.end.0 + run.end.1 - (sbm_win_h - track_top)).abs() < 0.01, "at the foot of all, at the foot of its track (\{run.end.0}, \{run.end.1})")
+  // (dragged back up past its top: at its resting top, the search still tucked, the thumb at its track's top)
+  let (_, ye, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  let grab = ye + h0 * 0.5
+  t.press_at(x, grab)
+  for i in 1..=30 {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab - i.to_double() * 12.0)
+    t.frame(ms=16.0)
+  }
+  let (_, yt, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(s.at(tree) == s.tuck_height() && s.tuck_height() == top && yt == track_top, "dragged back to its resting top (\{s.at(tree)}, \{yt} vs \{track_top})")
+  t.release(x, grab - 360.0)
+  t.frame(ms=16.0)
+  t.dispose()
+}
+
+///|
+/// The thumb's ink as drawn now, along its track: where it starts, how long, and where across it its centre is.
+fn sbm_thumb_on(across : Bool) -> Option[(Double, Double, Double)] {
+  guard view_tree() is Some(tree) else { return Option::None }
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if d.ground == sbm_ink && d.alpha > 0.0 && (if across { d.w > 4.0 } else { d.h > 4.0 }) {
+      return Some(if across { (d.x, d.w, d.y + d.h * 0.5) } else { (d.y, d.h, d.x + d.w * 0.5) })
+    }
+  }
+  Option::None
+}
+
+///|
+/// A page's list of rows `keys` (40pt each but day headings, 24pt), its bar reckoned in items by `counts` and `total`,
+/// its foot first where `from_end`; `extra` its bar_extra.
+fn sbm_items_list(s : view::Scroll, keys : () -> Array[String], counts : (String) -> Bool, total : () -> (Double, Double), from_end : Bool, extra : () -> Double, flat? : Bool) -> Tester {
+  // (`flat`: every row 40pt, whatever its key)
+  let flat = flat.unwrap_or(false)
+  Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      root.scrolls_window(s, keys, fn(row : view::View, k : String) {
+        row.width(380.0).height(if flat { sbm_row_h } else { sbm_height(k) }).words(view::Live::Is(k), look=view::words_plain) |> ignore
+      }, est=sbm_row_h, bar=sbm_bar(), at_once=true, from_end=from_end, bar_extra=extra, bar_items=view::BarItems::{
+        counts,
+        total,
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=sbm_win_h,
+  )
+}
+
+///|
+/// A row of 60 cells 40pt wide scrolled across in a strip 400pt wide (its bar along its foot), or a column of 30 rows
+/// 40pt tall: its bar reckoned by `m`, `extra` its bar_extra.
+fn sbm_metric_box(s : view::Scroll, across : Bool, m : view::BarMetric, extra : () -> Double) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(strip : view::View) {
+        (if across { strip.width(400.0).height(60.0) } else { strip.width(400.0).height(sbm_win_h) })
+        .scrolls(s, fn(held : view::View) {
+          if across {
+            held.row(true) |> ignore
+            for i in 0..<60 {
+              held.box(fn(c : view::View) { c.width(40.0).height(50.0).words(view::Live::Is("\{i}"), look=view::words_plain) |> ignore }) |> ignore
+            }
+          } else {
+            for i in 0..<30 {
+              held.box(fn(c : view::View) { c.width(380.0).height(sbm_row_h).words(view::Live::Is("\{i}"), look=view::words_plain) |> ignore }) |> ignore
+            }
+          }
+        }, bar=sbm_bar(), bar_extra=extra, bar_metric=m)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=sbm_win_h,
+  )
+}
+
+///|
+/// The pointer along the bar's edge (its right, or across its foot), the bar brought out.
+fn sbm_bring_out_on(t : Tester, across : Bool) -> Unit {
+  if across {
+    t.move_to(200.0, 57.0)
+  } else {
+    t.move_to(395.0, 160.0)
+  }
+  for _ in 0..<20 {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+/// Put at `from`, its thumb held and dragged on 12 points, back 1, then far on: each move takes what scrolls as far as
+/// the thumb goes, none of it a jump (12 points never past a third of how far it goes, a point back never a tenth), the
+/// thumb under the hand, at the far end at the foot of all.
+fn sbm_drag_smooth(t : Tester, s : view::Scroll, across : Bool, from : Double, what : String) -> Unit {
+  let tree = sbm_tree()
+  s.put(from)
+  t.frame(ms=16.0)
+  sbm_bring_out_on(t, across)
+  let most = s.most()
+  sbm_check(most > 100.0 && s.at(tree) == from, what + ": put at \{from} of \{most}")
+  let (p0, len, c) = sbm_thumb_on(across).unwrap_or((-1.0, -1.0, -1.0))
+  let grab = p0 + len * 0.5
+  let at_point = fn(v : Double) {
+    t.fake.time = t.fake.time + 16.0
+    if across {
+      t.move_to(grab + v, c)
+    } else {
+      t.move_to(c, grab + v)
+    }
+    t.frame(ms=16.0)
+  }
+  if across {
+    t.press_at(grab, c)
+  } else {
+    t.press_at(c, grab)
+  }
+  at_point(12.0)
+  let a1 = s.at(tree)
+  let (p1, _, _) = sbm_thumb_on(across).unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(a1 > from && a1 - from < most / 3.0 && (p1 - p0 - 12.0).abs() < 2.0, what + ": on 12, \{from} → \{a1} of \{most}, thumb \{p0} → \{p1}")
+  at_point(11.0)
+  let a2 = s.at(tree)
+  let (p2, _, _) = sbm_thumb_on(across).unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(a2 < a1 && a1 - a2 < most / 10.0 && (p1 - p2 - 1.0).abs() < 2.0, what + ": back 1, \{a1} → \{a2}, thumb \{p1} → \{p2}")
+  at_point(600.0)
+  sbm_check(s.at(tree) == s.most(), what + ": dragged far on, at the foot of all (\{s.at(tree)} of \{s.most()})")
+  if across {
+    t.release(grab + 600.0, c)
+  } else {
+    t.release(c, grab + 600.0)
+  }
+  t.frame(ms=16.0)
+}
+
+test "scroll_bar_metric: no items told among what is loaded, the bar reckons in points and drags smoothly" {
+  // (a page's list none of whose keys is an item, both ways it opens)
+  for from_end in [false, true] {
+    let s = view::Scroll::list()
+    let keys = fn() {
+      let out : Array[String] = []
+      for i in 0..<30 {
+        out.push("r/\{i}")
+      }
+      out
+    }
+    let t = sbm_items_list(s, keys, fn(_) { false }, fn() { (90.0, sbm_row_h) }, from_end, fn() { 0.0 })
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    sbm_drag_smooth(t, s, false, 480.0, "no items, from_end \{from_end}")
+    t.dispose()
+  }
+  // (its keys all become no items, then items again, as tall, how far it goes and its total the same: in points, then
+  // in items, as each comes)
+  let s = view::Scroll::list()
+  let none = signals::signal(false)
+  let keys = fn() {
+    let out : Array[String] = []
+    for i in 0..<30 {
+      out.push(if none.get() { "q/\{i}" } else { "r/\{i}" })
+    }
+    out
+  }
+  let t = sbm_items_list(s, keys, fn(k) { k.starts_with("r/") }, fn() { (90.0, sbm_row_h) }, false, fn() { 0.0 }, flat=true)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  sbm_bring_out(t)
+  let (_, _, h_items) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  none.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  sbm_drag_smooth(t, s, false, 480.0, "keys turned to no items")
+  let (_, _, h_points) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(h_points > h_items + 1.0, "no items: as long as in points (\{h_items} → \{h_points})")
+  none.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let (_, _, h_back) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+  sbm_check(h_back == h_items, "items again: as long as in items (\{h_back} vs \{h_items})")
+  t.dispose()
+  // (an `at` that says no item above anywhere: down a column and across a row)
+  for across in [false, true] {
+    let s = if across { view::Scroll::across() } else { view::Scroll::new() }
+    let t = sbm_metric_box(s, across, view::BarMetric::{ total: fn() { (90.0, 40.0) }, at: fn(_) { 0.0 } }, fn() { 0.0 })
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    sbm_drag_smooth(t, s, across, 480.0, "at says nothing, across \{across}")
+    t.dispose()
+  }
+}
+
+test "scroll_bar_metric: told fewer items in all than are loaded, the bar reckons in points" {
+  for from_end in [false, true] {
+    let s = view::Scroll::list()
+    let keys = fn() {
+      let out : Array[String] = []
+      for i in 0..<30 {
+        out.push("r/\{i}")
+      }
+      out
+    }
+    let t = sbm_items_list(s, keys, fn(k) { k.starts_with("r/") }, fn() { (9.0, sbm_row_h) }, from_end, fn() { 0.0 })
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    sbm_drag_smooth(t, s, false, 480.0, "9 told of 30, from_end \{from_end}")
+    t.dispose()
+  }
+  // (told 30, then 9, then 30 again)
+  let s = view::Scroll::list()
+  let told = signals::signal(30.0)
+  let keys = fn() {
+    let out : Array[String] = []
+    for i in 0..<30 {
+      out.push("r/\{i}")
+    }
+    out
+  }
+  let t = sbm_items_list(s, keys, fn(k) { k.starts_with("r/") }, fn() { (told.get(), sbm_row_h) }, false, fn() { 0.0 })
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  told.set(9.0)
+  t.frame(ms=16.0)
+  sbm_drag_smooth(t, s, false, 480.0, "dropped to 9")
+  told.set(30.0)
+  t.frame(ms=16.0)
+  sbm_drag_smooth(t, s, false, 480.0, "back to 30")
+  t.dispose()
+  // (across, an `at` past what it says there are)
+  let s = view::Scroll::across()
+  let t = sbm_metric_box(s, true, view::BarMetric::{ total: fn() { (9.0, 40.0) }, at: fn(x) { x / 40.0 } }, fn() { 0.0 })
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  sbm_drag_smooth(t, s, true, 480.0, "across, 9 told of 60")
+  t.dispose()
+}
+
+test "scroll_bar_metric: a tucked search pulled out, scrolled back over it, the thumb never goes back" {
+  let days = sbm_days([30, 1], 90)
+  for case in [(false, false), (true, false), (false, true), (true, true)] {
+    let (counted, from_end) = case
+    let what = "first counted \{counted}, from_end \{from_end}"
+    let s = view::Scroll::list()
+    let keys = fn() {
+      let ks = sbm_keys(days, 0, 90)
+      if counted {
+        ks.remove(0) |> ignore
+      }
+      ks
+    }
+    let tuck = if counted { "h/0" } else { "top" }
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill() |> ignore
+        root.scrolls_window(s, keys, fn(row : view::View, k : String) {
+          row.width(380.0).height(sbm_height(k)).words(view::Live::Is(k), look=view::words_plain) |> ignore
+          if k == tuck {
+            s.tucks(row, fn() { 0.0 })
+          }
+        }, est=sbm_row_h, bar=sbm_bar(), at_once=true, from_end=from_end, bar_items=view::BarItems::{
+          counts: fn(k) { k.starts_with("r/") || (counted && k == "h/0") },
+          total: fn() { (if counted { 91.0 } else { 90.0 }, sbm_row_h) },
+        })
+        |> ignore
+      },
+      w=400.0,
+      h=sbm_win_h,
+    )
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    let tree = sbm_tree()
+    let tucked = s.tuck_height()
+    s.put(tucked)
+    t.frame(ms=16.0)
+    sbm_bring_out(t)
+    let (x, y_rest, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    // (pulled down past its top: what is tucked shows)
+    t.wheel(395.0, 160.0, -80.0)
+    for _ in 0..<30 {
+      t.frame(ms=16.0)
+    }
+    let open_at = s.at(tree)
+    let (_, y_open, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    sbm_check(open_at < tucked && y_open == y_rest, what + ": pulled out (\{open_at} of \{tucked}), the thumb at its top (\{y_open} vs \{y_rest})")
+    // (the thumb taken up while it shows: nothing put down)
+    let grab = y_open + h0 * 0.5
+    t.press_at(x, grab)
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, grab - 5.0)
+    t.frame(ms=16.0)
+    sbm_check(s.at(tree) == open_at, what + ": taken up while it shows, left as it is (\{open_at} → \{s.at(tree)})")
+    t.release(x, grab - 5.0)
+    t.frame(ms=16.0)
+    // (scrolled down over it short of where it ends, then past it: on, never back)
+    t.wheel(395.0, 160.0, tucked - open_at - 5.0)
+    for _ in 0..<10 {
+      t.frame(ms=16.0)
+    }
+    let (_, y1, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    t.wheel(395.0, 160.0, 10.0)
+    for _ in 0..<10 {
+      t.frame(ms=16.0)
+    }
+    let (_, y2, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    t.wheel(395.0, 160.0, 30.0)
+    for _ in 0..<10 {
+      t.frame(ms=16.0)
+    }
+    let (_, y3, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+    sbm_check(y1 >= y_open - 1.0e-6 && y2 >= y1 - 1.0e-6 && y3 > y2, what + ": scrolled past it, never back (\{y_open} → \{y1} → \{y2} → \{y3}, at \{s.at(tree)})")
+    t.dispose()
+  }
+}
+
+test "scroll_bar_metric: reckoned in items its bar_extra is never asked; in points it is" {
+  let asks = signals::ref_new(0)
+  let extra = fn() {
+    asks.v = asks.v + 1
+    400.0
+  }
+  let run = fn(t : Tester, s : view::Scroll, across : Bool) {
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    sbm_bring_out_on(t, across)
+    for to in [100.0, 300.0, 50.0] {
+      s.put(to)
+      t.frame(ms=16.0)
+    }
+    t.dispose()
+  }
+  for across in [false, true] {
+    asks.v = 0
+    let s = if across { view::Scroll::across() } else { view::Scroll::new() }
+    let per = if across { 40.0 } else { sbm_row_h }
+    run(sbm_metric_box(s, across, view::BarMetric::{ total: fn() { (120.0, 40.0) }, at: fn(y) { y / per } }, extra), s, across)
+    sbm_check(asks.v == 0, "bar_metric, across \{across}: bar_extra asked \{asks.v} times")
+  }
+  asks.v = 0
+  let s = view::Scroll::list()
+  let days = sbm_days([30, 1], 90)
+  run(sbm_items_list(s, fn() { sbm_keys(days, 0, 30) }, fn(k) { k.starts_with("r/") }, fn() { (90.0, sbm_row_h) }, false, extra), s, false)
+  sbm_check(asks.v == 0, "bar_items: bar_extra asked \{asks.v} times")
+  // (what it says not to be stood by: in points, its bar_extra asked)
+  asks.v = 0
+  let s = view::Scroll::new()
+  run(sbm_metric_box(s, false, view::BarMetric::{ total: fn() { (90.0, 40.0) }, at: fn(_) { 0.0 } }, extra), s, false)
+  sbm_check(asks.v > 0, "bar_metric not stood by: bar_extra asked (\{asks.v})")
+}
+
+test "scroll_bar_metric: a tucked search part pulled out, the thumb pulled past its top and back, moves by the hand alone" {
+  let days = sbm_days([30, 1], 90)
+  for case in [(false, false), (true, false), (false, true), (true, true)] {
+    let (counted, from_end) = case
+    for pos in [0.0, 5.0, 20.0] {
+      let what = "first counted \{counted}, from_end \{from_end}, at \{pos}"
+      let s = view::Scroll::list()
+      let keys = fn() {
+        let ks = sbm_keys(days, 0, 90)
+        if counted {
+          ks.remove(0) |> ignore
+        }
+        ks
+      }
+      let tuck = if counted { "h/0" } else { "top" }
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.fill() |> ignore
+          root.scrolls_window(s, keys, fn(row : view::View, k : String) {
+            row.width(380.0).height(sbm_height(k)).words(view::Live::Is(k), look=view::words_plain) |> ignore
+            if k == tuck {
+              s.tucks(row, fn() { 0.0 })
+            }
+          }, est=sbm_row_h, bar=sbm_bar(), at_once=true, from_end=from_end, bar_items=view::BarItems::{
+            counts: fn(k) { k.starts_with("r/") || (counted && k == "h/0") },
+            total: fn() { (if counted { 91.0 } else { 90.0 }, sbm_row_h) },
+          })
+          |> ignore
+        },
+        w=400.0,
+        h=sbm_win_h,
+      )
+      t.check_looks(false)
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      let tree = sbm_tree()
+      s.put(s.tuck_height())
+      t.frame(ms=16.0)
+      sbm_bring_out(t)
+      // (pulled out, then put part of the way back over it, still showing some of it)
+      t.wheel(395.0, 160.0, -80.0)
+      for _ in 0..<30 {
+        t.frame(ms=16.0)
+      }
+      s.put(pos)
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      sbm_check(s.at(tree) == pos, what + ": put there (\{s.at(tree)})")
+      let (x, y0, h0) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      let grab = y0 + h0 * 0.5
+      let hand = fn(v : Double) {
+        t.fake.time = t.fake.time + 16.0
+        t.move_to(x, grab + v)
+        t.frame(ms=16.0)
+      }
+      t.press_at(x, grab)
+      hand(-12.0)
+      let (_, y1, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      sbm_check(s.at(tree) == pos && y1 == y0, what + ": up 12, nothing moves (\{s.at(tree)}, \{y0} → \{y1})")
+      hand(-11.0)
+      let (_, y2, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      sbm_check(s.at(tree) == pos && y2 == y0, what + ": back 1, still above where it took it: nothing moves (\{s.at(tree)}, \{y0} → \{y2})")
+      hand(1.0)
+      let (_, y3, _) = sbm_thumb().unwrap_or((-1.0, -1.0, -1.0))
+      sbm_check((y3 - y0 - 1.0).abs() < 1.0e-6, what + ": a point past where it took it, a point on (\{y0} → \{y3}, at \{s.at(tree)})")
+      t.release(x, grab + 1.0)
+      t.frame(ms=16.0)
+      t.dispose()
+    }
+  }
+}
