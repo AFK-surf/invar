@@ -22,6 +22,7 @@
 #ifndef MB_DWMWA_SYSTEMBACKDROP_TYPE
 #define MB_DWMWA_SYSTEMBACKDROP_TYPE 38
 #endif
+#define MB_DWMWA_USE_HOSTBACKDROPBRUSH 17
 #define MB_DWMSBT_NONE 1u
 #define MB_DWMSBT_MAINWINDOW 2u
 #define MB_DWMSBT_TRANSIENTWINDOW 3u
@@ -55,6 +56,51 @@ static inline uint32_t mb_win_toplevel_ex_style(int panel, int clear, int backdr
     return MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW;
   }
   return backdrop_supported ? MB_WIN_EX_NOREDIRECTIONBITMAP : 0u;
+}
+
+#define MB_WIN11_FIRST_BUILD 22000u
+
+// A spec's corner radius as the host keeps it: negative, NaN or infinite counts as 0 (square).
+static inline double mb_win_corner_radius_norm(double r) {
+  if (!(r > 0.0) || r - r != 0.0) return 0.0;
+  return r;
+}
+
+// Whether a window opened as `panel` / `borderless` with corner radius `r` (points) asks to be rounded.
+static inline int mb_win_rounded_frameless(int panel, int borderless, double r) {
+  return (panel || borderless) && mb_win_corner_radius_norm(r) > 0.0;
+}
+
+// A clipped visual must have transparent corners even on systems without the DWM system backdrop.
+static inline uint32_t mb_win_toplevel_ex_style_rounded(int panel, int borderless, int clear, int backdrop_supported,
+                                                       double corner_radius) {
+  uint32_t ex = mb_win_toplevel_ex_style(panel, clear, backdrop_supported);
+  if (mb_win_rounded_frameless(panel, borderless, corner_radius)) ex |= MB_WIN_EX_NOREDIRECTIONBITMAP;
+  return ex;
+}
+
+// 0: none, 1: the existing window-wide DWM material, 2: a clipped host backdrop on the lower target.
+static inline int mb_win_backdrop_mode(int clear, int frameless, double corner_radius, int composed,
+                                       int dwm_backdrop_supported) {
+  if (!composed || !dwm_backdrop_supported) return 0;
+  if (frameless && mb_win_corner_radius_norm(corner_radius) > 0.0) return 2;
+  return clear ? 0 : 1;
+}
+
+// What a window's material does once its surface's composition, the system's settings or the device changed.
+// want: the kind the app last set and the host took (0: none); active: the kind on the window now; available: whether
+// it can show one now. -1 takes it off and keeps want, 1 puts want back, 0 leaves it as it is.
+static inline int mb_win_backdrop_resync(int want, int active, int available) {
+  if (active && !available) return -1;
+  if (!active && want > 0 && available) return 1;
+  return 0;
+}
+
+static inline double mb_win_corner_reported(int build, int frameless, int zoomed, int full_screen,
+                                            double corner_radius, int composed) {
+  if (zoomed || full_screen) return 0.0;
+  if (!frameless) return build >= (int)MB_WIN11_FIRST_BUILD ? 8.0 : 0.0;
+  return composed ? mb_win_corner_radius_norm(corner_radius) : 0.0;
 }
 
 // Uniform MARGINS value passed to DwmExtendFrameIntoClientArea when applying or clearing a backdrop.

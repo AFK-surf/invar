@@ -193,6 +193,12 @@ static NSView *the_box;
 @property(nonatomic) int backOn;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL borderless;
+// a rounded panel or borderless window (its spec's "cornerRadius", points; 0 square, negative or not finite counted
+// as 0): its layers cut to it with the continuous corner curve (mac_apply_slot_round), the backdrop material too
+@property(nonatomic) double cornerRadius;
+// kept warm while hidden (its spec's "keepWarm"): its hide gives back none of its drawing (trim_render_window passed
+// by); a forced trim on display sleep or wake still takes it
+@property(nonatomic) BOOL keepWarm;
 @property(nonatomic) int desiredLevel;
 @property(nonatomic) BOOL stepDownOnResign;
 @property(nonatomic) BOOL noActivate;
@@ -354,6 +360,57 @@ void mb_app_window_round(int wid, double radius) {
     cl.masksToBounds = YES;
   }
   [w invalidateShadow];
+}
+// Whether a window opened beside the first is a rounded panel or borderless window ("cornerRadius" above 0).
+static BOOL mac_slot_rounded(MBWinSlot *slot) {
+  return slot && (slot.panel || slot.borderless) && slot.cornerRadius > 0.0;
+}
+static void mac_round_layer(CALayer *l, double radius) {
+  if (!l) return;
+  l.cornerRadius = radius;
+  l.cornerCurve = kCACornerCurveContinuous;
+  l.masksToBounds = YES;
+}
+// A rounded window's box ground: none under a material or on a transparent window, else its kept ground resolved for
+// the window's appearance now. A dynamic colour's CGColor is only what it resolves to when asked, so it is asked again
+// as the appearance changes (MBView's viewDidChangeEffectiveAppearance).
+static void mac_slot_box_ground(MBWinSlot *slot) {
+  CALayer *l = slot.box.layer;
+  if (!l) return;
+  if (slot.clearWindow || slot.backdrop) {
+    l.backgroundColor = NULL;
+    return;
+  }
+  NSColor *c = slot.savedBgColor ?: NSColor.windowBackgroundColor;
+  NSAppearance *a = slot.win.effectiveAppearance ?: NSApp.effectiveAppearance;
+  if (a) [a performAsCurrentDrawingAppearance:^{ l.backgroundColor = c.CGColor; }];
+  else l.backgroundColor = c.CGColor;
+}
+// A rounded panel or borderless window's layers cut to its radius with the continuous curve: its box, its view and the
+// backdrop material behind them (mac_apply_backdrop), so neither its ground nor the material shows past its corners.
+static void mac_apply_slot_round(MBWinSlot *slot) {
+  if (!mac_slot_rounded(slot) || !slot.win) return;
+  double radius = slot.cornerRadius;
+  // The window itself stays transparent. Only the clipped box can supply an opaque ground.
+  if (!slot.clearWindow && !slot.savedBgColor) {
+    CGColorRef ground = slot.box.layer.backgroundColor;
+    slot.savedBgColor = ground && CGColorGetAlpha(ground) == 1.0 ? [NSColor colorWithCGColor:ground]
+                                                                : NSColor.windowBackgroundColor;
+  }
+  slot.win.opaque = NO;
+  slot.win.backgroundColor = NSColor.clearColor;
+  if (slot.box) {
+    slot.box.wantsLayer = YES;
+    mac_round_layer(slot.box.layer, radius);
+    slot.box.layer.opaque = NO;
+    mac_slot_box_ground(slot);
+  }
+  if (slot.view) mac_round_layer(slot.view.layer, radius);
+  if (slot.backdropView) {
+    slot.backdropView.wantsLayer = YES;
+    mac_round_layer(slot.backdropView.layer, radius);
+  }
+  [slot.win invalidateShadow];
 }
 static void (*app_reopen_cb)(void);
 void mb_app_set_reopen(void (*fn)(void)) { app_reopen_cb = fn; }
@@ -517,7 +574,7 @@ static void mac_sync_tray_dock_policy(void);
 static uint64_t front_gen;
 static void pause_all_links(void);
 static void rebind_all_links(void);
-static void trim_all_renders(void);
+static void trim_all_renders(BOOL force_all);
 static void clear_stale_sleep_if_active(NSWindow *w);
 static void screen_changed(NSWindow *w);
 // The run's windows and the screens there are, as last said to the renderer (@hostapi.present_sample): the screens
@@ -1140,6 +1197,12 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 - (void)setFrameSize:(NSSize)s {
   [super setFrameSize:s];
   [self drawWithWindow];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+  MBWinSlot *slot = win_slots[@(self.wid)];
+  if (slot && slot.view == self && mac_slot_rounded(slot)) mac_slot_box_ground(slot);
 }
 
 - (void)viewDidChangeBackingProperties {
@@ -2727,7 +2790,8 @@ static int mac_apply_backdrop(int wid, int kind) {
   if (kind < 0 || kind > 5) return 0;
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.win || !slot.box || !slot.view) return 0;
-  if (slot.clearWindow) return kind == 0 ? 1 : 0;
+  // (a transparent window takes none, but a rounded one: the material cut to its corners as its ground is)
+  if (slot.clearWindow && !mac_slot_rounded(slot)) return kind == 0 ? 1 : 0;
   if (kind == 0) {
     if (slot.backdropView) {
       [slot.backdropView removeFromSuperview];
@@ -2735,10 +2799,15 @@ static int mac_apply_backdrop(int wid, int kind) {
     }
     if (slot.backdrop != 0) {
       slot.backdrop = 0;
-      mb_render_set_clear(wid, 0);
-      slot.win.backgroundColor = slot.savedBgColor ?: NSColor.windowBackgroundColor;
-      slot.savedBgColor = nil;
-      slot.win.opaque = YES;
+      // (a transparent window stays so)
+      mb_render_set_clear(wid, slot.clearWindow ? 1 : 0);
+      if (mac_slot_rounded(slot)) {
+        mac_apply_slot_round(slot);
+      } else {
+        slot.win.backgroundColor = slot.savedBgColor ?: NSColor.windowBackgroundColor;
+        slot.savedBgColor = nil;
+        slot.win.opaque = YES;
+      }
       if (wid == 0) set_ground();
       int prev = win_active;
       win_use(wid);
@@ -2760,6 +2829,7 @@ static int mac_apply_backdrop(int wid, int kind) {
   }
   slot.backdropView.material = mat;
   slot.backdrop = kind;
+  mac_apply_slot_round(slot);
   mb_render_set_clear(wid, 1);
   slot.box.layer.backgroundColor = NULL;
   slot.win.opaque = NO;
@@ -3554,11 +3624,13 @@ void mb_host_set_full_screen(int32_t on) {
 
 // How round the system draws the window's corners (@hostapi.window_corner), in points: what AppKit's own frame of it
 // says (16 on macOS 27, for a window with a title bar, one see-through over its content, one with a toolbar alike);
-// where it says nothing, by the system's version (16 since macOS 26, 10 before). None filling the screen.
+// where it says nothing, by the system's version (16 since macOS 26, 10 before). None filling the screen. A panel or
+// borderless window has no frame of the system's: its own "cornerRadius" (mac_apply_slot_round), else square.
 double mb_host_window_corner(void) {
   MBWinSlot *slot = slot_now();
   NSWindow *w = slot.win;
   if (!w || slot.fullScreenOn) return 0;
+  if (slot.panel || slot.borderless) return slot.cornerRadius;
   SEL s = NSSelectorFromString(@"_cornerRadius");
   if ([w respondsToSelector:s]) {
     NSMethodSignature *sig = [w methodSignatureForSelector:s];
@@ -3928,6 +4000,9 @@ static int win_open(NSString *what) {
   BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
   BOOL ignores_mouse = [spec[@"ignoresMouseEvents"] isEqual:@YES];
   BOOL exclude_capture = [spec[@"excludeFromCapture"] isEqual:@YES];
+  double corner_radius = spec_num(spec, @"cornerRadius");
+  if (!(corner_radius > 0.0) || !isfinite(corner_radius)) corner_radius = 0.0;
+  BOOL keep_warm = [spec[@"keepWarm"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
@@ -4017,6 +4092,8 @@ static int win_open(NSString *what) {
   slot.inset = inset;
   slot.panel = panel;
   slot.borderless = borderless;
+  slot.cornerRadius = (panel || borderless) ? corner_radius : 0.0;
+  slot.keepWarm = keep_warm;
   slot.desiredLevel = desired_level;
   slot.stepDownOnResign = step_down;
   slot.clearWindow = clear ? YES : NO;
@@ -4027,6 +4104,7 @@ static int win_open(NSString *what) {
   static int opened;
   slot.opened = ++opened;
   win_slots[@(wid)] = slot;
+  mac_apply_slot_round(slot);
   if (step_down) mac_ensure_resign_observers();
   mac_apply_slot_level(slot);
   making_inset = -1;
@@ -4402,13 +4480,14 @@ static void trim_render_window(int wid) {
   mb_render_use(back);
 }
 
-static void trim_all_renders(void) {
-  if (win_slots.count < 2) {
+static void trim_all_renders(BOOL force_all) {
+  if (!win_slots.count) {
     mb_render_trim();
     return;
   }
   int back = win_active;
   for (NSNumber *k in win_slots) {
+    if (!force_all && win_slots[k].keepWarm) continue;
     mb_render_use(k.intValue);
     mb_render_trim();
   }
@@ -4493,7 +4572,7 @@ static void clear_stale_sleep_if_active(NSWindow *w) {
   uint64_t since = asleep_at;
   asleep_at = 0;
   screens_asleep = 0;
-  trim_all_renders();
+  trim_all_renders(YES);
   if (since) {
     say_shown(since);
     woke_said_at = MB_HOST_MONO_NS() ?: 1;
@@ -4577,7 +4656,8 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   }
   if (wid >= 0) {
     mb_views_set_window_visible(wid, 0);
-    trim_render_window(wid);
+    // (kept warm: shown again at once, its drawing kept; a forced trim still takes it)
+    if (!(slot && slot.keepWarm)) trim_render_window(wid);
   }
   if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
   tell_state();
@@ -4929,7 +5009,7 @@ static void watch_sleep(void) {
                 woke_said_at = 0;
                 NSWindow *w = win_slots[@0].win ?: the_view.window;
                 if (screens_asleep && (!w || MB_HOST_DISPLAY_ACTIVE(w))) screens_asleep = 0;
-                trim_all_renders();
+                trim_all_renders(YES);
                 if (!already_said) say_shown(since);
                 rebind_all_links();
                 tell_state_with_rebind(YES);
@@ -4946,7 +5026,7 @@ static void watch_sleep(void) {
                 uint64_t since = asleep_at;
                 asleep_at = 0;
                 screens_asleep = 0;
-                trim_all_renders();
+                trim_all_renders(YES);
                 if (since) {
                   say_shown(since);
                   woke_said_at = MB_HOST_MONO_NS() ?: 1;
@@ -7020,7 +7100,7 @@ static uint64_t told_windows = UINT64_MAX;
 // (no window shown: what drawing holds given back, the frame shown kept, and the glyphs' tables with the atlases
 // (mb_text_trim, mb_render_trim), then the runtime's free memory; a frame after makes what it needs again)
 static void trim_hidden(void) {
-  trim_all_renders();
+  trim_all_renders(displays_off());
   mb_text_trim();
   trim_pion_runtime();
 }

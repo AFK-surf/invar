@@ -288,6 +288,16 @@ static void test_refresh_cadence_and_trim_policy(void) {
   assert(mb_win_embed_should_trim_on_hide(/*is_embedded_child=*/1, /*root_min=*/0, /*susp=*/1) == 1);
   // Top-level windows (standalone or opened via win_open inside embed host) keep trim-on-hide.
   assert(mb_win_embed_should_trim_on_hide(/*is_embedded_child=*/0, /*root_min=*/0, /*susp=*/0) == 1);
+  // A window kept warm (keepWarm): ordinary hide and minimize retain buffers, suspension reclaims them.
+  assert(mb_win_should_trim_on_hide(/*is_embedded_child=*/0, /*root_min=*/0, /*susp=*/0, /*keep_warm=*/1) == 0);
+  assert(mb_win_should_trim_on_hide(/*is_embedded_child=*/0, /*root_min=*/1, /*susp=*/0, /*keep_warm=*/1) == 0);
+  assert(mb_win_should_trim_on_hide(/*is_embedded_child=*/0, /*root_min=*/0, /*susp=*/1, /*keep_warm=*/1) == 1);
+  assert(mb_win_should_trim_on_hide(/*is_embedded_child=*/1, /*root_min=*/0, /*susp=*/0, /*keep_warm=*/1) == 0);
+  for (int child = 0; child < 2; child++)
+    for (int root_min = 0; root_min < 2; root_min++)
+      for (int susp = 0; susp < 2; susp++)
+        assert(mb_win_should_trim_on_hide(child, root_min, susp, 0) ==
+               mb_win_embed_should_trim_on_hide(child, root_min, susp));
 }
 
 static void test_host_vsync_single_clock_and_detach_kill(void) {

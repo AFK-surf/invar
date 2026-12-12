@@ -31,6 +31,14 @@ int mb_render_is_software_fallback(void);
 void mb_render_display_changed(void);
 // transparent ground for a borderless/composed child window (no redirection bitmap); 0 opaque (default)
 void mb_render_set_clear(int wid, int on);
+// window `wid` kept warm while hidden or minimized (1; 0 default, a window opened afresh): mb_render_trim and
+// mb_render_trim_window pass it by (its canvas, vertex buffer and swap chain kept, never in their result), while
+// mb_render_trim_all (display off, locked, suspended) still takes them
+void mb_render_set_keep_warm(int wid, int on);
+// The whole composed visual tree, in physical pixels. Zero removes its clip.
+void mb_render_set_corner_radius(int wid, float radius_px);
+// Notify the host after recovery or a switch between composed and opaque chains.
+void mb_render_set_panel_changed(int wid, void (*fn)(int wid));
 // whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
 int mb_render_pictures_missing(void);
 void mb_render_finish(void);

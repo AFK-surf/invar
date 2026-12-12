@@ -154,7 +154,11 @@ pub fn window_open_here(what : String) -> Int {
 /// What a window opened beside the first is opened as (window_open_spec): `role` the kind of window it is to the app
 /// (a terminal, a viewer), `title` the system's title of it, `w` × `h` its size in points and `min_w` × `min_h` the
 /// least it is made (0: the host's), `inset` whether its content goes under its title bar (None: as the host has it),
-/// `what` what it shows, as set_window_tree's maker and window_shows are given it ("": what is said here, as JSON).
+/// `what` what it shows, as set_window_tree's maker and window_shows are given it ("": what is said here, as JSON),
+/// `panel` a floating panel, `borderless` a window without a frame, `clear` a transparent ground,
+/// `corner_radius` the corner radius in points a borderless or panel window is cut to by the host (0: square or as the
+/// host draws it; negative or not finite counts as 0), `keep_warm` whether a hidden window keeps its drawing surfaces
+/// rather than giving them back (a panel shown and hidden often comes back at once).
 
 #derive(Eq)
 pub struct WindowSpec {
@@ -166,10 +170,15 @@ pub struct WindowSpec {
   pub min_h : Double
   pub inset : Option[Bool]
   pub what : String
+  pub panel : Bool
+  pub borderless : Bool
+  pub clear : Bool
+  pub corner_radius : Double
+  pub keep_warm : Bool
 }
 
 ///|
-pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Double, h? : Double, min_w? : Double, min_h? : Double, inset? : Option[Bool]) -> WindowSpec {
+pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Double, h? : Double, min_w? : Double, min_h? : Double, inset? : Option[Bool], panel? : Bool, borderless? : Bool, clear? : Bool, corner_radius? : Double, keep_warm? : Bool) -> WindowSpec {
   let what = match what { Some(v) => v, None => "" }
   let role = match role { Some(v) => v, None => "" }
   let title = match title { Some(v) => v, None => "" }
@@ -178,13 +187,19 @@ pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Dou
   let min_w = min_w.unwrap_or(0.0)
   let min_h = min_h.unwrap_or(0.0)
   let inset = match inset { Some(v) => v, None => Option::None }
+  let panel = panel.unwrap_or(false)
+  let borderless = borderless.unwrap_or(false)
+  let clear = clear.unwrap_or(false)
+  let corner_radius = corner_radius.unwrap_or(0.0)
+  let keep_warm = keep_warm.unwrap_or(false)
 
-  WindowSpec::{ role: role, title: title, w: w, h: h, min_w: min_w, min_h: min_h, inset: inset, what: what }
+  WindowSpec::{ role: role, title: title, w: w, h: h, min_w: min_w, min_h: min_h, inset: inset, what: what, panel: panel, borderless: borderless, clear: clear, corner_radius: corner_radius, keep_warm: keep_warm }
 }
 
 ///|
 /// As the host is told it (@hostapi.window_open_id): a JSON object of what is said, nothing for what is left as the
-/// host has it ("role", "title", "w", "h", "minW", "minH", "inset", "what").
+/// host has it ("role", "title", "w", "h", "minW", "minH", "inset", "what", "cornerRadius" only where above 0,
+/// "panel", "borderless", "clear" and "keepWarm" only where true).
 pub fn WindowSpec::to_json_string(self : WindowSpec) -> String {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if self.role != "" {
@@ -211,6 +226,21 @@ pub fn WindowSpec::to_json_string(self : WindowSpec) -> String {
   }
   if self.what != "" {
     m.set("what", codec::Json::string(self.what))
+  }
+  if self.panel {
+    m.set("panel", codec::Json::boolean(true))
+  }
+  if self.borderless {
+    m.set("borderless", codec::Json::boolean(true))
+  }
+  if self.clear {
+    m.set("clear", codec::Json::boolean(true))
+  }
+  if self.corner_radius > 0.0 && self.corner_radius - self.corner_radius == 0.0 {
+    m.set("cornerRadius", codec::Json::number(self.corner_radius))
+  }
+  if self.keep_warm {
+    m.set("keepWarm", codec::Json::boolean(true))
   }
   codec::Json::object(m).stringify()
 }
