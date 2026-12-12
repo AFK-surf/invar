@@ -34,7 +34,10 @@
   const MB_KINDS = 22;
   // Cache indices only, past the all-kinds program. Keep every index below 32 for startNeeded's bit mask.
   const PLAIN_GLYPH = MB_KINDS + 1, PLAIN_BOX = MB_KINDS + 2;
-  const PROGRAM_COUNT = PLAIN_BOX + 1;
+  const SHORT_KINDS = [0, 2, 7, 11, MB_KIND_LIQUID_REG];
+  const SHORT_INDEX = [];
+  SHORT_KINDS.forEach((kind, i) => { SHORT_INDEX[kind] = PLAIN_BOX + 1 + i; });
+  const PROGRAM_COUNT = PLAIN_BOX + 1 + SHORT_KINDS.length;
   const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
@@ -587,6 +590,7 @@
   const VS = `#version 300 es
 ${makeVSBody('', '')}`;
   function makeVSBody(adDecls, adBlock) {
+    const dynamicKind = 'int kind = int(a_p.y + 0.5);';
     return `  layout(location=0) in vec4 a_rect;
   layout(location=1) in vec4 a_p;
   layout(location=2) in vec4 a_color;
@@ -616,7 +620,11 @@ ${makeVSBody('', '')}`;
   void main() {
     int vid = gl_VertexID;
     vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
-    int kind = int(a_p.y + 0.5);
+    ${adBlock ? `#ifdef MB_VERTEX_KIND
+    const int kind = MB_VERTEX_KIND;
+    #else
+    ${dynamicKind}
+    #endif` : dynamicKind}
     bool merged_liquid = kind == 6 && a_pad.w > 0.0;
     bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
     float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));
@@ -1285,6 +1293,31 @@ ${makeVSBody('', '')}`;
     }`;
   const VS_AD = `#version 300 es
 ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
+  // null selects the shared base VS. The single-liquid programs still draw physical kind 6.
+  // The all-kinds program (-1) reads the kind per instance, including quads (18).
+  function vertexKind(kind) {
+    if (kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG) return 6;
+    return kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 18 ? kind : null;
+  }
+
+  function vertexSource(key) {
+    if (key === null) return VS;
+    if (key === -1) return VS_AD;
+    const header = '#version 300 es\n';
+    return header + '#define MB_VERTEX_KIND ' + key + '\n' + VS_AD.slice(header.length);
+  }
+
+  // Only the inner radii can vary in the round variant. The other variants use rectangular coverage.
+  function roundClipKind(kind) {
+    return kind === 0 || kind === 7 || kind === 11;
+  }
+
+  function fragmentSource(kind, short) {
+    const header = '#version 300 es\n';
+    const clip = !short ? '' : roundClipKind(kind) ? '#define MB_ROUND_CLIP 1\n' : '#define MB_PLAIN_CLIP 1\n';
+    return header + '#define ONE_KIND ' + kind + '\n' + clip + FS.slice(header.length);
+  }
+
   const FS = `#version 300 es
   precision highp float;
   precision highp int;
@@ -3038,10 +3071,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
+    #ifdef MB_ROUND_CLIP
+      cover = clip_cover(cp, v_clip, v_rc, vec4(0.0), u_scale);
+    #else
       cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
+    #endif
       if (cover <= 0.0) discard;
     } else
     if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+    #ifndef MB_ROUND_CLIP
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
     bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
@@ -3050,6 +3088,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cover *= orc_pos ? oc : (1.0 - oc);
       if (cover <= 0.0) discard;
     }
+    #endif
   #endif
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
@@ -3560,6 +3599,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       const plog = gl.getProgramInfoLog(p) || '';
       const vlog = vsShader && !gl.getShaderParameter(vsShader, gl.COMPILE_STATUS) ? ('VS: ' + gl.getShaderInfoLog(vsShader) + '\n') : '';
+      // Only a failed vertex compile invalidates its cache entry. A fragment failure
+      // leaves a good vertex available to the other programs sharing it.
+      if (vlog && vsAd) {
+        for (const [key, shader] of vsAd) {
+          if (shader !== vsShader) continue;
+          vsAd.delete(key);
+          gl.deleteShader(shader);
+          break;
+        }
+      }
       const flog = fs && !gl.getShaderParameter(fs, gl.COMPILE_STATUS) ? ('FS: ' + gl.getShaderInfoLog(fs) + '\n') : '';
       gl.deleteProgram(p);
       throw new Error(`${label}: ${vlog}${flog}${plog || 'link failed'}`);
@@ -3625,6 +3674,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // (the context made again or lost: what was started in it is nothing now, and any scheduled prewarm/wait never runs)
   function resetPendingState() {
     glGen++;
+    vsAd = null;
     cancelPrewarm();
     cancelShaderWait();
     dropPendingFences(pendingFences, gl);
@@ -3690,7 +3740,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const SHADER_WAIT_FENCE_MAX_MS = 5000;
   const FULL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
     MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS];
-  const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
 
   // (the glass passes' vertex shader and adaptive instances' vertex shader: made as the first of them is)
@@ -3698,17 +3747,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!pvs) pvs = compileRaw(gl.VERTEX_SHADER, PVS);
     return pvs;
   }
-  function ensureVsAd() {
-    if (!vsAd) vsAd = compileRaw(gl.VERTEX_SHADER, VS_AD);
-    return vsAd;
+  function instanceVertex(kind) {
+    const key = vertexKind(kind);
+    if (key === null) return vs;
+    if (!vsAd) vsAd = new Map();
+    if (!vsAd.has(key)) vsAd.set(key, compileRaw(gl.VERTEX_SHADER, vertexSource(key)));
+    return vsAd.get(key);
   }
 
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 18 || kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG;
   function startProg(idx) {
-    const kind = idx === PLAIN_GLYPH ? 1 : idx === PLAIN_BOX ? 16 : idx === MB_KINDS ? -1 : idx;
-    const clip = idx === PLAIN_GLYPH || idx === PLAIN_BOX ? '#define MB_PLAIN_CLIP 1\n' : '';
-    const pend = startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + clip + FS_BODY, 'kind ' + kind + (clip ? ' plain clip' : ''));
+    const kind = idx > PLAIN_BOX ? SHORT_KINDS[idx - PLAIN_BOX - 1] :
+      idx === PLAIN_GLYPH ? 1 : idx === PLAIN_BOX ? 16 : idx === MB_KINDS ? -1 : idx;
+    const short = idx > MB_KINDS;
+    const pend = startLink(instanceVertex(kind), fragmentSource(kind, short), 'kind ' + kind + (short ? ' short clip' : ''));
     pend.idx = idx;
     return pend;
   }
@@ -3921,16 +3973,26 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return true;
   }
 
-  // A ready full program covers both clips. A ready plain one needn't wait for speculative
+  // An outer intersection or exclusion always needs the full shader. Shadows and regular
+  // liquid also require zero inner radii. For the other three kinds only smoothness must be zero.
+  function shortClip(base, o) {
+    if (SHORT_INDEX[base] === undefined) return false;
+    if (f32[o + 44] !== 0 || f32[o + 45] !== 0 || f32[o + 46] !== 0 || f32[o + 47] !== 0) return false;
+    const i = o + (roundClipKind(base) ? 28 : 24);
+    return f32[i] === 0 && f32[i + 1] === 0 && f32[i + 2] === 0 && f32[i + 3] === 0;
+  }
+
+  // A ready full program covers both clips. A ready optional one needn't wait for speculative
   // prewarm, but synchronous layer draws must honor a full program required elsewhere in the frame.
   function clipProgram(base, plain, needed) {
+    if (plain === undefined) return base;
     const full = pendingProgs[base];
     return progs[base] || (full && (!progs[plain] || needed.includes(full))) ? base : plain;
   }
 
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
   // and returns the list of pending program handles this frame still needs (for non-blocking async polling).
-  // Cached per (f32Gen, rtScale) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
+  // Cached per (f32Gen, sc) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
   function startNeeded(n, sc) {
     if (n <= 0) return [];
     if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) {
@@ -3958,14 +4020,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let plainBox = false, plainGlyph = false;
     let seenKinds = 0, seenPosts = 0, seenRect = false, seenFlat = false, seenAd = false, seenAdPeak = false;
     const track = (pend) => { if (pend && !pend.done) needed.push(pend); };
-    const start = (idx) => {
-      if (progs[idx]) return;
-      const bit = 1 << idx;
-      if (!pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
+    // Keep first-use order, but let any later run (including a texture or lens child)
+    // require the full program before starting a link for this kind.
+    const order = [];
+    let fullKinds = 0;
+    const request = (base, o = -1) => {
+      if (progs[base]) return;
+      const bit = 1 << base;
       if (!(seenKinds & bit)) {
         seenKinds |= bit;
-        track(pendingProgs[idx]);
+        order.push(base);
       }
+      if (!(fullKinds & bit) && (o < 0 || !shortClip(base, o))) fullKinds |= bit;
+    };
+    const start = (idx) => {
+      if (progs[idx]) return;
+      if (!pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
+      track(pendingProgs[idx]);
     };
     const startPost = (mode) => {
       if (postProgs[mode]) return;
@@ -4001,7 +4072,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       const tid = f32[o + 20] | 0;
       if (kind === 8) {
-        start(8);
+        request(8);
         const sp = f32[o + 7] * sc;
         if (sp > 0.25) {
           const { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
@@ -4012,13 +4083,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         for (let c = i + 1; c <= i + childN; c++) {
           const ck = Math.round(f32[c * INST + 5]);
           if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || (f32[c * INST + 20] | 0) < 0) continue;
-          start(hasOwnProg(ck) ? ck : MB_KINDS);
+          request(hasOwnProg(ck) ? ck : MB_KINDS);
         }
         i += childN;
       } else if (kind === 15) {
-        start(4);
+        request(4);
       } else if (tid < 0) {
-        start(kind === 6 ? liquidKindFor(o) : progIdx(kind));
+        if (kind === 6) request(liquidKindFor(o), o);
+        else request(progIdx(kind));
         if (kind === 5 || kind === 6) {
           const bp = glassBlurPlan(o, kind, sc);
           if (bp.isDual) {
@@ -4053,7 +4125,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
         }
       } else if (kind === 6) {
-        start(MB_KINDS);
+        request(MB_KINDS);
       } else if (tid === 0 && kind === 0 && isSimpleRect(i)) {
         if (!progRect && !seenRect) {
           seenRect = true;
@@ -4064,7 +4136,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const base = tid === 0 ? basicKind(kind, o) : progIdx(kind);
         if (tid === 0 && base === 16 && plainClip(o, sc)) plainBox = true;
         else if (tid === 0 && base === 1 && plainClip(o, sc)) plainGlyph = true;
-        else start(base);
+        else request(base, tid === 0 && base !== MB_KIND_LIQUID_REG ? o : -1);
         if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
           seenFlat = true;
           if (!pendingFlat) pendingFlat = startLink(vs, FS_FLAT, 'flat');
@@ -4072,7 +4144,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
     }
-    // Defer only the two optional variants until all runs (including textures and lenses) are known.
+    for (const base of order) {
+      start(fullKinds & (1 << base) ? base : clipProgram(base, SHORT_INDEX[base], needed));
+    }
     if (plainBox && !(seenKinds & (1 << 16))) start(clipProgram(16, PLAIN_BOX, needed));
     if (plainGlyph && !(seenKinds & (1 << 1))) start(clipProgram(1, PLAIN_GLYPH, needed));
     if (!progsAll) {
@@ -4389,7 +4463,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     adProg = null;
     adPeakProg = null;
     pvs = null;
-    vsAd = null;
     prog = null;
     progCur = null;
     U = {};
@@ -8777,7 +8850,7 @@ void main() {
               const gk = liquidKindFor(rs * INST);
               let re = rs + 1;
               while (re < end && liquidKindFor(re * INST) === gk) re++;
-              useProg(gk);
+              useProg(clipProgram(gk, SHORT_INDEX[gk], needed));
               drawRun(rs, re - rs);
               rs = re;
             }
@@ -8833,6 +8906,7 @@ void main() {
         gl.uniform1f(urScale, sc);
         gl.uniform1f(urTop, th);
       } else {
+        if (basic && own) pk = clipProgram(pk, SHORT_INDEX[pk], needed);
         useProg(own ? pk : MB_KINDS);
       }
       // a stream's picture (STREAM_TEX + its id): nothing until a frame of its own shows; a hole's image is its
@@ -13611,7 +13685,7 @@ void main() {
           for (const t of s.veil.tex) if (t) sg.deleteTexture(t);
         }
         if (s.vs) sg.deleteShader(s.vs);
-        if (s.vsAd) sg.deleteShader(s.vsAd);
+        if (s.vsAd) for (const shader of s.vsAd.values()) sg.deleteShader(shader);
         const loser = sg.getExtension('WEBGL_lose_context');
         if (loser) loser.loseContext();
       } catch (err) { /* its context gone */ }
