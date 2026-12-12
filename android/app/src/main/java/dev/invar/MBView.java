@@ -1828,6 +1828,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         return true;
     }
 
+    private static boolean isHardwareKey(int code, KeyEvent e) {
+        return code != KeyEvent.KEYCODE_BACK
+                && e.getDeviceId() != android.view.KeyCharacterMap.VIRTUAL_KEYBOARD
+                && (e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0;
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) {
@@ -1840,9 +1846,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             });
             return true;
         }
-        if (Host.imeSession.mainCatching && Host.imeSession.mainActive && catchKey(e, true)) return true;
+        final boolean hwKey = Host.imeSession.mainActive && isHardwareKey(code, e);
+        if (Host.imeSession.mainCatching && Host.imeSession.mainActive && catchKey(e, true)) {
+            if (hwKey) Host.hardwareKeyActive();
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_PASTE || (code == KeyEvent.KEYCODE_V && e.isCtrlPressed())) {
-            if (Host.imeSession.mainActive) paste();
+            if (Host.imeSession.mainActive) {
+                if (hwKey) Host.hardwareKeyActive();
+                paste();
+            }
             return true;
         }
         final int vgen = this.viewGen;
@@ -1850,6 +1863,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final boolean targeted = Host.imeSession.mainActive && epoch != 0;
         int sk = shortcutKey(e);
         if (sk != 0) {
+            if (hwKey) Host.hardwareKeyActive();
             heldKeys.put(code, sk);
             int mods = Device.keyMods(e);
             toApp(() -> {
@@ -1862,6 +1876,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         int mods = Device.keyMods(e);
         int k = (code == KeyEvent.KEYCODE_F10 && mods == 1) ? 51 : keyCode(code);
         if (k != 0) {
+            if (hwKey) Host.hardwareKeyActive();
             heldKeys.put(code, k);
             toApp(() -> {
                 if (Host.activeViewGen != vgen) return;
@@ -1872,6 +1887,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         int ch = e.getUnicodeChar();
         if (ch != 0 && Host.imeSession.mainActive) {
+            if (hwKey) Host.hardwareKeyActive();
             if (epoch != 0 && vgen != 0 && vgen == Host.activeViewGen) {
                 String s = new String(Character.toChars(ch));
                 toApp(() -> {

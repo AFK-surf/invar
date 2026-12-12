@@ -68,4 +68,51 @@ final class ImeRequest {
         int over = edgeToEdge ? imeBottom : imeBottom - barsBottom;
         return Math.max(0, over);
     }
+
+    /**
+     * Minimum docked soft-keyboard overlap above the view foot (in dp) to count as an on-screen software keyboard
+     * rather than a compact hardware-keyboard candidate/shortcut strip (~36-72 dp). Matches iOS
+     * {@code MB_IME_SOFT_KB_MIN_OVER}.
+     */
+    static final float SOFT_KB_MIN_DP = 120f;
+
+    /**
+     * Whether an IME inset covering {@code overDp} dp above the view foot represents a docked on-screen software
+     * keyboard (and not an empty/floating inset or a compact hardware-keyboard candidate bar).
+     */
+    static boolean isDockedSoftKeyboard(float overDp) {
+        return overDp >= SOFT_KB_MIN_DP;
+    }
+
+    /**
+     * Next value of the per-activity "docked soft keyboard was shown" flag after an IME insets update.
+     * Only becomes {@code true} when the IME is visible over an active field with no physical keyboard attached
+     * and its overlap reaches {@link #SOFT_KB_MIN_DP}.
+     */
+    static boolean nextSoftKbShown(boolean nowShown, float overDp, boolean imeActive, boolean hasHardwareKeyboard) {
+        return nowShown && imeActive && !hasHardwareKeyboard && isDockedSoftKeyboard(overDp);
+    }
+
+    /**
+     * Whether an IME hide transition should blur the focused field ({@code Native.text(7)}): only when a docked
+     * on-screen software keyboard was previously shown, the IME is now hidden, the field is still active (not
+     * awaiting a newly requested keyboard), the window is focused, the edit epoch is valid, and no physical
+     * keyboard is attached.
+     */
+    static boolean shouldBlurOnImeHide(
+            boolean wasSoftKbShown,
+            boolean nowShown,
+            boolean imeActive,
+            boolean imeAwaited,
+            boolean windowFocused,
+            int epoch,
+            boolean hasHardwareKeyboard) {
+        return wasSoftKbShown
+                && !nowShown
+                && imeActive
+                && !imeAwaited
+                && windowFocused
+                && epoch != 0
+                && !hasHardwareKeyboard;
+    }
 }
