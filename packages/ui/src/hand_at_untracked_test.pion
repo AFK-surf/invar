@@ -1,0 +1,60 @@
+// What a still pointer is over worked out again (view_hand_at, the window's tree's Tree::on_hand) as a node is made:
+// a change told then (View::stacked's places told, the flush running what it owes, the sights telling, the hand owed)
+// works it out there, inside the node's making with read diagnostics on. Whether a finger points is its own to know
+// there, read untracked: no [STRICT_READ_UNTRACKED] fault named after the node made, while what reads the hand as it
+// is built still follows a mouse turning into a finger and back.
+
+import "signals"
+import "view"
+
+test "view_hand_at: worked out as a node is made, no strict read fault; pointing() still followed" {
+  let open = signals::signal(false)
+  let handed = signals::ref_new(0)
+  let said : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(b : view::View) {
+        b.words(view::Live::By(fn() {
+          match pointing() {
+            Pointing::Finger => "finger"
+            Pointing::Mouse => "mouse"
+          }
+        }))
+        |> ignore
+      })
+      |> ignore
+      root.show(fn() { open.get() }, fn(slot : view::View) {
+        slot.box(loc="hand_at_untracked_test.pion:27:9", fn(b : view::View) -> Unit {
+          // (the tree's hand worked out here, as Tree::hand_now runs it inside the node's making)
+          b.stacked(1) |> ignore
+          match view_tree() {
+            Some(tree) => {
+              view_hand_at(tree, tree.brought_at())
+              handed.v = handed.v + 1
+            }
+            Option::None => ()
+          }
+        })
+        |> ignore
+      })
+    },
+    pointing=Pointing::Mouse,
+    untracked_read_held=false,
+  )
+  t.frame(ms=16.0)
+  said.push(if t.find("mouse") is Some(_) { "mouse" } else { "?" })
+  open.set(true)
+  t.frame(ms=16.0)
+  let faults = t.untracked_read_faults()
+  debug_assert(handed.v == 1, "the hand worked out as the node was made: \{handed.v}")
+  debug_assert(faults.length() == 0, "no strict read fault: \{faults.join(" | ")}")
+  set_pointing(Some(Pointing::Finger))
+  t.frame(ms=16.0)
+  said.push(if t.find("finger") is Some(_) { "finger" } else { "?" })
+  set_pointing(Some(Pointing::Mouse))
+  t.frame(ms=16.0)
+  said.push(if t.find("mouse") is Some(_) { "mouse" } else { "?" })
+  debug_assert(said.join(",") == "mouse,finger,mouse", "pointing() followed: \{said.join(",")}")
+  set_pointing(Option::None)
+  t.dispose()
+}

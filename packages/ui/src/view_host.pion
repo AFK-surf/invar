@@ -12470,7 +12470,9 @@ fn view_scroll_key(c : Ctx, code : Int) -> Bool {
 /// a drag is inputs, each found once; a wheel's notches each one; the glide after a fling is let go a way, found at its
 /// end, not on the frames it goes by.
 fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
-  if pointing() is Pointing::Finger {
+  // (told as a change is, maybe inside a node's making (View::stacked's places told, the flush it runs, the sights told,
+  // the hand owed): whether a finger points is its own to know, followed by nothing it is in)
+  if signals::untracked(pointing) is Pointing::Finger {
     return
   }
   match view_point.v {
