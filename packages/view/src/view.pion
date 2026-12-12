@@ -375,6 +375,7 @@ pub struct Tree {
   beat : signals::Signal[Double]
   resident : signals::Signal[Double]
   resident_readers : collections::OrderedMap[Int, (Int, Double)]
+  step_cycles : Array[StepCycle]
   keyed : KeyBook
   places : signals::Signal[Int]
   time : Option[() -> Double]
@@ -843,6 +844,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     beat: signals::signal(start, same=fn(a, b) { a == b }),
     resident: signals::signal(resident_of(start), same=fn(a, b) { a == b }),
     resident_readers: collections::ordered_map_new(),
+    step_cycles: [],
     keyed: KeyBook::new(),
     places: signals::signal(0),
     room_w: signals::signal(0.0, same=fn(a, b) { a == b }),
@@ -1791,6 +1793,9 @@ fn Tree::beat_set(self : Tree, ms : Double) -> Unit {
   self.ticking = true
   self.beat.set(ms)
   self.resident.set(resident_of(ms))
+  if !self.step_cycles.is_empty() {
+    self.advance_steps(ms)
+  }
   self.ticking = ticking_was
 }
 
@@ -1835,6 +1840,10 @@ pub fn View::cycle_resident(self : View, period : Double, wake_from? : Double) -
 /// over it, left out, zero-alpha, or scrolled/slid completely outside the window or its ancestors' clip bounds draws no
 /// step: none woken for it): what hosts the tree wakes for its next step then.
 pub fn Tree::resident_read(self : Tree) -> Bool {
+  self.resident_slow_read() || (!self.step_cycles.is_empty() && self.step_deadline() >= 0.0)
+}
+
+fn Tree::resident_slow_read(self : Tree) -> Bool {
   if !self.resident.watched_awake() || self.resident_readers.is_empty() {
     return false
   }
@@ -2099,6 +2108,19 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
 /// declared via `View::cycle_resident` so decorations with long static phases sleep until their next changing step.
 // wake_from sleep window scheduling in Tree::resident_next
 pub fn Tree::resident_next(self : Tree) -> Double {
+  if !self.step_cycles.is_empty() {
+    let fast = self.step_deadline()
+    if fast >= 0.0 {
+      if !self.resident_slow_read() {
+        return fast
+      }
+      return dmin(fast, self.resident_slow_next())
+    }
+  }
+  self.resident_slow_next()
+}
+
+fn Tree::resident_slow_next(self : Tree) -> Double {
   let now = resident_of(self.clock.untracked())
   let step_next = now + resident_step_ms
   let windows = match self.resident_windows_opt() {

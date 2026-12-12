@@ -160,6 +160,14 @@ test "a spinning node inside a grouped Scroll::list still paces below full displ
 }
 
 test "resident 10 Hz mark inside grouped Scroll::list retains single-group header caching" {
+  check_resident_list(false)
+}
+
+test "cycle_step inside grouped Scroll::list retains single-group header caching" {
+  check_resident_list(true)
+}
+
+fn check_resident_list(stepped : Bool) -> Unit {
   let s = view::Scroll::list()
   let t = Tester::new(fn(_c) { () }, platform=2, w=400.0, h=600.0)
   t.set_groups(true)
@@ -177,11 +185,17 @@ test "resident 10 Hz mark inside grouped Scroll::list retains single-group heade
           .ground(view::Live::Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL }))
           if i == 2 {
             let _ = row.box(fn(mark : view::View) {
+              let phase = if stepped {
+                let step = mark.cycle_step(1000.0)
+                fn() { step.phase() }
+              } else {
+                fn() { mark.cycle_resident(1000.0) }
+              }
               let _ = mark
               .width(view::Live::Is(Some(12.0)))
               .height(view::Live::Is(Some(12.0)))
               .ground(view::Live::Is(0xFF8800FFL))
-              .alpha(view::Live::By(fn() { 0.4 + 0.6 * mark.cycle_resident(1000.0) }))
+              .alpha(view::Live::By(fn() { 0.4 + 0.6 * phase() }))
             })
           }
         },
@@ -191,7 +205,7 @@ test "resident 10 Hz mark inside grouped Scroll::list retains single-group heade
   t.draw()
   t.check_looks(false)
   t.frame_at(t.time() + 16.0)
-  assert_idle_wakeup(list_heads.length() == 1, "resident 10 Hz mark in Scroll::list must retain single-group list_heads==1, got \{list_heads.length()}")
+  assert_idle_wakeup(list_heads.length() == 1, "resident mark in Scroll::list must retain single-group list_heads==1, got \{list_heads.length()}")
   t.dispose()
 }
 

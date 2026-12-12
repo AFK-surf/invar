@@ -1,0 +1,128 @@
+import "collections"
+import "signals"
+import "view"
+
+test "cycle_step bounds a 240 Hz input stream and keeps a 10 Hz sibling independent" {
+  let fast = signals::ref_new(0)
+  let slow = signals::ref_new(0)
+  let t = Tester::new(fn(_) {}, w=320.0, h=200.0, platform=0, time=0.0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      let step = v.cycle_step(3600.0)
+      v.width(24.0).height(24.0).ground(0x222222FFL).scale(fn() {
+        fast.v += 1
+        1.0 + step.phase() * 0.025
+      })
+    })
+    root.box(fn(v : view::View) {
+      v.width(24.0).height(24.0).ground(0x222222FFL).alpha(fn() {
+        slow.v += 1
+        0.5 + v.cycle_resident(1000.0) * 0.5
+      })
+    })
+  })
+  t.frame_at(0.0)
+  let tree = collections::opt_unwrap(view_tree())
+  let f = fast.v
+  let s = slow.v
+  for i in 1..<241 {
+    t.frame_at(i.to_double() * 1000.0 / 240.0)
+    assert_idle_wakeup(fast.v == f + i / 4, "fast reader advanced off its grid at \{i}, \{fast.v} vs \{f + i / 4}, t=\{t.time()} next=\{tree.resident_next()}")
+    assert_idle_wakeup(slow.v == s + i / 24, "legacy reader changed cadence")
+    assert_idle_wakeup(!tree.cycle_read() && tree.resident_read(), "only a resident wake is owed")
+    assert_idle_wakeup(!t.fake.clock_frame_wanted && t.frames_paced() == 0.0, "no display-link request")
+    assert_idle_wakeup(t.wanted_after() == (i / 4 + 1).to_double() * 1000.0 / 60.0, "one future deadline")
+    assert_idle_wakeup(t.frame_perf().tree_laid == 0, "stepped scale must not relayout")
+  }
+  t.dispose()
+}
+
+test "cycle_step sleeps across a local static tail while a sibling keeps drawing" {
+  let count = signals::ref_new(0)
+  let quiet = signals::signal(true)
+  let control : signals::Ref[Option[view::StepCycle]] = signals::ref_new(None)
+  let t = Tester::new(fn(_) {}, w=320.0, h=200.0, platform=0, time=0.0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      let step = v.cycle_step(2300.0, active_ms=2000.0)
+      control.v = Some(step)
+      v.width(24.0).height(24.0).ground(0x111111FFL).alpha(fn() {
+        count.v += 1
+        0.5 + 0.5 * step.phase()
+      })
+    })
+    root.box(fn(v : view::View) {
+      let step = v.cycle_step(3600.0)
+      v.width(24.0).height(24.0).ground(0x222222FFL)
+      .quiet_cycles(view::Live::By(fn() { quiet.get() }))
+      .alpha(fn() { 0.5 + 0.5 * step.phase() })
+    })
+  })
+  t.frame_at(350.0)
+  let step = collections::opt_unwrap(control.v)
+  let tree = collections::opt_unwrap(view_tree())
+  step.restart()
+  t.frame_at(2350.0)
+  assert_idle_wakeup(tree.resident_next() == 2650.0, "sleep to local period end")
+  quiet.set(false)
+  t.frame_at(2400.0)
+  let n = count.v
+  assert_idle_wakeup(tree.resident_next() < 2420.0, "earlier sibling wins")
+  t.frame_at(2500.0)
+  assert_idle_wakeup(count.v == n, "no static binding work")
+  quiet.set(true)
+  t.frame_at(2550.0)
+  let before = count.v
+  t.frame_at(2650.0)
+  assert_idle_wakeup(count.v == before + 1 && step.phase() == 0.0, "one restart")
+  t.frame_at(3050.0)
+  step.pause()
+  let held = step.phase()
+  t.frame_at(3450.0)
+  assert_idle_wakeup(!tree.resident_read() && step.phase() == held, "pause freezes without waking")
+  step.resume()
+  t.frame_at(3450.0)
+  assert_idle_wakeup(tree.resident_read() && step.phase() == held, "resume at held phase")
+  t.frame_at(3500.0)
+  assert_idle_wakeup(step.phase() > held, "advances again")
+  t.dispose()
+}
+
+test "cycle_step drops clipped, quiet, unsubscribed and unmounted readers" {
+  let mounted = signals::signal(true)
+  let quiet = signals::signal(false)
+  let enabled = signals::signal(true)
+  let x = signals::signal(0.0)
+  let t = Tester::new(fn(_) {}, w=320.0, h=200.0, platform=0)
+  set_view_app(fn(root : view::View) {
+    root.show(at_once=true, fn() { mounted.get() }, fn(v : view::View) {
+      let step = v.cycle_step(1000.0)
+      v.width(16.0).height(16.0).ground(0x3366CCFFL)
+      .quiet_cycles(view::Live::By(fn() { quiet.get() }))
+      .offset(fn() { (x.get(), 0.0) })
+      .alpha(fn() { if enabled.get() { 0.5 + 0.5 * step.phase() } else { 1.0 } })
+    })
+  })
+  let check = fn(active : Bool) {
+    t.frame_at(t.time() + 25.0)
+    let tree = collections::opt_unwrap(view_tree())
+    assert_idle_wakeup(tree.resident_read() == active, "reader visibility")
+    assert_idle_wakeup(t.wanted_after().is_finite() == active, "host visibility")
+  }
+  check(true)
+  x.set(500.0)
+  check(false)
+  x.set(0.0)
+  check(true)
+  quiet.set(true)
+  check(false)
+  quiet.set(false)
+  check(true)
+  enabled.set(false)
+  check(false)
+  enabled.set(true)
+  check(true)
+  mounted.set(false)
+  check(false)
+  t.dispose()
+}

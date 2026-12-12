@@ -1,0 +1,115 @@
+import "collections"
+import "signals"
+
+/// One decoration on the window's 60 Hz grid. Build once with View::cycle_step
+/// and read phase() in a binding on that view. Periods round to the nearest tick.
+pub struct StepCycle {
+  owner : View
+  ticks : Double
+  active : Double
+  value : signals::Signal[Double]
+  mut origin : Double
+  mut held : Option[Double]
+  mut due : Double
+}
+
+fn step_at(ms : Double) -> Double {
+  // Repeated additions of the display period can put a frame a fraction of a
+  // microsecond before its exact tick. Do not schedule that tick a second time.
+  (ms * 60.0 / 1000.0 + 1.0e-7).floor()
+}
+
+/// A local loop starting now. Its optional static tail starts at active_ms.
+/// It wakes only while phase is watched and the decoration is visible.
+pub fn View::cycle_step(self : View, period : Double, active_ms? : Double) -> StepCycle {
+  let ticks = dmax(1.0, (period * 60.0 / 1000.0).round())
+  let active = dmin(ticks, dmax(0.0, (active_ms.unwrap_or(period) * 60.0 / 1000.0).round()))
+  let now = step_at(self.tree.frame_ms)
+  let cycle = StepCycle::{
+    owner: self,
+    ticks,
+    active,
+    value: signals::signal(0.0, same=fn(a, b) { a == b }),
+    origin: now,
+    held: None,
+    due: now + 1.0,
+  }
+  if self.alive() && ticks > 1.0 && active > 0.0 {
+    let cycles = self.tree.step_cycles
+    cycles.push(cycle)
+    self.owns(fn() {
+      for i, c in cycles {
+        if physical_equal(c, cycle) {
+          collections::arr_remove(cycles, i)
+          break
+        }
+      }
+    })
+  }
+  cycle
+}
+
+/// Fraction of the period, held at active_ms / period throughout the static tail.
+pub fn StepCycle::phase(self : StepCycle) -> Double {
+  if self.owner.tree.quiet_cycles_at(self.owner.at) { return 0.0 }
+  self.value.get()
+}
+
+fn StepCycle::elapsed(self : StepCycle, now : Double) -> Double {
+  let delta = now - self.origin
+  delta - (delta / self.ticks).floor() * self.ticks
+}
+
+fn StepCycle::sample(self : StepCycle, now : Double) -> Unit {
+  let elapsed = self.elapsed(now)
+  self.due = if elapsed >= self.active { now + (self.ticks - elapsed) } else { now + 1.0 }
+  self.value.set(dmin(elapsed, self.active) / self.ticks)
+}
+
+/// Hold the last displayed phase, including the unexpired part of a static tail.
+pub fn StepCycle::pause(self : StepCycle) -> Unit {
+  if self.held is None {
+    self.held = Some(self.elapsed(step_at(self.owner.tree.frame_ms)))
+    if self.owner.alive() { self.owner.tree.marked() }
+  }
+}
+
+pub fn StepCycle::resume(self : StepCycle) -> Unit {
+  guard self.held is Some(elapsed) else { return }
+  let now = step_at(self.owner.tree.frame_ms)
+  self.held = None
+  self.origin = now - elapsed
+  self.sample(now)
+  if self.owner.alive() { self.owner.tree.marked() }
+}
+
+pub fn StepCycle::restart(self : StepCycle) -> Unit {
+  self.held = None
+  self.origin = step_at(self.owner.tree.frame_ms)
+  self.sample(self.origin)
+  if self.owner.alive() { self.owner.tree.marked() }
+}
+
+fn Tree::step_needed(self : Tree, c : StepCycle) -> Bool {
+  c.held is None && c.value.watched_awake() && c.owner.alive() && self.resident_visible(c.owner.at)
+}
+
+fn Tree::advance_steps(self : Tree, ms : Double) -> Unit {
+  let now = step_at(ms)
+  for c in self.step_cycles {
+    if now >= c.due && self.step_needed(c) {
+      c.sample(now)
+    }
+  }
+}
+
+fn Tree::step_deadline(self : Tree) -> Double {
+  let mut first = -1.0
+  for c in self.step_cycles {
+    if (first < 0.0 || c.due < first) && self.step_needed(c) {
+      first = c.due
+    }
+  }
+  if first < 0.0 { return -1.0 }
+  dmax(first, step_at(self.frame_ms) + 1.0) * 1000.0 / 60.0
+}

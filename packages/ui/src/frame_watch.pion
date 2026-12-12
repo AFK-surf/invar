@@ -942,7 +942,8 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     // the host draws again of it found from those headers alone, h_present)
     looks_apply(c)
     looks_heads_only.v = true
-  } else if view_resident_read() {
+  } else if looks_own.wake >= 0.0 || view_resident_read() {
+    // A paused or hidden last reader also needs to clear its previous deadline.
     // (the window's tree's endless decorations alone (View::cycle_resident): nothing of the old view by the clock, the
     // tree's resident step woken for as a frame built whole asks it, else the step asked for last, now come, is asked
     // again and the next never)
