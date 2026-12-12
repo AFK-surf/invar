@@ -1,0 +1,351 @@
+// A block of a page's list said `flips` holding a row, what is beside its first (a badge, taller than the rest of the
+// row) shown and let go by a show: as the badge goes the row and its block grow shorter, and the list is told so, as
+// it is as the badge comes, the blocks under it closing up on the list's way, never in one frame (a block moved by as
+// much in one frame is a fault of the list: rows_steady.pion). So too however small what goes is, where its gap or its
+// margins or a wrapped line give way with it (by a show or an each, along a row or down a column); where two go
+// together, or one goes and comes back before a frame. Let go at once (`at_once`), outside a transition, with motion
+// reduced: at once, nothing set out. Nothing going that takes room, or what goes over the rest: nothing moves.
+
+import "signals"
+import "view"
+
+///|
+let lfrg_row_h : Double = 56.0
+
+///|
+let lfrg_badge_h : Double = 77.0
+
+///|
+/// Blocks 0 to 5 of a list 300 wide, 400 tall, said `flips`, each its label 56 tall; block 2's made by `two` (its label
+/// made by `lfrg_label`).
+fn lfrg_list_of(two : (view::View) -> Unit) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(400.0)
+        p.scrolls_window(view::Scroll::list(), fn() { [0, 1, 2, 3, 4, 5] }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            if k == 2 {
+              two(b)
+            } else {
+              lfrg_label(b, k, 200.0)
+            }
+          }) |> ignore
+        }, est=lfrg_row_h, flips=true) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=400.0,
+  )
+}
+
+///|
+fn lfrg_label(b : view::View, k : Int, wide : Double) -> Unit {
+  b.box(fn(l : view::View) {
+    l.width(wide).height(lfrg_row_h).says(view::said(view::Role::Button, label="row\{k}")) |> ignore
+  }) |> ignore
+}
+
+///|
+/// What a show or an each makes, itself `wide` wide and `tall` tall, `foot` of margin under it, laid out over the rest
+/// where `over` is said.
+fn lfrg_part(x : view::View, wide : Double, tall : Double, foot? : Double, over? : Bool) -> Unit {
+  x.width(wide).height(tall).margin((0.0, 0.0, 0.0, foot.unwrap_or(0.0))) |> ignore
+  if over.unwrap_or(false) {
+    x.over(true) |> ignore
+  }
+}
+
+///|
+/// Block 2 a row (down a column with `column`) of its label 56 tall and, while `badge` holds, a badge `tall` tall and
+/// `wide` wide beside it (under it), and while `second` holds another 66 tall.
+fn lfrg_list(badge : signals::Signal[Bool], second? : signals::Signal[Bool], at_once? : Bool, column? : Bool, tall? : Double, wide? : Double) -> Tester {
+  let tall = tall.unwrap_or(lfrg_badge_h)
+  let wide = wide.unwrap_or(40.0)
+  let across = !column.unwrap_or(false)
+  lfrg_list_of(fn(b) {
+    b.row(across) |> ignore
+    lfrg_label(b, 2, 200.0)
+    b.show(fn() { badge.get() }, fn(x : view::View) { lfrg_part(x, wide, tall) }, at_once?=at_once)
+    match second {
+      Some(on) => b.show(fn() { on.get() }, fn(x : view::View) { lfrg_part(x, 30.0, 66.0) }, at_once?=at_once)
+      Option::None => ()
+    }
+  })
+}
+
+///|
+fn lfrg_y(t : Tester, k : Int) -> Double {
+  match t.query(view::Role::Button, label="row\{k}") {
+    Some(n) => n.rect.1
+    Option::None => -1.0
+  }
+}
+
+///|
+fn lfrg_frames(t : Tester, n : Int) -> Unit {
+  for _ in 0..<n {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+/// Block 3 from `from` to `to` on the list's way: in the first frame after the change neither (set out, not jumped),
+/// each frame no further from `to` than the one before, at `to` once the way is over; no fault of the list.
+fn lfrg_check_way(t : Tester, from : Double, to : Double, label : String) -> Unit {
+  t.frame(ms=16.0)
+  let first = lfrg_y(t, 3)
+  let lo = if from < to { from } else { to }
+  let hi = if from < to { to } else { from }
+  debug_assert(first > lo && first < hi, label + ": block 3 on its way in the first frame, \{from} → \{to}: \{first}")
+  let mut was = first
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+    let y = lfrg_y(t, 3)
+    debug_assert((y - to).abs() <= (was - to).abs() + 0.001, label + ": block 3 never further from \{to}: \{was} → \{y}")
+    was = y
+  }
+  debug_assert(lfrg_y(t, 3) == to, label + ": block 3 at \{to} at the end: \{lfrg_y(t, 3)}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+}
+
+///|
+/// Block 3 under block 2 `before` tall at first; what `go` does in a transition: on the list's way to under it `after`
+/// tall.
+fn lfrg_check_goes(t : Tester, go : () -> Unit, before : Double, after : Double, label : String) -> Unit {
+  lfrg_frames(t, 10)
+  let from = 2.0 * lfrg_row_h + before
+  debug_assert(lfrg_y(t, 3) == from, label + ": block 3 under block 2 \{before} tall: \{lfrg_y(t, 3)}")
+  view::transition(go)
+  lfrg_check_way(t, from, 2.0 * lfrg_row_h + after, label)
+  t.dispose()
+}
+
+///|
+/// Block 3 where it is, every frame after what `go` does in a transition; no fault.
+fn lfrg_check_still(t : Tester, go : () -> Unit, label : String) -> Unit {
+  lfrg_frames(t, 10)
+  let at = lfrg_y(t, 3)
+  view::transition(go)
+  for _ in 0..<30 {
+    t.frame(ms=16.0)
+    debug_assert(lfrg_y(t, 3) == at, label + ": block 3 where it was: \{lfrg_y(t, 3)} (\{at})")
+  }
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+  t.dispose()
+}
+
+///|
+test "flips row: the badge beside its first goes, the blocks under it close up on the list's way" {
+  let badge = signals::signal(true)
+  lfrg_check_goes(lfrg_list(badge), fn() { badge.set(false) }, lfrg_badge_h, lfrg_row_h, "goes")
+}
+
+///|
+test "flips row: the badge beside its first comes, the blocks under it open on the list's way" {
+  let badge = signals::signal(false)
+  let t = lfrg_list(badge)
+  lfrg_frames(t, 10)
+  let without = 3.0 * lfrg_row_h
+  debug_assert(lfrg_y(t, 3) == without, "block 3 with no badge: \{lfrg_y(t, 3)}")
+  view::transition(fn() { badge.set(true) })
+  lfrg_check_way(t, without, 2.0 * lfrg_row_h + lfrg_badge_h, "comes")
+  t.dispose()
+}
+
+///|
+test "flips row: two beside its first go before a frame, the blocks under it close up on the list's way" {
+  let badge = signals::signal(true)
+  let second = signals::signal(true)
+  let t = lfrg_list(badge, second~)
+  lfrg_frames(t, 10)
+  let with = 2.0 * lfrg_row_h + lfrg_badge_h
+  debug_assert(lfrg_y(t, 3) == with, "block 3 under the badge: \{lfrg_y(t, 3)}")
+  view::transition(fn() { badge.set(false) })
+  view::transition(fn() { second.set(false) })
+  lfrg_check_way(t, with, 3.0 * lfrg_row_h, "two go")
+  t.dispose()
+}
+
+///|
+test "flips row: the taller of two beside its first goes, the blocks under it close up to the other" {
+  let badge = signals::signal(true)
+  let second = signals::signal(true)
+  lfrg_check_goes(lfrg_list(badge, second~), fn() { badge.set(false) }, lfrg_badge_h, 66.0, "the taller goes")
+}
+
+///|
+/// Block 2 a row 300 wide wrapping its lines 12 apart, its parts 12 apart: its label 180 wide, while `on` holds a part
+/// `wide` wide and no taller (`by_each`: made by an each), and one 100 wide and 24 tall, wrapped to a line of its own
+/// while the middle one is there (180 + 12 + 12 + 100 > 300).
+fn lfrg_wrapped(on : signals::Signal[Bool], wide : Double, by_each : Bool) -> Tester {
+  lfrg_list_of(fn(b) {
+    b.row(true).gap(12.0).wraps(Some(12.0)) |> ignore
+    lfrg_label(b, 2, 180.0)
+    if by_each {
+      b.each(fn() { if on.get() { [1] } else { [] } }, fn(k) { k }, fn(x, _) { lfrg_part(x, wide, 0.0) })
+    } else {
+      b.show(fn() { on.get() }, fn(x : view::View) { lfrg_part(x, wide, 0.0) })
+    }
+    b.box(fn(c : view::View) { c.width(100.0).height(24.0) |> ignore }) |> ignore
+  })
+}
+
+///|
+test "flips row: nothing wide goes from a wrapping row, its last line wraps back, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_wrapped(on, 0.0, false), fn() { on.set(false) }, lfrg_row_h + 12.0 + 24.0, lfrg_row_h, "show, 0 wide")
+}
+
+///|
+test "flips row: nothing wide goes from a wrapping row by an each, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_wrapped(on, 0.0, true), fn() { on.set(false) }, lfrg_row_h + 12.0 + 24.0, lfrg_row_h, "each, 0 wide")
+}
+
+///|
+test "flips row: a quarter point wide goes from a wrapping row, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_wrapped(on, 0.25, false), fn() { on.set(false) }, lfrg_row_h + 12.0 + 24.0, lfrg_row_h, "show, 0.25 wide")
+}
+
+///|
+/// Block 2 a row (down a column with `column`, its parts `gap` apart) of its label and, while `on` holds, a part of no
+/// size with `foot` of margin under it (`by_each`: made by an each).
+fn lfrg_nothing_but(on : signals::Signal[Bool], foot : Double, by_each : Bool, column? : Bool, gap? : Double) -> Tester {
+  lfrg_list_of(fn(b) {
+    b.row(!column.unwrap_or(false)).gap(gap.unwrap_or(0.0)) |> ignore
+    lfrg_label(b, 2, 180.0)
+    if by_each {
+      b.each(fn() { if on.get() { [1] } else { [] } }, fn(k) { k }, fn(x, _) { lfrg_part(x, 0.0, 0.0, foot~) })
+    } else {
+      b.show(fn() { on.get() }, fn(x : view::View) { lfrg_part(x, 0.0, 0.0, foot~) })
+    }
+  })
+}
+
+///|
+test "flips row: nothing of size goes with its margin taller than the row, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_nothing_but(on, lfrg_badge_h, false), fn() { on.set(false) }, lfrg_badge_h, lfrg_row_h, "show, margin")
+}
+
+///|
+test "flips row: nothing of size goes with its margin by an each, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_nothing_but(on, lfrg_badge_h, true), fn() { on.set(false) }, lfrg_badge_h, lfrg_row_h, "each, margin")
+}
+
+///|
+test "flips column: nothing of size goes, its gap with it, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_nothing_but(on, 0.0, false, column=true, gap=12.0), fn() { on.set(false) }, lfrg_row_h + 12.0, lfrg_row_h, "column, gap")
+}
+
+///|
+test "flips column: nothing of size goes with its margin, the blocks under it close up" {
+  let on = signals::signal(true)
+  lfrg_check_goes(lfrg_nothing_but(on, 21.0, false, column=true), fn() { on.set(false) }, lfrg_badge_h, lfrg_row_h, "column, margin")
+}
+
+///|
+test "flips row: nothing of size and no margin goes, nothing moves" {
+  let on = signals::signal(true)
+  lfrg_check_still(lfrg_nothing_but(on, 0.0, false), fn() { on.set(false) }, "nothing of size")
+}
+
+///|
+test "flips row: what goes over the rest goes, nothing moves" {
+  let on = signals::signal(true)
+  let t = lfrg_list_of(fn(b) {
+    b.row(true) |> ignore
+    lfrg_label(b, 2, 200.0)
+    b.show(fn() { on.get() }, fn(x : view::View) { lfrg_part(x, 40.0, lfrg_badge_h, over=true) })
+  })
+  lfrg_check_still(t, fn() { on.set(false) }, "over the rest")
+}
+
+///|
+/// Shown as it was, let go and shown again (or shown and let go) before a frame is drawn: nothing moves, no fault.
+fn lfrg_check_back(start : Bool, label : String) -> Unit {
+  let badge = signals::signal(start)
+  lfrg_check_still(lfrg_list(badge), fn() {
+    badge.set(!start)
+    view::transition(fn() { badge.set(start) })
+  }, label)
+}
+
+///|
+test "flips row: the badge goes and comes back before a frame, nothing moves" {
+  lfrg_check_back(true, "goes and comes back")
+}
+
+///|
+test "flips row: the badge comes and goes again before a frame, nothing moves" {
+  lfrg_check_back(false, "comes and goes again")
+}
+
+///|
+/// With no transition or with motion suppressed, all six rows must reach their final positions on the first frame
+/// and stay there. Count the intentional step without relaxing the position checks.
+fn lfrg_check_at_once(t : Tester, badge : signals::Signal[Bool], in_transition : Bool, label : String, counted? : Bool) -> Unit {
+  let counted = counted.unwrap_or(false)
+  if counted {
+    t.motion = MotionJudged::Count
+  }
+  lfrg_frames(t, 10)
+  let with = 2.0 * lfrg_row_h + lfrg_badge_h
+  debug_assert(lfrg_y(t, 3) == with, label + ": block 3 under the badge: \{lfrg_y(t, 3)}")
+  let judged = t.motion
+  if in_transition {
+    view::transition(fn() { badge.set(false) })
+  } else {
+    // This Tester counts the intended step even outside a transition. Check every row on every frame.
+    t.motion = MotionJudged::Count
+    badge.set(false)
+  }
+  for frame in 0..<21 {
+    t.frame(ms=16.0)
+    for k in 0..<6 {
+      debug_assert(lfrg_y(t, k) == k.to_double() * lfrg_row_h, label + ": row \{k} at rest from the first frame, frame \{frame}: \{lfrg_y(t, k)}")
+    }
+    if frame == 1 {
+      t.motion = judged
+    }
+  }
+  if !counted {
+    let faults = t.scroll_faults()
+    debug_assert(faults.length() == 0, label + ": no fault of the list: " + faults.join("; "))
+  }
+  t.dispose()
+}
+
+///|
+test "flips row: the badge let go at_once goes at once" {
+  let badge = signals::signal(true)
+  let t = lfrg_list(badge, at_once=true)
+  lfrg_check_at_once(t, badge, true, "at_once", counted=true)
+}
+
+///|
+test "flips row: the badge let go outside a transition goes at once" {
+  let badge = signals::signal(true)
+  let t = lfrg_list(badge)
+  lfrg_check_at_once(t, badge, false, "outside a transition")
+}
+
+///|
+test "flips row: the badge let go with motion reduced goes at once" {
+  let badge = signals::signal(true)
+  let t = lfrg_list(badge)
+  t.set_reduce_motion(true)
+  lfrg_check_at_once(t, badge, true, "motion reduced", counted=true)
+}
+
+///|
+test "flips column: down a column, the badge under its label goes, the blocks under it close up as ever" {
+  let badge = signals::signal(true)
+  lfrg_check_goes(lfrg_list(badge, column=true), fn() { badge.set(false) }, lfrg_row_h + lfrg_badge_h, lfrg_row_h, "down a column")
+}
