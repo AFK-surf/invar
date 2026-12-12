@@ -1505,6 +1505,7 @@ pub fn View::scroll_box(
   bar? : ScrollBar,
   slop? : Double,
   bar_extra? : () -> Double,
+  bar_metric? : BarMetric,
   loc~ : String = "",
 ) -> View {
   let s = match scroll {
@@ -1512,7 +1513,7 @@ pub fn View::scroll_box(
     None => Scroll::new()
   }
   self.box(fn(vp : View) {
-    let _ = vp.scrolls(s, body, slop?=slop, bar?=bar, bar_extra?=bar_extra, fill=false)
+    let _ = vp.scrolls(s, body, slop?=slop, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, fill=false)
     if fill {
       let _ = vp.fill(loc=loc)
     }

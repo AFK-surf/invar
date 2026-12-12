@@ -92,6 +92,7 @@ pub fn scroll_box(
   fill~ : Bool = true,
   bar~ : Bool = true,
   bar_extra? : () -> Double,
+  bar_metric? : view::BarMetric,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -101,7 +102,7 @@ pub fn scroll_box(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_extra?=bar_extra, fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_extra?=bar_extra, bar_metric?=bar_metric, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
@@ -118,6 +119,7 @@ pub fn scroll_row(
   fill~ : Bool = true,
   bar~ : Bool = true,
   bar_extra? : () -> Double,
+  bar_metric? : view::BarMetric,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -127,7 +129,7 @@ pub fn scroll_row(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_extra?=bar_extra, fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_extra?=bar_extra, bar_metric?=bar_metric, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }

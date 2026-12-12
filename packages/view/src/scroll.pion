@@ -586,6 +586,17 @@ pub fn Scroll::overflows_past_tuck(self : Scroll) -> Bool {
 }
 
 ///|
+/// Where what is tucked over its top (Scroll::tucks) ends, while it is kept so, whether the hand has pulled it out of
+/// sight or into it (unlike Scroll::top_now, not by whether it is shut): the one origin a bar reckoned in items counts
+/// from, so pulling the search out or letting it shut never moves its thumb back. 0 where nothing is tucked.
+fn Scroll::tuck_origin(self : Scroll) -> Double {
+  match self.tuck_at.get() {
+    Some(at) if (self.tuck_kept)() => dmax(0.0, dmin(at, self.most_now()))
+    _ => 0.0
+  }
+}
+
+///|
 /// How far up the hand takes it, followed: its top (0); where what is tucked over its top (Scroll::tucks) ends, once
 /// the hand took that out of sight, till it pulls on past there anew (Scroll::pulled): scrolled back up, what is tucked
 /// stays out of sight (scrolling up does not reveal the search header; only pulling down again at the top reveals it).
@@ -1107,14 +1118,14 @@ pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
 /// Convenience scrollable column without declaring a `Scroll` state up front: creates `Scroll::new()` when `scroll` is
 /// omitted, and fills its parent (`fill=true`) by default without overflowing flex containers.
 
-pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, bar_extra? : () -> Double, loc~ : String = "") -> View {
+pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, bar_extra? : () -> Double, bar_metric? : BarMetric, loc~ : String = "") -> View {
   let fill = fill.unwrap_or(true)
 
   let s = match scroll {
     Some(s) => s
     Option::None => Scroll::new()
   }
-  self.scrolls(s, body, bar?=bar, bar_extra?=bar_extra, fill=false) |> ignore
+  self.scrolls(s, body, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, fill=false) |> ignore
   if fill {
     self.fill(loc=loc) |> ignore
   }
@@ -1144,7 +1155,11 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// now: its bar's track and thumb (how long, where, how far a point of it goes) read as if that were there too, so
 /// the thumb keeps its length as each page comes; nothing else of the column (how far it goes, its ends, whether it
 /// has a bar) moved by it. Only finite estimates strictly between 0 and 1e12 count.
-pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_extra? : () -> Double) -> View {
+/// `bar_metric`: what it holds reckoned in items (BarMetric: how many in all and their nominal step, how many lie above
+/// a point of what is loaded): its thumb as long as all of them would make it, page come or not, and as far along its
+/// track as the items above its view are of those not in it, wheeled or dragged; `bar_extra` not read then. A count
+/// and step out of reckoning (BarMetric's total), and its bar reckons in points as without it.
+pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric) -> View {
   let bar_in = bar_in.unwrap_or(0.0)
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
   let fill = fill.unwrap_or(false)
@@ -1542,7 +1557,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             (None, None) => -1.0e9
           }
         })
-        self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear, bar_extra?=bar_extra)
+        self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear, bar_extra?=bar_extra, bar_metric?=bar_metric)
         // (by the hand where it is on nothing by itself: Scroll::goes_on)
         s.peers_scrolled.set(self.at, fn(t) {
           state.woke(b, self, t, scrolled=true, by_hand=!signals::untracked(fn() { s.goes_on() }))

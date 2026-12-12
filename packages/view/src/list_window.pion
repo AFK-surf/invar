@@ -629,7 +629,9 @@ pub struct ListBand[K] {
 /// on any of them; View::list_item_span: the stretch down the window they take together). `keep_first_slice`: a key
 /// whose first slice is kept while any of its later ones has a slot, laid where it rests taking no room, what it holds
 /// held at a top (View::sticky) pushed up by the foot of the key's last slice, not its own.
-pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
+/// `bar_items`: its bar reckoned in its items (BarItems: which keys are items, how many in all of what step), where
+/// each is read from its column as laid out (View::scrolls' `bar_metric`, made of it); a `bar_metric` said comes first.
+pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
   let est = est.unwrap_or(80.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
@@ -675,7 +677,10 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
     _ => fn(v, i) { make(v, k(i)) }
-  }, est=est, est_by?=est_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_extra?=bar_extra, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
+  }, est=est, est_by?=est_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) {
+    // (a key drawn in several blocks counted once, at its last)
+    fn(i : Int) { (b.counts)(k(i)) && (!sliced || sl.slice_of(i) == sl.count_of(sl.kid_of(i)) - 1) }
+  }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
     (true, Some(rs)) => Some(fn(i) { rs(k(i), sl.slice_of(i)) })
     _ => collections::opt_map(reused, fn(f) { fn(i) { f(k(i)) } })
   }, make_reused?=match (sliced, make_reused_slice, make_reused) {
@@ -715,7 +720,7 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// more shows. So a list's rows are the same make put by and taken, never made and let go as the list is scrolled, and
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys.
-pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit)) -> View {
+pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit)) -> View {
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
   let reuses = match reuses { Some(v) => v, None => fn(_) { true } }
   let est = est.unwrap_or(80.0)
@@ -749,7 +754,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
-    }, est=est, est_by?=est_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_extra?=bar_extra, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
+    }, est=est, est_by?=est_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) { fn(i : Int) { (b.counts)(k(i)) } }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
       let key = k(i)
       if reuses(key) {
         Some(shape(key))
@@ -767,7 +772,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
 /// `Scroll::list()` when `scroll` is omitted and applies `View::fill()` by default (`fill=true`) so the list fills
 /// remaining flex room without overflowing its parent.
 
-pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, shape? : (K) -> Int, bar? : ScrollBar, bar_extra? : () -> Double, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], loc~ : String = "") -> View {
+pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, shape? : (K) -> Int, bar? : ScrollBar, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], loc~ : String = "") -> View {
   let est = est.unwrap_or(44.0)
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
   let at_once = at_once.unwrap_or(false)
@@ -781,13 +786,89 @@ pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self 
     Some(s) => s
     Option::None => Scroll::list()
   }
-  self.scrolls_reused(s, keys, make, shape=shape, est=est, bar?=bar, bar_extra?=bar_extra, at_once=at_once, place?=place, head?=head, foot?=foot)
+  self.scrolls_reused(s, keys, make, shape=shape, est=est, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items?=bar_items, at_once=at_once, place?=place, head?=head, foot?=foot)
+}
+
+///|
+/// A page's list's bar reckoned in its items (View::scrolls_window's `bar_items`): `counts` whether a key is one of
+/// them (a message, not the day's heading over it, nor what heads or foots the list), `total` how many it holds in all,
+/// those not loaded yet among them, and how long one is reckoned to be (BarMetric's). Where each is, is the list's own
+/// to say: from its column as laid out, no table of heights kept by the page. A `bar_metric` said too comes first.
+pub struct BarItems[K] {
+  pub counts : (K) -> Bool
+  pub total : () -> (Double, Double)
+}
+
+///|
+/// The BarMetric of `column`'s blocks (`counts` saying which of them are items, `total` how many in all, of what step),
+/// scrolled by `s`: how many items lie above a point `y` down it, as its blocks are laid out, an item's share of the
+/// column running from the foot of the one before it (the column's top, for its first) to its own foot (where what is
+/// loaded ends, for its last), what is not an item read as part of the item it comes before (after the last: the
+/// last's). Which block is whose is worked out again as its keys change alone (Column::refills), never as it scrolls.
+fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, total : () -> (Double, Double), keys_said : Option[signals::Signal[Int]]) -> BarMetric {
+  // (each item's last block, in order, and whose item each block is read as part of: for the column's keys as filled)
+  let item_end_row : Array[Int] = []
+  let row_owner : Array[Int] = []
+  let built_for = signals::ref_new(-1)
+  let rebuild = fn() {
+    guard built_for.v != column.refills || row_owner.length() != column.length() else { return }
+    built_for.v = column.refills
+    let n = column.length()
+    item_end_row.clear()
+    row_owner.clear()
+    for r in 0..<n {
+      if counts(column.key(r)) {
+        item_end_row.push(r)
+      }
+    }
+    let items = item_end_row.length()
+    let mut j = 0
+    for r in 0..<n {
+      while j < items && item_end_row[j] < r {
+        j = j + 1
+      }
+      row_owner.push(if j < items { j } else { collections::int_max(items - 1, 0) })
+    }
+  }
+  let foot_of = fn(r : Int) { column.top(r) + column.h(r) }
+  BarMetric::{
+    // (read as its keys change too: whether what it says stands is told again then, its thumb sized anew)
+    total: fn() {
+      match keys_said {
+        Some(r) => r.get() |> ignore
+        Option::None => ()
+      }
+      total()
+    },
+    at: fn(y : Double) {
+      rebuild()
+      let n = column.length()
+      let items = item_end_row.length()
+      if n == 0 || items == 0 || y <= 0.0 {
+        return 0.0
+      }
+      let vh = match signals::untracked(fn() { s.seen.get() }) {
+        Some((_, ch)) => ch
+        Option::None => 0.0
+      }
+      let loaded_end = dmax(vh + s.most_now(), foot_of(n - 1))
+      if y >= loaded_end {
+        return items.to_double()
+      }
+      let r = collections::int_min(column.first_past(y), n - 1)
+      let j = row_owner[r]
+      let lo = if j == 0 { 0.0 } else { foot_of(item_end_row[j - 1]) }
+      let hi = if j == items - 1 { loaded_end } else { foot_of(item_end_row[j]) }
+      let frac = if hi > lo { dclamp((y - lo) / (hi - lo), 0.0, 1.0) } else { 0.0 }
+      j.to_double() + frac
+    },
+  }
 }
 
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
 
   guard self.live() is Some(_) else { return self }
@@ -1238,6 +1319,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   let column : Column[Int] = Column::new()
+  // (its bar reckoned in its items: told as its keys change, so what it says of them is read again then, never as it
+  // scrolls)
+  let bar_items_rev : Option[signals::Signal[Int]] = match bar_items_count {
+    Some(_) => Some(signals::signal(0))
+    Option::None => None
+  }
   // (where its first block's top is now, under its head: for what judges its rows, lists_seen.pion)
   s.keys_start = fn() { column.start }
   s.keys_from_end = fn() { from_end }
@@ -1475,6 +1562,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if keys_other(was, ks, p) {
         s.keys_changed()
         keys_rev.v = keys_rev.v + 1
+        match bar_items_rev {
+          Some(r) => signals::after_computing(fn() { r.set(r.untracked() + 1) })
+          Option::None => ()
+        }
       } else if keys_rev.v == 0 && ks.length() > 0 {
         keys_rev.v = 1
       }
@@ -7549,7 +7640,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     ok
   }
-  let out = self.scrolls(s, slop?=slop, bar?=bar, bar_extra?=bar_extra, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
+  // (its bar reckoned in its items, by the column as it is laid; what the page says itself, BarMetric, first)
+  let bar_metric = match (bar_metric, bar_items_count, bar_items_total) {
+    (Some(m), _, _) => Some(m)
+    (None, Some(counts), Some(total)) => Some(column_bar_metric(column, s, counts, total, bar_items_rev))
+    _ => None
+  }
+  let out = self.scrolls(s, slop?=slop, bar?=bar, bar_extra?=bar_extra, bar_metric?=bar_metric, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
     held.padding(Live::By(fn() { (0.0, 0.0, 0.0, room_under() + s.tuck_room.get() + foot_room.get()) })) |> ignore
     // (what its blocks hold that comes or goes down a column in them: kept, how long a press there set off goes, and in
     // its one way unless it is said at once)
