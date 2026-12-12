@@ -12145,7 +12145,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
     L->srv = NULL; L->rt = NULL; L->t = NULL;
-    L->pw = L->ph = 0; L->is_f16 = 0;
+    L->pw = L->ph = 0; L->is_f16 = L->mipmaps = 0;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;

@@ -1817,7 +1817,7 @@ int32_t mb_host_present_sample(double *out) {
 #endif
 
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX)
 // Desktop streaming is optional. Web uses the default hostapi hooks.
 int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
   (void)wid; (void)layer; (void)fps; (void)dim; (void)mips;

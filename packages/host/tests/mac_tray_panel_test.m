@@ -334,6 +334,10 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
   return 1;
 }
 static void (*test_mac_layer_destroy_hook)(int32_t);
+BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
+  (void)layer, (void)surface, (void)w, (void)h, (void)mips, (void)done;
+  return NO;
+}
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { test_mac_layer_destroy_hook = fn; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_window(mb_text_refusals *r) { (void)r; }

@@ -128,8 +128,10 @@ static void deliver(void *arg) {
     auto f = s.feed;
     if (!f || f->ticket != (intptr_t)arg) continue;
     LONG state = InterlockedExchange(&f->ready, 0);
-    if (!state) return;
-    bool ok = state > 0 && f->generation == mb_render_device_gen() &&
+    // A retiring device can fail before its loss hook detaches the feed.
+    // Leave the stream handle alive for the restore hook.
+    if (!state || f->generation != mb_render_device_gen()) return;
+    bool ok = state > 0 &&
               mb_render_capture_frame(s.layer, f->width, f->height, s.mips, f->gain, f->view.Get());
     // Drawing can itself rebuild the device and replace this worker.
     if (s.feed != f) return;
@@ -275,6 +277,10 @@ static bool launch(Stream &s) {
   f->dim = s.dim;
   f->ticket = next_id();
   if (!f->stop || !f->closed || !f->arrived || !f->drawn || !f->device || !f->ticket) return false;
+  // WGC and the renderer share this device, including after recovery.
+  ComPtr<ID3D10Multithread> mt;
+  if (FAILED(f->device.As(&mt))) return false;
+  mt->SetMultithreadProtected(TRUE);
   auto arg = new (std::nothrow) std::shared_ptr<Feed>(f);
   if (!arg) return false;
   HANDLE thread = CreateThread(NULL, 0, worker, arg, 0, NULL);

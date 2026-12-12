@@ -3794,3 +3794,26 @@ test "custom shader mip chain and trilinear sampling" {
   fill.destroy()
   probe.destroy()
 }
+
+test "custom shader ordinary samples stay at level zero under minification" {
+  host::install()
+  film_check(init_offscreen(80.0, 40.0, 2.0), "init_offscreen")
+  // Alternating black and red rows. Derivatives select a 50% red mip,
+  // but each ordinary lookup at the first texel must see black.
+  guard ui::CustomShader::compile_portable(
+    "vec4 invar_frag(vec2 uv) { return vec4(step(0.5, fract(uv.y * 4.0)), 0.0, 0.0, 1.0); }",
+  ) is Ok(fill) else { panic("stripes") }
+  guard ui::CustomShader::compile_portable(
+    "vec4 invar_frag(vec2 uv) { vec2 p = uv * 2.0 - vec2(0.9375, 0.9375); return vec4(invar_tex0(p).r, invar_tex1(p).r, invar_tex2(p).r, 1.0 - invar_tex3(p).r); }",
+  ) is Ok(probe) else { panic("level zero probe") }
+  let src = ui::ShaderTarget::new(8, 8, mipmaps=true)
+  let out = ui::ShaderTarget::new(1, 1)
+  let tid = src.texture_id()
+  film_check(fill.run(src) && probe.run(out, inputs=[tid, tid, tid, tid]), "draw")
+  guard out.read_rgba() is Some((_, _, px)) else { panic("probe readback") }
+  film_check(px[0].to_int() == 0 && px[1].to_int() == 0 && px[2].to_int() == 0 && px[3].to_int() == 255, "ordinary lookup")
+  src.destroy()
+  out.destroy()
+  fill.destroy()
+  probe.destroy()
+}

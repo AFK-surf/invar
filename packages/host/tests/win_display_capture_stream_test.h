@@ -57,8 +57,19 @@ static int capture_stream_test() {
       mb_host_layer_read_rgba(out, rgba, 4) == 4 && rgba[0] == 0 && abs(rgba[1] - 128) <= 2 &&
       abs(rgba[2] - 64) <= 2 && rgba[3] == 255;
   mb_host_shader_destroy(31);
+  // Minification would average the two texels with implicit derivatives.
+  ok &= mb_host_shader_create(31, "", "",
+      "float4 invar_frag(float2 uv) { float2 p = uv * 2.0 - float2(0.75, 0.5);"
+      "return float4(invar_tex0(p).r, invar_tex1(p).r, invar_tex2(p).r, 1.0 - invar_tex3(p).r); }") &&
+      mb_host_shader_run(31, out, 1, 1, NULL, 0, inputs, 4, 0) &&
+      mb_host_layer_read_rgba(out, rgba, 4) == 4 && rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255;
+  mb_host_shader_destroy(31);
   mb_host_layer_destroy(out);
   auto old = s.feed;
+  --old->generation;
+  InterlockedExchange(&old->ready, -1);
+  deliver(first);
+  ok &= s.handle == id && capture_errors == 0;
   device_changed(0);
   ok &= !s.feed && s.handle == id && WaitForSingleObject(old->stop, 0) == WAIT_OBJECT_0;
   void *replacement = prepare();
