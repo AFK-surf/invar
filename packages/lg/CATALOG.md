@@ -50,7 +50,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 
 
 ### 00b. `lg::split_shell_node` / `<lg::SplitShell>`
-- **适用场景**：响应式双栏 `NavigationSplitView`（`breakpoint=760.0`、`sidebar_width=264.0`）：宽屏默认渲染固定宽实色 `surface().sidebar` + `0.5pt` `surface().separator` 竖细线 + `.fill()` 详情区；传 `floating_sidebar=true`（`sidebar_inset=10.0`、`sidebar_radius=r_card`、`sidebar_pad=0.0`）在宽屏渲染 macOS Tahoe 浮动圆角液态玻璃侧栏岛（连续 `grouped_bg` 底面、零竖分割线、复用单层 `liquid_drawer_glass` 与落在 `detail` 之上的外阴影投射、自动借出 `SurfaceContext::Content` 杜绝玻璃嵌套；传 `sidebar_pad > 0` 时同步设置侧栏内边距与 `lend_enclosed` 同心缩进；详情槽内的 `<lg::PageShell>` 省略 `grouped` 时自动默认 `grouped=true` 保持无缝连续底色）；窄屏按 `show_detail()` 自动全屏切换侧栏或详情，绝不挤压截断。
+- **适用场景**：响应式双栏 `NavigationSplitView`（`breakpoint=760.0`、`sidebar_width=264.0`）：宽屏默认渲染固定宽实色 `surface().sidebar` + `0.5pt` `surface().separator` 竖细线 + `.fill()` 详情区；传 `floating_sidebar=true`（`sidebar_inset=10.0`、`sidebar_radius=r_card`、`sidebar_pad=0.0`）在宽屏渲染 macOS Tahoe 浮动圆角液态玻璃侧栏岛（连续 `grouped_bg` 底面、零竖分割线、岛与详情之间留出 `1pt`（`floating_island_rim_w`，玻璃描边外伸量，详情从 `sidebar_inset + sidebar_width + 1` 起，任何详情内容都盖不到描边）、复用单层 `liquid_drawer_glass` 与落在 `detail` 之上的外阴影投射、自动借出 `SurfaceContext::Content` 杜绝玻璃嵌套；传 `sidebar_pad > 0` 时同步设置侧栏内边距与 `lend_enclosed` 同心缩进；详情槽内的 `<lg::PageShell>` 省略 `grouped` 时自动默认 `grouped=true` 保持无缝连续底色）；窄屏按 `show_detail()` 自动全屏切换侧栏或详情，绝不挤压截断。
 
 ### 00c. `lg::composer_bar_node` / `<lg::ComposerBar>`
 - **适用场景**：苹果 Messages 级极简悬浮单层自适应液态玻璃输入胶囊（`min_height=44, r=22`，左侧扁平无框圆形 `+`/`Paperclip` 图标钮、中间透明无框 `ui::field`、右侧 `34pt` 正圆 `ArrowUp` 发送钮 + `36pt` 热区），零框套框、零矩形 `"Send"` 文字按钮。
@@ -144,7 +144,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 一、按钮与操作（Buttons & Actions）
 
 ### 1. `lg::liquid_button_node` / `<lg::Button>`
-- **适用场景**：独立液态玻璃胶囊按钮（默认 `height=32.0`（胶囊 `r=16`）、`pad_x=12.0`，自动扩展 `36pt` 热区），主操作传 `prominent=true`，玻璃容器内部传 `flat=true`、`ghost=true`。多激活工具栏按钮传 `neutral_active=true` 可使用中性半透明选中底，避免同时泛蓝。实色按钮（`flat=true`）另有：`secondary=true` 次级按钮（主按钮旁的取消/次要操作：不透明抬升纸面底，浅色 `card`、深色 `card_secondary`，`0.5pt` `separator_strong` 细描边，hover/press 叠在其上；与 `prominent`/`ghost`/`tint` 同传时不生效）；`radius=7.0` 等改为该半径的圆角矩形（上限 `height / 2`，玻璃按钮忽略），桌面紧凑按钮用。
+- **适用场景**：独立液态玻璃胶囊按钮（默认 `height=32.0`（胶囊 `r=16`）、`pad_x=12.0`，自动扩展 `36pt` 热区），主操作传 `prominent=true`，玻璃容器内部传 `flat=true`、`ghost=true`。多激活工具栏按钮传 `neutral_active=true` 可使用中性半透明选中底，避免同时泛蓝。实色按钮（`flat=true`）另有：`secondary=true` 次级按钮（主按钮旁的取消/次要操作：不透明抬升纸面底，浅色 `card` 铺满整个 frame、无内描边，靠框外 `(1.0, 0.5, 0x00000033)` 接触阴影分界（外轮廓与 `prominent` 一致）；深色 `card_secondary` + `0.5pt` `separator_strong` 细描边，hover/press 叠在其上；与 `prominent`/`ghost`/`tint` 同传时不生效）；`radius=7.0` 等改为该半径的圆角矩形（上限 `height / 2`，玻璃按钮忽略），桌面紧凑按钮用。
 - **签名**：`pub fn liquid_button_node(parent : view::View, label : () -> String, press : () -> Unit, content? : (view::View) -> Unit, tint~ : Int64 = clear, surface~ : Int64 = clear, flat~ : Bool = false, prominent~ : Bool = false, interactive~ : Bool = true, disabled~ : () -> Bool = fn() { false }, ghost~ : Bool = false, height~ : Double = button_h, pad_x~ : Double = button_px, active~ : () -> Bool = fn() { false }, neutral_active~ : Bool = false, secondary~ : Bool = false, radius? : Double, loc~ : String = "") -> view::View`
 
 ### 2. `lg::liquid_icon_button_node` / `<lg::IconButton>` & `lg::LiquidButtonSize`
