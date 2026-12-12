@@ -32,6 +32,9 @@
   const MB_KIND_LIQUID_REG = 20;
   const MB_KIND_LIQUID_CLEAR = 21;
   const MB_KINDS = 22;
+  // Cache indices only, past the all-kinds program. Keep every index below 32 for startNeeded's bit mask.
+  const PLAIN_GLYPH = MB_KINDS + 1, PLAIN_BOX = MB_KINDS + 2;
+  const PROGRAM_COUNT = PLAIN_BOX + 1;
   const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
@@ -47,7 +50,7 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, vsAd, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   let extParallel = null, pvs = null, progsAll = false;
@@ -59,7 +62,7 @@
   let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
   let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
   let pendingFences = [];
-  let pendingProgs = new Array(MB_KINDS + 1).fill(null);
+  let pendingProgs = new Array(PROGRAM_COUNT).fill(null);
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
   const rtH = () => curH || canvas.height;
@@ -1623,12 +1626,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
   #endif
+  #ifndef MB_PLAIN_CLIP
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
   float clip_cover(vec2 p, vec4 c, vec4 r, vec4 s, float scale) {
     float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);
     return clamp(0.5 - d * scale, 0.0, 1.0);
   }
+  #endif
   #if ONE_KIND < 0 || ONE_KIND == 10
   float mb_sd_quad_bezier(vec2 pos, vec2 A, vec2 B, vec2 C) {
     vec2 a = B - A;
@@ -3022,10 +3027,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cp = rl > 2.0 ? at_p : p;
     }
     float cover = 1.0;
+  #ifndef MB_PLAIN_CLIP
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
       cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
       if (cover <= 0.0) discard;
-    } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+    } else
+  #endif
+    if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+  #ifndef MB_PLAIN_CLIP
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
     bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
@@ -3034,6 +3043,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cover *= orc_pos ? oc : (1.0 - oc);
       if (cover <= 0.0) discard;
     }
+  #endif
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     bool prog_glass = (kind == 5 && v_pad.z < -0.5);
@@ -3617,7 +3627,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     startNeededGen = -1;
     startNeededScale = 0;
     startNeededPending = [];
-    pendingProgs = new Array(MB_KINDS + 1).fill(null);
+    pendingProgs = new Array(PROGRAM_COUNT).fill(null);
     pendingPostProgs = new Array(POST_MODES + 1).fill(null);
     pendingFlat = null;
     pendingRect = null;
@@ -3671,7 +3681,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_MAX_POLLS = 100;
   const SHADER_WAIT_MAX_MS = 20000;
   const SHADER_WAIT_FENCE_MAX_MS = 5000;
-  const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 18, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR];
+  const ALL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
+    MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS, PLAIN_GLYPH, PLAIN_BOX];
   const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
 
@@ -3688,9 +3699,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
   const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 18 || kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG;
   function startProg(idx) {
-    const kind = idx === MB_KINDS ? -1 : idx;
-    const pend = startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS_BODY, 'kind ' + kind);
-    pend.kind = idx;
+    const kind = idx === PLAIN_GLYPH ? 1 : idx === PLAIN_BOX ? 16 : idx === MB_KINDS ? -1 : idx;
+    const clip = idx === PLAIN_GLYPH || idx === PLAIN_BOX ? '#define MB_PLAIN_CLIP 1\n' : '';
+    const pend = startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + clip + FS_BODY, 'kind ' + kind + (clip ? ' plain clip' : ''));
+    pend.idx = idx;
     return pend;
   }
   function startPostMode(mode) {
@@ -3734,8 +3746,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   const progIdx = (kind) => (kind >= 0 && (hasOwnProg(kind) || isLiquidSpecKind(kind)) ? kind : MB_KINDS);
   // (one started adopted, else compiled now; null where the context is lost)
-  function getProg(kind) {
-    const idx = progIdx(kind);
+  function getProg(idx) {
     let k = progs[idx];
     if (k) return k;
     const pend = pendingProgs[idx] || startProg(idx);
@@ -3863,7 +3874,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function basicKind(k, o) {
     if (k === 11 && f32[o + 23] === 0) return 1;
     if (k === 0 && f32[o + 23] === 0 && f32[o + 22] === 0) return 16;
-    return k;
+    return progIdx(k);
+  }
+
+  // The VS can only clear clip radii. Shape corners (36..39) are independent of these two clips.
+  function plainClip(o) {
+    return f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0 &&
+      f32[o + 44] === 0 && f32[o + 45] === 0 && f32[o + 46] === 0 && f32[o + 47] === 0;
+  }
+
+  function basicProgram(k, o, base = basicKind(k, o)) {
+    if (base === 1 && plainClip(o)) return PLAIN_GLYPH;
+    if (k === 0 && base === 16 && plainClip(o)) return PLAIN_BOX;
+    return base;
   }
 
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
@@ -3896,8 +3919,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!veil.prog && veil.pending && !veil.pending.done) needed.push(veil.pending);
     let seenKinds = 0, seenPosts = 0, seenRect = false, seenFlat = false, seenAd = false, seenAdPeak = false;
     const track = (pend) => { if (pend && !pend.done) needed.push(pend); };
-    const start = (kind) => {
-      const idx = progIdx(kind);
+    const start = (idx) => {
       if (progs[idx]) return;
       const bit = 1 << idx;
       if (!pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
@@ -3951,13 +3973,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         for (let c = i + 1; c <= i + childN; c++) {
           const ck = Math.round(f32[c * INST + 5]);
           if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || (f32[c * INST + 20] | 0) < 0) continue;
-          start(hasOwnProg(ck) ? ck : -1);
+          start(hasOwnProg(ck) ? ck : MB_KINDS);
         }
         i += childN;
       } else if (kind === 15) {
         start(4);
       } else if (tid < 0) {
-        start(kind === 6 ? liquidKindFor(o) : kind);
+        start(kind === 6 ? liquidKindFor(o) : progIdx(kind));
         if (kind === 5 || kind === 6) {
           const bp = glassBlurPlan(o, kind, sc);
           if (bp.isDual) {
@@ -3992,7 +4014,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
         }
       } else if (kind === 6) {
-        start(-1);
+        start(MB_KINDS);
       } else if (tid === 0 && kind === 0 && isSimpleRect(i)) {
         if (!progRect && !seenRect) {
           seenRect = true;
@@ -4000,7 +4022,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           track(pendingRect);
         }
       } else {
-        start(tid === 0 ? basicKind(kind, o) : kind);
+        start(tid === 0 ? basicProgram(kind, o) : progIdx(kind));
         if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
           seenFlat = true;
           if (!pendingFlat) pendingFlat = startLink(vs, FS_FLAT, 'flat');
@@ -4011,7 +4033,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!progsAll) {
       let missing = !adProg || !adPeakProg;
       if (!missing) {
-        for (const i of ALL_OWN_KINDS) if (!progs[i]) { missing = true; break; }
+        for (const i of ALL_PROGRAM_INDICES) if (!progs[i]) { missing = true; break; }
       }
       if (!missing) {
         for (let m = 1; m <= POST_MODES; m++) if (!postProgs[m]) { missing = true; break; }
@@ -4079,7 +4101,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < list.length; i++) {
       const pend = list[i];
       if (!pend || pend.done) continue;
-      if (pend.kind !== undefined) getProg(pend.kind === MB_KINDS ? -1 : pend.kind);
+      if (pend.idx !== undefined) getProg(pend.idx);
       else if (pend.postMode !== undefined) getPostMode(pend.postMode);
       else if (pend.label === 'rect') ensureProgRect();
       else if (pend.label === 'flat') ensureProgFlat();
@@ -4243,8 +4265,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     while (m > 1 && c < 16) { m >>= 1; c++; }
     return c;
   }
-  function useProg(kind) {
-    const k = getProg(kind);
+  function useProg(idx) {
+    const k = getProg(idx);
     if (!k) return;
     progCur = k;
     const needAll = k.gen !== progGen;
@@ -4312,7 +4334,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
     cv = null;
     cvOk = false;
-    progs = new Array(MB_KINDS + 1).fill(null);
+    progs = new Array(PROGRAM_COUNT).fill(null);
     postProgs = new Array(POST_MODES + 1).fill(null);
     progsAll = false;
     progFlat = null;
@@ -8497,7 +8519,7 @@ void main() {
         }
         blComp[20] = blComp[21] = blComp[22] = blComp[23] = 0;
         blComp.fill(0, 32, 40);
-        useProg(hasOwnProg(4) ? 4 : -1);
+        useProg(4);
         setImgMips(1);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, passthrough ? blTex[depth] : blPy[k].t);
@@ -8615,7 +8637,7 @@ void main() {
           }
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, ct);
-          useProg(cown ? ck : -1);
+          useProg(cown ? ck : MB_KINDS);
           setImgMips(cmips);
           drawRun(cs, ce - cs);
           cs = ce;
@@ -8661,7 +8683,9 @@ void main() {
       // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
       const own = tid >= 0 && kind !== 6 && hasOwnProg(kind);
       const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
-      const pk = tid === 0 && !simple ? basicKind(kind, start * INST) : kind;
+      const basic = tid === 0 && !simple;
+      const base = basic ? basicKind(kind, start * INST) : kind;
+      let pk = basic ? basicProgram(kind, start * INST, base) : base;
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;
@@ -8671,9 +8695,10 @@ void main() {
         if ((k === 9) !== h) break;
         if (tid < 0 ? k !== kind : (own ? k !== kind : (!h && hasOwnProg(k)))) break;
         if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;
-        // Break batch when adjacent kind-0 or kind-11 instances switch between plain base-VS and full VS_AD programs.
-        if (tid === 0 && !simple && (kind === 0 || kind === 11) && basicKind(kind, end * INST) !== pk) break;
+        if (basic && (kind === 0 || kind === 11) && basicKind(kind, end * INST) !== base) break;
         if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
+        // Keep the run intact. Any admitted curved clip needs the full program startNeeded requested for it.
+        if (pk !== base && !plainClip(end * INST)) pk = base;
         end++;
       }
       if (tid < 0) {
@@ -8707,7 +8732,7 @@ void main() {
               rs = re;
             }
           } else {
-            const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : -1);
+            const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : MB_KINDS);
             useProg(gkind);
             drawRun(start, mergedLiquid ? 1 : end - start);
           }
@@ -8758,7 +8783,7 @@ void main() {
         gl.uniform1f(urScale, sc);
         gl.uniform1f(urTop, th);
       } else {
-        useProg(own ? pk : -1);
+        useProg(own ? pk : MB_KINDS);
       }
       // a stream's picture (STREAM_TEX + its id): nothing until a frame of its own shows; a hole's image is its
       // view's (src/hostapi/host.mbt view_tex_base + its id), the element under the canvas here
@@ -13544,9 +13569,9 @@ void main() {
     clearPrewarmTimer(s.prewarmTimer, s.prewarmIsIdle);
     cancelShaderWaitSlot(s.shaderWaitRaf, s.win);
     Object.assign(s, {
-      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
+      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
@@ -13667,9 +13692,9 @@ void main() {
     const s = {
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
-      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
+      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,

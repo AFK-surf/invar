@@ -145,6 +145,13 @@ function buildTestPrograms(shaders) {
       fs: `${fsHeader}#define ONE_KIND ${kind}\n${fsTail}`,
     });
   }
+  for (const kind of [1, 16]) {
+    programs.push({
+      name: `FS(ONE_KIND=${kind},PLAIN)`,
+      vs: shaders.VS,
+      fs: `${fsHeader}#define ONE_KIND ${kind}\n#define MB_PLAIN_CLIP 1\n${fsTail}`,
+    });
+  }
   const pfsTail = shaders.PFS.slice(fsHeader.length);
   for (const mode of POST_MODES) {
     programs.push({
@@ -516,38 +523,38 @@ function buildHtmlPage(programs) {
         }
         gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 8, 8, 1, gl.RGBA, gl.UNSIGNED_BYTE, atlasPx);
 
-        const renderIcon = (progName) => {
+        const render = (progName, inst, scale = 1) => {
           const p = linkProg(progName);
           gl.useProgram(p);
           const loc = (n) => gl.getUniformLocation(p, n);
           gl.uniform2f(loc('u_vp'), W, H);
           gl.uniform2f(loc('u_origin'), 0, 0);
-          gl.uniform1f(loc('u_scale'), 1.0);
-          gl.uniform1f(loc('u_top'), H);
+          gl.uniform1f(loc('u_scale'), scale);
+          gl.uniform1f(loc('u_top'), H * scale);
           if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
           if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
           if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
           if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
-          const inst = new Float32Array(INST);
-          inst.set([2, 2, 12, 12], 0);
-          inst.set([0, 11, 2.0, 3.5], 4); // kind=11, v_p.w=3.5 (> 0.5) must NOT trigger kind-1 text gradient
-          inst.set([0.9, 0.2, 0.1, 1.0], 8);
-          inst.set([0, 0, 8, 8], 12);
-          inst.set([0, 0, W, H], 16);
-          inst.set([0, 0, 0, 0], 20);
-          inst.set([0.1, 0.9, 0.2, 1.0], 36); // bright green in v_rr: would visibly leak if text gradient misfired
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
-          const buf = new Uint8Array(W * H * 4);
-          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          const buf = new Uint8Array(W * H * scale * scale * 4);
+          gl.readPixels(0, 0, W * scale, H * scale, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           return buf;
         };
-        const px1 = renderIcon('FS(ONE_KIND=1,ATLAS=8)');
-        const px11 = renderIcon('FS(ONE_KIND=11,ATLAS=8)');
+        const inst = new Float32Array(INST);
+        inst.set([2, 2, 12, 12], 0);
+        inst.set([0, 11, 2.0, 3.5], 4); // kind=11, v_p.w=3.5 (> 0.5) must NOT trigger kind-1 text gradient
+        inst.set([0.9, 0.2, 0.1, 1.0], 8);
+        inst.set([0, 0, 8, 8], 12);
+        inst.set([0, 0, W, H], 16);
+        inst.set([0, 0, 0, 0], 20);
+        inst.set([0.1, 0.9, 0.2, 1.0], 36); // bright green in v_rr: would visibly leak if text gradient misfired
+        const px1 = render('FS(ONE_KIND=1,ATLAS=8)', inst);
+        const px11 = render('FS(ONE_KIND=11,ATLAS=8)', inst);
         let maxDiff = 0;
         for (let i = 0; i < px1.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px1[i] - px11[i]));
         const pxAt = (buf, x, yTop) => {
@@ -560,6 +567,37 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && maxDiff === 0 && near(center, [198, 44, 22, 220], 3) && near(edge, [72, 16, 8, 80], 3);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=1,kind11)==FS(11)', ok, center, edge, maxDiff, glErrors: errs });
+        // Compare every byte with the original programs, including rotated local and screen-space
+        // clip bounds, a smooth box fade, a gradient glyph and a solid icon using the same atlas.
+        for (const scale of [2, 3]) {
+          canvas.width = W * scale;
+          canvas.height = H * scale;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          for (const kind of [0, 1, 11]) {
+            const sample = inst.slice();
+            sample[5] = kind;
+            sample.set([5, 3, 13, 14], 16);
+            sample.set([0.23, 8, 8, kind === 1 ? 0 : 1], 32);
+            sample.set([2, -10, 14, 4], 52);
+            if (kind === 0) {
+              sample.set([4, 0, 1, 0], 4);
+              sample.set([0.1, 0.8, 0.4, 1], 12);
+              sample.set([4, 2, 4, 2], 36);
+            } else if (kind === 1) sample[4] = 1;
+            const full = render(kind === 0 ? 'FS(ONE_KIND=16)' : 'FS(ONE_KIND=1,ATLAS=8)', sample, scale);
+            const plain = render(kind === 0 ? 'FS(ONE_KIND=16,PLAIN)' : 'FS(ONE_KIND=1,PLAIN,ATLAS=8)', sample, scale);
+            let maxDiff = 0;
+            for (let i = 0; i < full.length; i++) maxDiff = Math.max(maxDiff, Math.abs(full[i] - plain[i]));
+            const alpha = (x) => plain[((H * scale - 1 - 8 * scale) * W * scale + x * scale) * 4 + 3];
+            const glErrors = drainErr();
+            const ok = !glErrors.length && maxDiff === 0 && alpha(3) === 0 && alpha(8) > 0;
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:plain clip kind ' + kind + ' @' + scale + 'x', ok, maxDiff, glErrors });
+          }
+        }
+        canvas.width = W;
+        canvas.height = H;
+        gl.viewport(0, 0, W, H);
         gl.activeTexture(gl.TEXTURE6);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         gl.deleteTexture(iconAtlas);
@@ -3151,6 +3189,41 @@ function buildHtmlPage(programs) {
             if (fadeOk) hostPassed++;
             hostChecks.push({ name: 'host:smooth_fades_partial', ok: fadeOk, linear, smooth, corner,
                               scissor, diffPixels, leftUnchanged, levels: [...levels], glErrors: fadeErrors });
+
+            // Keep a glyph run intact across a rounded intersection and an exclusion on a partial frame.
+            const glyphs = new Float64Array(4 * INST);
+            const atlasReady = H.atlasPut(0, 0, 1, 1, new Uint8Array([255]));
+            for (let i = 0; i < 4; i++) {
+              const x = 4 + i * 14;
+              setRect(glyphs, i, x / dpr, 6 / dpr, 12 / dpr, 12 / dpr, 1, 1, 1, 1);
+              glyphs[i * INST + 5] = 1;
+              glyphs.set([0, 0, 1, 1], i * INST + 12);
+            }
+            glyphs[3 * INST + 5] = 11; // plain icon following the mixed glyph run
+            const drawGlyphs = (whole) => {
+              H.renderDirty(18 / dpr, 6 / dpr, whole ? -1 : 40 / dpr, whole ? -1 : 12 / dpr);
+              H.present(glyphs, 4, 0, 0, 0);
+              return readFrame();
+            };
+            const uncut = drawGlyphs(false); // retained baseline after the whole fade frame
+            glyphs.set([18 / dpr, 6 / dpr, 30 / dpr, 18 / dpr], INST + 16);
+            glyphs.fill(6 / dpr, INST + 24, INST + 28);
+            glyphs.set([32 / dpr, 6 / dpr, 44 / dpr, 18 / dpr], 2 * INST + 40);
+            glyphs.fill(-6 / dpr, 2 * INST + 44, 2 * INST + 48);
+            hgl.scissor(0, 0, cw, ch);
+            glyphs[3 * INST + 8] = 0; // white to cyan
+            const clipped = drawGlyphs(false);
+            const clipScissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            const full = drawGlyphs(true);
+            const clipErrors = drainHostErr();
+            const red = (buf, x, y) => buf[((ch - 1 - y) * cw + x) * 4];
+            const identical = clipped.every((v, i) => v === full[i]);
+            const clipOk = atlasReady && !clipErrors.length && identical && clipScissor[2] > 0 && clipScissor[2] < cw &&
+              red(uncut, 18, 6) === 255 && red(uncut, 38, 12) === 255 && red(clipped, 10, 12) === 255 &&
+              red(clipped, 18, 6) < 255 && red(clipped, 24, 12) === 255 && red(clipped, 38, 12) === 0 &&
+              red(uncut, 52, 12) === 255 && nearRgba(pxAt(clipped, cw, 52, ch - 13), [0, 255, 255, 255], 0);
+            if (clipOk) hostPassed++;
+            hostChecks.push({ name: 'host:glyph_clips_partial', ok: clipOk, identical, scissor: clipScissor, glErrors: clipErrors });
           } finally {
             if (prevMbRender === undefined) delete globalThis.__mbrender;
             else globalThis.__mbrender = prevMbRender;
@@ -3162,7 +3235,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 10,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 11,
       passed,
       total: programs.length,
       drawPassed,
@@ -3208,6 +3281,11 @@ async function runCheck() {
       name: 'FS(ONE_KIND=1,ATLAS=8)',
       vs: small.VS,
       fs: `#version 300 es\n#define ONE_KIND 1\n${smallFsTail}`,
+    },
+    {
+      name: 'FS(ONE_KIND=1,PLAIN,ATLAS=8)',
+      vs: small.VS,
+      fs: `#version 300 es\n#define ONE_KIND 1\n#define MB_PLAIN_CLIP 1\n${smallFsTail}`,
     },
     {
       name: 'FS(ONE_KIND=11,ATLAS=8)',
@@ -3318,7 +3396,7 @@ runCheck()
       }
       for (const d of report.drawChecks || []) {
         const tag = d.ok ? 'PASS' : 'FAIL';
-        const extra = d.corner
+        const extra = d.name.includes('plain clip') ? ` maxDiff=${d.maxDiff}` : d.corner
           ? ` center=${JSON.stringify(d.center)} corner=${JSON.stringify(d.corner)}`
           : d.redCenter
             ? ` blue=${JSON.stringify(d.center)} red=${JSON.stringify(d.redCenter)}`
@@ -3332,7 +3410,7 @@ runCheck()
       }
       for (const hc of report.hostChecks || []) {
         const tag = hc.ok ? 'PASS' : 'FAIL';
-        const detail = hc.smooth ? ` ${JSON.stringify(hc)}` : hc.error
+        const detail = hc.scissor ? ` ${JSON.stringify(hc)}` : hc.error
           ? ` error=${hc.error}`
           : hc.pxLeft
             ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`
