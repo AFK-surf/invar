@@ -1,6 +1,7 @@
 package dev.invar;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Which vsync the app's next frame is drawn for, and what rate the surface says of the display (MBView's, kept apart
@@ -61,23 +62,37 @@ final class FramePacer {
         }
     }
 
-    /** One app wake per solid-glass period. Drawing can switch contexts or views while it waits. */
-    static final class SolidWake {
-        final int context, generation;
-        final long at;
+    /** The GL thread opens a native solid-glass window. Its expiry runs on the main thread. */
+    abstract static class SolidWake {
+        static final int STARTED = 4;  // Native.takeGpuError scheduling bit, independent of the error flags
+        private final AtomicReference<Runnable> pending = new AtomicReference<>();
+        private volatile int generation;
 
-        SolidWake(int context, int generation, long now) {
-            this.context = context;
-            this.generation = generation;
-            at = now + 15_000_000_000L;
+        abstract void postDelayed(Runnable wake, long delayMs);
+        abstract int currentContext();
+        abstract int currentGeneration();
+        abstract void requestIfActive();
+
+        private void requestIfCurrent(int context, int gen) {
+            if (context == currentContext() && gen == currentGeneration()) requestIfActive();
         }
 
-        boolean current(int ctx, int gen) {
-            return context == ctx && generation == gen;
+        // A view can return with a new generation but its original context and native deadline.
+        void resume(int viewGen) {
+            generation = viewGen;
         }
 
-        boolean pending(int ctx, int gen, long now) {
-            return current(ctx, gen) && now < at;
+        void onError(int flags, int context, int viewGen) {
+            if ((flags & STARTED) == 0) return;
+            generation = viewGen;
+            Runnable wake = new Runnable() {
+                @Override public void run() {
+                    if (pending.compareAndSet(this, null)) requestIfCurrent(context, generation);
+                }
+            };
+            pending.set(wake);
+            requestIfCurrent(context, viewGen);
+            postDelayed(wake, 15_050);  // allow for millisecond rounding after the native deadline
         }
     }
 

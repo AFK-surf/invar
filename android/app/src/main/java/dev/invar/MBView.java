@@ -201,6 +201,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Its drawing resumed: ADPF session recreated before the first frame so PowerHAL raises uclamp promptly. */
     @Override
     public void onResume() {
+        solidWake.resume(viewGen);
         mail.resumeWait();
         mail.takeDropped();
         setPreserveEGLContextOnPause(true);
@@ -682,26 +683,29 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     // Both drawing modes need an app frame on entry and expiry. Redrawing the kept instances
     // alone cannot switch the app between glass and solid fill.
-    private volatile FramePacer.SolidWake solidWake;
+    private final FramePacer.SolidWake solidWake = new FramePacer.SolidWake() {
+        @Override void postDelayed(Runnable wake, long delayMs) {
+            Host.main.postDelayed(wake, delayMs);
+        }
+
+        @Override int currentContext() { return setUp; }
+        @Override int currentGeneration() { return viewGen; }
+
+        @Override void requestIfActive() {
+            if (Host.view == MBView.this && glAlive && !paused) wantFrame();
+        }
+    };
 
     private void gpuErrors() {
         int flags = Native.takeGpuError();
         if (flags == 0) return;
+        solidWake.onError(flags, mine, viewGen);
         if ((flags & 1) != 0) {
             Native.trim();
             Host.log("gl: GL_OUT_OF_MEMORY, trimmed caches and requested solid glass");
         }
-        long now = System.nanoTime();
-        FramePacer.SolidWake old = solidWake;
-        if (old != null && old.pending(mine, viewGen, now)) return;
-        if ((flags & 2) != 0) Host.log("gl: glass unavailable after retry, requesting solid glass for 15 seconds");
-        FramePacer.SolidWake wake = new FramePacer.SolidWake(mine, viewGen, now);
-        solidWake = wake;
-        if (!paused && glAlive && Host.view == this) wantFrame();
-        Host.main.postDelayed(() -> {
-            if (wake == solidWake && wake.current(setUp, viewGen) && Host.view == this && glAlive && !paused)
-                wantFrame();
-        }, 15_050);  // allow for millisecond rounding after the native deadline
+        if ((flags & 2) != 0 && (flags & FramePacer.SolidWake.STARTED) != 0)
+            Host.log("gl: glass unavailable after retry, requesting solid glass for 15 seconds");
     }
 
     @Override

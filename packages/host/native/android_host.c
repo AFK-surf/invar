@@ -750,6 +750,8 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
 }
 
 // Both drawing modes consume the renderer's sticky flags on the GL thread.
+// JNI-only scheduling signal for FramePacer.SolidWake, outside the renderer's error bits.
+enum { SOLID_WINDOW_STARTED = 4 };
 JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c) {
   (void)env, (void)c;
   int err = mb_render_take_gpu_error();
@@ -758,6 +760,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c)
     int64_t next = gl_solid_step(until, android_monotonic_ns(), err);
     if (next != until) {
       __atomic_store_n(&solid_until_ns, next, __ATOMIC_RELAXED);
+      err |= SOLID_WINDOW_STARTED;
       fm_shown(0);
     }
   }
