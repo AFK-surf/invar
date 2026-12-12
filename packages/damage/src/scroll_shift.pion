@@ -228,6 +228,19 @@ fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rec
   self.reach_of(a, j, into, old=old)
 }
 
+// A snapped step can lose precision at large Float32 offsets. Bound the
+// error per axis so a deep scroll cannot hide drift on the other axis.
+fn shift_delta_fits(old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool) -> Bool {
+  let error = (delta * scale - pixels).abs()
+  let error_f32 = (delta.to_float().to_double() * scale - pixels).abs()
+  if exact_scale {
+    return error < 1.0e-7 && error_f32 < 1.0e-6
+  }
+  let mag = dmax(old_off.to_double().abs(), new_off.to_double().abs())
+  let tolerance = dmin(1.0e-3, dmax(5.0e-5, 4.0 * mag * 1.1920928955078125e-7 * scale))
+  error < tolerance && error_f32 < tolerance
+}
+
 // Match the host's Float32 addition, including the rounding of every
 // intermediate header. Hard clip edges must also stay clear of pixel centers.
 fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool) -> Bool {
@@ -235,7 +248,7 @@ fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double,
   let new_c = (c + new_off).to_double()
   if exact_scale {
     if new_c != old_c + delta { return false }
-  } else if ((new_c - (old_c + delta)) * scale).abs() >= 1.0e-2 {
+  } else if ((new_c - (old_c + delta)) * scale).abs() >= 2.0e-3 {
     return false
   }
   let a = old_c * scale
@@ -274,21 +287,12 @@ fn Damage::shift_try(
   // (by whole pixels of the window, along one way or both, less than the clip)
   let dx = inst[o].to_double() - prev[o].to_double()
   let dy = inst[o + 1].to_double() - prev[o + 1].to_double()
-  let dxs = dx * scale
-  let dys = dy * scale
-  let dx_px = dxs.round()
-  let dy_px = dys.round()
-  // A snapped k / scale need not survive two Float32 header stores exactly.
-  // Bound both displacement errors in physical pixels, then check every leaf.
+  let dx_px = (dx * scale).round()
+  let dy_px = (dy * scale).round()
   let exact_scale = (1.0 / scale).to_float().to_double() * scale == 1.0
-  let tolerance = if exact_scale { 1.0e-7 } else { 1.0e-3 }
-  let tolerance_f32 = if exact_scale { 1.0e-6 } else { 1.0e-3 }
-  if (dxs - dx_px).abs() >= tolerance || (dys - dy_px).abs() >= tolerance || (dx_px == 0.0 && dy_px == 0.0) {
-    return false
-  }
-  let dx_f32 = dx.to_float().to_double() * scale
-  let dy_f32 = dy.to_float().to_double() * scale
-  if (dx_f32 - dx_px).abs() >= tolerance_f32 || (dy_f32 - dy_px).abs() >= tolerance_f32 {
+  if (dx_px == 0.0 && dy_px == 0.0) ||
+  !shift_delta_fits(prev[o], inst[o], dx, dx_px, scale, exact_scale) ||
+  !shift_delta_fits(prev[o + 1], inst[o + 1], dy, dy_px, scale, exact_scale) {
     return false
   }
   let bx0 = (clip.x0 * scale - 1.0e-6).ceil()
