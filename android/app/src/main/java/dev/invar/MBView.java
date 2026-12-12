@@ -633,6 +633,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         double t = shotClock;
         takeBacks(Long.MAX_VALUE);
         Native.frame(w, h, density, t, 0);
+        gpuErrors();
         MBText.flushAhead();
         // (a run to a moment: the native views' frames put where they show at once)
         NativeViews.framed(false);
@@ -679,6 +680,30 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         wantFrame();
     }
 
+    // Both drawing modes need an app frame on entry and expiry. Redrawing the kept instances
+    // alone cannot switch the app between glass and solid fill.
+    private volatile FramePacer.SolidWake solidWake;
+
+    private void gpuErrors() {
+        int flags = Native.takeGpuError();
+        if (flags == 0) return;
+        if ((flags & 1) != 0) {
+            Native.trim();
+            Host.log("gl: GL_OUT_OF_MEMORY, trimmed caches and requested solid glass");
+        }
+        long now = System.nanoTime();
+        FramePacer.SolidWake old = solidWake;
+        if (old != null && old.pending(mine, viewGen, now)) return;
+        if ((flags & 2) != 0) Host.log("gl: glass unavailable after retry, requesting solid glass for 15 seconds");
+        FramePacer.SolidWake wake = new FramePacer.SolidWake(mine, viewGen, now);
+        solidWake = wake;
+        if (!paused && glAlive && Host.view == this) wantFrame();
+        Host.main.postDelayed(() -> {
+            if (wake == solidWake && wake.current(setUp, viewGen) && Host.view == this && glAlive && !paused)
+                wantFrame();
+        }, 15_050);  // allow for millisecond rounding after the native deadline
+    }
+
     @Override
     public void onDrawFrame(GL10 gl) {
         // a view not the host's (its activity paused under another of the app's: an OverActivity's draws), kept as it
@@ -718,6 +743,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         long[] at = tk.vsyncAt;
         if (!app && !sys) {
             Native.redraw();
+            gpuErrors();
             glSettling = Native.adaptiveSettling();
             if (pictured) notePictureActivity();
             showAt(at[1]);
@@ -736,6 +762,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         pacedRate = 0;
         boolean more = Native.frame(w, h, density, b.now, b.late);
         buildingFor = -1;
+        gpuErrors();
         MBText.flushAhead();
         glSettling = Native.adaptiveSettling();
         // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
@@ -1038,12 +1065,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         drawnBy = mine;
         int mailDropped = mail.takeDropped();
-        // Zero glGetError() overhead on healthy frames: reads sticky allocation-site GL_OUT_OF_MEMORY flag only.
-        // On OOM, C already evicted glass/blur caches and armed a 15s solid-glass fallback via thermal_throttled().
-        if ((Native.takeGpuError() & 1) != 0) {
-            Native.trim();
-            Host.log("gl: GL_OUT_OF_MEMORY recovered via cache trim + solid glass");
-        }
+        gpuErrors();
         boolean settlingNow = Native.adaptiveSettling();
         glSettling = settlingNow;
         if (settlingNow && pacer.isPacedActive() && liftPending.compareAndSet(false, true)) {

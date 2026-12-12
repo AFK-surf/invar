@@ -445,7 +445,7 @@ static GLsync checked_fence_sync(GLenum cond, GLbitfield flags) {
 #define glFenceSync checked_fence_sync
 
 // Force real driver failures: invalidate the shared glass VS or detach the target FS before linking.
-enum { NO_FAULT, GLASS_VS, POST_LINK, PLAIN_LINK };
+enum { NO_FAULT, GLASS_VS, POST_LINK, PLAIN_LINK, LIQUID_LINK };
 static int fault, persistent, injected, bad_uses, glass_compiles;
 static GLuint bad_shader, bad_program, detach_fs;
 static void checked_link_program(GLuint p) {
@@ -483,7 +483,7 @@ static void checked_compile_shader(GLuint s) {
     int post_fs = strstr(src, "u_lv3") != NULL;
     int single = strstr(src, "#define ONE_KIND 13") != NULL;
     if (glass_vs || post_fs || single) glass_compiles++;
-    if ((persistent || !injected) && ((fault == POST_LINK && post_fs) ||
+    if ((persistent || !injected) && ((fault == POST_LINK && post_fs) || (fault == LIQUID_LINK && single) ||
         (fault == PLAIN_LINK && single && strstr(src, "#define MB_HAS_DROPLET 0")))) detach_fs = s;
     if (fault == GLASS_VS && glass_vs && !injected) {
       const char *invalid = "#version 300 es\n#error injected\n";
@@ -1520,7 +1520,9 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
       CHECK(incomplete == storage_lost && !storage_leaks && !lost_tex && !lost_fb);
       CHECK(err == GL_NO_ERROR && !feedback_loops && top > 210);
       CHECK(!blur_chain && !lookahead_slot_mask && pictures_missing == (frame < 0));
-      CHECK(mb_render_take_gpu_error() == (frame < 0 && storage_oom));
+      int flags = mb_render_take_gpu_error();
+      CHECK(flags == (frame < 0 ? (storage_oom ? 1 : 2) : 0));
+      CHECK(!mb_render_take_gpu_error());
       if (frame < 0) {
         CHECK(valid == (cases[i].at == 7));
         if (cases[i].at <= 5) {
@@ -1562,6 +1564,30 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
   free(full);
 }
 
+// The host arms a fixed deadline on the first error, then tests it on the drawing thread.
+// Even a stationary frame with one tiny dirty rect must discard the raw capture and rebuild.
+static void retry_glass(unsigned char *ref, int W, int H) {
+  int64_t now = 1000000000LL, until = gl_solid_step(0, now, 2);
+  CHECK(until == now + 15000000000LL);
+  CHECK(gl_solid_step(until, until - 1, 2) == until);
+  CHECK(gl_solid_step(until, until - 1, 0) == until);
+  CHECK(prog_failed[MB_SLOT_POST] || prog_failed[MB_PROG_LIQUID_SINGLE]);
+  CHECK(gl_solid_step(until, until, 0) == 0);
+  CHECK(!prog_failed[MB_SLOT_POST] && !prog_failed[MB_PROG_LIQUID_PLAIN] && !prog_failed[MB_PROG_LIQUID_SINGLE]);
+  CHECK(!canvas_ok && pictures_missing);
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(!slots[i].valid);
+  CHECK(gl_solid_step(0, until, 2) == until + 15000000000LL);
+  fault = NO_FAULT;
+  float scene[24 * MB_INST];
+  int n = recovery_scene(scene, 0, W, H);
+  gl_dirty_add(30, 247, 1, 1);
+  gl_present(scene, n, .96, .96, .94);
+  unsigned char *px = pixels_of_fb(target_fb);
+  CHECK(post && progs[MB_PROG_LIQUID_PLAIN].p && !pictures_missing);
+  CHECK(!memcmp(ref, px, (size_t)fb_w * fb_h * 4) && !mb_render_take_gpu_error() && glGetError() == GL_NO_ERROR);
+  free(px);
+}
+
 // Each case gets a new, unshared context.
 // The second frame changes just the strokes under the capsule; compare both to independent cold full frames.
 static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs) {
@@ -1570,7 +1596,7 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
   unsigned char *ref[2][2] = {{NULL}};
   const struct { int fault, persistent, cold; } cases[] = {
       {NO_FAULT, 0, 1}, {POST_LINK, 0, 0}, {PLAIN_LINK, 0, 0}, {GLASS_VS, 0, 0},
-      {PLAIN_LINK, 1, 0}, {POST_LINK, 1, 1}, {POST_LINK, 1, 0}, {NO_FAULT, 0, 0}};
+      {LIQUID_LINK, 1, 0}, {PLAIN_LINK, 1, 0}, {POST_LINK, 1, 1}, {POST_LINK, 1, 0}, {NO_FAULT, 0, 0}};
   for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
     EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, attrs);
     if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
@@ -1598,6 +1624,15 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
       }
       gl_present(scene, n, .96, .96, .94);
       unsigned char *px = pixels_of_fb(target_fb);
+      if (fault == LIQUID_LINK) {
+        CHECK(injected == 4 && !bad_uses && !bad_program && !progs[MB_PROG_LIQUID_PLAIN].p &&
+              !progs[MB_PROG_LIQUID_SINGLE].p);
+        CHECK(mb_render_take_gpu_error() == 2 && !mb_render_take_gpu_error());
+        CHECK(glGetError() == GL_NO_ERROR && !feedback_loops);
+        free(px);
+        retry_glass(ref[0][0], W, H);
+        break;
+      }
       if (!cold && frame) CHECK(cut[2] > 0 && cut[3] > 0 && cut[3] < fb_h);
       int diff = -1;
       if (cold) ref[raw][frame] = px;
@@ -1620,13 +1655,15 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
       CHECK(injected == (persistent ? 2 : fault != NO_FAULT));
       CHECK(!bad_uses && !bad_shader && !bad_program);
       CHECK((post != 0) == !raw);
+      CHECK(mb_render_take_gpu_error() == (raw ? 2 : 0));
+      CHECK(!mb_render_take_gpu_error());
       if (persistent && fault == PLAIN_LINK) CHECK(!progs[MB_PROG_LIQUID_PLAIN].p && progs[MB_PROG_LIQUID_SINGLE].p);
       CHECK(glGetError() == GL_NO_ERROR && !feedback_loops);
       if (frame) CHECK(glass_compiles == compiles);
       compiles = glass_compiles;
       if (!cold) free(px);
     }
-    if (!cold && fault == NO_FAULT) storage_recovery(ref[0], W, H, scale);
+    if (!cold && cases[i].fault == NO_FAULT) storage_recovery(ref[0], W, H, scale);
     if (raw) {
       // Post is still unavailable. Both a layer and a lens must composite their original children.
       float a[5 * MB_INST];
@@ -1637,6 +1674,7 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
       CHECK(!memcmp(row + 4 * 25 * scale, (unsigned char[]){0, 255, 0, 255}, 4));
       CHECK(!memcmp(row + 4 * 75 * scale, (unsigned char[]){0, 0, 255, 255}, 4));
       CHECK(injected == 2 && glGetError() == GL_NO_ERROR && !feedback_loops);
+      CHECK(!mb_render_take_gpu_error());  // a lens or blur layer alone does not request solid glass
       free(px);
       if (cold) {
         // Trim drops the fallback captures and permits a fresh attempt even with the same context.
@@ -1645,6 +1683,8 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
         gl_dirty_add(70, 20, 1, 1);
         gl_present(a, 5, 1, 1, 1);
         CHECK(post && glGetError() == GL_NO_ERROR);
+      } else {
+        retry_glass(ref[0][0], W, H);
       }
     }
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
