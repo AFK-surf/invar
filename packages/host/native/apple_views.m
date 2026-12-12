@@ -662,6 +662,7 @@ int32_t mb_host_view_info(int32_t vid, double *out);
 static NSMutableDictionary<NSNumber *, MBNative *> *views;
 // The audio session follows the media views that play (iOS: apple_audio_session.h; the Mac needs none).
 static void media_session_sync(MBNative *starting);
+static void media_session_failed(MBNative *v);
 // a site's own scheme, `<the app's site name>-preview` (@hostapi.set_site_name, "mbui" till it says): nothing else
 // answers it
 static NSString *kSiteScheme = @"mbui-preview";
@@ -1127,6 +1128,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   if (total == -2) {
     vlog(@"view %d: read at %lld failed", self.vid, r.off);
     self.failed = YES; self.readFailed = YES;
+    media_session_failed(self);
     [self tell:-1];
     for (MBLoad *x in [self.loads copy]) [self end:x error:YES];
     [self.pending removeAllObjects];
@@ -1256,6 +1258,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   if (self.item.status == AVPlayerItemStatusFailed && !self.failed) {
     self.playerFailure = player_failure(self.item.error);
     self.failed = YES;
+    media_session_failed(self);
     // (its domain and code alone: the system's words may name the file or the address)
     vlog(@"view %d: failed: %@ %ld", self.vid, self.item.error.domain, (long)self.item.error.code);
   }
@@ -1877,6 +1880,7 @@ static void mp4_decided(MBNative *v, BOOL vp9, BOOL unplayable) {
     mp4_use_webkit(v);
   } else if (!v.readFailed && unplayable) {
     v.failed = YES; v.playerFailure = -2;
+    media_session_failed(v);
     [v.player pause];
     for (MBLoad *load in [v.loads copy]) { [v end:load error:YES]; [v drop:load]; }
   }
@@ -3790,7 +3794,7 @@ void mb_audio_session_media(int audible, int running, void (^done)(void));
 static void media_session_post(MBNative *starting, void (^done)(void)) {
   int audible = 0, running = 0;
   for (MBNative *o in views.allValues) {
-    if (o.kind != 1 || o.item.status == AVPlayerItemStatusFailed) continue;
+    if (o.kind != 1 || o.failed || o.item.status == AVPlayerItemStatusFailed) continue;
     if (o != starting && !o.playPending && o.player.rate <= 0) continue;
     running = 1;
     if (o.player.volume > 0) audible = 1;
@@ -3805,13 +3809,21 @@ static void media_session_play(MBNative *v, void (^play)(void)) {
   __weak MBNative *weak = v;
   media_session_post(v, ^{
     MBNative *s = weak;
-    if (!s || s.closed || s.playGen != gen) return;
+    if (!s || s.closed || s.failed || s.playGen != gen) return;
     s.playPending = NO;
     play();
   });
 }
+// a player view that failed plays no more: a play waiting for the session is dropped, its claim let go
+static void media_session_failed(MBNative *v) {
+  if (v.kind != 1 || v.webVideo) return;
+  v.playGen++;
+  v.playPending = NO;
+  media_session_sync(nil);
+}
 #else
 static void media_session_sync(MBNative *starting) { (void)starting; }
+static void media_session_failed(MBNative *v) { (void)v; }
 static void media_session_play(MBNative *v, void (^play)(void)) { (void)v; play(); }
 #endif
 
@@ -3946,6 +3958,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
         }
         [v stood];
       });
+      if (v.playPending) [v stood];  // (a play waiting for the session counts as playing: the app is told now)
       break;
     }
     case 2:
