@@ -105,6 +105,7 @@ test "native_host_install_and_system_probes" {
   // macOS platform == 0, Linux platform == 5
   let plat = hostapi::platform()
   assert(plat == 0 || plat == 5, "native platform must be macOS (0) or Linux (5)")
+  assert(hostapi::window_level_supported() == (plat == 0), "macOS supports levels, Linux needs an open display")
   assert(hostapi::now() > 0.0, "monotonic clock must be positive")
   assert(hostapi::wall_ms() > 1577836800000.0, "wall_ms must be after 2020")
   assert(hostapi::atlas_size(false) == 4096, "alpha glyph atlas must be 4096")

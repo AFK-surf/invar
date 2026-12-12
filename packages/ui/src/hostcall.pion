@@ -241,6 +241,7 @@ pub struct FakeHost {
   priv shot_sizes : Array[(Int, Int)]
   priv shot_drawn : Array[Array[String]]
   priv lifecycle_log : Array[String]
+  priv mut level_supported : Bool
   priv shape_log : Array[(String, Int)]
   priv mut glyphs_put : Int
   priv ime_trace : Array[String]

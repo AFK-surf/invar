@@ -1555,6 +1555,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     shot_sizes: [],
     shot_drawn: [],
     lifecycle_log: [],
+    level_supported: false,
     shape_log: [],
     glyphs_put: 0,
     ime_trace: [],

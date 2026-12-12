@@ -163,6 +163,8 @@ static NSView *the_box;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL hiddenByApp;
+@property(nonatomic) BOOL levelRequested;
+@property(nonatomic) int desiredLevel;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
 // occlusion notification, so the immediate reveal frame draws even before WindowServer posts async occlusionState.
 @property(nonatomic) BOOL revealing;
@@ -2250,6 +2252,29 @@ void mb_host_window_show(void) {
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 
+static NSWindowLevel mac_ns_level(int lvl) {
+  switch (lvl) {
+    case 1: return NSFloatingWindowLevel;
+    case 2: return NSMainMenuWindowLevel;
+    case 3: return NSStatusWindowLevel;
+    default: return NSNormalWindowLevel;
+  }
+}
+
+static void mac_apply_slot_level(MBWinSlot *slot) {
+  if (slot.levelRequested) slot.win.level = mac_ns_level(slot.desiredLevel);
+  else if (slot.panel) slot.win.level = NSStatusWindowLevel;
+}
+
+void mb_host_window_set_level(int32_t wid, int32_t level) {
+  if (wid < 0 || level < 0 || level > 3) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot.win || slot.closing) return;
+  slot.desiredLevel = level;
+  slot.levelRequested = YES;
+  mac_apply_slot_level(slot);
+}
+
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   MBWinSlot *slot = win_slots[@(wid)];
@@ -2276,6 +2301,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   slot.hiddenByApp = NO;
   slot.revealing = YES;
   cancel_pending_hide(slot);
+  mac_apply_slot_level(slot);
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
     [slot.win orderFront:nil];
@@ -2284,7 +2310,6 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   }
   mb_views_set_window_visible(wid, 1);
   if (slot.panel) {
-    slot.win.level = NSStatusWindowLevel;
     if (slot.noActivate) {
       [slot.win orderFrontRegardless];
     } else {

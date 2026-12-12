@@ -124,6 +124,7 @@ typedef struct WinSlot {
   // its least size (points) and whether its top row is the app's (an inset window: WM_NCCALCSIZE and the rest)
   MbRoleSize size_role;
   int opened, closing;
+  int desired_level, level_requested;
   double min_w, min_h;
   int inset;
   // filling its monitor (mb_host_set_full_screen): its place, styles and frame before, put back as it comes out
@@ -2489,6 +2490,21 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   }
 }
 
+static void win_apply_slot_level(WinSlot *s) {
+  if (!s->level_requested && !s->panel) return;
+  HWND z = !s->level_requested || s->desired_level ? HWND_TOPMOST : HWND_NOTOPMOST;
+  SetWindowPos(s->h, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void mb_host_window_set_level(int32_t wid, int32_t level) {
+  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3) return;
+  WinSlot *s = &win_slots[wid];
+  if (!s->h || s->closing || !IsWindow(s->h)) return;
+  s->desired_level = level;
+  s->level_requested = 1;
+  win_apply_slot_level(s);
+}
+
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
@@ -2496,8 +2512,9 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   double k = panel_dip_scale(s->h, s->panel, x, y);
   int px = (int)lround(x * k), py = (int)lround(y * k);
   int pw = (int)lround(w * k), ph = (int)lround(h * k);
-  HWND z = s->panel ? HWND_TOPMOST : NULL;
-  UINT flags = SWP_NOACTIVATE | (s->panel ? 0 : SWP_NOZORDER);
+  // Preserve explicit levels, including a panel lowered to Normal.
+  HWND z = s->panel && !s->level_requested ? HWND_TOPMOST : NULL;
+  UINT flags = SWP_NOACTIVATE | (z ? 0 : SWP_NOZORDER);
   SetWindowPos(s->h, z, px, py, pw, ph, flags);
   s->want_frame = 1;
 }
@@ -2517,8 +2534,8 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     return;
   }
   s->hidden_by_app = 0;
+  win_apply_slot_level(s);
   if (s->panel) {
-    SetWindowPos(s->h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (s->no_activate) {
       ShowWindow(s->h, SW_SHOWNOACTIVATE);
     } else {

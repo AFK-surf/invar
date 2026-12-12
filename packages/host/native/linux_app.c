@@ -11,6 +11,7 @@
 #include <epoxy/gl.h>
 #include <gtk/gtk.h>
 #ifdef GDK_WINDOWING_X11
+#include <dlfcn.h>
 #include <gdk/x11/gdkx.h>
 #endif
 #ifdef GDK_WINDOWING_WAYLAND
@@ -95,6 +96,7 @@ typedef struct WinSlot {
   // it as it closes), when it opened, its least size (points) and whether its top row is the app's (an inset window)
   MbRoleSize size_role;
   int opened, closing;
+  int desired_level, level_requested;
 #ifdef GDK_WINDOWING_X11
   int normal_scale, shadow_w, shadow_h, pending_w, pending_h;
 #endif
@@ -1509,6 +1511,78 @@ static GdkGLContext *canvas_context(GtkGLArea *a, gpointer data) {
   if (c && GTK_WIDGET(a) == win_slots[0].area) context_kept = 1;
   return c ? g_object_ref(c) : NULL;
 }
+
+#ifdef GDK_WINDOWING_X11
+typedef struct {
+  int tried;
+  Status (*send_event)(Display *, Window, Bool, long, XEvent *);
+  int (*flush)(Display *);
+} LinuxX11Api;
+
+static LinuxX11Api *linux_x11_api(void) {
+  static LinuxX11Api api;
+  if (!api.tried) {
+    api.tried = 1;
+    void *h = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL);
+    if (h) {
+      *(void **)&api.send_event = dlsym(h, "XSendEvent");
+      *(void **)&api.flush = dlsym(h, "XFlush");
+    }
+  }
+  return &api;
+}
+#endif
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static int linux_level_supported(GdkDisplay *display) {
+#ifdef GDK_WINDOWING_X11
+  if (!display || !GDK_IS_X11_DISPLAY(display) || gdk_display_is_closed(display)) return 0;
+  LinuxX11Api *x11 = linux_x11_api();
+  GdkX11Screen *screen = gdk_x11_display_get_screen(display);
+  return x11->send_event && x11->flush && screen &&
+         gdk_x11_screen_supports_net_wm_hint(screen, "_NET_WM_STATE") &&
+         gdk_x11_screen_supports_net_wm_hint(screen, "_NET_WM_STATE_ABOVE");
+#else
+  (void)display;
+  return 0;
+#endif
+}
+
+// Ask the WM to change only ABOVE. A hidden window gets the last request on its next map.
+static void linux_apply_x11_level(WinSlot *o) {
+#ifdef GDK_WINDOWING_X11
+  if (!o->level_requested || o->closing || !o->win || !gtk_widget_get_mapped(o->win)) return;
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surface || !GDK_IS_X11_SURFACE(surface) || gdk_surface_is_destroyed(surface)) return;
+  GdkDisplay *display = gdk_surface_get_display(surface);
+  if (!linux_level_supported(display)) return;
+  Display *d = gdk_x11_display_get_xdisplay(display);
+  Window root = gdk_x11_display_get_xrootwindow(display);
+  Window xid = gdk_x11_surface_get_xid(surface);
+  if (!d || !root || !xid) return;
+  XEvent event = {0};
+  event.xclient.type = ClientMessage;
+  event.xclient.window = xid;
+  event.xclient.message_type = gdk_x11_get_xatom_by_name_for_display(display, "_NET_WM_STATE");
+  event.xclient.format = 32;
+  event.xclient.data.l[0] = o->desired_level > 0 ? 1 : 0;  // ADD or REMOVE, never TOGGLE
+  event.xclient.data.l[1] = gdk_x11_get_xatom_by_name_for_display(display, "_NET_WM_STATE_ABOVE");
+  event.xclient.data.l[3] = 1;  // application
+  LinuxX11Api *x11 = linux_x11_api();
+  x11->send_event(d, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
+  x11->flush(d);
+#else
+  (void)o;
+#endif
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+static void linux_level_mapped(GtkWidget *win, gpointer data) {
+  int wid = GPOINTER_TO_INT(data);
+  if (wid >= 0 && wid < MB_WINS && win_slots[wid].win == win) linux_apply_x11_level(&win_slots[wid]);
+}
+
 static void win_parts(void) {
   gpointer wid = GINT_TO_POINTER(win_active);
   // an inset window: its decorations GTK's own (its shadow and the edges it is resized by), a title bar of nothing,
@@ -1518,6 +1592,7 @@ static void win_parts(void) {
     gtk_widget_set_visible(none, FALSE);
     gtk_window_set_titlebar(GTK_WINDOW(ws->win), none);
   }
+  g_signal_connect_after(ws->win, "map", G_CALLBACK(linux_level_mapped), wid);
   g_signal_connect(ws->win, "notify::maximized", G_CALLBACK(on_window_state), wid);
   g_signal_connect(ws->win, "notify::fullscreened", G_CALLBACK(on_window_state), wid);
   ws->area = g_object_new(canvas_get_type(), NULL);
@@ -2015,6 +2090,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   GtkWidget *w = wid > 0 && wid < MB_WINS ? win_slots[wid].win : NULL;
   switch (op) {
     case 0: return !window_run();
+    case 18: return linux_level_supported(gdk_display_get_default());
     case 1: return win_open(what);
     case 2:
       if (wid == 0) {
@@ -2770,6 +2846,15 @@ void mb_host_window_show(void) {
     bring_back();
     sync_windows_visible();
   }
+}
+
+void mb_host_window_set_level(int32_t wid, int32_t level) {
+  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3) return;
+  WinSlot *o = &win_slots[wid];
+  if (!o->win || o->closing || !linux_level_supported(gtk_widget_get_display(o->win))) return;
+  o->desired_level = level;
+  o->level_requested = 1;
+  linux_apply_x11_level(o);
 }
 
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {

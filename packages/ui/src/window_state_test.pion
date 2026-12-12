@@ -272,3 +272,25 @@ test "window state: a window closed in front is neither shown nor in front, and 
   window_close_here(w3)
   t.dispose()
 }
+
+test "window levels: Tester capability and requests stay with their run" {
+  let before = window_level_supported()
+  let (t, wid) = ws_two_windows()
+  debug_assert(!window_level_supported(), "levels start disabled")
+  t.set_window_level_supported(true)
+  debug_assert(window_level_supported() && hostapi::window_level_supported(), "capability forwarded")
+  window_set_level(-1, .Status)
+  window_set_level(0, .Floating)
+  window_set_level(wid, .MainMenu)
+  window_set_level(wid, .Normal)
+  let log = t.window_lifecycle()
+  debug_assert(!log.contains("window_level:-1:3"), "negative id ignored")
+  debug_assert(log.contains("window_level:0:1"), "primary elevated")
+  debug_assert(log.contains("window_level:" + wid.to_string() + ":2"), "secondary elevated")
+  debug_assert(log.contains("window_level:" + wid.to_string() + ":0"), "secondary restored")
+  t.dispose()
+  debug_assert(window_level_supported() == before, "previous capability restored")
+  let (next, _) = ws_two_windows()
+  debug_assert(!window_level_supported() && !next.window_lifecycle().contains("window_level:0:1"), "fresh run")
+  next.dispose()
+}

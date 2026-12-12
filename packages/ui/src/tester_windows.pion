@@ -209,3 +209,10 @@ pub fn Tester::reopen_app(self : Tester) -> Unit {
 pub fn Tester::window_lifecycle(self : Tester) -> Array[String] {
   self.fake.lifecycle_log.copy()
 }
+
+///|
+/// Configure the fake host's window level capability (off by default).
+pub fn Tester::set_window_level_supported(self : Tester, supported : Bool) -> Unit {
+  self.fake.level_supported = supported
+  self.fake.wants = true
+}
