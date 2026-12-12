@@ -414,24 +414,109 @@ test "scroll_shift: nested rows at fractional point offsets stay within the repa
   }
 }
 
-test "scroll_shift: fixed rotated overlay or group above scrolled list rejects ScrollShift" {
-  // 1) Top-level rotated overlay above scrolled list
-  let d1 = Damage::new()
-  d1.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let mk1 = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(2 * 60, Float::from_int(0))
-    ss_head(f, 0, 1, 1, 0.0, y, 0.0, 0.0, 400.0, 600.0)
-    ss_rect(f, 1, 100.0, 100.0, 60.0, 40.0)
-    f[60 + 32] = 0.6
-    f[60 + 33] = 130.0
-    f[60 + 34] = 120.0
-    f
+fn ss_overlay_frame(y : Double, n : Int) -> FixedArray[Float] {
+  let a = FixedArray::make(n * 60, Float::from_int(0))
+  ss_rect(a, 0, 0.0, 0.0, 400.0, 600.0)
+  ss_head(a, 1, 1, 1, 0.0, y, 40.0, 0.0, 400.0, 600.0)
+  for j in 2..<n {
+    ss_rect(a, j, 300.0, 400.0 + j.to_double(), 12.0, 8.0)
   }
-  let _ = d1.next(mk1(0.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let _ = d1.next(mk1(-20.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d1.shift() is None, "top-level rotated overlay above list must reject ScrollShift")
+  a
+}
 
-  // 2) Fixed group containing a rotated instance above scrolled list
+fn ss_next(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / 60, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+}
+
+fn ss_turn(a : FixedArray[Float], j : Int, kind : Int, x : Double, angle : Double) -> Unit {
+  ss_rect(a, j, x - 12.0, 295.0, 24.0, 10.0)
+  let o = j * 60
+  a[o + 5] = Float::from_int(kind)
+  a[o + 32] = angle.to_float()
+  a[o + 33] = x.to_float()
+  a[o + 34] = 300.0
+}
+
+test "scroll_shift: fixed and animated turns cover the circle and the shifted old pixels" {
+  for kind in [0, 10] {
+    let d = Damage::new()
+    d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
+    let a = ss_overlay_frame(0.0, 3)
+    ss_turn(a, 2, kind, 46.0, 0.6)
+    let _ = ss_next(d, a)
+    a[61] = -40.0
+    let fixed = ss_next(d, a)
+    debug_assert(d.shift() is Some(_), "turn straddling clip")
+    debug_assert(ss_covers(fixed, 40.0, 287.0, 59.0, 313.0), "current circle")
+    debug_assert(ss_covers(fixed, 40.0, 247.0, 59.0, 273.0), "shifted circle")
+    a[61] = -80.0
+    ss_turn(a, 2, kind, 200.0, 1.2)
+    let spin = ss_next(d, a)
+    debug_assert(d.shift() is Some(_), "animated turn")
+    debug_assert(ss_covers(spin, 33.0, 287.0, 59.0, 313.0), "old including outside clip")
+    debug_assert(ss_covers(spin, 40.0, 247.0, 59.0, 273.0), "old inside copy")
+    debug_assert(ss_covers(spin, 187.0, 287.0, 213.0, 313.0), "new circle")
+  }
+}
+
+test "scroll_shift: rotated glass and perspective quads require redraw even in removed groups" {
+  for kind in [5, 6, 7, 17] {
+    for nested in [false, true] {
+      let d = Damage::new()
+      d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
+      let a = ss_overlay_frame(-20.0, 3)
+      if nested {
+        let leaf = FixedArray::make(60, Float::from_int(0))
+        ss_turn(leaf, 0, kind, 120.0, 0.3)
+        d.group_set(2, leaf, 1)
+        ss_head(a, 2, 2, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+      } else {
+        ss_turn(a, 2, kind, 120.0, 0.3)
+      }
+      let _ = ss_next(d, ss_overlay_frame(0.0, 2))
+      let _ = ss_next(d, a)
+      debug_assert(d.shift() is None, "unsafe new overlay")
+      if nested { d.group_drop(2) }
+      let _ = ss_next(d, ss_overlay_frame(-40.0, 2))
+      debug_assert(d.shift() is None, "unsafe old overlay")
+    }
+  }
+}
+
+test "scroll_shift: overlay insertions and deletions preserve the next frame and shifted old reach" {
+  let d = Damage::new()
+  d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
+  let _ = ss_next(d, ss_overlay_frame(0.0, 2))
+  let a = ss_overlay_frame(-40.0, 52)
+  ss_turn(a, 51, 10, 120.0, 0.8)
+  let added = ss_next(d, a)
+  debug_assert(d.shift() is Some(_) && ss_covers(added, 107.0, 287.0, 133.0, 313.0), "added")
+  let b = ss_overlay_frame(-80.0, 28)
+  ss_rect(b, 2, 220.0, 200.0, 10.0, 10.0)
+  let removed = ss_next(d, b)
+  debug_assert(d.shift() is Some(_), "52 to 28")
+  debug_assert(ss_covers(removed, 107.0, 287.0, 133.0, 313.0), "removed")
+  debug_assert(ss_covers(removed, 107.0, 247.0, 133.0, 273.0), "removed and shifted")
+  debug_assert(ss_covers(removed, 220.0, 200.0, 230.0, 210.0), "replacement")
+  debug_assert(ss_next(d, b).length() == 0 && d.shift() is None, "kept exact new frame")
+  let last = ss_next(d, ss_overlay_frame(-120.0, 2))
+  debug_assert(d.shift() is Some(_) && ss_covers(last, 220.0, 160.0, 230.0, 170.0), "last overlay removed")
+}
+
+test "scroll_shift: unequal lengths fall back for fractional steps and excessive damage" {
+  let d = Damage::new()
+  d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
+  let _ = ss_next(d, ss_overlay_frame(0.0, 2))
+  let parts = ss_next(d, ss_overlay_frame(-20.25, 3))
+  debug_assert(d.shift() is None && ss_covers(parts, 40.0, 80.0, 384.0, 160.0), "ordinary list damage")
+  // Start on the physical pixel grid again so a clip edge at a pixel center
+  // cannot reject the shift before its 360 x 370 strip reaches the area gate.
+  let _ = ss_next(d, ss_overlay_frame(-20.0, 3))
+  let whole = ss_next(d, ss_overlay_frame(-390.0, 2))
+  debug_assert(whole.length() == 1 && whole[0].2 < 0.0 && d.shift() is None, "large strip clears shift")
+}
+
+test "scroll_shift: fixed rotated group above scrolled list repaints both footprints" {
   let d2 = Damage::new()
   d2.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let ov_grp = FixedArray::make(60, Float::from_int(0))
@@ -447,12 +532,14 @@ test "scroll_shift: fixed rotated overlay or group above scrolled list rejects S
     f
   }
   let _ = d2.next(mk2(0.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let _ = d2.next(mk2(-20.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d2.shift() is None, "fixed rotated group above list must reject ScrollShift")
+  let parts = d2.next(mk2(-20.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d2.shift() is Some(_), "fixed rotated group")
+  debug_assert(ss_covers(parts, 95.0, 85.0, 165.0, 155.0), "current group")
+  debug_assert(ss_covers(parts, 95.0, 65.0, 165.0, 135.0), "shifted group")
 }
 
 test "scroll_shift: rotated underlay and one-pixel leaf drift reject a shift, stable nested rows pass" {
-  // 1) Rotated fixed group drawn BEFORE scrolled list (outside clip) is rejected by whole-frame zero-rotation gate
+  // 1) The underlay clip misses the list but its rotated local clip can reach inside.
   let d1 = Damage::new()
   d1.group_set(124, ss_rows(), 2, moves=ss_moves_all(2))
   let rot_grp = FixedArray::make(60, Float::from_int(0))
@@ -629,4 +716,26 @@ test "scroll_shift: a snapped 31px step at 5000pt tolerates Float32 quantization
     Some(s) => debug_assert(s.dy_px == -31, "deep scroll step")
     None => debug_assert(false, "snapped steps still shift far from the origin")
   }
+}
+
+test "scroll_shift: a moved header still compares its band pieces after an overlay edit" {
+  let d = Damage::new()
+  let band = ss_rows()
+  band[5] = 11.0
+  band[13] = 1.0
+  d.group_set(1, band, 2, moves=ss_moves_all(2))
+  let frame = fn(y : Double, n : Int, point : Double) -> FixedArray[Float] {
+    let a = ss_overlay_frame(y, n + 1)
+    ss_rect(a, n, 0.0, 0.0, 0.0, 0.0)
+    a[n * 60 + 5] = 12.0
+    a[n * 60] = point.to_float()
+    a
+  }
+  let _ = ss_next(d, frame(0.0, 2, 0.0))
+  let _ = ss_next(d, frame(-10.0, 3, 0.0))
+  debug_assert(d.shift() is Some(_), "piece unchanged at its new index")
+  let _ = ss_next(d, frame(-20.0, 2, 0.5))
+  debug_assert(d.shift() is None, "piece changed with the overlay count")
+  let _ = ss_next(d, frame(-30.0, 2, 0.75))
+  debug_assert(d.shift() is None, "piece changed at the same index")
 }
