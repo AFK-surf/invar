@@ -1395,7 +1395,7 @@ static void frame_mail_quiet_test(void) {
     said_add(&now, 10, 90, 60, 10);
     said_parts both = now;
     said_join(&both, &was, 2);
-    CHECK(!both.whole && !both.has_shift && both.n == 2 && both.r[1][1] == 95);
+    CHECK(!both.whole && !both.has_shift && both.n == 1 && both.r[0][1] == 90 && both.r[0][3] == 10);
     said_shift(&now, 10, 10, 60, 90, 0, -20);
     both = now;
     said_join(&both, &was, 2);
@@ -7946,6 +7946,66 @@ int main(void) {
       }
       CHECK(diff_pw == 0);
       free(got_pw);
+      gl_parts_whole = saved_pw;
+      mb_render_trim();
+    }
+
+    // Six settling capsules already fit inside the two damaged bars. The last two
+    // straddle the viewport, so combining them would cancel the scroll blit.
+    {
+      const int saved_pw = gl_parts_whole;
+      const double saved_dt = ad_fixed_dt;
+      unsigned char *reference = NULL;
+      gl_parts_whole = 1;
+      gl_set_fixed_dt(1.0 / 120.0);
+      for (int partial = 0; partial <= 1; partial++) {
+        mb_render_trim();
+        glass_forget();
+        offscreen = 0;
+        for (int frame = -1; frame <= 1; frame++) {
+          BUILD_SCROLL_SCENE(frame == 1 ? -4.0 : -16.0);
+          // New slots start settled. Change their backdrop on the warm-up frame.
+          if (frame < 0)
+            rect_at(sc + sn++ * MB_INST, 0, 0, 150, 300, 0, 0, 0, 0, 0, 150, 300);
+          for (int i = 0; i < 6; i++) {
+            const double xs[] = {53, 53, 100, 4, 4, 100};
+            float *g = sc + sn++ * MB_INST;
+            rect_at(g, xs[i], i % 2 ? 279 : 5, 46, 16, 6, 0.98, 0.98, 0.98, -610 - i, 150, 300);
+            g[4] = 8; g[6] = 1; g[7] = 2;
+            g[11] = 0.4f; g[13] = 10; g[14] = -1; g[15] = 1;
+          }
+          GLuint prior = canvas_fb;
+          if (frame == 0 || (frame == 1 && partial)) {
+            mb_host_render_scroll_shift(0, 0, 150, 300, 0, frame ? 24 : -32);
+            mb_host_render_dirty(0, 0, 150, 40);
+            mb_host_render_dirty(0, 260, 150, 40);
+            mb_host_render_dirty(110, 78, 40, 150); // both fixed overlays and their shifted positions
+          } else {
+            // Discard the warm canvas and cached captures, preserving temporal state.
+            canvas_invalidate();
+            slots_invalidate();
+            mb_host_render_dirty(0, 0, -1, -1);
+          }
+          gl_present(sc, sn, 0.94, 0.95, 0.97);
+          if (frame < 0) continue;
+          if (frame == 0) {
+            int settling = 0;
+            for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+              if (ad_slots[i].active && ad_slots[i].settle_left > 0) settling++;
+            CHECK(gl_adaptive_settling() && settling == 6);
+            CHECK(canvas_ok && canvas_fb && !canvas_fb2);
+          } else if (partial) {
+            CHECK(canvas_ok && canvas_fb && canvas_fb != prior && canvas_fb2 == prior);
+            unsigned char *pixels = pixels_of_fb(test_fb);
+            CHECK(memcmp(reference, pixels, (size_t)fb_w * fb_h * 4) == 0);
+            free(pixels);
+          } else {
+            reference = pixels_of_fb(test_fb);
+          }
+        }
+      }
+      free(reference);
+      gl_set_fixed_dt(saved_dt);
       gl_parts_whole = saved_pw;
       mb_render_trim();
     }

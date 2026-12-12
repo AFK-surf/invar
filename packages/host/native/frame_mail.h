@@ -21,6 +21,7 @@
 //
 // Plain C (pthreads), no GL but fm_keep, which is the renderer's (gles_render.h, included before this for it):
 // packages/host/tests/gles_render_test.c tests it.
+#include "glass_damage.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -106,22 +107,8 @@ static void said_add(said_parts *d, double x, double y, double w, double h) {
   d->told = 1;
   if (w < 0 || h < 0) {
     d->whole = 1;
-  } else if (w > 0 && h > 0) {
-    // (more than it keeps: the last one grown round it)
-    if (d->n == MB_PARTS) {
-      double *e = d->r[MB_PARTS - 1];
-      double x1 = fmax(e[0] + e[2], x + w), y1 = fmax(e[1] + e[3], y + h);
-      e[0] = fmin(e[0], x);
-      e[1] = fmin(e[1], y);
-      e[2] = x1 - e[0];
-      e[3] = y1 - e[1];
-    } else {
-      double *e = d->r[d->n++];
-      e[0] = x;
-      e[1] = y;
-      e[2] = w;
-      e[3] = h;
-    }
+  } else {
+    mb_dirty_part_add(d->r, &d->n, MB_PARTS, x, y, w, h);
   }
 }
 

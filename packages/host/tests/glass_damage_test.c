@@ -70,7 +70,82 @@ static void test_shared_capture(int kind, int tid, int reset) {
   CHECK(dirty[0][2] == (reset ? 83 : 6) && dirty[0][3] == (reset ? 24 : 22));
 }
 
+static void check_dirty_coverage(const double input[][4], int count, double parts[][4], int n) {
+  for (int i = 0; i < count; i++) {
+    const double *r = input[i];
+    int covered = 0;
+    for (int j = 0; j < n; j++) {
+      const double *d = parts[j];
+      if (d[0] <= r[0] && d[1] <= r[1] &&
+          d[0] + d[2] >= r[0] + r[2] && d[1] + d[3] >= r[1] + r[3]) covered = 1;
+    }
+    CHECK(covered);
+  }
+}
+
+static void test_dirty_parts(void) {
+  const double bars[][4] = {
+    {0, 0, 300, 40}, {0, 560, 300, 40}, {298, 40, 2, 520},
+    {4, 2, 40, 32}, {80, 568, 28, 20}, {100, 4, 50, 20},
+    {4, 574, 32, 18}, {248, 8, 44, 26}, {244, 564, 40, 30}
+  };
+  int n = 0;
+  double parts[8][4];
+  mb_dirty_part_add(parts, &n, 0, 1, 1, 1, 1);
+  mb_dirty_part_add(parts, &n, 8, 1, 1, NAN, 1);
+  mb_dirty_part_add(parts, &n, 8, 1, 1, 1, 0);
+  CHECK(n == 0);
+  for (int i = 0; i < 9; i++) {
+    const double *r = bars[i];
+    mb_dirty_part_add(parts, &n, 8, r[0], r[1], r[2], r[3]);
+  }
+  CHECK(n == 3 && memcmp(parts, bars, 3 * sizeof(parts[0])) == 0);
+  check_dirty_coverage(bars, 9, parts, n);
+
+  // Compact multiple contained parts on either side of a survivor.
+  const double absorbed[][4] = {{1, 1, 3, 3}, {20, 10, 1, 1}, {6, 6, 2, 2}, {0, 0, 10, 10}};
+  n = 0;
+  for (int i = 0; i < 4; i++) {
+    const double *r = absorbed[i];
+    mb_dirty_part_add(parts, &n, 3, r[0], r[1], r[2], r[3]);
+  }
+  CHECK(n == 2 && parts[0][0] == 20 && parts[1][2] == 10);
+  check_dirty_coverage(absorbed, 4, parts, n);
+
+  const double separate[][4] = {
+    {0, 0, 4, 4}, {5, 0, 4, 4}, {50, 50, 4, 4}, {80, 80, 4, 4}, {100, 100, 4, 4},
+    {120, 120, 4, 4}, {140, 140, 4, 4}, {160, 160, 4, 4}, {300, 580, 4, 4}
+  };
+  n = 0;
+  for (int i = 0; i < 9; i++) {
+    const double *r = separate[i];
+    mb_dirty_part_add(parts, &n, 8, r[0], r[1], r[2], r[3]);
+  }
+  CHECK(n == 8 && parts[0][2] == 9 && parts[0][3] == 4);
+  CHECK(memcmp(parts[1], separate[8], sizeof(parts[1])) == 0);
+  check_dirty_coverage(separate, 9, parts, n);
+
+  // Both touching pairs waste zero. Prefer the smaller box with the incoming part.
+  const double touching[][4] = {{0, 0, 20, 2}, {20, 0, 4, 2}, {24, 0, 1, 2}};
+  n = 0;
+  for (int i = 0; i < 3; i++)
+    mb_dirty_part_add(parts, &n, 2, touching[i][0], 0, touching[i][2], 2);
+  CHECK(n == 2 && parts[0][2] == 20 && parts[1][2] == 5);
+  check_dirty_coverage(touching, 3, parts, n);
+  const double elbow[][4] = {{0, 0, 4, 2}, {2, 1, 2, 3}};
+  CHECK(mb_rect_merge_waste(elbow[0], elbow[1]) == 4);
+
+  // At capacity one, reconstructing the far edge as -1.1 + 1.3 rounds below 0.2.
+  const double fractional[][4] = {{-1.1, 0, 1, 1}, {0, 0, 0.2, 1}};
+  n = 0;
+  for (int i = 0; i < 2; i++)
+    mb_dirty_part_add(parts, &n, 1, fractional[i][0], 0, fractional[i][2], 1);
+  CHECK(n == 1);
+  check_dirty_coverage(fractional, 2, parts, n);
+}
+
 int main(void) {
+  test_dirty_parts();
   // 1) the box packed in slot 23 as -(hw * 4096 + hh), each at least 1
   {
     float a[MB_INST];

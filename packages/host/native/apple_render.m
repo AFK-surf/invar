@@ -429,23 +429,12 @@ static void ps_settle_all(void) {
     if (win_ps[i].count > 0) ps_poll(i, now);
 }
 
-// A part said to differ added to `d`: past as many as it keeps, the last grown round it.
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
   d->told = 1;
   if (w < 0 || h < 0) {
     d->whole = 1;
-  } else if (w > 0 && h > 0) {
-    if (d->n == MB_PARTS) {
-      double *e = d->r[MB_PARTS - 1];
-      double x1 = fmax(e[0] + e[2], x + w), y1 = fmax(e[1] + e[3], y + h);
-      e[0] = fmin(e[0], x);
-      e[1] = fmin(e[1], y);
-      e[2] = x1 - e[0];
-      e[3] = y1 - e[1];
-    } else {
-      double *e = d->r[d->n++];
-      e[0] = x; e[1] = y; e[2] = w; e[3] = h;
-    }
+  } else {
+    mb_dirty_part_add(d->r, &d->n, MB_PARTS, x, y, w, h);
   }
 }
 
