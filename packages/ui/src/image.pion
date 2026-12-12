@@ -605,6 +605,80 @@ fn is_vector_image(src : String) -> Bool {
 }
 
 ///|
+/// Whether `src` is drawn anew at each size it is asked for rather than decoded from pixels it holds: a vector picture
+/// (one with a renderer of its own, `add_vector_image`; bytes handed over that are an SVG, `image_svg_keys`), a page of
+/// a PDF (`pdf:`), or a file or URL named as an SVG (`.svg` / `.svgz` before any `?` or `#`, or a `data:image/svg+xml`
+/// URL; any case); or a picture a system hands over at the size asked for, saying that size as its original's (an
+/// Android `content:` address: its thumbnail as big as asked). Its decode at one size never stands in for a bigger one
+/// (image_entry_serves).
+fn image_is_scalable(src : String) -> Bool {
+  if image_vector_drawers.contains(src) || image_svg_keys.contains(src) || src.starts_with("pdf:") || src.starts_with("content:") {
+    return true
+  }
+  if src.starts_with("mem:") {
+    return false
+  }
+  if ascii_starts_with_ci(src, "data:") {
+    return ascii_starts_with_ci(src, "data:image/svg+xml")
+  }
+  let n = src.length()
+  let mut end = n
+  for i in 0..<n {
+    let b = src.code_unit_at(i).to_int()
+    if b == 0x3F || b == 0x23 {
+      end = i
+      break
+    }
+  }
+  ascii_ends_at_ci(src, end, ".svg") || ascii_ends_at_ci(src, end, ".svgz")
+}
+
+///|
+/// Whether `s` starts with `lit` (lower case ASCII), whatever the case of `s`'s letters.
+fn ascii_starts_with_ci(s : String, lit : String) -> Bool {
+  lit.length() <= s.length() && ascii_same_at_ci(s, 0, lit)
+}
+
+///|
+/// Whether `s` cut at `end` ends with `lit` (lower case ASCII), whatever the case of `s`'s letters.
+fn ascii_ends_at_ci(s : String, end : Int, lit : String) -> Bool {
+  end >= lit.length() && ascii_same_at_ci(s, end - lit.length(), lit)
+}
+
+///|
+/// Whether `s` from `at` on is `lit` (lower case ASCII), whatever the case of `s`'s letters.
+fn ascii_same_at_ci(s : String, at : Int, lit : String) -> Bool {
+  for k in 0..<lit.length() {
+    let b = s.code_unit_at(at + k).to_int()
+    let lb = if b >= 0x41 && b <= 0x5A { b + 0x20 } else { b }
+    if lb != lit.code_unit_at(k).to_int() {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether ready decode `e` of `src` shows it as it should be at `want` (image_want_px's): decoded at that size, or a
+/// picture that is not drawn anew at each size (image_is_scalable) decoded whole already (at least its original's size
+/// each way, as the host said it) and asked for at least that big: a bigger decode of it would be the same pixels
+/// again. Never one asked smaller than its original (decoded at that size, so it is not shrunk several times over on
+/// the GPU, jagged), nor one only standing in for what it showed before (px 0).
+fn image_entry_serves(src : String, e : ImageEntry, want : Int) -> Bool {
+  if e.state != 1 || e.px <= 0 {
+    return false
+  }
+  e.px == want || (
+    e.ow > 0.0 &&
+    e.oh > 0.0 &&
+    e.w >= e.ow &&
+    e.h >= e.oh &&
+    want.to_double() >= dmax(e.ow, e.oh) &&
+    !image_is_scalable(src)
+  )
+}
+
+///|
 /// Target cache pixel tier (longer side) for `src` at requested physical size `px`.
 /// Small/icon vector SVGs (`px <= 256.0`) rasterize at exact rounded physical pixels (`1..=256`) so 1 texel maps 1:1
 /// to 1 physical pixel without power-of-two bilinear scaling blur; larger SVGs and raster images keep power-of-two
@@ -681,6 +755,7 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
     Some(list) => {
       let want = image_want_px(src, px)
       let mut good : Option[ImageEntry] = Option::None
+      let mut whole : Option[ImageEntry] = Option::None
       let mut bigger : Option[ImageEntry] = Option::None
       let mut smaller : Option[ImageEntry] = Option::None
       for e in list {
@@ -688,6 +763,8 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
           if e.px == want {
             good = Some(e)
             break
+          } else if whole is Option::None && image_entry_serves(src, e, want) {
+            whole = Some(e)
           } else if e.px > want {
             if bigger is Option::None {
               bigger = Some(e)
@@ -697,7 +774,15 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
           }
         }
       }
-      let r = if good is Some(_) { good } else if bigger is Some(_) { bigger } else { smaller }
+      let r = if good is Some(_) {
+        good
+      } else if whole is Some(_) {
+        whole
+      } else if bigger is Some(_) {
+        bigger
+      } else {
+        smaller
+      }
       match r {
         Some(e) => {
           e.used = self.frame_no
@@ -747,6 +832,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     }
   }
   let mut good : Option[ImageEntry] = Option::None
+  let mut whole : Option[ImageEntry] = Option::None
   let mut bigger : Option[ImageEntry] = Option::None
   let mut smaller : Option[ImageEntry] = Option::None
   let mut pending = false
@@ -756,6 +842,9 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
   for e in list {
     if e.state == 0 {
       e.poll(at)
+      if e.state == 1 {
+        pixels_clear_decode_failed(src, e)
+      }
     }
     if e.state == -1 {
       failed = true
@@ -769,13 +858,22 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       }
     } else if e.px == want {
       good = Some(e)
-    } else if e.px > want {
-      if bigger is Option::None {
-        bigger = Some(e)
-      }
     } else {
-      smaller = Some(e)
+      // (decoded whole already, the original no bigger than asked: that decode is what one of this size would be)
+      if whole is Option::None && image_entry_serves(src, e, want) {
+        whole = Some(e)
+      }
+      if e.px > want {
+        if bigger is Option::None {
+          bigger = Some(e)
+        }
+      } else {
+        smaller = Some(e)
+      }
     }
+  }
+  if good is Option::None {
+    good = whole
   }
   let fallback = if bigger is Some(_) { bigger } else { smaller }
   if good is Option::None && !pending && !failed {
@@ -872,7 +970,7 @@ fn image_awaited(src : String, px : Double) -> Bool {
     Some(list) => {
       let mut coming = false
       for e in list {
-        if e.state == 1 && e.px == want {
+        if image_entry_serves(src, e, want) {
           return false
         }
         if e.state == 0 && e.px >= want {
@@ -1016,6 +1114,9 @@ pub fn Ctx::image_ready(self : Ctx, src : String, px : Double) -> Bool {
     Some(e) => {
       if e.state == 0 {
         e.poll(self.clock)
+        if e.state == 1 {
+          pixels_clear_decode_failed(src, e)
+        }
       }
       e.state == 1
     }
@@ -1309,7 +1410,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
   if !cached_only && !shooting.v {
     let needs_decode = match found {
-      Some(e) => e.px != image_want_px(src, px)
+      Some(e) => !image_entry_serves(src, e, image_want_px(src, px))
       Option::None => true
     }
     if needs_decode {
@@ -1520,7 +1621,7 @@ fn image_bytes_here(key : String) -> Unit {
 fn decode_state_now(src : String, want : Int) -> DecodeState {
   match image_cache.get(src) {
     Some(list) =>
-    if collections::arr_iter(list).any(fn(e) { e.state == 1 && e.px == want }) {
+    if collections::arr_iter(list).any(fn(e) { image_entry_serves(src, e, want) }) {
       .DecodeDone
     } else if arr_any(list, fn(e) { e.state == -1 && e.px >= want }) {
       .DecodeFailed
@@ -1640,6 +1741,11 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
       }
     }
     collections::arr_retain(list, fn(x) { x.px != 0 })
+  }
+  // (what was read of it as failed, for want of a decode this one now makes: read back from it as it is asked again,
+  // before what follows its decodes is told)
+  if current {
+    pixels_clear_decode_failed(src, e)
   }
   signals::start_batch()
   if current {
