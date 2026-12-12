@@ -1289,8 +1289,8 @@ int main(void) {
       CHECK(mb_render_atlas_lost_bumps() == gen_before + 1);
       CHECK(shared_trimmed());
       CHECK(mb_render_atlas_pages_held(0) == 0 && mb_render_atlas_pages_held(1) == 0);
-      // (what the device holds fell by the atlases' 2 + 1 pages, 36 MiB, and more)
-      CHECK(atlas_bytes >= (size_t)36 << 20);
+      // Two full R8 pages and the initial 512-square RGBA texture.
+      CHECK(atlas_bytes >= (size_t)2 * MB_ATLAS_SIDE * MB_ATLAS_SIDE + (size_t)4 * 512 * 512);
       CHECK(dev_before > dev_after && dev_before - dev_after >= atlas_bytes);
       CHECK(dev_before - dev_after >= (size_t)20 << 20);
       // trimmed again (another hidden window's notice): nothing more, the generation as it is
