@@ -47,6 +47,8 @@ struct Rich {
   shaped_in : Int
   cjk_override : Option[view::CjkOverride]
   code_cjk_override : Option[view::CjkOverride]
+  // (read as a paragraph right to left: its levels from a paragraph that runs so, View::dir)
+  rtl : Bool
 }
 
 ///|
@@ -75,7 +77,7 @@ fn link_first(runs : Array[text::Run], k : Int) -> Int {
 /// How far the line of a paragraph laid out in `lay` at `y` (in its terms; the last where under all of them) is moved
 /// across where each line stands in the middle of `center_in` (rich_line_x's; none where not given).
 fn rich_shift_at(lay : RichLayout, y : Double, center_in : Double) -> Double {
-  if center_in < 0.0 || lay.line_y.length() == 0 {
+  if !words_lined_in(center_in) || lay.line_y.length() == 0 {
     return 0.0
   }
   let mut l = lay.line_y.length() - 1
@@ -583,7 +585,7 @@ fn rich_kept_of(r : Rich) -> RichKept {
         rich_kept_thin()
       }
       // (its runs as they are now: what it was given may be changed in place after)
-      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
+      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override, rtl: base_1.rtl } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
       rich_kept.set(key, k)
       k
     }
@@ -784,7 +786,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
   }
   if a.size != b.size || a.weight != b.weight || a.line != b.line || a.trim != b.trim ||
   a.wrap != b.wrap || a.code_scale != b.code_scale || a.spacing != b.spacing ||
-  a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in ||
+  a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in || a.rtl != b.rtl ||
   !cjk_ov_eq(a.cjk_override, b.cjk_override) || !cjk_ov_eq(a.code_cjk_override, b.code_cjk_override) ||
   a.runs.length() != b.runs.length() {
     return false
@@ -818,6 +820,7 @@ fn rich_key(r : Rich) -> Int64 {
   h = mix(h, r.spacing.reinterpret_as_int64())
   h = mix(h, r.faces.to_int64())
   h = mix(h, r.shaped_in.to_int64())
+  h = mix(h, if r.rtl { 1L } else { 0L })
   match r.cjk_override {
     Some(ov) => {
       h = mix(h, ov.face.to_int64() + 1L)
@@ -1118,6 +1121,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   // marks meeting there be set closer (rich_marks_meet): each run is shaped on its own, so neither the host's shaper
   // nor words_spaced_in sees where two runs meet
   let mut spaced_before : Option[(Int, Int, Double, Bool)] = Option::None
+  // (whether any piece was shaped with levels of its own: L4 is the paragraph's, rich_mirror_keys)
+  let mut pieces_bidi = false
   let push_single = fn(k : Int) {
     let run = r.runs[k]
     let size = r.run_size(run)
@@ -1130,6 +1135,9 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let s = shape(sample, size, weight, style=style, spacing=r.spacing, cjk_override=ov)
     if !s.simple {
       all_simple_ltr = false
+    }
+    if s.bidi is Some(_) {
+      pieces_bidi = true
     }
     let run_cjk = if cjk { words_cjk(run.text) } else { false }
     let (a, d, lasc, ldesc, rx_val) = match last_metrics {
@@ -1395,6 +1403,9 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           if !s.simple {
             all_simple_ltr = false
           }
+          if s.bidi is Some(_) {
+            pieces_bidi = true
+          }
           let batch_cjk_enlarged = match effective_cjk(style, batch_ov) {
             Some((_, sc_cjk, _)) => sc_cjk > 1.0
             Option::None => false
@@ -1473,7 +1484,12 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let brk : Array[Int] = []
   // a label (a run on a ground of its own shape) is one thing, as CSS's inline-block is: a line breaks before it
   // (right to left: each line's clusters put in their visual order, rich_lines)
-  let bd = if all_simple_ltr { None } else { text::bidi_mixed(text) }
+  let bd = if r.rtl { Some(text::Bidi::new(text, dir=1)) } else if all_simple_ltr { None } else { text::bidi_mixed(text) }
+  // L4 is the paragraph's: each piece was shaped on its own, mirrored (or not) by its own levels
+  match bd {
+    Some(b) => rich_mirror_keys(r, text, b, starts, lens, keys, run_of, pieces_bidi)
+    Option::None => ()
+  }
   RichPrep::{
     text: text,
     run_start: run_start,
@@ -1509,6 +1525,25 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
 }
 
 ///|
+/// The keys of paragraph `r`'s clusters (its words `text`, read as `bd`, shaped run by run) drawn as the paragraph reads
+/// each mirrored character (L4), not as the piece it was shaped in read it: a character whose level in the paragraph is
+/// odd as its mirror image, one whose level is even as itself, each in its own run's font. Where no piece was shaped
+/// with levels of its own (`pieces_bidi` false) none was mirrored, and only those the paragraph reads right to left
+/// change. `keys` is the paragraph's own (rich_prep's), written in place.
+fn rich_mirror_keys(r : Rich, text : String, bd : text::Bidi, starts : Array[Int], lens : Array[Int], keys : Array[Int], run_of : Array[Int], pieces_bidi : Bool) -> Unit {
+  bidi_mirror_keys(text, bd, starts, lens, keys, fn(k, c) {
+    // (as it was shaped, its own character, left alone)
+    if !pieces_bidi && c == utf16::code_unit_at(text, starts[k]).to_int() {
+      return -1
+    }
+    let run = r.runs[run_of[k]]
+    let style = r.run_style(run)
+    let one = shape(c.unsafe_to_char().to_string(), r.run_size(run), r.run_weight(run), style=style, spacing=r.spacing, cjk_override=r.run_cjk_override(run, style))
+    if one.keys.length() == 1 { one.keys[0] } else { -1 }
+  })
+}
+
+///|
 /// rich_prep of a paragraph of one run, `run`, of words: what it is the same as rich_prep's loop makes of it (its
 /// shape's clusters, the room round it on its first and last, its shape's breaks and levels), the shape's arrays taken
 /// as they are where nothing is added to them.
@@ -1517,7 +1552,8 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
   let weight = r.run_weight(run)
   let style = r.run_style(run)
   let ov = r.run_cjk_override(run, style)
-  let s = shape(run.text, size, weight, style=style, spacing=r.spacing, cjk_override=ov)
+  // (the paragraph's own words: read as it reads, its levels and mirrored characters those of plain words)
+  let s = shape(run.text, size, weight, style=style, spacing=r.spacing, cjk_override=ov, rtl=r.rtl)
   let run_cjk_enlarged = match effective_cjk(style, ov) {
     Some((_, s, _)) => s > 1.0
     Option::None => false
@@ -2375,6 +2411,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     shaped_in: words_shaped_in.get(),
     cjk_override: Option::None,
     code_cjk_override: Option::None,
+    rtl: false,
   }
   n.color = rich.color
   n.rich = Some(rich)
@@ -2544,6 +2581,9 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
     return Option::None
   }
   let keys = lay.keys.copy()
+  let prep = rich_kept_of(r).prep
+  // (one run: its words shaped as the paragraph reads them, rich_prep_one; else each run on its own, mirrored below)
+  let one = prep.one_shape is Some(_)
   for k, run in r.runs {
     if run.drawing is Some(_) {
       continue
@@ -2551,7 +2591,7 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
     let (c0, c1) = (lay.run_c0[k], lay.run_c1[k])
     let style = r.run_style(run)
     let cjk_override = r.run_cjk_override(run, style)
-    let s = shape(run.text, r.run_size(run), r.run_weight(run), style=style, spacing=r.spacing, cjk_override=cjk_override)
+    let s = shape(run.text, r.run_size(run), r.run_weight(run), style=style, spacing=r.spacing, cjk_override=cjk_override, rtl=one && r.rtl)
     match zoomed_keys(run.text, s, r.run_size(run), r.run_weight(run), style, r.spacing, cjk_override=cjk_override) {
       Some(big) if big.length() == c1 - c0 =>
       { for c in c0..<c1 {
@@ -2563,8 +2603,21 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
       } }
     }
   }
+  // (each mirrored character as the paragraph reads it, as at its own size: rich_mirror_keys)
+  match prep.bidi {
+    Some(bd) if !one && prep.starts.length() == keys.length() => {
+      let z = words_zoom.v
+      bidi_mirror_keys(prep.text, bd, prep.starts, prep.lens, keys, fn(c, ch) {
+        let run = r.runs[lay.run_of[c]]
+        let style = r.run_style(run)
+        let s = shape(ch.unsafe_to_char().to_string(), r.run_size(run) * z, r.run_weight(run), style=style, spacing=r.spacing * z, cjk_override=r.run_cjk_override(run, style))
+        if s.keys.length() == 1 { s.keys[0] } else { -1 }
+      })
+    }
+    _ => ()
+  }
   // (a capsule's title cut to fit its line, rich_pill_cut: its cut clusters drawn as nothing, its ellipsis zoomed too)
-  let prep_keys = rich_kept_of(r).prep.keys
+  let prep_keys = prep.keys
   if !physical_equal(prep_keys, lay.keys) && prep_keys.length() == lay.keys.length() {
     for c in 0..<lay.keys.length() {
       if lay.keys[c] != prep_keys[c] {
@@ -2650,8 +2703,8 @@ fn Rich::run_colors(self : Rich, words : Int64) -> Array[Int64] {
 /// Where line `l` of a paragraph laid out in `lay` starts across from `ox`: there, or in the middle of `center_in`
 /// where given, by its width without the spaces it ends in (emit_rich_glyphs').
 fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Double {
-  if center_in >= 0.0 && l < lay.line_w.length() {
-    ox + dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+  if l < lay.line_w.length() {
+    ox + words_line_dx(center_in, lay.line_w[l])
   } else {
     ox
   }
@@ -2905,8 +2958,8 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
       if top > cy1 || top + lay.line_h[l] < cy0 {
         continue
       }
-      let ox = if center_in >= 0.0 && l < lay.line_w.length() {
-        ox0 + dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+      let ox = if l < lay.line_w.length() {
+        ox0 + words_line_dx(center_in, lay.line_w[l])
       } else {
         ox0
       }
@@ -2921,8 +2974,8 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
   for c in 0..<rn {
     // (each line in the middle of `center_in` where given, by its width without the spaces it ends in: as emit_text's)
     let line = lay.line_of[c]
-    let ox = if center_in >= 0.0 && line < lay.line_w.length() {
-      ox0 + dmax((center_in - lay.line_w[line]) / 2.0, 0.0)
+    let ox = if line < lay.line_w.length() {
+      ox0 + words_line_dx(center_in, lay.line_w[line])
     } else {
       ox0
     }

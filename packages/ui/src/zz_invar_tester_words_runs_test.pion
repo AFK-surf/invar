@@ -33,7 +33,7 @@ test "lines_of: words_runs node returns the lines its runs lay out at its width"
       tree.each_drawn(fn(d, _, _, alpha) {
         guard !checked && d.bones == 0L && alpha > 0.0 && !d.runs.is_empty() && d.words.contains("wr alpha") else { return }
         checked = true
-        let (_, lay, _) = view_runs_laid(d.runs, d.words_look, d.runs_look, d.w, tree.words_scale_of(d.id), kept=d.words_breaks, tabular=d.words_tabular)
+        let (_, lay, _) = view_runs_laid(d.runs, d.words_look, d.runs_look, d.w, tree.words_scale_of(d.id), kept=d.words_breaks, tabular=d.words_tabular, rtl=d.words_rtl)
         debug_assert(lay.line_count() == lines.length(), "lines_of gives the runs layout's line count")
         for l in 0..<lay.line_count() {
           let (a, b) = lay.line_range(l)

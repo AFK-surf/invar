@@ -1705,8 +1705,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   if text_runs.on && inst_owners.tree_painting_at < 0 {
     keep_text_runs(tl, ox, oy, fn(line) {
-      if center_in >= 0.0 && line < tl.line_w.length() {
-        dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+      if line < tl.line_w.length() {
+        words_line_dx(center_in, tl.line_w[line])
       } else {
         0.0
       }
@@ -1723,8 +1723,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       if top > cy1 || top + tl.line_h < cy0 {
         continue
       }
-      let dx = if center_in >= 0.0 && line < tl.line_w.length() {
-        dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+      let dx = if line < tl.line_w.length() {
+        words_line_dx(center_in, tl.line_w[line])
       } else {
         0.0
       }
@@ -1751,8 +1751,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       continue
     }
     // centred: each line by half of what it leaves of the box
-    let dx = if center_in >= 0.0 && line < tl.line_w.length() {
-      dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+    let dx = if line < tl.line_w.length() {
+      words_line_dx(center_in, tl.line_w[line])
     } else {
       0.0
     }

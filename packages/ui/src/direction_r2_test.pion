@@ -1,0 +1,39 @@
+// Right to left, a link on punctuation found, pressed and picked where it is drawn.
+
+import "view"
+import "text"
+import "signals"
+
+test "direction r2: RTL punctuation visual link and selection" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  let runs = [text::plain("abc"), text::link(".", "https://example.com/end")]
+  let opened = signals::ref_new(0)
+  let boxes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    boxes.push(root.box(fn(b : view::View) {
+      b.width(Some(200.0)).height(Some(22.0)).words_runs(runs, look=view::WordsLook::of(15.0, line=22.0)) |> ignore
+      runs_links(b, fn() { runs }, fn(_) { opened.v = opened.v+1 }) |> ignore
+    }))
+  }, w=300.0, h=150.0, platform=0, pointing=Pointing::Mouse)
+  for rtl in [true,false,true] {
+    d.set(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }))
+    t.frame(ms=20.0)
+    let b = boxes[0]
+    let piece = runs_link_piece(b,1,"https://example.com/end")
+    let span = runs_piece(b,3,4)
+    let dot = match piece(200.0,22.0) { Some(r) => r; None => panic("no link") }
+    let sel = match span(200.0,22.0) { Some(r) => r; None => panic("no range") }
+    let first = runs_piece(b,0,1)
+    let a = match first(200.0,22.0) { Some(r) => r; None => panic("no a") }
+    let before = opened.v
+    let y = dot.1 + dot.3/2.0
+    t.tap(a.0+a.2/2.0,y)
+    t.frame(ms=20.0)
+    dw_check(opened.v == before,"plain 'a' pressed")
+    t.tap(dot.0+dot.2/2.0,y)
+    t.frame(ms=20.0)
+    dw_check(opened.v == before+1 && sel.0 == dot.0 && sel.2 == dot.2 && (if rtl { dot.0 > 140.0 && dot.0 < a.0 } else { dot.0 < 50.0 && dot.0 > a.0 }), "rtl=\{rtl} dot=\{dot.0},a=\{a.0} sel=\{sel.0} opened=\{opened.v} before=\{before}")
+  }
+  t.dispose()
+}

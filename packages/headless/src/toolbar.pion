@@ -42,11 +42,10 @@ pub fn Toolbar::focus_stop(self : Toolbar, visible? : Bool) -> Bool {
 pub fn toolbar(parent : view::View, label : () -> String, look : (view::View, Toolbar) -> Unit, axis? : GroupAxis, wraps? : Bool, rtl? : Bool, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
   let wraps = wraps.unwrap_or(true)
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let in_node = in_node.unwrap_or(false)
 
-  let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl=rtl)
+  let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl?=rtl)
   let setup = fn(v : view::View) {
     let tb : Toolbar = Toolbar::{ node: v, off: disabled, items: items }
     look(v, tb)

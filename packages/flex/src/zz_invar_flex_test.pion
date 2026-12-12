@@ -533,3 +533,65 @@ test "a flex measurement can remove a later sibling" {
   compute(root)
   debug_assert(root.children.length() == 1, "sibling was removed during layout")
 }
+
+test "flex 03b: row-reverse and column-reverse keep each margin on its own side" {
+  // (row-reverse: the first item's right margin against the end; uneven, negative and auto margins)
+  let r = Node::new()
+  r.style.direction = FlexDirection::RowReverse
+  r.style.set_width(pt(100.0)); r.style.set_height(pt(40.0))
+  let a = Node::new(); a.style.set_width(pt(20.0)); a.style.set_margin_left(pt(5.0)); a.style.set_margin_right(pt(10.0)); r.add(a)
+  let b = Node::new(); b.style.set_width(pt(30.0)); b.style.set_margin_left(pt(3.0)); b.style.set_margin_right(pt(7.0)); r.add(b)
+  compute(r)
+  check_rect(a, 70.0, 0.0, 20.0, 40.0, "row-rev uneven a")
+  check_rect(b, 28.0, 0.0, 30.0, 40.0, "row-rev uneven b")
+  let n = Node::new()
+  n.style.direction = FlexDirection::RowReverse
+  n.style.set_width(pt(100.0)); n.style.set_height(pt(40.0))
+  let c = Node::new(); c.style.set_width(pt(20.0)); c.style.set_margin_right(pt(-4.0)); n.add(c)
+  compute(n)
+  check_rect(c, 84.0, 0.0, 20.0, 40.0, "row-rev negative right margin")
+  for left_auto in [true, false] {
+    let m = Node::new()
+    m.style.direction = FlexDirection::RowReverse
+    m.style.set_width(pt(100.0)); m.style.set_height(pt(40.0))
+    let x = Node::new(); x.style.set_width(pt(20.0)); x.style.set_margin_auto((left_auto, false, !left_auto, false)); m.add(x)
+    let y = Node::new(); y.style.set_width(pt(30.0)); m.add(y)
+    compute(m)
+    // (margin-left: auto, the room between it and the next; margin-right: auto, the room at the end)
+    check_rect(x, if left_auto { 80.0 } else { 30.0 }, 0.0, 20.0, 40.0, "row-rev auto x \{left_auto}")
+    check_rect(y, 0.0, 0.0, 30.0, 40.0, "row-rev auto y \{left_auto}")
+  }
+  let col = Node::new()
+  col.style.direction = FlexDirection::ColumnReverse
+  col.style.set_width(pt(40.0)); col.style.set_height(pt(100.0))
+  let p = Node::new(); p.style.set_height(pt(20.0)); p.style.set_margin_top(pt(5.0)); p.style.set_margin_bottom(pt(10.0)); col.add(p)
+  let q = Node::new(); q.style.set_height(pt(30.0)); q.style.set_margin_top(pt(3.0)); q.style.set_margin_bottom(pt(7.0)); col.add(q)
+  compute(col)
+  check_rect(p, 0.0, 70.0, 40.0, 20.0, "col-rev uneven p")
+  check_rect(q, 0.0, 28.0, 40.0, 30.0, "col-rev uneven q")
+}
+
+test "flex 15b: wrap-reverse keeps cross margins on their own sides, auto ones taking their side's room" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Row
+  root.style.wrap = FlexWrap::WrapReverse
+  root.style.set_width(pt(100.0)); root.style.set_height(pt(100.0))
+  let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); a.style.set_margin_top(pt(5.0)); a.style.set_margin_bottom(pt(10.0)); root.add(a)
+  let b = Node::new(); b.style.set_width(pt(60.0)); b.style.set_height(pt(30.0)); root.add(b)
+  compute(root)
+  // (its line at the foot: its foot margin against the foot)
+  check_rect(a, 0.0, 70.0, 60.0, 20.0, "wrap-rev uneven a")
+  check_rect(b, 0.0, 35.0, 60.0, 30.0, "wrap-rev b")
+  for top_auto in [true, false] {
+    let w = Node::new()
+    w.style.direction = FlexDirection::Row
+    w.style.wrap = FlexWrap::WrapReverse
+    w.style.set_width(pt(100.0)); w.style.set_height(pt(100.0))
+    let x = Node::new(); x.style.set_width(pt(40.0)); x.style.set_height(pt(20.0)); x.style.set_margin_auto((false, top_auto, false, !top_auto)); w.add(x)
+    let tall = Node::new(); tall.style.set_width(pt(40.0)); tall.style.set_height(pt(40.0)); w.add(tall)
+    let next = Node::new(); next.style.set_width(pt(60.0)); next.style.set_height(pt(10.0)); w.add(next)
+    compute(w)
+    // (its line the foot's 40: margin-top auto puts it at the line's foot, margin-bottom auto at its top)
+    check_rect(x, 0.0, if top_auto { 80.0 } else { 60.0 }, 40.0, 20.0, "wrap-rev auto \{top_auto}")
+  }
+}

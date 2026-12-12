@@ -2574,6 +2574,7 @@ let font_shapes_gone : FontShapes = FontShapes::{
   cjk_slot: 0,
   cjk_scale_pct: 100,
   cjk_weight_off: 0,
+  rtl: false,
   map: collections::ordered_map_new(),
 }
 
