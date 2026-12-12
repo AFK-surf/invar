@@ -18815,7 +18815,11 @@ fn Tree::each_drawn_walk_fast(
     }
     let mut ox = 0.0
     let mut oy = 0.0
-    if (n.draw_flags & draw_has_off) != 0 {
+    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0 {
+      if (n.draw_flags & node_spare_hidden) != 0 {
+        i = order_end[i]
+        continue
+      }
       let extra = n.look.extra_part
       let doff = extra.drawn_off
       ox = doff.0
@@ -19027,7 +19031,11 @@ fn Tree::each_drawn_walk_full(
     // far as said where it says so: View::drawn_off)
     let mut ox = 0.0
     let mut oy = 0.0
-    if (n.draw_flags & draw_has_off) != 0 {
+    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0 {
+      if (n.draw_flags & node_spare_hidden) != 0 {
+        i = order_end[i]
+        continue
+      }
       let extra = n.look.extra_part
       let doff = extra.drawn_off
       ox = doff.0
@@ -19241,7 +19249,7 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
   let mut uy = 0.0
   for let mut k = path.length() - 1; k >= 0; k = k - 1 {
     let n = self.nodes[self.order[path[k]]]
-    if n.out {
+    if n.out || n.draw_flag(node_spare_hidden) {
       return Option::None
     }
     // (each as Tree::each_drawn_in_order works it out: written the same, the same numbers)
