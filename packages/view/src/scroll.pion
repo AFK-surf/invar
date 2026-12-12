@@ -1823,7 +1823,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (what the hand does to it is done no earlier than the frame last shown: a host's frames are for when they are on
     // the screen, a touch comes at its own time, before that, on a clock a host may not keep on the frames'. Let go as
     // of the touch's time, the first frame after would carry it on by all that lay between at once, and a fling caught
-    // would go back by it. The hand's speed is by the touches' own times, as they are apart)
+    // would go back by it. The hand's speed, and how long since it caught a fling, are by the touches' own times, as
+    // they are apart)
     let at = self.tree.shown_by(d.at)
     // route 2D pan and two-finger pinch through scroll_zoom
     guard !s.zoom_hand(d, self.tree, slop()) else { return }
@@ -1841,8 +1842,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           let gv = s.fling_speed_at(at)
           if gv != 0.0 {
             s.caught_v = gv
-            s.caught_at = at
-          } else if at - s.caught_at > flick_chain_down_ms {
+            s.caught_at = d.at
+          } else if d.at - s.caught_at > flick_chain_down_ms {
             s.caught_v = 0.0
             s.caught_at = -1.0e9
           }
@@ -1936,7 +1937,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         let scale = if sc > 0.0 { sc } else { 1.0 }
         let base_v = dclamp(-hvy, -scroll_most_v, scroll_most_v) / scale
         s.hand_v = if s.caught_v * base_v > 0.0 &&
-        at - s.caught_at <= flick_chain_ms &&
+        d.at - s.caught_at <= flick_chain_ms &&
         base_v.abs() >= flick_chain_min_v &&
         s.caught_v.abs() >= flick_chain_min_v &&
         s.past.untracked() is Option::None {
