@@ -2772,7 +2772,22 @@ static GLuint target_fb;
 // a round trip to the driver, a stall frame after frame as a list scrolls), again as a host tells of a surface made,
 // changed or let go (gl_surface_told: Android's Native.surfaceCreated / resize / trim, Linux's mb_render_target).
 static int fb0_ok_w = -1, fb0_ok_h = -1;
-static void gl_surface_told(void) { fb0_ok_w = fb0_ok_h = -1; }
+// An old view's GL thread can report its swap after another view has drawn.
+// Count only swaps reported on the drawing thread. A missing report breaks the run.
+static _Thread_local struct {
+  int shown, pending, last_view, rect[4];
+  double key[9];
+} surface_run;
+
+static void surface_forget(void) { surface_run.shown = surface_run.pending = 0; }
+static inline void surface_swapped(void) {
+  surface_run.shown = surface_run.pending;
+  surface_run.pending = 0;
+}
+static void gl_surface_told(void) {
+  surface_forget();
+  fb0_ok_w = fb0_ok_h = -1;
+}
 
 static void glass_lost(void);
 static void canvas_lost(void);
@@ -2783,7 +2798,7 @@ static void offscreen_lost(void);
 
 // What the app does not paint left clear, what is under the surface showing (Android's over another app: OverActivity,
 // Native.overOther).
-static volatile int over_other;
+static _Atomic int over_other;
 
 // Programs: none compiled as a context is made (gl_setup), each made as it is first used, from what was linked before
 // (the binary cache on disk, a host that says where: Android's, Native.setShaderCacheDir) or compiled then; a host that
@@ -3943,6 +3958,7 @@ static int canvas_ok;
 static int shift_warm_ttl;
 
 static void canvas_invalidate(void) {
+  surface_forget();
   canvas_ok = 0;
   shift_warm_ttl = 0;
 }
@@ -3986,7 +4002,7 @@ static void gl_shift_set(double cx, double cy, double cw, double ch, int32_t dx_
   shift_dy_px = dy_px;
 }
 
-static volatile float g_light_angle = 0.0f;
+static _Atomic float g_light_angle = 0.0f;
 static void gl_set_glass_light_angle(double rad) { g_light_angle = (float)rad; }
 
 #ifndef MB_HOST_THREADS
@@ -9010,7 +9026,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
 
 // The frame in fbuf (`count` instances as floats, its groups drawn out: gl_present's, or Android's made on the app's
 // thread and handed over) kept and drawn, as gl_present says.
-static void gl_present_drawn(int32_t count, double r, double g, double b);
+static void gl_present_drawn(int32_t count, double r, double g, double b, int direct);
 // Exact union area (in points^2) of dirty[0..n) clamped to [0, cw] x [0, ch], for MB_PARTS <= 8.
 static double gl_dirty_union_area(const double r[][4], int n, double cw, double ch) {
   if (n <= 0 || !(cw > 0.0) || !(ch > 0.0)) return 0.0;
@@ -9515,7 +9531,43 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   return s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 
-static void gl_present_kept(int32_t count, double r, double g, double b) {
+// A run of one small, identical pixel rectangle. Even a warm-up draws the whole surface directly.
+// Age a means the buffer holds frame t-a. Its pixels outside the rectangle are current only if
+// that frame and every intervening swap belong to this same run. Never assume a fixed rotation.
+static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, int *pending) {
+  if (!dirty_told || dirty_whole || dirty_n != 1 || shift_warm_ttl || pictures_missing || cut_on ||
+      over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed || fb_w <= 0 || fb_h <= 0 ||
+      vhp != gl_view_height() || vy0 != fb_h - vhp || !isfinite(cur_scale) ||
+      !(dirty[0][0] >= 0 && dirty[0][1] >= 0 && dirty[0][0] + dirty[0][2] <= cur_w &&
+        dirty[0][1] + dirty[0][3] <= cur_h && dirty[0][2] * dirty[0][3] <= 0.01 * cur_w * cur_h)) return 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *a = fbuf + (size_t)i * MB_INST;
+    int k = (int)(a[5] + 0.5f), tid = (int)a[20];
+    if (k == 12) continue;
+    if (mb_glass_binding_boundary(k) || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return 0;
+  }
+  double key[9] = {fb_w, fb_h, cur_scale, r, g, b, 0, 0, 0};
+  MBGlassDamage scratch[MB_GLASS_GROUPS_MAX];
+  if (!mb_glass_damage_plan_in(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
+                               cur_scale, active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX))
+    return 0;
+  int parts[MB_PARTS][4];
+  if (take_parts(1, parts) != 1 || parts[0][1] < vy0 ||
+      (double)parts[0][2] * parts[0][3] > 0.01 * fb_w * vhp) return 0;
+  int a = age();
+  if (a < 1 || a > 4) return 0;
+  double state[] = {fb_w, fb_h, cur_w, cur_h, cur_scale, r, g, b, g_light_angle};
+  int n = surface_run.shown;
+  if (memcmp(state, surface_run.key, sizeof state) || memcmp(parts[0], surface_run.rect, sizeof parts[0])) n = 0;
+  memcpy(surface_run.key, state, sizeof state);
+  memcpy(surface_run.rect, parts[0], sizeof parts[0]);
+  *pending = n < 4 ? n + 1 : 4;
+  if (n < a) return 0;
+  memcpy(cut, parts[0], sizeof cut);
+  return 1;
+}
+
+static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void)) {
   gs_frame_begin();
   ad_poll_readbacks();
   ad_settle_read();
@@ -9561,6 +9613,10 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
     }
   }
   damage_pins.mask = 0;
+  int pending = 0;
+  int direct = age && !offscreen && parts_whole_now && !stretched && surface_part(age, count, r, g, b, &pending);
+  if (!direct) damage_pins.mask = 0;
+  surface_forget();
   if (!whole && !dirty_whole && dirty_n) {
     int height = gl_view_height();
     double stretch_w = floor(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
@@ -9578,7 +9634,8 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
     whole = 1;
     shift_has = 0;
   }
-  gl_present_drawn(count, r, g, b);
+  if (direct) whole = 0;
+  gl_present_drawn(count, r, g, b, direct);
   gs_frame_end();
   damage_pins.mask = 0;
   donor_plan_ready = 0;
@@ -9586,6 +9643,9 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   ad_finalize_frame(whole, ad_frame_serial);
   veil_finalize_frame(whole, ad_frame_serial);
   glass_idle_tick();
+  if (pending && !encode_missing && !level_failed && !gl_oom_seen && !gl_glass_failed && !gl_adaptive_settling() &&
+      !over_other && g_light_angle == surface_run.key[8])
+    surface_run.pending = pending;
   // (the surface's context's first frame drawn: what it has no program of yet made ahead, not in a frame that first
   // needs it; never offscreen, which has no binary cache set: an offscreen renderer's draws stay all on its thread)
   if (!offscreen && __atomic_exchange_n(&ahead_rearm, 0, __ATOMIC_ACQ_REL)) ahead_due = 1;
@@ -9599,6 +9659,18 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
     if (!all) progs_ahead_start(gen);
 #endif
   }
+}
+
+static void gl_present_kept(int32_t count, double r, double g, double b) {
+  gl_present_surface(count, r, g, b, NULL);
+}
+
+// An inactive view's skipped draw still swaps. The view generation changes even if the same
+// window returns with its context intact. Zero means the frame must also service a redraw.
+static inline void gl_present_window(int view_gen, int (*age)(void)) {
+  if (surface_run.last_view != view_gen) surface_forget();
+  surface_run.last_view = view_gen;
+  gl_present_surface(kept_count, kept_r, kept_g, kept_b, view_gen ? age : NULL);
 }
 
 static int gl_adaptive_step(void) {
@@ -9630,7 +9702,7 @@ static int gl_adaptive_step(void) {
   return 1;
 }
 
-static void gl_present_drawn(int32_t count, double r, double g, double b) {
+static void gl_present_drawn(int32_t count, double r, double g, double b, int direct) {
   kept_count = count;
   kept_r = r;
   kept_g = g;
@@ -9673,7 +9745,7 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
       canvas_shown();
     } else {
       canvas_invalidate();
-      draw_into(target_fb, 0);
+      draw_into(target_fb, direct);
       pictures_missing = encode_missing;
     }
   } else {
