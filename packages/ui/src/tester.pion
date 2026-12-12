@@ -661,6 +661,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_corner: window_corner,
     window_corners: window_corners,
     backdrop_supported: false,
+    level_supported: false,
     backdrop: 0,
     font_scale: 1.0,
     utc_offset: 0,

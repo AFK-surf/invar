@@ -107,6 +107,7 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
         self.lifecycle_log.push("window_level:" + wid.to_string() + ":" + level.to_string())
       }
     },
+    level_supported=fn() { self.level_supported },
   )
   hostapi::set_window_overlay_ext_hooks(
     screen_rect,

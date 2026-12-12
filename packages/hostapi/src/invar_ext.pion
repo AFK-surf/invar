@@ -128,6 +128,7 @@ struct MidiHooks {
 struct WindowOverlayHooks {
   mut screen_work_area : (Int) -> (Double, Double, Double, Double)
   mut window_set_level : (Int, Int) -> Unit
+  mut window_level_supported : () -> Bool
   mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
   mut window_set_ignores_mouse : (Int, Bool) -> Unit
   mut window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit
@@ -504,6 +505,7 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
   WindowOverlayHooks::{
     screen_work_area: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
+    window_level_supported: fn() { false },
     screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
     window_set_hit_rects: fn(_wid : Int, _rects : Array[(Double, Double, Double, Double)]) -> Unit { () },
@@ -520,9 +522,11 @@ let window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
 pub fn set_window_overlay_hooks(
   screen_work_area : (Int) -> (Double, Double, Double, Double),
   window_set_level : (Int, Int) -> Unit,
+  level_supported~ : () -> Bool = fn() { false },
 ) -> Unit {
   window_overlay_hooks.screen_work_area = screen_work_area
   window_overlay_hooks.window_set_level = window_set_level
+  window_overlay_hooks.window_level_supported = level_supported
 }
 
 /// Installs extended desktop overlay window hooks (`screen_full_bounds`, `window_set_ignores_mouse`)
@@ -562,6 +566,7 @@ pub fn reset_window_overlay_hooks() -> Unit {
   let d = window_overlay_hooks_noop()
   window_overlay_hooks.screen_work_area = d.screen_work_area
   window_overlay_hooks.window_set_level = d.window_set_level
+  window_overlay_hooks.window_level_supported = d.window_level_supported
   window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
   window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
   window_overlay_hooks.window_set_hit_rects = d.window_set_hit_rects
@@ -578,6 +583,7 @@ let has_saved_window_overlay_hooks : Array[Bool] = [false]
 pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.screen_work_area = window_overlay_hooks.screen_work_area
   saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
+  saved_window_overlay_hooks.window_level_supported = window_overlay_hooks.window_level_supported
   saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
   saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
   saved_window_overlay_hooks.window_set_hit_rects = window_overlay_hooks.window_set_hit_rects
@@ -594,6 +600,7 @@ pub fn restore_window_overlay_hooks() -> Unit {
     has_saved_window_overlay_hooks[0] = false
     window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
     window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
+    window_overlay_hooks.window_level_supported = saved_window_overlay_hooks.window_level_supported
     window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
     window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
     window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
@@ -1601,11 +1608,18 @@ pub fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
   (x, y, w, h)
 }
 
+/// Whether this host can request that a window stay above normal windows. On Linux, query
+/// after GTK opens the display. The X11 window manager decides whether to honor each request.
+pub fn window_level_supported() -> Bool {
+  (window_overlay_hooks.window_level_supported)()
+}
+
 /// Updates the desired OS stacking level of window `wid` (`0` = primary window, `> 0` = secondary
 /// window from `window_open_id`).
 /// - macOS: maps all four `WindowLevel` tiers to `NSWindowLevel` (`Normal`/`Floating`/`MainMenu`/`Status`).
 /// - Windows: maps `Normal` to `HWND_NOTOPMOST` and elevated tiers (`Floating`/`MainMenu`/`Status`) to `HWND_TOPMOST`.
-/// - Linux / iOS / Android / Web: currently a no-op.
+/// - Linux X11: requests EWMH ABOVE for all elevated tiers and removes it for Normal.
+/// - Native Wayland / iOS / Android / Web: no-op.
 /// For windows opened with `"stepDownOnResign": true` on macOS/Windows, updates the desired active
 /// level immediately while keeping the window stepped down to `Normal` if the app is currently
 /// inactive, restoring the desired level when the app regains focus. No-op if `wid < 0`.

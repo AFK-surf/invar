@@ -402,7 +402,10 @@ pub fn install() -> Unit {
   hostapi::set_layer_read_hook(layer_read_rgba)
   hostapi::set_tilt_hooks(tilt_start, tilt_stop, tilt_poll)
   hostapi::set_midi_hooks(midi_start, midi_stop, midi_inputs, midi_open, midi_close, midi_poll)
-  hostapi::set_window_overlay_hooks(screen_work_area, window_set_level)
+  hostapi::set_window_overlay_hooks(screen_work_area, window_set_level, level_supported=fn() {
+    let os = platform()
+    os == 0 || os == 3 || (os == 5 && windows(18, 0, "") != 0)
+  })
   hostapi::set_window_overlay_ext_hooks(screen_full_bounds, window_set_ignores_mouse)
   hostapi::set_window_overlay_hit_rects_hook(window_set_hit_rects)
   hostapi::set_window_overlay_cursor_hooks(
