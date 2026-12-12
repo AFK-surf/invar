@@ -46,6 +46,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
     TEXTURE0: 0x84c0, TEXTURE1: 0x84c1, TEXTURE2: 0x84c2,
     TEXTURE3: 0x84c3, TEXTURE4: 0x84c4, TEXTURE5: 0x84c5,
     RGB10_A2: 0x8059,
+    RASTERIZER_DISCARD: 0x8c89,
     RGBA8: 0x8058,
     RGBA16F: 0x881a,
     RGBA: 0x1908,
@@ -245,7 +246,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
   const scheduled = [];
   const sched = (kind, fn, delay) => {
     const id = nextTimerId++;
-    scheduled.push({ id, kind, fn, delay, cancelled: false, ran: false });
+    scheduled.push({ id, kind, fn, delay, due: (nowRef?.now ?? 0) + delay, cancelled: false, ran: false });
     return id;
   };
   const cancelSched = (id) => {
@@ -600,7 +601,7 @@ test('SwiftShader finishes each link and first draw before starting the next pro
 function traceFirstUse(b) {
   const g = b.gl.gl;
   const draws = [], uploads = [], instances = [], textures = new Map(), attachments = new Map();
-  const state = { fb: null };
+  const state = { fb: null, discard: false };
   const watch = (name, record) => {
     const call = g[name];
     g[name] = (...args) => {
@@ -608,6 +609,9 @@ function traceFirstUse(b) {
       return call(...args);
     };
   };
+  watch('useProgram', p => { state.program = p?.id; });
+  watch('enable', cap => { if (cap === g.RASTERIZER_DISCARD) state.discard = true; });
+  watch('disable', cap => { if (cap === g.RASTERIZER_DISCARD) state.discard = false; });
   watch('bindFramebuffer', (_, fb) => { state.fb = fb; });
   watch('bindVertexArray', vao => { state.vao = vao; });
   watch('bindBuffer', (_, buf) => { state.buf = buf; });
@@ -626,6 +630,408 @@ function traceFirstUse(b) {
   }
   return { state, draws, uploads, instances };
 }
+
+// Hold each request until the test grants it. Aborted requests can still
+// deliver a stale callback, like a grant already posted to the page.
+function lockPage(options) {
+  const b = softwareBrowser(options);
+  const requests = [];
+  b.win.AbortController = AbortController;
+  b.win.navigator.locks = {
+    request(name, options, callback) {
+      return new Promise((resolve, reject) => {
+        requests.push({ name, options, reject, grant() {
+          const held = callback({ name });
+          resolve(held);
+          return held;
+        } });
+      });
+    },
+  };
+  return { ...b, requests };
+}
+
+test('Web Locks wait for link readiness and cover just one private draw fence', async () => {
+  let ready = false;
+  const b = lockPage({ syncStatus: () => ready });
+  const { draws } = traceFirstUse(b);
+  const frame = frameOf(makeInst(10), makeInst(3));
+  b.H.present(frame, 2, 1, 1, 1);
+  assert.equal(b.requests.length, 0);
+  ready = true;
+  assert.ok(b.runNextRaf());
+  assert.equal(b.requests.length, 1);
+  b.H.present(frame, 2, 1, 1, 1);
+  assert.ok(b.runNextRaf());
+  assert.equal(b.requests.length, 1);
+  assert.equal(draws.length, 0);
+  let released = false;
+  b.requests[0].grant().then(() => { released = true; });
+  ready = false;
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(draws.map(d => d.viewport), [[1, 1]]);
+  assert.ok(b.runNextRaf());
+  await Promise.resolve();
+  assert.equal(released, false);
+  ready = true;
+  assert.ok(b.runNextRaf());
+  await Promise.resolve();
+  assert.equal(released, true);
+  assert.equal(b.requests.length, 2);
+  assert.equal(draws.length, 1);
+  b.win.dispatch('pagehide', { persisted: false });
+  assert.equal(b.requests[1].options.signal.aborted, true);
+});
+
+test('selected SwiftShader kinds fence the vertex draw before rasterizing', () => {
+  for (const kind of [0, 1, 16]) {
+    const b = softwareBrowser();
+    const { draws, uploads } = traceFirstUse(b);
+    b.H.present(makeInst(kind, kind === 0 ? -8 : 0), 1, 1, 1, 1);
+    assert.deepEqual(draws.map(d => d.discard), [true]);
+    assert.equal(b.gl.createdSyncs.size, 2);
+    assert.ok(b.runNextRaf());
+    assert.deepEqual(draws.map(d => d.discard), [true, false]);
+    assert.equal(b.gl.createdSyncs.size, 3);
+    assert.equal(uploads.length, 0);
+    assert.ok(b.runNextRaf());
+    assert.equal(uploads.length, 1);
+    assert.deepEqual(draws.map(d => d.discard), [true, false, false]);
+    assert.deepEqual(draws[2].vp, [200, 150]);
+    assert.equal(new Set(draws.map(d => d.program)).size, 1);
+    assert.deepEqual(b.gl.oneKinds(), [kind]);
+    assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+  }
+});
+
+test('private contained post draws use a unit edge transform', () => {
+  const b = softwareBrowser();
+  const edge = [];
+  b.gl.gl.uniform4fv = (loc, data) => { if (loc.u === 'u_c') edge.push(Array.from(data)); };
+  const glass = makeInst(5, 0, -1);
+  glass[7] = -6;
+  b.H.present(glass, 1, 1, 1, 1);
+  assert.deepEqual(b.gl.postModes(), [3]);
+  assert.deepEqual(edge, [[0, 1, 1, -1, 0, 0, 1, 1, ...Array(28).fill(0)]]);
+});
+
+test('two pages alternate vertex and raster turns without holding the lock for presentation', async () => {
+  const pages = [softwareBrowser(), softwareBrowser()];
+  const trace = pages.map(traceFirstUse);
+  const queue = [], grants = [], names = new Set();
+  let held = false;
+  function grantNext() {
+    if (held || !queue.length) return;
+    const { page, name, grant, resolve } = queue.shift();
+    grants.push(page);
+    held = true;
+    Promise.resolve(grant({ name })).then(() => {
+      held = false;
+      resolve();
+      grantNext();
+    });
+  }
+  await flushMicrotasks();
+  for (const [page, b] of pages.entries()) {
+    b.runNextRaf(); // initial application frame
+    b.win.navigator.locks = {
+      request(name, options, grant) {
+        names.add(name);
+        return new Promise(resolve => {
+          queue.push({ page, name, grant, resolve });
+          queueMicrotask(grantNext);
+        });
+      },
+    };
+    b.H.present(makeInst(1), 1, 1, 1, 1);
+  }
+  for (const page of [0, 1, 0, 1]) {
+    await flushMicrotasks();
+    assert.equal(grants.at(-1), page);
+    const other = trace[1 - page].instances.length;
+    if (pages[1 - page].H.isShaderWaiting()) assert.ok(pages[1 - page].runNextRaf());
+    assert.equal(trace[1 - page].instances.length, other);
+    assert.ok(pages[page].runNextRaf());
+    assert.equal(trace[page].draws.at(-1).discard, trace[page].instances.length === 1);
+    assert.ok(pages[page].runNextRaf());
+  }
+  await flushMicrotasks();
+  assert.equal(names.size, 1);
+  assert.deepEqual(grants, [0, 1, 0, 1]);
+  assert.equal(held, false);
+  assert.equal(queue.length, 0);
+  for (const [page, b] of pages.entries()) {
+    assert.deepEqual(trace[page].draws.map(d => d.discard), [true, false, false]);
+    assert.equal(trace[page].uploads.length, 1);
+    assert.equal(b.pendingTasks().length, 0);
+    assert.equal(b.H.isShaderWaiting(), false);
+  }
+});
+
+test('three pages keep separate queue and hold deadlines across successive turns', async () => {
+  const nowRef = { now: 0 };
+  const pages = Array.from({ length: 3 }, () => lockPage({ nowRef }));
+  const traces = pages.map(traceFirstUse);
+  await flushMicrotasks();
+  for (const b of pages) {
+    b.runNextRaf(); // initial application frame
+    b.H.present(makeInst(1), 1, 1, 1, 1);
+  }
+  // The third page waits 3.5 s, then spends 1.6 s on its vertex draw.
+  // Every page must queue again for rasterization.
+  for (const [i, duration] of [1750, 1750, 1600, 100, 100, 100].entries()) {
+    const page = i % 3, b = pages[page], phase = Math.floor(i / 3);
+    assert.equal(b.requests.length, phase + 1);
+    let released = false;
+    b.requests[phase].grant().then(() => { released = true; });
+    assert.ok(b.runNextRaf());
+    assert.equal(traces[page].draws.at(-1).discard, phase === 0);
+    nowRef.now += duration;
+    for (const p of pages) {
+      if (p.pendingTasks()[0]?.due <= nowRef.now) p.runNextTask();
+    }
+    await Promise.resolve();
+    assert.equal(released, false, 'queue time must not shorten the draw deadline');
+    assert.ok(b.runNextRaf());
+    await Promise.resolve();
+    assert.ok(released);
+    assert.equal(b.requests.length, 2);
+  }
+  for (const [i, b] of pages.entries()) {
+    assert.equal(b.pendingTasks().length, 0);
+    assert.equal(b.H.isShaderWaiting(), false);
+    assert.equal(traces[i].uploads.length, 1);
+  }
+});
+
+test('Web Locks deadlines expire five seconds into each phase even without another frame', async () => {
+  for (const granted of [false, true]) {
+    const nowRef = { now: 0 };
+    const b = lockPage({ nowRef });
+    const present = () => b.H.present(makeInst(10), 1, 1, 1, 1);
+    present();
+    const req = b.requests[0], queued = b.pendingTasks()[0];
+    assert.equal(queued.due, 5000);
+    let released = false;
+    if (granted) {
+      nowRef.now = 3500;
+      req.grant().then(() => { released = true; });
+      assert.ok(queued.cancelled);
+      queued.fn(); // an obsolete queue callback must not consume the grant
+    }
+    assert.equal(b.pendingTasks().length, 1);
+    nowRef.now += 5000;
+    assert.equal(b.runNextTask().due, nowRef.now);
+    await Promise.resolve();
+    if (granted) assert.ok(released);
+    else {
+      assert.ok(req.options.signal.aborted);
+      assert.equal(req.grant(), undefined);
+    }
+    present();
+    present();
+    b.H.present(makeInst(3), 1, 1, 1, 1);
+    assert.equal(b.requests.length, 1);
+    assert.equal(b.pendingTasks().length, 0);
+  }
+});
+
+test('Web Locks timer failures during a grant do not block this or later draws', () => {
+  for (const method of ['setTimeout', 'clearTimeout']) {
+    const b = lockPage();
+    const present = () => b.H.present(makeInst(10), 1, 1, 1, 1);
+    present();
+    const timer = b.win[method];
+    b.win[method] = () => { throw new Error('timer unavailable'); };
+    const held = b.requests[0].grant();
+    b.win[method] = timer;
+    assert.equal(held, undefined);
+    present();
+    present();
+    b.H.present(makeInst(3), 1, 1, 1, 1);
+    assert.equal(b.requests.length, 1);
+    assert.deepEqual(kindDraws(b.gl), [['10', 1], ['10', 1], ['3', 1]]);
+  }
+});
+
+test('a replacement rebinds a prepared program or hands it to a synchronous layer or capture', () => {
+  for (const path of ['replace', 'layer', 'capture']) {
+    const b = lockPage();
+    const { draws } = traceFirstUse(b);
+    const glyph = makeInst(1);
+    b.H.present(glyph, 1, 1, 1, 1);
+    b.requests[0].grant();
+    assert.ok(b.runNextRaf());
+    assert.equal(draws[0].discard, true);
+    const id = draws[0].program;
+    assert.ok(b.runNextRaf());
+    const raster = b.requests[1];
+    assert.equal(raster.options.signal.aborted, false);
+    if (path === 'replace') {
+      b.H.present(makeInst(10), 1, 1, 1, 1);
+      b.requests[2].grant();
+      assert.ok(b.runNextRaf());
+      assert.notEqual(draws[1].program, id);
+      b.H.present(glyph, 1, 1, 1, 1);
+      b.requests[3].grant();
+      assert.ok(b.runNextRaf());
+      assert.equal(draws[2].program, id);
+      assert.deepEqual(draws[2].vp, [1, 1]);
+      assert.ok(b.runNextRaf());
+    } else if (path === 'layer') {
+      assert.equal(b.H.layerRender(1, 192, 192, 2, glyph, 1), 1);
+      assert.equal(draws[1].program, id);
+      assert.deepEqual(draws[1].vp, [96, 96]);
+      assert.ok(b.runNextRaf());
+    } else {
+      b.win.navigator.webdriver = true;
+      b.H.present(glyph, 1, 1, 1, 1);
+    }
+    assert.ok(raster.options.signal.aborted, path);
+    assert.equal(raster.grant(), undefined);
+    assert.equal(b.H.isShaderWaiting(), false);
+    assert.equal(draws.at(-1).program, id);
+    assert.deepEqual(draws.at(-1).vp, [200, 150]);
+    assert.equal(draws.filter(d => d.discard).length, 1);
+    assert.deepEqual(b.gl.oneKinds(), path === 'replace' ? [1, 10] : [1]);
+    assert.equal(b.gl.ops.filter(([op, p, key]) => op === 'getProgramParameter' && p === id && key === 0x8b82).length, 1);
+    assert.equal(b.gl.count('deleteShader'), b.gl.deletedShaders.size);
+    assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+  }
+});
+
+test('queued and granted turns end on suspension, context loss and frames without private work', async () => {
+  for (const phase of ['queued', 'granted']) {
+    for (const exit of ['hide', 'freeze', 'cache', 'close', 'lost', 'lost at present', 'lost at poll', 'fallback', 'empty']) {
+      const b = lockPage();
+      const doc = b.win.document;
+      b.H.present(makeInst(10), 1, 1, 1, 1);
+      const req = b.requests[0];
+      let released = false;
+      if (phase === 'granted') req.grant().then(() => { released = true; });
+      if (exit === 'hide') {
+        doc.hidden = true;
+        doc.dispatch('visibilitychange');
+      } else if (exit === 'freeze') doc.dispatch('freeze');
+      else if (exit === 'cache' || exit === 'close') b.win.dispatch('pagehide', { persisted: exit === 'cache' });
+      else if (exit === 'fallback') b.H.present(makeInst(17), 1, 1, 1, 1);
+      else if (exit === 'empty') b.H.present(new Float32Array(), 0, 1, 1, 1);
+      else {
+        b.gl.setLost(true);
+        if (exit === 'lost') b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+        if (exit === 'lost at present') b.H.present(makeInst(10), 1, 1, 1, 1);
+        if (exit === 'lost at poll') assert.ok(b.runNextRaf());
+      }
+      assert.equal(b.pendingTasks().filter(t => t.delay === 5000).length, 0, exit);
+      if (phase === 'queued') {
+        assert.equal(req.options.signal.aborted, true, exit);
+        assert.equal(req.grant(), undefined, exit);
+      } else {
+        await Promise.resolve();
+        assert.ok(released, exit);
+      }
+      assert.equal(b.gl.count('drawArraysInstanced'), exit === 'fallback' ? 1 : 0, exit);
+    }
+  }
+});
+
+test('a late rejection after freeze cannot disable the replacement turn', async () => {
+  const b = lockPage();
+  b.H.present(makeInst(10), 1, 1, 1, 1);
+  const old = b.requests[0];
+  b.win.document.dispatch('freeze');
+  b.H.present(makeInst(3), 1, 1, 1, 1);
+  assert.equal(b.runNextRaf(), false);
+  b.win.document.dispatch('resume');
+  assert.ok(b.runNextRaf());
+  old.reject(new Error('cancelled'));
+  await flushMicrotasks();
+  b.H.present(makeInst(3), 1, 1, 1, 1);
+  assert.equal(b.gl.count('drawArraysInstanced'), 0);
+  assert.equal(b.requests.length, 2);
+  assert.equal(b.requests[1].options.signal.aborted, false);
+  b.requests[1].grant();
+  b.H.present(makeInst(3), 1, 1, 1, 1);
+  b.H.present(makeInst(3), 1, 1, 1, 1);
+  assert.deepEqual(kindDraws(b.gl), [['3', 1], ['3', 1]]);
+  assert.equal(b.H.isShaderWaiting(), false);
+});
+
+test('Web Locks failures and missing frames fall back once per context', async () => {
+  for (const fault of ['throw', 'reject', 'queued', 'granted', 'fenced', 'uncancellable']) {
+    const b = lockPage();
+    const { instances, uploads } = traceFirstUse(b);
+    const frame = frameOf(makeInst(10), makeInst(3));
+    const present = () => b.H.present(frame, 2, 1, 1, 1);
+    let thrown = 0, released = false;
+    if (fault === 'throw') b.win.navigator.locks.request = () => { thrown++; throw new Error('denied'); };
+    if (fault === 'uncancellable') b.win.AbortController = undefined;
+    present();
+    const req = b.requests[0];
+    if (fault === 'reject') {
+      req.reject(new Error('denied'));
+      await flushMicrotasks();
+    } else if (fault === 'uncancellable') {
+      b.win.document.dispatch('freeze');
+      b.win.document.dispatch('resume');
+      assert.equal(req.grant(), undefined);
+    } else if (fault !== 'throw') {
+      if (fault !== 'queued') req.grant().then(() => { released = true; });
+      if (fault === 'fenced') assert.ok(b.runNextRaf());
+      // No more rAFs: both the queue and the held lock have a deadline.
+      assert.equal(b.runNextTask().delay, 5000);
+      await Promise.resolve();
+      if (fault === 'queued') {
+        assert.equal(req.options.signal.aborted, true);
+        assert.equal(req.grant(), undefined);
+      } else assert.ok(released, fault);
+    }
+    for (let i = 0; i < 3 && b.H.isShaderWaiting(); i++) present();
+    assert.equal(b.H.isShaderWaiting(), false, fault);
+    assert.equal(b.pendingTasks().length, 0);
+    assert.equal(b.requests.length + thrown, 1);
+    assert.deepEqual(instances.map(([, inst]) => inst[5]), [10, 3]);
+    assert.equal(uploads.length, 1);
+    assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+  }
+});
+
+test('a failed vertex draw restores rasterization and a failed link still throws, both releasing the turn', async () => {
+  for (const fault of ['draw', 'link', 'fence']) {
+    const b = lockPage({ failLink: src => fault === 'link' && src.includes('#define ONE_KIND 1\n') });
+    const { draws, state, uploads } = traceFirstUse(b);
+    const g = b.gl.gl;
+    b.H.present(makeInst(1), 1, 1, 1, 1);
+    let released = false, attempted = false;
+    b.requests[0].grant().then(() => { released = true; });
+    if (fault === 'link') {
+      assert.throws(() => b.runNextRaf(), /FS: shader-log-\d+\nprog-log-/);
+      assert.equal(draws.length, 0);
+    } else {
+      if (fault === 'draw') {
+        const draw = g.drawArraysInstanced;
+        g.drawArraysInstanced = () => {
+          attempted = state.discard;
+          g.drawArraysInstanced = draw;
+          throw new Error('draw failed');
+        };
+      } else g.fenceSync = () => null;
+      assert.ok(b.runNextRaf());
+      if (fault === 'draw') assert.ok(attempted);
+      assert.equal(state.discard, false);
+      assert.equal(draws.at(-1).discard, false);
+      assert.deepEqual(draws.at(-1).vp, [200, 150]);
+      assert.equal(uploads.length, 1);
+      assert.equal(b.H.isShaderWaiting(), false);
+    }
+    await Promise.resolve();
+    assert.ok(released, fault);
+    assert.deepEqual(b.gl.oneKinds(), [1]);
+    assert.equal(b.gl.count('deleteShader'), b.gl.deletedShaders.size);
+    assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
+    assert.equal(b.pendingTasks().length, 0);
+  }
+});
 
 test('first use isolates the draw target, instance buffer, samplers and frame uniforms', () => {
   const b = softwareBrowser();
@@ -1045,23 +1451,26 @@ test('SwiftShader first draws the requested post modes, then each liquid slot as
   clear[11] = 0;
   const tail = makeInst(6, -1, -3);
   b.H.present(frameOf(regular, clear, tail), 3, 1, 1, 1);
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 8; i++) {
     assert.deepEqual(b.gl.postModes(), [1, 2].slice(0, i));
-    assert.deepEqual(b.gl.oneKinds(), [20, 21, 13].slice(0, Math.max(0, i - 2)));
+    assert.deepEqual(b.gl.oneKinds(), [20, 21, 13].slice(0, Math.max(0, Math.ceil((i - 2) / 2))));
     assert.equal(draws.length, i);
     assert.equal(uploads.length, 0);
     assert.equal(draws.at(-1).op, i <= 2 ? 'drawArrays' : 'drawArraysInstanced');
     assert.ok(draws.at(-1).fb && !draws.at(-1).feedback);
     assert.equal(b.gl.count('deleteFramebuffer'), i);
     assert.equal(b.gl.count('deleteTexture'), i);
-    if (i < 5) assert.ok(b.runNextRaf());
+    assert.equal(draws.at(-1).discard, i > 2 && i % 2 === 1);
+    if (i < 8) assert.ok(b.runNextRaf());
   }
-  assert.deepEqual(instances.map(([, inst]) => inst[5]), [6, 6, 6]);
-  assert.deepEqual(kindDraws(b.gl), [['20:plain', 1], ['21', 1], ['13', 1]]);
+  assert.deepEqual(instances.map(([, inst]) => inst[5]), [6, 6, 6, 6, 6, 6]);
+  assert.deepEqual(kindDraws(b.gl), [
+    ['20:plain', 1], ['20:plain', 1], ['21', 1], ['21', 1], ['13', 1], ['13', 1],
+  ]);
   assert.deepEqual(compactKinds(b.gl), [20, 21, 13]);
   const { RGBA8, RGB10_A2 } = b.gl.gl;
   const formats = b.gl.ops.filter(([op]) => op === 'texStorage2D').map(op => op.slice(3));
-  assert.deepEqual(formats, [RGB10_A2, RGB10_A2, RGBA8, RGBA8, RGBA8].map(f => [f, 1, 1]));
+  assert.deepEqual(formats, [RGB10_A2, RGB10_A2, RGBA8, RGBA8, RGBA8, RGBA8, RGBA8, RGBA8].map(f => [f, 1, 1]));
   assert.ok(b.runNextRaf());
   assert.equal(uploads.length, 1);
   assert.equal(b.H.isShaderWaiting(), false);
@@ -1083,9 +1492,12 @@ test('replacement frames wait behind one draw, then only the latest frame starts
   assert.deepEqual(b.gl.oneKinds(), [10, 1]);
   assert.deepEqual(instances.map(([, a]) => a[5]), [10, 1]);
   assert.ok(b.runNextRaf());
+  assert.equal(uploads.length, 0);
+  assert.deepEqual(instances.map(([, a]) => a[5]), [10, 1, 1]);
+  assert.ok(b.runNextRaf());
   assert.equal(uploads.length, 1);
   assert.equal(uploads[0][1][5], 1);
-  assert.deepEqual(kindDraws(b.gl), [['10', 1], ['1:plain', 1], ['1:plain', 1]]);
+  assert.deepEqual(kindDraws(b.gl), [['10', 1], ['1:plain', 1], ['1:plain', 1], ['1:plain', 1]]);
   assert.equal(b.H.isShaderWaiting(), false);
 });
 
@@ -1379,7 +1791,8 @@ test('unknown renderers, hardware, parallel links and synchronous paths skip fir
   for (const path of ['hardware', 'unknown', 'throw', 'KHR', 'no fence', 'no rAF', 'shot', 'driver', 'render', 'reference']) {
     const b = softwareBrowser({ parallel: path === 'KHR', fenceSync: path !== 'no fence',
       webdriver: path === 'driver', search: path === 'shot' ? '?shot_at=100' : '' });
-    let queries = 0;
+    let queries = 0, lockReads = 0;
+    Object.defineProperty(b.win.navigator, 'locks', { get() { lockReads++; } });
     b.H.renderInfo = () => {
       queries++;
       if (path === 'throw') throw new Error('unavailable');
@@ -1417,6 +1830,7 @@ test('unknown renderers, hardware, parallel links and synchronous paths skip fir
     assert.equal(b.gl.count('drawArraysInstanced'), 2, path);
     assert.equal(b.gl.count('blitFramebuffer'), 0, path);
     assert.deepEqual(compactKinds(b.gl), [], path);
+    assert.equal(lockReads, 0, path);
     if (path === 'reference') {
       assert.equal(reads, 2);
       assert.equal(b.win.__mbref.ref10, 'data:image/png,1');
