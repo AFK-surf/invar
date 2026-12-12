@@ -644,7 +644,10 @@ static void win_on_suspend_edge(int edge) {
       mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                  &win_slots[k].deferred_frame, mb_render_adaptive_settling(k));
     }
-    if (!looked_at_run()) mb_render_trim_all();
+    if (!looked_at_run()) {
+      mb_render_trim_all();
+      win_note_trimmed(NULL);
+    }
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slots[k].h) continue;
@@ -803,6 +806,9 @@ static void bring_back(void) {
   // first_said_done; once)
   int first = first_show_cmd;
   first_show_cmd = 0;
+  // (hidden with its swap chain trimmed: held till its frame back is presented, as a window beside it is; not its
+  // first showing, nor while the app's hold of it before that is still to end: mb_host_window_show)
+  if (!first && !(window_held && !window_shown)) win_reshow_hold(&win_slots[0]);
   ShowWindow(hwnd, first ? first : IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
   win_brought_took = win_take_foreground(hwnd);
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
@@ -842,6 +848,7 @@ static int put_away(void) {
     fflush(stdout);
     first_hidden_bare = 1;
     ShowWindow(hwnd, SW_HIDE);
+    win_rehide_release(&win_slots[0]);
     tell_state();
     return 1;
   }
@@ -858,12 +865,14 @@ static int put_away(void) {
     fprintf(stdout, "win: put away, minimized (no notification area)\n");
     fflush(stdout);
     ShowWindow(hwnd, SW_MINIMIZE);
+    win_rehide_release(&win_slots[0]);
     tell_state();
     return 1;
   }
   fprintf(stdout, "win: put away, to its icon in the notification area\n");
   fflush(stdout);
   ShowWindow(hwnd, SW_HIDE);
+  win_rehide_release(&win_slots[0]);
   if (!put_away_at) put_away_at = GetTickCount64();
   tray_hidden = 1;
   tell_state();

@@ -182,8 +182,12 @@ typedef struct WinSlot {
   POINT touch_screen, touch_move_from;
   RECT touch_move_rect;
   int touch_moving;
-  // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown)
+  // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown); or
+  // any top-level window (the first too) brought back from hidden with its swap chain trimmed, till its first frame
+  // back is (win_reshow_hold)
   int held;
+  // its swap chain trimmed to 16x16 as it was hidden (win_note_trimmed), till a frame of it is presented again
+  int trimmed;
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
       hidden_by_app, keep_cloaked;
@@ -235,6 +239,8 @@ typedef struct WinSlot {
   int presented_this;
   int submitted_this;
   int present_retries;
+  // mb_now_ms() before which a refused uncloak is not tried again (-1: none; win_reveal.h mb_win_uncloak_waits)
+  double uncloak_retry_at;
   // cached GDI solid brush matching this window's latest opaque clear color so any exposed GDI strip during DComp
   // live resize matches the theme background instead of an uninitialized black redirection surface
   COLORREF bg_color;
@@ -270,7 +276,7 @@ typedef struct WinSlot {
 // (each beside the first made fresh as it opens: win_slot_fresh)
 typedef char mb_win_key_fits_wid[(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS)) ? 1 : -1];
 static unsigned win_close_gen_next = 1;
-static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0}};
+static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0, .uncloak_retry_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
 // per-window back navigation
@@ -326,6 +332,7 @@ static void win_slot_fresh(WinSlot *w) {
   w->paced_at = -1.0;
   w->paced_margin = 0.0;
   w->embed_resize_reconcile_at = -1.0;
+  w->uncloak_retry_at = -1.0;
   w->live_gen = g_win_slot_gen++;
 }
 static void reset_all_last_begin(void) {
@@ -873,6 +880,37 @@ static void tell_state(void);
 static void bring_back(void);
 
 static int cloak(HWND h, BOOL on) { return SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on)); }
+static int cloak_v(void *h, int on) { return cloak((HWND)h, on ? TRUE : FALSE); }
+
+// The windows a trim just took to 16x16 (the one hiding, `hiding`, and every other not visible; win_reveal.h):
+// held again as each is brought back, win_reshow_hold.
+static void win_note_trimmed(HWND hiding) {
+  for (int k = 0; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    if (!s->h) continue;
+    int hidden = (hiding && s->h == hiding) || !IsWindowVisible(s->h);
+    mb_win_note_trimmed(s->is_embedded_child || s->is_embedded_texture, hidden, &s->trimmed);
+    if (k == 0 && hidden) mb_win0_reveal_on_trim(&win0_reveal);
+  }
+}
+
+// Before a hidden window is shown again (mb_host_window_set_visible, op 9, bring_back): cloaked and held till its
+// first frame back is presented where its hide trimmed it, so DWM never composes the empty 16x16 buffer.
+static void win_reshow_hold(WinSlot *s) {
+  if (!s->h) return;
+  if (!mb_win_reshow_hold(s->h, s->is_embedded_child || s->is_embedded_texture, s->closing,
+                          IsWindowVisible(s->h) != 0, s->trimmed, &s->held, &s->present_retries, cloak_v))
+    return;
+  s->uncloak_retry_at = -1.0;
+  if (s == &win_slots[0]) mb_win0_reveal_on_trim(&win0_reveal);
+}
+
+// After a window's hide: a hold still waiting for its frame let go of (and uncloaked unless the app keeps it so).
+static void win_rehide_release(WinSlot *s) {
+  if (!s->h || s->closing || !s->held) return;
+  s->uncloak_retry_at = -1.0;
+  mb_win_rehide_release(s->h, s->closing, s->keep_cloaked, &s->held, &s->present_retries, cloak_v);
+}
 
 void mb_app_reveal_after_frame(int wid) {
   if (wid == 0 && hwnd) {
@@ -922,6 +960,7 @@ void mb_host_window_hide(void) {
     // (minimized, not hidden: on the taskbar, mb_host_window_show restores it as an iconic window)
     if (how == MB_TRAY_HIDE_MINIMIZE) window_hidden = 0;
     ShowWindow(hwnd, how == MB_TRAY_HIDE_MINIMIZE ? SW_MINIMIZE : SW_HIDE);
+    win_rehide_release(&win_slots[0]);
     (void)win_sync_raw_mouse();
     tell_state();
   }
@@ -953,29 +992,26 @@ void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 // After a round of frames, the compositor's beat waited for (mb_render_pace: what they presented taken by it): a window
 // held whose frame is there uncloaked, the first window once the app has shown it.
 static void held_shown_now(void) {
+  double now = mb_now_ms();
   for (int k = 1; k < MB_WINS; k++) {
     WinSlot *w = &win_slots[k];
     if (!w->h || w->held != 2 || w->closing) continue;
-    w->held = 0;
-    if (w->hidden_by_app) {
-      ShowWindow(w->h, SW_HIDE);
-      if (!w->keep_cloaked) cloak(w->h, FALSE);
-      continue;
-    }
-    if (!w->keep_cloaked) cloak(w->h, FALSE);
+    if (w->hidden_by_app) ShowWindow(w->h, SW_HIDE);
+    mb_win_held_shown_step(w->h, &w->held, w->keep_cloaked, now, &w->uncloak_retry_at, &w->paced_at,
+                           &w->paced_margin, cloak_v);
   }
-  if (win0_reveal == 2 && hwnd) {
-    win0_reveal = 0;
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
-  }
-  if (mb_win_try_reveal_win0(&window_to_show, &window_shown, hwnd != NULL, win_slots[0].submitted_this)) {
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
-  }
+  // (the first: one decision, whatever holds it, win_reveal.h mb_win0_reveal_step)
+  if (!hwnd) return;
+  WinSlot *w0 = &win_slots[0];
+  int first_ready = mb_win_try_reveal_win0(&window_to_show, &window_shown, 1, w0->submitted_this);
+  mb_win0_reveal_step(hwnd, &w0->held, &win0_reveal, first_ready, window_to_show && !window_shown, w0->closing,
+                      w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at, &w0->paced_margin, cloak_v);
 }
 
 // What the frames presented since the last round owe the compositor waited for, and what was held shown then.
 static void frames_paced_with(void (*pace_fn)(void)) {
-  if (win0_reveal == 2) mb_render_finish();
+  // (the first's reveal's frame finished for the compositor, not again at each round while its refused uncloak waits)
+  if (win0_reveal == 2 && !mb_win_uncloak_waits(mb_now_ms(), &win_slots[0].uncloak_retry_at)) mb_render_finish();
   double t0 = mb_now_ms();
   pace_fn();
   double waited = mb_now_ms() - t0;
@@ -2263,6 +2299,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
         if (mb_win_embed_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended())) {
           mb_render_trim_window(h);
+          win_note_trimmed(h);
         }
       } else if (!IsIconic(h) && !win_render_suspended()) {
         // Restore/redraw on show (standalone/top-level windows were trimmed to 16x16; embedded children stay warm).
@@ -2308,6 +2345,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
         mb_render_trim();
+        win_note_trimmed(NULL);
       } else if (IsWindowVisible(h) && !win_render_suspended()) {
         int occ_hidden = (!looked_at_run() && !ws->is_embedded_child && ws->occluded) ? 1 : 0;
         if (!occ_hidden) mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
@@ -4313,6 +4351,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (!h) return 0;
       WinSlot *s = &win_slots[wid];
       s->hidden_by_app = 0;
+      win_reshow_hold(s);
       if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !win_level_waits(s)) win_apply_slot_level(s);
       // (a panel: 1 only where it took the keys, win_front_panel; another window is raised without them)
       int took = 1;
@@ -4712,12 +4751,14 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     mb_non_mod_keys_clear(&s->phys_non_mod_keys);
     win_restore_external_fg(s);
     ShowWindow(s->h, SW_HIDE);
+    win_rehide_release(s);
     (void)win_sync_raw_mouse();
     tell_state();
     return;
   }
   s->hidden_by_app = 0;
   s->occluded = 0;
+  win_reshow_hold(s);
   // (an activating panel's level waiting for win_front_panel, as op 9's)
   int waits = !s->no_activate && win_level_waits(s);
   if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !waits) win_apply_slot_level(s);
@@ -4853,6 +4894,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
                            &orig_ws->held, &win0_reveal, &orig_ws->submitted_this, &orig_ws->presented_this,
                            &orig_ws->present_retries, &orig_ws->want_frame, &orig_ws->paced_at,
                            &orig_ws->paced_margin);
+  mb_win_trim_on_present(presented, &orig_ws->trimmed);
   // (a held window's frame that lets it be uncloaked: whether the compositor took it, or it was occluded)
   if (must_present && presented && win_fg_trace()) {
     fprintf(stderr, "mbui-fg reveal wid=%d composed=%d\n", orig_wid, mb_render_last_presented(orig_wid));
