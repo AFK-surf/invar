@@ -2311,9 +2311,23 @@ static gboolean win_closed_told(gpointer data) {
 static char role_path[4096];
 static void role_write(const MbRoleSizes *sizes) {
   char *dir = g_path_get_dirname(role_path);
-  if (g_mkdir_with_parents(dir, 0700) == 0)
-    g_file_set_contents_full(role_path, (const char *)sizes, sizeof *sizes, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  int made = g_mkdir_with_parents(dir, 0700);
   g_free(dir);
+  if (made != 0) return;
+  // Quit waits only briefly. Publish a complete cache without waiting for a disk flush.
+  char *tmp = g_strconcat(role_path, ".XXXXXX", NULL);
+  int fd = g_mkstemp_full(tmp, O_WRONLY | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    size_t done = 0;
+    while (done < sizeof *sizes) {
+      ssize_t n = write(fd, (const char *)sizes + done, sizeof *sizes - done);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      done += (size_t)n;
+    }
+    if (close(fd) != 0 || done != sizeof *sizes || rename(tmp, role_path) != 0) unlink(tmp);
+  }
+  g_free(tmp);
 }
 #include "role_store.h"
 

@@ -31,8 +31,13 @@ if command -v openbox >/dev/null; then
   wm=$!
 fi
 file="$XDG_STATE_HOME/$MBUI_APP_ID/window-sizes"
+shopt -s nullglob
+chmod 0644 "$file"
 "$1" save
 test -s "$file"
+[[ -f $file && ! -L $file && $(stat -c %a "$file") == 600 ]]
+leftovers=("$file".*)
+(( ${#leftovers[@]} == 0 ))
 if [[ -n $wm ]]; then
   "$1" maximize
   "$1" fullscreen
@@ -52,4 +57,11 @@ cmp "$file" "$root/saved"
 printf broken > "$file"
 "$1" default
 XDG_STATE_HOME="$root/saved" "$1" default
+# A directory at the destination makes rename fail, even when run as root.
+rm "$file"
+mkdir "$file"
+"$1" default
+[[ -d $file ]]
+leftovers=("$file".*)
+(( ${#leftovers[@]} == 0 ))
 echo 'linux_role_size_test: ok'
