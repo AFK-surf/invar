@@ -1,0 +1,419 @@
+// The rule of the first line (first_line.pion) between a mark and a block of several lines that lie in the same row
+// with words between them: the mark sits beside those words, not beside the block, and is not held to it ([icon][a
+// title of one line][a value of two lines], each centred). Where nothing worded lies between (a spacer, or words not
+// seen, laid over the rest or on another line of a wrapping row), it is held as ever.
+
+import "text"
+import "view"
+
+///|
+fn fld_icon(r : view::View) -> Unit {
+  r.box(fn(i : view::View) { i.width(16.0).height(16.0).ground(rgba(80, 120, 240, 255)) |> ignore }) |> ignore
+}
+
+///|
+fn fld_two(r : view::View) -> Unit {
+  r.box(fn(col : view::View) {
+    col.gap(4.0) |> ignore
+    col.box(fn(l : view::View) { l.words("First line title", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    col.box(fn(l : view::View) { l.words("Second line detail", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+  }) |> ignore
+}
+
+///|
+fn fld_title(r : view::View) -> Unit {
+  r.box(fn(l : view::View) { l.words("Title", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+}
+
+///|
+fn fld_spacer(r : view::View) -> Unit {
+  r.box(fn(s : view::View) { s.grow(1.0) |> ignore }) |> ignore
+}
+
+///|
+/// A row 600 wide (`wide`) and 12 in, its parts centred on it, 8 apart (`gap`), made by `make`; the faults of the
+/// first line found in it.
+fn fld_faults(make : (view::View) -> Unit, gap? : Double, wraps? : Bool, wide? : Double) -> Array[String] {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(r : view::View) {
+        r.row(true).align_items(view::Along::Middle).gap(gap.unwrap_or(8.0)).pad(12.0).width(wide.unwrap_or(600.0)) |> ignore
+        if wraps.unwrap_or(false) {
+          r.wraps(Some(12.0)) |> ignore
+        }
+        make(r)
+      }) |> ignore
+    },
+    w=640.0,
+    h=400.0,
+  )
+  let faults = t.first_line_faults()
+  t.dispose()
+  faults
+}
+
+///|
+fn fld_check(faults : Array[String], want : Int, label : String) -> Unit {
+  debug_assert(faults.length() == want, label + ": \{want} faults of the first line, found \{faults.length()}: " + faults.join("; "))
+}
+
+///|
+test "first line: an icon beside a title of one line, a block of two after it, is not held to the block" {
+  fld_check(
+    fld_faults(fn(r) {
+      fld_icon(r)
+      fld_title(r)
+      fld_two(r)
+    }),
+    0,
+    "[icon][title][two lines]",
+  )
+}
+
+///|
+test "first line: a trailing icon after a title of one line, a block of two before it, is not held to the block" {
+  fld_check(
+    fld_faults(fn(r) {
+      fld_two(r)
+      fld_title(r)
+      fld_icon(r)
+    }),
+    0,
+    "[two lines][title][icon]",
+  )
+}
+
+///|
+test "first line: an icon and a chevron beside a block of two, a spacer between, are both held to it" {
+  fld_check(
+    fld_faults(fn(r) {
+      fld_icon(r)
+      fld_two(r)
+      fld_spacer(r)
+      fld_icon(r)
+    }),
+    2,
+    "[icon][two lines][spacer][chevron]",
+  )
+}
+
+///|
+test "first line: an icon right of a block of two is held to it, a title between it and another block notwithstanding" {
+  fld_check(
+    fld_faults(fn(r) {
+      fld_two(r)
+      fld_icon(r)
+      fld_title(r)
+      fld_two(r)
+    }),
+    1,
+    "[two lines][icon][title][two lines]",
+  )
+}
+
+///|
+test "first line: words on another line of a wrapping row do not stand between an icon and its block" {
+  // (icon at 12 to 28, the block from 88, 60 apart, filling the first line; the title wrapped to the next, 32 to 82:
+  // under the room between them, not beside them)
+  fld_check(
+    fld_faults(
+      fn(r) {
+        fld_icon(r)
+        fld_two(r)
+        r.box(fn(l : view::View) { l.width(50.0).margin((20.0, 0.0, 0.0, 0.0)).words("Title", look=view::WordsLook::of(14.0)) |> ignore })
+        |> ignore
+      },
+      gap=60.0,
+      wraps=true,
+      wide=226.0,
+    ),
+    1,
+    "wrapping row",
+  )
+}
+
+///|
+test "first line: words on the line over them in a wrapping row do not stand between an icon and its block" {
+  // (the title, 32 to 82, and a part of no words on the first line; the icon, 12 to 28, and the block from 88 wrapped
+  // to the next: the title over the room between them, not beside them)
+  fld_check(
+    fld_faults(
+      fn(r) {
+        r.box(fn(l : view::View) { l.width(50.0).margin((20.0, 0.0, 0.0, 0.0)).words("Title", look=view::WordsLook::of(14.0)) |> ignore })
+        |> ignore
+        r.box(fn(f : view::View) { f.width(40.0).height(8.0) |> ignore }) |> ignore
+        fld_icon(r)
+        fld_two(r)
+      },
+      gap=60.0,
+      wraps=true,
+      wide=226.0,
+    ),
+    1,
+    "wrapping row, words on the line over",
+  )
+}
+
+///|
+test "first line: the same words on the same line between an icon and its block stand between them" {
+  fld_check(
+    fld_faults(
+      fn(r) {
+        fld_icon(r)
+        r.box(fn(l : view::View) { l.width(50.0).words("Title", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+        fld_two(r)
+      },
+      gap=5.0,
+    ),
+    0,
+    "the same, on one line",
+  )
+}
+
+///|
+test "first line: words not seen between an icon and its block do not stand between them" {
+  fld_check(
+    fld_faults(fn(r) {
+      fld_icon(r)
+      r.box(fn(l : view::View) { l.alpha(0.0).words("Title", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+      fld_two(r)
+    }),
+    1,
+    "[icon][title not seen][two lines]",
+  )
+}
+
+///|
+test "first line: words laid over the rest between an icon and its block do not stand between them" {
+  fld_check(
+    fld_faults(
+      fn(r) {
+        fld_icon(r)
+        r.box(fn(l : view::View) {
+          l.over(true, edges=(Some(48.0), Some(12.0), None, None)).words("Title", look=view::WordsLook::of(14.0)) |> ignore
+        })
+        |> ignore
+        fld_two(r)
+      },
+      gap=100.0,
+    ),
+    1,
+    "[icon][title over the rest][two lines]",
+  )
+}
+
+///|
+/// `[icon][c][two lines]` (`mirror`: `[two lines][c][icon]`), `c` made by `make`; the faults of the first line.
+fn fld_across(make : (view::View) -> Unit, mirror? : Bool, wraps? : Bool) -> Array[String] {
+  fld_faults(
+    fn(r) {
+      if mirror.unwrap_or(false) {
+        fld_two(r)
+        r.box(make) |> ignore
+        fld_icon(r)
+      } else {
+        fld_icon(r)
+        r.box(make) |> ignore
+        fld_two(r)
+      }
+    },
+    wraps?=wraps,
+  )
+}
+
+///|
+/// A part 60 wide and 140 tall, a title in it `down` from its top.
+fn fld_tall(down : Double) -> (view::View) -> Unit {
+  fn(c) {
+    c.width(60.0).height(140.0) |> ignore
+    c.box(fn(l : view::View) { l.margin((0.0, down, 0.0, 0.0)).words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+  }
+}
+
+///|
+test "first line: a title at the top or the foot of a tall part between does not stand between them" {
+  for mirror in [false, true] {
+    fld_check(fld_across(fld_tall(0.0), mirror~), 1, "title at the top (mirror \{mirror})")
+    fld_check(fld_across(fld_tall(120.0), mirror~), 1, "title at the foot (mirror \{mirror})")
+    fld_check(fld_across(fld_tall(60.0), mirror~), 0, "title in the middle (mirror \{mirror})")
+  }
+  fld_check(fld_across(fld_tall(0.0), wraps=true), 1, "title at the top, a wrapping row")
+  fld_check(fld_across(fld_tall(60.0), wraps=true), 0, "title in the middle, a wrapping row")
+}
+
+///|
+/// A part 60 wide and 20 tall between, a title in it made by `title`.
+fn fld_holding(title : (view::View) -> Unit) -> (view::View) -> Unit {
+  fn(c) {
+    c.width(60.0).height(20.0) |> ignore
+    c.box(title) |> ignore
+  }
+}
+
+///|
+test "first line: a title laid over the rest or moved off within a part between does not stand between them" {
+  fld_check(
+    fld_across(fld_holding(fn(l) { l.over(true, edges=(Some(0.0), Some(0.0), None, None)).words("T", look=view::WordsLook::of(14.0)) |> ignore })),
+    1,
+    "over",
+  )
+  // (over all only where the root holds it: within a part, in its place as any, standing between them)
+  fld_check(fld_across(fld_holding(fn(l) { l.over_all(true).words("T", look=view::WordsLook::of(14.0)) |> ignore })), 0, "over_all within")
+  fld_check(fld_across(fld_holding(fn(l) { l.shift((0.0, 75.0)).words("T", look=view::WordsLook::of(14.0)) |> ignore })), 1, "shifted")
+  fld_check(fld_across(fld_holding(fn(l) { l.words("T", look=view::WordsLook::of(14.0)) |> ignore })), 0, "in its place")
+}
+
+///|
+test "first line: a title cut away within a part between does not stand between them" {
+  fld_check(
+    fld_across(fn(c) {
+      c.width(0.0).clips(true) |> ignore
+      c.box(fn(l : view::View) { l.words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    }),
+    1,
+    "no wide, cut",
+  )
+  fld_check(
+    fld_across(fn(c) {
+      c.height(0.0).clips(true) |> ignore
+      c.box(fn(l : view::View) { l.words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    }),
+    1,
+    "no tall, cut",
+  )
+  fld_check(
+    fld_across(fn(c) {
+      c.box(fn(m : view::View) {
+        m.width(0.0).clips(true) |> ignore
+        m.box(fn(l : view::View) { l.words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+      })
+      |> ignore
+    }),
+    1,
+    "no wide within, cut",
+  )
+  fld_check(
+    fld_across(fn(c) {
+      c.width(60.0).height(20.0).clips(true) |> ignore
+      c.box(fn(l : view::View) { l.margin((0.0, 80.0, 0.0, 0.0)).words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    }),
+    1,
+    "under what cuts it",
+  )
+}
+
+///|
+test "first line: words of no ink or only spaces between do not stand between them" {
+  fld_check(fld_across(fn(c) { c.words("Title", look=view::WordsLook::of(14.0)).ink(rgba(0, 0, 0, 0)) |> ignore }), 1, "no ink")
+  fld_check(fld_across(fn(c) { c.words("   ", look=view::WordsLook::of(14.0)) |> ignore }), 1, "spaces")
+}
+
+///|
+test "first line: words reaching past the room between them do not stand between them" {
+  fld_check(
+    fld_across(fn(c) {
+      c.margin((-15.0, 0.0, -15.0, 0.0)).words("Title", look=view::WordsLook::of(14.0)) |> ignore
+    }),
+    1,
+    "over the icon",
+  )
+  fld_check(
+    fld_across(fn(c) {
+      c.width(60.0) |> ignore
+      c.box(fn(l : view::View) { l.margin((-22.0, 0.0, 0.0, 0.0)).words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    }),
+    1,
+    "out to the left",
+  )
+  fld_check(
+    fld_across(fn(c) {
+      c.width(60.0) |> ignore
+      c.box(fn(l : view::View) { l.margin((62.0, 0.0, 0.0, 0.0)).words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    }),
+    1,
+    "out to the right",
+  )
+}
+
+///|
+/// A run of `words` in ink `ink` (0: the paragraph's).
+fn fld_run(words : String, ink : Int64) -> text::Run {
+  text::Run::{ ..text::plain(words), color: ink }
+}
+
+///|
+/// A paragraph of `runs` between, in the paragraph's ink `ink`.
+fn fld_runs(runs : Array[text::Run], ink : Int64) -> (view::View) -> Unit {
+  fn(c) { c.words_runs(runs, ink~, look=view::WordsLook::of(14.0)) |> ignore }
+}
+
+///|
+test "first line: a paragraph between counts only by the runs it shows" {
+  let none = 0xEF221100L
+  let seen = 0x222222FFL
+  for mirror in [false, true] {
+    fld_check(fld_across(fld_runs([fld_run("Title", none)], seen), mirror~), 1, "its ink none (mirror \{mirror})")
+    fld_check(fld_across(fld_runs([fld_run("Title", 0L)], none), mirror~), 1, "the paragraph's ink none (mirror \{mirror})")
+    fld_check(fld_across(fld_runs([fld_run("Title", none), fld_run("   ", seen)], seen), mirror~), 1, "words of no ink, spaces seen (mirror \{mirror})")
+    fld_check(fld_across(fld_runs([fld_run("Title", seen)], none), mirror~), 0, "its own ink over none (mirror \{mirror})")
+    fld_check(fld_across(fld_runs([fld_run("Ti", none), fld_run("tle", seen)], seen), mirror~), 0, "one run of no ink, one seen (mirror \{mirror})")
+  }
+}
+
+///|
+/// This view lays out padding around children. Keep the unpadded case on the tall text node itself.
+fn fld_padded(top : Double, foot : Double) -> (view::View) -> Unit {
+  fn(c) {
+    c.width(60.0).height(140.0) |> ignore
+    if top == 0.0 && foot == 0.0 {
+      c.words("T", look=view::WordsLook::of(14.0)) |> ignore
+    } else {
+      c.padding((0.0, top, 0.0, foot)) |> ignore
+      c.box(fn(l : view::View) { l.words("T", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    }
+  }
+}
+
+///|
+test "first line: words laid out at the top or the foot of their own tall room between do not stand between them" {
+  for mirror in [false, true] {
+    fld_check(fld_across(fld_padded(120.0, 0.0), mirror~), 1, "room over them (mirror \{mirror})")
+    fld_check(fld_across(fld_padded(0.0, 120.0), mirror~), 1, "room under them (mirror \{mirror})")
+    fld_check(fld_across(fld_padded(60.0, 60.0), mirror~), 0, "room over and under them (mirror \{mirror})")
+    // (no room said: its one line laid out at its top, the rest of it empty)
+    fld_check(fld_across(fld_padded(0.0, 0.0), mirror~), 1, "one line at the top of its room (mirror \{mirror})")
+  }
+}
+
+///|
+/// Words (`runs`: a paragraph) in a box 60 wide and 220 tall between, `top` of room inside it over them, set in the
+/// middle of the rest where `middle`, by the column holding them.
+fn fld_middled(top : Double, middle : Bool, runs : Bool) -> (view::View) -> Unit {
+  fn(c) {
+    c.width(60.0).height(220.0).padding((0.0, top, 0.0, 0.0)) |> ignore
+    if middle {
+      c.justify(view::Lies::Middle) |> ignore
+    }
+    c.box(fn(l : view::View) {
+      if runs {
+        l.words_runs([text::plain("T")], look=view::WordsLook::of(14.0)) |> ignore
+      } else {
+        l.words("T", look=view::WordsLook::of(14.0)) |> ignore
+      }
+    }) |> ignore
+  }
+}
+
+///|
+test "first line: words set in the middle of their own tall room between count where they are drawn" {
+  // (the row 244 tall, the icon and the block about its middle (110 to 134 or so): words in the middle of 220 there,
+  // stand between; at the top of it, or in the middle of what 100 of room over them leaves (from 172), do not)
+  for mirror in [false, true] {
+    for runs in [false, true] {
+      let said = "(mirror \{mirror}, a paragraph \{runs})"
+      fld_check(fld_across(fld_middled(0.0, true, runs), mirror~), 0, "in the middle " + said)
+      fld_check(fld_across(fld_middled(0.0, false, runs), mirror~), 1, "at the top " + said)
+      fld_check(fld_across(fld_middled(100.0, true, runs), mirror~), 1, "in the middle under 100 of room " + said)
+    }
+  }
+}
