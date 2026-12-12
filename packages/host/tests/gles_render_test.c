@@ -255,6 +255,72 @@ static void checked_get_integerv(GLenum pname, GLint *params) {
   epoxy_glGetIntegerv(pname, params);
 }
 
+// Every new 2D texture of the renderer's formats filled with a loud non-zero value before the renderer sees it: a
+// driver (llvmpipe) zero-fills new storage, which would hide a texel the renderer shows without ever writing or clearing
+// it; a tiler's driver does not. Never reads glGetError (that would swallow an error the code under test checks): when
+// the storage itself failed the upload fails too and the first error is the one kept.
+static int failed; // (defined with CHECK below)
+static void tex_poison_2d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+  if (target != GL_TEXTURE_2D || width <= 0 || height <= 0 || levels <= 0) return;
+  GLenum format, type;
+  size_t bpp;
+  unsigned char texel[16];
+  if (internalformat == GL_RGBA8) {
+    const uint32_t v = 0xFFDD22EEu; // bytes EE 22 DD FF
+    format = GL_RGBA; type = GL_UNSIGNED_BYTE; bpp = 4;
+    memcpy(texel, &v, 4);
+  } else if (internalformat == GL_RGB10_A2) {
+    const uint32_t v = 900u | (100u << 10) | (850u << 20) | (3u << 30);
+    format = GL_RGBA; type = GL_UNSIGNED_INT_2_10_10_10_REV; bpp = 4;
+    memcpy(texel, &v, 4);
+  } else if (internalformat == GL_RGBA16F) {
+    const float v[4] = {0.93f, 0.13f, 0.86f, 1.0f};
+    format = GL_RGBA; type = GL_FLOAT; bpp = 16;
+    memcpy(texel, v, 16);
+  } else if (internalformat == GL_R8) {
+    format = GL_RED; type = GL_UNSIGNED_BYTE; bpp = 1;
+    texel[0] = 0xA5;
+  } else {
+    return;
+  }
+  static unsigned char *buf;
+  static size_t buf_cap;
+  size_t need = (size_t)width * (size_t)height * bpp;
+  if (need > buf_cap) {
+    unsigned char *nb = realloc(buf, need);
+    if (!nb) {
+      fprintf(stderr, "%s:%d: failed: tex_poison_2d realloc(%zu) failed\n", __FILE__, __LINE__, need);
+      failed++;
+      return;
+    }
+    buf = nb;
+    buf_cap = need;
+  }
+  for (size_t i = 0; i < need; i += bpp) memcpy(buf + i, texel, bpp);
+  GLint align = 4, row_len = 0, skip_px = 0, skip_rows = 0, pbo = 0;
+  epoxy_glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+  epoxy_glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_len);
+  epoxy_glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_px);
+  epoxy_glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+  epoxy_glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+  if (pbo) epoxy_glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  epoxy_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  epoxy_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  epoxy_glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  epoxy_glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  for (GLsizei l = 0; l < levels; l++) {
+    GLsizei lw = width >> l, lh = height >> l;
+    if (lw < 1) lw = 1;
+    if (lh < 1) lh = 1;
+    epoxy_glTexSubImage2D(GL_TEXTURE_2D, l, 0, 0, lw, lh, format, type, buf);
+  }
+  epoxy_glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+  epoxy_glPixelStorei(GL_UNPACK_ROW_LENGTH, row_len);
+  epoxy_glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_px);
+  epoxy_glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+  if (pbo) epoxy_glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)pbo);
+}
+
 static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
   if (internalformat == GL_RGBA16F) {
     sim_f16_2d_calls++;
@@ -277,6 +343,7 @@ static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum interna
     return;
   }
   epoxy_glTexStorage2D(target, levels, internalformat, width, height);
+  tex_poison_2d(target, levels, internalformat, width, height);
 }
 
 static void checked_tex_storage_3d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height,
@@ -6005,6 +6072,29 @@ int main(void) {
         }
       }
 
+      // 24z) New 2D storage comes poisoned (tex_poison_2d), not zeroed as llvmpipe leaves it: a texel the renderer
+      //      shows without writing or clearing it reads back loud, as uninitialized memory on a tiler would.
+      {
+        GLuint pt = 0, pf = 0;
+        glGenTextures(1, &pt);
+        glBindTexture(GL_TEXTURE_2D, pt);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 4, 4);
+        glGenFramebuffers(1, &pf);
+        glBindFramebuffer(GL_FRAMEBUFFER, pf);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pt, 0);
+        uint8_t poison_px[4] = {0, 0, 0, 0};
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(3, 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, poison_px);
+        CHECK(poison_px[0] == 0xEE && poison_px[1] == 0x22 && poison_px[2] == 0xDD && poison_px[3] == 0xFF);
+        glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+        glDeleteFramebuffers(1, &pf);
+        glDeleteTextures(1, &pt);
+        CHECK(glGetError() == GL_NO_ERROR);
+        if (poison_px[0] == 0xEE && poison_px[1] == 0x22 && poison_px[2] == 0xDD && poison_px[3] == 0xFF) {
+          printf("gles_render: new_texture_storage_poisoned ok\n");
+        }
+      }
+
       // 25) Progressive blur partial-subrect / scissored invalidate guard, initial level_tex zero-clear,
       //     and glass-slot cache budget reuse (no per-frame glTexStorage2D/glDeleteTextures thrash at cap):
       {
@@ -6056,9 +6146,9 @@ int main(void) {
           CHECK(fb_invalidates_while_scissored == 0);
           CHECK(fb_invalidates == 0);
 
-          // Regression guards (software Mesa zero-initializes new storage by default, so these verify no
-          // future regression breaks slot padding cleanliness or cache-hit parity):
-          // verify unwritten padding texel at (bw - 1, bh - 1) of the allocated progressive slot is zeroed.
+          // Regression guards for slot padding cleanliness and cache-hit parity: new storage comes poisoned
+          // (tex_poison_2d, 24z), not zeroed as llvmpipe leaves it, so the padding texel at (bw - 1, bh - 1) of the
+          // allocated progressive slot, never written by the blur, reads zero only through level_tex's own clear.
           glass_slot *prog_slot = NULL;
           for (int i = 0; i < MB_GLASS_SLOTS; i++) {
             if (slots[i].valid && slots[i].bt && slots[i].grab.progressive) { prog_slot = &slots[i]; break; }

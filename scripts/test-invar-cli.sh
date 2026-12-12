@@ -724,6 +724,92 @@ with tempfile.TemporaryDirectory() as td:
     assert got == expected, f"unexpected E015: got {got}, want {expected}"
 print("OK: INVAR_E015_TREE_DISPOSE_KEEPS audit guard (fields over lines, structs and enums of numbers, let_go of its own, kept list)")
 PY
+
+  # 3f. Verify INVAR_E017_RAW_GLES_INVALIDATE: glInvalidateFramebuffer only inside the closed bodies of gles_render.h's
+  # gl_discard_for_full_pass / gl_blit_whole_final; comments, strings and line continuations as C reads them; the
+  # repository's root audited however it is named, an external app's not
+  python3 -B - "$INVAR" "$ROOT" <<'PY'
+import json, os, shutil, subprocess, sys, tempfile
+
+invar_cli, root = sys.argv[1], sys.argv[2]
+code = "INVAR_E017_RAW_GLES_INVALIDATE"
+
+def e017(cli, target=None, cwd=None):
+    argv = [sys.executable, cli, "audit", "--no-reactive", "--json"] + ([target] if target else [])
+    r = subprocess.run(argv, capture_output=True, text=True, cwd=cwd)
+    d = json.loads(r.stdout)
+    return r.returncode, sorted((x["file"], x["line"], x["severity"]) for x in d["diagnostics"] if x["code"] == code)
+
+for target, cwd in ((None, None), (root, None), (".", root)):
+    _, got = e017(invar_cli, target, cwd)
+    assert got == [], f"unexpected E017 on the repository ({target!r}): {got}"
+
+raw = "static void f(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"
+with tempfile.TemporaryDirectory() as td:
+    # a repository root of its own (scripts/invar inside, a pion.toml at its root): audited when passed explicitly
+    rr = os.path.join(td, "repo")
+    os.makedirs(os.path.join(rr, "scripts"))
+    os.makedirs(os.path.join(rr, "packages", "host", "native"))
+    shutil.copyfile(invar_cli, os.path.join(rr, "scripts", "invar"))
+    open(os.path.join(rr, "pion.toml"), "w").write('[package]\nname = "repo"\nversion = "0.1.0"\n')
+    open(os.path.join(rr, "packages", "host", "native", "other.c"), "w").write(raw)
+    rc, got = e017(os.path.join(rr, "scripts", "invar"), rr)
+    assert rc != 0 and got == [("packages/host/native/other.c", 1, "error")], f"repo root passed explicitly: rc={rc} {got}"
+    # an external app (a pion.toml, not the repository the audit runs from): not audited for E017
+    app = os.path.join(td, "app")
+    os.makedirs(os.path.join(app, "packages", "host", "native"))
+    open(os.path.join(app, "pion.toml"), "w").write('[package]\nname = "app"\nversion = "0.1.0"\n')
+    open(os.path.join(app, "packages", "host", "native", "other.c"), "w").write(raw)
+    _, got = e017(invar_cli, app)
+    assert got == [], f"external app audited for E017: {got}"
+
+    ws = os.path.join(td, "ws")
+    native = os.path.join(ws, "packages", "host", "native")
+    os.makedirs(native)
+    gles = os.path.join(native, "gles_render.h")
+    shutil.copyfile(os.path.join(root, "packages", "host", "native", "gles_render.h"), gles)
+    _, got = e017(invar_cli, ws)
+    assert got == [], f"unexpected E017 on the helpers alone: {got}"
+    n_gles = open(gles).read().count("\n")
+    open(gles, "a").write(
+        "static void raw_discard(void) {\n"                                     # n+1
+        "  const GLenum att = GL_COLOR_ATTACHMENT0;\n"                          # n+2
+        "  glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);\n"                 # n+3 reported
+        "}\n"                                                                   # n+4
+        "static inline void gl_discard_for_full_pass(GLenum target, GLenum att) {\n"  # n+5 never closed: no exemption
+        "  glInvalidateFramebuffer(target, 1, &att);\n"                         # n+6 reported
+    )
+    open(os.path.join(native, "other_host.c"), "w").write(
+        "// glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);\n"                # 1 comment
+        "/* glInvalidateFramebuffer(GL_FRAMEBUFFER,\n"                          # 2 block comment
+        "   1, &att); */\n"                                                     # 3
+        "static const char *s = \"glInvalidateFramebuffer(\";\n"                # 4 string
+        "static void gl_discard_for_full_pass_like(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"  # 5 reported
+        "static void f(void) { gl_discard_for_full_pass(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0); }\n"  # 6 a call: fine
+        "static void g(void) {\n"                                               # 7
+        "  glInvalidateFramebuffer (GL_DRAW_FRAMEBUFFER, 1, &att);\n"           # 8 reported
+        "}\n"                                                                   # 9
+        "static void gl_discard_for_full_pass(GLenum t, GLenum a) { glInvalidateFramebuffer(t, 1, &a); }\n"  # 10 not gles_render.h: reported
+        "static void h(void) { (glInvalidateFramebuffer)(GL_FRAMEBUFFER, 1, 0); }\n"  # 11 parenthesized: reported
+        "static void k(void) { ((glInvalidateFramebuffer))(GL_FRAMEBUFFER, 1, 0); }\n"  # 12 reported
+        "static void l(void) { glInval\\\n"                                     # 13 continued: reported at 13
+        "idateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"                           # 14
+        "// a comment continued \\\n"                                           # 15 the comment goes on into 16
+        "glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0);\n"                      # 16 inside it: not reported
+        "static void m(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"  # 17 reported (line kept after both)
+    )
+    rc, got = e017(invar_cli, ws)
+    o = "packages/host/native/other_host.c"
+    expected = sorted([
+        ("packages/host/native/gles_render.h", n_gles + 3, "error"),
+        ("packages/host/native/gles_render.h", n_gles + 6, "error"),
+        (o, 5, "error"), (o, 8, "error"), (o, 10, "error"), (o, 11, "error"), (o, 12, "error"), (o, 13, "error"),
+        (o, 17, "error"),
+    ])
+    assert rc != 0, f"expected audit to fail on E017, got rc=0"
+    assert got == expected, f"unexpected E017: got {got}, want {expected}"
+print("OK: INVAR_E017_RAW_GLES_INVALIDATE audit guard (repository root by any name, external apps skipped, closed helper bodies of gles_render.h only, parenthesized names, line continuations, comments/strings ignored)")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 
