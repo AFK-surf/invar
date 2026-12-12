@@ -269,7 +269,7 @@ test "scroll_shift: rotated instance inside scrolled group rejects ScrollShift e
   debug_assert(d.shift() is None, "rotated instance inside scrolled group must reject ScrollShift")
 }
 
-test "scroll_shift: subpixel 2.01px displacement is rejected by 1e-3 tolerance" {
+fn ss_reject_subpixel(scale : Double, pixels : Double) -> Unit {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let mk = fn(y : Double) -> FixedArray[Float] {
@@ -277,10 +277,21 @@ test "scroll_shift: subpixel 2.01px displacement is rejected by 1e-3 tolerance" 
     ss_head(f, 0, 1, 1, 0.0, y, 0.0, 0.0, 400.0, 600.0)
     f
   }
-  let _ = d.next(mk(0.0), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  // 1.005pt * 2.0 = 2.01px (diff 1e-2 >= 1e-3)
-  let _ = d.next(mk(1.005), 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d.shift() is None, "2.01px subpixel displacement must reject ScrollShift")
+  let _ = d.next(mk(0.0), 1, 400.0, 600.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d.next(mk(pixels / scale), 1, 400.0, 600.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is None, "subpixel displacement must reject ScrollShift")
+}
+
+test "scroll_shift: reject 2.0008px displacement at exact scales" {
+  for scale in [1.0, 2.0, 4.0] { ss_reject_subpixel(scale, 2.0008) }
+}
+
+test "scroll_shift: reject 2.000008px displacement at exact scales" {
+  for scale in [1.0, 2.0, 4.0] { ss_reject_subpixel(scale, 2.000008) }
+}
+
+test "scroll_shift: reject 2.01px displacement even with fractional pixel steps" {
+  for scale in [3.0, 3.6] { ss_reject_subpixel(scale, 2.01) }
 }
 
 test "scroll_shift: continuous rounded clip extends compensation band by corner_sl.h multiplier" {

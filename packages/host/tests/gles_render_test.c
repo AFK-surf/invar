@@ -1422,13 +1422,85 @@ static void frame_mail_quiet_test(void) {
     CHECK(fm_take(&got));
     offscreen = 0;
     canvas_ok = 1;
+    shift_warm_ttl = 4;
     fm_keep(&got, 0);
-    CHECK(!shift_has && canvas_ok == 0);
+    CHECK(!shift_has && !canvas_ok && !shift_warm_ttl);
     offscreen = 1;
   }
   dirty_told = dirty_whole = dirty_n = 0;
   shift_has = 0;
   if (failed == f0) printf("gles_render: frame_mail_quiet ok\n");
+}
+
+static void scroll_compare(const char *label, GLuint fb, const unsigned char *ref, double scale, int keyboard) {
+  unsigned char *got = pixels_of_fb(fb);
+  int pixels = fb_w * fb_h, changed = 0, large = 0, peak = 0;
+  for (int i = 0; i < pixels; i++) {
+    int delta = max_pixel_diff(got + 4 * i, ref + 4 * i, 4);
+    if (delta > peak) peak = delta;
+    changed += delta != 0;
+    large += delta >= 2;
+  }
+  printf("scroll_%s %.1fx keyboard=%d max_diff=%d changed=%d/%d >=2=%d\n",
+         label, scale, keyboard, peak, changed, pixels, large);
+  CHECK(!large && changed * 200 < pixels);
+  if (scale <= 2) CHECK(!changed);
+  free(got);
+}
+
+static void scroll_bands(double left, double w, double h, double scale, int dy) {
+  mb_host_render_scroll_shift(left, 0, w - left, h, 0, dy);
+  mb_host_render_dirty(0, 0, w, 90);
+  mb_host_render_dirty(0, h - 90, w, 90);
+  mb_host_render_dirty(left, 0, 1 / scale - left, h);
+  double edge = floor(w * scale) / scale;
+  if (edge < w) mb_host_render_dirty(edge, 0, w - edge, h);
+}
+
+// The first pending frame changes a row's color. The later frame carries
+// that edit, so moving only the exposed strips would leave the old color.
+static void scroll_mail_test(GLuint fb, double scale) {
+  static const int steps[][2] = {{-18, -18}, {-18, 18}, {-18, 0}, {0, -18}};
+  static const char *labels[] = {"mail_add", "mail_cancel", "mail_first", "mail_last"};
+  const double w = 351, h = 805;
+  float row[MB_INST];
+  for (int k = 0; k < 4; k++) {
+    int total = steps[k][0] + steps[k][1];
+    mb_render_trim();
+    CHECK(!canvas_ok && !shift_warm_ttl);
+    rect_at(row, 15, 390 + total / scale, 300, 30, 0, 0, 1, 0, 0, w, h);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(row, 1, 1, 1, 1);
+    unsigned char *ref = pixels_of_fb(fb);
+    rect_at(row, 15, 390, 300, 30, 0, 1, 0, 0, 0, w, h);
+    mb_host_render_scroll_shift(0, 0, w, h, 0, -18);
+    mb_host_render_dirty(0, h - 18 / scale, w, 18 / scale);
+    gl_present(row, 1, 1, 1, 1);
+    GLuint prior = canvas_fb;
+    CHECK(canvas_ok && prior && !canvas_fb2 && shift_warm_ttl == 4);
+    double y = 390;
+    for (int i = 0; i < 2; i++) {
+      int dy = steps[k][i];
+      y += dy / scale;
+      if (dy) {
+        fm_said_shift(0, 0, w, h, 0, dy);
+        fm_said(0, dy > 0 ? 0 : h + dy / scale, w, fabs(dy / scale));
+      }
+      if (!i) fm_said(15, y, 300, 30);
+      else fm_said(0, 0, 0, 0);
+      float *f = fm_present(gl_frame_floats(1), 1, 1, 1, 1, w, h, scale);
+      rect_at(f, 15, y, 300, 30, 0, 0, 1, 0, 0, w, h);
+      CHECK(fm_publish());
+    }
+    handed_frame got;
+    CHECK(fm_take(&got));
+    CHECK(!got.said.whole && got.said.has_shift == (total != 0) && got.said.shift_dy_px == total);
+    fm_keep(&got, 1);
+    gl_present_kept(kept_count, kept_r, kept_g, kept_b);
+    CHECK(canvas_ok && (total ? canvas_fb2 == prior && canvas_fb != prior : canvas_fb == prior));
+    scroll_compare(labels[k], fb, ref, scale, 0);
+    free(ref);
+  }
 }
 
 // A list header containing row headers, with fixed glass above both ends.
@@ -1481,36 +1553,59 @@ static void scroll_density_test(double scale, int keyboard) {
   sc[1] = (float)(-41 / scale);
   mb_host_render_dirty(0, 0, -1, -1);
   gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
-  unsigned char *ref = pixels_of_fb(fb);
-  CHECK(!canvas_ok);
+  unsigned char *ref = pixels_of_fb(fb), *start = NULL;
+  CHECK(!canvas_ok && !shift_warm_ttl);
+  if (!keyboard) {
+    sc[1] = (float)(-10 / scale);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
+    start = pixels_of_fb(fb);
+  }
   mb_render_trim();
   GLuint first = 0;
   for (int pass = 0; pass < 2; pass++) {
     sc[1] = (float)((pass ? -41 : -10) / scale);
-    mb_host_render_scroll_shift(sc[16], 0, w - sc[16], h, 0, pass ? -31 : -10);
-    mb_host_render_dirty(0, 0, w, 90);
-    mb_host_render_dirty(0, h - 90, w, 90);
-    mb_host_render_dirty(sc[16], 0, 1 / scale - sc[16], h - 31 / scale);
-    double edge = floor(w * scale) / scale;
-    if (edge < w) mb_host_render_dirty(edge, 0, w - edge, h - 31 / scale);
+    scroll_bands(sc[16], w, h, scale, pass ? -31 : -10);
     gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
     CHECK(canvas_ok && canvas_fb && vy0 == fb_h - (int)round(h * scale));
-    if (!pass) first = canvas_fb;
+    if (!pass) {
+      first = canvas_fb;
+      CHECK(!canvas_fb2 && shift_warm_ttl == 4);
+    }
   }
   CHECK(canvas_fb != first && canvas_fb2 == first);
-  unsigned char *got = pixels_of_fb(fb);
-  int pixels = fb_w * fb_h, changed = 0, large = 0, peak = 0;
-  for (int i = 0; i < pixels; i++) {
-    int delta = max_pixel_diff(got + 4 * i, ref + 4 * i, 4);
-    if (delta > peak) peak = delta;
-    changed += delta != 0;
-    large += delta >= 2;
+  scroll_compare("density", fb, ref, scale, keyboard);
+  if (!keyboard) {
+    // A reverse blit restores the earlier frame. Interrupt scrolling with
+    // a different full frame, then reverse from that new content again.
+    for (int pass = 0; pass < 4; pass++) {
+      GLuint prior = canvas_fb;
+      int reverse = !(pass & 1);
+      if (pass == 1) {
+        sc[1] = (float)(-41 / scale);
+        mb_host_render_dirty(0, 0, -1, -1);
+        gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
+        CHECK(canvas_ok && canvas_fb == prior && shift_warm_ttl == 3);
+        scroll_compare("interrupted", fb, ref, scale, keyboard);
+        continue;
+      }
+      sc[1] = (float)((reverse ? -10 : -41) / scale);
+      scroll_bands(sc[16], w, h, scale, reverse ? 31 : -31);
+      gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
+      CHECK(canvas_ok && canvas_fb != prior && canvas_fb2 == prior && shift_warm_ttl == 4);
+      scroll_compare(pass == 0 ? "reverse" : pass == 2 ? "resume" : "forward",
+                     fb, reverse ? start : ref, scale, keyboard);
+    }
+    for (int i = 0; i < 5; i++) {
+      sc[1] = (float)((i & 1 ? -41 : -10) / scale);
+      mb_host_render_dirty(0, 0, -1, -1);
+      gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
+      CHECK(canvas_ok == (i < 4) && shift_warm_ttl == (i < 4 ? 3 - i : 0));
+    }
+    scroll_compare("static", fb, start, scale, keyboard);
+    scroll_mail_test(fb, scale);
+    free(start);
   }
-  printf("scroll_density %.1fx keyboard=%d max_diff=%d changed=%d/%d >=2=%d\n",
-         scale, keyboard, peak, changed, pixels, large);
-  CHECK(!large && changed * 200 < pixels);
-  if (scale <= 2) CHECK(!changed);
-  free(got);
   free(ref);
   for (int i = 0; i <= rows; i++) mb_host_group_drop(9200 + i);
   mb_render_trim();
@@ -7592,6 +7687,8 @@ int main(void) {
   scroll_density_test(3, 0);
   scroll_density_test(3.6, 0);
   scroll_density_test(2, 1);
+  scroll_density_test(3, 1);
+  scroll_density_test(3.6, 1);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);

@@ -613,6 +613,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_colourAtlasTexture(JNIEnv *env, jcl
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
   fm_shown(0);
+  canvas_invalidate();
   fb_w = w;
   fb_h = h;
   // (a surface made again or changed, the context kept: its framebuffer checked anew as the next frame is drawn)

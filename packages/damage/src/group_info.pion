@@ -101,8 +101,8 @@ fn GroupAt::inner(self : GroupAt, h : GroupAt, room : Int) -> GroupAt {
     id: h.id,
     first: h.first,
     n: if h.n > room { room } else { h.n },
-    dx: if self.shift_from is Some(_) { (self.dx + h.dx).to_float().to_double() } else { self.dx + h.dx },
-    dy: if self.shift_from is Some(_) { (self.dy + h.dy).to_float().to_double() } else { self.dy + h.dy },
+    dx: if self.shift_from is Some(_) { (self.dx.to_float() + h.dx.to_float()).to_double() } else { self.dx + h.dx },
+    dy: if self.shift_from is Some(_) { (self.dy.to_float() + h.dy.to_float()).to_double() } else { self.dy + h.dy },
     shift_from: match self.shift_from {
       Some((x, y)) => Some((x + h.dx.to_float(), y + h.dy.to_float()))
       None => None

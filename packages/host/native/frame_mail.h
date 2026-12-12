@@ -346,7 +346,7 @@ static void fm_keep(handed_frame *got, int shown) {
   } else {
     dirty_told = dirty_whole = dirty_n = 0;
     shift_has = 0;
-    if (!offscreen) canvas_ok = 0;
+    if (!offscreen) canvas_invalidate();
   }
   fm_pool_give(was, was_cap);
 }
