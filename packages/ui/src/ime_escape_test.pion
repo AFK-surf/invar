@@ -1,0 +1,311 @@
+import "signals"
+import "view"
+
+fn ime_esc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ime_escape_test: " + msg)
+  }
+}
+
+test "ime_escape: Field composing blocks View::on_key, on_key_first, and Keymap Escape without clearing marked" {
+  let f = Field::new(text="hi")
+  let first_hits = signals::ref_new(0)
+  let on_key_hits = signals::ref_new(0)
+  let action_hits = signals::ref_new(0)
+  let km = view::Keymap::new([
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_escape, mods: 0 }],
+      action: "esc.close",
+      when: view::KeyWhen::Always,
+    },
+  ])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.keymap(km)
+      root.on_action("esc.close", fn(_a : view::ActionAt) -> Bool {
+        action_hits.v = action_hits.v + 1
+        true
+      })
+      root.on_key(fn(e : view::Key) -> Bool {
+        if e.code == key_escape && e.mods == 0 {
+          on_key_hits.v = on_key_hits.v + 1
+          return false
+        }
+        false
+      })
+      root.box(fn(first_box : view::View) {
+        first_box.on_key_first(fn(e : view::Key) -> Bool {
+          if e.code == key_escape && e.mods == 0 {
+            first_hits.v = first_hits.v + 1
+            return false
+          }
+          false
+        })
+      })
+      field(root, f, max_lines=1, label="Input") |> ignore
+    },
+    w=400.0,
+    h=200.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("nihao")
+  t.frame(ms=16.0)
+  let let_go_before = t.ime_let_go()
+  t.key(key_escape)
+  t.frame(ms=16.0)
+  ime_esc_assert(first_hits.v == 0, "on_key_first must not fire during Field composition, got \{first_hits.v}")
+  ime_esc_assert(on_key_hits.v == 0, "View::on_key must not fire during Field composition, got \{on_key_hits.v}")
+  ime_esc_assert(action_hits.v == 0, "Keymap Escape action must not fire during Field composition, got \{action_hits.v}")
+  ime_esc_assert(f.composing() && f.st.marked == "nihao", "marked text must stay intact, got '\{f.st.marked}'")
+  ime_esc_assert(t.ime_let_go() == let_go_before, "framework must not force h_ime_let_go on Escape")
+
+  // After composition finishes, unmodified Escape reaches on_key_first -> View::on_key -> Keymap normally.
+  t.compose("")
+  t.frame(ms=16.0)
+  t.key(key_escape)
+  t.frame(ms=16.0)
+  ime_esc_assert(first_hits.v == 1, "on_key_first must fire after composition ends, got \{first_hits.v}")
+  ime_esc_assert(on_key_hits.v == 1, "View::on_key must fire after composition ends, got \{on_key_hits.v}")
+  ime_esc_assert(action_hits.v == 1, "Keymap Escape action must fire after composition ends, got \{action_hits.v}")
+  t.dispose()
+}
+
+test "ime_escape: Field composing in tree blocks old-frame frame.escape overlay dismissal until compose ends" {
+  let f = Field::new()
+  let open = signals::ref_new(true)
+  let esc_hits = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if open.v {
+        c.overlay(
+          "ime_tree_old_esc",
+          escape=true,
+          on_escape=fn() {
+            esc_hits.v = esc_hits.v + 1
+            open.v = false
+            true
+          },
+          fn() { c.text("Floating") |> ignore },
+        )
+        |> ignore
+      }
+    },
+    w=400.0,
+    h=240.0,
+    tree=fn(root : view::View) { field(root, f, max_lines=1, label="Input") |> ignore },
+  )
+  t.check_looks(false)
+  f.focus()
+  t.frame()
+  t.compose("pinyin")
+  t.frame()
+  ime_esc_assert(f.composing() && f.st.marked == "pinyin", "tree Field is composing")
+  let let_go_before = t.ime_let_go()
+  t.key(key_escape)
+  t.frame()
+  ime_esc_assert(open.v && esc_hits.v == 0, "old-frame escape overlay must not close during tree Field composition")
+  ime_esc_assert(f.composing() && f.st.marked == "pinyin", "marked text must stay intact")
+  ime_esc_assert(t.ime_let_go() == let_go_before, "framework must not force h_ime_let_go")
+
+  t.compose("")
+  t.frame()
+  t.key(key_escape)
+  t.frame()
+  ime_esc_assert(!open.v && esc_hits.v == 1, "old-frame escape overlay must close after composition ends")
+  t.dispose()
+}
+
+test "ime_escape: pure old-frame Field composing blocks modal/escape overlay dismissal until compose ends" {
+  let f = Field::new()
+  let open = signals::ref_new(true)
+  let esc_hits = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if open.v {
+        c.overlay(
+          "ime_old_modal",
+          modal=true,
+          escape=true,
+          on_escape=fn() {
+            esc_hits.v = esc_hits.v + 1
+            open.v = false
+            true
+          },
+          fn() { c.editor("ime_old_field", field=f) |> ignore },
+        )
+        |> ignore
+      }
+    },
+    w=400.0,
+    h=240.0,
+  )
+  t.frame()
+  f.focus()
+  t.frame()
+  t.compose("kana")
+  t.frame()
+  ime_esc_assert(f.composing() && f.st.marked == "kana", "old-frame Field is composing")
+  let let_go_before = t.ime_let_go()
+  t.key(key_escape)
+  t.frame()
+  ime_esc_assert(open.v && esc_hits.v == 0, "old-frame modal escape overlay must stay open during IME composition")
+  ime_esc_assert(f.composing() && f.st.marked == "kana", "old-frame marked text must remain intact")
+  ime_esc_assert(t.ime_let_go() == let_go_before, "framework must not force h_ime_let_go on old-frame Escape")
+
+  t.compose("")
+  t.frame()
+  t.key(key_escape)
+  t.frame()
+  ime_esc_assert(!open.v && esc_hits.v == 1, "old-frame modal escape overlay must close after composition ends")
+  t.dispose()
+}
+
+test "ime_escape: Field composing allows modified Escape (Shift+Esc, Ctrl+Esc)" {
+  let f = Field::new()
+  let shift_hits = signals::ref_new(0)
+  let ctrl_hits = signals::ref_new(0)
+  let km = view::Keymap::new([
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_escape, mods: mod_ctrl }],
+      action: "esc.ctrl",
+      when: view::KeyWhen::Always,
+    },
+  ])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.keymap(km)
+      root.on_action("esc.ctrl", fn(_a : view::ActionAt) -> Bool {
+        ctrl_hits.v = ctrl_hits.v + 1
+        true
+      })
+      root.on_key(fn(e : view::Key) -> Bool {
+        if e.code == key_escape && e.mods == mod_shift {
+          shift_hits.v = shift_hits.v + 1
+          return true
+        }
+        false
+      })
+      field(root, f, max_lines=1, label="Input") |> ignore
+    },
+    w=400.0,
+    h=200.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("ni")
+  t.frame(ms=16.0)
+  t.key(key_escape, mods=mod_shift)
+  t.key(key_escape, mods=mod_ctrl)
+  t.frame(ms=16.0)
+  ime_esc_assert(shift_hits.v == 1, "Shift+Escape must pass through during composition, got \{shift_hits.v}")
+  ime_esc_assert(ctrl_hits.v == 1, "Ctrl+Escape must pass through to Keymap during composition, got \{ctrl_hits.v}")
+  ime_esc_assert(f.composing() && f.st.marked == "ni", "modified Escape must not clear marked text")
+  t.dispose()
+}
+
+test "ime_escape: DocSurface composing blocks View::on_key, Keymap, model on_key, and old-frame escape" {
+  let h = TestDocHarness::new([("b0", "Hello")])
+  let ancestor_esc = signals::ref_new(0)
+  let action_hits = signals::ref_new(0)
+  let shift_hits = signals::ref_new(0)
+  let overlay_open = signals::ref_new(true)
+  let overlay_esc = signals::ref_new(0)
+  let model = h.make_model(
+    on_key=fn(code : Int, mods : Int) -> Bool {
+      h.keys_seen.push((code, mods))
+      false
+    },
+  )
+  let ds = DocSurface::new(model)
+  let km = view::Keymap::new([
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_escape, mods: 0 }],
+      action: "doc.esc",
+      when: view::KeyWhen::Always,
+    },
+  ])
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if overlay_open.v {
+        c.overlay(
+          "doc_old_esc",
+          escape=true,
+          on_escape=fn() {
+            overlay_esc.v = overlay_esc.v + 1
+            overlay_open.v = false
+            true
+          },
+          fn() { c.text("DocOverlay") |> ignore },
+        )
+        |> ignore
+      }
+    },
+    w=400.0,
+    h=240.0,
+    tree=fn(root : view::View) {
+      root.keymap(km)
+      root.on_action("doc.esc", fn(_a : view::ActionAt) -> Bool {
+        action_hits.v = action_hits.v + 1
+        true
+      })
+      root.on_key(fn(e : view::Key) -> Bool {
+        if e.code == key_escape && e.mods == 0 {
+          ancestor_esc.v = ancestor_esc.v + 1
+          return false
+        }
+        if e.code == key_escape && e.mods == mod_shift {
+          shift_hits.v = shift_hits.v + 1
+          return true
+        }
+        false
+      })
+      root.box(fn(doc : view::View) {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+  )
+  t.check_looks(false)
+  t.draw()
+  ds.focus()
+  t.draw()
+  t.compose("zhongwen")
+  t.draw()
+  ime_esc_assert(ds.is_composing() && ds.marked_text() == "zhongwen", "DocSurface composing active")
+  let let_go_before = t.ime_let_go()
+  t.key(key_escape)
+  t.draw()
+  ime_esc_assert(overlay_open.v && overlay_esc.v == 0, "old-frame escape overlay must not close while DocSurface composes")
+  ime_esc_assert(h.keys_seen.length() == 0, "DocSurface model on_key must not receive unmodified Escape while composing")
+  ime_esc_assert(ancestor_esc.v == 0, "ancestor View::on_key must not receive unmodified Escape while DocSurface composes")
+  ime_esc_assert(action_hits.v == 0, "Keymap Escape must not fire while DocSurface composes")
+  ime_esc_assert(ds.is_composing() && ds.marked_text() == "zhongwen", "DocSurface marked text must stay intact")
+  ime_esc_assert(t.ime_let_go() == let_go_before, "framework must not force h_ime_let_go for DocSurface")
+
+  // Once composition ends, unmodified Escape closes the old-frame overlay first.
+  t.compose("")
+  t.draw()
+  ime_esc_assert(!ds.is_composing(), "DocSurface composition ended")
+  t.key(key_escape)
+  t.draw()
+  ime_esc_assert(!overlay_open.v && overlay_esc.v == 1, "old-frame escape overlay closes after DocSurface composition ends")
+
+  // With the old-frame overlay closed, verify modified Escape passes through while composing,
+  // and unmodified Escape reaches model.on_key / View::on_key / Keymap once composition ends.
+  t.compose("zhongwen")
+  t.draw()
+  t.key(key_escape, mods=mod_shift)
+  t.draw()
+  ime_esc_assert(shift_hits.v == 1, "Shift+Escape must pass through while DocSurface composes, got \{shift_hits.v}")
+  ime_esc_assert(ds.is_composing() && ds.marked_text() == "zhongwen", "Shift+Escape must keep DocSurface marked text")
+
+  t.compose("")
+  t.draw()
+  t.key(key_escape)
+  t.draw()
+  ime_esc_assert(h.keys_seen.length() == 1, "DocSurface model on_key receives Escape after composition ends")
+  ime_esc_assert(ancestor_esc.v == 1, "ancestor View::on_key receives Escape after composition ends")
+  ime_esc_assert(action_hits.v == 1, "Keymap Escape fires after composition ends")
+  t.dispose()
+}

@@ -103,27 +103,24 @@ test "field_compose: where nothing changes, nothing is told" {
   t.dispose()
 }
 
-test "field_compose: Escape in a layer lets go of what is composed first, then closes the layer" {
+test "field_compose: unmodified Escape while composing stays with IME and does not close the layer" {
   let f = Field::new()
   let open = signals::signal(true)
   let closed = signals::ref_new(0)
+  let layer_esc = signals::ref_new(0)
   let t = Tester::tree(
     fn(root : view::View) {
       root.show(
         fn() -> Bool { open.get() },
         fn(layer : view::View) {
-          layer.modal(.Is(true))
+          layer.modal(true)
           layer.on_key(fn(e) {
             if e.code != key_escape {
               return false
             }
-            // (as an app's panel does: Escape lets go of what is composed, and only then closes)
-            if f.composing() {
-              f.compose("")
-            } else {
-              open.set(false)
-              closed.v = closed.v + 1
-            }
+            layer_esc.v = layer_esc.v + 1
+            open.set(false)
+            closed.v = closed.v + 1
             true
           })
           |> ignore
@@ -142,14 +139,19 @@ test "field_compose: Escape in a layer lets go of what is composed first, then c
   fc_assert(f.composing(), "composing ni: \{f.st.marked} focus=\{f.focused()}")
   fc_assert(fc_drawn(t).contains("ni"), "ni shown: \{fc_drawn(t)}")
   let let_go = t.ime_let_go()
+  // Unmodified Escape during IME composition must not leak to layer.on_key or force-clear preedit.
   t.key(key_escape)
   t.frame(ms=16.0)
-  fc_assert(open.get() && closed.v == 0, "the first Escape closed the layer")
-  fc_assert(!f.composing(), "the first Escape left it composing")
-  fc_assert(!fc_drawn(t).contains("ni"), "ni still shown: \{fc_drawn(t)}")
-  fc_assert(t.ime_let_go() == let_go + 1, "host told to let go once: \{let_go} then \{t.ime_let_go()}")
+  fc_assert(open.get() && closed.v == 0 && layer_esc.v == 0, "Escape during composition must not close the layer")
+  fc_assert(f.composing() && f.st.marked == "ni", "Escape during composition must keep preedit intact")
+  fc_assert(fc_drawn(t).contains("ni"), "ni still shown: \{fc_drawn(t)}")
+  fc_assert(t.ime_let_go() == let_go, "host must not be told to let go: \{let_go} vs \{t.ime_let_go()}")
+  // Once OS IME clears preedit, the next Escape closes the layer normally.
+  t.compose("")
+  t.frame(ms=16.0)
+  fc_assert(!f.composing(), "composition ended by IME")
   t.key(key_escape)
   t.frame(ms=16.0)
-  fc_assert(!open.get() && closed.v == 1, "the second Escape did not close the layer")
+  fc_assert(!open.get() && closed.v == 1 && layer_esc.v == 1, "Escape after composition must close the layer")
   t.dispose()
 }

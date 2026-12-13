@@ -708,6 +708,9 @@ fn keys_taken_now(focus : Int, code : Int, mods : Int) -> Bool {
   if focus == 0 || g().dev.catchers.contains(focus) || !g().keys_reach(focus) {
     return false
   }
+  if code == key_escape && mods == 0 && focus_is_composing(g(), focus) {
+    return false
+  }
   match keys_taken.get(focus) {
     Some(w) if w.build >= builds_made.v => {
       signals::start_batch()
