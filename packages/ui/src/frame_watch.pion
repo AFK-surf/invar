@@ -699,11 +699,13 @@ fn list_looks(c : Ctx) -> Unit {
         let dy = h.s * oy - h.ay
         // looks_frame restored the final paint, including later material and
         // texture assignments. Replace only the geometry affected by list_put.
-        if dx != h.bx || dy != h.by {
+        if dx != h.applied_x || dy != h.applied_y {
           h.head.blit_to(a, len=2, dst_offset=b)
           h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
           h.head.blit_to(a, len=36, src_offset=24, dst_offset=b + 24)
           list_put(a, b, moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
+          h.applied_x = dx
+          h.applied_y = dy
         }
       }
       None => {
@@ -936,6 +938,12 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     c.trim_shape_tile_spans()
     ride_spans.clear()
     ride_spans.extend(looks_base.spans)
+    for h in list_heads {
+      if h.loose is Some(_) {
+        h.applied_x = h.bx
+        h.applied_y = h.by
+      }
+    }
     looks_apply(c)
   } else if !list_heads.is_empty() {
     // (what columns scroll by their offsets alone moved by their headers, the rest as it was painted: list_looks; what

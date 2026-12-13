@@ -141,6 +141,8 @@ struct ListHead {
   by : Double
   ax : Double
   ay : Double
+  mut applied_x : Double
+  mut applied_y : Double
   s : Double
 }
 
@@ -2336,7 +2338,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         if scroll_looks {
           let head = FixedArray::make(inst_size, 0.0f)
           s.blit_to(head, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ at: l.k0 + q, head, loose: None, id: l.id, bx: bx - l.ax, by: by - l.ay, ax: 0.0, ay: 0.0, s: l.s })
+          list_heads.push(ListHead::{ at: l.k0 + q, head, loose: None, id: l.id, bx: bx - l.ax, by: by - l.ay, ax: 0.0, ay: 0.0, applied_x: bx - l.ax, applied_y: by - l.ay, s: l.s })
         }
         let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
@@ -2345,7 +2347,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         if scroll_looks {
           let base = FixedArray::make(inst_size, 0.0f)
           s.blit_to(base, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, ax: l.ax, ay: l.ay, s: l.s })
+          list_heads.push(ListHead::{ at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, ax: l.ax, ay: l.ay, applied_x: l.dx, applied_y: l.dy, s: l.s })
         }
         list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
         q = q + 1
@@ -2754,7 +2756,7 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   }
   let head = FixedArray::make(inst_size, 0.0f)
   a.blit_to(head, len=inst_size, src_offset=b)
-  list_heads.push(ListHead::{ loose: None, at: at, head: head, id: id, bx: bx, by: by, ax: 0.0, ay: 0.0, s: s })
+  list_heads.push(ListHead::{ loose: None, at: at, head: head, id: id, bx: bx, by: by, ax: 0.0, ay: 0.0, applied_x: bx, applied_y: by, s: s })
 }
 
 ///|

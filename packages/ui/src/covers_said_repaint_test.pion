@@ -218,3 +218,149 @@ test "covers_said: NativeView::tell_covers still updates when transparent overla
   debug_assert(!fake_covered(t.fake, nv_id, 40.0, 40.0), "toggling overlay modal=false must clear NativeView covers")
   t.dispose()
 }
+
+test "covers_said: active wheel scroll without NativeView takes looks_alone with zero view_due/view_paint and matches full repaint" {
+  let s = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(240.0)
+    root.box(fn(col : view::View) {
+      col.width(320.0).height(240.0).scrolls(s, fn(inner : view::View) {
+        for i in 0..<20 {
+          let color = if i % 2 == 0 { 0x3366CCFFL } else { 0x4488EEFFL }
+          inner.box(fn(row : view::View) {
+            row.width(320.0).height(48.0).ground(color)
+          })
+        }
+      })
+    })
+  }, w=320.0, h=240.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  let before_inst = t.drawn_instances()
+  let due0 = view_due.v.untracked()
+  let looks0 = t.looks_alone()
+  view_paint_work_reset()
+
+  // Pure offset scroll (no row add/remove) via active wheel event
+  t.wheel(160.0, 120.0, 12.0)
+  let looks1 = t.looks_alone()
+  let due1 = view_due.v.untracked()
+  let w1 = view_paint_work_now()
+  let looks_inst = t.drawn_instances()
+
+  debug_assert(looks1 - looks0 >= 1, "wheel scroll without NativeView must take looks_alone (delta=\{looks1 - looks0}, painted_why=\{t.painted_why()})")
+  debug_assert(due1 == due0, "wheel scroll without NativeView must not bump view_due (delta=\{due1 - due0})")
+  debug_assert(w1.made == 0 && w1.copied == 0 && w1.handed == 0, "wheel scroll without NativeView must not run view_paint (made=\{w1.made}, copied=\{w1.copied}, handed=\{w1.handed})")
+  debug_assert(looks_inst != before_inst, "wheel scroll must actually shift drawn instances")
+
+  // Force a full repaint at the same scroll position and compare every instance field
+  view_due.v.set(view_due.v.untracked() + 1)
+  t.frame_at(48.0)
+  let full_inst = t.drawn_instances()
+  debug_assert(looks_inst == full_inst, "looks_alone wheel scroll instances must match full repaint field-for-field")
+  t.dispose()
+}
+
+test "covers_said: active wheel scroll with open NativeView in same window still repaints and updates NativeView::tell_covers" {
+  let s = view::Scroll::list()
+  let nv_ref : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(240.0)
+    // NativeView sits inside a scrollable column below a 120pt spacer; scrolling moves it under the top-bar blocker at y=0..60.
+    root.box(fn(col : view::View) {
+      col.width(320.0).height(240.0).scrolls(s, fn(inner : view::View) {
+        inner.box(fn(spacer : view::View) {
+          spacer.width(320.0).height(120.0)
+        })
+        let nv = NativeView::page("<html><body>in-scroll</body></html>")
+        nv_ref.v = Some(nv)
+        native(inner, nv).width(320.0).height(200.0) |> ignore
+        inner.box(fn(tail : view::View) {
+          tail.width(320.0).height(200.0)
+        })
+      })
+    })
+    // Fixed interactive overlay bar at the top (y=0..60) that covers whatever scrolls beneath it.
+    root.box(fn(top_bar : view::View) {
+      top_bar
+      .over(true)
+      .width(320.0)
+      .height(60.0)
+      .says(view::said(view::Role::Button, label="TopBlocker"))
+      .on_press(fn() { () })
+    })
+  }, w=320.0, h=240.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  let nv_id = match nv_ref.v {
+    Some(nv) => nv.id()
+    None => {
+      debug_assert(false, "native view must exist")
+      t.dispose()
+      return
+    }
+  }
+  debug_assert(!fake_covered(t.fake, nv_id, 40.0, 40.0), "NativeView initially below top blocker at (40, 40)")
+
+  let due0 = view_due.v.untracked()
+  t.wheel(160.0, 90.0, 100.0)
+  debug_assert(view_due.v.untracked() > due0, "wheel scroll with open NativeView in same window must bump view_due")
+  debug_assert(fake_covered(t.fake, nv_id, 40.0, 40.0), "scrolling NativeView under top blocker must update NativeView::tell_covers")
+  t.dispose()
+}
+
+test "covers_said: open NativeView in another window does not force repaint or block looks_alone in current window" {
+  let s = view::Scroll::list()
+  let nv_ref : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(240.0)
+    root.box(fn(col : view::View) {
+      col.width(320.0).height(240.0).scrolls(s, fn(inner : view::View) {
+        for i in 0..<20 {
+          let color = if i % 2 == 0 { 0x3366CCFFL } else { 0x4488EEFFL }
+          inner.box(fn(row : view::View) {
+            row.width(320.0).height(48.0).ground(color)
+          })
+        }
+      })
+    })
+  }, w=320.0, h=240.0, time=0.0, windows_beside=true)
+  t.check_looks(false)
+  // Secondary window owns an open NativeView (wid != 0).
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.width(200.0).height(150.0)
+      let nv = NativeView::page("<html><body>other</body></html>")
+      nv_ref.v = Some(nv)
+      native(root, nv).width(200.0).height(150.0) |> ignore
+    }
+  })
+  let w1 = window_open_here("other-native")
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Verify the other window's NativeView is genuinely open and owned by w1 != window_now.now (0)
+  match nv_ref.v {
+    Some(nv) => debug_assert(!nv.closed && nv.wid == w1 && w1 != window_now.now, "other window NativeView must be open on wid != current")
+    None => debug_assert(false, "other window NativeView must be created")
+  }
+
+  let due0 = view_due.v.untracked()
+  let looks0 = t.looks_alone()
+  view_paint_work_reset()
+
+  t.wheel(160.0, 120.0, 12.0)
+  let looks1 = t.looks_alone()
+  let due1 = view_due.v.untracked()
+  let w1_work = view_paint_work_now()
+
+  debug_assert(looks1 - looks0 >= 1, "wheel scroll in window without NativeView must take looks_alone even when another window has NativeView (delta=\{looks1 - looks0}, painted_why=\{t.painted_why()})")
+  debug_assert(due1 == due0, "other window NativeView must not cause view_due bump in current window (delta=\{due1 - due0})")
+  debug_assert(w1_work.made == 0 && w1_work.copied == 0 && w1_work.handed == 0, "other window NativeView must not trigger view_paint in current window")
+  window_close_here(w1)
+  t.dispose()
+}
