@@ -2944,8 +2944,10 @@ int32_t mb_host_pick_photo(moonbit_string_t src) {
 }
 
 // Files kept on the device (keep.pion): dev.invar.Keeps, MediaStore's Downloads or the documents UI's CreateDocument.
+// Way 4 (@hostapi.pick_save_path, only where to save): none here (CreateDocument gives a content:// URI, no path), 0.
 
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
+  if (way == 4) return 0;
   JNIEnv *env = env_();
   jstring n = jstr(env, name), m = jstr(env, mime);
   jint id = (*env)->CallStaticIntMethod(env, keeps_cls, m_kp_begin, n, m, way);

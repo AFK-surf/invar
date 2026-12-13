@@ -119,3 +119,59 @@ pub fn keep(name : String, mime : String, data : Bytes, way? : KeepWay) -> Optio
     Option::None => Option::None
   }
 }
+
+// Only where to save: the system's own save panel asks the person for a place and a name (the app's `suggested_name`
+// given), and that path is all the app is told. The host never makes, opens, truncates or writes the file there, nor
+// any part file of its own: the app checks what it must (a lease, a permission) and writes the file itself (its own
+// O_CREAT | O_EXCL | O_NOFOLLOW and rename), as `keep(..., way=Choose)` cannot let it. Through the keep's own calls
+// (kp_begin's way 4): macOS NSSavePanel over the window, Linux GtkFileDialog's save (a place with no local path, as a
+// GVFS one, Failed), Windows IFileSaveDialog on a thread of its own; MBUI_DOWNLOADS_DIR (scripted runs) answers at
+// once with that folder and the name made safe, nothing asked. None on iOS, Android and the web page (they have no
+// path of their own to give), and where the host keeps nothing.
+
+///|
+/// How picking where to save stands.
+
+#derive(Eq)
+pub enum SavePathResult {
+  Picking
+  Picked(String)
+  CalledOff
+  Failed
+}
+
+///|
+/// The person asked where to save a file.
+pub struct SavePath {
+  priv id : Int
+}
+
+///|
+/// The system's save panel opened, `suggested_name` in its name field: None where this host has none (iOS, Android,
+/// the web page, a host keeping nothing). The host never makes or writes the file picked.
+pub fn pick_save_path(suggested_name : String) -> Option[SavePath] {
+  let id = kp_begin(suggested_name, "", 4)
+  if id == 0 {
+    Option::None
+  } else {
+    Some(SavePath::{ id: id, })
+  }
+}
+
+///|
+/// How it stands: Picking until the person has answered, then the path picked (nothing there made by the host), or
+/// that they called it off, or that it failed.
+pub fn SavePath::result(self : SavePath) -> SavePathResult {
+  match kp_state(self.id) {
+    0 => SavePathResult::Picking
+    1 => SavePathResult::Picked(kp_where(self.id))
+    2 => SavePathResult::CalledOff
+    _ => SavePathResult::Failed
+  }
+}
+
+///|
+/// Let go of: forgotten by the host; a panel still asking is closed, its answer no longer told.
+pub fn SavePath::end(self : SavePath) -> Unit {
+  kp_end(self.id)
+}

@@ -1,0 +1,73 @@
+// pick_save_path over a host's keep calls (kp_begin's way 4): what it asks of the host, how each answer reads, None
+// where the host has no save panel, and end letting go.
+
+test "pick_save_path: way 4 asked, Picking then Picked(path), CalledOff, Failed, end let go" {
+  let begun : Array[(String, String, Int)] = []
+  let states : Array[Int] = []
+  let ended : Array[Int] = []
+  let h = Host::noop()
+  h.kp_begin = fn(name : String, mime : String, way : Int) -> Int {
+    begun.push((name, mime, way))
+    states.push(0)
+    states.length()
+  }
+  h.kp_state = fn(id : Int) -> Int {
+    if id >= 1 && id <= states.length() { states[id - 1] } else { -1 }
+  }
+  h.kp_where = fn(id : Int) -> String {
+    if id == 1 { "/home/lin/Documents/report.txt" } else { "" }
+  }
+  h.kp_end = fn(id : Int) { ended.push(id) }
+  set_host(h)
+
+  let picked = pick_save_path("report.txt")
+  debug_assert(picked is Some(_), "a host with a save panel gives one")
+  debug_assert(begun.length() == 1 && begun[0].0 == "report.txt" && begun[0].1 == "" && begun[0].2 == 4,
+    "asked as kp_begin(name, \"\", 4)")
+  match picked {
+    Some(p) => {
+      debug_assert(p.result() == SavePathResult::Picking, "Picking while the panel asks")
+      states[0] = 1
+      debug_assert(p.result() == SavePathResult::Picked("/home/lin/Documents/report.txt"), "Picked with the path")
+      debug_assert(p.result() != SavePathResult::Picked("/elsewhere"), "Eq compares the path")
+      p.end()
+      debug_assert(ended.length() == 1 && ended[0] == 1, "end lets go of its id")
+    }
+    Option::None => ()
+  }
+
+  match pick_save_path("a.bin") {
+    Some(p) => {
+      states[1] = 2
+      debug_assert(p.result() == SavePathResult::CalledOff, "CalledOff")
+      p.end()
+    }
+    Option::None => debug_assert(false, "second ask given")
+  }
+  match pick_save_path("b.bin") {
+    Some(p) => {
+      states[2] = -1
+      debug_assert(p.result() == SavePathResult::Failed, "Failed (-1)")
+      states[2] = 7
+      debug_assert(p.result() == SavePathResult::Failed, "any other state Failed")
+      p.end()
+    }
+    Option::None => debug_assert(false, "third ask given")
+  }
+  debug_assert(ended.length() == 3, "each ended")
+  set_host(Host::noop())
+}
+
+test "pick_save_path: None where the host has no save panel (kp_begin 0)" {
+  let ways : Array[Int] = []
+  let h = Host::noop()
+  h.kp_begin = fn(_ : String, _ : String, way : Int) -> Int {
+    ways.push(way)
+    if way == 4 { 0 } else { 9 }
+  }
+  set_host(h)
+  debug_assert(pick_save_path("x.txt") is Option::None, "None from a host answering 0")
+  debug_assert(ways.length() == 1 && ways[0] == 4, "asked with way 4")
+  set_host(Host::noop())
+  debug_assert(pick_save_path("x.txt") is Option::None, "None from the default host")
+}

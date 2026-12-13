@@ -635,6 +635,11 @@ struct FakeKeep {
   data : Array[Byte]
   mut finished : Int
   mut ended : Bool
+  // (a save path picked, way 4: no bytes and never finished; asked at frame `asked`, answered as the test says
+  // (Tester::save_path_answer), else Picked the frame after)
+  save : Bool
+  asked : Int
+  mut answer : Option[hostapi::SavePathResult]
 }
 
 ///|
@@ -719,19 +724,23 @@ fn FakeHost::pk_end(self : FakeHost, id : Int) -> Unit {
 ///|
 /// A file to keep (its id, from 1).
 fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) -> Int {
+  let save = way == 4
   let way : hostapi::KeepWay = match way {
     2 => .Choose
     3 => .Photos
     _ => .Downloads
   }
-  self.keeps.push(FakeKeep::{ name: name, mime: mime, way: way, data: [], finished: -1, ended: false })
+  self.keeps.push(FakeKeep::{ name: name, mime: mime, way: way, data: [], finished: -1, ended: false, save: save, asked: g().frame_no, answer: Option::None })
+  if save {
+    self.wants = true
+  }
   self.keeps.length()
 }
 
 ///|
 fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
   match collections::arr_get(self.keeps, id - 1) {
-    Some(k) if k.finished < 0 && !k.ended => {
+    Some(k) if k.finished < 0 && !k.ended && !k.save => {
       { let buf_1 = data; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
         k.data.push(b)
       } }
@@ -744,7 +753,7 @@ fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
 ///|
 fn FakeHost::kp_finish(self : FakeHost, id : Int) -> Unit {
   match collections::arr_get(self.keeps, id - 1) {
-    Some(k) if k.finished < 0 => {
+    Some(k) if k.finished < 0 && !k.save => {
       k.finished = g().frame_no
       self.wants = true
     }
@@ -756,6 +765,15 @@ fn FakeHost::kp_finish(self : FakeHost, id : Int) -> Unit {
 /// How a keep stands: kept from the frame after it was finished (1), called off (2), keeping (0), none (-1).
 fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
   match collections::arr_get(self.keeps, id - 1) {
+    Some(k) if k.save =>
+    match (k.ended, k.answer) {
+      (true, _) => -1
+      (false, Some(hostapi::SavePathResult::Picking)) => 0
+      (false, Some(hostapi::SavePathResult::Picked(_))) => 1
+      (false, Some(hostapi::SavePathResult::CalledOff)) => 2
+      (false, Some(hostapi::SavePathResult::Failed)) => -1
+      (false, Option::None) => if g().frame_no > k.asked { 1 } else { 0 }
+    }
     Some(k) if k.ended && k.finished < 0 => 2
     Some(k) if k.finished >= 0 && g().frame_no > k.finished => 1
     Some(_) => 0
@@ -768,6 +786,7 @@ fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
 /// scripted run's host keeps there, its path).
 fn FakeHost::kp_where(self : FakeHost, id : Int) -> String {
   match collections::arr_get(self.keeps, id - 1) {
+    Some(k) if k.save && k.answer is Some(hostapi::SavePathResult::Picked(p)) => p
     Some(k) =>
     match self.env.get("MBUI_DOWNLOADS_DIR").unwrap_or("") {
       "" => "Download/" + k.name

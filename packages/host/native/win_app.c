@@ -6804,12 +6804,14 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
   return 0;
 }
 
-// each keep: its state (0 keeping, 1 kept, -1 failed), its name, its part file in the temporary directory while its
-// bytes come, where it went
+// each keep: its state (0 keeping, 1 kept, 2 called off, -1 failed), its name, its part file in the temporary
+// directory while its bytes come, where it went; way 4's (pick_save_path) no part file, its ask a node of its own while
+// the dialog asks (win_files.h's win_save_ask: never a pointer into keeps, which realloc moves)
 typedef struct {
   int state;
   HANDLE part;
   wchar_t name[MAX_PATH], tmp[MAX_PATH], where[MAX_PATH];
+  win_save_ask *ask;
 } win_keep;
 static win_keep *keeps;
 static int nkeeps = 1;  // ids from 1
@@ -6825,9 +6827,38 @@ static void keep_fail(win_keep *k) {
   k->state = -1;
 }
 
+// way 4's answer, once the dialog's thread has given it, taken into the keep (on the window's thread)
+static void keep_save_sync(win_keep *k) {
+  if (!k->ask || k->state != 0) return;
+  LONG st = save_ask_take(k->ask, k->where, MAX_PATH);
+  if (st == 0) return;
+  k->state = (int)st;
+  if (st != 1) k->where[0] = 0;
+  save_ask_drop(k->ask);
+  k->ask = NULL;
+}
+
+// Way 4 (@hostapi.pick_save_path): only where to save, nothing made, opened or written at the path. Scripted
+// (MBUI_DOWNLOADS_DIR): that folder and the name, at once; else IFileSaveDialog on its own thread (win_files.h).
+static void keep_save_path(win_keep *k) {
+  k->part = INVALID_HANDLE_VALUE;
+  k->tmp[0] = 0;
+  const wchar_t *over = _wgetenv(L"MBUI_DOWNLOADS_DIR");
+  if (over && *over) {
+    k->state = save_ask_scripted(over, k->name, k->where, MAX_PATH) ? 1 : -1;
+    ws->want_frame = 1;
+    return;
+  }
+  k->ask = save_ask_new(k->name, mb_app_wake);
+  if (!k->ask || !save_ask_start(k->ask)) {
+    save_ask_drop(k->ask);
+    k->ask = NULL;
+    k->state = -1;
+  }
+}
+
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   (void)mime;
-  (void)way;
   win_keep *grown = realloc(keeps, sizeof(win_keep) * (nkeeps + 1));
   if (!grown) return 0;
   keeps = grown;
@@ -6835,6 +6866,10 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
   win_keep *k = &keeps[id];
   memset(k, 0, sizeof *k);
   keep_safe(name, k->name);
+  if (way == 4) {
+    keep_save_path(k);
+    return id;
+  }
   wchar_t t[MAX_PATH];
   DWORD tn = GetTempPathW(MAX_PATH, t);
   // (a new part file of its own, keep_stage.h: never over, nor through, a file or link already at its name)
@@ -6880,11 +6915,13 @@ void mb_host_keep_finish(int32_t id) {
 
 int32_t mb_host_keep_state(int32_t id) {
   win_keep *k = keep_of(id);
+  if (k) keep_save_sync(k);
   return k ? k->state : -1;
 }
 
 moonbit_string_t mb_host_keep_where(int32_t id) {
   win_keep *k = keep_of(id);
+  if (k) keep_save_sync(k);
   if (!k || k->state != 1) return moonbit_make_string_raw(0);
   int n = (int)wcslen(k->where);
   moonbit_string_t s = moonbit_make_string_raw(n);
@@ -6894,6 +6931,11 @@ moonbit_string_t mb_host_keep_where(int32_t id) {
 
 void mb_host_keep_end(int32_t id) {
   win_keep *k = keep_of(id);
+  // (a save dialog still asking: its answer told no one, its node freed by whichever lets go last)
+  if (k && k->ask) {
+    save_ask_drop(k->ask);
+    k->ask = NULL;
+  }
   if (k && k->state == 0) keep_fail(k);
   if (k) k->state = -1;
 }

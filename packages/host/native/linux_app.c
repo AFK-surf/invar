@@ -5254,11 +5254,13 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
   return ok;
 }
 
-// each keep: its state (0 keeping, 1 kept, -1 failed), its name, its part file while its bytes come, where it went
+// each keep: its state (0 keeping, 1 kept, 2 called off, -1 failed), its name, its part file while its bytes come,
+// where it went; way 4's (pick_save_path) its dialog's cancellable while it asks, and no part file
 typedef struct {
   int state;
   FILE *part;
   char *name, *tmp, *where;
+  GCancellable *cancel;
 } keep;
 static keep *keeps;
 static int nkeeps = 1;  // ids from 1
@@ -5275,10 +5277,71 @@ static void keep_fail(keep *k) {
   k->state = -1;
 }
 
+// Way 4 (@hostapi.pick_save_path): only where to save, the path picked its answer; nothing made, opened or written
+// there, no part file. The dialog's answer finds its keep again by id (keeps moves as it grows), and one let go of
+// (state no longer 0) or cancelled is told no one; a place with no local path (a GVFS one) fails, closed.
+static void keep_save_answer(int32_t id, GFile *f, const GError *err) {
+  keep *k = keep_of(id);
+  if (k && k->state == 0) {
+    char *path = f ? g_file_get_path(f) : NULL;
+    if (path && *path) {
+      k->where = path;
+      path = NULL;
+      k->state = 1;
+    } else if (!f && g_error_matches(err, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED)) {
+      k->state = 2;
+    } else {
+      if (f) fprintf(stderr, "invar keep: a place to save with no local path, refused\n");
+      k->state = -1;
+    }
+    g_free(path);
+    g_clear_object(&k->cancel);
+    schedule();
+  }
+}
+
+static void keep_save_done(GObject *src, GAsyncResult *res, gpointer data) {
+  GError *err = NULL;
+  GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, &err);
+  keep_save_answer((int32_t)GPOINTER_TO_INT(data), f, err);
+  if (err) g_error_free(err);
+  if (f) g_object_unref(f);
+  g_object_unref(src);
+}
+
+static void keep_save_path(keep *k, int32_t id) {
+  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  if (over && *over) {
+    k->where = g_build_filename(over, k->name, NULL);
+    k->state = 1;
+    schedule();
+    return;
+  }
+  if (!ws || !ws->win) {
+    k->state = -1;
+    return;
+  }
+  GtkFileDialog *d = gtk_file_dialog_new();
+  gtk_file_dialog_set_initial_name(d, k->name);
+  const char *dl = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+  if (dl && g_file_test(dl, G_FILE_TEST_IS_DIR)) {
+    GFile *folder = g_file_new_for_path(dl);
+    gtk_file_dialog_set_initial_folder(d, folder);
+    g_object_unref(folder);
+  }
+  k->cancel = g_cancellable_new();
+  gtk_file_dialog_save(d, GTK_WINDOW(ws->win), k->cancel, keep_save_done, GINT_TO_POINTER(id));
+}
+
+// (tests/linux_pick_test.c: a way 4 keep left asking as its dialog would, and the dialog's answer told it)
+int32_t mb_linux_keep_save_asking_for_test(moonbit_string_t name);
+void mb_linux_keep_save_answer_for_test(int32_t id, GFile *f, const GError *err);
+int mb_linux_keep_save_has_cancel_for_test(int32_t id);
+
 // a keep begun: its part file a new one of its own (keep_stage.h: never over, nor through, a file or link already at
 // its name); 0 where there is no memory for it
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
-  (void)mime, (void)way;
+  (void)mime;
   keep *grown = realloc(keeps, sizeof(keep) * (size_t)(nkeeps + 1));
   if (!grown) return 0;
   keeps = grown;
@@ -5286,6 +5349,10 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
   keep *k = &keeps[id];
   memset(k, 0, sizeof *k);
   k->name = keep_safe(name);
+  if (way == 4) {
+    keep_save_path(k, id);
+    return id;
+  }
   char *dir = keep_dir();
   char tmp[4096];
   k->part = mb_keep_stage_open(dir, (int)getpid(), id, tmp, sizeof tmp);
@@ -5337,8 +5404,32 @@ moonbit_string_t mb_host_keep_where(int32_t id) {
   return k && k->state == 1 ? mstr(k->where) : moonbit_make_string_raw(0);
 }
 
+int32_t mb_linux_keep_save_asking_for_test(moonbit_string_t name) {
+  keep *grown = realloc(keeps, sizeof(keep) * (size_t)(nkeeps + 1));
+  if (!grown) return 0;
+  keeps = grown;
+  int id = nkeeps++;
+  keep *k = &keeps[id];
+  memset(k, 0, sizeof *k);
+  k->name = keep_safe(name);
+  k->cancel = g_cancellable_new();
+  return id;
+}
+
+void mb_linux_keep_save_answer_for_test(int32_t id, GFile *f, const GError *err) { keep_save_answer(id, f, err); }
+
+int mb_linux_keep_save_has_cancel_for_test(int32_t id) {
+  keep *k = keep_of(id);
+  return k && k->cancel != NULL;
+}
+
 void mb_host_keep_end(int32_t id) {
   keep *k = keep_of(id);
   if (k && k->state == 0) keep_fail(k);
   if (k) k->state = -1;
+  // (a save dialog still asking closed: its answer, after, told no one)
+  if (k && k->cancel) {
+    g_cancellable_cancel(k->cancel);
+    g_clear_object(&k->cancel);
+  }
 }

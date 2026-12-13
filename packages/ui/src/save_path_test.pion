@@ -1,0 +1,79 @@
+// hostapi::pick_save_path on the test's host: asked at once, Picked the frame after unless the test answers
+// (Tester::save_path_answer); nothing kept (no bytes, never in Tester::kept); end lets go; keeps beside it untouched.
+
+///|
+fn save_ask(name : String) -> hostapi::SavePath {
+  match hostapi::pick_save_path(name) {
+    Some(p) => p
+    Option::None => panic("the test's host gives a save panel")
+  }
+}
+
+test "save_path: Picking then Picked the frame after, at where downloads go, nothing kept" {
+  let t = Tester::tree(fn(_root : view::View) { () }, platform=0)
+  match hostapi::pick_save_path("report.txt") {
+    Some(p) => {
+      debug_assert(t.save_path_asks() == ["report.txt"], "the name asked")
+      debug_assert(p.result() == hostapi::SavePathResult::Picking, "Picking in the frame it was asked")
+      t.draw()
+      debug_assert(p.result() == hostapi::SavePathResult::Picked("Download/report.txt"), "Picked the frame after")
+      debug_assert(t.kept().length() == 0 && t.kept_ways().length() == 0, "nothing kept: no file made")
+      p.end()
+      debug_assert(p.result() == hostapi::SavePathResult::Failed, "let go of: the host has forgotten it")
+    }
+    Option::None => debug_assert(false, "the test's host gives a save panel")
+  }
+  t.set_env("MBUI_DOWNLOADS_DIR", "/tmp/scripted")
+  match hostapi::pick_save_path("b.csv") {
+    Some(p) => {
+      t.draw()
+      debug_assert(p.result() == hostapi::SavePathResult::Picked("/tmp/scripted/b.csv"), "in MBUI_DOWNLOADS_DIR")
+      p.end()
+    }
+    Option::None => debug_assert(false, "second ask given")
+  }
+  t.dispose()
+}
+
+test "save_path: the test answers Picked(path), CalledOff, Failed, or holds it Picking" {
+  let t = Tester::tree(fn(_root : view::View) { () }, platform=0)
+  let asks : Array[hostapi::SavePath] = []
+  for n in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+    asks.push(save_ask(n))
+  }
+  t.save_path_answer(1, hostapi::SavePathResult::Picked("/home/lin/Desktop/renamed.txt"))
+  t.save_path_answer(2, hostapi::SavePathResult::CalledOff)
+  t.save_path_answer(3, hostapi::SavePathResult::Failed)
+  t.save_path_answer(4, hostapi::SavePathResult::Picking)
+  t.draw()
+  t.draw()
+  debug_assert(asks[0].result() == hostapi::SavePathResult::Picked("/home/lin/Desktop/renamed.txt"), "the path the person picked, renamed")
+  debug_assert(asks[1].result() == hostapi::SavePathResult::CalledOff, "called off")
+  debug_assert(asks[2].result() == hostapi::SavePathResult::Failed, "failed")
+  debug_assert(asks[3].result() == hostapi::SavePathResult::Picking, "held open")
+  t.save_path_answer(4, hostapi::SavePathResult::Picked("/x/d.txt"))
+  debug_assert(asks[3].result() == hostapi::SavePathResult::Picked("/x/d.txt"), "answered later")
+  t.save_path_answer(9, hostapi::SavePathResult::CalledOff)
+  for a in asks {
+    a.end()
+  }
+  debug_assert(t.kept().length() == 0, "none of them kept")
+  t.dispose()
+}
+
+test "save_path: a keep beside it is kept as before, the save path answered on its own" {
+  let t = Tester::tree(fn(_root : view::View) { () }, platform=0)
+  let sp = save_ask("x.bin")
+  match keep("out.bin", "application/octet-stream", "hello".to_bytes(), way=hostapi::KeepWay::Choose) {
+    Some(k) => {
+      t.draw()
+      debug_assert(t.kept_ways().length() == 1 && t.kept_ways()[0].0 == "out.bin" && t.kept_ways()[0].1 == hostapi::KeepWay::Choose, "the keep kept, Choose")
+      debug_assert(k.kept() is hostapi::Kept::KeptAt(_), "kept")
+      k.end()
+    }
+    Option::None => debug_assert(false, "keep given")
+  }
+  debug_assert(sp.result() == hostapi::SavePathResult::Picked("Download/x.bin"), "the save path answered on its own")
+  sp.end()
+  t.dispose()
+}
