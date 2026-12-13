@@ -459,9 +459,15 @@ fn Damage::list_diff_try(
   if clip.empty() {
     return false
   }
+  // (under it in its clip: one colour in both frames, the clip trimmed clear of what is drawn under it where that can
+  // be told)
+  let clean = match self.shift_ground_clean(prev, inst, k, clip, scale) {
+    Some(c) => c
+    None => return false
+  }
   let dx_px = win_x.to_double()
   let dy_px = win_y.to_double()
-  let px_box = match shift_pixels(clip, scale, dx_px, dy_px) {
+  let px_box = match shift_pixels(clean, scale, dx_px, dy_px) {
     Some(b) => b
     None => return false
   }
@@ -490,7 +496,7 @@ fn Damage::list_diff_try(
         Some(g) => {
           if g.fixed.unsafe_reach || g.layers.length() > 0 {
             verdict[0] = 2
-          } else if verdict[0] == 0 && !shift_fits(g, at, clip, row_dx, row_dy, dx_px, dy_px, scale, exact_scale, row_keep) {
+          } else if verdict[0] == 0 && !shift_fits(g, at, clean, row_dx, row_dy, dx_px, dy_px, scale, exact_scale, row_keep) {
             verdict[0] = 1
           }
         }
@@ -524,28 +530,25 @@ fn Damage::list_diff_try(
       return false
     }
   }
-  // (under it in its clip: one colour in both frames)
-  if !self.shift_ground(prev, inst, k, clip, scale) {
+  if !self.shift_parts(prev, seg_old, inst, seg, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
     return false
   }
-  if !self.shift_parts(prev, seg_old, inst, seg, k, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
-    return false
-  }
+  add_excluded_strips(clip, clean, more, more_at)
   // what the shift moved that is not so now: where it went, and outside the clip where it was
   let moved_from = fn(r : Rect) {
-    let m = r.within(clip)
+    let m = r.within(clean)
     if !m.empty() {
       m.x0 += dx
       m.y0 += dy
       m.x1 += dx
       m.y1 += dy
-      m.cut_to(clip)
+      m.cut_to(clean)
       if !m.empty() {
         more.push(m)
         more_at.push(order)
       }
     }
-    if !clip.holds(r) {
+    if !clean.holds(r) {
       let w = r.within(window)
       if !w.empty() {
         more.push(w)
@@ -602,10 +605,10 @@ fn Damage::list_diff_try(
     let _ = add_part(parts, more[i], orders=orders, order=more_at[i])
   }
   self.shift_now = Some(ScrollShift::{
-    clip_x: clip.x0,
-    clip_y: clip.y0,
-    clip_w: clip.x1 - clip.x0,
-    clip_h: clip.y1 - clip.y0,
+    clip_x: clean.x0,
+    clip_y: clean.y0,
+    clip_w: clean.x1 - clean.x0,
+    clip_h: clean.y1 - clean.y0,
     dx_px: win_x,
     dy_px: win_y,
   })
