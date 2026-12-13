@@ -79,6 +79,14 @@ int main(void) {
     CHECK(mbfb_zero_textures(&s) == 1);
     CHECK(s.frames[0].inst[MBFB_TID_SLOT] == 0.0f && s.frames[0].inst[MBFB_INST_FLOATS + MBFB_TID_SLOT] == -2.0f);
     CHECK(mbfb_zero_textures(&s) == 0);
+    // group headers left in: none in the sample; then kind 13 (12.6 rounds to it), not 13.5 nor 12.4 nor NaN
+    CHECK(mbfb_unresolved_group_headers(&s) == 0);
+    s.frames[0].inst[MBFB_KIND_SLOT] = 13.0f;
+    s.frames[1].inst[MBFB_KIND_SLOT] = 12.6f;
+    s.frames[1].inst[MBFB_INST_FLOATS + MBFB_KIND_SLOT] = 13.5f;
+    s.frames[1].inst[2 * MBFB_INST_FLOATS + MBFB_KIND_SLOT] = NAN;
+    s.frames[0].inst[MBFB_INST_FLOATS + MBFB_KIND_SLOT] = 12.4f;
+    CHECK(mbfb_unresolved_group_headers(&s) == 2);
     mbfb_free(&s);
   }
 

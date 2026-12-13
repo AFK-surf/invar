@@ -1136,7 +1136,8 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
   if (timed) glEndQuery(0x88BF);
   glFinish();
   out[0] = mb_host_now() - t0;
-  out[1] = -1;
+  // (the stages timed: the frame's GPU time theirs, summed, -1 where not known)
+  out[1] = timed ? -1 : gl_gpu_stages_take_last_ms();
   if (timed) {
     GLuint ns = 0;
     glGetQueryObjectuiv(q, GL_QUERY_RESULT, &ns);

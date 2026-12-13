@@ -807,7 +807,7 @@ fn replay_diag_json(d : FixedArray[Double]) -> String {
 }
 
 fn run_replay(world : World, path : String, warmup : Int, loops : Int, zero_textures : Bool, as_json : Bool) -> Int {
-  let hdr = FixedArray::make(6, 0.0)
+  let hdr = FixedArray::make(7, 0.0)
   if c_replay_open(str_data_ptr(path), path.length().to_int64(), if zero_textures { 1 } else { 0 }, array_data_ptr(hdr)) != 0 {
     return 1
   }
@@ -855,6 +855,7 @@ fn run_replay(world : World, path : String, warmup : Int, loops : Int, zero_text
     sb.write_string("  \"dark\": " + (if dark { "true" } else { "false" }) + ",\n")
     sb.write_string("  \"zero_textures\": " + (if zero_textures { "true" } else { "false" }) + ",\n")
     sb.write_string("  \"textures_zeroed\": " + diag_int(hdr[5]) + ",\n")
+    sb.write_string("  \"unresolved_group_headers\": " + diag_int(hdr[6]) + ",\n")
     sb.write_string("  \"cpu_ms\": " + stats_json(cs) + ",\n")
     sb.write_string("  \"gpu_ms\": " + stats_json(gs) + ",\n")
     sb.write_string("  \"cpu_p50\": " + fmt_ms(cs.p50) + ", \"cpu_p95\": " + fmt_ms(cs.p95) + ", \"cpu_p99\": " + fmt_ms(cs.p99) + ", \"cpu_avg\": " + fmt_ms(cs.avg) + ", \"cpu_max\": " + fmt_ms(cs.max) + ",\n")
@@ -872,6 +873,9 @@ fn run_replay(world : World, path : String, warmup : Int, loops : Int, zero_text
     sb.write_string(pad_r("cpu", 6) + pad_l(fmt_ms(cs.p50), 9) + pad_l(fmt_ms(cs.p95), 9) + pad_l(fmt_ms(cs.p99), 9) + pad_l(fmt_ms(cs.avg), 9) + pad_l(fmt_ms(cs.max), 9) + "\n")
     sb.write_string(pad_r("gpu", 6) + pad_l(fmt_ms(gs.p50), 9) + pad_l(fmt_ms(gs.p95), 9) + pad_l(fmt_ms(gs.p99), 9) + pad_l(fmt_ms(gs.avg), 9) + pad_l(fmt_ms(gs.max), 9) + "\n")
     sb.write_string("120fps hit " + fmt_d(hit120, 1) + "%, 60fps hit " + fmt_d(hit60, 1) + "%\n")
+    if hdr[6] > 0.0 {
+      sb.write_string("warning: " + diag_int(hdr[6]) + " group headers (kind 13) not drawn out: their groups' instances not replayed\n")
+    }
     if diag[31] == 1.0 {
       sb.write_string("gpu stages (" + diag_int(diag[0]) + " frames timed): ")
       let mut st = 0

@@ -35,6 +35,9 @@
 #define MBFB_FLAG_DARK 1u
 // (the instance slot holding a texture's id: > 0 an image's, < 0 a glass group's, 0 none)
 #define MBFB_TID_SLOT 20u
+// (the instance slot holding its kind; a kept group's header, kind 13, stands for instances a host keeps, not recorded)
+#define MBFB_KIND_SLOT 5u
+#define MBFB_KIND_GROUP_HEAD 13
 
 enum {
   MBFB_OK = 0,
@@ -284,6 +287,21 @@ static MBFB_UNUSED int mbfb_load(const char *path, size_t path_len, MbfbStream *
   if (err == MBFB_OK) err = mbfb_parse(buf, len, out);
   free(buf);
   return err;
+}
+
+// Group headers left in the stream (kind 13, its slot rounded): each stands for a kept group's instances (the host's,
+// @hostapi.group_set) the stream does not hold, so a replay draws none of them; a stream recorded before
+// damage::Groups::draw_out wrote them out. How many.
+static MBFB_UNUSED uint64_t mbfb_unresolved_group_headers(const MbfbStream *s) {
+  uint64_t n = 0;
+  for (uint32_t i = 0; i < s->frame_count; i++) {
+    const MbfbFrame *f = &s->frames[i];
+    for (uint32_t k = 0; k < f->inst_count; k++) {
+      float kind = f->inst[(size_t)k * MBFB_INST_FLOATS + MBFB_KIND_SLOT];
+      if (isfinite(kind) && floorf(kind + 0.5f) == (float)MBFB_KIND_GROUP_HEAD) n++;
+    }
+  }
+  return n;
 }
 
 // Images left out (--zero-textures): every instance's image id (> 0) put to none, glass groups (< 0) kept. How many.
