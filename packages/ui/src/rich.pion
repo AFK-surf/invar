@@ -1054,6 +1054,55 @@ fn cjk_ov_eq(a : Option[view::CjkOverride], b : Option[view::CjkOverride]) -> Bo
 }
 
 ///|
+/// What rich_prep worked out of a paragraph's own face for its line: the ascent and descent (line_metrics') in `style`
+/// with companion `cjk_ov`, whether an enlarged CJK companion is fitted (`fit`) and the line's pitch (set_line's), for
+/// rich_prep_one to take as they are for a run in the same face.
+struct RichBase {
+  a : Double
+  d : Double
+  style : Int
+  cjk_ov : Option[view::CjkOverride]
+  fit : Bool
+  pitch : Double
+}
+
+///|
+/// line_metrics of `size`, `weight` and `style` (`cjk`: Chinese in it; `cjk_override`) where `m` is all_metrics of the
+/// three, already asked for: the same numbers, the font not asked for again.
+fn rich_line_metrics(m : FontMetrics, size : Double, weight : Int, cjk : Bool, style : Int, cjk_override : Option[view::CjkOverride]) -> (Double, Double) {
+  let a = m.asc
+  let d = m.desc
+  if cjk {
+    match effective_cjk(style, cjk_override) {
+      Some((cjk_slot, cjk_scale, cjk_weight_off)) => {
+        if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
+          return (a.round(), d.round())
+        }
+        let cjk_size = size * cjk_scale
+        let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
+        let cjk_style = (style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
+        let cm = all_metrics(cjk_size, cjk_weight, cjk_style)
+        let ca = cm.asc
+        let cd = cm.desc
+        return if web_lines.v {
+          (dmax(a, ca).round(), dmax(d, cd).round())
+        } else {
+          (dmax(a, ca), dmax(d, cd))
+        }
+      }
+      Option::None => ()
+    }
+  }
+  if web_lines.v {
+    (a.round(), d.round())
+  } else if cjk {
+    (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
+  } else {
+    (a, d)
+  }
+}
+
+///|
 /// What of paragraph `r` any width shares (RichPrep).
 /// (`one`: a paragraph of one run of words made as rich_prep_one makes it; false only in a test, which holds the two the
 /// same)
@@ -1062,11 +1111,23 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let batch = batch.unwrap_or(true)
 
   let sc = g().scale
-  let (_, _, own0) = font_metrics(r.size, r.weight)
+  // (the paragraph's own face asked for once: its line (font_metrics'), whether it sets lines on whole pixels
+  // (whole_pixel_lines'), its ascent and descent (line_metrics'); followed as all_metrics follows what words are
+  // measured in)
+  let m0 = all_metrics(r.size, r.weight, 0)
+  let own0 = m0.line
   // Chinese in it: measured by the CJK font's too (taller), as Android measures a line by the fonts it draws in (as a
-  // browser, by the first font's alone: line_metrics)
-  let cjk = arr_any(r.runs, fn(run) { words_cjk(run.text) })
-  let all_code_or_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run.code || run.mono })
+  // browser, by the first font's alone: line_metrics); and whether every run is code: one pass over the runs
+  let mut cjk = false
+  let mut all_code_or_mono = r.runs.length() > 0
+  for run in r.runs {
+    if !cjk && words_cjk(run.text) {
+      cjk = true
+    }
+    if all_code_or_mono && !(run.code || run.mono) {
+      all_code_or_mono = false
+    }
+  }
   let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
   let base_eff_cjk = effective_cjk(r.faces, base_cjk_ov)
   let base_style = if base_eff_cjk is Some(_) { r.faces } else { 0 }
@@ -1074,16 +1135,22 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     Some((_, s, _)) => s > 1.0
     Option::None => false
   }
-  let (a0, d0) = line_metrics(r.size, r.weight, cjk, style=base_style, cjk_override=base_cjk_ov)
+  let (a0, d0) = if base_style == 0 {
+    rich_line_metrics(m0, r.size, r.weight, cjk, 0, base_cjk_ov)
+  } else {
+    line_metrics(r.size, r.weight, cjk, style=base_style, cjk_override=base_cjk_ov)
+  }
   let lh = if r.line > 0.0 { r.line } else { own0 }
-  let px = whole_pixel_lines(r.size, r.weight)
-  let (pitch0, base_asc, extra) = set_line(lh, a0, d0, sc, px, trim=r.trim, cjk_fit=cjk && base_cjk_enlarged)
+  let px = m0.whole_px
+  let base_fit = cjk && base_cjk_enlarged
+  let (pitch0, base_asc, extra) = set_line(lh, a0, d0, sc, px, trim=r.trim, cjk_fit=base_fit)
   let base_desc = pitch0 - base_asc
   // one run of words (a paragraph, a heading, an item, most of what a chat's message is made of): its clusters, their
   // breaks and its levels are its shape's, as they are (nothing laid out of a paragraph writes in them), not copied
   // out and worked out again of the same words
   if one && r.runs.length() == 1 && r.runs[0].drawing is Option::None {
-    return rich_prep_one(r, r.runs[0], cjk, lh, sc, px, base_asc, base_desc, extra)
+    let base = RichBase::{ a: a0, d: d0, style: base_style, cjk_ov: base_cjk_ov, fit: base_fit, pitch: pitch0 }
+    return rich_prep_one(r, r.runs[0], cjk, lh, sc, px, base_asc, base_desc, extra, base)
   }
   let total_runs = r.runs.length()
   let mut est_clusters = 0
@@ -1548,7 +1615,7 @@ fn rich_mirror_keys(r : Rich, text : String, bd : text::Bidi, starts : Array[Int
 /// rich_prep of a paragraph of one run, `run`, of words: what it is the same as rich_prep's loop makes of it (its
 /// shape's clusters, the room round it on its first and last, its shape's breaks and levels), the shape's arrays taken
 /// as they are where nothing is added to them.
-fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Double, px : Bool, base_asc : Double, base_desc : Double, extra : Double) -> RichPrep {
+fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Double, px : Bool, base_asc : Double, base_desc : Double, extra : Double, base : RichBase) -> RichPrep {
   let size = r.run_size(run)
   let weight = r.run_weight(run)
   let style = r.run_style(run)
@@ -1560,8 +1627,24 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
     Option::None => false
   }
   let fit = run_cjk && run_cjk_enlarged
-  let (a, d) = line_metrics(size, weight, run_cjk, style=style, cjk_override=ov)
-  let (l, lasc, rx) = set_line(lh * size / r.size, a, d, sc, px, cjk_fit=fit)
+  let line_one = lh * size / r.size
+  // (the run in the paragraph's own size, weight and face (its figures aside: all_metrics and line_metrics read the
+  // same either way) with the same companion: the ascent and descent rich_prep worked out for it, and the same line set
+  // the same way, as it set it)
+  let same_metrics = size.reinterpret_as_int64() == r.size.reinterpret_as_int64() &&
+  weight == r.weight &&
+  (style & hostapi::style_tabular.lnot()) == (base.style & hostapi::style_tabular.lnot()) &&
+  cjk_ov_eq(ov, base.cjk_ov)
+  let (a, d) = if same_metrics {
+    (base.a, base.d)
+  } else {
+    line_metrics(size, weight, run_cjk, style=style, cjk_override=ov)
+  }
+  let (l, lasc, rx) = if same_metrics && !r.trim && fit == base.fit && line_one.reinterpret_as_int64() == lh.reinterpret_as_int64() {
+    (base.pitch, base_asc, extra)
+  } else {
+    set_line(line_one, a, d, sc, px, cjk_fit=fit)
+  }
   let n = s.starts.length()
   let (room, after) = r.run_room(run, size)
   let pre = Array::make(n, s.pad)
@@ -2292,7 +2375,11 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   // An em line follows the drawn size, including the system's non-linear text scaling.
   let line = match line_em {
     Some(em) => size * em
-    Option::None => collections::opt_map(first(line, s_line), fn(l) { self.sp(l) }).unwrap_or(self.theme.text_line * size)
+    Option::None =>
+    match first(line, s_line) {
+      Some(l) => self.sp(l)
+      Option::None => self.theme.text_line * size
+    }
   }
   let wrap = first(wrap, st.wrap).unwrap_or(true)
   let w = first(w, opt_size(st.w)).unwrap_or(Auto)
@@ -2302,7 +2389,16 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     (None, None) => 0.0
   }
   // (on one line: its line breaks spaces, as Ctx::text's)
-  let runs = if wrap || breaks || !collections::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
+  let mut nl = false
+  if !wrap && !breaks {
+    for r in runs {
+      if has_nl(r.text) {
+        nl = true
+        break
+      }
+    }
+  }
+  let runs = if !nl {
     runs
   } else {
     match one_line(collections::arr_map(runs, fn(r) { r.text })) {
@@ -2310,11 +2406,16 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
       Option::None => runs
     }
   }
-  let sb = StringBuilder()
-  for r in runs {
-    sb.write_string(r.text)
+  // (one run, most paragraphs: its words as they are)
+  let text = if runs.length() == 1 {
+    runs[0].text
+  } else {
+    let sb = StringBuilder()
+    for r in runs {
+      sb.write_string(r.text)
+    }
+    sb.to_string()
   }
-  let text = sb.to_string()
   let base = self.id(if key == "" { "\u{1}rich\u{1}" + text } else { key })
   // a link pressed: told as it is let go (Ctx::on_press)
   for k, r in runs {
@@ -2687,17 +2788,21 @@ fn Ctx::paint_rich(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
 /// The ink each of a paragraph's runs is drawn in: its own, else a link's, code's (where the paragraph says one), else
 /// `words` (the paragraph's).
 fn Rich::run_colors(self : Rich, words : Int64) -> Array[Int64] {
-  collections::arr_map(self.runs, fn(run) {
-    if run.color != 0L {
-      run.color
-    } else if run.link != "" {
-      self.link_color
-    } else if run.code && self.code_color != 0L {
-      self.code_color
-    } else {
-      words
-    }
-  })
+  let out : Array[Int64] = Array::with_capacity(self.runs.length())
+  for run in self.runs {
+    out.push(
+      if run.color != 0L {
+        run.color
+      } else if run.link != "" {
+        self.link_color
+      } else if run.code && self.code_color != 0L {
+        self.code_color
+      } else {
+        words
+      },
+    )
+  }
+  out
 }
 
 ///|
@@ -2972,6 +3077,187 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
     }
     paint_ahead_flush()
   }
+  // (glyphs each as laid out, nothing of their own nor round them: Ctx::emit_rich_glyphs_plain, the same instances the
+  // glyph-at-a-time loop makes, made with what they share worked out once)
+  if rich_glyphs_plain(lay, zoom, zoomed, rises) {
+    self.emit_rich_glyphs_plain(r, lay, ox0, oy, colors, alpha, cy0, cy1, unplaced, center_in)
+    return
+  }
+  self.emit_rich_glyphs_each(r, lay, ox0, oy, colors, alpha, cy0, cy1, unplaced, center_in, unplaced_shapes, bstart, shape_scale_mult, zoom, zoomed, rises)
+}
+
+///|
+/// Whether paragraph laid out as `lay` is drawn a glyph at a time as nothing but its glyphs (emit_rich_glyphs_plain):
+/// at the zoom its glyphs are made at (`zoom`, none of them made larger: `zoomed`), none raised (`rises`), no drawing
+/// in it, no look of a glyph's own (glyph_look) nor of what pushes them, no halo gathering them, none recorded
+/// (rec_whole), no ink worked out for what is painted (ink_now) nor under glass, a clip pushed and nothing cut out of it.
+fn rich_glyphs_plain(lay : RichLayout, zoom : Double, zoomed : Option[Array[Int]], rises : Array[Double]) -> Bool {
+  if zoom != 1.0 ||
+  zoomed is Some(_) ||
+  !rises.is_empty() ||
+  glyph_look.v is Some(_) ||
+  glyph_pushing.v ||
+  rec_whole.v ||
+  halos.gather is Some(_) ||
+  ink_now.v is Some(_) ||
+  glass_paint.ink_r > 0.0 ||
+  glass_paint.ink_line ||
+  clip_top() < 0 ||
+  clip_out_top() >= 0 {
+    return false
+  }
+  for d in lay.drawings {
+    if d is Some(_) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Ctx::emit_rich_glyphs's glyphs where rich_glyphs_plain says they are nothing but glyphs: the instances, glyphs
+/// placed before they are set on the pixels (`unplaced`), lines left out (left_out) and who drew what (inst_owned,
+/// inst_cell) as the glyph-at-a-time loop (emit_rich_glyphs_each) makes them, slot for slot, with what a line shares
+/// (its place across and down, whether it shows), what a run shares (its ink) and what all share (the clip) worked out
+/// once and each instance after the first starting as a copy of it.
+fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced : Option[UnplacedGlyphs], center_in : Double) -> Unit {
+  let rn = lay.starts.length()
+  if rn == 0 {
+    return
+  }
+  let sc = self.scale
+  let sc_z = sc / words_zoom.v
+  let keep_owners = inst_owners_kept()
+  let a_eff = alpha * words_alpha.v
+  let white = (255.0 / 255.0).to_float()
+  let white_a = (255.0 / 255.0 * a_eff).to_float()
+  let k = clip_top()
+  while (self.ninst + rn) * inst_size > self.inst.length() {
+    self.grow()
+  }
+  let a = self.inst
+  let mut first = -1
+  // (the line now: across, its top, how high, its baseline under the paragraph's top and under the window's, whether
+  // it shows)
+  let mut cur_line = -1
+  let mut ox = ox0
+  let mut top = 0.0
+  let mut base_rel = 0.0
+  let mut unplaced_base = 0.0
+  let mut shows = true
+  // (the run now: its ink, whether it is seen, its ink's numbers as push_inst writes them)
+  let mut cur_run = -1
+  let mut clear = false
+  let mut ink_r = 0.0f
+  let mut ink_g = 0.0f
+  let mut ink_b = 0.0f
+  let mut ink_a = 0.0f
+  for c in 0..<rn {
+    let key = lay.keys[c]
+    if key < 0 {
+      continue
+    }
+    let rk = lay.run_of[c]
+    if rk != cur_run {
+      cur_run = rk
+      let col = colors[rk]
+      clear = (col & 0xFFL) == 0L
+      ink_r = (((col >> 24) & 0xFFL).to_double() / 255.0).to_float()
+      ink_g = (((col >> 16) & 0xFFL).to_double() / 255.0).to_float()
+      ink_b = (((col >> 8) & 0xFFL).to_double() / 255.0).to_float()
+      ink_a = ((col & 0xFFL).to_double() / 255.0 * a_eff).to_float()
+    }
+    if clear {
+      continue
+    }
+    let l = lay.line_of[c]
+    if l != cur_line {
+      cur_line = l
+      ox = if l < lay.line_w.length() {
+        ox0 + words_line_dx(center_in, lay.line_w[l])
+      } else {
+        ox0
+      }
+      top = oy + lay.line_y[l]
+      shows = !(top > cy1 || top + lay.line_h[l] < cy0)
+      base_rel = lay.line_y[l] + lay.line_base[l]
+      unplaced_base = top + lay.line_base[l]
+    }
+    if !shows {
+      left_out()
+      continue
+    }
+    let pen = ox + lay.xs[c] + lay.pre[c]
+    let g = glyph(glyph_sub(key, pen, sc, 1.0), sc_z)
+    if g.gw <= 0.0 {
+      continue
+    }
+    let gx = glyph_x(pen, g.ox, sc)
+    let gy = glyph_row(oy, base_rel, g.oy, sc)
+    let i = self.ninst
+    match unplaced {
+      Some(u) => u.push(i, pen, g.ox, unplaced_base, g.oy, gx - gx, gy - gy, key, 1.0)
+      Option::None => ()
+    }
+    let b = i * inst_size
+    if first < 0 {
+      // (what every glyph of the paragraph has alike: square, unbordered, unblurred, its clip and its outer's, no
+      // picture, notch, turn or fade: push_inst's)
+      for j in 0..<inst_size {
+        a[b + j] = 0.0f
+      }
+      for j in 0..<4 {
+        a[b + 16 + j] = clip_stack[k + j].to_float()
+      }
+      for j in 0..<8 {
+        a[b + 24 + j] = clip_stack[k + 4 + j].to_float()
+      }
+      for j in 0..<12 {
+        a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
+      }
+      first = b
+    } else {
+      a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)
+    }
+    a[b] = gx.to_float()
+    a[b + 1] = gy.to_float()
+    a[b + 2] = g.gw.to_float()
+    a[b + 3] = g.gh.to_float()
+    if g.color {
+      a[b + 5] = 3.0f
+      a[b + 8] = white
+      a[b + 9] = white
+      a[b + 10] = white
+      a[b + 11] = white_a
+    } else {
+      a[b + 5] = 1.0f
+      a[b + 8] = ink_r
+      a[b + 9] = ink_g
+      a[b + 10] = ink_b
+      a[b + 11] = ink_a
+    }
+    a[b + 12] = g.u.to_float()
+    a[b + 13] = g.v.to_float()
+    a[b + 14] = (g.gw * sc_z).to_float()
+    a[b + 15] = (g.gh * sc_z).to_float()
+    if keep_owners {
+      inst_owned(i)
+    }
+    self.ninst = i + 1
+    if keep_owners {
+      let (x0, x1) = lay.span_x(c, c + 1)
+      let room = if c == lay.run_c0[rk] { r.run_pill_edges(rk, lay.run_size[rk]).0 } else { 0.0 }
+      inst_cell(i, gx, g.gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
+    }
+  }
+}
+
+///|
+/// Ctx::emit_rich_glyphs's glyphs (and drawings) a glyph at a time: each with what holds it may give it (its own look,
+/// a halo, a record of the row, an ink, a zoom, a rise), as emit_rich_glyphs says.
+fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced : Option[UnplacedGlyphs], center_in : Double, unplaced_shapes : Option[Array[UnplacedShape]], bstart : Int, shape_scale_mult : Option[Double], zoom : Double, zoomed : Option[Array[Int]], rises : Array[Double]) -> Unit {
+  let sc = self.scale
+  let rn = lay.starts.length()
   for c in 0..<rn {
     // (each line in the middle of `center_in` where given, by its width without the spaces it ends in: as emit_text's)
     let line = lay.line_of[c]

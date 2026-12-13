@@ -1,0 +1,677 @@
+// rich_prep's metrics asked for once (rich_line_metrics, RichBase) are the numbers line_metrics and set_line give, bit
+// for bit, and followed as the host's change; Ctx::rich's one pass over its runs and Rich::run_colors' loop give what
+// their iterators gave; Ctx::emit_rich_glyphs' plain run (emit_rich_glyphs_plain) makes, slot for slot, what its
+// glyph-at-a-time loop (emit_rich_glyphs_each) makes, and leaves to that loop everything it does not do.
+
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+fn rft_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="rich_fast_test.pion")
+  }
+}
+
+fn rft_rich(runs : Array[text::Run]) -> Rich {
+  Rich::{
+    runs: runs,
+    size: 15.0,
+    weight: 400,
+    color: 0x1D1D1FFFL,
+    line: 0.0,
+    trim: false,
+    wrap: true,
+    link_color: 0x0A84FFFFL,
+    pressed_bg: 0L,
+    code_color: 0L,
+    code_bg: 0L,
+    code_scale: 0.9,
+    spacing: 0.0,
+    base: 0,
+    select: false,
+    max_lines: 0,
+    faces: 0,
+    shaped_in: words_shaped_in.get(),
+    cjk_override: Option::None,
+    code_cjk_override: Option::None,
+    rtl: false,
+  }
+}
+
+///|
+/// A host's metrics where every number differs (fractional, by size, weight and style), its CJK fallback taller, its
+/// lines on whole pixels as `px` says.
+fn rft_metrics(px : signals::Ref[Bool], tall : signals::Ref[Double]) -> (Double, Int, Int, FixedArray[Double]) -> Unit {
+  fn(size, weight, style, out) {
+    let st = (style % 13).to_double() * 0.037 + (weight / 100).to_double() * 0.011
+    out[0] = size * (0.913 + st) * tall.v
+    out[1] = size * (0.237 + st / 2.0)
+    out[2] = size * 1.173 + st
+    out[3] = size * (1.019 + st) * tall.v
+    out[4] = size * (0.281 + st)
+    out[5] = if px.v { 1.0 } else { 0.0 }
+  }
+}
+
+// (what rich_prep worked out of its metrics as it was before: font_metrics, line_metrics and whole_pixel_lines each
+// asked, and for one run line_metrics and set_line again: base_asc, base_desc, extra, then the run's a, d, lasc,
+// ldesc, extra)
+fn rft_ref_prep(r : Rich) -> Array[Double] {
+  let sc = g().scale
+  let (_, _, own0) = font_metrics(r.size, r.weight)
+  let cjk = arr_any(r.runs, fn(run) { words_cjk(run.text) })
+  let all_code_or_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run.code || run.mono })
+  let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
+  let base_eff_cjk = effective_cjk(r.faces, base_cjk_ov)
+  let base_style = if base_eff_cjk is Some(_) { r.faces } else { 0 }
+  let base_cjk_enlarged = match base_eff_cjk {
+    Some((_, s, _)) => s > 1.0
+    Option::None => false
+  }
+  let (a0, d0) = line_metrics(r.size, r.weight, cjk, style=base_style, cjk_override=base_cjk_ov)
+  let lh = if r.line > 0.0 { r.line } else { own0 }
+  let px = whole_pixel_lines(r.size, r.weight)
+  let (pitch0, base_asc, extra) = set_line(lh, a0, d0, sc, px, trim=r.trim, cjk_fit=cjk && base_cjk_enlarged)
+  let out = [base_asc, pitch0 - base_asc, extra]
+  if r.runs.length() == 1 && r.runs[0].drawing is Option::None {
+    let run = r.runs[0]
+    let size = r.run_size(run)
+    let weight = r.run_weight(run)
+    let style = r.run_style(run)
+    let ov = r.run_cjk_override(run, style)
+    let run_cjk_enlarged = match effective_cjk(style, ov) {
+      Some((_, s, _)) => s > 1.0
+      Option::None => false
+    }
+    let fit = cjk && run_cjk_enlarged
+    let (a, d) = line_metrics(size, weight, cjk, style=style, cjk_override=ov)
+    let (l, lasc, rx) = set_line(lh * size / r.size, a, d, sc, px, cjk_fit=fit)
+    out.push(a)
+    out.push(d)
+    out.push(lasc)
+    out.push(l - lasc)
+    out.push(if fit { rx } else { 0.0 })
+  }
+  out
+}
+
+fn rft_prep_numbers(p : RichPrep, one : Bool) -> Array[Double] {
+  let out = [p.base_asc, p.base_desc, p.extra]
+  if one {
+    out.push(p.run_a[0])
+    out.push(p.run_d[0])
+    out.push(p.run_lasc[0])
+    out.push(p.run_ldesc[0])
+    out.push(p.run_extra[0])
+  }
+  out
+}
+
+fn rft_same_bits(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].reinterpret_as_int64() != b[i].reinterpret_as_int64() {
+      return false
+    }
+  }
+  true
+}
+
+fn rft_show(a : Array[Double]) -> String {
+  let sb = StringBuilder()
+  for v in a {
+    sb.write_string("\{v} ")
+  }
+  sb.to_string()
+}
+
+test "rich_fast: rich_prep's metrics asked once are line_metrics + set_line bit for bit, every face, companion, line and trim" {
+  let px = signals::ref_new(false)
+  let tall = signals::ref_new(1.0)
+  let run = fn(scale : Double) {
+    let t = Tester::new(fn(_) { () }, w=300.0, h=300.0, scale=scale)
+    let host = hostapi::host()
+    let metrics_was = host.font_metrics
+    host.font_metrics = rft_metrics(px, tall)
+    words_forgotten()
+    rft_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+    rft_check(face_add(hostapi::face_code_cjk, "/fonts/cjk.ttf"), "face_add code CJK font")
+    let ov_plain = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 })
+    let ov_big = Some(view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 1.5, weight_off: 200 })
+    let singles : Array[text::Run] = [
+      text::plain("abc def"),
+      text::plain("\u{4E2D}\u{6587}"),
+      text::plain("ab\u{4E2D}\u{6587}cd"),
+      text::code("let x = \u{4E2D}"),
+      text::span("mono 12", mono=true),
+      text::span("serif \u{4E2D}", serif=true),
+      text::span("small \u{4E2D}", scale=0.8),
+      text::span("bold", weight=700),
+      text::span("face \u{4E2D}", face=Some(hostapi::face_text)),
+      text::span("ui 123", face=Some(0)),
+      text::span("tnum 0123", tabular=Some(true)),
+      text::span("prop 0123", tabular=Some(false)),
+    ]
+    let multis : Array[Array[text::Run]] = [
+      [text::plain("Hello "), text::bold("world")],
+      [text::plain("\u{4E2D}\u{6587} "), text::code("code"), text::plain(" tail")],
+      [text::code("a"), text::span("b", mono=true)],
+    ]
+    let faces = [0, hostapi::style_tabular, hostapi::style_words, hostapi::style_serif, hostapi::style_face(hostapi::face_text)]
+    let ovs = [(Option::None, Option::None), (ov_plain, Option::None), (Option::None, ov_big), (ov_big, ov_plain)]
+    let companions = [(0, 1.0, 0), (hostapi::face_ui_cjk, 1.0, 0), (hostapi::face_ui_cjk, 1.25, 0), (hostapi::face_ui_cjk, 1.0, 100)]
+    let mut cases = 0
+    let mut reused = 0
+    for comp in companions {
+      let (cf, cs, cw) = comp
+      face_set_cjk(hostapi::face_ui, cf, scale=cs, weight_off=cw)
+      if cf > 0 {
+        face_set_cjk(hostapi::face_code, hostapi::face_code_cjk, scale=cs + 0.25, weight_off=cw)
+      } else {
+        face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
+      }
+      for web in [false, true] {
+        set_web_lines(web)
+        for whole in [false, true] {
+          px.v = whole
+          words_forgotten()
+          for f in faces {
+            for ov in ovs {
+              for line in [0.0, 22.0, 31.7] {
+                for trim in [false, true] {
+                  for size in [15.0, 17.3] {
+                    let base = Rich::{ ..rft_rich([]), size: size, line: line, trim: trim, faces: f, cjk_override: ov.0, code_cjk_override: ov.1 }
+                    let tag = "comp=\{cf}/\{cs}/\{cw} web=\{web} px=\{whole} faces=\{f} line=\{line} trim=\{trim} size=\{size} scale=\{scale}"
+                    for sr in singles {
+                      let r = Rich::{ ..base, runs: [sr] }
+                      let want = rft_ref_prep(r)
+                      let got = rft_prep_numbers(rich_prep(r), true)
+                      rft_check(rft_same_bits(got, want), tag + " run=\{utf16::debug_quote(sr.text)}: " + rft_show(got) + "vs " + rft_show(want))
+                      // (the same face as the paragraph's: what rich_prep worked out taken as it is)
+                      if r.run_size(sr) == size && r.run_weight(sr) == 400 {
+                        reused = reused + 1
+                      }
+                      cases = cases + 1
+                    }
+                    for runs in multis {
+                      let r = Rich::{ ..base, runs: runs }
+                      let want = rft_ref_prep(r)
+                      let got = rft_prep_numbers(rich_prep(r), false)
+                      rft_check(rft_same_bits(got, want), tag + " runs=\{runs.length()}: " + rft_show(got) + "vs " + rft_show(want))
+                      cases = cases + 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+          // rich_line_metrics of all_metrics already asked: line_metrics' numbers
+          for style in [0, hostapi::style_mono, hostapi::style_italic, hostapi::style_serif, hostapi::style_tabular, hostapi::style_words, hostapi::style_face(hostapi::face_text)] {
+            for ov in [Option::None, ov_plain, ov_big] {
+              for cjk in [false, true] {
+                for size in [13.0, 17.5] {
+                  for weight in [400, 700] {
+                    let want = line_metrics(size, weight, cjk, style=style, cjk_override=ov)
+                    let got = rich_line_metrics(all_metrics(size, weight, style), size, weight, cjk, style, ov)
+                    rft_check(rft_same_bits([got.0, got.1], [want.0, want.1]), "rich_line_metrics style=\{style} cjk=\{cjk} size=\{size} weight=\{weight}")
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    rft_check(cases == 4 * 2 * 2 * 5 * 4 * 3 * 2 * 2 * (12 + 3), "every case run: \{cases}")
+    rft_check(reused > 0, "runs in the paragraph's own face: \{reused}")
+    // followed: a computed of a paragraph's prep is made again as the host's metrics change (words_shaped_in), and the
+    // new numbers are the reference's
+    set_web_lines(false)
+    px.v = false
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.25, weight_off=100)
+    words_forgotten()
+    let made = signals::ref_new(0)
+    let r = Rich::{ ..rft_rich([text::plain("ab\u{4E2D}\u{6587}")]), line: 22.0 }
+    let prep = signals::computed(fn(_) {
+      made.v = made.v + 1
+      rft_prep_numbers(rich_prep(r), true)
+    })
+    let first = prep.get()
+    rft_check(rft_same_bits(first, rft_ref_prep(r)), "followed: first")
+    tall.v = 1.5
+    words_forgotten()
+    let second = prep.get()
+    rft_check(made.v == 2, "followed: made again once, made=\{made.v}")
+    rft_check(!rft_same_bits(second, first) && rft_same_bits(second, rft_ref_prep(r)), "followed: new metrics")
+    tall.v = 1.0
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=2.0, weight_off=0)
+    let third = prep.get()
+    rft_check(made.v == 3 && rft_same_bits(third, rft_ref_prep(r)), "followed: a new companion scale")
+    face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+    face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
+    host.font_metrics = metrics_was
+    words_forgotten()
+    t.dispose()
+  }
+  run(1.0)
+  run(3.0)
+  run(2.625)
+}
+
+// (Rich::run_colors as it was: through arr_map)
+fn rft_ref_colors(r : Rich, words : Int64) -> Array[Int64] {
+  collections::arr_map(r.runs, fn(run) {
+    if run.color != 0L {
+      run.color
+    } else if run.link != "" {
+      r.link_color
+    } else if run.code && r.code_color != 0L {
+      r.code_color
+    } else {
+      words
+    }
+  })
+}
+
+test "rich_fast: Rich::run_colors gives each run's ink in the same order of what says it" {
+  let runs = [
+    text::plain("words"),
+    text::span("own", color=0x112233FFL),
+    text::link("link", "https://example.com"),
+    text::span("own link", color=0x445566FFL, link="https://example.com"),
+    text::code("code"),
+    text::span("own code", code=true, color=0x778899FFL),
+    text::span("code link", code=true, link="https://example.com"),
+    text::span("clear", color=0x11223300L),
+  ]
+  for code_color in [0L, 0xAA5500FFL] {
+    let r = Rich::{ ..rft_rich(runs), code_color: code_color }
+    for words in [0x1D1D1FFFL, 0L] {
+      let got = r.run_colors(words)
+      let want = rft_ref_colors(r, words)
+      rft_check(got.length() == want.length(), "run_colors length")
+      for i in 0..<got.length() {
+        rft_check(got[i] == want[i], "run_colors[\{i}] code_color=\{code_color} words=\{words}: \{got[i]} vs \{want[i]}")
+      }
+    }
+  }
+  rft_check(rft_rich([]).run_colors(1L).length() == 0, "no runs, no inks")
+  rft_check(rft_rich([text::plain("one")]).run_colors(7L) == [7L], "one run")
+}
+
+// (Ctx::rich's runs and words as they were: an iterator over the runs for a line break, a builder for the words)
+fn rft_ref_runs(runs : Array[text::Run], wrap : Bool, breaks : Bool) -> Array[text::Run] {
+  if wrap || breaks || !collections::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
+    runs
+  } else {
+    match one_line(collections::arr_map(runs, fn(r) { r.text })) {
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { text::Run::{ ..r, text: texts[k] } })
+      Option::None => runs
+    }
+  }
+}
+
+fn rft_ref_text(runs : Array[text::Run]) -> String {
+  let sb = StringBuilder()
+  for r in runs {
+    sb.write_string(r.text)
+  }
+  sb.to_string()
+}
+
+test "rich_fast: Ctx::rich sets its runs on one line and makes its words as before, one run or many, every line break" {
+  let cases : Array[Array[text::Run]] = [[], [text::plain("one line")], [text::plain("a"), text::bold("b"), text::code("c")]]
+  for nl in ["\n", "\u{000B}", "\u{000C}", "\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+    cases.push([text::plain("one" + nl + "two")])
+    cases.push([text::plain("first "), text::bold("bo" + nl + "ld"), text::plain(" \u{4E2D}" + nl)])
+    cases.push([text::plain(nl), text::code(nl + "x")])
+  }
+  let got_text = signals::ref_new("")
+  let got_runs : signals::Ref[Array[text::Run]] = signals::ref_new([])
+  let got_id = signals::ref_new(0)
+  let mut checked = 0
+  for runs in cases {
+    for wrap in [true, false] {
+      for breaks in [false, true] {
+        for keyed in [false, true] {
+          let t = Tester::new(fn(c) {
+            let i = c.rich(runs, wrap=wrap, breaks=breaks, key=if keyed { "k" } else { "" })
+            let n = c.nodes[i]
+            got_text.v = n.text
+            match n.rich {
+              Some(r) => got_runs.v = r.runs
+              Option::None => got_runs.v = []
+            }
+            got_id.v = c.id(if keyed { "k" } else { "\u{1}rich\u{1}" + n.text })
+          }, w=300.0, h=200.0)
+          let want_runs = rft_ref_runs(runs, wrap, breaks)
+          let want_text = rft_ref_text(want_runs)
+          let tag = "runs=\{runs.length()} wrap=\{wrap} breaks=\{breaks}: \{utf16::debug_quote(rft_ref_text(runs))}"
+          rft_check(got_text.v == want_text, tag + ": words \{utf16::debug_quote(got_text.v)} vs \{utf16::debug_quote(want_text)}")
+          rft_check(got_runs.v.length() == want_runs.length(), tag + ": runs")
+          for k in 0..<want_runs.length() {
+            rft_check(got_runs.v[k] == want_runs[k], tag + ": run \{k}")
+          }
+          // (the same words, so the same paragraph id: its links' and its selection's)
+          rft_check(got_id.v != 0, tag + ": id")
+          t.dispose()
+          checked = checked + 1
+        }
+      }
+    }
+  }
+  rft_check(checked == cases.length() * 8, "every case: \{checked}")
+}
+
+// (what one emit_rich_glyphs made: its instances' slots as bits, the glyphs it placed before setting them, the glyphs
+// it kept, who drew each instance, and how many it left out)
+struct RftRun {
+  slots : Array[Int]
+  unplaced_meta : Array[Int]
+  unplaced_vals : Array[Double]
+  kept_key : Array[Int]
+  kept_uv : Array[Double]
+  owners : Array[String]
+  culled : Int
+  n : Int
+}
+
+// (`each`: through the glyph-at-a-time loop, emit_rich_glyphs_each, as emit_rich_glyphs calls it)
+fn rft_emit(r : Rich, lay : RichLayout, ox : Double, oy : Double, alpha : Double, cy0 : Double, cy1 : Double, center_in~ : Double = -1.0, each~ : Bool = false, track~ : Bool = true) -> RftRun {
+  let c = g()
+  let n0 = c.ninst
+  let un = UnplacedGlyphs::new()
+  let kept = KeptGlyphs::new()
+  let was_kept = glyphs_kept.v
+  glyphs_kept.v = Some(kept)
+  inst_owners.truncate(n0)
+  let culled0 = paint_culled.v
+  let colors = r.run_colors(r.color)
+  let unplaced = if track { Some(un) } else { Option::None }
+  if each {
+    let zoom = words_zoom.v
+    c.emit_rich_glyphs_each(r, lay, ox, oy, colors, alpha, cy0, cy1, unplaced, center_in, Option::None, 0, Option::None, zoom, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.run_size))
+  } else {
+    match unplaced {
+      Some(u) => c.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1, unplaced=u, center_in=center_in)
+      Option::None => c.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1, center_in=center_in)
+    }
+  }
+  glyphs_kept.v = was_kept
+  let slots : Array[Int] = []
+  for i in (n0 * inst_size)..<(c.ninst * inst_size) {
+    slots.push(c.inst[i].reinterpret_as_int())
+  }
+  let owners : Array[String] = []
+  for k in n0..<c.ninst {
+    if k < inst_owners.owner.length() {
+      owners.push(
+        "\{inst_owners.owner[k]} \{inst_owners.cell_x0[k]} \{inst_owners.cell_x1[k]} \{inst_owners.tree_at[k]} \{inst_owners.tree_gen[k]} \{inst_owners.mark[k]}",
+      )
+    } else {
+      owners.push("none")
+    }
+  }
+  let n = c.ninst - n0
+  c.ninst = n0
+  inst_owners.truncate(n0)
+  RftRun::{
+    slots,
+    unplaced_meta: un.meta.copy(),
+    unplaced_vals: un.vals.copy(),
+    kept_key: kept.key.copy(),
+    kept_uv: kept.uv.copy(),
+    owners,
+    culled: paint_culled.v - culled0,
+    n,
+  }
+}
+
+fn rft_same_ints(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn rft_first_diff(a : RftRun, b : RftRun) -> String {
+  let m = if a.slots.length() < b.slots.length() { a.slots.length() } else { b.slots.length() }
+  for i in 0..<m {
+    if a.slots[i] != b.slots[i] {
+      return "instance \{i / inst_size} slot \{i % inst_size}: \{a.slots[i]} vs \{b.slots[i]}"
+    }
+  }
+  "lengths \{a.slots.length()} vs \{b.slots.length()}"
+}
+
+// (emit_rich_glyphs and the glyph-at-a-time loop alike in every slot, every glyph placed and kept, every owner, every
+// glyph left out)
+fn rft_parity(what : String, r : Rich, lay : RichLayout, ox : Double, oy : Double, alpha : Double, cy0 : Double, cy1 : Double, center_in~ : Double = -1.0, track~ : Bool = true) -> RftRun {
+  // (each glyph in the atlas first: both draw from it as it then is)
+  rft_emit(r, lay, ox, oy, alpha, cy0, cy1, center_in~, track~) |> ignore
+  let fast = rft_emit(r, lay, ox, oy, alpha, cy0, cy1, center_in~, track~)
+  let slow = rft_emit(r, lay, ox, oy, alpha, cy0, cy1, center_in~, track~, each=true)
+  rft_check(fast.n == slow.n, what + ": instances \{fast.n} vs \{slow.n}")
+  rft_check(rft_same_ints(fast.slots, slow.slots), what + ": " + rft_first_diff(fast, slow))
+  rft_check(rft_same_ints(fast.unplaced_meta, slow.unplaced_meta), what + ": unplaced meta")
+  rft_check(rft_same_bits(fast.unplaced_vals, slow.unplaced_vals), what + ": unplaced vals")
+  rft_check(rft_same_ints(fast.kept_key, slow.kept_key), what + ": kept keys")
+  rft_check(rft_same_bits(fast.kept_uv, slow.kept_uv), what + ": kept uv")
+  rft_check(fast.owners.length() == slow.owners.length(), what + ": owners")
+  for i in 0..<fast.owners.length() {
+    rft_check(fast.owners[i] == slow.owners[i], what + ": owner \{i}: " + fast.owners[i] + " vs " + slow.owners[i])
+  }
+  rft_check(fast.culled == slow.culled, what + ": left out \{fast.culled} vs \{slow.culled}")
+  fast
+}
+
+fn rft_tester() -> Tester {
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=400.0, scale=2.0)
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  t
+}
+
+fn rft_done(t : Tester) -> Unit {
+  pop_clip()
+  t.dispose()
+}
+
+// (a chat message's paragraph: several lines of runs in their own inks, faint, clear (not drawn), code, a link, Chinese
+// and a colour glyph)
+fn rft_para() -> Rich {
+  Rich::{
+    ..rft_rich([
+      text::plain("Eng $95,000 Ada Lovelace wrote the first "),
+      text::bold("program"),
+      text::plain(" for the Analytical Engine "),
+      text::span("in red", color=0xCC2211FFL),
+      text::plain(" and "),
+      text::span("faint", color=0x22334480L),
+      text::plain(" "),
+      text::span("clear words here", color=0x11223300L),
+      text::code("let x = 1;"),
+      text::plain(" \u{4E2D}\u{6587}\u{6392}\u{7248}\u{6D4B}\u{8BD5} "),
+      text::link("a link", "https://example.com"),
+      text::plain(" ok \u{1F600} go on and on to wrap again"),
+    ]),
+    code_color: 0x995500FFL,
+    line: 22.0,
+  }
+}
+
+fn rft_colour_glyphs() -> Unit {
+  // (the fake host has no colour atlas: its colour glyph put in the cache as a host's colour atlas holds one, at every
+  // phase across)
+  for key in shape("\u{1F600}", 15.0, 400).keys {
+    if key >= 0 {
+      for p in 0..<4 {
+        text_cache.glyphs.set(
+          (key & 0x03FFFFFF) | (p << 26),
+          Glyph::{ u: 5.0, v: 7.0, gw: 11.0, gh: 12.0, ox: 0.5, oy: -10.0, color: true, plot: -1, in_colour: true, sc: 2.0 },
+        )
+      }
+    }
+  }
+}
+
+test "rich_fast: emit_rich_glyphs' plain run matches the glyph-at-a-time loop in all 60 slots, unplaced, kept, owners and left out" {
+  let t = rft_tester()
+  let r = rft_para()
+  let lay = layout_rich(r, 180.0)
+  rft_colour_glyphs()
+  rft_check(lay.line_y.length() >= 4, "several lines: \{lay.line_y.length()}")
+  rft_check(rich_glyphs_plain(lay, words_zoom.v, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.run_size)), "the plain run taken")
+  // who drew what kept, as a Tester checking contrast keeps it
+  inst_owners.track = true
+  inst_owners.tree_painting_at = 7
+  inst_owners.tree_painting_gen = 3
+  let all = rft_parity("paragraph", r, lay, 10.3, 20.0, 1.0, 0.0, 400.0)
+  rft_check(all.n > 40, "glyphs drawn: \{all.n}")
+  let mut colour = 0
+  let mut faint = 0
+  for i in 0..<all.n {
+    if Float::from_bits(all.slots[i * inst_size + 5]) == 3.0f {
+      colour = colour + 1
+    }
+    let a = Float::from_bits(all.slots[i * inst_size + 11])
+    if a > 0.0f && a < 0.6f {
+      faint = faint + 1
+    }
+  }
+  rft_check(colour == 1, "one colour glyph drawn white, kind 3: \{colour}")
+  rft_check(faint > 0, "a faint run drawn faint: \{faint}")
+  rft_parity("centred", r, lay, 0.0, 30.0, 1.0, 0.0, 400.0, center_in=380.0) |> ignore
+  rft_parity("at the end", r, lay, 0.0, 30.0, 1.0, 0.0, 400.0, center_in=-2.0 - 380.0) |> ignore
+  rft_parity("faint", r, lay, 3.0, 40.0, 0.6, 0.0, 400.0) |> ignore
+  words_alpha.v = 0.45
+  rft_parity("words_alpha", r, lay, 3.0, 40.0, 1.0, 0.0, 400.0) |> ignore
+  words_alpha.v = 1.0
+  rft_parity("not placed", r, lay, 3.0, 40.0, 1.0, 0.0, 400.0, track=false) |> ignore
+  // some lines above and below what shows
+  let cut = rft_parity("cut", r, lay, 3.0, 40.0, 1.0, 70.0, 100.0)
+  rft_check(cut.n > 0 && cut.n < all.n, "some lines left out: \{cut.n} of \{all.n}")
+  // nothing kept of who drew what
+  inst_owners.track = false
+  rft_parity("unowned", r, lay, 10.3, 20.0, 1.0, 0.0, 400.0) |> ignore
+  // spaced, in another size and weight, right to left
+  let spaced = Rich::{ ..r, spacing: 0.75, size: 13.0, weight: 600 }
+  rft_parity("spaced", spaced, layout_rich(spaced, 220.0), 1.5, 2.5, 1.0, 0.0, 400.0) |> ignore
+  let rtl = Rich::{ ..rft_rich([text::plain("\u{05E9}\u{05DC}\u{05D5}\u{05DD} "), text::bold("world "), text::plain("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}")]), rtl: true }
+  rft_parity("right to left", rtl, layout_rich(rtl, 90.0), 4.0, 4.0, 1.0, 0.0, 400.0) |> ignore
+  rft_check(empty_unplaced_glyphs.is_empty() && empty_kept_glyphs.is_empty(), "shared empty glyphs untouched")
+  inst_owners.tree_painting_at = -1
+  inst_owners.tree_painting_gen = 0
+  rft_done(t)
+}
+
+test "rich_fast: lines outside what shows are left out as the loop leaves them out, counted where a row is kept" {
+  let t = rft_tester()
+  let r = rft_para()
+  let lay = layout_rich(r, 180.0)
+  // (in a list's row kept as drawn whose band the clip reaches past: each glyph counted)
+  row_band.v = Some([10.0, 10.0, 100.0, 100.0])
+  let part = rft_parity("row band, cut", r, lay, 0.0, 40.0, 1.0, 70.0, 100.0)
+  let none = rft_parity("row band, all out", r, lay, 0.0, 500.0, 1.0, 0.0, 400.0)
+  rft_check(none.n == 0 && none.culled > 0, "every line out: \{none.n} drawn, \{none.culled} left out")
+  rft_check(part.culled > 0 && part.culled < none.culled, "some lines out: \{part.culled} of \{none.culled}")
+  // (a row band the clip lies inside: nothing counted)
+  row_band.v = Some([-10.0, -10.0, 1.0e9, 1.0e9])
+  rft_parity("row band inside, cut", r, lay, 0.0, 40.0, 1.0, 70.0, 100.0) |> ignore
+  let inside = rft_parity("row band inside", r, lay, 0.0, 500.0, 1.0, 0.0, 400.0)
+  rft_check(inside.culled == 0, "inside the band: nothing counted")
+  row_band.v = Option::None
+  let unbanded = rft_parity("no row band", r, lay, 0.0, 500.0, 1.0, 0.0, 400.0)
+  rft_check(unbanded.n == 0 && unbanded.culled == 0, "no band: nothing counted")
+  rft_done(t)
+}
+
+test "rich_fast: whatever a glyph may be given beyond its place goes the glyph-at-a-time way, as it went" {
+  let t = rft_tester()
+  let r = rft_para()
+  let lay = layout_rich(r, 180.0)
+  let zoomed = rich_zoomed_keys(r, lay)
+  let rises = rich_pill_rises(r, lay.run_size)
+  let plain = fn() { rich_glyphs_plain(lay, words_zoom.v, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.run_size)) }
+  rft_check(plain(), "plain to start with")
+  // an ink worked out for what is painted
+  ink_now.v = Some(0x00AA55FFL)
+  rft_check(!plain(), "ink_now")
+  rft_parity("ink_now", r, lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  ink_now.v = Option::None
+  // words under glass whose ink is worked out there
+  glass_paint.ink_r = 12.0
+  rft_check(!plain(), "glass ink")
+  rft_parity("glass ink", r, lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  glass_paint.ink_r = 0.0
+  glass_paint.ink_line = true
+  rft_check(!plain(), "glass ink line")
+  rft_parity("glass ink line", r, lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  glass_paint.ink_line = false
+  // a halo gathering the glyphs
+  halos.gather = Some([])
+  rft_check(!plain(), "halo")
+  rft_parity("halo", r, lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  halos.gather = Option::None
+  // something cut out of the clip
+  push_clip_out(50.0, 20.0, 120.0, 60.0, 8.0, 0.0)
+  rft_check(clip_out_top() >= 0 && !plain(), "clip out")
+  rft_parity("clip out", r, lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  pop_clip_out()
+  // glyphs with looks of their own
+  glyph_look.v = Some(fn(_) { view::GlyphLook::still() })
+  rft_check(!plain(), "glyph look")
+  glyph_look.v = Option::None
+  // what pushes glyphs already
+  glyph_pushing.v = true
+  rft_check(!plain(), "glyph pushing")
+  glyph_pushing.v = false
+  // a row painted whole
+  rec_whole.v = true
+  rft_check(!plain(), "rec_whole")
+  rec_whole.v = false
+  // made at another zoom
+  words_zoom.v = 2.0
+  rft_check(!plain(), "zoom")
+  rft_parity("zoom", r, lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  words_zoom.v = 1.0
+  rft_check(!rich_glyphs_plain(lay, 1.0, Some([]), rises), "zoomed keys")
+  rft_check(!rich_glyphs_plain(lay, 1.0, zoomed, [0.0, 1.0]), "rises")
+  // a capsule's runs raised to its middle (a status in Latin figures beside a Chinese title, one link on one ground)
+  let pill_ground = Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.3 })
+  let pill_runs = [
+    text::span("\u{4E2D}\u{6587}", ground=pill_ground, bg=0x22334455L, link="https://example.com/pill"),
+    text::span("12", ground=pill_ground, bg=0x22334455L, link="https://example.com/pill", scale=0.7),
+    text::plain(" after"),
+  ]
+  let pill = rft_rich(pill_runs)
+  let pill_lay = layout_rich(pill, 300.0)
+  let pill_rises = rich_pill_rises(pill, pill_lay.run_size)
+  rft_check(!pill_rises.is_empty(), "the capsule's runs raised")
+  rft_check(!rich_glyphs_plain(pill_lay, 1.0, Option::None, pill_rises), "pill")
+  rft_parity("pill", pill, pill_lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  // a drawing among the words
+  let drawing = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0], true)]], words: [] }
+  let drawn = rft_rich([text::plain("before "), text::span("", drawing=Some(drawing)), text::plain(" after")])
+  let drawn_lay = layout_rich(drawn, 300.0)
+  rft_check(!rich_glyphs_plain(drawn_lay, 1.0, Option::None, []), "drawing")
+  rft_parity("drawing", drawn, drawn_lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
+  rft_check(plain(), "plain again")
+  // no clip pushed: the glyph-at-a-time way, push_inst's own word for it
+  let clips_were = clip_stack.copy()
+  clip_stack.clear()
+  rft_check(clip_top() < 0 && !plain(), "no clip")
+  for v in clips_were {
+    clip_stack.push(v)
+  }
+  rft_check(clip_top() >= 0 && plain(), "clips back")
+  rft_done(t)
+}
