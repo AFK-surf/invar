@@ -705,19 +705,36 @@ static bool start_warp() {
 
 // The WIC bitmap is the exact BGRA source of the WARP back-buffer upload. A successful Present and a
 // composition commit are checked separately; a grab from a second decoder could pass with a blank player.
-static int red_at(View *v, int x, int y) {
+static bool rgb_at(View *v, int x, int y, int &r_out, int &g_out, int &b_out) {
   WinPlayer *p = v->player;
   WICRect box = {x - 1, y - 1, 3, 3};
   BYTE pixels[36] = {};
-  if (!p->wic_frame || FAILED(p->wic_frame->CopyPixels(&box, 12, sizeof pixels, pixels))) return -1;
+  if (!p->wic_frame || FAILED(p->wic_frame->CopyPixels(&box, 12, sizeof pixels, pixels))) return false;
   int r = 0, g = 0, b = 0;
   for (int i = 0; i < 36; i += 4) {
     b += pixels[i];
     g += pixels[i + 1];
     r += pixels[i + 2];
   }
-  vlog("view %d gen %d WIC (%d,%d) RGB=%d,%d,%d", v->vid, p->gen, x, y, r / 9, g / 9, b / 9);
-  return r / 9;
+  r_out = r / 9;
+  g_out = g / 9;
+  b_out = b / 9;
+  vlog("view %d gen %d WIC (%d,%d) RGB=%d,%d,%d", v->vid, p->gen, x, y, r_out, g_out, b_out);
+  return true;
+}
+
+static int red_at(View *v, int x, int y) {
+  int r = 0, g = 0, b = 0;
+  return rgb_at(v, x, y, r, g, b) ? r : -1;
+}
+
+static int red_px(View *v, int x, int y) {
+  WinPlayer *p = v->player;
+  WICRect box = {x, y, 1, 1};
+  BYTE px[4] = {};
+  if (!p->wic_frame || FAILED(p->wic_frame->CopyPixels(&box, 4, sizeof px, px))) return -1;
+  vlog("view %d gen %d WIC px(%d,%d) RGB=%d,%d,%d", v->vid, p->gen, x, y, (int)px[2], (int)px[1], (int)px[0]);
+  return (int)px[2];
 }
 
 template<class Done>
@@ -1548,6 +1565,281 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
   REQUIRE(v->failed && !v->playing && !v->buffering && !p->want_play && !win_player_pacer_thread);
 }
 
+static void check_scrub_cache() {
+  // 1. WinScrubFrames::find_frame & total_bytes
+  WinScrubFrames empty_f;
+  CHECK(empty_f.find_frame(0.0) == -1);
+  CHECK(empty_f.total_bytes() == 0);
+
+  WinScrubFrames f;
+  f.width = 4;
+  f.height = 2;
+  f.from_ms = 100.0;
+  f.to_ms = 400.0;
+  f.times = {100.0, 200.0, 300.0};
+  f.frames.assign(3, std::vector<uint8_t>(32, 0x7F));
+  CHECK(f.total_bytes() == 96);
+  CHECK(f.find_frame(99.4) == -1);
+  CHECK(f.find_frame(99.6) == 0);
+  CHECK(f.find_frame(100.0) == 0);
+  CHECK(f.find_frame(199.4) == 0);
+  CHECK(f.find_frame(199.6) == 1);
+  CHECK(f.find_frame(200.0) == 1);
+  CHECK(f.find_frame(250.0) == 1);
+  CHECK(f.find_frame(299.6) == 2);
+  CHECK(f.find_frame(399.9) == 2);
+  CHECK(f.find_frame(400.0) == -1);
+  CHECK(f.find_frame(500.0) == -1);
+
+  // 2. win_scrub_target_size
+  int tw = 0, th = 0;
+  win_scrub_target_size(64, 36, 400.0, 300.0, tw, th);
+  CHECK(tw == 64 && th == 36);  // never upscale
+  win_scrub_target_size(1920, 1080, 480.0, 270.0, tw, th);
+  CHECK(tw == 480 && th == 270);
+  win_scrub_target_size(1920, 1080, 480.0, 540.0, tw, th);
+  CHECK(tw == 960 && th == 540);
+  win_scrub_target_size(64, 36, 0.0, 0.0, tw, th);
+  CHECK(tw == 64 && th == 36);
+  win_scrub_target_size(1000, 1000, 1.0, 1.0, tw, th);
+  CHECK(tw == 2 && th == 2);
+
+  // 3. win_scrub_extract_bgra: positive/negative stride, crop, rotation 0/90/180/270, alpha forced 0xFF
+  // Build a 6x5 BGRA source with a 4x3 crop at (1, 1) where each pixel encodes (B=x, G=y, R=x*10+y, A=0).
+  const int src_w = 6, src_h = 5;
+  const int crop_x = 1, crop_y = 1, cw = 4, ch = 3;
+  std::vector<uint8_t> top_down((size_t)src_w * (size_t)src_h * 4u, 0);
+  std::vector<uint8_t> bottom_up((size_t)src_w * (size_t)src_h * 4u, 0);
+  for (int y = 0; y < src_h; ++y) {
+    for (int x = 0; x < src_w; ++x) {
+      uint8_t b = (uint8_t)(x * 20);
+      uint8_t g = (uint8_t)(y * 30);
+      uint8_t r = (uint8_t)(x * 10 + y);
+      size_t td = ((size_t)y * (size_t)src_w + (size_t)x) * 4u;
+      top_down[td + 0] = b;
+      top_down[td + 1] = g;
+      top_down[td + 2] = r;
+      top_down[td + 3] = 0x00;  // intentionally zero alpha
+      size_t bu = ((size_t)(src_h - 1 - y) * (size_t)src_w + (size_t)x) * 4u;
+      bottom_up[bu + 0] = b;
+      bottom_up[bu + 1] = g;
+      bottom_up[bu + 2] = r;
+      bottom_up[bu + 3] = 0x00;
+    }
+  }
+  const int pitch = src_w * 4;
+  const uint8_t *bu_scan0 = bottom_up.data() + (ptrdiff_t)(src_h - 1) * (ptrdiff_t)pitch;
+
+  for (int rot : {0, 90, 180, 270}) {
+    std::vector<uint8_t> ref_bgr;
+    int rw = 0, rh = 0;
+    CHECK(win_bgra_to_bgr24(top_down.data(), pitch, crop_x, crop_y, cw, ch, rot, ref_bgr, rw, rh));
+
+    std::vector<uint8_t> td_out, bu_out;
+    CHECK(win_scrub_extract_bgra(top_down.data(), pitch, crop_x, crop_y, cw, ch, rot, rw, rh, td_out));
+    CHECK(win_scrub_extract_bgra(bu_scan0, -pitch, crop_x, crop_y, cw, ch, rot, rw, rh, bu_out));
+    CHECK(td_out == bu_out);
+    CHECK(td_out.size() == (size_t)rw * (size_t)rh * 4u);
+    for (int i = 0; i < rw * rh; ++i) {
+      CHECK(td_out[(size_t)i * 4u + 0u] == ref_bgr[(size_t)i * 3u + 0u]);
+      CHECK(td_out[(size_t)i * 4u + 1u] == ref_bgr[(size_t)i * 3u + 1u]);
+      CHECK(td_out[(size_t)i * 4u + 2u] == ref_bgr[(size_t)i * 3u + 2u]);
+      CHECK(td_out[(size_t)i * 4u + 3u] == 0xFF);
+    }
+  }
+
+  // 4. Bilinear downscale (4x4 uniform quadrants -> 2x2) with alpha forced 0xFF
+  std::vector<uint8_t> quad(4u * 4u * 4u, 0);
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      size_t idx = ((size_t)y * 4u + (size_t)x) * 4u;
+      quad[idx + 0] = (uint8_t)(x < 2 ? 40 : 200);
+      quad[idx + 1] = (uint8_t)(y < 2 ? 60 : 180);
+      quad[idx + 2] = (uint8_t)((x < 2 && y < 2) ? 240 : 20);
+      quad[idx + 3] = 0x10;
+    }
+  }
+  std::vector<uint8_t> scaled;
+  CHECK(win_scrub_extract_bgra(quad.data(), 16, 0, 0, 4, 4, 0, 2, 2, scaled));
+  CHECK(scaled.size() == 16u);
+  CHECK(scaled[0] == 40 && scaled[1] == 60 && scaled[2] == 240 && scaled[3] == 0xFF);
+  CHECK(scaled[4] == 200 && scaled[5] == 60 && scaled[6] == 20 && scaled[7] == 0xFF);
+  CHECK(scaled[8] == 40 && scaled[9] == 180 && scaled[10] == 20 && scaled[11] == 0xFF);
+  CHECK(scaled[12] == 200 && scaled[13] == 180 && scaled[14] == 20 && scaled[15] == 0xFF);
+
+  // 5. win_scrub_extract_bgra invalid stride / bounds protection
+  std::vector<uint8_t> bad;
+  CHECK(!win_scrub_extract_bgra(NULL, 16, 0, 0, 4, 4, 0, 2, 2, bad));
+  CHECK(!win_scrub_extract_bgra(quad.data(), 0, 0, 0, 4, 4, 0, 2, 2, bad));
+  CHECK(!win_scrub_extract_bgra(quad.data(), INT_MIN, 0, 0, 4, 4, 0, 2, 2, bad));
+  CHECK(!win_scrub_extract_bgra(quad.data(), 12, 0, 0, 4, 4, 0, 2, 2, bad));   // pitch < (crop_x + cw) * 4
+  CHECK(!win_scrub_extract_bgra(quad.data(), -12, 0, 0, 4, 4, 0, 2, 2, bad));  // negative pitch too small
+  CHECK(!win_scrub_extract_bgra(quad.data(), 16, 1, 0, 4, 4, 0, 2, 2, bad));   // (crop_x + cw) * 4 > pitch
+  CHECK(!win_scrub_extract_bgra(quad.data(), 16, -1, 0, 2, 2, 0, 2, 2, bad));
+  CHECK(!win_scrub_extract_bgra(quad.data(), 16, 0, -1, 2, 2, 0, 2, 2, bad));
+  CHECK(!win_scrub_extract_bgra(quad.data(), 16, 0, 0, 0, 2, 0, 2, 2, bad));
+  CHECK(!win_scrub_extract_bgra(quad.data(), 16, 0, 0, 2, 2, 0, 0, 2, bad));
+
+  // 6. WinScrubCancel::bump() increments generation and closes the attached WinByteStream
+  {
+    WinMediaCache *c = new WinMediaCache(108);
+    ComPtr<WinByteStream> s;
+    s.Attach(new WinByteStream(c, L"video/mp4", L""));
+    auto cancel = std::make_shared<WinScrubCancel>();
+    int g0 = cancel->gen.load();
+    CHECK(!cancel->attach(s.Get(), g0 + 1));
+    CHECK(cancel->attach(s.Get(), g0));
+    CHECK(!s->stream_closed);
+    int g1 = cancel->bump();
+    CHECK(g1 == g0 + 1 && cancel->gen.load() == g1);
+    CHECK(s->stream_closed);
+    CHECK(!cancel->attach(s.Get(), g0));
+    c->close();
+    c->release();
+  }
+}
+
+static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
+  WinPlayer *p = v->player;
+  // Place at half-resolution (32x18) for the 64x36 video to verify downscaled scrub cache & swap-chain resize.
+  win_player_placed(v, 32, 18);
+  win_player_set_visible(v, true);
+  p->cache->start_probe();
+  if (!await_player(v, bytes, "realtime scrub ready", [&] {
+        return v->ready && v->drawn && !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
+      })) return;
+
+  // Enter scrub mode and request initial target at 200 ms; wait for the scrub window cache to populate.
+  win_player_control(v, 9, 1.0);
+  win_player_control(v, 3, 200.0);
+  if (!await_player(v, bytes, "realtime scrub window", [&] {
+        return p->scrub_frames != nullptr && p->scrub_served && !p->seeking && !p->has_pending_seek &&
+               !p->engine->IsSeeking();
+      })) return;
+
+  REQUIRE(p->scrub_frames->width == 32 && p->scrub_frames->height == 18);
+  REQUIRE(p->chain_w == 32 && p->chain_h == 18);
+  LONG sid_before = p->notify->seek_id;
+
+  // Forward frame-by-frame scrub: 8 steps, zero IMFMediaEngine seeks.
+  const double fwd[] = {250.0, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1400.0, 1500.0};
+  for (double ms : fwd) {
+    int c_before = g_commits;
+    win_player_control(v, 3, ms);
+    REQUIRE(p->scrub_served);
+    REQUIRE(p->notify->seek_id == sid_before);
+    REQUIRE(g_commits > c_before);
+    REQUIRE(fabs(v->pos - ms) < 1.0);
+    if (ms == 250.0) {
+      REQUIRE(red_px(v, 30, 6) > 185);
+    } else if (ms == 1500.0) {
+      int r1500 = red_px(v, 30, 6);
+      REQUIRE(r1500 >= 0 && r1500 < 60);
+    }
+  }
+
+  // Backward frame-by-frame scrub: 6 steps, zero IMFMediaEngine seeks.
+  const double bwd[] = {1400.0, 1200.0, 900.0, 600.0, 400.0, 200.0};
+  for (double ms : bwd) {
+    int c_before = g_commits;
+    win_player_control(v, 3, ms);
+    REQUIRE(p->scrub_served);
+    REQUIRE(p->notify->seek_id == sid_before);
+    REQUIRE(g_commits > c_before);
+    REQUIRE(fabs(v->pos - ms) < 1.0);
+  }
+  REQUIRE(red_px(v, 30, 6) > 185);
+
+  // Release scrubber: cache freed immediately, single landing seek hands back to IMFMediaEngine at native 64x36.
+  win_player_control(v, 9, 0.0);
+  REQUIRE(p->scrub_frames == nullptr);
+  REQUIRE(!p->scrubbing);
+  REQUIRE(!p->scrub_served);
+  if (!await_player(v, bytes, "realtime scrub landing", [&] {
+        return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking() && !p->scrub_landing;
+      })) return;
+  REQUIRE(p->chain_w == 64 && p->chain_h == 36);
+  REQUIRE(fabs(p->engine->GetCurrentTime() - 0.2) < 0.1);
+  int lr = 0, lg = 0, lb = 0;
+  REQUIRE(rgb_at(v, 60, 12, lr, lg, lb));
+  REQUIRE(lr > 185);
+
+  // Native 1:1 (64x36) pixel/color consistency check against IMFMediaEngine's landed frame, followed by
+  // regression: after scrub overwrites the swap chain with 1500 ms (green) while IMFMediaEngine stays
+  // parked at 0.2s, a cache-miss jump back to 200 ms must not be swallowed by seek deduplication.
+  win_player_placed(v, 64, 36);
+  win_player_control(v, 9, 1.0);
+  win_player_control(v, 3, 200.0);
+  if (!await_player(v, bytes, "scrub native 1:1 window", [&] {
+        return p->scrub_frames != nullptr && p->scrub_frames->width == 64 && p->scrub_served && !p->seeking &&
+               !p->has_pending_seek && !p->engine->IsSeeking();
+      })) return;
+  int sr = 0, sg = 0, sb = 0;
+  REQUIRE(rgb_at(v, 60, 12, sr, sg, sb));
+  REQUIRE(sr > 185 && abs(sr - lr) < 40 && abs(sg - lg) < 40 && abs(sb - lb) < 40);
+  win_player_control(v, 3, 1500.0);
+  REQUIRE(p->scrub_served && red_at(v, 60, 12) < 150);
+  REQUIRE(fabs(p->seek_seconds - 0.2) < 0.01);
+  p->scrub_frames.reset();
+  win_player_control(v, 3, 200.0);
+  win_player_control(v, 9, 0.0);
+  if (!await_player(v, bytes, "miss return to prior seek_seconds", [&] {
+        return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking() && !p->scrub_landing;
+      })) return;
+  REQUIRE(fabs(v->pos - 200.0) < 100.0);
+  REQUIRE(red_at(v, 60, 12) > 185);
+
+  // Regression: op 9 (0) + op 1 (play) colliding with Picture::Landed must not leave has_pending_seek stuck.
+  win_player_control(v, 9, 1.0);
+  win_player_control(v, 3, 400.0);
+  if (!await_player(v, bytes, "scrub before landed play", [&] {
+        return p->scrub_frames != nullptr && p->scrub_served && !p->seeking && !p->has_pending_seek &&
+               !p->engine->IsSeeking();
+      })) return;
+  win_player_control(v, 3, 600.0);
+  REQUIRE(p->scrub_served);
+  // Simulate an active Picture::Landed seek drive before op 9 (0) so op 9 leaves has_pending_seek=true
+  // and op 1 (play) must clear Landed and dispatch the queued 600 ms seek rather than leaving it stuck.
+  p->picture = WinPlayer::Picture::Landed;
+  p->seeking = true;
+  p->seek_drive = true;
+  win_player_control(v, 9, 0.0);
+  REQUIRE(p->has_pending_seek && fabs(p->pending_seek_ms - 600.0) < 1.0);
+  win_player_control(v, 1, 0.0);
+  REQUIRE(p->want_play && !p->has_pending_seek && !v->failed);
+  if (!await_player(v, bytes, "resume after landed scrub", [&] {
+        return !p->seeking && !p->has_pending_seek && v->pos >= 700.0;
+      })) return;
+  REQUIRE(!p->has_pending_seek && !v->failed);
+  win_player_control(v, 2, 0.0);
+  REQUIRE(!p->want_play && !win_player_pacer_thread);
+
+  // Rapid close-cancel stress test (anti-UAF): start scrub decode and close immediately 5 times.
+  for (int i = 0; i < 5; ++i) {
+    View *sv = new View;
+    sv->vid = 30 + i;
+    sv->kind = 1;
+    CHECK(win_player_init(sv, L"video/mp4"));
+    views[sv->vid] = sv;
+    win_player_placed(sv, 64, 36);
+    win_player_set_visible(sv, true);
+    sv->player->cache->start_probe();
+    if (await_player(sv, bytes, "scrub cancel ready", [&] { return sv->ready != 0; })) {
+      win_player_control(sv, 9, 1.0);
+      win_player_control(sv, 3, 500.0);
+    }
+    views.erase(sv->vid);
+    sv->closed = true;
+    win_player_close(sv);
+    delete sv;
+    for (int k = 0; k < 5; ++k) {
+      pump_ui(NULL, NULL, 0, 0);
+      Sleep(10);
+    }
+    CHECK(!win_player_pacer_thread);
+  }
+}
+
 static void check_stream_loss() {
   struct Streams {
     bool has_video = true, video = true, unknown = false, selected = false;
@@ -1977,9 +2269,25 @@ int main(void) {
   }
 
   check_stream_loss();
+  check_scrub_cache();
   if (g_dc) {
     std::vector<uint8_t> bytes;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bytes));
+    // Real-time frame-accurate scrubbing E2E on WARP + MF
+    {
+      View *v = new View;
+      v->vid = 20;
+      v->kind = 1;
+      CHECK(win_player_init(v, L"video/mp4"));
+      views[v->vid] = v;
+      check_realtime_scrub(v, bytes);
+      views.erase(v->vid);
+      v->closed = true;
+      win_player_close(v);
+      delete v;
+      pump_ui(NULL, NULL, 0, 0);
+      CHECK(!win_player_pacer_thread);
+    }
     // Same packets as playcheck-bframes.mp4, remuxed at 600 ticks/s with
     // PTS and DTS from 700 ms shifted by 1500 ms. Frame seven lasts 1600 ms.
     std::vector<uint8_t> hold_bytes;
