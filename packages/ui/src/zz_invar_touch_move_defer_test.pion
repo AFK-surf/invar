@@ -336,3 +336,67 @@ test "desktop mouse hover move still updates pointed row immediately" {
   debug_assert(!pointed[1] && pointed[2] && !pointed[3], "mouse move must point at row 2 immediately")
   t.dispose()
 }
+
+test "non-deferred event without pointer hover still settles owed withins layout" {
+  let show_banner = signals::signal(false)
+  let tapped = signals::ref_new(false)
+  let ks = collections::arr_makei(20, fn(i) { i })
+  let sc = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(Some(300.0)).height(Some(240.0))
+      col.show(
+        fn() { show_banner.get() },
+        fn(host : view::View) {
+          let _ = host.box(fn(b : view::View) {
+            let _ = b.width(Some(300.0)).height(Some(40.0))
+            let _ = b.words("banner")
+          })
+        },
+      )
+      let _ = col.box(fn(btn : view::View) {
+        let _ = btn.width(Some(300.0)).height(Some(40.0)).on_press(fn() { tapped.v = true })
+        let _ = btn.words("action")
+      })
+      let _ = col.box(fn(list : view::View) {
+        let _ = list.width(Some(300.0)).height(Some(160.0))
+        let _ = list.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(slot : view::View, k : Int) {
+            let _ = slot.box(fn(b : view::View) {
+              let _ = b.height(Some(40.0))
+              let _ = b.words("nrow\{k}")
+            })
+          },
+          est=40.0,
+          bar=tree_scroll_bar(),
+          slop=touch_slop(),
+          at_once=true,
+        )
+      })
+    })
+  })
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+  let computes_before = tree.work().computes
+
+  // External signal write while !pointer_on() and not in a deferred touch drag:
+  // shifts the button from y=0..40 down to y=40..80.
+  show_banner.set(true)
+
+  // Immediate non-deferred tap at the post-shift coordinates (y=60) before any new frame:
+  // must settle owed withins layout first so hit-testing hits the shifted button.
+  t.touch_raw(0, 1, 150.0, 60.0, 20.0)
+  debug_assert(
+    tree.work().computes > computes_before,
+    "non-deferred event must settle owed withins layout even when !pointer_on(): \{computes_before} -> \{tree.work().computes}",
+  )
+  t.touch_raw(2, 1, 150.0, 60.0, 24.0)
+  debug_assert(tapped.v, "tap at post-shift coordinates must hit button after withins_owed_now settles layout")
+  t.dispose()
+}
