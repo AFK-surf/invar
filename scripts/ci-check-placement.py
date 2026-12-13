@@ -33,6 +33,14 @@ COMMANDS = {
     "web-check": re.compile(r"scripts/invar web check\b"),
     "site-e2e": re.compile(r"website/run_e2e\.sh\b"),
     "reactive-audit": re.compile(r"scripts/test-reactive-audit\.sh\b"),
+    "ws-test-full": re.compile(r"scripts/invar test --json\b"),
+    "ws-test-full-json": re.compile(r"scripts/test-invar-cli\.sh --only-ws-test-json\b"),
+    "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
+}
+EXPECTED_JOB = {
+    "ws-test-full": "ci.yml:linux-x86_64",
+    "ws-test-full-json": "ci.yml:linux-x86_64",
+    "ws-test-macos-verify": "ci.yml:macos-arm64",
 }
 CLI_WEB_STEPS = ["7", "8", "8b", "8c"]
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
@@ -128,11 +136,38 @@ def script_gate_errors(script: str) -> list[str]:
     return errors
 
 
+def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
+    """Ensure macos-arm64 and macos-cas-seed invoke scripts/ci-macos-pkgs.py (--stage1 and --rest)."""
+    errors: list[str] = []
+    ci_jobs = jobs_of(workflows.get("ci.yml", ""))
+    for job_name in ("macos-arm64", "macos-cas-seed"):
+        job_text = "\n".join(ci_jobs.get(job_name, []))
+        if not re.search(r"scripts/ci-macos-pkgs\.py --stage1\b", job_text):
+            errors.append(f"ci.yml:{job_name} does not invoke `scripts/ci-macos-pkgs.py --stage1`")
+        if not re.search(r"scripts/ci-macos-pkgs\.py --rest\b", job_text):
+            errors.append(f"ci.yml:{job_name} does not invoke `scripts/ci-macos-pkgs.py --rest`")
+    return errors
+
+
+def macos_pkgs_self_test_errors(root: Path) -> list[str]:
+    """Run scripts/ci-macos-pkgs.py --self-test once (kept out of workflow mutation loops)."""
+    p = subprocess.run([sys.executable, str(root / "scripts" / "ci-macos-pkgs.py"), "--self-test"],
+                       capture_output=True, text=True, cwd=root)
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout).strip()
+        return [f"scripts/ci-macos-pkgs.py --self-test failed (rc={p.returncode}): {detail}"]
+    return []
+
+
 def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str], dict[str, list[str]]]:
     where = placements(workflows, root)
     errors = [f"{check}: runs {len(at)} times, must run exactly once" + (f" ({'; '.join(at)})" if at else "")
               for check, at in where.items() if len(at) != 1]
-    return errors + script_gate_errors(script), where
+    for check_name, want_at in EXPECTED_JOB.items():
+        got = where.get(check_name, [])
+        if got and got != [want_at]:
+            errors.append(f"{check_name}: runs in {got}, must run in [{want_at!r}]")
+    return errors + script_gate_errors(script) + macos_pkgs_errors(workflows), where
 
 
 def load(root: Path) -> tuple[dict[str, str], str]:
@@ -168,6 +203,39 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         wf, line = hits[0]
         cases.append((f"the {moved} call removed", {**workflows, wf: workflows[wf].replace(line + "\n", "", 1)}))
         cases.append((f"the {moved} call twice", {**workflows, wf: workflows[wf].replace(line + "\n", line + "\n" + line + "\n", 1)}))
+    ci_text = workflows.get("ci.yml", "")
+    # Negative mutations for --stage1 / --rest in macos-arm64 and macos-cas-seed, plus EXPECTED_JOB mismatch.
+    stage1_lines = [l for l in ci_text.splitlines() if "scripts/ci-macos-pkgs.py --stage1" in l and not l.lstrip().startswith("#")]
+    rest_lines = [l for l in ci_text.splitlines() if "scripts/ci-macos-pkgs.py --rest" in l and not l.lstrip().startswith("#")]
+    if len(stage1_lines) >= 2:
+        cases.append(("macos-arm64 `--stage1` removed", {**workflows, "ci.yml": ci_text.replace(stage1_lines[0] + "\n", "", 1)}))
+        # Remove the second occurrence (macos-cas-seed).
+        idx = ci_text.find(stage1_lines[0])
+        idx2 = ci_text.find(stage1_lines[1], idx + len(stage1_lines[0]))
+        if idx2 != -1:
+            broken_seed_s1 = ci_text[:idx2] + ci_text[idx2 + len(stage1_lines[1]) + 1:]
+            cases.append(("macos-cas-seed `--stage1` removed", {**workflows, "ci.yml": broken_seed_s1}))
+    else:
+        problems.append(f"self-test: expected >=2 `--stage1` calls in ci.yml, found {len(stage1_lines)}")
+    if len(rest_lines) >= 2:
+        cases.append(("macos-arm64 `--rest` removed", {**workflows, "ci.yml": ci_text.replace(rest_lines[0] + "\n", "", 1)}))
+        idx = ci_text.find(rest_lines[0])
+        idx2 = ci_text.find(rest_lines[1], idx + len(rest_lines[0]))
+        if idx2 != -1:
+            broken_seed_r = ci_text[:idx2] + ci_text[idx2 + len(rest_lines[1]) + 1:]
+            cases.append(("macos-cas-seed `--rest` removed", {**workflows, "ci.yml": broken_seed_r}))
+    else:
+        problems.append(f"self-test: expected >=2 `--rest` calls in ci.yml, found {len(rest_lines)}")
+    verify_lines = [l for l in ci_text.splitlines() if "scripts/ci-macos-pkgs.py --verify-json" in l and not l.lstrip().startswith("#")]
+    linux_marker = "  linux-x86_64:\n"
+    if len(verify_lines) == 1 and linux_marker in ci_text:
+        moved_verify = ci_text.replace(verify_lines[0] + "\n", "", 1).replace(
+            linux_marker, linux_marker + "    # injected\n" + verify_lines[0] + "\n", 1
+        )
+        cases.append(("ws-test-macos-verify misplaced in linux-x86_64", {**workflows, "ci.yml": moved_verify}))
+    else:
+        problems.append("self-test: could not construct EXPECTED_JOB misplacement case for ws-test-macos-verify")
+
     for name, broken in cases:
         errors, where = check(broken, script, root)
         print(f"self-test, {name} (must fail):")
@@ -180,6 +248,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
 def main() -> int:
     workflows, script = load(ROOT)
     errors, where = check(workflows, script, ROOT)
+    errors += macos_pkgs_self_test_errors(ROOT)
     print("Where each moved check runs:")
     report(errors, where)
     if "--self-test" in sys.argv[1:]:
