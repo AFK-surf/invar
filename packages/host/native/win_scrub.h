@@ -734,8 +734,9 @@ static void win_scrub_schedule(View *v, double ms, int dir) {
 
   double frame_ms = 1000.0 / 60.0;
   double bytes_per_frame = (double)tw * (double)th * 4.0;
-  double count_cap = bytes_per_frame > 0.0 ? floor(kWinScrubKeep / bytes_per_frame) : (double)kWinScrubMaxFrames;
-  double count = (std::min)((double)kWinScrubMaxFrames, (std::max)(2.0, count_cap));
+  double max_frames = p->all_bytes ? (double)kWinScrubMaxFrames : 60.0;
+  double count_cap = bytes_per_frame > 0.0 ? floor(kWinScrubKeep / bytes_per_frame) : max_frames;
+  double count = (std::min)(max_frames, (std::max)(2.0, count_cap));
   double span_ms = count * frame_ms;
   double margin_ms = (std::max)(100.0, 2.0 * frame_ms);
 
@@ -792,8 +793,14 @@ static void win_scrub_on(View *v, bool on, bool land_on_release) {
   if (on) {
     if (p->scrubbing) return;
     p->scrubbing = true;
+    p->io_paused = false;
     p->scrub_last_ms = -1.0;
     p->scrub_unavailable = false;
+    if (p->stream && p->cache) {
+      EnterCriticalSection(&p->cache->mu);
+      p->stream->allow_prefetch = false;
+      LeaveCriticalSection(&p->cache->mu);
+    }
     if (p->engine && !p->recovering && !p->seek_drive) p->engine->SetMuted(TRUE);
     return;
   }
@@ -817,6 +824,17 @@ static void win_scrub_on(View *v, bool on, bool land_on_release) {
       if (!p->seeking) win_player_do_seek(v);
     }
   }
+  if (p->stream && p->cache) {
+    bool notify_pf = false;
+    EnterCriticalSection(&p->cache->mu);
+    p->stream->allow_prefetch = v->ready != 0;
+    if (p->stream->allow_prefetch && !p->recovering && !v->failed && !v->closed) {
+      notify_pf = p->cache->prefetch_ahead_locked(p->stream.Get(), p->stream->pos);
+    }
+    LeaveCriticalSection(&p->cache->mu);
+    if (notify_pf) p->cache->schedule_notify();
+  }
+  if (land_on_release) win_player_resume_if_paused(v);
 }
 
 static bool win_scrub_to(View *v, double ms) {
