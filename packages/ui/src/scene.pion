@@ -1743,6 +1743,12 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     }
     paint_ahead_flush()
   }
+  // (one line of glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line, the
+  // same instances a glyph at a time below makes, made with what they share worked out once)
+  if n > 0 && k >= 0 && z == 1.0 && !mark_line && tl.line_start.length() == 1 && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
+    self.emit_text_line(tl, keys, ox, oy, color, alpha, center_in, unplaced, k)
+    return
+  }
   for c in 0..<n {
     let key = keys[c]
     if key < 0 {
@@ -1903,6 +1909,124 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   if rec_whole.v {
     rec_line(self.ninst, 0.0, -1.0)
+  }
+}
+
+///|
+/// Ctx::emit_text's glyphs where they are one line (`tl`'s only), each as laid out (no look of its own, glyph_look; no
+/// halo gathering them; none recorded, rec_whole), all in `color` (no spans; ink_now's where there is one, a colour
+/// glyph white), at the zoom they are made at, none marked for an ink worked out under glass, in the clip at `k` with
+/// nothing cut out of it: the instances, glyphs placed before they are set on the pixels (`unplaced`), glyphs kept and
+/// who drew what as the glyph-at-a-time loop makes them, slot for slot, with what they share (their line's place,
+/// their ink, the clip) worked out once and each instance after the first starting as a copy of it.
+fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int) -> Unit {
+  let s = tl.shaped
+  let n = s.starts.length()
+  let top = oy + 0.0 * tl.line_h
+  // (the line wholly above or below what cuts it: each glyph left out, as one at a time, left_out's)
+  if top > clip_stack[k + 3] || top + tl.line_h < clip_stack[k + 1] {
+    if row_band.v is Some(_) {
+      for c in 0..<n {
+        if keys[c] >= 0 {
+          left_out()
+        }
+      }
+    }
+    return
+  }
+  let sc = self.scale
+  let sc_z = sc / words_zoom.v
+  let dx = if tl.line_w.length() > 0 { words_line_dx(center_in, tl.line_w[0]) } else { 0.0 }
+  let x_line = ox + dx
+  let base = 0.0 * tl.line_h + tl.ascent
+  let unplaced_base = top + tl.ascent
+  let track = !physical_equal(unplaced, empty_unplaced_glyphs)
+  let keep_owners = inst_owners_kept()
+  // (its ink as push_inst sets it for a glyph, kind 1: ink_now's where there is one; a colour glyph's white, kind 3)
+  let ink = match ink_now.v {
+    Some(i) => i
+    Option::None => color
+  }
+  let a_eff = alpha * words_alpha.v
+  let ink_r = (((ink >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  let ink_g = (((ink >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  let ink_b = (((ink >> 8) & 0xFFL).to_double() / 255.0).to_float()
+  let ink_a = ((ink & 0xFFL).to_double() / 255.0 * a_eff).to_float()
+  let white = (255.0 / 255.0).to_float()
+  let white_a = (255.0 / 255.0 * a_eff).to_float()
+  while (self.ninst + n) * inst_size > self.inst.length() {
+    self.grow()
+  }
+  let mut first = -1
+  for c in 0..<n {
+    let base_key = keys[c]
+    if base_key < 0 {
+      continue
+    }
+    let pen = x_line + tl.pen_x(c)
+    let g = glyph(glyph_sub(base_key, pen, sc, 1.0), sc_z)
+    if g.gw <= 0.0 {
+      continue
+    }
+    let gx = glyph_x(pen, g.ox, sc)
+    let gy = glyph_row(oy, base, g.oy, sc)
+    let i = self.ninst
+    if track {
+      unplaced.push(i, pen, g.ox, unplaced_base, g.oy, 0.0, 0.0, base_key, 1.0)
+    }
+    if (i + 1) * inst_size > self.inst.length() {
+      self.grow()
+    }
+    let a = self.inst
+    let b = i * inst_size
+    if first < 0 {
+      // (what every glyph of the line has alike: square, unbordered, unblurred, its clip and its outer's, no picture,
+      // notch, turn or fade: push_inst's)
+      for j in 0..<inst_size {
+        a[b + j] = 0.0f
+      }
+      for j in 0..<4 {
+        a[b + 16 + j] = clip_stack[k + j].to_float()
+      }
+      for j in 0..<8 {
+        a[b + 24 + j] = clip_stack[k + 4 + j].to_float()
+      }
+      for j in 0..<12 {
+        a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
+      }
+      first = b
+    } else {
+      a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)
+    }
+    a[b] = gx.to_float()
+    a[b + 1] = gy.to_float()
+    a[b + 2] = g.gw.to_float()
+    a[b + 3] = g.gh.to_float()
+    if g.color {
+      a[b + 5] = 3.0f
+      a[b + 8] = white
+      a[b + 9] = white
+      a[b + 10] = white
+      a[b + 11] = white_a
+    } else {
+      a[b + 5] = 1.0f
+      a[b + 8] = ink_r
+      a[b + 9] = ink_g
+      a[b + 10] = ink_b
+      a[b + 11] = ink_a
+    }
+    a[b + 12] = g.u.to_float()
+    a[b + 13] = g.v.to_float()
+    a[b + 14] = (g.gw * sc_z).to_float()
+    a[b + 15] = (g.gh * sc_z).to_float()
+    if keep_owners {
+      inst_owned(i)
+    }
+    self.ninst = i + 1
+    if keep_owners {
+      let x0 = x_line + tl.xs[c] + s.pad
+      inst_cell(i, gx, g.gw, x0, x0 + s.adv[c] - 2.0 * s.pad)
+    }
   }
 }
 

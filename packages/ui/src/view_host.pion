@@ -362,6 +362,27 @@ struct ViewBlock {
 }
 
 ///|
+/// Whether block `self` was made while who drew what was kept (inst_owners_kept): its glyphs' cells and its words told
+/// to inst_owners as it was made (a block made so holds cells of its own, empty or not; one made while nothing was kept
+/// holds the shared `empty_cell_xs`). One made while nothing was kept is made again for a frame that keeps it.
+fn ViewBlock::owned(self : ViewBlock) -> Bool {
+  !physical_equal(self.cell_x0, empty_cell_xs)
+}
+
+///|
+/// The tree's theme's ink for words as painted (tree_theme's `fg`), read untracked: where the frame's paint has the
+/// theme already (tree_theme_paint_cache, set by tree_theme while painting), that, with no closure made.
+fn tree_theme_fg_untracked() -> Int64 {
+  if paint_phase.v == 1 {
+    match tree_theme_paint_cache.v {
+      Some(t) => return t.fg
+      Option::None => ()
+    }
+  }
+  signals::untracked(fn() { tree_theme().fg })
+}
+
+///|
 /// What drawing the tree did, counted from its making: nodes' instances made (paint generation), nodes' instances
 /// copied into a frame (the scene gone through), instances put into frames so (what the frame holds of the tree, not
 /// what is uploaded: the host is handed each frame whole, its renderers upload all of it).
@@ -1506,13 +1527,17 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     island_watch_gone(id)
     view_shape_motion.remove_at(at, gen)
     view_pictures.remove_at(at, gen)
-    inst_owners.tree_words.remove(id)
-    match tree_said_of.get(id) {
-      Option::Some(k) => {
-        tree_said_ids.remove(k)
-        tree_said_of.remove(id)
+    if !inst_owners.tree_words.is_empty() {
+      inst_owners.tree_words.remove(id)
+    }
+    if !tree_said_of.is_empty() {
+      match tree_said_of.get(id) {
+        Option::Some(k) => {
+          tree_said_ids.remove(k)
+          tree_said_of.remove(id)
+        }
+        Option::None => ()
       }
-      Option::None => ()
     }
   }
   !changed.is_empty() || !removed.is_empty()
@@ -4192,7 +4217,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   if draws_any {
     let has_picture = p.has_picture
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
+      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed && (!inst_owners_kept() || b.owned()) => {
         block_hit = true
         b
       }
@@ -5425,11 +5450,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut cut_from = 0
   let mut cut_to = 0
   let has_text = bones == 0L && ((pw_words != "" && p.has_runs) || pw_shown != "")
-  let glyphs = if has_text { UnplacedGlyphs::with_capacity(16) } else { empty_unplaced_glyphs }
+  // (made as its words are laid out, as many as they place: none for words that place none, the shared empty ones kept)
+  let mut glyphs = empty_unplaced_glyphs
   // (the glyphs it draws from, told as they are drawn: kept in the atlas as long as it is composed, view_glyphs_held)
   let was_kept = glyphs_kept.v
-  let kept = if has_text { KeptGlyphs::with_capacity(16) } else { empty_kept_glyphs }
-  glyphs_kept.v = if has_text { Some(kept) } else { Option::None }
+  let mut kept = empty_kept_glyphs
+  glyphs_kept.v = Option::None
   // (in its bones (View::bones), what of it is drawn so: one piece of its own box (View::bone_whole), else its grounds
   // and edges in the bones' colour where theirs says something, its words, shapes and picture as their bones: ui's
   // bones.pion, as an old view's are)
@@ -5720,9 +5746,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
           // ending in an ellipsis, as its plain words are)
           let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+          let n_gl = lay.starts.length()
+          if has_text && n_gl > 0 {
+            glyphs = UnplacedGlyphs::with_capacity(n_gl)
+            kept = KeptGlyphs::with_capacity(n_gl)
+            glyphs_kept.v = Some(kept)
+          }
           let (rx, ry) = (tx, ty + words_mid(th, lay.h, tmid))
           // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
-          let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
+          let ink = if c.ink < 0L { tree_theme_fg_untracked() } else { c.ink }
           let colors = r.run_colors(ink)
           let dy = if !c.words_look.wrap && c.words_optical && lay.line_h.length() == 1 {
             optical_shift_y(lay.text, view_sp(words_scale, c.words_look.size), lay.line_base[0], lay.line_h[0])
@@ -5866,7 +5898,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       let from = self.ninst - start
       // (the edge round them, under them: they in its colour, as far off each of the eight ways, each glyph its own look
       // as theirs (numbered again from where theirs are): View::words_edge)
-      let ink = if pw_ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { pw_ink }
+      let ink = if pw_ink < 0L { tree_theme_fg_untracked() } else { pw_ink }
       let dy = if !k.wrap && pw_optical && tl.line_start.length() == 1 {
         optical_shift_y(shown, size, tl.ascent, tl.line_h)
       } else {
@@ -5884,6 +5916,25 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       self.scale = glyph_scale
       words_zoom.v = glyph_zoom
       let emit_font = if words_zoom.v != 1.0 { Some((size, k.weight, style, spacing)) } else { Option::None }
+      // (as many as it places: each cluster with a glyph, or each cluster where its glyphs are made larger, as many
+      // again for each of its edge's eight ways)
+      let n_gl = if emit_font is Option::None {
+        let mut placed = 0
+        for key in tl.shaped.keys {
+          if key >= 0 {
+            placed = placed + 1
+          }
+        }
+        placed
+      } else {
+        tl.shaped.starts.length()
+      }
+      if has_text && n_gl > 0 {
+        let cap = if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L { n_gl * 9 } else { n_gl }
+        glyphs = UnplacedGlyphs::with_capacity(cap)
+        kept = KeptGlyphs::with_capacity(cap)
+        glyphs_kept.v = Some(kept)
+      }
       if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L {
         let n_was = glyph_n.v
         for o in words_edge_ways {
@@ -5944,6 +5995,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(pic) => view_picture_shapes(cid, c.shapes, pic, cw, self.scale)
       }
       if bones == 0L && shapes.length() > 0 {
+        // (words placing no glyph still keep what their shapes draw from the atlas, as words placing some do)
+        if has_text && physical_equal(kept, empty_kept_glyphs) {
+          kept = KeptGlyphs::new()
+          glyphs_kept.v = Some(kept)
+        }
         shape_marks = []
         let own = c.shapes.length()
         let ink = fn(k : Int, color : Int64) {
@@ -6232,7 +6288,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   }
   let mut cell_x0 : Array[Double] = empty_cell_xs
   let mut cell_x1 : Array[Double] = empty_cell_xs
-  if inst_owners_kept() && n_made > 0 {
+  // (cells of its own wherever who drew what is kept, none placed or not: ViewBlock::owned)
+  if inst_owners_kept() {
     cell_x0 = Array::with_capacity(n_made)
     cell_x1 = Array::with_capacity(n_made)
     let icx0 = inst_owners.cell_x0
@@ -6260,7 +6317,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   } else {
     empty_view_marks
   }
-  if pw_words != "" {
+  // (its words told to who drew what only where that is kept; none kept for it else, as for no words)
+  if pw_words != "" && inst_owners_kept() {
     inst_owners.tree_words.set(cid, view_words_set(pw_words, pw_look, pw_breaks))
   } else if !inst_owners.tree_words.is_empty() {
     inst_owners.tree_words.remove(cid)
