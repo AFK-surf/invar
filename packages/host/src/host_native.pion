@@ -77,6 +77,9 @@ extern "C" fn c_mb_bytes_len_opt(p : Ptr) -> Int = "pion_mb_bytes_len_opt"
 extern "C" fn c_mb_decref(p : Ptr) -> Unit = "moonbit_decref"
 
 fn take_c_str(p : Ptr) -> String {
+  if ptr_is_null(p) {
+    return ""
+  }
   let s = cstr_to_str(p)
   ptr_free(p)
   s

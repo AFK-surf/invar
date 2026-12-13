@@ -49,7 +49,14 @@ static void *mb_alloc_uninit(int32_t len, size_t elem_size) {
   return (void *)(hdr + 2);
 }
 
+static const uint32_t mb_empty_str_storage[3] = { 0, UINT32_MAX, 0 };
+
+static inline moonbit_string_t mb_empty_str(void) {
+  return (moonbit_string_t)(uintptr_t)(mb_empty_str_storage + 2);
+}
+
 moonbit_string_t moonbit_make_string_raw(int32_t len) {
+  if (len <= 0) return mb_empty_str();
   return (moonbit_string_t)mb_alloc(len, sizeof(uint16_t));
 }
 
@@ -76,12 +83,14 @@ double *pion_mb_make_double_array(int32_t len) {
 void moonbit_incref(void *p) {
   if (!p) return;
   uint32_t *hdr = ((uint32_t *)p) - 2;
+  if (hdr[1] == UINT32_MAX) return;
   hdr[1] += 1;
 }
 
 void moonbit_decref(void *p) {
   if (!p) return;
   uint32_t *hdr = ((uint32_t *)p) - 2;
+  if (hdr[1] == UINT32_MAX) return;
   if (hdr[1] <= 1) {
     free(hdr);
   } else {
@@ -136,7 +145,7 @@ static int32_t pion_utf8_to_u16_buf(const char *utf8, int64_t byte_len, uint16_t
 }
 
 moonbit_string_t pion_mb_str_from_utf8(const char *utf8, int64_t byte_len) {
-  if (!utf8 || byte_len <= 0) return moonbit_make_string_raw(0);
+  if (!utf8 || byte_len <= 0) return mb_empty_str();
   const uint8_t *src = (const uint8_t *)utf8;
   size_t n = (size_t)byte_len;
   int32_t u16_len = 0;
@@ -213,6 +222,10 @@ static char *mb_str_to_utf8_buf(moonbit_string_t s, int64_t *out_len) {
 
 static void *mb_str_to_pion(moonbit_string_t s) {
   if (!s) return NULL;
+  if (Moonbit_array_length(s) == 0) {
+    moonbit_decref(s);
+    return NULL;
+  }
   int64_t utf8_len = 0;
   char *buf = mb_str_to_utf8_buf(s, &utf8_len);
   moonbit_decref(s);
@@ -1047,6 +1060,21 @@ void *pion_host_perf_read(void) {
 }
 
 void *pion_host_env(const char *name, int64_t len) {
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+  if (!name || len <= 0) return NULL;
+  if (len < 256 && memchr(name, '\0', (size_t)len) == NULL) {
+    char key[256];
+    memcpy(key, name, (size_t)len);
+    key[len] = '\0';
+    const char *v = getenv(key);
+    if (!v || !v[0]) return NULL;
+    size_t vn = strlen(v);
+    char *out = (char *)malloc(vn + 1);
+    if (!out) return NULL;
+    memcpy(out, v, vn + 1);
+    return (void *)out;
+  }
+#endif
   moonbit_string_t ms = pion_mb_str_from_utf8(name, len);
   moonbit_string_t r = mb_host_env(ms);
   moonbit_decref(ms);
