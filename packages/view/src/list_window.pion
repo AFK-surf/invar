@@ -3923,9 +3923,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   // (directional offscreen prefetch: at most `prefetch_max` rows ahead of the scroll frontier for slow/small scrolls,
-  // or `prefetch_max_fast` rows ahead with immediate 1st-frame arming when a single frame moves `>= prefetch_fast_delta`;
-  // strictly disjoint from `shown_now`, `seen_rows`, `sight_now`, and pinned keys; mounted 1 row per idle scroll frame
-  // and promoted with zero rebuild when scrolled into view)
+  // or `prefetch_max_fast` rows ahead with immediate 1st-frame arming during interactive drag/fling when a single frame
+  // moves `>= prefetch_fast_delta`; strictly disjoint from `shown_now`, `seen_rows`, `sight_now`, and pinned keys;
+  // mounted 1 row per idle scroll frame and promoted with zero rebuild when scrolled into view)
   let prefetch_max = 2
   let prefetch_max_fast = 3
   let prefetch_fast_delta = 12.0
@@ -5262,13 +5262,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let dir = if delta > 0.0 { 1 } else { -1 }
       let fast = abs_delta >= prefetch_fast_delta
-      let cap = if fast { prefetch_max_fast } else { prefetch_max }
+      let warm_cap = if fast { prefetch_max_fast } else { prefetch_max }
       let reversed = prefetch_dir.v != 0 && prefetch_dir.v != dir
       if !reversed &&
       prefetch_armed.v &&
       prefetch_warm_gen.v == prefetch_frontier_gen.v &&
       prefetch_warm_dir.v == dir &&
-      prefetch_warm_cap.v >= cap {
+      prefetch_warm_cap.v >= warm_cap {
         prefetch_last_x.v = Some(logical_x)
         return (0, -1, 0, 0)
       }
@@ -5279,22 +5279,25 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         prefetch_warm_cap.v = 0
         if !prefetch_keys.is_empty() {
           prefetch_action_seq.v = prefetch_action_seq.v + 1
-          return (dir, -1, cap, prefetch_action_seq.v)
+          return (dir, -1, prefetch_max, prefetch_action_seq.v)
         }
         prefetch_last_x.v = Some(logical_x)
         prefetch_dir.v = dir
         return (0, -1, 0, 0)
       }
+      let interactive = s.hand_on.untracked() || s.fling.untracked() is Some(_)
+      let fast_arm = fast && interactive
       let next_streak = if prefetch_dir.v == dir { prefetch_streak.v + 1 } else { 1 }
       prefetch_streak.v = next_streak
       if !prefetch_armed.v {
-        if !fast && next_streak < prefetch_arm_frames {
+        if !fast_arm && next_streak < prefetch_arm_frames {
           prefetch_last_x.v = Some(logical_x)
           prefetch_dir.v = dir
           return (0, -1, 0, 0)
         }
         prefetch_armed.v = true
       }
+      let cap = if fast && (interactive || prefetch_armed.v) { prefetch_max_fast } else { prefetch_max }
       let all = places(all_col)
       let cand = pick_prefetch_cand(all, dir, false, cap)
       if cand is Some(_) {
