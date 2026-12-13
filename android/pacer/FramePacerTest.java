@@ -2599,8 +2599,109 @@ public final class FramePacerTest {
         check("expiry does not request a frame while paused", v.requests == 8, "");
     }
 
+    static void asyncAdpfSessionCase() {
+        final ArrayDeque<Runnable> queue = new ArrayDeque<>();
+        final java.util.concurrent.Executor exec = queue::add;
+        final Runnable drainAll = () -> {
+            while (!queue.isEmpty()) queue.poll().run();
+        };
+
+        // 1. Ordering: updateTargetWorkDuration is always delivered before reportActualWorkDuration.
+        final List<String> log1 = new ArrayList<>();
+        FrameTelemetry.AsyncAdpfSession s1 = new FrameTelemetry.AsyncAdpfSession(new FrameTelemetry.AdpfSession() {
+            @Override public void updateTargetWorkDuration(long nanos) { log1.add("target:" + nanos); }
+            @Override public void reportActualWorkDuration(long nanos) { log1.add("actual:" + nanos); }
+        }, null, exec);
+        s1.reportActualWorkDuration(4_000_000L);
+        s1.updateTargetWorkDuration(5_833_333L);
+        int queued1 = queue.size();
+        drainAll.run();
+        boolean sc1 = queued1 == 1
+                && log1.equals(List.of("target:5833333", "actual:4000000"));
+
+        // 2. Coalescing: 3ms, 9ms, 4ms reported before drain -> single reportActualWorkDuration(9ms).
+        final List<Long> targets2 = new ArrayList<>();
+        final List<Long> actuals2 = new ArrayList<>();
+        FrameTelemetry.AsyncAdpfSession s2 = new FrameTelemetry.AsyncAdpfSession(new FrameTelemetry.AdpfSession() {
+            @Override public void updateTargetWorkDuration(long nanos) { targets2.add(nanos); }
+            @Override public void reportActualWorkDuration(long nanos) { actuals2.add(nanos); }
+        }, null, exec);
+        s2.updateTargetWorkDuration(11_666_666L);
+        s2.updateTargetWorkDuration(5_833_333L);
+        s2.reportActualWorkDuration(3_000_000L);
+        s2.reportActualWorkDuration(9_000_000L);
+        s2.reportActualWorkDuration(4_000_000L);
+        int queued2 = queue.size();
+        drainAll.run();
+        boolean sc2 = queued2 == 1
+                && targets2.equals(List.of(5_833_333L))
+                && actuals2.equals(List.of(9_000_000L));
+
+        // 3. Lock-free recheck: new reports arriving while drain() is running are not lost.
+        final List<String> log3 = new ArrayList<>();
+        final FrameTelemetry.AsyncAdpfSession[] ref3 = new FrameTelemetry.AsyncAdpfSession[1];
+        ref3[0] = new FrameTelemetry.AsyncAdpfSession(new FrameTelemetry.AdpfSession() {
+            boolean injected;
+            @Override public void updateTargetWorkDuration(long nanos) { log3.add("target:" + nanos); }
+            @Override public void reportActualWorkDuration(long nanos) {
+                log3.add("actual:" + nanos);
+                if (!injected) {
+                    injected = true;
+                    ref3[0].updateTargetWorkDuration(11_666_666L);
+                    ref3[0].reportActualWorkDuration(7_000_000L);
+                    ref3[0].reportActualWorkDuration(2_000_000L);
+                }
+            }
+        }, null, exec);
+        ref3[0].reportActualWorkDuration(5_000_000L);
+        int queued3 = queue.size();
+        drainAll.run();
+        boolean sc3 = queued3 == 1
+                && log3.equals(List.of("actual:5000000", "target:11666666", "actual:7000000"));
+
+        // 4a. Safe close before drain: discards pending values, ignores subsequent reports, runs onClose once.
+        final List<String> log4a = new ArrayList<>();
+        FrameTelemetry.AsyncAdpfSession s4a = new FrameTelemetry.AsyncAdpfSession(new FrameTelemetry.AdpfSession() {
+            @Override public void updateTargetWorkDuration(long nanos) { log4a.add("target:" + nanos); }
+            @Override public void reportActualWorkDuration(long nanos) { log4a.add("actual:" + nanos); }
+        }, () -> log4a.add("close"), exec);
+        s4a.updateTargetWorkDuration(5_833_333L);
+        s4a.reportActualWorkDuration(6_000_000L);
+        s4a.close();
+        s4a.updateTargetWorkDuration(11_666_666L);
+        s4a.reportActualWorkDuration(8_000_000L);
+        s4a.close();
+        drainAll.run();
+        boolean sc4a = log4a.equals(List.of("close"));
+
+        // 4b. Safe close during in-flight drain: stops further delegate calls and runs onClose strictly after.
+        final List<String> log4b = new ArrayList<>();
+        final FrameTelemetry.AsyncAdpfSession[] ref4b = new FrameTelemetry.AsyncAdpfSession[1];
+        ref4b[0] = new FrameTelemetry.AsyncAdpfSession(new FrameTelemetry.AdpfSession() {
+            @Override public void updateTargetWorkDuration(long nanos) {
+                log4b.add("target:" + nanos);
+                ref4b[0].close();
+                ref4b[0].reportActualWorkDuration(9_000_000L);
+            }
+            @Override public void reportActualWorkDuration(long nanos) {
+                log4b.add("actual:" + nanos);
+            }
+        }, () -> log4b.add("close"), exec);
+        ref4b[0].updateTargetWorkDuration(5_833_333L);
+        ref4b[0].reportActualWorkDuration(4_000_000L);
+        drainAll.run();
+        boolean sc4b = log4b.equals(List.of("target:5833333", "close"));
+
+        check("AsyncAdpfSession preserves target-before-actual order, coalesces max actual, rechecks mid-drain, and closes without use-after-close",
+                sc1 && sc2 && sc3 && sc4a && sc4b,
+                "sc1=" + sc1 + " " + log1 + ", sc2=" + sc2 + " t=" + targets2 + " a=" + actuals2
+                        + ", sc3=" + sc3 + " " + log3 + ", sc4a=" + sc4a + " " + log4a
+                        + ", sc4b=" + sc4b + " " + log4b);
+    }
+
     public static void main(String[] args) throws IOException {
         solidGlassWake();
+        asyncAdpfSessionCase();
         motionCase("a motion of 1 ms CPU and 1 ms GPU a frame shows a new frame at every refresh", 1, 1, true);
         motionCase("a motion of 0.5 ms CPU and 7 ms GPU a frame (the GPU under a refresh) shows a new frame at every refresh", 0.5, 7, true);
         motionCase("the same, a driver whose swap does not wait for the GPU", 0.5, 7, false);
