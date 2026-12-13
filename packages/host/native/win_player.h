@@ -1242,6 +1242,7 @@ struct WinPlayer {
   bool scrubbing = false;
   bool seeking = false;
   bool seek_drive = false;  // MF decoding a paused seek, independent of the user's mute/rate
+  bool seek_drive_running = false;  // zero-rate Play/Pause started for the active paused seek
   enum class Picture { Normal, Preroll, Candidate, Latched, Landed, AwaitingAck, AwaitingAckWithFrame, Held };
   Picture picture = Picture::Normal;
   ULONGLONG seek_deadline = 0;  // one monotonic budget, including the wait for SEEKED
@@ -2006,6 +2007,7 @@ static HRESULT win_player_restore_on(WinPlayer *p, Engine *engine) {
   }
   if (SUCCEEDED(hr)) hr = engine->SetMuted(p->scrubbing || p->muted_headless);
   p->seek_drive = false;
+  p->seek_drive_running = false;
 #ifdef MB_WIN_PLAYER_TEST
   vlog("gen %d seek restore resume=%d hr=0x%08lx", p->gen, (int)p->want_play, (unsigned long)hr);
 #endif
@@ -2094,17 +2096,20 @@ static HRESULT win_player_quiet_on(WinPlayer *p, Engine *engine) {
 
 template <class Engine>
 static HRESULT win_player_drive_on(WinPlayer *p, Engine *engine) {
-  HRESULT hr = win_player_quiet_on(p, engine);
-  if (FAILED(hr)) return hr;
+  if (!p->seek_drive) {
+    HRESULT hr = win_player_quiet_on(p, engine);
+    if (FAILED(hr)) return hr;
+  }
   HRESULT zero = win_player_rate(engine, 0.0);
-  hr = win_player_begin_drive(engine, zero);
+  HRESULT hr = win_player_begin_drive(engine, zero);
+  if (SUCCEEDED(hr)) p->seek_drive_running = true;
   win_player_log_drive(p, engine, "drive", zero, hr);
   return hr;
 }
 
 static void win_player_drive_seek(View *v) {
   WinPlayer *p = v->player;
-  if (p->want_play || p->seek_drive) return;
+  if (p->want_play || p->seek_drive_running) return;
   HRESULT hr = win_player_drive_on(p, p->engine.Get());
   if (FAILED(hr)) win_player_fail(v, "the player cannot seek while paused", hr);
 }
@@ -2132,17 +2137,25 @@ static WinSeekOrder win_player_ordered_seek(WinPlayer *p, Engine *engine, bool d
   } else if (was_ended) {
     out.drive = win_player_quiet_on(p, engine);
     if (FAILED(out.drive)) return out;
-    win_player_rate(engine, 0.0);  // the drive below pauses a source without zero rate
+    HRESULT zero = win_player_rate(engine, 0.0);
+    if (FAILED(zero) && !engine->IsPaused()) {
+      out.drive = engine->Pause();
+      if (FAILED(out.drive)) {
+        win_player_restore_on(p, engine);
+        return out;
+      }
+    }
   }
   out.seek = seek();
   if (FAILED(out.seek)) {
-    win_player_restore_on(p, engine);
+    if (drive) out.drive = win_player_restore_on(p, engine);
     return out;
   }
   out.seeked = true;
   if (was_ended && !engine->IsEnded()) {
     HRESULT zero = win_player_rate(engine, 0.0);
     out.drive = win_player_begin_drive(engine, zero);
+    if (SUCCEEDED(out.drive)) p->seek_drive_running = true;
     win_player_log_drive(p, engine, "drive after end", zero, out.drive);
   }
   return out;
@@ -2213,7 +2226,7 @@ static void win_player_do_seek(View *v, bool successor) {
     if (p->seeking) {
       v->ended = 0;
       v->pos = p->pending_seek_ms;
-      win_player_drive_seek(v);
+      if (!p->engine->IsEnded()) win_player_drive_seek(v);
     } else {
       // A synchronous seek need not send SEEKED and can land on a nearby key frame.
       win_player_land_seek(v);
@@ -2238,7 +2251,7 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
       p->pending_seek_near = false;
     }
     p->has_pending_seek = p->has_pending_seek || p->seeking || p->pending_seek_ms > 0.0;
-    p->engine_started = p->seeking = p->seek_drive = false;
+    p->engine_started = p->seeking = p->seek_drive = p->seek_drive_running = false;
     p->seek_deadline = 0;
     p->picture = WinPlayer::Picture::Normal;
     p->observations = 0;
