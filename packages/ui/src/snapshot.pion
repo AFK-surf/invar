@@ -326,7 +326,7 @@ fn snapshot_paint_tree_to_layer(
   c.land_flying()
   pop_clip()
   c.raise_tops()
-  node_looks_apply(c, tree_override=tree) |> ignore
+  node_looks_apply(c, tree_override=tree, apply_wakes=false) |> ignore
   c.cycle_looks()
 
   let buf = c.inst

@@ -420,6 +420,7 @@ pub fn Damage::next(
   light_angle~ : Double = 0.0,
   track_step~ : Bool = true,
   shift_ok~ : Bool = false,
+  step_skip? : Array[Int],
 ) -> Array[(Double, Double, Double, Double)] {
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
@@ -428,7 +429,11 @@ pub fn Damage::next(
   }
   let given = count
   self.heads_at = []
-  let (inst, count) = if groups { self.units_of(inst, count) } else { (inst, count) }
+  let (inst, count, step_skip) = if groups {
+    self.units_of_with_skip(inst, count, step_skip)
+  } else {
+    (inst, count, step_skip)
+  }
   self.given_n = given
   self.stamp += 1
   let same_frame = self.has &&
@@ -453,7 +458,17 @@ pub fn Damage::next(
   self.diff_whole = false
   self.diff_shapes = false
   let out = if same_frame {
-    self.changed(inst, count, w, h, known_arr, light_changed, scale=scale, shift_ok=shift_ok && known_arr.length() == 0)
+    self.changed(
+      inst,
+      count,
+      w,
+      h,
+      known_arr,
+      light_changed,
+      scale=scale,
+      shift_ok=shift_ok && known_arr.length() == 0,
+      step_skip?=step_skip,
+    )
   } else {
     [(0.0, 0.0, -1.0, -1.0)]
   }
@@ -488,6 +503,16 @@ pub fn Damage::group_drop(self : Damage, id : Int) -> Unit {
 
 /// The frame `inst` (`count` instances, headers among them) as its units.
 fn Damage::units_of(self : Damage, inst : FixedArray[Float], count : Int) -> (FixedArray[Float], Int) {
+  let (u, n, _) = self.units_of_with_skip(inst, count, None)
+  (u, n)
+}
+
+fn Damage::units_of_with_skip(
+  self : Damage,
+  inst : FixedArray[Float],
+  count : Int,
+  step_skip : Option[Array[Int]],
+) -> (FixedArray[Float], Int, Option[Array[Int]]) {
   let mut e = 0
   let mut off = 5
   while e < count && inst[off] != f13 {
@@ -497,10 +522,14 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Float], count : Int) -> (Fi
   // (no header in it: its units are its instances, read where they are, nothing copied; Damage::keep copies what it
   // keeps of them, so nothing of the caller's is held past the frame)
   if e >= count {
-    return (inst, count)
+    return (inst, count, step_skip)
   }
   if self.units.length() < count * inst_size {
     self.units = make_floats(count * inst_size * 2, f0)
+  }
+  let mapped : Option[Array[Int]] = match step_skip {
+    Some(arr) => Some(Array::make(arr.length(), -1))
+    None => None
   }
   let u = self.units
   let heads_at = self.heads_at
@@ -516,6 +545,17 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Float], count : Int) -> (Fi
       }
     }
     let run = if e < count { e - k + 1 } else { e - k }
+    match (step_skip, mapped) {
+      (Some(arr), Some(m)) => {
+        for si in 0..<arr.length() {
+          let idx = arr[si]
+          if idx >= k && idx < k + run {
+            m[si] = n + (idx - k)
+          }
+        }
+      }
+      _ => ()
+    }
     blit_floats(inst, k * inst_size, u, n * inst_size, run * inst_size)
     n += run
     if e < count {
@@ -531,7 +571,7 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Float], count : Int) -> (Fi
       k = e
     }
   }
-  (u, n)
+  (u, n, mapped)
 }
 
 /// Fast path when only headers at `moved` changed.
@@ -550,6 +590,7 @@ pub fn Damage::moved(
   light_angle~ : Double = 0.0,
   track_step~ : Bool = true,
   shift_ok~ : Bool = false,
+  step_skip? : Array[Int],
 ) -> Option[Array[(Double, Double, Double, Double)]] {
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
@@ -654,7 +695,7 @@ pub fn Damage::moved(
   }
   for header in changed {
     let (k, u, diff) = header
-    if self.step_known {
+    if self.step_known && !step_skipped(step_skip, k) {
       self.pair_step_from(prev, u, inst, k, diff)
     }
     was.clear()
@@ -846,6 +887,20 @@ fn Damage::keep(
   self.b = b
   self.light_angle = light_angle
   self.has = true
+}
+
+fn step_skipped(skip : Option[Array[Int]], k : Int) -> Bool {
+  match skip {
+    Some(arr) => {
+      for x in arr {
+        if x == k {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
 }
 
 /// What the frame compared last moved by.
@@ -1899,6 +1954,7 @@ fn Damage::changed(
   light_changed : Bool,
   scale~ : Double = 0.0,
   shift_ok~ : Bool = false,
+  step_skip? : Array[Int],
 ) -> Array[(Double, Double, Double, Double)] {
   let prev = self.prev
   let n_old = self.n
@@ -1957,7 +2013,7 @@ fn Damage::changed(
     }
     if k_old < 0 || k < 0 {
       self.step_known = false
-    } else if self.step_known {
+    } else if self.step_known && !step_skipped(step_skip, k) {
       self.pair_step_from(prev, k_old, inst, k, diff)
     }
     was.clear()
@@ -2239,7 +2295,7 @@ fn Damage::changed(
   if shift_k >= 0 && !whole[0] {
     if self.head_same(prev, shift_k, inst, shift_k, seg_old, n_old, seg, count) &&
     self.shift_try(prev, seg_old, inst, seg, shift_k, scale, window, parts, orders) {
-      if self.step_known {
+      if self.step_known && !step_skipped(step_skip, shift_k) {
         self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
       }
       if parts_area(parts) > most_area {

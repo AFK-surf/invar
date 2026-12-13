@@ -336,8 +336,8 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     pop_clip()
     self.raise_tops()
     match s.tree {
-      Some(st) => node_looks_apply(self, tree_override=st.tree) |> ignore
-      Option::None => node_looks_apply(self) |> ignore
+      Some(st) => node_looks_apply(self, tree_override=st.tree, apply_wakes=false) |> ignore
+      Option::None => node_looks_apply(self, apply_wakes=false) |> ignore
     }
     self.cycle_looks()
     self.scale = window_scale

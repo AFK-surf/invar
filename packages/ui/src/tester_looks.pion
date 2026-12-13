@@ -167,7 +167,19 @@ fn looks_seen(a : FixedArray[Float], n : Int, w : Double, h : Double) -> (FixedA
 /// `wake`, or drawn each frame: `cycling`) against the same frame built whole (`c`'s): the same instances, its looks
 /// asking the same, else the test fails, saying where they part: the first instance that differs (what it is and
 /// where), and how many each drew.
-fn looks_compare(c : Ctx, alone : FixedArray[Float], n : Int, wake : Double, cycling : Bool, t : Double, then : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)], painted~ : Bool) -> Unit {
+fn looks_compare(
+  c : Ctx,
+  alone : FixedArray[Float],
+  n : Int,
+  wake : Double,
+  cycling : Bool,
+  node_pace_hz : Double,
+  node_full : Bool,
+  cycle_paced : Bool,
+  t : Double,
+  then : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)],
+  painted~ : Bool,
+) -> Unit {
   let at = t.to_int()
   let kind = if painted { "painted alone" } else { "of its looks alone" }
   // (what is drawn of each: one its clips cut wholly away draws nothing, as a host draws it (a page's list's rows past
@@ -200,9 +212,18 @@ fn looks_compare(c : Ctx, alone : FixedArray[Float], n : Int, wake : Double, cyc
     }
     looks_fail("the frame at \{at} ms \{kind} (\{n} instances) parts from it built whole (\{m}) at instance \{first}: \{inst(alone, first, n)}, built whole \{inst(whole, first, m)}; words there: \{there.join(" | ")}; \{looks_node_moved(c, then)}")
   }
-  if cycling != looks_own.cycling || wake != looks_own.wake {
-    let next = fn(cy : Bool, w : Double) { if cy { "each frame" } else { "at \{w.to_string()}" } }
-    looks_fail("the frame at \{at} ms \{kind} has its looks ask for the next \{next(cycling, wake)}, built whole \{next(looks_own.cycling, looks_own.wake)}")
+  if cycling != looks_own.cycling ||
+  wake != looks_own.wake ||
+  node_pace_hz != looks_own.node_pace_hz ||
+  node_full != looks_own.node_full ||
+  cycle_paced != looks_own.cycle_paced {
+    let next = fn(cy : Bool, w : Double, np : Double, nf : Bool, cp : Bool) {
+      let base = if cy { "each frame" } else { "at \{w.to_string()}" }
+      "\{base} (node_pace_hz=\{np}, node_full=\{nf}, cycle_paced=\{cp})"
+    }
+    looks_fail(
+      "the frame at \{at} ms \{kind} has its looks ask for the next \{next(cycling, wake, node_pace_hz, node_full, cycle_paced)}, built whole \{next(looks_own.cycling, looks_own.wake, looks_own.node_pace_hz, looks_own.node_full, looks_own.cycle_paced)}",
+    )
   }
 }
 
@@ -423,6 +444,9 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   c.inst.blit_to(alone, len=n * inst_size)
   let wake = looks_own.wake
   let cycling = looks_own.cycling
+  let node_pace_hz = looks_own.node_pace_hz
+  let node_full = looks_own.node_full
+  let cycle_paced = looks_own.cycle_paced
   let then = looks_nodes.copy()
   let painted = kind == 1
   // (a list moved with nothing built: what it is found and read out by, and its words, compared too)
@@ -455,7 +479,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   view_paint_work.handed = saved_handed
   looks_drawn.v = false
   painted_alone.v = false
-  looks_compare(c, alone, n, wake, cycling, t, then, painted=painted)
+  looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, painted=painted)
   looks_nodes_kept(c)
   match was {
     Some(was) => {

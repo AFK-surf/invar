@@ -338,6 +338,7 @@ pub fn Ctx::cycle(self : Ctx, period : Double, resident? : Bool, loc~ : String =
   self.tick_said(true, period, loc)
   if period <= 0.0 {
     self.cycling = true
+    self.cycling_by_clock = true
     part_live()
     return 0.0
   }
@@ -352,6 +353,7 @@ pub fn Ctx::cycle(self : Ctx, period : Double, resident? : Bool, loc~ : String =
     step * cycle_step_ms
   } else {
     self.cycling = true
+    self.cycling_by_clock = true
     part_live()
     self.now(loc=loc)
   }

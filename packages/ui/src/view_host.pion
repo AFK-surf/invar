@@ -4435,6 +4435,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       None => ()
     }
     let alpha_only = tree.node_look_alpha_only(cat)
+    let pace_hz = tree.node_look_pace(cid)
     for q in i0..<self.ninst {
       node_looks.push(NodeLookHead::{
         at: q,
@@ -4442,6 +4443,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         id: cid,
         s: s,
         alpha_only: alpha_only,
+        pace_hz: pace_hz,
         anchor_valid: false,
         anchor_x: 0.0,
         anchor_y: 0.0,
@@ -8276,6 +8278,7 @@ fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
   // (a wait drawn by the clock: its frames as an old view's cycle has them, Ctx::cycle)
   if tree_cycle && app_visible() {
     c.cycling = true
+    c.cycling_by_clock = true
   }
 
   match tree.wake() {

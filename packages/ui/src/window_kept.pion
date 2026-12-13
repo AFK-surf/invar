@@ -209,7 +209,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
     built_at: -1.0,
     built: false,
     settled: false,
-  }) }), kept_ref(scroll_paint_uncompared, fn() { false }), kept_struct(fn() { let held = PaintBase::{ ..paint_base }; fn() { paint_base.window_put(held) } }, fn() { paint_base.window_put(PaintBase::{ sig: 0L, had: false, laid_same: false, root: 0, wake: -1.0 }) }), kept_ref(in_looks, fn() { false }), kept_struct(fn() { let held = LooksOwn::{ ..looks_own }; fn() { looks_own.window_put(held) } }, fn() { looks_own.window_put(LooksOwn::{ wake: -1.0, cycling: false }) }), kept_ref(looks_drawn, fn() { false }), kept_ref(painted_alone, fn() { false }), kept_ref(looks_frames, fn() { 0 }), kept_ref(paints_alone, fn() { 0 }), kept_ref(wake_at_loc, fn() { "" }), kept_ref(prev_frame_wake, fn() { "" }), kept_struct(fn() { let held = LooksTold::{ ..looks_tells }; fn() { looks_tells.window_put(held) } }, fn() { looks_tells.window_put(LooksTold::{ now: [], before: [] }) }), kept_ref(looks_heads_only, fn() { false }), kept_ref(events_seen, fn() { 0 }), kept_ref(typed_frame_last, fn() { -1 }), kept_ref(typed_seen, fn() { 0 }), kept_ref(outside_seen, fn() { 0 }), kept_struct(fn() { let kept = GapsSteady::{ ..gaps_steady }; fn() { gaps_steady.window_put(kept) } }, fn() {
+  }) }), kept_ref(scroll_paint_uncompared, fn() { false }), kept_struct(fn() { let held = PaintBase::{ ..paint_base }; fn() { paint_base.window_put(held) } }, fn() { paint_base.window_put(PaintBase::{ sig: 0L, had: false, laid_same: false, root: 0, wake: -1.0 }) }), kept_ref(in_looks, fn() { false }), kept_struct(fn() { let held = LooksOwn::{ ..looks_own }; fn() { looks_own.window_put(held) } }, fn() { looks_own.window_put(LooksOwn::{ wake: -1.0, cycling: false, node_pace_hz: 0.0, node_full: false, cycle_paced: false }) }), kept_ref(looks_drawn, fn() { false }), kept_ref(painted_alone, fn() { false }), kept_ref(looks_frames, fn() { 0 }), kept_ref(paints_alone, fn() { 0 }), kept_ref(wake_at_loc, fn() { "" }), kept_ref(prev_frame_wake, fn() { "" }), kept_struct(fn() { let held = LooksTold::{ ..looks_tells }; fn() { looks_tells.window_put(held) } }, fn() { looks_tells.window_put(LooksTold::{ now: [], before: [] }) }), kept_ref(looks_heads_only, fn() { false }), kept_ref(events_seen, fn() { 0 }), kept_ref(typed_frame_last, fn() { -1 }), kept_ref(typed_seen, fn() { 0 }), kept_ref(outside_seen, fn() { 0 }), kept_struct(fn() { let kept = GapsSteady::{ ..gaps_steady }; fn() { gaps_steady.window_put(kept) } }, fn() {
     let (held, file) = (gaps_steady.held, gaps_steady.file)
     gaps_steady.window_put(GapsSteady::{
       held: true,
@@ -542,6 +542,9 @@ fn PaintBase::window_put(self : PaintBase, o : PaintBase) -> Unit {
 fn LooksOwn::window_put(self : LooksOwn, o : LooksOwn) -> Unit {
   self.wake = o.wake
   self.cycling = o.cycling
+  self.node_pace_hz = o.node_pace_hz
+  self.node_full = o.node_full
+  self.cycle_paced = o.cycle_paced
 }
 
 ///|

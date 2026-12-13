@@ -595,7 +595,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         .radius(Live::Is(b.size / 2.0))
         .ground(Live::By(fn() { if bar.held.get() || thumb.pointed() { (b.ink_held)() } else { (b.ink)() } }))
         .alpha(Live::By(fn() { if (b.drawn)() && has_bar() && bar.phase.get() != 0 { 1.0 } else { 0.0 } }))
-        .visual_look(alpha_only=true, fn(t) {
+        .visual_look(alpha_only=true, pace_hz=30.0, fn(t) {
           if !(b.drawn)() || !has_bar() {
             return (0.0, 0.0, 0.0, bar_inf)
           }

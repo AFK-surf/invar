@@ -39,6 +39,9 @@ test "kit_switch_spring_uses_looks_alone_zero_view_paint" {
     if w.made > 0 || w.copied > 0 {
       spring_repaints = spring_repaints + 1
     }
+    if t.wanted_after() < 1.0e299 {
+      debug_assert(t.frames_paced() == 0.0, "switch spring (pace_hz=0.0) must hold full refresh rate (0.0), got \{t.frames_paced()} at frame \{frames}")
+    }
     frames = frames + 1
   }
   debug_assert(spring_looks >= 5, "switch spring transition must run >= 5 looks_alone frames, got \{spring_looks} (frames=\{frames} repaints=\{spring_repaints} wanted=\{t.wanted_after()} first_why=\{first_why})")
@@ -46,6 +49,37 @@ test "kit_switch_spring_uses_looks_alone_zero_view_paint" {
   debug_assert(t.wanted_after() >= 1.0e299, "switch must sleep completely after spring ends (wanted_after=\{t.wanted_after()})")
   ui::set_reduced_motion(None)
   t.dispose()
+}
+
+test "kit_switch_spring_holds_full_refresh_rate" {
+  ui::set_reduced_motion(Some(false))
+  for check_on in [true, false] {
+    let on = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let _ = switch(root, "WiFi", fn() -> Bool { on.get() }, fn(v : Bool) -> Unit { on.set(v) })
+    }, transitions_only=false)
+    t.check_looks(check_on)
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+
+    t.tap_by_name("WiFi")
+    let mut active_frames = 0
+    for _ in 0..<60 {
+      if t.wanted_after() >= 1.0e299 {
+        break
+      }
+      if !t.frame_as_host() {
+        break
+      }
+      if t.wanted_after() < 1.0e299 {
+        debug_assert(t.frames_paced() == 0.0, "check_looks=\{check_on}: switch spring must keep full rate (0.0), got \{t.frames_paced()}")
+        active_frames = active_frames + 1
+      }
+    }
+    debug_assert(active_frames >= 5, "check_looks=\{check_on}: expected >= 5 full-rate switch spring frames, got \{active_frames}")
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
 }
 
 test "kit_switch_reduced_motion_jumps_with_zero_extra_frames" {
