@@ -93,9 +93,18 @@ jobs:
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped).
+        # Record exact PIDs and stop them before Timing report so "Complete job" spends 0s cleaning up orphans.
         run: |
-          nohup bash -c 'top -l 0 -s 2 -n 0 | awk '"'"'/^CPU usage/ { if (seen++) { cmd = "date +%s"; cmd | getline ts; close(cmd); print ts, $0; fflush() } }'"'"'' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          FIFO="$RUNNER_TEMP/cpu-sampler.fifo"
+          rm -f "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          mkfifo "$FIFO"
+          nohup bash -c '
+            fifo=$1; pidfile=$2
+            top -l 0 -s 2 -n 0 > "$fifo" 2>&1 < /dev/null &
+            printf "%s\n" "$!" > "$pidfile.tmp" && mv -f "$pidfile.tmp" "$pidfile"
+            exec awk '\''/^CPU usage/ { if (seen++) { cmd = "date +%s"; cmd | getline ts; close(cmd); print ts, $0; fflush() } }'\'' < "$fifo"
+          ' _ "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler-awk.pid"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -490,9 +499,10 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
-            # worker_app/mt_stress is a root workspace member: build --release immediately at nice +5 while
-            # its debug build waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
-            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
+            # worker_app/mt_stress is a root workspace member: linux-x86_64 already runs both debug and --release.
+            # On 3-core macos-arm64, skip --release (which cannot reuse ws-test's debug CAS and would recompile the
+            # whole ui tree, ~40 CPU-s) and run the debug build once native_cas.ready lands (~0.4s, full 500x3 ARM64 OS-thread stress).
+            INVAR_MT_SKIP_RELEASE=1 INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -514,11 +524,25 @@ jobs:
               sleep 0.2
             done
             echo "jsx-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            "$PIONC" build -o /tmp/jsx_app examples/jsx_app
-            rm -f /tmp/jsx_app
-            bash examples/embed_host/run_smoke.sh
+            "$PIONC" build -o "${{ runner.temp }}/jsx_app" examples/jsx_app
+            rm -f "${{ runner.temp }}/jsx_app"
           ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
           PID_JSX=$!; track_pid "$PID_JSX"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
+            # Precompile host.m at low priority while ws-test warms the Pion CAS, then run_smoke.sh reuses the binary
+            # and builds only the guest cdylib once native_cas.ready lands (in parallel with jsx-build).
+            nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host"
+            WAIT_START=$SECONDS
+            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
+              sleep 0.2
+            done
+            echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
+          ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
+          PID_EMBED=$!; track_pid "$PID_EMBED"
 
           (
             set -euo pipefail
@@ -557,6 +581,7 @@ jobs:
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
+          wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
           echo "=== invar doctor ==="
           cat "${{ runner.temp }}/ci-logs/doctor.log"
@@ -570,6 +595,8 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
           echo "=== JSX example build ==="
           cat "${{ runner.temp }}/ci-logs/jsx-build.log"
+          echo "=== Embedded host smoke ==="
+          cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
 
@@ -679,7 +706,25 @@ jobs:
 
       - name: Timing report
         if: always()
-        run: python3 scripts/ci-timing-report.py
+        run: |
+          for pf in "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"; do
+            [ -f "$pf" ] || continue
+            PID="$(cat "$pf" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+          done
+          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
         if: always()
@@ -928,8 +973,19 @@ jobs:
 
       - name: Sample CPU use for the timing report
         run: |
-          nohup bash -c 'while :; do echo "$(date +%s) $(head -n 1 /proc/stat)"; sleep 2; done' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          nohup bash -c '
+            spid=""
+            trap '\''[ -n "$spid" ] && kill "$spid" 2>/dev/null || true; exit 0'\'' TERM INT
+            while :; do
+              echo "$(date +%s) $(head -n 1 /proc/stat)"
+              sleep 2 &
+              spid=$!
+              wait "$spid" 2>/dev/null || true
+              spid=""
+            done
+          ' > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler.pid"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1649,7 +1705,24 @@ jobs:
 
       - name: Timing report
         if: always()
-        run: python3 scripts/ci-timing-report.py
+        run: |
+          if [ -f "$RUNNER_TEMP/cpu-sampler.pid" ]; then
+            PID="$(cat "$RUNNER_TEMP/cpu-sampler.pid" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+            rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          fi
+          python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
         if: always()
@@ -1680,8 +1753,19 @@ jobs:
 
       - name: Sample CPU use for the timing report
         run: |
-          nohup bash -c 'while :; do echo "$(date +%s) $(head -n 1 /proc/stat)"; sleep 2; done' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          nohup bash -c '
+            spid=""
+            trap '\''[ -n "$spid" ] && kill "$spid" 2>/dev/null || true; exit 0'\'' TERM INT
+            while :; do
+              echo "$(date +%s) $(head -n 1 /proc/stat)"
+              sleep 2 &
+              spid=$!
+              wait "$spid" 2>/dev/null || true
+              spid=""
+            done
+          ' > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler.pid"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -2103,7 +2187,24 @@ jobs:
 
       - name: Timing report
         if: always()
-        run: python3 scripts/ci-timing-report.py
+        run: |
+          if [ -f "$RUNNER_TEMP/cpu-sampler.pid" ]; then
+            PID="$(cat "$RUNNER_TEMP/cpu-sampler.pid" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+            rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          fi
+          python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
         if: always()
