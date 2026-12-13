@@ -459,7 +459,7 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
@@ -492,7 +492,25 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
-            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
+            # linux-x86_64 runs all ~58 workspace packages (`invar test --json` + `--only-ws-test-json`).
+            # On 3-core macos-arm64, run Stage 1 (`lg`) first to warm shared CAS (`flex`/`view`/`ui`/`host`/`lg`)
+            # and immediately release `native_cas.ready` for downstream Apple/Metal gates, then run the remaining
+            # macOS-linked + core packages in parallel reusing Stage 1 CAS.
+            STAGE1_PKG="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            STAGE1_T0=$SECONDS
+            python3 scripts/invar test --pkg "$STAGE1_PKG" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+            echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            touch "$CI_JSON_DIR/native_cas.ready"
+            progress "done ws-test-stage1 ($STAGE1_PKG, $(( SECONDS - STAGE1_T0 ))s); released native_cas.ready"
+            REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
+            REST_ARGS=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
+            done <<< "$REST_OUT"
+            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
+            STAGE2_T0=$SECONDS
+            python3 scripts/invar test "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
+            echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
@@ -558,18 +576,25 @@ jobs:
 
           FAIL=0
           WS_TEST_OK=1
-          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
+          wait "$PID_WS_TEST" || { echo "::error::macOS targeted unit tests failed"; FAIL=1; WS_TEST_OK=0; }
           if [ "$WS_TEST_OK" -eq 1 ]; then
-            bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
-              || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
+            python3 scripts/ci-macos-pkgs.py --verify-json "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
+              || { echo "::error::macOS targeted test JSON validation failed"; FAIL=1; }
           fi
           # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
-          echo "=== Workspace unit tests ==="
-          if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
-            cat "$CI_JSON_DIR/ws_test.json"
+          echo "=== macOS targeted unit tests (Stage 1) ==="
+          if [ -s "$CI_JSON_DIR/ws_test_stage1.json" ]; then
+            cat "$CI_JSON_DIR/ws_test_stage1.json"
           fi
-          if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
-            cat "${{ runner.temp }}/ci-logs/ws-test.err"
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test-stage1.err" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+          fi
+          echo "=== macOS targeted unit tests (Stage 2: macOS-linked + core) ==="
+          if [ -s "$CI_JSON_DIR/ws_test_rest.json" ]; then
+            cat "$CI_JSON_DIR/ws_test_rest.json"
+          fi
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test-rest.err" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test-rest.err"
           fi
           if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
             cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
@@ -863,8 +888,27 @@ jobs:
           SECONDS=0
           chmod +x "$PIONC" "$PION_QBE"
           mkdir -p "$PION_CACHE_DIR"
-          # macos-arm64's own command, so what it leaves in the CAS is what that job looks up.
-          python3 scripts/invar test --json > "$RUNNER_TEMP/seed.json" 2> "$RUNNER_TEMP/seed.err" &
+          # macos-arm64's own targeted commands, so what they leave in the CAS is what that job looks up.
+          (
+            set -euo pipefail
+            CHILD=""
+            trap '[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null || true; exit 143' TERM INT
+            STAGE1_PKG="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            python3 scripts/invar test --pkg "$STAGE1_PKG" --json > "$RUNNER_TEMP/seed_stage1.json" 2> "$RUNNER_TEMP/seed.err" &
+            CHILD=$!
+            wait "$CHILD"
+            CHILD=""
+            REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
+            REST_ARGS=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
+            done <<< "$REST_OUT"
+            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
+            python3 scripts/invar test "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
+            CHILD=$!
+            wait "$CHILD"
+            CHILD=""
+          ) &
           PID=$!
           echo "$PID" > "$RUNNER_TEMP/ci-bg.pids"
           KIND=full
