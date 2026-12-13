@@ -308,6 +308,7 @@ test "alloc: pool room reserved for a flow one longer each time grows geometrica
     gap_before: [],
     lines: [],
     line_store: [],
+    flow: [],
   }
   let mut grown = 0
   let mut last = pool.f
