@@ -3060,7 +3060,7 @@ static GLuint prog_cache_load(const char *path, const char *tag) {
     unlink(path);
     return 0;
   }
-  prog_cache_hits++;
+  __atomic_fetch_add(&prog_cache_hits, 1, __ATOMIC_RELAXED);
   return p;
 }
 
@@ -3196,14 +3196,125 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
 // drag would wait a large share of a second for (the binary cache, prog_cache_load, keeps only what was linked before).
 // A slot the GL thread made itself, or took, is claimed: the thread skips it, or lets go of what it made of it.
 static pthread_mutex_t ahead_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ahead_cv;
+static pthread_once_t ahead_cv_once = PTHREAD_ONCE_INIT;
 // the context the programs are made ahead for (gl_setup's, counted), what of it was handed over, and claimed
 static unsigned ahead_gen;
 static GLuint ahead_progs[MB_SLOTS];
 static unsigned ahead_claimed;
+// (under ahead_mu) foreground draw & active-animation gate so background compilation never competes with 120 Hz frames
+static int ahead_in_frame;
+static uint64_t ahead_last_frame_end_ns;
+static uint64_t ahead_busy_until_ns;
 // (GL thread) a new context's: the thread started after its first frame (gl_present_kept)
 static int ahead_due;
 // (any thread) the programs made ahead fenced off (gl_progs_ahead_fence): started again after the next frame drawn
 static int ahead_rearm;
+
+// Foreground-frame & active-animation yield thresholds for background shader precompilation.
+#define MB_AHEAD_ANIM_GAP_NS 50000000ull        // 50 ms: adjacent frames < 50 ms apart (>= 20 fps) => active animation
+#define MB_AHEAD_ANIM_COOLDOWN_NS 120000000ull  // 120 ms: hold off until foreground has been idle for 120 ms
+#define MB_AHEAD_IDLE_YIELD_NS 4000000ull       // 4 ms: brief yield after isolated frame (e.g. cold-start first frame)
+#define MB_AHEAD_IN_FRAME_WAIT_NS 200000000ull  // 200 ms: safety cap while ahead_in_frame == 1 (fail-open vs deadlock)
+
+// Compilation order for background pre-linking: first-screen & page-transition shaders first (already-compiled slots
+// are marked in ahead_claimed and skipped in O(1)), heavy low-frequency frosted panel last.
+static const int gl_progs_ahead_order[MB_SLOTS] = {
+    MB_PROG_UI,           MB_PROG_UI_AD,        MB_SLOT_RECT,          MB_SLOT_FLAT,
+    MB_PROG_LIQUID_PLAIN, MB_SLOT_POST,         MB_PROG_LIQUID_SINGLE, MB_SLOT_VEIL,
+    MB_SLOT_ADAPTIVE,     MB_SLOT_AD_PEAK,      MB_PROG_LENS,          MB_PROG_LIQUID_MERGED,
+    MB_PROG_FROSTED,
+};
+_Static_assert(sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0] == MB_SLOTS,
+               "gl_progs_ahead_order must cover every MB_SLOTS entry");
+
+static void ahead_cv_init(void) {
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+#if !defined(__APPLE__)
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
+  pthread_cond_init(&ahead_cv, &attr);
+  pthread_condattr_destroy(&attr);
+}
+
+static void ahead_cv_ensure(void) { pthread_once(&ahead_cv_once, ahead_cv_init); }
+
+static uint64_t ahead_monotonic_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+// (caller holds ahead_mu) waits on ahead_cv until monotonic deadline `until_ns` or broadcast
+static void ahead_cond_wait_until_ns(uint64_t until_ns, uint64_t now_ns) {
+#if defined(__APPLE__)
+  uint64_t rel_ns = until_ns > now_ns ? (until_ns - now_ns) : 0ull;
+  struct timespec rel = {(time_t)(rel_ns / 1000000000ull), (long)(rel_ns % 1000000000ull)};
+  pthread_cond_timedwait_relative_np(&ahead_cv, &ahead_mu, &rel);
+#else
+  (void)now_ns;
+  struct timespec abs_ts = {(time_t)(until_ns / 1000000000ull), (long)(until_ns % 1000000000ull)};
+  pthread_cond_timedwait(&ahead_cv, &ahead_mu, &abs_ts);
+#endif
+}
+
+// (GL thread, foreground !offscreen frame start) marks foreground draw active so ahead worker pauses before next link
+static void gl_progs_ahead_frame_begin(void) {
+  ahead_cv_ensure();
+  pthread_mutex_lock(&ahead_mu);
+  ahead_in_frame = 1;
+  pthread_mutex_unlock(&ahead_mu);
+}
+
+// (GL thread, foreground !offscreen frame end; deterministic timestamp entrypoint for tests)
+static void gl_progs_ahead_frame_end_at(uint64_t now_ns) {
+  ahead_cv_ensure();
+  pthread_mutex_lock(&ahead_mu);
+  ahead_in_frame = 0;
+  uint64_t yield_ns =
+      (ahead_last_frame_end_ns != 0 && now_ns >= ahead_last_frame_end_ns &&
+       now_ns - ahead_last_frame_end_ns < MB_AHEAD_ANIM_GAP_NS)
+          ? MB_AHEAD_ANIM_COOLDOWN_NS
+          : MB_AHEAD_IDLE_YIELD_NS;
+  ahead_busy_until_ns = now_ns + yield_ns;
+  ahead_last_frame_end_ns = now_ns;
+  pthread_cond_broadcast(&ahead_cv);
+  pthread_mutex_unlock(&ahead_mu);
+}
+
+static void gl_progs_ahead_frame_end(void) { gl_progs_ahead_frame_end_at(ahead_monotonic_ns()); }
+
+// (background ahead thread) waits until foreground is outside a frame and past any active-animation cooldown.
+// Returns 1 when ready to compile, or 0 immediately if `gen` was invalidated by ahead_reset() / gl_progs_ahead_fence().
+static int gl_progs_ahead_wait_quiet(unsigned gen) {
+  ahead_cv_ensure();
+  pthread_mutex_lock(&ahead_mu);
+  uint64_t in_frame_deadline = 0;
+  for (;;) {
+    if (ahead_gen != gen) {
+      pthread_mutex_unlock(&ahead_mu);
+      return 0;
+    }
+    uint64_t now_ns = ahead_monotonic_ns();
+    if (ahead_in_frame) {
+      if (!in_frame_deadline) in_frame_deadline = now_ns + MB_AHEAD_IN_FRAME_WAIT_NS;
+      if (now_ns >= in_frame_deadline) {
+        pthread_mutex_unlock(&ahead_mu);
+        return 1;
+      }
+      ahead_cond_wait_until_ns(in_frame_deadline, now_ns);
+      continue;
+    }
+    in_frame_deadline = 0;
+    if (now_ns < ahead_busy_until_ns) {
+      ahead_cond_wait_until_ns(ahead_busy_until_ns, now_ns);
+      continue;
+    }
+    pthread_mutex_unlock(&ahead_mu);
+    return 1;
+  }
+}
 
 #ifdef MB_PROGS_AHEAD
 // (the host's; GL thread, the context current) a thread started that makes the programs of `gen` ahead, in a context of
@@ -3213,10 +3324,15 @@ static void progs_ahead_start(unsigned gen);
 
 // (GL thread) a new context's: what was handed over of the old one let go with it (made in the old context's objects)
 static void ahead_reset(void) {
+  ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   ahead_gen++;
   memset(ahead_progs, 0, sizeof ahead_progs);
   ahead_claimed = 0;
+  ahead_in_frame = 0;
+  ahead_last_frame_end_ns = 0;
+  ahead_busy_until_ns = 0;
+  pthread_cond_broadcast(&ahead_cv);
   pthread_mutex_unlock(&ahead_mu);
   ahead_due = 1;
 }
@@ -3226,8 +3342,10 @@ static void ahead_reset(void) {
 // setPreserveEGLContextOnPause; one made anew lets go of them, ahead_reset), the rest made ahead again once a frame is
 // drawn on a surface again (gl_present_kept). A thread not yet in its own context makes none (gl_progs_ahead_live).
 static void gl_progs_ahead_fence(void) {
+  ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   ahead_gen++;
+  pthread_cond_broadcast(&ahead_cv);
   pthread_mutex_unlock(&ahead_mu);
   __atomic_store_n(&ahead_rearm, 1, __ATOMIC_RELEASE);
 }
@@ -3493,38 +3611,43 @@ static void ensure_veil_prog(void) { ensure_veil_prog_impl(0); }
 
 #ifdef MB_PROGS_AHEAD
 // (the host's thread that makes programs ahead, its own context current, sharing the objects of the GL thread's of
-// `gen`) the programs of the slots the GL thread has none of linked, the heavy glass first, each kept in the binary
-// cache for the next start and handed over (ahead_progs) once it is whole (glFinish: another context draws with it):
-// how many. Stops when the GL thread's context is no longer `gen`'s.
+// `gen`) the programs of the slots the GL thread has none of linked, prioritized for first-screen and transition paths
+// and paused while the foreground GL thread is drawing or in an active animation, each loaded from or kept in the
+// binary cache for the next start and handed over (ahead_progs) once fenced complete (another context draws with it):
+// how many. Stops immediately when the GL thread's context is no longer `gen`'s.
 static int gl_progs_ahead(unsigned gen) {
-  // Prioritize first-screen exit & Home programs (path, single liquid glass, blur post, adaptive ink, fast rect/flat)
-  // before heavier/deferred panels (frosted, veil, lens, multi-pill merged liquid glass) so cold-start frames get
-  // pre-linked programs first without starving the main GL thread behind giant merged-glass compilation.
-  static const int order[MB_SLOTS] = {MB_PROG_LIQUID_PLAIN,  MB_SLOT_POST,  MB_SLOT_ADAPTIVE,
-                                      MB_SLOT_AD_PEAK,       MB_PROG_UI_AD, MB_SLOT_RECT,     MB_SLOT_FLAT,
-                                      MB_PROG_LIQUID_SINGLE, MB_PROG_FROSTED, MB_SLOT_VEIL,
-                                      MB_PROG_LENS,          MB_PROG_LIQUID_MERGED, MB_PROG_UI};
   GLint nfmt = 0;
   glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
   char dir[512];
   int use_cache = prog_cache_dir_copy(dir) && nfmt > 0;
   GLuint vs[4] = {0, 0, 0, 0};
   int made = 0;
-  for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) {
-    int slot = order[i];
+  for (size_t i = 0; i < sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0]; i++) {
+    int slot = gl_progs_ahead_order[i];
     pthread_mutex_lock(&ahead_mu);
     int gone = ahead_gen != gen, claimed = (ahead_claimed >> slot) & 1;
     pthread_mutex_unlock(&ahead_mu);
     if (gone) break;
     if (claimed) continue;
+    if (!gl_progs_ahead_wait_quiet(gen)) break;
+    pthread_mutex_lock(&ahead_mu);
+    gone = ahead_gen != gen;
+    claimed = (ahead_claimed >> slot) & 1;
+    pthread_mutex_unlock(&ahead_mu);
+    if (gone) break;
+    if (claimed) continue;
     char fs_head[MB_FS_HEAD];
     prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
-    GLuint p = link_source(&s, &vs[s.vs], use_cache);
-    if (!p) continue;
+    char path[640];
+    GLuint p = 0;
     if (use_cache) {
-      char path[640];
       prog_cache_path(path, sizeof path, dir, s.tag, s.vs_head, s.vs_body, s.fs_head, s.fs_body);
-      prog_cache_save(dir, path, p);
+      p = prog_cache_load(path, s.tag);
+    }
+    if (!p) {
+      p = link_source(&s, &vs[s.vs], use_cache);
+      if (!p) continue;
+      if (use_cache) prog_cache_save(dir, path, p);
     }
     // Synchronize only this context's program-link commands via a fence (GLES 3.0 §5.3) instead of global glFinish(),
     // falling back to glFinish() if the fence cannot be created or does not signal within 2 s.
@@ -3545,10 +3668,15 @@ static int gl_progs_ahead(unsigned gen) {
     pthread_mutex_unlock(&ahead_mu);
     if (keep) made++;
     else glDeleteProgram(p);
-    if (gl_progs_ahead_live(gen)) {
-      struct timespec pause = {0, 4000000};
-      nanosleep(&pause, NULL);
+    // Brief inter-slot yield (4 ms) on ahead_cv so back-to-back compilations do not starve the foreground GL thread,
+    // while still waking immediately (< 1 ms) when gl_progs_ahead_fence() invalidates `gen`.
+    ahead_cv_ensure();
+    pthread_mutex_lock(&ahead_mu);
+    if (ahead_gen == gen) {
+      uint64_t now_ns = ahead_monotonic_ns();
+      ahead_cond_wait_until_ns(now_ns + MB_AHEAD_IDLE_YIELD_NS, now_ns);
     }
+    pthread_mutex_unlock(&ahead_mu);
   }
   for (int i = 0; i < 4; i++)
     if (vs[i]) glDeleteShader(vs[i]);
@@ -10011,6 +10139,8 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
 // frame drawn in part repairs before anything is drawn onto the surface (EGL_KHR_partial_update), never for one whole.
 static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void),
                                void (*set_damage)(const int (*)[4], int)) {
+  int ahead_fg = !offscreen;
+  if (ahead_fg) gl_progs_ahead_frame_begin();
   gs_frame_begin();
   ad_poll_readbacks();
   ad_settle_read();
@@ -10122,6 +10252,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
       surface_run.pending = 1;
     }
   }
+  if (ahead_fg) gl_progs_ahead_frame_end();
   // (the surface's context's first frame drawn: what it has no program of yet made ahead, not in a frame that first
   // needs it; never offscreen, which has no binary cache set: an offscreen renderer's draws stay all on its thread)
   if (!offscreen && __atomic_exchange_n(&ahead_rearm, 0, __ATOMIC_ACQ_REL)) ahead_due = 1;
@@ -10511,8 +10642,11 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 // The frame kept drawn whole onto the surface again (a native view's picture changed: Android's Native.redraw),
 // straight onto it as a frame presented whole is (gl_present): the canvas then holds no frame.
 static void draw_kept(void) {
+  int ahead_fg = !offscreen;
+  if (ahead_fg) gl_progs_ahead_frame_begin();
   draw_into(target_fb, 0);
   if (!offscreen) canvas_invalidate();
+  if (ahead_fg) gl_progs_ahead_frame_end();
 }
 
 // The frame kept drawn into framebuffer `fb` (the surface's size): `part` 1, only the part `cut` over what it holds
