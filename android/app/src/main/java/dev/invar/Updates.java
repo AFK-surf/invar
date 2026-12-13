@@ -620,7 +620,12 @@ final class Updates {
             params.setAppPackageName(c.getPackageName());
             if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         }
-        params.setSize(apk.length());
+        long size = apk.length();
+        if (Build.VERSION.SDK_INT >= 31) {
+            byte[] dm = DexMetadata.buildFromApk(apk);
+            if (dm != null) size += dm.length;
+        }
+        params.setSize(size);
         return installer.createSession(params);
     }
 
@@ -633,6 +638,17 @@ final class Updates {
                 int n;
                 while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
                 session.fsync(out);
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                byte[] dm = DexMetadata.buildFromApk(apk);
+                if (dm != null) {
+                    try (OutputStream dmOut = session.openWrite("update.dm", 0, dm.length)) {
+                        dmOut.write(dm);
+                        session.fsync(dmOut);
+                    } catch (Throwable t) {
+                        Host.log("update: skipping update.dm: " + t.getMessage());
+                    }
+                }
             }
             Intent intent = new Intent(c, InstallResult.class).putExtra(InstallResult.SELF, self).putExtra(InstallResult.NAME, name)
                     .putExtra(InstallResult.SESSION, id);
