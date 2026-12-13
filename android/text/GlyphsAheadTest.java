@@ -637,6 +637,99 @@ public final class GlyphsAheadTest {
         check(!ga.endShape(), "repeated endShape does not wake even with work queued");
     }
 
+    /** 12. Frame gate blocks endShape/ahead/flushPending/finish wakeups until outermost endFrame, and survives exceptions and forget. */
+    static void frameGateBlocksMidFrameWakeAndReleasesOnExit() throws Exception {
+        GlyphsAhead<TestSlot, FakeDrawn> ga = new GlyphsAhead<>(FakeDrawn::release, 16);
+        List<TestSlot> entries = new ArrayList<>();
+        for (int i = 0; i < 4; i++) entries.add(new TestSlot(i));
+        TestSlot e0 = entries.get(0);
+        TestSlot e1 = entries.get(1);
+        TestSlot e2 = entries.get(2);
+
+        // (a) Inside beginFrame(), beginShape/endShape, ahead, and flushPending must NOT wake or allow claims.
+        ga.beginFrame();
+        check(ga.frameDepth == 1, "frameDepth=1 after beginFrame");
+        ga.beginShape();
+        check(ga.ahead(entries, new int[] {key(0, 0)}, 1, 2f, 1, 0), "ahead enqueues during frame+shape");
+        check(!ga.endShape(), "endShape does not wake while inFrame");
+        check(claim(ga) == null, "claimNext stays null after endShape during frame");
+
+        // Second measurement + paint miss + deferred moved-glyph flush inside the same frame.
+        ga.beginShape();
+        check(!ga.endShape(), "second endShape does not wake while inFrame");
+        check(ga.takeDrawn(e1, 0, 2f, 1) == null && ga.inPaint, "paint miss sets inPaint during frame");
+        e2.queuedScale = 2f;
+        e2.queuedFaces = 1;
+        e2.queuedGen = 0;
+        e2.queuedSlotGen = 0;
+        e2.subsQueued = (1 << 0) | (1 << 1);
+        List<TestSlot> pending = new ArrayList<>();
+        pending.add(e2);
+        check(!ga.flushPending(pending, 2f, 1, 0), "flushPending enqueues moved phases without waking during frame");
+        check(!ga.inPaint && ga.frameDepth == 1 && claim(ga) == null, "inPaint cleared but frame gate still blocks claim");
+
+        // End of frame wakes the worker exactly once and hands over queued work.
+        verifyWake(ga, () -> check(ga.endFrame(), "endFrame wakes worker when queued work exists"), e0, 1);
+        check(ga.frameDepth == 0 && !ga.endFrame(), "endFrame at depth 0 is an idempotent no-op");
+        // Drain remaining rest phases from e2.
+        GlyphsAhead.Claim<TestSlot> r2 = claim(ga);
+        GlyphsAhead.Claim<TestSlot> r3 = claim(ga);
+        check(r2 != null && r2.slot == e2 && r3 != null && r3.slot == e2 && claim(ga) == null,
+                "moved phases queued by flushPending inside frame are claimed after endFrame");
+        ga.finish(r2, new FakeDrawn("e2p2"));
+        ga.finish(r3, new FakeDrawn("e2p3"));
+
+        // (b) Empty frame (no queued work) does not wake on endFrame.
+        ga.beginFrame();
+        check(!ga.endFrame(), "endFrame returns false when no work is queued");
+
+        // (c) Nested beginFrame/endFrame and forget() inside a frame keep the gate armed until outermost endFrame.
+        ga.beginFrame();
+        ga.beginFrame();
+        check(ga.frameDepth == 2, "nested frameDepth=2");
+        ga.ahead(entries, new int[] {key(0, 0)}, 1, 2f, 1, 0);
+        ga.forget(entries);
+        check(ga.frameDepth == 2, "forget preserves active frameDepth");
+        ga.ahead(entries, new int[] {key(1, 0)}, 1, 2f, 1, 1);
+        check(!ga.endFrame() && ga.frameDepth == 1 && claim(ga) == null, "inner endFrame does not release gate");
+        verifyWake(ga, () -> check(ga.endFrame(), "outermost endFrame wakes queued work after forget"), e1, 1);
+        check(ga.frameDepth == 0, "frameDepth=0 after nested exit");
+
+        // (d) Deferred handoff in finish() during a frame does not allow claiming until endFrame.
+        ga.ahead(entries, new int[] {key(0, 0)}, 1, 1f, 1, 2);
+        GlyphsAhead.Claim<TestSlot> inFlight = claim(ga);
+        check(inFlight != null, "claimed scale 1f before frame");
+        ga.beginFrame();
+        ga.ahead(entries, new int[] {key(0, 0)}, 1, 2f, 1, 3);
+        check(ga.finish(inFlight, new FakeDrawn("stale")), "stale finish hands off pending during frame");
+        check(claim(ga) == null, "handed-off work stays paused while inFrame");
+        verifyWake(ga, () -> check(ga.endFrame(), "endFrame wakes handed-off work"), e0, 1);
+
+        // (e) Exception inside try/finally never leaks frameDepth or permanently locks out background warming.
+        TestSlot e3 = entries.get(3);
+        ga.beginFrame();
+        try {
+            ga.ahead(entries, new int[] {key(3, 0)}, 1, 2f, 1, 4);
+            ga.takeDrawn(e0, 0, 2f, 1);
+            throw new IllegalStateException("simulated frame failure");
+        } catch (IllegalStateException expected) {
+            // Expected path: finally must clear inPaint and frameDepth.
+        } finally {
+            check(!ga.flushPending(null, 2f, 1, 4), "finally flushPending clears inPaint while still inFrame");
+            check(ga.endFrame(), "finally endFrame releases gate and wakes queued work");
+        }
+        check(ga.frameDepth == 0 && !ga.inPaint, "no leaked frameDepth or inPaint after exception");
+        GlyphsAhead.Claim<TestSlot> afterEx = claim(ga);
+        check(afterEx != null && afterEx.slot == e3 && afterEx.bit == 1, "worker claims normally after exception recovery");
+        ga.finish(afterEx, new FakeDrawn("recovered"));
+
+        // (f) Standalone beginShape/endShape outside a frame still wakes immediately.
+        ga.beginShape();
+        ga.ahead(entries, new int[] {key(0, 1)}, 1, 2f, 1, 5);
+        check(claim(ga) == null, "standalone shape pauses worker");
+        verifyWake(ga, () -> check(ga.endShape(), "standalone endShape wakes immediately outside frame"), e0, 1 << 1);
+    }
+
     public static void main(String[] args) throws Exception {
         evictionReenqueue();
         movedExpandsRemainingPhases();
@@ -649,6 +742,7 @@ public final class GlyphsAheadTest {
         slotGenInvalidationAndDeferredHandoff();
         activePaintPauseAndDeferredFlush();
         shapePauseAndFailOpenResume();
+        frameGateBlocksMidFrameWakeAndReleasesOnExit();
         if (failed > 0) {
             System.err.println("GlyphsAheadTest: " + failed + " failed");
             System.exit(1);
