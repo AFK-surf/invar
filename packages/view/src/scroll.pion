@@ -1616,8 +1616,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       }
       let lists = self.tree.lists_scrolled
       let at = self.at
-      lists.set(at, s)
-      self.owns(fn() { lists.remove(at) })
+      lists_scrolled_set(lists, at, s)
+      self.owns(fn() { lists_scrolled_remove(lists, at) })
       let hn = self.tree.nodes[held.at]
       hn.set_scroll_by(self.at)
       let tree = self.tree
@@ -2141,10 +2141,67 @@ pub fn Tree::holds_rows(self : Tree, id : NodeId) -> Bool {
 /// rule: a row of a list's as it scrolls).
 pub fn Tree::scroll_corrected(self : Tree, id : NodeId) -> Double {
   guard self.alive_id(id) else { return 0.0 }
-  match collections::ordered_map_get_mapkey(self.lists_scrolled, id.at) {
-    Some(s) => s.corrected
-    Option::None => 0.0
+  let i = lists_scrolled_index(self.lists_scrolled, id.at)
+  if i >= 0 {
+    self.lists_scrolled[i].1.corrected
+  } else {
+    0.0
   }
+}
+
+///|
+/// Where page's list `at` is among `lists` (Tree's `lists_scrolled`), -1 not there.
+fn lists_scrolled_index(lists : Array[(Int, Scroll)], at : Int) -> Int {
+  for i in 0..<lists.length() {
+    if lists[i].0 == at {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// Page's list `at`'s scroll among `lists` (Tree's `lists_scrolled`), if it is there.
+fn lists_scrolled_get(lists : Array[(Int, Scroll)], at : Int) -> Option[Scroll] {
+  let i = lists_scrolled_index(lists, at)
+  if i >= 0 {
+    Some(lists[i].1)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Page's list `at` among `lists` (Tree's `lists_scrolled`) with scroll `s`: in its place where it is there already,
+/// else after all there.
+fn lists_scrolled_set(lists : Array[(Int, Scroll)], at : Int, s : Scroll) -> Unit {
+  let i = lists_scrolled_index(lists, at)
+  if i >= 0 {
+    lists[i] = (at, s)
+  } else {
+    lists.push((at, s))
+  }
+}
+
+///|
+/// Page's list `at` let go of from `lists` (Tree's `lists_scrolled`), its scroll with it: those after it keep their
+/// order.
+fn lists_scrolled_remove(lists : Array[(Int, Scroll)], at : Int) -> Unit {
+  let i = lists_scrolled_index(lists, at)
+  if i >= 0 {
+    lists.remove(i) |> ignore
+  }
+}
+
+///|
+/// The nodes of `lists` (Tree's `lists_scrolled`) as they stand, in their order: what goes through them while what it
+/// does may add or let go of one looks each up again as it comes to it.
+fn lists_scrolled_ats(lists : Array[(Int, Scroll)]) -> Array[Int] {
+  let ats : Array[Int] = Array::with_capacity(lists.length())
+  for p in lists {
+    ats.push(p.0)
+  }
+  ats
 }
 
 ///|
@@ -2154,11 +2211,11 @@ pub fn Tree::scroll_corrected(self : Tree, id : NodeId) -> Double {
 /// scroll was put in all for what came out another height over what shows (Tree::scroll_corrected). What a test reads of
 /// how its list was reckoned against what it came to.
 pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Double)] {
-  let ats = collections::ordered_map_keys_iter(self.lists_scrolled).to_array()
+  let ats = lists_scrolled_ats(self.lists_scrolled)
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && collections::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
+    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some((self.nodes[n.scroll_held].flex.height, n.flex.height, s.at(self), s.corrected))
@@ -2169,11 +2226,11 @@ pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Doubl
 /// Whether each page's list live now (Tree::lists_reckoned's, in the same order) is at its foot (Scroll::at_foot_now):
 /// what a test reads of a page's list being at its end, as what follows the newest reads it.
 pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
-  let ats = collections::ordered_map_keys_iter(self.lists_scrolled).to_array()
+  let ats = lists_scrolled_ats(self.lists_scrolled)
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && collections::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
+    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some(s.at_foot_now())

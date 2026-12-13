@@ -1,0 +1,691 @@
+// Tree::follow_point's one walk of the tree (Tree::target_in_core's `with_points`) against the two it made before
+// (Tree::target_in, then Tree::points_over), its one binding kept across the points followed, Bound's shared empty
+// `moved`, and the page's lists kept side by side (Tree's `lists_scrolled`).
+
+import "signals"
+
+///|
+/// A scene with every kind of node a point is found on: a plain press, one said to point alone and one that presses
+/// and points, a hold alone, one only read as pointed at, a ground over others, a small target reached from round
+/// it, one over all else, unseen ones (one taking presses unseen), a drag, an old view's and one that says where it
+/// takes the point (counting each time it is asked).
+fn fpf_tree(asked : signals::Ref[Int], enabled : signals::Signal[Bool]) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(400.0).height(400.0)
+      root.box(fn(top : View) {
+        top.row(true).height(100.0)
+        top.box(fn(a : View) { a.width(80.0).height(80.0).on_press(fn() { }) })
+        // (said to point alone over a press under it)
+        top.box(fn(b : View) {
+          b.width(80.0).height(80.0).on_press(fn() { })
+          b.box(fn(p : View) { p.width(40.0).height(40.0).points(true) })
+        })
+        // (presses and points)
+        top.box(fn(c : View) { c.width(80.0).height(80.0).on_press(fn() { }).points(true) })
+        // (a hold alone over a press)
+        top.box(fn(d : View) {
+          d.width(80.0).height(80.0).on_press(fn() { })
+          d.box(fn(h : View) { h.width(40.0).height(40.0).gesture(8.0, hold=(500.0, fn(_) { })) })
+        })
+        // (read as pointed at, taking nothing else)
+        top.box(fn(e : View) {
+          e.width(80.0).height(80.0)
+          e.reacts(fn() { e.pointed() }, fn(_) { })
+        })
+      })
+      root.box(fn(mid : View) {
+        mid.row(true).height(100.0)
+        // (a pointed-at row under a ground laid over it)
+        mid.box(fn(f : View) {
+          f.width(120.0).height(80.0)
+          f.reacts(fn() { f.pointed() }, fn(_) { })
+          f.box(fn(fp : View) { fp.width(60.0).height(60.0).points(true) })
+        })
+        mid.box(fn(g : View) {
+          g.width(80.0).height(80.0).on_press(fn() { })
+          g.box(fn(gs : View) { gs.width(12.0).height(12.0).on_press(fn() { }) })
+        })
+        // (a small target, reached from round it)
+        mid.box(fn(n : View) {
+          n.width(80.0).height(80.0)
+          n.box(fn(s : View) { s.width(10.0).height(10.0).margin((30.0, 30.0, 0.0, 0.0)).on_press(fn() { }) })
+        })
+        // (a drag, and an old view's)
+        mid.box(fn(dr : View) { dr.width(40.0).height(80.0).on_drag(fn(_) { }) })
+        mid.box(fn(ho : View) { ho.width(40.0).height(80.0).hosted() |> ignore })
+      })
+      root.box(fn(low : View) {
+        low.row(true).height(100.0)
+        // (unseen: one passes presses through, one takes them unseen)
+        low.box(fn(u : View) {
+          u.width(80.0).height(80.0).on_press(fn() { })
+          u.box(fn(z : View) { z.width(60.0).height(60.0).alpha(0.0).on_press(fn() { }) })
+        })
+        low.box(fn(u2 : View) { u2.width(80.0).height(80.0).alpha(0.0).takes_unseen(true).on_press(fn() { }) })
+        // (says where it takes the point, read as it is asked)
+        low.box(fn(k : View) {
+          k
+          .width(80.0)
+          .height(80.0)
+          .on_press(fn() { })
+          .takes(fn(w, h, _) {
+            asked.v = asked.v + 1
+            if enabled.get() { [(0.0, 0.0, w, h)] } else { [] }
+          })
+        })
+        low.box(fn(kp : View) {
+          kp.width(80.0).height(80.0)
+          kp.box(fn(kpp : View) {
+            kpp
+            .width(50.0)
+            .height(50.0)
+            .points(true)
+            .takes(fn(w, h, _) {
+              asked.v = asked.v + 1
+              [(0.0, 0.0, w, h)]
+            })
+          })
+        })
+      })
+      // (a ground over the rows, laid over them, and one over all else)
+      root.box(fn(cover : View) {
+        cover
+        .over_at((Some(10.0), Some(200.0), Option::None, Option::None))
+        .width(30.0)
+        .height(30.0)
+        .bg(0xFFFFFFFFL)
+      })
+      root.box(fn(pop : View) {
+        pop
+        .over_at((Some(250.0), Some(110.0), Option::None, Option::None))
+        .over_all(true)
+        .width(60.0)
+        .height(40.0)
+        .on_press(fn() { })
+      })
+      root.box(fn(pop2 : View) {
+        pop2
+        .over_at((Some(130.0), Some(130.0), Option::None, Option::None))
+        .width(40.0)
+        .height(40.0)
+        .bg(0xFFFFFFFFL)
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.press_least(fn() { 44.0 })
+  t.frame(400.0, 400.0, now=0.0)
+  t
+}
+
+///|
+/// What Tree::follow_point found pointed at before its walks were one: the two walks' answers as it joined them.
+fn fpf_points_two_walks(t : Tree, x : Double, y : Double) -> (Target, Option[NodeId]) {
+  let (target, from_near) = t.target_in(x, y, tracked=true)
+  let p = match (from_near, target, t.points_over(x, y)) {
+    (true, Pressed(tid), Some(pid)) | (true, Dragged(tid), Some(pid)) =>
+    if t.over_all_of(pid) > t.over_all_of(tid) {
+      Some(pid)
+    } else {
+      None
+    }
+    (_, _, p) => p
+  }
+  (target, p)
+}
+
+///|
+fn fpf_points_one_walk(t : Tree, x : Double, y : Double) -> (Target, Option[NodeId]) {
+  let target = t.target_in_core(x, y, tracked=true, with_points=true)
+  let from_near = t.perf.target_last_from_near
+  let points = t.points_walked
+  let p = match (from_near, target, points) {
+    (true, Pressed(tid), Some(pid)) | (true, Dragged(tid), Some(pid)) =>
+    if t.over_all_of(pid) > t.over_all_of(tid) {
+      Some(pid)
+    } else {
+      None
+    }
+    (_, _, p) => p
+  }
+  (target, p)
+}
+
+///|
+test "follow point fused: one walk finds what takes the point and what is pointed at alone as the two walks did" {
+  let asked = signals::ref_new(0)
+  let enabled = signals::signal(true)
+  let t = fpf_tree(asked, enabled)
+  let mut compared = 0
+  let mut pointed_alone = 0
+  let mut near = 0
+  let mut kinds = 0
+  let mut pressed = 0
+  let mut dragged = 0
+  let mut hosted = 0
+  let mut y = -4.0
+  while y < 404.0 {
+    let mut x = -4.0
+    while x < 404.0 {
+      let (t0, p0) = fpf_points_two_walks(t, x, y)
+      let near0 = t.perf.target_last_from_near
+      let (t1, p1) = fpf_points_one_walk(t, x, y)
+      let near1 = t.perf.target_last_from_near
+      debug_assert(t0 == t1, "target at (\{x}, \{y}) differs")
+      debug_assert(p0 == p1, "pointed at alone at (\{x}, \{y}) differs")
+      debug_assert(near0 == near1, "reached from round it at (\{x}, \{y}) differs")
+      // (and what is pointed at alone, as the walk of its own finds it)
+      debug_assert(t.points_walked == t.points_over(x, y), "points walked at (\{x}, \{y}) differs")
+      compared = compared + 1
+      if p1 is Some(_) {
+        pointed_alone = pointed_alone + 1
+      }
+      if near1 {
+        near = near + 1
+      }
+      match t1 {
+        Pressed(_) => pressed = pressed + 1
+        Dragged(_) => dragged = dragged + 1
+        Hosted(_) => hosted = hosted + 1
+        _ => ()
+      }
+      x = x + 3.0
+    }
+    y = y + 3.0
+  }
+  if pressed > 0 && dragged > 0 && hosted > 0 {
+    kinds = 3
+  }
+  debug_assert(compared > 10000, "the whole scene walked")
+  debug_assert(pointed_alone > 50, "points said alone found (\{pointed_alone})")
+  debug_assert(near > 10, "targets reached from round them (\{near})")
+  debug_assert(kinds == 3, "presses, drags and an old view's all found")
+  t.dispose()
+}
+
+///|
+test "follow point fused: a View::takes is asked once a walk, not once each for what takes and what points" {
+  let asked = signals::ref_new(0)
+  let enabled = signals::signal(true)
+  let t = fpf_tree(asked, enabled)
+  // (over the node that says where it takes the point: asked once by the one walk, twice by the two)
+  let (kx, ky) = (200.0, 240.0)
+  asked.v = 0
+  fpf_points_one_walk(t, kx, ky) |> ignore
+  debug_assert(asked.v == 1, "one walk asks it once (\{asked.v})")
+  asked.v = 0
+  fpf_points_two_walks(t, kx, ky) |> ignore
+  debug_assert(asked.v == 2, "the two walks asked it twice (\{asked.v})")
+  // (one only said to point alone is asked by the walk for what points, never by one for what takes)
+  let (px, py) = (260.0, 210.0)
+  asked.v = 0
+  fpf_points_one_walk(t, px, py) |> ignore
+  debug_assert(asked.v == 1, "the one walk asks what points alone once (\{asked.v})")
+  asked.v = 0
+  t.target_in(px, py, tracked=true) |> ignore
+  debug_assert(asked.v == 0, "what takes the point asks nothing of what only points (\{asked.v})")
+  // (and following the point asks it once a move)
+  let told : Array[Target] = []
+  asked.v = 0
+  t.follow_point(kx, ky, fn(tg) { told.push(tg) })
+  debug_assert(asked.v == 1 && told.length() == 1, "a point followed asks it once (\{asked.v})")
+  t.dispose()
+}
+
+///|
+test "follow point fused: a walk inside another's View::takes keeps its own pointed at alone" {
+  let inner_points : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let inner_runs = signals::ref_new(0)
+  let pointer : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    root.box(fn(a : View) {
+      a.width(100.0).height(100.0).on_press(fn() { })
+      a.box(fn(p : View) { p.width(50.0).height(50.0).points(true) })
+    })
+    root.box(fn(b : View) {
+      b
+      .width(100.0)
+      .height(100.0)
+      .on_press(fn() { })
+      .takes(fn(w, h, _) {
+        // (one walk inside the one asking: what it finds pointed at alone is its own)
+        match pointer.v {
+          Some(tr) if inner_runs.v == 0 => {
+            inner_runs.v = 1
+            tr.target_in_core(20.0, 20.0, tracked=true, with_points=true) |> ignore
+            inner_points.v = tr.points_walked
+          }
+          _ => ()
+        }
+        [(0.0, 0.0, w, h)]
+      })
+    })
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  pointer.v = Some(t)
+  let (t1, p1) = fpf_points_one_walk(t, 30.0, 130.0)
+  debug_assert(inner_runs.v == 1, "the inner walk ran")
+  debug_assert(inner_points.v is Some(_), "the inner walk found what points alone where it walked")
+  debug_assert(t1 is Pressed(_) && p1 == Option::None, "the outer walk found its own: a press, nothing pointed at alone")
+  pointer.v = Option::None
+  t.dispose()
+}
+
+///|
+/// A list of `rows` rows that each take a press, one that says where it takes the point as `enabled` says.
+fn fpf_rows(rows : Int, enabled : signals::Signal[Bool], asked : signals::Ref[Int]) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(300.0).height(rows.to_double() * 20.0)
+    for i in 0..<rows {
+      root.box(fn(r : View) {
+        r.height(20.0).on_press(fn() { })
+        if i == 0 {
+          r.takes(fn(w, h, _) {
+            asked.v = asked.v + 1
+            if enabled.get() { [(0.0, 0.0, w, h)] } else { [] }
+          })
+          |> ignore
+        }
+      })
+    }
+  })
+  t.frame(300.0, rows.to_double() * 20.0, now=0.0)
+  t
+}
+
+///|
+test "follow point reuse: one binding and one watch for every point followed while the pointer moves" {
+  let enabled = signals::signal(true)
+  let asked = signals::ref_new(0)
+  let t = fpf_rows(20, enabled, asked)
+  let base = t.bindings_held()
+  let told : Array[Target] = []
+  t.follow_point(10.0, 30.0, fn(tg) { told.push(tg) })
+  debug_assert(t.bindings_held() == base + 1, "one binding follows the point")
+  let first = match t.point_bound {
+    Some(b) => b
+    Option::None => abort("a binding follows the point")
+  }
+  for i in 0..<100 {
+    t.follow_point(10.0 + i.to_double(), 30.0 + (i * 3 % 360).to_double(), fn(tg) { told.push(tg) })
+    debug_assert(t.bindings_held() == base + 1, "still one binding after move \{i}")
+    match t.point_bound {
+      Some(b) => debug_assert(physical_equal(b, first), "the same binding after move \{i}")
+      Option::None => abort("a binding follows the point")
+    }
+  }
+  debug_assert(told.length() == 101, "each point told once (\{told.length()})")
+  for tg in told {
+    debug_assert(tg is Pressed(_), "each found a row")
+  }
+  // (the same point again, nothing changed: told what was found, the tree not walked again)
+  let walked = t.work.found_walked
+  t.follow_point(10.0 + 99.0, 30.0 + (99 * 3 % 360).to_double(), fn(tg) { told.push(tg) })
+  debug_assert(told.length() == 102 && t.work.found_walked == walked, "the same point told again, nothing walked")
+  // (none: nothing followed, the binding let go)
+  t.follow_point(-1.0, -1.0, fn(tg) { told.push(tg) })
+  debug_assert(t.bindings_held() == base && t.point_bound is Option::None, "a point none lets the binding go")
+  debug_assert(told.length() == 102, "and tells nothing")
+  // (a point after none: a binding made anew)
+  t.follow_point(10.0, 50.0, fn(tg) { told.push(tg) })
+  debug_assert(t.bindings_held() == base + 1, "a binding made anew")
+  match t.point_bound {
+    Some(b) => debug_assert(!physical_equal(b, first), "not the one let go")
+    Option::None => abort("a binding follows the point")
+  }
+  t.unfollow()
+  debug_assert(t.bindings_held() == base, "unfollowed: let go")
+  t.dispose()
+}
+
+///|
+test "follow point reuse: what a View::takes read for the point before is followed no more" {
+  let enabled = signals::signal(true)
+  let asked = signals::ref_new(0)
+  let t = fpf_rows(10, enabled, asked)
+  let told : Array[Target] = []
+  // (over the row that says where it takes the point: it reads `enabled`)
+  t.follow_point(10.0, 10.0, fn(tg) { told.push(tg) })
+  debug_assert(told.length() == 1 && told[0] is Pressed(_), "the row found")
+  enabled.set(false)
+  t.frame(300.0, 200.0, now=16.0)
+  debug_assert(told.length() == 2 && told[1] == Target::Nothing, "what it read changing found it anew: nothing there")
+  enabled.set(true)
+  t.frame(300.0, 200.0, now=32.0)
+  debug_assert(told.length() == 3 && told[2] is Pressed(_), "and back")
+  // (moved off it, the same binding: what it read for that point no longer followed)
+  t.follow_point(10.0, 90.0, fn(tg) { told.push(tg) })
+  debug_assert(told.length() == 4 && told[3] is Pressed(_), "the other row found")
+  let asked_was = asked.v
+  enabled.set(false)
+  t.frame(300.0, 200.0, now=48.0)
+  enabled.set(true)
+  t.frame(300.0, 200.0, now=64.0)
+  debug_assert(told.length() == 4, "what the row before read tells nothing more (\{told.length()})")
+  debug_assert(asked.v == asked_was, "and nothing is asked of it")
+  // (back over it: followed again)
+  t.follow_point(10.0, 10.0, fn(tg) { told.push(tg) })
+  enabled.set(false)
+  t.frame(300.0, 200.0, now=80.0)
+  debug_assert(told[told.length() - 1] == Target::Nothing, "followed again over it")
+  t.dispose()
+}
+
+///|
+test "follow point reuse: the pointer moved tells View::on_pointer_moved once, on its first telling alone" {
+  let moved = signals::ref_new(0)
+  let enabled = signals::signal(true)
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(100.0)
+    root.box(fn(a : View) {
+      a
+      .width(200.0)
+      .height(100.0)
+      .on_press(fn() { })
+      .on_pointer_moved(fn() { moved.v = moved.v + 1 })
+      .takes(fn(w, h, _) { if enabled.get() { [(0.0, 0.0, w, h)] } else { [(0.0, 0.0, w, h)] } })
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  for i in 0..<10 {
+    t.point_at(10.0 + i.to_double(), 10.0)
+  }
+  debug_assert(moved.v == 10, "each move told once (\{moved.v})")
+  // (found anew as what it read changed, the pointer still: not told)
+  enabled.set(false)
+  t.frame(200.0, 100.0, now=16.0)
+  debug_assert(moved.v == 10, "found anew, the pointer not moved: not told (\{moved.v})")
+  // (the same point again: not told)
+  t.point_at(19.0, 10.0)
+  debug_assert(moved.v == 10, "the same point: not told")
+  t.dispose()
+}
+
+///|
+test "follow point reuse: a point followed, unfollowed or the tree let go as what was found is told" {
+  let enabled = signals::signal(true)
+  let asked = signals::ref_new(0)
+  // (another point followed inside `then`)
+  let t = fpf_rows(10, enabled, asked)
+  let base = t.bindings_held()
+  let told : Array[Target] = []
+  let again = signals::ref_new(true)
+  t.follow_point(10.0, 30.0, fn(tg) { told.push(tg) })
+  t.follow_point(10.0, 50.0, fn(tg) {
+    told.push(tg)
+    if again.v {
+      again.v = false
+      t.follow_point(10.0, 70.0, fn(tg2) { told.push(tg2) })
+    }
+  })
+  debug_assert(told.length() == 3, "both told (\{told.length()})")
+  debug_assert(t.bindings_held() == base + 1, "one binding left following (\{t.bindings_held() - base})")
+  debug_assert(t.point_at == (10.0, 70.0), "the inner point followed")
+  // (the inner one followed on as what it reads changes)
+  t.follow_point(10.0, 10.0, fn(tg) { told.push(tg) })
+  enabled.set(false)
+  t.frame(300.0, 200.0, now=16.0)
+  debug_assert(told[told.length() - 1] == Target::Nothing, "the point followed after still followed")
+  enabled.set(true)
+  t.frame(300.0, 200.0, now=32.0)
+  // (unfollowed inside `then`)
+  let n_was = told.length()
+  t.follow_point(10.0, 90.0, fn(tg) {
+    told.push(tg)
+    t.unfollow()
+  })
+  debug_assert(told.length() == n_was + 1, "told once")
+  debug_assert(t.bindings_held() == base && t.point_bound is Option::None, "unfollowed inside: nothing follows")
+  enabled.set(false)
+  t.frame(300.0, 200.0, now=48.0)
+  debug_assert(told.length() == n_was + 1, "nothing told after")
+  enabled.set(true)
+  t.frame(300.0, 200.0, now=64.0)
+  // (followed inside `then` as a frame finds it anew)
+  t.follow_point(10.0, 10.0, fn(tg) { told.push(tg) })
+  let inner = signals::ref_new(0)
+  t.follow_point(10.0, 10.0, fn(tg) {
+    told.push(tg)
+    if tg == Target::Nothing && inner.v == 0 {
+      inner.v = 1
+      t.follow_point(10.0, 130.0, fn(_) { inner.v = inner.v + 1 })
+    }
+  })
+  let outer = match t.point_bound {
+    Some(b) => b
+    Option::None => abort("a binding follows the point")
+  }
+  enabled.set(false)
+  t.frame(300.0, 200.0, now=80.0)
+  debug_assert(inner.v == 2, "followed inside a frame's telling (\{inner.v})")
+  // (made anew for it, the one telling never run again inside its own run)
+  debug_assert(
+    match t.point_bound {
+      Some(b) => !physical_equal(b, outer) && !outer.live
+      Option::None => false
+    },
+    "a binding made anew for the point followed inside",
+  )
+  debug_assert(t.bindings_held() == base + 1, "one binding following (\{t.bindings_held() - base})")
+  // (the tree let go inside `then`)
+  enabled.set(true)
+  t.frame(300.0, 200.0, now=96.0)
+  t.follow_point(10.0, 150.0, fn(_) { t.dispose() })
+  debug_assert(t.gone, "let go inside")
+  debug_assert(t.bindings_held() == 0 || t.point_bound is Option::None, "nothing follows")
+}
+
+///|
+test "follow point reuse: a point followed inside the View::takes its walk asks" {
+  let enabled = signals::signal(true)
+  let follow_in : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let inner_told = signals::ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.width(300.0).height(100.0)
+    root.box(fn(a : View) {
+      a
+      .width(300.0)
+      .height(50.0)
+      .on_press(fn() { })
+      .takes(fn(w, h, _) {
+        match follow_in.v {
+          Some(tr) => {
+            follow_in.v = Option::None
+            tr.follow_point(10.0, 70.0, fn(_) { inner_told.v = inner_told.v + 1 })
+          }
+          Option::None => ()
+        }
+        if enabled.get() { [(0.0, 0.0, w, h)] } else { [] }
+      })
+    })
+    root.box(fn(b : View) { b.width(300.0).height(50.0).on_press(fn() { }) })
+  })
+  t.frame(300.0, 100.0, now=0.0)
+  let base = t.bindings_held()
+  let told : Array[Target] = []
+  t.follow_point(20.0, 70.0, fn(tg) { told.push(tg) })
+  let outer = match t.point_bound {
+    Some(b) => b
+    Option::None => abort("a binding follows the point")
+  }
+  // (moved over the first, its View::takes following another point as it is asked: the outer told its own)
+  follow_in.v = Some(t)
+  t.follow_point(20.0, 20.0, fn(tg) { told.push(tg) })
+  debug_assert(inner_told.v == 1, "the inner point told (\{inner_told.v})")
+  debug_assert(told.length() == 2 && told[1] is Pressed(_), "the outer told what it found (\{told.length()})")
+  debug_assert(t.bindings_held() == base + 1, "one binding left following (\{t.bindings_held() - base})")
+  debug_assert(t.point_at == (10.0, 70.0), "the inner point is followed")
+  debug_assert(
+    match t.point_bound {
+      Some(b) => !physical_equal(b, outer) && !outer.live
+      Option::None => false
+    },
+    "the inner one followed by a binding made anew, the outer let go once it ran",
+  )
+  t.dispose()
+}
+
+///|
+test "follow point reuse: following the point leaks no signal once the tree is let go" {
+  let enabled = signals::signal(true)
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let asked = signals::ref_new(0)
+  let t = fpf_rows(20, enabled, asked)
+  for i in 0..<50 {
+    t.point_at(5.0 + i.to_double(), (i * 7 % 400).to_double())
+    if i % 10 == 0 {
+      enabled.set(i % 20 == 0)
+      t.frame(300.0, 400.0, now=16.0 * i.to_double())
+    }
+  }
+  t.point_at(-1.0, -1.0)
+  t.point_at(30.0, 30.0)
+  t.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+///|
+test "bound moved: bindings made and run hold the one shared empty answer, whatever transition marked them" {
+  let w = signals::signal(10.0)
+  let held : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(100.0)
+    root.box(fn(a : View) {
+      held.v = Some(a)
+      a.width(Live::By(fn() { Some(w.get()) })).height(20.0)
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  t.follow_point(5.0, 5.0, fn(_) { })
+  let b = match t.point_bound {
+    Some(b) => b
+    Option::None => abort("a binding follows the point")
+  }
+  debug_assert(physical_equal(b.moved, empty_transition_scopes), "made: the shared empty one")
+  t.follow_point(6.0, 5.0, fn(_) { })
+  debug_assert(physical_equal(b.moved, empty_transition_scopes), "run again: the shared empty one")
+  // (a change outside a transition, run)
+  w.set(20.0)
+  t.frame(200.0, 100.0, now=16.0)
+  debug_assert(empty_transition_scopes.is_empty(), "still empty")
+  // (one inside a transition: what it marks kept apart, the shared one never added to)
+  t.event(32.0, fn() { transition(fn() { w.set(30.0) }) })
+  debug_assert(empty_transition_scopes.is_empty(), "still empty after a transition marked bindings")
+  t.frame(200.0, 100.0, now=48.0)
+  debug_assert(empty_transition_scopes.is_empty(), "still empty after they ran")
+  debug_assert(physical_equal(b.moved, empty_transition_scopes), "the point's binding holds the shared one")
+  t.dispose()
+}
+
+///|
+/// A page with as many lists (View::scrolls over a Scroll::list) as `count` says, each shown or not.
+fn fpf_lists(count : signals::Signal[Int]) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(300.0).height(600.0)
+    for k in 0..<4 {
+      root.show(fn() { count.get() > k }, fn(slot : View) {
+        slot.box(fn(col : View) {
+          col.height(100.0).scrolls(Scroll::list(), fn(held : View) {
+            for i in 0..<20 {
+              held.box(fn(r : View) { r.height(20.0).on_press(fn() { }) })
+              let _ = i
+            }
+          })
+          |> ignore
+        })
+      }, at_once=true)
+    }
+  })
+  t.frame(300.0, 600.0, now=0.0)
+  t
+}
+
+///|
+fn fpf_list_ats(t : Tree) -> Array[Int] {
+  let out : Array[Int] = []
+  for p in t.lists_scrolled {
+    out.push(p.0)
+  }
+  out
+}
+
+///|
+test "lists scrolled: none, one and more kept in the order made, each let go with its list" {
+  let count = signals::signal(0)
+  let t = fpf_lists(count)
+  debug_assert(t.lists_scrolled.is_empty() && t.lists_reckoned().is_empty(), "none")
+  count.set(1)
+  t.frame(300.0, 600.0, now=16.0)
+  debug_assert(t.lists_scrolled.length() == 1 && t.lists_reckoned().length() == 1, "one")
+  count.set(4)
+  t.frame(300.0, 600.0, now=32.0)
+  let ats = fpf_list_ats(t)
+  debug_assert(ats.length() == 4, "four (\{ats.length()})")
+  for i in 1..<ats.length() {
+    debug_assert(ats[i - 1] < ats[i], "in the order made")
+  }
+  debug_assert(t.lists_at_foot().length() == 4, "each read")
+  // (scrolled while shown: what goes through them goes through all)
+  t.wheel_at(10.0, 250.0, 0.0, 30.0, 0, 48.0) |> ignore
+  t.frame(300.0, 600.0, now=64.0)
+  count.set(2)
+  t.frame(300.0, 600.0, now=80.0)
+  let left = fpf_list_ats(t)
+  debug_assert(left.length() == 2 && left[0] == ats[0] && left[1] == ats[1], "those after let go, the rest as they were")
+  count.set(0)
+  t.frame(300.0, 600.0, now=96.0)
+  debug_assert(t.lists_scrolled.is_empty(), "all let go")
+  t.dispose()
+}
+
+///|
+test "lists scrolled: set in place, removed whole, looked up anew as what goes through them changes them" {
+  let lists : Array[(Int, Scroll)] = []
+  let a = Scroll::list()
+  let b = Scroll::list()
+  let c = Scroll::list()
+  lists_scrolled_set(lists, 7, a)
+  lists_scrolled_set(lists, 3, b)
+  lists_scrolled_set(lists, 9, c)
+  debug_assert(lists_scrolled_ats(lists) == [7, 3, 9], "in the order set")
+  // (the same node again: in its place)
+  let a2 = Scroll::list()
+  lists_scrolled_set(lists, 7, a2)
+  debug_assert(lists_scrolled_ats(lists) == [7, 3, 9], "set again in its place")
+  debug_assert(
+    match lists_scrolled_get(lists, 7) {
+      Some(s) => physical_equal(s, a2)
+      Option::None => false
+    },
+    "its new scroll",
+  )
+  lists_scrolled_remove(lists, 3)
+  debug_assert(lists_scrolled_ats(lists) == [7, 9] && lists_scrolled_get(lists, 3) is Option::None, "removed")
+  lists_scrolled_remove(lists, 42)
+  debug_assert(lists.length() == 2, "removing one not there changes nothing")
+  // (going through them as each one met lets go of another and adds one: those let go skipped, none out of range)
+  lists_scrolled_set(lists, 3, b)
+  let seen : Array[Int] = []
+  for at in lists_scrolled_ats(lists) {
+    if lists_scrolled_index(lists, at) < 0 {
+      continue
+    }
+    seen.push(at)
+    if at == 7 {
+      lists_scrolled_remove(lists, 9)
+      lists_scrolled_set(lists, 11, a)
+    }
+  }
+  debug_assert(seen == [7, 3], "the one let go skipped, the one added not met (\{seen.length()})")
+  debug_assert(lists_scrolled_ats(lists) == [7, 3, 11], "as they stand after")
+  lists_scrolled_remove(lists, 7)
+  lists_scrolled_remove(lists, 3)
+  lists_scrolled_remove(lists, 11)
+  debug_assert(lists.is_empty(), "all let go")
+}
