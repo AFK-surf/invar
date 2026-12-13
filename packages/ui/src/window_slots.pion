@@ -364,8 +364,9 @@ pub fn set_window_title_of(wid : Int, title : String) -> Unit {
 }
 
 ///|
-/// Window `wid` beside the first brought to the front: whether it is open still (Windows: whether it took the
-/// foreground and the keys, hostapi::window_front_id / window_focus_no_activate).
+/// Window `wid` beside the first brought to the front: whether it is open still (`activate=true` delegates to
+/// `hostapi::window_front_id`; `activate=false` delegates to `hostapi::window_focus_no_activate`, which on Windows
+/// returns whether a floating panel took keyboard focus).
 /// When `activate=false`, delegates to `hostapi::window_focus_no_activate(wid)` so floating panels take
 /// keyboard focus without activating the host application (`activate=true` preserves standard activating behavior).
 pub fn window_front_here(wid : Int, activate~ : Bool = true) -> Bool {
