@@ -343,6 +343,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -lm -o "$OUT_DIR/raw_premul_test"
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/glass_damage_test.c \
         -lm -o "$OUT_DIR/glass_damage_test"
+      cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/egl_age_test.c \
+        -o "$OUT_DIR/egl_age_test"
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
         -o "$OUT_DIR/hotkey_and_single_instance_test"
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/mic_dsp_test.c \
@@ -357,6 +359,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     fi
     "$OUT_DIR/raw_premul_test"
     "$OUT_DIR/glass_damage_test"
+    "$OUT_DIR/egl_age_test"
     "$OUT_DIR/hotkey_and_single_instance_test"
     "$OUT_DIR/mic_dsp_test"
     "$OUT_DIR/present_settle_test"

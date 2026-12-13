@@ -48,6 +48,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/groups_test" ] \
   && [ -x "$OUT_DIR/raw_premul_test" ] \
   && [ -x "$OUT_DIR/glass_damage_test" ] \
+  && [ -x "$OUT_DIR/egl_age_test" ] \
   && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
   && [ -x "$OUT_DIR/mic_dsp_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
@@ -296,6 +297,12 @@ PID_GROUPS=$!
       -Ipackages/host/native packages/host/tests/glass_damage_test.c -o "$OUT_DIR/glass_damage_test" -lm
   fi
   "$OUT_DIR/glass_damage_test"
+  echo "==> EGL buffer age & partial update (egl_age.h) unit test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -std=c99 -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/egl_age_test.c -o "$OUT_DIR/egl_age_test"
+  fi
+  "$OUT_DIR/egl_age_test"
   echo "==> hotkey parser & single-instance env (hotkey_parse.h / single_instance_env.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror \

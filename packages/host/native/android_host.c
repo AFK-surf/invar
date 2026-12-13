@@ -31,6 +31,7 @@
 #include "done_watch.h"
 #include "corner_sl.h"
 #include "mic_dsp.h"
+#include "egl_age.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
 
@@ -629,16 +630,6 @@ static _Thread_local struct {
   int has_partial_update;
 } window_egl;
 
-// Whether `ext` (an EGL extension string: names apart by spaces) names `name` whole.
-static int egl_has_ext(const char *ext, const char *name) {
-  size_t len = strlen(name);
-  for (const char *p = ext; p && (p = strstr(p, name)); p += len) {
-    char end = p[len];
-    if ((p == ext || p[-1] == ' ') && (!end || end == ' ')) return 1;
-  }
-  return 0;
-}
-
 static void window_api_load(void) {
   void *egl = dlopen("libEGL.so", RTLD_NOW);
   if (!egl) return;
@@ -663,15 +654,17 @@ static void window_age_setup(void) {
   window_egl.ctx = window_api.context();
   if (!window_egl.dpy || !window_egl.ctx) return;
   const char *ext = window_api.extensions(window_egl.dpy, EGL_EXTENSIONS);
-  if (!egl_has_ext(ext, "EGL_EXT_buffer_age")) return;
-  window_egl.draw = window_api.surface(EGL_DRAW);
-  // (a damage region is only for a surface whose buffers are not kept from frame to frame, EGL_BUFFER_DESTROYED: one
-  // EGL_BUFFER_PRESERVED turns every call down, its buffer age still good)
+  EGLSurface draw = window_api.surface(EGL_DRAW);
+  if (draw == EGL_NO_SURFACE) return;
+  // (a damage region — and EGL_BUFFER_AGE_KHR when only EGL_KHR_partial_update is advertised — requires a surface
+  // whose buffers are not preserved across swaps, EGL_BUFFER_DESTROYED; EGL_EXT_buffer_age alone works on preserved)
   EGLint swap = 0;
-  window_egl.has_partial_update = window_egl.draw != EGL_NO_SURFACE && window_api.set_damage != NULL &&
-                                  egl_has_ext(ext, "EGL_KHR_partial_update") &&
-                                  window_api.query(window_egl.dpy, window_egl.draw, EGL_SWAP_BEHAVIOR, &swap) &&
-                                  swap == EGL_BUFFER_DESTROYED;
+  int is_destroyed = window_api.query(window_egl.dpy, draw, EGL_SWAP_BEHAVIOR, &swap) && swap == EGL_BUFFER_DESTROYED;
+  int can_query_age = 0, can_partial_update = 0;
+  mb_android_egl_age_caps(ext, window_api.set_damage != NULL, is_destroyed, &can_query_age, &can_partial_update);
+  if (!can_query_age) return;
+  window_egl.draw = draw;
+  window_egl.has_partial_update = can_partial_update;
 }
 
 // Whether what is current is the surface window_age_setup found, at the size the renderer draws.
@@ -686,7 +679,9 @@ static int window_surface_ok(void) {
 // The back buffer's age (0: its contents unknown), -1 where it cannot be asked of the surface the run was drawn on.
 static int window_age(void) {
   EGLint age;
-  if (!window_surface_ok() || !window_api.query(window_egl.dpy, window_egl.draw, 0x313D /* EGL_BUFFER_AGE_EXT */, &age) ||
+  if (!window_surface_ok() ||
+      !window_api.query(window_egl.dpy, window_egl.draw,
+                        MB_EGL_BUFFER_AGE_ENUM /* 0x313D: EGL_BUFFER_AGE_EXT / EGL_BUFFER_AGE_KHR */, &age) ||
       age < 0)
     return -1;
   return age;
@@ -848,6 +843,12 @@ int mb_render_adaptive_settling(void) { return gl_adaptive_settling(); }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_adaptiveSettling(JNIEnv *env, jclass c) {
   return gl_adaptive_settling() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  return gl_poll_adaptive_settling() ? JNI_TRUE : JNI_FALSE;
 }
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)

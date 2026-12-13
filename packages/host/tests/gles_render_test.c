@@ -6307,6 +6307,133 @@ int main(void) {
                  steps[0], steps[1], steps[2], steps[3], cont_fences, blurred[0], blurred[1], blurred[2], blurred[3]);
         }
 
+        // (d3) Non-blocking zero-draw poll (gl_poll_adaptive_settling) + surface_run preservation:
+        //   1) Spinner in capture margin triggers cap_changed + ad_rb_at_change -> gl_adaptive_settling()==1,
+        //      whole frame still records SURFACE_HIST_FULL; gl_poll_adaptive_settling() clears settling to 0
+        //      without drawing or swapping, leaving surface_run intact so the next local change hits surface_part.
+        //   2) Real backdrop luminance change under glass: gl_poll_adaptive_settling() returns 1 and normal
+        //      60Hz settling runs until convergence.
+        //   3) Late fence (ad_rb_poll_late > 0): gl_poll_adaptive_settling() returns 1 non-blockingly until
+        //      the fence completes, then returns 0 with zero draws.
+        {
+          int saved_off = offscreen, saved_pw = gl_parts_whole, saved_age = test_age;
+          offscreen = 0;
+          gl_parts_whole = 1;
+          test_age = 1;
+          surface_forget();
+          glass_free();
+          gl_adaptive_reset();
+          gl_set_fixed_dt(1.0 / 60.0);
+          float sc[5 * MB_INST];
+          rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.90, 0.90, 0.90, 0, cur_w, cur_h);
+          rect_at(sc + 1 * MB_INST, 70, 40, 10, 10, 0, 0.10, 0.10, 0.10, 0, cur_w, cur_h);
+          rect_at(sc + 2 * MB_INST, 104, 32, 112, 36, 0, 0.85, 0.85, 0.85, 0, cur_w, cur_h);
+          rect_at(sc + 3 * MB_INST, 100, 30, 120, 40, 6, 1.0, 1.0, 1.0, -1, cur_w, cur_h);
+          sc[3 * MB_INST + 4] = 20.0; sc[3 * MB_INST + 6] = 1.0; sc[3 * MB_INST + 7] = 2.0;
+          sc[3 * MB_INST + 11] = 0.404; sc[3 * MB_INST + 14] = -1.0; sc[3 * MB_INST + 15] = 1.0;
+          sc[3 * MB_INST + 21] = 40.0;
+          rect_at(sc + 4 * MB_INST, 10, 10, 8, 8, 0, 0.20, 0.40, 0.80, 0, cur_w, cur_h);
+          size_t need_f = gl_frame_floats(5);
+          if (fcap < need_f) {
+            fcap = need_f * 2;
+            fbuf = (float *)realloc(fbuf, fcap * sizeof(float));
+          }
+          // Cold frame + 4 quiet frames (>= 60 ms rest)
+          for (int q = 0; q < 5; q++) {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          CHECK(gl_adaptive_settling() == 0);
+          // 1) Spinner changes in capture margin -> cap_changed + ad_rb_at_change -> settling=1, SURFACE_HIST_FULL kept
+          sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.70f;
+          gl_dirty_add(70, 40, 10, 10);
+          {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          CHECK(gl_adaptive_settling() == 1);
+          CHECK(surface_run.shown == 1);
+          // Zero-draw poll after GPU completes clears settling and keeps surface_run intact
+          glFinish();
+          int poll_unchanged = gl_poll_adaptive_settling();
+          CHECK(poll_unchanged == 0);
+          CHECK(gl_adaptive_settling() == 0);
+          CHECK(surface_run.shown == 1);
+          // Next frame with local change outside glass hits partial update immediately
+          sc[4 * MB_INST + 8] = 0.80f;
+          gl_dirty_add(10, 10, 8, 8);
+          age_target_ops = 0;
+          dmg_q0 = age_queries;
+          dmg_calls = dmg_bad = dmg_n = 0;
+          {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          CHECK(dmg_calls == 1 && !dmg_bad && dmg_n >= 1);
+          CHECK(gl_adaptive_settling() == 0);
+
+          // 2) Late fence (ad_rb_poll_late > 0): non-blocking poll returns 1 while pending, then 0 when ready
+          for (int q = 0; q < 4; q++) {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.50f;
+          {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          CHECK(gl_adaptive_settling() == 1);
+          glFinish();
+          ad_rb_poll_late = 3;
+          for (int p = 0; p < 3; p++) CHECK(gl_poll_adaptive_settling() == 1);
+          CHECK(gl_poll_adaptive_settling() == 0);
+          CHECK(ad_rb_poll_late == 0 && gl_adaptive_settling() == 0);
+
+          // 3) Reverse test: real backdrop luminance change under glass -> poll MUST return 1
+          for (int q = 0; q < 4; q++) {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          sc[2 * MB_INST + 8] = sc[2 * MB_INST + 9] = sc[2 * MB_INST + 10] = 0.10f;
+          {
+            int32_t cnt = mb_groups_floats(fbuf, sc, 5);
+            flip_layer_uvs(fbuf, cnt);
+            gl_present_surface(cnt, 0.9, 0.9, 0.9, query_age, spy_set_damage);
+            surface_swapped();
+          }
+          CHECK(gl_adaptive_settling() == 1);
+          glFinish();
+          int poll_changed = gl_poll_adaptive_settling();
+          CHECK(poll_changed == 1 && gl_adaptive_settling() == 1);
+          int ease_steps = 0;
+          for (; ease_steps < 60 && gl_adaptive_settling(); ease_steps++) {
+            glFinish();
+            gl_adaptive_step();
+          }
+          CHECK(ease_steps > 2 && gl_adaptive_settling() == 0);
+          printf("gles_render: ad_poll_no_redraw ok (unchanged=%d partial_dmg=%d changed=%d ease=%d late3=0)\n",
+                 poll_unchanged, dmg_calls, poll_changed, ease_steps);
+
+          surface_forget();
+          glass_free();
+          gl_adaptive_reset();
+          offscreen = saved_off;
+          gl_parts_whole = saved_pw;
+          test_age = saved_age;
+        }
+
         // (e) Leading clear-color full-screen rect elision:
         // Compare 3 elided full-viewport clear rects against 2 NON-elided half-viewport clear rects actually
         // rasterized by prog_rect (proves glClear == shader-rasterized clear rect byte-for-byte), plus over_other=1.

@@ -5656,6 +5656,13 @@ static int veil_settling_now(void);
 static int gl_adaptive_settling(void) {
   return __atomic_load_n(&ad_settling, __ATOMIC_ACQUIRE) || veil_settling_now();
 }
+// Poll pending adaptive readback fences on the GL thread without drawing or swapping.
+// Returns 1 if any adaptive or veil slot still needs settling after polling, 0 if all settled.
+static int gl_poll_adaptive_settling(void) {
+  ad_poll_readbacks();
+  ad_settle_read();
+  return gl_adaptive_settling();
+}
 
 // ---- bare adaptive words' state over time (packages/ui glass.pion bare_text_who): a slot each, its texel in veil_tex
 // (VEIL_FS), which side of grey their one ink is on eased (tau 90 ms) as what is behind them changes, not flipped
@@ -9509,12 +9516,15 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   veil_finalize_frame(whole, ad_frame_serial);
   glass_idle_tick();
   // (the frame drawn exactly as a whole one would be, straight onto the surface: the next can build on it, as the run's
-  // next frame where what it changed is known (inc), else the first of a new one)
+  // next frame where what it changed is known (inc), else the first of a new one. A whole frame that started adaptive
+  // settling still leaves an exact back buffer, so recording SURFACE_HIST_FULL lets the next frame use partial update
+  // as soon as non-blocking PBO polling proves no easing is needed; surface_part() still rejects partial updates while
+  // gl_adaptive_settling() remains 1.)
   if (age && !age_failed && !offscreen && parts_whole_now && !stretched && !encode_missing && !level_failed && !gl_oom_seen &&
-      !gl_glass_failed && !gl_adaptive_settling() && !over_other && !views_drawn_in() && !cut_on && !shift_warm_ttl &&
+      !gl_glass_failed && (!gl_adaptive_settling() || !direct) && !over_other && !views_drawn_in() && !cut_on && !shift_warm_ttl &&
       !canvas_ok && !pictures_missing && fb_w > 0 && fb_h > 0 && vhp == gl_view_height() && vy0 == fb_h - vhp &&
       isfinite(cur_scale) && g_light_angle == state[8]) {
-    if (inc_n > 0) {
+    if (inc_n > 0 && !gl_adaptive_settling()) {
       surface_run.pend_valid = SURFACE_HIST_PARTIAL;
       surface_run.pend_reset = 0;
       surface_run.pend_n = inc_n;
