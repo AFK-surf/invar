@@ -398,7 +398,8 @@ pub fn split_shell_node(
             .height_share(view::Live::Is(1.0))
             .shrink(view::Live::Is(0.0))
             .min_height(view::Live::Is(Some(0.0)))
-            .padding(view::Live::Is((sidebar_inset, sidebar_inset, floating_island_rim_w, sidebar_inset)))
+            // (top, end, bottom, start): its rim toward the detail, the inset at the window's edge, right to left too
+            .padding_logical(view::Live::Is((sidebar_inset, floating_island_rim_w, sidebar_inset, sidebar_inset)))
             sb_wrap.box(fn(sb : view::View) -> Unit {
               sb
               .width(view::Live::Is(Some(sidebar_width)))
@@ -423,7 +424,8 @@ pub fn split_shell_node(
           // floating island's right-edge ambient shadow falls smoothly over `dt` without interior fill.
           let _ = wide.box(fn(sb_sh : view::View) -> Unit {
             let _ = sb_sh
-            .over(view::Live::Is(true), edges=(Some(sidebar_inset), Some(sidebar_inset), None, Some(sidebar_inset)))
+            // (top, end, bottom, start): over the island, at the window's edge right to left too
+            .over_logical(view::Live::Is((Some(sidebar_inset), None, Some(sidebar_inset), Some(sidebar_inset))))
             .width(view::Live::Is(Some(sidebar_width)))
             .points(view::Live::Is(false))
             .radius(view::Live::Is(sidebar_radius))

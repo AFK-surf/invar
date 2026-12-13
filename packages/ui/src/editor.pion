@@ -591,13 +591,14 @@ fn EditorState::caret_up(self : EditorState) -> Bool {
 }
 
 ///|
-/// Horizontal centering shift for line `line` of `tl` inside `self.center_w` (0.0 when left-aligned or overflowing).
+/// How far line `line` of `tl` is moved across inside `self.center_w`: into its middle where centred, to its end right
+/// to left (EditorState's `rtl`), none left to right or where it is wider than that (words_line_dx).
 fn EditorState::line_dx(self : EditorState, tl : TextLayout, line : Int) -> Double {
-  if !self.centered || self.center_w <= 0.0 {
+  if (!self.centered && !self.rtl) || self.center_w <= 0.0 {
     return 0.0
   }
   let lw = if line >= 0 && line < tl.line_w.length() { tl.line_w[line] } else { 0.0 }
-  dmax((self.center_w - lw) / 2.0, 0.0)
+  words_line_dx(words_align_in(self.centered, self.rtl, self.center_w), lw)
 }
 
 ///|
@@ -609,13 +610,32 @@ fn EditorState::place_of(self : EditorState, tl : TextLayout, off : Int) -> (Dou
 }
 
 ///|
+/// Where the widest line of `tl` starts across as it is drawn (line_dx's: in the middle where centred, at the end right
+/// to left; 0 left to right): the room the keyboard's trackpad's caret is kept in starts there (FloatCaret::follow).
+fn EditorState::float_x0(self : EditorState, tl : TextLayout) -> Double {
+  if (self.centered || self.rtl) && self.center_w > 0.0 {
+    words_line_dx(words_align_in(self.centered, self.rtl, self.center_w), tl.w)
+  } else {
+    0.0
+  }
+}
+
+///|
+/// The offset nearest to (`x`, `y`) in the window, laid out as `tl`, its line moved across as it is drawn (line_dx: in
+/// the middle where centred, at its end right to left), short of the text's end; and whether a caret there shows on
+/// that line where it wraps into the next (TextLayout::offset_on's). What a press, a widening drag and a handle read.
+fn EditorState::offset_at_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> (Int, Bool) {
+  let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_start.length() - 1, 0))
+  let (off, up) = tl.offset_on(x - self.ox - self.line_dx(tl, line), line)
+  (imin(off, utf16::len(self.text)), up)
+}
+
+///|
 /// The caret put nearest to (`x`, `y`) in the window, laid out as `tl` (the anchor left where it is): shown on the line
 /// the point is on, at its end where the point is past it and the line wraps into the next there.
 fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double, widen? : Bool) -> Unit {
   let widen = widen.unwrap_or(false)
-  let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_start.length() - 1, 0))
-  let (off, up) = tl.offset_on(x - self.ox - self.line_dx(tl, line), line)
-  let raw = imin(off, utf16::len(self.text))
+  let (raw, up) = self.offset_at_point(tl, x, y)
   self.last_raw_off = raw
   let snapped = if widen {
     if raw >= self.anchor {
@@ -2122,12 +2142,14 @@ fn FloatCaret::new(x : Double, y : Double, cx : Double, cy : Double) -> FloatCar
 ///|
 /// The finger at (`x`, `y`) in the window: the caret it draws as far from where the caret stood as that is from where
 /// the finger began, kept in words laid out as `tl` (as far as their widest line and a little more each way: Flutter's
-/// floatingCursorAddedMargin), turning at once back from an edge it went past.
-fn FloatCaret::follow(self : FloatCaret, tl : TextLayout, x : Double, y : Double) -> Unit {
+/// floatingCursorAddedMargin), turning at once back from an edge it went past. `x0`: where their widest line starts
+/// across as it is drawn (EditorState::float_x0: in the middle where centred, at the end right to left).
+fn FloatCaret::follow(self : FloatCaret, tl : TextLayout, x : Double, y : Double, x0? : Double) -> Unit {
+  let x0 = x0.unwrap_or(0.0)
   let raw_x = self.cx + x - self.fx
   let raw_y = self.cy + y - self.fy
   let half = tl.line_h / 2.0
-  let (l, r) = (-4.0, tl.w + 4.0)
+  let (l, r) = (x0 - 4.0, x0 + tl.w + 4.0)
   let (top, foot) = (half - 4.0, dmax(tl.h, tl.line_h) - half + 5.0)
   let dx = raw_x - self.px
   let dy = raw_y - self.py
@@ -2239,7 +2261,7 @@ fn FieldBox::hint_shown(self : FieldBox) -> TextLayout {
 /// the system's size of words makes it), so that it stands where they would, not on the line as it was asked for.
 fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
   let style = if self.mono { hostapi::style_mono } else { 0 }
-  fn(s) { layout_text(s, self.font_size, weight_regular, 1.0e9, false, line=self.line_h, trim=self.trim, style=style) }
+  fn(s) { layout_text(s, self.font_size, weight_regular, 1.0e9, false, line=self.line_h, trim=self.trim, style=style, rtl=self.rtl) }
 }
 
 ///|
@@ -2264,6 +2286,8 @@ struct FieldBox {
   trim : Bool
   mono : Bool
   centered : Bool
+  // (its words a paragraph right to left, each line at its end where not centred: EditorState's `rtl`)
+  rtl : Bool
   halo : (Double, Int64)
   hint : String
   shorter : Array[String]
@@ -2293,6 +2317,7 @@ fn Node::field_box(self : Node) -> FieldBox {
     trim: self.line_trim,
     mono: mono,
     centered: false,
+    rtl: false,
     halo: (0.0, 0L),
     hint: self.text,
     shorter: self.shorter,
@@ -2309,6 +2334,7 @@ fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
   self.room_w = b.w
   self.room_h = b.h
   self.centered = b.centered
+  self.rtl = b.rtl
   self.center_w = dmax(b.w - b.pad_l - b.pad_r, 0.0)
 }
 
@@ -2404,7 +2430,7 @@ fn Ctx::paint_field(
   let focused = self.has_focus(fb.id)
   let ml = utf16::len(st.marked)
   let avail_w = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
-  let center_in = if fb.centered { avail_w } else { -1.0 }
+  let center_in = words_align_in(fb.centered, fb.rtl, avail_w)
   // selection (kept visible while a menu or modal parks the field's focus)
   let a = if st.anchor < st.caret { st.anchor } else { st.caret }
   let b = if st.anchor < st.caret { st.caret } else { st.anchor }
@@ -3031,6 +3057,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     room_w: 0.0,
     room_h: 0.0,
     centered: false,
+    rtl: false,
     center_w: 0.0,
     said_words: Option::None,
     said_composed: Option::None,
@@ -3684,7 +3711,6 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
     self.menu = true
     false
   }
-  let lx = x - self.ox
   let ly = y - self.oy
   let lines = tl.line_start.length()
   if self.secret || utf16::len(self.text) == 0 || lines == 0 {
@@ -3695,6 +3721,8 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
     return place_only()
   }
   let line = imin(imax((ly / tl.line_h).to_int(), 0), lines - 1)
+  // (across its line as it is drawn: in the middle where centred, at its end right to left, line_dx)
+  let lx = x - self.ox - self.line_dx(tl, line)
   // (before the line's start or past its end: the blank beside its words)
   if lx < -2.0 || lx > tl.line_w[line] {
     return place_only()
@@ -3827,7 +3855,7 @@ fn EditorState::widen_to(self : EditorState, x : Double, y : Double, by? : PickB
     Some(t) => t
     Option::None => return
   }
-  let off = imin(tl.offset_at(x - self.ox, y - self.oy), utf16::len(self.text))
+  let (off, _) = self.offset_at_point(tl, x, y)
   let (a, b) = self.unit_at(off, by)
   if off >= self.word_a {
     self.anchor = self.word_a
@@ -3883,7 +3911,7 @@ fn EditorState::sel_handle_to(self : EditorState, which : Int, x : Double, y : D
     Option::None => return
   }
   let tip = y - dy
-  let off = imin(tl.offset_at(x - self.ox, tip - tl.line_h / 2.0 - self.oy), utf16::len(self.text))
+  let (off, _) = self.offset_at_point(tl, x, tip - tl.line_h / 2.0)
   let (a, b) = self.sel()
   if which == 2 {
     self.anchor = b

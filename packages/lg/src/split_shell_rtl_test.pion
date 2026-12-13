@@ -1,0 +1,45 @@
+// Right to left, a split shell's floating sidebar island stands at the window's right, its inset at the window's
+// edge and its 1pt rim toward the detail, its shadow with it: the left to right layout mirrored.
+
+import "ui"
+import "view"
+
+fn split_rtl_rects(rtl : Bool) -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Array[Double]) {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.dir(fn() { Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+    split_shell_node(root, fn(sb : view::View) {
+      sb.fill().says(view::said(.Group, label="Sidebar")) |> ignore
+    }, fn(dt : view::View) {
+      dt.fill().says(view::said(.Group, label="Detail")) |> ignore
+    }, floating_sidebar=true) |> ignore
+  }, w=1000.0, h=600.0, scale=2.0, theme=ui_theme)
+  t.frame()
+  let sb = t.get(.Group, label="Sidebar").rect
+  let dt = t.get(.Group, label="Detail").rect
+  // (the island's own shadow: as wide as the island, wherever it is drawn)
+  let shadow_mid : Array[Double] = []
+  for s in t.drawn_shadows() {
+    if (s.2 - sb.2).abs() <= 1.0 {
+      shadow_mid.push(s.0 + s.2 / 2.0)
+    }
+  }
+  assert_apple_ui(t, label="split shell rtl=\{rtl}")
+  t.dispose()
+  (sb, dt, shadow_mid)
+}
+
+test "lg_split_shell_floating_sidebar_mirrors_right_to_left" {
+  let (lsb, ldt, lsh) = split_rtl_rects(false)
+  let (rsb, rdt, rsh) = split_rtl_rects(true)
+  let mirror = fn(r : (Double, Double, Double, Double)) { 1000.0 - r.0 - r.2 }
+  debug_assert(lsb.0 == 10.0 && ldt.0 - (lsb.0 + lsb.2) == 1.0, "left to right: inset at the left edge, rim toward the detail")
+  debug_assert(
+    rsb.0 == mirror(lsb) && rsb.1 == lsb.1 && rsb.2 == lsb.2 && rsb.3 == lsb.3,
+    "right to left the sidebar mirrors: \{rsb.0} vs \{mirror(lsb)}",
+  )
+  debug_assert(rdt.0 == mirror(ldt) && rdt.2 == ldt.2, "right to left the detail mirrors: \{rdt.0} vs \{mirror(ldt)}")
+  debug_assert(lsh.length() > 0 && rsh.length() == lsh.length(), "the island's shadow is drawn both ways")
+  for k in 0..<lsh.length() {
+    debug_assert((rsh[k] - (1000.0 - lsh[k])).abs() <= 0.5, "its shadow mirrors with it: \{rsh[k]} vs \{1000.0 - lsh[k]}")
+  }
+}

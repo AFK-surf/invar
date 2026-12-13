@@ -1279,6 +1279,12 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   // View::rests) lets go of it, so the tree is not moving for a way nothing draws, and reads it anew as it wakes,
   // where the clock has it then: @signals.rest)
   t.clock.on_unwatched(fn() { })
+  // (the tree's frame clock, its beat and its resident moment: one written, read by every way that goes in it, each
+  // let go of at rest (View::drawn_while, resident_readers): broadcasts, never a fan-out fault of their own; other
+  // signals' readers checked as ever)
+  t.clock.set_broadcast(true)
+  t.beat.set_broadcast(true)
+  t.resident.set_broadcast(true)
   // Lazy owner materializer capturing only `nodes`/`owning_at`/`owning_gen` (never `t`, so zero RC cycle).
   let maker_nodes = t.nodes
   let maker_at = t.owning_at
@@ -15089,6 +15095,9 @@ pub fn View::going(self : View) -> Double {
     Some(s) => s
     Option::None => {
       let s = signals::signal(0, same=fn(a, b) { a == b })
+      // (one leaving's word to all it holds that reads it: a broadcast, its readers in that one subtree never a
+      // fan-out fault; other signals' checked as ever)
+      s.set_broadcast(true)
       n.motion_mut().going = Some(s)
       s
     }
@@ -15148,6 +15157,8 @@ pub fn View::leaving(self : View) -> Bool {
       Some(s) => s
       Option::None => {
         let s = signals::signal(0, same=fn(a, b) { a == b })
+        // (a broadcast to what it holds: View::leaving_by's)
+        s.set_broadcast(true)
         n.motion_mut().going = Some(s)
         s
       }
@@ -22575,8 +22586,14 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
   let near_v = if top_v >= 0 {
     let n = self.nodes[top_v]
     let (x, _, sc) = self.placed(top_v)
-    let right = x + n.flex.width * sc
-    px >= right - n.input.bar_near && px < right
+    // (along its end: its right, its left where it runs right to left, as its bar is drawn there)
+    let rtl = signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl() })
+    if rtl {
+      px >= x && px < x + n.input.bar_near
+    } else {
+      let right = x + n.flex.width * sc
+      px >= right - n.input.bar_near && px < right
+    }
   } else {
     false
   }

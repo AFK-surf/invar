@@ -1073,6 +1073,8 @@ fn tree_edge_across_speed(tree : view::Tree, s : view::Scroll, px : Double, py :
     } else {
       0.0
     }
+    // (right to left its start at its right: past its left is toward its end, Scroll::across)
+    let v = if signals::untracked(fn() { peer.dir_is_rtl() }) { -v } else { v }
     return (v, Some(peer_scroll))
   }
   (0.0, Option::None)

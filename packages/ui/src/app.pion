@@ -3253,7 +3253,7 @@ fn float_caret(c : Ctx, st : EditorState, kind : Int, x : Double, y : Double, t 
     st.blink0 = f.let_go + float_caret_back_ms
     return
   }
-  f.follow(tl, x, y)
+  f.follow(tl, x, y, x0=st.float_x0(tl))
   place_caret(st, st.ox + f.x, st.oy + f.y, t)
 }
 

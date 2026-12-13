@@ -1,0 +1,43 @@
+// The tree's frame clock (Tree's clock, beat, resident) is a broadcast: as many ways as go at once read it, each told
+// as it moves on, without a fan-out fault; a plain signal's readers past the limit still are one.
+
+import "signals"
+
+test "tree clock: 65 ways going at once read the clock without a fan-out fault; a plain signal's 70 readers still one" {
+  let other = signals::signal(0)
+  let tree = Tree::new(fn(root : View) {
+    for i in 0..<65 {
+      root.box(fn(node : View) {
+        let till = 500.0 + i.to_double()
+        node.width(Some(12.0)).height(Some(4.0)) |> ignore
+        node.offset(By(fn() {
+          let t = node.drawn_while(fn(t) { t < till })
+          (if t < till { t / till * 100.0 } else { 100.0 }, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+    root.box(fn(b : View) {
+      for _ in 0..<70 {
+        b.box(fn(c : View) { c.points(By(fn() { other.get() >= 0 })) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+  })
+  let faults : Array[(String, Int)] = []
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(at, n) { faults.push((at, n)) }))
+  for k in 0..<8 {
+    tree.frame(300.0, 420.0, now=16.0 * k.to_double())
+  }
+  let clock_faults = faults.length()
+  other.set(1)
+  tree.frame(300.0, 420.0, now=200.0)
+  let plain_faults = faults.length() - clock_faults
+  signals::set_on_fanout(None)
+  signals::set_fanout_limit(0)
+  debug_assert(clock_faults == 0, "no fan-out fault for the clock's readers: \{clock_faults}")
+  debug_assert(plain_faults > 0, "a plain signal's 70 readers still a fan-out fault")
+  tree.dispose()
+}

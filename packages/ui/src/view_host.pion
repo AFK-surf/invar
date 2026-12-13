@@ -5382,7 +5382,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           } else {
             lay
           }
-          self.emit_bone_rich(lay, tx, ty + words_mid(th, lay.h, tmid), view_sp(words_scale, c.words_look.size), bones, 1.0)
+          self.emit_bone_rich(lay, tx, ty + words_mid(th, lay.h, tmid), view_sp(words_scale, c.words_look.size), bones, 1.0, center_in=words_align_in(c.words_center, c.words_rtl, tw))
         } else if pw_shown != "" {
           // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
           let shown = pw_shown

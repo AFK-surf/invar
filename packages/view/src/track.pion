@@ -102,15 +102,16 @@ pub fn TrackerSaid::velocity(self : TrackerSaid) -> Double {
 }
 
 ///|
-/// Copies the samples held in `self` from oldest to newest into `to`, shifted by `-anchor`.
-fn TrackerSaid::seed_deltas(self : TrackerSaid, to : Tracker, anchor : Double) -> Unit {
+/// Copies the samples held in `self` from oldest to newest into `to`, each taken by `sign` (-1: the axis turned round,
+/// a row scrolled across right to left) and shifted by `-anchor` (said in those terms).
+fn TrackerSaid::seed_deltas(self : TrackerSaid, to : Tracker, anchor : Double, sign~ : Double = 1.0) -> Unit {
   if self.n <= 0 {
     return
   }
   let start = ((self.index - self.n + 1 + track_size) % track_size)
   for k in 0..<self.n {
     let idx = ((start + k) % track_size)
-    to.add(self.times[idx], self.vals[idx] - anchor)
+    to.add(self.times[idx], sign * self.vals[idx] - anchor)
   }
 }
 

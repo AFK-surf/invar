@@ -430,6 +430,10 @@ pub fn View::dir(self : View, into d : Live[Option[Direction]], loc~ : String = 
       s.set(v)
       // (what goes beside another placed again: its start is the other side, View::beside)
       self.tree.besides_dir_told()
+      // (a column's bar runs along its end: where a still pointer brings it out is worked out again, Tree::bar_near_at)
+      if !self.tree.bar_cols.is_empty() {
+        self.tree.bars_due = true
+      }
     }
   })
   self

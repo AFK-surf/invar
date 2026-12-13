@@ -255,7 +255,7 @@ fn bar_metric_x(m : BarMetric, want : Double, vh : Double, count : Double, top :
 
 ///|
 /// How far in from either end of the edge its bar runs along (across: its foot, from its left and from its right;
-/// else its right, from its top and from its foot) the round corners of what cuts it take its bar: the nearest of it
+/// else its end, from its top and from its foot: its right, its left right to left, View::dir_is_rtl) the round corners of what cuts it take its bar: the nearest of it
 /// and what holds it that clips (View::clips) with a corner round, where its edge runs through that corner's rounding
 /// (keep clear of rounded corners, every bar so unless its caller says more). None past what scrolls over it:
 /// what is under that moves.
@@ -288,6 +288,8 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
         }
         return if across {
           (past(bl, left, foot), past(br, right, foot))
+        } else if self.dir_is_rtl() {
+          (past(tl, top, left), past(bl, foot, left))
         } else {
           (past(tr, top, right), past(br, foot, right))
         }
@@ -466,24 +468,30 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       tn.set_scroll_by(self.at)
       // (reckoned in items: as far along its track as those above the view are of those not in it, by `bar_metric_p`)
       let room_now = fn() { track_along(1.0e300).0 - track_along(0.0).0 }
-      tn.scroll_off = Some(ScrollOff::{
-        by: match bar_metric {
-          Some(m) =>
-          fn(t) {
-            let x = s.where_at(if s.goes_on() { t } else { 0.0 })
-            let vh = along.v.0
-            let (top, most) = (s.tuck_origin(), s.most_now())
-            match metric_count.v {
-              Some(count) if bar_metric_valid(m, vh, count, top, most) => bar_metric_p(m, x, vh, count, top, most) * room_now()
-              _ => track_along(x).0 - track_along(0.0).0
-            }
+      // (across right to left: its thumb from the right end of its track, moved left as it scrolls on; read as it is
+      // drawn)
+      let mirror = fn() { across && signals::untracked(fn() { self.dir_is_rtl() }) }
+      let along_by = match bar_metric {
+        Some(m) =>
+        fn(t : Double) -> Double {
+          let x = s.where_at(if s.goes_on() { t } else { 0.0 })
+          let vh = along.v.0
+          let (top, most) = (s.tuck_origin(), s.most_now())
+          match metric_count.v {
+            Some(count) if bar_metric_valid(m, vh, count, top, most) => bar_metric_p(m, x, vh, count, top, most) * room_now()
+            _ => track_along(x).0 - track_along(0.0).0
           }
-          Option::None => fn(t) { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 }
-        },
+        }
+        Option::None => fn(t : Double) -> Double { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 }
+      }
+      tn.scroll_off = Some(ScrollOff::{
+        by: fn(t) { if mirror() { -along_by(t) } else { along_by(t) } },
         across: across,
       })
       thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } })
       let held_y = signals::ref_new(0.0)
+      // (the hand along it toward its end: right to left, toward the left)
+      let flip = fn() { if signals::untracked(fn() { self.dir_is_rtl() }) { -1.0 } else { 1.0 } }
       // (how far the hand has gone past an end of the track since it took the thumb, in its own points: given back
       // first as it comes back, so the thumb stays under the point it took, as a web page's bar's does)
       let past = signals::ref_new(0.0)
@@ -496,7 +504,12 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       .offset(Live::By(fn() {
         let (bw, bh) = box_size().unwrap_or((0.0, 0.0))
         if across {
-          (track(0.0).0 - b.grab, bh - b.inset - b.size - b.grab)
+          // (right to left: from the right end of its track, as far in as it is from the left left to right)
+          let (start, len, _) = track(0.0)
+          (if self.dir_is_rtl() { bw - start - len - b.grab } else { start - b.grab }, bh - b.inset - b.size - b.grab)
+        } else if self.dir_is_rtl() {
+          // (down a column right to left: along its end, its left)
+          (b.inset - b.grab, track(0.0).0 - b.grab)
         } else {
           (bw - b.inset - b.size - b.grab, track(0.0).0 - b.grab)
         }
@@ -514,6 +527,8 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             bar.woke(b, self, d.at)
             bar.held.set(true, loc="ui/src/view/scroll_bar.pion:359:13")
             bar.rested_at(b, self)
+            // (where the hand is, as on the screen: each step turned toward its end as it is read, so the direction
+            // said otherwise as it is held never moves it by where the hand already was)
             held_y.v = if across { d.wx } else { d.wy }
             past.v = 0.0
             drag_most.v = s.most_now()
@@ -547,7 +562,8 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             drag_most.v = cur_most
             drag_top.v = cur_top
             let w = if across { d.wx } else { d.wy }
-            let went = past.v + (w - held_y.v) / (if sc > 0.0 { sc } else { 1.0 })
+            let step = if across { flip() * (w - held_y.v) } else { w - held_y.v }
+            let went = past.v + step / (if sc > 0.0 { sc } else { 1.0 })
             held_y.v = w
             match metric {
               Some((m, count)) => {

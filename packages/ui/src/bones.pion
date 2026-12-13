@@ -117,8 +117,10 @@ fn Ctx::paint_bone_rich(self : Ctx, n : Node, lay : RichLayout, ox : Double, oy 
 
 ///|
 /// Rich words `lay` (laid out at `ox`, `oy`) as their bones in `color`: a bar on each line, its words' size its first
-/// run's (`size` where it has none). An old view's (paint_bone_rich) and a node of the window's tree's (view_made).
-fn Ctx::emit_bone_rich(self : Ctx, lay : RichLayout, ox : Double, oy : Double, size : Double, color : Int64, alpha : Double) -> Unit {
+/// run's (`size` where it has none), each line moved across as `center_in` says, as its words are drawn (rich_line_x:
+/// in the middle, at its end right to left). An old view's (paint_bone_rich) and a node of the window's tree's
+/// (view_made).
+fn Ctx::emit_bone_rich(self : Ctx, lay : RichLayout, ox : Double, oy : Double, size : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0) -> Unit {
   let k = clip_top()
   let cy0 = clip_stack[k + 1]
   let cy1 = clip_stack[k + 3]
@@ -147,7 +149,8 @@ fn Ctx::emit_bone_rich(self : Ctx, lay : RichLayout, ox : Double, oy : Double, s
     let (x0, x1) = lay.span_x(first, last + 1)
     let run = lay.run_of[first]
     let size = if run >= 0 && run < lay.run_size.length() { lay.run_size[run] } else { size }
-    self.emit_bone_line(ox + x0 + lay.pre[first], ox + x1, top, lay.line_h[l], size, color, alpha)
+    let x = rich_line_x(lay, l, ox, center_in)
+    self.emit_bone_line(x + x0 + lay.pre[first], x + x1, top, lay.line_h[l], size, color, alpha)
   }
   if rec_whole.v {
     rec_line(self.ninst, 0.0, -1.0)

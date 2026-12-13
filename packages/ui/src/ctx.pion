@@ -181,6 +181,9 @@ pub struct EditorState {
   priv mut room_w : Double
   priv mut room_h : Double
   priv mut centered : Bool
+  // (its words read as a paragraph right to left, at the end of each line where not centred: its node's direction,
+  // view::View::dir_is_rtl, followed by ui::field)
+  priv mut rtl : Bool
   priv mut center_w : Double
   priv mut said_words : Option[signals::Signal[String]]
   priv mut said_composed : Option[signals::Signal[String]]
