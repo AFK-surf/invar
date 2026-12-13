@@ -227,8 +227,10 @@ fn view_handed_comes(c : Ctx) -> Unit {
 // moved to 00_init_order.pion: view_due
 
 ///|
-/// How many times what a point would hit may have changed, as the tree said it when it was last brought (Tree::hits_said):
-/// past it, what a paint finds changed (view_brought).
+/// How many times structural/cover hit-testing may have changed, as the tree said it when it was last brought
+/// (`Tree::covers_said`, driving `view_due` and `NativeView::tell_covers`): past it, what a paint's covers find
+/// changed (`view_brought`). Ephemeral pointer-hold / hover-cell tracking stays on `Tree::hits_said()`
+/// (`view_point_seen` / `view_hand_at`) so it does not trigger repaints.
 // kept across runs: only a count
 // moved to 00_init_order.pion: view_hits_seen
 
@@ -1422,8 +1424,10 @@ fn view_arrived() -> Unit {
 /// something told it as the frame went (a message the frame took), before the old views are built and before it is
 /// painted: what a frame takes it draws.
 ///
-/// Brought outside a paint (`told`), what it changed of what is drawn or found told the paint (view_due): nothing of it,
-/// nothing told, what set it going said no more. In a paint, what it brings is the paint's already.
+/// Brought outside a paint (`told`), what it changed of what is drawn or of structural/cover hit-testing
+/// (`Tree::covers_said`, which drives `NativeView::tell_covers`) is told to the paint (`view_due`): nothing of it,
+/// nothing told, what set it going said no more. Ephemeral pointer-hold / hover-cell bumps stay on
+/// `Tree::hits_said()` (`view_hand_at` / `view_point_seen`). In a paint, what it brings is the paint's already.
 fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   let told = told.unwrap_or(true)
 
@@ -1436,7 +1440,7 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   })
   let taken = view_changes_taken(tree)
   old_place(tree)
-  let hits = tree.hits_said()
+  let hits = tree.covers_said()
   let changed = drawn || taken || hits != view_hits_seen.v
   view_hits_seen.v = hits
   if !told {

@@ -601,6 +601,7 @@ pub struct Tree {
   mut point_bound : Option[Bound]
   mut point_then : (Target) -> Unit
   mut hits : Int
+  mut covers_hits : Int
   mut ticking : Bool
   mut clock_deferred : Bool
   mut clock_from : Double
@@ -1088,6 +1089,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     point_bound: Option::None,
     point_then: fn(_) { },
     hits: 0,
+    covers_hits: 0,
     ticking: false,
     clock_deferred: false,
     clock_from: -1.0e30,
@@ -3193,6 +3195,7 @@ fn Tree::order_put_in(self : Tree, at : Int, h : Int) -> Unit {
   self.order_ins.push((at, h))
   self.order_due = true
   self.hits = self.hits + 1
+  self.covers_hits = self.covers_hits + 1
   self.marked()
 }
 
@@ -3205,6 +3208,7 @@ fn Tree::order_taken_out(self : Tree, at : Int, gen : Int, parent : Int) -> Unit
   self.order_outs.push(parent)
   self.order_due = true
   self.hits = self.hits + 1
+  self.covers_hits = self.covers_hits + 1
   self.marked()
 }
 
@@ -22044,7 +22048,7 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
     self.press_shown_update(h, immediate)
     // (what a still pointer is over worked out again: held by what captures it, nothing else is pointed at; let go, what
     // is under it is again: Tree::pointed_of)
-    self.hits_bump()
+    self.hits_bump(covers=false)
   }
 }
 
@@ -22101,7 +22105,7 @@ pub fn View::pointed(self : View) -> Bool {
       // what is where found anew)
       if !n.input.bit(input_inputs_own) {
         self.tree.inputs_own_said(self.at)
-        self.tree.hits_bump()
+        self.tree.hits_bump(covers=false)
       }
       s
     }
@@ -22821,6 +22825,13 @@ pub fn Tree::hits_said(self : Tree) -> Int {
 }
 
 ///|
+/// How many times structural/cover hit-testing (what `Tree::finger_areas` and `Tree::taken_over` read) may have
+/// changed, excluding ephemeral pointer-hold and hover-cell tracking (`Tree::held_to`, `View::pointed`).
+pub fn Tree::covers_said(self : Tree) -> Int {
+  self.covers_hits
+}
+
+///|
 /// What the pointer is over now, of what takes a press there (Tree::point_at), None nothing.
 pub fn Tree::pointed_now(self : Tree) -> Option[NodeId] {
   self.pointed
@@ -23040,8 +23051,11 @@ fn Tree::made_none(self : Tree, at : Int, said : Int) -> Bool {
 /// change told, not the clock), what is under a still pointer owed to be worked out again at that change's moment
 /// (Tree::hand_now). As a way goes, nothing: what moves under a still pointer is worked out once, at its end
 /// (Tree::hand_at_end).
-fn Tree::hits_bump(self : Tree) -> Unit {
+fn Tree::hits_bump(self : Tree, covers~ : Bool = true) -> Unit {
   self.hits = self.hits + 1
+  if covers {
+    self.covers_hits = self.covers_hits + 1
+  }
   let in_change = if self.laying {
     // (a frame's laying out (its rooms, what it measures): its own, unless a binding a change told runs in it)
     self.binding_running > 0 && !self.bound_by_clock && self.cause_at >= 0.0
