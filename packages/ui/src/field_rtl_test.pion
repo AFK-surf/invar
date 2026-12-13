@@ -1,0 +1,463 @@
+// A field (ui::field) where its node's direction runs right to left (view::View::dir): its words a paragraph right to
+// left, each line at its right (its empty caret, its placeholder, what is typed, left to right words in their own order
+// alike), the caret, a press, what is picked and a long line's scroll read the same way, and turned back as the
+// direction is said otherwise; centred as said; left to right as ever. And `label_by`: what a screen reader calls it,
+// followed.
+
+import "signals"
+import "utf16"
+import "view"
+
+fn fr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_rtl_test: " + msg)
+  }
+}
+
+///|
+/// The left of the leftmost glyph shown and the right of the rightmost (below `y_max`), and their lefts in the order
+/// drawn.
+fn fr_glyphs(t : Tester, y_max : Double) -> (Double, Double, Array[Double]) {
+  let mut lo = 1.0e9
+  let mut hi = -1.0e9
+  let xs : Array[Double] = []
+  for g in t.glyphs_shown() {
+    if g.1 >= y_max {
+      continue
+    }
+    lo = dmin(lo, g.0)
+    hi = dmax(hi, g.2)
+    xs.push(g.0)
+  }
+  (lo, hi, xs)
+}
+
+///|
+fn fr_xs(xs : Array[Double]) -> String {
+  let b = StringBuilder()
+  for x in xs {
+    b.write_string(" \{x}")
+  }
+  b.to_string()
+}
+
+///|
+fn fr_sel(s : (Int, Int)) -> String {
+  "\{s.0},\{s.1}"
+}
+
+///|
+fn fr_pair(p : (String, String)) -> String {
+  "\{p.0}|\{p.1}"
+}
+
+///|
+/// A field 300 wide in a tree whose root says `rtl` (right to left or not), one line, its placeholder `hint`.
+fn fr_tree(rtl : signals::Signal[Bool], f : Field, hint : String, centered? : Bool) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+    root.box(fn(b : view::View) {
+      b.width(Some(300.0)) |> ignore
+      field(b, f, max_lines=1, font_size=14.0, line=20.0, placeholder=hint, centered=centered.unwrap_or(false)) |> ignore
+    })
+    |> ignore
+  }, w=320.0, h=120.0)
+}
+
+test "field rtl: its empty caret and its placeholder at its right, a left to right placeholder in its own order" {
+  for rtl_on in [true, false] {
+    let rtl = signals::signal(rtl_on)
+    let f = Field::new()
+    let t = fr_tree(rtl, f, "m@example.com")
+    f.focus()
+    t.frame(ms=16.0)
+    t.draw()
+    let (lo, hi, xs) = fr_glyphs(t, 40.0)
+    if rtl_on {
+      fr_check(hi > 290.0 && hi <= 300.5 && lo > 150.0, "rtl: placeholder at the right: \{lo} … \{hi}")
+    } else {
+      fr_check(lo < 10.0 && hi < 150.0, "ltr: placeholder at the left: \{lo} … \{hi}")
+    }
+    // (its letters left to right still: not turned round)
+    for i in 1..<xs.length() {
+      fr_check(xs[i] > xs[i - 1], "rtl=\{rtl_on}: the placeholder's letters in their order: \{fr_xs(xs)}")
+    }
+    let (cx, _, _, _) = t.ime_rect()
+    if rtl_on {
+      fr_check(cx > 290.0 && cx <= 300.5, "rtl: the empty caret at the right: \{cx}")
+    } else {
+      fr_check(cx < 10.0, "ltr: the empty caret at the left: \{cx}")
+    }
+    t.dispose()
+  }
+}
+
+test "field rtl: what is typed at its right, left to right words in order, right to left ones and punctuation with them" {
+  let rtl = signals::signal(true)
+  let f = Field::new()
+  let t = fr_tree(rtl, f, "Email")
+  f.focus()
+  for words in ["m@example.com", "שלום", "שלום, world!"] {
+    f.set(words)
+    t.frame(ms=16.0)
+    t.draw()
+    let (lo, hi, xs) = fr_glyphs(t, 40.0)
+    fr_check(hi > 290.0 && hi <= 300.5 && lo > 100.0, "'\{words}': at the right: \{lo} … \{hi}")
+    if words == "m@example.com" {
+      for i in 1..<xs.length() {
+        fr_check(xs[i] > xs[i - 1], "'\{words}': its letters in their order: \{fr_xs(xs)}")
+      }
+    }
+    // (the caret at the end of what is typed: right to left words' end at their left; left to right words' at their
+    // right, beside the paragraph's end)
+    let (cx, _, _, _) = t.ime_rect()
+    fr_check(cx >= lo - 2.0 && cx <= hi + 2.0, "'\{words}': the caret on what is typed: \{cx} in \{lo} … \{hi}")
+    if words == "שלום" {
+      fr_check(cx < lo + 2.0, "'\{words}': the caret at its end, its left: \{cx} vs \{lo}")
+    }
+    if words == "m@example.com" {
+      fr_check(cx > hi - 2.0, "'\{words}': the caret at its end, its right: \{cx} vs \{hi}")
+    }
+  }
+  t.dispose()
+}
+
+test "field rtl: a press puts the caret, a drag picks, where they are drawn" {
+  for rtl_on in [true, false] {
+    let rtl = signals::signal(rtl_on)
+    let f = Field::new()
+    let t = fr_tree(rtl, f, "Email")
+    f.focus()
+    f.set("mail")
+    t.frame(ms=16.0)
+    t.draw()
+    let (lo, hi, _) = fr_glyphs(t, 40.0)
+    // (a press just left of the words: before them; just right of them: after them)
+    t.tap(lo + 1.0, 10.0)
+    t.frame(ms=16.0)
+    fr_check(f.selection() == (0, 0), "rtl=\{rtl_on}: a press at their left puts the caret before them: \{fr_sel(f.selection())} (\{lo})")
+    t.tap(hi - 1.0, 10.0)
+    t.frame(ms=16.0)
+    fr_check(f.selection() == (4, 4), "rtl=\{rtl_on}: a press at their right after them: \{fr_sel(f.selection())} (\{hi})")
+    // (a drag across them: all of them picked)
+    t.drag(hi - 0.5, 10.0, lo + 0.5, 10.0)
+    t.frame(ms=16.0)
+    let (a, b) = f.selection()
+    fr_check(imin(a, b) == 0 && imax(a, b) == 4, "rtl=\{rtl_on}: a drag across picks them: \{a},\{b}")
+    t.dispose()
+  }
+}
+
+test "field rtl: a long line scrolls to keep the caret in sight" {
+  let rtl = signals::signal(true)
+  let f = Field::new()
+  let t = fr_tree(rtl, f, "Email")
+  f.focus()
+  let long = "a very long address that goes on well past the field, user@example.com"
+  f.set(long)
+  t.frame(ms=16.0)
+  t.draw()
+  let (cx, _, _, _) = t.ime_rect()
+  fr_check(cx >= 0.0 && cx <= 300.5, "the caret at its end in sight: \{cx}")
+  f.set(long, caret=0)
+  t.frame(ms=16.0)
+  t.draw()
+  let (cx, _, _, _) = t.ime_rect()
+  fr_check(cx >= 0.0 && cx <= 300.5, "the caret at its start in sight: \{cx}")
+  t.dispose()
+}
+
+test "field rtl: centred as said, right to left or not" {
+  for rtl_on in [true, false] {
+    let rtl = signals::signal(rtl_on)
+    let f = Field::new()
+    let t = fr_tree(rtl, f, "Email", centered=true)
+    t.frame(ms=16.0)
+    t.draw()
+    let (lo, hi, _) = fr_glyphs(t, 40.0)
+    fr_check((150.0 - (lo + hi) / 2.0).abs() < 2.0, "rtl=\{rtl_on}: centred: \{lo} … \{hi}")
+    t.dispose()
+  }
+}
+
+test "field rtl: the direction said otherwise turns it at once, what is typed kept" {
+  let rtl = signals::signal(true)
+  let f = Field::new()
+  let t = fr_tree(rtl, f, "Email")
+  f.focus()
+  f.set("mail")
+  t.frame(ms=16.0)
+  t.draw()
+  let (_, hi, _) = fr_glyphs(t, 40.0)
+  let (cx, _, _, _) = t.ime_rect()
+  fr_check(hi > 290.0 && cx > 290.0, "rtl: at the right: \{hi}, caret \{cx}")
+  rtl.set(false)
+  t.frame(ms=16.0)
+  t.draw()
+  let (lo, _, _) = fr_glyphs(t, 40.0)
+  let (cx, _, _, _) = t.ime_rect()
+  fr_check(lo < 10.0 && cx < 60.0, "ltr: at the left: \{lo}, caret \{cx}")
+  fr_check(f.text() == "mail", "kept: \{f.text()}")
+  t.tap(1.0, 10.0)
+  t.frame(ms=16.0)
+  fr_check(f.selection() == (0, 0), "ltr: a press at the left before it: \{fr_sel(f.selection())}")
+  rtl.set(true)
+  t.frame(ms=16.0)
+  t.draw()
+  let (lo, hi, _) = fr_glyphs(t, 40.0)
+  fr_check(hi > 290.0 && lo > 200.0, "rtl again: at the right: \{lo} … \{hi}")
+  t.dispose()
+}
+
+test "field label_by: what a screen reader calls it followed, its words kept; label and placeholder under it" {
+  let lang = signals::signal("en")
+  let a = Field::new()
+  let b = Field::new()
+  let c = Field::new()
+  let d = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, a, placeholder="Email", label_by=fn() { if lang.get() == "en" { "Email address" } else { "البريد الإلكتروني" } }) |> ignore
+    // (saying nothing: its label, else its placeholder as it is now)
+    field(root, b, placeholder="Name", label="Full name", label_by=fn() { "" }) |> ignore
+    field(root, c, placeholder_by=fn() { if lang.get() == "en" { "Search" } else { "بحث" } }, label_by=fn() { "" }) |> ignore
+    // (a secret: named, its words never read out)
+    field(root, d, placeholder="Password", secret=true, label_by=fn() { if lang.get() == "en" { "Password" } else { "كلمة المرور" } }) |> ignore
+  }, w=320.0, h=300.0)
+  a.set("m@example.com")
+  d.set("hunter2")
+  t.frame(ms=16.0)
+  let named = fn() -> Array[(String, String)] {
+    let out : Array[(String, String)] = []
+    for s in t.semantics() {
+      if s.role == view::Role::TextField {
+        out.push((s.label, s.value))
+      }
+    }
+    out
+  }
+  let en = named()
+  fr_check(en.length() == 4, "four fields: \{en.length()}")
+  fr_check(en[0] == ("Email address", "m@example.com"), "label_by: \{fr_pair(en[0])}")
+  fr_check(en[1].0 == "Full name", "label under it: \{fr_pair(en[1])}")
+  fr_check(en[2].0 == "Search", "placeholder_by under it: \{fr_pair(en[2])}")
+  fr_check(en[3] == ("Password", ""), "secret: \{fr_pair(en[3])}")
+  lang.set("ar")
+  t.frame(ms=16.0)
+  let ar = named()
+  fr_check(ar[0] == ("البريد الإلكتروني", "m@example.com"), "label_by followed, words kept: \{fr_pair(ar[0])}")
+  fr_check(ar[1].0 == "Full name", "label kept: \{fr_pair(ar[1])}")
+  fr_check(ar[2].0 == "بحث", "placeholder_by followed: \{fr_pair(ar[2])}")
+  fr_check(ar[3] == ("كلمة المرور", ""), "secret followed, no words: \{fr_pair(ar[3])}")
+  fr_check(a.text() == "m@example.com", "words kept: \{a.text()}")
+  t.dispose()
+}
+
+test "scroll across rtl: words picked past its left go on toward its end, right to left" {
+  for rtl_on in [true, false] {
+    let rtl = signals::signal(rtl_on)
+    let s = view::Scroll::across()
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+      root.box(fn(v : view::View) {
+        v.width(Some(300.0)).height(Some(40.0)).rigid() |> ignore
+        v.scrolls(s, fn(body : view::View) {
+          body.row(true) |> ignore
+          for _ in 0..<10 {
+            body.box(fn(c : view::View) { c.width(Some(100.0)).height(Some(30.0)).rigid() |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    }, w=320.0, h=120.0)
+    t.frame(ms=16.0)
+    match view_app.v {
+      Some(tree) => {
+        let (past_left, _) = tree_edge_across_speed(tree, s, -10.0, 20.0, true)
+        let (past_right, _) = tree_edge_across_speed(tree, s, 310.0, 20.0, true)
+        if rtl_on {
+          fr_check(past_left > 0.0 && past_right < 0.0, "rtl: past its left toward its end: \{past_left}, \{past_right}")
+        } else {
+          fr_check(past_left < 0.0 && past_right > 0.0, "ltr: past its right toward its end: \{past_left}, \{past_right}")
+        }
+      }
+      None => fr_check(false, "a tree")
+    }
+    t.dispose()
+  }
+}
+
+///|
+/// A field of "abc def" focused in a tree said `rtl_on`, drawn: it, its words' left and right, a letter's width.
+fn fr_words(rtl_on : Bool, centered? : Bool) -> (Tester, Field, Double, Double, Double) {
+  let rtl = signals::signal(rtl_on)
+  let f = Field::new()
+  let t = fr_tree(rtl, f, "Email", centered=centered.unwrap_or(false))
+  f.focus()
+  f.set("abc def")
+  t.frame(ms=16.0)
+  t.draw()
+  let (lo, hi, _) = fr_glyphs(t, 40.0)
+  (t, f, lo, hi, (hi - lo) / 7.0)
+}
+
+test "field rtl: a word picked by a finger, widened and its handle dragged where they are drawn" {
+  for c in [(true, false), (false, false), (false, true)] {
+    let (rtl_on, centered) = c
+    let (t, f, lo, hi, w) = fr_words(rtl_on, centered=centered)
+    let st = f.st
+    let y = st.oy + 10.0
+    // ("def": the word under the finger, wherever its line stands)
+    fr_check(st.pick_word(lo + 5.5 * w, y, t.time()), "rtl=\{rtl_on} centered=\{centered}: a word under the finger")
+    fr_check(f.selection() == (4, 7), "rtl=\{rtl_on} centered=\{centered}: 'def' picked: \{fr_sel(f.selection())} (\{lo} … \{hi})")
+    // (widened word by word to "abc", over it)
+    st.widen_to(lo + 1.5 * w, y)
+    fr_check(st.sel() == (0, 7), "rtl=\{rtl_on} centered=\{centered}: widened to 'abc': \{fr_sel(st.sel())}")
+    // (the end's handle, its tip on the line, dragged from after 'abc' to the words' right end)
+    st.anchor = 0
+    st.caret = 3
+    st.sel_handle_to(3, hi - 1.0, st.oy + 20.0, 0.0)
+    fr_check(st.sel() == (0, 7), "rtl=\{rtl_on} centered=\{centered}: the end's handle at their end: \{fr_sel(st.sel())}")
+    st.anchor = 4
+    st.caret = 7
+    st.sel_handle_to(2, lo + 1.0, st.oy + 20.0, 0.0)
+    fr_check(st.sel() == (0, 7), "rtl=\{rtl_on} centered=\{centered}: the start's handle at their start: \{fr_sel(st.sel())}")
+    t.dispose()
+  }
+}
+
+test "field rtl: the keyboard's trackpad moves the caret from where it is drawn" {
+  for c in [(true, false), (false, false), (false, true)] {
+    let (rtl_on, centered) = c
+    let (t, f, lo, hi, w) = fr_words(rtl_on, centered=centered)
+    ignore(lo)
+    ignore(hi)
+    // (still: the caret stays at the words' end; a letter and a half left: one before it)
+    t.ime_trackpad(0, 0, 0, 0)
+    fr_check(f.selection() == (7, 7), "rtl=\{rtl_on} centered=\{centered}: still, kept at the end: \{fr_sel(f.selection())}")
+    t.ime_trackpad(0, 0, -(w * 1.4).to_int(), 0)
+    fr_check(f.selection() == (6, 6), "rtl=\{rtl_on} centered=\{centered}: a letter left: \{fr_sel(f.selection())}")
+    t.dispose()
+  }
+}
+
+test "field rtl: a field handed to another node leaving keeps the direction of the one it went to" {
+  let rtl = signals::signal(false)
+  let other = signals::signal(false)
+  let f = Field::new(text="abc")
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(a : view::View) {
+      a.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+      // (the old one goes over a while, the new one at once: the field the new one's as the old one leaves)
+      a.show(fn() { !other.get() }, fn(b : view::View) {
+        b.width(Some(300.0)) |> ignore
+        nodes.push(field(b, f, max_lines=1, font_size=14.0, line=20.0))
+      }, leave=200.0)
+    })
+    |> ignore
+    root.box(fn(a : view::View) {
+      a.dir(fn() { Some(view::Direction::Rtl) }) |> ignore
+      a.show(fn() { other.get() }, fn(b : view::View) {
+        b.width(Some(300.0)) |> ignore
+        nodes.push(field(b, f, max_lines=1, font_size=14.0, line=20.0))
+      }, at_once=true)
+    })
+    |> ignore
+  }, w=320.0, h=120.0)
+  t.frame(ms=16.0)
+  fr_check(!f.st.rtl, "left to right where it starts")
+  // (in a transition: the one it leaves goes over its time, still a node of the tree)
+  view::transition(fn() { other.set(true) })
+  t.frame(ms=16.0)
+  fr_check(nodes.length() == 2 && nodes[0].alive() && nodes[0].leaving(), "the first still leaving: \{nodes.length()} \{nodes[0].alive()}")
+  fr_check(f.st.tree_node == Some(nodes[1].id()), "the field the new node's")
+  fr_check(f.st.rtl, "right to left in the node it went to")
+  // (the one leaving said right to left too, then back: never the one the field is in now)
+  rtl.set(true)
+  t.frame(ms=16.0)
+  rtl.set(false)
+  t.frame(ms=16.0)
+  fr_check(nodes[0].alive(), "the first still leaving as it is turned")
+  fr_check(f.st.rtl, "the one leaving turns nothing of the field: \{f.st.rtl}")
+  t.dispose()
+}
+
+test "field rtl: a press on the ground before its words, at its right, puts the caret at their end" {
+  for rtl_on in [true, false] {
+    let rtl = signals::signal(rtl_on)
+    // (right to left words: their start at their right, where the press goes; their end at their left)
+    let words = if rtl_on { "שלום עולם" } else { "abc def" }
+    let f = Field::new(text=words)
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+      root.box(fn(b : view::View) {
+        // (a label laid before its words, its padding: the field's ground takes a press there)
+        b.width(Some(300.0)).row(true).padding_logical((6.0, 6.0, 6.0, 60.0)) |> ignore
+        field_backdrop(b, f)
+        b.box(fn(e : view::View) {
+          e.fill() |> ignore
+          field(e, f, max_lines=1, font_size=14.0, line=20.0) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    }, w=320.0, h=120.0)
+    t.frame(ms=16.0)
+    // (the start's room: its left left to right, its right right to left)
+    t.tap(if rtl_on { 300.0 - 30.0 } else { 30.0 }, 16.0)
+    t.frame(ms=16.0)
+    let n = utf16::len(words)
+    fr_check(f.selection() == (n, n), "rtl=\{rtl_on}: a press before its words, the caret at their end: \{fr_sel(f.selection())}")
+    t.dispose()
+  }
+}
+
+test "field rtl: a press over a long line scrolled in it, on the ground above its words, is no press before them" {
+  for rtl_on in [true, false] {
+    let mut scrolled = 0
+    for at_start in [true, false] {
+      let rtl = signals::signal(rtl_on)
+      let words = if rtl_on {
+        "שלום עולם זהו משפט ארוך מאוד שלא נכנס בשדה הצר הזה בכלל"
+      } else {
+        "a very long line of words that does not fit in this narrow field at all"
+      }
+      let n = utf16::len(words)
+      let f = Field::new(text=words)
+      let t = Tester::tree(fn(root : view::View) {
+        root.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+        root.box(fn(b : view::View) {
+          b.width(Some(300.0)).row(true).padding_logical((40.0, 6.0, 40.0, 60.0)) |> ignore
+          field_backdrop(b, f)
+          b.box(fn(e : view::View) {
+            e.fill() |> ignore
+            field(e, f, max_lines=1, font_size=14.0, line=20.0) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      }, w=320.0, h=160.0)
+      f.focus()
+      f.set(words, caret=if at_start { 0 } else { n })
+      t.frame(ms=16.0)
+      t.draw()
+      g().blur()
+      t.frame(ms=16.0)
+      let tw = match f.st.tl { Some(tl) => tl.w, None => -1.0 }
+      // (only where it was left scrolled in its room does this say anything)
+      if f.st.scroll_x > 0.0 {
+        scrolled += 1
+        // (above its words, inside its room across, toward where they start: not before them)
+        t.tap(if rtl_on { 240.0 - 20.0 } else { 60.0 + 20.0 }, 5.0)
+        t.frame(ms=16.0)
+        fr_check(
+          f.selection() != (n, n),
+          "rtl=\{rtl_on} at_start=\{at_start}: above its words, scrolled \{f.st.scroll_x}: not put at their end",
+        )
+      }
+      t.dispose()
+    }
+    fr_check(scrolled > 0, "rtl=\{rtl_on}: a long line left scrolled in its room")
+  }
+}

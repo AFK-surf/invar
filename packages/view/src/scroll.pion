@@ -181,7 +181,10 @@ pub fn Scroll::plain() -> Scroll {
 }
 
 ///|
-/// A row's scroll, at its start: across, as an old view's box scrolled sideways does (ui's Ctx::sideways).
+/// A row's scroll, at its start: across, as an old view's box scrolled sideways does (ui's Ctx::sideways). How far
+/// it is scrolled is from its start, as it reads: its left, or its right where it is laid out right to left
+/// (View::dir_is_rtl), what it holds moved right as it scrolls on there, the wheel, the hand, its bar and what is
+/// brought into sight going that way too.
 pub fn Scroll::across() -> Scroll {
   Scroll::made(false, across=true, rows_list=false)
 }
@@ -214,6 +217,13 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     peers_scrolled: self.peers_scrolled,
     peers_hosts: self.peers_hosts,
   }
+}
+
+///|
+/// Along a row that scrolls across, a move on the screen toward the right as a move toward its end: 1 left to right,
+/// -1 right to left (its start at its right).
+fn across_sign(rtl : Bool) -> Double {
+  if rtl { -1.0 } else { 1.0 }
 }
 
 ///|
@@ -1549,7 +1559,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       .offset(Live::By(fn() {
         let t = if s.goes_on() { held.tree.drawn_said() } else { 0.0 }
         if across {
-          (-s.where_at(t), 0.0)
+          // (right to left: its start at the right (a row laid out from its end, what it holds past its left), so
+          // what it holds moves right as it scrolls on: Scroll::across_sign)
+          (-across_sign(self.dir_is_rtl()) * s.where_at(t), 0.0)
         } else {
           (0.0, -s.where_at(t) + s.past_moved(t))
         }
@@ -1614,9 +1626,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       let top = if across { 0.0 } else { s.top_now() }
       let most = s.most_now()
       let (a, b) = (dclamp(x - top, 0.0, scroll_soft_most), dclamp(most - x, 0.0, scroll_soft_most))
-      // (across: towards its start and its end)
+      // (across: towards its start and its end, its start at the right right to left)
       if across {
-        (a, 0.0, b, 0.0)
+        if self.dir_is_rtl() { (b, 0.0, a, 0.0) } else { (a, 0.0, b, 0.0) }
       } else {
         (0.0, a, 0.0, b)
       }
@@ -1755,7 +1767,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // goes that way: sideways_wheel_moves)
     if across {
       guard w.dx != 0.0 && w.dx.abs() >= w.dy.abs() else { return false }
-      let ok = s.moved(w.at, w.dx)
+      // (the way the wheel goes on the screen: right to left, toward its end is toward the left)
+      let ok = s.moved(w.at, across_sign(signals::untracked(fn() { self.dir_is_rtl() })) * w.dx)
       if ok {
         s.caught_v = 0.0
         s.caught_at = -1.0e9
@@ -1811,8 +1824,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       return false
     }
     let x = s.at(self.tree)
-    // (across: along the row, what holds it asked what goes up or down)
-    let (along, other) = if across { (dx, dy) } else { (dy, dx) }
+    // (across: along the row, toward its end, what holds it asked what goes up or down)
+    let (along, other) = if across {
+      (across_sign(signals::untracked(fn() { self.dir_is_rtl() })) * dx, dy)
+    } else {
+      (dy, dx)
+    }
     // (a page's list's pulled past its end, where its platform's is)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
     (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop)
@@ -1832,7 +1849,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     let at = self.tree.shown_by(d.at)
     // route 2D pan and two-finger pinch through scroll_zoom
     guard !s.zoom_hand(d, self.tree, slop()) else { return }
-    // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
+    // (where the hand is along it, in its own terms and the window's, as on the screen: kept so, each finger's, and
+    // each step it takes turned toward its end as it is read, across right to left from the right (Scroll::across_sign),
+    // so the direction said otherwise as it is held never moves it by where the hand already was)
+    let sign = if across { across_sign(signals::untracked(fn() { self.dir_is_rtl() })) } else { 1.0 }
     let (hy, hwy) = if across { (d.x, d.wx) } else { (d.y, d.wy) }
     match d.kind {
       DragIs::Down => {
@@ -1865,7 +1885,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.hand_track.reset()
           let said = if across { d.speed.across } else { d.speed.down }
           match said {
-            Some(tr) => tr.seed_deltas(s.hand_track, hwy)
+            Some(tr) => tr.seed_deltas(s.hand_track, sign * hwy, sign=sign)
             Option::None => s.hand_track.add(d.at, 0.0)
           }
         }
@@ -1886,14 +1906,14 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         // (where it is kept, leading or not: what leads it again goes on from there)
         s.hand_fingers[i] = (d.finger, hy, hwy)
         guard i == s.hand_fingers.length() - 1 else { return }
-        let dw = hwy - prev_wy
+        let dw = sign * (hwy - prev_wy)
         s.hand_cum = s.hand_cum + dw
         s.hand_track.add(d.at, s.hand_cum)
         // (taken over by a move: held from there, though its press went down on what it holds)
         s.hand_on.set(true)
         // (taken over: the first move from where it went down past the slop alone, in the window's points, as big
         // in its own terms as it is drawn)
-        let mut dy = hy - prev_y
+        let mut dy = sign * (hy - prev_y)
         if s.claimed && dw != 0.0 {
           s.claimed = false
           let past = if dw > 0.0 { dmax(dw - slop(), 0.0) } else { dmin(dw + slop(), 0.0) }
@@ -1931,7 +1951,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.hand_on.set(false)
         s.pull_free = false
         s.claimed = false
-        let up_dw = hwy - prev_wy
+        let up_dw = sign * (hwy - prev_wy)
         if up_dw != 0.0 {
           s.hand_cum = s.hand_cum + up_dw
           s.hand_track.up(d.at, s.hand_cum)
@@ -1994,6 +2014,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (where it is, read: stopped and sent only where something of it has to move. In sight already, it is left as it
     // is, on its way or at its foot following it, nothing written of it)
     let x = signals::untracked(fn() { s.where_at(t) })
+    // (right to left: its start and its end from its right, and what it holds moved right as it scrolls on)
+    let rtl = across && signals::untracked(fn() { self.dir_is_rtl() })
+    let (top, foot) = if rtl { (vh - foot, vh - top) } else { (top, foot) }
     if top < tc {
       s.sent(t, x + top - tc) |> ignore
     } else if foot > vh {
@@ -2001,7 +2024,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     } else {
       return 0.0
     }
-    s.at(self.tree) - x
+    (if rtl { -1.0 } else { 1.0 }) * (s.at(self.tree) - x)
   }, across=across, room?=if across {
     Option::None
   } else {

@@ -1430,9 +1430,10 @@ fn field_scroll_for(
 fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[WordsSet] {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   st.centered = fb.centered
+  st.rtl = fb.rtl
   st.center_w = iw
   let sets = st.sets_shown()
-  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets)
+  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets, rtl=fb.rtl)
   st.tl = Some(tl)
   field_room_said(st, fb, iw)
   // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
