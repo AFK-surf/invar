@@ -916,7 +916,7 @@ ${makeVSBody('', '')}`;
     return c;
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 1 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 11 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
   // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
   // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
   // half a step either way. Without it a slope of a few steps across a wide frost is written as flat bands, an edge where
@@ -1819,6 +1819,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         o = mix(c0, c1, gt) * t.a;
         return;
       }
+      #if ONE_KIND < 0 || ONE_KIND == 1 || ONE_KIND == 11
+      if ((kind == 11 || int(v_p.y + 0.5) == 11) && v_pad.w == 0.0 && (v_pad.y != 0.0 || v_pad.z != 0.0)) {
+        vec2 guv = (p - v_rect.xy) / max(v_rect.zw, vec2(1e-6));
+        float gt = clamp(v_pad.x + guv.x * v_pad.y + guv.y * v_pad.z, 0.0, 1.0);
+        vec4 c0 = vec4(col.rgb * col.a, col.a);
+        vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);
+        vec4 gf = mix(c0, c1, gt);
+        gf.rgb = clamp(gf.rgb + vec3(mb_dither(p * u_scale) * gf.a / 255.0), vec3(0.0), vec3(gf.a));
+        o = gf * t.a;
+        return;
+      }
+      #endif
       o = (kind == 1 || kind == 7 || kind == 11) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
       return;
     }

@@ -215,6 +215,7 @@ struct UnplacedShape {
   ink_cy : Double
   mark : Int
   snap_phase : Bool
+  fill_gradient : Option[paint::LinearGradient]
 }
 
 ///|
@@ -451,6 +452,108 @@ fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw
 }
 
 ///|
+/// Whether `g` carries a visible linear gradient fill (either stop has non-zero alpha).
+fn shape_has_fill_gradient(g : Option[paint::LinearGradient]) -> Bool {
+  match g {
+    Some(gr) => (gr.from & 0xFFL) != 0L || (gr.to & 0xFFL) != 0L
+    Option::None => false
+  }
+}
+
+///|
+/// Whether instance at float offset `b` is a `kind 11` shape with a GPU linear gradient fill
+/// (`pad.w == 0` and non-zero `(dt_du, dt_dv)` in `pad.yz`; `rr` holds the end stop RGBA).
+fn is_gradient_shape_inst(a : FixedArray[Float], b : Int) -> Bool {
+  a[b + 5] == 11.0f && a[b + 23] == 0.0f && (a[b + 21] != 0.0f || a[b + 22] != 0.0f)
+}
+
+///|
+/// Return `Some(gr)` when `g` is a non-degenerate linear gradient over `c`'s geometry bounds;
+/// returns `None` when `g` should fall back to solid `g.from` (equal stops or zero projected length).
+fn shape_effective_fill_gradient(g : Option[paint::LinearGradient], c : ShapeContent) -> Option[paint::LinearGradient] {
+  match g {
+    Some(gr) => {
+      if ((gr.from & 0xFFL) == 0L && (gr.to & 0xFFL) == 0L) || gr.from == gr.to {
+        return Option::None
+      }
+      let (dx, dy) = gr.direction()
+      let len = (c.bx1 - c.bx0) * dx.abs() + (c.by1 - c.by0) * dy.abs()
+      if len > 1.0e-6 {
+        Some(gr)
+      } else {
+        Option::None
+      }
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Update `pad` (`20..23`) of a `kind 11` tile `(rx, ry, rw, rh)` for linear gradient `g` over `c` placed at `(ox, oy)`.
+fn shape_fill_gradient_update_pad(
+  a : FixedArray[Float],
+  b : Int,
+  g : paint::LinearGradient,
+  ox : Double,
+  oy : Double,
+  c : ShapeContent,
+  rx : Double,
+  ry : Double,
+  rw : Double,
+  rh : Double,
+) -> Unit {
+  let (dx, dy) = g.direction()
+  let bw = c.bx1 - c.bx0
+  let bh = c.by1 - c.by0
+  let len = bw * dx.abs() + bh * dy.abs()
+  if len <= 1.0e-6 || g.from == g.to {
+    a[b + 20] = 0.0f
+    a[b + 21] = 0.0f
+    a[b + 22] = 0.0f
+    a[b + 23] = 0.0f
+    return
+  }
+  let cx = ox + (c.bx0 + c.bx1) * 0.5
+  let cy = oy + (c.by0 + c.by1) * 0.5
+  let t0 = ((rx - cx) * dx + (ry - cy) * dy) / len + 0.5
+  let dt_du = rw * dx / len
+  let dt_dv = rh * dy / len
+  a[b + 20] = t0.to_float()
+  a[b + 21] = dt_du.to_float()
+  a[b + 22] = dt_dv.to_float()
+  a[b + 23] = 0.0f
+}
+
+///|
+/// Stamp both `pad` (`t0, dt_du, dt_dv, 0`) and `rr` (`g.to` with `alpha`) for a `kind 11` linear gradient tile.
+fn shape_fill_gradient_stamp(
+  a : FixedArray[Float],
+  b : Int,
+  g : paint::LinearGradient,
+  ox : Double,
+  oy : Double,
+  c : ShapeContent,
+  rx : Double,
+  ry : Double,
+  rw : Double,
+  rh : Double,
+  alpha : Double,
+) -> Unit {
+  shape_fill_gradient_update_pad(a, b, g, ox, oy, c, rx, ry, rw, rh)
+  if a[b + 21] == 0.0f && a[b + 22] == 0.0f {
+    a[b + 36] = 0.0f
+    a[b + 37] = 0.0f
+    a[b + 38] = 0.0f
+    a[b + 39] = 0.0f
+    return
+  }
+  a[b + 36] = (((g.to >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  a[b + 37] = (((g.to >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  a[b + 38] = (((g.to >> 8) & 0xFFL).to_double() / 255.0).to_float()
+  a[b + 39] = (((g.to & 0xFFL).to_double() / 255.0) * alpha).to_float()
+}
+
+///|
 /// Joint bounding-box center (in local node coordinates) across all active fill and stroke layers of `shapes`.
 fn shapes_bbox_center(shapes : Array[paint::Shape]) -> Option[(Double, Double)] {
   let mut has = false
@@ -459,7 +562,7 @@ fn shapes_bbox_center(shapes : Array[paint::Shape]) -> Option[(Double, Double)] 
   let mut x1 = -1.0e18
   let mut y1 = -1.0e18
   for s in shapes {
-    let has_fill = s.fill != 0L
+    let has_fill = s.fill != 0L || shape_has_fill_gradient(s.fill_gradient)
     let has_stroke = s.stroke != 0L && s.width > 0.0
     if !has_fill && !has_stroke {
       continue
@@ -1551,9 +1654,20 @@ fn Ctx::emit_shape_content(
   alpha : Double,
   ink_center? : Option[(Double, Double)],
   snap_phase? : Bool,
+  fill_gradient? : Option[paint::LinearGradient],
 ) -> Unit {
   let ink_center = match ink_center { Some(v) => v, None => Option::None }
-  if content.empty || (color & 0xFFL) == 0L || alpha <= 0.0 {
+  let grad = match fill_gradient { Some(v) => v, None => Option::None }
+  let eff_grad = shape_effective_fill_gradient(grad, content)
+  let base_color = match grad {
+    Some(g) => g.from
+    Option::None => color
+  }
+  let has_visible_color = match eff_grad {
+    Some(_) => true
+    Option::None => (base_color & 0xFFL) != 0L
+  }
+  if content.empty || !has_visible_color || alpha <= 0.0 {
     return
   }
   let sc = if self.scale > 0.0 { self.scale } else { 1.0 }
@@ -1646,12 +1760,16 @@ fn Ctx::emit_shape_content(
       Option::None => (0.0, 0.0)
     }
     let hw = if content.fill { 0.0 } else { content.hw }
-    self.push_inst(rx, ry, rw, rh, hw, 11.0, dx, dy, color, alpha, g.u, g.v, sw.to_double(), sh.to_double())
-    if glass_paint.ink_r > 0.0 {
-      let idx = (self.ninst - 1) * inst_size
-      self.inst[idx + 21] = glass_paint.ink_x.to_float()
-      self.inst[idx + 22] = glass_paint.ink_y.to_float()
-      self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
+    self.push_inst(rx, ry, rw, rh, hw, 11.0, dx, dy, base_color, alpha, g.u, g.v, sw.to_double(), sh.to_double())
+    match eff_grad {
+      Some(gr) => shape_fill_gradient_stamp(self.inst, (self.ninst - 1) * inst_size, gr, ox, oy, content, rx, ry, rw, rh, alpha)
+      Option::None =>
+      if glass_paint.ink_r > 0.0 {
+        let idx = (self.ninst - 1) * inst_size
+        self.inst[idx + 21] = glass_paint.ink_x.to_float()
+        self.inst[idx + 22] = glass_paint.ink_y.to_float()
+        self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
+      }
     }
   }
   if self.ninst - span_start > 1 {
@@ -1674,9 +1792,17 @@ fn Ctx::paint_shapes(self : Ctx, n : Node, alpha : Double) -> Unit {
     Option::None
   }
   for s in n.shapes {
-    if s.fill != 0L {
-      let c = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
-      self.emit_shape_content(n.x, n.y, c, s.fill, alpha, ink_center=ink_center)
+    match s.fill_gradient {
+      Some(g) =>
+      if (g.from & 0xFFL) != 0L || (g.to & 0xFFL) != 0L {
+        let c = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
+        self.emit_shape_content(n.x, n.y, c, g.from, alpha, ink_center=ink_center, fill_gradient=Some(g))
+      }
+      Option::None =>
+      if s.fill != 0L {
+        let c = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
+        self.emit_shape_content(n.x, n.y, c, s.fill, alpha, ink_center=ink_center)
+      }
     }
     if s.stroke != 0L && s.width > 0.0 {
       let hw = s.width * 0.5
@@ -1751,6 +1877,7 @@ fn Ctx::emit_shape_or_defer(
         ink_cy: icy,
         mark: 0,
         snap_phase: snap_phase.unwrap_or(false),
+        fill_gradient: Option::None,
       })
     }
     Option::None => self.emit_shape_content(ox, oy, c, color, alpha, snap_phase?=snap_phase)
@@ -1920,6 +2047,9 @@ fn Ctx::view_blit_shapes(
     }
     if tiles.is_empty() {
       self.inst[b + 11] = 0.0f
+      if is_gradient_shape_inst(self.inst, b) {
+        self.inst[b + 39] = 0.0f
+      }
       continue
     }
     // First tile goes into the placeholder slot `b`.
@@ -1941,6 +2071,10 @@ fn Ctx::view_blit_shapes(
     s[b + 13] = g0.v.to_float()
     s[b + 14] = sw0.to_float()
     s[b + 15] = sh0.to_float()
+    match us.fill_gradient {
+      Some(gr) => shape_fill_gradient_update_pad(s, b, gr, x + us.ox, y + us.oy, content, rx0, ry0, rw0, rh0)
+      Option::None => ()
+    }
     // Additional tiles (for large static shapes exceeding `atlas.holds`) are inserted immediately after
     // `slot` by shifting trailing instances (and `inst_owners`), preserving exact Z-order within the ViewBlock.
     if tiles.length() > 1 {
@@ -1985,6 +2119,10 @@ fn Ctx::view_blit_shapes(
         s2[nb + 13] = g.v.to_float()
         s2[nb + 14] = sw.to_float()
         s2[nb + 15] = sh.to_float()
+        match us.fill_gradient {
+          Some(gr) => shape_fill_gradient_update_pad(s2, nb, gr, x + us.ox, y + us.oy, content, rx, ry, rw, rh)
+          Option::None => ()
+        }
         if track_own {
           inst_owners.set_entry(nk, -1, 0.0, 1.0, id.at, id.gen, us.mark)
         }

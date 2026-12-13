@@ -114,7 +114,7 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
           for m in g0..<g1 {
             let mb = m * inst_size
             a[mb + 11] = 0.0f
-            if a[mb + 5] == 1.0f && a[mb + 4] > 0.5f {
+            if (a[mb + 5] == 1.0f && a[mb + 4] > 0.5f) || is_gradient_shape_inst(a, mb) {
               a[mb + 39] = 0.0f
             }
           }
@@ -124,7 +124,7 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
           for m in g0..<g1 {
             let mb = m * inst_size
             a[mb + 11] = a[mb + 11] * k_in
-            if a[mb + 5] == 1.0f && a[mb + 4] > 0.5f {
+            if (a[mb + 5] == 1.0f && a[mb + 4] > 0.5f) || is_gradient_shape_inst(a, mb) {
               a[mb + 39] = a[mb + 39] * k_in
             }
             a[mb + 1] = a[mb + 1] + dyf
@@ -175,7 +175,7 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
       a[b + 11] = 0.0f
       if (kind == 0.0f && a[b + 6] > 0.0f) || kind == 16.0f {
         a[b + 15] = 0.0f
-      } else if kind == 1.0f && a[b + 4] > 0.5f {
+      } else if (kind == 1.0f && a[b + 4] > 0.5f) || is_gradient_shape_inst(a, b) {
         a[b + 39] = 0.0f
       }
       k += 1
@@ -185,7 +185,7 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
     a[b + 11] = a[b + 11] * k_in
     if (kind == 0.0f && a[b + 6] > 0.0f) || kind == 16.0f {
       a[b + 15] = a[b + 15] * k_in
-    } else if kind == 1.0f && a[b + 4] > 0.5f {
+    } else if (kind == 1.0f && a[b + 4] > 0.5f) || is_gradient_shape_inst(a, b) {
       a[b + 39] = a[b + 39] * k_in
     }
     let dyf = (r.rise_px * s * (0.7 + 0.6 * j1) * (1.0 - Ease::Out.at(p))).to_float()

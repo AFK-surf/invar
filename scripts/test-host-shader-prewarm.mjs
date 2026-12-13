@@ -2504,7 +2504,15 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   assert.match(grad, /float a = clamp\(0\.5 - d \* u_scale, 0\.0, 1\.0\);/, 'ONE_KIND 16 keeps coverage a');
   assert.match(grad, /vec4 fill = vec4\(col\.rgb, 1\.0\) \* col\.a;/, 'ONE_KIND 16 keeps fill/border/hollow path for plain kind 0');
   assert.doesNotMatch(grad, /if \(kind == 5\)|if \(kind == 4\)|if \(kind == 2\)/, 'ONE_KIND 16 strips unrelated kind branches');
-  assert.match(preprocess(body, 1), /if \(kind == 1 && int\(v_p\.y \+ 0\.5\) == 1 && v_p\.w > 0\.5\)/, 'ONE_KIND 1 gates text gradient on real v_p.y so kind 11 icons with v_p.w > 0.5 stay solid');
+  const glyph1 = preprocess(body, 1);
+  assert.match(glyph1, /if \(kind == 1 && int\(v_p\.y \+ 0\.5\) == 1 && v_p\.w > 0\.5\)/, 'ONE_KIND 1 gates text gradient on real v_p.y so kind 11 icons with v_p.w > 0.5 stay solid');
+  assert.match(glyph1, /float mb_dither\(/, 'ONE_KIND 1 keeps mb_dither for shared kind 11 gradient shapes');
+  assert.match(glyph1, /if \(\(kind == 11 \|\| int\(v_p\.y \+ 0\.5\) == 11\) && v_pad\.w == 0\.0 && \(v_pad\.y != 0\.0 \|\| v_pad\.z != 0\.0\)\)/, 'ONE_KIND 1 keeps kind 11 linear gradient branch gated on real v_p.y');
+  const shape11 = preprocess(body, 11);
+  assert.match(shape11, /float mb_dither\(/, 'ONE_KIND 11 keeps mb_dither');
+  assert.match(shape11, /if \(\(kind == 11 \|\| int\(v_p\.y \+ 0\.5\) == 11\) && v_pad\.w == 0\.0 && \(v_pad\.y != 0\.0 \|\| v_pad\.z != 0\.0\)\)/, 'ONE_KIND 11 keeps linear gradient branch');
+  assert.doesNotMatch(preprocess(body, 3), /mb_dither\(/, 'ONE_KIND 3 strips kind 11 linear gradient and mb_dither');
+  assert.doesNotMatch(preprocess(body, 7), /mb_dither\(/, 'ONE_KIND 7 strips kind 11 linear gradient and mb_dither');
 
   // Plain boxes, glyphs and icons share two base-VS programs. Real gradients share the same rectangular clip path.
   const b16First = makeBrowser({ parallel: false });

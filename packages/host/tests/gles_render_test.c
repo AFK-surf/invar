@@ -9194,6 +9194,66 @@ int main(void) {
     if (failed == f0) printf("gles_render: shape_atlas_and_quad ok\n");
   }
 
+  // shape_kind11_linear_gradient: verify kind 11 GPU linear gradient fill (red->blue, fade-to-transparent, solid regression).
+  {
+    int f0 = failed;
+    unsigned char a8[32 * 32];
+    memset(a8, 255, sizeof a8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+    gl_atlas_sub(0, 96, 64, 32, 32, a8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    float sc[3 * MB_INST];
+    int sn = 0;
+    // 0: solid red kind 11 at (10, 10) size (16, 16) at 2x (= 32x32 px)
+    rect_at(sc + sn * MB_INST, 10, 10, 16, 16, 11, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
+    sc[sn * MB_INST + 12] = 96.0f; sc[sn * MB_INST + 13] = 64.0f;
+    sc[sn * MB_INST + 14] = 32.0f; sc[sn * MB_INST + 15] = 32.0f;
+    sn++;
+    // 1: vertical linear gradient kind 11 (red -> blue) at (40, 10) size (16, 16)
+    rect_at(sc + sn * MB_INST, 40, 10, 16, 16, 11, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
+    sc[sn * MB_INST + 12] = 96.0f; sc[sn * MB_INST + 13] = 64.0f;
+    sc[sn * MB_INST + 14] = 32.0f; sc[sn * MB_INST + 15] = 32.0f;
+    sc[sn * MB_INST + 20] = 0.0f; sc[sn * MB_INST + 21] = 0.0f; sc[sn * MB_INST + 22] = 1.0f; sc[sn * MB_INST + 23] = 0.0f;
+    sc[sn * MB_INST + 36] = 0.0f; sc[sn * MB_INST + 37] = 0.0f; sc[sn * MB_INST + 38] = 1.0f; sc[sn * MB_INST + 39] = 1.0f;
+    sn++;
+    // 2: vertical linear gradient kind 11 (blue a=1 -> blue a=0) over white at (70, 10) size (16, 16)
+    rect_at(sc + sn * MB_INST, 70, 10, 16, 16, 11, 0.0, 0.0, 1.0, 0, 150.0, 300.0);
+    sc[sn * MB_INST + 12] = 96.0f; sc[sn * MB_INST + 13] = 64.0f;
+    sc[sn * MB_INST + 14] = 32.0f; sc[sn * MB_INST + 15] = 32.0f;
+    sc[sn * MB_INST + 20] = 0.0f; sc[sn * MB_INST + 21] = 0.0f; sc[sn * MB_INST + 22] = 1.0f; sc[sn * MB_INST + 23] = 0.0f;
+    sc[sn * MB_INST + 36] = 0.0f; sc[sn * MB_INST + 37] = 0.0f; sc[sn * MB_INST + 38] = 1.0f; sc[sn * MB_INST + 39] = 0.0f;
+    sn++;
+    gl_present(sc, sn, 1.0, 1.0, 1.0);
+    unsigned char *px = pixels_of_fb(test_fb);
+    // 0: solid red center at (18, 18) pt = (36, 36) px
+    {
+      int off = ((fb_h - 1 - 36) * fb_w + 36) * 4;
+      CHECK(px[off + 0] > 245 && px[off + 1] < 10 && px[off + 2] < 10);
+    }
+    // 1: red->blue gradient at x=48 pt (96 px), y=11/18/25 pt (22/36/50 px)
+    {
+      int top = ((fb_h - 1 - 22) * fb_w + 96) * 4;
+      int mid = ((fb_h - 1 - 36) * fb_w + 96) * 4;
+      int bot = ((fb_h - 1 - 50) * fb_w + 96) * 4;
+      CHECK(px[top + 0] > 220 && px[top + 1] < 10 && px[top + 2] < 35);
+      CHECK(px[mid + 0] >= 110 && px[mid + 0] <= 145 && px[mid + 1] < 10 && px[mid + 2] >= 110 && px[mid + 2] <= 145);
+      CHECK(px[bot + 0] < 35 && px[bot + 1] < 10 && px[bot + 2] > 220);
+    }
+    // 2: blue->transparent fade over white at x=78 pt (156 px), y=11/18/25 pt (22/36/50 px)
+    {
+      int top = ((fb_h - 1 - 22) * fb_w + 156) * 4;
+      int mid = ((fb_h - 1 - 36) * fb_w + 156) * 4;
+      int bot = ((fb_h - 1 - 50) * fb_w + 156) * 4;
+      CHECK(px[top + 2] > 240 && px[top + 0] < 35 && px[top + 1] < 35);
+      CHECK(px[mid + 2] > 240 && px[mid + 0] >= 110 && px[mid + 0] <= 145 && px[mid + 1] >= 110 && px[mid + 1] <= 145);
+      CHECK(px[bot + 2] > 240 && px[bot + 0] > 220 && px[bot + 1] > 220);
+    }
+    free(px);
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: shape_kind11_linear_gradient ok\n");
+  }
+
   // ScrollShift 0-diff pixel parity test:
   // Tests scrolled rounded cards inside clip (0, 0, 150, 300) at 2x scale with:
   // - fixed frosted glass top bar (0..44) and bottom bar (256..300)

@@ -2380,7 +2380,7 @@ test "55 adaptive liquid glass slot 14, kind 7 glyphs, kind 10 lines, kind 11 sh
         let _ = ln.size(20.0, 20.0).lines(view::Live::Is([paint::Line::{ points: [(2.0, 2.0), (18.0, 18.0)], width: 2.0, color: 0x000000FFL, upto: 1.0 }]))
       })
       pill.box(fn(sh : view::View) {
-        let _ = sh.size(20.0, 20.0).shapes(view::Live::Is([paint::Shape::{ outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)], fill: 0x000000FFL, stroke: 0L, width: 0.0, even_odd: false }]))
+        let _ = sh.size(20.0, 20.0).shapes(view::Live::Is([paint::Shape::{ outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)], fill: 0x000000FFL, fill_gradient: Option::None, stroke: 0L, width: 0.0, even_odd: false }]))
       })
       // Opaque child (alpha 0xFF >= 0xC0) suspends adaptive ink inheritance -> emits kind 1 glyph
       let _ = pill.box(fn(badge : view::View) {
@@ -5287,7 +5287,7 @@ test "reactive View::turn updates emitted kind-11 shape and cached block rot[32]
       let _ = arc_node
         .width(view::Live::Is(Some(40.0)))
         .height(view::Live::Is(Some(40.0)))
-        .shapes(view::Live::Is([paint::Shape::{ outlines: [([8.0, 4.0, 32.0, 4.0, 32.0, 16.0, 8.0, 16.0], true)], fill: 0x00FF00FFL, stroke: 0L, width: 0.0, even_odd: false }]))
+        .shapes(view::Live::Is([paint::Shape::{ outlines: [([8.0, 4.0, 32.0, 4.0, 32.0, 16.0, 8.0, 16.0], true)], fill: 0x00FF00FFL, fill_gradient: Option::None, stroke: 0L, width: 0.0, even_odd: false }]))
         .turn(view::Live::By(fn() { angle.get() }))
     })
   })

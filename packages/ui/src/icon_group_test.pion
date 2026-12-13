@@ -6,6 +6,7 @@ fn icon_piece(node : view::View, x : Double, gray : Int, width~ : Double = 8.0) 
   let shape = paint::Shape::{
     outlines: [([0.0, 0.0, width, 0.0, width, 8.0, 0.0, 8.0], true)],
     fill: rgba(gray, gray, gray, 255),
+    fill_gradient: Option::None,
     stroke: 0L,
     width: 0.0,
     even_odd: false,

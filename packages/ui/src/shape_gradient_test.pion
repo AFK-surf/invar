@@ -1,0 +1,260 @@
+// Tests for native GPU linear gradient fills on `paint::Shape` (`kind 11` single A8 mask + per-pixel linear gradient).
+
+fn sg_near(a : Double, b : Double, eps~ : Double = 1.0e-3) -> Bool {
+  (a - b).abs() <= eps
+}
+
+fn sg_collect_kind11(sc : Scene) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<sc.ninst {
+    if (sc.inst[i * inst_size + 5].to_double() - 11.0).abs() < 0.01 {
+      out.push(i)
+    }
+  }
+  out
+}
+
+fn sg_eval_t(sc : Scene, idx : Int, px : Double, py : Double) -> Double {
+  let b = idx * inst_size
+  let rx = sc.inst[b].to_double()
+  let ry = sc.inst[b + 1].to_double()
+  let rw = sc.inst[b + 2].to_double()
+  let rh = sc.inst[b + 3].to_double()
+  let t0 = sc.inst[b + 20].to_double()
+  let dt_du = sc.inst[b + 21].to_double()
+  let dt_dv = sc.inst[b + 22].to_double()
+  let u = (px - rx) / rw
+  let v = (py - ry) / rh
+  t0 + u * dt_du + v * dt_dv
+}
+
+test "shape_gradient: vertical, horizontal, and 45-deg linear gradients emit exact pad and rr" {
+  let rect_pts = [([10.0, 20.0, 110.0, 20.0, 110.0, 120.0, 10.0, 120.0], true)]
+  let cases : Array[(Double, (Double, Double), (Double, Double))] = [
+    (180.0, (60.0, 20.0), (60.0, 120.0)),
+    (90.0, (10.0, 70.0), (110.0, 70.0)),
+    (45.0, (10.0, 120.0), (110.0, 20.0)),
+  ]
+  for tc in cases {
+    let (ang, p_start, p_end) = tc
+    let g = paint::linear_gradient(from=0xFF0000FFL, to=0x0000FFFFL, angle=ang)
+    let sh = paint::shape_of(rect_pts, fill=0x00FF00FFL, fill_gradient=Some(g))
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.box(fn(v : view::View) {
+          let _ = v.size(140.0, 140.0).shapes([sh])
+        })
+      },
+      w=200.0,
+      h=200.0,
+      scale=2.0,
+    )
+    let sc = t.scene()
+    let ks = sg_collect_kind11(sc)
+    debug_assert(ks.length() == 1, "angle \{ang} emits 1 kind=11 tile, got \{ks.length()}")
+    let b = ks[0] * inst_size
+    debug_assert(sg_near(sc.inst[b + 8].to_double(), 1.0) && sg_near(sc.inst[b + 10].to_double(), 0.0) && sg_near(sc.inst[b + 11].to_double(), 1.0), "from stop in color slots 8..11")
+    debug_assert(sg_near(sc.inst[b + 36].to_double(), 0.0) && sg_near(sc.inst[b + 38].to_double(), 1.0) && sg_near(sc.inst[b + 39].to_double(), 1.0), "to stop in rr slots 36..39")
+    debug_assert(sc.inst[b + 23] == 0.0f, "pad.w must be 0 for gradient shape (no adaptive ink)")
+    debug_assert(sc.inst[b + 21] != 0.0f || sc.inst[b + 22] != 0.0f, "pad.yz must be non-zero for gradient shape")
+    let ts = sg_eval_t(sc, ks[0], p_start.0, p_start.1)
+    let tm = sg_eval_t(sc, ks[0], 60.0, 70.0)
+    let te = sg_eval_t(sc, ks[0], p_end.0, p_end.1)
+    debug_assert(sg_near(ts, 0.0, eps=2.0e-3), "angle \{ang}: start t=0, got \{ts}")
+    debug_assert(sg_near(tm, 0.5, eps=2.0e-3), "angle \{ang}: center t=0.5, got \{tm}")
+    debug_assert(sg_near(te, 1.0, eps=2.0e-3), "angle \{ang}: end t=1, got \{te}")
+    t.dispose()
+  }
+}
+
+test "shape_gradient: transparent from or to stop emits gradient, equal stops fall back to solid" {
+  let rect_pts = [([0.0, 0.0, 80.0, 0.0, 80.0, 60.0, 0.0, 60.0], true)]
+  // Case A: opaque -> transparent (fill == 0L)
+  let g_fade_out = paint::linear_gradient(from=0x3B82F680L, to=0x3B82F600L, angle=180.0)
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(100.0, 80.0).shapes([paint::shape_of(rect_pts, fill_gradient=Some(g_fade_out))])
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=1.0,
+  )
+  let sc1 = t1.scene()
+  let k1 = sg_collect_kind11(sc1)
+  debug_assert(k1.length() == 1, "opaque->transparent emits 1 kind=11")
+  let b1 = k1[0] * inst_size
+  debug_assert(sg_near(sc1.inst[b1 + 11].to_double(), 128.0 / 255.0, eps=0.01), "from alpha = 0x80")
+  debug_assert(sg_near(sc1.inst[b1 + 39].to_double(), 0.0, eps=1.0e-4), "to alpha = 0")
+  debug_assert(sc1.inst[b1 + 22] != 0.0f, "dt_dv != 0")
+  t1.dispose()
+
+  // Case B: transparent -> opaque (fill == 0L)
+  let g_fade_in = paint::linear_gradient(from=0x3B82F600L, to=0x3B82F6FFL, angle=180.0)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(100.0, 80.0).shapes([paint::shape_of(rect_pts, fill_gradient=Some(g_fade_in))])
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=1.0,
+  )
+  let sc2 = t2.scene()
+  let k2 = sg_collect_kind11(sc2)
+  debug_assert(k2.length() == 1, "transparent->opaque emits 1 kind=11")
+  let b2 = k2[0] * inst_size
+  debug_assert(sg_near(sc2.inst[b2 + 11].to_double(), 0.0, eps=1.0e-4), "from alpha = 0")
+  debug_assert(sg_near(sc2.inst[b2 + 39].to_double(), 1.0, eps=1.0e-4), "to alpha = 1")
+  debug_assert(sc2.inst[b2 + 22] != 0.0f, "dt_dv != 0")
+  t2.dispose()
+
+  // Case C: equal stops degenerate to solid color (pad.yz == 0)
+  let g_same = paint::linear_gradient(from=0x112233FFL, to=0x112233FFL, angle=180.0)
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(100.0, 80.0).shapes([paint::shape_of(rect_pts, fill_gradient=Some(g_same))])
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=1.0,
+  )
+  let sc3 = t3.scene()
+  let k3 = sg_collect_kind11(sc3)
+  debug_assert(k3.length() == 1, "equal stops emit 1 kind=11 solid fallback")
+  let b3 = k3[0] * inst_size
+  debug_assert(sc3.inst[b3 + 21] == 0.0f && sc3.inst[b3 + 22] == 0.0f, "equal stops leave pad.yz == 0")
+  t3.dispose()
+}
+
+test "shape_gradient: multi-tile large shape has seamless t across tiles and skips kind 18" {
+  // Large 600x600 area at scale=2.0 -> 1202x1202 px, exceeds atlas tile limit (512px) and splits into multiple tiles.
+  let big_pts = [([0.0, 0.0, 600.0, 0.0, 600.0, 600.0, 0.0, 600.0], true)]
+  let g = paint::linear_gradient(from=0xFF0000FFL, to=0x0000FFFFL, angle=135.0)
+  let sh = paint::shape_of(big_pts, fill_gradient=Some(g))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(600.0, 600.0).shapes([sh])
+      })
+    },
+    w=700.0,
+    h=700.0,
+    scale=2.0,
+  )
+  let sc = t.scene()
+  let ks = sg_collect_kind11(sc)
+  debug_assert(ks.length() > 1, "large 600x600@2x shape must split into >1 kind=11 tiles, got \{ks.length()}")
+  debug_assert(sr_count_kind(sc, 18.0) == 0, "gradient shape must never emit kind=18 GPU quads")
+  // Every tile must carry rr = g.to and evaluate the exact same t at shared interior points.
+  for idx in ks {
+    let b = idx * inst_size
+    debug_assert(sc.inst[b + 23] == 0.0f && (sc.inst[b + 21] != 0.0f || sc.inst[b + 22] != 0.0f), "each tile has gradient pad")
+    debug_assert(sg_near(sc.inst[b + 36].to_double(), 0.0) && sg_near(sc.inst[b + 38].to_double(), 1.0) && sg_near(sc.inst[b + 39].to_double(), 1.0), "each tile preserves rr")
+    // All tiles agree on the shape center (300, 300) -> t == 0.5
+    let tc = sg_eval_t(sc, idx, 300.0, 300.0)
+    debug_assert(sg_near(tc, 0.5, eps=2.0e-3), "tile \{idx} must evaluate t=0.5 at shape center, got \{tc}")
+  }
+  t.dispose()
+}
+
+test "shape_gradient: View::opacity scales both color.a and rr.a, View::scale preserves rr" {
+  let rect_pts = [([0.0, 0.0, 80.0, 0.0, 80.0, 80.0, 0.0, 80.0], true)]
+  let g = paint::linear_gradient(from=0xFF4020CCL, to=0x2080FF80L, angle=180.0)
+  let sh = paint::shape_of(rect_pts, fill_gradient=Some(g))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(80.0, 80.0).alpha(0.5).scale(1.5).shapes([sh])
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let sc = t.scene()
+  let ks = sg_collect_kind11(sc)
+  debug_assert(ks.length() == 1, "scaled translucent gradient shape emits 1 kind=11")
+  let b = ks[0] * inst_size
+  let want_a0 = (0xCC.to_double() / 255.0) * 0.5
+  let want_a1 = (0x80.to_double() / 255.0) * 0.5
+  debug_assert(sg_near(sc.inst[b + 11].to_double(), want_a0, eps=0.01), "color.a scaled by 0.5: got \{sc.inst[b + 11]}, want \{want_a0}")
+  debug_assert(sg_near(sc.inst[b + 36].to_double(), 0x20.to_double() / 255.0, eps=0.01), "rr.r preserved under scale=1.5")
+  debug_assert(sg_near(sc.inst[b + 37].to_double(), 0x80.to_double() / 255.0, eps=0.01), "rr.g preserved under scale=1.5")
+  debug_assert(sg_near(sc.inst[b + 38].to_double(), 1.0, eps=0.01), "rr.b preserved under scale=1.5")
+  debug_assert(sg_near(sc.inst[b + 39].to_double(), want_a1, eps=0.01), "rr.a scaled by 0.5 and preserved under scale=1.5: got \{sc.inst[b + 39]}, want \{want_a1}")
+  t.dispose()
+}
+
+test "shape_gradient: ViewBlock translation preserves t0/dt_du/dt_dv with zero re-rasterization" {
+  let rect_pts = [([0.0, 0.0, 60.0, 0.0, 60.0, 40.0, 0.0, 40.0], true)]
+  let g = paint::linear_gradient(from=0xFF0000FFL, to=0x00FF00FFL, angle=180.0)
+  let sh = paint::shape_of(rect_pts, fill_gradient=Some(g))
+  let ox = signals::signal(10.0)
+  let oy = signals::signal(20.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .over(true)
+        .offset(fn() { (ox.get(), oy.get()) })
+        .size(60.0, 40.0)
+        .shapes([sh])
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let sc1 = t.scene()
+  let k1 = sg_collect_kind11(sc1)
+  debug_assert(k1.length() == 1, "frame 1 emits 1 kind=11")
+  let b1 = k1[0] * inst_size
+  let pad1 = (sc1.inst[b1 + 20], sc1.inst[b1 + 21], sc1.inst[b1 + 22])
+  let (r1, _, _, _) = t.shape_stats()
+
+  // Whole-pixel translation: identical subpixel phase -> zero re-rasterization and identical pad.
+  ox.set(45.0)
+  oy.set(70.0)
+  t.draw()
+  let sc2 = t.scene()
+  let k2 = sg_collect_kind11(sc2)
+  debug_assert(k2.length() == 1, "frame 2 emits 1 kind=11")
+  let b2 = k2[0] * inst_size
+  let (r2, _, _, _) = t.shape_stats()
+  debug_assert(r2 == r1, "whole-pixel ViewBlock translation must reuse cached A8 mask (r1=\{r1}, r2=\{r2})")
+  debug_assert(sg_near(sc2.inst[b2 + 20].to_double(), pad1.0.to_double(), eps=1.0e-4), "t0 translation invariant")
+  debug_assert(sg_near(sc2.inst[b2 + 21].to_double(), pad1.1.to_double(), eps=1.0e-4), "dt_du translation invariant")
+  debug_assert(sg_near(sc2.inst[b2 + 22].to_double(), pad1.2.to_double(), eps=1.0e-4), "dt_dv translation invariant")
+  debug_assert(sg_near(sg_eval_t(sc2, k2[0], 75.0, 70.0), 0.0, eps=2.0e-3), "translated top edge has t=0")
+  debug_assert(sg_near(sg_eval_t(sc2, k2[0], 75.0, 110.0), 1.0, eps=2.0e-3), "translated bottom edge has t=1")
+  t.dispose()
+}
+
+test "shape_gradient: Ctx::shapes path emits linear gradient with opacity" {
+  let rect_pts = [([0.0, 0.0, 50.0, 0.0, 50.0, 50.0, 0.0, 50.0], true)]
+  let g = paint::linear_gradient(from=0xFF0000FFL, to=0x0000FFFFL, angle=90.0)
+  let sh = paint::shape_of(rect_pts, fill_gradient=Some(g))
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.box(w=Size::Px(120.0), h=Size::Px(120.0), fn() {
+        let _ = c.shapes([sh], w=Size::Px(50.0), h=Size::Px(50.0))
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=1.0,
+  )
+  let sc = t.scene()
+  let ks = sg_collect_kind11(sc)
+  debug_assert(ks.length() == 1, "Ctx::shapes emits 1 kind=11 gradient")
+  let b = ks[0] * inst_size
+  debug_assert(sc.inst[b + 23] == 0.0f && sc.inst[b + 21] != 0.0f, "horizontal gradient has non-zero dt_du")
+  debug_assert(sg_near(sg_eval_t(sc, ks[0], 0.0, 25.0), 0.0, eps=2.0e-3), "left edge t=0")
+  debug_assert(sg_near(sg_eval_t(sc, ks[0], 50.0, 25.0), 1.0, eps=2.0e-3), "right edge t=1")
+  t.dispose()
+}

@@ -196,6 +196,61 @@ static void check_growth(enum Growth mode) {
   present_drain();
 }
 
+static void check_kind11_linear_gradient(void) {
+  uint8_t a8[32 * 32];
+  memset(a8, 255, sizeof a8);
+  CHECK(mb_atlas_upload(0, 128, 128, 32, 32, a8));
+  float inst[3 * MB_INST];
+  // 0: solid red kind 11 (regression: must stay solid red)
+  glyph_at(inst, 10, 10, 32, 32, 128, 128, 32, 32, 1, 0, 0);
+  inst[5] = 11.0f;
+  // 1: vertical linear gradient kind 11: red -> blue
+  glyph_at(inst + MB_INST, 60, 10, 32, 32, 128, 128, 32, 32, 1, 0, 0);
+  inst[MB_INST + 5] = 11.0f;
+  inst[MB_INST + 20] = 0.0f;
+  inst[MB_INST + 21] = 0.0f;
+  inst[MB_INST + 22] = 1.0f;
+  inst[MB_INST + 23] = 0.0f;
+  inst[MB_INST + 36] = 0.0f;
+  inst[MB_INST + 37] = 0.0f;
+  inst[MB_INST + 38] = 1.0f;
+  inst[MB_INST + 39] = 1.0f;
+  // 2: vertical linear gradient kind 11: blue (a=1) -> blue (a=0) over white background
+  glyph_at(inst + 2 * MB_INST, 110, 10, 32, 32, 128, 128, 32, 32, 0, 0, 1);
+  inst[2 * MB_INST + 5] = 11.0f;
+  inst[2 * MB_INST + 20] = 0.0f;
+  inst[2 * MB_INST + 21] = 0.0f;
+  inst[2 * MB_INST + 22] = 1.0f;
+  inst[2 * MB_INST + 23] = 0.0f;
+  inst[2 * MB_INST + 36] = 0.0f;
+  inst[2 * MB_INST + 37] = 0.0f;
+  inst[2 * MB_INST + 38] = 1.0f;
+  inst[2 * MB_INST + 39] = 0.0f;
+  double ms[2];
+  mb_render_draw_timed(inst, 3, 1, 1, 1, ms);
+  int w, h;
+  uint8_t *px = read_texture(off_target, &w, &h);
+  CHECK(px && w == 200 && h == 200);
+  if (px && w == 200 && h == 200) {
+    // Metal off_target is BGRA8
+    const uint8_t *solid = px + (26 * w + 26) * 4;
+    CHECK(solid[2] > 245 && solid[1] < 10 && solid[0] < 10);
+    const uint8_t *g_top = px + (12 * w + 76) * 4;
+    const uint8_t *g_mid = px + (26 * w + 76) * 4;
+    const uint8_t *g_bot = px + (40 * w + 76) * 4;
+    CHECK(g_top[2] > 220 && g_top[1] < 10 && g_top[0] < 35);
+    CHECK(g_mid[2] >= 110 && g_mid[2] <= 145 && g_mid[1] < 10 && g_mid[0] >= 110 && g_mid[0] <= 145);
+    CHECK(g_bot[2] < 35 && g_bot[1] < 10 && g_bot[0] > 220);
+    const uint8_t *f_top = px + (12 * w + 126) * 4;
+    const uint8_t *f_mid = px + (26 * w + 126) * 4;
+    const uint8_t *f_bot = px + (40 * w + 126) * 4;
+    CHECK(f_top[0] > 240 && f_top[2] < 35 && f_top[1] < 35);
+    CHECK(f_mid[0] > 240 && f_mid[2] >= 110 && f_mid[2] <= 145 && f_mid[1] >= 110 && f_mid[1] <= 145);
+    CHECK(f_bot[0] > 240 && f_bot[2] > 220 && f_bot[1] > 220);
+  }
+  free(px);
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -541,6 +596,9 @@ int main(void) {
       atlas_ensure();
       CHECK(atlas.arrayLength == 4 && atlas.width == 4096);
     }
+
+    // 10. kind 11 GPU linear gradient fill (opaque red->blue, blue->transparent fade, solid regression).
+    check_kind11_linear_gradient();
 
     if (failed) {
       fprintf(stderr, "apple_render_atlas_test: %d failed\n", failed);

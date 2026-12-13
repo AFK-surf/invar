@@ -5943,56 +5943,167 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         for k, s in shapes {
           let piece_from = self.ninst
           let (sw, sh) = shape_extent(s)
-          let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (cw <= icon_most && ch <= icon_most))
+          let has_grad = shape_has_fill_gradient(s.fill_gradient)
+          let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || has_grad || (cw <= icon_most && ch <= icon_most))
           let mark = if is_icon { 1 } else { 2 }
-          if s.fill != 0L {
-            let fc = ink(k, s.fill)
-            if (fc & 0xFFL) != 0L {
+          match s.fill_gradient {
+            Some(g) =>
+            if (g.from & 0xFFL) != 0L || (g.to & 0xFFL) != 0L {
               let sc_content = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
               if !sc_content.empty {
-                let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
-                if use_gpu {
-                  dynamic_shapes = true
-                }
-                let drew_gpu = if use_gpu {
-                  self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
-                } else {
-                  false
-                }
-                if !drew_gpu {
-                  if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
-                    unplaced_shapes = []
+                let eff_grad = shape_effective_fill_gradient(Some(g), sc_content)
+                match eff_grad {
+                  Some(gr) => {
+                    if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+                      unplaced_shapes = []
+                    }
+                    let slot = self.ninst - start
+                    self.push_inst(
+                      sc_content.bx0,
+                      sc_content.by0,
+                      sc_content.bx1 - sc_content.bx0,
+                      sc_content.by1 - sc_content.by0,
+                      0.0,
+                      11.0,
+                      0.0,
+                      0.0,
+                      gr.from,
+                      1.0,
+                      0.0,
+                      0.0,
+                      0.0,
+                      0.0,
+                    )
+                    shape_fill_gradient_stamp(
+                      self.inst,
+                      (start + slot) * inst_size,
+                      gr,
+                      0.0,
+                      0.0,
+                      sc_content,
+                      sc_content.bx0,
+                      sc_content.by0,
+                      sc_content.bx1 - sc_content.bx0,
+                      sc_content.by1 - sc_content.by0,
+                      1.0,
+                    )
+                    unplaced_shapes.push(UnplacedShape::{
+                      inst_idx: slot,
+                      ox: 0.0,
+                      oy: 0.0,
+                      scale_mult: 1.0,
+                      content: sc_content,
+                      hw: 0.0,
+                      has_ink_center: has_ic,
+                      ink_cx: icx,
+                      ink_cy: icy,
+                      mark: mark,
+                      snap_phase: false,
+                      fill_gradient: Some(gr),
+                    })
                   }
-                  let slot = self.ninst - start
-                  self.push_inst(
-                    sc_content.bx0,
-                    sc_content.by0,
-                    sc_content.bx1 - sc_content.bx0,
-                    sc_content.by1 - sc_content.by0,
-                    0.0,
-                    11.0,
-                    0.0,
-                    0.0,
-                    fc,
-                    1.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                  )
-                  unplaced_shapes.push(UnplacedShape::{
-                    inst_idx: slot,
-                    ox: 0.0,
-                    oy: 0.0,
-                    scale_mult: 1.0,
-                    content: sc_content,
-                    hw: 0.0,
-                    has_ink_center: has_ic,
-                    ink_cx: icx,
-                    ink_cy: icy,
-                    mark: mark,
-                    snap_phase: false,
-                  })
+                  Option::None =>
+                  if (g.from & 0xFFL) != 0L {
+                    let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
+                    if use_gpu {
+                      dynamic_shapes = true
+                    }
+                    let drew_gpu = if use_gpu {
+                      self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, g.from, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
+                    } else {
+                      false
+                    }
+                    if !drew_gpu {
+                      if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+                        unplaced_shapes = []
+                      }
+                      let slot = self.ninst - start
+                      self.push_inst(
+                        sc_content.bx0,
+                        sc_content.by0,
+                        sc_content.bx1 - sc_content.bx0,
+                        sc_content.by1 - sc_content.by0,
+                        0.0,
+                        11.0,
+                        0.0,
+                        0.0,
+                        g.from,
+                        1.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                      )
+                      unplaced_shapes.push(UnplacedShape::{
+                        inst_idx: slot,
+                        ox: 0.0,
+                        oy: 0.0,
+                        scale_mult: 1.0,
+                        content: sc_content,
+                        hw: 0.0,
+                        has_ink_center: has_ic,
+                        ink_cx: icx,
+                        ink_cy: icy,
+                        mark: mark,
+                        snap_phase: false,
+                        fill_gradient: Option::None,
+                      })
+                    }
+                  }
+                }
+              }
+            }
+            Option::None =>
+            if s.fill != 0L {
+              let fc = ink(k, s.fill)
+              if (fc & 0xFFL) != 0L {
+                let sc_content = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
+                if !sc_content.empty {
+                  let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
+                  if use_gpu {
+                    dynamic_shapes = true
+                  }
+                  let drew_gpu = if use_gpu {
+                    self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
+                  } else {
+                    false
+                  }
+                  if !drew_gpu {
+                    if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+                      unplaced_shapes = []
+                    }
+                    let slot = self.ninst - start
+                    self.push_inst(
+                      sc_content.bx0,
+                      sc_content.by0,
+                      sc_content.bx1 - sc_content.bx0,
+                      sc_content.by1 - sc_content.by0,
+                      0.0,
+                      11.0,
+                      0.0,
+                      0.0,
+                      fc,
+                      1.0,
+                      0.0,
+                      0.0,
+                      0.0,
+                      0.0,
+                    )
+                    unplaced_shapes.push(UnplacedShape::{
+                      inst_idx: slot,
+                      ox: 0.0,
+                      oy: 0.0,
+                      scale_mult: 1.0,
+                      content: sc_content,
+                      hw: 0.0,
+                      has_ink_center: has_ic,
+                      ink_cx: icx,
+                      ink_cy: icy,
+                      mark: mark,
+                      snap_phase: false,
+                      fill_gradient: Option::None,
+                    })
+                  }
                 }
               }
             }
@@ -6045,6 +6156,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     ink_cy: icy,
                     mark: mark,
                     snap_phase: false,
+                    fill_gradient: Option::None,
                   })
                 }
               }
@@ -6750,7 +6862,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         // fades it, not twice)
         if a != 1.0 && kind != 5.0f && kind != 6.0f {
           { s[b + 11] = s[b + 11] * af }
-          if kind == 1.0f && s[b + 4] > 0.5f {
+          if (kind == 1.0f && s[b + 4] > 0.5f) || is_gradient_shape_inst(s, b) {
             { s[b + 39] = s[b + 39] * af }
           }
         }
@@ -6768,7 +6880,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             { s[b + 21] = ink_xf }
             { s[b + 22] = ink_yf }
             { s[b + 23] = ink_rf }
-          } else if kind == 10.0f || kind == 11.0f || kind == 18.0f {
+          } else if kind == 10.0f || (kind == 11.0f && !is_gradient_shape_inst(s, b)) || kind == 18.0f {
             { s[b + 21] = ink_xf }
             { s[b + 22] = ink_yf }
             { s[b + 23] = if glass_paint.ink_bare { -ink_rf } else { ink_rf } }
