@@ -4,7 +4,7 @@
 // - `list_ride_same` matching-clip fast path vs differing-clip fallback, header `kind == 13.0` move checks, NaN clip,
 //   and `list_pictures_gathered` empty sentinel fast path.
 // - Lazy `Riding.(spots, kept)` sentinels keep shared empty arrays unmutated and ignore empty `ride_push_kept`.
-// - Zero-alloc `clamp_inst_clip_at`, `transform_insts_clip`, and `turn_insts_clip` match tuple counterparts bit-for-bit,
+// - Zero-alloc `transform_insts_clip` and `turn_insts_clip` match raw / tuple counterparts bit-for-bit,
 //   including kind 0/5/6/10/11 paths (with shrunk kind 10 AA margin) and `det.abs() < 1e-12` rotation cancellation.
 
 fn u89_check(cond : Bool, msg : String) -> Unit {
@@ -86,22 +86,31 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   inst[b5 + 41] = eo1f
   inst[b5 + 42] = eo2f
   inst[b5 + 43] = eo3f
+  // (the shape whole, its corners too: e's second, 16..19)
+  for j in 44..<48 {
+    inst[b5 + j] = 1.0
+  }
 
+  // (the clip they are drawn in: its square cut e0..e3, a second rounded shape eo0..eo3)
+  let e = FixedArray::make(clip_n, 0.0)
+  e[0] = e0
+  e[1] = e1
+  e[2] = e2
+  e[3] = e3
+  e[12] = eo0
+  e[13] = eo1
+  e[14] = eo2
+  e[15] = eo3
+  for j in 16..<20 {
+    e[j] = 1.0
+  }
   let moves = FixedArray::make(n, 0)
   let (bands, glass, has_outer, union, groupable) = ride_scan_range(
     inst,
     moves,
     0,
     n,
-    e0,
-    e1,
-    e2,
-    e3,
-    false,
-    eo0,
-    eo1,
-    eo2,
-    eo3,
+    e,
     empty_ride_ints,
     empty_ride_ints,
     false,
@@ -110,7 +119,7 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   )
   let mut exp_union = 0
   for i in 0..<n {
-    let exp = ride_moves_fast(inst, i * inst_size, e0, e1, e2, e3, false, eo0, eo1, eo2, eo3)
+    let exp = ride_moves_fast(inst, i * inst_size, e)
     u89_check(moves[i] == exp, "moves[i] mismatch")
     exp_union = exp_union | exp
   }
@@ -127,15 +136,7 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
     moves2,
     5,
     6,
-    e0,
-    e1,
-    e2,
-    e3,
-    false,
-    eo0,
-    eo1,
-    eo2,
-    eo3,
+    e,
     empty_ride_ints,
     empty_ride_ints,
     false,
@@ -229,22 +230,10 @@ test "perf89: lazy Riding sentinels remain unmutated and ride_push_kept ignores 
   u89_check(empty_ride_kept.length() == 0, "shared empty_ride_kept sentinel must remain empty")
 }
 
-test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_insts_clip match tuple paths bit-for-bit" {
+test "perf89: zero-alloc transform_insts_clip and turn_insts_clip match their raw and tuple paths bit-for-bit" {
   push_clip_r(10.0, 20.0, 180.0, 220.0, (12.0, 10.0, 8.0, 6.0), (0.6, 0.5, 0.4, 0.3))
   let ck = clip_top()
-  let (outer, outer_r, outer_s) = clip_at(ck)
-
-  // Direct clamp_inst_clip_at vs clamp_inst_clip parity.
-  let cl1 : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
-  let cl2 : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
-  cl1[24] = 14.0
-  cl1[25] = 14.0
-  cl1[26] = 14.0
-  cl1[27] = 14.0
-  cl1.blit_to(cl2, len=inst_size)
-  clamp_inst_clip(cl1, 0, 15.0, 25.0, 190.0, 230.0, outer, outer_r, outer_s)
-  clamp_inst_clip_at(cl2, 0, 15.0, 25.0, 190.0, 230.0, ck)
-  u86_assert_same_bits(cl1, cl2, "clamp_inst_clip_at")
+  let outer = (clip_stack[ck], clip_stack[ck + 1], clip_stack[ck + 2], clip_stack[ck + 3])
 
   let c1 = Ctx::new()
   let c2 = Ctx::new()
@@ -325,7 +314,7 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     a[b3 + 19] = outer.3.to_float()
   }
 
-  c1.transform_insts(0, 4, 50.0, 60.0, 1.25, 0.8, 12.0, -7.0, outer, outer_r, outer_s)
+  c1.transform_insts_raw(0, 4, 50.0, 60.0, 1.25, 0.8, 12.0, -7.0, ck)
   c2.transform_insts_clip(0, 4, 50.0, 60.0, 1.25, 0.8, 12.0, -7.0, ck)
   u86_assert_same_bits(c1.inst, c2.inst, "transform_insts_clip")
 

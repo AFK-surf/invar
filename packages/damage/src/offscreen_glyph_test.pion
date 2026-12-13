@@ -13,10 +13,10 @@ fn og_shown_xs(d : Damage, a : FixedArray[Float]) -> Array[Double] {
 }
 
 fn og_shown_xs_in(d : Damage, a : FixedArray[Float], w : Double, h : Double) -> Array[Double] {
-  let (shown, n) = d.occlude(a, a.length() / 60, w, h)
+  let (shown, n) = d.occlude(a, a.length() / 64, w, h)
   let xs : Array[Double] = []
   for k in 0..<n {
-    xs.push(shown[k * 60].to_double())
+    xs.push(shown[k * 64].to_double())
   }
   xs
 }
@@ -72,13 +72,13 @@ test "offscreen glyphs: one back in the window is drawn again, the same Damage" 
   let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (5.0, 400.0, 10.0, 12.0, 1), (7.0, 10.0, 10.0, 12.0, 1)])
   og_assert(og_same(og_shown_xs(d, a), [0.0, 7.0]), "scrolled out")
   let b = copy_frame(a)
-  b[60 + 1] = 280.0
+  b[64 + 1] = 280.0
   let (shown, n) = d.occlude(b, 3, 400.0, 300.0)
   og_assert(n == 3, "scrolled back in: all kept")
-  for j in 0..<180 {
+  for j in 0..<192 {
     og_assert(shown[j] == b[j], "the frame itself, slot \{j}")
   }
-  b[60 + 1] = -100.0
+  b[64 + 1] = -100.0
   og_assert(og_same(og_shown_xs(d, b), [0.0, 7.0]), "scrolled out again")
 }
 
@@ -89,8 +89,8 @@ test "offscreen glyphs: in a group, a lens or a layer kept" {
     (1.0, 500.0, 10.0, 12.0, 1),
     (2.0, 500.0, 10.0, 12.0, 1), // not in it
   ])
-  g[60 + 12] = 9.0
-  g[60 + 14] = 2.0
+  g[64 + 12] = 9.0
+  g[64 + 14] = 2.0
   let dg = Damage::new()
   dg.group_set(9, mk_frame([(0.0, 0.0, 400.0, 40.0, 0)]), 1)
   og_assert(og_same(og_shown_xs(dg, g), [0.0, 0.0, 1.0]), "a group's glyph kept")
@@ -100,7 +100,7 @@ test "offscreen glyphs: in a group, a lens or a layer kept" {
     (1.0, 500.0, 10.0, 12.0, 1),
     (2.0, 500.0, 10.0, 12.0, 1),
   ])
-  l[60 + 12] = 1.0
+  l[64 + 12] = 1.0
   og_assert(og_same(og_shown_xs(Damage::new(), l), [0.0, 0.0, 1.0]), "a lens's glyph kept")
   let y = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
@@ -109,15 +109,15 @@ test "offscreen glyphs: in a group, a lens or a layer kept" {
     (0.0, 0.0, 400.0, 300.0, 15),
     (2.0, 500.0, 10.0, 12.0, 1),
   ])
-  y[60 + 7] = 4.0
-  y[3 * 60 + 7] = 4.0
+  y[64 + 7] = 4.0
+  y[3 * 64 + 7] = 4.0
   og_assert(og_same(og_shown_xs(Damage::new(), y), [0.0, 0.0, 1.0, 0.0]), "a blur layer's glyph kept")
 }
 
 test "offscreen glyphs: turned, tagged, adaptive or negative kept" {
   for slot in [20, 21, 22, 23, 32] {
     let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (1.0, -50.0, 10.0, 12.0, 1)])
-    a[60 + slot] = if slot == 20 { -1.0 } else { 0.5 }
+    a[64 + slot] = if slot == 20 { -1.0 } else { 0.5 }
     og_assert(og_shown_xs(Damage::new(), a).length() == 2, "slot \{slot} set: kept")
   }
   let n = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (1.0, 500.0, -10.0, 12.0, 1), (2.0, 500.0, 10.0, -12.0, 1)])
@@ -148,10 +148,10 @@ test "offscreen glyphs: occlude_moved keeps them out as headers move" {
       (9.0, 600.0, 10.0, 12.0, 1),
       (8.0, 20.0, 10.0, 12.0, 1),
     ])
-    a[60 + 12] = 7.0
-    a[60 + 14] = 2.0
+    a[64 + 12] = 7.0
+    a[64 + 14] = 2.0
     for j in 16..<20 {
-      a[60 + j] = 0.0
+      a[64 + j] = 0.0
     }
     a
   }
@@ -168,8 +168,8 @@ test "offscreen glyphs: occlude_moved keeps them out as headers move" {
     match d.occlude_moved(a, 5, 400.0, 300.0, [1]) {
       Some((shown, n1)) => {
         og_assert(n1 == n0 && n1 == 4, "moved count \{n1} vs fresh \{n0}")
-        og_assert(shown[60 + 1].to_double() == y, "the header moved in what is shown")
-        og_assert(shown[3 * 60].to_double() == 8.0, "the glyph in the window after it")
+        og_assert(shown[64 + 1].to_double() == y, "the header moved in what is shown")
+        og_assert(shown[3 * 64].to_double() == 8.0, "the glyph in the window after it")
       }
       None => og_assert(false, "expected the fast path")
     }
@@ -188,15 +188,15 @@ test "offscreen glyphs: after glass, a group or a lens holding it, kept (the hos
     (310.0, 20.0, 10.0, 12.0, 7), // bare adaptive words
     (5.0, 400.0, 10.0, 12.0, 1), // past the window after glass: kept
   ])
-  a[2 * 60 + 20] = -1.0
-  a[2 * 60 + 22] = -1.0
-  a[4 * 60 + 20] = -2.0
-  a[4 * 60 + 7] = 6.0
-  a[5 * 60 + 23] = -8.0
+  a[2 * 64 + 20] = -1.0
+  a[2 * 64 + 22] = -1.0
+  a[4 * 64 + 20] = -2.0
+  a[4 * 64 + 7] = 6.0
+  a[5 * 64 + 23] = -8.0
   og_assert(og_same(og_shown_xs(Damage::new(), a), [0.0, 0.0, 403.0, 300.0, 310.0, 5.0]), "after frosted glass kept")
   for gk in [6, 7] {
     let b = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (1.0, -40.0, 10.0, 12.0, 1), (0.0, 0.0, 40.0, 40.0, gk), (2.0, -40.0, 10.0, 12.0, 1)])
-    b[2 * 60 + 20] = -1.0
+    b[2 * 64 + 20] = -1.0
     og_assert(og_same(og_shown_xs(Damage::new(), b), [0.0, 0.0, 2.0]), "after glass kind \{gk} kept")
   }
   // (a group: one holding glass, or one not known, reads under it; one known without glass does not)
@@ -207,8 +207,8 @@ test "offscreen glyphs: after glass, a group or a lens holding it, kept (the hos
       (1.0, 0.0, 400.0, 40.0, 0),
       (2.0, 500.0, 10.0, 12.0, 1),
     ])
-    g[60 + 12] = 4.0
-    g[60 + 14] = 2.0
+    g[64 + 12] = 4.0
+    g[64 + 14] = 2.0
     g
   }
   let plain = Damage::new()
@@ -228,8 +228,8 @@ test "offscreen glyphs: after glass, a group or a lens holding it, kept (the hos
       (1.0, 10.0, 10.0, 12.0, child),
       (2.0, 500.0, 10.0, 12.0, 1),
     ])
-    l[60 + 12] = 1.0
-    l[2 * 60 + 20] = if child == 5 { -4.0 } else { 0.0 }
+    l[64 + 12] = 1.0
+    l[2 * 64 + 20] = if child == 5 { -4.0 } else { 0.0 }
     l
   }
   og_assert(og_shown_xs(Damage::new(), mk_l(1)).length() == 3, "after a lens without glass: out")
@@ -241,17 +241,17 @@ test "offscreen glyphs: large frame below copy threshold skips copy when last <=
     (0.0, 0.0, 400.0, 300.0, 0),
     (0.0, 20.0, 0.0, 0.0, 13),
   ]
-  for i in 0..<300 {
+  for i in 0..<320 {
     rects.push((10.0 + (i % 20).to_double() * 15.0, 20.0, 10.0, 12.0, 1))
   }
   for i in 0..<10 {
     rects.push((5.0 + i.to_double(), 600.0, 10.0, 12.0, 1))
   }
   let a = mk_frame(rects)
-  a[60 + 12] = 7.0
-  a[60 + 14] = 1.0
+  a[64 + 12] = 7.0
+  a[64 + 14] = 1.0
   for j in 16..<20 {
-    a[60 + j] = 0.0
+    a[64 + j] = 0.0
   }
   let count = rects.length()
   let d = Damage::new()
@@ -261,7 +261,7 @@ test "offscreen glyphs: large frame below copy threshold skips copy when last <=
   og_assert(out_n == count, "expected full count \{count}, got \{out_n}")
   og_assert(d.occ_hid == 0, "expected occ_hid == 0, got \{d.occ_hid}")
   og_assert(d.occ_last == -1, "expected occ_last == -1, got \{d.occ_last}")
-  a[60 + 1] = 80.0
+  a[64 + 1] = 80.0
   match d.occlude_moved(a, count, 400.0, 300.0, [1]) {
     Some((out2, out_n2)) => {
       og_assert(physical_equal(out2, a), "expected occlude_moved zero-copy return")
@@ -286,10 +286,10 @@ test "offscreen glyphs: large frame below copy threshold clears hidden when last
     rects.push((5.0 + i.to_double(), 600.0, 10.0, 12.0, 1))
   }
   let a = mk_frame(rects)
-  a[60 + 12] = 7.0
-  a[60 + 14] = 1.0
+  a[64 + 12] = 7.0
+  a[64 + 14] = 1.0
   for j in 16..<20 {
-    a[60 + j] = 0.0
+    a[64 + j] = 0.0
   }
   let count = rects.length()
   let d = Damage::new()
@@ -300,7 +300,7 @@ test "offscreen glyphs: large frame below copy threshold clears hidden when last
   og_assert(d.occ_hid == 0, "expected occ_hid == 0, got \{d.occ_hid}")
   og_assert(d.occ_last > 0, "expected occ_last > 0, got \{d.occ_last}")
   // Move the kind=13 group behind the opaque card (y=[150, 190] inside [100, 300]): only this 1 unit should be hidden
-  a[60 + 1] = 150.0
+  a[64 + 1] = 150.0
   match d.occlude_moved(a, count, 400.0, 300.0, [1]) {
     Some((out2, out_n2)) => {
       og_assert(!physical_equal(out2, a), "expected compacted buffer once moved group is covered")

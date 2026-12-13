@@ -71,11 +71,11 @@ test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, 
     c1.inst[o + 8] < 0.2f {
       found_child1 = true
       debug_assert(
-        obc_ui_near(c1.inst[o + 16].to_double(), 20.5) &&
-        obc_ui_near(c1.inst[o + 17].to_double(), 20.5) &&
-        obc_ui_near(c1.inst[o + 18].to_double(), 67.5) &&
-        obc_ui_near(c1.inst[o + 19].to_double(), 67.5),
-        "opaque solid edge_after child clip at 1x 1pt must inset by 0.5pt, got (\{c1.inst[o + 16]},\{c1.inst[o + 17]},\{c1.inst[o + 18]},\{c1.inst[o + 19]})",
+        obc_ui_near(c1.inst[o + 60].to_double(), 20.5) &&
+        obc_ui_near(c1.inst[o + 61].to_double(), 20.5) &&
+        obc_ui_near(c1.inst[o + 62].to_double(), 67.5) &&
+        obc_ui_near(c1.inst[o + 63].to_double(), 67.5),
+        "opaque solid edge_after child clip at 1x 1pt must inset by 0.5pt, got (\{c1.inst[o + 60]},\{c1.inst[o + 61]},\{c1.inst[o + 62]},\{c1.inst[o + 63]})",
       )
       debug_assert(
         obc_ui_near(c1.inst[o + 24].to_double(), 23.5),
@@ -122,10 +122,10 @@ test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, 
       cs.inst[o + 8] < 0.2f {
         found_s = true
         debug_assert(
-          obc_ui_near(cs.inst[o + 16].to_double(), 20.0 + want_ins) &&
-          obc_ui_near(cs.inst[o + 18].to_double(), 68.0 - want_ins) &&
+          obc_ui_near(cs.inst[o + 60].to_double(), 20.0 + want_ins) &&
+          obc_ui_near(cs.inst[o + 62].to_double(), 68.0 - want_ins) &&
           obc_ui_near(cs.inst[o + 24].to_double(), 24.0 - want_ins),
-          "scale=\{sc} bw=\{bw} must inset by \{want_ins}, got x0=\{cs.inst[o + 16]} x1=\{cs.inst[o + 18]} r=\{cs.inst[o + 24]}",
+          "scale=\{sc} bw=\{bw} must inset by \{want_ins}, got x0=\{cs.inst[o + 60]} x1=\{cs.inst[o + 62]} r=\{cs.inst[o + 24]}",
         )
       }
     }
@@ -168,10 +168,10 @@ test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, 
       cc.inst[o + 8] < 0.2f {
         found_c = true
         debug_assert(
-          obc_ui_near(cc.inst[o + 16].to_double(), 20.0) &&
-          obc_ui_near(cc.inst[o + 17].to_double(), 20.0) &&
-          obc_ui_near(cc.inst[o + 18].to_double(), 68.0),
-          "control mode=\{mode} must keep un-inset clip x0=20,y0=20,x1=68, got (\{cc.inst[o + 16]},\{cc.inst[o + 17]},\{cc.inst[o + 18]})",
+          obc_ui_near(cc.inst[o + 60].to_double(), 20.0) &&
+          obc_ui_near(cc.inst[o + 61].to_double(), 20.0) &&
+          obc_ui_near(cc.inst[o + 62].to_double(), 68.0),
+          "control mode=\{mode} must keep un-inset clip x0=20,y0=20,x1=68, got (\{cc.inst[o + 60]},\{cc.inst[o + 61]},\{cc.inst[o + 62]})",
         )
       }
     }
@@ -199,7 +199,7 @@ test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, 
   let _ = push_node_clip(c0, view::ground_as_laid, 20.0, 20.0, 48.0, 1.0, edge_w=4.0, edge_scale=3.0)
   let ck = clip_top()
   debug_assert(
-    obc_ui_near(clip_stack[ck + 1], 20.0) && obc_ui_near(clip_stack[ck + 3], 68.0) && obc_ui_near(clip_stack[ck + 4], 12.0),
+    obc_ui_near(clip_stack[ck + 25], 20.0) && obc_ui_near(clip_stack[ck + 27], 68.0) && obc_ui_near(clip_stack[ck + 4], 12.0),
     "push_node_clip with way!=0 must not apply inset",
   )
   pop_clip()
@@ -244,12 +244,12 @@ test "ui: single-node View::image with opaque solid edge insets clip by border_w
       )
       // Image clip rect must be inset by border_w * 0.5 = 1.0pt, radius 24 -> 23
       debug_assert(
-        obc_ui_near(c.inst[o + 16].to_double(), 21.0) &&
-        obc_ui_near(c.inst[o + 17].to_double(), 21.0) &&
-        obc_ui_near(c.inst[o + 18].to_double(), 67.0) &&
-        obc_ui_near(c.inst[o + 19].to_double(), 67.0) &&
+        obc_ui_near(c.inst[o + 60].to_double(), 21.0) &&
+        obc_ui_near(c.inst[o + 61].to_double(), 21.0) &&
+        obc_ui_near(c.inst[o + 62].to_double(), 67.0) &&
+        obc_ui_near(c.inst[o + 63].to_double(), 67.0) &&
         obc_ui_near(c.inst[o + 24].to_double(), 23.0),
-        "image clip must inset by 1.0pt to (21,21,67,67) r=23, got (\{c.inst[o + 16]},\{c.inst[o + 17]},\{c.inst[o + 18]},\{c.inst[o + 19]}) r=\{c.inst[o + 24]}",
+        "image clip must inset by 1.0pt to (21,21,67,67) r=23, got (\{c.inst[o + 60]},\{c.inst[o + 61]},\{c.inst[o + 62]},\{c.inst[o + 63]}) r=\{c.inst[o + 24]}",
       )
     }
   }
@@ -268,10 +268,10 @@ test "ui: legacy scene push_round_clip insets by border_w/2 for opaque solid bor
   push_round_clip(n, inset=0.5)
   let k1 = clip_top()
   debug_assert(
-    obc_ui_near(clip_stack[k1], 20.5) &&
-    obc_ui_near(clip_stack[k1 + 1], 20.5) &&
-    obc_ui_near(clip_stack[k1 + 2], 67.5) &&
-    obc_ui_near(clip_stack[k1 + 3], 67.5) &&
+    obc_ui_near(clip_stack[k1 + 24], 20.5) &&
+    obc_ui_near(clip_stack[k1 + 25], 20.5) &&
+    obc_ui_near(clip_stack[k1 + 26], 67.5) &&
+    obc_ui_near(clip_stack[k1 + 27], 67.5) &&
     obc_ui_near(clip_stack[k1 + 4], 23.5),
     "push_round_clip(inset=0.5) must inset clip to (20.5,20.5,67.5,67.5) r=23.5",
   )
@@ -279,10 +279,10 @@ test "ui: legacy scene push_round_clip insets by border_w/2 for opaque solid bor
   push_round_clip(n, inset=0.0)
   let k2 = clip_top()
   debug_assert(
-    obc_ui_near(clip_stack[k2], 20.0) &&
-    obc_ui_near(clip_stack[k2 + 1], 20.0) &&
-    obc_ui_near(clip_stack[k2 + 2], 68.0) &&
-    obc_ui_near(clip_stack[k2 + 3], 68.0) &&
+    obc_ui_near(clip_stack[k2 + 24], 20.0) &&
+    obc_ui_near(clip_stack[k2 + 25], 20.0) &&
+    obc_ui_near(clip_stack[k2 + 26], 68.0) &&
+    obc_ui_near(clip_stack[k2 + 27], 68.0) &&
     obc_ui_near(clip_stack[k2 + 4], 24.0),
     "push_round_clip(inset=0.0) must keep un-inset clip",
   )

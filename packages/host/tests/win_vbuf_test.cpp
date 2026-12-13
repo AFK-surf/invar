@@ -285,6 +285,36 @@ static void fill_rect_instances(float *inst, int count) {
 // Direct-draw Windows reports mb_host_frames_dropped() == 0 (matching Linux gles_render.h; real GPU duration is
 // tracked by D3D11 timestamp queries and missed paced frames by frame_late.h), while win_record_present_stats()
 // tracks per-window visible presentation status (S_OK vs DXGI_STATUS_OCCLUDED / failure).
+// How smooth both rounded rects' corners are reach the GPU as snorm16 pairs in 28-31 (vs_4_0's 16 inputs), as GLSL's
+// packSnorm2x16 packs them: -1, 0 and 1 exact, the rest within half a step, out of range clamped; all else as it was.
+static void test_pack_rs_ors(void) {
+  CHECK(win_pack_snorm2x16(0.0f, 0.0f) == 0u);
+  CHECK(win_pack_snorm2x16(1.0f, -1.0f) == (0x7FFFu | (0x8001u << 16)));
+  CHECK(win_pack_snorm2x16(-1.0f, 1.0f) == (0x8001u | (0x7FFFu << 16)));
+  CHECK(win_pack_snorm2x16(2.0f, -3.0f) == win_pack_snorm2x16(1.0f, -1.0f));
+  CHECK(win_pack_snorm2x16(0.6f, 0.0f) == (uint32_t)lroundf(0.6f * 32767.0f));
+  float src[2 * MB_INST], dst[2 * MB_INST];
+  for (int i = 0; i < 2 * MB_INST; i++) src[i] = (float)i * 0.25f;
+  for (int j = 0; j < 4; j++) {
+    src[MB_INST + 28 + j] = j == 0 ? -1.0f : j == 1 ? 0.0f : j == 2 ? 0.6f : 1.0f;
+    src[MB_INST + 48 + j] = j == 0 ? 1.0f : j == 1 ? 0.6f : j == 2 ? 0.0f : -1.0f;
+  }
+  win_pack_insts(dst, src, 2);
+  for (int k = 0; k < 2; k++) {
+    for (int i = 0; i < MB_INST; i++) {
+      if (i >= 28 && i < 32) continue;
+      CHECK(dst[k * MB_INST + i] == src[k * MB_INST + i]);
+    }
+  }
+  for (int j = 0; j < 4; j++) {
+    uint32_t u;
+    memcpy(&u, &dst[MB_INST + 28 + j], sizeof(u));
+    float rs = (float)(int16_t)(u & 0xFFFFu) / 32767.0f, ors = (float)(int16_t)(u >> 16) / 32767.0f;
+    CHECK(fabsf(rs - src[MB_INST + 28 + j]) <= 0.5f / 32767.0f);
+    CHECK(fabsf(ors - src[MB_INST + 48 + j]) <= 0.5f / 32767.0f);
+  }
+}
+
 static void test_present_stats_logic(void) {
   render_win_fresh(&render_wins[0]);
   render_win_fresh(&render_wins[1]);
@@ -3763,6 +3793,7 @@ static void test_reshow_after_trim(void) {
 
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
+  test_pack_rs_ors();
   test_present_stats_logic();
   test_frame_late_logic();
   if (!mb_render_init_offscreen(128.0, 128.0, 1.0)) {
@@ -6434,7 +6465,9 @@ int main(void) {
         a[23] = cases[ci].pad_w;
         if (!cases[ci].only_a4) { a[36] = a[37] = a[38] = a[39] = cases[ci].rr; }
         if (cases[ci].rc > 0.0f) {
-          a[16] = 20.0f; a[17] = 10.0f; a[18] = (float)(lw - 20.0); a[19] = (float)(lh - 10.0);
+          // (its rounded rect whole, 60..63; its square cut that grown by a point: scene.pion's push_box_clip)
+          a[60] = 20.0f; a[61] = 10.0f; a[62] = (float)(lw - 20.0); a[63] = (float)(lh - 10.0);
+          a[16] = 19.0f; a[17] = 9.0f; a[18] = (float)(lw - 19.0); a[19] = (float)(lh - 9.0);
           a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
           a[28] = a[29] = a[30] = a[31] = 1.0f;
         }

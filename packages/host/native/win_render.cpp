@@ -548,8 +548,32 @@ extern "C" void mb_render_set_keep_warm(int wid, int on) {
 }
 
 // the numbers of an instance (packages/ui/src/scene.pion)
-#define MB_INST 60
+#define MB_INST 64
 #include "glass_damage.h"
+
+// Two numbers in [-1, 1] as one uint, snorm16 each, the first in the low half (GLSL's packSnorm2x16).
+static inline uint32_t win_pack_snorm2x16(float a, float b) {
+  if (!(a >= -1.0f)) a = -1.0f; else if (a > 1.0f) a = 1.0f;
+  if (!(b >= -1.0f)) b = -1.0f; else if (b > 1.0f) b = 1.0f;
+  int16_t lo = (int16_t)lroundf(a * 32767.0f);
+  int16_t hi = (int16_t)lroundf(b * 32767.0f);
+  return ((uint32_t)(uint16_t)lo) | (((uint32_t)(uint16_t)hi) << 16);
+}
+
+// `n` instances as the GPU reads them, into `dst` (`src` the same or apart): vs_4_0 takes 16 inputs, so how smooth
+// the corners of the first rounded rect (28-31) and of the second (48-51) are go as one uint4 in 28-31, a snorm16
+// pair each (vmain's unpack_rs / unpack_ors); all else as it is. Zeros pack to zeros.
+static void win_pack_insts(float *dst, const float *src, size_t n) {
+  if (n == 0) return;
+  if (dst != src) memcpy(dst, src, n * MB_INST * sizeof(float));
+  for (size_t k = 0; k < n; k++) {
+    float *d = dst + k * MB_INST;
+    for (int j = 0; j < 4; j++) {
+      uint32_t packed = win_pack_snorm2x16(d[28 + j], d[48 + j]);
+      memcpy(&d[28 + j], &packed, sizeof(uint32_t));
+    }
+  }
+}
 
 static const char *shader_src =
     "// the kind of what this pixel shader draws, fixed (kind_ps); -1 any, as the instance says\n"
@@ -577,16 +601,20 @@ static const char *shader_src =
     "cbuffer VeilU : register(b2) { float4 vbox; float4 vink; float4 vparam; };\n"
     "SamplerState samp : register(s0);\n"
     "struct VIn { float4 rect : INST0; float4 p : INST1; float4 color : INST2; float4 c2 : INST3;\n"
-    "  float4 clip : INST4; float4 pd : INST5; float4 rc : INST6; float4 rs : INST7; float4 rot : INST8;\n"
-    "  float4 rr : INST9; float4 oclip : INST10; float4 orc : INST11; float4 ors : INST12; float4 fade : INST13; float4 fadex : INST14;\n"
+    "  float4 clip : INST4; float4 pd : INST5; float4 rc : INST6; uint4 rs_ors : INST7; float4 rot : INST8;\n"
+    "  float4 rr : INST9; float4 oclip : INST10; float4 orc : INST11; float4 fade : INST12; float4 fadex : INST13;\n"
+    "  float4 rclip : INST14;\n"
     "  uint vid : SV_VertexID; };\n"
     "struct VOut { float4 pos : SV_Position; nointerpolation float4 rot : ROT;\n"
     "  nointerpolation float4 rect : INST0; nointerpolation float4 prm : INST1;\n"
     "  nointerpolation float4 color : INST2; nointerpolation float4 c2 : INST3;\n"
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
-    "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
-    "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  float4 ramp : INST12; nointerpolation float4 fade_lengths : INST13; };\n"
+    "  nointerpolation uint4 rs_ors : INST7; nointerpolation float4 rr : INST8;\n"
+    "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10;\n"
+    "  float4 ramp : INST11; nointerpolation float4 fade_lengths : INST12; nointerpolation float4 rclip : INST13; };\n"
+    "// how smooth the corners of its first (rs) and second (ors) rounded rects are, two snorm16 a uint (win_pack_insts)\n"
+    "float4 unpack_rs(uint4 p) { return clamp((float4)(((int4)(p << 16)) >> 16) / 32767.0, -1.0, 1.0); }\n"
+    "float4 unpack_ors(uint4 p) { return clamp((float4)(((int4)p) >> 16) / 32767.0, -1.0, 1.0); }\n"
     "float4 backdrop4(float2 p) {\n"
     "  return bd.SampleLevel(samp, clamp(p * gmap.xy + gmap.zw, guvc.xy, guvc.zw), 0);\n"
     "}\n"
@@ -919,26 +947,27 @@ static const char *shader_src =
     "    float2 qhi = max(p0, p1);\n"
     "    float ep = 1.0 / max(scale, 0.25) + 0.5;\n"
     "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
-    "    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
-    "    if ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
-    "        qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-    "        qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep) {\n"
+    "    float2 r_hi = max(I.rclip.zw, I.rclip.xy);\n"
+    "    if (I.clip.z < I.clip.x || I.clip.w < I.clip.y ||\n"
+    "        qhi.x < I.clip.x - ep || qlo.x > I.clip.z + ep ||\n"
+    "        qhi.y < I.clip.y - ep || qlo.y > I.clip.w + ep ||\n"
+    "        (rc_pos && (qhi.x < I.rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < I.rclip.y - ep || qlo.y > r_hi.y + ep))) {\n"
     "      off_clip = true;\n"
     "    } else {\n"
     "      if (rc_pos && !(kind == 4 && I.pd.z > 0.5) &&\n"
-    "          qlo.x >= I.clip.x + ep && qlo.y >= I.clip.y + ep &&\n"
-    "          qhi.x <= I.clip.z - ep && qhi.y <= I.clip.w - ep) {\n"
-    "        float4 lim = rc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), I.rs)) + 1.0;\n"
-    "        if (!(qlo.x < I.clip.x + lim.x && qlo.y < I.clip.y + lim.x)) rc.x = 0.0;\n"
-    "        if (!(qhi.x > I.clip.z - lim.y && qlo.y < I.clip.y + lim.y)) rc.y = 0.0;\n"
-    "        if (!(qhi.x > I.clip.z - lim.z && qhi.y > I.clip.w - lim.z)) rc.z = 0.0;\n"
-    "        if (!(qlo.x < I.clip.x + lim.w && qhi.y > I.clip.w - lim.w)) rc.w = 0.0;\n"
+    "          qlo.x >= I.rclip.x + ep && qlo.y >= I.rclip.y + ep &&\n"
+    "          qhi.x <= I.rclip.z - ep && qhi.y <= I.rclip.w - ep) {\n"
+    "        float4 lim = rc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), unpack_rs(I.rs_ors))) + 1.0;\n"
+    "        if (!(qlo.x < I.rclip.x + lim.x && qlo.y < I.rclip.y + lim.x)) rc.x = 0.0;\n"
+    "        if (!(qhi.x > I.rclip.z - lim.y && qlo.y < I.rclip.y + lim.y)) rc.y = 0.0;\n"
+    "        if (!(qhi.x > I.rclip.z - lim.z && qhi.y > I.rclip.w - lim.z)) rc.z = 0.0;\n"
+    "        if (!(qlo.x < I.rclip.x + lim.w && qhi.y > I.rclip.w - lim.w)) rc.w = 0.0;\n"
     "      }\n"
     "      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&\n"
     "          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&\n"
     "          qlo.x >= I.oclip.x + ep && qlo.y >= I.oclip.y + ep &&\n"
     "          qhi.x <= I.oclip.z - ep && qhi.y <= I.oclip.w - ep) {\n"
-    "        float4 olim = orc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), I.ors)) + 1.0;\n"
+    "        float4 olim = orc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), unpack_ors(I.rs_ors))) + 1.0;\n"
     "        if (!(qlo.x < I.oclip.x + olim.x && qlo.y < I.oclip.y + olim.x)) orc.x = 0.0;\n"
     "        if (!(qhi.x > I.oclip.z - olim.y && qlo.y < I.oclip.y + olim.y)) orc.y = 0.0;\n"
     "        if (!(qhi.x > I.oclip.z - olim.z && qhi.y > I.oclip.w - olim.z)) orc.z = 0.0;\n"
@@ -947,12 +976,13 @@ static const char *shader_src =
     "    }\n"
     "  }\n"
     "  o.pos = off_clip ? float4(2.0, 2.0, 2.0, 1.0) : float4(ndc * pw, 0.0, pw);\n"
-    "  o.rot = vrot; o.rect = I.rect; o.prm = prm_out; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = pd_out; o.rc = rc; o.rs = I.rs; o.rr = I.rr;\n"
+    "  o.rot = vrot; o.rect = I.rect; o.prm = prm_out; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = pd_out; o.rc = rc; o.rs_ors = I.rs_ors; o.rr = I.rr;\n"
     "  if (kind == 1) o.prm.w = I.p.x;\n"
     "  if (kind == 1 || kind == 11) o.prm.x = I.rot.x;\n"
     "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
-    "  o.oclip = I.oclip; o.orc = orc; o.ors = I.ors;\n"
+    "  o.oclip = I.oclip; o.orc = orc;\n"
     "  o.fade_lengths = float4(I.fadex.y, I.fade.y, I.fadex.w, I.fade.w);\n"
+    "  o.rclip = I.rclip;\n"
     "  if (kind == 17) {\n"
     "    o.rr = I.fadex;\n"
     "    o.ramp = float4(pq, 0.0, 0.0);\n"
@@ -1322,18 +1352,19 @@ static const char *shader_src =
     "    p = I.rot.zw + float2(cs.x * d.x + cs.y * d.y, -cs.y * d.x + cs.x * d.y);\n"
     "    cp = rl > 2.0 ? at_p : p;\n"
     "  }\n"
-    "  // cut to its clip: a rect's, hard; a rounded one's, covered as edges are\n"
+    "  // cut to its square, hard; then to its rounded rects, covered as edges are\n"
     "  float cover = 1.0;\n"
+    "  if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard;\n"
     "  if (max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0) {\n"
-    "    cover = clip_cover(cp, I.clip, I.rc, I.rs, scale);\n"
+    "    cover = clip_cover(cp, I.rclip, I.rc, unpack_rs(I.rs_ors), scale);\n"
     "    if (cover <= 0.0) discard;\n"
-    "  } else if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard;\n"
+    "  }\n"
     "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
     "  if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
-    "    cover *= clip_cover(cp, I.oclip, I.orc, I.ors, scale);\n"
+    "    cover *= clip_cover(cp, I.oclip, I.orc, unpack_ors(I.rs_ors), scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  } else if (min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0) {\n"
-    "    cover *= 1.0 - clip_cover(cp, I.oclip, -I.orc, I.ors, scale);\n"
+    "    cover *= 1.0 - clip_cover(cp, I.oclip, -I.orc, unpack_ors(I.rs_ors), scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  }\n"
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(I.prm.y + 0.5));\n"
@@ -2493,7 +2524,7 @@ static const char *shader_src =
     "      pic += float4(col.rgb * I.pd.y, I.pd.y) * (1.0 - pic.a);\n"
     "      if (I.pd.x < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
     "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
-    "          all(I.clip.xy >= I.rect.xy) && all(I.clip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
+    "          all(I.rclip.xy >= I.rect.xy) && all(I.rclip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
     "    } else if (I.pd.z < -0.5) {\n"
     "      // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).\n"
     "      pic = float4(col.rgb * pic.a, pic.a);\n"
@@ -2978,9 +3009,9 @@ static const char *rect_src =
     "  nointerpolation float4 rect : INST0; nointerpolation float4 prm : INST1;\n"
     "  nointerpolation float4 color : INST2; nointerpolation float4 c2 : INST3;\n"
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
-    "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
-    "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  float4 ramp : INST12; nointerpolation float4 fade_lengths : INST13; };\n"
+    "  nointerpolation uint4 rs_ors : INST7; nointerpolation float4 rr : INST8;\n"
+    "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10;\n"
+    "  float4 ramp : INST11; nointerpolation float4 fade_lengths : INST12; nointerpolation float4 rclip : INST13; };\n"
     "struct FOut { float4 c : SV_Target0; float4 w : SV_Target1; };\n"
     "FOut frect(VOut I) {\n"
     "  float2 p = I.pos.xy / scale + origin;\n"
@@ -3037,7 +3068,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
-  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 16, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
   if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
   return 1;
 }
@@ -5005,12 +5036,15 @@ static bool make_pipeline(void) {
   HRESULT hr_ps = dev->CreatePixelShader(pcode->GetBufferPointer(), pcode->GetBufferSize(), NULL, &ps);
   HRESULT hr_pf = dev->CreatePixelShader(fcode->GetBufferPointer(), fcode->GetBufferSize(), NULL, &ps_flat);
   fcode->Release();
-  // the instance's fifteen float4s (scene.pion): rect, p, color, c2, clip, pad, the clip's corners' radii, how smooth,
-  // how it is turned, a box's corners' radii, the outer clip's rect, corners' radii and how smooth, how it fades down
-  // and across
+  // the instance's sixteen float4s (scene.pion): rect, p, color, c2, its square cut, pad, its rounded rect's corners'
+  // radii, how smooth, how it is turned, a box's corners' radii, the second rounded rect's rect, corners' radii and how
+  // smooth, how it fades down and across, its rounded rect's rect
+  // (vs_4_0 takes 16 inputs, SV_VertexID one of them: the corners' smoothness of both rounded rects, 28-31 and 48-51,
+  // ride packed in 28-31 as snorm16 pairs (win_pack_insts), 48-51 not read)
   D3D11_INPUT_ELEMENT_DESC el[15];
   for (UINT i = 0; i < 15; i++)
-    el[i] = {"INST", i, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, i * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1};
+    el[i] = {"INST", i, i == 7 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
+             (i < 12 ? i : i + 1) * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1};
   HRESULT hr_il = dev->CreateInputLayout(el, 15, vcode->GetBufferPointer(), vcode->GetBufferSize(), &layout);
   vcode->Release();
   pcode->Release();
@@ -7372,11 +7406,11 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
     const float *cb = (kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f))
                           ? (f + (size_t)run * MB_INST)
                           : b;
-    float cpad = (cb[24] > 0.0f || cb[25] > 0.0f || cb[26] > 0.0f || cb[27] > 0.0f) ? 1.0f : 0.0f;
-    if (cb[16] - cpad > x0) x0 = cb[16] - cpad;
-    if (cb[17] - cpad > y0) y0 = cb[17] - cpad;
-    if (cb[18] + cpad < x1) x1 = cb[18] + cpad;
-    if (cb[19] + cpad < y1) y1 = cb[19] + cpad;
+    if (cb[16] > x0) x0 = cb[16];
+    if (cb[17] > y0) y0 = cb[17];
+    if (cb[18] < x1) x1 = cb[18];
+    if (cb[19] < y1) y1 = cb[19];
+    mb_inst_round_box(cb, &x0, &y0, &x1, &y1);
     if (cb[44] > 0.0f || cb[45] > 0.0f || cb[46] > 0.0f || cb[47] > 0.0f) {
       if (cb[40] - 1.0f > x0) x0 = cb[40] - 1.0f;
       if (cb[41] - 1.0f > y0) y0 = cb[41] - 1.0f;
@@ -8129,12 +8163,11 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;
   float y1 = fmaxf(b[1], b[1] + b[3]) + grow;
-  float cpad = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) ? 1.0f : 0.0f;
-  float cx0 = b[16] - cpad, cy0 = b[17] - cpad, cx1 = b[18] + cpad, cy1 = b[19] + cpad;
-  if (cx0 > x0) x0 = cx0;
-  if (cy0 > y0) y0 = cy0;
-  if (cx1 < x1) x1 = cx1;
-  if (cy1 < y1) y1 = cy1;
+  if (b[16] > x0) x0 = b[16];
+  if (b[17] > y0) y0 = b[17];
+  if (b[18] < x1) x1 = b[18];
+  if (b[19] < y1) y1 = b[19];
+  mb_inst_round_box(b, &x0, &y0, &x1, &y1);
   if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
     float ox0 = b[40] - 1.0f, oy0 = b[41] - 1.0f, ox1 = b[42] + 1.0f, oy1 = b[43] + 1.0f;
     if (ox0 > x0) x0 = ox0;
@@ -8336,7 +8369,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
           D3D11_MAPPED_SUBRESOURCE cm;
           if (SUCCEEDED(ctx->Map(bl_comp_vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
-            memcpy(cm.pData, comp, MB_INST * sizeof(float));
+            win_pack_insts((float *)cm.pData, comp, 1);
             ctx->Unmap(bl_comp_vbuf, 0);
             UINT stride = MB_INST * sizeof(float), off = 0;
             ctx->IASetVertexBuffers(0, 1, &bl_comp_vbuf, &stride, &off);
@@ -8408,7 +8441,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
           D3D11_MAPPED_SUBRESOURCE cm;
           if (SUCCEEDED(ctx->Map(bl_comp_vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
-            memcpy(cm.pData, comp, MB_INST * sizeof(float));
+            win_pack_insts((float *)cm.pData, comp, 1);
             ctx->Unmap(bl_comp_vbuf, 0);
             UINT stride = MB_INST * sizeof(float), off = 0;
             ctx->IASetVertexBuffers(0, 1, &bl_comp_vbuf, &stride, &off);
@@ -9255,7 +9288,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   }
   // (the bare words' slots in their place, before the frame goes to the GPU: the frame kept says them too)
   veil_assign(rw, last_inst, count, rw->ad_frame_serial);
-  if (n > 0) memcpy(f, last_inst, n * sizeof(float));
+  win_pack_insts(f, last_inst, (size_t)count);
   float *gr = f + n;
   memset(gr, 0, MB_INST * sizeof(float));
   gr[0] = -16.0f; gr[1] = -16.0f; gr[2] = (float)vw + 32.0f; gr[3] = (float)vh + 32.0f;
@@ -11225,7 +11258,7 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg) {
     return 0;
   }
   float *dst = (float *)m.pData;
-  if (count > 0) memcpy(dst, f, (size_t)count * stride_bytes);
+  if (count > 0) win_pack_insts(dst, f, (size_t)count);
   if (bg) {
     float *gr = dst + (size_t)count * MB_INST;
     memset(gr, 0, stride_bytes);

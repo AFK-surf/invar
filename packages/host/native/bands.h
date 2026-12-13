@@ -30,6 +30,8 @@
 #define MB_BAND_ROWS 8
 // the most strips: two a band, the bands across the corners 32 at the top and at the foot, and three more
 #define MB_STRIPS 140
+// the numbers of an instance (packages/ui/src/scene.pion)
+#define MB_BAND_INST 64
 
 // a strip, in pixels from the target's top left; `flat`: drawn by the flat pipeline (its colour, nothing worked out)
 typedef struct {
@@ -121,9 +123,9 @@ static int mb_inside(const float *a, float up, float in, float scale, MBRound *o
   return o->x0 < o->x1 && o->y0 < o->y1;
 }
 
-// Whether instances a and b are cut alike: the same clip, outer clip, fades and turn (16-19, 24-35, 40-59).
+// Whether instances a and b are cut alike: the same square cut, rounded shapes, fades and turn (16-19, 24-35, 40-63).
 static int mb_cut_alike(const float *a, const float *b) {
-  for (int k = 16; k < 60; k++) {
+  for (int k = 16; k < MB_BAND_INST; k++) {
     if (k >= 20 && k < 24) continue;
     if (k >= 36 && k < 40) continue;
     if (a[k] != b[k]) return 0;
@@ -143,12 +145,15 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
   MBStrip whole = mb_strip((int)floorf((a[0] - grow) * scale), (int)floorf((a[1] - grow) * scale),
                            (int)ceilf((a[0] + a[2] + grow) * scale), (int)ceilf((a[1] + a[3] + grow) * scale));
   if (a[35] < 0.5f) {
-    int pad = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f) ? 1 : 0;
-    MBStrip clip = mb_strip((int)floorf(fmaxf(a[16] * scale, -1e8f)) - pad,
-                            (int)floorf(fmaxf(a[17] * scale, -1e8f)) - pad,
-                            (int)ceilf(fminf(a[18] * scale, 1e8f)) + pad,
-                            (int)ceilf(fminf(a[19] * scale, 1e8f)) + pad);
+    // (its square cut, hard; the rect of its rounded shape, a pixel round it for its covered edge)
+    MBStrip clip = mb_strip((int)floorf(fmaxf(a[16] * scale, -1e8f)), (int)floorf(fmaxf(a[17] * scale, -1e8f)),
+                            (int)ceilf(fminf(a[18] * scale, 1e8f)), (int)ceilf(fminf(a[19] * scale, 1e8f)));
     whole = mb_strip_meet(whole, clip);
+    if (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f) {
+      MBStrip rclip = mb_strip((int)floorf(fmaxf(a[60] * scale, -1e8f)) - 1, (int)floorf(fmaxf(a[61] * scale, -1e8f)) - 1,
+                               (int)ceilf(fminf(a[62] * scale, 1e8f)) + 1, (int)ceilf(fminf(a[63] * scale, 1e8f)) + 1);
+      whole = mb_strip_meet(whole, rclip);
+    }
   }
   return mb_strip_meet(whole, to);
 }
@@ -196,12 +201,16 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
     R[i] = fminf(rr * 1.25f, room) * scale;
   }
   float x0 = a[0] * scale, y0 = a[1] * scale, x1 = (a[0] + a[2]) * scale, y1 = (a[1] + a[3]) * scale;
-  // within its clip (its pixels' middles strictly inside by margin) and `to`
-  float cpad = has_rc ? m : 1.0f;
+  // within its square cut (its pixels' middles strictly inside) and its rounded shapes' rects (by margin), and `to`
   MBStrip in = mb_strip_meet(
-      mb_strip((int)ceilf(fmaxf(a[16] * scale, -1e8f) + cpad), (int)ceilf(fmaxf(a[17] * scale, -1e8f) + cpad),
-               (int)floorf(fminf(a[18] * scale, 1e8f) - cpad), (int)floorf(fminf(a[19] * scale, 1e8f) - cpad)),
+      mb_strip((int)ceilf(fmaxf(a[16] * scale, -1e8f) + 1.0f), (int)ceilf(fmaxf(a[17] * scale, -1e8f) + 1.0f),
+               (int)floorf(fminf(a[18] * scale, 1e8f) - 1.0f), (int)floorf(fminf(a[19] * scale, 1e8f) - 1.0f)),
       to);
+  if (has_rc) {
+    MBStrip rin = mb_strip((int)ceilf(fmaxf(a[60] * scale, -1e8f) + m), (int)ceilf(fmaxf(a[61] * scale, -1e8f) + m),
+                           (int)floorf(fminf(a[62] * scale, 1e8f) - m), (int)floorf(fminf(a[63] * scale, 1e8f) - m));
+    in = mb_strip_meet(in, rin);
+  }
   if (has_orc) {
     MBStrip oin = mb_strip((int)ceilf(fmaxf(a[40] * scale, -1e8f) + m), (int)ceilf(fmaxf(a[41] * scale, -1e8f) + m),
                            (int)floorf(fminf(a[42] * scale, 1e8f) - m), (int)floorf(fminf(a[43] * scale, 1e8f) - m));
@@ -224,10 +233,10 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
     float lc[4];
     for (int k = 0; k < 4; k++)
       lc[k] = a[24 + k] > 0.0f ? a[24 + k] * (a[28 + k] >= 1.0f ? 1.25f : 1.75f) * scale + m : 0.0f;
-    int cc2 = (int)ceilf(fmaxf(a[16] * scale, -1e8f) + fmaxf(lc[0], lc[3]));
-    int cc3 = (int)floorf(fminf(a[18] * scale, 1e8f) - fmaxf(lc[1], lc[2]));
-    int cr2 = (int)ceilf(fmaxf(a[17] * scale, -1e8f) + fmaxf(lc[0], lc[1]));
-    int cr3 = (int)floorf(fminf(a[19] * scale, 1e8f) - fmaxf(lc[2], lc[3]));
+    int cc2 = (int)ceilf(fmaxf(a[60] * scale, -1e8f) + fmaxf(lc[0], lc[3]));
+    int cc3 = (int)floorf(fminf(a[62] * scale, 1e8f) - fmaxf(lc[1], lc[2]));
+    int cr2 = (int)ceilf(fmaxf(a[61] * scale, -1e8f) + fmaxf(lc[0], lc[1]));
+    int cr3 = (int)floorf(fminf(a[63] * scale, 1e8f) - fmaxf(lc[2], lc[3]));
     if (cc2 > c2) c2 = cc2;
     if (cc3 < c3) c3 = cc3;
     if (cr2 > r2) r2 = cr2;
@@ -272,7 +281,7 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
 
 // Whether instance i (of `count` in f) might be drawn in strips: what mb_bands looks at first.
 static inline int mb_band_kind(const float *f, int32_t i) {
-  int kind = (int)(f[(size_t)i * 60 + 5] + 0.5f);
+  int kind = (int)(f[(size_t)i * MB_BAND_INST + 5] + 0.5f);
   return kind == 0 || kind == 2;
 }
 
@@ -287,7 +296,7 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
     off = e && e[0] == '0';
   }
   if (off) return -1;
-  const float *a = f + (size_t)i * 60;
+  const float *a = f + (size_t)i * MB_BAND_INST;
   int kind = (int)(a[5] + 0.5f);
   // (nothing turned: its strips are where it is laid out; no ground under bare adaptive words, slot 23 < 0 except tail bubbles)
   int tail = (kind == 0) && mb_is_tail_bubble(a);
@@ -303,7 +312,7 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       // under the box drawn right after it, opaque: what it writes inside that box written over whole (alpha 1,
       // cover 1: a clip of straight edges, no outer, nothing fading), its border as opaque, no notch, tail, or bare adaptive ink
       if (i + 1 >= count) return -1;
-      const float *b = a + 60;
+      const float *b = a + MB_BAND_INST;
       if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0 || b[23] < 0) return -1;
       if (b[6] > 0 && b[15] != 1.0f) return -1;
       if (!mb_cut_alike(a, b)) return -1;

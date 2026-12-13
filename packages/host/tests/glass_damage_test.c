@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define MB_INST 60
+#define MB_INST 64
 #include "glass_damage.h"
 
 static int failed;

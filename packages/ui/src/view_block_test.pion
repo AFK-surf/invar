@@ -1,4 +1,4 @@
-// ViewBlock node-level 60-Double instance cache tests:
+// ViewBlock node-level 64-Double instance cache tests:
 // 1. 100% bit-exact parity (`< 1e-6`) vs uncached direct encoding across complex mixed pages
 //    (200-row list, rounded clip, scroll fading, rotated node, CJK truncation #8083, shadows,
 //    images, and adaptive liquid glass #8094) over initial + 3 scroll frames + 1 badge-update frame.

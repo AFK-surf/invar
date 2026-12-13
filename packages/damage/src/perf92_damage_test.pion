@@ -40,7 +40,7 @@ test "perf92: unrolled same_pair_diff matches reference for all 60 slots, -0.0, 
   a[inst_size] = 0.0
   b[0] = -0.0
   d92_check(same_pair_diff(a, 1, b, 0) == -1, "-0.0 must equal +0.0")
-  // Single-slot mutation in every slot 0..<60 returns the exact 8-slot chunk offset.
+  // Single-slot mutation in every slot 0..<64 returns the exact 8-slot chunk offset.
   for j in 0..<inst_size {
     let prev = b[j]
     b[j] = prev + 1.0

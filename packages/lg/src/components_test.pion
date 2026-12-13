@@ -1376,7 +1376,7 @@ test "lg_capsule_lens_panel_and_collapsible_tabs_slide_invariants" {
   let mut t2_adaptive = 0
   let mut k2 = 0
   while k2 < sc2.ninst {
-    let b = k2 * 60
+    let b = k2 * 64
     if sc2.inst[b + 5].to_int() == 6 {
       debug_assert(sc2.inst[b + 14] < 0.0, "liquid_collapsible_tabs_node glass must enable adaptive=true")
       t2_adaptive += 1
@@ -1416,7 +1416,7 @@ test "lg_capsule_lens_panel_and_collapsible_tabs_slide_invariants" {
   let mut t3_adaptive = 0
   let mut k3 = 0
   while k3 < sc3.ninst {
-    let b = k3 * 60
+    let b = k3 * 64
     if sc3.inst[b + 5].to_int() == 6 {
       debug_assert(sc3.inst[b + 14] < 0.0, "liquid_bottom_tabs_node glass must enable adaptive=true")
       t3_adaptive += 1

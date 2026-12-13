@@ -796,6 +796,11 @@ int main(void) {
         float sc_rnd0[8 * MB_INST], sc_rnd1[8 * MB_INST];
         memcpy(sc_rnd0, sc0, (size_t)n * MB_INST * sizeof(float));
         sc_rnd0[1 * MB_INST + 24] = sc_rnd0[1 * MB_INST + 25] = sc_rnd0[1 * MB_INST + 26] = sc_rnd0[1 * MB_INST + 27] = 6.0;
+        // (its rounded shape its clip's rect whole, its square cut that grown by a point: scene.pion's push_box_clip)
+        for (int j = 0; j < 4; j++) {
+          sc_rnd0[1 * MB_INST + 60 + j] = sc_rnd0[1 * MB_INST + 16 + j];
+          sc_rnd0[1 * MB_INST + 16 + j] += j < 2 ? -1.0f : 1.0f;
+        }
         memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(float));
         sc_rnd1[1 * MB_INST + 8] = 0.90;
         glass_forget(); shown_ok = 0; canvas_ok = 0;

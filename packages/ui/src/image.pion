@@ -1497,8 +1497,9 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
         // avatar container), where a <=0.5px shift would open a 0.5px gap on one side and clip 0.5px on the other.
         // Requiring clip extent <= box extent + 1px keeps scroll-viewport clips unaffected (preserving ListRiding parity).
         let ck = clip_top()
-        let tight_x = ck >= 0 && (clip_stack[ck + 2] - clip_stack[ck]) <= w + 1.0 / sc
-        let tight_y = ck >= 0 && (clip_stack[ck + 3] - clip_stack[ck + 1]) <= h + 1.0 / sc
+        let seen = clip_seen_at(if ck >= 0 { ck } else { 0 })
+        let tight_x = ck >= 0 && (seen[2] - seen[0]) <= w + 1.0 / sc
+        let tight_y = ck >= 0 && (seen[3] - seen[1]) <= h + 1.0 / sc
         let rest_x = snap_bx + (x - bx) / snap_s
         let rest_y = snap_by + (y - by) / snap_s
         let snap_dx = if tight_x { 0.0 } else { snap_vector_px(rest_x, sc) - rest_x }

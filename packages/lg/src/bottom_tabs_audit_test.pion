@@ -377,7 +377,7 @@ test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
     let mut max_dot_h = 0.0
     let mut i = 0
     while i < sc.ninst {
-      let b = i * 60
+      let b = i * 64
       let kind = (sc.inst[b + 5].to_double() + 0.5).to_int()
       let iy = sc.inst[b + 1].to_double()
       let ih = sc.inst[b + 3].to_double()

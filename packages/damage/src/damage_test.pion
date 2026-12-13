@@ -2,9 +2,9 @@
 // Damage and occlusion tests.
 
 fn mk_frame(rects : Array[(Double, Double, Double, Double, Int)]) -> FixedArray[Float] {
-  let a = make_floats(rects.length() * 60, f0)
+  let a = make_floats(rects.length() * 64, f0)
   for k, r in rects {
-    let o = k * 60
+    let o = k * 64
     let (x, y, w, h, kind) = r
     a[o] = x.to_float()
     a[o + 1] = y.to_float()
@@ -30,12 +30,12 @@ fn copy_frame(a : FixedArray[Float]) -> FixedArray[Float] {
 
 fn seen_frame(a : FixedArray[Float]) -> Damage {
   let d = Damage::new()
-  let _ = d.next(a, a.length() / 60, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  let _ = d.next(a, a.length() / 64, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
   d
 }
 
 fn next_frame(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
-  d.next(a, a.length() / 60, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  d.next(a, a.length() / 64, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
 }
 
 fn near_d(a : Double, b : Double) -> Bool {
@@ -60,16 +60,16 @@ fn rects_eq(a : Array[(Double, Double, Double, Double)], b : Array[(Double, Doub
 
 fn headed(id : Int, n : Int, dy : Double, junk : Double) -> FixedArray[Float] {
   let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0)])
-  let b = make_floats((1 + n) * 60, junk.to_float())
-  blit_floats(a, 0, b, 0, 60)
-  for j in 60..<120 {
+  let b = make_floats((1 + n) * 64, junk.to_float())
+  blit_floats(a, 0, b, 0, 64)
+  for j in 64..<128 {
     b[j] = 0.0
   }
-  b[60 + 1] = dy.to_float()
-  b[60 + 5] = 13.0
-  b[60 + 12] = Float::from_int(id)
-  b[60 + 13] = 0.0
-  b[60 + 14] = Float::from_int(n)
+  b[64 + 1] = dy.to_float()
+  b[64 + 5] = 13.0
+  b[64 + 12] = Float::from_int(id)
+  b[64 + 13] = 0.0
+  b[64 + 14] = Float::from_int(n)
   b
 }
 
@@ -86,11 +86,11 @@ test "damage: changed instance and moved instance" {
   let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 50.0, 20.0, 10.0, 0)])
   let d = seen_frame(a)
   let b = copy_frame(a)
-  b[60 + 8] = 0.5
+  b[64 + 8] = 0.5
   debug_assert(rects_eq(next_frame(d, b), [(98.0, 48.0, 24.0, 14.0)]), "changed reach")
   let d2 = seen_frame(a)
   let b2 = copy_frame(a)
-  b2[60] = 130.0
+  b2[64] = 130.0
   debug_assert(rects_eq(next_frame(d2, b2), [(98.0, 48.0, 54.0, 14.0)]), "moved reach")
 }
 
@@ -177,10 +177,10 @@ test "damage: band pieces, stream vs native view, glass capture" {
   a[13] = 2.0
   let d = seen_frame(a)
   let b = copy_frame(a)
-  b[60] = 0.25
+  b[64] = 0.25
   debug_assert(rects_eq(next_frame(d, b), []), "unrelated piece")
   let c = copy_frame(b)
-  c[120 + 8] = 0.25
+  c[128 + 8] = 0.25
   debug_assert(rects_eq(next_frame(d, c), [(48.0, 48.0, 34.0, 12.0)]), "band piece changed")
 
   let st = mk_frame([(10.0, 10.0, 20.0, 20.0, 4)])
@@ -193,11 +193,11 @@ test "damage: band pieces, stream vs native view, glass capture" {
   debug_assert(rects_eq(next_frame(dnv, nv), []), "native view static")
 
   let ga = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (200.0, 10.0, 4.0, 4.0, 0), (100.0, 20.0, 80.0, 20.0, 5)])
-  ga[120 + 7] = 4.0
-  ga[120 + 20] = -1.0
+  ga[128 + 7] = 4.0
+  ga[128 + 20] = -1.0
   let dg = seen_frame(ga)
   let gb = copy_frame(ga)
-  gb[60] = 190.0
+  gb[64] = 190.0
   debug_assert(rects_eq(next_frame(dg, gb), [(84.0, 4.0, 122.0, 52.0)]), "glass expands")
 }
 
@@ -214,7 +214,7 @@ test "damage: parts merging up to 4 and known rects" {
   let d = seen_frame(a)
   let b = copy_frame(a)
   for k in 1..<7 {
-    b[k * 60 + 8] = 0.0
+    b[k * 64 + 8] = 0.0
   }
   debug_assert(
     rects_eq(next_frame(d, b), [(8.0, 8.0, 18.0, 198.0), (298.0, 8.0, 8.0, 8.0), (298.0, 198.0, 8.0, 8.0), (198.0, 98.0, 8.0, 8.0)]),
@@ -225,7 +225,7 @@ test "damage: parts merging up to 4 and known rects" {
   let dk = seen_frame(ka)
   let kb = copy_frame(ka)
   debug_assert(rects_eq(dk.next(kb, 2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, known=[(0.0, 0.0, 100.0, 50.0)]), [(0.0, 0.0, 100.0, 50.0)]), "known alone")
-  kb[60 + 8] = 0.5
+  kb[64 + 8] = 0.5
   debug_assert(rects_eq(dk.next(kb, 2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, known=[(0.0, 0.0, 100.0, 50.0)]), [(0.0, 0.0, 100.0, 50.0), (298.0, 198.0, 24.0, 24.0)]), "known plus diff")
   debug_assert(rects_eq(dk.next(copy_frame(kb), 2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, known=[(0.0, 0.0, 400.0, 200.0)]), [(0.0, 0.0, -1.0, -1.0)]), "known whole")
 }
@@ -255,7 +255,7 @@ test "damage: headers and moved fast path" {
 }
 
 fn kept_count(d : Damage, a : FixedArray[Float]) -> Int {
-  let (_, n) = d.occlude(a, a.length() / 60, 400.0, 300.0)
+  let (_, n) = d.occlude(a, a.length() / 64, 400.0, 300.0)
   n
 }
 
@@ -270,7 +270,7 @@ fn sheet_over_rows() -> FixedArray[Float] {
     (0.0, 100.0, 400.0, 200.0, 0),
   ])
   for j in 36..<38 {
-    a[6 * 60 + j] = 16.0
+    a[6 * 64 + j] = 16.0
   }
   a
 }
@@ -279,11 +279,11 @@ test "occlude: opaque sheet hides covered rows, respects round corners and glass
   let d = Damage::new()
   debug_assert(kept_count(d, sheet_over_rows()) == 4, "3 rows hidden")
   let a = sheet_over_rows()
-  a[3 * 60 + 1] = 120.0
+  a[3 * 64 + 1] = 120.0
   debug_assert(kept_count(d, a) == 5, "row under corner kept")
 
   let b = sheet_over_rows()
-  b[6 * 60 + 11] = 0.5
+  b[6 * 64 + 11] = 0.5
   debug_assert(kept_count(d, b) == 7, "translucent sheet hides nothing")
 
   let g = mk_frame([
@@ -291,7 +291,7 @@ test "occlude: opaque sheet hides covered rows, respects round corners and glass
     (20.0, 120.0, 200.0, 100.0, 5),
     (0.0, 100.0, 400.0, 200.0, 0),
   ])
-  g[60 + 20] = -1.0
+  g[64 + 20] = -1.0
   debug_assert(kept_count(d, g) == 1, "wholly covered frosted glass and row under it are hidden")
 
   let g_vis = mk_frame([
@@ -299,12 +299,12 @@ test "occlude: opaque sheet hides covered rows, respects round corners and glass
     (20.0, 60.0, 200.0, 100.0, 5),
     (0.0, 100.0, 400.0, 200.0, 0),
   ])
-  g_vis[60 + 20] = -1.0
+  g_vis[64 + 20] = -1.0
   debug_assert(kept_count(d, g_vis) == 3, "visible glass sees under it")
 
   let small = mk_frame([(10.0, 10.0, 20.0, 20.0, 0), (0.0, 0.0, 100.0, 100.0, 0)])
   debug_assert(kept_count(d, small) == 2, "under 1/8 window hides nothing")
-  small[60 + 2] = 160.0
+  small[64 + 2] = 160.0
   debug_assert(kept_count(d, small) == 1, "over 1/8 window hides")
 }
 
@@ -322,18 +322,18 @@ test "occlude: headers and occlude_moved fast path" {
       (0.0, z, 0.0, 0.0, 13),
       (0.0, 0.0, 0.0, 0.0, 0),
     ])
-    a[60 + 12] = 7.0
-    a[60 + 14] = 3.0
-    a[5 * 60 + 12] = 8.0
-    a[5 * 60 + 14] = 2.0
-    a[60 + 16] = 0.0
-    a[60 + 17] = 0.0
-    a[60 + 18] = 0.0
-    a[60 + 19] = 0.0
-    a[5 * 60 + 16] = 0.0
-    a[5 * 60 + 17] = 0.0
-    a[5 * 60 + 18] = 0.0
-    a[5 * 60 + 19] = 0.0
+    a[64 + 12] = 7.0
+    a[64 + 14] = 3.0
+    a[5 * 64 + 12] = 8.0
+    a[5 * 64 + 14] = 2.0
+    a[64 + 16] = 0.0
+    a[64 + 17] = 0.0
+    a[64 + 18] = 0.0
+    a[64 + 19] = 0.0
+    a[5 * 64 + 16] = 0.0
+    a[5 * 64 + 17] = 0.0
+    a[5 * 64 + 18] = 0.0
+    a[5 * 64 + 19] = 0.0
     a
   }
   let _ = d.occlude(mk_at(20.0, 120.0), 7, 400.0, 300.0)
@@ -361,11 +361,11 @@ test "damage + occlude: blur_layer (kind 14/15) expands reach by 3*sigma+2, dirt
     (100.0, 100.0, 40.0, 30.0, 15),
   ])
   bl[7] = 4.0
-  bl[2 * 60 + 7] = 4.0
+  bl[2 * 64 + 7] = 4.0
   let d = seen_frame(bl)
   // Mutating only the tiny inner child (105,105,10,10) must expand dirty rect to the full blur layer reach (84,84,72,62)
   let bl2 = copy_frame(bl)
-  bl2[60 + 8] = 0.25
+  bl2[64 + 8] = 0.25
   debug_assert(rects_eq(next_frame(d, bl2), [(84.0, 84.0, 72.0, 62.0)]), "inner blur child change dirties full expanded blur layer")
 
   // 2. Occlusion: an opaque rect >= 1/8 window INSIDE a blur layer must NOT occlude the background behind the blur layer
@@ -375,8 +375,8 @@ test "damage + occlude: blur_layer (kind 14/15) expands reach by 3*sigma+2, dirt
     (20.0, 20.0, 300.0, 200.0, 0), // opaque rect inside blur layer (> 1/8 window)
     (20.0, 20.0, 300.0, 200.0, 15), // pop blur layer
   ])
-  occ[60 + 7] = 6.0
-  occ[3 * 60 + 7] = 6.0
+  occ[64 + 7] = 6.0
+  occ[3 * 64 + 7] = 6.0
   let docc = Damage::new()
   debug_assert(kept_count(docc, occ) == 4, "opaque rect inside blur layer must not occlude background behind it")
 
@@ -387,57 +387,57 @@ test "damage + occlude: blur_layer (kind 14/15) expands reach by 3*sigma+2, dirt
     (0.0, 0.0, 400.0, 300.0, 0),
   ])
   occ2[7] = 3.0
-  occ2[60 + 7] = 3.0
+  occ2[64 + 7] = 3.0
   debug_assert(kept_count(docc, occ2) == 3, "kind=14 and kind=15 are not hideable")
 }
 
 test "bubble tail instances (kind 0, 5, 6) expand damage reach by at least 8pt past x1" {
   // 1. Solid bubble tail (kind 0, slots 21..22 == 0, slot 23 == -1.0)
   let a0 = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 0)])
-  a0[60 + 23] = -1.0
+  a0[64 + 23] = -1.0
   let d0 = seen_frame(a0)
   let b0 = copy_frame(a0)
-  b0[60 + 8] = 0.5
+  b0[64 + 8] = 0.5
   let r0 = next_frame(d0, b0)
   debug_assert(r0.length() == 1, "kind 0 tail must produce 1 dirty rect")
   debug_assert(r0[0].0 + r0[0].2 >= 188.0, "kind 0 tail reach must cover x1+8")
 
   // 2. Frosted bubble tail (kind 5, slots 21..22 == 0, slot 23 == -1.0)
   let a5 = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 5)])
-  a5[60 + 7] = 2.0
-  a5[60 + 20] = -1.0
-  a5[60 + 23] = -1.0
+  a5[64 + 7] = 2.0
+  a5[64 + 20] = -1.0
+  a5[64 + 23] = -1.0
   let d5 = seen_frame(a5)
   let b5 = copy_frame(a5)
-  b5[60 + 8] = 0.5
+  b5[64 + 8] = 0.5
   let r5 = next_frame(d5, b5)
   debug_assert(r5.length() == 1, "kind 5 tail must produce 1 dirty rect")
   debug_assert(r5[0].0 + r5[0].2 >= 188.0, "kind 5 tail reach must cover x1+8")
 
   // 3. Liquid bubble tail (kind 6, slot 23 == -1.0)
   let a6 = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 6)])
-  a6[60 + 7] = 2.0
-  a6[60 + 20] = -1.0
-  a6[60 + 21] = 22.0
-  a6[60 + 22] = 0.05
-  a6[60 + 23] = -1.0
+  a6[64 + 7] = 2.0
+  a6[64 + 20] = -1.0
+  a6[64 + 21] = 22.0
+  a6[64 + 22] = 0.05
+  a6[64 + 23] = -1.0
   let d6 = seen_frame(a6)
   let b6 = copy_frame(a6)
-  b6[60 + 8] = 0.5
+  b6[64 + 8] = 0.5
   let r6 = next_frame(d6, b6)
   debug_assert(r6.length() == 1, "kind 6 tail must produce 1 dirty rect")
   debug_assert(r6[0].0 + r6[0].2 >= 188.0, "kind 6 tail reach must cover x1+8")
 
   // 4. Frosted bubble tail (kind 5) respects clip rect when cut=true in glass_box
   let a5c = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 5)])
-  a5c[60 + 7] = 2.0
-  a5c[60 + 20] = -1.0
-  a5c[60 + 23] = -1.0
+  a5c[64 + 7] = 2.0
+  a5c[64 + 20] = -1.0
+  a5c[64 + 23] = -1.0
   // Clip x1 to 182.0 (tighter than x1 + 8 = 188.0)
-  a5c[60 + 16] = 100.0
-  a5c[60 + 17] = 80.0
-  a5c[60 + 18] = 182.0
-  a5c[60 + 19] = 120.0
+  a5c[64 + 16] = 100.0
+  a5c[64 + 17] = 80.0
+  a5c[64 + 18] = 182.0
+  a5c[64 + 19] = 120.0
   let g_cut = Rect::none()
   glass_box(a5c, 1, g_cut, cut=true)
   debug_assert(g_cut.x1 == 182.0, "kind 5 tail glass_box(cut=true) must intersect with clip x1")
@@ -457,7 +457,7 @@ test "damage: unhashed tail slots still trigger exact dirty rect via full 60-slo
     (40.0, 50.0, 60.0, 30.0, 0),
     (200.0, 200.0, 50.0, 20.0, 0),
   ])
-  b[3 * 60 + 53] = 12.0
+  b[3 * 64 + 53] = 12.0
   let rects = next_frame(d, b)
   debug_assert(rects.length() == 2, "expected exactly 2 dirty rects (inserted + slot-53 mutated), got " + rects.length().to_string())
   let mut covers_ins = false
@@ -481,17 +481,17 @@ test "damage: unhashed tail slots still trigger exact dirty rect via full 60-slo
     (100.0, 100.0, 40.0, 30.0, 0),
     (100.0, 100.0, 40.0, 30.0, 0),
   ])
-  c[1 * 60 + 53] = 4.0
-  c[2 * 60 + 53] = 8.0
-  c[3 * 60 + 53] = 16.0
+  c[1 * 64 + 53] = 4.0
+  c[2 * 64 + 53] = 8.0
+  c[3 * 64 + 53] = 16.0
   let dc = seen_frame(c)
   let c2 = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
     (100.0, 100.0, 40.0, 30.0, 0),
     (100.0, 100.0, 40.0, 30.0, 0),
   ])
-  c2[1 * 60 + 53] = 8.0
-  c2[2 * 60 + 53] = 16.0
+  c2[1 * 64 + 53] = 8.0
+  c2[2 * 64 + 53] = 16.0
   let r2 = next_frame(dc, c2)
   debug_assert(r2.length() == 1, "same-hash deletion differing only in slot 53 must produce 1 dirty rect")
   debug_assert(
@@ -513,7 +513,7 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   d.group_set(8, g8, 2)
 
   // Uncompacted 8-instance frame: [pre, header(id=7, span=4), pad*3, header(id=8, span=2), pad*1, post]
-  let frame = make_floats(8 * 60, f0)
+  let frame = make_floats(8 * 64, f0)
   // slot 0: pre rect
   frame[0] = 0.0
   frame[1] = 0.0
@@ -522,26 +522,26 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   frame[8] = 1.0
   frame[11] = 1.0
   // slot 1: kind==13 header for group 7 (span=4 -> slots 1..4)
-  frame[1 * 60 + 0] = 5.0
-  frame[1 * 60 + 1] = 10.0
-  frame[1 * 60 + 5] = 13.0
-  frame[1 * 60 + 12] = 7.0
-  frame[1 * 60 + 13] = 0.0
-  frame[1 * 60 + 14] = 4.0
+  frame[1 * 64 + 0] = 5.0
+  frame[1 * 64 + 1] = 10.0
+  frame[1 * 64 + 5] = 13.0
+  frame[1 * 64 + 12] = 7.0
+  frame[1 * 64 + 13] = 0.0
+  frame[1 * 64 + 14] = 4.0
   // slot 5: kind==13 header for group 8 (span=2 -> slots 5..6)
-  frame[5 * 60 + 0] = 2.0
-  frame[5 * 60 + 1] = 3.0
-  frame[5 * 60 + 5] = 13.0
-  frame[5 * 60 + 12] = 8.0
-  frame[5 * 60 + 13] = 0.0
-  frame[5 * 60 + 14] = 2.0
+  frame[5 * 64 + 0] = 2.0
+  frame[5 * 64 + 1] = 3.0
+  frame[5 * 64 + 5] = 13.0
+  frame[5 * 64 + 12] = 8.0
+  frame[5 * 64 + 13] = 0.0
+  frame[5 * 64 + 14] = 2.0
   // slot 7: post rect
-  frame[7 * 60 + 0] = 0.0
-  frame[7 * 60 + 1] = 150.0
-  frame[7 * 60 + 2] = 200.0
-  frame[7 * 60 + 3] = 48.0
-  frame[7 * 60 + 10] = 1.0
-  frame[7 * 60 + 11] = 1.0
+  frame[7 * 64 + 0] = 0.0
+  frame[7 * 64 + 1] = 150.0
+  frame[7 * 64 + 2] = 200.0
+  frame[7 * 64 + 3] = 48.0
+  frame[7 * 64 + 10] = 1.0
+  frame[7 * 64 + 11] = 1.0
 
   let _ = d.next(frame, 8, 400.0, 300.0, 2.0, 0.1, 0.2, 0.3, groups=true)
   match d.last_frame() {
@@ -549,28 +549,28 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
       check(n == 8, "expected expanded count 8, got \{n}")
       check(w == 400.0 && h == 300.0 && sc == 2.0 && r == 0.1 && gg == 0.2 && b == 0.3, "frame metadata preserved")
       check(out[2] == 40.0 && out[8] == 1.0, "slot 0 pre rect intact")
-      check(out[1 * 60 + 5] == 13.0 && out[1 * 60 + 12] == 7.0 && out[1 * 60 + 14] == 4.0, "slot 1 header 7 intact")
+      check(out[1 * 64 + 5] == 13.0 && out[1 * 64 + 12] == 7.0 && out[1 * 64 + 14] == 4.0, "slot 1 header 7 intact")
       // placeholder slots 2..4 must be zeroed
       for p in 2..<5 {
-        check(out[p * 60 + 5] == 0.0 && out[p * 60 + 2] == 0.0 && out[p * 60 + 11] == 0.0, "slot \{p} placeholder zeroed")
+        check(out[p * 64 + 5] == 0.0 && out[p * 64 + 2] == 0.0 && out[p * 64 + 11] == 0.0, "slot \{p} placeholder zeroed")
       }
-      check(out[5 * 60 + 5] == 13.0 && out[5 * 60 + 12] == 8.0 && out[5 * 60 + 14] == 2.0, "slot 5 header 8 intact")
-      check(out[6 * 60 + 5] == 0.0 && out[6 * 60 + 11] == 0.0, "slot 6 placeholder zeroed")
-      check(out[7 * 60 + 1] == 150.0 && out[7 * 60 + 10] == 1.0 && out[7 * 60 + 11] == 1.0, "slot 7 post rect intact")
+      check(out[5 * 64 + 5] == 13.0 && out[5 * 64 + 12] == 8.0 && out[5 * 64 + 14] == 2.0, "slot 5 header 8 intact")
+      check(out[6 * 64 + 5] == 0.0 && out[6 * 64 + 11] == 0.0, "slot 6 placeholder zeroed")
+      check(out[7 * 64 + 1] == 150.0 && out[7 * 64 + 10] == 1.0 && out[7 * 64 + 11] == 1.0, "slot 7 post rect intact")
     }
     None => panic("expected Some from last_frame after grouped next")
   }
 
   // Fast-path Damage::moved updates header 7's dx/dy in place and last_frame still returns expanded 8 slots.
-  frame[1 * 60 + 0] = 25.0
-  frame[1 * 60 + 1] = 30.0
+  frame[1 * 64 + 0] = 25.0
+  frame[1 * 64 + 1] = 30.0
   let moved_parts = d.moved(frame, 8, 400.0, 300.0, 2.0, 0.1, 0.2, 0.3, [1])
   check(moved_parts is Some(_), "moved fast path must succeed")
   match d.last_frame() {
     Some((out, n, _, _, _, _, _, _)) => {
       check(n == 8, "moved fast path must preserve expanded count 8, got \{n}")
-      check(out[1 * 60 + 0] == 25.0 && out[1 * 60 + 1] == 30.0 && out[1 * 60 + 12] == 7.0, "moved header dx/dy updated")
-      check(out[7 * 60 + 1] == 150.0 && out[7 * 60 + 10] == 1.0, "post rect still at slot 7 after moved")
+      check(out[1 * 64 + 0] == 25.0 && out[1 * 64 + 1] == 30.0 && out[1 * 64 + 12] == 7.0, "moved header dx/dy updated")
+      check(out[7 * 64 + 1] == 150.0 && out[7 * 64 + 10] == 1.0, "post rect still at slot 7 after moved")
     }
     None => panic("expected Some from last_frame after moved")
   }
@@ -582,7 +582,7 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   restore()
   match d.last_frame() {
     Some((out, n, _, _, _, _, _, _)) => {
-      check(n == 8 && out[7 * 60 + 1] == 150.0, "window_take/restore must keep prev_grouped expansion")
+      check(n == 8 && out[7 * 64 + 1] == 150.0, "window_take/restore must keep prev_grouped expansion")
     }
     None => panic("restored window must recover last_frame")
   }
@@ -592,17 +592,17 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   let d2 = Damage::new()
   let one_box = mk_frame([(10.0, 10.0, 30.0, 20.0, 0), (10.0, 40.0, 30.0, 20.0, 0)])
   d2.group_set(9, one_box, 2)
-  let grouped_f = make_floats(3 * 60, f0)
-  grouped_f[0 * 60 + 5] = 13.0
-  grouped_f[0 * 60 + 12] = 9.0
-  grouped_f[0 * 60 + 14] = 2.0
+  let grouped_f = make_floats(3 * 64, f0)
+  grouped_f[0 * 64 + 5] = 13.0
+  grouped_f[0 * 64 + 12] = 9.0
+  grouped_f[0 * 64 + 14] = 2.0
   // slot 2: third box
-  grouped_f[2 * 60 + 0] = 10.0
-  grouped_f[2 * 60 + 1] = 70.0
-  grouped_f[2 * 60 + 2] = 30.0
-  grouped_f[2 * 60 + 3] = 20.0
-  grouped_f[2 * 60 + 8] = 1.0
-  grouped_f[2 * 60 + 11] = 1.0
+  grouped_f[2 * 64 + 0] = 10.0
+  grouped_f[2 * 64 + 1] = 70.0
+  grouped_f[2 * 64 + 2] = 30.0
+  grouped_f[2 * 64 + 3] = 20.0
+  grouped_f[2 * 64 + 8] = 1.0
+  grouped_f[2 * 64 + 11] = 1.0
   let _ = d2.next(grouped_f, 3, 200.0, 200.0, 1.0, 0.0, 0.0, 0.0, groups=true)
   d2.group_drop(9)
   let flat_f = mk_frame([(10.0, 10.0, 30.0, 20.0, 0), (10.0, 40.0, 30.0, 20.0, 0)])
@@ -610,7 +610,7 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   match d2.last_frame() {
     Some((out, n, _, _, _, _, _, _)) => {
       check(n == 2, "flat frame after grouped->flat transition must have n=2, got \{n}")
-      check(out[0 * 60 + 5] == 0.0 && out[1 * 60 + 5] == 0.0, "flat frame must not retain stale kind==13 header")
+      check(out[0 * 64 + 5] == 0.0 && out[1 * 64 + 5] == 0.0, "flat frame must not retain stale kind==13 header")
     }
     None => panic("expected Some after grouped->flat transition")
   }
@@ -635,17 +635,17 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
     (500.0, 100.0, 80.0, 60.0, 4),
     (500.0, 300.0, 100.0, 80.0, 17),
   ])
-  frame[1 * 60 + 20] = Float::from_int(tid_a)
-  frame[2 * 60 + 20] = Float::from_int(tid_b)
-  frame[3 * 60 + 20] = Float::from_int(tid_b)
-  frame[3 * 60 + 32] = 500.0
-  frame[3 * 60 + 33] = 300.0
-  frame[3 * 60 + 34] = 600.0
-  frame[3 * 60 + 35] = 300.0
-  frame[3 * 60 + 36] = 600.0
-  frame[3 * 60 + 37] = 380.0
-  frame[3 * 60 + 38] = 500.0
-  frame[3 * 60 + 39] = 380.0
+  frame[1 * 64 + 20] = Float::from_int(tid_a)
+  frame[2 * 64 + 20] = Float::from_int(tid_b)
+  frame[3 * 64 + 20] = Float::from_int(tid_b)
+  frame[3 * 64 + 32] = 500.0
+  frame[3 * 64 + 33] = 300.0
+  frame[3 * 64 + 34] = 600.0
+  frame[3 * 64 + 35] = 300.0
+  frame[3 * 64 + 36] = 600.0
+  frame[3 * 64 + 37] = 380.0
+  frame[3 * 64 + 38] = 500.0
+  frame[3 * 64 + 39] = 380.0
 
   // Frame 1: initial full present.
   let p0 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
@@ -682,15 +682,15 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
   check(p5.length() == 0, "offscreen dirty tid must emit 0 damage rects, got \{p5.length()}")
 
   // Frame 6: seg != seg_old (new sibling inserted while tid_a is dirty) -> both sibling and tid_a dirty.
-  let frame5 = make_floats(5 * 60, f0)
-  frame.blit_to(frame5, len=4 * 60, src_offset=0, dst_offset=0)
-  frame5[4 * 60 + 0] = 700.0
-  frame5[4 * 60 + 1] = 500.0
-  frame5[4 * 60 + 2] = 40.0
-  frame5[4 * 60 + 3] = 40.0
-  frame5[4 * 60 + 11] = 1.0
-  frame5[4 * 60 + 18] = 1.0e9
-  frame5[4 * 60 + 19] = 1.0e9
+  let frame5 = make_floats(5 * 64, f0)
+  frame.blit_to(frame5, len=4 * 64, src_offset=0, dst_offset=0)
+  frame5[4 * 64 + 0] = 700.0
+  frame5[4 * 64 + 1] = 500.0
+  frame5[4 * 64 + 2] = 40.0
+  frame5[4 * 64 + 3] = 40.0
+  frame5[4 * 64 + 11] = 1.0
+  frame5[4 * 64 + 18] = 1.0e9
+  frame5[4 * 64 + 19] = 1.0e9
   d.mark_tex_dirty(tid_a)
   let p6 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   check(p6.length() == 2, "seg!=seg_old with dirty tid_a must dirty both tid_a and new sibling, got \{p6.length()}")
@@ -722,26 +722,26 @@ test "damage: progressive scroll-edge blur uses zero blur margin and stays isola
   let d = Damage::new()
   // Frame 1: sidebar progressive blur at x=46..296, y=0..43 (kind=5, blur=8.5, a[22]=-1.0)
   // plus a scrolling item in an adjacent column at x=306..900, y=10..50 (10pt right of sidebar).
-  let frame0 = make_floats(2 * 60, f0)
+  let frame0 = make_floats(2 * 64, f0)
   frame0[0] = 46.0; frame0[1] = 0.0; frame0[2] = 250.0; frame0[3] = 43.0
   frame0[5] = 5.0; frame0[7] = 8.5; frame0[11] = 0.96; frame0[16] = 0.0; frame0[17] = 0.0; frame0[18] = 296.0; frame0[19] = 866.0
   frame0[20] = -1.0; frame0[22] = -1.0
-  frame0[60 + 0] = 306.0; frame0[60 + 1] = 10.0; frame0[60 + 2] = 594.0; frame0[60 + 3] = 40.0
-  frame0[60 + 5] = 0.0; frame0[60 + 11] = 1.0; frame0[60 + 16] = 296.0; frame0[60 + 17] = 0.0; frame0[60 + 18] = 1024.0; frame0[60 + 19] = 866.0
+  frame0[64 + 0] = 306.0; frame0[64 + 1] = 10.0; frame0[64 + 2] = 594.0; frame0[64 + 3] = 40.0
+  frame0[64 + 5] = 0.0; frame0[64 + 11] = 1.0; frame0[64 + 16] = 296.0; frame0[64 + 17] = 0.0; frame0[64 + 18] = 1024.0; frame0[64 + 19] = 866.0
   let p0 = d.next(frame0, 2, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
   check(p0.length() == 1 && p0[0].2 < 0.0, "initial frame is full")
 
   // Frame 2: move the adjacent column item vertically by 12pt — must NOT pull in the sidebar progressive blur!
-  let frame1 = make_floats(2 * 60, f0)
-  frame0.blit_to(frame1, len=2 * 60, src_offset=0, dst_offset=0)
-  frame1[60 + 1] = 22.0
+  let frame1 = make_floats(2 * 64, f0)
+  frame0.blit_to(frame1, len=2 * 64, src_offset=0, dst_offset=0)
+  frame1[64 + 1] = 22.0
   let p1 = d.next(frame1, 2, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
   check(p1.length() == 1 && p1[0].2 > 0.0, "adjacent scroll must stay partial, got len=\{p1.length()}")
   check(p1[0].0 >= 296.0, "adjacent scroll must not drag sidebar into dirty rect, got x0=\{p1[0].0}")
 
   // Frame 3: change something under the progressive blur (x=100, y=15) -> expands to cover the progressive blur.
-  let frame2 = make_floats(3 * 60, f0)
-  frame1.blit_to(frame2, len=2 * 60, src_offset=0, dst_offset=60)
+  let frame2 = make_floats(3 * 64, f0)
+  frame1.blit_to(frame2, len=2 * 64, src_offset=0, dst_offset=64)
   frame2[0] = 100.0; frame2[1] = 15.0; frame2[2] = 20.0; frame2[3] = 10.0
   frame2[5] = 0.0; frame2[11] = 1.0; frame2[18] = 296.0; frame2[19] = 866.0
   let p2 = d.next(frame2, 3, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
@@ -757,14 +757,14 @@ test "damage: only changes below a backdrop expand to its capture" {
     (150.0, 230.0, 2.0, 18.0, 0),
     (185.0, 236.0, 10.0, 10.0, 0),
   ])
-  a[60 + 20] = -1.0
-  a[60 + 22] = -1.0
-  a[60 + 7] = 6.0
-  a[180 + 20] = -2.0
-  a[180 + 7] = 3.0
+  a[64 + 20] = -1.0
+  a[64 + 22] = -1.0
+  a[64 + 7] = 6.0
+  a[192 + 20] = -2.0
+  a[192 + 7] = 3.0
   for k in [4, 5, 2, 0] {
     let b = copy_frame(a)
-    b[k * 60 + 8] = 0.25
+    b[k * 64 + 8] = 0.25
     let got = next_frame(seen_frame(a), b)
     let want = if k == 4 { (148.0, 228.0, 6.0, 22.0) } else if k == 5 { (183.0, 234.0, 14.0, 14.0) } else if k == 2 {
       (87.0, 212.0, 186.0, 54.0)
@@ -774,17 +774,17 @@ test "damage: only changes below a backdrop expand to its capture" {
     debug_assert(rects_eq(got, [want]), "z-order " + k.to_string() + " got " + got[0].2.to_string() + "x" + got[0].3.to_string())
   }
   let rotating = copy_frame(a)
-  rotating[300 + 32] = 0.3
-  rotating[300 + 33] = 190.0
-  rotating[300 + 34] = 241.0
+  rotating[320 + 32] = 0.3
+  rotating[320 + 33] = 190.0
+  rotating[320 + 34] = 241.0
   let icon = next_frame(seen_frame(a), rotating)
   debug_assert(icon.length() == 1 && icon[0].2 >= 14.0 && icon[0].2 < 24.0 && icon[0].3 < 24.0, "rotated icon reach")
   let mixed = copy_frame(a)
   mixed[8] = 0.25
-  mixed[240 + 8] = 0.25
+  mixed[256 + 8] = 0.25
   debug_assert(rects_eq(next_frame(seen_frame(a), mixed), [(0.0, 206.0, 400.0, 78.0)]), "merged above and below")
-  let short = make_floats(4 * 60, f0)
-  a.blit_to(short, len=4 * 60, src_offset=0, dst_offset=0)
+  let short = make_floats(4 * 64, f0)
+  a.blit_to(short, len=4 * 64, src_offset=0, dst_offset=0)
   let d = seen_frame(short)
   let inserted = next_frame(d, a)
   debug_assert(rects_eq(inserted, [(148.0, 228.0, 6.0, 22.0), (183.0, 234.0, 14.0, 14.0)]), "insert overlays")
@@ -795,15 +795,15 @@ test "damage: only changes below a backdrop expand to its capture" {
 test "damage: moved resized and removed captures keep the previous shared extent" {
   let a = mk_frame([(40.0, 50.0, 20.0, 20.0, 6), (180.0, 50.0, 20.0, 20.0, 6)])
   a[20] = -1.0
-  a[80] = -1.0
+  a[84] = -1.0
   let b = copy_frame(a)
-  b[60] = 210.0
-  b[62] = 30.0
-  b[67] = 4.0
+  b[64] = 210.0
+  b[66] = 30.0
+  b[71] = 4.0
   let moved = next_frame(seen_frame(a), b)
   debug_assert(gd_holds(moved, 24.0, 34.0, 256.0, 86.0), "new shared capture with blur")
-  let c = make_floats(60, f0)
-  a.blit_to(c, len=60, src_offset=0, dst_offset=0)
+  let c = make_floats(64, f0)
+  a.blit_to(c, len=64, src_offset=0, dst_offset=0)
   let removed = next_frame(seen_frame(a), c)
   debug_assert(gd_holds(removed, 36.0, 46.0, 204.0, 74.0), "former shared capture")
 }
@@ -816,15 +816,15 @@ test "moved skips an unchanged glass header below a moving overlay" {
   let dot = mk_frame([(100.0, 95.0, 2.0, 10.0, 0)])
   let scene = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (0.0, 0.0, 0.0, 0.0, 13), (0.0, 0.0, 0.0, 0.0, 13)])
   for i in [1, 2] {
-    scene[i * 60 + 12] = i.to_float()
-    scene[i * 60 + 14] = 1.0f
+    scene[i * 64 + 12] = i.to_float()
+    scene[i * 64 + 14] = 1.0f
   }
   for obj in [d, full] {
     obj.group_set(1, glass, 1)
     obj.group_set(2, dot, 1)
     ignore(obj.next(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true))
   }
-  scene[2 * 60 + 1] = 1.0f
+  scene[2 * 64 + 1] = 1.0f
   let want = full.next(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   debug_assert(want.length() == 1 && want[0].2 == 6.0 && want[0].3 == 15.0, "only the overlay moved")
   match d.moved(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1, 2]) {
@@ -835,7 +835,7 @@ test "moved skips an unchanged glass header below a moving overlay" {
 
 test "damage: group header with rotated local-clip instances keeps protruding corners" {
   let set_rot = fn(a : FixedArray[Float], k : Int, angle : Float, px : Float, py : Float, screen_clip : Float) {
-    let o = k * 60
+    let o = k * 64
     a[o + 32] = angle
     a[o + 33] = px
     a[o + 34] = py
@@ -854,21 +854,21 @@ test "damage: group header with rotated local-clip instances keeps protruding co
     piece_v : Double,
   ) -> (FixedArray[Float], Int) {
     let count = 1 + n + (if with_piece { 1 } else { 0 })
-    let s = make_floats(count * 60, f0)
+    let s = make_floats(count * 64, f0)
     let bg = mk_frame([(0.0, 0.0, 400.0, 300.0, 0)])
-    blit_floats(bg, 0, s, 0, 60)
-    s[60] = dx.to_float()
-    s[60 + 1] = dy.to_float()
-    s[60 + 5] = 13.0
-    s[60 + 12] = Float::from_int(id)
-    s[60 + 13] = 0.0
-    s[60 + 14] = Float::from_int(n)
-    s[60 + 16] = c0.to_float()
-    s[60 + 17] = c1.to_float()
-    s[60 + 18] = c2.to_float()
-    s[60 + 19] = c3.to_float()
+    blit_floats(bg, 0, s, 0, 64)
+    s[64] = dx.to_float()
+    s[64 + 1] = dy.to_float()
+    s[64 + 5] = 13.0
+    s[64 + 12] = Float::from_int(id)
+    s[64 + 13] = 0.0
+    s[64 + 14] = Float::from_int(n)
+    s[64 + 16] = c0.to_float()
+    s[64 + 17] = c1.to_float()
+    s[64 + 18] = c2.to_float()
+    s[64 + 19] = c3.to_float()
     if with_piece {
-      let po = (1 + n) * 60
+      let po = (1 + n) * 64
       s[po + 5] = 12.0
       s[po] = piece_v.to_float()
     }
@@ -1004,7 +1004,7 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   debug_assert(covers_all(got_fix_none, want_fix) && got_fix_none[0].0 <= 16.85, "fixed-pivot (moves=None) must cover draw_out reach including left <= 16.85")
 
   // 2b. Fixed pivot, two-level nested counterexample (outer dx=50->54, inner dx=25, total dx=75->79).
-  let g_outer = make_floats(60, f0)
+  let g_outer = make_floats(64, f0)
   g_outer[0] = 25.0
   g_outer[5] = 13.0
   g_outer[12] = 6.0
@@ -1046,20 +1046,20 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
   // raw 1: kind 13 header (group 20, span 3 -> covers raw 1, 2, 3)
   // raw 4: kind 0 rect AFTER collapsed header (translucent scrollbar)
   let mk_scene = fn(pre_x : Double, pre_a : Double, post_a : Double, post_y : Double) -> FixedArray[Float] {
-    let f = make_floats(5 * 60, f0)
+    let f = make_floats(5 * 64, f0)
     // raw 0: kind 0 before header
     let r0 = mk_frame([(pre_x, 20.0, 24.0, 16.0, 0)])
     r0[11] = pre_a.to_float()
-    blit_floats(r0, 0, f, 0, 60)
+    blit_floats(r0, 0, f, 0, 64)
     // raw 1: kind 13 header with span 3
-    f[60 + 5] = 13.0
-    f[60 + 12] = 20.0
-    f[60 + 13] = 0.0
-    f[60 + 14] = 3.0
+    f[64 + 5] = 13.0
+    f[64 + 12] = 20.0
+    f[64 + 13] = 0.0
+    f[64 + 14] = 3.0
     // raw 4: kind 0 after collapsed header
     let r4 = mk_frame([(388.0, post_y, 6.0, 60.0, 0)])
     r4[11] = post_a.to_float()
-    blit_floats(r4, 0, f, 4 * 60, 60)
+    blit_floats(r4, 0, f, 4 * 64, 64)
     f
   }
   let g20 = mk_frame([(10.0, 60.0, 120.0, 40.0, 0), (10.0, 110.0, 120.0, 40.0, 0), (10.0, 160.0, 120.0, 40.0, 0)])
@@ -1085,7 +1085,7 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
   match fast.occlude_moved(f1_scene, 5, 400.0, 300.0, [0, 4]) {
     Some((got_occ, got_n)) => {
       debug_assert(got_n == want_n, "occlude_moved count must match occlude")
-      for i in 0..<(got_n * 60) {
+      for i in 0..<(got_n * 64) {
         debug_assert(got_occ[i] == want_occ[i], "occlude_moved instance data must match occlude")
       }
     }
@@ -1100,7 +1100,7 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
   match fast.occlude_moved(f2_small_opaque, 5, 400.0, 300.0, [4]) {
     Some((got_occ, got_n)) => {
       debug_assert(got_n == want_s_n, "small opaque kind 0 occlude_moved count must match occlude")
-      for i in 0..<(got_n * 60) {
+      for i in 0..<(got_n * 64) {
         debug_assert(got_occ[i] == want_s_occ[i], "small opaque kind 0 occlude_moved must match occlude")
       }
     }
@@ -1113,11 +1113,11 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
     (0.0, 0.0, 400.0, 300.0, 0),
     (380.0, 20.0, 6.0, 60.0, 0),
   ])
-  f_occ[2 * 60 + 11] = 0.5
+  f_occ[2 * 64 + 11] = 0.5
   let d_hid = Damage::new()
   let (_, hid_n) = d_hid.occlude(f_occ, 3, 400.0, 300.0)
   debug_assert(hid_n == 2, "expected 1 hidden unit so occ_hid > 0")
-  f_occ[2 * 60 + 11] = 0.25
+  f_occ[2 * 64 + 11] = 0.25
   debug_assert(d_hid.occlude_moved(f_occ, 3, 400.0, 300.0, [2]) is None, "occ_hid > 0 must fall back to full occlude for kind 0")
 }
 
@@ -1137,12 +1137,12 @@ test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kin
     // shadow blur
     f[7] = 4.0f
     // rotated rect (index 2)
-    f[2 * 60 + 32] = rot.to_float()
-    f[2 * 60 + 33] = 200.0f
-    f[2 * 60 + 34] = 130.0f
+    f[2 * 64 + 32] = rot.to_float()
+    f[2 * 64 + 33] = 200.0f
+    f[2 * 64 + 34] = 130.0f
     // make index 3 translucent on frame 0 so it's not initially in cover_log when we test it,
     // wait: test large opaque on a fresh Damage too!
-    f[3 * 60 + 11] = 0.5f
+    f[3 * 64 + 11] = 0.5f
     f
   }
   let whole = Damage::new()
@@ -1164,7 +1164,7 @@ test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kin
   match fast.occlude_moved(s1, 4, 400.0, 300.0, [0, 1, 2]) {
     Some((got_occ, got_n)) => {
       debug_assert(got_n == want_n, "occlude_moved count must match occlude")
-      for i in 0..<(got_n * 60) {
+      for i in 0..<(got_n * 64) {
         debug_assert(got_occ[i] == want_occ[i], "occlude_moved data must match occlude")
       }
     }
@@ -1173,7 +1173,7 @@ test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kin
 
   // Large unrotated opaque kind 0 (>= 12.5% window area) must return None from occlude_moved.
   let s2 = copy_frame(s1)
-  s2[3 * 60 + 11] = 1.0f
-  s2[3 * 60] = 30.0f
+  s2[3 * 64 + 11] = 1.0f
+  s2[3 * 64] = 30.0f
   debug_assert(fast.occlude_moved(s2, 4, 400.0, 300.0, [3]) is None, "large unrotated opaque kind 0 must fall back to full occlude")
 }

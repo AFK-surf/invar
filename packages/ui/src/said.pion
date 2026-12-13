@@ -57,30 +57,35 @@ fn Moved::shows(self : Moved, x0 : Double, y0 : Double, x1 : Double, y1 : Double
 }
 
 ///|
-/// A clip's 24 numbers (from `at` in `a`: its rect, its corners' radii and how smooth they are, its outer's 12) moved,
-/// in the clip it is put in (clip_into): what of its rect is the band's left as far off as nothing cuts, its rect's
-/// other edges and its outer's moved.
+/// A clip's 28 numbers (from `at` in `a`: a clip_stack level's) moved, in the clip it is put in (clip_into): what of
+/// its square cut is the band's left as far off as nothing cuts, its other edges and its rounded shapes moved.
 fn Moved::clip(self : Moved, a : Array[Double], at : Int) -> Unit {
   if self.cut < 0 {
     return
   }
   let c = clip_scratch
-  for m in 0..<24 {
+  for m in 0..<clip_n {
     c[m] = a[at + m]
   }
   c[0] = if c[0] == self.band_l { -1.0e9 } else { c[0] + self.dx }
   c[1] = if c[1] == self.band_t { -1.0e9 } else { c[1] + self.dy }
   c[2] = if c[2] == self.band_r { 1.0e9 } else { c[2] + self.dx }
   c[3] = if c[3] == self.band_b { 1.0e9 } else { c[3] + self.dy }
-  // (its outer, where it has one)
-  if c[16] > 0.0 || c[17] > 0.0 || c[18] > 0.0 || c[19] > 0.0 {
+  // (its rounded shapes, where it has them)
+  if c[16] != 0.0 || c[17] != 0.0 || c[18] != 0.0 || c[19] != 0.0 {
     c[12] = c[12] + self.dx
     c[13] = c[13] + self.dy
     c[14] = c[14] + self.dx
     c[15] = c[15] + self.dy
   }
+  if c[4] > 0.0 || c[5] > 0.0 || c[6] > 0.0 || c[7] > 0.0 {
+    c[24] = c[24] + self.dx
+    c[25] = c[25] + self.dy
+    c[26] = c[26] + self.dx
+    c[27] = c[27] + self.dy
+  }
   clip_into(self.cut, c)
-  for m in 0..<24 {
+  for m in 0..<clip_n {
     a[at + m] = c[m]
   }
 }

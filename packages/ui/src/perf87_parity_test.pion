@@ -213,6 +213,9 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2 and hoisted glyph placement match r
       for j in 0..<12 {
         want[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
       }
+      for j in 0..<4 {
+        want[b + 60 + j] = clip_stack[ck + 24 + j].to_float()
+      }
     }
     for gi in 0..<glyphs.length() {
       let b = glyphs.meta[gi * 2] * inst_size
@@ -244,8 +247,8 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2 and hoisted glyph placement match r
     got_pairs.push((got, want))
   }
 
-  // Tier 2 case (square inner clip cutting across outer rounded corner)
-  push_box_clip(10.0, 15.0, 300.0, 45.0, 0.0, 0.0, 0.0, 0.0)
+  // Tier 2 case (a rounded inner clip cut through by the outer rounded corner: two rounded shapes)
+  push_box_clip(4.0, 4.0, 60.0, 60.0, 12.0, 12.0, 12.0, 12.0)
   let k2 = clip_top()
   let tier2 = clip_tier(k2)
   let c2 = Ctx::new()

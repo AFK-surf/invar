@@ -283,7 +283,7 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
   u86_assert_same_bits(got, want, "view_blit plain clip")
 }
 
-test "perf86: inst_outer_chosen selects deeper outer clip without allocating" {
+test "perf86: inst_clip_into keeps the rounded clips that cut, without allocating" {
   push_box_clip(0.0, 0.0, 200.0, 200.0, 40.0, 40.0, 40.0, 40.0)
   push_box_clip(0.0, 0.0, 180.0, 180.0, 4.0, 4.0, 4.0, 4.0)
   let here = clip_top()
@@ -293,9 +293,10 @@ test "perf86: inst_outer_chosen selects deeper outer clip without allocating" {
   a[17] = 0.0
   a[18] = 100.0
   a[19] = 100.0
-  inst_outer_chosen(a, 0, here)
-  u86_check(inst_has_outer(a, 0), "inst_outer_chosen must pick cutting outer clip")
-  u86_check(a[44] == 40.0, "selected outer clip radius must be 40.0")
+  inst_clip_into(a, 0, here)
+  // (the r=40 clip's curve at their shared corner lies within the r=4 one's: that one cuts nothing more, left out)
+  u86_check(inst_has_round(a, 0) && !inst_has_outer(a, 0), "inst_clip_into must keep the one rounded clip that cuts")
+  u86_check(a[24] == 40.0f && a[62] == 200.0f, "the r=40 clip must be kept")
   pop_clip()
   pop_clip()
 }

@@ -488,7 +488,7 @@ fn in_inst_clip(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Boo
   if px < a[b + 16].to_double() || px > a[b + 18].to_double() || py < a[b + 17].to_double() || py > a[b + 19].to_double() {
     return false
   }
-  if !inst_in_round(a, b + 16, b + 24, px, py) {
+  if !inst_in_round(a, b + 60, b + 24, px, py) {
     return false
   }
   if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {

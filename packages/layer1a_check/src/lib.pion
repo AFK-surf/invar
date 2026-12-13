@@ -6,7 +6,7 @@ import "paint"
 import "damage"
 
 fn mk_inst(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] {
-  let a = FixedArray::make(60, 0.0f)
+  let a = FixedArray::make(64, 0.0f)
   a[0] = x.to_float()
   a[1] = y.to_float()
   a[2] = w.to_float()

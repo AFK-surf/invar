@@ -92,9 +92,9 @@ fn push_inst(
   a.push(radius)
   a.push(radius)
   a.push(radius)
-  // 40..59 outer clip & fade
+  // 40..59 outer clip & fade; 60..63 the rounded clip's rect (none)
   let mut j = 0
-  while j < 20 {
+  while j < 24 {
     a.push(0.0)
     j = j + 1
   }

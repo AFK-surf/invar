@@ -34,7 +34,7 @@ static void gl_bind_fb(GLenum target, GLuint fb);
 static void gs_lost(void);
 
 // the numbers of an instance (packages/ui/src/scene.pion)
-#define MB_INST 60
+#define MB_INST 64
 #include "glass_damage.h"
 #ifndef MB_LAYER_TEX
 #define MB_LAYER_TEX 12582912
@@ -165,6 +165,7 @@ static const char *VS =
     "layout(location=12) in vec4 a_ors;\n"
     "layout(location=13) in vec4 a_fade;\n"
     "layout(location=14) in vec4 a_fadex;\n"
+    "layout(location=15) in vec4 a_rclip;\n"
     "uniform vec2 u_vp;\n"
     "uniform float u_scale;\n"
     "uniform vec2 u_origin;\n"
@@ -327,13 +328,17 @@ static const char *VS =
     "#endif\n"
     "#endif\n"
     "flat out vec4 v_rot;\n"
-    "flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;\n"
-    "flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;\n"
+    "// (v_packed: p, its y the kind with the four fades' smoothstep flags 32 each above it: GLES 3.0 has 15 varyings)\n"
+    "flat out vec4 v_rect; flat out vec4 v_packed; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;\n"
+    "flat out vec4 v_rc; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc;\n"
+    "// (both rounded rects' corners' smoothness, -1 to 1, a corner's two in one: 14 varyings, gl_FragCoord the 15th)\n"
+    "flat out uvec4 v_rs_ors;\n"
+    "flat out vec4 v_rclip;\n"
     "// how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked\n"
     "// out where it is drawn at its corners and taken across it as it goes straight\n"
     "out vec4 v_ramp;\n"
-    "flat out vec4 v_fade_lengths;\n"
     "void main() {\n"
+    "  vec4 v_p = a_p;\n"
     "  int vid = gl_VertexID;\n"
     "  vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
     "  int kind = int(a_p.y + 0.5);\n"
@@ -372,20 +377,21 @@ static const char *VS =
     "    vec2 qhi = max(p0, p1);\n"
     "    float ep = 1.0 / max(u_scale, 0.25) + 0.5;\n"
     "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
-    "    vec2 c_hi = rc_pos ? max(a_clip.zw, a_clip.xy) : a_clip.zw;\n"
-    "    if ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||\n"
-    "        qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-    "        qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep) {\n"
+    "    vec2 r_hi = max(a_rclip.zw, a_rclip.xy);\n"
+    "    if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
+    "        qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||\n"
+    "        qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||\n"
+    "        (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep))) {\n"
     "      off_clip = true;\n"
     "    } else {\n"
     "      if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&\n"
-    "          qlo.x >= a_clip.x + ep && qlo.y >= a_clip.y + ep &&\n"
-    "          qhi.x <= a_clip.z - ep && qhi.y <= a_clip.w - ep) {\n"
+    "          qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&\n"
+    "          qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {\n"
     "        vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;\n"
-    "        if (!(qlo.x < a_clip.x + lim.x && qlo.y < a_clip.y + lim.x)) rc.x = 0.0;\n"
-    "        if (!(qhi.x > a_clip.z - lim.y && qlo.y < a_clip.y + lim.y)) rc.y = 0.0;\n"
-    "        if (!(qhi.x > a_clip.z - lim.z && qhi.y > a_clip.w - lim.z)) rc.z = 0.0;\n"
-    "        if (!(qlo.x < a_clip.x + lim.w && qhi.y > a_clip.w - lim.w)) rc.w = 0.0;\n"
+    "        if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) rc.x = 0.0;\n"
+    "        if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) rc.y = 0.0;\n"
+    "        if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) rc.z = 0.0;\n"
+    "        if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) rc.w = 0.0;\n"
     "      }\n"
     "      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&\n"
     "          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&\n"
@@ -400,7 +406,8 @@ static const char *VS =
     "    }\n"
     "  }\n"
     "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);\n"
-    "  v_rot = vrot; v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;\n"
+    "  v_rot = vrot; v_rect = a_rect; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rr = a_rr;\n"
+    "  v_rclip = a_rclip;\n"
     "#if MB_VS_ADAPTIVE == 1\n"
     "  if (vid == 2 || vid == 5) {\n"
     "    if (kind == 7) {\n"
@@ -448,9 +455,15 @@ static const char *VS =
     "  // for kind 1, preserve horizontal gradient flag a_p.x in v_p.w before overwriting v_p.x)\n"
     "  if (kind == 1) v_p.w = a_p.x;\n"
     "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;\n"
-    "  v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;\n"
-    "  // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.\n"
-    "  v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);\n"
+    "  v_oclip = a_oclip; v_orc = orc;\n"
+    "  v_rs_ors = uvec4(packSnorm2x16(vec2(a_rs.x, a_ors.x)), packSnorm2x16(vec2(a_rs.y, a_ors.y)),\n"
+    "                   packSnorm2x16(vec2(a_rs.z, a_ors.z)), packSnorm2x16(vec2(a_rs.w, a_ors.w)));\n"
+    "  // (only the distances interpolate, v_ramp; the signs select the curve per edge: four flags above the kind, kinds\n"
+    "  // being below 32, after the adaptive rewrite, so even 6.25 stays exact)\n"
+    "  float fade_mask = (a_fadex.y < 0.0 ? 1.0 : 0.0) + (a_fade.y < 0.0 ? 2.0 : 0.0)\n"
+    "                  + (a_fadex.w < 0.0 ? 4.0 : 0.0) + (a_fade.w < 0.0 ? 8.0 : 0.0);\n"
+    "  v_packed = v_p;\n"
+    "  v_packed.y += fade_mask * 32.0;\n"
     "  if (kind == 17) {\n"
     "    v_rr = a_fadex;\n"
     "    v_ramp = vec4(pq, 0.0, 0.0);\n"
@@ -470,10 +483,17 @@ static const char *FS =
     "// kinds it can draw, MB_HAS_DROPLET whether it carries the droplet (the single liquid's alone: merged liquid,\n"
     "// ONE_KIND 6, is drawn only for a group, so its program carries neither the droplet nor the single shape))\n"
     "flat in vec4 v_rot;\n"
-    "flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;\n"
-    "flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;\n"
+    "flat in vec4 v_rect; flat in vec4 v_packed; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;\n"
+    "flat in vec4 v_rc; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc;\n"
+    "flat in uvec4 v_rs_ors;\n"
+    "flat in vec4 v_rclip;\n"
     "in vec4 v_ramp;\n"
-    "flat in vec4 v_fade_lengths;\n"
+    "// (v_packed with its fades' flags taken off its y: main)\n"
+    "vec4 v_p;\n"
+    "float v_fade_mask;\n"
+    "// (v_rs_ors taken apart: main)\n"
+    "vec4 v_rs;\n"
+    "vec4 v_ors;\n"
     "uniform float u_scale;\n"
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
@@ -1958,7 +1978,7 @@ static const char *FS =
     "      pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);\n"
     "      if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&\n"
     "          max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&\n"
-    "          all(greaterThanEqual(v_clip.xy, v_rect.xy)) && all(lessThanEqual(v_clip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;\n"
+    "          all(greaterThanEqual(v_rclip.xy, v_rect.xy)) && all(lessThanEqual(v_rclip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;\n"
     "    } else if (v_pad.z < -0.5) {\n"
     "      // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).\n"
     "      pic = vec4(col.rgb * pic.a, pic.a);\n"
@@ -2072,8 +2092,15 @@ static const char *FS =
     "  }\n"
     "  o = fill * a;\n"
     "}\n"
-    "// cut to its clip: a rect's, hard; a rounded one's, covered as edges are\n"
+    "// cut to its square, hard; then to its rounded rects, covered as edges are\n"
     "void main() {\n"
+    "  v_p = v_packed;\n"
+    "  v_fade_mask = floor(v_packed.y / 32.0);\n"
+    "  v_p.y -= v_fade_mask * 32.0;\n"
+    "  vec2 sm0 = unpackSnorm2x16(v_rs_ors.x), sm1 = unpackSnorm2x16(v_rs_ors.y);\n"
+    "  vec2 sm2 = unpackSnorm2x16(v_rs_ors.z), sm3 = unpackSnorm2x16(v_rs_ors.w);\n"
+    "  v_rs = vec4(sm0.x, sm1.x, sm2.x, sm3.x);\n"
+    "  v_ors = vec4(sm0.y, sm1.y, sm2.y, sm3.y);\n"
     "  vec2 at_p = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) / u_scale + u_origin;\n"
     "  vec2 p = at_p, cp = at_p;\n"
     "  float rl = dot(v_rot.xy, v_rot.xy);\n"
@@ -2084,10 +2111,11 @@ static const char *FS =
     "    cp = rl > 2.0 ? at_p : p;\n"
     "  }\n"
     "  float cover = 1.0;\n"
+    "  if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;\n"
     "  if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {\n"
-    "    cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);\n"
+    "    cover = clip_cover(cp, v_rclip, v_rc, v_rs, u_scale);\n"
     "    if (cover <= 0.0) discard;\n"
-    "  } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;\n"
+    "  }\n"
     "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
     "  if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {\n"
     "    cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);\n"
@@ -2102,7 +2130,7 @@ static const char *FS =
     "  float fade_r = 1.0;\n"
     "  if (kind != 17) {\n"
     "    vec4 ramp = clamp(v_ramp, 0.0, 1.0);\n"
-    "    bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));\n"
+    "    bvec4 eased = notEqual(ivec4(int(v_fade_mask)) & ivec4(1, 2, 4, 8), ivec4(0));\n"
     "    bool in_smooth = false;\n"
     "    if (!prog_glass && any(eased)) {\n"
     "      // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.\n"
@@ -2682,7 +2710,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
-  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 16, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
   if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
   return 1;
 }
@@ -6244,11 +6272,11 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
     const float *cb = (kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f))
                           ? (f + (size_t)run * MB_INST)
                           : b;
-    float cpad = (cb[24] > 0.0f || cb[25] > 0.0f || cb[26] > 0.0f || cb[27] > 0.0f) ? 1.0f : 0.0f;
-    if (cb[16] - cpad > x0) x0 = cb[16] - cpad;
-    if (cb[17] - cpad > y0) y0 = cb[17] - cpad;
-    if (cb[18] + cpad < x1) x1 = cb[18] + cpad;
-    if (cb[19] + cpad < y1) y1 = cb[19] + cpad;
+    if (cb[16] > x0) x0 = cb[16];
+    if (cb[17] > y0) y0 = cb[17];
+    if (cb[18] < x1) x1 = cb[18];
+    if (cb[19] < y1) y1 = cb[19];
+    mb_inst_round_box(cb, &x0, &y0, &x1, &y1);
     if (cb[44] > 0.0f || cb[45] > 0.0f || cb[46] > 0.0f || cb[47] > 0.0f) {
       if (cb[40] - 1.0f > x0) x0 = cb[40] - 1.0f;
       if (cb[41] - 1.0f > y0) y0 = cb[41] - 1.0f;
@@ -7696,12 +7724,11 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;
   float y1 = fmaxf(b[1], b[1] + b[3]) + grow;
-  float cpad = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) ? 1.0f : 0.0f;
-  float cx0 = b[16] - cpad, cy0 = b[17] - cpad, cx1 = b[18] + cpad, cy1 = b[19] + cpad;
-  if (cx0 > x0) x0 = cx0;
-  if (cy0 > y0) y0 = cy0;
-  if (cx1 < x1) x1 = cx1;
-  if (cy1 < y1) y1 = cy1;
+  if (b[16] > x0) x0 = b[16];
+  if (b[17] > y0) y0 = b[17];
+  if (b[18] < x1) x1 = b[18];
+  if (b[19] < y1) y1 = b[19];
+  mb_inst_round_box(b, &x0, &y0, &x1, &y1);
   if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
     float ox0 = b[40] - 1.0f, oy0 = b[41] - 1.0f, ox1 = b[42] + 1.0f, oy1 = b[43] + 1.0f;
     if (ox0 > x0) x0 = ox0;
@@ -7762,11 +7789,11 @@ static int region_untouched_in_range(const float *f, int32_t from, int32_t to, i
         if (bx1 > ux1) ux1 = bx1;
         if (by1 > uy1) uy1 = by1;
       }
-      float cpad = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) ? 1.0f : 0.0f;
-      if (b[16] - cpad > ux0) ux0 = b[16] - cpad;
-      if (b[17] - cpad > uy0) uy0 = b[17] - cpad;
-      if (b[18] + cpad < ux1) ux1 = b[18] + cpad;
-      if (b[19] + cpad < uy1) uy1 = b[19] + cpad;
+      if (b[16] > ux0) ux0 = b[16];
+      if (b[17] > uy0) uy0 = b[17];
+      if (b[18] < ux1) ux1 = b[18];
+      if (b[19] < uy1) uy1 = b[19];
+      mb_inst_round_box(b, &ux0, &uy0, &ux1, &uy1);
       if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
         if (b[40] - 1.0f > ux0) ux0 = b[40] - 1.0f;
         if (b[41] - 1.0f > uy0) uy0 = b[41] - 1.0f;

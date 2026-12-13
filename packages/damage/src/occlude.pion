@@ -927,22 +927,29 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, 
     w,
     h,
   )
-  let rounded = a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0
-  cross_into(
-    occ_clip,
-    a[o + 16].to_double(),
-    a[o + 17].to_double(),
-    a[o + 18].to_double(),
-    a[o + 19].to_double(),
-    a[o + 24].to_double(),
-    a[o + 25].to_double(),
-    a[o + 26].to_double(),
-    a[o + 27].to_double(),
-    if rounded { reach_pad } else { 0.0 },
-    w,
-    h,
-  )
+  // (its square cut, hard; then its first rounded shape, whole, where it has one: 60-63, its corners 24-27)
+  cross_into(occ_clip, a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, w, h)
   meet_into(occ_res, occ_box, occ_clip)
+  if a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0 {
+    cross_into(
+      occ_clip,
+      a[o + 60].to_double(),
+      a[o + 61].to_double(),
+      a[o + 62].to_double(),
+      a[o + 63].to_double(),
+      a[o + 24].to_double(),
+      a[o + 25].to_double(),
+      a[o + 26].to_double(),
+      a[o + 27].to_double(),
+      reach_pad,
+      w,
+      h,
+    )
+    meet_into(occ_box, occ_res, occ_clip)
+    for j in 0..<8 {
+      occ_res[j] = occ_box[j]
+    }
+  }
   // An instance carrying a negative-radius exclusion clip (`View::clip_out`) has a hole punched through it:
   // conservatively never treat it as a solid occluder.
   if a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0 {

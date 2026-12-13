@@ -49,10 +49,11 @@ test "View::magnifies preserves rounded clip corners at fractional loupe coordin
   let mut i = 0
   while i < sc.ninst {
     let b = i * inst_size
-    let cx0 = sc.inst[b + 16].to_double()
-    let cy0 = sc.inst[b + 17].to_double()
-    let cx1 = sc.inst[b + 18].to_double()
-    let cy1 = sc.inst[b + 19].to_double()
+    // (the loupe's capsule, the rounded shape it is cut to: 60-63, its corners 24-27)
+    let cx0 = sc.inst[b + 60].to_double()
+    let cy0 = sc.inst[b + 61].to_double()
+    let cx1 = sc.inst[b + 62].to_double()
+    let cy1 = sc.inst[b + 63].to_double()
     if (cx0 - 12.3).abs() < 0.05 && (cy0 - 520.7).abs() < 0.05 && (cx1 - 127.3).abs() < 0.05 && (cy1 - 605.7).abs() < 0.05 {
       loupe_clipped = loupe_clipped + 1
       for j in 0..<4 {
@@ -67,20 +68,25 @@ test "View::magnifies preserves rounded clip corners at fractional loupe coordin
 }
 
 ///|
-test "clamp_inst_clip_raw preserves rounded clip corners across Float-rounded edge coordinates" {
+test "inst_clip_into keeps a rounded clip whole across Float-rounded edge coordinates" {
   let a = FixedArray::make(inst_size, 0.0f)
-  a[16] = 0.0f
-  a[17] = 0.0f
-  a[18] = 390.0f
-  a[19] = 844.0f
+  a[16] = -50.0f
+  a[17] = 400.0f
+  a[18] = 440.0f
+  a[19] = 900.0f
   let sm = paint::smoothness(42.5, 42.5)
-  clamp_inst_clip_raw(a, 0, -50.0, 400.0, 440.0, 900.0, 12.3, 520.7, 127.3, 605.7, 42.5, 42.5, 42.5, 42.5, sm, sm, sm, sm)
+  push_clip(0.0, 0.0, 390.0, 844.0)
+  push_box_clip(12.3, 520.7, 115.0, 85.0, 42.5, 42.5, 42.5, 42.5)
+  inst_clip_into(a, 0, clip_top())
+  pop_clip()
+  pop_clip()
   for j in 0..<4 {
     let cr = a[24 + j].to_double()
     let cs = a[28 + j].to_double()
     lcbo_check((cr - 42.5).abs() < 0.01, "corner \{j} radius must be 42.5, got \{cr}")
     lcbo_check((cs - sm).abs() < 0.01, "corner \{j} smoothness must be \{sm}, got \{cs}")
   }
+  lcbo_check((a[60].to_double() - 12.3).abs() < 0.01 && (a[63].to_double() - 605.7).abs() < 0.01, "the capsule kept whole")
 }
 
 ///|

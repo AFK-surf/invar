@@ -193,7 +193,10 @@ function buildHtmlPage(programs) {
 <script>
 (async () => {
   const programs = ${payload};
-  const canUsePlain = (f32, sc) => {
+  const canUsePlain = (f32in, sc) => {
+    // (its clip's rect its rounded rect too where it has none of its own: withRclip)
+    const f32 = Float32Array.from(f32in);
+    if ((f32[24] > 0 || f32[25] > 0 || f32[26] > 0 || f32[27] > 0) && !f32[60] && !f32[61] && !f32[62] && !f32[63]) f32.set(f32.subarray(16, 20), 60);
     ${plainClip[0]}
     return plainClip(0, sc);
   };
@@ -268,7 +271,7 @@ function buildHtmlPage(programs) {
     const drawChecks = [];
     let drawPassed = 0;
     if (passed === programs.length) {
-      const INST = 60;
+      const INST = 64;
       const W = 16, H = 16;
       const linkProg = (name) => {
         const cached = compiledProgs.get(name);
@@ -290,9 +293,23 @@ function buildHtmlPage(programs) {
       const vbo = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.bufferData(gl.ARRAY_BUFFER, INST * 4, gl.STREAM_DRAW);
+      // An instance whose clip (16..19) has rounded corners (24..27) but no rounded rect of its own (60..63): that
+      // clip's rect its rounded rect too, as an instance written before 60..63 carried one was cut.
+      const withRclip = (inst) => {
+        if (inst.length >= 64 && (inst[24] > 0 || inst[25] > 0 || inst[26] > 0 || inst[27] > 0) &&
+            inst[60] === 0 && inst[61] === 0 && inst[62] === 0 && inst[63] === 0) {
+          const out = Float32Array.from(inst);
+          out.set(inst.subarray(16, 20), 60);
+          return out;
+        }
+        return inst;
+      };
+      // (one instance's 64 numbers as host.js's instAttribs reads them: its first 60 a stride of 240 bytes, WebGL's
+      // stride being 255 at most, its rounded rect's rect, 60..63, in the 16 bytes after them)
       for (let i = 0; i < INST / 4; i++) {
         gl.enableVertexAttribArray(i);
-        gl.vertexAttribPointer(i, 4, gl.FLOAT, false, INST * 4, i * 16);
+        if (i < 15) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 240, i * 16);
+        else gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 16, 240);
         gl.vertexAttribDivisor(i, 1);
       }
       const whiteTex = makeTex1x1([255, 255, 255, 255]);
@@ -354,7 +371,7 @@ function buildHtmlPage(programs) {
         inst.set([1.0, 0.25, 0.5, 1.0], 8);
         inst.set([0, 0, 0, 1], 12);
         inst.set([0, 0, W, H], 16);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -380,7 +397,7 @@ function buildHtmlPage(programs) {
         inst.set([0.2, 0.8, 0.3, 1.0], 8);
         inst.set([0, 0, 0, 1], 12);
         inst.set([0, 0, W, H], 16);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -417,7 +434,7 @@ function buildHtmlPage(programs) {
           inst.set([0, 0, 0, 1], 12);
           inst.set([0, 0, W, H], 16);
           inst.set([4, 4, 4, 4], 36);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
           gl.clearColor(200 / 255, 100 / 255, 50 / 255, 1.0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.disable(gl.BLEND);
@@ -466,7 +483,7 @@ function buildHtmlPage(programs) {
           inst.set([0, 0, W, H], 16);
           inst.set([0, 1.0, 0.5, 0], 20);
           inst.set([4, 4, 4, 4], 36);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -509,7 +526,7 @@ function buildHtmlPage(programs) {
           if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
           if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -604,7 +621,7 @@ function buildHtmlPage(programs) {
             gl.uniform4f(loc('u_shape[0]'), 2, 2, 12, 12);
             gl.uniform4f(loc('u_rad[0]'), 4, 4, 4, 4);
           }
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -870,7 +887,7 @@ function buildHtmlPage(programs) {
         inst.set([0, 0, 0, 1], 12);
         inst.set([0, 0, W, H], 16);
         inst.set([6.0, 6.0, 6.0, 6.0], 36);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -888,14 +905,14 @@ function buildHtmlPage(programs) {
         inst.set([60.0, 0.0, 0.0, 0.0], 4);
         inst.set([-12, -5, 200, 200], 16);
         inst.set([60.0, 60.0, 60.0, 60.0], 36);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
         const smoothShoulder = readPx(8, 8);
 
         inst.set([-60.0, 0.0, 0.0, 0.0], 4);
         inst.set([-60.0, -60.0, -60.0, -60.0], 36);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
         const circShoulder = readPx(8, 8);
@@ -944,7 +961,7 @@ function buildHtmlPage(programs) {
         inst.set([0.55, 4.0, 0.0, 1.0], 12);
         inst.set([0, 0, W, H], 16);
         inst.set([-1.0, 4.0, 0.15, 0.0], 20);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
 
         // Pass A: blue backdrop [64, 160, 224, 255]
         gl.activeTexture(gl.TEXTURE2);
@@ -1021,7 +1038,7 @@ function buildHtmlPage(programs) {
           if (loc('u_n')) gl.uniform1i(loc('u_n'), 0);
           if (loc('u_glight')) gl.uniform2f(loc('u_glight'), 0.7071, 0.7071);
           if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -1135,7 +1152,7 @@ function buildHtmlPage(programs) {
           inst.set([1, 1, 1, 1], 8);
           inst.set([0, v, 8, 8], 12);
           inst.set([0, 0, W, H], 16);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -2971,7 +2988,7 @@ function buildHtmlPage(programs) {
         H.run('host-e2e', () => {}, () => {}, () => {}, () => {}, () => {});
         const hostCanvas = document.getElementById('c');
         const hgl = hostCanvas.getContext('webgl2');
-        const INST = 60;
+        const INST = 64;
         const LAYER_TEX = 12582912;
         const nearRgba = (a, b, tol = 3) =>
           Math.abs(a[0] - b[0]) <= tol &&
@@ -3517,6 +3534,7 @@ function buildHtmlPage(programs) {
             };
             const uncut = drawGlyphs(false); // retained baseline after the whole fade frame
             glyphs.set([18 / dpr, 6 / dpr, 30 / dpr, 18 / dpr], INST + 16);
+            glyphs.set([18 / dpr, 6 / dpr, 30 / dpr, 18 / dpr], INST + 60);
             glyphs.fill(6 / dpr, INST + 24, INST + 28);
             glyphs.set([32 / dpr, 6 / dpr, 44 / dpr, 18 / dpr], 2 * INST + 40);
             glyphs.fill(-6 / dpr, 2 * INST + 44, 2 * INST + 48);

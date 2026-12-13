@@ -263,11 +263,15 @@ test "ui: scaled children under View::clip_out keep exact unscaled cutout and re
     }
   }
   cou_check(blue_b >= 0, "blue shrunk child instance must exist")
+  // (the bar's r=40 rounded shape among its own: its first (60-63, 24-27) or second (40-51))
   cou_check(
-    c2.inst[blue_b + 40] == 0.0 && c2.inst[blue_b + 42] == 300.0 && c2.inst[blue_b + 44] == 40.0,
-    "child shrinking out of cutout via scale<1 must restore parent +40 outer, got oclip0=" +
+    (c2.inst[blue_b + 60] == 0.0 && c2.inst[blue_b + 62] == 300.0 && c2.inst[blue_b + 24] == 40.0) ||
+    (c2.inst[blue_b + 40] == 0.0 && c2.inst[blue_b + 42] == 300.0 && c2.inst[blue_b + 44] == 40.0),
+    "child shrinking out of cutout via scale<1 must restore parent +40 rounded clip, got rclip0=" +
+      c2.inst[blue_b + 60].to_string() + " rc0=" + c2.inst[blue_b + 24].to_string() + " oclip0=" +
       c2.inst[blue_b + 40].to_string() + " orc0=" + c2.inst[blue_b + 44].to_string(),
   )
+  cou_check(c2.inst[blue_b + 44] >= 0.0, "no cutout once shrunk out of it")
 
   t2.dispose()
 }

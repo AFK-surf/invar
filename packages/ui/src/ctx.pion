@@ -2402,35 +2402,35 @@ fn in_round_clip(clips : Array[Double], k : Int, x : Double, y : Double) -> Bool
     return true
   }
   let outer = clips[b + 16] > 0.0 || clips[b + 17] > 0.0 || clips[b + 18] > 0.0 || clips[b + 19] > 0.0
-  in_round_rect(clips, b, x, y) && (!outer || in_round_rect(clips, b + 12, x, y))
+  in_round_rect(clips, b + 24, b + 4, x, y) && (!outer || in_round_rect(clips, b + 12, b + 16, x, y))
 }
 
 ///|
-/// Whether (x, y) is within the rounded rect of `clips` at `b` (a clip_stack clip's 12 numbers) at its corners, as the
-/// renderers cut it (sd_clip).
-fn in_round_rect(clips : Array[Double], b : Int, x : Double, y : Double) -> Bool {
-  let r0 = clips[b + 4]
-  let r1 = clips[b + 5]
-  let r2 = clips[b + 6]
-  let r3 = clips[b + 7]
+/// Whether (x, y) is within the rounded rect of `clips` (its rect at `at`, its corners' radii at `rad` and how smooth
+/// they are after them: a clip_stack level's shapes) at its corners, as the renderers cut it (sd_clip).
+fn in_round_rect(clips : Array[Double], at : Int, rad : Int, x : Double, y : Double) -> Bool {
+  let r0 = clips[rad]
+  let r1 = clips[rad + 1]
+  let r2 = clips[rad + 2]
+  let r3 = clips[rad + 3]
   if r0 <= 0.0 && r1 <= 0.0 && r2 <= 0.0 && r3 <= 0.0 {
     return true
   }
   paint::sd_clip_raw(
     x,
     y,
-    clips[b],
-    clips[b + 1],
-    clips[b + 2],
-    clips[b + 3],
+    clips[at],
+    clips[at + 1],
+    clips[at + 2],
+    clips[at + 3],
     r0,
     r1,
     r2,
     r3,
-    clips[b + 8],
-    clips[b + 9],
-    clips[b + 10],
-    clips[b + 11],
+    clips[rad + 4],
+    clips[rad + 5],
+    clips[rad + 6],
+    clips[rad + 7],
   ) <=
   0.0
 }

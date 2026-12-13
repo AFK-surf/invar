@@ -1,0 +1,390 @@
+// Offscreen GPU tests (Metal on macOS, GLES3 on Linux) for a box that clips square and a box that clips round kept
+// apart (#995): a rounded clip is never cut to the square clip it is in, so a corner a list's edge or the window's
+// cuts through stays round; two rounded clips and a square one, or a rounded clip, a square one and a cut out of it
+// (View::clip_out), cut what is drawn in them together. Each picture is the native renderer's of the instances the
+// host was handed. With INVAR_CLIP_SHOTS set to a directory, the review pictures are written there (3x).
+
+import "hostapi"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+let cs_page : Int64 = 0x2288AAFFL
+let cs_fill : Int64 = 0xEEEEDDFFL
+let cs_card : Int64 = 0x334455FFL
+
+fn cs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("clip_shapes_film_test: " + msg)
+  }
+}
+
+///|
+/// The picture (RGBA, top row first) the native renderer draws of what `build` makes in a `w` by `h` window at `scale`,
+/// after `frames` frames (`step(i)` run before frame `i`): from the instances the host was handed for the last. Written
+/// to INVAR_CLIP_SHOTS/`name`.png too where that is set and `name` is not empty.
+fn cs_picture(name : String, w : Double, h : Double, scale : Double, build : (view::View) -> Unit, frames? : Int, step? : (Int) -> Unit) -> FixedArray[Byte] {
+  let frames = frames.unwrap_or(1)
+  film_check(init_offscreen(w, h, scale), "offscreen renderer")
+  let last = ui::ref_new(FixedArray::make(0, 0.0f))
+  let t = ui::Tester::tree(build, w=w, h=h, scale=scale, platform=2, corners_held=false, begun=fn() {
+    patch_native_text_and_images(hostapi::host())
+    let host = hostapi::host()
+    let present = host.present
+    host.present = fn(buf, n, r, g, b) {
+      let copy = FixedArray::make(n * ui::inst_size, 0.0f)
+      buf.blit_to(copy, len=n * ui::inst_size)
+      last.v = copy
+      present(buf, n, r, g, b)
+    }
+  })
+  t.check_looks(false)
+  for i in 0..<frames {
+    match step {
+      Some(f) => f(i)
+      None => ()
+    }
+    t.frame_at(t.time() + 16.0)
+  }
+  let buf = last.v
+  let dir = hostapi::process_env("INVAR_CLIP_SHOTS")
+  let path = if name != "" && dir != "" {
+    dir + "/" + name + ".png"
+  } else {
+    film_test_tmp("invar_clip_shapes_\{process_id()}.png")
+  }
+  film_check(save_snapshot_inst(buf, buf.length() / ui::inst_size, 0.0, 0.0, 0.0, path), "draw the frame")
+  dispose_keeping_atlas(t, scale)
+  let pw = (w * scale).to_int()
+  let ph = (h * scale).to_int()
+  let picture = decode_png_rgba(path, pw, ph)
+  if !(name != "" && dir != "") {
+    remove_file(path) |> ignore
+  }
+  picture
+}
+
+///|
+/// How two pictures of as many pixels differ: how many pixels plainly (a channel by more than 128 levels), how many at
+/// all, and the most any channel does.
+fn cs_diff(a : FixedArray[Byte], b : FixedArray[Byte]) -> (Int, Int, Int) {
+  let mut plain = 0
+  let mut any = 0
+  let mut most = 0
+  let n = a.length() / 4
+  for p in 0..<n {
+    let mut d = 0
+    for c in 0..<4 {
+      let e = a[p * 4 + c].to_int() - b[p * 4 + c].to_int()
+      let e = if e < 0 { -e } else { e }
+      if e > d {
+        d = e
+      }
+    }
+    if d > 0 {
+      any += 1
+    }
+    if d > 128 {
+      plain += 1
+    }
+    if d > most {
+      most = d
+    }
+  }
+  (plain, any, most)
+}
+
+///|
+/// The 200 x 160 box that clips square, a 36 x 36 box rounded by 15 in it, `up` points above its top: where `as_clip`,
+/// one that clips round and holds a fill; else a ground of that shape, which no clip is merged for (#995).
+fn cs_corner_tree(up : Double, as_clip : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(200.0).height(160.0).clips(true).ground(cs_page)
+      p.box(fn(avatar : view::View) {
+        avatar.over_xy(3.0, 0.0 - up).width(36.0).height(36.0).radius(15.0)
+        if as_clip {
+          avatar.clips(true)
+          avatar.box(fn(fill : view::View) { fill.fill().ground(cs_fill) |> ignore }) |> ignore
+        } else {
+          avatar.ground(cs_fill) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+test "a rounded clip cut through its corner by the square clip that holds it keeps its curve (#995)" {
+  if !is_supported() {
+    return
+  }
+  let mut report = ""
+  // (not cut, cut by a hundredth of a point, by less than half a point, then deeper and deeper into its corners, then
+  // past them)
+  for up in [0.0, 0.01, 0.25, 0.75, 1.75, 3.75, 9.0, 16.0] {
+    let free = cs_picture("", 200.0, 160.0, 2.0, cs_corner_tree(up, false))
+    let cut = cs_picture("", 200.0, 160.0, 2.0, cs_corner_tree(up, true))
+    let (plain, _, most) = cs_diff(free, cut)
+    if plain > 0 {
+      report = report + "\n  \{up} pt above the edge: \{plain} pixels differ, most \{most} levels"
+    }
+  }
+  cs_check(report == "", "a rounded clip drawn another shape than a ground as round:" + report)
+}
+
+///|
+/// A list (a column that scrolls, 300 x 180 in the window) of rows 44 high, each a 36 x 36 box rounded by 15 that clips
+/// round and holds a fill, set `x` points in: its top `top` points scrolled.
+fn cs_list_tree(scroll : view::Scroll) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.ground(cs_page)
+    root.box(fn(col : view::View) {
+      col.over_xy(10.0, 20.0).width(300.0).height(180.0).clips(true)
+      col.scrolls(scroll, fn(rows : view::View) {
+        for r in 0..<24 {
+          let x = 3.0 + (r % 5).to_double() * 0.37
+          rows.box(fn(row : view::View) {
+            row.width(300.0).height(44.0)
+            row.box(fn(avatar : view::View) {
+              avatar.over_xy(x, 4.0).width(36.0).height(36.0).radius(15.0).clips(true)
+              avatar.box(fn(fill : view::View) { fill.fill().ground(cs_fill) |> ignore }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+test "rows of rounded clips scrolled across a list's edges draw kept as they draw anew (#995)" {
+  if !is_supported() {
+    return
+  }
+  // (each place a row's corners cross the list's top or foot by a little, by a lot, and not at all)
+  for top in [1.5, 6.25, 13.0, 30.75, 41.5] {
+    // drawn anew at once
+    let s0 = view::Scroll::list()
+    let fresh = cs_picture("", 320.0, 220.0, 2.0, cs_list_tree(s0), step=fn(_) { s0.put(top) })
+    // kept and moved there frame by frame (the host's groups: moved, their square cuts cut, their shapes whole)
+    let s1 = view::Scroll::list()
+    let kept = cs_picture("", 320.0, 220.0, 2.0, cs_list_tree(s1), frames=6, step=fn(i) { s1.put(top * i.to_double() / 5.0) })
+    let (plain, _, most) = cs_diff(fresh, kept)
+    cs_check(plain == 0 && most <= 8, "scrolled \{top}: kept rows drawn other than anew: \{plain} pixels plainly, most \{most} levels")
+  }
+}
+
+///|
+/// How far a point is out of a box (x, y, w, h) clipped round by `r` at each corner as the scene clips one (its corners
+/// as smooth as the box has room for): below 0 in it.
+fn cs_sd_box(px : Double, py : Double, x : Double, y : Double, w : Double, h : Double, r : Double) -> Double {
+  let s = paint::smoothness(r, if w < h { w / 2.0 } else { h / 2.0 })
+  paint::sd_clip_raw(px, py, x, y, x + w, y + h, r, r, r, r, s, s, s, s)
+}
+
+///|
+/// A card (20, 20, 260 x 200) rounded by 24 that clips round, its ground `cs_card`; in it a box that clips square, its
+/// top 24 below the card's (20, 44 to 280, 220: its foot past the card's lower curves); in that, a box rounded by 15
+/// across the card's lower left curve and the square box's left edge, and another 3.75 across the square box's top,
+/// each holding a fill.
+fn cs_double_tree(as_clip : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.ground(cs_page)
+    root.box(fn(card : view::View) {
+      card.over_xy(20.0, 20.0).width(260.0).height(200.0).radius(24.0).clips(true).ground(cs_card)
+      card.box(fn(view : view::View) {
+        view.over_xy(0.0, 24.0).width(260.0).height(176.0).clips(as_clip)
+        for at in [(-4.0, 156.0), (40.25, -3.75)] {
+          view.box(fn(avatar : view::View) {
+            avatar.over_xy(at.0, at.1).width(36.0).height(36.0).radius(15.0).clips(true)
+            avatar.box(fn(fill : view::View) { fill.fill().ground(cs_fill) |> ignore }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+test "a rounded clip in a square one in a rounded one cuts by both curves and the square edge at once" {
+  if !is_supported() {
+    return
+  }
+  let sc = 3.0
+  let pic = cs_picture("", 300.0, 240.0, sc, cs_double_tree(true))
+  let pw = (300.0 * sc).to_int()
+  let ph = (240.0 * sc).to_int()
+  let page = ((cs_page >> 24) & 0xFFL).to_int()
+  let fill = ((cs_fill >> 24) & 0xFFL).to_int()
+  let card = ((cs_card >> 24) & 0xFFL).to_int()
+  let margin = 1.5 / sc
+  let mut checked = 0
+  let mut wrong = 0
+  let mut note = ""
+  for py in 0..<ph {
+    for px in 0..<pw {
+      let x = (px.to_double() + 0.5) / sc
+      let y = (py.to_double() + 0.5) / sc
+      let dc = cs_sd_box(x, y, 20.0, 20.0, 260.0, 200.0, 24.0)
+      let dv = if y < 44.0 { 44.0 - y } else { -dmath_min(y - 44.0, 220.0 - y) }
+      let a1 = cs_sd_box(x, y, 16.0, 200.0, 36.0, 36.0, 15.0)
+      let a2 = cs_sd_box(x, y, 60.25, 40.25, 36.0, 36.0, 15.0)
+      let da = dmath_min_abs(a1, a2)
+      // (only pixels plainly in or out of every edge: the edges' own covered pixels are the renderers')
+      if dc.abs() < margin || dv.abs() < margin || da < margin {
+        continue
+      }
+      let in_card = dc < 0.0
+      let in_fill = in_card && dv < 0.0 && (a1 < 0.0 || a2 < 0.0)
+      let want = if in_fill { fill } else if in_card { card } else { page }
+      let got = pic[(py * pw + px) * 4].to_int()
+      checked += 1
+      if (got - want).abs() > 2 {
+        wrong += 1
+        if note == "" {
+          note = " first at (\{x}, \{y}): \{got}, not \{want}"
+        }
+      }
+    }
+  }
+  cs_check(checked > 100000, "enough pixels checked: \{checked}")
+  cs_check(wrong == 0, "two rounded clips and a square one: \{wrong} of \{checked} pixels wrong;" + note)
+}
+
+fn dmath_min(a : Double, b : Double) -> Double {
+  if a < b { a } else { b }
+}
+
+fn dmath_min_abs(a : Double, b : Double) -> Double {
+  dmath_min(a.abs(), b.abs())
+}
+
+///|
+/// A box that clips square (10, 10, 280 x 100); in it, a box (60, -12, 120 x 80) rounded by 20 that clips round, cut
+/// through its upper corners by the square box's top, with a rounded rect (30, 30, 60 x 30, 15) cut out of what it
+/// holds (View::clip_out); in that, a fill.
+fn cs_cut_out_tree() -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.ground(cs_page)
+    root.box(fn(view : view::View) {
+      view.over_xy(10.0, 10.0).width(280.0).height(100.0).clips(true).ground(cs_card)
+      view.box(fn(b : view::View) {
+        b.over_xy(60.0, -12.0).width(120.0).height(80.0).radius(20.0).clips(true).clip_out(Some((30.0, 30.0, 60.0, 30.0, 15.0)))
+        b.box(fn(fill : view::View) { fill.fill().ground(cs_fill) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+test "a rounded clip cut by a square one with a rounded rect cut out of it cuts by all three at once" {
+  if !is_supported() {
+    return
+  }
+  let sc = 3.0
+  let pic = cs_picture("", 300.0, 120.0, sc, cs_cut_out_tree())
+  let pw = (300.0 * sc).to_int()
+  let ph = (120.0 * sc).to_int()
+  let page = ((cs_page >> 24) & 0xFFL).to_int()
+  let fill = ((cs_fill >> 24) & 0xFFL).to_int()
+  let card = ((cs_card >> 24) & 0xFFL).to_int()
+  let margin = 1.5 / sc
+  let mut checked = 0
+  let mut wrong = 0
+  let mut note = ""
+  for py in 0..<ph {
+    for px in 0..<pw {
+      let x = (px.to_double() + 0.5) / sc
+      let y = (py.to_double() + 0.5) / sc
+      let dv = dmath_min_abs(dmath_min(x - 10.0, 290.0 - x), dmath_min(y - 10.0, 110.0 - y))
+      let in_view = x > 10.0 && x < 290.0 && y > 10.0 && y < 110.0
+      let db = cs_sd_box(x, y, 70.0, -2.0, 120.0, 80.0, 20.0)
+      let dh = cs_sd_box(x, y, 100.0, 28.0, 60.0, 30.0, 15.0)
+      if dv < margin || db.abs() < margin || dh.abs() < margin {
+        continue
+      }
+      let want = if !in_view { page } else if db < 0.0 && dh > 0.0 { fill } else { card }
+      let got = pic[(py * pw + px) * 4].to_int()
+      checked += 1
+      if (got - want).abs() > 2 {
+        wrong += 1
+        if note == "" {
+          note = " first at (\{x}, \{y}): \{got}, not \{want}"
+        }
+      }
+    }
+  }
+  cs_check(checked > 50000, "enough pixels checked: \{checked}")
+  cs_check(wrong == 0, "a rounded clip, a square one and a cut out: \{wrong} of \{checked} pixels wrong;" + note)
+}
+
+///|
+/// A box rounded by 12 at fractional points (20.3, 15.6, 120.45 x 60.35) that clips round and holds a fill, or (not
+/// `as_clip`) a ground of that shape, in a box that clips square well round it.
+fn cs_edge_tree(as_clip : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.ground(cs_page)
+    root.box(fn(view : view::View) {
+      view.over_xy(4.0, 4.0).width(170.0).height(90.0).clips(true)
+      view.box(fn(b : view::View) {
+        b.over_xy(16.3, 11.6).width(120.45).height(60.35).radius(12.0)
+        if as_clip {
+          b.clips(true)
+          b.box(fn(fill : view::View) { fill.fill().ground(cs_fill) |> ignore }) |> ignore
+        } else {
+          b.ground(cs_fill) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+test "a rounded clip's straight edges at fractional points keep their covered fringe outside them" {
+  if !is_supported() {
+    return
+  }
+  for sc in [2.0, 3.0] {
+    let ground = cs_picture("", 180.0, 100.0, sc, cs_edge_tree(false))
+    let clip = cs_picture("", 180.0, 100.0, sc, cs_edge_tree(true))
+    let pw = (180.0 * sc).to_int()
+    let ph = (100.0 * sc).to_int()
+    let page = ((cs_page >> 24) & 0xFFL).to_int()
+    // (a pixel whose middle is past the box's straight edge that its ground covers in part: the clip there covers it in
+    // part too, not cut hard at its rect, which would leave the page)
+    let mut fringe = 0
+    let mut cut = 0
+    for py in 0..<ph {
+      for px in 0..<pw {
+        let x = (px.to_double() + 0.5) / sc
+        let y = (py.to_double() + 0.5) / sc
+        let along_y = y > 15.6 + 14.0 && y < 15.6 + 60.35 - 14.0
+        let along_x = x > 20.3 + 14.0 && x < 20.3 + 120.45 - 14.0
+        let past = (along_y && (x < 20.3 || x > 140.75)) || (along_x && (y < 15.6 || y > 75.95))
+        if !past {
+          continue
+        }
+        let i = (py * pw + px) * 4
+        if ground[i].to_int() != page {
+          fringe += 1
+          if clip[i].to_int() == page {
+            cut += 1
+          }
+        }
+      }
+    }
+    cs_check(fringe > 0, "at \{sc}x its ground covers pixels past its edges")
+    cs_check(cut == 0, "at \{sc}x a rounded clip's edge cut hard: \{cut} of \{fringe} of its fringe's pixels the page's")
+  }
+}
+
+test "clip shapes: the pictures for review (INVAR_CLIP_SHOTS)" {
+  if !is_supported() || hostapi::process_env("INVAR_CLIP_SHOTS") == "" {
+    return
+  }
+  for up in [0.75, 1.75, 3.75, 9.0] {
+    cs_picture("995_up_\{up}_clip", 200.0, 160.0, 3.0, cs_corner_tree(up, true)) |> ignore
+    cs_picture("995_up_\{up}_ground", 200.0, 160.0, 3.0, cs_corner_tree(up, false)) |> ignore
+  }
+  cs_picture("double_round_square", 300.0, 240.0, 3.0, cs_double_tree(true)) |> ignore
+  cs_picture("round_square_clip_out", 300.0, 120.0, 3.0, cs_cut_out_tree()) |> ignore
+  cs_picture("edge_fraction_clip", 180.0, 100.0, 3.0, cs_edge_tree(true)) |> ignore
+  cs_picture("edge_fraction_ground", 180.0, 100.0, 3.0, cs_edge_tree(false)) |> ignore
+}

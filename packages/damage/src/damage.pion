@@ -4,7 +4,7 @@
 import "halt"
 
 /// The numbers of an instance (packages/ui/src/scene.pion).
-let inst_size : Int = 60
+let inst_size : Int = 64
 
 /// What an instance's image (slot 20) is from here on, below `view_tex_base`: a stream's picture
 /// which changes while its numbers stay.
@@ -996,7 +996,7 @@ pub fn Damage::step(self : Damage) -> Option[(Double, Double)] {
 /// Instance `ka` of `a` against `kb` of `b`, which differ (Damage::changed's, Damage::moved's pairs): how far it moved
 /// and how much its colours changed, added to the frame's (Damage::step), or the step not known where it is another
 /// thing drawn. `first_diff` is the 8-slot chunk offset (`0, 8, 16, ..., 56`) from `same_pair_diff` where the first
-/// numeric difference occurred (`-1` when all 60 numbers matched, e.g., a band whose pieces changed).
+/// numeric difference occurred (`-1` when all 64 numbers matched, e.g., a band whose pieces changed).
 fn Damage::pair_step_from(
   self : Damage,
   a : FixedArray[Float],
@@ -1323,13 +1323,17 @@ fn Damage::pair_step_from(
       }
     }
   }
-  // Chunk 56 (slots 56..59): all length/place (0).
+  // Chunk 56 (slots 56..63): all length/place (0): 56..59 where it fades across, 60..63 its first rounded shape's rect.
   if a[oa + 56] != b[ob + 56] ||
   a[oa + 57] != b[ob + 57] ||
   a[oa + 58] != b[ob + 58] ||
-  a[oa + 59] != b[ob + 59] {
+  a[oa + 59] != b[ob + 59] ||
+  a[oa + 60] != b[ob + 60] ||
+  a[oa + 61] != b[ob + 61] ||
+  a[oa + 62] != b[ob + 62] ||
+  a[oa + 63] != b[ob + 63] {
     any = true
-    for j in 56..<60 {
+    for j in 56..<64 {
       let u = a[oa + j].to_double()
       let v = b[ob + j].to_double()
       if u != v {
@@ -1375,16 +1379,16 @@ fn Damage::pair_step_from(
   self.step_ink = dmax(self.step_ink, ink)
 }
 
-/// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 60 numbers match or the 8-slot chunk offset
+/// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 64 numbers match or the 8-slot chunk offset
 /// (`0, 8, 16, ..., 56`) of the first differing chunk.
 fn same_pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let d = pair_diff(a, ka, b, kb)
   if d == -3 { -1 } else { d }
 }
 
-/// As same_pair_diff, but `-3` where all 60 numbers match while some are not the same to the bit (`0.0` and `-0.0`):
+/// As same_pair_diff, but `-3` where all 64 numbers match while some are not the same to the bit (`0.0` and `-0.0`):
 /// alike to every comparison, though a copy of one is not the other (Damage::keep).
-/// Kept as a compact 4-slot loop (`60 = 15 * 4`, zero tail branch): fully unrolling all 60 indexed checks emits >2 KB
+/// Kept as a compact 4-slot loop (`64 = 16 * 4`, zero tail branch): fully unrolling all 64 indexed checks emits >2 KB
 /// of bounds-checked Wasm bytecode that blows past V8's inlining/tiering threshold (3.2x–3.8x hover/idle regression on
 /// Wasm32) and also hurts native I-cache footprint. Each 4 are compared by their 32-bit float bits first: the same bits
 /// and none of them NaN (their sum is not) is the same number; anything else is compared as numbers, as before.
@@ -1533,7 +1537,7 @@ let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to
 /// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
 /// when `seg != seg_old` for `having_into()` pre-filtering, `common_sorted()`'s `most_edits` check, and
 /// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
-/// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60
+/// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 64
 /// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let o = k * inst_size
@@ -1877,6 +1881,17 @@ fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Uni
     y0 = if y0 > c1 { y0 } else { c1 }
     x1 = if x1 < c2 { x1 } else { c2 }
     y1 = if y1 < c3 { y1 } else { c3 }
+    // (and its first rounded shape's rect, where it has one: what is past it is cut away, its edge covered within it)
+    if a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0 {
+      let r0 = a[o + 60].to_double() - reach_pad
+      let r1 = a[o + 61].to_double() - reach_pad
+      let r2 = a[o + 62].to_double() + reach_pad
+      let r3 = a[o + 63].to_double() + reach_pad
+      x0 = if x0 > r0 { x0 } else { r0 }
+      y0 = if y0 > r1 { y0 } else { r1 }
+      x1 = if x1 < r2 { x1 } else { r2 }
+      y1 = if y1 < r3 { y1 } else { r3 }
+    }
   }
   if x1 <= x0 || y1 <= y0 {
     return

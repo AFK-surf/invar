@@ -40,8 +40,8 @@ fn zeros(n : Int) -> FixedArray[Double] {
 }
 
 fn inst_put(r : Rnd, a : FixedArray[Float], k : Int) -> Unit {
-  let o = k * 60
-  for j in 0..<60 {
+  let o = k * 64
+  for j in 0..<64 {
     a[o + j] = r.num().to_float()
   }
   let kind = r.below(13)
@@ -56,6 +56,11 @@ fn inst_put(r : Rnd, a : FixedArray[Float], k : Int) -> Unit {
       a[o + j] = 0.0f
     }
   }
+  if r.below(2) == 0 {
+    for j in 60..<64 {
+      a[o + j] = 0.0f
+    }
+  }
   if r.below(3) == 0 {
     a[o + 16] = 0.0f
     a[o + 17] = 0.0f
@@ -65,8 +70,8 @@ fn inst_put(r : Rnd, a : FixedArray[Float], k : Int) -> Unit {
 }
 
 fn head_put(r : Rnd, a : FixedArray[Float], k : Int, id : Int, first : Int, n : Int) -> Unit {
-  let o = k * 60
-  for j in 0..<60 {
+  let o = k * 64
+  for j in 0..<64 {
     a[o + j] = 0.0f
   }
   a[o] = r.num().to_float()
@@ -87,7 +92,7 @@ fn head_put(r : Rnd, a : FixedArray[Float], k : Int, id : Int, first : Int, n : 
 fn groups_put(r : Rnd, gs : damage::Groups) -> Unit {
   for id in 1..<41 {
     let n = r.below(6)
-    let a = zeros_f(n * 60 + 60)
+    let a = zeros_f(n * 64 + 64)
     let moves = zeros(n + 1)
     for k in 0..<n {
       if id > 10 && r.below(3) == 0 {
@@ -95,7 +100,7 @@ fn groups_put(r : Rnd, gs : damage::Groups) -> Unit {
       } else {
         inst_put(r, a, k)
       }
-      moves[k] = r.below(8192).to_double()
+      moves[k] = r.below(262144).to_double()
     }
     gs.set(id, a, moves, n)
     c_group_set(id, array_data_ptr(a), array_data_ptr(moves), n)
@@ -105,7 +110,7 @@ fn groups_put(r : Rnd, gs : damage::Groups) -> Unit {
 /// How many floats were compared.
 fn frame_same(r : Rnd, gs : damage::Groups) -> Int {
   let n = 1 + r.below(40)
-  let a = zeros_f(n * 60)
+  let a = zeros_f(n * 64)
   let mut k = 0
   while k < n {
     if r.below(2) == 0 {
@@ -113,7 +118,7 @@ fn frame_same(r : Rnd, gs : damage::Groups) -> Int {
       let room = 1 + r.below(12)
       head_put(r, a, k, r.below(44), r.below(5) - 1, room)
       let end = if k + room < n { k + room } else { n }
-      for j in ((k + 1) * 60)..<(end * 60) {
+      for j in ((k + 1) * 64)..<(end * 64) {
         a[j] = 99999.25f
       }
       k += room
@@ -122,16 +127,16 @@ fn frame_same(r : Rnd, gs : damage::Groups) -> Int {
       k += 1
     }
   }
-  let bits = zeros(n * 60)
+  let bits = zeros(n * 64)
   assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), n) == 1, "drawn out")
   let fs = gs.draw_out_floats(a, n)
-  assert_parity(fs.length() == n * 60, "as many")
-  for j in 0..<(n * 60) {
+  assert_parity(fs.length() == n * 64, "as many")
+  for j in 0..<(n * 64) {
     if fs[j].to_bits().to_double() != bits[j] {
-      panic("float " + (j % 60).to_string() + " of instance " + (j / 60).to_string())
+      panic("float " + (j % 64).to_string() + " of instance " + (j / 64).to_string())
     }
   }
-  n * 60
+  n * 64
 }
 
 test "groups: drawn out by groups.h and by damage::Groups, every float the same to the bit" {
@@ -154,19 +159,21 @@ test "groups: drawn out by groups.h and by damage::Groups, every float the same 
 }
 
 /// A rounded clip (0, 0)-(100, 100), its corners 26, cut by a header to (-50, -50)-(150, `foot`), drawn out by both:
-/// the corners at its foot, every float the same to the bit.
-fn cut_foot_corner(id : Int, foot : Double) -> Double {
-  let g = zeros_f(60)
+/// every float the same to the bit, every corner kept and its square cut alone cut (#995).
+fn cut_foot_same(id : Int, foot : Double) -> Unit {
+  let g = zeros_f(64)
   g[18] = 100.0f
   g[19] = 100.0f
   for j in 24..<32 {
     g[j] = 26.0f
   }
+  g[62] = 100.0f
+  g[63] = 100.0f
   let moves = zeros(1)
   let gs = damage::Groups::new()
   gs.set(id, g, moves, 1)
   c_group_set(id, array_data_ptr(g), array_data_ptr(moves), 1)
-  let a = zeros_f(60)
+  let a = zeros_f(64)
   a[5] = 13.0f
   a[12] = id.to_float()
   a[14] = 1.0f
@@ -174,23 +181,27 @@ fn cut_foot_corner(id : Int, foot : Double) -> Double {
   a[17] = -50.0f
   a[18] = 150.0f
   a[19] = foot.to_float()
-  let bits = zeros(60)
+  let bits = zeros(64)
   assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), 1) == 1, "drawn out")
   let fs = gs.draw_out_floats(a, 1)
-  for j in 0..<60 {
+  for j in 0..<64 {
     if fs[j].to_bits().to_double() != bits[j] {
       panic("float " + j.to_string() + " cut to " + foot.to_string())
     }
   }
   c_group_drop(id)
   let out = gs.draw_out(a, 1)
-  assert_parity(out[24] == 26.0f && out[25] == 26.0f && out[28] == 26.0f && out[29] == 26.0f, "the top's corners as they were")
-  if out[26] == out[27] && out[26] == out[30] && out[26] == out[31] { out[26].to_double() } else { -1.0 }
+  assert_parity(out[19] == foot.to_float(), "its square cut cut to its foot")
+  for j in 24..<32 {
+    assert_parity(out[j] == 26.0f, "corner " + j.to_string() + " kept, cut to " + foot.to_string())
+  }
+  assert_parity(out[62] == 100.0f && out[63] == 100.0f, "its rounded shape whole")
 }
 
-test "groups: a cut by a hair keeps a rounded clip's corners, one by more squares them, in groups.h and damage::Groups the same" {
-  assert_parity(cut_foot_corner(901, 99.7) == 26.0, "a cut of 0.3 keeps them")
-  assert_parity(cut_foot_corner(902, 99.5) == 26.0, "a cut of 0.5 keeps them")
-  assert_parity(cut_foot_corner(903, 99.4) == 0.0, "a cut of 0.6 squares them")
-  assert_parity(cut_foot_corner(904, 98.0) == 0.0, "a cut of 2 squares them")
+test "groups: a cut of any depth keeps a rounded clip's corners, in groups.h and damage::Groups the same" {
+  cut_foot_same(901, 99.7)
+  cut_foot_same(902, 99.5)
+  cut_foot_same(903, 99.4)
+  cut_foot_same(904, 98.0)
+  cut_foot_same(905, 60.0)
 }

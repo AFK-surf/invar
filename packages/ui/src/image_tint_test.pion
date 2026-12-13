@@ -136,8 +136,8 @@ test "image_tint: View::image_in matte + View::tint emits matte rect plus templa
   debug_assert(it_near(inst[bi + 22], -1.0), "matte+tint image must use template pad.z == -1.0")
   debug_assert(it_near(inst[bi + 4], 0.0), "matte+tint inner image must keep radius == 0.0 (frame clips it instead)")
   debug_assert(
-    it_near(inst[bi + 16], 0.0) && it_near(inst[bi + 17], 0.0) &&
-    it_near(inst[bi + 18], 40.0) && it_near(inst[bi + 19], 40.0) &&
+    it_near(inst[bi + 60], 0.0) && it_near(inst[bi + 61], 0.0) &&
+    it_near(inst[bi + 62], 40.0) && it_near(inst[bi + 63], 40.0) &&
     it_near(inst[bi + 24], 8.0) && it_near(inst[bi + 25], 8.0) &&
     it_near(inst[bi + 26], 8.0) && it_near(inst[bi + 27], 8.0),
     "matte+tint inner image must be clipped to outer 40x40 frame with corner radius 8",

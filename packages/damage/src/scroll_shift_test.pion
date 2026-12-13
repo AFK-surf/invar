@@ -12,8 +12,8 @@ fn ss_head(
   cx1 : Double,
   cy1 : Double,
 ) -> Unit {
-  let o = k * 60
-  for j in 0..<60 {
+  let o = k * 64
+  for j in 0..<64 {
     a[o + j] = 0.0
   }
   a[o] = x.to_float()
@@ -28,8 +28,8 @@ fn ss_head(
 }
 
 fn ss_rect(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, alpha~ : Double = 1.0) -> Unit {
-  let o = k * 60
-  for j in 0..<60 {
+  let o = k * 64
+  for j in 0..<64 {
     a[o + j] = 0.0
   }
   a[o] = x.to_float()
@@ -45,7 +45,7 @@ fn ss_rect(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h
 }
 
 fn ss_rows() -> FixedArray[Float] {
-  let g = FixedArray::make(2 * 60, Float::from_int(0))
+  let g = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(g, 0, 16.0, 100.0, 368.0, 60.0)
   ss_rect(g, 1, 16.0, 180.0, 368.0, 60.0)
   g
@@ -68,13 +68,13 @@ fn ss_covers(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : 
 test "scroll_shift: integer physical pixel scroll emits ScrollShift and exposed strip only" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(60, Float::from_int(0))
+  let f0 = FixedArray::make(64, Float::from_int(0))
   ss_head(f0, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f0, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   debug_assert(d.shift() is None, "first frame has no shift")
 
   // Scroll rows up by 15.5pt at scale=2.0 => dy_px = -31 (exact integer physical pixels)
-  let f1 = FixedArray::make(60, Float::from_int(0))
+  let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -15.5, 0.0, 0.0, 400.0, 600.0)
   let parts = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   match d.shift() {
@@ -91,12 +91,12 @@ test "scroll_shift: integer physical pixel scroll emits ScrollShift and exposed 
 test "scroll_shift: fractional physical pixel displacement rejects ScrollShift" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(60, Float::from_int(0))
+  let f0 = FixedArray::make(64, Float::from_int(0))
   ss_head(f0, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f0, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
   // dy = -10.15 at scale=2.0 => -20.3px (not integer)
-  let f1 = FixedArray::make(60, Float::from_int(0))
+  let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -10.15, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   debug_assert(d.shift() is None, "fractional pixel shift must be rejected")
@@ -106,11 +106,11 @@ test "scroll_shift: background under clip allows solid full-clip rect and reject
   // 1) Solid opaque full-clip background rect is allowed
   let d1 = Damage::new()
   d1.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let a0 = FixedArray::make(2 * 60, Float::from_int(0))
+  let a0 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(a0, 0, 0.0, 0.0, 400.0, 600.0)
   ss_head(a0, 1, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d1.next(a0, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let a1 = FixedArray::make(2 * 60, Float::from_int(0))
+  let a1 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(a1, 0, 0.0, 0.0, 400.0, 600.0)
   ss_head(a1, 1, 1, 2, 0.0, -20.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d1.next(a1, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
@@ -119,11 +119,11 @@ test "scroll_shift: background under clip allows solid full-clip rect and reject
   // 2) Partial rect under clip is rejected
   let d2 = Damage::new()
   d2.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let b0 = FixedArray::make(2 * 60, Float::from_int(0))
+  let b0 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(b0, 0, 0.0, 0.0, 200.0, 600.0)
   ss_head(b0, 1, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d2.next(b0, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let b1 = FixedArray::make(2 * 60, Float::from_int(0))
+  let b1 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(b1, 0, 0.0, 0.0, 200.0, 600.0)
   ss_head(b1, 1, 1, 2, 0.0, -20.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d2.next(b1, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
@@ -132,12 +132,12 @@ test "scroll_shift: background under clip allows solid full-clip rect and reject
   // 3) Rounded rect under clip is rejected
   let d3 = Damage::new()
   d3.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let c0 = FixedArray::make(2 * 60, Float::from_int(0))
+  let c0 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(c0, 0, 0.0, 0.0, 400.0, 600.0)
   c0[4] = 12.0
   ss_head(c0, 1, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d3.next(c0, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let c1 = FixedArray::make(2 * 60, Float::from_int(0))
+  let c1 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_rect(c1, 0, 0.0, 0.0, 400.0, 600.0)
   c1[4] = 12.0
   ss_head(c1, 1, 1, 2, 0.0, -20.0, 0.0, 0.0, 400.0, 600.0)
@@ -149,13 +149,13 @@ test "scroll_shift: glass or blur layer inside scrolled group rejects ScrollShif
   let d = Damage::new()
   let g = ss_rows()
   // Make second row frosted glass (kind 5)
-  g[60 + 5] = 5.0
-  g[60 + 7] = 8.0
+  g[64 + 5] = 5.0
+  g[64 + 7] = 8.0
   d.group_set(1, g, 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(60, Float::from_int(0))
+  let f0 = FixedArray::make(64, Float::from_int(0))
   ss_head(f0, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f0, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let f1 = FixedArray::make(60, Float::from_int(0))
+  let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -20.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   debug_assert(d.shift() is None, "glass inside scrolled group must reject ScrollShift")
@@ -164,14 +164,14 @@ test "scroll_shift: glass or blur layer inside scrolled group rejects ScrollShif
 test "scroll_shift: fixed overlay above scrolled group dirties both current and shifted old positions" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(2 * 60, Float::from_int(0))
+  let f0 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_head(f0, 0, 1, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   // Floating button at (320, 500, 56, 56) drawn over scrolled list
   ss_rect(f0, 1, 320.0, 500.0, 56.0, 56.0)
   let _ = d.next(f0, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
   // Scroll up by 30pt (dy_px = -60)
-  let f1 = FixedArray::make(2 * 60, Float::from_int(0))
+  let f1 = FixedArray::make(2 * 64, Float::from_int(0))
   ss_head(f1, 0, 1, 1, 0.0, -30.0, 0.0, 0.0, 400.0, 600.0)
   ss_rect(f1, 1, 320.0, 500.0, 56.0, 56.0)
   let parts = d.next(f1, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
@@ -189,11 +189,11 @@ test "scroll_shift: fixed viewport fade adds fade ramp bands to dirty" {
   g[52] = 0.0
   g[53] = 40.0
   d.group_set(1, g, 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(60, Float::from_int(0))
+  let f0 = FixedArray::make(64, Float::from_int(0))
   ss_head(f0, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f0, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
-  let f1 = FixedArray::make(60, Float::from_int(0))
+  let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -20.0, 0.0, 0.0, 400.0, 600.0)
   let parts = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   debug_assert(d.shift() is Some(_), "viewport fade allows ScrollShift")
@@ -204,12 +204,12 @@ test "scroll_shift: fixed viewport fade adds fade ramp bands to dirty" {
 test "scroll_shift: huge scroll exceeding whole_share falls back to whole and clears shift" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(60, Float::from_int(0))
+  let f0 = FixedArray::make(64, Float::from_int(0))
   ss_head(f0, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f0, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
   // Scroll by 350pt (> 50% of 600pt height) => whole redraw, shift cleared
-  let f1 = FixedArray::make(60, Float::from_int(0))
+  let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -350.0, 0.0, 0.0, 400.0, 600.0)
   let parts = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   debug_assert(parts.length() == 1 && parts[0].2 < 0.0, "falls back to whole")
@@ -219,11 +219,11 @@ test "scroll_shift: huge scroll exceeding whole_share falls back to whole and cl
 test "scroll_shift: Damage::moved with shift_ok defers to Damage::next" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let f0 = FixedArray::make(60, Float::from_int(0))
+  let f0 = FixedArray::make(64, Float::from_int(0))
   ss_head(f0, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f0, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
-  let f1 = FixedArray::make(60, Float::from_int(0))
+  let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -24.0, 0.0, 0.0, 400.0, 600.0)
   let m = d.moved(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [0], shift_ok=true)
   debug_assert(m is None, "moved returns None so caller calls next with shift_ok")
@@ -238,7 +238,7 @@ test "scroll_shift: transparent border background under clip rejects ScrollShift
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let mk = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(2 * 60, Float::from_int(0))
+    let f = FixedArray::make(2 * 64, Float::from_int(0))
     ss_rect(f, 0, 0.0, 0.0, 400.0, 600.0)
     // Border width 8.0 with border alpha 0.0 (transparent border still alters edge pixels)
     f[6] = 8.0
@@ -253,14 +253,14 @@ test "scroll_shift: transparent border background under clip rejects ScrollShift
 
 test "scroll_shift: rotated instance inside scrolled group rejects ScrollShift even with moving pivot" {
   let d = Damage::new()
-  let row = FixedArray::make(60, Float::from_int(0))
+  let row = FixedArray::make(64, Float::from_int(0))
   ss_rect(row, 0, 35.0, 65.0, 65.0, 32.0)
   row[32] = 0.8
   row[33] = 65.0
   row[34] = 85.0
   d.group_set(1, row, 1, moves=FixedArray::make(1, 256))
   let mk = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(60, Float::from_int(0))
+    let f = FixedArray::make(64, Float::from_int(0))
     ss_head(f, 0, 1, 1, 0.0, y, 30.0, 80.0, 100.0, 180.0)
     f
   }
@@ -273,7 +273,7 @@ fn ss_reject_subpixel(scale : Double, pixels : Double) -> Unit {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let mk = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(60, Float::from_int(0))
+    let f = FixedArray::make(64, Float::from_int(0))
     ss_head(f, 0, 1, 1, 0.0, y, 0.0, 0.0, 400.0, 600.0)
     f
   }
@@ -304,23 +304,26 @@ test "scroll_shift: continuous rounded clip extends compensation band by corner_
   ]
   for c in cases {
     let (smooth, want_band) = c
-    let row = FixedArray::make(60, Float::from_int(0))
+    let row = FixedArray::make(64, Float::from_int(0))
     ss_rect(row, 0, 0.0, -80.0, 150.0, 500.0)
     row[18] = 150.0
     row[19] = 600.0
+    // (its rounded clip's rect: 60-63)
+    row[62] = 150.0
+    row[63] = 600.0
     for j in 0..<4 {
       row[24 + j] = 55.0
       row[28 + j] = smooth.to_float()
     }
     let d = Damage::new()
     d.group_set(1, row, 1)
-    let f = FixedArray::make(120, Float::from_int(0))
+    let f = FixedArray::make(128, Float::from_int(0))
     ss_rect(f, 0, 0.0, 0.0, 150.0, 600.0)
     f[18] = 150.0
     f[19] = 600.0
     ss_head(f, 1, 1, 1, 0.0, 0.0, 0.0, 0.0, 150.0, 600.0)
     let _ = d.next(f, 2, 150.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-    f[61] = 12.0
+    f[65] = 12.0
     let parts = d.next(f, 2, 150.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
     debug_assert(d.shift() is Some(_), "rounded clip emits ScrollShift at smooth=" + smooth.to_string())
     // Top exposed (12pt) + top corner band (want_band), and bottom corner band (want_band)
@@ -332,14 +335,14 @@ test "scroll_shift: continuous rounded clip extends compensation band by corner_
 test "scroll_shift: moving clip edge with Float32 rounding drift rejects ScrollShift while exact edge accepts" {
   // 1) Counterexample: row[17] = 120.25000763f + 12.0f rounds to 132.25f in Float32 (crosses 264.5px pixel center)
   let d1 = Damage::new()
-  let row1 = FixedArray::make(60, Float::from_int(0))
+  let row1 = FixedArray::make(64, Float::from_int(0))
   ss_rect(row1, 0, 35.0, 80.0, 65.0, 80.0)
   row1[17] = 120.25000763
   row1[18] = 150.0
   row1[19] = 300.0
   d1.group_set(1, row1, 1, moves=FixedArray::make(1, 2))
   let mk = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(60, Float::from_int(0))
+    let f = FixedArray::make(64, Float::from_int(0))
     ss_head(f, 0, 1, 1, 0.0, y, 0.0, 0.0, 150.0, 300.0)
     f
   }
@@ -349,7 +352,7 @@ test "scroll_shift: moving clip edge with Float32 rounding drift rejects ScrollS
 
   // 2) Exact moving clip edge on a physical pixel boundary (120.5f * 2 = 241.0px, away from n+0.5) is accepted
   let d2 = Damage::new()
-  let row2 = FixedArray::make(60, Float::from_int(0))
+  let row2 = FixedArray::make(64, Float::from_int(0))
   ss_rect(row2, 0, 35.0, 80.0, 65.0, 80.0)
   row2[17] = 120.5
   row2[18] = 150.0
@@ -362,13 +365,13 @@ test "scroll_shift: moving clip edge with Float32 rounding drift rejects ScrollS
 
 test "scroll_shift: reject one pixel of drift from rounding a nested header before its leaf" {
   let d = Damage::new()
-  let leaf = FixedArray::make(60, Float::from_int(0))
+  let leaf = FixedArray::make(64, Float::from_int(0))
   ss_rect(leaf, 0, 16.0, 10.5, 120.0, 32.0)
   d.group_set(1, leaf, 1)
-  let group = FixedArray::make(60, Float::from_int(0))
+  let group = FixedArray::make(64, Float::from_int(0))
   ss_head(group, 0, 1, 1, 0.0, 120.0, 0.0, 0.0, 150.0, 300.0)
   d.group_set(2, group, 1)
-  let f = FixedArray::make(60, Float::from_int(0))
+  let f = FixedArray::make(64, Float::from_int(0))
   ss_head(f, 0, 2, 1, 0.0, -1.0 / 3.0, 0.0, 0.0, 150.0, 300.0)
   let _ = d.next(f, 1, 150.0, 300.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   f[1] = (-32.0 / 3.0).to_float()
@@ -382,18 +385,18 @@ test "scroll_shift: nested rows at fractional point offsets stay within the repa
     let d = Damage::new()
     let rows = ss_rows()
     d.group_set(1, rows, 2, moves=ss_moves_all(2))
-    let group = FixedArray::make(60, Float::from_int(0))
+    let group = FixedArray::make(64, Float::from_int(0))
     ss_head(group, 0, 1, 2, 0.0, 240.0, 0.0, 0.0, 351.0, 805.0)
     d.group_set(2, group, 1)
-    let f = FixedArray::make(4 * 60, Float::from_int(0))
+    let f = FixedArray::make(4 * 64, Float::from_int(0))
     ss_head(f, 0, 2, 2, 0.0, -400.0 / scale, 0.0, 0.0, 351.0, 805.0)
     ss_rect(f, 2, 0.0, 0.0, 351.0, 95.0)
     ss_rect(f, 3, 0.0, 710.0, 351.0, 95.0)
-    f[3 * 60 + 19] = 805.0
+    f[3 * 64 + 19] = 805.0
     for k in 2..<4 {
-      f[k * 60 + 5] = 5.0
-      f[k * 60 + 7] = 2.0
-      f[k * 60 + 20] = Float::from_int(-k)
+      f[k * 64 + 5] = 5.0
+      f[k * 64 + 7] = 2.0
+      f[k * 64 + 20] = Float::from_int(-k)
     }
     let _ = d.next(f, 4, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
     f[1] = (-431.0 / scale).to_float()
@@ -415,7 +418,7 @@ test "scroll_shift: nested rows at fractional point offsets stay within the repa
 }
 
 fn ss_overlay_frame(y : Double, n : Int) -> FixedArray[Float] {
-  let a = FixedArray::make(n * 60, Float::from_int(0))
+  let a = FixedArray::make(n * 64, Float::from_int(0))
   ss_rect(a, 0, 0.0, 0.0, 400.0, 600.0)
   ss_head(a, 1, 1, 1, 0.0, y, 40.0, 0.0, 400.0, 600.0)
   for j in 2..<n {
@@ -425,12 +428,12 @@ fn ss_overlay_frame(y : Double, n : Int) -> FixedArray[Float] {
 }
 
 fn ss_next(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
-  d.next(a, a.length() / 60, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  d.next(a, a.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 }
 
 fn ss_turn(a : FixedArray[Float], j : Int, kind : Int, x : Double, angle : Double) -> Unit {
   ss_rect(a, j, x - 12.0, 295.0, 24.0, 10.0)
-  let o = j * 60
+  let o = j * 64
   a[o + 5] = Float::from_int(kind)
   a[o + 32] = angle.to_float()
   a[o + 33] = x.to_float()
@@ -444,12 +447,12 @@ test "scroll_shift: fixed and animated turns cover the circle and the shifted ol
     let a = ss_overlay_frame(0.0, 3)
     ss_turn(a, 2, kind, 46.0, 0.6)
     let _ = ss_next(d, a)
-    a[61] = -40.0
+    a[65] = -40.0
     let fixed = ss_next(d, a)
     debug_assert(d.shift() is Some(_), "turn straddling clip")
     debug_assert(ss_covers(fixed, 40.0, 287.0, 59.0, 313.0), "current circle")
     debug_assert(ss_covers(fixed, 40.0, 247.0, 59.0, 273.0), "shifted circle")
-    a[61] = -80.0
+    a[65] = -80.0
     ss_turn(a, 2, kind, 200.0, 1.2)
     let spin = ss_next(d, a)
     debug_assert(d.shift() is Some(_), "animated turn")
@@ -466,7 +469,7 @@ test "scroll_shift: rotated glass and perspective quads require redraw even in r
       d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
       let a = ss_overlay_frame(-20.0, 3)
       if nested {
-        let leaf = FixedArray::make(60, Float::from_int(0))
+        let leaf = FixedArray::make(64, Float::from_int(0))
         ss_turn(leaf, 0, kind, 120.0, 0.3)
         d.group_set(2, leaf, 1)
         ss_head(a, 2, 2, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
@@ -519,14 +522,14 @@ test "scroll_shift: unequal lengths fall back for fractional steps and excessive
 test "scroll_shift: fixed rotated group above scrolled list repaints both footprints" {
   let d2 = Damage::new()
   d2.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let ov_grp = FixedArray::make(60, Float::from_int(0))
+  let ov_grp = FixedArray::make(64, Float::from_int(0))
   ss_rect(ov_grp, 0, 100.0, 100.0, 60.0, 40.0)
   ov_grp[32] = 0.6
   ov_grp[33] = 130.0
   ov_grp[34] = 120.0
   d2.group_set(2, ov_grp, 1)
   let mk2 = fn(y : Double) -> FixedArray[Float] {
-    let f = FixedArray::make(2 * 60, Float::from_int(0))
+    let f = FixedArray::make(2 * 64, Float::from_int(0))
     ss_head(f, 0, 1, 1, 0.0, y, 0.0, 0.0, 400.0, 600.0)
     ss_head(f, 1, 2, 1, 0.0, 0.0, 80.0, 80.0, 180.0, 160.0)
     f
@@ -542,30 +545,30 @@ test "scroll_shift: rotated underlay and one-pixel leaf drift reject a shift, st
   // 1) The underlay clip misses the list but its rotated local clip can reach inside.
   let d1 = Damage::new()
   d1.group_set(124, ss_rows(), 2, moves=ss_moves_all(2))
-  let rot_grp = FixedArray::make(60, Float::from_int(0))
+  let rot_grp = FixedArray::make(64, Float::from_int(0))
   ss_rect(rot_grp, 0, 35.0, 65.0, 65.0, 32.0)
   rot_grp[32] = 0.8
   rot_grp[33] = 65.0
   rot_grp[34] = 85.0
   d1.group_set(123, rot_grp, 1, moves=FixedArray::make(1, 256))
-  let f1 = FixedArray::make(3 * 60, Float::from_int(0))
+  let f1 = FixedArray::make(3 * 64, Float::from_int(0))
   ss_rect(f1, 0, 0.0, 0.0, 150.0, 300.0)
   f1[18] = 150.0
   f1[19] = 300.0
   ss_head(f1, 1, 123, 1, 0.0, 0.0, 30.0, 80.0, 100.0, 180.0)
   ss_head(f1, 2, 124, 1, 0.0, 0.0, 0.0, 0.0, 150.0, 76.0)
   let _ = d1.next(f1, 3, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f1[121] = 12.0
+  f1[129] = 12.0
   let _ = d1.next(f1, 3, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d1.shift() is None, "rotated underlay group must reject ScrollShift")
 
   // 2) Stable nested row groups are checked recursively
   let d2 = Damage::new()
   d2.group_set(123, ss_rows(), 2, moves=ss_moves_all(2))
-  let inner = FixedArray::make(60, Float::from_int(0))
+  let inner = FixedArray::make(64, Float::from_int(0))
   ss_head(inner, 0, 123, 1, 0.0, 120.0, 0.0, 0.0, 150.0, 300.0)
   d2.group_set(124, inner, 1)
-  let f2 = FixedArray::make(60, Float::from_int(0))
+  let f2 = FixedArray::make(64, Float::from_int(0))
   ss_head(f2, 0, 124, 1, 0.0, 0.0, 0.0, 0.0, 150.0, 300.0)
   let _ = d2.next(f2, 1, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f2[1] = 12.0
@@ -574,12 +577,12 @@ test "scroll_shift: rotated underlay and one-pixel leaf drift reject a shift, st
 
   // 3) Single-layer leaf y with Float32 rounding drift (120.24999237060547f + 12.0f -> 132.25f) is rejected
   let d3 = Damage::new()
-  let leaf = FixedArray::make(60, Float::from_int(0))
+  let leaf = FixedArray::make(64, Float::from_int(0))
   ss_rect(leaf, 0, 35.0, 120.24999237060547, 65.0, 80.0)
   leaf[18] = 150.0
   leaf[19] = 300.0
   d3.group_set(125, leaf, 1)
-  let f3 = FixedArray::make(60, Float::from_int(0))
+  let f3 = FixedArray::make(64, Float::from_int(0))
   ss_head(f3, 0, 125, 1, 0.0, 0.0, 0.0, 0.0, 150.0, 300.0)
   let _ = d3.next(f3, 1, 150.0, 300.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f3[1] = 12.0
@@ -591,7 +594,7 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
   // 1) 3x moving inner clip y0=130.16666667 (390.5px) and y1=130.83333333 (392.5px) on pixel center reject
   for kind in 0..<2 {
     let d = Damage::new()
-    let row = FixedArray::make(60, Float::from_int(0))
+    let row = FixedArray::make(64, Float::from_int(0))
     ss_rect(row, 0, 10.0, 100.0, 65.0, 60.0)
     row[18] = 100.0
     row[19] = 200.0
@@ -602,7 +605,7 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
     }
     let m = if kind == 0 { 2 } else { 8 }
     d.group_set(124, row, 1, moves=FixedArray::make(1, m))
-    let f = FixedArray::make(60, Float::from_int(0))
+    let f = FixedArray::make(64, Float::from_int(0))
     ss_head(f, 0, 124, 1, 0.0, 0.0, 0.0, 0.0, 100.0, 200.0)
     let _ = d.next(f, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
     f[1] = -12.0
@@ -612,14 +615,14 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
 
   // 2) Sub-1pt moving fade (moves=512, top fade len=0.5) on pixel center rejects ScrollShift
   let d_fade = Damage::new()
-  let row_fade = FixedArray::make(60, Float::from_int(0))
+  let row_fade = FixedArray::make(64, Float::from_int(0))
   ss_rect(row_fade, 0, 10.0, 100.0, 65.0, 60.0)
   row_fade[18] = 100.0
   row_fade[19] = 200.0
   row_fade[52] = 130.16666666666667
   row_fade[53] = 0.5
   d_fade.group_set(125, row_fade, 1, moves=FixedArray::make(1, 512))
-  let ff = FixedArray::make(60, Float::from_int(0))
+  let ff = FixedArray::make(64, Float::from_int(0))
   ss_head(ff, 0, 125, 1, 0.0, 0.0, 0.0, 0.0, 100.0, 200.0)
   let _ = d_fade.next(ff, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   ff[1] = -12.0
@@ -628,12 +631,12 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
 
   // 3) Leaf y=130.5 at 3x (without moving hard clip on center) still allows ScrollShift
   let d_ok = Damage::new()
-  let row_ok = FixedArray::make(60, Float::from_int(0))
+  let row_ok = FixedArray::make(64, Float::from_int(0))
   ss_rect(row_ok, 0, 10.0, 130.5, 65.0, 20.0)
   row_ok[18] = 100.0
   row_ok[19] = 200.0
   d_ok.group_set(126, row_ok, 1)
-  let fo = FixedArray::make(60, Float::from_int(0))
+  let fo = FixedArray::make(64, Float::from_int(0))
   ss_head(fo, 0, 126, 1, 0.0, 0.0, 0.0, 0.0, 100.0, 200.0)
   let _ = d_ok.next(fo, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   fo[1] = -12.0
@@ -642,7 +645,7 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
 }
 
 test "smooth fades exclude the entire fixed band from a shift and track moving ramps per axis" {
-  let a = FixedArray::make(60, 0.0f)
+  let a = FixedArray::make(64, 0.0f)
   a[52] = 12.0f
   a[53] = -20.0f
   a[54] = 200.0f
@@ -688,14 +691,14 @@ test "scroll_shift: a capture touching only an edge strip gets its own part" {
 
 test "scroll_shift: reject nested cancellation that moves a rounded edge by an extra 0.0078px" {
   let d = Damage::new()
-  let leaf = FixedArray::make(60, Float::from_int(0))
+  let leaf = FixedArray::make(64, Float::from_int(0))
   ss_rect(leaf, 0, 16.0, -130972.0 + 0.1, 368.0, 60.0)
   leaf[4] = 12.0
   d.group_set(1, leaf, 1)
-  let inner = FixedArray::make(60, Float::from_int(0))
+  let inner = FixedArray::make(64, Float::from_int(0))
   ss_head(inner, 0, 1, 1, 0.0, 131072.0, 0.0, 0.0, 400.0, 600.0)
   d.group_set(2, inner, 1)
-  let f = FixedArray::make(60, Float::from_int(0))
+  let f = FixedArray::make(64, Float::from_int(0))
   ss_head(f, 0, 2, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   f[1] = (-31.0 / 3.0).to_float()
@@ -706,7 +709,7 @@ test "scroll_shift: reject nested cancellation that moves a rounded edge by an e
 test "scroll_shift: reject repeated 31.0009px steps near the origin" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
-  let f = FixedArray::make(60, Float::from_int(0))
+  let f = FixedArray::make(64, Float::from_int(0))
   ss_head(f, 0, 1, 2, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   for i in 0..<21 {
     f[1] = (-31.0009 * i.to_double() / 3.0).to_float()
@@ -717,10 +720,10 @@ test "scroll_shift: reject repeated 31.0009px steps near the origin" {
 
 test "scroll_shift: a snapped 31px step at 5000pt tolerates Float32 quantization" {
   let d = Damage::new()
-  let leaf = FixedArray::make(60, Float::from_int(0))
+  let leaf = FixedArray::make(64, Float::from_int(0))
   ss_rect(leaf, 0, 16.0, 5100.0, 368.0, 60.0)
   d.group_set(1, leaf, 1)
-  let f = FixedArray::make(60, Float::from_int(0))
+  let f = FixedArray::make(64, Float::from_int(0))
   ss_head(f, 0, 1, 1, 0.0, -15000.0 / 3.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   f[1] = (-15031.0 / 3.0).to_float()
@@ -740,8 +743,8 @@ test "scroll_shift: a moved header still compares its band pieces after an overl
   let frame = fn(y : Double, n : Int, point : Double) -> FixedArray[Float] {
     let a = ss_overlay_frame(y, n + 1)
     ss_rect(a, n, 0.0, 0.0, 0.0, 0.0)
-    a[n * 60 + 5] = 12.0
-    a[n * 60] = point.to_float()
+    a[n * 64 + 5] = 12.0
+    a[n * 64] = point.to_float()
     a
   }
   let _ = ss_next(d, frame(0.0, 2, 0.0))
@@ -756,14 +759,14 @@ test "scroll_shift: a moved header still compares its band pieces after an overl
 test "scroll_shift: horizontal moving fade passes vertical scroll and list_shift stationary row" {
   // 1) Row with horizontal right-edge moving fade (m & 4096) hits ScrollShift on vertical scroll (dx == 0).
   let d = Damage::new()
-  let row = FixedArray::make(60, Float::from_int(0))
+  let row = FixedArray::make(64, Float::from_int(0))
   ss_rect(row, 0, 10.0, 80.0, 280.0, 40.0)
   row[18] = 350.0
   row[19] = 600.0
   row[58] = 290.0
   row[59] = 18.0
   d.group_set(201, row, 1, moves=FixedArray::make(1, 15 | 4096))
-  let f = FixedArray::make(60, Float::from_int(0))
+  let f = FixedArray::make(64, Float::from_int(0))
   ss_head(f, 0, 201, 1, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
   let _ = d.next(f, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f[1] = (-23.0 / 3.0).to_float()
@@ -776,7 +779,7 @@ test "scroll_shift: horizontal moving fade passes vertical scroll and list_shift
   // 2) list_shift stationary rows with horizontal moving fade must not trigger full-frame redraw.
   let dl = Damage::new()
   for i in 0..<4 {
-    let r = FixedArray::make(60, Float::from_int(0))
+    let r = FixedArray::make(64, Float::from_int(0))
     ss_rect(r, 0, 10.0, (i * 120).to_double(), 300.0, 100.0)
     r[18] = 350.0
     r[19] = 600.0
@@ -784,22 +787,22 @@ test "scroll_shift: horizontal moving fade passes vertical scroll and list_shift
     r[59] = 16.0
     dl.group_set(300 + i, r, 1, moves=FixedArray::make(1, 15 | 4096))
   }
-  let list_a = FixedArray::make(4 * 60, Float::from_int(0))
+  let list_a = FixedArray::make(4 * 64, Float::from_int(0))
   for i in 0..<4 {
     ss_head(list_a, i, 300 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   }
   dl.group_set(400, list_a, 4)
-  let top = FixedArray::make(4 * 60, Float::from_int(0))
+  let top = FixedArray::make(4 * 64, Float::from_int(0))
   ss_head(top, 0, 400, 4, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
   let _ = dl.next(top, 4, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   // Replace only row 3 while rows 0..2 stay stationary with m & 4096.
-  let r3_new = FixedArray::make(60, Float::from_int(0))
+  let r3_new = FixedArray::make(64, Float::from_int(0))
   ss_rect(r3_new, 0, 10.0, 360.0, 300.0, 100.0)
   r3_new[8] = 0.5
   r3_new[18] = 350.0
   r3_new[19] = 600.0
   dl.group_set(304, r3_new, 1, moves=FixedArray::make(1, 15))
-  let list_b = FixedArray::make(4 * 60, Float::from_int(0))
+  let list_b = FixedArray::make(4 * 64, Float::from_int(0))
   for i in 0..<3 {
     ss_head(list_b, i, 300 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   }
@@ -817,14 +820,14 @@ test "scroll_shift: horizontal moving fade passes vertical scroll and list_shift
 test "scroll_shift: same-axis moving fade passes whole-pixel shift and rejects Float32 drift" {
   // 1) Whole-pixel vertical shift with >=1pt top moving fade (m & 512) passes.
   let d_ok = Damage::new()
-  let row_ok = FixedArray::make(60, Float::from_int(0))
+  let row_ok = FixedArray::make(64, Float::from_int(0))
   ss_rect(row_ok, 0, 10.0, 80.0, 280.0, 80.0)
   row_ok[18] = 350.0
   row_ok[19] = 600.0
   row_ok[52] = 90.0
   row_ok[53] = 12.0
   d_ok.group_set(210, row_ok, 1, moves=FixedArray::make(1, 15 | 512))
-  let f_ok = FixedArray::make(60, Float::from_int(0))
+  let f_ok = FixedArray::make(64, Float::from_int(0))
   ss_head(f_ok, 0, 210, 1, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
   let _ = d_ok.next(f_ok, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f_ok[1] = -12.0
@@ -836,14 +839,14 @@ test "scroll_shift: same-axis moving fade passes whole-pixel shift and rejects F
 
   // 2) Same-axis moving fade at huge Float32 coordinate where +dy drifts rejects.
   let d_drift = Damage::new()
-  let row_drift = FixedArray::make(60, Float::from_int(0))
+  let row_drift = FixedArray::make(64, Float::from_int(0))
   ss_rect(row_drift, 0, 10.0, 80.0, 280.0, 80.0)
   row_drift[18] = 350.0
   row_drift[19] = 600.0
   row_drift[52] = 20000000.0
   row_drift[53] = 12.0
   d_drift.group_set(211, row_drift, 1, moves=FixedArray::make(1, 512))
-  let f_drift = FixedArray::make(60, Float::from_int(0))
+  let f_drift = FixedArray::make(64, Float::from_int(0))
   ss_head(f_drift, 0, 211, 1, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
   let _ = d_drift.next(f_drift, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f_drift[1] = (-1.0 / 3.0).to_float()
@@ -855,12 +858,12 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
   // 1) Title bar (y=0..44) + 1px hairline divider (y=43..44) flush against clip.y0=44.0 at scale=2.0 -> must emit ScrollShift.
   let d = Damage::new()
   d.group_set(501, ss_rows(), 2, moves=ss_moves_all(2))
-  let f = FixedArray::make(4 * 60, Float::from_int(0))
+  let f = FixedArray::make(4 * 64, Float::from_int(0))
   ss_rect(f, 0, 0.0, 0.0, 400.0, 44.0)
   ss_rect(f, 1, 0.0, 43.0, 400.0, 1.0)
   ss_head(f, 2, 501, 2, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
   let _ = d.next(f, 4, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f[2 * 60 + 1] = -20.0
+  f[2 * 64 + 1] = -20.0
   let parts = d.next(f, 4, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   match d.shift() {
     Some(s) => {
@@ -874,11 +877,11 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
   // (y=44.5 at scale=2.0) and that row (44.0..44.5) is drawn again, never moved.
   let d_bad = Damage::new()
   d_bad.group_set(502, ss_rows(), 2, moves=ss_moves_all(2))
-  let fb = FixedArray::make(3 * 60, Float::from_int(0))
+  let fb = FixedArray::make(3 * 64, Float::from_int(0))
   ss_rect(fb, 0, 0.0, 0.0, 400.0, 44.1)
   ss_head(fb, 1, 502, 2, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
   let _ = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  fb[1 * 60 + 1] = -20.0
+  fb[1 * 64 + 1] = -20.0
   let parts_bad = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   match d_bad.shift() {
     Some(s) => {
@@ -891,24 +894,24 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
   // 3) list_diff_try across added/removed rows + flush title bar (y=0..44) -> must emit ScrollShift.
   let dl = Damage::new()
   for i in 0..<6 {
-    let r = FixedArray::make(60, Float::from_int(0))
+    let r = FixedArray::make(64, Float::from_int(0))
     ss_rect(r, 0, 16.0, 44.0 + (i * 80).to_double(), 368.0, 60.0)
     r[18] = 400.0
     r[19] = 600.0
     dl.group_set(600 + i, r, 1, moves=FixedArray::make(1, 15))
   }
-  let list_a = FixedArray::make(5 * 60, Float::from_int(0))
+  let list_a = FixedArray::make(5 * 64, Float::from_int(0))
   for i in 0..<5 {
     ss_head(list_a, i, 600 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   }
   dl.group_set(700, list_a, 5)
-  let top = FixedArray::make(7 * 60, Float::from_int(0))
+  let top = FixedArray::make(7 * 64, Float::from_int(0))
   ss_rect(top, 0, 0.0, 0.0, 400.0, 44.0)
   ss_rect(top, 1, 0.0, 43.0, 400.0, 1.0)
   ss_head(top, 2, 700, 5, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
   let _ = dl.next(top, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   // Drop row 0, shift rows 1..4 up by 80pt, append row 5.
-  let list_b = FixedArray::make(5 * 60, Float::from_int(0))
+  let list_b = FixedArray::make(5 * 64, Float::from_int(0))
   for i in 0..<4 {
     ss_head(list_b, i, 601 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
   }
@@ -928,23 +931,23 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
 fn ss_live_underlay(a : FixedArray[Float]) -> Unit {
   // 0: text glyph (kind 1) in clip
   ss_rect(a, 0, 20.0, 140.0, 120.0, 20.0)
-  a[0 * 60 + 5] = 1.0
+  a[0 * 64 + 5] = 1.0
   // 1: image (kind 4) in clip
   ss_rect(a, 1, 20.0, 180.0, 160.0, 120.0)
-  a[1 * 60 + 5] = 4.0
-  a[1 * 60 + 20] = 7.0
+  a[1 * 64 + 5] = 4.0
+  a[1 * 64 + 20] = 7.0
   // 2: shadow (kind 2) in clip
   ss_rect(a, 2, 16.0, 320.0, 368.0, 80.0)
-  a[2 * 60 + 5] = 2.0
-  a[2 * 60 + 7] = 12.0
+  a[2 * 64 + 5] = 2.0
+  a[2 * 64 + 7] = 12.0
   // 3: liquid glass (kind 6) in clip
   ss_rect(a, 3, 40.0, 420.0, 320.0, 60.0)
-  a[3 * 60 + 5] = 6.0
+  a[3 * 64 + 5] = 6.0
 }
 
 fn ss_sheet_ground(a : FixedArray[Float], k : Int, r : Double, g : Double, b : Double, alpha~ : Double = 1.0) -> Unit {
   ss_rect(a, k, 0.0, 40.0, 400.0, 560.0, alpha=alpha)
-  let o = k * 60
+  let o = k * 64
   a[o + 8] = r.to_float()
   a[o + 9] = g.to_float()
   a[o + 10] = b.to_float()
@@ -954,12 +957,12 @@ test "scroll_shift: opaque solid sheet ground over live page emits ScrollShift f
   // 1) shift_try: 4 live underlay instances (text, image, shadow, glass) occluded by opaque solid sheet at slot 4.
   let d = Damage::new()
   d.group_set(801, ss_rows(), 2, moves=ss_moves_all(2))
-  let f = FixedArray::make(6 * 60, Float::from_int(0))
+  let f = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f)
   ss_sheet_ground(f, 4, 0.96, 0.96, 0.98)
   ss_head(f, 5, 801, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f[5 * 60 + 1] = -24.0
+  f[5 * 64 + 1] = -24.0
   let parts = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   match d.shift() {
     Some(s) => {
@@ -972,23 +975,23 @@ test "scroll_shift: opaque solid sheet ground over live page emits ScrollShift f
   // 2) list_diff_try: same live underlay + opaque sheet ground with recycled rows.
   let dl = Damage::new()
   for i in 0..<6 {
-    let r = FixedArray::make(60, Float::from_int(0))
+    let r = FixedArray::make(64, Float::from_int(0))
     ss_rect(r, 0, 16.0, 120.0 + (i * 80).to_double(), 368.0, 60.0)
     r[18] = 400.0
     r[19] = 600.0
     dl.group_set(810 + i, r, 1, moves=FixedArray::make(1, 15))
   }
-  let list_a = FixedArray::make(5 * 60, Float::from_int(0))
+  let list_a = FixedArray::make(5 * 64, Float::from_int(0))
   for i in 0..<5 {
     ss_head(list_a, i, 810 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   }
   dl.group_set(820, list_a, 5)
-  let top = FixedArray::make(10 * 60, Float::from_int(0))
+  let top = FixedArray::make(10 * 64, Float::from_int(0))
   ss_live_underlay(top)
   ss_sheet_ground(top, 4, 0.96, 0.96, 0.98)
   ss_head(top, 5, 820, 5, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = dl.next(top, 10, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  let list_b = FixedArray::make(5 * 60, Float::from_int(0))
+  let list_b = FixedArray::make(5 * 64, Float::from_int(0))
   for i in 0..<4 {
     ss_head(list_b, i, 811 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
   }
@@ -1008,10 +1011,10 @@ test "scroll_shift: opaque solid sheet ground over live page emits ScrollShift f
 test "scroll_shift: top-rounded 38pt bordered opaque sheet allows ScrollShift when clip clears corners and border" {
   let d = Damage::new()
   d.group_set(830, ss_rows(), 2, moves=ss_moves_all(2))
-  let f = FixedArray::make(6 * 60, Float::from_int(0))
+  let f = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f)
   ss_sheet_ground(f, 4, 0.95, 0.95, 0.97)
-  let o = 4 * 60
+  let o = 4 * 64
   // Top 38pt smooth corners on box (4 + 36..39), inner clip (16..19, 24..31), outer clip (40..51), plus 1px border (6).
   f[o + 4] = 38.0
   f[o + 6] = 1.0
@@ -1029,6 +1032,10 @@ test "scroll_shift: top-rounded 38pt bordered opaque sheet allows ScrollShift wh
   f[o + 19] = 600.0
   f[o + 24] = 38.0
   f[o + 25] = 38.0
+  f[o + 60] = 0.0
+  f[o + 61] = 40.0
+  f[o + 62] = 400.0
+  f[o + 63] = 600.0
   f[o + 28] = 1.0
   f[o + 29] = 1.0
   f[o + 40] = 0.0
@@ -1042,7 +1049,7 @@ test "scroll_shift: top-rounded 38pt bordered opaque sheet allows ScrollShift wh
   // Scroll clip inset past border + reach_pad (1 + 2 = 3pt) and below title bar.
   ss_head(f, 5, 830, 2, 0.0, 0.0, 4.0, 120.0, 396.0, 596.0)
   let _ = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f[5 * 60 + 1] = -20.0
+  f[5 * 64 + 1] = -20.0
   let _ = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   match d.shift() {
     Some(s) => debug_assert(s.clip_x == 4.0 && s.clip_y == 120.0 && s.dy_px == -40, "rounded bordered sheet clearing clip must emit ScrollShift")
@@ -1052,16 +1059,16 @@ test "scroll_shift: top-rounded 38pt bordered opaque sheet allows ScrollShift wh
   // Inactive outer clip (40..43 non-zero but 44..47 all zero) is ignored by all four GPU renderers -> allow ScrollShift.
   let d_inact = Damage::new()
   d_inact.group_set(831, ss_rows(), 2, moves=ss_moves_all(2))
-  let fi = FixedArray::make(6 * 60, Float::from_int(0))
+  let fi = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(fi)
   ss_sheet_ground(fi, 4, 0.95, 0.95, 0.97)
-  fi[4 * 60 + 40] = 50.0
-  fi[4 * 60 + 41] = 200.0
-  fi[4 * 60 + 42] = 150.0
-  fi[4 * 60 + 43] = 300.0
+  fi[4 * 64 + 40] = 50.0
+  fi[4 * 64 + 41] = 200.0
+  fi[4 * 64 + 42] = 150.0
+  fi[4 * 64 + 43] = 300.0
   ss_head(fi, 5, 831, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d_inact.next(fi, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  fi[5 * 60 + 1] = -20.0
+  fi[5 * 64 + 1] = -20.0
   let _ = d_inact.next(fi, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d_inact.shift() is Some(_), "inactive outer clip (44..47 all zero) must allow ScrollShift")
 }
@@ -1070,82 +1077,82 @@ test "scroll_shift: rejects rounded corner intrusion, border intrusion, and nega
   // 1) Top 38pt box corner arc intruding into clip (clip.y0 = 76 < 40 + 38*1.25 + 2) -> reject.
   let d1 = Damage::new()
   d1.group_set(840, ss_rows(), 2, moves=ss_moves_all(2))
-  let f1 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f1 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f1)
   ss_sheet_ground(f1, 4, 0.95, 0.95, 0.97)
-  f1[4 * 60 + 4] = 38.0
-  f1[4 * 60 + 36] = 38.0
-  f1[4 * 60 + 37] = 38.0
+  f1[4 * 64 + 4] = 38.0
+  f1[4 * 64 + 36] = 38.0
+  f1[4 * 64 + 37] = 38.0
   ss_head(f1, 5, 840, 2, 0.0, 0.0, 0.0, 76.0, 400.0, 600.0)
   let _ = d1.next(f1, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f1[5 * 60 + 1] = -20.0
+  f1[5 * 64 + 1] = -20.0
   let _ = d1.next(f1, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d1.shift() is None, "box corner arc intruding into clip must reject ScrollShift")
 
   // 2) Inner clip corner intruding into clip -> reject.
   let d2 = Damage::new()
   d2.group_set(841, ss_rows(), 2, moves=ss_moves_all(2))
-  let f2 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f2 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f2)
   ss_sheet_ground(f2, 4, 0.95, 0.95, 0.97)
-  f2[4 * 60 + 17] = 40.0
-  f2[4 * 60 + 24] = 38.0
-  f2[4 * 60 + 25] = 38.0
-  f2[4 * 60 + 28] = 1.0
-  f2[4 * 60 + 29] = 1.0
+  f2[4 * 64 + 17] = 40.0
+  f2[4 * 64 + 24] = 38.0
+  f2[4 * 64 + 25] = 38.0
+  f2[4 * 64 + 28] = 1.0
+  f2[4 * 64 + 29] = 1.0
   ss_head(f2, 5, 841, 2, 0.0, 0.0, 0.0, 76.0, 400.0, 600.0)
   let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f2[5 * 60 + 1] = -20.0
+  f2[5 * 64 + 1] = -20.0
   let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d2.shift() is None, "inner clip corner intruding into clip must reject ScrollShift")
 
   // 3) 1px border AA margin overlapping clip edge (clip.x0 = 1.0 < ax + border + reach_pad = 3.0) -> reject.
   let d3 = Damage::new()
   d3.group_set(842, ss_rows(), 2, moves=ss_moves_all(2))
-  let f3 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f3 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f3)
   ss_sheet_ground(f3, 4, 0.95, 0.95, 0.97)
-  f3[4 * 60 + 6] = 1.0
+  f3[4 * 64 + 6] = 1.0
   ss_head(f3, 5, 842, 2, 0.0, 0.0, 1.0, 120.0, 399.0, 599.0)
   let _ = d3.next(f3, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f3[5 * 60 + 1] = -20.0
+  f3[5 * 64 + 1] = -20.0
   let _ = d3.next(f3, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d3.shift() is None, "sheet border AA margin intruding into clip must reject ScrollShift")
 
   // 4) Negative outer clip radius (View::clip_out exclusion hole) -> reject.
   let d4 = Damage::new()
   d4.group_set(843, ss_rows(), 2, moves=ss_moves_all(2))
-  let f4 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f4 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f4)
   ss_sheet_ground(f4, 4, 0.95, 0.95, 0.97)
-  f4[4 * 60 + 40] = 100.0
-  f4[4 * 60 + 41] = 200.0
-  f4[4 * 60 + 42] = 220.0
-  f4[4 * 60 + 43] = 280.0
-  f4[4 * 60 + 44] = -12.0
+  f4[4 * 64 + 40] = 100.0
+  f4[4 * 64 + 41] = 200.0
+  f4[4 * 64 + 42] = 220.0
+  f4[4 * 64 + 43] = 280.0
+  f4[4 * 64 + 44] = -12.0
   ss_head(f4, 5, 843, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f4[5 * 60 + 1] = -20.0
+  f4[5 * 64 + 1] = -20.0
   let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d4.shift() is None, "negative outer clip radius (clip_out) must reject ScrollShift")
 
   // 5) Positive outer clip corner intruding into clip -> reject.
   let d5 = Damage::new()
   d5.group_set(844, ss_rows(), 2, moves=ss_moves_all(2))
-  let f5 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f5 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f5)
   ss_sheet_ground(f5, 4, 0.95, 0.95, 0.97)
-  f5[4 * 60 + 40] = 0.0
-  f5[4 * 60 + 41] = 40.0
-  f5[4 * 60 + 42] = 400.0
-  f5[4 * 60 + 43] = 600.0
-  f5[4 * 60 + 44] = 38.0
-  f5[4 * 60 + 45] = 38.0
-  f5[4 * 60 + 48] = 1.0
-  f5[4 * 60 + 49] = 1.0
+  f5[4 * 64 + 40] = 0.0
+  f5[4 * 64 + 41] = 40.0
+  f5[4 * 64 + 42] = 400.0
+  f5[4 * 64 + 43] = 600.0
+  f5[4 * 64 + 44] = 38.0
+  f5[4 * 64 + 45] = 38.0
+  f5[4 * 64 + 48] = 1.0
+  f5[4 * 64 + 49] = 1.0
   ss_head(f5, 5, 844, 2, 0.0, 0.0, 0.0, 76.0, 400.0, 600.0)
   let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f5[5 * 60 + 1] = -20.0
+  f5[5 * 64 + 1] = -20.0
   let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d5.shift() is None, "outer clip corner intruding into clip must reject ScrollShift")
 }
@@ -1154,39 +1161,39 @@ test "scroll_shift: rejects non-uniform element above solid ground, ground color
   // 1) Decorative gradient (kind 16) painted ABOVE solid sheet ground and BELOW list, meeting clip -> reject.
   let d1 = Damage::new()
   d1.group_set(850, ss_rows(), 2, moves=ss_moves_all(2))
-  let f1 = FixedArray::make(7 * 60, Float::from_int(0))
+  let f1 = FixedArray::make(7 * 64, Float::from_int(0))
   ss_live_underlay(f1)
   ss_sheet_ground(f1, 4, 0.95, 0.95, 0.97)
   ss_rect(f1, 5, 0.0, 120.0, 400.0, 32.0)
-  f1[5 * 60 + 5] = 16.0
+  f1[5 * 64 + 5] = 16.0
   ss_head(f1, 6, 850, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d1.next(f1, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f1[6 * 60 + 1] = -20.0
+  f1[6 * 64 + 1] = -20.0
   let _ = d1.next(f1, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d1.shift() is None, "gradient above solid ground inside clip must reject ScrollShift")
 
   // 2) Solid sheet ground changes colour between prev and inst (e.g. theme switch) -> reject.
   let d2 = Damage::new()
   d2.group_set(851, ss_rows(), 2, moves=ss_moves_all(2))
-  let f2 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f2 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f2)
   ss_sheet_ground(f2, 4, 0.95, 0.95, 0.97)
   ss_head(f2, 5, 851, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   ss_sheet_ground(f2, 4, 0.12, 0.12, 0.14)
-  f2[5 * 60 + 1] = -20.0
+  f2[5 * 64 + 1] = -20.0
   let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d2.shift() is None, "ground color change between frames must reject ScrollShift")
 
   // 3) First frame with sheet ground where prev had no solid ground covering clip -> reject.
   let d3 = Damage::new()
   d3.group_set(852, ss_rows(), 2, moves=ss_moves_all(2))
-  let f3_prev = FixedArray::make(2 * 60, Float::from_int(0))
+  let f3_prev = FixedArray::make(2 * 64, Float::from_int(0))
   // prev has a tiny rect outside clip at slot 0, so prev ground is -1 (window clear color).
   ss_rect(f3_prev, 0, 0.0, 0.0, 100.0, 20.0)
   ss_head(f3_prev, 1, 852, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d3.next(f3_prev, 2, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  let f3_next = FixedArray::make(2 * 60, Float::from_int(0))
+  let f3_next = FixedArray::make(2 * 64, Float::from_int(0))
   ss_sheet_ground(f3_next, 0, 0.95, 0.95, 0.97)
   ss_head(f3_next, 1, 852, 2, 0.0, -20.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d3.next(f3_next, 2, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
@@ -1195,26 +1202,26 @@ test "scroll_shift: rejects non-uniform element above solid ground, ground color
   // 4) Translucent ground (alpha = 0.9 < 1.0) over live page -> reject.
   let d4 = Damage::new()
   d4.group_set(853, ss_rows(), 2, moves=ss_moves_all(2))
-  let f4 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f4 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f4)
   ss_sheet_ground(f4, 4, 0.95, 0.95, 0.97, alpha=0.9)
   ss_head(f4, 5, 853, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f4[5 * 60 + 1] = -20.0
+  f4[5 * 64 + 1] = -20.0
   let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d4.shift() is None, "translucent sheet ground must reject ScrollShift")
 
   // 5) Ground with edge fade (slots 52..53 non-zero) over live page -> reject.
   let d5 = Damage::new()
   d5.group_set(854, ss_rows(), 2, moves=ss_moves_all(2))
-  let f5 = FixedArray::make(6 * 60, Float::from_int(0))
+  let f5 = FixedArray::make(6 * 64, Float::from_int(0))
   ss_live_underlay(f5)
   ss_sheet_ground(f5, 4, 0.95, 0.95, 0.97)
-  f5[4 * 60 + 52] = 120.0
-  f5[4 * 60 + 53] = 24.0
+  f5[4 * 64 + 52] = 120.0
+  f5[4 * 64 + 53] = 24.0
   ss_head(f5, 5, 854, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f5[5 * 60 + 1] = -20.0
+  f5[5 * 64 + 1] = -20.0
   let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d5.shift() is None, "faded sheet ground must reject ScrollShift")
 }
@@ -1223,40 +1230,40 @@ test "scroll_shift: rejects opaque ground enclosed in offscreen opacity/blur lay
   // 1) Whole sheet (ground + list) wrapped inside an unclosed kind 14..15 opacity layer -> reject.
   let d1 = Damage::new()
   d1.group_set(860, ss_rows(), 2, moves=ss_moves_all(2))
-  let f1 = FixedArray::make(8 * 60, Float::from_int(0))
+  let f1 = FixedArray::make(8 * 64, Float::from_int(0))
   ss_live_underlay(f1)
   // Slot 4: PUSH_BLUR_LAYER (kind 14, opacity 0.5)
   ss_rect(f1, 4, 0.0, 40.0, 400.0, 560.0, alpha=0.5)
-  f1[4 * 60 + 5] = 14.0
+  f1[4 * 64 + 5] = 14.0
   // Slot 5: opaque solid sheet ground inside layer
   ss_sheet_ground(f1, 5, 0.95, 0.95, 0.97)
   // Slot 6: list header inside layer
   ss_head(f1, 6, 860, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   // Slot 7: POP_BLUR_LAYER (kind 15) after list
   ss_rect(f1, 7, 0.0, 40.0, 400.0, 560.0, alpha=0.5)
-  f1[7 * 60 + 5] = 15.0
+  f1[7 * 64 + 5] = 15.0
   let _ = d1.next(f1, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f1[6 * 60 + 1] = -20.0
+  f1[6 * 64 + 1] = -20.0
   let _ = d1.next(f1, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d1.shift() is None, "opaque sheet ground inside unclosed kind 14/15 layer must reject ScrollShift")
 
   // 2) Closed kind 14..15 layer before list whose kind 15 marker sits outside clip, containing an alpha=1 rect covering clip -> reject.
   let d2 = Damage::new()
   d2.group_set(861, ss_rows(), 2, moves=ss_moves_all(2))
-  let f2 = FixedArray::make(8 * 60, Float::from_int(0))
+  let f2 = FixedArray::make(8 * 64, Float::from_int(0))
   ss_live_underlay(f2)
   // Slot 4: PUSH_BLUR_LAYER (kind 14) outside clip
   ss_rect(f2, 4, 0.0, 0.0, 400.0, 40.0, alpha=0.5)
-  f2[4 * 60 + 5] = 14.0
+  f2[4 * 64 + 5] = 14.0
   // Slot 5: alpha=1 kind=0 rect covering clip inside the 14..15 layer
   ss_sheet_ground(f2, 5, 0.95, 0.95, 0.97)
   // Slot 6: POP_BLUR_LAYER (kind 15) outside clip
   ss_rect(f2, 6, 0.0, 0.0, 400.0, 40.0, alpha=0.5)
-  f2[6 * 60 + 5] = 15.0
+  f2[6 * 64 + 5] = 15.0
   // Slot 7: list header after closed layer
   ss_head(f2, 7, 861, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
   let _ = d2.next(f2, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  f2[7 * 60 + 1] = -20.0
+  f2[7 * 64 + 1] = -20.0
   let _ = d2.next(f2, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d2.shift() is None, "alpha=1 ground inside closed kind 14..15 layer before list must reject ScrollShift")
 }
@@ -1267,7 +1274,7 @@ test "scroll_shift: rejects opaque ground enclosed in offscreen opacity/blur lay
 /// A box of the 1280x800 window (clip all of it), colour `c` grey.
 fn ssw_box(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, c~ : Double = 1.0) -> Unit {
   ss_rect(a, k, x, y, w, h)
-  let o = k * 60
+  let o = k * 64
   a[o + 8] = c.to_float()
   a[o + 9] = c.to_float()
   a[o + 10] = c.to_float()
@@ -1278,12 +1285,12 @@ fn ssw_box(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h
 /// A glyph (kind 1) of the 1280x800 window.
 fn ssw_glyph(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
   ssw_box(a, k, x, y, w, h, c=0.1)
-  a[k * 60 + 5] = 1.0
+  a[k * 64 + 5] = 1.0
 }
 
 /// Rows of a 1280x800 list (clip all of the window).
 fn ssw_rows() -> FixedArray[Float] {
-  let g = FixedArray::make(2 * 60, Float::from_int(0))
+  let g = FixedArray::make(2 * 64, Float::from_int(0))
   ssw_box(g, 0, 16.0, 100.0, 1248.0, 60.0, c=0.9)
   ssw_box(g, 1, 16.0, 180.0, 1248.0, 60.0, c=0.9)
   g
@@ -1302,7 +1309,7 @@ fn ssw_head_bar(a : FixedArray[Float], k : Int, h~ : Double = 44.0) -> Unit {
 /// `room` units for what it draws: (instances, count).
 fn ssw_frame(id : Int, n : Int, under : Int, fill : (FixedArray[Float]) -> Unit, room~ : Int = 0) -> (FixedArray[Float], Int) {
   let count = under + 2 + room
-  let f = FixedArray::make(count * 60, Float::from_int(0))
+  let f = FixedArray::make(count * 64, Float::from_int(0))
   ssw_box(f, 0, 0.0, 0.0, 1280.0, 800.0)
   fill(f)
   ss_head(f, under + 1, id, n, 0.0, 0.0, 0.0, 0.0, 1280.0, 800.0)
@@ -1324,7 +1331,7 @@ fn ssw_shift(
     Some(g) => g(f)
     None => ()
   }
-  f[(count - 1) * 60 + 1] = -20.0
+  f[(count - 1) * 64 + 1] = -20.0
   let parts = d.next(f, count, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   (d, parts)
 }
@@ -1346,18 +1353,18 @@ test "scroll_shift: a table head sharing the list's clip trims the shift below i
   // 2) list_diff_try: rows recycled under the same head bar.
   let dl = Damage::new()
   for i in 0..<6 {
-    let r = FixedArray::make(60, Float::from_int(0))
+    let r = FixedArray::make(64, Float::from_int(0))
     ssw_box(r, 0, 16.0, 44.0 + (i * 80).to_double(), 1248.0, 60.0, c=0.9)
     dl.group_set(910 + i, r, 1, moves=FixedArray::make(1, 15))
   }
-  let list_a = FixedArray::make(5 * 60, Float::from_int(0))
+  let list_a = FixedArray::make(5 * 64, Float::from_int(0))
   for i in 0..<5 {
     ss_head(list_a, i, 910 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   }
   dl.group_set(920, list_a, 5)
   let (top, count) = ssw_frame(920, 5, 5, fn(f) { ssw_head_bar(f, 1) }, room=4)
   let _ = dl.next(top, count, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let list_b = FixedArray::make(5 * 60, Float::from_int(0))
+  let list_b = FixedArray::make(5 * 64, Float::from_int(0))
   for i in 0..<5 {
     ss_head(list_b, i, 911 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
   }
@@ -1391,17 +1398,17 @@ test "scroll_shift: a sidebar under the list's clip trims the shift to its right
 test "scroll_shift: a cached unturned head group without glass or layers trims the shift below it" {
   let d = Damage::new()
   d.group_set(930, ssw_rows(), 2, moves=ss_moves_all(2))
-  let bar = FixedArray::make(3 * 60, Float::from_int(0))
+  let bar = FixedArray::make(3 * 64, Float::from_int(0))
   ssw_box(bar, 0, 0.0, 0.0, 1280.0, 44.0, c=0.97)
   ssw_glyph(bar, 1, 16.0, 14.0, 60.0, 16.0)
   ssw_glyph(bar, 2, 1240.0, 14.0, 10.0, 16.0)
   d.group_set(931, bar, 3)
-  let f = FixedArray::make(5 * 60, Float::from_int(0))
+  let f = FixedArray::make(5 * 64, Float::from_int(0))
   ssw_box(f, 0, 0.0, 0.0, 1280.0, 800.0)
   ss_head(f, 1, 931, 3, 0.0, 0.0, 0.0, 0.0, 1280.0, 44.0)
   ss_head(f, 4, 930, 2, 0.0, 0.0, 0.0, 0.0, 1280.0, 800.0)
   let _ = d.next(f, 5, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  f[4 * 60 + 1] = -20.0
+  f[4 * 64 + 1] = -20.0
   let parts = d.next(f, 5, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   match d.shift() {
     Some(s) => {
@@ -1431,19 +1438,19 @@ test "scroll_shift: turned, glass and gradient underlays and a trim leaving most
   // 1) A turned box under the list.
   let (d1, _) = ssw_shift(1, fn(f) {
     ssw_box(f, 1, 0.0, 0.0, 1280.0, 44.0)
-    f[60 + 32] = 0.1
+    f[64 + 32] = 0.1
   })
   debug_assert(d1.shift() is None, "a turned underlay must refuse the shift")
   // 2) Glass (kind 6) under the list.
   let (d2, _) = ssw_shift(1, fn(f) {
     ssw_box(f, 1, 0.0, 0.0, 1280.0, 44.0)
-    f[60 + 5] = 6.0
+    f[64 + 5] = 6.0
   })
   debug_assert(d2.shift() is None, "a glass underlay must refuse the shift")
   // 3) A gradient (kind 16) under the list.
   let (d3, _) = ssw_shift(1, fn(f) {
     ssw_box(f, 1, 0.0, 0.0, 1280.0, 44.0)
-    f[60 + 5] = 16.0
+    f[64 + 5] = 16.0
   })
   debug_assert(d3.shift() is None, "a gradient underlay must refuse the shift")
   // 4) A box in the middle: what is left to shift is less than half the window, drawn whole.

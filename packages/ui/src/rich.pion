@@ -3215,6 +3215,9 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
       for j in 0..<12 {
         a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
       }
+      for j in 0..<4 {
+        a[b + 60 + j] = clip_stack[k + 24 + j].to_float()
+      }
       first = b
     } else {
       a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)

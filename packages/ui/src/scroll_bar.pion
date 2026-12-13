@@ -374,12 +374,11 @@ fn Ctx::side_bar(
   // (where the hand has its bar: read so)
   self.bar_hand(id)
   let ck = clip_top()
-  let cx0 = clip_stack[ck]
-  let cy0 = clip_stack[ck + 1]
-  let cx1 = clip_stack[ck + 2]
-  let cy1 = clip_stack[ck + 3]
-  let r_tr = clip_stack[ck + 5]
-  let r_br = clip_stack[ck + 6]
+  // (what can show in it, and its rounded corners where they are that's: clip_seen_corner)
+  let seen = clip_seen_at(ck)
+  let (cx0, cy0, cx1, cy1) = (seen[0], seen[1], seen[2], seen[3])
+  let r_tr = clip_seen_corner(ck, 1, cx0, cy0, cx1, cy1)
+  let r_br = clip_seen_corner(ck, 2, cx0, cy0, cx1, cy1)
   let x0 = dmax(x, cx0)
   let y0 = dmax(y, cy0)
   let x1 = dmin(x + w, cx1)
@@ -433,12 +432,11 @@ fn Ctx::bar_where(self : Ctx, n : Node) -> Option[BarAt] {
   // (where the hand has its bar: read so)
   self.bar_hand(n.id)
   let ck = clip_top()
-  let cx0 = clip_stack[ck]
-  let cy0 = clip_stack[ck + 1]
-  let cx1 = clip_stack[ck + 2]
-  let cy1 = clip_stack[ck + 3]
-  let r_br = clip_stack[ck + 6]
-  let r_bl = clip_stack[ck + 7]
+  // (what can show in it, and its rounded corners where they are that's: clip_seen_corner)
+  let seen = clip_seen_at(ck)
+  let (cx0, cy0, cx1, cy1) = (seen[0], seen[1], seen[2], seen[3])
+  let r_br = clip_seen_corner(ck, 2, cx0, cy0, cx1, cy1)
+  let r_bl = clip_seen_corner(ck, 3, cx0, cy0, cx1, cy1)
   let x0 = dmax(n.x, cx0)
   let y0 = dmax(n.y, cy0)
   let x1 = dmin(n.x + n.fw, cx1)
@@ -522,12 +520,11 @@ fn Ctx::across_found(self : Ctx, n : Node, from : Int) -> Array[BarAt] {
     return found
   }
   let ck = clip_top()
-  let cx0 = clip_stack[ck]
-  let cy0 = clip_stack[ck + 1]
-  let cx1 = clip_stack[ck + 2]
-  let cy1 = clip_stack[ck + 3]
-  let r_br = clip_stack[ck + 6]
-  let r_bl = clip_stack[ck + 7]
+  // (what can show in it, and its rounded corners where they are that's: clip_seen_corner)
+  let seen = clip_seen_at(ck)
+  let (cx0, cy0, cx1, cy1) = (seen[0], seen[1], seen[2], seen[3])
+  let r_br = clip_seen_corner(ck, 2, cx0, cy0, cx1, cy1)
+  let r_bl = clip_seen_corner(ck, 3, cx0, cy0, cx1, cy1)
   let done : Array[Int] = []
   for k in from..<self.across_seen.length() {
     let (id, x, w) = self.across_seen[k]

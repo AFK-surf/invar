@@ -47,7 +47,7 @@ test "ui: PerspectiveQuad::from_transform math, foreshortening, backface detecti
   p3d_check((hbx - 30.0).abs() < 1.0e-6 && (hby - 10.0).abs() < 1.0e-6 && (hbw - 100.0).abs() < 1.0e-6 && (hbh - 100.0).abs() < 1.0e-6, "from_corners exact AABB")
 }
 
-test "ui: Scene::emit_perspective_quad encodes exact 60-float kind==17 layout" {
+test "ui: Scene::emit_perspective_quad encodes exact 64-float kind==17 layout" {
   let sc = Scene::new()
   let q = PerspectiveQuad::from_corners(10.0, 20.0, 0.8, 110.0, 28.0, 1.2, 10.0, 100.0, 0.8, 110.0, 92.0, 1.2, 100.0, 80.0, local_pad=2.0)
   let tid = hostapi::layer_tex_base + 77
@@ -482,7 +482,7 @@ test "ui: kind==17 ride_moves/list_move shifts corners 32..39 without touching w
   let q = PerspectiveQuad::from_transform(40.0, 30.0, 80.0, 60.0, rotate_y=0.5, perspective=400.0)
   let buf : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   write_perspective_inst(buf, 0, q, hostapi::layer_tex_base + 1, (0.0, 0.0, 1.0, 1.0), 0.0, Option::None, 0.0, 0xFFFFFFFFL, 1.0, (-1.0e9, -1.0e9, 1.0e9, 1.0e9))
-  let env = FixedArray::make(24, 0.0)
+  let env = FixedArray::make(clip_n, 0.0)
   env[0] = -1.0e9; env[1] = -1.0e9; env[2] = 1.0e9; env[3] = 1.0e9
   let mv = ride_moves(buf, 0, env)
   p3d_check((mv & 8192) != 0 && (mv & (256 | 512 | 1024 | 2048 | 4096)) == 0, "ride_moves must set bit 8192 for kind==17 without fade/rot bits")

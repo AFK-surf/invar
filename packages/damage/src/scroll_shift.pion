@@ -122,6 +122,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if a[o + 40] != f0 || a[o + 41] != f0 || a[o + 42] != f0 || a[o + 43] != f0 {
     self.edges(a, o + 40, m / 16)
   }
+  if a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0 {
+    self.edges(a, o + 60, m / 16384)
+  }
   if kind == 17 {
     return
   }
@@ -335,11 +338,15 @@ fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
   if ic0 < 0.0 || ic1 < 0.0 || ic2 < 0.0 || ic3 < 0.0 {
     return false
   }
-  if !rounded_rect_holds(
-    a[o + 16].to_double(),
-    a[o + 17].to_double(),
-    a[o + 18].to_double(),
-    a[o + 19].to_double(),
+  // (its square cut, hard; its first rounded shape, whole: 60-63, its corners 24-27)
+  if !rounded_rect_holds(a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, clip) {
+    return false
+  }
+  if (ic0 > 0.0 || ic1 > 0.0 || ic2 > 0.0 || ic3 > 0.0) && !rounded_rect_holds(
+    a[o + 60].to_double(),
+    a[o + 61].to_double(),
+    a[o + 62].to_double(),
+    a[o + 63].to_double(),
     clip_corner_reach(ic0, a[o + 28].to_double()),
     clip_corner_reach(ic1, a[o + 29].to_double()),
     clip_corner_reach(ic2, a[o + 30].to_double()),
@@ -815,7 +822,8 @@ fn Damage::shift_parts(
   put(vx1, vy0, clip.x1, vy1, k)
   // a band along each edge across the way it moves, as deep as the roundest corner its rows' clips are cut by
   if round > 0.0 {
-    let deep = round + clip_hair + 2.0 * px
+    // (half a point more: a rounded edge's covered fringe)
+    let deep = round + 0.5 + 2.0 * px
     if dy != 0.0 {
       put(clip.x0, vy0, clip.x1, vy0 + deep, k)
       put(clip.x0, vy1 - deep, clip.x1, vy1, k)

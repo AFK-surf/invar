@@ -3,7 +3,19 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-export const INST = 60;
+export const INST = 64;
+
+// An upload of host.js's instUpload (each of `m` instances' first 60 numbers, then their rounded rects' rects, 4 each)
+// as the instances it packed, 64 numbers each.
+function unpacked(d) {
+  if (d.length % INST !== 0) return Float32Array.from(d);
+  const m = d.length / INST, out = new Float32Array(d.length);
+  for (let k = 0; k < m; k++) {
+    out.set(d.subarray(k * 60, k * 60 + 60), k * INST);
+    out.set(d.subarray(m * 60 + k * 4, m * 60 + k * 4 + 4), k * INST + 60);
+  }
+  return out;
+}
 
 // A WebGL2 context that draws nothing and counts what a frame hands it: bytes given to bufferData / bufferSubData and
 // texSubImage2D (by target), the draws, the copies (blitFramebuffer) and every call, in order, as [name, ...args].
@@ -38,7 +50,8 @@ export function makeGl(source, shadow = false) {
     getContextAttributes: () => ({ alpha: true }),
     bufferData: (t, d) => {
       stats.bufferData += bytesOf(d);
-      if (shadow && Object.prototype.toString.call(d) === '[object Float32Array]' && d.length > INST) held.inst = Float32Array.from(d);
+      // (what host.js's instUpload packed, each instance's first 60 numbers then their rounded rects' rects, unpacked)
+      if (shadow && Object.prototype.toString.call(d) === '[object Float32Array]' && d.length > INST) held.inst = unpacked(d);
       if (record) ops.push(['bufferData', bytesOf(d)]);
     },
     bufferSubData: (t, off, d) => { stats.bufferSubData += bytesOf(d); if (record) ops.push(['bufferSubData', off, bytesOf(d)]); },

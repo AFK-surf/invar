@@ -3,7 +3,7 @@
 
 /// A row's group: a box 368 x `h` at (16, 0) of its row, its colour by `tone`, its clip the window's moving with it.
 fn lr_row(h : Double, tone : Double) -> FixedArray[Float] {
-  let g = FixedArray::make(60, 0.0f)
+  let g = FixedArray::make(64, 0.0f)
   g[0] = 16.0
   g[2] = 368.0
   g[3] = h.to_float()
@@ -31,11 +31,11 @@ fn lr_rows(d : Damage, ids : Array[Int], h~ : Double = 60.0) -> Unit {
 /// (x, y, w, h). How many it stands for.
 fn lr_list(d : Damage, id : Int, rows : Array[(Int, Double)], own~ : Array[(Double, Double, Double, Double)] = []) -> Int {
   let n = rows.length() + own.length()
-  let g = FixedArray::make(n * 60, 0.0f)
+  let g = FixedArray::make(n * 64, 0.0f)
   // (each row's header standing for all its group holds)
   let mut span = own.length()
   for i, r in rows {
-    let o = i * 60
+    let o = i * 64
     let held = match d.groups.get(r.0) {
       Some(rg) => rg.n
       None => 1
@@ -47,7 +47,7 @@ fn lr_list(d : Damage, id : Int, rows : Array[(Int, Double)], own~ : Array[(Doub
     g[o + 14] = Float::from_int(held)
   }
   for i, b in own {
-    let o = (rows.length() + i) * 60
+    let o = (rows.length() + i) * 64
     g[o] = b.0.to_float()
     g[o + 1] = b.1.to_float()
     g[o + 2] = b.2.to_float()
@@ -91,7 +91,7 @@ fn lr_frame(
   for l in lists {
     room += if l.1 < 1 { 1 } else { l.1 }
   }
-  let a = FixedArray::make((g0 + room + over.length()) * 60, 0.0f)
+  let a = FixedArray::make((g0 + room + over.length()) * 64, 0.0f)
   if ground {
     a[2] = 400.0
     a[3] = 600.0
@@ -104,7 +104,7 @@ fn lr_frame(
   }
   let mut at = g0
   for l in lists {
-    let o = at * 60
+    let o = at * 64
     at += if l.1 < 1 { 1 } else { l.1 }
     a[o] = l.2.to_float()
     a[o + 1] = l.3.to_float()
@@ -116,7 +116,7 @@ fn lr_frame(
     a[o + 19] = 600.0
   }
   for i, b in over {
-    let o = (at + i) * 60
+    let o = (at + i) * 64
     a[o] = b.0.to_float()
     a[o + 1] = b.1.to_float()
     a[o + 2] = b.2.to_float()
@@ -130,7 +130,7 @@ fn lr_frame(
 }
 
 fn lr_next(d : Damage, a : FixedArray[Float], scale~ : Double = 2.0, shift_ok~ : Bool = true) -> Array[(Double, Double, Double, Double)] {
-  d.next(a, a.length() / 60, 400.0, 600.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok~)
+  d.next(a, a.length() / 64, 400.0, 600.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok~)
 }
 
 fn lr_whole(parts : Array[(Double, Double, Double, Double)]) -> Bool {
@@ -231,35 +231,35 @@ test "list rows: Damage::moved leaves a list whose group changed to Damage::next
   lr_rows(d, [23])
   let n = lr_list(d, 101, lr_at([10, 11, 12, 23, 14, 15, 16, 17]))
   let a = lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)])
-  debug_assert(d.moved(a, a.length() / 60, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) is None, "left to next")
+  debug_assert(d.moved(a, a.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) is None, "left to next")
   let parts = lr_next(d, a)
   debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "by its rows")
   debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 205.0), "the rest left")
   // (only moved, where nothing is shifted: Damage::moved's still)
   let e = lr_eight()
   let b = lr_frame([(100, 8, 0.0, 10.0, 0.0, 400.0)])
-  debug_assert(e.moved(b, b.length() / 60, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1]) is Some(_), "moved whole")
+  debug_assert(e.moved(b, b.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1]) is Some(_), "moved whole")
 }
 
 test "list rows: a row gone whose glass shares a capture restores the capture's old union" {
   let d = Damage::new()
   lr_rows(d, lr_ids(10, 8))
   // (row 13 with glass of capture -7, shared by a bar over the list)
-  let glassy = FixedArray::make(120, 0.0f)
-  blit_floats(lr_row(60.0, 0.3), 0, glassy, 0, 60)
-  glassy[60] = 100.0
-  glassy[61] = 10.0
-  glassy[62] = 40.0
-  glassy[63] = 40.0
-  glassy[65] = 5.0
-  glassy[67] = 4.0
-  glassy[80] = -7.0
-  glassy[78] = 400.0
-  glassy[79] = 600.0
+  let glassy = FixedArray::make(128, 0.0f)
+  blit_floats(lr_row(60.0, 0.3), 0, glassy, 0, 64)
+  glassy[64] = 100.0
+  glassy[65] = 10.0
+  glassy[66] = 40.0
+  glassy[67] = 40.0
+  glassy[69] = 5.0
+  glassy[71] = 4.0
+  glassy[84] = -7.0
+  glassy[82] = 400.0
+  glassy[83] = 600.0
   d.group_set(13, glassy, 2, moves=lr_moves(2))
   let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
   let bar = fn(a : FixedArray[Float]) -> FixedArray[Float] {
-    let b = FixedArray::make(a.length() + 60, 0.0f)
+    let b = FixedArray::make(a.length() + 64, 0.0f)
     blit_floats(a, 0, b, 0, a.length())
     let o = a.length()
     b[o] = 150.0
@@ -286,25 +286,25 @@ test "list rows: a kept row whose band's pieces changed, or drawn from a stream,
   let d = Damage::new()
   lr_rows(d, lr_ids(10, 8))
   // (row 15: a band of two pieces from 0; row 16: a stream's picture)
-  let banded = FixedArray::make(120, 0.0f)
-  blit_floats(lr_row(60.0, 0.3), 0, banded, 0, 60)
-  banded[60] = 20.0
-  banded[61] = 4.0
-  banded[62] = 100.0
-  banded[63] = 20.0
-  banded[65] = 11.0
-  banded[71] = 1.0
-  banded[72] = 0.0
-  banded[73] = 2.0
-  banded[78] = 400.0
-  banded[79] = 600.0
+  let banded = FixedArray::make(128, 0.0f)
+  blit_floats(lr_row(60.0, 0.3), 0, banded, 0, 64)
+  banded[64] = 20.0
+  banded[65] = 4.0
+  banded[66] = 100.0
+  banded[67] = 20.0
+  banded[69] = 11.0
+  banded[75] = 1.0
+  banded[76] = 0.0
+  banded[77] = 2.0
+  banded[82] = 400.0
+  banded[83] = 600.0
   d.group_set(15, banded, 2, moves=lr_moves(2))
   let stream = lr_row(60.0, 0.4)
   stream[20] = 4194305.0
   d.group_set(16, stream, 1, moves=lr_moves(1))
   let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
   let with_pieces = fn(a : FixedArray[Float], v : Float) -> FixedArray[Float] {
-    let b = FixedArray::make(a.length() + 60, 0.0f)
+    let b = FixedArray::make(a.length() + 64, 0.0f)
     blit_floats(a, 0, b, 0, a.length())
     let o = a.length()
     b[o + 5] = 12.0

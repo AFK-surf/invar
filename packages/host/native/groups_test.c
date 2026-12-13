@@ -217,12 +217,14 @@ static void test_part(void) {
 
 static void test_moves(void) {
   // each bit of an instance's moves moves its own numbers alone
-  static const int slots[13][2] = {{16, 0}, {17, 0}, {18, 0}, {19, 0}, {40, 0}, {41, 0}, {42, 0},
-                                   {43, 0}, {33, 34}, {52, 0}, {54, 0}, {56, 0}, {58, 0}};
-  static const int down[13] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0};
-  for (int bit = 0; bit < 13; bit++) {
+  // (bits 0..12, then 14..17: bit 13 is a perspective quad's own, kind 17)
+  static const int bits[17] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17};
+  static const int slots[17][2] = {{16, 0}, {17, 0}, {18, 0}, {19, 0}, {40, 0}, {41, 0}, {42, 0}, {43, 0}, {33, 34},
+                                   {52, 0}, {54, 0}, {56, 0}, {58, 0}, {60, 0}, {61, 0}, {62, 0}, {63, 0}};
+  static const int down[17] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1};
+  for (int bit = 0; bit < 17; bit++) {
     float g[N], f[N];
-    double m[1] = {(double)(1 << bit)};
+    double m[1] = {(double)(1 << bits[bit])};
     for (int j = 0; j < N; j++) g[j] = (float)(1000 + j);
     g[5] = 0;
     mb_host_group_set(5, g, m, 1);
@@ -244,17 +246,20 @@ static void test_moves(void) {
 static void test_clip(void) {
   float g[4 * N], f[4 * N];
   double m[4] = {0, 0, 0, 0};
-  // a round clip with no outer: cut, the corners of the sides that moved square
+  // a round clip (its square cut, its rounded shape 60..63 whole): the square cut alone cut, the shape as it was
   inst_at(g, 0, 0, 0);
   g[16] = 0, g[17] = 0, g[18] = 100, g[19] = 100;
   for (int j = 24; j < 32; j++) g[j] = 8;
-  // a round clip with an outer: the outer cut, the clip as it was
+  g[60] = 0, g[61] = 0, g[62] = 100, g[63] = 100;
+  // a round clip with a second rounded shape: both as they were, the square cut cut
   memcpy(g + N, g, sizeof(float) * N);
   g[N + 40] = 0, g[N + 41] = 0, g[N + 42] = 100, g[N + 43] = 100;
-  // a square clip with an outer: the clip cut
+  for (int j = 44; j < 52; j++) g[N + j] = 6;
+  // a square clip with a second rounded shape: the square cut cut
   memcpy(g + 2 * N, g + N, sizeof(float) * N);
   for (int j = 24; j < 32; j++) g[2 * N + j] = 0;
-  // a round clip with an exclusion outer (negative radii): inner cut, exclusion hole preserved untouched
+  for (int j = 60; j < 64; j++) g[2 * N + j] = 0;
+  // a round clip with an exclusion outer (negative radii): the square cut cut, the hole and shape untouched
   memcpy(g + 3 * N, g + N, sizeof(float) * N);
   for (int j = 44; j < 48; j++) g[3 * N + j] = -12;
   mb_host_group_set(5, g, m, 4);
@@ -263,48 +268,56 @@ static void test_clip(void) {
   poison(f + N, 3);
   float o[4 * N];
   mb_groups_floats(o, f, 4);
-  CHECK(o[16] == 0 && o[17] == 10 && o[18] == 100 && o[19] == 100);
-  CHECK(o[24] == 0 && o[25] == 0 && o[26] == 8 && o[27] == 8 && o[28] == 0 && o[29] == 0 && o[30] == 8 && o[31] == 8);
-  CHECK(o[N + 17] == 0 && o[N + 24] == 8 && o[N + 40] == 0 && o[N + 41] == 10 && o[N + 43] == 100);
-  CHECK(o[2 * N + 17] == 10 && o[2 * N + 41] == 0);
-  CHECK(o[3 * N + 17] == 10 && o[3 * N + 24] == 0 && o[3 * N + 25] == 0 && o[3 * N + 26] == 8);
-  CHECK(o[3 * N + 40] == 0 && o[3 * N + 41] == 0 && o[3 * N + 42] == 100 && o[3 * N + 43] == 100);
-  CHECK(o[3 * N + 44] == -12 && o[3 * N + 45] == -12 && o[3 * N + 46] == -12 && o[3 * N + 47] == -12);
+  for (int k = 0; k < 4; k++) {
+    CHECK(o[k * N + 16] == 0 && o[k * N + 17] == 10 && o[k * N + 18] == 100 && o[k * N + 19] == 100);
+    for (int j = 24; j < 32; j++) CHECK(o[k * N + j] == g[k * N + j]);
+    for (int j = 40; j < 52; j++) CHECK(o[k * N + j] == g[k * N + j]);
+    for (int j = 60; j < 64; j++) CHECK(o[k * N + j] == g[k * N + j]);
+  }
   forget();
 }
 
-// A rounded clip (0, 0)-(100, 100), its corners 26, cut to (-50, -50)-(150, `foot`): the corners at its foot, -1 where
-// the two differ.
-static float cut_foot_corner(float foot) {
+// A rounded clip (0, 0)-(100, 100), its corners 26, cut to (-50, -50)-(150, `foot`): its foot cut, every corner kept.
+static void cut_foot(float foot) {
   float e[N] = {0};
   e[18] = 100.0f;
   e[19] = 100.0f;
   for (int j = 24; j < 32; j++) e[j] = 26.0f;
+  e[62] = 100.0f, e[63] = 100.0f;
   mb_group_inst_moved(e, 0, 0.0f, 0.0f, 0.0f, 1, -50.0f, -50.0f, 150.0f, foot);
-  CHECK(e[24] == 26.0f && e[25] == 26.0f && e[28] == 26.0f && e[29] == 26.0f);
-  return e[26] == e[27] && e[26] == e[30] && e[26] == e[31] ? e[26] : -1.0f;
+  CHECK(e[19] == foot);
+  for (int j = 24; j < 32; j++) CHECK(e[j] == 26.0f);
+  CHECK(e[60] == 0.0f && e[61] == 0.0f && e[62] == 100.0f && e[63] == 100.0f);
 }
 
-static void test_clip_hair(void) {
-  // a cut by a hair (MB_CLIP_HAIR) or less keeps the corners round, one by more squares them
-  CHECK(cut_foot_corner(99.7f) == 26.0f);
-  CHECK(cut_foot_corner(99.5f) == 26.0f);
-  CHECK(cut_foot_corner(99.4f) == 0.0f);
-  CHECK(cut_foot_corner(98.0f) == 0.0f);
-  // the same through a header: a top cut by 0.3 keeps the top's corners, a left cut by 2 squares the left's
+static void test_clip_corners(void) {
+  // a cut of any depth keeps the corners round (#995): only the square cut moves
+  cut_foot(99.7f);
+  cut_foot(99.5f);
+  cut_foot(99.4f);
+  cut_foot(98.0f);
+  cut_foot(60.0f);
+  // the same through a header
   float g[N], f[N];
   double m[1] = {0};
   inst_at(g, 0, 0, 0);
   g[16] = 0, g[17] = 0, g[18] = 100, g[19] = 100;
   for (int j = 24; j < 32; j++) g[j] = 26;
+  g[62] = 100, g[63] = 100;
   mb_host_group_set(6, g, m, 1);
   head_at(f, 0, 0, 6, 0, 1);
   f[16] = 2, f[17] = 0.3f, f[18] = 1000, f[19] = 1000;
   float o[N];
   mb_groups_floats(o, f, 1);
   CHECK(o[16] == 2 && o[17] == 0.3f && o[18] == 100 && o[19] == 100);
-  CHECK(o[24] == 0 && o[25] == 26 && o[26] == 26 && o[27] == 0);
-  CHECK(o[28] == 0 && o[29] == 26 && o[30] == 26 && o[31] == 0);
+  for (int j = 24; j < 32; j++) CHECK(o[j] == 26);
+  // a rounded shape moving with the group (bits 14..17) keeps its place in it
+  double mv[1] = {(double)((1 << 14) | (1 << 15) | (1 << 16) | (1 << 17))};
+  mb_host_group_set(6, g, mv, 1);
+  head_at(f, 3, 4, 6, 0, 1);
+  f[16] = 0, f[17] = 0, f[18] = 0, f[19] = 0;
+  mb_groups_floats(o, f, 1);
+  CHECK(o[60] == 3 && o[61] == 4 && o[62] == 103 && o[63] == 104);
   forget();
 }
 
@@ -461,11 +474,18 @@ static void test_cull(void) {
   f[3 * N + 18] = 10, f[3 * N + 19] = 10;
   CHECK(mb_groups_floats(o, f, 4) == 3);
   CHECK(o[5] == 8 && o[N] == 9000 && o[2 * N] == 9000);
-  // a rounded clip turned inside out still covers near its corner: not culled
+  // a square cut turned inside out cuts all, a rounded shape or not: culled
   inst_at(f, 0, 0, 0);
   f[16] = 5, f[17] = 5, f[18] = 0, f[19] = 0;
   for (int j = 24; j < 28; j++) f[j] = 4;
-  CHECK(mb_groups_floats(o, f, 1) == 1);
+  f[62] = 10, f[63] = 10;
+  CHECK(mb_groups_floats(o, f, 1) == 0);
+  // one inside its square cut but wholly outside its rounded shape's rect: culled
+  inst_at(f, 0, 0, 0);
+  f[16] = -100, f[17] = -100, f[18] = 100, f[19] = 100;
+  for (int j = 24; j < 28; j++) f[j] = 4;
+  f[60] = 50, f[61] = 50, f[62] = 90, f[63] = 90;
+  CHECK(mb_groups_floats(o, f, 1) == 0);
   // a group of rows wholly past its header's clip skipped at once; one wholly in it drawn out as it is
   float g[2 * N];
   double m[2] = {0, 0};
@@ -768,8 +788,10 @@ static void rnd_inst(float *e, int max_id) {
   e[2] = rndf(-20, 60), e[3] = rndf(-20, 60);
   rnd_clip(e + 16);
   if (e[16] == 0 && e[18] == 0) e[18] = e[19] = 1e9f;
-  if (rnd(4) == 0)
+  if (rnd(4) == 0) {
     for (int j = 24; j < 28; j++) e[j] = rnd(2) ? rndf(0, 8) : 0;
+    rnd_clip(e + 60);
+  }
   if (rnd(5) == 0) rnd_clip(e + 40), e[44] = rnd(2) ? 4 : 0;
   if (rnd(6) == 0) e[20] = rnd(2) ? -1.0f : (float)(1 + rnd(5));
   if (rnd(6) == 0) e[23] = -1.0f, e[6] = rnd(3) ? 1.0f : 0.0f;
@@ -795,7 +817,7 @@ static void test_scan_random(void) {
       }
       for (int i = 0; i < n; i++) {
         rnd_inst(g + i * N, ids);
-        m[i] = rnd(2) ? 0 : (double)rnd(1 << 13);
+        m[i] = rnd(2) ? 0 : (double)rnd(1 << 18);
       }
       mb_host_group_set(id, g, m, n);
     }
@@ -834,7 +856,7 @@ int main(void) {
   test_part();
   test_moves();
   test_clip();
-  test_clip_hair();
+  test_clip_corners();
   test_nested();
   test_scan();
   test_scan_random();

@@ -184,7 +184,7 @@ const H = win.__mbhost;
 assert.ok(H && typeof H.run === "function" && typeof H.present === "function", "host.js exposes __mbhost.run and present");
 H.run("web perf test", noop, noop, noop, noop, noop);
 
-const INST = 60;
+const INST = 64;
 const buf = new Float64Array(INST * 3);
 // 0: opaque background rect
 buf[0] = 0; buf[1] = 0; buf[2] = 400; buf[3] = 300;

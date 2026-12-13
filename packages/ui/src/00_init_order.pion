@@ -1760,7 +1760,7 @@ let parts_run : PartsRun = PartsRun::{ ctx: Option::None }
 let outside_events : signals::Ref[Int] = signals::ref_new(0)
 
 // invar-process-global: process-wide host bridge/service registry
-let clip_scratch : FixedArray[Double] = FixedArray::make(24, 0.0)
+let clip_scratch : FixedArray[Double] = FixedArray::make(28, 0.0)
 
 let cut_kept_ems : Double = flex::cut_kept_ems
 
@@ -2447,10 +2447,10 @@ let said_log : SaidLog = SaidLog::{ on: false, built: StringBuilder(), sb: Strin
 
 let hits_before : Array[Int] = []
 
-pub let inst_size : Int = 60
+pub let inst_size : Int = 64
 
 // invar-process-global: process-wide host bridge/service registry
-let clip_stack : Array[Double] = [0.0, 0.0, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+let clip_stack : Array[Double] = [0.0, 0.0, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 // invar-process-global: process-wide host bridge/service registry
 let clip_window : Array[Bool] = [true]
@@ -2467,9 +2467,27 @@ let clip_out_depths : Array[Int] = []
 // invar-process-global: process-wide host bridge/service registry
 let clip_out_suspend : Array[Int] = []
 
-let clip_n : Int = 24
+let clip_n : Int = 28
 
-let clip_hair : Double = 0.5
+let clip_aa_room : Double = 1.0
+
+// invar-process-global: scratch of clip_settle, written before it is read
+let clip_cand : FixedArray[Double] = FixedArray::make(48, 0.0)
+
+// invar-process-global: scratch of clip_settle, written before it is read
+let clip_cand_flags : FixedArray[Int] = FixedArray::make(4, 0)
+
+// invar-process-global: scratch of clip_settle, written before it is read
+let clip_cand_n : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: scratch of clip_settle, written before it is read
+let clip_res : FixedArray[Double] = FixedArray::make(28, 0.0)
+
+// invar-process-global: scratch of clip_settle, written before it is read
+let clip_res_apart : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: scratch of clip_seen_at, written before it is read
+let clip_seen : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 let clip_cut_least : Double = 0.01
 

@@ -90,7 +90,11 @@
   let winActive = 0, winsOpen = 0;
   let sizeDirty = true, sizeObserver = null;
   // the numbers of an instance (src/ui/scene.mbt)
-  const INST = 60;
+  const INST = 64;
+  // What the GPU reads of an instance through its attributes 0..14: its first 60 numbers, a buffer of them a stride of
+  // 240 bytes (WebGL's stride is 255 at most: the 256 of all 64 are not); its rounded rect's rect (60..63, attribute 15)
+  // after them, 16 bytes each (instUpload).
+  const INST_GPU = 60;
   let f32 = new Float32Array(INST * 4096);
   let pending = false, pendingRaf = 0;
   window.__logs = [];
@@ -617,13 +621,17 @@ ${makeVSBody('', '')}`;
   layout(location=12) in vec4 a_ors;
   layout(location=13) in vec4 a_fade;
   layout(location=14) in vec4 a_fadex;
+  layout(location=15) in vec4 a_rclip;
   uniform vec2 u_vp;
   uniform float u_scale;
   uniform vec2 u_origin;
   uniform vec4 u_gb;${adDecls}
   flat out vec4 v_rot;
   flat out vec4 v_rect; flat out vec4 v_packed; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
-  flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;
+  flat out vec4 v_rc; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc;
+  // (both rounded rects' corners' smoothness, -1 to 1, a corner's two in one: 14 varyings, gl_FragCoord the 15th)
+  flat out uvec4 v_rs_ors;
+  flat out vec4 v_rclip;
   // how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
@@ -669,20 +677,21 @@ ${makeVSBody('', '')}`;
       vec2 qhi = max(p0, p1);
       float ep = 1.0 / max(u_scale, 0.25) + 0.5;
       bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
-      vec2 c_hi = rc_pos ? max(a_clip.zw, a_clip.xy) : a_clip.zw;
-      if ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||
-          qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||
-          qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep) {
+      vec2 r_hi = max(a_rclip.zw, a_rclip.xy);
+      if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
+          qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
+          qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||
+          (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep))) {
         off_clip = true;
       } else {
         if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&
-            qlo.x >= a_clip.x + ep && qlo.y >= a_clip.y + ep &&
-            qhi.x <= a_clip.z - ep && qhi.y <= a_clip.w - ep) {
+            qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&
+            qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {
           vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;
-          if (!(qlo.x < a_clip.x + lim.x && qlo.y < a_clip.y + lim.x)) rc.x = 0.0;
-          if (!(qhi.x > a_clip.z - lim.y && qlo.y < a_clip.y + lim.y)) rc.y = 0.0;
-          if (!(qhi.x > a_clip.z - lim.z && qhi.y > a_clip.w - lim.z)) rc.z = 0.0;
-          if (!(qlo.x < a_clip.x + lim.w && qhi.y > a_clip.w - lim.w)) rc.w = 0.0;
+          if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) rc.x = 0.0;
+          if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) rc.y = 0.0;
+          if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) rc.z = 0.0;
+          if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) rc.w = 0.0;
         }
         if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&
             max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&
@@ -699,13 +708,16 @@ ${makeVSBody('', '')}`;
     gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
     vec4 v_p = a_p;
-    v_rect = a_rect; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
+    v_rect = a_rect; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rr = a_rr;${adBlock}
+    v_rclip = a_rclip;
     // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not;
     // for kind 1, preserve horizontal gradient flag a_p.x in v_p.w before overwriting v_p.x)
     if (kind == 1) v_p.w = a_p.x;
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
-    v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
+    v_oclip = a_oclip; v_orc = orc;
+    v_rs_ors = uvec4(packSnorm2x16(vec2(a_rs.x, a_ors.x)), packSnorm2x16(vec2(a_rs.y, a_ors.y)),
+                     packSnorm2x16(vec2(a_rs.z, a_ors.z)), packSnorm2x16(vec2(a_rs.w, a_ors.w)));
     // Leave a varying slot for gl_FragCoord. Kinds are below 32, so adding the four
     // fade flags after the adaptive rewrite preserves even 6.25 exactly.
     float fade_mask = (a_fadex.y < 0.0 ? 1.0 : 0.0) + (a_fade.y < 0.0 ? 2.0 : 0.0)
@@ -1378,9 +1390,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #endif
   flat in vec4 v_rot;
   flat in vec4 v_rect; flat in vec4 v_packed; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
-  flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;
+  flat in vec4 v_rc; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc;
+  flat in uvec4 v_rs_ors;
+  flat in vec4 v_rclip;
   in vec4 v_ramp;
   vec4 v_p;
+  // (v_rs_ors taken apart: main)
+  vec4 v_rs;
+  vec4 v_ors;
   uniform float u_scale;
   uniform float u_top;
   uniform vec2 u_origin;
@@ -3116,11 +3133,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #endif
   }
-  // cut to its clip: a rect's, hard; a rounded one's, covered as edges are
+  // cut to its square, hard; then to its rounded rects, covered as edges are
   void main() {
     v_p = v_packed;
     float fade_mask = floor(v_packed.y / 32.0);
     v_p.y -= fade_mask * 32.0;
+    vec2 sm0 = unpackSnorm2x16(v_rs_ors.x), sm1 = unpackSnorm2x16(v_rs_ors.y);
+    vec2 sm2 = unpackSnorm2x16(v_rs_ors.z), sm3 = unpackSnorm2x16(v_rs_ors.w);
+    v_rs = vec4(sm0.x, sm1.x, sm2.x, sm3.x);
+    v_ors = vec4(sm0.y, sm1.y, sm2.y, sm3.y);
     vec2 at_p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale + u_origin;
     vec2 p = at_p, cp = at_p;
     float rl = dot(v_rot.xy, v_rot.xy);
@@ -3131,12 +3152,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cp = rl > 2.0 ? at_p : p;
     }
     float cover = 1.0;
+    // cut to its square, hard; then to its rounded rects, covered as edges are
+    if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
   #ifdef MB_PLAIN_CLIP
     bool rounded = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0;
-    if (!rounded && (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w)) discard;
     // The VS may have cleared all four radii. Where one remains, even a straight side has coverage.
     if (rounded) {
-      float d = mb_sd_clip(cp, v_clip, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
+      float d = mb_sd_clip(cp, v_rclip, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
       cover = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (cover <= 0.0) discard;
     }
@@ -3147,21 +3169,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       bool positive = max(max(r.x, r.y), max(r.z, r.w)) > 0.0;
       bool exclude = !inner && !positive && min(min(r.x, r.y), min(r.z, r.w)) < 0.0;
       if (positive || exclude) {
-        float a = clip_cover(cp, inner ? v_clip : v_oclip, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
+        float a = clip_cover(cp, inner ? v_rclip : v_oclip, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
         cover *= exclude ? (1.0 - a) : a;
         if (cover <= 0.0) discard;
-      } else if (inner && (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w)) discard;
+      }
     }
   #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
     #ifdef MB_ROUND_CLIP
-      cover = clip_cover(cp, v_clip, v_rc, vec4(0.0), u_scale);
+      cover = clip_cover(cp, v_rclip, v_rc, vec4(0.0), u_scale);
     #else
-      cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
+      cover = clip_cover(cp, v_rclip, v_rc, v_rs, u_scale);
     #endif
       if (cover <= 0.0) discard;
-    } else
-    if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+    }
     #ifndef MB_ROUND_CLIP
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
@@ -4053,7 +4074,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         (kind === 0 && f32[o + 22] !== 0) || f32[o + 32] !== 0 || f32[o + 35] !== 0 ||
         !(sc >= 0.25 && sc <= 16)) return false;
     const x = f32[o], y = f32[o + 1], w = f32[o + 2], h = f32[o + 3];
-    const x0 = f32[o + 16], y0 = f32[o + 17], x1 = f32[o + 18], y1 = f32[o + 19];
+    // (the rounded rect it is cut to whole: 60-63; its square cut, 16-19, is cut hard by every variant)
+    const x0 = f32[o + 60], y0 = f32[o + 61], x1 = f32[o + 62], y1 = f32[o + 63];
     if (!(w > 0 && h > 0 && x0 < x1 && y0 < y1 &&
           x >= -32768 && y >= -32768 && x + w <= 32768 && y + h <= 32768 &&
           x0 >= -32768 && y0 >= -32768 && x1 <= 32768 && y1 <= 32768)) return false;
@@ -4809,24 +4831,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.bindVertexArray(vao);
     instBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+    // instance layout: rect, p, color, c2, its square cut, pad, its rounded rect's corners' radii, how smooth, how it is
+    // turned, a box's corners' radii, the second rounded rect's rect, corners' radii and how smooth, how it fades down and
+    // across (vec4 each, attributes 0..14, INST_GPU numbers an instance); its rounded rect's rect (attribute 15) apart
     for (let i = 0; i < INST / 4; i++) {
-      const loc = i;
-      // instance layout: rect, p, color, c2, clip, pad, the clip's corners' radii, how smooth, how it is turned, a box's
-      // corners' radii, the outer clip's rect, corners' radii and how smooth (vec4 each)
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, INST * 4, i * 16);
-      gl.vertexAttribDivisor(loc, 1);
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribDivisor(i, 1);
     }
+    instAttribs(0, 0);
     blCompVao = gl.createVertexArray();
     gl.bindVertexArray(blCompVao);
     blCompBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
     gl.bufferData(gl.ARRAY_BUFFER, INST * 4, gl.STREAM_DRAW);
+    // (one instance: its 64 numbers as they are, its first 60 then its rounded rect's rect, the 16 bytes after them)
     for (let i = 0; i < INST / 4; i++) {
       gl.enableVertexAttribArray(i);
-      gl.vertexAttribPointer(i, 4, gl.FLOAT, false, INST * 4, i * 16);
       gl.vertexAttribDivisor(i, 1);
     }
+    instAttribs(0, INST_GPU * 4);
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     atlasTex = atlasMake(gl, atlasPagesN);
@@ -5794,7 +5817,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       edge.set([px0 / sc, (Hh - pb0) / sc, 1 / sc, -1 / sc], 0);
       edge.set([f32[a], f32[a + 1], f32[a] + f32[a + 2], f32[a + 1] + f32[a + 3]], 4);
       for (let i = 0; i < 4; i++) {
-        edge[8 + i] = f32[a + 36 + i]; edge[12 + i] = f32[a + 16 + i];
+        // (the rounded rect it is cut to whole, 60-63; with none, its square cut, 16-19: contained.h)
+        edge[8 + i] = f32[a + 36 + i]; edge[12 + i] = f32[a + (f32[a + 24] > 0 || f32[a + 25] > 0 || f32[a + 26] > 0 || f32[a + 27] > 0 ? 60 : 16) + i];
         edge[16 + i] = f32[a + 24 + i]; edge[20 + i] = f32[a + 28 + i];
         edge[24 + i] = f32[a + 40 + i]; edge[28 + i] = f32[a + 44 + i]; edge[32 + i] = f32[a + 48 + i];
       }
@@ -6100,11 +6124,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     if (kind !== 14 && kind !== 15 && (angle === 0 || f32[b + 35] > 0.5)) {
       const cb = (kind === 6 && (f32[b + 23] > 0 || f32[run * INST + 23] > 0)) ? run * INST : b;
-      const cpad = (f32[cb + 24] > 0 || f32[cb + 25] > 0 || f32[cb + 26] > 0 || f32[cb + 27] > 0) ? 1 : 0;
-      if (f32[cb + 16] - cpad > x0) x0 = f32[cb + 16] - cpad;
-      if (f32[cb + 17] - cpad > y0) y0 = f32[cb + 17] - cpad;
-      if (f32[cb + 18] + cpad < x1) x1 = f32[cb + 18] + cpad;
-      if (f32[cb + 19] + cpad < y1) y1 = f32[cb + 19] + cpad;
+      if (f32[cb + 16] > x0) x0 = f32[cb + 16];
+      if (f32[cb + 17] > y0) y0 = f32[cb + 17];
+      if (f32[cb + 18] < x1) x1 = f32[cb + 18];
+      if (f32[cb + 19] < y1) y1 = f32[cb + 19];
+      // (the rect of its rounded shape, a point round it for its covered edge: groups.h mb_inst_round_box)
+      if (f32[cb + 24] > 0 || f32[cb + 25] > 0 || f32[cb + 26] > 0 || f32[cb + 27] > 0) {
+        if (f32[cb + 60] - 1 > x0) x0 = f32[cb + 60] - 1;
+        if (f32[cb + 61] - 1 > y0) y0 = f32[cb + 61] - 1;
+        if (f32[cb + 62] + 1 < x1) x1 = f32[cb + 62] + 1;
+        if (f32[cb + 63] + 1 < y1) y1 = f32[cb + 63] + 1;
+      }
       if (f32[cb + 44] > 0 || f32[cb + 45] > 0 || f32[cb + 46] > 0 || f32[cb + 47] > 0) {
         if (f32[cb + 40] - 1 > x0) x0 = f32[cb + 40] - 1;
         if (f32[cb + 41] - 1 > y0) y0 = f32[cb + 41] - 1;
@@ -6791,7 +6821,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   function mbCutAlike(a, b) {
-    for (let k = 16; k < 60; k++) {
+    for (let k = 16; k < INST; k++) {
       if ((k >= 20 && k < 24) || (k >= 36 && k < 40)) continue;
       if (f32[a + k] !== f32[b + k]) return false;
     }
@@ -6809,6 +6839,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       y0 = Math.max(y0, Math.floor(Math.max(f32[a + 17] * scale, -1e8)));
       x1 = Math.min(x1, Math.ceil(Math.min(f32[a + 18] * scale, 1e8)));
       y1 = Math.min(y1, Math.ceil(Math.min(f32[a + 19] * scale, 1e8)));
+      // (the rect of its rounded shape, a pixel round it for its covered edge: bands.h mb_whole)
+      if (f32[a + 24] > 0 || f32[a + 25] > 0 || f32[a + 26] > 0 || f32[a + 27] > 0) {
+        x0 = Math.max(x0, Math.floor(Math.max(f32[a + 60] * scale, -1e8)) - 1);
+        y0 = Math.max(y0, Math.floor(Math.max(f32[a + 61] * scale, -1e8)) - 1);
+        x1 = Math.min(x1, Math.ceil(Math.min(f32[a + 62] * scale, 1e8)) + 1);
+        y1 = Math.min(y1, Math.ceil(Math.min(f32[a + 63] * scale, 1e8)) + 1);
+      }
     }
     bandWhole.x0 = Math.max(x0, toX0);
     bandWhole.y0 = Math.max(y0, toY0);
@@ -6992,8 +7029,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return found;
   }
 
+  // The instance attributes (of the bound VAO, from the buffer bound) at instance `first` of what instUpload wrote,
+  // its rounded rects' rects `rAt` bytes in.
+  function instAttribs(first, rAt) {
+    for (let i = 0; i < INST_GPU / 4; i++) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, INST_GPU * 4, first * INST_GPU * 4 + i * 16);
+    gl.vertexAttribPointer(INST_GPU / 4, 4, gl.FLOAT, false, 16, rAt + first * 16);
+  }
+
   function drawRun(first, count) {
-    for (let i = 0; i < INST / 4; i++) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, INST * 4, first * INST * 4 + i * 16);
+    instAttribs(first, (uploadedFor + 1) * INST_GPU * 4);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
   }
 
@@ -8911,10 +8955,27 @@ void main() {
   // once a frame (H.present), each part drawn from them.
   // uploadedFor: the count of the frame the GPU holds, -1 where f32 has been written since (another frame, a layer's).
   let uploadedFor = -1;
+  // (the frame as the GPU takes it: instUpload's, kept across frames)
+  let upF32 = new Float32Array(0), upRclip = new Float32Array(0);
+  // The `m` instances of `src` (INST numbers each) as the GPU reads them (instAttribs): the first INST_GPU numbers of
+  // each, then the rounded rects' rects (60..63), four each. (Copied whole, then each instance's first numbers moved
+  // down over the rects taken out first: the fastest of the ways tried, about 0.35 ms for 17k instances.)
+  function instUpload(src, m) {
+    if (upF32.length < m * INST) upF32 = new Float32Array(m * INST * 2);
+    if (upRclip.length < m * 4) upRclip = new Float32Array(m * 8);
+    const up = upF32, rc = upRclip;
+    for (let k = 0, s = 60, r = 0; k < m; k++, s += INST, r += 4) {
+      rc[r] = src[s]; rc[r + 1] = src[s + 1]; rc[r + 2] = src[s + 2]; rc[r + 3] = src[s + 3];
+    }
+    up.set(src.subarray(0, m * INST), 0);
+    for (let k = 1; k < m; k++) up.copyWithin(k * INST_GPU, k * INST, k * INST + INST_GPU);
+    up.set(rc.subarray(0, m * 4), m * INST_GPU);
+    return up.subarray(0, m * INST);
+  }
   function frameUpload(n) {
     if (uploadedFor === n) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, f32.subarray(0, n * INST + INST), gl.STREAM_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, instUpload(f32, n + 1), gl.STREAM_DRAW);
     // (atlas-sampled shapes: no trailing kind 12 segment upload)
     uploadedFor = n;
   }

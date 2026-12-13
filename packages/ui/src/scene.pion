@@ -3,18 +3,19 @@ import "collections"
 import "paint"
 import "view"
 
-// Painting: the laid-out tree becomes a flat list of instances (60 floats
+// Painting: the laid-out tree becomes a flat list of instances (64 floats
 // each) that every renderer draws with one shader (some in strips, a
 // ground's middle flat, where that pays: src/host/bands.h):
 //   0-3 rect x y w h · 4 radius (a box's: the roundest of its corners,
 //   36-39) · 5 kind · 6 border width · 7 blur
 //   8-11 color rgba · 12-15 border color, or the glyph's atlas rect
-//   16-19 clip x0 y0 x1 y1 · 20 image id · 21-23 a notch in its top edge
+//   16-19 its square cut x0 y0 x1 y1 (hard, at pixel centres) · 20 image id · 21-23 a notch in its top edge
 //   (kinds 0 and 5: its circle's middle below the top, its radius, its
 //   fillets'; 0 none: Ctx::box notch_r); an image's matte alpha, flag and
-//   picture fade (kind 4: composited before its clips) · 24-27 the clip's corners' radii
-//   (top left, top right, bottom right, bottom left: 16-19 is a rounded rect)
-//   · 28-31 how smooth those corners are (smooth.pion: 0 round, 1 wholly
+//   picture fade (kind 4: composited before its clips) · 24-27 the corners' radii
+//   of the first rounded shape it is cut to, whose rect is 60-63 (top left, top
+//   right, bottom right, bottom left; none where all 0), the shape whole, never
+//   cut to 16-19 · 28-31 how smooth those corners are (smooth.pion: 0 round, 1 wholly
 //   smooth; as the box whose corner it is had room for). A shape's own
 //   corner is as smooth as its rect has room for: the renderers say.
 //   · 32-35 how it is turned (a look's `rot`: draw.pion): by 32 radians,
@@ -24,11 +25,12 @@ import "view"
 //   (one from outside what turned: where it is drawn). · 36-39 a box's
 //   corners' radii (kinds 0, 2, 4, 5, 6, 9: top left, top right, bottom right,
 //   bottom left, each as smooth as its rect has room for; all 4 where they
-//   are one). · 40-51 the rounded clip outside its own that its own cuts
-//   through (clip_stack: a pane round an image's rounded frame scrolled into
-//   its corner): its rect x0 y0 x1 y1 (40-43), its corners' radii (44-47)
-//   and how smooth each is (48-51), as 16-19 and 24-31; none where 44-47 are
-//   all 0. What it covers is both clips' cover. · 52-55 where it fades out
+//   are one). · 40-51 a second rounded shape it is cut to (clip_stack: a pane
+//   round an image's rounded frame scrolled into its corner): its rect x0 y0
+//   x1 y1 (40-43), its corners' radii (44-47) and how smooth each is (48-51),
+//   as 60-63 and 24-31; none where 44-47 are all 0, a rounded rect cut out of
+//   it where they are below 0 (View::clip_out). What it covers is all its
+//   clips' cover. · 52-55 where it fades out
 //   towards a cut softly (draw.pion, Ctx::cut_to_top/bottom `soft`), each
 //   pixel by where it is, not the whole of what is drawn: from its top, 0 at
 //   52 and whole 53 below it; from its foot, 0 at 54 and whole 55 above it
@@ -36,6 +38,7 @@ import "view"
 //   and whole 57 right of it; from its right, 0 at 58 and whole 59 left of it.
 //   Length slots 53, 55, 57, 59 store magnitudes with a negative sign for
 //   smoothstep, positive for linear. Kind 17 instead stores quad data here.
+//   60-63 the rect x0 y0 x1 y1 of its first rounded shape (24-31).
 // kinds: 0 rounded rect, 1 glyph (alpha mask), 2 shadow (12 > 0: only
 // outside its box, which is 13 above it; 12 < 0: only inside its box, cast by
 // its edge moved by 13, 14 and pulled in by 15, CSS's inset box-shadow:
@@ -83,25 +86,20 @@ fn Ctx::grow(self : Ctx) -> Unit {
 }
 
 ///|
-/// What cuts what is painted now, a level per clipping node: 12 numbers each, its rect (x0 y0 x1 y1), its corners'
-/// radii (top left, top right, bottom right, bottom left) and how smooth each is (smooth.pion: as the box whose corner it
-/// is has room for, kept as the corner is, so a list cut by a card's corners is cut as the card's ground is drawn), what
-/// each instance carries (16-19, 24-31). A box with
-/// `clip` and a `radius` cuts to its rounded rect (Compose's clip(RoundedCornerShape)), what it holds covered at the
-/// edge as its own ground is (the renderers: 0.5 - d · scale of the rounded rect's distance; a clip with no rounded
-/// corner cuts hard, at pixel centres, as before), and presses in what it cut away miss (Ctx::hit_clips).
-/// Within other clips, the rule for where they meet: their rects' intersection, each of its corners as round as the
-/// clips whose corner it is (both's: the rounder), square where it is no clip's corner. A corner is drawn where its box
-/// has it, as round as that box drew it, whatever the intersection's size (smooth.pion sd_clip, the renderers'
-/// mb_sd_clip): a band a few points high across a frame's top is cut by the frame's very curve. So a rect inside a
-/// rounded clip (a list in a card, down to its foot, a band across a picture) keeps the card's corners where they are
-/// its own, exactly. Where one clip's edge cuts through another's curve, not at its corner (an image's rounded frame
-/// scrolled into a pane's corner, a band brushed across the frame's foot), the level keeps that other clip too, whole
-/// (its outer: 12 numbers more, instances' 40-51), and what is painted in it is cut by both. The outer is chosen by
-/// what cuts (`clip_cutting_raw`): of the clip it is in and that one's outer, the one whose curves reach into it; none where
-/// neither does, so a pane's corners far off take no frame's place. Wrong only where two curves cut into one clip's
-/// shape at once (a band across a frame scrolled half past a pane's corner): the one that cuts more is kept; no
-/// stencil is kept.
+/// What cuts what is painted now, a level per clipping node, 28 numbers each (clip_n): its square cut (0-3: x0 y0
+/// x1 y1, hard, at pixel centres), its first rounded shape's corners' radii (4-7: top left, top right, bottom right,
+/// bottom left) and how smooth each is (8-11: smooth.pion, as the box whose corner it is has room for), a second rounded
+/// shape whole (12-23: its rect, radii, smoothness), and the first's rect (24-27); a shape none where its radii are all
+/// 0. What each instance carries (16-19, 24-31, 40-51, 60-63). A box with `clip` and a `radius` cuts to its rounded
+/// rect (Compose's clip(RoundedCornerShape)), what it holds covered at the edge as its own ground is (the renderers:
+/// 0.5 - d · scale of the rounded rect's distance), and presses in what it cut away miss (Ctx::hit_clips); a box that
+/// clips square cuts hard. Within other clips the two kinds stay apart: the square cuts meet as their intersection,
+/// and a rounded rect is kept whole, never cut to a square cut it is in, so its corners stay round however far a
+/// list's edge or the window's cuts through them (#995); the square cut is cut to its rect only grown by
+/// clip_aa_room, so its edge is covered as its ground's. Of the rounded shapes the clip it is in has and its own,
+/// those that still cut what can show are kept (clip_settle): a pane's corners far off take no frame's place. Wrong only
+/// where three curves cut at once (a band across a frame scrolled half past a pane's corner, in a third rounded box): the
+/// two that cut most are kept, the third cuts as its rect; no stencil is kept.
 // kept across runs: every clip a paint pushes it pops in the same paint, so between frames only its base level is
 // left, the same in every run
 // moved to 00_init_order.pion: clip_stack
@@ -186,47 +184,42 @@ fn clip_edge_is(a : Double, b : Double) -> Bool {
 }
 
 ///|
-/// How far a clip may cut into a rounded box's edge and leave that edge, and its corners, the box's own: half a point,
-/// half a pixel where a point is one, all a page's list's row stands past its foot once set on the device's pixels
-/// (Tree::rows_grid), the list cutting it there by what nobody sees and its corners there squared by it (a
-/// sheet's last row's ripple, square at its foot on a phone). The renderers' groups cut so too
-/// (src/host/groups.h MB_CLIP_HAIR).
-// moved to 00_init_order.pion: clip_hair
-
-///|
-/// Whether a box's edge at `b` is still its own where the clip it is in has it at `a` (clip_hair).
-fn clip_edge_near(a : Double, b : Double) -> Bool {
-  // (half a pixel at 1 a point is one: a list's top on x.5 rounds its rows that far)
-  (a - b).abs() <= clip_hair + 1.0e-6
-}
-
-///|
-/// Whether (`x`, `y`) is the clip `k`'s corner `corner` (`clip_corner_radius` / `clip_corner_smooth`).
-fn clip_corner_is(k : Int, corner : Int, x : Double, y : Double) -> Bool {
+/// Whether the level at `k` has a rounded shape of its own (its first: radii 4-7 not all 0, rect 24-27).
+fn clip_has_round(k : Int) -> Bool {
   let s = clip_stack
-  let cx = if corner == 0 || corner == 3 { s[k] } else { s[k + 2] }
-  let cy = if corner < 2 { s[k + 1] } else { s[k + 3] }
-  (x - cx).abs() < 1.0e-6 && (y - cy).abs() < 1.0e-6
+  s[k + 4] > 0.0 || s[k + 5] > 0.0 || s[k + 6] > 0.0 || s[k + 7] > 0.0
 }
 
 ///|
-/// Corner `corner`'s radius at clip `k` when (`x`, `y`) matches that corner, else `0.0`.
-fn clip_corner_radius(k : Int, corner : Int, x : Double, y : Double) -> Double {
-  if clip_corner_is(k, corner, x, y) {
-    clip_stack[k + 4 + corner]
-  } else {
-    0.0
+/// What can still show of what is painted in the clip at `k`: its square cut, within each rounded shape's rect it has
+/// (zero-alloc: the shared `clip_seen`, x0 y0 x1 y1, read before the next call). A box drawn wholly outside it is cut
+/// away whole; its square cut alone may hold more, by `clip_aa_room` round a rounded shape, or wholly where a rounded
+/// shape cuts it from within.
+fn clip_seen_at(k : Int) -> FixedArray[Double] {
+  let s = clip_stack
+  let out = clip_seen
+  let mut x0 = s[k]
+  let mut y0 = s[k + 1]
+  let mut x1 = s[k + 2]
+  let mut y1 = s[k + 3]
+  if clip_has_round(k) {
+    x0 = dmax(x0, s[k + 24])
+    y0 = dmax(y0, s[k + 25])
+    x1 = dmin(x1, s[k + 26])
+    y1 = dmin(y1, s[k + 27])
   }
-}
-
-///|
-/// Corner `corner`'s smoothness at clip `k` when (`x`, `y`) matches that corner, else `0.0`.
-fn clip_corner_smooth(k : Int, corner : Int, x : Double, y : Double) -> Double {
-  if clip_corner_is(k, corner, x, y) {
-    clip_stack[k + 8 + corner]
-  } else {
-    0.0
+  // (a second shape apart is where what it cuts is drawn, not where this is laid out: not this one's)
+  if clip_has_outer(k) && !clip_is_apart(k) {
+    x0 = dmax(x0, s[k + 12])
+    y0 = dmax(y0, s[k + 13])
+    x1 = dmin(x1, s[k + 14])
+    y1 = dmin(y1, s[k + 15])
   }
+  out[0] = x0
+  out[1] = y0
+  out[2] = x1
+  out[3] = y1
+  out
 }
 
 ///|
@@ -236,30 +229,354 @@ fn box_corner_r(r : Double, room : Double) -> Double {
 }
 
 ///|
-/// A clip of its own rect (x0 y0 x1 y1, as given) pushed: its corners round where they are the clip it is in's.
-fn push_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
-  let k = clip_top()
-  let s = clip_stack
-  let hit0 = clip_corner_is(k, 0, x0, y0)
-  let hit1 = clip_corner_is(k, 1, x1, y0)
-  let hit2 = clip_corner_is(k, 2, x1, y1)
-  let hit3 = clip_corner_is(k, 3, x0, y1)
-  let tl = if hit0 { s[k + 4] } else { 0.0 }
-  let tr = if hit1 { s[k + 5] } else { 0.0 }
-  let br = if hit2 { s[k + 6] } else { 0.0 }
-  let bl = if hit3 { s[k + 7] } else { 0.0 }
-  let stl = if hit0 { s[k + 8] } else { 0.0 }
-  let s_tr = if hit1 { s[k + 9] } else { 0.0 }
-  let sbr = if hit2 { s[k + 10] } else { 0.0 }
-  let sbl = if hit3 { s[k + 11] } else { 0.0 }
-  push_clip_raw(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
+/// How smooth a box's corner of radius `r` is in a box `room` to its shorter side's half (smooth.pion): -1 where its
+/// corners are circular (View::corners_round), none where it is not round.
+fn box_corner_s(r : Double, room : Double, circular : Bool) -> Double {
+  if r <= 0.0 {
+    0.0
+  } else if circular {
+    -1.0
+  } else {
+    paint::smoothness(r, room)
+  }
 }
 
 ///|
-/// Intersect `(x0, y0, x1, y1)` with the top clip on `clip_stack` and push the result.
-/// Empty or touching intersections (`nx1 <= nx0 || ny1 <= ny0`) push a strictly inverted
-/// square clip `(0, 0, -1, -1)` with zero corner radii so rounded-clip SDFs never paint a
-/// 1px seam along a degenerate edge while preserving `push_clip`/`pop_clip` pairing.
+/// As `clip_seen_at`, each of the clip at `k`'s cuts moved by (`dx`, `dy`) where it is not that of clip `e` (a level's
+/// 28 numbers) it was drawn in, as a list drawn whole as one moves what it holds (ride_moves, list_put).
+fn clip_seen_moved(k : Int, e : FixedArray[Double], dx : Double, dy : Double) -> FixedArray[Double] {
+  let s = clip_stack
+  let out = clip_seen
+  // (a rounded shape whole: `e`'s own stays where it is, any other moves whole, never edge by edge)
+  let round = clip_has_round(k)
+  let outer = clip_has_outer(k) && !clip_is_apart(k)
+  let round_by = round && !clip_shape_of_clip(k + 24, k + 4, k + 8, e)
+  let outer_by = outer && !clip_shape_of_clip(k + 12, k + 16, k + 20, e)
+  for j in 0..<4 {
+    let by = if j % 2 == 0 { dx } else { dy }
+    let lo = j < 2
+    let v0 = s[k + j]
+    let mut v = if v0 != e[j] { v0 + by } else { v0 }
+    if round {
+      let r = s[k + 24 + j] + (if round_by { by } else { 0.0 })
+      v = if lo { dmax(v, r) } else { dmin(v, r) }
+    }
+    if outer {
+      let o = s[k + 12 + j] + (if outer_by { by } else { 0.0 })
+      v = if lo { dmax(v, o) } else { dmin(v, o) }
+    }
+    out[j] = v
+  }
+  out
+}
+
+///|
+/// Whether the rounded shape in `clip_stack` at `kr` (rect), `kd` (radii), `ks` (smoothness) is one of the rounded
+/// shapes of clip `e` (a level's 28 numbers), whole: its first or its second.
+fn clip_shape_of_clip(kr : Int, kd : Int, ks : Int, e : FixedArray[Double]) -> Bool {
+  ((e[4] > 0.0 || e[5] > 0.0 || e[6] > 0.0 || e[7] > 0.0) && clip_shape_at(kr, kd, ks, e, 24, 4, 8)) ||
+  ((e[16] > 0.0 || e[17] > 0.0 || e[18] > 0.0 || e[19] > 0.0) && clip_shape_at(kr, kd, ks, e, 12, 16, 20))
+}
+
+///|
+/// Whether the rounded shape in `clip_stack` (as clip_shape_of_clip) is the one in `e` at `er`, `ed`, `es`.
+fn clip_shape_at(kr : Int, kd : Int, ks : Int, e : FixedArray[Double], er : Int, ed : Int, es : Int) -> Bool {
+  let s = clip_stack
+  for j in 0..<4 {
+    if s[kr + j] != e[er + j] || s[kd + j] != e[ed + j] || s[ks + j] != e[es + j] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether the rounded shape of an instance in `a` (rect at `rect`, radii at `rad`, smoothness at `sm`) is one of the
+/// rounded shapes of clip `e` (a level's 28 numbers), whole, to the bit as an instance takes it.
+fn inst_shape_of_clip(a : FixedArray[Float], rect : Int, rad : Int, sm : Int, e : FixedArray[Double]) -> Bool {
+  ((e[4] > 0.0 || e[5] > 0.0 || e[6] > 0.0 || e[7] > 0.0) && inst_shape_at(a, rect, rad, sm, e, 24, 4, 8)) ||
+  ((e[16] > 0.0 || e[17] > 0.0 || e[18] > 0.0 || e[19] > 0.0) && inst_shape_at(a, rect, rad, sm, e, 12, 16, 20))
+}
+
+///|
+/// Whether the rounded shape of an instance in `a` (as inst_shape_of_clip) is the one in `e` at `er`, `ed`, `es`.
+fn inst_shape_at(a : FixedArray[Float], rect : Int, rad : Int, sm : Int, e : FixedArray[Double], er : Int, ed : Int, es : Int) -> Bool {
+  for j in 0..<4 {
+    if a[rect + j] != e[er + j].to_float() || a[rad + j] != e[ed + j].to_float() || a[sm + j] != e[es + j].to_float() {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The radius of corner `corner` (top left, then clockwise) of what can show in the clip at `k` (x0 y0 x1 y1, as
+/// clip_seen_at has it): that of the rounded shape whose corner it is (the rounder where both are), none where it is
+/// none's (a scroll bar kept clear of a card's corner it runs into).
+fn clip_seen_corner(k : Int, corner : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Double {
+  let s = clip_stack
+  let px = if corner == 0 || corner == 3 { x0 } else { x1 }
+  let py = if corner < 2 { y0 } else { y1 }
+  let xi = if corner == 0 || corner == 3 { 0 } else { 2 }
+  let yi = if corner < 2 { 1 } else { 3 }
+  let mut r = 0.0
+  if clip_has_round(k) && clip_edge_is(px, s[k + 24 + xi]) && clip_edge_is(py, s[k + 24 + yi]) {
+    r = dmax(r, s[k + 4 + corner])
+  }
+  if clip_has_outer(k) && !clip_is_apart(k) && clip_edge_is(px, s[k + 12 + xi]) && clip_edge_is(py, s[k + 12 + yi]) {
+    r = dmax(r, s[k + 16 + corner])
+  }
+  r
+}
+
+///|
+/// No rounded shape to settle yet (clip_settle).
+fn clip_cand_clear() -> Unit {
+  clip_cand_n.v = 0
+}
+
+///|
+/// Whether two of a clip's numbers are one, to a thousandth of a point (clip_cand_is).
+fn clip_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() <= 1.0e-3 * dmax(1.0, dmax(a.abs(), b.abs()))
+}
+
+///|
+/// Whether candidate `i` is the rounded shape (x0 y0 x1 y1, radii, smoothness) given, to a thousandth of a point (the
+/// same shape worked out two ways: a look's clip mapped where it is laid out and back).
+fn clip_cand_is(i : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Bool {
+  let c = clip_cand
+  let o = i * 12
+  clip_near(c[o], x0) && clip_near(c[o + 1], y0) && clip_near(c[o + 2], x1) && clip_near(c[o + 3], y1) &&
+  clip_near(c[o + 4], r0) && clip_near(c[o + 5], r1) && clip_near(c[o + 6], r2) && clip_near(c[o + 7], r3) &&
+  c[o + 8] == s0 && c[o + 9] == s1 && c[o + 10] == s2 && c[o + 11] == s3
+}
+
+///|
+/// A rounded shape for clip_settle to choose among (none where no corner of it is round; one it has already, said
+/// again, the same one): `first`, settled before the others (a box clipped round, of the shapes the clip it is in
+/// has); `apart`, where it is drawn apart from where what it cuts is laid out (clip_apart), never measured.
+fn clip_cand_add(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double, first~ : Bool = false, apart~ : Bool = false) -> Unit {
+  if !(r0 > 0.0 || r1 > 0.0 || r2 > 0.0 || r3 > 0.0) {
+    return
+  }
+  let fl = (if first { 1 } else { 0 }) | (if apart { 2 } else { 0 })
+  let n = clip_cand_n.v
+  for i in 0..<n {
+    if clip_cand_is(i, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3) {
+      clip_cand_flags[i] = clip_cand_flags[i] | fl
+      return
+    }
+  }
+  if n >= 4 {
+    return
+  }
+  let c = clip_cand
+  let o = n * 12
+  c[o] = x0
+  c[o + 1] = y0
+  c[o + 2] = x1
+  c[o + 3] = y1
+  c[o + 4] = r0
+  c[o + 5] = r1
+  c[o + 6] = r2
+  c[o + 7] = r3
+  c[o + 8] = s0
+  c[o + 9] = s1
+  c[o + 10] = s2
+  c[o + 11] = s3
+  clip_cand_flags[n] = fl
+  clip_cand_n.v = n + 1
+}
+
+///|
+/// The rounded shapes of the clip at `k` (in `clip_stack`) as candidates (clip_cand_add): its own first, then its
+/// second (apart where the level says so, clip_apart).
+fn clip_cand_add_level(k : Int) -> Unit {
+  let s = clip_stack
+  clip_cand_add(s[k + 24], s[k + 25], s[k + 26], s[k + 27], s[k + 4], s[k + 5], s[k + 6], s[k + 7], s[k + 8], s[k + 9], s[k + 10], s[k + 11])
+  clip_cand_add(s[k + 12], s[k + 13], s[k + 14], s[k + 15], s[k + 16], s[k + 17], s[k + 18], s[k + 19], s[k + 20], s[k + 21], s[k + 22], s[k + 23], apart=clip_is_apart(k))
+}
+
+///|
+/// Whether candidate `i` cuts any of the square (x0 y0 x1 y1), whose corners are as round as `r0..r3` (smooth as
+/// `s0..s3`) where they are a shape's kept already: past its rect, or past its curves by more than clip_cut_least.
+/// How deep it cuts, in `clip_cand_depth` (0 where its straight edges alone cut).
+fn clip_cand_cuts(i : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Double {
+  let c = clip_cand
+  let o = i * 12
+  let d = clip_cut_depth_raw(c[o], c[o + 1], c[o + 2], c[o + 3], c[o + 4], c[o + 5], c[o + 6], c[o + 7], c[o + 8], c[o + 9], c[o + 10], c[o + 11], x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+  if d > clip_cut_least {
+    d
+  } else if x0 < c[o] || y0 < c[o + 1] || x1 > c[o + 2] || y1 > c[o + 3] {
+    0.0
+  } else {
+    -1.0
+  }
+}
+
+///|
+/// The clip of square cut (x0 y0 x1 y1) and the rounded shapes added (clip_cand_add) settled into `clip_res` (a
+/// level's 28 numbers, clip_stack) and `clip_res_apart`: of the shapes, those that cut anything of what the square
+/// cut and the shapes kept before them leave (clip_cand_cuts), two at most, the first ones first, then one apart,
+/// then the deepest; a shape that cuts with no room left for it cuts as its rect, square (its curves lost: the one
+/// that cuts more is kept; `room` for fewer, one where an instance keeps a cut out of it). Its first shape in 24-27, 4-11; its second (the one apart, where one is) in 12-23. An
+/// empty square cut, or one a shape's rect leaves empty, is the empty clip (0, 0, -1, -1), nothing round.
+fn clip_settle(x0 : Double, y0 : Double, x1 : Double, y1 : Double, room~ : Int = 2) -> Unit {
+  let res = clip_res
+  for j in 0..<28 {
+    res[j] = 0.0
+  }
+  clip_res_apart.v = false
+  let mut sx0 = x0
+  let mut sy0 = y0
+  let mut sx1 = x1
+  let mut sy1 = y1
+  let n = clip_cand_n.v
+  // (what can show: the square cut within the shapes kept so far)
+  let mut vx0 = sx0
+  let mut vy0 = sy0
+  let mut vx1 = sx1
+  let mut vy1 = sy1
+  // (the shapes kept, by their place among the candidates; -1 none)
+  let mut k0 = -1
+  let mut k1 = -1
+  let c = clip_cand
+  if sx1 > sx0 && sy1 > sy0 {
+    for pass in 0..<3 {
+      // (pass 0: the first ones; 1: one apart; 2: the rest, the deepest first)
+      let mut done = false
+      while !done {
+        let mut pick = -1
+        let mut pick_d = -1.0
+        for i in 0..<n {
+          let fl = clip_cand_flags[i]
+          if (fl & 4) != 0 {
+            continue
+          }
+          let mine = if pass == 0 { (fl & 1) != 0 } else if pass == 1 { (fl & 2) != 0 } else { true }
+          if !mine {
+            continue
+          }
+          // (the corners of what can show as round as the first shape kept, where they are its own)
+          // (of those kept, the first not apart: one apart is not where this is laid out)
+          let kc = if k0 >= 0 && (clip_cand_flags[k0] & 2) == 0 { k0 } else if k1 >= 0 && (clip_cand_flags[k1] & 2) == 0 { k1 } else { -1 }
+          let (r0, r1, r2, r3, q0, q1, q2, q3) = if kc >= 0 {
+            let o = kc * 12
+            let tl = clip_edge_is(vx0, c[o]) && clip_edge_is(vy0, c[o + 1])
+            let tr = clip_edge_is(vx1, c[o + 2]) && clip_edge_is(vy0, c[o + 1])
+            let br = clip_edge_is(vx1, c[o + 2]) && clip_edge_is(vy1, c[o + 3])
+            let bl = clip_edge_is(vx0, c[o]) && clip_edge_is(vy1, c[o + 3])
+            (
+              if tl { c[o + 4] } else { 0.0 },
+              if tr { c[o + 5] } else { 0.0 },
+              if br { c[o + 6] } else { 0.0 },
+              if bl { c[o + 7] } else { 0.0 },
+              if tl { c[o + 8] } else { 0.0 },
+              if tr { c[o + 9] } else { 0.0 },
+              if br { c[o + 10] } else { 0.0 },
+              if bl { c[o + 11] } else { 0.0 },
+            )
+          } else {
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+          }
+          // (one apart is never measured: where it is drawn is not where this is laid out)
+          let d = if (fl & 2) != 0 { 1.0e9 } else { clip_cand_cuts(i, vx0, vy0, vx1, vy1, r0, r1, r2, r3, q0, q1, q2, q3) }
+          if d < 0.0 {
+            // (cuts nothing: none of it)
+            clip_cand_flags[i] = fl | 4
+            continue
+          }
+          if pass < 2 {
+            pick = i
+            pick_d = d
+            break
+          }
+          if d > pick_d {
+            pick = i
+            pick_d = d
+          }
+        }
+        if pick < 0 {
+          done = true
+        } else {
+          clip_cand_flags[pick] = clip_cand_flags[pick] | 4
+          let o = pick * 12
+          let kept = k0 < 0 || (k1 < 0 && room > 1)
+          if kept {
+            if k0 < 0 { k0 = pick } else { k1 = pick }
+          } else if (clip_cand_flags[pick] & 2) == 0 {
+            // (no room: cut as its rect; one apart, whose rect is not where this is laid out, not at all)
+            sx0 = dmax(sx0, c[o])
+            sy0 = dmax(sy0, c[o + 1])
+            sx1 = dmin(sx1, c[o + 2])
+            sy1 = dmin(sy1, c[o + 3])
+          }
+          // (one apart, where it is drawn not where this is laid out, leaves what can show here as it was)
+          if (clip_cand_flags[pick] & 2) == 0 {
+            vx0 = dmax(vx0, c[o])
+            vy0 = dmax(vy0, c[o + 1])
+            vx1 = dmin(vx1, c[o + 2])
+            vy1 = dmin(vy1, c[o + 3])
+          }
+          if pass == 1 {
+            done = true
+          }
+        }
+      }
+    }
+  }
+  if !(sx1 > sx0 && sy1 > sy0) || !(vx1 > vx0 && vy1 > vy0) {
+    res[2] = -1.0
+    res[3] = -1.0
+    return
+  }
+  res[0] = sx0
+  res[1] = sy0
+  res[2] = sx1
+  res[3] = sy1
+  // (the one apart second, where it is kept)
+  let apart0 = k0 >= 0 && (clip_cand_flags[k0] & 2) != 0
+  let (first, second) = if apart0 { (k1, k0) } else { (k0, k1) }
+  if first >= 0 {
+    let o = first * 12
+    res[24] = c[o]
+    res[25] = c[o + 1]
+    res[26] = c[o + 2]
+    res[27] = c[o + 3]
+    for j in 0..<8 {
+      res[4 + j] = c[o + 4 + j]
+    }
+  }
+  if second >= 0 {
+    let o = second * 12
+    for j in 0..<12 {
+      res[12 + j] = c[o + j]
+    }
+    clip_res_apart.v = (clip_cand_flags[second] & 2) != 0
+  }
+}
+
+///|
+/// The level settled (clip_settle) pushed, said apart and the window's as it is.
+fn clip_push_res(window : Bool) -> Unit {
+  for j in 0..<28 {
+    clip_stack.push(clip_res[j])
+  }
+  clip_say_apart(clip_res_apart.v)
+  clip_say_window(window)
+}
+
+///|
+/// A square clip of its own rect (x0 y0 x1 y1, as given) pushed within the clip it is in: the rounded shapes of that
+/// clip kept where they still cut what it leaves (its corners round where they are theirs).
+fn push_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  push_clip_raw(x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+///|
+/// Intersect `(x0, y0, x1, y1)` with the top clip's square cut and push the result (push_clip): an empty or touching
+/// intersection pushes the empty clip `(0, 0, -1, -1)`, nothing round, keeping `push_clip`/`pop_clip` pairing.
 fn push_clip_intersect(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
   let k = clip_top()
   let nx0 = dmax(x0, clip_stack[k])
@@ -274,7 +591,33 @@ fn push_clip_intersect(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Un
 }
 
 ///|
-/// Zero-allocation scalar core for `push_clip_r`.
+/// The level settled from the square cut (x0 y0 x1 y1) and the candidates added (clip_settle) pushed above the clip at
+/// `k` (-1: none): the window's edges still where that one is and this one is square, holds all its square cut and has
+/// no rounded shape.
+fn push_clip_settled(k : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, square : Bool) -> Unit {
+  clip_settle(x0, y0, x1, y1)
+  let s = clip_stack
+  let r = clip_res
+  let window = k >= 0 &&
+    square &&
+    clip_is_window(k) &&
+    r[0] <= s[k] &&
+    r[1] <= s[k + 1] &&
+    r[2] >= s[k + 2] &&
+    r[3] >= s[k + 3] &&
+    !(r[4] > 0.0 || r[5] > 0.0 || r[6] > 0.0 || r[7] > 0.0) &&
+    !(r[16] > 0.0 || r[17] > 0.0 || r[18] > 0.0 || r[19] > 0.0)
+  clip_push_res(window)
+}
+
+///|
+/// A clip pushed: its rect (x0 y0 x1 y1, as given, not cut to the clip it is in: callers cut it, push_box_clip,
+/// push_clip_intersect), its corners' radii and how smooth each is (top left, then clockwise). Square (no corner
+/// round): its square cut that rect, the clip it is in's rounded shapes kept where they still cut it (clip_settle).
+/// Rounded: the rounded rect whole, its square cut that rect grown by clip_aa_room (its edge covered as its ground's,
+/// the renderers' clip_cover), the clip it is in's shapes kept where they cut it. `outer_kept`: the clip it is in's
+/// second shape kept apart, never measured (a clip pushed where what it holds is laid out, not where it is drawn: a
+/// look's, draw.pion). Zero-allocation scalar core.
 fn push_clip_raw(
   x0 : Double,
   y0 : Double,
@@ -289,104 +632,46 @@ fn push_clip_raw(
   s2 : Double,
   s3 : Double,
   outer_kept~ : Bool = false,
-  outer_whole~ : Bool = false,
 ) -> Unit {
   let k = clip_top()
-  let parent_empty = k >= 0 && (clip_stack[k + 2] <= clip_stack[k] || clip_stack[k + 3] <= clip_stack[k + 1])
+  let s = clip_stack
+  clip_cand_clear()
+  let parent_empty = k >= 0 && (s[k + 2] <= s[k] || s[k + 3] <= s[k + 1])
   if parent_empty || x1 <= x0 || y1 <= y0 {
-    clip_stack.push(0.0)
-    clip_stack.push(0.0)
-    clip_stack.push(-1.0)
-    clip_stack.push(-1.0)
-    for _ in 0..<20 {
-      clip_stack.push(0.0)
-    }
-    clip_say_apart(false)
-    clip_say_window(false)
+    push_clip_settled(k, 0.0, 0.0, -1.0, -1.0, true)
     return
   }
-
-  let has_outer = clip_has_outer(k)
-  // (an outer apart from the clip it is in, where that is laid out (clip_apart): not measured against it, kept unless
-  // the clip it is in cuts it; the look's own transform_insts chooses again where it is drawn)
-  let apart = has_outer && clip_is_apart(k)
-  let from = if outer_whole {
-    k
-  } else if outer_kept {
-    k + 12
-  } else {
-    let cut = clip_cutting_raw(k, if has_outer && !apart { k + 12 } else { -1 }, clip_stack, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-    if cut >= 0 { cut } else if apart { k + 12 } else { -1 }
+  let round = r0 > 0.0 || r1 > 0.0 || r2 > 0.0 || r3 > 0.0
+  let g = if round { clip_aa_room } else { 0.0 }
+  if round {
+    clip_cand_add(x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3, first=true)
   }
-  clip_stack.push(x0)
-  clip_stack.push(y0)
-  clip_stack.push(x1)
-  clip_stack.push(y1)
-  clip_stack.push(r0)
-  clip_stack.push(r1)
-  clip_stack.push(r2)
-  clip_stack.push(r3)
-  clip_stack.push(s0)
-  clip_stack.push(s1)
-  clip_stack.push(s2)
-  clip_stack.push(s3)
-  for j in 0..<12 {
-    clip_stack.push(if from >= 0 { clip_stack[from + j] } else { 0.0 })
+  if k >= 0 {
+    clip_cand_add(s[k + 24], s[k + 25], s[k + 26], s[k + 27], s[k + 4], s[k + 5], s[k + 6], s[k + 7], s[k + 8], s[k + 9], s[k + 10], s[k + 11])
+    clip_cand_add(s[k + 12], s[k + 13], s[k + 14], s[k + 15], s[k + 16], s[k + 17], s[k + 18], s[k + 19], s[k + 20], s[k + 21], s[k + 22], s[k + 23], apart=outer_kept || clip_is_apart(k))
   }
-  // (its outer apart from it where it takes one that is: a look's, or one inherited from where that is laid out)
-  clip_say_apart(from == k + 12 && has_outer && (outer_kept || apart))
-  // (a square clip holding all of the window's edges it is in, a frame's whole, is those edges still)
-  let s = clip_stack
-  clip_say_window(clip_is_window(k) &&
-    x0 <= s[k] &&
-    y0 <= s[k + 1] &&
-    x1 >= s[k + 2] &&
-    y1 >= s[k + 3] &&
-    r0 <= 0.0 &&
-    r1 <= 0.0 &&
-    r2 <= 0.0 &&
-    r3 <= 0.0 &&
-    !has_outer)
+  push_clip_settled(k, x0 - g, y0 - g, x1 + g, y1 + g, !round)
 }
 
 ///|
-/// A clip pushed: its rect (x0 y0 x1 y1), its corners' radii and how smooth each is (top left, then clockwise); its
-/// outer, of the clip it is in and that one's outer, the one whose curves cut into it (the most of it:
-/// `clip_cutting_raw`), none where neither does: what does not reach it is no outer of it, however far out it is.
-/// `outer_kept`: the clip it is in's outer, whatever it cuts (a clip pushed where what it holds is laid out, not where
-/// it is drawn: a look's, draw.pion; that outer is where it is drawn, apart from it). `outer_whole`: the clip it is in,
-/// whole, its outer (a circle reaching past it: push_circle_clip). Test-compatibility tuple wrapper delegating to
-/// `push_clip_raw`.
-fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double), outer_kept? : Bool, outer_whole? : Bool) -> Unit {
-  push_clip_raw(
-    x0,
-    y0,
-    x1,
-    y1,
-    r.0,
-    r.1,
-    r.2,
-    r.3,
-    sm.0,
-    sm.1,
-    sm.2,
-    sm.3,
-    outer_kept=outer_kept.unwrap_or(false),
-    outer_whole=outer_whole.unwrap_or(false),
-  )
+/// Test-compatibility tuple wrapper delegating to `push_clip_raw`.
+fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double), outer_kept? : Bool) -> Unit {
+  push_clip_raw(x0, y0, x1, y1, r.0, r.1, r.2, r.3, sm.0, sm.1, sm.2, sm.3, outer_kept=outer_kept.unwrap_or(false))
 }
 
 ///|
-/// No clip pushed, nor any outer: what is painted till it is popped is cut by nothing (an editor's handles, which are
-/// also put after everything else painted: Ctx::paint_top).
+/// No clip pushed, nor any rounded shape: what is painted till it is popped is cut by nothing (an editor's handles,
+/// which are also put after everything else painted: Ctx::paint_top).
 fn push_unclipped() -> Unit {
   clip_stack.push(-1.0e9)
   clip_stack.push(-1.0e9)
   clip_stack.push(1.0e9)
   clip_stack.push(1.0e9)
-  for _ in 0..<20 {
+  for _ in 0..<24 {
     clip_stack.push(0.0)
   }
+  clip_say_apart(false)
+  clip_say_window(false)
   if !clip_out_depths.is_empty() {
     clip_out_suspend.push(clip_stack.length())
   }
@@ -481,37 +766,32 @@ fn clip_out_apply_inst(
   let rx1 = dmin(dmax(x, x + w) + pad, cx1)
   let ry1 = dmin(dmax(y, y + h) + pad, cy1)
   if rx1 > rx0 && ry1 > ry0 && clip_out_hits_rect(co, rx0, ry0, rx1, ry1) {
-    for j in 0..<12 {
-      a[b + 40 + j] = clip_out_stack[co + j].to_float()
-    }
+    clip_out_put_inst(a, b, co)
   }
 }
 
 ///|
-/// Whether the clip of 12 numbers at `b` in `at` cuts away all the clip at `a` does: `a`'s rect within `b`'s, and each
-/// of `a`'s rounded corners `b`'s own there (the same point, radius and smoothness; sd_clip takes each corner apart).
-/// Then within `a`'s rect every point past `a`'s curves is past `b`'s, and `b` may stand for `a` as an outer.
-fn clip_curves_of(at : Array[Double], a : Int, b : Int) -> Bool {
-  if at[a] < at[b] - clip_cut_tie ||
-  at[a + 1] < at[b + 1] - clip_cut_tie ||
-  at[a + 2] > at[b + 2] + clip_cut_tie ||
-  at[a + 3] > at[b + 3] + clip_cut_tie {
-    return false
-  }
-  for j in 0..<4 {
-    if at[a + 4 + j] <= 0.0 {
-      continue
-    }
-    let xi = if j == 0 || j == 3 { 0 } else { 2 }
-    let yi = if j < 2 { 1 } else { 3 }
-    if (at[a + xi] - at[b + xi]).abs() >= clip_cut_tie ||
-    (at[a + yi] - at[b + yi]).abs() >= clip_cut_tie ||
-    at[a + 4 + j] != at[b + 4 + j] ||
-    at[a + 8 + j] != at[b + 8 + j] {
-      return false
+/// The exclusion cutout at `co` (in `clip_out_stack`) written in instance `b`'s second rounded shape (`a[b + 40..51]`),
+/// the shape there kept first where it has no first one, else cut as its rect (its curves lost: clip_settle's rule).
+fn clip_out_put_inst(a : FixedArray[Float], b : Int, co : Int) -> Unit {
+  if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {
+    if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
+      a[b + 16] = if a[b + 40] > a[b + 16] { a[b + 40] } else { a[b + 16] }
+      a[b + 17] = if a[b + 41] > a[b + 17] { a[b + 41] } else { a[b + 17] }
+      a[b + 18] = if a[b + 42] < a[b + 18] { a[b + 42] } else { a[b + 18] }
+      a[b + 19] = if a[b + 43] < a[b + 19] { a[b + 43] } else { a[b + 19] }
+    } else {
+      for j in 0..<4 {
+        a[b + 60 + j] = a[b + 40 + j]
+      }
+      for j in 0..<8 {
+        a[b + 24 + j] = a[b + 44 + j]
+      }
     }
   }
-  true
+  for j in 0..<12 {
+    a[b + 40 + j] = clip_out_stack[co + j].to_float()
+  }
 }
 
 ///|
@@ -519,43 +799,6 @@ fn clip_curves_of(at : Array[Double], a : Int, b : Int) -> Bool {
 fn clip_has_outer(k : Int) -> Bool {
   let s = clip_stack
   s[k + 16] > 0.0 || s[k + 17] > 0.0 || s[k + 18] > 0.0 || s[k + 19] > 0.0
-}
-
-///|
-/// Of the clips that may be the outer of a clip of rect (x0 y0 x1 y1), its corners `r0..r3` as smooth as `s0..s3`
-/// (`c0`, and `c1` unless that is -1: each at its offset in `at`, 12 numbers, a clip_stack level's or an instance's
-/// 40-51), the one whose curves cut into it the most (`clip_cut_depth_arr`), returning `-1` where none cuts any of it.
-/// Straight edges are no cut (it is cut to their rects already), nor a corner it shares, as round or rounder (`sd_clip`
-/// draws a corner where its box has it): only a curve that reaches into its shape where it is not that corner, a band
-/// brushed across a frame's foot, a frame scrolled into a pane's corner.
-fn clip_cutting_raw(
-  c0 : Int,
-  c1 : Int,
-  at : Array[Double],
-  x0 : Double,
-  y0 : Double,
-  x1 : Double,
-  y1 : Double,
-  r0 : Double,
-  r1 : Double,
-  r2 : Double,
-  r3 : Double,
-  s0 : Double,
-  s1 : Double,
-  s2 : Double,
-  s3 : Double,
-) -> Int {
-  let d0 = clip_cut_depth_arr(at, c0, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-  let d1 = if c1 >= 0 { clip_cut_depth_arr(at, c1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3) } else { clip_cut_least }
-  // (as deep, `c1` where it cuts away all `c0` does (clip_curves_of): `c0` a circle cut to the window's side, `c1` that
-  // circle whole; otherwise `c0`, whose own curves `c1` would lose)
-  if d1 > clip_cut_least && (d1 > d0 || (d1 >= d0 - clip_cut_tie && clip_curves_of(at, c0, c1))) {
-    c1
-  } else if d0 > clip_cut_least {
-    c0
-  } else {
-    -1
-  }
 }
 
 ///|
@@ -929,17 +1172,18 @@ fn clip_past_raw(
 }
 
 ///|
-/// A clip of a circle about (`cx`, `cy`), `r` across (a look's: draw.pion), within the clip it is in: that clip its
-/// outer, so that it is cut round where it reaches past that clip's edges too (cut to that clip's rect, its curve
-/// would be lost there); where that clip has an outer of its own, cut to the clip's rect.
+/// A clip of a circle about (`cx`, `cy`), `r` across (a look's: draw.pion), within the clip it is in: the circle whole,
+/// round where it reaches past that clip's edges too where that clip is round (its shapes kept as they cut it).
 fn push_circle_clip(cx : Double, cy : Double, r : Double) -> Unit {
   let k = clip_top()
   let s = clip_stack
-  if clip_has_outer(k) {
-    push_clip_raw(dmax(cx - r, s[k]), dmax(cy - r, s[k + 1]), dmin(cx + r, s[k + 2]), dmin(cy + r, s[k + 3]), r, r, r, r, 0.0, 0.0, 0.0, 0.0)
-  } else {
-    push_clip_raw(cx - r, cy - r, cx + r, cy + r, r, r, r, r, 0.0, 0.0, 0.0, 0.0, outer_whole=true)
+  let g = clip_aa_room
+  clip_cand_clear()
+  if r > 0.0 {
+    clip_cand_add(cx - r, cy - r, cx + r, cy + r, r, r, r, r, 0.0, 0.0, 0.0, 0.0, first=true)
   }
+  clip_cand_add_level(k)
+  push_clip_settled(k, dmax(cx - r - g, s[k]), dmax(cy - r - g, s[k + 1]), dmin(cx + r + g, s[k + 2]), dmin(cy + r + g, s[k + 3]), false)
 }
 
 ///|
@@ -963,46 +1207,37 @@ fn push_round_clip(n : Node, inset~ : Double = 0.0) -> Unit {
 
 ///|
 /// A clip pushed for what a box `w` by `h` at (x, y) holds, its corners `radius_at` each (top left, then round it),
-/// within the clip it is in (its corners' radii given each, not asked of a function: a closure made for each box clipped): at
-/// the box's own edge, where its border is, which takes no room (what is laid out to its
-/// edge is all of it there, under its border, drawn over it: paint's border_over), as a layer's border over what it
-/// masks. An old view's box's (push_round_clip) and a node's of the window's tree (view_host.pion), the same.
+/// within the clip it is in (its corners' radii given each, not asked of a function: a closure made for each box
+/// clipped): at the box's own edge, where its border is, which takes no room (what is laid out to its edge is all of
+/// it there, under its border, drawn over it: paint's border_over), as a layer's border over what it masks. Its corners
+/// as round, and as smooth, as its ground's (the renderers cap a radius at half the shorter side, and smooth it as far
+/// as the box has room for), the rounded rect kept whole however much of it the clip it is in cuts away (a corner
+/// crossing a list's edge still round, #995); the square cut it is in cut to the box (grown by clip_aa_room where it is
+/// round: push_clip_raw). An old view's box's (push_round_clip) and a node's of the window's tree (view_host.pion), the
+/// same.
 fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular~ : Bool = false) -> Unit {
   let k = clip_top()
   let s = clip_stack
-  let x0 = dmax(x, s[k])
-  let y0 = dmax(y, s[k + 1])
-  let x1 = dmin(x + w, s[k + 2])
-  let y1 = dmin(y + h, s[k + 3])
-  // as round, and as smooth, as its ground's corners are (the renderers cap a radius at half the shorter side, and
-  // smooth it as far as the box has room for); drawn where the box has them, however little of it the clip keeps (a
-  // card mostly past the window's edge: its far corners as round as its line, sd_clip)
   let room = dmin(w, h) / 2.0
-  // where a corner is both's, the rounder
   let r0 = box_corner_r(r0, room)
   let r1 = box_corner_r(r1, room)
   let r2 = box_corner_r(r2, room)
   let r3 = box_corner_r(r3, room)
-  // (a corner its own where the clip it is in leaves it there, or cuts it by a hair (clip_hair): an edge of both worked
-  // out two ways differs by a millionth, a list's row set on the pixels stands past its foot by up to half a pixel,
-  // and the corner was square for that frame)
-  let own0 = r0 > 0.0 && clip_edge_near(x0, x) && clip_edge_near(y0, y)
-  let own1 = r1 > 0.0 && clip_edge_near(x1, x + w) && clip_edge_near(y0, y)
-  let own2 = r2 > 0.0 && clip_edge_near(x1, x + w) && clip_edge_near(y1, y + h)
-  let own3 = r3 > 0.0 && clip_edge_near(x0, x) && clip_edge_near(y1, y + h)
-  let p0 = clip_corner_radius(k, 0, x0, y0)
-  let p1 = clip_corner_radius(k, 1, x1, y0)
-  let p2 = clip_corner_radius(k, 2, x1, y1)
-  let p3 = clip_corner_radius(k, 3, x0, y1)
-  let tl = if own0 && r0 >= p0 { r0 } else { p0 }
-  let tr = if own1 && r1 >= p1 { r1 } else { p1 }
-  let br = if own2 && r2 >= p2 { r2 } else { p2 }
-  let bl = if own3 && r3 >= p3 { r3 } else { p3 }
-  let stl = if own0 && r0 >= p0 { if circular { -1.0 } else { paint::smoothness(r0, room) } } else { clip_corner_smooth(k, 0, x0, y0) }
-  let s_tr = if own1 && r1 >= p1 { if circular { -1.0 } else { paint::smoothness(r1, room) } } else { clip_corner_smooth(k, 1, x1, y0) }
-  let sbr = if own2 && r2 >= p2 { if circular { -1.0 } else { paint::smoothness(r2, room) } } else { clip_corner_smooth(k, 2, x1, y1) }
-  let sbl = if own3 && r3 >= p3 { if circular { -1.0 } else { paint::smoothness(r3, room) } } else { clip_corner_smooth(k, 3, x0, y1) }
-  push_clip_raw(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
+  let round = r0 > 0.0 || r1 > 0.0 || r2 > 0.0 || r3 > 0.0
+  let g = if round { clip_aa_room } else { 0.0 }
+  clip_cand_clear()
+  if round && w > 0.0 && h > 0.0 {
+    clip_cand_add(x, y, x + w, y + h, r0, r1, r2, r3, box_corner_s(r0, room, circular), box_corner_s(r1, room, circular), box_corner_s(r2, room, circular), box_corner_s(r3, room, circular), first=true)
+  }
+  let empty = s[k + 2] <= s[k] || s[k + 3] <= s[k + 1] || w <= 0.0 || h <= 0.0
+  if !empty {
+    clip_cand_add_level(k)
+  }
+  if empty {
+    push_clip_settled(k, 0.0, 0.0, -1.0, -1.0, true)
+  } else {
+    push_clip_settled(k, dmax(x - g, s[k]), dmax(y - g, s[k + 1]), dmin(x + w + g, s[k + 2]), dmin(y + h + g, s[k + 3]), !round)
+  }
 }
 
 ///|
@@ -1027,61 +1262,120 @@ fn pop_clip() -> Unit {
 }
 
 ///|
-/// The clip `k` (in `clip_stack`): its rect, its corners' radii and how smooth they are.
-fn clip_at(k : Int) -> ((Double, Double, Double, Double), (Double, Double, Double, Double), (Double, Double, Double, Double)) {
+/// Instance `b`'s clip (in `a`: 16-19 its square cut, 60-63 and 24-31 its first rounded shape, 40-51 its second, or a
+/// cut out of it where 44-47 are below 0: View::clip_out), its numbers where it is drawn already, cut where they meet
+/// by the clip at `k` (in `clip_stack`) as a clip pushed in it is: its square cut cut to that one's, of its rounded
+/// shapes and that one's the ones that still cut what is left (clip_settle), a cut out of it kept as it is.
+fn inst_clip_into(a : FixedArray[Float], b : Int, k : Int) -> Unit {
   let s = clip_stack
-  ((s[k], s[k + 1], s[k + 2], s[k + 3]), (s[k + 4], s[k + 5], s[k + 6], s[k + 7]), (s[k + 8], s[k + 9], s[k + 10], s[k + 11]))
+  let x0 = dmax(a[b + 16].to_double(), s[k])
+  let y0 = dmax(a[b + 17].to_double(), s[k + 1])
+  let x1 = dmin(a[b + 18].to_double(), s[k + 2])
+  let y1 = dmin(a[b + 19].to_double(), s[k + 3])
+  if !clip_has_round(k) && !clip_has_outer(k) {
+    // (nothing round to add: its own shapes as they are)
+    a[b + 16] = x0.to_float()
+    a[b + 17] = y0.to_float()
+    a[b + 18] = x1.to_float()
+    a[b + 19] = y1.to_float()
+    return
+  }
+  let cut_out = inst_has_outer_out(a, b)
+  clip_cand_clear()
+  clip_cand_add_inst(a, b)
+  clip_cand_add_level(k)
+  clip_settle(x0, y0, x1, y1, room=if cut_out { 1 } else { 2 })
+  inst_clip_from_res(a, b, cut_out)
 }
 
 ///|
-fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, ax : Double, ay : Double, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double) -> Unit {
-  // (an edge moved by less than a hair is where it was, as push_box_clip has it (clip_edge_near): the same edge
-  // worked out two ways, its own moved by a slide and the clip it is cut to, parts by that, and its corner squared
-  // there was round where the frame was built whole: a ripple's disc in a card on a page sliding off, its corner 26
-  // built whole and 0 painted alone, sfreplay's station-rename at 120 a second, 2026-11-16)
-  let theirs = clip_edge_is(ax, cx) && clip_edge_is(ay, cy)
-  if !clip_edge_near(ax, mx) || !clip_edge_near(ay, my) {
-    a[b + 24 + j] = (if theirs { cr } else { 0.0 }).to_float()
-    a[b + 28 + j] = (if theirs { cs } else { 0.0 }).to_float()
-  } else if (!clip_edge_is(ax, mx) || !clip_edge_is(ay, my)) && theirs && cr > a[b + 24 + j].to_double() {
-    // (moved by a hair onto a rounder corner of the clip it is cut to: that corner, as push_box_clip takes the
-    // rounder of the two, so nothing of it shows past that corner)
-    a[b + 24 + j] = cr.to_float()
-    a[b + 28 + j] = cs.to_float()
+/// As `inst_clip_into`, the clip a level's 28 numbers kept apart (`c`: a clip saved where a layer was begun).
+fn inst_clip_into_fixed(a : FixedArray[Float], b : Int, c : FixedArray[Double]) -> Unit {
+  let x0 = dmax(a[b + 16].to_double(), c[0])
+  let y0 = dmax(a[b + 17].to_double(), c[1])
+  let x1 = dmin(a[b + 18].to_double(), c[2])
+  let y1 = dmin(a[b + 19].to_double(), c[3])
+  let c_round = c[4] > 0.0 || c[5] > 0.0 || c[6] > 0.0 || c[7] > 0.0
+  let c_outer = c[16] > 0.0 || c[17] > 0.0 || c[18] > 0.0 || c[19] > 0.0
+  if !c_round && !c_outer {
+    a[b + 16] = x0.to_float()
+    a[b + 17] = y0.to_float()
+    a[b + 18] = x1.to_float()
+    a[b + 19] = y1.to_float()
+    return
+  }
+  let cut_out = inst_has_outer_out(a, b)
+  clip_cand_clear()
+  clip_cand_add_inst(a, b)
+  clip_cand_add(c[24], c[25], c[26], c[27], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11])
+  clip_cand_add(c[12], c[13], c[14], c[15], c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23])
+  clip_settle(x0, y0, x1, y1, room=if cut_out { 1 } else { 2 })
+  inst_clip_from_res(a, b, cut_out)
+}
+
+///|
+/// Instance `b`'s rounded shapes (in `a`) as candidates (clip_cand_add): its first, then its second unless that is a
+/// cut out of it (View::clip_out).
+fn clip_cand_add_inst(a : FixedArray[Float], b : Int) -> Unit {
+  clip_cand_add(
+    a[b + 60].to_double(),
+    a[b + 61].to_double(),
+    a[b + 62].to_double(),
+    a[b + 63].to_double(),
+    a[b + 24].to_double(),
+    a[b + 25].to_double(),
+    a[b + 26].to_double(),
+    a[b + 27].to_double(),
+    a[b + 28].to_double(),
+    a[b + 29].to_double(),
+    a[b + 30].to_double(),
+    a[b + 31].to_double(),
+  )
+  if inst_has_outer_in(a, b) {
+    clip_cand_add(
+      a[b + 40].to_double(),
+      a[b + 41].to_double(),
+      a[b + 42].to_double(),
+      a[b + 43].to_double(),
+      a[b + 44].to_double(),
+      a[b + 45].to_double(),
+      a[b + 46].to_double(),
+      a[b + 47].to_double(),
+      a[b + 48].to_double(),
+      a[b + 49].to_double(),
+      a[b + 50].to_double(),
+      a[b + 51].to_double(),
+    )
   }
 }
 
 ///|
-/// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip (`c0..c3`, rounded by `r0..r3`, as smooth
-/// as `s0..s3`): scalar zero-alloc core shared by `clamp_inst_clip` and `clamp_inst_clip_at`.
-fn clamp_inst_clip_raw(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Unit {
-  let n0 = dmax(m0, c0)
-  let n1 = dmax(m1, c1)
-  let n2 = dmin(m2, c2)
-  let n3 = dmin(m3, c3)
-  a[b + 16] = n0.to_float()
-  a[b + 17] = n1.to_float()
-  a[b + 18] = n2.to_float()
-  a[b + 19] = n3.to_float()
-  clamp_inst_clip_corner(a, b, 0, n0, n1, m0, m1, c0, c1, r0, s0)
-  clamp_inst_clip_corner(a, b, 1, n2, n1, m2, m1, c2, c1, r1, s1)
-  clamp_inst_clip_corner(a, b, 2, n2, n3, m2, m3, c2, c3, r2, s2)
-  clamp_inst_clip_corner(a, b, 3, n0, n3, m0, m3, c0, c3, r3, s3)
-}
-
-///|
-/// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip at `ck` in `clip_stack`: zero-alloc
-/// counterpart to `clamp_inst_clip` reading `clip_stack[ck..ck+11]` directly.
-fn clamp_inst_clip_at(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, ck : Int) -> Unit {
-  let s = clip_stack
-  clamp_inst_clip_raw(a, b, m0, m1, m2, m3, s[ck], s[ck + 1], s[ck + 2], s[ck + 3], s[ck + 4], s[ck + 5], s[ck + 6], s[ck + 7], s[ck + 8], s[ck + 9], s[ck + 10], s[ck + 11])
-}
-
-///|
-/// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip `c` (rounded by `r`, as smooth as `sm`):
-/// where that moves a corner, the corner is `c`'s (its radius, its smoothness) or square.
-fn clamp_inst_clip(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c : (Double, Double, Double, Double), r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double)) -> Unit {
-  clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c.0, c.1, c.2, c.3, r.0, r.1, r.2, r.3, sm.0, sm.1, sm.2, sm.3)
+/// The clip settled (clip_res) written on instance `b` (in `a`): its square cut, its first shape; its second unless it
+/// keeps a cut out of it (`cut_out`), which clip_settle left room for, its first shape then the one it settled.
+fn inst_clip_from_res(a : FixedArray[Float], b : Int, cut_out : Bool) -> Unit {
+  let r = clip_res
+  for j in 0..<4 {
+    a[b + 16 + j] = r[j].to_float()
+    a[b + 60 + j] = r[24 + j].to_float()
+  }
+  for j in 0..<8 {
+    a[b + 24 + j] = r[4 + j].to_float()
+  }
+  if cut_out {
+    // (the cut out of it kept: a shape settled second is its first, room for one alone)
+    if r[16] > 0.0 || r[17] > 0.0 || r[18] > 0.0 || r[19] > 0.0 {
+      for j in 0..<4 {
+        a[b + 60 + j] = r[12 + j].to_float()
+      }
+      for j in 0..<8 {
+        a[b + 24 + j] = r[16 + j].to_float()
+      }
+    }
+  } else {
+    for j in 0..<12 {
+      a[b + 40 + j] = r[12 + j].to_float()
+    }
+  }
 }
 
 ///|
@@ -1364,7 +1658,11 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
     { a[b + 29] = clip_stack[k + 9].to_float() }
     { a[b + 30] = clip_stack[k + 10].to_float() }
     { a[b + 31] = clip_stack[k + 11].to_float() }
-    // the clip outside it its own cuts through, if any (40-51)
+    // its rounded shapes, if any: the first's rect (60-63), the second (40-51)
+    { a[b + 60] = clip_stack[k + 24].to_float() }
+    { a[b + 61] = clip_stack[k + 25].to_float() }
+    { a[b + 62] = clip_stack[k + 26].to_float() }
+    { a[b + 63] = clip_stack[k + 27].to_float() }
     for j in 0..<12 {
       { a[b + 40 + j] = clip_stack[k + 12 + j].to_float() }
     }

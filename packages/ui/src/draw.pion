@@ -1065,29 +1065,17 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
   look.sy > 0.001 &&
   (dx != 0.0 || dy != 0.0 || look.sx != 1.0 || look.sy != 1.0 || look.rot != 0.0)
   if moved {
-    // what cuts it, where it is laid out (its corners as round there: transform_insts scales them back)
+    // what cuts it, where it is laid out: its square cut and its first rounded shape mapped there (its corners as
+    // round there: transform_insts scales them back), its second kept apart where it is drawn (clip_apart)
     let sm = dmin(look.sx, look.sy)
-    let c0 = clip_stack[ck]
-    let c1 = clip_stack[ck + 1]
-    let c2 = clip_stack[ck + 2]
-    let c3 = clip_stack[ck + 3]
-    push_clip_raw(
-      ox + (c0 - dx - ox) / look.sx,
-      oy + (c1 - dy - oy) / look.sy,
-      ox + (c2 - dx - ox) / look.sx,
-      oy + (c3 - dy - oy) / look.sy,
-      clip_stack[ck + 4] / sm,
-      clip_stack[ck + 5] / sm,
-      clip_stack[ck + 6] / sm,
-      clip_stack[ck + 7] / sm,
-      clip_stack[ck + 8],
-      clip_stack[ck + 9],
-      clip_stack[ck + 10],
-      clip_stack[ck + 11],
-      outer_kept=true,
-    )
+    let cs = clip_stack
+    let (lsx, lsy) = (look.sx, look.sy)
+    clip_cand_clear()
+    clip_cand_add(ox + (cs[ck + 24] - dx - ox) / lsx, oy + (cs[ck + 25] - dy - oy) / lsy, ox + (cs[ck + 26] - dx - ox) / lsx, oy + (cs[ck + 27] - dy - oy) / lsy, cs[ck + 4] / sm, cs[ck + 5] / sm, cs[ck + 6] / sm, cs[ck + 7] / sm, cs[ck + 8], cs[ck + 9], cs[ck + 10], cs[ck + 11])
+    clip_cand_add(cs[ck + 12], cs[ck + 13], cs[ck + 14], cs[ck + 15], cs[ck + 16], cs[ck + 17], cs[ck + 18], cs[ck + 19], cs[ck + 20], cs[ck + 21], cs[ck + 22], cs[ck + 23], apart=true)
+    clip_settle(ox + (cs[ck] - dx - ox) / lsx, oy + (cs[ck + 1] - dy - oy) / lsy, ox + (cs[ck + 2] - dx - ox) / lsx, oy + (cs[ck + 3] - dy - oy) / lsy)
     // (the window's edges moved with it are still the window's: what cuts nothing drawn)
-    clip_say_window(clip_is_window(clip_top() - clip_n))
+    clip_push_res(clip_is_window(ck))
     if !clip_out_depths.is_empty() {
       clip_out_suspend.push(clip_stack.length())
     }
@@ -1198,6 +1186,13 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
         d.insts[q + 17] = d.insts[q + 17] - lyf
         d.insts[q + 18] = d.insts[q + 18] - lxf
         d.insts[q + 19] = d.insts[q + 19] - lyf
+        // (its first rounded shape too, where it has one: draw_drawing takes its second from where it is drawn again)
+        if d.insts[q + 24] > 0.0f || d.insts[q + 25] > 0.0f || d.insts[q + 26] > 0.0f || d.insts[q + 27] > 0.0f {
+          d.insts[q + 60] = d.insts[q + 60] - lxf
+          d.insts[q + 61] = d.insts[q + 61] - lyf
+          d.insts[q + 62] = d.insts[q + 62] - lxf
+          d.insts[q + 63] = d.insts[q + 63] - lyf
+        }
         // (what it fades towards, where it fades)
         if d.insts[q + 5] != 17.0f {
           if d.insts[q + 53] != 0.0f {
@@ -1240,23 +1235,17 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
 
 ///|
 /// Instances `i0` to `i1` moved and scaled: about (`ox`, `oy`) by `sx`, `sy`, then by `dx`, `dy`; what their subtree
-/// cut them to moves with them (its corners' radii scaled as their radii are, as smooth), within what cut the node itself
-/// (`outer`, its corners rounded by `outer_r`, as smooth as `outer_s`: the clip painted in now). Their outer clips
-/// (40-51, clip_stack) chosen again where they are drawn, as a level's are (inst_outer_chosen): of their own from
-/// their subtree (moved with them), the clip painted in now and its outer, the one whose curves cut into theirs.
-fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, outer : (Double, Double, Double, Double), outer_r : (Double, Double, Double, Double), outer_s : (Double, Double, Double, Double)) -> Unit {
-  self.transform_insts_raw(i0, i1, ox, oy, sx, sy, dx, dy, outer.0, outer.1, outer.2, outer.3, outer_r.0, outer_r.1, outer_r.2, outer_r.3, outer_s.0, outer_s.1, outer_s.2, outer_s.3)
-}
-
-///|
-/// Zero-alloc counterpart to `Ctx::transform_insts` reading the clip at `ck` in `clip_stack` directly.
+/// cut them to moves with them (a rounded shape's corners' radii scaled as their radii are, as smooth), within what cut
+/// the node itself (the clip at `ck` in `clip_stack`, the clip painted in now), whose own cuts stay where they are drawn:
+/// their square cuts cut to its, and of their rounded shapes and its, those that still cut them kept (inst_clip_into).
 fn Ctx::transform_insts_clip(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, ck : Int) -> Unit {
-  let cs = clip_stack
-  self.transform_insts_raw(i0, i1, ox, oy, sx, sy, dx, dy, cs[ck], cs[ck + 1], cs[ck + 2], cs[ck + 3], cs[ck + 4], cs[ck + 5], cs[ck + 6], cs[ck + 7], cs[ck + 8], cs[ck + 9], cs[ck + 10], cs[ck + 11])
+  self.transform_insts_raw(i0, i1, ox, oy, sx, sy, dx, dy, ck)
 }
 
 ///|
-fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Unit {
+/// As `Ctx::transform_insts_clip`; not cut to the clip at `here` where not `clip_to` (what they were cut to is what
+/// cuts them where they are drawn: its own cuts staying, theirs moving), nor told apart from one where `here` is -1.
+fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, here : Int, clip_to~ : Bool = true) -> Unit {
   let a = self.inst
   if i0 >= i1 {
     return
@@ -1273,17 +1262,20 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
   let dxf = dx.to_float()
   let dyf = dy.to_float()
   let smf = sm.to_float()
-  let c0f = c0.to_float()
-  let c1f = c1.to_float()
-  let c2f = c2.to_float()
-  let c3f = c3.to_float()
-  let here = clip_top()
+  let cs = clip_stack
+  let (c0f, c1f, c2f, c3f) = if here >= 0 {
+    (cs[here].to_float(), cs[here + 1].to_float(), cs[here + 2].to_float(), cs[here + 3].to_float())
+  } else {
+    (-1.0e9.to_float(), -1.0e9.to_float(), 1.0e9.to_float(), 1.0e9.to_float())
+  }
   let co = clip_out_top()
   let mut b = i0 * inst_size
   for _ in i0..<i1 {
     let is_anc_co = co >= 0 && inst_outer_is_clip_out(a, b, co)
-    // an outer from its subtree (not the one painted in now's, nor an ancestor screen-space clip_out): moved with it
-    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) && !is_anc_co {
+    // its rounded shapes from its subtree (not the clip painted in now's, nor an ancestor screen-space clip_out): moved
+    // with it
+    let mut shapes_moved = false
+    if inst_has_outer(a, b) && !is_anc_co && !(here >= 0 && inst_shape_of_level(a, b + 40, b + 44, b + 48, here)) {
       a[b + 40] = oxf + (a[b + 40] - oxf) * sxf + dxf
       a[b + 41] = oyf + (a[b + 41] - oyf) * syf + dyf
       a[b + 42] = oxf + (a[b + 42] - oxf) * sxf + dxf
@@ -1294,6 +1286,20 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
         a[b + 46] = a[b + 46] * smf
         a[b + 47] = a[b + 47] * smf
       }
+      shapes_moved = true
+    }
+    if inst_has_round(a, b) && !(here >= 0 && inst_shape_of_level(a, b + 60, b + 24, b + 28, here)) {
+      a[b + 60] = oxf + (a[b + 60] - oxf) * sxf + dxf
+      a[b + 61] = oyf + (a[b + 61] - oyf) * syf + dyf
+      a[b + 62] = oxf + (a[b + 62] - oxf) * sxf + dxf
+      a[b + 63] = oyf + (a[b + 63] - oyf) * syf + dyf
+      if scales {
+        a[b + 24] = a[b + 24] * smf
+        a[b + 25] = a[b + 25] * smf
+        a[b + 26] = a[b + 26] * smf
+        a[b + 27] = a[b + 27] * smf
+      }
+      shapes_moved = true
     }
     a[b] = oxf + (a[b] - oxf) * sxf + dxf
     a[b + 1] = oyf + (a[b + 1] - oyf) * syf + dyf
@@ -1400,29 +1406,23 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
     let a17 = a[b + 17]
     let a18 = a[b + 18]
     let a19 = a[b + 19]
-    if a16 != c0f || a17 != c1f || a18 != c2f || a19 != c3f {
-      if scales {
-        a[b + 24] = a[b + 24] * smf
-        a[b + 25] = a[b + 25] * smf
-        a[b + 26] = a[b + 26] * smf
-        a[b + 27] = a[b + 27] * smf
+    let s_moved = a16 != c0f || a17 != c1f || a18 != c2f || a19 != c3f
+    if s_moved {
+      a[b + 16] = oxf + (a16 - oxf) * sxf + dxf
+      a[b + 17] = oyf + (a17 - oyf) * syf + dyf
+      a[b + 18] = oxf + (a18 - oxf) * sxf + dxf
+      a[b + 19] = oyf + (a19 - oyf) * syf + dyf
+    }
+    if is_anc_co {
+      // (the cut out of it its ancestor's, where it is drawn: taken again below as what it is drawn over is)
+      for j in 40..<52 {
+        a[b + j] = 0.0f
       }
-      let m0 = ox + (a16.to_double() - ox) * sx + dx
-      let m1 = oy + (a17.to_double() - oy) * sy + dy
-      let m2 = ox + (a18.to_double() - ox) * sx + dx
-      let m3 = oy + (a19.to_double() - oy) * sy + dy
-      clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3)
-      inst_outer_chosen(a, b, here)
-    } else if co >= 0 && (is_anc_co || !inst_has_outer_out(a, b)) {
-      if is_anc_co {
-        if clip_has_outer(here) {
-          inst_outer_from(a, b, here + 12)
-        } else {
-          for j in 40..<52 {
-            a[b + j] = 0.0f
-          }
-        }
-      }
+    }
+    if here >= 0 && clip_to && (s_moved || shapes_moved || is_anc_co) {
+      inst_clip_into(a, b, here)
+    }
+    if co >= 0 && (is_anc_co || !inst_has_outer_out(a, b)) {
       clip_out_apply_inst(
         a,
         b,
@@ -1435,10 +1435,10 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
         a[b + 5].to_double(),
         a[b + 6].to_double(),
         a[b + 7].to_double(),
-        a16.to_double(),
-        a17.to_double(),
-        a18.to_double(),
-        a19.to_double(),
+        a[b + 16].to_double(),
+        a[b + 17].to_double(),
+        a[b + 18].to_double(),
+        a[b + 19].to_double(),
       )
     }
     b = b + inst_size
@@ -1446,80 +1446,61 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
 }
 
 ///|
-/// Instance `b`'s outer, its clip moved and cut to the clip at `here` (transform_insts), chosen again where it is drawn
-/// as a clip pushed there is (push_clip_r): of its own from its subtree (moved with it), the clip at `here` and that
-/// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
-/// clip_apart: that, unless another cuts).
-fn inst_outer_chosen(a : FixedArray[Float], b : Int, here : Int) -> Unit {
-  let co = clip_out_top()
-  if inst_has_outer_out(a, b) && !(co >= 0 && inst_outer_is_clip_out(a, b, co)) {
-    return
+/// Instance `b`'s clip (in `a`) moved by (`dx`, `dy`): its square cut and its rounded shapes' rects, where it has them.
+fn inst_clip_moved(a : FixedArray[Float], b : Int, dx : Float, dy : Float) -> Unit {
+  a[b + 16] = a[b + 16] + dx
+  a[b + 17] = a[b + 17] + dy
+  a[b + 18] = a[b + 18] + dx
+  a[b + 19] = a[b + 19] + dy
+  if inst_has_round(a, b) {
+    a[b + 60] = a[b + 60] + dx
+    a[b + 61] = a[b + 61] + dy
+    a[b + 62] = a[b + 62] + dx
+    a[b + 63] = a[b + 63] + dy
   }
-  let x0 = a[b + 16].to_double()
-  let y0 = a[b + 17].to_double()
-  let x1 = a[b + 18].to_double()
-  let y1 = a[b + 19].to_double()
-  let r0 = a[b + 24].to_double()
-  let r1 = a[b + 25].to_double()
-  let r2 = a[b + 26].to_double()
-  let r3 = a[b + 27].to_double()
-  let s0 = a[b + 28].to_double()
-  let s1 = a[b + 29].to_double()
-  let s2 = a[b + 30].to_double()
-  let s3 = a[b + 31].to_double()
-  let beyond = clip_has_outer(here)
-  let apart = beyond && clip_is_apart(here)
-  let own = if inst_has_outer_in(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
-    clip_cut_depth_inst_raw(a, b + 40, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-  } else {
-    -1.0e9
+  if inst_has_outer(a, b) {
+    a[b + 40] = a[b + 40] + dx
+    a[b + 41] = a[b + 41] + dy
+    a[b + 42] = a[b + 42] + dx
+    a[b + 43] = a[b + 43] + dy
   }
-  let mut most = dmax(own, clip_cut_least)
-  let mut from = if own > clip_cut_least { -2 } else { -1 }
-  let d0 = clip_cut_depth_arr(clip_stack, here, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-  if d0 > most {
-    most = d0
-    from = here
-  }
-  if beyond && !apart {
-    let k1 = here + 12
-    let d1 = clip_cut_depth_arr(clip_stack, k1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-    // (as deep as `here`, chosen, where it cuts all `here` does: clip_cutting_raw's rule)
-    if d1 > clip_cut_least && (d1 > most || (from == here && d1 >= most - clip_cut_tie && clip_curves_of(clip_stack, here, k1))) {
-      most = d1
-      from = k1
+}
+
+///|
+/// Whether instance `b` (in `a`) has a first rounded shape (24-27 not all 0; its rect 60-63).
+fn inst_has_round(a : FixedArray[Float], b : Int) -> Bool {
+  a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f
+}
+
+///|
+/// Whether the rounded shape of an instance in `a` (its rect at `rect`, its radii at `rad`, its smoothness at `sm`) is
+/// one of the clip at `k`'s (in `clip_stack`), the same to the bit as an instance takes it.
+fn inst_shape_of_level(a : FixedArray[Float], rect : Int, rad : Int, sm : Int, k : Int) -> Bool {
+  (clip_has_round(k) && inst_shape_is(a, rect, rad, sm, k + 24, k + 4, k + 8)) ||
+  (clip_has_outer(k) && inst_shape_is(a, rect, rad, sm, k + 12, k + 16, k + 20))
+}
+
+///|
+/// Whether all the rounded shapes instance `b` (in `a`) has are the clip at `k`'s (in `clip_stack`): one cut as that
+/// clip is cut by it alone, its square cut that clip's too, kept on the screen as it is where a box in it turns
+/// (turn_insts_raw, and view_host.pion's fast turn: its square cut grown round a shape of its own by clip_aa_room may
+/// be the clip's).
+fn inst_shapes_of_level(a : FixedArray[Float], b : Int, k : Int) -> Bool {
+  (!inst_has_round(a, b) || inst_shape_of_level(a, b + 60, b + 24, b + 28, k)) &&
+  (!inst_has_outer_in(a, b) || inst_shape_of_level(a, b + 40, b + 44, b + 48, k))
+}
+
+///|
+/// Whether the rounded shape of an instance in `a` (rect at `rect`, radii at `rad`, smoothness at `sm`) is the one in
+/// `clip_stack` at `kr`, `kd`, `ks`, to the bit as an instance takes it.
+fn inst_shape_is(a : FixedArray[Float], rect : Int, rad : Int, sm : Int, kr : Int, kd : Int, ks : Int) -> Bool {
+  let s = clip_stack
+  for j in 0..<4 {
+    if a[rect + j] != s[kr + j].to_float() || a[rad + j] != s[kd + j].to_float() || a[sm + j] != s[ks + j].to_float() {
+      return false
     }
   }
-  if from >= 0 {
-    inst_outer_from(a, b, from)
-  } else if from == -1 {
-    if apart {
-      inst_outer_from(a, b, here + 12)
-    } else {
-      for j in 40..<52 {
-        a[b + j] = 0.0f
-      }
-    }
-  }
-  if co >= 0 {
-    clip_out_apply_inst(
-      a,
-      b,
-      co,
-      a[b].to_double(),
-      a[b + 1].to_double(),
-      a[b + 2].to_double(),
-      a[b + 3].to_double(),
-      a[b + 4].to_double(),
-      a[b + 5].to_double(),
-      a[b + 6].to_double(),
-      a[b + 7].to_double(),
-      x0,
-      y0,
-      x1,
-      y1,
-    )
-  }
+  true
 }
 
 ///|
@@ -1541,17 +1522,6 @@ fn inst_has_outer_out(a : FixedArray[Float], b : Int) -> Bool {
 }
 
 ///|
-/// Whether instance `b`'s outer clip is the clip at `k` in clip_stack (its 12 numbers).
-fn inst_outer_is(a : FixedArray[Float], b : Int, k : Int) -> Bool {
-  for j in 0..<12 {
-    if a[b + 40 + j] != clip_stack[k + j].to_float() {
-      return false
-    }
-  }
-  true
-}
-
-///|
 /// Whether instance `b`'s outer clip is the exclusion cutout at `co` in `clip_out_stack` (its 12 numbers).
 fn inst_outer_is_clip_out(a : FixedArray[Float], b : Int, co : Int) -> Bool {
   for j in 0..<12 {
@@ -1562,13 +1532,6 @@ fn inst_outer_is_clip_out(a : FixedArray[Float], b : Int, co : Int) -> Bool {
   true
 }
 
-///|
-/// Instance `b`'s outer clip made the clip at `k` in clip_stack (its 12 numbers).
-fn inst_outer_from(a : FixedArray[Float], b : Int, k : Int) -> Unit {
-  for j in 0..<12 {
-    a[b + 40 + j] = clip_stack[k + j].to_float()
-  }
-}
 
 ///|
 /// Instances `i0` to `i1` turned by `rot` radians about (`px`, `py`), where they are drawn now: one turned already (a
@@ -1582,11 +1545,14 @@ fn turn_insts(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Doub
 ///|
 /// Zero-alloc counterpart to `turn_insts` reading the clip rect at `ck` in `clip_stack` directly.
 fn turn_insts_clip(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, ck : Int) -> Unit {
-  turn_insts_raw(a, i0, i1, rot, px, py, clip_stack[ck], clip_stack[ck + 1], clip_stack[ck + 2], clip_stack[ck + 3])
+  turn_insts_raw(a, i0, i1, rot, px, py, clip_stack[ck], clip_stack[ck + 1], clip_stack[ck + 2], clip_stack[ck + 3], ck~)
 }
 
 ///|
-fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double) -> Unit {
+/// Instances `[i0, i1)` turned by `rot` about (`px`, `py`); one cut as the clip outside the turn (`c0..c3`, square; and
+/// where `ck` says that clip in `clip_stack`, its rounded shapes, all an instance has its own of them) kept on the screen
+/// as it is (`rot.w` 1), the clip a box turned in carries turned with it.
+fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, ck~ : Int = -1) -> Unit {
   if i0 >= i1 {
     return
   }
@@ -1606,9 +1572,11 @@ fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : 
     let screen = (a16 - c0).abs() <= t0 &&
     (a17 - c1).abs() <= t1 &&
     (a18 - c2).abs() <= t2 &&
-    (a19 - c3).abs() <= t3
+    (a19 - c3).abs() <= t3 &&
+    (ck < 0 || inst_shapes_of_level(a, b, ck))
     let co = clip_out_top()
     if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a16, a17, a18, a19) {
+      // (written over its second shape, as the window's tree's turn kept fast puts it back: view_host.pion node_turns)
       for j in 0..<12 {
         a[b + 40 + j] = clip_out_stack[co + j].to_float()
       }
@@ -1651,10 +1619,7 @@ fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : 
       a[b] = a[b] + txf
       a[b + 1] = a[b + 1] + tyf
       if !screen {
-        a[b + 16] = a[b + 16] + txf
-        a[b + 17] = a[b + 17] + tyf
-        a[b + 18] = a[b + 18] + txf
-        a[b + 19] = a[b + 19] + tyf
+        inst_clip_moved(a, b, txf, tyf)
         inst_fade_moved(a, b, 0.0, 1.0, ty)
         inst_fade_moved_across(a, b, 0.0, 1.0, tx)
       }
@@ -1983,9 +1948,13 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     }
     inst_fade_moved(a, b, 0.0, 1.0, n.y)
     inst_fade_moved_across(a, b, 0.0, 1.0, n.x)
-    // (its outer clip the one painted in now's, as what it was cut to is what cuts it now: transform_insts)
-    inst_outer_from(a, b, ck + 12)
-    clamp_inst_clip_at(a, b, a[b + 16].to_double() + n.x, a[b + 17].to_double() + n.y, a[b + 18].to_double() + n.x, a[b + 19].to_double() + n.y, ck)
+    // (its clip back from its corner as keep_drawing took it, its second rounded shape the one painted in now's, as
+    // what it was cut to is what cuts it now: then cut by that, transform_insts)
+    for q in 40..<52 {
+      a[b + q] = 0.0f
+    }
+    inst_clip_moved(a, b, nxf, nyf)
+    inst_clip_into(a, b, ck)
     a[b + 11] = a[b + 11] * alphaf
     a[b + 15] = if a[b + 5] == 0.0f || a[b + 5] == 16.0f { a[b + 15] * alphaf } else { a[b + 15] }
     if (a[b + 5] == 1.0f && a[b + 4] > 0.5f) || is_gradient_shape_inst(a, b) {
@@ -2001,7 +1970,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   let ox = n.x + d.x + look.ox * d.w
   let oy = n.y + d.y + look.oy * d.h
   // what it was clipped to is what cuts it now
-  self.transform_insts_raw(i0, self.ninst, ox, oy, look.sx, look.sy, look.dx, look.dy, -1.0e9, -1.0e9, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  self.transform_insts_raw(i0, self.ninst, ox, oy, look.sx, look.sy, look.dx, look.dy, ck, clip_to=false)
   // cut back from what has taken its place: each thing it drew cut at the band's edge on its own side of it (its
   // middle's), none of it drawn where it lies wholly in one
   for band in apart {

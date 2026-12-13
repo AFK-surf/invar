@@ -693,7 +693,7 @@ fn film_test_push_inst(
   c2a : Double, c2b : Double, c2c : Double, c2d : Double,
   tex_id : Double, pad1 : Double, pad2 : Double, pad3 : Double,
 ) -> Int {
-  let o = n * 60
+  let o = n * 64
   let mut i = 0
   while i < 60 { buf[o + i] = 0.0f; i += 1 }
   buf[o + 0] = x.to_float(); buf[o + 1] = y.to_float(); buf[o + 2] = w.to_float(); buf[o + 3] = h.to_float()
@@ -712,7 +712,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
 
   // 1. Light liquid glass panel (blur=14, 0xFDFCFD80) above vivid green/purple external blocks reflects them at its bottom edge.
   debug_assert(init_offscreen(280.0, 220.0, 2.0), "init_offscreen v11d")
-  let inst_v = FixedArray::make(6 * 60, 0.0f)
+  let inst_v = FixedArray::make(6 * 64, 0.0f)
   let mut nv = 0
   nv = film_test_push_inst(inst_v, nv, 0.0, 0.0, 280.0, 220.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   // Green block 10pt below left half, purple block 10pt below right half
@@ -736,7 +736,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
 
   // 2. Kind == 6 liquid glass over kind == 9 native-view hole produces translucent premultiplied RGBA (rgb <= a, a in 132..156).
   debug_assert(init_offscreen(200.0, 150.0, 2.0), "init_offscreen hole")
-  let inst_h = FixedArray::make(2 * 60, 0.0f)
+  let inst_h = FixedArray::make(2 * 64, 0.0f)
   let mut nh = 0
   nh = film_test_push_inst(inst_h, nh, 0.0, 0.0, 200.0, 150.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
   nh = film_test_push_inst(inst_h, nh, 20.0, 30.0, 160.0, 80.0, 24.0, 6.0, 1.0, 14.0, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, 0.6, 20.0, 0.0, 1.0, -390.0, 16.0, 0.0, 0.0)

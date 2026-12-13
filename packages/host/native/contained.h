@@ -11,8 +11,11 @@ static int mb_contained_make(MBContained *c, const float *a, float x, float y, f
   c->map[0] = x; c->map[1] = y; c->map[2] = dx; c->map[3] = dy;
   c->box[0] = a[0]; c->box[1] = a[1]; c->box[2] = a[0] + a[2]; c->box[3] = a[1] + a[3];
   for (int i = 0; i < 4; i++) {
-    c->rr[i] = a[36 + i]; c->clip[i] = a[16 + i]; c->rc[i] = a[24 + i]; c->rs[i] = a[28 + i];
+    c->rr[i] = a[36 + i]; c->rc[i] = a[24 + i]; c->rs[i] = a[28 + i];
     c->outer[i] = a[40 + i]; c->orc[i] = a[44 + i]; c->ors[i] = a[48 + i];
   }
+  // (the rounded shape it is cut to whole, 60-63; with none, its square cut, 16-19)
+  int has_rc = a[24] > 0 || a[25] > 0 || a[26] > 0 || a[27] > 0;
+  for (int i = 0; i < 4; i++) c->clip[i] = has_rc ? a[60 + i] : a[16 + i];
   return 1;
 }
