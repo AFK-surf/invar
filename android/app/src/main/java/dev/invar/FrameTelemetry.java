@@ -158,6 +158,105 @@ final class FrameTelemetry {
     }
 
     /**
+     * Lock-free coalescing async wrapper around an {@link AdpfSession}.
+     *
+     * <p>Hot-path calls from the logic/drawing thread perform zero Binder IPC and zero heap allocations,
+     * coalescing {@code updateTargetWorkDuration} to the latest target and {@code reportActualWorkDuration}
+     * to the maximum duration within each drain window. {@link #close()} atomically suppresses subsequent
+     * reports and serializes {@code onClose} onto the same single-thread executor to eliminate use-after-close.
+     */
+    static final class AsyncAdpfSession implements AdpfSession {
+        private final AdpfSession delegate;
+        private final Runnable onClose;
+        private final java.util.concurrent.Executor executor;
+        private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicLong pendingTarget = new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong pendingActual = new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicBoolean scheduled = new java.util.concurrent.atomic.AtomicBoolean();
+        private final Runnable drainTask = this::drain;
+
+        AsyncAdpfSession(AdpfSession delegate, Runnable onClose, java.util.concurrent.Executor executor) {
+            this.delegate = delegate;
+            this.onClose = onClose;
+            this.executor = executor;
+        }
+
+        @Override
+        public void updateTargetWorkDuration(long nanos) {
+            if (nanos <= 0L || closed.get()) return;
+            pendingTarget.set(nanos);
+            schedule();
+        }
+
+        @Override
+        public void reportActualWorkDuration(long nanos) {
+            if (nanos <= 0L || closed.get()) return;
+            for (;;) {
+                long prev = pendingActual.get();
+                if (nanos <= prev) break;
+                if (pendingActual.compareAndSet(prev, nanos)) break;
+            }
+            schedule();
+        }
+
+        private void schedule() {
+            if (closed.get()) return;
+            if (scheduled.compareAndSet(false, true)) {
+                try {
+                    executor.execute(drainTask);
+                } catch (RuntimeException e) {
+                    scheduled.set(false);
+                }
+            }
+        }
+
+        private void drain() {
+            for (;;) {
+                if (closed.get()) {
+                    pendingTarget.set(0L);
+                    pendingActual.set(0L);
+                    scheduled.set(false);
+                    return;
+                }
+                long t = pendingTarget.getAndSet(0L);
+                long a = pendingActual.getAndSet(0L);
+                if (t > 0L && !closed.get()) {
+                    try {
+                        delegate.updateTargetWorkDuration(t);
+                    } catch (RuntimeException ignored) {}
+                }
+                if (a > 0L && !closed.get()) {
+                    try {
+                        delegate.reportActualWorkDuration(a);
+                    } catch (RuntimeException ignored) {}
+                }
+                scheduled.set(false);
+                if (closed.get()) return;
+                if ((pendingTarget.get() > 0L || pendingActual.get() > 0L)
+                        && scheduled.compareAndSet(false, true)) {
+                    continue;
+                }
+                return;
+            }
+        }
+
+        void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            pendingTarget.set(0L);
+            pendingActual.set(0L);
+            if (onClose != null) {
+                try {
+                    executor.execute(() -> {
+                        try {
+                            onClose.run();
+                        } catch (RuntimeException ignored) {}
+                    });
+                } catch (RuntimeException ignored) {}
+            }
+        }
+    }
+
+    /**
      * Unified ADPF target/boost policy state (drawing thread), shared across touch boost, IME warmup,
      * resume, session creation, and per-frame work reporting.
      */

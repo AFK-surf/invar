@@ -1238,7 +1238,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     /** Adapter loaded only on API 31+ to keep PerformanceHintManager.Session out of API 30 verification. */
-    private static final class HintsAdapter implements FramePacer.AdpfSession {
+    private static final class HintsAdapter implements FrameTelemetry.AdpfSession {
         private final android.os.PerformanceHintManager.Session session;
 
         HintsAdapter(android.os.PerformanceHintManager.Session session) {
@@ -1252,6 +1252,30 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override public void reportActualWorkDuration(long nanos) {
             session.reportActualWorkDuration(nanos);
         }
+
+        static void closeSession(android.os.PerformanceHintManager.Session session) {
+            session.close();
+        }
+    }
+
+    private static volatile java.util.concurrent.ExecutorService adpfExecutor;
+
+    private static java.util.concurrent.ExecutorService adpfExecutor() {
+        java.util.concurrent.ExecutorService exec = adpfExecutor;
+        if (exec == null) {
+            synchronized (MBView.class) {
+                exec = adpfExecutor;
+                if (exec == null) {
+                    exec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                        Thread t = new Thread(r, "mbui-adpf");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    adpfExecutor = exec;
+                }
+            }
+        }
+        return exec;
     }
 
     private long adpfTargetNow() {
@@ -1260,9 +1284,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     private void closeHints() {
-        if (android.os.Build.VERSION.SDK_INT >= 31 && hints != null) {
-            hints.close();
-            hints = null;
+        if (asyncHints != null) {
+            asyncHints.close();
+            asyncHints = null;
         }
         hintSession = null;
         hintTids = null;
@@ -1293,23 +1317,31 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** One session of the threads {@code tids} (a session per thread set: GLSurfaceView starts another GL thread as the view is shown again). */
     private boolean hintsFor(int[] tids, long target) {
         if (android.os.Build.VERSION.SDK_INT < 31 || java.util.Arrays.equals(tids, hintTids)) return false;
-        if (hints != null) hints.close();
-        hints = null;
+        if (asyncHints != null) {
+            asyncHints.close();
+            asyncHints = null;
+        }
         hintSession = null;
         hintTids = tids;
+        android.os.PerformanceHintManager.Session raw = null;
         android.os.PerformanceHintManager pm = getContext().getSystemService(android.os.PerformanceHintManager.class);
         try {
-            hints = pm == null ? null : pm.createHintSession(tids, target);
+            raw = pm == null ? null : pm.createHintSession(tids, target);
         } catch (RuntimeException e) {
             Host.log("drawing thread: hints: " + e);
         }
-        hintSession = hints != null ? new HintsAdapter(hints) : null;
+        if (raw != null) {
+            final android.os.PerformanceHintManager.Session session = raw;
+            asyncHints = new FrameTelemetry.AsyncAdpfSession(
+                    new HintsAdapter(session), () -> HintsAdapter.closeSession(session), adpfExecutor());
+            hintSession = asyncHints;
+        }
         return adpf.onSessionCreated(target, hintSession);
     }
 
     /** The system told what the drawing threads' work over a frame (null: Android before 12, or a phone without ADPF). */
-    private android.os.PerformanceHintManager.Session hints;
-    private FramePacer.AdpfSession hintSession;
+    private FrameTelemetry.AsyncAdpfSession asyncHints;
+    private FrameTelemetry.AdpfSession hintSession;
     private int[] hintTids;
     private final FramePacer.AdpfState adpf = new FramePacer.AdpfState();
     private volatile int lastGlTid;
