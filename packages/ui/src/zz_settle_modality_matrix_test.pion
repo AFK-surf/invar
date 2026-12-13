@@ -1,0 +1,644 @@
+// Modality matrix of how an input's settling (layout, rows brought into sight, what is under the pointer) is left to the
+// next frame or done as the input comes, and how far a list mounts rows ahead of what it shows, driven through the
+// host's own entries (touch_in, wheel, a click, a key, the mouse moving, a frame at its moment):
+// 1. a finger's 240 Hz moves over a list: left to the frame, laid out once there, as far as moved a frame apart;
+// 2. a finger let go at a speed: the let-go settles, the glide mounts at most 3 rows ahead, moving smoothly;
+// 3. a trackpad's 240 Hz samples at one point: left to the frame, as far as scrolled a frame apart;
+// 4. a wheel's notch and a pinch: never left, settled as each comes;
+// 5. a desktop wheel scrolling fast with no hand on the list and no glide: at most 2 rows ahead, never the 3 of a hand;
+// 6. a tree the mouse never came over: what changed it, then an input with no frame between, finds it as a frame would;
+// 7. a finger and a wheel one after the other with no frame between: nothing of the one left over into the other;
+// 8. samples past an end (the list declines them): settled as they come, nothing left over into a click or a key.
+
+import "collections"
+import "signals"
+import "view"
+
+// (one list of `n` rows of 40 pt in a 300×200 box: what each row is made, pressed and pointed at, the rows alive now)
+struct SmmRig {
+  t : Tester
+  sc : view::Scroll
+  pressed : signals::Ref[Int]
+  pointed : Array[Bool]
+  made : Array[Int]
+  live : Array[Bool]
+  keys_seen : Array[Int]
+  row_h : Double
+  box_h : Double
+  // (each row made, in order: its key, and whether a frame's budgeted work made it)
+  made_log : Array[(Int, Bool)]
+}
+
+fn smm_rig(n? : Int, key_row? : Bool, banner? : signals::Signal[Bool], mouse? : Bool, at_once? : Bool, row_h? : Double, box_h? : Double, plain? : Bool, budget? : Bool) -> SmmRig {
+  let budget = budget.unwrap_or(false)
+  let at_once = at_once.unwrap_or(false)
+  let row_h = row_h.unwrap_or(40.0)
+  let box_h = box_h.unwrap_or(200.0)
+  let plain = plain.unwrap_or(false)
+  let made_log : Array[(Int, Bool)] = []
+  let n = n.unwrap_or(40)
+  let key_row = key_row.unwrap_or(false)
+  let mouse = mouse.unwrap_or(true)
+  let ks = collections::arr_makei(n, fn(i) { i })
+  let sc = view::Scroll::list()
+  let pressed = signals::ref_new(-1)
+  let pointed = Array::make(n, false)
+  let made = Array::make(n, 0)
+  let live = Array::make(n, false)
+  let keys_seen : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(Some(300.0))
+      match banner {
+        Some(b) =>
+        col.show(
+          fn() { b.get() },
+          fn(host : view::View) {
+            let _ = host.box(fn(bb : view::View) {
+              let _ = bb.width(Some(300.0)).height(Some(40.0))
+              let _ = bb.words("smm-banner")
+            })
+          },
+        )
+        Option::None => ()
+      }
+      let _ = col.box(fn(p : view::View) {
+        let _ = p.width(Some(300.0)).height(Some(box_h))
+        if key_row {
+          let _ = p.on_key(fn(_e) {
+            // (what the key's handler finds as it is taken: the row under (150, 100) made, or -2)
+            match view_tree() {
+              Some(tr) => {
+                let row = ((100.0 + sc.at(tr)) / row_h).to_int()
+                keys_seen.push(if row < n && live[row] { row } else { -2 })
+              }
+              None => ()
+            }
+            false
+          })
+        }
+        let _ = p.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(slot : view::View, k : Int) {
+            made[k] = made[k] + 1
+            live[k] = true
+            made_log.push((k, match view_tree() {
+              Some(tr) => tr.frame_budget_active()
+              None => false
+            }))
+            let _ = slot.box(fn(b : view::View) {
+              b.owns(fn() { live[k] = false })
+              let _ = b.height(Some(row_h))
+              if !plain {
+                let _ = b.points(true).on_press(fn() { pressed.v = k })
+                b.reacts(fn() { b.pointed() }, fn(v) { pointed[k] = v })
+              }
+              let _ = b.words("mrow\{k}")
+            })
+          },
+          est=row_h,
+          bar=tree_scroll_bar(),
+          slop=touch_slop(),
+          at_once~,
+        )
+      })
+    })
+  }, begun=fn() { if budget { set_frame_work_budget(4.0) } })
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  if mouse {
+    // (the mouse over the list's third row, as a hand at rest on a trackpad)
+    t.move_to(150.0, 100.0)
+    t.frame(ms=16.0)
+  }
+  SmmRig::{ t, sc, pressed, pointed, made, live, keys_seen, row_h, box_h, made_log }
+}
+
+fn smm_tree() -> view::Tree {
+  match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+}
+
+// (the row at y in the box, as the list stands)
+fn smm_row_at(r : SmmRig, y : Double) -> Int {
+  ((y + r.sc.at(smm_tree())) / r.row_h).to_int()
+}
+
+// (the rows alive past the last one in sight, scrolling down: how far the list mounted ahead)
+fn smm_ahead(r : SmmRig) -> Int {
+  let last = ((r.box_h + r.sc.at(smm_tree()) - 0.001) / r.row_h).to_int()
+  let mut n = 0
+  for k in (last + 1)..<r.live.length() {
+    if r.live[k] {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn smm_drawn(t : Tester, k : Int) -> Bool {
+  collections::arr_iter(t.drawn()).any(fn(d) { d.words == "mrow\{k}" })
+}
+
+fn smm_pointed(r : SmmRig) -> String {
+  let mut out = ""
+  for i in 0..<r.pointed.length() {
+    if r.pointed[i] && smm_drawn(r.t, i) {
+      out = if out == "" { "\{i}" } else { out + ",\{i}" }
+    }
+  }
+  out
+}
+
+fn smm_mouse_at(t : Tester, at : Double, kind : Int, x : Double, y : Double) -> Unit {
+  t.fake.event_at = at
+  on_pointer(kind, x, y, 0)
+  t.fake.event_at = -1.0
+}
+
+fn smm_wheel_at(t : Tester, at : Double, dy : Double, phase : Int) -> Unit {
+  t.fake.event_at = at
+  finger_wheel(150.0, 100.0, 0.0, dy, phase)
+  t.fake.event_at = -1.0
+}
+
+// (a finger down at y 180, up 240 Hz moves of `step` pt each `n` times, a frame apart or not: where the list stands
+// after the frame that follows)
+fn smm_touch_run(framed : Bool, n : Int, step : Double) -> (Double, Int, Bool) {
+  let r = smm_rig(mouse=false, budget=true)
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 1, 150.0, 180.0, t0 + 4.0)
+  let computes_down = tree.work().computes
+  let mut y = 180.0
+  let mut deferred = true
+  for k in 1..=n {
+    y = y - step
+    let at = t0 + 4.0 + 4.0 * k.to_double()
+    r.t.touch_raw(1, 1, 150.0, y, at)
+    if framed {
+      r.t.frame_at(at)
+    } else {
+      deferred = deferred && tree.event_settle_deferred()
+    }
+  }
+  let unlaid = if framed { 0 } else { tree.work().computes - computes_down }
+  let end = t0 + 8.0 + 4.0 * n.to_double()
+  r.t.frame_at(end)
+  let at = r.sc.at(tree)
+  r.t.touch_raw(2, 1, 150.0, y, end + 200.0)
+  r.t.dispose()
+  (at, unlaid, deferred)
+}
+
+test "modality matrix 1: a finger's 240 Hz moves settle once at the frame, as far as moved a frame apart" {
+  let (want, _, _) = smm_touch_run(true, 6, 20.0)
+  debug_assert(want > 60.0, "a frame apart, the finger scrolled: \{want}")
+  let (got, unlaid, deferred) = smm_touch_run(false, 6, 20.0)
+  debug_assert(deferred, "every move of a scrolling finger left its settling to the frame")
+  debug_assert(unlaid == 0, "the moves between frames laid nothing out: \{unlaid} layouts")
+  debug_assert((got - want).abs() < 0.001, "no frame between, as far as a frame apart: \{got} against \{want}")
+
+  // (and the frame after the burst: rows in sight drawn, made in the frame's budgeted work, nothing left deferred)
+  let r = smm_rig(mouse=false, budget=true)
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 1, 150.0, 180.0, t0 + 4.0)
+  let made_before = collections::arr_iter(r.made).fold(init=0, fn(a, m) { a + m })
+  for k in 1..=4 {
+    r.t.touch_raw(1, 1, 150.0, 180.0 - 30.0 * k.to_double(), t0 + 4.0 + 4.0 * k.to_double())
+  }
+  let made_burst = collections::arr_iter(r.made).fold(init=0, fn(a, m) { a + m }) - made_before
+  debug_assert(made_burst == 0, "no row made between frames: \{made_burst}")
+  debug_assert(tree.event_settle_deferred(), "the burst left its settling to the frame")
+  let made_at_burst = r.made_log.length()
+  r.t.frame_at(t0 + 24.0)
+  debug_assert(!tree.event_settle_deferred(), "the frame settled what the burst left")
+  debug_assert(r.made_log.length() > made_at_burst, "the frame made the rows the burst brought into sight")
+  for i in made_at_burst..<r.made_log.length() {
+    let (k, in_budget) = r.made_log[i]
+    debug_assert(in_budget, "row \{k} made inside the frame's budgeted work")
+  }
+  let bottom = ((200.0 + r.sc.at(tree) - 0.001) / 40.0).to_int()
+  debug_assert(smm_drawn(r.t, bottom), "row \{bottom} drawn at the foot after the frame")
+  r.t.touch_raw(2, 1, 150.0, 60.0, t0 + 300.0)
+  r.t.dispose()
+}
+
+test "modality matrix 2: a finger let go at a speed settles as it lifts, its glide mounting at most 3 rows ahead" {
+  let r = smm_rig(n=80, mouse=false)
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 1, 150.0, 190.0, t0 + 4.0)
+  let mut y = 190.0
+  let mut at = t0 + 4.0
+  for _ in 0..<6 {
+    y = y - 24.0
+    at = at + 8.0
+    r.t.touch_raw(1, 1, 150.0, y, at)
+    r.t.frame_at(at)
+  }
+  debug_assert(r.sc.in_hand(), "the finger holds the list")
+  at = at + 4.0
+  r.t.touch_raw(2, 1, 150.0, y, at)
+  debug_assert(!tree.event_settle_deferred(), "the let-go settled as it came")
+  debug_assert(!tree.wheel_burst_ready(150.0, y), "no burst left by the let-go")
+  r.t.frame_at(at)
+  debug_assert(!r.sc.in_hand() && r.sc.goes_on(), "let go at a speed, the list glides")
+  // (the glide, frame by frame: never more than 3 rows ahead, 3 reached; each step no larger than the one before,
+  // past the first)
+  let mut most = 0
+  let mut last_x = r.sc.at(tree)
+  let mut last_step = -1.0
+  let mut frames = 0
+  while r.sc.goes_on() && frames < 120 {
+    at = at + 16.0
+    r.t.frame_at(at)
+    let x = r.sc.at(tree)
+    let step = x - last_x
+    debug_assert(step >= 0.0, "the glide goes on down: \{last_x} -> \{x}")
+    if last_step >= 0.0 {
+      debug_assert(step <= last_step + 0.5, "the glide eases, frame \{frames}: \{last_step} -> \{step}")
+    }
+    let ahead = smm_ahead(r)
+    debug_assert(ahead <= 3, "the glide mounted at most 3 rows ahead, frame \{frames}: \{ahead}")
+    if ahead > most {
+      most = ahead
+    }
+    last_step = step
+    last_x = x
+    frames = frames + 1
+  }
+  debug_assert(frames > 3, "the glide went on for frames: \{frames}")
+  debug_assert(most == 3, "the glide reached the fast 3 rows ahead: \{most}")
+  debug_assert(!tree.event_settle_deferred(), "nothing left deferred by the glide")
+  r.t.dispose()
+}
+
+test "modality matrix 3: a trackpad's 240 Hz samples at one point settle once at the frame, as far as a frame apart" {
+  let ref_r = smm_rig()
+  let r0 = ref_r.t.time()
+  for k in 1..=4 {
+    ref_r.t.wheel_told(150.0, 100.0, 0.0, 35.0, 0, r0 + 4.0 * k.to_double())
+    ref_r.t.frame_at(r0 + 4.0 * k.to_double())
+  }
+  ref_r.t.frame_at(r0 + 16.0)
+  let want = ref_r.sc.at(smm_tree())
+  ref_r.t.dispose()
+  debug_assert(want > 100.0, "a frame apart, the samples scrolled: \{want}")
+
+  let r = smm_rig()
+  let tree = smm_tree()
+  let computes_before = tree.work().computes
+  let t0 = r.t.time()
+  for k in 1..=4 {
+    r.t.wheel_told(150.0, 100.0, 0.0, 35.0, 0, t0 + 4.0 * k.to_double())
+    debug_assert(tree.event_settle_deferred(), "sample \{k} left its settling to the frame")
+  }
+  debug_assert(tree.wheel_burst_ready(150.0, 100.0), "the burst goes on at its point")
+  debug_assert(!tree.wheel_burst_ready(151.0, 100.0), "but not at another point")
+  debug_assert(tree.work().computes == computes_before, "no layout between frames: \{tree.work().computes - computes_before}")
+  debug_assert((r.sc.at(tree) - want).abs() < 0.001, "every sample's distance kept: \{r.sc.at(tree)} against \{want}")
+  r.t.frame_at(t0 + 16.0)
+  debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "the frame ended the burst")
+  let row = smm_row_at(r, 100.0)
+  debug_assert(smm_pointed(r) == "\{row}", "the frame points at row \{row} under the mouse: \{smm_pointed(r)}")
+  r.t.dispose()
+}
+
+test "modality matrix 4: a wheel's notch and a trackpad's pinch are never left to the frame" {
+  let r = smm_rig()
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  // (a notch after a frame: settled as it comes)
+  smm_wheel_at(r.t, t0 + 4.0, 40.0, 4)
+  debug_assert(!tree.event_settle_deferred(), "a notch settles as it comes")
+  debug_assert(!tree.wheel_burst_ready(150.0, 100.0), "a notch begins no burst")
+  // (notches one after another, no frame between: each settled, the row under the mouse pointed at each)
+  for k in 2..=4 {
+    smm_wheel_at(r.t, t0 + 4.0 * k.to_double(), 40.0, 4)
+    debug_assert(!tree.event_settle_deferred(), "notch \{k} settles as it comes")
+  }
+  r.t.frame_at(t0 + 16.0)
+  let t1 = r.t.time()
+  // (a smooth burst, then a notch at its point: the notch ends the burst and settles)
+  smm_wheel_at(r.t, t1 + 4.0, 20.0, 0)
+  smm_wheel_at(r.t, t1 + 8.0, 20.0, 0)
+  debug_assert(tree.wheel_burst_ready(150.0, 100.0), "the smooth samples began a burst")
+  smm_wheel_at(r.t, t1 + 12.0, 40.0, 4)
+  debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "the notch ended the burst, settled")
+  // (smooth again, then a pinch at its point: the pinch ends the burst and settles)
+  smm_wheel_at(r.t, t1 + 14.0, 20.0, 0)
+  smm_wheel_at(r.t, t1 + 15.0, 20.0, 0)
+  debug_assert(tree.event_settle_deferred(), "smooth again: deferred")
+  smm_wheel_at(r.t, t1 + 16.0, 0.5, wheel_mod_pinch * 16)
+  debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "the pinch ended the burst, settled")
+  let row = smm_row_at(r, 100.0)
+  debug_assert(r.pointed[row], "after the pinch, no frame between, the mouse points at row \{row}")
+  r.t.dispose()
+}
+
+test "modality matrix 5: a fast desktop wheel with no hand on the list mounts at most 2 rows ahead, never 3" {
+  // (rows of 200 pt in a 610 pt box, as list_window_prefetch_test's: 30 pt a frame scrolls fast, rows in sight
+  // change seldom, so the list goes on mounting ahead between them)
+  let r = smm_rig(n=40, row_h=200.0, box_h=610.0)
+  let tree = smm_tree()
+  let mut at = r.t.time()
+  let mut most = 0
+  let mut x_was = r.sc.at(tree)
+  for k in 0..<10 {
+    at = at + 16.0
+    r.t.wheel_told(150.0, 100.0, 0.0, 30.0, 0, at)
+    r.t.frame_at(at)
+    let x = r.sc.at(tree)
+    debug_assert(x - x_was > 12.0, "frame \{k} scrolled more than 12 pt: \{x - x_was}")
+    x_was = x
+    debug_assert(!r.sc.in_hand() && !r.sc.goes_on(), "frame \{k}: no hand on the list, no glide")
+    let ahead = smm_ahead(r)
+    debug_assert(ahead <= 2, "frame \{k}: a desktop wheel mounted at most 2 rows ahead: \{ahead}")
+    if ahead > most {
+      most = ahead
+    }
+  }
+  debug_assert(most == 2, "the wheel's sustained scroll reached its 2 rows ahead: \{most}")
+  // (the rows alive: those in sight and the 2 ahead, no more; each made at most once while scrolling one way)
+  let first = (r.sc.at(tree) / r.row_h).to_int()
+  let last = ((r.box_h + r.sc.at(tree) - 0.001) / r.row_h).to_int()
+  let mut alive = 0
+  for k in 0..<r.live.length() {
+    if r.live[k] {
+      alive = alive + 1
+      debug_assert(k >= first - 2 && k <= last + 2, "row \{k} alive within the window \{first}..\{last} and 2 ahead")
+    }
+    debug_assert(r.made[k] <= 1, "row \{k} made at most once scrolling one way: \{r.made[k]}")
+  }
+  debug_assert(alive <= last - first + 1 + 2 + 2, "the working set held: \{alive} rows for \{first}..\{last}")
+  r.t.dispose()
+}
+
+test "modality matrix 6: with no mouse ever over it, a change and then an input with no frame between find it as framed" {
+  // (a banner shown pushes the list down 40 pt; a tap on the list at once, or a frame between: the same row pressed,
+  // the same rows drawn where they are)
+  let run = fn(framed : Bool) -> (Int, Array[(String, Double)]) {
+    let banner = signals::signal(false)
+    let r = smm_rig(banner~, mouse=false)
+    let tree = smm_tree()
+    let t0 = r.t.time()
+    let computes_before = tree.work().computes
+    banner.set(true)
+    if framed {
+      r.t.frame_at(t0 + 4.0)
+    }
+    r.t.touch_raw(0, 1, 150.0, 120.0, t0 + 8.0)
+    if !framed {
+      debug_assert(tree.work().computes > computes_before, "the tap settled what the change owed before it found anything")
+    }
+    r.t.touch_raw(2, 1, 150.0, 120.0, t0 + 12.0)
+    debug_assert(!tree.event_settle_deferred(), "the tap left nothing deferred")
+    r.t.frame_at(t0 + 16.0)
+    let rows : Array[(String, Double)] = []
+    for d in r.t.drawn() {
+      if d.words.starts_with("mrow") {
+        rows.push((d.words, d.y))
+      }
+    }
+    let pressed = r.pressed.v
+    r.t.dispose()
+    (pressed, rows)
+  }
+  let (p_framed, rows_framed) = run(true)
+  let (p_now, rows_now) = run(false)
+  // (y 120 is 80 pt into the list under the 40 pt banner: row 2)
+  debug_assert(p_framed == 2, "framed, the tap pressed row 2: \{p_framed}")
+  debug_assert(p_now == p_framed, "no frame between, the tap pressed what a frame between would: \{p_now} against \{p_framed}")
+  debug_assert(rows_now.length() == rows_framed.length(), "the same rows drawn: \{rows_now.length()} against \{rows_framed.length()}")
+  for i in 0..<rows_now.length() {
+    debug_assert(rows_now[i].0 == rows_framed[i].0 && rows_now[i].1 == rows_framed[i].1,
+      "row \{rows_now[i].0} at \{rows_now[i].1} drawn as framed: \{rows_framed[i].0} at \{rows_framed[i].1}")
+  }
+
+  // (a page switched at once, then a key: the key's handler finds the new page's list laid out)
+  let page = signals::signal(0)
+  let seen = signals::ref_new(-1)
+  let page1_made = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(Some(300.0)).height(Some(200.0))
+      let _ = col.on_key(fn(_e) {
+        seen.v = page1_made.v
+        false
+      })
+      col.pick(
+        fn() { page.get() },
+        fn(host : view::View, p : Int) {
+          let sc = view::Scroll::list()
+          let _ = host.box(fn(b : view::View) {
+            let _ = b.width(Some(300.0)).height(Some(200.0))
+            let _ = b.scrolls_window(
+              sc,
+              fn() { collections::arr_makei(20, fn(i) { i }) },
+              fn(slot : view::View, k : Int) {
+                if p == 1 {
+                  page1_made.v = page1_made.v + 1
+                }
+                let _ = slot.box(fn(rb : view::View) {
+                  let _ = rb.height(Some(40.0))
+                  let _ = rb.words("page\{p}-row\{k}")
+                })
+              },
+              est=40.0,
+              bar=tree_scroll_bar(),
+              slop=touch_slop(),
+            )
+          })
+        },
+      )
+    })
+  })
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let tree = smm_tree()
+  let t0 = t.time()
+  let computes_before = tree.work().computes
+  page.set(1)
+  t.key_told(65, 0, t0 + 4.0)
+  debug_assert(tree.work().computes > computes_before, "the key settled the switch before it was taken")
+  debug_assert(!tree.event_settle_deferred(), "the key left nothing deferred")
+  debug_assert(seen.v >= 5, "the key's handler found the new page's rows in sight made: \{seen.v}")
+  t.frame_at(t0 + 8.0)
+  debug_assert(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "page1-row0" }), "the new page drawn")
+  t.dispose()
+}
+
+test "modality matrix 7a: a finger right after a wheel burst, no frame between, finds the rows where the burst left them" {
+  let r = smm_rig()
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  for k in 1..=4 {
+    r.t.wheel_told(150.0, 100.0, 0.0, 35.0, 0, t0 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.wheel_burst_ready(150.0, 100.0), "the burst deferred")
+  // (a finger down at once, elsewhere: the burst ended, the tree brought to the finger's moment)
+  r.t.touch_raw(0, 1, 150.0, 60.0, t0 + 18.0)
+  debug_assert(!tree.event_settle_deferred(), "the finger's press settled")
+  debug_assert(!tree.wheel_burst_ready(150.0, 100.0), "no burst left over past the finger's press")
+  let row_tap = smm_row_at(r, 60.0)
+  r.t.touch_raw(2, 1, 150.0, 60.0, t0 + 20.0)
+  debug_assert(r.pressed.v == row_tap, "the tap pressed row \{row_tap} the burst brought under it: \{r.pressed.v}")
+  // (another burst, then a finger's drag at once, then its let-go: nothing left over, rows where the drag left them)
+  let t1 = t0 + 24.0
+  for k in 1..=4 {
+    r.t.wheel_told(150.0, 100.0, 0.0, 35.0, 0, t1 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.wheel_burst_ready(150.0, 100.0), "the second burst deferred")
+  let x_burst = r.sc.at(tree)
+  r.t.touch_raw(0, 2, 150.0, 180.0, t1 + 18.0)
+  debug_assert(!tree.wheel_burst_ready(150.0, 100.0), "no burst left over past the second press")
+  r.t.touch_raw(1, 2, 150.0, 140.0, t1 + 20.0)
+  r.t.touch_raw(1, 2, 150.0, 100.0, t1 + 22.0)
+  debug_assert(tree.event_settle_deferred(), "the drag left its settling to the frame")
+  debug_assert(!tree.wheel_burst_ready(150.0, 100.0), "the drag is no wheel burst")
+  debug_assert(r.sc.at(tree) > x_burst, "the drag scrolled on from where the burst left: \{x_burst} -> \{r.sc.at(tree)}")
+  r.t.touch_raw(2, 2, 150.0, 100.0, t1 + 400.0)
+  debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "the let-go left nothing over")
+  r.t.frame_at(t1 + 400.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+  // (a wheel sample after: a new burst's first, not one going on with a stale one, the whole distance scrolled)
+  let x_before = r.sc.at(tree)
+  let t2 = r.t.time()
+  debug_assert(!tree.wheel_burst_ready(150.0, 100.0), "no stale burst before the next sample")
+  r.t.wheel_told(150.0, 100.0, 0.0, 10.0, 0, t2 + 4.0)
+  debug_assert(tree.wheel_burst_ready(150.0, 100.0), "the sample began a burst of its own")
+  r.t.frame_at(t2 + 16.0)
+  debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "its frame ended it")
+  debug_assert((r.sc.at(tree) - x_before - 10.0).abs() < 0.001, "the sample scrolled its 10 pt: \{x_before} -> \{r.sc.at(tree)}")
+  r.t.dispose()
+}
+
+test "modality matrix 7b: a notch, a key or a click during a finger's drag settle what the drag left at once" {
+  // (a notch: the drag's deferred settling drained, the row under the mouse made and pointed at)
+  let r = smm_rig(key_row=true)
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 1, 150.0, 190.0, t0 + 4.0)
+  for k in 1..=4 {
+    r.t.touch_raw(1, 1, 150.0, 190.0 - 30.0 * k.to_double(), t0 + 4.0 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.event_settle_deferred(), "the drag deferred")
+  smm_wheel_at(r.t, t0 + 22.0, 40.0, 4)
+  debug_assert(!tree.event_settle_deferred(), "the notch settled the drag's deferred work")
+  let row_n = smm_row_at(r, 100.0)
+  debug_assert(r.live[row_n], "row \{row_n} under the mouse made at the notch")
+  r.t.touch_raw(2, 1, 150.0, 70.0, t0 + 300.0)
+  r.t.frame_at(t0 + 300.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+
+  // (a key: its handler finds the row the drag brought under (150, 100) made)
+  let t1 = r.t.time()
+  r.t.touch_raw(0, 2, 150.0, 190.0, t1 + 4.0)
+  for k in 1..=4 {
+    r.t.touch_raw(1, 2, 150.0, 190.0 - 30.0 * k.to_double(), t1 + 4.0 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.event_settle_deferred(), "the second drag deferred")
+  let row_k = smm_row_at(r, 100.0)
+  r.t.key_told(65, 0, t1 + 22.0)
+  debug_assert(!tree.event_settle_deferred(), "the key settled the drag's deferred work")
+  debug_assert(r.keys_seen.length() == 1 && r.keys_seen[0] == row_k,
+    "the key's handler found row \{row_k} made as it was taken: \{r.keys_seen.length()} seen")
+  r.t.touch_raw(2, 2, 150.0, 70.0, t1 + 300.0)
+  r.t.frame_at(t1 + 300.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+
+  // (a click of the mouse: the row the drag brought under it pressed)
+  let t2 = r.t.time()
+  r.t.touch_raw(0, 3, 150.0, 190.0, t2 + 4.0)
+  for k in 1..=4 {
+    r.t.touch_raw(1, 3, 150.0, 190.0 - 30.0 * k.to_double(), t2 + 4.0 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.event_settle_deferred(), "the third drag deferred")
+  // (the finger held still a while, then let go at no speed: no glide for the click to stop)
+  r.t.touch_raw(1, 3, 150.0, 70.0, t2 + 120.0)
+  r.t.touch_raw(2, 3, 150.0, 70.0, t2 + 121.0)
+  debug_assert(!tree.event_settle_deferred(), "the let-go settled")
+  debug_assert(!r.sc.goes_on(), "let go at no speed: no glide")
+  let row_c = smm_row_at(r, 100.0)
+  smm_mouse_at(r.t, t2 + 122.0, 0, 150.0, 100.0)
+  smm_mouse_at(r.t, t2 + 123.0, 2, 150.0, 100.0)
+  debug_assert(r.pressed.v == row_c, "the click pressed row \{row_c} the drag brought under it: \{r.pressed.v}")
+  r.t.dispose()
+}
+
+test "modality matrix 8: samples past an end settle as they come, nothing left over into a click or a key" {
+  let r = smm_rig(key_row=true)
+  let tree = smm_tree()
+  let t0 = r.t.time()
+  // (to the foot)
+  smm_wheel_at(r.t, t0 + 4.0, 5000.0, 0)
+  r.t.frame_at(t0 + 4.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+  let foot = r.sc.at(tree)
+  debug_assert(foot > 1000.0, "at the foot: \{foot}")
+  // (samples on past it: declined, settled as they come, no burst)
+  let t1 = r.t.time()
+  for k in 1..=4 {
+    smm_wheel_at(r.t, t1 + 4.0 * k.to_double(), 40.0, 0)
+    debug_assert(!tree.event_settle_deferred(), "sample \{k} past the foot settled as it came")
+    debug_assert(!tree.wheel_burst_ready(150.0, 100.0), "sample \{k} past the foot began no burst")
+  }
+  r.t.key_told(65, 0, t1 + 18.0)
+  let row_k = smm_row_at(r, 100.0)
+  debug_assert(r.keys_seen.length() == 1 && r.keys_seen[0] == row_k, "the key found row \{row_k} made: \{r.keys_seen.length()} seen")
+  smm_mouse_at(r.t, t1 + 19.0, 0, 150.0, 100.0)
+  smm_mouse_at(r.t, t1 + 20.0, 2, 150.0, 100.0)
+  debug_assert(r.pressed.v == row_k, "the click pressed row \{row_k}: \{r.pressed.v}")
+  r.t.frame_at(t1 + 24.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+
+  // (a burst running into the foot: the sample declined ends it at once, nothing left over into a click)
+  r.pressed.v = -1
+  let t2 = r.t.time()
+  smm_wheel_at(r.t, t2 + 4.0, -60.0, 0)
+  smm_wheel_at(r.t, t2 + 8.0, -60.0, 0)
+  debug_assert(tree.wheel_burst_ready(150.0, 100.0), "scrolling up from the foot: a burst")
+  smm_wheel_at(r.t, t2 + 12.0, 200.0, 0)
+  smm_wheel_at(r.t, t2 + 14.0, 200.0, 0)
+  debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "run into the foot: the burst ended, settled")
+  let row_c = smm_row_at(r, 100.0)
+  smm_mouse_at(r.t, t2 + 15.0, 0, 150.0, 100.0)
+  smm_mouse_at(r.t, t2 + 16.0, 2, 150.0, 100.0)
+  debug_assert(r.pressed.v == row_c, "the click after it pressed row \{row_c}: \{r.pressed.v}")
+  r.t.frame_at(t2 + 20.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+
+  // (and at the head: up past the top, declined, settled, nothing left over into a key)
+  let t3 = r.t.time()
+  smm_wheel_at(r.t, t3 + 4.0, -5000.0, 0)
+  r.t.frame_at(t3 + 4.0)
+  while r.sc.goes_on() {
+    r.t.frame_at(r.t.time() + 16.0)
+  }
+  debug_assert(r.sc.at(tree) == 0.0, "at the head: \{r.sc.at(tree)}")
+  let t4 = r.t.time()
+  for k in 1..=3 {
+    smm_wheel_at(r.t, t4 + 4.0 * k.to_double(), -40.0, 0)
+    debug_assert(!tree.event_settle_deferred() && !tree.wheel_burst_ready(150.0, 100.0), "sample \{k} past the head settled")
+  }
+  r.t.key_told(65, 0, t4 + 14.0)
+  debug_assert(r.keys_seen[r.keys_seen.length() - 1] == 2, "the key found row 2 under the mouse at the head: \{r.keys_seen.length()} seen")
+  r.t.dispose()
+}
