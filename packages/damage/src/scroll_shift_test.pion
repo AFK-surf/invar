@@ -851,7 +851,7 @@ test "scroll_shift: same-axis moving fade passes whole-pixel shift and rejects F
   debug_assert(d_drift.shift() is None, "same-axis moving fade with Float32 drift must be rejected")
 }
 
-test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift while 0.1pt intrusion rejects" {
+test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift while 0.1pt intrusion trims the clip" {
   // 1) Title bar (y=0..44) + 1px hairline divider (y=43..44) flush against clip.y0=44.0 at scale=2.0 -> must emit ScrollShift.
   let d = Damage::new()
   d.group_set(501, ss_rows(), 2, moves=ss_moves_all(2))
@@ -870,7 +870,8 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
     None => debug_assert(false, "flush title bar + 1px divider must not kill ScrollShift")
   }
 
-  // 2) Rect protruding 0.1pt (y=0..44.1) into clip.y0=44.0 -> must still reject ScrollShift.
+  // 2) Rect protruding 0.1pt (y=0..44.1) into clip.y0=44.0 -> the shift is trimmed below the pixel row it touches
+  // (y=44.5 at scale=2.0) and that row (44.0..44.5) is drawn again, never moved.
   let d_bad = Damage::new()
   d_bad.group_set(502, ss_rows(), 2, moves=ss_moves_all(2))
   let fb = FixedArray::make(3 * 60, Float::from_int(0))
@@ -878,8 +879,14 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
   ss_head(fb, 1, 502, 2, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
   let _ = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   fb[1 * 60 + 1] = -20.0
-  let _ = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d_bad.shift() is None, "0.1pt invading rect must still reject ScrollShift")
+  let parts_bad = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d_bad.shift() {
+    Some(s) => {
+      debug_assert(s.clip_x == 0.0 && s.clip_y == 44.5 && s.clip_w == 400.0 && s.clip_h == 555.5, "0.1pt invading rect trims the shift to y=44.5")
+      debug_assert(ss_covers(parts_bad, 0.0, 44.0, 400.0, 44.5), "the invaded pixel row is drawn again")
+    }
+    None => debug_assert(false, "0.1pt invading rect trims the shift instead of dropping it")
+  }
 
   // 3) list_diff_try across added/removed rows + flush title bar (y=0..44) -> must emit ScrollShift.
   let dl = Damage::new()
@@ -1252,4 +1259,195 @@ test "scroll_shift: rejects opaque ground enclosed in offscreen opacity/blur lay
   f2[7 * 60 + 1] = -20.0
   let _ = d2.next(f2, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d2.shift() is None, "alpha=1 ground inside closed kind 14..15 layer before list must reject ScrollShift")
+}
+
+// A list sharing its clip with what is drawn beside it (a table's head over its rows, a sidebar): the shift is trimmed
+// clear of what is drawn under the list and that strip drawn again.
+
+/// A box of the 1280x800 window (clip all of it), colour `c` grey.
+fn ssw_box(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, c~ : Double = 1.0) -> Unit {
+  ss_rect(a, k, x, y, w, h)
+  let o = k * 60
+  a[o + 8] = c.to_float()
+  a[o + 9] = c.to_float()
+  a[o + 10] = c.to_float()
+  a[o + 18] = 1280.0
+  a[o + 19] = 800.0
+}
+
+/// A glyph (kind 1) of the 1280x800 window.
+fn ssw_glyph(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  ssw_box(a, k, x, y, w, h, c=0.1)
+  a[k * 60 + 5] = 1.0
+}
+
+/// Rows of a 1280x800 list (clip all of the window).
+fn ssw_rows() -> FixedArray[Float] {
+  let g = FixedArray::make(2 * 60, Float::from_int(0))
+  ssw_box(g, 0, 16.0, 100.0, 1248.0, 60.0, c=0.9)
+  ssw_box(g, 1, 16.0, 180.0, 1248.0, 60.0, c=0.9)
+  g
+}
+
+/// A table's head (y=0..`h`) at `k..k+4`: its box, a 1px rule along its foot and three glyphs, the last at x=1240..1250.
+fn ssw_head_bar(a : FixedArray[Float], k : Int, h~ : Double = 44.0) -> Unit {
+  ssw_box(a, k, 0.0, 0.0, 1280.0, h, c=0.97)
+  ssw_box(a, k + 1, 0.0, h - 1.0, 1280.0, 1.0, c=0.8)
+  ssw_glyph(a, k + 2, 16.0, 14.0, 60.0, 16.0)
+  ssw_glyph(a, k + 3, 640.0, 14.0, 60.0, 16.0)
+  ssw_glyph(a, k + 4, 1240.0, 14.0, 10.0, 16.0)
+}
+
+/// The frame of a list over ground and `under` units (drawn by `fill` at 1..), its head at `under + 1` followed by
+/// `room` units for what it draws: (instances, count).
+fn ssw_frame(id : Int, n : Int, under : Int, fill : (FixedArray[Float]) -> Unit, room~ : Int = 0) -> (FixedArray[Float], Int) {
+  let count = under + 2 + room
+  let f = FixedArray::make(count * 60, Float::from_int(0))
+  ssw_box(f, 0, 0.0, 0.0, 1280.0, 800.0)
+  fill(f)
+  ss_head(f, under + 1, id, n, 0.0, 0.0, 0.0, 0.0, 1280.0, 800.0)
+  (f, count)
+}
+
+/// The shift of a 1280x800 list moved up 20pt at scale 2 over ground and `under` (as ssw_frame), drawn over the same
+/// (`under_now`: as it is now) and the parts with it.
+fn ssw_shift(
+  under : Int,
+  fill : (FixedArray[Float]) -> Unit,
+  fill_now? : (FixedArray[Float]) -> Unit,
+) -> (Damage, Array[(Double, Double, Double, Double)]) {
+  let d = Damage::new()
+  d.group_set(900, ssw_rows(), 2, moves=ss_moves_all(2))
+  let (f, count) = ssw_frame(900, 2, under, fill)
+  let _ = d.next(f, count, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match fill_now {
+    Some(g) => g(f)
+    None => ()
+  }
+  f[(count - 1) * 60 + 1] = -20.0
+  let parts = d.next(f, count, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  (d, parts)
+}
+
+test "scroll_shift: a table head sharing the list's clip trims the shift below it for shift_try and list_diff_try" {
+  // 1) shift_try: head bar y=0..44 (box, rule, glyphs up to x=1250) over the ground, the list's clip all the window.
+  let (d, parts) = ssw_shift(5, fn(f) { ssw_head_bar(f, 1) })
+  match d.shift() {
+    Some(s) => {
+      debug_assert(s.clip_x == 0.0 && s.clip_y == 44.0 && s.clip_w == 1280.0 && s.clip_h == 756.0, "shift trimmed to 0,44 1280x756")
+      debug_assert(s.dx_px == 0 && s.dy_px == -40, "dy_px == -40")
+    }
+    None => debug_assert(false, "a head bar beside the list must not drop the shift")
+  }
+  debug_assert(d.why() != 5 && parts.length() > 0 && parts[0].2 >= 0.0, "head bar trim must not fall back to whole")
+  debug_assert(ss_covers(parts, 0.0, 0.0, 1280.0, 44.0), "the head bar strip is drawn again")
+  debug_assert(ss_covers(parts, 0.0, 780.0, 1280.0, 800.0), "the strip the move bares is drawn")
+
+  // 2) list_diff_try: rows recycled under the same head bar.
+  let dl = Damage::new()
+  for i in 0..<6 {
+    let r = FixedArray::make(60, Float::from_int(0))
+    ssw_box(r, 0, 16.0, 44.0 + (i * 80).to_double(), 1248.0, 60.0, c=0.9)
+    dl.group_set(910 + i, r, 1, moves=FixedArray::make(1, 15))
+  }
+  let list_a = FixedArray::make(5 * 60, Float::from_int(0))
+  for i in 0..<5 {
+    ss_head(list_a, i, 910 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(920, list_a, 5)
+  let (top, count) = ssw_frame(920, 5, 5, fn(f) { ssw_head_bar(f, 1) }, room=4)
+  let _ = dl.next(top, count, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let list_b = FixedArray::make(5 * 60, Float::from_int(0))
+  for i in 0..<5 {
+    ss_head(list_b, i, 911 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(921, list_b, 5)
+  ss_head(top, 6, 921, 5, 0.0, 0.0, 0.0, 0.0, 1280.0, 800.0)
+  let parts_l = dl.next(top, count, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match dl.shift() {
+    Some(s) => {
+      debug_assert(s.clip_x == 0.0 && s.clip_y == 44.0 && s.clip_w == 1280.0 && s.clip_h == 756.0, "list shift trimmed to 0,44 1280x756")
+      debug_assert(s.dx_px == 0 && s.dy_px == -160, "list dy_px == -160")
+    }
+    None => debug_assert(false, "list_diff_try under a head bar must not drop the shift")
+  }
+  debug_assert(dl.why() != 5 && parts_l.length() > 0 && parts_l[0].2 >= 0.0, "list head bar trim must not fall back to whole")
+  debug_assert(ss_covers(parts_l, 0.0, 0.0, 1280.0, 44.0), "list: the head bar strip is drawn again")
+  debug_assert(ss_covers(parts_l, 0.0, 720.0, 1280.0, 800.0), "list: the strip the move bares is drawn")
+}
+
+test "scroll_shift: a sidebar under the list's clip trims the shift to its right" {
+  let (d, parts) = ssw_shift(1, fn(f) { ssw_box(f, 1, 0.0, 0.0, 240.0, 800.0, c=0.93) })
+  match d.shift() {
+    Some(s) => {
+      debug_assert(s.clip_x == 240.0 && s.clip_y == 0.0 && s.clip_w == 1040.0 && s.clip_h == 800.0, "shift trimmed to 240,0 1040x800")
+      debug_assert(s.dy_px == -40, "dy_px == -40")
+    }
+    None => debug_assert(false, "a sidebar beside the list must not drop the shift")
+  }
+  debug_assert(d.why() != 5 && ss_covers(parts, 0.0, 0.0, 240.0, 800.0), "the sidebar strip is drawn again")
+}
+
+test "scroll_shift: a cached unturned head group without glass or layers trims the shift below it" {
+  let d = Damage::new()
+  d.group_set(930, ssw_rows(), 2, moves=ss_moves_all(2))
+  let bar = FixedArray::make(3 * 60, Float::from_int(0))
+  ssw_box(bar, 0, 0.0, 0.0, 1280.0, 44.0, c=0.97)
+  ssw_glyph(bar, 1, 16.0, 14.0, 60.0, 16.0)
+  ssw_glyph(bar, 2, 1240.0, 14.0, 10.0, 16.0)
+  d.group_set(931, bar, 3)
+  let f = FixedArray::make(5 * 60, Float::from_int(0))
+  ssw_box(f, 0, 0.0, 0.0, 1280.0, 800.0)
+  ss_head(f, 1, 931, 3, 0.0, 0.0, 0.0, 0.0, 1280.0, 44.0)
+  ss_head(f, 4, 930, 2, 0.0, 0.0, 0.0, 0.0, 1280.0, 800.0)
+  let _ = d.next(f, 5, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[4 * 60 + 1] = -20.0
+  let parts = d.next(f, 5, 1280.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => {
+      // (a group's reach is told with reach_pad of margin: y=44 + 2)
+      debug_assert(s.clip_x == 0.0 && s.clip_y == 46.0 && s.clip_w == 1280.0 && s.clip_h == 754.0, "group head trims to 0,46 1280x754")
+      debug_assert(s.dy_px == -40, "dy_px == -40")
+    }
+    None => debug_assert(false, "a cached head group beside the list must not drop the shift")
+  }
+  debug_assert(d.why() != 5 && ss_covers(parts, 0.0, 0.0, 1280.0, 46.0), "the head group strip is drawn again")
+}
+
+test "scroll_shift: a head bar growing or shrinking between frames trims the shift below the taller one" {
+  // 0..44 then 0..60, and 0..60 then 0..44: the shift starts below both.
+  for grow in [true, false] {
+    let (h0, h1) = if grow { (44.0, 60.0) } else { (60.0, 44.0) }
+    let (d, parts) = ssw_shift(5, fn(f) { ssw_head_bar(f, 1, h=h0) }, fill_now=fn(f) { ssw_head_bar(f, 1, h=h1) })
+    match d.shift() {
+      Some(s) => debug_assert(s.clip_y == 60.0 && s.clip_h == 740.0 && s.clip_w == 1280.0, "trimmed below the taller head bar")
+      None => debug_assert(false, "a head bar changing height must not drop the shift")
+    }
+    debug_assert(d.why() != 5 && ss_covers(parts, 0.0, 0.0, 1280.0, 60.0), "both head bars' strip drawn again")
+  }
+}
+
+test "scroll_shift: turned, glass and gradient underlays and a trim leaving most of the clip refuse the shift" {
+  // 1) A turned box under the list.
+  let (d1, _) = ssw_shift(1, fn(f) {
+    ssw_box(f, 1, 0.0, 0.0, 1280.0, 44.0)
+    f[60 + 32] = 0.1
+  })
+  debug_assert(d1.shift() is None, "a turned underlay must refuse the shift")
+  // 2) Glass (kind 6) under the list.
+  let (d2, _) = ssw_shift(1, fn(f) {
+    ssw_box(f, 1, 0.0, 0.0, 1280.0, 44.0)
+    f[60 + 5] = 6.0
+  })
+  debug_assert(d2.shift() is None, "a glass underlay must refuse the shift")
+  // 3) A gradient (kind 16) under the list.
+  let (d3, _) = ssw_shift(1, fn(f) {
+    ssw_box(f, 1, 0.0, 0.0, 1280.0, 44.0)
+    f[60 + 5] = 16.0
+  })
+  debug_assert(d3.shift() is None, "a gradient underlay must refuse the shift")
+  // 4) A box in the middle: what is left to shift is less than half the window, drawn whole.
+  let (d4, parts4) = ssw_shift(1, fn(f) { ssw_box(f, 1, 400.0, 200.0, 480.0, 400.0, c=0.5) })
+  debug_assert(d4.shift() is None, "a centred obstacle must refuse the shift")
+  debug_assert(d4.why() == 5 && parts4.length() == 1 && parts4[0].2 < 0.0, "a centred obstacle falls back to whole")
 }

@@ -7,7 +7,9 @@
 // is said only where the moved pixels are what the frame draws there, but for the parts said with it:
 // - the header moved by whole pixels of the window and nothing else of it changed, nor any group it draws since;
 // - what is drawn before it in its clip one colour: the window's ground or a square, opaque box of one colour over all
-//   of the clip (a picture, a gradient or rows of their own under it would move with the rows);
+//   of the clip (a picture, a gradient or rows of their own under it would move with the rows); where unturned boxes,
+//   glyphs or groups without glass or layers share the clip (a table's head, a sidebar), the shift is said of the
+//   largest part of the clip clear of them in both frames and the strips left out drawn again whole;
 // - nothing of its groups reading what is under it (glass, a blur layer), nor drawn from a picture that changes as its
 //   numbers stay (a stream, a native view, a layer);
 // - what of its rows does not move with them (a clip, a fade or a turn's pivot left where it is: the host's bits,
@@ -579,13 +581,62 @@ fn layer_or_lens_open_at(a : FixedArray[Float], target : Int) -> Bool {
   depth > 0 || target < lens_end
 }
 
-/// Scan `0..<k` in reverse to find whether what is under header unit `k` inside `clip` is a single uniform colour:
-/// - `-2`: unsafe (a non-uniform instance or one with untellable reach meets `clip` above any opaque solid ground,
-///   or the ground/list is enclosed by an offscreen blur/opacity layer or content lens)
-/// - `-1`: safe, no opaque solid ground covers `clip` (exposes the window clear colour)
-/// - `j >= 0`: safe, instance `j` is an opaque single-colour box covering all of `clip` (occluding `0..<j`)
-fn Damage::shift_ground_one(self : Damage, a : FixedArray[Float], k : Int, clip : Rect, scale : Double, old : Bool) -> Int {
+/// The largest of the four rectangles of `clip` left clear of `intrude` (above, below, left or right of it), the first
+/// of as large; none where none is left.
+fn trim_rect_outside(clip : Rect, intrude : Rect) -> Rect {
+  let cands = [
+    Rect::{ x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: dmin(clip.y1, intrude.y0) },
+    Rect::{ x0: clip.x0, y0: dmax(clip.y0, intrude.y1), x1: clip.x1, y1: clip.y1 },
+    Rect::{ x0: clip.x0, y0: clip.y0, x1: dmin(clip.x1, intrude.x0), y1: clip.y1 },
+    Rect::{ x0: dmax(clip.x0, intrude.x1), y0: clip.y0, x1: clip.x1, y1: clip.y1 },
+  ]
+  let mut best = Rect::none()
+  let mut best_area = 0.0
+  for c in cands {
+    let area = c.area()
+    if area > best_area {
+      best = c
+      best_area = area
+    }
+  }
+  best
+}
+
+/// Whether unit `j` of `a` (`old`: of the kept frame) drawn under a list can be kept out of its shift by trimming the
+/// shift's clip clear of it: a box, glyph, line or path unturned, or a header whose groups are all known, unturned and
+/// of a reach that can be told, with no glass or layer in them. Glass, lenses, layers, gradients and projected quads
+/// read or spread past what can be told: never.
+fn Damage::underlay_trimmable(self : Damage, a : FixedArray[Float], j : Int, old : Bool) -> Bool {
+  let kind = kind_at(a, j)
+  if kind == 0 || kind == 1 || kind == 2 || kind == 4 {
+    return a[j * inst_size + 32] == f0
+  }
+  if kind == 13 {
+    let safe : Array[Bool] = [true]
+    self.each_group(group_at(a, j), old, [], fn(g : Option[GroupInfo], _at : GroupAt) {
+      match g {
+        None => safe[0] = false
+        Some(g) =>
+        if g.fixed.has_rot || g.fixed.unsafe_reach || g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 {
+          safe[0] = false
+        }
+      }
+    })
+    return safe[0]
+  }
+  false
+}
+
+/// Scan `0..<k` of `a` in reverse for what is under header unit `k` inside `clip`, trimming the clip clear of what
+/// meets it (Damage::underlay_trimmable) so that only one colour is left under the rest; with the rest (`clean`):
+/// - `-2`: unsafe (something meeting `clip` that cannot be trimmed clear of, reaches where it cannot be told, nothing
+///   of `clip` left, or the ground or list enclosed by an offscreen blur/opacity layer or content lens)
+/// - `-1`: safe, no opaque solid ground covers `clean` (the window's clear colour there)
+/// - `j >= 0`: safe, instance `j` is an opaque single-colour box covering all of `clean` (occluding `0..<j`)
+fn Damage::shift_ground_one_trim(self : Damage, a : FixedArray[Float], k : Int, clip : Rect, scale : Double, old : Bool) -> (Int, Rect) {
   let r = Rect::none()
+  let mut clean = Rect::{ x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: clip.y1 }
+  let intrude = Rect::none()
   let mut closed_layer_depth = 0
   let mut j = k - 1
   while j >= 0 {
@@ -597,47 +648,80 @@ fn Damage::shift_ground_one(self : Damage, a : FixedArray[Float], k : Int, clip 
         if closed_layer_depth > 0 {
           closed_layer_depth -= 1
         } else {
-          return -2
+          return (-2, clean)
         }
       }
-      if closed_layer_depth == 0 && paints_one_colour(a, j, clip) {
+      if closed_layer_depth == 0 && paints_one_colour(a, j, clean) {
         if layer_or_lens_open_at(a, j) {
-          return -2
+          return (-2, clean)
         }
-        return j
+        return (j, clean)
       }
       if !self.shift_reach(a, j, r, scale, old=old) {
-        return -2
+        return (-2, clean)
       }
+      // (met against all of `clip`: what cannot be trimmed clear of is refused even where `clean` has left it)
       if r.meets(clip) {
-        return -2
+        if closed_layer_depth > 0 || !self.underlay_trimmable(a, j, old) {
+          return (-2, clean)
+        }
+        let ri = r.within(clip)
+        intrude.add(ri.x0, ri.y0, ri.x1, ri.y1)
+        clean = trim_rect_outside(clip, intrude)
+        if clean.empty() {
+          return (-2, clean)
+        }
       }
     }
     j -= 1
   }
-  -1
+  (-1, clean)
 }
 
-/// Whether what is under header unit `k` in `clip` is the same single colour, in both the kept frame `prev` and this
-/// one `inst`.
-fn Damage::shift_ground(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double) -> Bool {
-  let gi = self.shift_ground_one(inst, k, clip, scale, false)
-  if gi == -2 {
-    return false
+/// The part of `clip` under header unit `k` that is the same single colour in both the kept frame `prev` and this one
+/// `inst`, what is drawn under it trimmed clear of (Damage::shift_ground_one_trim): this frame's first, the kept
+/// frame's within it. None where there is none.
+fn Damage::shift_ground_clean(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double) -> Option[Rect] {
+  let (gi, clean_i) = self.shift_ground_one_trim(inst, k, clip, scale, false)
+  if gi == -2 || clean_i.empty() {
+    return None
   }
-  let gp = self.shift_ground_one(prev, k, clip, scale, true)
-  if gp == -2 {
-    return false
+  let (gp, clean_p) = self.shift_ground_one_trim(prev, k, clean_i, scale, true)
+  if gp == -2 || clean_p.empty() {
+    return None
   }
   if gi >= 0 && gp >= 0 {
     let oi = gi * inst_size
     let op = gp * inst_size
-    return inst[oi + 8].reinterpret_as_int() == prev[op + 8].reinterpret_as_int() &&
+    if inst[oi + 8].reinterpret_as_int() == prev[op + 8].reinterpret_as_int() &&
     inst[oi + 9].reinterpret_as_int() == prev[op + 9].reinterpret_as_int() &&
     inst[oi + 10].reinterpret_as_int() == prev[op + 10].reinterpret_as_int() &&
-    inst[oi + 11].reinterpret_as_int() == prev[op + 11].reinterpret_as_int()
+    inst[oi + 11].reinterpret_as_int() == prev[op + 11].reinterpret_as_int() {
+      return Some(clean_p)
+    }
+    return None
   }
-  gi == -1 && gp == -1
+  if gi == -1 && gp == -1 { Some(clean_p) } else { None }
+}
+
+/// The strips of `clip` a shift trimmed to `clean` leaves out (above, below, left and right of it), put in `more`,
+/// drawn again from the first instance (`more_at` 0).
+fn add_excluded_strips(clip : Rect, clean : Rect, more : Array[Rect], more_at : Array[Int]) -> Unit {
+  if clip.holds(clean) && clean.holds(clip) {
+    return
+  }
+  let strips = [
+    Rect::{ x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: clean.y0 },
+    Rect::{ x0: clip.x0, y0: clean.y1, x1: clip.x1, y1: clip.y1 },
+    Rect::{ x0: clip.x0, y0: clean.y0, x1: clean.x0, y1: clean.y1 },
+    Rect::{ x0: clean.x1, y0: clean.y0, x1: clip.x1, y1: clean.y1 },
+  ]
+  for s in strips {
+    if !s.empty() {
+      more.push(s)
+      more_at.push(0)
+    }
+  }
 }
 
 /// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
@@ -772,7 +856,13 @@ fn Damage::shift_try(
   !shift_delta_fits(prev[o + 1], inst[o + 1], dy, dy_px, scale, exact_scale) {
     return false
   }
-  let px_box = match shift_pixels(clip, scale, dx_px, dy_px) {
+  // (under it in its clip: one colour in both the kept frame and this one, the clip trimmed clear of what is drawn
+  // under it where that can be told)
+  let clean = match self.shift_ground_clean(prev, inst, k, clip, scale) {
+    Some(c) => c
+    None => return false
+  }
+  let px_box = match shift_pixels(clean, scale, dx_px, dy_px) {
     Some(b) => b
     None => return false
   }
@@ -783,29 +873,26 @@ fn Damage::shift_try(
   self.each_group(head, false, [], fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
       None => fit[0] = false
-      Some(g) => if !shift_fits(g, at, clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { fit[0] = false }
+      Some(g) => if !shift_fits(g, at, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { fit[0] = false }
     }
   })
   if !fit[0] {
     return false
   }
-  // (under it in its clip: one colour in both the kept frame and this one)
-  if !self.shift_ground(prev, inst, k, clip, scale) {
-    return false
-  }
   let more : Array[Rect] = []
   let more_at : Array[Int] = []
-  if !self.shift_parts(prev, seg_old, inst, seg, k, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+  if !self.shift_parts(prev, seg_old, inst, seg, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
     return false
   }
+  add_excluded_strips(clip, clean, more, more_at)
   for i in 0..<more.length() {
     let _ = add_part(parts, more[i], orders=orders, order=more_at[i])
   }
   self.shift_now = Some(ScrollShift::{
-    clip_x: clip.x0,
-    clip_y: clip.y0,
-    clip_w: clip.x1 - clip.x0,
-    clip_h: clip.y1 - clip.y0,
+    clip_x: clean.x0,
+    clip_y: clean.y0,
+    clip_w: clean.x1 - clean.x0,
+    clip_h: clean.y1 - clean.y0,
     dx_px: dx_px.to_int(),
     dy_px: dy_px.to_int(),
   })
