@@ -1042,7 +1042,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     }
   }
   // the runtime's fibers as the frame ends: what is ready runs at the next frame, a timer's wakes it (fx.pion)
-  fx_frame_end(c)
+  hostapi::work_part(fn() { "paint/fx" }, fn() { fx_frame_end(c) })
   let t3 = work_now()
   c.t_build = t1 - t0
   c.t_layout = t2 - t1
@@ -1092,7 +1092,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.glass_frame()
   // (what the old views' builds shaped since the window's tree was laid out (on_frame), handed to the host to draw
   // ahead before the painting asks for any of it: glyphs_ahead)
-  glyphs_ahead()
+  hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
   // (optional underlay painter before tree paint)
   match underlay_painter_hook.v {
     Some(paint_underlay) => {
@@ -1122,11 +1122,13 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // (the window's tree in its order, the old frame or its old views in their places in it: view_host.pion)
   let underlay_n = c.ninst
   finger_ends_done.v = false
-  c.view_paint(root)
-  if fake.v is Some(_) {
-    record_frame_damage(c)
-  }
-  glyphs_ahead()
+  hostapi::work_part(fn() { "paint/view" }, fn() {
+    c.view_paint(root)
+    if fake.v is Some(_) {
+      record_frame_damage(c)
+    }
+  })
+  hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
   // (optional in-frame looks comparison hook: reference paint with view_blocks bypassed and view_paint_work preserved)
   match in_frame_looks_hook.v {
     Some(hook) => {
@@ -1199,100 +1201,106 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   }
   // what flies that no stratum over it took (strata.pion), then what is over everything of the page wherever it was
   // painted (an editor's handles), after the rest of it (a layer's after the rest of the layer: Ctx::paint)
-  c.land_flying()
-  c.raise_tops()
-  // (what is over a scrim or a cover none painted after it took: over everything)
-  c.paint_raised()
-  c.paint_over_cover()
-  c.raise_tops()
-  // (fallback for selections whose stack had no higher tree layer: paint handles strictly below over_all overlays)
-  if !finger_ends_done.v {
-    c.paint_finger_ends()
-  }
-  // (what is over everything, the layers over the page too)
-  c.paint_over_layers()
+  hostapi::work_part(fn() { "paint/view" }, fn() {
+    c.land_flying()
+    c.raise_tops()
+    // (what is over a scrim or a cover none painted after it took: over everything)
+    c.paint_raised()
+    c.paint_over_cover()
+    c.raise_tops()
+    // (fallback for selections whose stack had no higher tree layer: paint handles strictly below over_all overlays)
+    if !finger_ends_done.v {
+      c.paint_finger_ends()
+    }
+    // (what is over everything, the layers over the page too)
+    c.paint_over_layers()
+  })
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.pion)
-  glyphs_ahead()
+  hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
   // what is drawn by the clock, as its cycle is now (cycle_look.pion), what it is drawn over kept for a frame of it alone
   // (frame_watch.pion)
-  looks_keep(c)
-  looks_apply(c) |> ignore
+  hostapi::work_part(fn() { "paint/looks" }, fn() {
+    looks_keep(c)
+    looks_apply(c) |> ignore
+  })
   // the shots being taken, each into instances of its own (shot.pion)
-  c.paint_shots()
-  if !looks_ref_pass.v {
-    text_frame_end(c)
-  }
-  native_view_hook_sync(c)
-  // what the paint said, where a Tester asks (said.pion)
-  frame_said_told(c, 1)
-  // the streams' frames taken in this frame said shown (stream.pion)
-  stream_hook_after_paint()
-  // back goes where the stack drawn now says (Ctx::nav, while building)
-  c.back = c.back_next
-  c.back_node = c.back_node_next
-  c.back_island = c.back_island_next
-  c.back_edge = c.back_edge_next
-  c.back_chain = c.back_chain_next
-  // (a layer's that took back already, said again as it was kept: what it was said over, in its place)
-  c.back_layer_spent()
-  // (the host told whether the app takes back, as what the old views said now has it: Ctx::back_told_host)
-  c.back_told_host()
-  let hi = c.hit_ids
-  // (the targets as this frame drew them: what a layer dismissed since the last drew is out of them as it was let go)
-  layer_retired_ids.clear()
-  c.hit_ids = c.next_hit_ids
-  c.next_hit_ids = hi
-  let hr = c.hit_rects
-  c.hit_rects = c.next_hit_rects
-  c.next_hit_rects = hr
-  let hc = c.hit_clips
-  c.hit_clips = c.next_hit_clips
-  c.next_hit_clips = hc
-  let he = c.hit_ends
-  c.hit_ends = c.next_hit_ends
-  c.next_hit_ends = he
-  let hm = c.hit_marks
-  c.hit_marks = c.next_hit_marks
-  c.next_hit_marks = hm
-  let ps = c.points
-  c.points = c.next_points
-  c.next_points = ps
-  let pa = c.passes
-  c.passes = c.next_passes
-  c.next_passes = pa
-  let si = c.scroll_ids
-  c.scroll_ids = c.next_scroll_ids
-  c.next_scroll_ids = si
-  let sr = c.scroll_rects
-  c.scroll_rects = c.next_scroll_rects
-  c.next_scroll_rects = sr
-  let bs = c.bars
-  c.bars = c.next_bars
-  c.next_bars = bs
-  // (the old views' kept as painted, each where it is, what scrolls in them and their bars too: view_host.pion)
-  old_hits_framed(c)
-  // (its targets published whole: what nodes yield to of them told, view_host.pion)
-  yields_published(c)
-  // (and where what of the tree follows of them is: old_anchor, view_host.pion)
-  anchors_published(c)
-  // (what the build made for the next frames, the layers it opened and what takes the focus, said by it: painted again
-  // alone, it stands)
-  if !alone {
-    c.layers_frame_end()
-    c.focus_frame_end()
-  }
-  c.desk_frame_end()
-  // (the hand as this frame left it, what it drew published, at its clock: hand_turns.pion)
-  turns_said(c, c.clock, frame=true)
-  // (what takes a field's keys the frame no longer said so of, let go: Ctx::on_key)
-  keys_taken_built()
-  c.bars_frame_end()
-  c.sync_ime()
-  c.sync_text_menu()
-  c.sync_edit_can()
-  frame_hook_told(c)
-  paint_glyph_flush()
-  paint_ahead_clear()
+  hostapi::work_part(fn() { "paint/shots" }, fn() { c.paint_shots() })
+  hostapi::work_part(fn() { "paint/sync" }, fn() {
+    if !looks_ref_pass.v {
+      text_frame_end(c)
+    }
+    native_view_hook_sync(c)
+    // what the paint said, where a Tester asks (said.pion)
+    frame_said_told(c, 1)
+    // the streams' frames taken in this frame said shown (stream.pion)
+    stream_hook_after_paint()
+    // back goes where the stack drawn now says (Ctx::nav, while building)
+    c.back = c.back_next
+    c.back_node = c.back_node_next
+    c.back_island = c.back_island_next
+    c.back_edge = c.back_edge_next
+    c.back_chain = c.back_chain_next
+    // (a layer's that took back already, said again as it was kept: what it was said over, in its place)
+    c.back_layer_spent()
+    // (the host told whether the app takes back, as what the old views said now has it: Ctx::back_told_host)
+    c.back_told_host()
+    let hi = c.hit_ids
+    // (the targets as this frame drew them: what a layer dismissed since the last drew is out of them as it was let go)
+    layer_retired_ids.clear()
+    c.hit_ids = c.next_hit_ids
+    c.next_hit_ids = hi
+    let hr = c.hit_rects
+    c.hit_rects = c.next_hit_rects
+    c.next_hit_rects = hr
+    let hc = c.hit_clips
+    c.hit_clips = c.next_hit_clips
+    c.next_hit_clips = hc
+    let he = c.hit_ends
+    c.hit_ends = c.next_hit_ends
+    c.next_hit_ends = he
+    let hm = c.hit_marks
+    c.hit_marks = c.next_hit_marks
+    c.next_hit_marks = hm
+    let ps = c.points
+    c.points = c.next_points
+    c.next_points = ps
+    let pa = c.passes
+    c.passes = c.next_passes
+    c.next_passes = pa
+    let si = c.scroll_ids
+    c.scroll_ids = c.next_scroll_ids
+    c.next_scroll_ids = si
+    let sr = c.scroll_rects
+    c.scroll_rects = c.next_scroll_rects
+    c.next_scroll_rects = sr
+    let bs = c.bars
+    c.bars = c.next_bars
+    c.next_bars = bs
+    // (the old views' kept as painted, each where it is, what scrolls in them and their bars too: view_host.pion)
+    old_hits_framed(c)
+    // (its targets published whole: what nodes yield to of them told, view_host.pion)
+    yields_published(c)
+    // (and where what of the tree follows of them is: old_anchor, view_host.pion)
+    anchors_published(c)
+    // (what the build made for the next frames, the layers it opened and what takes the focus, said by it: painted again
+    // alone, it stands)
+    if !alone {
+      c.layers_frame_end()
+      c.focus_frame_end()
+    }
+    c.desk_frame_end()
+    // (the hand as this frame left it, what it drew published, at its clock: hand_turns.pion)
+    turns_said(c, c.clock, frame=true)
+    // (what takes a field's keys the frame no longer said so of, let go: Ctx::on_key)
+    keys_taken_built()
+    c.bars_frame_end()
+    c.sync_ime()
+    c.sync_text_menu()
+    c.sync_edit_can()
+    frame_hook_told(c)
+    paint_glyph_flush()
+    paint_ahead_clear()
+  })
   paint_phase.v = 2
   tree_theme_paint_cache.v = None
 }
