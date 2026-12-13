@@ -18440,7 +18440,6 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
   self.tops[at] = top
   // (what the root holds, each by its place in the window's stack of layers: Tree::kids_in_order; what flies in it
   // after the one it is drawn after, the rest after all it holds)
-  let flying = self.flights.length() > 0 && collections::arr_iter(self.flights).any(fn(f) { f.host == at })
   let is_sec_list = !self.section_lists.is_empty() && collections::ordered_map_contains_mapkey(self.section_lists, at)
   let prev_defer = self.deferring_sections
   let defer_base = self.section_defer.length()
@@ -18448,11 +18447,16 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
     self.deferring_sections = at
   }
   let kids = if at == 0 {
-    self.root_layers()
+    let layers = self.root_layers()
+    if self.flights.length() > 0 {
+      self.repair_lifted_root_hosts(layers)
+    }
+    layers
   } else {
     if n.life.kids_removing is Some(_) { n.finish_kids_removal() }
     n.kids_raw
   }
+  let flying = self.flights.length() > 0 && collections::arr_iter(self.flights).any(fn(f) { f.host == at })
   for k in kids {
     self.ordered(k, me, top)
     if flying {

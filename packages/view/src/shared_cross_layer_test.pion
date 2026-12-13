@@ -1,0 +1,257 @@
+import "collections"
+import "signals"
+
+fn draw_rank_and_alpha(tree : Tree, target : NodeId) -> (Int, Double) {
+  let rank : signals::Ref[Int] = ref_new(-1)
+  let alpha : signals::Ref[Double] = ref_new(-1.0)
+  let seq : signals::Ref[Int] = ref_new(0)
+  tree.each_drawn_in_order(fn(_i : Int, _pflags : Int, c : Content, _x : Double, _y : Double, a : Double, _s : Double, _ux : Double, _uy : Double) -> Bool {
+    if c.id == target {
+      rank.v = seq.v
+      alpha.v = a
+    }
+    seq.v = seq.v + 1
+    false
+  })
+  (rank.v, alpha.v)
+}
+
+test "to_stays cross-layer from stacked(1) to main layer draws above fading backdrop and survives early destroy" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let layer_alive = signals::signal(true)
+  let preview_open = signals::signal(false)
+  let backdrop_alpha = signals::signal(0.0)
+  let thumb_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let backdrop_id : signals::Ref[Option[NodeId]] = ref_new(None)
+
+  let tree = Tree::new(fn(root : View) {
+    // Main content layer (default stack = -1) with staying thumbnail
+    root.box(fn(main_layer : View) {
+      main_layer.width(400.0).height(300.0)
+      main_layer.box(fn(thumb : View) {
+        thumb_id.v = Some(thumb.id())
+        thumb
+        .over(true)
+        .offset((20.0, 20.0))
+        .width(60.0)
+        .height(60.0)
+        .ground(0x3366CCFFL)
+        .shared("photo-a", linear, stays=true)
+      })
+    })
+    // Higher stacked(1) preview layer with fading backdrop
+    root.show(fn() { layer_alive.get() }, fn(layer : View) {
+      backdrop_id.v = Some(layer.id())
+      layer
+      .over(true)
+      .stacked(1)
+      .width(400.0)
+      .height(300.0)
+      .clips(true)
+      .alpha(fn() { backdrop_alpha.get() })
+      .ground(0x000000FFL)
+      layer.show(fn() { preview_open.get() }, fn(pic : View) {
+        pic
+        .over(true)
+        .offset((80.0, 40.0))
+        .width(240.0)
+        .height(200.0)
+        .ground(0x3366CCFFL)
+        .shared("photo-a", linear, with_stays=true)
+      })
+    })
+  })
+
+  tree.frame(400.0, 300.0, now=0.0)
+  // Open preview
+  backdrop_alpha.set(1.0)
+  preview_open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=250.0)
+
+  // Close preview while preview layer stays mounted with fading backdrop alpha = 0.5
+  backdrop_alpha.set(0.5)
+  preview_open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  // Mid-close flight (t = 400ms, 100ms into 200ms flight)
+  tree.frame(400.0, 300.0, now=400.0)
+
+  let tid = collections::opt_unwrap(thumb_id.v)
+  let bid = collections::opt_unwrap(backdrop_id.v)
+  let (t_rank, t_alpha) = draw_rank_and_alpha(tree, tid)
+  let (b_rank, b_alpha) = draw_rank_and_alpha(tree, bid)
+  debug_assert(t_rank >= 0 && b_rank >= 0, "both returning thumbnail and fading backdrop must draw")
+  debug_assert(t_rank > b_rank, "returning thumbnail must draw strictly after stacked(1) fading backdrop")
+  debug_assert(t_alpha >= 0.99, "returning thumbnail must not inherit preview layer's 0.5 alpha")
+  debug_assert((b_alpha - 0.5).abs() < 0.01, "backdrop draws at fading alpha 0.5")
+  debug_assert(!tree.root_holds(tid), "returning thumbnail must not report root_holds")
+
+  // Destroy preview layer early before the 200ms flight finishes (t = 430ms)
+  layer_alive.set(false)
+  tree.frame(400.0, 300.0, now=430.0)
+  let (t_rank_after, t_alpha_after) = draw_rank_and_alpha(tree, tid)
+  debug_assert(t_rank_after >= 0, "returning thumbnail must keep drawing when departing layer is destroyed early")
+  debug_assert(t_alpha_after >= 0.99, "returning thumbnail alpha remains 1.0 after fallback")
+
+  // Finish flight
+  tree.frame(400.0, 300.0, now=520.0)
+  debug_assert(!tree.lifted_at(tid.at), "thumbnail lands after flight ends")
+  tree.dispose()
+}
+
+test "to_stays cross-layer from stacked(2) to stacked(1) draws above preview and below stacked(3) modal" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let preview_open = signals::signal(false)
+  let backdrop_alpha = signals::signal(0.0)
+  let thumb_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let backdrop_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let modal_id : signals::Ref[Option[NodeId]] = ref_new(None)
+
+  let tree = Tree::new(fn(root : View) {
+    // stacked(1) drawer layer holding staying thumbnail
+    root.box(fn(drawer : View) {
+      drawer.over(true).stacked(1).width(400.0).height(300.0)
+      drawer.box(fn(thumb : View) {
+        thumb_id.v = Some(thumb.id())
+        thumb
+        .over(true)
+        .offset((24.0, 180.0))
+        .width(64.0)
+        .height(64.0)
+        .ground(0x22AA88FFL)
+        .shared("photo-b", linear, stays=true)
+      })
+    })
+    // stacked(2) preview layer with fading backdrop
+    root.box(fn(preview : View) {
+      backdrop_id.v = Some(preview.id())
+      preview
+      .over(true)
+      .stacked(2)
+      .width(400.0)
+      .height(300.0)
+      .clips(true)
+      .alpha(fn() { backdrop_alpha.get() })
+      .ground(0x000000FFL)
+      preview.show(fn() { preview_open.get() }, fn(pic : View) {
+        pic
+        .over(true)
+        .offset((60.0, 30.0))
+        .width(280.0)
+        .height(220.0)
+        .ground(0x22AA88FFL)
+        .shared("photo-b", linear, with_stays=true)
+      })
+    })
+    // stacked(3) upper modal layer
+    root.box(fn(modal : View) {
+      modal_id.v = Some(modal.id())
+      modal
+      .over(true)
+      .stacked(3)
+      .offset((120.0, 100.0))
+      .width(160.0)
+      .height(100.0)
+      .ground(0xFFFFFFFFL)
+    })
+  })
+
+  tree.frame(400.0, 300.0, now=0.0)
+  // Open preview
+  backdrop_alpha.set(1.0)
+  preview_open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=250.0)
+
+  // Close preview while stacked(2) backdrop fades at alpha = 0.5
+  backdrop_alpha.set(0.5)
+  preview_open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=400.0)
+
+  let tid = collections::opt_unwrap(thumb_id.v)
+  let bid = collections::opt_unwrap(backdrop_id.v)
+  let mid = collections::opt_unwrap(modal_id.v)
+  let (t_rank, t_alpha) = draw_rank_and_alpha(tree, tid)
+  let (b_rank, _) = draw_rank_and_alpha(tree, bid)
+  let (m_rank, _) = draw_rank_and_alpha(tree, mid)
+  debug_assert(b_rank >= 0 && t_rank >= 0 && m_rank >= 0, "backdrop, returning thumb, and upper modal must all draw")
+  debug_assert(b_rank < t_rank, "returning thumb must draw strictly after stacked(2) preview backdrop")
+  debug_assert(t_rank < m_rank, "returning thumb must draw strictly before stacked(3) upper modal")
+  debug_assert(t_alpha >= 0.99, "returning thumb must stay opaque above fading stacked(2) backdrop")
+  tree.dispose()
+}
+
+test "to_stays cross-layer with leaving stacked layer draws above it and survives shorter leave" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let preview_open = signals::signal(false)
+  let thumb_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let backdrop_id : signals::Ref[Option[NodeId]] = ref_new(None)
+
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(main_layer : View) {
+      main_layer.width(400.0).height(300.0)
+      main_layer.box(fn(thumb : View) {
+        thumb_id.v = Some(thumb.id())
+        thumb
+        .over(true)
+        .offset((20.0, 20.0))
+        .width(60.0)
+        .height(60.0)
+        .ground(0xCC5533FFL)
+        .shared("photo-c", linear, stays=true)
+      })
+    })
+    // Leaving stacked(1) preview layer whose leave duration (100ms) is shorter than flight (200ms)
+    root.show(fn() { preview_open.get() }, fn(layer : View) {
+      backdrop_id.v = Some(layer.id())
+      layer
+      .over(true)
+      .stacked(1)
+      .width(400.0)
+      .height(300.0)
+      .alpha(0.5)
+      .ground(0x000000FFL)
+      layer.box(fn(pic : View) {
+        pic
+        .over(true)
+        .offset((80.0, 40.0))
+        .width(240.0)
+        .height(200.0)
+        .ground(0xCC5533FFL)
+        .shared("photo-c", linear, with_stays=true)
+      })
+    }, leave=100.0)
+  })
+
+  tree.frame(400.0, 300.0, now=0.0)
+  preview_open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=250.0)
+
+  // Close preview at tree clock 250ms: leave lasts until 350ms, flight lasts until 450ms
+  preview_open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+
+  let tid = collections::opt_unwrap(thumb_id.v)
+  let bid = collections::opt_unwrap(backdrop_id.v)
+  let (t_rank, t_alpha) = draw_rank_and_alpha(tree, tid)
+  let (b_rank, _) = draw_rank_and_alpha(tree, bid)
+  debug_assert(b_rank >= 0 && t_rank > b_rank, "returning thumb must draw strictly after leaving stacked(1) layer")
+  debug_assert(t_alpha >= 0.99, "returning thumb must not inherit leaving layer alpha")
+
+  // After leave completes (at 350ms -> check at 400ms), departing layer is gone while flight still runs to 450ms
+  tree.frame(400.0, 300.0, now=400.0)
+  let (t_rank_late, t_alpha_late) = draw_rank_and_alpha(tree, tid)
+  debug_assert(t_rank_late >= 0 && t_alpha_late >= 0.99, "returning thumb continues drawing after leaving layer finishes")
+
+  tree.frame(400.0, 300.0, now=500.0)
+  debug_assert(!tree.lifted_at(tid.at), "thumbnail lands cleanly after flight ends")
+  tree.dispose()
+}
