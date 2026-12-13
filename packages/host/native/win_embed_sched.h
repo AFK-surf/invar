@@ -232,4 +232,19 @@ static inline int mb_win_embed_plan_bucket_size(int pw, int ph, int chain_w, int
   return (!has_rtv || target_w != chain_w || target_h != chain_h) ? 1 : 0;
 }
 
+// Returns 1 when mb_host_frames_paced() should skip ws->paced_at and request an
+// immediate frame (ws->want_frame = 1) instead. When no high-resolution
+// waitable timer exists (`has_wake_timer == 0`), > 30 Hz animations always skip
+// paced sleep, and embed_mode without an external VSync host pump
+// (`!host_pump_active`) also skips paced_at so <= 30 Hz animations (e.g. 20 Hz
+// spinners) are not quantized down to ~16 Hz by coarse Win32 SetTimer ticks.
+// When an external VSync host pump drives mb_embed_tick() (`host_pump_active`),
+// paced_at is polled accurately on VSync boundaries and stays enabled for <= 30 Hz.
+static inline int mb_win_embed_should_skip_paced(int embed_mode, int host_pump_active, int has_wake_timer, double hz) {
+  if (has_wake_timer) return 0;
+  if (hz > 30.0) return 1;
+  if (embed_mode && !host_pump_active) return 1;
+  return 0;
+}
+
 #endif

@@ -2085,6 +2085,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       case WM_MB_PRESENTED:
         presented_tell();
         return 0;
+      case WM_MB_STATE:
+        tell_state();
+        return 0;
       case WM_DESTROY:
         KillTimer(h, MB_EMBED_TIMER_ID);
         KillTimer(h, MB_PRESENTED_TIMER_ID);
@@ -2234,7 +2237,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return life_handed((const COPYDATASTRUCT *)lp);
       case WM_ACTIVATEAPP:
         win_sync_resign_levels(wp != 0);
-        if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
+        post_app(WM_MB_STATE, 0, 0);
         break;
       case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE) {
@@ -2264,11 +2267,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             win_sync_resign_levels_inactive();
           }
         }
-        if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
+        post_app(WM_MB_STATE, 0, 0);
         break;
       case WM_SHOWWINDOW:
       case WM_SIZE:
-        if (!embed_mode) post_app(WM_MB_STATE, 0, 0);
+        post_app(WM_MB_STATE, 0, 0);
         break;
       case WM_DESTROY:
         if (lock_win == win_active) lock_set(0);
@@ -2477,6 +2480,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if ((((const WINDOWPOS *)lp)->flags & SWP_SHOWWINDOW) && !win_slot_away(ws)) {
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 0);
         if (embed_mode) embed_schedule_wake();
+      }
+      if (((const WINDOWPOS *)lp)->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) {
+        post_app(WM_MB_STATE, 0, 0);
       }
       if (win_sync_scale(h)) {
         if (win_slot_away(ws)) ws->deferred_frame = 1;
@@ -3426,6 +3432,9 @@ static int embed_drain_deferred_releases(void);
 static void embed_tick_internal(int from_host) {
   if (!embed_mode || !render_ready) return;
   if (!mb_win_embed_tick_enter(&embed_sched)) return;
+  // Re-sync app_visible / per-window visibility on tick entry: showing or hiding
+  // an ancestor HWND does not always send WM_SHOWWINDOW to WS_CHILD surfaces.
+  tell_state();
   embed_drain_deferred_releases();
   // (what closed windows drew with let go of once the device is done with it: win_render.cpp mb_render_reap)
   mb_render_reap();
@@ -3661,8 +3670,13 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
     return -1;
   }
   if (clear_bg) mb_render_set_clear(wid, 1);
+  uint64_t attached_gen = w->live_gen;
   w->want_frame = 1;
   embed_schedule_wake();
+  tell_state();
+  if (win_slots[wid].live_gen != attached_gen || win_slots[wid].h != h) {
+    return -1;
+  }
   return wid;
 }
 
@@ -5147,7 +5161,9 @@ void mb_host_frames_paced(double hz) {
     ws->deferred_frame = 1;
     return;
   }
-  if (looked_at_run() || building_for < 0.0 || (wake_timer == NULL && hz > 30.0)) {
+  if (looked_at_run() || building_for < 0.0 ||
+      mb_win_embed_should_skip_paced(embed_mode, mb_win_embed_host_pump_active(&embed_sched), wake_timer != NULL,
+                                     hz)) {
     ws->want_frame = 1;
     return;
   }

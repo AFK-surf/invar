@@ -540,11 +540,15 @@ static int first_put_away;
 static int first_put_away_told = -1;
 static void tell_state(void) {
   int susp = win_render_suspended();
-  for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].h)
+  for (int k = 0; k < MB_WINS; k++) {
+    if (win_slots[k].h) {
       mb_views_window_visible(
           k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) &&
                  (looked_at_run() || win_slots[k].is_embedded_child || !win_slots[k].occluded));
+    } else if (win_slots[k].is_embedded_texture) {
+      mb_views_window_visible(k, !susp && win_slots[k].ext_visible != 0);
+    }
+  }
   // (a window shown or hidden, opened or closed: the icon's hover tip held off while one is its menu)
   tray_tip_sync();
   if (!state_cb || !hwnd) return;
