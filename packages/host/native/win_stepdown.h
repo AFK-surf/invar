@@ -10,6 +10,7 @@
 #define MB_WIN_STEPDOWN_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 static inline int mb_win_stepdown_effective_level(
     int desired_level, int step_down_on_resign, int app_active) {
@@ -26,6 +27,22 @@ static inline int mb_win_stepdown_is_stepped_down(
 static inline int mb_win_stepdown_should_strip_on_refused(
     int took, int step_down_on_resign, int desired_level) {
   return (!took && step_down_on_resign && desired_level > 0) ? 1 : 0;
+}
+
+// Restores GWL_EXSTYLE when exiting full screen while preserving live bits that may have changed
+// during full screen (such as WS_EX_LAYERED, WS_EX_TRANSPARENT, and WS_EX_TOPMOST).
+static inline uintptr_t mb_win_fullscreen_restore_ex_style(
+    uintptr_t saved_ex, uintptr_t live_ex, uintptr_t preserve_mask) {
+  return (saved_ex & ~preserve_mask) | (live_ex & preserve_mask);
+}
+
+// Whether exiting full screen must re-apply the window's effective z-order level:
+// - Elevated (`desired_level > 0`), `step_down_on_resign`, and `panel` windows re-apply their
+//   effective level (restoring HWND_TOPMOST when active, or stripping/stepping down when inactive).
+// - Plain normal windows leave z-order untouched unless a stale WS_EX_TOPMOST bit is still live.
+static inline int mb_win_fullscreen_exit_should_apply_level(
+    int desired_level, int step_down_on_resign, int panel, int live_has_topmost) {
+  return (desired_level > 0 || step_down_on_resign || panel || live_has_topmost) ? 1 : 0;
 }
 
 // Reentrancy-safe, dirty-bit coalescing sync state for multi-panel step-down updates.

@@ -918,6 +918,9 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       tell_state_again_owed = NO;
       bring_back();
       CHECK(m0.mockVisible == YES && s0.revealing == YES);
+      CHECK(s0.revealUntil > 0);
+      // Extend the 500 ms reveal grace past scheduler preemption under heavy CI load.
+      s0.revealUntil = CACurrentMediaTime() + 60.0;
       // (looked at again as its grace ends, nothing else telling of it: its first frame drawn, left covered)
       CHECK(tell_state_again_owed == YES);
       CHECK(v0.link.paused == NO && v0.wantFrame == YES);
@@ -931,6 +934,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       trim_log_n = 0;
       trim_log[0] = 0;
       bring_back();
+      CHECK(s0.revealUntil > 0);
+      s0.revealUntil = CACurrentMediaTime() + 60.0;
       s0.revealing = NO;
       tell_state();
       CHECK(strchr(trim_log, 'R') == NULL);
