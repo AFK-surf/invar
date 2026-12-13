@@ -565,3 +565,191 @@ test "hold_position after prepend releases on a drag before the next append" {
   if sc.at_foot_now() { panic("followed the new row after a drag") }
   tree.dispose()
 }
+
+///|
+test "nested scroll inside fixed-height card does not pollute outer scroll on disclosure press" {
+  for use_list in [false, true] {
+    let outer_sc = if use_list { Scroll::list() } else { Scroll::new() }
+    let inner_sc = Scroll::new()
+    let place : ListPlace[Int] = ListPlace::new()
+    let keys = signals::signal([0, 1, 2, 3])
+    let composer_h = signals::signal(176.0)
+    let card_ref : Array[View] = []
+    let btn_ref : Array[View] = []
+    let tree = Tree::new(fn(root : View) {
+      root.width(320.0).height(900.0).scrolls(outer_sc, fn(body : View) {
+        body.box(fn(spacer : View) { spacer.height(100.0) })
+        let card = body.box(fn(c : View) {
+          c.height(560.0)
+          c.box(fn(list_box : View) {
+            list_box.fill().scrolls_window(
+              inner_sc,
+              fn() { keys.get() },
+              fn(row : View, k : Int) {
+                row.height(if k == 4 { 740.0 } else { 120.0 })
+              },
+              est=120.0,
+              place=place,
+              at_once=true,
+            )
+          })
+          c.box(fn(composer : View) {
+            composer.height(fn() { Some(composer_h.get()) })
+          })
+          let btn = c.box(fn(b : View) {
+            b.height(40.0)
+            b.says(said(Role::Button, label="menu", expanded=false))
+            b.on_press(fn() { () })
+          })
+          btn_ref.push(btn)
+        })
+        card_ref.push(card)
+        body.box(fn(tail : View) { tail.height(600.0) })
+      })
+    })
+    tree.frame(320.0, 900.0, now=0.0)
+    tree.frame(320.0, 900.0, now=16.0)
+    let card = card_ref[0]
+    let btn = btn_ref[0]
+    let (_, card_y0, _, card_h0) = card.rect()
+    let (_, btn_y0, _, _) = btn.rect()
+    if (card_h0 - 560.0).abs() > 0.5 {
+      panic("expected fixed card height 560, got \{card_h0}")
+    }
+    btn.press()
+    tree.frame(320.0, 900.0, now=32.0)
+    // t=480 (still within 500ms press_pin window): append 740pt row, bring it, shrink composer 176 -> 40
+    keys.set([0, 1, 2, 3, 4])
+    place.bring(4, offset=-32.0)
+    composer_h.set(40.0)
+    tree.frame(320.0, 900.0, now=480.0)
+    tree.frame(320.0, 900.0, now=496.0)
+    tree.advance(520.0)
+    tree.frame(320.0, 900.0, now=520.0)
+    let outer_off = outer_sc.at(tree)
+    let (_, card_y1, _, card_h1) = card.rect()
+    let (_, btn_y1, _, _) = btn.rect()
+    if outer_off.abs() >= 0.5 {
+      panic("outer scroll polluted (use_list=\{use_list}): outer_off=\{outer_off}, card_y=\{card_y0}->\{card_y1}, btn_y=\{btn_y0}->\{btn_y1}")
+    }
+    if (card_y1 - card_y0).abs() > 0.5 || (card_h1 - 560.0).abs() > 0.5 {
+      panic("card moved or resized: y \{card_y0}->\{card_y1}, h \{card_h0}->\{card_h1}")
+    }
+    if (btn_y1 - btn_y0).abs() > 0.5 {
+      panic("button moved: y \{btn_y0}->\{btn_y1}")
+    }
+    tree.dispose()
+  }
+}
+
+///|
+test "fixed-height card without filler still compensates outer scroll when sibling above grows" {
+  let outer_sc = Scroll::new()
+  let above_h = signals::signal(100.0)
+  let btn_ref : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(400.0).scrolls(outer_sc, fn(body : View) {
+      body.box(fn(spacer : View) { spacer.height(60.0) })
+      body.box(fn(c : View) {
+        c.height(360.0)
+        c.box(fn(above : View) {
+          above.height(fn() { Some(above_h.get()) })
+        })
+        let btn = c.box(fn(b : View) {
+          b.height(40.0)
+          b.says(said(Role::Button, label="toggle", expanded=false))
+          b.on_press(fn() { above_h.set(140.0) })
+        })
+        btn_ref.push(btn)
+      })
+      body.box(fn(tail : View) { tail.height(400.0) })
+    })
+  })
+  tree.frame(320.0, 400.0, now=0.0)
+  tree.frame(320.0, 400.0, now=16.0)
+  let btn = btn_ref[0]
+  let (_, btn_y0, _, _) = btn.rect()
+  btn.press()
+  tree.frame(320.0, 400.0, now=32.0)
+  let outer_off = outer_sc.at(tree)
+  let (_, btn_y1, _, _) = btn.rect()
+  if (outer_off - 40.0).abs() > 0.5 {
+    panic("expected outer scroll compensation +40.0, got \{outer_off}")
+  }
+  if (btn_y1 - btn_y0).abs() > 0.5 {
+    panic("button moved despite compensation: y \{btn_y0}->\{btn_y1}")
+  }
+  tree.dispose()
+}
+
+///|
+test "scrolls_window block with fixed-height card and nested scrolls has zero outer pollution" {
+  let outer_sc = Scroll::list()
+  let inner_sc = Scroll::new()
+  let inner_extra_h = signals::signal(480.0)
+  let composer_h = signals::signal(176.0)
+  let card_ref : Array[View] = []
+  let btn_ref : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(900.0).scrolls_window(
+      outer_sc,
+      fn() { [0, 1, 2] },
+      fn(row : View, k : Int) {
+        if k == 0 {
+          row.height(100.0)
+        } else if k == 1 {
+          let card = row.box(fn(c : View) {
+            c.height(560.0)
+            c.box(fn(inner_box : View) {
+              inner_box.fill().scrolls(inner_sc, fn(inner_body : View) {
+                inner_body.box(fn(content : View) {
+                  content.height(fn() { Some(inner_extra_h.get()) })
+                })
+              })
+            })
+            c.box(fn(composer : View) {
+              composer.height(fn() { Some(composer_h.get()) })
+            })
+            let btn = c.box(fn(b : View) {
+              b.height(40.0)
+              b.says(said(Role::Button, label="menu", expanded=false))
+              b.on_press(fn() { () })
+            })
+            btn_ref.push(btn)
+          })
+          card_ref.push(card)
+        } else {
+          row.height(600.0)
+        }
+      },
+      est=200.0,
+      at_once=true,
+    )
+  })
+  tree.frame(320.0, 900.0, now=0.0)
+  tree.frame(320.0, 900.0, now=16.0)
+  let card = card_ref[0]
+  let btn = btn_ref[0]
+  let (_, card_y0, _, card_h0) = card.rect()
+  let (_, btn_y0, _, _) = btn.rect()
+  btn.press()
+  tree.frame(320.0, 900.0, now=32.0)
+  inner_extra_h.set(1220.0)
+  composer_h.set(40.0)
+  tree.frame(320.0, 900.0, now=480.0)
+  tree.advance(520.0)
+  tree.frame(320.0, 900.0, now=520.0)
+  let outer_off = outer_sc.at(tree)
+  let (_, card_y1, _, card_h1) = card.rect()
+  let (_, btn_y1, _, _) = btn.rect()
+  if outer_off.abs() >= 0.5 {
+    panic("scrolls_window outer scroll polluted: outer_off=\{outer_off}, card_y=\{card_y0}->\{card_y1}, btn_y=\{btn_y0}->\{btn_y1}")
+  }
+  if (card_y1 - card_y0).abs() > 0.5 || (card_h1 - card_h0).abs() > 0.5 {
+    panic("card moved or resized: y \{card_y0}->\{card_y1}, h \{card_h0}->\{card_h1}")
+  }
+  if (btn_y1 - btn_y0).abs() > 0.5 {
+    panic("button moved: y \{btn_y0}->\{btn_y1}")
+  }
+  tree.dispose()
+}

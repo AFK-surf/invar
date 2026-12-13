@@ -2821,6 +2821,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // that was then)
   let pin_up : signals::Ref[Array[(View, Int, Double)]] = signals::ref_new([])
   let pin_less = signals::ref_new(0.0)
+  let pin_y : signals::Ref[Option[(View, Double, Array[(View, Option[Double])])]] = signals::ref_new(Option::None)
   // (where it was held at the foot of the room kept under its blocks once what was pressed held it no more (its fill's
   // `top` and keys then): followed again once keys come at its foot have taken that room, unless the hand moved it from
   // there or another row was pressed)
@@ -2832,6 +2833,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     (unpin.v)()
     unpin.v = fn() { }
     pin.v = Option::None
+    pin_y.v = Option::None
     section_pin.v = Option::None
     section_pin_active.v = false
     section_pin_span0.v = Option::None
@@ -2903,6 +2905,44 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     h.v
   }
+  let has_on_way = fn(over : Array[View]) -> Bool {
+    let tree = self.tree
+    for o in over {
+      guard o.alive() && tree.nodes[o.at].flex.style.display != flex::Display::DisplayNone else { continue }
+      let items = if tree.nodes[o.at].slot { tree.column_items(o.at) } else { [o.at] }
+      let on_way = collections::arr_iter(items).any(fn(k) {
+        let st = tree.nodes[k].flex.style
+        tree.nodes[k].live && style_in_flow(st) && st.come_at() == st.come_at() && st.come_to() == st.come_to()
+      })
+      if on_way {
+        return true
+      }
+    }
+    false
+  }
+  let pin_delta = fn(over : Array[View], was : Double) -> Double {
+    if !has_on_way(over) {
+      match (pin_y.v, pin_node.v) {
+        (Some((blk, was_y, _)), Some(pn)) if blk.alive() && pn.alive() => {
+          let bw = self.tree.nodes[blk.at].flex.width
+          let bw = if bw > 0.0 {
+            bw
+          } else {
+            match s.seen.untracked() {
+              Some((vw, _)) => vw
+              Option::None => 0.0
+            }
+          }
+          match self.tree.y_in_held(blk.at, pn.at, bw) {
+            Some(now_y) => return now_y - was_y
+            Option::None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    over_h(over) - (was - pin_less.v)
+  }
   // (when all a change at `cause` set off ends: the latest end any of what was set coming (or going too, where not
   // `coming`) in it at that moment declares (its keys' ways, what its blocks hold: Tree's list_inner, a way turned back
   // too), said once the change is told whole and its column's group with it; where none declares one, as long as a
@@ -2957,12 +2997,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let over : Array[View] = []
     let up_at : Array[(View, Int)] = []
     let mut found : Option[Int] = Option::None
+    let mut found_block : Option[View] = Option::None
     let i : collections::Cell[Int] = collections::Cell::{ v: v.at }
     while i.v >= 0 && i.v != self.at && found is Option::None {
       up_at.push((self.tree.handle(i.v), over.length()))
       for b in blocks {
         if b.0.at == i.v && b.0.alive() {
           found = Some(signals::untracked(b.1))
+          found_block = Some(b.0)
         }
       }
       let up = self.tree.nodes[i.v].parent
@@ -3067,6 +3109,21 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       (u.0, u.1, under)
     })
+    let y_init : Option[(View, Double, Array[(View, Option[Double])])] = match found_block {
+      Some(blk) if blk.alive() => {
+        let bw = self.tree.nodes[blk.at].flex.width
+        match self.tree.y_in_held(blk.at, v.at, bw) {
+          Some(wy) => {
+            let up_y = collections::arr_map(up_at, fn(u) {
+              (u.0, self.tree.y_in_held(blk.at, u.0.at, bw))
+            })
+            Some((blk, wy, up_y))
+          }
+          Option::None => Option::None
+        }
+      }
+      _ => Option::None
+    }
     let x_then = signals::untracked(at)
     // A hold replaces the following offset with a finite one. Carry following
     // through another change of the same row until the reader scrolls away.
@@ -3088,6 +3145,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       clear_pins()
       room_held.v = Option::None
       pin.v = Some((k, below, over, was))
+      pin_y.v = y_init
       pin_node.v = Some(v)
       pin_up.v = up
       pin_less.v = 0.0
@@ -5220,6 +5278,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           collections::arr_drain(over, 0, from)
           pin_less.v = under
           pin_node.v = Some(a)
+          match pin_y.v {
+            Some((blk, _, up_y)) => {
+              let mut found_ay : Option[Double] = Option::None
+              for uy in up_y {
+                if uy.0.at == a.at {
+                  found_ay = uy.1
+                  break
+                }
+              }
+              pin_y.v = match found_ay {
+                Some(ay) => Some((blk, ay, up_y))
+                Option::None => Option::None
+              }
+            }
+            Option::None => ()
+          }
 
           pin_up.v = collections::arr_map(collections::arr_filter(pin_up.v, fn(u) { u.1 >= from }), fn(u) { (u.0, u.1 - from, u.2 - under) })
 
@@ -5443,7 +5517,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         ai = i
         ak = Some(all.key(ai))
         pressed_holds = true
-        aoff = over_h(over) - (was - pin_less.v) - below
+        aoff = pin_delta(over, was) - below
         // (where its top is at the list's top or over it, held there with nothing under its foot: the list's top is
         // where it shows already, no room under it asked for)
         pin_room(all, i, aoff, vh)
@@ -6143,7 +6217,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         ai = i
         ak = Some(all.key(ai))
         pressed_holds = true
-        aoff = over_h(over) - (was - pin_less.v) - below
+        aoff = pin_delta(over, was) - below
         pin_room(all, i, aoff, vh)
       } else if floor.v is Some((lk, e0)) {
         match collections::ordered_map_get_mapkey(laid_at, lk) {

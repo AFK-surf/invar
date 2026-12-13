@@ -766,6 +766,84 @@ pub fn measured_width(node : Node, height : Double, outside? : Bool) -> Double {
 }
 
 ///|
+fn probe_is_cur(node : Node) -> Bool {
+  match probe_cur.v {
+    Some(cur) => physical_equal(node, cur)
+    Option::None => false
+  }
+}
+
+///|
+/// Read-only constrained vertical offset of `path[len - 1]` relative to `path[0]`'s border-box top when `path[0]` is
+/// measured at `width` wide with unbounded height. Every hop walks strictly top-down with `perform = false` and
+/// `measuring_outside = true` so `dirty`, `p_content_sized`, `pre_gen`, and `cache_gen` are never mutated; returns
+/// `None` if `path` has fewer than 2 nodes or any hop is not placed in normal flow (e.g. DisplayNone / Absolute /
+/// unlinked).
+pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
+  let len = path.length()
+  if len < 2 {
+    return Option::None
+  }
+  let root = path[0]
+  if root.style.display == Display::DisplayNone {
+    return Option::None
+  }
+  let b0 = box_of(root.style, width, undef)
+  let mut cur_kw = or_else(b0.w, width)
+  let mut cur_kh = undef
+  let mut cur_cbw = cur_kw
+  let mut cur_cbh = undef
+  let was_outside = measuring_outside.v
+  let was_active = probe_active.v
+  let was_cur = probe_cur.v
+  let was_want = probe_want.v
+  let was_found = probe_found.v
+  let was_dy = probe_dy.v
+  let was_nkw = probe_next_kw.v
+  let was_nkh = probe_next_kh.v
+  let was_ncbw = probe_next_cbw.v
+  let was_ncbh = probe_next_cbh.v
+  measuring_outside.v = true
+  probe_active.v = true
+  let mut total_y = 0.0
+  let mut ok = true
+  let mut step = 0
+  while step < len - 1 {
+    let cur = path[step]
+    let want = path[step + 1]
+    if cur.style.display == Display::DisplayNone || want.style.display == Display::DisplayNone {
+      ok = false
+      break
+    }
+    probe_cur.v = Some(cur)
+    probe_want.v = Some(want)
+    probe_found.v = false
+    size_node(cur, cur_kw, cur_kh, cur_kw, cur_kh, cur_cbw, cur_cbh, false) |> ignore
+    if !probe_found.v {
+      ok = false
+      break
+    }
+    total_y = total_y + probe_dy.v
+    cur_kw = probe_next_kw.v
+    cur_kh = probe_next_kh.v
+    cur_cbw = probe_next_cbw.v
+    cur_cbh = probe_next_cbh.v
+    step = step + 1
+  }
+  measuring_outside.v = was_outside
+  probe_active.v = was_active
+  probe_cur.v = was_cur
+  probe_want.v = was_want
+  probe_found.v = was_found
+  probe_dy.v = was_dy
+  probe_next_kw.v = was_nkw
+  probe_next_kh.v = was_nkh
+  probe_next_cbw.v = was_ncbw
+  probe_next_cbh.v = was_ncbh
+  if ok { Some(total_y) } else { Option::None }
+}
+
+///|
 /// Whether the room a node is told (its `room`'s measure, layout_flex) is the room it is laid out in, not one it is
 /// measured in first.
 pub fn performing() -> Bool {
@@ -876,7 +954,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       out_h.v = node.p_h
       return node.p_w
     }
-  } else {
+  } else if !(probe_active.v && probe_is_cur(node)) {
     let c = node.cache
     let n = node.cache_used
     // a size found in another containing block holds in this one when the
@@ -933,6 +1011,10 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       out_h.v = h
       return w
     }
+  }
+  if !perform && probe_active.v && probe_is_cur(node) {
+    out_h.v = h
+    return w
   }
   let mut n = node.cache_used
   if n >= 8 * 16 {
@@ -1053,7 +1135,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       out_h.v = kh
       return w
     }
-  } else if !known(s.come_style.come_now) && s.come_style.come_k != 1.0 {
+  } else if !probe_active.v && !known(s.come_style.come_now) && s.come_style.come_k != 1.0 {
     // (one taking no room holding nothing (Style's gone_empty) as much as what it holds is there: its layout says so
     // again below, layout_flex)
     s.come_mut().come_k = 1.0
@@ -2493,7 +2575,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         fh = if known(h0) { h0 } else { fmax(fh - gone_cut * (b.pad_t + b.pad_b), 0.0) }
       }
       // (the gap before it in what holds it: as much as it is there)
-      if !known(s.come_style.come_now) && s.come_style.come_k != 1.0 - gone_cut {
+      if !probe_active.v && !known(s.come_style.come_now) && s.come_style.come_k != 1.0 - gone_cut {
         s.come_mut().come_k = 1.0 - gone_cut
       }
     }
@@ -2561,7 +2643,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         { pre[j + 3] = f[i + CROSS_POS] }
       }
       node.pre_gen = generation.v
-    } else if !perform {
+    } else if !perform && !probe_active.v {
       node.pre_gen = -1
     }
     fw
@@ -2705,6 +2787,41 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           left_out(c)
         }
       }
+    }
+  } else if probe_active.v && probe_is_cur(node) {
+    match probe_want.v {
+      Some(want) => {
+        let count = pool.count
+        let at = pool.at
+        let f = pool.f
+        let flags = pool.flags
+        let oy = b.bor_t + b.pad_t
+        let oy = if gone_cut > 0.0 { oy - b.pad_t * gone_cut } else { oy }
+        let oy = if rows_g > 0.0 { rows_room(oy, rows_g) } else { oy }
+        for k in 0..<count {
+          let n = flow[at[k]]
+          if physical_equal(n, want) {
+            let i = k * ITEM
+            let iw = if row { f[i + MAIN] } else { f[i + CROSS] }
+            let ih = if row { f[i + CROSS] } else { f[i + MAIN] }
+            let y = if row { f[i + CROSS_POS] } else { f[i + MAIN_POS] }
+            let dy_inset = if (flags[k] & INSET) != 0 {
+              inset_offset(n.style, fw - pbw, fh - pbh, false)
+            } else {
+              0.0
+            }
+            let ty = if rows_g > 0.0 { ((oy + y + dy_inset) * rows_g + 0.5).floor() / rows_g } else { oy + y + dy_inset }
+            probe_found.v = true
+            probe_dy.v = ty
+            probe_next_kw.v = iw
+            probe_next_kh.v = ih
+            probe_next_cbw.v = cb_w
+            probe_next_cbh.v = cb_h
+            break
+          }
+        }
+      }
+      Option::None => ()
     }
   }
   if asked > 0 {

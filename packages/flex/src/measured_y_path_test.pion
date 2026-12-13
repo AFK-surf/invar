@@ -1,0 +1,202 @@
+// Tests for `measured_y_path`: read-only constrained vertical offset along a
+// node chain from a scroll content root to a descendant box.
+
+fn myp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("measured_y_path_test: " + msg)
+  }
+}
+
+fn myp_sum_top(path : Array[Node]) -> Double {
+  let mut y = 0.0
+  let mut i = 1
+  while i < path.length() {
+    y = y + path[i].top
+    i = i + 1
+  }
+  y
+}
+
+test "measured_y_path matches compute(round=false) across nested column/row, grow/shrink, spacing, justify, and relative inset" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  root.style.set_padding_top(Dim::Pt(12.0))
+  root.style.set_border_top(Dim::Pt(2.0))
+  root.style.set_gap_row(Dim::Pt(8.0))
+
+  let head = Node::new()
+  head.style.set_height(Dim::Pt(44.0))
+  head.style.set_margin_top(Dim::Pt(6.0))
+  head.style.set_margin_bottom(Dim::Pt(4.0))
+  root.add(head)
+
+  let card = Node::new()
+  card.style.direction = FlexDirection::Column
+  card.style.set_height(Dim::Pt(560.0))
+  card.style.set_padding_top(Dim::Pt(10.0))
+  card.style.set_padding_bottom(Dim::Pt(10.0))
+  card.style.set_border_top(Dim::Pt(1.0))
+  card.style.set_gap_row(Dim::Pt(6.0))
+  card.style.justify = Align::SpaceBetween
+
+  let filler = Node::new()
+  filler.style.grow = 1.0
+  filler.style.shrink = 1.0
+  filler.style.set_basis(Dim::Pt(0.0))
+  filler.style.set_min_height(Dim::Pt(0.0))
+  let tall_inner = Node::new()
+  tall_inner.style.set_height(Dim::Pt(1200.0))
+  filler.add(tall_inner)
+  card.add(filler)
+
+  let composer = Node::new()
+  composer.style.set_height(Dim::Pt(176.0))
+  card.add(composer)
+
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.set_height(Dim::Pt(48.0))
+  row.style.align_items = Align::Center
+  row.style.set_padding_top(Dim::Pt(4.0))
+
+  let btn = Node::new()
+  btn.style.set_width(Dim::Pt(80.0))
+  btn.style.set_height(Dim::Pt(24.0))
+  btn.style.position = PositionType::Relative
+  btn.style.set_inset_top(Dim::Pt(3.5))
+  row.add(btn)
+  card.add(row)
+  root.add(card)
+
+  let path = [root, card, row, btn]
+  let measured_before = measured_y_path(path, 320.0)
+  compute(root, width=320.0, height=undef, round=false)
+  let actual_before = myp_sum_top(path)
+  match measured_before {
+    Some(y) => myp_check((y - actual_before).abs() < 1.0e-6, "before mismatch: measured=\{y}, actual=\{actual_before}")
+    Option::None => panic("measured_y_path returned None before")
+  }
+
+  // Grow inner content inside bounded filler + shrink composer: filler absorbs delta, btn Y stays identical.
+  tall_inner.style.set_height(Dim::Pt(2400.0))
+  tall_inner.dirty = true
+  composer.style.set_height(Dim::Pt(40.0))
+  composer.dirty = true
+  card.dirty = true
+  root.dirty = true
+  let measured_after = measured_y_path(path, 320.0)
+  compute(root, width=320.0, height=undef, round=false)
+  let actual_after = myp_sum_top(path)
+  match measured_after {
+    Some(y) => {
+      myp_check((y - actual_after).abs() < 1.0e-6, "after mismatch: measured=\{y}, actual=\{actual_after}")
+      myp_check((y - actual_before).abs() < 1.0e-6, "expected unchanged Y under fixed card: before=\{actual_before}, after=\{y}")
+    }
+    Option::None => panic("measured_y_path returned None after")
+  }
+}
+
+test "measured_y_path matches compute(round=false) with justify Center and FlexEnd" {
+  for justify in [Align::Center, Align::FlexEnd] {
+    let root = Node::new()
+    root.style.direction = FlexDirection::Column
+    let box_node = Node::new()
+    box_node.style.direction = FlexDirection::Column
+    box_node.style.set_height(Dim::Pt(300.0))
+    box_node.style.justify = justify
+    let a = Node::new()
+    a.style.set_height(Dim::Pt(50.0))
+    let b = Node::new()
+    b.style.set_height(Dim::Pt(30.0))
+    b.style.position = PositionType::Relative
+    b.style.set_inset_bottom(Dim::Pt(5.0))
+    box_node.add(a)
+    box_node.add(b)
+    root.add(box_node)
+
+    let path = [root, box_node, b]
+    let got = measured_y_path(path, 240.0)
+    compute(root, width=240.0, height=undef, round=false)
+    let want = myp_sum_top(path)
+    match got {
+      Some(y) => myp_check((y - want).abs() < 1.0e-6, "justify mismatch: measured=\{y}, actual=\{want}")
+      Option::None => panic("measured_y_path returned None for justify")
+    }
+  }
+}
+
+test "measured_y_path returns None for short paths, DisplayNone, and Absolute" {
+  let root = Node::new()
+  let child = Node::new()
+  child.style.set_height(Dim::Pt(40.0))
+  root.add(child)
+
+  myp_check(measured_y_path([], 200.0) is Option::None, "empty path should be None")
+  myp_check(measured_y_path([root], 200.0) is Option::None, "single node path should be None")
+
+  child.style.display = Display::DisplayNone
+  myp_check(measured_y_path([root, child], 200.0) is Option::None, "DisplayNone target should be None")
+
+  child.style.display = Display::Flex
+  child.style.position = PositionType::Absolute
+  myp_check(measured_y_path([root, child], 200.0) is Option::None, "Absolute target should be None")
+
+  child.style.position = PositionType::Relative
+  root.style.display = Display::DisplayNone
+  myp_check(measured_y_path([root, child], 200.0) is Option::None, "DisplayNone root should be None")
+}
+
+test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_gen" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  let card = Node::new()
+  card.style.direction = FlexDirection::Column
+  card.style.set_height(Dim::Pt(400.0))
+  let sib = Node::new()
+  sib.style.set_height(Dim::Pt(100.0))
+  let target = Node::new()
+  target.style.set_height(Dim::Pt(32.0))
+  card.add(sib)
+  card.add(target)
+  root.add(card)
+
+  compute(root, width=300.0, height=undef, round=false)
+  let nodes = [root, card, sib, target]
+  let dirty_before : Array[Bool] = []
+  let pcs_before : Array[Bool] = []
+  let pre_before : Array[Int] = []
+  let cgen_before : Array[Int] = []
+  for n in nodes {
+    dirty_before.push(n.dirty)
+    pcs_before.push(n.p_content_sized)
+    pre_before.push(n.pre_gen)
+    cgen_before.push(n.cache_gen)
+  }
+
+  let res = measured_y_path([root, card, target], 300.0)
+  myp_check(res is Some(_), "expected Some from measured_y_path")
+
+  for i in 0..<nodes.length() {
+    let n = nodes[i]
+    myp_check(n.dirty == dirty_before[i], "node \{i} dirty mutated")
+    myp_check(n.p_content_sized == pcs_before[i], "node \{i} p_content_sized mutated")
+    myp_check(n.pre_gen == pre_before[i], "node \{i} pre_gen mutated")
+    myp_check(n.cache_gen == cgen_before[i], "node \{i} cache_gen mutated")
+  }
+
+  // Dirty node must remain dirty and keep its cache_gen and p_content_sized intact.
+  sib.style.set_height(Dim::Pt(140.0))
+  sib.dirty = true
+  card.dirty = true
+  root.dirty = true
+  let sib_pcs = sib.p_content_sized
+  let sib_cgen = sib.cache_gen
+  let res2 = measured_y_path([root, card, target], 300.0)
+  match res2 {
+    Some(y) => myp_check((y - 140.0).abs() < 1.0e-6, "expected updated Y 140.0, got \{y}")
+    Option::None => panic("expected Some(140.0), got None")
+  }
+  myp_check(sib.dirty, "dirty node must stay dirty after measured_y_path")
+  myp_check(sib.p_content_sized == sib_pcs, "dirty node p_content_sized mutated")
+  myp_check(sib.cache_gen == sib_cgen, "dirty node cache_gen mutated")
+}

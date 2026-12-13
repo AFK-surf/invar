@@ -1323,7 +1323,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // tall that was then and where it was scrolled to; none once the hand moves it or all the press set off has ended.
   // Where it was put for that last, and the room kept under what it holds for it: as much as that asks while it is
   // held, then no more than still shows of it)
-  let press_pin : signals::Ref[Option[(View, Array[View], Double, Double)]] = signals::ref_new(Option::None)
+  let press_pin : signals::Ref[Option[(View, Array[View], Double, Double, Bool)]] = signals::ref_new(Option::None)
   let press_put = signals::ref_new(0.0)
   let press_ends = signals::ref_new(false)
   let press_unpin : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -1341,22 +1341,29 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   // (held by what was pressed, as it is laid out showing `shown` of `whole`: put where that is, the room under
   // it as that asks; held no more, that room no more than still shows)
-  let press_held = fn(whole : Double, shown : Double) -> Bool {
+  let press_held = fn(held : View, held_w : Double, whole : Double, shown : Double) -> Bool {
     let room_was = press_room.untracked()
     let x = s.x.untracked()
     let base = whole - press_room.untracked()
     match press_pin.v {
       // (moved since by the hand, or put elsewhere, or what was pressed or what was over it let go: held no more)
-      // (moved since by the hand, or put elsewhere, or what was pressed or what was over it let go: held no more)
-      Some((v, over, _, _)) if x != press_put.v || !v.alive() || collections::arr_iter(over).any(fn(o) { !o.alive() }) => {
+      Some((v, over, _, _, _)) if x != press_put.v || !v.alive() || collections::arr_iter(over).any(fn(o) { !o.alive() }) => {
         press_pin.v = Option::None
         (press_unpin.v)()
       }
       _ => ()
     }
     match press_pin.v {
-      Some((_, over, was, x0)) => {
-        let want = dmax(0.0, x0 + over_h(over) - was)
+      Some((v, over, was, x0, used_y)) => {
+        let now_y = if used_y {
+          match tree.y_in_held(held.at, v.at, held_w) {
+            Some(y) => y
+            Option::None => was
+          }
+        } else {
+          over_h(over)
+        }
+        let want = dmax(0.0, x0 + now_y - was)
         press_room.set(dmax(0.0, want - (base - shown)))
         if want != x {
           s.x.set(want)
@@ -1397,11 +1404,14 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         i = up
       }
       guard i == held.at else { return fn() { } }
-      let was = over_h(over)
+      let (was, used_y) = match tree.y_in_held(held.at, v.at, tree.nodes[held.at].flex.width) {
+        Some(y) => (y, true)
+        Option::None => (over_h(over), false)
+      }
       let x0 = s.x.untracked()
       fn() {
         (press_unpin.v)()
-        press_pin.v = Some((v, over, was, x0))
+        press_pin.v = Some((v, over, was, x0, used_y))
         press_put.v = x0
         press_ends.v = false
         press_unpin.v = self.at_moment(tree.cause_now() + flex::move_most_ms, fn() {
@@ -1414,8 +1424,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let measure_reach = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> Bool {
     let (whole, natural, shown) = {
       let (whole, natural, shown) = sizes(held, w, wm, h, hm)
+      let hs = tree.nodes[held.at].flex.style
+      let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
+      let side = pt(hs.margin_left_kind(), hs.margin_left_value()) +
+      pt(hs.margin_right_kind(), hs.margin_right_value())
+      let held_w = dmax(0.0, w - side)
       // (the room under it for what was pressed changed: measured again with it)
-      if !across && s.whole is Option::None && press_held(whole, shown) {
+      if !across && s.whole is Option::None && press_held(held, held_w, whole, shown) {
         tree.room_bindings_run()
         sizes(held, w, wm, h, hm)
       } else {
