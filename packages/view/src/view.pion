@@ -621,7 +621,15 @@ pub struct Tree {
   mut point_at : (Double, Double)
   mut point_found : Option[(Target, Option[NodeId], Int)]
   mut point_bound : Option[Bound]
-  mut point_then : (Target) -> Unit
+  // (the follow its binding (`point_bound`) is for, kept with it as the points followed after it reuse it: whom it
+  // tells, Tree::follow_point)
+  mut point_follow : Option[PointFollow]
+  // (as the binding that follows the point reads or tells: a point followed then makes a binding anew, as before)
+  mut point_running : Bool
+  // (what is pointed at alone, as one walk for what takes the point finds it (Tree::target_in_core's `with_points`): so
+  // far in it, and as the last such walk found it)
+  mut points_walk : Option[NodeId]
+  mut points_walked : Option[NodeId]
   mut hits : Int
   mut covers_hits : Int
   priv mut scroll_covers_hits : Int
@@ -765,7 +773,8 @@ pub struct Tree {
   rows_order_by_number : collections::OrderedMap[Int, (Int, (Int) -> Option[Int])]
   carried : collections::OrderedMap[Int, (Int, () -> Double)]
   words_edges : collections::OrderedMap[Int, (Int, (Double, Int64))]
-  lists_scrolled : collections::OrderedMap[Int, Scroll]
+  // (each page's list live now, as (its node, its scroll), in the order it was made: a few at most, looked through)
+  lists_scrolled : Array[(Int, Scroll)]
   priv lists_asked : collections::OrderedMap[Int, ListAsked]
   mut rooming : Int
   mut room_marks : Int
@@ -1151,7 +1160,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     point_at: (-1.0, -1.0),
     point_found: Option::None,
     point_bound: Option::None,
-    point_then: fn(_) { },
+    point_follow: Option::None,
+    point_running: false,
+    points_walk: Option::None,
+    points_walked: Option::None,
     hits: 0,
     covers_hits: 0,
     scroll_covers_hits: 0,
@@ -1270,7 +1282,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rows_order_by_number: collections::ordered_map_new(),
     carried: collections::ordered_map_new(),
     words_edges: collections::ordered_map_new(),
-    lists_scrolled: collections::ordered_map_new(),
+    lists_scrolled: [],
     lists_asked: collections::ordered_map_new(),
     rooming: -1,
     room_marks: 0,
@@ -3810,7 +3822,7 @@ fn Tree::bound_run_preflight(self : Tree, b : Bound, w : signals::Watch) -> Bool
     if b.live {
       w.touch()
     }
-    b.moved = []
+    b.moved = empty_transition_scopes
     return false
   }
   self.work.bindings_run += 1
@@ -3862,7 +3874,7 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
     by_clock: false,
     answered: false,
     answered_at: -1.0,
-    moved: [],
+    moved: empty_transition_scopes,
     watch: Option::None,
     run: bound_runs_not,
   }
@@ -3877,7 +3889,7 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
       return
     }
     let scopes = b.moved
-    b.moved = []
+    b.moved = empty_transition_scopes
     bound_push_scopes(scopes)
     let prev_room = current_tree_room_ref.v
     current_tree_room_ref.v = Some(self.room)
@@ -3939,7 +3951,7 @@ fn Tree::pull(self : Tree) -> Unit {
             (b.run)()
           } else {
             b.marked = false
-            b.moved = []
+            b.moved = empty_transition_scopes
           }
         }
         _ => ()
@@ -5010,7 +5022,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         by_clock: false,
         answered: false,
         answered_at: -1.0,
-        moved: [],
+        moved: empty_transition_scopes,
         watch: Option::None,
         run: bound_runs_not,
       }
@@ -5021,7 +5033,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
           return
         }
         let scopes = b.moved
-        b.moved = []
+        b.moved = empty_transition_scopes
         bound_push_scopes(scopes)
         let prev_room = current_tree_room_ref.v
         current_tree_room_ref.v = tree.room_opt
@@ -17763,21 +17775,19 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
   // counted, before it takes them): none of that drawn, where it stood as the change came kept)
   guard !self.in_change() else { return }
   let mut under_pointer = false
-  if !self.lists_scrolled.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(self.lists_scrolled); while true { match (iter_6.next)() { Some((at, _)) => {
-    let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { continue }
-    let h = self.nodes[n.scroll_held]
-    match h.scroll_off {
-      Some(o) if h.live => {
-        let cur = o.at(t)
-        if h.motion.scroll_shown is Some(was) && was != cur && self.pointer_xy.0 >= 0.0 && self.within(at) {
-          under_pointer = true
-        }
-        h.motion_mut().scroll_shown = Some(cur)
+  // (none, nothing to do; one, as a page has, read as it stands; more, their nodes taken first, each looked up again as
+  // it comes: what it does adds or lets go of one, Tree::lists_scrolled_ats)
+  let lists = self.lists_scrolled
+  let count = lists.length()
+  if count == 1 {
+    under_pointer = self.scroll_shown_list(lists[0].0, t)
+  } else if count > 1 {
+    for at in lists_scrolled_ats(lists) {
+      if lists_scrolled_index(lists, at) >= 0 && self.scroll_shown_list(at, t) {
+        under_pointer = true
       }
-      _ => ()
     }
-  }, None => break } } }
+  }
   // (one moved by itself under a still pointer (a wheel's notches easing in, a fling's glide), nothing laid out or
   // placed to say so: what the pointer is over worked out again as it is drawn, not only once all of it comes to rest
   // (Tree::hand_at_end), at the logic's moment, never the drawn clock's)
@@ -17792,6 +17802,27 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
       self.withins_tell_guarded()
     }
   }
+}
+
+///|
+/// Where page's list `at`'s held is drawn off by its column at `t` kept (Tree::scrolls_shown_at's, one list): whether
+/// that moved what it holds under the pointer.
+fn Tree::scroll_shown_list(self : Tree, at : Int, t : Double) -> Bool {
+  let n = self.nodes[at]
+  guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { return false }
+  let h = self.nodes[n.scroll_held]
+  let mut under_pointer = false
+  match h.scroll_off {
+    Some(o) if h.live => {
+      let cur = o.at(t)
+      if h.motion.scroll_shown is Some(was) && was != cur && self.pointer_xy.0 >= 0.0 && self.within(at) {
+        under_pointer = true
+      }
+      h.motion_mut().scroll_shown = Some(cur)
+    }
+    _ => ()
+  }
+  under_pointer
 }
 
 ///|
@@ -21791,7 +21822,9 @@ fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Doubl
 /// Core zero-allocation hit test behind `Tree::target_at` and `Tree::target_in`. Reuses `PerfAux::target_scratch`
 /// when not nested (falling back to fresh scratch buffers if re-entered from `View::takes` / `on_target`), records
 /// `target_last_from_near = (res != top)` before returning `res`, and clears scratch arrays before release.
-fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) -> Target {
+/// `with_points`: in the same walk, what says it is pointed at alone (View::points) there over all that takes it, left
+/// in Tree's `points_walked` (Tree::follow_point's, one walk of the tree for both, each node's View::takes asked once).
+fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, with_points~ : Bool = false) -> Target {
   // (asked untracked again in the batch of an event that found it, nothing changed since: as it found it)
   let keeps = !tracked && self.committing > 0 && self.cause_at >= 0.0
   if keeps {
@@ -21824,6 +21857,12 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) ->
   let bx1 = sc.box_x1
   let by1 = sc.box_y1
   let near = sc.near
+  // (what is pointed at alone found so far in this walk: one walk inside another (a View::takes that follows a point)
+  // keeps its own, the outer one's put back after it)
+  let points_was = self.points_walk
+  if with_points {
+    self.points_walk = Option::None
+  }
   // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found_nodes_raw)
   self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let o = sc.order
@@ -21840,10 +21879,36 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) ->
     }
     // (a gesture answering a hold alone, or one only pointed at that takes no press of its own, takes no press nor
     // drag: what is under it does, as were it not there (Node::points_only))
-    if n.input.hold_only is Some(_) || n.points_only() {
+    let takes_none = n.input.hold_only is Some(_) || n.points_only()
+    if takes_none && !with_points {
       return false
     }
-    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=tracked) {
+    // (whether the finger is on it asked once of it for both: what it is pointed at alone over and what takes it)
+    let on = self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=tracked)
+    // (whether it covers what is under it there, asked at most once: 0 not yet, 1 it does, 2 it does not)
+    let mut covers = 0
+    if with_points && on {
+      if n.points_alone() {
+        self.points_walk = Some(cid)
+      } else if (n.input.on_drag is Some(_) && n.input.claims is Option::None && n.input.hold_only is Option::None) ||
+      n.input.on_press is Some(_) ||
+      n.hosted ||
+      n.input.bit(input_top_row) {
+        self.points_walk = Option::None
+      } else {
+        covers = if self.covers_at(cid, a, x, y) { 1 } else { 2 }
+        if covers == 1 {
+          match self.points_walk {
+            Some(prev) if self.covers_over(prev, cid) => self.points_walk = Option::None
+            _ => ()
+          }
+        }
+      }
+    }
+    if takes_none {
+      return false
+    }
+    if on {
       // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves; one said to
       // point takes only its press: Node::points_only)
       let t = if n.input.on_drag is Some(_) && n.input.claims is Option::None && !n.input.bit(input_points) {
@@ -21855,7 +21920,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) ->
       } else if n.input.bit(input_top_row) {
         TopRow(cid)
       } else {
-        if self.covers_at(cid, a, x, y) {
+        if covers == 1 || (covers == 0 && self.covers_at(cid, a, x, y)) {
           sc.covered = o
           let mut w = 0
           for i in 0..<found.length() {
@@ -21902,6 +21967,10 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) ->
     }
     false
   }, x, y)
+  if with_points {
+    self.points_walked = self.points_walk
+    self.points_walk = points_was
+  }
   let top = self.chosen(found, x, y)
   let res = if near.is_empty() {
     top
@@ -21992,6 +22061,8 @@ pub fn Tree::points_now(self : Tree) -> Option[NodeId] {
 ///|
 /// What says it is pointed at alone (View::points) the pointer at (x, y) is over, where that is drawn over all that
 /// takes it there (what target_in finds: what presses, what is held, an old view, a top row): followed, as target_in.
+/// A walk of its own, what Tree::follow_point finds in the one walk it makes for what takes the point too
+/// (Tree::target_in_core's `with_points`): what tests hold that one to.
 fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   let at = self.logic_said()
   let found : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
@@ -23095,6 +23166,41 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
 }
 
 ///|
+/// One follow of the point (Tree::follow_point): which it is (`mine`, Tree's `point_said` as it was followed), whom it
+/// tells (`then`) and whether the pointer moved to it, as its first telling says (View::on_pointer_moved), what its last
+/// finding found pointed at alone (`hover`) and whether it asked a View::takes. Its binding's own, kept with it (Tree's
+/// `point_follow`) and made the next point's as that is followed with nothing else running it: one binding, one watch
+/// and this for every point followed while the pointer moves, none made anew a move.
+struct PointFollow {
+  mut mine : Int
+  mut then : (Target) -> Unit
+  mut moved : Bool
+  mut hover : Option[NodeId]
+  mut takes_asked : Bool
+}
+
+///|
+/// What a follow of the point found told to whom it tells (PointFollow's `then`); the first telling after the pointer
+/// moved to it, to what is pointed at there too (View::on_pointer_moved), once.
+fn Tree::point_tell(self : Tree, f : PointFollow, t : Target) -> Unit {
+  let moved = f.moved
+  f.moved = false
+  (f.then)(t)
+  if moved {
+    // (to what is pointed at there, the one way it is said: what is pointed at alone over all else there, else what
+    // takes a press or a hold there, Tree::pointed_of)
+    match self.pointed_of(t) {
+      Some(id) if self.alive_id(id) =>
+      match self.nodes[id.at].input.on_pointer_moved {
+        Some(g) => signals::untracked(g)
+        Option::None => ()
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
 fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) -> Unit) -> Unit {
   // (a tree let go of follows nothing: what is told it late, a pointer's move to a tree disposed, not kept by it,
   // `then` holding it)
@@ -23102,23 +23208,7 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
   // (the pointer moved: what it is over as this is first told told so after `then`, View::on_pointer_moved, whoever
   // follows it (Tree::point_at, what hosts the tree); what comes under it after as the layout or the order changes, or
   // the same point followed again, not)
-  let moved = signals::ref_new(x >= 0.0 && y >= 0.0 && (self.pointer_xy != (x, y) || self.moves_are_held()))
-  let then = fn(t : Target) {
-    then(t)
-    if moved.v {
-      moved.v = false
-      // (to what is pointed at there, the one way it is said: what is pointed at alone over all else there, else what
-      // takes a press or a hold there, Tree::pointed_of)
-      match self.pointed_of(t) {
-        Some(id) if self.alive_id(id) =>
-        match self.nodes[id.at].input.on_pointer_moved {
-          Some(f) => signals::untracked(f)
-          Option::None => ()
-        }
-        _ => ()
-      }
-    }
-  }
+  let moved = x >= 0.0 && y >= 0.0 && (self.pointer_xy.0 != x || self.pointer_xy.1 != y || self.moves_are_held())
   self.pointer_now(x, y)
   // (let go of by what was told the pointer moved: nothing told, nothing followed after)
   guard !self.gone else { return }
@@ -23127,14 +23217,60 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
   // it reads) and nothing it read changed since (its watch neither marked nor queued nor stale), and none told it
   // to find it anew (Tree::points_anew): what it found told again, to whom asks now, and the follow kept; no walk of
   // the tree again for what it already follows. A pointer's event asks so of each window more than once.)
-  if !moved.v && x >= 0.0 && y >= 0.0 && self.point_stop is Some(_) && self.point_at == (x, y) && self.point_kept_clean() {
+  if !moved && x >= 0.0 && y >= 0.0 && self.point_stop is Some(_) && self.point_at == (x, y) && self.point_kept_clean() {
     match self.point_found {
       Some((t, hover, hits)) if hits == self.hits && hover == self.points_hover => {
-        self.point_then = then
-        then(t)
-        return
+        match self.point_follow {
+          Some(f) => {
+            f.then = then
+            f.moved = false
+            self.point_tell(f, t)
+            return
+          }
+          Option::None => ()
+        }
       }
       _ => ()
+    }
+  }
+  // (another point, followed by the binding that follows the one before, live and awake, nothing of it running now: as
+  // were that let go and one made anew for this (Tree::point_stopped, then below), its watch reading this point now,
+  // what it read for the one before no longer followed; nothing made)
+  if x >= 0.0 && y >= 0.0 && !self.point_running {
+    if self.point_stop is Some(stop) &&
+    self.point_bound is Some(b) &&
+    self.point_follow is Some(f) &&
+    b.live &&
+    b.watch is Some(w) &&
+    !w.gone() &&
+    !w.resting() {
+      self.point_said = self.point_said + 1
+      self.point_found = Option::None
+      self.points_hover = Option::None
+      self.point_at = (x, y)
+      let mine = self.point_said
+      f.mine = mine
+      f.then = then
+      f.moved = moved
+      f.hover = Option::None
+      f.takes_asked = false
+      // (as a binding made anew stands: no transition kept for it, no cause, no clock, no answer)
+      b.moved = empty_transition_scopes
+      b.told_at = -1.0
+      b.by_clock = false
+      b.answered = false
+      b.answered_at = -1.0
+      b.pointer_pass = -1
+      // (what stops it held aside as it runs, as a binding being made has none said yet: what lets the point go as it
+      // runs (another point, none, the tree let go) leaves it be, stopped once it ran, its number no longer this one)
+      self.point_stop = Option::None
+      (b.run)()
+      if self.gone || self.point_said != mine {
+        stop()
+      } else {
+        self.point_stop = Some(stop)
+      }
+      return
     }
   }
   self.point_stopped()
@@ -23145,36 +23281,47 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
     return
   }
   self.point_at = (x, y)
-  self.point_then = then
   // (this one the one followed from now: what it is first told may let it go (another point, none, the tree let go),
   // which this one's number then no longer is)
   let mine = self.point_said
-  // (whether its last finding asked a View::takes: then what it found is never told again for it)
-  let takes_asked = signals::ref_new(false)
+  let f : PointFollow = PointFollow::{ mine: mine, then: then, moved: moved, hover: Option::None, takes_asked: false }
+  self.point_follow = Some(f)
   let stop = self.queued(fn() {
+    let running_was = self.point_running
+    self.point_running = true
     let asked_was = self.hit_takes_asked
     self.hit_takes_asked = false
-    let (t, from_near) = self.target_in(x, y, tracked=true)
-    let p = match (from_near, t, self.points_over(x, y)) {
-      (true, Pressed(tid), Some(pid)) | (true, Dragged(tid), Some(pid)) =>
-      if self.over_all_of(pid) > self.over_all_of(tid) {
-        Some(pid)
-      } else {
-        None
+    // (the point it follows now: the one it was made for, or one followed after it by it)
+    let (px, py) = self.point_at
+    // (what takes it and what is pointed at alone there, in one walk of the tree)
+    let t = self.target_in_core(px, py, tracked=true, with_points=true)
+    let from_near = self.perf.target_last_from_near
+    let points = self.points_walked
+    f.hover = if from_near {
+      match t {
+        Pressed(tid) | Dragged(tid) =>
+        match points {
+          Some(pid) => if self.over_all_of(pid) > self.over_all_of(tid) { Some(pid) } else { None }
+          Option::None => points
+        }
+        _ => points
       }
-      (_, _, p) => p
-    }
-    takes_asked.v = self.hit_takes_asked
-    self.hit_takes_asked = asked_was || self.hit_takes_asked
-    (t, p)
-  }, fn(found) {
-    self.points_hover = found.1
-    if self.point_said == mine {
-      self.point_found = if takes_asked.v { Option::None } else { Some((found.0, found.1, self.hits)) }
-      (self.point_then)(found.0)
     } else {
-      then(found.0)
+      points
     }
+    f.takes_asked = self.hit_takes_asked
+    self.hit_takes_asked = asked_was || self.hit_takes_asked
+    self.point_running = running_was
+    t
+  }, fn(t) {
+    let running_was = self.point_running
+    self.point_running = true
+    self.points_hover = f.hover
+    if self.point_said == f.mine {
+      self.point_found = if f.takes_asked { Option::None } else { Some((t, f.hover, self.hits)) }
+    }
+    self.point_tell(f, t)
+    self.point_running = running_was
   }, bound=fn(b) { self.point_bound = Some(b) })
   if self.gone || self.point_said != mine {
     stop()
@@ -23692,8 +23839,9 @@ fn Tree::point_stopped(self : Tree) -> Unit {
   self.point_found = Option::None
   self.point_bound = Option::None
   // (what it told what it found to, which holds the tree (it tells the tree's own nodes): let go of, or the tree is
-  // held by it for good. A follow let go of tells only its own `then`; one followed after says its own)
-  self.point_then = fn(_) { }
+  // held by it for good. A follow let go of tells only its own `then`, held by its binding alone, let go with it; one
+  // followed after says its own)
+  self.point_follow = Option::None
   match self.point_stop {
     Some(stop) => stop()
     Option::None => ()
@@ -23711,17 +23859,23 @@ pub fn Tree::pointed_to(self : Tree, now : Option[NodeId]) -> Unit {
     self.hand_told(was, fn(n) { n.input.pointed_cell }, false)
     self.hand_told(now, fn(n) { n.input.pointed_cell }, true)
     // (and what holds either, as what it is over comes into it or leaves it: View::pointed_in)
-    for id in [was, now] {
-      guard id is Some(i) && self.alive_id(i) else { continue }
-      let mut at = i.at
-      while at >= 0 {
-        match self.nodes[at].input.pointed_in_cell {
-          Some(c) => c.set(self.lit_every || self.pointed_within_at(at))
-          Option::None => ()
-        }
-        at = self.nodes[at].parent
-      }
+    self.pointed_in_told(was)
+    self.pointed_in_told(now)
+  }
+}
+
+///|
+/// What holds `id` told whether what the pointer is over is within it (View::pointed_in): Tree::pointed_to's, of the
+/// one it was over and the one it is over, each in turn.
+fn Tree::pointed_in_told(self : Tree, id : Option[NodeId]) -> Unit {
+  guard id is Some(i) && self.alive_id(i) else { return }
+  let mut at = i.at
+  while at >= 0 {
+    match self.nodes[at].input.pointed_in_cell {
+      Some(c) => c.set(self.lit_every || self.pointed_within_at(at))
+      Option::None => ()
     }
+    at = self.nodes[at].parent
   }
 }
 

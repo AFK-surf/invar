@@ -240,7 +240,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
   // (read, not taken: sizes steady judges the same frame after and takes them)
   let answered = self.props_answered_seen(before, now)
   let changed = self.boxes_changed_seen(before, now)
-  let ats = collections::ordered_map_keys_iter(self.lists_scrolled).to_array()
+  let ats = lists_scrolled_ats(self.lists_scrolled)
   ats.sort()
   let row_ks = collections::ordered_map_keys_iter(self.rows_named).to_array()
   row_ks.sort()
@@ -251,7 +251,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     let at = ats[ai]
 
     guard at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.held_from_root(at) && !self.out_at(at) &&
-    collections::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
+    lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       continue
     }
     let list_id : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen }
