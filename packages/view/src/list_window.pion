@@ -3922,10 +3922,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Option::None => false
     }
   }
-  // (directional offscreen prefetch: at most `prefetch_max` rows ahead of the scroll frontier, strictly disjoint from
-  // `shown_now`, `seen_rows`, `sight_now`, and pinned keys; mounted 1 row per idle scroll frame and promoted with zero
-  // rebuild when scrolled into view)
+  // (directional offscreen prefetch: at most `prefetch_max` rows ahead of the scroll frontier for slow/small scrolls,
+  // or `prefetch_max_fast` rows ahead with immediate 1st-frame arming when a single frame moves `>= prefetch_fast_delta`;
+  // strictly disjoint from `shown_now`, `seen_rows`, `sight_now`, and pinned keys; mounted 1 row per idle scroll frame
+  // and promoted with zero rebuild when scrolled into view)
   let prefetch_max = 2
+  let prefetch_max_fast = 3
+  let prefetch_fast_delta = 12.0
   let prefetch_arm_frames = 3
   let prefetch_keys : Array[Int] = []
   let prefetch_dir = signals::ref_new(0)
@@ -3937,6 +3940,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let prefetch_frontier_gen = signals::ref_new(0)
   let prefetch_warm_gen = signals::ref_new(-1)
   let prefetch_warm_dir = signals::ref_new(0)
+  let prefetch_warm_cap = signals::ref_new(0)
   let bump_prefetch_frontier = fn() { prefetch_frontier_gen.v = prefetch_frontier_gen.v + 1 }
   let clear_prefetch = fn() {
     guard !prefetch_keys.is_empty() else { return }
@@ -3961,12 +3965,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     prefetch_armed.v = false
     prefetch_warm_gen.v = -1
     prefetch_warm_dir.v = 0
+    prefetch_warm_cap.v = 0
   }
   clear_prefetch_ref.v = reset_prefetch_scroll
-  let prefetch_frontier = fn(all : Places[Int], vis : Array[Int], dir : Int) -> Array[Int] {
+  let prefetch_frontier = fn(all : Places[Int], vis : Array[Int], dir : Int, limit : Int) -> Array[Int] {
     let out : Array[Int] = []
     let n = all.length()
-    guard dir != 0 && n > 0 && !vis.is_empty() else { return out }
+    guard dir != 0 && n > 0 && !vis.is_empty() && limit > 0 else { return out }
     let mut lo = n
     let mut hi = -1
     for k in vis {
@@ -3982,7 +3987,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let has_tails = !all.tail_spans.is_empty()
     if dir > 0 {
       let mut idx = hi + 1
-      while idx < n && out.length() < prefetch_max {
+      while idx < n && out.length() < limit {
         if has_tails {
           let ni = all.tail_skip_fwd(idx)
           if ni != idx {
@@ -3995,7 +4000,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     } else {
       let mut idx = lo - 1
-      while idx >= 0 && out.length() < prefetch_max {
+      while idx >= 0 && out.length() < limit {
         if has_tails {
           let ni = all.tail_skip_bwd(idx)
           if ni != idx {
@@ -4015,7 +4020,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       clear_prefetch()
       return
     }
-    let frontier = prefetch_frontier(all, vis, dir)
+    let frontier = prefetch_frontier(all, vis, dir, prefetch_max_fast)
     let cur_slots = slot_keys.untracked()
     let keep : Array[Int] = []
     let drop : Array[Int] = []
@@ -4041,8 +4046,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     signals::end_batch()
   }
-  let pick_prefetch_cand = fn(all : Places[Int], dir : Int, ignore_existing : Bool) -> Option[Int] {
-    let frontier = prefetch_frontier(all, shown_now, dir)
+  let pick_prefetch_cand = fn(all : Places[Int], dir : Int, ignore_existing : Bool, limit : Int) -> Option[Int] {
+    let frontier = prefetch_frontier(all, shown_now, dir, limit)
     guard !frontier.is_empty() else { return Option::None }
     let cur_slots = slot_keys.untracked()
     for k in frontier {
@@ -5166,13 +5171,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let visible = window(all, x, vh, lo, hi, true)
     let now = with_end(all, visible, top_now(counted(all.col), signals::untracked(at)), vh)
-    // When frame budgeting is active, never mount new rows directly inside this reactive effect:
-    // if the shared frame budget is already exhausted after earlier work (e.g. an incoming Core
-    // message or another list), defer to the next frame; otherwise route to `fill()` so rows mount
-    // one-by-one against the shared deadline.
-    if self.tree.frame_budget_active() {
+    // When frame budgeting is active (or configured on this tree during an inter-frame input event),
+    // never mount new rows directly inside this reactive effect:
+    // if outside `frame_body` or if the shared frame budget is already exhausted after earlier work,
+    // route to `fill()` on the next budgeted frame so rows mount one-by-one against the shared deadline.
+    if self.tree.frame_budget_active() || self.tree.frame_budget_configured() {
       let needs_new_mount = collections::arr_iter(now).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
       if needs_new_mount {
+        if !self.tree.frame_budget_active() {
+          laid_again()
+          return
+        }
         if self.tree.frame_hydration_blocked(self.at) {
           yielded_frame.v = self.tree.frame_seq()
           set_yielded_incomplete(true)
@@ -5181,7 +5190,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         laid_again()
         return
-      } else {
+      } else if self.tree.frame_budget_active() {
         self.tree.release_hydration_owner(self.at)
       }
     }
@@ -5212,7 +5221,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // glyph prewarm complete before the row enters the viewport. Once the 2-row frontier is warm, pure scroll frames
   // return `(0, -1, 0)` and skip the effect entirely (0 builds, 0 layouts).
   self.reacts(fn() {
-    guard s.seen.get() is Some((_, vh)) && vh > 0.0 else { return (0, -1, 0) }
+    guard s.seen.get() is Some((_, vh)) && vh > 0.0 else { return (0, -1, 0, 0) }
     let x = at()
     let _ = made.get()
     let all_col = laid.get()
@@ -5227,65 +5236,81 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       flip_way.untracked() is Option::None &&
       !shown_now.is_empty() &&
       all_col.length() > 0 else {
-        return (0, -1, 0)
+        return (0, -1, 0, 0)
       }
       let logical_x = x - s.corrected
       let delta = match prefetch_last_x.v {
         Some(prev_x) => logical_x - prev_x
         Option::None => {
           prefetch_last_x.v = Some(logical_x)
-          return (0, -1, 0)
+          return (0, -1, 0, 0)
         }
       }
-      if delta.abs() <= 0.000001 {
-        return (0, -1, 0)
+      let abs_delta = delta.abs()
+      if abs_delta <= 0.000001 {
+        return (0, -1, 0, 0)
+      }
+      if abs_delta > vh {
+        prefetch_dir.v = 0
+        prefetch_streak.v = 0
+        prefetch_armed.v = false
+        prefetch_warm_gen.v = -1
+        prefetch_warm_dir.v = 0
+        prefetch_warm_cap.v = 0
+        prefetch_last_x.v = Some(logical_x)
+        return (0, -1, 0, 0)
       }
       let dir = if delta > 0.0 { 1 } else { -1 }
+      let fast = abs_delta >= prefetch_fast_delta
+      let cap = if fast { prefetch_max_fast } else { prefetch_max }
       let reversed = prefetch_dir.v != 0 && prefetch_dir.v != dir
       if !reversed &&
       prefetch_armed.v &&
       prefetch_warm_gen.v == prefetch_frontier_gen.v &&
-      prefetch_warm_dir.v == dir {
+      prefetch_warm_dir.v == dir &&
+      prefetch_warm_cap.v >= cap {
         prefetch_last_x.v = Some(logical_x)
-        return (0, -1, 0)
+        return (0, -1, 0, 0)
       }
-      guard past_made.untracked() is Option::None else { return (0, -1, 0) }
+      guard past_made.untracked() is Option::None else { return (0, -1, 0, 0) }
       if reversed {
         prefetch_streak.v = 1
         prefetch_armed.v = false
+        prefetch_warm_cap.v = 0
         if !prefetch_keys.is_empty() {
           prefetch_action_seq.v = prefetch_action_seq.v + 1
-          return (dir, -1, prefetch_action_seq.v)
+          return (dir, -1, cap, prefetch_action_seq.v)
         }
         prefetch_last_x.v = Some(logical_x)
         prefetch_dir.v = dir
-        return (0, -1, 0)
+        return (0, -1, 0, 0)
       }
       let next_streak = if prefetch_dir.v == dir { prefetch_streak.v + 1 } else { 1 }
       prefetch_streak.v = next_streak
       if !prefetch_armed.v {
-        if next_streak < prefetch_arm_frames {
+        if !fast && next_streak < prefetch_arm_frames {
           prefetch_last_x.v = Some(logical_x)
           prefetch_dir.v = dir
-          return (0, -1, 0)
+          return (0, -1, 0, 0)
         }
         prefetch_armed.v = true
       }
       let all = places(all_col)
-      let cand = pick_prefetch_cand(all, dir, false)
+      let cand = pick_prefetch_cand(all, dir, false, cap)
       if cand is Some(_) {
         prefetch_action_seq.v = prefetch_action_seq.v + 1
-        (dir, cand.unwrap_or(-1), prefetch_action_seq.v)
+        (dir, cand.unwrap_or(-1), cap, prefetch_action_seq.v)
       } else {
         prefetch_warm_gen.v = prefetch_frontier_gen.v
         prefetch_warm_dir.v = dir
+        prefetch_warm_cap.v = cap
         prefetch_last_x.v = Some(logical_x)
         prefetch_dir.v = dir
-        (0, -1, 0)
+        (0, -1, 0, 0)
       }
     })
   }, fn(act) {
-    let (dir, cand, _) = act
+    let (dir, cand, cap, _) = act
     guard dir != 0 && self.alive() else { return }
     guard self.tree.rooming != self.at &&
     !self.tree.nowhere_at(self.at) &&
@@ -5302,6 +5327,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if prefetch_dir.v != 0 && prefetch_dir.v != dir {
       clear_prefetch()
       prefetch_armed.v = false
+      prefetch_warm_cap.v = 0
     }
     prefetch_dir.v = dir
     if column.refills != prefetch_refills.v {
@@ -5310,16 +5336,19 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       clear_prefetch()
     }
     guard cand >= 0 &&
-    prefetch_keys.length() < prefetch_max &&
+    prefetch_keys.length() < cap &&
     !shown_now.contains(cand) &&
     !prefetch_keys.contains(cand) &&
     !collections::ordered_map_contains_mapkey(showing, cand) else {
       return
     }
-    let budget_ok = !self.tree.frame_budget_active() ||
-    (!self.tree.frame_hydration_blocked(self.at) &&
+    let budget_ok = if self.tree.frame_budget_active() {
+      !self.tree.frame_hydration_blocked(self.at) &&
       !self.tree.frame_budget_exceeded() &&
-      self.tree.frame_rows_mounted() == 0)
+      self.tree.frame_rows_mounted() == 0
+    } else {
+      !self.tree.frame_budget_configured()
+    }
     guard budget_ok else { return }
     if slot_keys.untracked().contains(cand) && collections::ordered_map_get_mapkey(shown, cand) is Some(c) {
       prefetch_keys.push(cand)
@@ -6509,6 +6538,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         prefetch_armed.v = false
         prefetch_warm_gen.v = -1
         prefetch_warm_dir.v = 0
+        prefetch_warm_cap.v = 0
       }
     }
     show_only(found)
