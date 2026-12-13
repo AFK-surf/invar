@@ -2469,7 +2469,6 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within? : Bool) -> Unit {
     }
     n.flex.dirty = true
     n.flex.pre_gen = -1
-    n.flex.m_out_gen = -1
     // (in what lays out alone, laid out as big as it was asked before: laid out again from it, nothing above it)
     if stop_alone {
       // (once a pass however much under it is marked: what is made in it marks each node it makes)
@@ -2506,7 +2505,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
     self.alone_due_popped(at)
     let n = self.nodes[at]
     if n.live && n.flex.dirty {
-      let mut highest_dirty = -1
+      let mut anc_dirty = false
       // (in what is laid out nowhere (a page under the one on top, a pane switched off): not laid out at all, its change
       // kept (dirty) for when it shows, and laid out whole then with what holds it; what it holds otherwise laid out
       // alone for each change of it, for nothing seen, e.g. hidden lists under an active page)
@@ -2521,19 +2520,20 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           break
         }
         if !pn.slot && pn.flex.dirty {
-          highest_dirty = p
+          anc_dirty = true
         }
         p = pn.parent
       }
-      let anc_dirty = highest_dirty >= 0
       if nowhere || top != 0 {
-        let mut i = n.parent
-        while i >= 0 && (!nowhere || i != p) {
-          let m = self.nodes[i]
-          if !m.slot {
-            m.flex.dirty = true
+        if top != 0 {
+          let mut i = n.parent
+          while i >= 0 {
+            let m = self.nodes[i]
+            if !m.slot {
+              m.flex.dirty = true
+            }
+            i = m.parent
           }
-          i = m.parent
         }
         continue
       }
@@ -2557,8 +2557,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
               if !m.slot {
                 m.flex.dirty = true
                 if m.input.alone && m.flex.laid_given() {
-                  // (once, however many it holds ask it in this pass)
-                  self.alone_due_push(self.perf_aux(), i)
+                  self.alone_due.push(i)
                   break
                 }
               }
@@ -2568,19 +2567,15 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           _ => ()
         }
       } else {
-        // (no longer as it was asked, or what holds it already to be laid out: laid out with what holds it, stopping at
-        // an enclosing boundary once past the highest dirty ancestor)
-        let mut past_dirty = highest_dirty < 0
+        // (no longer as it was asked, or what holds it already to be laid out: laid out with what holds it, by the
+        // layout of all of it after this)
         let mut i = n.parent
         while i >= 0 {
-          if i == highest_dirty {
-            past_dirty = true
-          }
           let m = self.nodes[i]
           if !m.slot {
             m.flex.dirty = true
-            if m.input.alone && m.flex.laid_given() && past_dirty {
-              self.alone_due_push(self.perf_aux(), i)
+            if m.input.alone && m.flex.laid_given() && !anc_dirty {
+              self.alone_due.push(i)
               break
             }
           }

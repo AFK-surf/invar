@@ -356,7 +356,6 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
       n.flex.dirty = true
       n.flex.cache_gen = -1
       n.flex.pre_gen = -1
-      n.flex.m_out_gen = -1
       i = n.parent
     }
     self.ox_invalidate()
