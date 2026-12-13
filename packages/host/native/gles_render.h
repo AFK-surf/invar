@@ -9920,6 +9920,49 @@ static inline void sp_diag_record(int reason, uint32_t sub, int age, int shown) 
   sp_diag.last_shown = shown;
 }
 
+// (a benchmark or a replay, as it begins measuring) surface_part's counts and last reason put back to none
+static inline void gl_surface_part_diag_reset(void) { memset(&sp_diag, 0, sizeof sp_diag); }
+
+// (the same) the lookahead counts since last taken (`out`: batched, chained, chain runs), put back to 0; read only
+// where asked, the counters themselves bumped as before
+static inline void gl_lookahead_diag_take(int out[3]) {
+  out[0] = lookahead_batched;
+  out[1] = lookahead_chained;
+  out[2] = lookahead_chain_runs;
+  lookahead_batched = lookahead_chained = lookahead_chain_runs = 0;
+}
+
+// A benchmark's diagnostics in one (mb_render_gpu_diag_take), `out` (cap >= 32): [0..21] gl_gpu_stages_take's (-1 each
+// where it times none), [22..27] surface_part's hits, misses, last reason, sub, age and shown, [28..30] lookahead's
+// batched, chained and chain runs (taken: back to 0), [31] 1 where the stages were timed, else 0. 32, or 0 (`out` left
+// alone) where `cap` is less. (The drawing thread, its context current: the frames timed and finished since the last
+// one drawn polled first, so the last frame's results are not left for a next frame that never comes.)
+static inline int32_t gl_bench_diag_take(double *out, int32_t cap) {
+  if (!out || cap < 32) return 0;
+  for (int i = 0; i < 32; i++) out[i] = 0.0;
+  if (__atomic_load_n(&gs.on, __ATOMIC_ACQUIRE) && gs_ready()) gs_poll();
+  if (gl_gpu_stages_take(out)) {
+    out[31] = 1.0;
+  } else {
+    for (int i = 0; i < 22; i++) out[i] = -1.0;
+    out[31] = 0.0;
+  }
+  MBGlSurfacePartDiag sp;
+  gl_surface_part_diag_take(&sp);
+  out[22] = sp.hits;
+  out[23] = sp.misses;
+  out[24] = sp.last_reason;
+  out[25] = sp.last_sub;
+  out[26] = sp.last_age;
+  out[27] = sp.last_shown;
+  int la[3];
+  gl_lookahead_diag_take(la);
+  out[28] = la[0];
+  out[29] = la[1];
+  out[30] = la[2];
+  return 32;
+}
+
 static int damage_capture(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces,
                             const double *key, double *bounds) {
   Grab m;

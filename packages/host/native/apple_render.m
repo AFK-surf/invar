@@ -8869,6 +8869,18 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   return off_target ? 1 : 0;
 }
 
+// A benchmark's GPU diagnostics (bench_gpu --replay; gles_render.h gl_bench_diag_take's layout): Metal's frame GPU
+// time is mb_render_draw_timed's out[1]; no stage, surface_part or lookahead counts here, so each said unknown (-1),
+// [31] 0.
+void mb_render_gpu_diag_enable(int32_t every) { (void)every; }
+
+int32_t mb_render_gpu_diag_take(double *out, int32_t cap) {
+  if (!out || cap < 32) return 0;
+  for (int i = 0; i < 32; i++) out[i] = -1.0;
+  out[31] = 0.0;
+  return 0;
+}
+
 // Draws a frame into the offscreen texture as a window's frame is drawn
 // (the ring of buffers, one command buffer), waits for it and times it:
 // out[0] the CPU time of uploading and encoding it, out[1] its GPU time

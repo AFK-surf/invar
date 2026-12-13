@@ -4,6 +4,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #include "linux_vmhwm.h"
+#include "mbfb_replay.h"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -49,6 +50,76 @@ extern void mb_render_draw_timed(const float *inst, int32_t count, double r, dou
 void invar_bench_gpu_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   mb_render_draw_timed(inst, count, r, g, b, out);
 }
+
+// ---- --replay: an MBFB1 stream (mbfb_replay.h) drawn offscreen frame by frame ----
+
+extern int mb_render_init_offscreen(double w, double h, double scale);
+extern void mb_host_set_dark(int32_t dark);
+extern void mb_host_render_dirty(double x, double y, double w, double h);
+extern void mb_render_gpu_diag_enable(int32_t every);
+extern int32_t mb_render_gpu_diag_take(double *out, int32_t cap);
+
+static MbfbStream replay_stream;
+
+// Loads the stream at `path` (its images' ids put to none where `zero_textures`): MBFB_OK and `hdr` (6: w, h, scale,
+// dark, frame_count, the image ids put to none), or the error, said on stderr.
+int32_t invar_bench_gpu_replay_open(const char *path, int64_t path_len, int32_t zero_textures, double *hdr) {
+  mbfb_free(&replay_stream);
+  if (path_len < 0) path_len = 0;
+  int err = mbfb_load(path, (size_t)path_len, &replay_stream);
+  if (err != MBFB_OK) {
+    fprintf(stderr, "invar-bench-gpu: --replay %.*s: %s\n", (int)path_len, path, mbfb_error_name(err));
+    return err;
+  }
+  uint64_t zeroed = zero_textures ? mbfb_zero_textures(&replay_stream) : 0;
+  hdr[0] = replay_stream.w;
+  hdr[1] = replay_stream.h;
+  hdr[2] = replay_stream.scale;
+  hdr[3] = (replay_stream.flags & MBFB_FLAG_DARK) ? 1.0 : 0.0;
+  hdr[4] = replay_stream.frame_count;
+  hdr[5] = (double)zeroed;
+  return MBFB_OK;
+}
+
+static void replay_frame(const MbfbFrame *f, double *timing) {
+  if (f->dirty_whole || f->dirty_n == 0) {
+    mb_host_render_dirty(0, 0, -1, -1);
+  } else {
+    for (uint32_t k = 0; k < f->dirty_n; k++)
+      mb_host_render_dirty(f->dirty[k * 4], f->dirty[k * 4 + 1], f->dirty[k * 4 + 2], f->dirty[k * 4 + 3]);
+  }
+  static const float none[MBFB_INST_FLOATS] = {0};
+  mb_render_draw_timed(f->inst ? f->inst : none, (int32_t)f->inst_count, f->clear[0], f->clear[1], f->clear[2],
+                       timing);
+}
+
+// Draws the loaded stream offscreen: `warmup` passes untimed, then the diagnostics begun and `loops` passes, each
+// frame's CPU and GPU ms into cpu[] and gpu[] (loops * frame_count each), the diagnostics taken into diag (32). How many
+// frames were timed, or -1 where there is no offscreen renderer.
+int32_t invar_bench_gpu_replay_run(int32_t warmup, int32_t loops, double *cpu, double *gpu, double *diag) {
+  if (!replay_stream.frames) return -1;
+  if (!mb_render_init_offscreen(replay_stream.w, replay_stream.h, replay_stream.scale)) return -1;
+  mb_host_set_dark((replay_stream.flags & MBFB_FLAG_DARK) ? 1 : 0);
+  double t[2];
+  for (int32_t l = 0; l < warmup; l++)
+    for (uint32_t i = 0; i < replay_stream.frame_count; i++) replay_frame(&replay_stream.frames[i], t);
+  mb_render_gpu_diag_enable(1);
+  int32_t n = 0;
+  for (int32_t l = 0; l < loops; l++) {
+    for (uint32_t i = 0; i < replay_stream.frame_count; i++) {
+      t[0] = 0.0;
+      t[1] = -1.0;
+      replay_frame(&replay_stream.frames[i], t);
+      cpu[n] = t[0];
+      gpu[n] = t[1];
+      n++;
+    }
+  }
+  mb_render_gpu_diag_take(diag, 32);
+  return n;
+}
+
+void invar_bench_gpu_replay_close(void) { mbfb_free(&replay_stream); }
 
 int32_t invar_bench_gpu_platform_id(void) {
 #if defined(__APPLE__)

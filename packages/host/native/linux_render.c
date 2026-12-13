@@ -626,6 +626,22 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
   out[1] = -1;
 }
 
+// A benchmark's GPU diagnostics (bench_gpu --replay): the frames' GPU time by stage (gles_render.h gl_gpu_stages_*,
+// one frame in `every` timed), surface_part's and lookahead's counts, all put back to none as it begins; taken whole
+// with mb_render_gpu_diag_take (gl_bench_diag_take's 32). Off until asked: a window's frames are never timed for it.
+static void *diag_gs_proc(const char *name) { return (void *)eglGetProcAddress(name); }
+
+void mb_render_gpu_diag_enable(int32_t every) {
+  gl_gpu_stages_enable(every > 0 ? every : 1, diag_gs_proc);
+  double dropped[22];
+  gl_gpu_stages_take(dropped);
+  gl_surface_part_diag_reset();
+  int discard[3];
+  gl_lookahead_diag_take(discard);
+}
+
+int32_t mb_render_gpu_diag_take(double *out, int32_t cap) { return gl_bench_diag_take(out, cap); }
+
 // what was decoded meanwhile made textures (mb_host_present does), then a while for more
 void mb_render_spin(double ms) {
   struct timespec t = {(time_t)(ms / 1000), (long)(fmod(ms, 1000) * 1e6)};
