@@ -5738,25 +5738,28 @@ static id<MTLTexture> layer_tex_of(int lid) {
 
 // The texture of picture, stream, or offscreen layer `tid` (> 0) for the frame being drawn (at_texs), nil where it has none yet.
 static id<MTLTexture> tex_of(int tid) {
+  if (tid <= 0) return nil;
   if (at_texs) {
     id t = at_texs[@(tid)];
     return t == (id)NSNull.null ? nil : t;
   }
   return tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
        : tid > MB_STREAM_TEX ? mb_stream_texture(tid - MB_STREAM_TEX)
-       : tid > 0 ? mb_image_texture(tid) : nil;
+       : mb_image_texture(tid);
 }
 
 // The textures of the pictures, streams, and layers `f` draws (`count` instances), looked up now (the main thread), for the
-// queue to draw them by: a picture's not decoded yet NSNull (drawn without it, encode_missing).
+// queue to draw them by: a picture's not decoded yet NSNull (drawn without it, encode_missing). Returns nil when no
+// instance references an external texture so plain rect/text/shadow frames allocate nothing.
 static NSMutableDictionary<NSNumber *, id> *frame_texs(const float *f, int32_t count) {
-  NSMutableDictionary<NSNumber *, id> *d = [NSMutableDictionary new];
+  NSMutableDictionary<NSNumber *, id> *d = nil;
   int last = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int tid = (int)b[20];
     if (tid <= 0 || tid == last || (int)(b[5] + 0.5f) == 9) continue;
     last = tid;
+    if (!d) d = [NSMutableDictionary new];
     NSNumber *k = @(tid);
     if (d[k]) continue;
     id<MTLTexture> t = tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
@@ -5765,6 +5768,27 @@ static NSMutableDictionary<NSNumber *, id> *frame_texs(const float *f, int32_t c
     d[k] = t ?: (id)NSNull.null;
   }
   return d;
+}
+
+// Single-pass scan over frame instances for glass, adaptive glass, live video streams, and external textures.
+static void mb_scan_frame_insts(const float *f, int32_t count, int *out_glass, int *out_has_ad, int *out_streams,
+                                int *out_has_ext_tex) {
+  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    float t = b[20];
+    if (t < 0.0f) glass = 1;
+    else if (t > 0.0f) {
+      if (!streams && t > (float)MB_STREAM_TEX && t <= (float)MB_LAYER_TEX) streams = 1;
+      if (!has_ext_tex && (int)t > 0 && (int)(b[5] + 0.5f) != 9) has_ext_tex = 1;
+    }
+    if (!has_ad && (int)(b[5] + 0.5f) == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) has_ad = 1;
+    if (glass && has_ad && streams && has_ext_tex) break;
+  }
+  if (out_glass) *out_glass = glass;
+  if (out_has_ad) *out_has_ad = has_ad;
+  if (out_streams) *out_streams = streams;
+  if (out_has_ext_tex) *out_has_ext_tex = has_ext_tex;
 }
 
 // Whether a grab's rectangle meets any of `parts[0..n_parts)` (all of it where drawn whole).
@@ -8043,13 +8067,10 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   fr->ps_gen = rw->ps_gen;
   rw->ps_quiet = 0;
   ps_next_clear(rw);
-  // (whether it has glass, which copies what is drawn under it out of what it is drawn into: slot 20 negative)
-  int has_ad = 0;
-  for (int32_t i = 0; i < count; i++) {
-    const float *b = f + (size_t)i * MB_INST;
-    if (b[20] < 0.0f) fr->glass = 1;
-    if (!has_ad && (int)(b[5] + 0.5f) == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) has_ad = 1;
-  }
+  // Single-pass scan for glass (slot 20 negative), adaptive glass, video streams, and external textures.
+  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0;
+  mb_scan_frame_insts(f, count, &glass, &has_ad, &streams, &has_ext_tex);
+  fr->glass = glass;
   if (has_ad) atomic_store(&rw->ad_has_adaptive, 1);
   if (atomic_load(&rw->ad_settling) && rw->said.told && !rw->said.whole) {
     os_unfair_lock_lock(&present_mu);
@@ -8067,11 +8088,6 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   rw->last_atlas_seq = fr->atlas_seq;
   fr->lat = mb_latency_built();
   through_n = 0;
-  int streams = 0;
-  for (int32_t i = 0; i < count && !streams; i++) {
-    float t = f[i * MB_INST + 20];
-    streams = t > (float)MB_STREAM_TEX && t <= (float)MB_LAYER_TEX;
-  }
   int result = 0;
   if (mlayer.presentsWithTransaction || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
@@ -8092,7 +8108,7 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
     size_t n = (size_t)(count > 0 ? count : 0) * MB_INST * sizeof(float);
     fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
     if (n > 0) memcpy(fr->inst, f, n);
-    fr->texs = frame_texs(f, count);
+    fr->texs = has_ext_tex ? frame_texs(f, count) : nil;
     keep_last(count, r, g, b);
     shown_ok = 1;
     MBRenderWin *w = rw;

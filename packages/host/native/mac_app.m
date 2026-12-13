@@ -230,6 +230,8 @@ static NSView *the_box;
 @property(nonatomic) BOOL spaceHeld;
 @property(nonatomic) BOOL closing;
 @property(nonatomic) int32_t editCan;
+@property(nonatomic) BOOL cachedWindowCornerValid;
+@property(nonatomic) double cachedWindowCorner;
 @end
 static uint64_t a11y_next_gen = 1;
 @implementation MBWinSlot
@@ -240,10 +242,41 @@ static uint64_t a11y_next_gen = 1;
   }
   return self;
 }
+- (void)setWin:(NSWindow *)win {
+  if (_win != win) {
+    _win = win;
+    _cachedWindowCornerValid = NO;
+  }
+}
 - (void)dealloc {
   mb_hit_rects_free(&hitRects);
 }
 @end
+// Per-frame cached system appearance & accessibility display settings; invalidated by KVO / notifications and on app activation.
+static atomic_int cached_system_dark = -1;
+static atomic_int cached_voiceover = -1;
+static atomic_int cached_a11y_display_valid = 0;
+static int32_t cached_reduce_motion = 0;
+static int32_t cached_reduce_transparency = 0;
+static int32_t cached_increase_contrast = 0;
+static id a11y_display_observer = nil;
+static id settings_active_observer = nil;
+static void mac_invalidate_system_settings_caches(void) {
+  atomic_store_explicit(&cached_system_dark, -1, memory_order_relaxed);
+  atomic_store_explicit(&cached_voiceover, -1, memory_order_relaxed);
+  atomic_store_explicit(&cached_a11y_display_valid, 0, memory_order_relaxed);
+}
+static void mac_install_settings_active_observer(void) {
+  if (settings_active_observer) return;
+  settings_active_observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSApplicationDidBecomeActiveNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                mac_invalidate_system_settings_caches();
+              }];
+}
 _Static_assert(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS), "a window's number fits its key");
 static NSMutableDictionary<NSNumber *, MBWinSlot *> *win_slots;
 static uint8_t win_close_pending[MB_WINS];
@@ -394,6 +427,7 @@ static void mac_slot_box_ground(MBWinSlot *slot) {
 // A rounded panel or borderless window's layers cut to its radius with the continuous curve: its box, its view and the
 // backdrop material behind them (mac_apply_backdrop), so neither its ground nor the material shows past its corners.
 static void mac_apply_slot_round(MBWinSlot *slot) {
+  if (slot) slot.cachedWindowCornerValid = NO;
   if (!mac_slot_rounded(slot) || !slot.win) return;
   double radius = slot.cornerRadius;
   // The window itself stays transparent. Only the clipped box can supply an opaque ground.
@@ -1211,6 +1245,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)viewDidChangeEffectiveAppearance {
   [super viewDidChangeEffectiveAppearance];
+  atomic_store_explicit(&cached_system_dark, -1, memory_order_relaxed);
   MBWinSlot *slot = win_slots[@(self.wid)];
   if (slot && slot.view == self && mac_slot_rounded(slot)) mac_slot_box_ground(slot);
 }
@@ -1257,7 +1292,8 @@ static double record_t0 = -1;
   if (receipt_slot) receipt_slot->receipt.armed = 0;
   NSSize s = self.bounds.size;
   double scale = self.window.backingScaleFactor ?: 2.0;
-  ((CAMetalLayer *)self.layer).contentsScale = scale;
+  CAMetalLayer *ml = (CAMetalLayer *)self.layer;
+  if (ml.contentsScale != scale) ml.contentsScale = scale;
   mb_text_window(&_refusals);
   mb_text_set_scale(scale * window_content_zoom);
   if (view_window_shown(self))
@@ -2780,6 +2816,7 @@ static NSRect cocoa_to_top_left(NSRect r) {
 static void full_screen_going(NSWindow *w, bool on) {
   MBWinSlot *slot = slot_of_window(w);
   slot.fullScreenOn = on;
+  slot.cachedWindowCornerValid = NO;
   NSView *frame = w.contentView.superview;
   SEL tile = NSSelectorFromString(@"_tileTitlebarAndRedisplay:");
   if ([frame respondsToSelector:tile]) ((void (*)(id, SEL, BOOL))objc_msgSend)(frame, tile, YES);
@@ -3646,20 +3683,31 @@ double mb_host_window_corner(void) {
   NSWindow *w = slot.win;
   if (!w || slot.fullScreenOn) return 0;
   if (slot.panel || slot.borderless) return slot.cornerRadius;
-  SEL s = NSSelectorFromString(@"_cornerRadius");
-  if ([w respondsToSelector:s]) {
-    NSMethodSignature *sig = [w methodSignatureForSelector:s];
-    if (strcmp(sig.methodReturnType, @encode(CGFloat)) == 0) {
+  if (slot.cachedWindowCornerValid) return slot.cachedWindowCorner;
+  static SEL corner_sel = NULL;
+  static dispatch_once_t corner_sel_once;
+  dispatch_once(&corner_sel_once, ^{
+    corner_sel = NSSelectorFromString(@"_cornerRadius");
+  });
+  double corner = -1.0;
+  if ([w respondsToSelector:corner_sel]) {
+    NSMethodSignature *sig = [w methodSignatureForSelector:corner_sel];
+    if (sig && strcmp(sig.methodReturnType, @encode(CGFloat)) == 0) {
       NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-      inv.selector = s;
+      inv.selector = corner_sel;
       inv.target = w;
       [inv invoke];
       CGFloat r = 0;
       [inv getReturnValue:&r];
-      if (r >= 0 && r < 64) return r;
+      if (r >= 0 && r < 64) corner = r;
     }
   }
-  return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 ? 16 : 10;
+  if (corner < 0.0) {
+    corner = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 ? 16 : 10;
+  }
+  slot.cachedWindowCorner = corner;
+  slot.cachedWindowCornerValid = YES;
+  return corner;
 }
 
 // Each corner (@hostapi.window_corner_at): all alike.
@@ -4715,6 +4763,7 @@ static void full_screen_did_enter(NSWindow *w) {
   if (!slot) return;
   slot.fullScreenEntering = NO;
   slot.fullScreenExiting = NO;
+  slot.cachedWindowCornerValid = NO;
   if (slot.hideAfterFullScreenExit) {
     __weak NSWindow *weak_w = w;
     __weak MBWinSlot *weak_slot = slot;
@@ -4745,6 +4794,7 @@ static void full_screen_did_exit(NSWindow *w) {
   if (!slot) return;
   slot.fullScreenEntering = NO;
   slot.fullScreenExiting = NO;
+  slot.cachedWindowCornerValid = NO;
   if (slot.hideAfterFullScreenExit) {
     finish_window_hide(w, slot, slot.putAwayAfterFullScreenExit);
   } else {
@@ -6257,6 +6307,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                                [name isEqualToString:NSApplicationDidBecomeActiveNotification])
                                                         mb_views_set_app_hidden(0);
                                                       if ([name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
+                                                        mac_invalidate_system_settings_caches();
                                                         if (mac_auto_perm_ts) [mac_auto_perm_ts removeAllObjects];
                                                         clear_stale_sleep_if_active(nil);
                                                         if (system_powering_off && (mb_now_ms() - system_powering_off_at) >= 5000.0) {
@@ -6270,7 +6321,12 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // the system's appearance switched (light, dark, auto at dusk): a frame, which asks it again (mb_host_system_dark)
     [[NSDistributedNotificationCenter defaultCenter] addObserverForName:@"AppleInterfaceThemeChangedNotification"
                                                                  object:nil queue:[NSOperationQueue mainQueue]
-                                                             usingBlock:^(NSNotification *n) { mb_host_request_frame(); }];
+                                                             usingBlock:^(NSNotification *n) {
+                                                               (void)n;
+                                                               atomic_store_explicit(&cached_system_dark, -1,
+                                                                                     memory_order_relaxed);
+                                                               mb_host_request_frame();
+                                                             }];
     dispatch_async(dispatch_get_main_queue(), ^{ tell_state(); });
     [NSApp run];
   }
@@ -7151,8 +7207,32 @@ static int settled_run(void) {
 // Whether the run is on its own clock (host_native.pion's own_clock): a settled run's, asked before the window runs too.
 int32_t mb_host_own_clock(void) { return settled_run(); }
 
+static void mac_a11y_display_refresh_if_needed(void) {
+  if (!a11y_display_observer) {
+    a11y_display_observer = [[[NSWorkspace sharedWorkspace] notificationCenter]
+        addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *n) {
+                  (void)n;
+                  atomic_store_explicit(&cached_a11y_display_valid, 0, memory_order_relaxed);
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                    mb_host_request_frame();
+                  });
+                }];
+    mac_install_settings_active_observer();
+  }
+  if (atomic_load_explicit(&cached_a11y_display_valid, memory_order_acquire)) return;
+  NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+  cached_reduce_motion = ws.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+  cached_reduce_transparency = ws.accessibilityDisplayShouldReduceTransparency ? 1 : 0;
+  cached_increase_contrast = ws.accessibilityDisplayShouldIncreaseContrast ? 1 : 0;
+  atomic_store_explicit(&cached_a11y_display_valid, 1, memory_order_release);
+}
+
 int32_t mb_host_reduce_motion(void) {
-  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+  mac_a11y_display_refresh_if_needed();
+  return cached_reduce_motion;
 }
 
 int32_t mb_host_bench_mode(void) {
@@ -7774,7 +7854,11 @@ static void a11y_selfcheck(void) {
 // Whether something reads the widgets out (@hostapi.a11y_on): something asked the view for them (a self-check's run:
 // asked from the start, as VoiceOver asks the view)
 int32_t mb_host_a11y_on(void) {
-  if (!a11y_asked && getenv("MBUI_A11Y_SELFCHECK")) (void)a11y_children_of_view();
+  static int a11y_selfcheck_env = -1;
+  if (!a11y_asked) {
+    if (a11y_selfcheck_env < 0) a11y_selfcheck_env = getenv("MBUI_A11Y_SELFCHECK") ? 1 : 0;
+    if (a11y_selfcheck_env) (void)a11y_children_of_view();
+  }
   return a11y_asked ? 1 : 0;
 }
 
@@ -7789,6 +7873,7 @@ int32_t mb_host_a11y_on(void) {
   (void)object;
   (void)change;
   (void)context;
+  atomic_store_explicit(&cached_voiceover, -1, memory_order_relaxed);
   dispatch_async(dispatch_get_main_queue(), ^{
     mb_host_request_frame();
   });
@@ -7805,8 +7890,13 @@ int32_t mb_host_screen_reader_on(void) {
                                     forKeyPath:@"voiceOverEnabled"
                                        options:0
                                        context:NULL];
+    mac_install_settings_active_observer();
   }
-  return [[NSWorkspace sharedWorkspace] isVoiceOverEnabled] ? 1 : 0;
+  int cached = atomic_load_explicit(&cached_voiceover, memory_order_relaxed);
+  if (cached >= 0) return cached;
+  int on = [[NSWorkspace sharedWorkspace] isVoiceOverEnabled] ? 1 : 0;
+  atomic_store_explicit(&cached_voiceover, on, memory_order_relaxed);
+  return on;
 }
 
 static NSString *a11y_unescape(NSString *s) {
@@ -7926,12 +8016,52 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     });
 }
 
+@interface MBAppearanceObserver : NSObject
+@end
+@implementation MBAppearanceObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+  (void)keyPath;
+  (void)object;
+  (void)change;
+  (void)context;
+  atomic_store_explicit(&cached_system_dark, -1, memory_order_relaxed);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    mb_host_request_frame();
+  });
+}
+@end
+static MBAppearanceObserver *appearance_observer = nil;
+
 // Fall back to NSUserDefaults "AppleInterfaceStyle" before [NSApplication sharedApplication] initializes NSApp.
 int32_t mb_host_system_dark(void) {
-  NSAppearance *app = NSApp ? NSApp.effectiveAppearance : nil;
+  if (!NSApp) {
+    NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
+    return (style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame) ? 1 : 0;
+  }
+  if (!appearance_observer) {
+    appearance_observer = [MBAppearanceObserver new];
+    [NSApp addObserver:appearance_observer
+            forKeyPath:@"effectiveAppearance"
+               options:0
+               context:NULL];
+    mac_install_settings_active_observer();
+  }
+  int cached = atomic_load_explicit(&cached_system_dark, memory_order_relaxed);
+  if (cached >= 0) return cached;
+  NSAppearance *app = NSApp.effectiveAppearance;
   if (app) {
-    NSAppearanceName n = [app bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
-    return [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+    static NSArray<NSAppearanceName> *dark_names = nil;
+    static dispatch_once_t dark_names_once;
+    dispatch_once(&dark_names_once, ^{
+      dark_names = @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ];
+    });
+    NSAppearanceName n = [app bestMatchFromAppearancesWithNames:dark_names];
+    int dark = [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+    atomic_store_explicit(&cached_system_dark, dark, memory_order_relaxed);
+    return dark;
   }
   NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
   return (style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame) ? 1 : 0;
@@ -9649,12 +9779,14 @@ int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
 
 // The system's Reduce Transparency (glass drawn solid).
 int32_t mb_host_reduce_transparency(void) {
-  return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceTransparency] ? 1 : 0;
+  mac_a11y_display_refresh_if_needed();
+  return cached_reduce_transparency;
 }
 
 // The system's Increase Contrast (lines and quiet words drawn stronger).
 int32_t mb_host_increase_contrast(void) {
-  return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldIncreaseContrast] ? 1 : 0;
+  mac_a11y_display_refresh_if_needed();
+  return cached_increase_contrast;
 }
 
 // The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
