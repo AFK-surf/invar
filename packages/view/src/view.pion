@@ -710,6 +710,7 @@ pub struct Tree {
   priv mut owner_maker : (Int) -> Option[signals::ReactiveNode]
   priv mut frame_seq_num : Int
   priv mut frame_deadline_ms : Double
+  priv mut frame_budget_on : Bool
   priv mut frame_rows_mounted : Int
   priv mut frame_defer_hydration : Bool
   priv mut frame_hydration_owner : Int
@@ -1119,6 +1120,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     owner_maker: no_owner_maker,
     frame_seq_num: 0,
     frame_deadline_ms: -1.0,
+    frame_budget_on: false,
     frame_rows_mounted: 0,
     frame_defer_hydration: false,
     frame_hydration_owner: -1,
@@ -14786,6 +14788,7 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
 pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () -> Double) -> Unit {
   self.frame_seq_num = self.frame_seq_num + 1
   self.frame_deadline_ms = deadline_ms
+  self.frame_budget_on = deadline_ms >= 0.0
   self.frame_rows_mounted = 0
   self.frame_defer_hydration = false
   self.frame_hydration_owner = -1
@@ -14903,6 +14906,13 @@ pub fn Tree::frame_seq(self : Tree) -> Int {
 /// Whether a positive frame deadline is currently active on this tree.
 pub fn Tree::frame_budget_active(self : Tree) -> Bool {
   self.frame_deadline_ms >= 0.0
+}
+
+///|
+/// Whether this tree is running under frame work budgeting (its most recent `begin_frame_budget`
+/// carried a non-negative deadline), including between frames when input events run outside `frame_body`.
+pub fn Tree::frame_budget_configured(self : Tree) -> Bool {
+  self.frame_budget_on
 }
 
 ///|

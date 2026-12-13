@@ -2844,6 +2844,277 @@ static void shift_trim_test(void) {
   if (failed == f0) printf("gles_render: shift_trim ok\n");
 }
 
+static void glass_topdown_height_invariant_test(void) {
+  int f0 = failed;
+  int saved_fb_w = fb_w, saved_fb_h = fb_h, saved_offscreen = offscreen, saved_ad_mode = ad_mode;
+  double saved_cw = cur_w, saved_ch = cur_h, saved_sc = cur_scale;
+  GLuint saved_target = target_fb;
+
+  const double W = 300.0, SC = 2.0;
+  const int PW = 600;
+  const int heights_px[3] = {1200, 1040, 880};
+  GLuint texs[3] = {0, 0, 0}, fbs[3] = {0, 0, 0};
+  for (int i = 0; i < 3; i++) {
+    glGenTextures(1, &texs[i]);
+    glBindTexture(GL_TEXTURE_2D, texs[i]);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, PW, heights_px[i]);
+    glGenFramebuffers(1, &fbs[i]);
+    epoxy_glBindFramebuffer(GL_FRAMEBUFFER, fbs[i]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texs[i], 0);
+  }
+
+  offscreen = 1;
+  ad_mode = 0;
+  cur_w = W;
+  cur_scale = SC;
+  canvas_ok = 0;
+  gl_parts_whole = 0;
+
+  // Helper macro to build the <lg::PageShell> + scroll_box scene at a given cur_h.
+  // Instance 0: full-height opaque background floor rect (h = cur_h, clip.y1 = cur_h).
+  // Instance 1-2: colored content stripes clipped to scroll_box bottom (clip.y1 = cur_h).
+  // Instance 3: top floating liquid glass (kind=6, tid=-1).
+  float sc[4 * MB_INST];
+  #define BUILD_TOP_GLASS_SCENE(CH, FR, FG, FB, C1Y1, C2R, C2G, C2B) do { \
+    rect_at(sc + 0 * MB_INST, 0, 0, W, (CH), 0, (FR), (FG), (FB), 0, W, (CH)); \
+    rect_at(sc + 1 * MB_INST, 20, 12, 260, 72, 0, 0.15, 0.45, 0.85, 0, W, (C1Y1)); \
+    rect_at(sc + 2 * MB_INST, 60, 28, 180, 40, 0, (C2R), (C2G), (C2B), 0, W, (CH)); \
+    liquid_at(sc + 3 * MB_INST, 24, 16, 252, 48, 24, -1, W, (CH), 0); \
+    sc[3 * MB_INST + 14] = 0.0f; \
+  } while (0)
+
+  // (A) Android IME WindowInsetsAnimation shrink: fixed fb_w x fb_h (600x1200), cur_h = 600 -> 560 -> 520 -> 480.
+  {
+    fb_w = PW;
+    fb_h = heights_px[0];
+    target_fb = fbs[0];
+    current_draw_fb = fbs[0];
+    glass_forget();
+    cur_h = 600.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+    int b0 = blurs_made;
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    CHECK(blurs_made == b0 + 1);
+    int b_after_warm = blurs_made;
+
+    const double shrink_hs[3] = {560.0, 520.0, 480.0};
+    unsigned char *warm_px[3] = {NULL, NULL, NULL};
+    size_t nbytes = (size_t)fb_w * (size_t)fb_h * 4;
+    for (int k = 0; k < 3; k++) {
+      cur_h = shrink_hs[k];
+      BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+      mb_host_render_dirty(0, 0, -1, -1);
+      gl_present(sc, 4, 0.95, 0.94, 0.92);
+      CHECK(blurs_made == b_after_warm);
+      warm_px[k] = pixels_of_fb(fbs[0]);
+    }
+    for (int k = 0; k < 3; k++) {
+      cur_h = shrink_hs[k];
+      BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+      glass_forget();
+      mb_host_render_dirty(0, 0, -1, -1);
+      gl_present(sc, 4, 0.95, 0.94, 0.92);
+      unsigned char *ref = pixels_of_fb(fbs[0]);
+      CHECK(max_pixel_diff(warm_px[k], ref, nbytes) == 0);
+      free(ref);
+      free(warm_px[k]);
+    }
+  }
+
+  // (B) Vertical surface resize (fb_h = 1200 -> 1040 -> 880, cur_h = 600 -> 520 -> 440, stretch_h == 0).
+  {
+    glass_forget();
+    fb_w = PW;
+    fb_h = heights_px[0];
+    target_fb = fbs[0];
+    current_draw_fb = fbs[0];
+    cur_h = heights_px[0] / SC;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+    int b0 = blurs_made;
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    CHECK(blurs_made == b0 + 1);
+    int b_after_warm = blurs_made;
+
+    unsigned char *warm_px[2] = {NULL, NULL};
+    for (int k = 1; k <= 2; k++) {
+      fb_h = heights_px[k];
+      target_fb = fbs[k];
+      current_draw_fb = fbs[k];
+      cur_h = heights_px[k] / SC;
+      BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+      mb_host_render_dirty(0, 0, -1, -1);
+      gl_present(sc, 4, 0.95, 0.94, 0.92);
+      CHECK(blurs_made == b_after_warm);
+      warm_px[k - 1] = pixels_of_fb(fbs[k]);
+    }
+    for (int k = 1; k <= 2; k++) {
+      fb_h = heights_px[k];
+      target_fb = fbs[k];
+      current_draw_fb = fbs[k];
+      cur_h = heights_px[k] / SC;
+      BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+      glass_forget();
+      mb_host_render_dirty(0, 0, -1, -1);
+      gl_present(sc, 4, 0.95, 0.94, 0.92);
+      unsigned char *ref = pixels_of_fb(fbs[k]);
+      CHECK(max_pixel_diff(warm_px[k - 1], ref, (size_t)fb_w * (size_t)fb_h * 4) == 0);
+      free(ref);
+      free(warm_px[k - 1]);
+    }
+  }
+
+  // (C) Negative cases on fixed 600x1200 FBO: must miss & recapture with 0 pixel diff vs cold reference.
+  fb_w = PW;
+  fb_h = heights_px[0];
+  target_fb = fbs[0];
+  current_draw_fb = fbs[0];
+  size_t nbytes0 = (size_t)fb_w * (size_t)fb_h * 4;
+
+  // (C1) Glass near bottom gets clipped by new cur_h (m->h shrinks) -> must miss.
+  {
+    glass_forget();
+    cur_h = 600.0;
+    rect_at(sc + 0 * MB_INST, 0, 0, W, cur_h, 0, 0.95, 0.94, 0.92, 0, W, cur_h);
+    rect_at(sc + 1 * MB_INST, 20, 220, 260, 90, 0, 0.20, 0.55, 0.85, 0, W, cur_h);
+    liquid_at(sc + 2 * MB_INST, 24, 240, 252, 48, 24, -1, W, cur_h, 0);
+    sc[2 * MB_INST + 14] = 0.0f;
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 3, 0.95, 0.94, 0.92);
+    int b_warm = blurs_made;
+
+    cur_h = 270.0;
+    rect_at(sc + 0 * MB_INST, 0, 0, W, cur_h, 0, 0.95, 0.94, 0.92, 0, W, cur_h);
+    rect_at(sc + 1 * MB_INST, 20, 220, 260, 90, 0, 0.20, 0.55, 0.85, 0, W, cur_h);
+    liquid_at(sc + 2 * MB_INST, 24, 240, 252, 48, 24, -1, W, cur_h, 0);
+    sc[2 * MB_INST + 14] = 0.0f;
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 3, 0.95, 0.94, 0.92);
+    CHECK(blurs_made == b_warm + 1);
+    unsigned char *got = pixels_of_fb(fbs[0]);
+    glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 3, 0.95, 0.94, 0.92);
+    unsigned char *ref = pixels_of_fb(fbs[0]);
+    CHECK(max_pixel_diff(got, ref, nbytes0) == 0);
+    free(got);
+    free(ref);
+  }
+
+  // (C2) Content clip bottom b[19] enters top glass dep -> must miss.
+  {
+    glass_forget();
+    cur_h = 600.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    int b_warm = blurs_made;
+
+    cur_h = 560.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, 40.0, 0.90, 0.35, 0.20);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    CHECK(blurs_made == b_warm + 1);
+    unsigned char *got = pixels_of_fb(fbs[0]);
+    glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    unsigned char *ref = pixels_of_fb(fbs[0]);
+    CHECK(max_pixel_diff(got, ref, nbytes0) == 0);
+    free(got);
+    free(ref);
+  }
+
+  // (C3) Opaque floor color changes while cur_h shrinks -> must miss.
+  {
+    glass_forget();
+    cur_h = 600.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    int b_warm = blurs_made;
+
+    cur_h = 560.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.20, 0.80, 0.30, cur_h, 0.90, 0.35, 0.20);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    CHECK(blurs_made == b_warm + 1);
+    unsigned char *got = pixels_of_fb(fbs[0]);
+    glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    unsigned char *ref = pixels_of_fb(fbs[0]);
+    CHECK(max_pixel_diff(got, ref, nbytes0) == 0);
+    free(got);
+    free(ref);
+  }
+
+  // (C4) Content under glass changes, and clear-color red channel key[3]=r changes -> both must miss.
+  {
+    glass_forget();
+    cur_h = 600.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.90, 0.35, 0.20);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    int b_warm = blurs_made;
+
+    cur_h = 560.0;
+    BUILD_TOP_GLASS_SCENE(cur_h, 0.95, 0.94, 0.92, cur_h, 0.10, 0.90, 0.40);
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    CHECK(blurs_made == b_warm + 1);
+    unsigned char *got = pixels_of_fb(fbs[0]);
+    glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 4, 0.95, 0.94, 0.92);
+    unsigned char *ref = pixels_of_fb(fbs[0]);
+    CHECK(max_pixel_diff(got, ref, nbytes0) == 0);
+    free(got);
+    free(ref);
+
+    // Clear color red channel (key[3] = r) must remain strictly checked when no opaque floor covers the glass.
+    glass_forget();
+    cur_h = 600.0;
+    liquid_at(sc + 0 * MB_INST, 24, 16, 252, 48, 24, -1, W, cur_h, 0);
+    sc[0 * MB_INST + 14] = 0.0f;
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 1, 0.10, 0.40, 0.70);
+    b_warm = blurs_made;
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 1, 0.90, 0.40, 0.70);
+    CHECK(blurs_made == b_warm + 1);
+    got = pixels_of_fb(fbs[0]);
+    glass_forget();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, 1, 0.90, 0.40, 0.70);
+    ref = pixels_of_fb(fbs[0]);
+    CHECK(max_pixel_diff(got, ref, nbytes0) == 0);
+    free(got);
+    free(ref);
+  }
+
+  #undef BUILD_TOP_GLASS_SCENE
+
+  glass_free();
+  for (int i = 0; i < 3; i++) {
+    glDeleteFramebuffers(1, &fbs[i]);
+    glDeleteTextures(1, &texs[i]);
+  }
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+  cur_w = saved_cw;
+  cur_h = saved_ch;
+  cur_scale = saved_sc;
+  offscreen = saved_offscreen;
+  ad_mode = saved_ad_mode;
+  target_fb = saved_target;
+  current_draw_fb = saved_target;
+  epoxy_glBindFramebuffer(GL_FRAMEBUFFER, saved_target);
+  CHECK(glGetError() == GL_NO_ERROR);
+  if (failed == f0) printf("gles_render: glass_topdown_height_invariant ok\n");
+}
+
 int main(void) {
   surface_thread_test();
   if (failed) return 1;
@@ -8988,6 +9259,7 @@ int main(void) {
     if (failed == f0) printf("gles_render: scroll_shift_review_regressions ok\n");
   }
 
+  glass_topdown_height_invariant_test();
   shift_trim_test();
   cur_h = 1.0e30;
   cur_scale = 3;
