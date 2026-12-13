@@ -22,7 +22,7 @@ int main(void) {
   assert(mb_update_fade_should_run(0, 0, 0, 0, 1, 0) == 0);  // embedded
   assert(mb_update_fade_should_run(0, 0, 0, 0, 0, 1) == 0);  // child_window
 
-  // 2. Updater relaunch detection via STILLFAIL_UPDATER_NONCE.
+  // 2. Updater relaunch detection via INVAR_UPDATER_NONCE.
   assert(mb_update_fade_is_relaunch(NULL) == 0);
   assert(mb_update_fade_is_relaunch("") == 0);
   assert(mb_update_fade_is_relaunch("nonce-42") == 1);

@@ -22,8 +22,8 @@ static inline int mb_update_fade_should_run(
   return (!reduced_motion && !scripted && !bench && !fullscreen && !embedded && !child_window) ? 1 : 0;
 }
 
-// True when the current process was relaunched by `stillfail-updater` (which injects a non-empty
-// `STILLFAIL_UPDATER_NONCE` into the new build's environment).
+// True when the current process was relaunched by `invar-updater` (which injects a non-empty
+// `INVAR_UPDATER_NONCE` into the new build's environment).
 static inline int mb_update_fade_is_relaunch(const char *nonce_env) {
   return (nonce_env && nonce_env[0] != '\0') ? 1 : 0;
 }

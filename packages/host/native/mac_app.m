@@ -3552,7 +3552,7 @@ static BOOL update_fade_allowed_for_window(NSWindow *w, MBWinSlot *slot) {
 
 static BOOL update_should_fade_in_window(NSWindow *w, MBWinSlot *slot) {
   if (update_fade_in_started) return NO;
-  if (!mb_update_fade_is_relaunch(getenv("STILLFAIL_UPDATER_NONCE"))) return NO;
+  if (!mb_update_fade_is_relaunch(getenv("INVAR_UPDATER_NONCE"))) return NO;
   return update_fade_allowed_for_window(w, slot);
 }
 

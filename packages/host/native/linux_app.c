@@ -1916,7 +1916,7 @@ static gboolean linux_update_fade_in_tick(gpointer data) {
 static void linux_update_fade_in_start(void) {
   GtkWidget *w = win_slots[0].win;
   if (!w) return;
-  if (!linux_fade_in_started && mb_update_fade_is_relaunch(getenv("STILLFAIL_UPDATER_NONCE")) &&
+  if (!linux_fade_in_started && mb_update_fade_is_relaunch(getenv("INVAR_UPDATER_NONCE")) &&
       linux_update_fade_allowed_slot(0, 0)) {
     linux_fade_in_started = 1;
     gtk_widget_set_opacity(w, 0.0);

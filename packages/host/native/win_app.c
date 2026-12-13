@@ -1635,7 +1635,7 @@ static void win_update_fade_out_tick(void) {
 // (the first showing after an updater restart, still cloaked: made transparent, once, so it is uncloaked unseen)
 static void win_update_fade_in_prime(void) {
   if (win_fade_in_started || !hwnd || !IsWindow(hwnd)) return;
-  const WCHAR *nonce = app_env(L"STILLFAIL_UPDATER_NONCE");
+  const WCHAR *nonce = app_env(L"INVAR_UPDATER_NONCE");
   int relaunch = (nonce && nonce[0] != 0) ? 1 : 0;
   if (relaunch && win_update_fade_allowed_slot(0) && win_set_window_opacity(0, 0.0)) {
     win_fade_in_started = 1;
