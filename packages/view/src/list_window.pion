@@ -2661,7 +2661,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (the column marked laid out again: not while it is laid out, its fill going on to what that changed itself)
   let laid_again = fn() {
     if self.tree.rooming != self.at {
-      self.tree.layout_marked_at(self.at)
+      // (what it holds to be filled again, not its own size: laid out from it where it lays out alone)
+      self.tree.layout_marked_at(self.at, within=true)
     }
   }
   // (what is made, as its fill left it: the top of the first, where it ends, the top of the last and where it ends; the
