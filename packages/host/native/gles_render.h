@@ -9645,6 +9645,66 @@ static int gl_gpu_stages_take(double *out) {
   return 1;
 }
 
+// Lightweight thread-local diagnostics for surface_part() hit/miss attribution.
+enum {
+  MB_SP_HIT = 0,
+  MB_SP_PRECOND = 1,
+  MB_SP_BAD_RECT = 2,
+  MB_SP_INST_KIND = 3,
+  MB_SP_CUR_AREA = 4,
+  MB_SP_GLASS_PLAN = 5,
+  MB_SP_RUN_KEY = 6,
+  MB_SP_AGE_FAIL = 7,
+  MB_SP_AGE_RANGE = 8,
+  MB_SP_HIST_INVALID = 9,
+  MB_SP_UNION_AREA = 10,
+};
+
+enum {
+  MB_SP_PRE_DIRTY_TOLD = 1u << 0,
+  MB_SP_PRE_DIRTY_WHOLE = 1u << 1,
+  MB_SP_PRE_DIRTY_N = 1u << 2,
+  MB_SP_PRE_SHIFT_WARM = 1u << 3,
+  MB_SP_PRE_CANVAS_OK = 1u << 4,
+  MB_SP_PRE_PICTURES = 1u << 5,
+  MB_SP_PRE_CUT_ON = 1u << 6,
+  MB_SP_PRE_OVER_OTHER = 1u << 7,
+  MB_SP_PRE_SETTLING = 1u << 8,
+  MB_SP_PRE_OOM = 1u << 9,
+  MB_SP_PRE_GLASS_FAIL = 1u << 10,
+  MB_SP_PRE_VIEWS = 1u << 11,
+  MB_SP_PRE_SIZE = 1u << 12,
+  MB_SP_PRE_VHP = 1u << 13,
+  MB_SP_PRE_STRETCHED = 1u << 14,
+  MB_SP_PRE_NO_AGE = 1u << 15,
+  MB_SP_PRE_PARTS_WHOLE = 1u << 16,
+};
+
+typedef struct {
+  uint32_t hits;
+  uint32_t misses;
+  int last_reason;
+  uint32_t last_sub;
+  int last_age;
+  int last_shown;
+} MBGlSurfacePartDiag;
+
+static MBGlSurfacePartDiag sp_diag;
+static uint32_t sp_glass_fail_sub;
+
+static inline void gl_surface_part_diag_take(MBGlSurfacePartDiag *out) {
+  if (out) *out = sp_diag;
+}
+
+static inline void sp_diag_record(int reason, uint32_t sub, int age, int shown) {
+  if (reason == MB_SP_HIT) sp_diag.hits++;
+  else sp_diag.misses++;
+  sp_diag.last_reason = reason;
+  sp_diag.last_sub = sub;
+  sp_diag.last_age = age;
+  sp_diag.last_shown = shown;
+}
+
 static int damage_capture(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces,
                             const double *key, double *bounds) {
   Grab m;
@@ -9655,7 +9715,13 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
     return 1;
   }
   glass_slot *s = slot_match_under(f, start, count, pieces, &m, key, 0);
-  return s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
+  int ok = s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
+  if (!ok) {
+    const float *fa = f + (size_t)start * MB_INST;
+    int fk = (int)(fa[5] + 0.5f), ftid = (int)fa[20];
+    sp_glass_fail_sub = (s ? 0x01000000u : 0u) | ((uint32_t)(fk & 0xff) << 16) | ((uint32_t)((-ftid) & 0xffff));
+  }
+  return ok;
 }
 
 // Where the frame drawn straight onto the surface can repair only the parts the buffer it is given lacks: their pixels
@@ -9673,55 +9739,129 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || shift_warm_ttl || canvas_ok ||
       pictures_missing || cut_on || over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed ||
       views_drawn_in() || fb_w <= 0 || fb_h <= 0 || vhp != gl_view_height() || vy0 != fb_h - vhp ||
-      !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0))
+      !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0)) {
+    uint32_t pre = 0;
+    if (!dirty_told) pre |= MB_SP_PRE_DIRTY_TOLD;
+    if (dirty_whole) pre |= MB_SP_PRE_DIRTY_WHOLE;
+    if (dirty_n <= 0 || dirty_n > MB_PARTS) pre |= MB_SP_PRE_DIRTY_N;
+    if (shift_warm_ttl) pre |= MB_SP_PRE_SHIFT_WARM;
+    if (canvas_ok) pre |= MB_SP_PRE_CANVAS_OK;
+    if (pictures_missing) pre |= MB_SP_PRE_PICTURES;
+    if (cut_on) pre |= MB_SP_PRE_CUT_ON;
+    if (over_other) pre |= MB_SP_PRE_OVER_OTHER;
+    if (gl_adaptive_settling()) pre |= MB_SP_PRE_SETTLING;
+    if (gl_oom_seen) pre |= MB_SP_PRE_OOM;
+    if (gl_glass_failed) pre |= MB_SP_PRE_GLASS_FAIL;
+    if (views_drawn_in()) pre |= MB_SP_PRE_VIEWS;
+    if (fb_w <= 0 || fb_h <= 0 || !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0))
+      pre |= MB_SP_PRE_SIZE;
+    if (vhp != gl_view_height() || vy0 != fb_h - vhp) pre |= MB_SP_PRE_VHP;
+    sp_diag_record(MB_SP_PRECOND, pre, -1, surface_run.shown);
     return 0;
+  }
+  double cur[MB_PARTS][4];
+  memset(cur, 0, sizeof cur);
+  int cur_n = 0;
   for (int i = 0; i < dirty_n; i++) {
     const double *d = dirty[i];
-    if (!isfinite(d[0]) || !isfinite(d[1]) || !isfinite(d[2]) || !isfinite(d[3]) || !(d[2] > 0.0) || !(d[3] > 0.0) ||
-        !(d[0] >= 0.0 && d[1] >= 0.0 && d[0] + d[2] <= cur_w && d[1] + d[3] <= cur_h))
+    if (!isfinite(d[0]) || !isfinite(d[1]) || !isfinite(d[2]) || !isfinite(d[3]) || !(d[2] > 0.0) || !(d[3] > 0.0)) {
+      sp_diag_record(MB_SP_BAD_RECT, (uint32_t)(i + 1), -1, surface_run.shown);
       return 0;
+    }
+    double x0 = d[0] < 0.0 ? 0.0 : d[0];
+    double y0 = d[1] < 0.0 ? 0.0 : d[1];
+    double x1 = d[0] + d[2];
+    double y1 = d[1] + d[3];
+    if (!isfinite(x1) || !isfinite(y1)) {
+      sp_diag_record(MB_SP_BAD_RECT, (uint32_t)(i + 1), -1, surface_run.shown);
+      return 0;
+    }
+    if (x1 > cur_w) x1 = cur_w;
+    if (y1 > cur_h) y1 = cur_h;
+    if (x1 <= x0 || y1 <= y0) continue;
+    cur[cur_n][0] = x0;
+    cur[cur_n][1] = y0;
+    cur[cur_n][2] = x1 - x0;
+    cur[cur_n][3] = y1 - y0;
+    cur_n++;
+  }
+  if (cur_n <= 0) {
+    sp_diag_record(MB_SP_BAD_RECT, 0x100u | (uint32_t)dirty_n, -1, surface_run.shown);
+    return 0;
   }
   for (int32_t i = 0; i < count; i++) {
     const float *a = fbuf + (size_t)i * MB_INST;
     int k = (int)(a[5] + 0.5f), tid = (int)a[20];
     if (k == 12) continue;
-    if (mb_glass_binding_boundary(k) || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return 0;
+    if (k == 14 || k == 15 || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) {
+      uint32_t sub = ((uint32_t)(k & 0xff)) | (((uint32_t)(tid & 0xffffff)) << 8);
+      sp_diag_record(MB_SP_INST_KIND, sub, -1, surface_run.shown);
+      return 0;
+    }
   }
   const double most = SURFACE_PART_MAX_AREA * cur_w * cur_h;
-  double cur[MB_PARTS][4];
-  int cur_n = dirty_n;
-  memcpy(cur, dirty, sizeof cur);
-  if (gl_dirty_union_area(cur, cur_n, cur_w, cur_h) > most) return 0;
+  double cur_area = gl_dirty_union_area(cur, cur_n, cur_w, cur_h);
+  if (cur_area > most) {
+    sp_diag_record(MB_SP_CUR_AREA, (uint32_t)(cur_area * 1000.0 / (cur_w * cur_h)), -1, surface_run.shown);
+    return 0;
+  }
   // (every capture the frame shows kept exactly as it is: one made anew would read the old buffer)
   double key[9] = {fb_w, fb_h, cur_scale, r, g, b, 0, 0, 0};
   MBGlassDamage scratch[MB_GLASS_GROUPS_MAX];
+  sp_glass_fail_sub = 0;
   if (!mb_glass_damage_plan_in(fbuf, count, cur, &cur_n, fb_w / cur_scale, fb_h / cur_scale, cur_scale,
                                active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX) ||
-      cur_n <= 0)
+      cur_n <= 0) {
+    uint32_t fail_sub = sp_glass_fail_sub;
+    if (!fail_sub) {
+      if (cur_n <= 0) {
+        fail_sub = 0x20000000u;
+      } else {
+        int total_glass = 0;
+        for (int32_t i = 0; i < count; i++)
+          if (fbuf[(size_t)i * MB_INST + 20] < 0.0f) total_glass++;
+        fail_sub = total_glass > MB_GLASS_GROUPS_MAX ? (0x10000000u | (uint32_t)total_glass) : 0x30000000u;
+      }
+    }
+    sp_diag_record(MB_SP_GLASS_PLAN, fail_sub, -1, surface_run.shown);
     return 0;
+  }
   int shown = surface_run.shown;
-  if (shown <= 0 || memcmp(state, surface_run.key, sizeof surface_run.key)) return 0;
+  if (shown <= 0 || memcmp(state, surface_run.key, sizeof surface_run.key)) {
+    sp_diag_record(MB_SP_RUN_KEY, shown <= 0 ? 0u : 1u, -1, shown);
+    return 0;
+  }
   memcpy(inc, cur, sizeof cur);
   *inc_n = cur_n;
   int a = age();
   if (a < 0) {
     *age_failed = 1;
     *inc_n = 0;
+    sp_diag_record(MB_SP_AGE_FAIL, 0u, a, shown);
     return 0;
   }
-  if (a < 1 || a > SURFACE_HIST_MAX || a > shown) return 0;
+  if (a < 1 || a > SURFACE_HIST_MAX || a > shown) {
+    sp_diag_record(MB_SP_AGE_RANGE, (uint32_t)a, a, shown);
+    return 0;
+  }
   // (frame t-a, what the buffer holds, any record; those after it what each changed)
   double u[MB_PARTS][4];
   int u_n = cur_n;
   memcpy(u, cur, sizeof u);
   for (int o = 0; o < a; o++) {
     const surface_hist *h = &surface_run.hist[(surface_run.hist_head - o + SURFACE_HIST_MAX) % SURFACE_HIST_MAX];
-    if (o == a - 1 ? h->valid == SURFACE_HIST_NONE : h->valid != SURFACE_HIST_PARTIAL) return 0;
+    if (o == a - 1 ? h->valid == SURFACE_HIST_NONE : h->valid != SURFACE_HIST_PARTIAL) {
+      sp_diag_record(MB_SP_HIST_INVALID, (uint32_t)o, a, shown);
+      return 0;
+    }
     if (o == a - 1) break;
     for (int i = 0; i < h->n; i++) mb_dirty_part_add(u, &u_n, MB_PARTS, h->rects[i][0], h->rects[i][1],
                                                      h->rects[i][2], h->rects[i][3]);
   }
-  if (gl_dirty_union_area(u, u_n, cur_w, cur_h) > most) return 0;
+  if (gl_dirty_union_area(u, u_n, cur_w, cur_h) > most) {
+    sp_diag_record(MB_SP_UNION_AREA, 1u, a, shown);
+    return 0;
+  }
   // (parts that overlap merged where little is wasted: each is a pass drawing the scene again within it)
   for (int i = 0; i < u_n; i++) {
     u[i][2] += u[i][0];
@@ -9763,13 +9903,20 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     parts[n][1] = fb_h - y1;
     parts[n][2] = x1 - x0;
     parts[n][3] = y1 - y0;
-    if (parts[n][1] < vy0) return 0;
+    if (parts[n][1] < vy0) {
+      sp_diag_record(MB_SP_UNION_AREA, 2u, a, shown);
+      return 0;
+    }
     drawn += (double)parts[n][2] * parts[n][3];
     n++;
   }
   // (what the passes write all told, overlaps counted each time, held to the same share of what shows with room for
   // the pixel added round each part)
-  if (n <= 0 || drawn > (SURFACE_PART_MAX_AREA + 0.05) * fb_w * vhp) return 0;
+  if (n <= 0 || drawn > (SURFACE_PART_MAX_AREA + 0.05) * fb_w * vhp) {
+    sp_diag_record(MB_SP_UNION_AREA, 3u, a, shown);
+    return 0;
+  }
+  sp_diag_record(MB_SP_HIT, (uint32_t)n, a, shown);
   return n;
 }
 
@@ -9827,9 +9974,16 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   const double state[9] = {fb_w, fb_h, cur_w, cur_h, cur_scale, r, g, b, g_light_angle};
   double inc[MB_PARTS][4];
   int inc_n = 0, direct_parts[MB_PARTS][4], age_failed = 0;
-  int direct = age && !offscreen && parts_whole_now && !stretched
-                   ? surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed)
-                   : 0;
+  int direct = 0;
+  if (age && !offscreen && parts_whole_now && !stretched) {
+    direct = surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed);
+  } else if (!offscreen) {
+    uint32_t pre = 0;
+    if (!age) pre |= MB_SP_PRE_NO_AGE;
+    if (!parts_whole_now) pre |= MB_SP_PRE_PARTS_WHOLE;
+    if (stretched) pre |= MB_SP_PRE_STRETCHED;
+    sp_diag_record(MB_SP_PRECOND, pre, -1, prev_shown);
+  }
   if (!direct) damage_pins.mask = 0;
   surface_forget();
   if (!whole && !dirty_whole && dirty_n) {
