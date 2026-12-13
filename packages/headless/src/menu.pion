@@ -36,6 +36,14 @@ import "view"
 struct MenuEntry {
   node : view::View
   text : () -> String
+  off : () -> Bool
+}
+
+///|
+/// One submenu trigger registered on a `Menu`, cleaned up when its trigger node is disposed.
+struct MenuSubmenu {
+  trigger : view::View
+  sub : Submenu
 }
 
 ///|
@@ -45,6 +53,8 @@ pub struct Menu {
   priv off : () -> Bool
   priv rove : RovingFocus
   priv mut entries : Array[MenuEntry]
+  priv mut submenus : Array[MenuSubmenu]
+  priv mut corridor_watching : Bool
   priv typeahead : Typeahead
   priv on_close : Option[() -> Unit]
   priv close_key : Option[Int]
@@ -54,6 +64,7 @@ pub struct Menu {
   priv use_typeahead : Bool
   priv keep_field : Bool
   priv captures_unfocused : Bool
+  priv pointer_focus : Bool
 }
 
 ///|
@@ -82,6 +93,141 @@ fn Menu::live(self : Menu) -> Array[view::View] {
 /// Clear the accumulated typeahead buffer (e.g. when returning to a menu level from an inline confirm level).
 pub fn Menu::reset_typeahead(self : Menu) -> Unit {
   self.typeahead.reset()
+}
+
+///|
+/// Whether any open submenu of this menu currently has the pointer inside its safe aiming corridor.
+pub fn Menu::in_submenu_corridor(self : Menu) -> Bool {
+  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
+    if self.submenus[i].sub.in_corridor() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether any open submenu of this menu other than `item`'s own trigger currently has the pointer inside its aiming corridor.
+fn Menu::any_other_submenu_in_corridor(self : Menu, item : view::View) -> Bool {
+  let id = item.id()
+  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
+    let entry = self.submenus[i]
+    if entry.trigger.id() != id && entry.sub.in_corridor() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether any enabled entry in this menu is currently pointed at.
+fn Menu::any_enabled_entry_pointed(self : Menu) -> Bool {
+  for let mut i = 0; i < self.entries.length(); i = i + 1 {
+    let e = self.entries[i]
+    if e.node.alive() && !(e.off)() && signals::untracked(fn() { e.node.pointed() }) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// When `pointer_focus` is enabled, hand implicit focus to whichever enabled item is currently pointed at
+/// (unless another submenu's aiming corridor still protects it).
+fn Menu::sync_pointer_focus(self : Menu, allow_shown : Bool) -> Unit {
+  if !self.pointer_focus || (self.off)() {
+    return
+  }
+  if !allow_shown {
+    let (_, shown) = self.node.tree.focused_now()
+    if shown {
+      return
+    }
+  }
+  for let mut i = 0; i < self.entries.length(); i = i + 1 {
+    let e = self.entries[i]
+    if e.node.alive() && signals::untracked(fn() { e.node.pointed() }) {
+      if !(e.off)() {
+        if !self.any_other_submenu_in_corridor(e.node) {
+          e.node.ask_focus(visible=false) |> ignore
+        }
+      } else if self.takes_focus && !self.in_submenu_corridor() {
+        self.node.ask_focus(visible=false) |> ignore
+      }
+      return
+    }
+  }
+}
+
+///|
+/// Whether any registered submenu is currently open and waiting on pointer movement outside its trigger and panel.
+fn Menu::has_active_corridor_submenu(self : Menu) -> Bool {
+  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
+    if self.submenus[i].sub.watching_corridor() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Update aiming-corridor timers on pointer movement and release suppressed `pointer_focus` once the corridor exits.
+fn Menu::on_corridor_pointer_move(self : Menu) -> Unit {
+  let mut any_outside = false
+  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
+    if self.submenus[i].sub.on_pointer_move() {
+      any_outside = true
+    }
+  }
+  if any_outside {
+    self.sync_pointer_focus(true)
+  }
+}
+
+///|
+/// Lazily attach a window-pointer observer to the menu root once the menu has at least one submenu.
+fn Menu::ensure_corridor_watch(self : Menu) -> Unit {
+  if self.corridor_watching {
+    return
+  }
+  self.corridor_watching = true
+  let v = self.node
+  let last_xy : signals::Ref[(Double, Double)] = signals::ref_new((-1.0, -1.0))
+  let seq : signals::Ref[Int] = signals::ref_new(0)
+  let corridor_piece = fn(_lx : Double, _ly : Double) -> Int {
+    if !self.has_active_corridor_submenu() {
+      last_xy.v = (-1.0, -1.0)
+      return 0
+    }
+    let xy = v.tree.pointer_said()
+    if xy.0 < 0.0 || xy.1 < 0.0 {
+      return 0
+    }
+    if xy != last_xy.v {
+      last_xy.v = xy
+      seq.v = seq.v + 1
+    }
+    seq.v
+  }
+  v.reacts(fn() { v.pointer_piece(corridor_piece) }, at_start=false, fn(tick) {
+    if tick > 0 {
+      self.on_corridor_pointer_move()
+    }
+  })
+}
+
+///|
+/// Register a submenu trigger on this menu and remove it when the trigger node is disposed.
+fn Menu::register_submenu(self : Menu, trigger : view::View, sub : Submenu) -> Unit {
+  self.submenus.push(MenuSubmenu::{ trigger: trigger, sub: sub })
+  trigger.owns(fn() {
+    collections::arr_retain(self.submenus, fn(s) { s.trigger.id() != trigger.id() })
+    if self.submenus.is_empty() {
+      self.submenus = []
+    }
+  })
+  |> ignore
+  self.ensure_corridor_watch()
 }
 
 ///|
@@ -299,7 +445,7 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 /// one of its items (the last that had the focus, else the first); `typeahead`: letters typed go to the next item whose
 /// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. Its node.
 
-pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, pointer_focus? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let wraps = wraps.unwrap_or(true)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let takes_focus = takes_focus.unwrap_or(false)
@@ -308,6 +454,7 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
   let typeahead_ms = typeahead_ms.unwrap_or(500.0)
   let keep_field = keep_field.unwrap_or(false)
   let captures_unfocused = captures_unfocused.unwrap_or(false)
+  let pointer_focus = pointer_focus.unwrap_or(false)
   let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
@@ -316,6 +463,8 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
       off: disabled,
       rove: RovingFocus::new(axis=GroupAxis::Vertical, roving=roving, wraps=wraps),
       entries: [],
+      submenus: [],
+      corridor_watching: false,
       typeahead: Typeahead::new(window_ms=typeahead_ms),
       on_close: on_close,
       close_key: close_key,
@@ -324,6 +473,7 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
       use_typeahead: typeahead,
       keep_field: keep_field,
       captures_unfocused: captures_unfocused,
+      pointer_focus: pointer_focus,
     }
     look(v, m)
     if takes_focus {
@@ -356,7 +506,7 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
       Some(f) => f
       Option::None => fn() { false }
     }
-    self.entries.push(MenuEntry::{ node: v, text: label })
+    self.entries.push(MenuEntry::{ node: v, text: label, off: off })
     v.owns(fn() {
       collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
       if self.entries.is_empty() {
@@ -381,6 +531,27 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
       }
     })
     |> ignore
+    if self.pointer_focus {
+      v.reacts(fn() { v.pointed() }, at_start=false, fn(over) {
+        if (self.off)() {
+          return
+        }
+        if over {
+          if !off() {
+            if !self.any_other_submenu_in_corridor(v) {
+              v.ask_focus(visible=false) |> ignore
+            }
+          } else if self.takes_focus && !self.in_submenu_corridor() {
+            self.node.ask_focus(visible=false) |> ignore
+          }
+        } else if self.takes_focus && !self.in_submenu_corridor() {
+          let (cur_focus, shown) = v.tree.focused_now()
+          if cur_focus == Some(v.id()) && !shown && !self.any_enabled_entry_pointed() {
+            self.node.ask_focus(visible=false) |> ignore
+          }
+        }
+      })
+    }
     // (roving: Tab's one stop among the items, the last with the focus; said after `focusable`, which lets a stop go)
     self.rove.add(v, disabled=off)
   }
